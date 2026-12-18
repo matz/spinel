@@ -301,7 +301,7 @@ void emit_ivar_nil_guard(Compiler *c, int id, int recv, Buf *b, int indent) {
    go ahead of the hold and read the temp undeclared (#10017). */
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b) {
   int grecv = -1;
-  if (id == g_ivar_nil_guarded_id || !nil_recv_guard(c, id, &grecv)) return 0;
+  if (id == g_cg.fn.ivar_nil_guarded_id || !nil_recv_guard(c, id, &grecv)) return 0;
   char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
   buf_printf(b, " if (SP_UNLIKELY(!_t%d)) %s;", th, nr);
   return 1;
@@ -312,12 +312,12 @@ int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b) {
 int emit_ivar_nil_guarded(Compiler *c, int id, Buf *b, int indent,
                           int (*fn)(Compiler *, int, Buf *, int)) {
   int grecv = -1;
-  if (id == g_ivar_nil_guarded_id || !ivar_nil_recv_guard(c, id, &grecv))
+  if (id == g_cg.fn.ivar_nil_guarded_id || !ivar_nil_recv_guard(c, id, &grecv))
     return fn(c, id, b, indent);
   Buf mb; memset(&mb, 0, sizeof mb);
-  int sv = g_ivar_nil_guarded_id; g_ivar_nil_guarded_id = id;
+  int sv = g_cg.fn.ivar_nil_guarded_id; g_cg.fn.ivar_nil_guarded_id = id;
   int r = fn(c, id, &mb, indent);
-  g_ivar_nil_guarded_id = sv;
+  g_cg.fn.ivar_nil_guarded_id = sv;
   if (r) emit_ivar_nil_guard(c, id, grecv, b, indent);
   buf_drain_to(&mb, b);
   return r;
@@ -587,7 +587,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   TyKind *ty = ops.ty;
   int r = nt_ref(nt, id, "receiver");
   char rtext[32] = "";
-  *mark = g_n_argov;
+  *mark = g_argov.n;
   /* A temp is rooted when something that runs after it may allocate: an
      argument, or a block the call runs. The test does not allocate, and a
      runtime method roots the receiver it is handed (as the String arms'
@@ -890,7 +890,7 @@ static int nil_target_runs_in_call(Compiler *c, int id) {
   nil_operands_free(&o);
   if (vars || n < 1 || c->args_in_call_trial) return 0;
   size_t pre0 = g_pre ? g_pre->len : 0;
-  int tmp0 = g_tmp, ov0 = g_n_argov;
+  int tmp0 = g_tmp, ov0 = g_argov.n;
   Buf tb; memset(&tb, 0, sizeof tb);
   c->args_in_call = -1;
   c->args_in_call_trial++;
@@ -1324,9 +1324,50 @@ static int emit_onum_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   return 1;
 }
 
+/* `x == y` that desugar_builtin_scalar_calls rewrote onto a program's Integer#== or Float#== copy
+   (`__int_==(x, y)`), where x, a read with no effect, is an Integer or Float that can be nil: a nil x
+   answers nil's own ==, where the copy's receiver unwrapped it (sp_oint_val's NoMethodError). The read
+   is read again. 1 when it emitted. */
+static int g_onum_nil_eq_skip = -1;
+static int emit_onum_nil_eq_call(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id == g_onum_nil_eq_skip || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||
+      nt_ref(nt, id, "block") >= 0 || !nt_pass_flag(nt, id, NT_PF_BX_DONE)) return 0;
+  int bx = (int)nt_int(nt, id, "bx_container", -1);
+  const char *name = nt_str(nt, id, "bx_name");
+  int a = nt_ref(nt, id, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  if ((bx != 0 && bx != 1) || !name || !sp_streq(name, "==") || an != 2) return 0;
+  int r = av[0];
+  TyKind rt = repr_as_ty(c, r);
+  Repr want = repr_of(c, id);
+  /* (--int-overflow=promote holds the receiver boxed, which may be nil) */
+  int boxed = repr_of(c, r).kind == RK_BOXED;
+  if ((!boxed && ((rt != TY_INT && rt != TY_FLOAT) || !repr_has_opt(c, r))) ||
+      subtree_has_side_effect(c, r) || nt_kind(nt, av[1]) == NK_SplatNode ||
+      (want.kind != RK_BOXED && want.as_ty != TY_BOOL) || repr_has_opt(c, id))
+    return 0;
+  CplanNilLookup nl = cplan_nil_lookup(c, id, "==");
+  if (nl.owner == CNL_NILCLASS || nl.owner == CNL_OBJECT) return 0;
+  Buf rb; memset(&rb, 0, sizeof rb);
+  if (boxed) emit_expr(c, r, &rb);
+  else emit_oint_expr(c, r, rt, &rb);
+  Buf cb; memset(&cb, 0, sizeof cb);
+  int sv = g_onum_nil_eq_skip;
+  g_onum_nil_eq_skip = id;
+  emit_expr(c, id, &cb);
+  g_onum_nil_eq_skip = sv;
+  buf_printf(b, "((%s)%s ? %s(sp_poly_nil_p(", rb.p ? rb.p : "", boxed ? ".tag == SP_TAG_NIL" : ".nil", want.kind == RK_BOXED ? "sp_box_bool" : "");
+  emit_boxed(c, av[1], b);
+  buf_printf(b, ")) : %s)", cb.p ? cb.p : "0");
+  free(rb.p); free(cb.p);
+  return 1;
+}
+
 /* Call id in value position, behind its nil arm. 1 when it emitted. */
 int emit_nil_target_call(Compiler *c, int id, Buf *b) {
   if (emit_onum_nil_program_call(c, id, b, 0)) return 1;
+  if (emit_onum_nil_eq_call(c, id, b)) return 1;
   int cn = cplan_nil(c, id);
   if (cn == CN_ANSWER && emit_nil_answer_call(c, id, b)) return 1;
   if (cn == CN_PROGRAM) return emit_nil_program_call(c, id, b, 0);
@@ -1430,7 +1471,7 @@ int emit_nil_target_stmt(Compiler *c, int id, Buf *b, int indent) {
 int nil_recv_guard(Compiler *c, int id, int *recv_out) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || id == g_ivar_nil_guarded_id) return 0;
+  if (recv < 0 || id == g_cg.fn.ivar_nil_guarded_id) return 0;
   if (nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || nil_answers_call(nm)) return 0;

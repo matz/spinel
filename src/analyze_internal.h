@@ -211,6 +211,7 @@ int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
@@ -794,6 +795,7 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc); /* codegen_fol
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i); /* codegen_fold.c */
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread); /* codegen_fold.c */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* codegen_fold.c */
+int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided); /* codegen_fold.c */
 int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a value runs no program code */
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
@@ -1114,6 +1116,9 @@ int desugar_io_nonblock_block(Compiler *c);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
 int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
+void incl_give_sclass_self(NodeTable *nt, int node, const char *cls);
+void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, int cls, int in_blk);
+int incl_writes_param(NodeTable *nt, int node, const char *param);
 int cb_walk_give_self(Compiler *c, int frame);
 int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -1507,6 +1512,7 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
    `&` of a leaf stays on the call */
 enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
+void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
@@ -1538,10 +1544,6 @@ int disp_super_call(NodeTable *nt, int ar, int blk);
    lib/sp_exc_ctx.h): a call that found no method, a variable-like call's (NameError), a super's. The faces' raise
    kinds are the same (call_plan.c, ver_face_raise) */
 enum { MM_WHY_NONE, MM_WHY_VCALL, MM_WHY_SUPER };
-/* Has the program a visibility edit by a name the run gives (codegen_call_class.c's dedit_edit_call), and is call id
-   one CRuby lets reach a private or protected method (self's, a send's: codegen_call.c)? */
-int dedit_vis_any(Compiler *c);
-int dedit_call_vis_exempt(const NodeTable *nt, int id);
 /* `method_missing(:name, <the forward's arguments>, &blk)`, marked with why (desugar_method_missing_why) */
 int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why);
 /* BasicObject#method_missing's fallback raise for a version entry of method_missing (VK_BASIC_MM):
@@ -1931,10 +1933,12 @@ void mp_add(MpIx *ix, const char *k, int sc, int id);
 const int *mp_get(const MpIx *ix, const char *k, int sc, int *n);
 void mp_free(MpIx *ix);
 /* analyze_narrow.c */
+int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);
 void narrow_rescue_arm_reads(Compiler *c);
 void narrow_isa_guards(Compiler *c);
 void narrow_nil_guard_locals(Compiler *c);
 void narrow_nil_guard_params(Compiler *c);
+int narrow_nonblock_guards(Compiler *c);
 /* shared by analyze.c and analyze_ie.c (the instance_eval self map) */
 int ie_nonobj_node(Compiler *c, int node);
 int ie_recv_mark(Compiler *c, int id, TyKind rt);

@@ -23470,6 +23470,17 @@ static void ver_pin(Compiler *c, int node, int scope, int vis) {
 }
 /* See call_plan.h. */
 void cplan_ver_pin(Compiler *c, int node, int scope) { ver_pin(c, node, scope, 0); }
+int cplan_clone_proc_body(Compiler *c, int body) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, clone = nt_clone_subtree(nt, body);
+  if (clone < 0 || !c->nver_pins) return clone;
+  for (int id = first; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const struct VerPin *pin = ct_pin_find(c, nt_clone_source(nt, id));
+    if (pin) ver_pin(c, id, pin->scope, pin->vis);
+  }
+  return clone;
+}
 /* Drop node's pin: a desugar that rewrote the call into another call shape
    (splat_dispatch_on_length's `itself` of the length dispatch) keeps the
    pin on the placeholder otherwise, where the lookup the emit asks of its
@@ -30697,6 +30708,47 @@ int cplan_range_each_source(Compiler *c, int mi) {
   if (s->class_id < 0 || s->class_id != comp_core_class(c, CORE_RANGE)) return 0;
   const char *name = comp_resolve_alias(c, s->class_id, "each");
   return name && sp_streq(name, s->name);
+}
+
+void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
+  out->n = 0;
+  if (ci != comp_core_class(c, CORE_RANGE)) return;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS);
+  int n = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (vs[i].hist != vs[0].hist || v->body) return;
+    if (v->kind == LR_UNDEF) continue;
+    if (v->kind != LR_DEF && v->kind != LR_ALIAS) return;
+    int owner = -1;
+    int scope = ct_def_version(c, ci, "each", 0, v, &owner);
+    if (scope < 0 || c->scopes[scope].class_id != ci) return;
+    out->scope[n] = scope;
+    out->value[n++] = vs[i].n;
+  }
+  if (n < 2) return;
+  out->cell = vs[0].cell;
+  out->n = n;
+  ver_need_history_guard(c, ci, 0, "each");
+}
+
+/* The helper runs after the caller has ruled out the native and missing
+   arms. Bind each Ruby arm to its own body, including earlier definitions. */
+int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) {
+  if (!plan->n) return call;
+  NodeTable *nt = (NodeTable *)c->nt;
+  char cell[32];
+  ver_cell_name(plan->cell, cell);
+  int result = call;
+  ver_pin(c, call, plan->scope[plan->n - 1], 0);
+  for (int i = plan->n - 2; i >= 0; i--) {
+    int arm = nt_clone_subtree(nt, call);
+    ver_pin(c, arm, plan->scope[i], 0);
+    DispArm test = { cell, plan->value[i], "each", plan->cell + 1, 0 };
+    result = disp_choose(nt, disp_cell_any(nt, &test, 1), arm, result);
+  }
+  return result;
 }
 
 /* A method or lambda can run both before and after a reopened Range loses

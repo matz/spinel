@@ -5814,7 +5814,7 @@ static int es_block1(NodeTable *nt, const char *pname, int body) {
 static int es_push(NodeTable *nt, const char *acc, int v) {
   return te_call(nt, te_lvread(nt, acc), "<<", te_args1(nt, v), -1);
 }
-static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want) {
+static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want, const RangeEachVersions *versions) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (c->classes[ci].is_struct) return;   /* a Struct's own select and map, not Enumerable's */
   for (int kind = 0; kind < ES_N; kind++) {
@@ -5936,7 +5936,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", es_block_params(nt, yarity, packed));
     nt_node_set_ref(nt, blk, "body", ast_stmts(nt, bst, nbst));
-    st[nst++] = te_call(nt, -1, "each", -1, blk);
+    st[nst++] = cplan_range_each_call(c, versions, te_call(nt, -1, "each", -1, blk));
     if (kind == ES_EACH_SLICE) {
       int y = es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_acc")));
       st[nst++] = es_if(nt, es_acc_size_is(nt, ">", nt_new_int(nt, 0)), &y, 1);
@@ -6062,7 +6062,10 @@ static void synth_enum_to_a(Compiler *c) {
        only at run time: Enumerable packs only a yield of several values, so
        the collector takes them all as a rest and packs by the count */
     int ymany = 0, yone = 0, ysplat = 0;
-    { int esi = call_target(c, -1, cls[k], "each", CT_OWN | CT_SHARED, NULL);
+    RangeEachVersions versions;
+    cplan_range_each_versions(c, cls[k], &versions);
+    for (int v = 0; v < (versions.n ? versions.n : 1); v++) {
+      int esi = versions.n ? versions.scope[v] : call_target(c, -1, cls[k], "each", CT_OWN | CT_SHARED, NULL);
       if (esi >= 0)
         NT_FOREACH_KIND(nt, NK_YieldNode, nid) {
           if (c->nscope[nid] != esi) continue;
@@ -6070,6 +6073,7 @@ static void synth_enum_to_a(Compiler *c) {
           int yn2 = 0;
           const int *yav = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn2) : NULL;
           if (nt_argv_has_splat(nt, yav, yn2)) ysplat = 1;
+          if (versions.n && ymany && yn2 != yarity) ysplat = 1;
           if (yn2 >= 2) ymany = 1; else yone = 1;
           if (yn2 > yarity) yarity = yn2;
         }
@@ -6091,13 +6095,14 @@ static void synth_enum_to_a(Compiler *c) {
           int cn2 = 0;
           const int *cav = ca2 >= 0 ? nt_arr(nt, ca2, "arguments", &cn2) : NULL;
           if (nt_argv_has_splat(nt, cav, cn2)) ysplat = 1;
+          if (versions.n && ymany && cn2 != yarity) ysplat = 1;
           if (cn2 >= 2) ymany = 1; else yone = 1;
           if (cn2 > yarity) yarity = cn2;
         }
       }
-      if (yarity > 8) yarity = 8;
-      c->classes[cls[k]].enum_yield_arity = yarity;
     }
+    if (yarity > 8) yarity = 8;
+    c->classes[cls[k]].enum_yield_arity = yarity;
     int packed = ysplat || (ymany && yone) || mm_each;
     c->classes[cls[k]].enum_yield_packed = packed;
     if (packed) yarity = 1;
@@ -6163,7 +6168,7 @@ static void synth_enum_to_a(Compiler *c) {
       nt_node_set_ref(nt, eachcall, "block", blk);
       int accr2 = ast_lvar_read(nt, "__enum_acc");
       int body = nt_new_node(nt, "StatementsNode");
-      int stmts[3] = { accw, eachcall, accr2 };
+      int stmts[3] = { accw, cplan_range_each_call(c, &versions, eachcall), accr2 };
       nt_node_set_arr(nt, body, "body", stmts, 3);
 
       Scope *ms = comp_scope_new(c, raw ? "__enum_to_a_raw" : "__enum_to_a", eachdef[k]);
@@ -6184,7 +6189,7 @@ static void synth_enum_to_a(Compiler *c) {
     int helpers = want;
     if (cls[k] == comp_core_class(c, CORE_RANGE) && an_calls_named_first(c, "first") >= 0)
       helpers |= 1 << ES_RANGE_FIRST;
-    synth_enum_stream(c, cls[k], yarity, packed, helpers);
+    synth_enum_stream(c, cls[k], yarity, packed, helpers, &versions);
   }
   free(cls); free(eachdef);
 }
@@ -30522,7 +30527,7 @@ int make_yield_proc_forms(Compiler *c) {
     char pfname[192];
     snprintf(pfname, sizeof pfname, "%s#pf", src->name);
     if (src->pf_clone) continue;
-    int nb = nt_clone_subtree(nt, src->body);
+    int nb = cplan_clone_proc_body(c, src->body);
     if (nb < 0) continue;
     comp_scope_new(c, pfname, src->def_node);
     int di = c->nscopes - 1;

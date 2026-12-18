@@ -347,6 +347,8 @@ int cplan_bam_reopen_target(Compiler *c, int mi);
    bound builtin's wrapper body call runs the def its maker's site met, not
    the version a later reopen gives the name (the pin an entry's arm has) */
 void cplan_ver_pin(Compiler *c, int node, int scope);
+/* A Proc form keeps the same bound calls as the yielding body. */
+int cplan_clone_proc_body(Compiler *c, int body);
 /* Drop node's pin (cplan_ver_unpin): a rewrite that turned the call into a
    dispatch placeholder must not keep resolving it to the pinned def. */
 void cplan_ver_unpin(Compiler *c, int node);
@@ -3714,6 +3716,13 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name);
    can supply a streaming helper. An undef takes the missing-call path. */
 typedef enum { RANGE_EACH_NATIVE = 1, RANGE_EACH_RUBY, RANGE_EACH_MISSING } RangeEachPlan;
 RangeEachPlan cplan_range_each(Compiler *c, int id);
+/* Each version of the iterator reached by a shared Enumerable helper.
+   The caller uses a packed collector when more than one shape can run. */
+typedef struct {
+  int n, cell, scope[VER_MAX_ARMS], value[VER_MAX_ARMS];
+} RangeEachVersions;
+void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);
+int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call);
 int cplan_range_each_source(Compiler *c, int mi);
 int cplan_range_each_deferred(Compiler *c, int id);
 /* A deferred walk can outlive its creation span. live is the non-missing

@@ -5636,13 +5636,15 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
    first. Each is a helper synthesized on the class (synth_enum_stream),
    which the call is renamed onto (desugar_enum_method_recv). */
 enum { ES_SELECT, ES_REJECT, ES_MAP, ES_EACH_SLICE, ES_EACH_CONS, ES_INJECT, ES_SUM, ES_SUM_INIT,
-       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_RANGE_FIRST, ES_SUM_OBJECT, ES_N };
+       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_RANGE_FIRST, ES_SUM_OBJECT,
+       ES_SUM_VALUES, ES_SUM_VALUES_INIT, ES_SUM_VALUES_OBJECT, ES_N };
 static const char *const enum_stream_helper_names[ES_N] = {
   "__enum_s_select", "__enum_s_reject", "__enum_s_map", "__enum_s_each_slice", "__enum_s_each_cons",
   "__enum_s_inject", "__enum_s_sum", "__enum_s_sum_init", "__enum_s_sort_by", "__enum_s_each_entry",
-  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max", "__enum_s_range_first", "__enum_s_sum_object" };
+  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max", "__enum_s_range_first", "__enum_s_sum_object",
+  "__enum_s_sum_values", "__enum_s_sum_values_init", "__enum_s_sum_values_object" };
 /* The arguments the helper of each kind takes */
-static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1 };
+static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1 };
 /* The names served, with their kinds; a name may serve two kinds by its
    argument count (sum, sum(init)). inject and reduce with no argument, and
    the methods builtins/enumerable.rb defines, walk #each there
@@ -5826,9 +5828,14 @@ static int es_push(NodeTable *nt, const char *acc, int v) {
 static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want, const RangeEachVersions *versions) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (c->classes[ci].is_struct) return;   /* a Struct's own select and map, not Enumerable's */
-  for (int kind = 0; kind < ES_N; kind++) {
-    if (!(want & (1 << kind))) continue;
-    const char *hname = enum_stream_helper_names[kind];
+  for (int helper = 0; helper < ES_N; helper++) {
+    if (!(want & (1 << helper))) continue;
+    const char *hname = enum_stream_helper_names[helper];
+    /* The same fold consumes either the element or its block result.
+       Separate methods keep the blockless path free of a yield. */
+    int kind = helper == ES_SUM_VALUES ? ES_SUM : helper == ES_SUM_VALUES_INIT ? ES_SUM_INIT :
+               helper == ES_SUM_VALUES_OBJECT ? ES_SUM_OBJECT : helper;
+    int direct = kind != helper;
     if (call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
     int nbase = nt->count;
     int st[8], nst = 0, bst[8], nbst = 0;
@@ -5904,17 +5911,18 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       int ya[2] = { te_lvread(nt, "__enum_acc"), es_elem(nt, yarity, packed, 0) };
       bst[nbst++] = te_lvwrite(nt, "__enum_acc", es_yield(nt, ast_args(nt, ya, 2)));
     }
-    else if (kind == ES_SUM_OBJECT) {
-      int value = es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0)));
-      int plus = te_call(nt, te_lvread(nt, "__enum_acc"), "+", te_args1(nt, value), -1);
-      bst[nbst++] = te_lvwrite(nt, "__enum_acc", plus);
-    }
-    else if (kind == ES_SUM || kind == ES_SUM_INIT) {
-      int value = es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0)));
-      int args[] = { te_lvread(nt, "__enum_acc"), value };
-      int step = te_call(nt, -1, "__enum_sum_step", ast_args(nt, args, 2), -1);
-      nt_mark_builtin_call(nt, step);
-      bst[nbst++] = step;
+    else if (kind == ES_SUM_OBJECT || kind == ES_SUM || kind == ES_SUM_INIT) {
+      int value = es_elem(nt, yarity, packed, 0);
+      if (!direct) value = es_yield(nt, te_args1(nt, value));
+      if (kind == ES_SUM_OBJECT) {
+        int plus = te_call(nt, te_lvread(nt, "__enum_acc"), "+", te_args1(nt, value), -1);
+        bst[nbst++] = te_lvwrite(nt, "__enum_acc", plus);
+      } else {
+        int args[] = { te_lvread(nt, "__enum_acc"), value };
+        int step = te_call(nt, -1, "__enum_sum_step", ast_args(nt, args, 2), -1);
+        nt_mark_builtin_call(nt, step);
+        bst[nbst++] = step;
+      }
     }
     else if (kind == ES_SORT_BY) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
@@ -6001,7 +6009,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     elab_names_add(c, ms->name);   /* a call of it runs the program's #each */
     { ms->class_id = ci; comp_touch_scope_shape(c, ms->idx); }
     { ms->body = body; comp_touch_scope(ms->idx); }
-    ms->yields = kind != ES_RANGE_FIRST;
+    ms->yields = !direct && kind != ES_RANGE_FIRST;
     int ms_idx = c->nscopes - 1;
     if (takes_n) collect_def_params(c, def, ms);
     /* (the locals the body writes, as register_locals, which already ran,
@@ -6214,8 +6222,16 @@ static void synth_enum_to_a(Compiler *c) {
       walk_scope(c, body, ms_idx, cls[k]);
     }
     int helpers = want;
-    if (cls[k] == comp_core_class(c, CORE_RANGE) && an_calls_named_first(c, "first") >= 0)
-      helpers |= 1 << ES_RANGE_FIRST;
+    if (cls[k] == comp_core_class(c, CORE_RANGE)) {
+      if (an_calls_named_first(c, "first") >= 0) helpers |= 1 << ES_RANGE_FIRST;
+      for (int id = an_calls_named_first(c, "sum"); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_ref(nt, id, "block") >= 0) continue;
+        int n;
+        nt_call_args(nt, id, &n);
+        if (!n) helpers |= 1 << ES_SUM_VALUES;
+        if (n == 1) helpers |= (1 << ES_SUM_VALUES_INIT) | (1 << ES_SUM_VALUES_OBJECT);
+      }
+    }
     synth_enum_stream(c, cls[k], yarity, packed, helpers, &versions);
   }
   free(cls); free(eachdef);
@@ -15454,8 +15470,8 @@ static int enum_hold_range_operands(Compiler *c, int id) {
 /* A block form of select, map and their kin (enum_stream_kind) called on an
    object of class cid takes the class's streaming helper (synth_enum_stream):
    the call is renamed onto it, receiver, arguments and block as written.
-   Counted Range#first has no block. The other helpers take a literal
-   block. Return 1 on a rename. */
+   Counted Range#first and an endpoint-ineligible Range#sum can walk
+   without a block. Return 1 on a rename. */
 static int enum_stream_rename(Compiler *c, int id, int cid) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = 0; const int *av = call_args(nt, id, &an);
@@ -15466,7 +15482,9 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
   int blk = nt_ref(nt, id, "block");
   int pass = kind != ES_RANGE_FIRST && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
              cid == comp_core_class(c, CORE_RANGE);
-  if (kind != ES_RANGE_FIRST && !pass && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
+  int direct = blk < 0 && (kind == ES_SUM || kind == ES_SUM_INIT) &&
+               cid == comp_core_class(c, CORE_RANGE) && an_range_sum_route(c, id) == RS_WALK;
+  if (kind != ES_RANGE_FIRST && !direct && !pass && (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)) return 0;
   /* (a super lowered onto Enumerable's method keeps its route) */
   if (nt_int(nt, id, "enum_super", 0)) return 0;
   if (nt_argv_has_splat(nt, av, an)) return 0;
@@ -15474,11 +15492,13 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
   /* A user accumulator can act or raise between yields. Numeric
      accumulators use the runtime's compensated fold. */
-  if (kind == ES_SUM_INIT && !nt_int(nt, id, "enum_numeric_seed", 0)) {
+  if (direct) kind = kind == ES_SUM ? ES_SUM_VALUES : ES_SUM_VALUES_INIT;
+  if ((kind == ES_SUM_INIT || kind == ES_SUM_VALUES_INIT) && !nt_int(nt, id, "enum_numeric_seed", 0)) {
+    int object = direct ? ES_SUM_VALUES_OBJECT : ES_SUM_OBJECT;
     TyKind seed = infer_type(c, av[0]);
-    if (nt_int(nt, id, "enum_object_seed", 0) || ty_is_object(seed)) kind = ES_SUM_OBJECT;
-    else if (seed == TY_POLY && enum_stream_serves(c, id, cid, enum_stream_helper_names[ES_SUM_OBJECT]) &&
-             enum_stream_serves(c, id, cid, enum_stream_helper_names[ES_SUM_INIT]))
+    if (nt_int(nt, id, "enum_object_seed", 0) || ty_is_object(seed)) kind = object;
+    else if (seed == TY_POLY && enum_stream_serves(c, id, cid, enum_stream_helper_names[object]) &&
+             enum_stream_serves(c, id, cid, enum_stream_helper_names[kind]))
       return an_guard_enum_call(c, id, nt_ref(nt, id, "receiver"), EG_SUM_SEED) >= 0;
   }
   const char *hname = enum_stream_helper_names[kind];

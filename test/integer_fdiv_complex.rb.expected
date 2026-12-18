@@ -1,0 +1,17 @@
+RangeError
+"can't convert 0.4-0.8i into Float"
+RangeError
+"can't convert 5.902958103587057e+20+0.0i into Float"
+0.25
+RangeError
+"can't convert 0.0-0.0i into Float"
+RangeError
+"can't convert 0.4-0.8i into Float"
+RangeError
+"can't convert 1.0+0.0i into Float"
+RangeError
+"can't convert NaN+NaN*i into Float"
+RangeError
+"can't convert 2.3611832414348227e+20-4.7223664828696455e+20i into Float"
+Infinity
+(0.4-0.8i)

@@ -1,0 +1,15 @@
+3-z
+003.1|a  |ff
+plain
+a and [1, 2]
+7/8
+1|2|3
+empty: too few arguments
+short: too few arguments
+3*4=12
+["1+2", "x"]
+empty: too few arguments
+stat: NoMethodError
+stat: NoMethodError
+grow end
+4

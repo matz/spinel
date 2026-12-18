@@ -1,0 +1,10 @@
+{1 => [1, 9, 2], tag: "mixed"}
+{1 => 9, tag: "mixed"}
+{1 => nil, tag: "mixed"}
+{1 => [1, 9, 2], tag: "mixed"}
+{"x" => "new"}
+{"x" => "new!"}
+"none"
+{1 => 11, tag: "mixed"}
+{1 => 100, tag: "mixed"}
+{1 => 103, tag: "mixed", 2 => 99}

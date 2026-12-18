@@ -1207,7 +1207,7 @@ int emit_op_array_sum0(Compiler *c, const BopCtx *x, Buf *b) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_FloatArray *_t%d = ", t);
     emit_nil_ck_recv(c, recv, rt, "sum", 0, b);
-    buf_printf(b, "; _t%d->len == 0 ? sp_box_int(0) : sp_box_float(sp_FloatArray_sum(_t%d, 0.0)); })", t, t);
+    buf_printf(b, "; _t%d->len == 0 ? sp_box_int(0) : sp_box_float(sp_FloatArray_sum(_t%d, SP_FLT(0.0))); })", t, t);
     return 1;
   }
   if (rt == TY_INT_ARRAY && g_promote_mode) {
@@ -3347,8 +3347,16 @@ int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const
       };
       const ArrArm *arm = ARR_ARM_FIND(k_untyped_arr_arms, name, argc);
       if (arm && (!typed || arm->op)) {
+        /* Folding Array.new.size still performs the constructor lookup. */
+        int cls;
+        const LocalVar *vis = cplan_builtin_new_guard(c, nt_paren_single(nt, recv), &cls);
+        if (vis) {
+          buf_puts(b, "({ ");
+          emit_builtin_new_vis_check(c, nt_paren_single(nt, recv), cls, vis, b);
+        }
         if (arm->fn) buf_puts(b, arm->fn);
         else emit_builtin_class_value(c, "Array", b);
+        if (vis) buf_puts(b, "; })");
         return 1;
       }
     }

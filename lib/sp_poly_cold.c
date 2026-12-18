@@ -2364,6 +2364,14 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
      changes apart */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_TIME)
     return sp_box_time(sp_time_dup((sp_Time *)v.v.p));
+  /* a Random's copy continues from the same state, as the typed receiver's
+     (sp_Random_dup); clone keeps a frozen one frozen */
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_RANDOM) {
+    void *p = v.v.p; SP_GC_ROOT(p);
+    v.v.p = sp_Random_dup((sp_Random *)p);
+    if (keep_frozen && sp_gc_is_frozen(p)) sp_gc_freeze(v.v.p);
+    return v;
+  }
   /* a Proc's copy is a new Proc, unfrozen unless clone keeps it frozen, as
      the typed receiver's (sp_proc_dup) */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_PROC) {

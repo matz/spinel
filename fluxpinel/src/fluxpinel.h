@@ -345,8 +345,10 @@ typedef struct {
   pm_node_t *root;
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
-  uint8_t loaded;            /* a require ran it, or runs it now: a require of the same real path
-                                answers false (fx_load_once). A file that raised is not loaded. */
+  uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
+                                while $LOADED_FEATURES names its real path (fx_source_held).
+                                3: a library CRuby has before the program, loaded while the list
+                                was frozen. A file that raised is not loaded. */
   struct {                   /* the refinements that `using` made active in this
                                 file, newest last: a call at a byte in
                                 [from, to) sees r */

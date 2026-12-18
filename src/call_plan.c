@@ -19495,7 +19495,7 @@ static int cplan_literal_names_dispatch(const NodeTable *nt, int a) {
 /* Is node e a callable spelled by a name the program writes, or one that
    calls no method by name: a literal Symbol (`&:leak`), a `method` of a
    literal name, a lambda or a block's proc, nil, or the enclosing def's
-   own `&block` handed on? */
+   own `&block` handed on, unwritten in it? */
 static int cplan_named_callable(Compiler *c, int e) {
   const NodeTable *nt = c->nt;
   if (e < 0) return 1;
@@ -19518,7 +19518,8 @@ static int cplan_named_callable(Compiler *c, int e) {
     int pr = def >= 0 ? nt_ref(nt, def, "parameters") : -1;
     int bp = pr >= 0 ? nt_ref(nt, pr, "block") : -1;
     const char *bn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode ? nt_str(nt, bp, "name") : NULL;
-    return bn && sp_streq(bn, nt_str(nt, e, "name"));
+    /* (and never written in it: `blk = name.to_sym` makes it a runtime name) */
+    return bn && sp_streq(bn, nt_str(nt, e, "name")) && !an_block_param_written(c, sc, bn);
   }
   return 0;
 }

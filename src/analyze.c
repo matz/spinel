@@ -17778,8 +17778,18 @@ static void oa_elem_call_evidence(Compiler *c, OAS *sl, int S, int node, const i
    class the slot narrowed to last round: that class is the evidence, as a
    local written from the read already gives it (`nb = nodes[j]` keeps the
    type of last round), noted to hold only if the slot narrows to it again */
+/* A row literal whose every element is boxed: it tells no kind */
+static int oa_boxed_row(Compiler *c, int node) {
+  if (g_promote_mode || node < 0 || nt_kind(c->nt, node) != NK_ArrayNode || infer_type(c, node) != TY_POLY_ARRAY) return 0;
+  int en = 0; const int *els = nt_arr(c->nt, node, "elements", &en);
+  int boxed = en > 0;
+  for (int k = 0; k < en && boxed; k++) boxed = nt_kind(c->nt, els[k]) != NK_SplatNode && infer_type(c, els[k]) == TY_POLY;
+  return boxed;
+}
 static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
   oa_note_empty(c, S, node);
+  /* (not a row of another kind against a seed: the slot stays the boxed array) */
+  if (oa_boxed_row(c, node)) { sl[S].alive = 0; return -1; }
   int ec, boxed = 0;
   if (node >= 0 && infer_type(c, node) == TY_POLY) {
     sl[S].poly_elem = 1; boxed = 1;
@@ -21094,6 +21104,8 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
          An empty `[]` element is a row with no kind of its own yet: neutral,
          and built at the component's kind if it narrows (oa_note_empty). */
       if (is_empty_array_literal(nt, el[e], c->node_cap) && !OA_CLS_IS_NESTED(ec)) continue;
+      /* (a boxed row ends nothing: a foreign row after it is still the conflict) */
+      if (ec == -1 && oa_boxed_row(c, el[e])) continue;
       /* a foreign row is the conflict the seed check reports, whatever rows came before it */
       if (ec < 0 && !OA_CLS_IS_ROW(ec)) { if (ec == -2 && ek != NK_SplatNode) sl[S].cls = -2; sl[S].alive = 0; break; }
       sl[S].cls = oa_cls_join(sl[S].cls, ec);

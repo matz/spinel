@@ -2327,6 +2327,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	  $(SPINEL) test/$${t%%:*}.rb --warn-widen -c --no-line-map -o "$$tmp/iwk.c" 2> "$$tmp/iwk.err" >/dev/null || { echo "infer-test: FAIL (compile $${t%%:*})"; cat "$$tmp/iwk.err"; ok=0; }; \
 	  grep -q "the return of \`$${t##*:}\` widened to untyped" "$$tmp/iwk.err" || { echo "infer-test: FAIL (an IO#write_nonblock result with no guard that leaves, a second write, a reopened ==, ===, or is_a?, or a nilable receiver stays boxed; $${t%%:*})"; cat "$$tmp/iwk.err"; ok=0; }; \
 	done; \
+	$(SPINEL) test/array_alias_shl_user_class.rb --warn-widen -c --no-line-map -o "$$tmp/aasu.c" 2> "$$tmp/aasu.err" >/dev/null || { echo "infer-test: FAIL (compile array_alias_shl_user_class)"; cat "$$tmp/aasu.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/aasu.err" || ! grep -q 'sp_IntArray \* iv_ids;' "$$tmp/aasu.c"; then echo "infer-test: FAIL (--warn-widen: << through a local alias of an empty Array keeps Array[Integer] beside a user <<)"; cat "$$tmp/aasu.err"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_slice.rb -c --no-line-map -o "$$tmp/asl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_slice)"; ok=0; }; \
 	if grep -q 'sp_IntArray \* iv_a;' "$$tmp/asl.c" || ! grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asl.c"; then echo "infer-test: FAIL (an Array ivar that a splat or a non-Integer index copies from itself stays Array of untyped)"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_writers.rb -c --no-line-map -o "$$tmp/asw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_writers)"; ok=0; }; \

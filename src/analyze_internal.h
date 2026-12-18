@@ -1837,6 +1837,7 @@ int exc_um_reentered(int id);
 int an_exc_um_reentry(int id);
 /* Defined in codegen_fold.c; 1 if class `k` is `anc` or a descendant of it. */
 int is_descendant(Compiler *c, int k, int anc);
+int class_includes_module(Compiler *c, int cid, int mod);
 /* Defined in codegen_fold.c; distinct implementations of call `call`'s
    `name` across cid's subtree. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);

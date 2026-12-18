@@ -23,8 +23,8 @@
 #   the first write as mtime unless one is set.
 # * mem_level and strategy are accepted and ignored: memLevel 8 and the
 #   default strategy, which is what CRuby uses unless told otherwise.
-#   ZStream's #avail_in / #avail_out answer 0 and #data_type UNKNOWN: input
-#   is taken whole, nothing waits.
+# * Inflate's #data_type is 0 before the stream ends and 64 once it has;
+#   libz answers its bit buffer's state in between, and Spinel answers 0.
 # * GzipReader reads a whole member; a multi-member .gz stops after the first,
 #   as CRuby's does without #each_entry.
 module Zlib
@@ -47,8 +47,8 @@ module Zlib
   HUFFMAN_ONLY  = 2
   DEFAULT_STRATEGY = 0
 
-  # ZStream#data_type: what zlib guesses the input is. This deflate does not
-  # guess, so it answers UNKNOWN, one of the three zlib can answer.
+  # ZStream#data_type: what zlib guesses the input is, from the first block
+  # Deflate writes (UNKNOWN until then).
   BINARY  = 0
   ASCII   = 1
   TEXT    = 1
@@ -427,6 +427,8 @@ module Zlib
     # libz's strm->data_type: 0 before the stream, 64 (its last block
     # decoded) once it has ended. Between, libz answers its bit buffer's
     # state, which depends on how the input came in pieces; 0 stands for it.
+    # After #reset it is 0, as zlib 1.4's inflateReset sets it; older libz
+    # leaves the 64 of the stream before.
     def data_type
       ready
       @stage == :ended ? 64 : 0

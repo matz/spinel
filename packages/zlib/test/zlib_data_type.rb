@@ -1,7 +1,8 @@
 # data_type is libz's: Deflate's guess from the first block it writes
 # (TEXT, or BINARY when a control byte is in it; UNKNOWN until then and at
 # level 0), Inflate's 0 before the stream and 64 once it has ended. A
-# closed stream refuses it, as CRuby's does.
+# closed stream refuses it, as CRuby's does. Inflate's right after #reset is
+# not asked: zlib 1.4 answers 0 there, older libz the 64 from before.
 require "zlib"
 r = []
 d = Zlib::Deflate.new
@@ -44,6 +45,8 @@ t = "hello text " * 3000
   i.finish
   r << i.data_type
   i.reset
+  i << z
+  i.finish
   r << i.data_type
   p r
 end

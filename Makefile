@@ -4513,6 +4513,19 @@ line-map-check: $(SPINEL) $(LINE_MAP_RBS)
 	rm -rf "$${d:?}"; \
 	[ $$ok -eq 1 ]
 
+.PHONY: doctor-test
+gate-props: doctor-test
+doctor-test: $(SPINEL) bin/spinel-doctor
+	@set -e; \
+	d=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-doctor.XXXXXX"); trap 'rm -rf "$$d"' EXIT; \
+	tmp="$$d/doctor's files"; mkdir "$$tmp"; \
+	printf 'puts 42\n' > "$$tmp/a b.rb"; \
+	TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-doctor --only build,behavior "$$tmp/a b.rb" -- -I "$$tmp" > "$$d/report" || \
+	  { cat "$$d/report"; exit 1; }; \
+	grep -Fq '[ok]   build' "$$d/report"; \
+	if command -v ruby >/dev/null 2>&1; then grep -Fq '[ok]   behavior' "$$d/report"; fi; \
+	echo "doctor-test: pass"
+
 gate-props: bisect-test
 bisect-test: $(SPINEL) bin/spinel-bisect
 	@ok=1; B=test/fixtures/bisect; f=test/gc_root_elided_array_slot.rb; \

@@ -7085,13 +7085,13 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          is left to the store, so the typed arguments beside it are still
          evidence. Into any other receiver, or with an argument of any
          other kind, the call brings none. */
-      int conflict_list = nt_ref(nt, id, "block") >= 0 && an_hash_merge_source_list(nt, id);
+      int conflict = nt_ref(nt, id, "block") >= 0;
       int boxed = 0, other = 0;
       for (int ai = 0; ai < an && !other; ai++) {
         TyKind mai = infer_type(c, argv[ai]);
-        /* A splat, boxed source or #to_hash can supply any layout.
-           The next conflict reads the value the previous one stored. */
-        if (conflict_list && !ty_is_hash(mai)) mai = TY_POLY_POLY_HASH;
+        /* Conversion and splat expansion can supply any key/value layout,
+           including on a single source with a forwarded conflict Proc. */
+        if (conflict && !ty_is_hash(mai)) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }
@@ -27926,8 +27926,8 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
 
   /* hash.merge/merge!/update(other) { |k, v1, v2| } binds key + both values */
   if ((sp_streq(name, "merge") || sp_streq(name, "merge!") || sp_streq(name, "update")) &&
-      ty_is_hash(rt)) {
-    if (an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
+      (ty_is_hash(rt) || rt == TY_POLY)) {
+    if (rt == TY_POLY || an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
     Scope *ms = comp_scope_of(c, block);
     if (bp_widen(ms, p0, ty_hash_key(rt))) changed = 1;
     const char *mp1 = block_param_name(c, block, 1);

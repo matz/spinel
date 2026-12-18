@@ -8178,7 +8178,9 @@ static void emit_kwh_sym_fill(Compiler *c, int th, const PolyKw *kw, Scope *skip
     if (skip_kw && callee_param_is_declared_kwarg(c, skip_kw, kn)) continue;
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[e]);
     Buf eb; memset(&eb, 0, sizeof eb);
-    if (kw->kwty[e] == TY_POLY) buf_puts(&eb, tn);
+    if (kw->kwty[e] == TY_STRING && kw->kwhtmp && kw->kwhtmp[e])
+      buf_printf(&eb, "sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)", kw->kwhtmp[e]);
+    else if (kw->kwty[e] == TY_POLY) buf_puts(&eb, tn);
     else emit_boxed_text(c, kw->kwty[e], tn, &eb);
     buf_printf(out, any ? " sp_PolyPolyHash_set(_t%d, sp_box_sym((sp_sym)%d), %s);"
                         : " sp_SymPolyHash_set(_t%d, (sp_sym)%d, %s);", th,
@@ -12084,7 +12086,11 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
                value the other arms take. */
             Buf ksref; memset(&ksref, 0, sizeof ksref);
             NodeKind vk = nt_kind(nt, val);
-            int kwneeds = at == TY_STRING && (takes_handle >= 0 ? takes_handle : (takes_handle = poly_name_takes_handle(c, name)));
+            /* The builtin conflict arm also hands the original String to
+               Ruby, even if none of the user arms takes a handle. */
+            int kwneeds = at == TY_STRING &&
+                          ((nt_ref(nt, id, "block") >= 0 && (is_hash_merge_bang(name) || sp_streq(name, "merge"))) ||
+                           (takes_handle >= 0 ? takes_handle : (takes_handle = poly_name_takes_handle(c, name))));
             if (kwneeds && (nt_is_lvar_or_ivar_read_kind(vk)) &&
                 strbuf_slot_text(c, val, &ksref)) {
               kwhtmp[e] = ++g_tmp;

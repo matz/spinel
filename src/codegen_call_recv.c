@@ -7378,6 +7378,7 @@ int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, "({ ");
   int th = hold_operand(c, x->recv, rt, 0, ++g_tmp, 1, " ", b);
   int n = ++g_tmp, keys = emit_hash_key_list(c, argv, argc, n, b);
+  emit_ignored_key_block(c, x->id, b);
   int tr = ++g_tmp, ti = ++g_tmp;
   buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); sp_%sHash *_t%d = ", th, x->name, hn, tr);
   if (slice) {

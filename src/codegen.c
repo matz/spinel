@@ -19672,9 +19672,8 @@ void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b) {
 void emit_super_blockarg_effect(Compiler *c, int id, Buf *b) {
   int e = comp_super_blockarg_effect(c->nt, id);
   if (e < 0) return;
-  buf_puts(b, "(void)(");
-  emit_expr_for_effect(c, e, b);
-  buf_puts(b, "); ");
+  /* (the `&` conversion too: a value that is no block raises its TypeError, as it does at a call) */
+  emit_block_arg_operand(c, id, e, b);
 }
 /* Return -1 if all receivers lack <=>, 0 if all have it, or the
    temporary holding the runtime test for a mixed family. */

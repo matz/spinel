@@ -23887,6 +23887,7 @@ static int fwd_same_name_builtin(const FwdCtx *fx, int def, int call, const char
 }
 static int any_call_passes_keywords(const NodeTable *nt, const char *name);
 static int any_call_passes_block(const NodeTable *nt, const char *name);
+static int fwd_callers_pass_keywords(const NodeTable *nt, const char *name);
 /* a name whose builtin takes any arguments: a proc's call, a send */
 static int fwd_takes_anything_name(const char *name) {
   return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
@@ -25366,6 +25367,10 @@ static int any_call_passes_keywords(const NodeTable *nt, const char *name) {
   }
   return 0;
 }
+/* Does a call of forwarder `name` pass keywords: one by its name, or a `new` for an initialize? */
+static int fwd_callers_pass_keywords(const NodeTable *nt, const char *name) {
+  return any_call_passes_keywords(nt, name) || (sp_streq(name, "initialize") && any_call_passes_keywords(nt, "new"));
+}
 /* Does a def of `name` other than `self` still take `...`? */
 static int fwd_def_still_forwards(const NodeTable *nt, const char *name, int self) {
   for (int id = 0; id < nt->count; id++) {
@@ -25593,7 +25598,11 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
          form, which takes the block as the `&` this rewrite passes. */
       int dyn_new = is_new && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
                     nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode;
-      if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && fwd_any_def_yields(nt, cn)) {
+      /* (...unless a caller passes keywords: the __fwd_N model binds a slot per key, which it hands the target by
+         position or drops, where the target's own check has to see them, `def m(a) = yield a` raising for
+         `m(1, z: 3)` and a default for a key no caller passes kept) */
+      if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && !fwd_callers_pass_keywords(nt, dname) &&
+          fwd_any_def_yields(nt, cn)) {
         ok = 0; break;
       }
       if (sh < 0 || nt_ref(nt, id, "block") >= 0) { ok = 0; break; }

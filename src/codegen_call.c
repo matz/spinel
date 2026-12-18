@@ -19537,6 +19537,30 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
    private method. Emits the raise as an expression and answers 1 when the
    call is refused; the receiver still evaluates for its effects, and the
    never-taken comma value keeps the expression's static type. */
+/* Open a visibility raise and retain its receiver and argument list
+   across operand evaluation. The caller stages them with the message. */
+static int emit_vis_operands(Compiler *c, int id, int vrecv, Buf *args, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* emit_raise_operands keeps each prelude with its operand. Only
+     plain positional arguments have a known slot per operand. */
+  int vac = 0; const int *vav = call_args(nt, id, &vac);
+  int staged = !nt_argv_has(nt, vav, vac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  int tv = ++g_tmp, t0 = g_tmp + 1;
+  g_tmp += vac;
+  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = ", tv);
+  if (vrecv >= 0) emit_boxed(c, vrecv, b);
+  else emit_call_self_boxed(c, id, b);
+  buf_puts(b, "; ");
+  if (vrecv < 0 || repr_box_holds_heap(c, vrecv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  emit_raise_operands(c, id, staged, t0, b);
+  if (staged) {
+    buf_printf(args, "%d, (sp_RbVal[]){", vac);
+    for (int k = 0; k < vac; k++) buf_printf(args, "%s_t%d", k ? ", " : "", t0 + k);
+    buf_puts(args, vac ? "}" : "sp_box_nil()}");
+  }
+  return tv;
+}
+
 /* The class-method side of emit_vis_refusal: emit the NoMethodError for the
    class-method refusal decided by call_plan (CVR_CMETHOD). */
 static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, Buf *b) {
@@ -19545,13 +19569,15 @@ static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *
   const char *vrn = vr->cname ? vr->cname : class_ruby_name(c, cid);
   if (!vrn) vrn = c->classes[cid].name;
   int is_mod = vr->cname ? is_builtin_module_name(vr->cname) : comp_class_is_module(c, &c->classes[cid]);
-  /* Each operand's setup belongs with that operand, including a
-     keyword hash or &expression that runs before the visibility error. */
-  buf_puts(b, "({ ");
-  emit_raise_operands(c, id, 0, 0, b);
-  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); %s; })",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn,
-             default_value_from_compiler(c, repr_as_ty(c, id)));
+  Buf args = {0};
+  int tv = emit_vis_operands(c, id, vr->vrecv, &args, b);
+  buf_puts(b, args.len ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
+  buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), _t%d",
+             vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn, tv);
+  if (args.len) buf_printf(b, ", %s", args.p);
+  free(args.p);
+  buf_puts(b, "); }))");
+  emit_raise_placeholder(c, id, b);
   return 1;
 }
 
@@ -19586,26 +19612,9 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
   int boxed = vr->boxed, named = vr->named, any_class = vr->any_class;
   const char *vnm = vr->vnm, *cname = vr->cname;
   const char *kind = vis == SP_VIS_PRIVATE ? "private" : "protected";
-  const NodeTable *nt = c->nt;
-  /* The receiver, then the arguments in source order and the `&expr`
-     (emit_raise_operands), run ahead of the raise (each one's prelude in
-     front of it) as statements of its message argument, which stages the
-     receiver and the positional arguments on the exception (#receiver,
-     #args), as the missing method's raise does (emit_missing_raise). */
-  int vac = 0; const int *vav = call_args(nt, id, &vac);
-  int staged = !nt_argv_has(nt, vav, vac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
-  int tv = ++g_tmp, t0 = g_tmp + 1;
-  g_tmp += vac;
-  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = ", tv); emit_boxed(c, vrecv, b);
-  buf_puts(b, "; ");
-  if (repr_box_holds_heap(c, vrecv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
-  emit_raise_operands(c, id, staged, t0, b);
-  Buf args; memset(&args, 0, sizeof args);
-  if (staged) {
-    buf_printf(&args, "%d, (sp_RbVal[]){", vac);
-    for (int k = 0; k < vac; k++) buf_printf(&args, "%s_t%d", k ? ", " : "", t0 + k);
-    buf_puts(&args, vac ? "}" : "sp_box_nil()}");
-  }
+  Buf args = {0};
+  int tv = emit_vis_operands(c, id, vrecv, &args, b);
+  int staged = args.len != 0;
   const LocalVar *live_g = (!guard && c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE)
                              ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
   if (boxed) {

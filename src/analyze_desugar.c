@@ -8312,6 +8312,8 @@ static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
   int ra[2] = { ec, nt_new_frozen_str_like(nt, -1, msg) }, rargs = nt_new_node(nt, "ArgumentsNode"), raise = fwd_new_call(nt, -1, "raise", -1);
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
   nt_node_set_ref(nt, raise, "arguments", rargs);
+  nt_node_set_int(nt, raise, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, raise);
   return raise;
 }
 
@@ -8322,7 +8324,7 @@ int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected) {
   int argc;
   const int *args = nt_call_args(nt, id, &argc);
   if (argc <= max || nt_argv_has_splat(nt, args, argc)) return 0;
-  int base = nt->count, *pre = NULL, np = sd_hold_call_all(c, id, &pre);
+  int base = nt->count, *pre = NULL, np = sd_hold_discarded_call(c, id, &pre);
   if (np < 0) { free(pre); return 0; }
   pre[np++] = cvb_argument_error(c, argc, expected);
   int body = ast_stmts(nt, pre, np);

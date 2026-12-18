@@ -38961,24 +38961,32 @@ static int sd_quiet_operand(NodeTable *nt, int a) {
 /* ...and call id's receiver ahead of them, where the receiver or an operand runs code: for a step that comes after
    all of them and before the lookup, which the caller puts after the writes (the method_missing reason,
    desugar_method_missing_why). 0 where none runs code, with room in *prep for one statement; -1 for `...` */
-int sd_hold_call_all(Compiler *c, int id, int **prep) {
+static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver"), an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), n = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
-  int quiet = r < 0 || splat_leaf_node(nt, r);
+  int quiet = !discard && (r < 0 || splat_leaf_node(nt, r));
   for (int k = 0; k < n && quiet; k++) quiet = sd_quiet_operand(nt, av[k]);
   if (quiet && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) quiet = sd_quiet_operand(nt, blk);
   if (quiet) {
     *prep = sp_xmalloc(sizeof(int));
     return 0;
   }
-  int np = sd_hold_call_operands(c, id, prep, SD_HOLD_LEAF_BLOCK);
+  int np = sd_hold_call_operands(c, id, prep, discard ? SD_HOLD_TAIL : SD_HOLD_LEAF_BLOCK);
   if (np < 0 || r < 0 || nt_kind(nt, r) == NK_SelfNode) return np;
   int *pre = sp_xrealloc(*prep, sizeof(int) * (size_t)(np + 2)), one = 0;
   memmove(pre + 1, pre, sizeof(int) * (size_t)np);
   nt_node_set_ref(nt, id, "receiver", sd_hold(c, nt, comp_scope_of(c, id), id, "ugr", -1, r, pre, &one));
   *prep = pre;
   return np + 1;
+}
+int sd_hold_call_all(Compiler *c, int id, int **prep) {
+  return sd_hold_call_prefix(c, id, prep, 0);
+}
+/* When a rewrite removes the call, no later operand read can trigger a
+   constant lookup or convert the block. Evaluate both in the prefix. */
+int sd_hold_discarded_call(Compiler *c, int id, int **prep) {
+  return sd_hold_call_prefix(c, id, prep, 1);
 }
 static int kwb_const(NodeTable *nt, const char *name) {
   int k = ast_const_read(nt, name);

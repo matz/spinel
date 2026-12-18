@@ -12761,7 +12761,7 @@ static int proc_source_line(const NodeTable *nt, int create, int symbol) {
 typedef struct {
   int ie_mark, ie_cls, own_proc, rself, scls;
   int ie_rb, cap_self, ie_fb, cap_cls;
-  int self_is_value, self_boxed, rself_boxed, inherit_rself;
+  int self_is_value, self_boxed, rself_boxed, inherit_rself, bound_fallback;
   const char *self_cls, *self_sc;
   Buf rself_src;
 } ProcReceiver;
@@ -12787,7 +12787,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
   int scls = g_ie_class_id >= 0 ? g_ie_class_id : bs && !bs->is_cmethod ? bs->class_id : -1;
   /* A lambda made by a runtime-self invocation inherits its effective
      receiver on a plain call. Keep it boxed across the function boundary. */
-  int from_boxed = rself == 1 && sv_rself_on;
+  int maker = rself == 1 ? nt_ref(nt, proc_literal_node(nt, create), "ie_fallback") : -1;
+  int from_boxed = maker >= 0 || (rself == 1 && sv_rself_on);
   int ie_rb = !from_boxed && ie_cls < 0 && ie_mark < 0 && proc_takes_ie_boxed_self(c, create, body, scls);
   int cap_self = !from_boxed && !ie_rb && ie_cls < 0 && scls >= 0 &&
                  (proc_uses_self(c, create, body, scls) ||
@@ -12812,7 +12813,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
      another runtime-self body runs on), so it is taken there into the
      capture rather than spelled in the proc's own function. */
   Buf rself_src; memset(&rself_src, 0, sizeof rself_src);
-  if (rself == 1 && (from_boxed || own_proc || (!cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)))) {
+  if (maker >= 0) emit_boxed(c, maker, &rself_src);
+  else if (rself == 1 && (from_boxed || own_proc || (!cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)))) {
     int sv_on = g_ie_rself_on; g_ie_rself_on = 0;
     if (sv_rself_on) buf_puts(&rself_src, "_sp_rself");
     /* (a split call's block: the self of the call, which the body's own
@@ -12842,7 +12844,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     .ie_mark = ie_mark, .ie_cls = ie_cls, .own_proc = own_proc, .rself = rself, .scls = scls,
     .ie_rb = ie_rb, .cap_self = cap_self, .ie_fb = ie_fb, .cap_cls = cap_cls,
     .self_is_value = self_is_value, .self_boxed = self_boxed, .rself_boxed = rself_boxed,
-    .inherit_rself = from_boxed, .self_cls = self_cls, .self_sc = self_sc, .rself_src = rself_src,
+    .bound_fallback = maker >= 0, .inherit_rself = maker < 0 && from_boxed,
+    .self_cls = self_cls, .self_sc = self_sc, .rself_src = rself_src,
   };
 }
 
@@ -12876,21 +12879,24 @@ static void emit_proc_ie_self(Compiler *c, const ProcReceiver *receiver, const c
                "    if (!self) sp_raise_cls(\"NotImplementedError\", \"proc bound to instance_eval called without it\");\n",
                c->classes[ie_cls].c_name, c->classes[ie_cls].c_name);
   else if (receiver->ie_mark >= 0) buf_puts(pb, "    _sp_ie_self = NULL;\n");  /* the caller set it; no later call may read it */
-  /* a literal an instance_eval runs has that self: a runtime self of the
-     body this literal sits in is not its own. Nor is it a body's whose
-     self use is all in nested blocks: its function declares no _sp_rself,
-     so a nested block inlined into it reads the self it captured */
+  /* An inlined iterator reads the same receiver as its invocation. */
   if (receiver->rself != 1) { g_ie_rself_on = 0; return; }
   Buf rb = {0};
   g_ie_rself_on = 0;
   if (receiver->rself_boxed) buf_printf(&rb, "((_proc_cap_%s *)_cap)->__rself_dflt", pid);
   else if (receiver->ie_rb) buf_puts(&rb, "self");
   else emit_boxed(c, (int)nt_int(c->nt, body, "ie_rself_at", 0) - 1, &rb);
-  /* Boxing the fallback may allocate. Skip it on a bound invocation
-     and keep the effective receiver live until the body returns. */
-  buf_puts(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound();\n");
-  buf_printf(pb, "    sp_RbVal _sp_rself = _sp_rself_bound ? sp_ie_rself(sp_box_nil()) : %s;\n",
-             rb.p ? rb.p : "sp_box_nil()");
+  if (receiver->bound_fallback || receiver->ie_rb) {
+    /* A builtin instance_exec bound this receiver at creation. Bare
+       calls on an ordinary invocation must use that binding too. */
+    buf_puts(pb, "    sp_bool _sp_rself_bound = TRUE; (void)_sp_rself_bound;\n");
+    buf_printf(pb, "    sp_RbVal _sp_rself = sp_ie_rself(%s);\n", rb.p);
+  } else {
+    /* Boxing the fallback may allocate. Skip it on a bound invocation. */
+    buf_puts(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound();\n");
+    buf_printf(pb, "    sp_RbVal _sp_rself = _sp_rself_bound ? sp_ie_rself(sp_box_nil()) : %s;\n",
+               rb.p ? rb.p : "sp_box_nil()");
+  }
   /* Only this invocation can supply a new receiver. A plain call uses
      the captured one, including its lookup mode for rewritten bare calls. */
   if (receiver->inherit_rself)
@@ -12964,8 +12970,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   NodeKind ck = nt_kind(nt, create);
   int is_lambda_node = ck == NK_LambdaNode;
   int is_block_node = ck == NK_BlockNode;
-  if (!is_lambda_node && !is_block_node && nt_ref(nt, create, "block") < 0) { unsupported(c, create, "proc literal without a block"); return; }
-  nd_stamp(proc_literal_node(nt, create), ND_BLOCK_PROC);
+  int literal = proc_literal_node(nt, create);
+  if (literal < 0) { unsupported(c, create, "proc literal without a block"); return; }
+  nd_stamp(literal, ND_BLOCK_PROC);
 
   Scope *bs = comp_scope_of(c, create);  /* enclosing scope: holds params + locals */
   int body = proc_body_node(c, create);
@@ -13305,9 +13312,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* (a Symbol's: its name, which #inspect prints as `(&:name)`) */
   const char *stp_name = NULL;
   if (symbol) {
-    int sblk = (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block");
     stp_name = nt_str(nt, create, "stp_name");
-    if (!stp_name && sblk >= 0) stp_name = nt_str(nt, sblk, "stp_name");
+    if (!stp_name) stp_name = nt_str(nt, literal, "stp_name");
   }
   if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
   /* (a split call's block that reads no self: bound to any receiver, -3) */
@@ -13316,7 +13322,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
      once the proc holds a root, so a value self's box is not swept by the
      proc's own allocation */
-  int bself = nt_ref(nt, (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), "binding_self");
+  int bself = nt_ref(nt, literal, "binding_self");
   int tbs = bself >= 0 ? ++g_tmp : 0;
   if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
   /* a generator helper's trampoline (synth_to_enum_generators tags it): when
@@ -13363,7 +13369,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (bself >= 0) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
     /* Binding#receiver observes the same receiver as a normal invocation. */
-    if (sv_rself_on) buf_puts(b, "_sp_rself");
+    if (receiver.bound_fallback) buf_printf(b, "_capv_%s->__rself_dflt", pid);
+    else if (sv_rself_on) buf_puts(b, "_sp_rself");
     else if (receiver.ie_rb) buf_puts(b, sv_self);
     else {
       Buf st; memset(&st, 0, sizeof st);
@@ -17843,6 +17850,23 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
       else {
         char drn[512], darg[512];
         obj_default_name(c, i, "p", drn, sizeof drn, darg, sizeof darg);
+        /* one whose instances keep ivars in the object's table (an instance_exec literal's rewritten write):
+           the table's names follow the address, and an ivar that points back at the object shows `...` */
+        if (c->classes[i].computed_ivar_set)
+          buf_printf(b,
+            "    case %d: {\n"
+            "      if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, p, NULL))\n"
+            "        return sp_box_str_new(sp_sprintf(\"#<%s:0x%%016llx ...>\", %s(unsigned long long)(uintptr_t)p));\n"
+            "      int _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, p, NULL);\n"
+            "      sp_String *_s = sp_String_new(sp_sprintf(\"#<%s:0x%%016llx\", %s(unsigned long long)(uintptr_t)p));\n"
+            "      SP_GC_ROOT(_s);\n"
+            "      sp_bivar_inspect_into(_s, (const void *)p, 0, 0);\n"
+            "      sp_String_append(_s, \">\");\n"
+            "      sp_poly_recur_pop(_rcm);\n"
+            "      return sp_box_str_new(_s->data);\n"
+            "    }\n",
+            i, drn, darg, drn, darg);
+        else
         buf_printf(b, "    case %d: return sp_box_str_new(sp_sprintf(\"#<%s:0x%%016llx>\", %s(unsigned long long)(uintptr_t)p));\n",
                    i, drn, darg);
       }
@@ -19711,6 +19735,50 @@ static void emit_super_comparable(Compiler *c, int id, Scope *s, BsuperArm arm, 
   free(rb.p);
 }
 
+/* A name Object, Kernel or BasicObject answers for any object that no program ancestor above a reopened builtin's
+   method defines (the arms of emit_super_object_builtin and the Kernel rows answer the rest before this) */
+static int super_name_in_object(const char *n) {
+  static const char *const names[] = {
+    "hash", "dup", "clone", "class", "===", "!=", "=~", "!~", "<=>", "inspect", "to_s", "display", "then", "yield_self",
+    "tap", "object_id", "extend", "singleton_class", "enum_for", "to_enum", "instance_variables", "instance_variable_get",
+    "instance_variable_set", "instance_variable_defined?", "method", "methods", "send", "public_send", "__send__", "is_a?",
+    "kind_of?", "instance_of?", "freeze", "!", "==", "equal?", "eql?", "nil?", "frozen?", "itself", "respond_to?",
+    "instance_eval", "instance_exec", "__id__", "singleton_methods", "public_method", "define_singleton_method",
+  };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
+/* Is the self of method scope s a value of a class held by value (an Integer, Float, Symbol, nil, a boolean or a Range)? */
+static int super_self_by_value(Compiler *c, Scope *s) {
+  if (s->is_cmethod) return 0;
+  int sk = (int)repr_self_kind_for(c, s->class_id, (int)(s - c->scopes));
+  return sk == SA_SELF_INT || sk == SA_SELF_FLOAT || sk == SA_SELF_SYM || sk == SA_SELF_NIL || sk == SA_SELF_BOOL ||
+         sk == SA_SELF_RANGE;
+}
+/* A super the compiler cannot answer: refused at compile time, or under --defer-refusals the warning of the call and the
+   NotImplementedError it raises when it is reached, after its explicit arguments and its block argument have run in
+   order, as CRuby evaluates them before the lookup (emit_unrouted_gap) */
+static void emit_super_unsupported(Compiler *c, int id, const char *what, const char *why, Buf *b) {
+  char msg[400];
+  if (why) snprintf(msg, sizeof msg, "%s is not supported: %s", what, why);
+  else snprintf(msg, sizeof msg, "%s is not supported", what);
+  if (!defer_refusals_at(c, id)) unsupported_feature(c, id, msg);
+  /* (a probe's text is dropped, and the emission that is kept reports it) */
+  if (!g_unsup_probe) unsupported_feature_in_place(c, id, msg);
+  const NodeTable *nt = c->nt;
+  int an = 0;
+  const int *av = nt_kind(nt, id) == NK_SuperNode ? call_args(nt, id, &an) : NULL;
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  buf_puts(b, "(sp_raise_unrouted(\"NotImplementedError\", ({ ");
+  for (int k = 0; k < an; k++)
+    if (!order_operand_inert(c, id, av[k], 0)) emit_missing_operand(c, av[k], 0, b);
+  /* (a `&b` that hands on the method's own block runs nothing, and an inlined copy binds no C variable for it) */
+  if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, id, fe, b);
+  buf_puts(b, "\"");
+  { int ln; const char *file = unsup_pos(c, id, &ln); char at[600]; snprintf(at, sizeof at, "%s:%d: %s", file, ln, msg); emit_c_escaped(b, at); }
+  buf_printf(b, "\"; })), %s)", raise_tail_value_node(c, id));
+}
 /* emit_super's arms BSUP_SAME, BSUP_FALSE, BSUP_FROZEN, BSUP_SELF and BSUP_KERNEL_ROW (comp_super_object_builtin). */
 static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *uname, BsuperArm barm, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);
@@ -19722,6 +19790,29 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
   Buf sb; memset(&sb, 0, sizeof sb);
   int boxed_self = repr_self_boxed(c, (int)(s - c->scopes));
   if (boxed_self) emit_reopen_self_boxed(c, s, &sb);
+  /* (a by-value self answers the identity test by its boxed value; a Range has no identity and is refused, and a reopened
+     method that answers other than a boolean is read as one by its call site) */
+  if (barm == BSUP_SAME && !boxed_self && super_self_by_value(c, s) &&
+      repr_self_kind_for(c, s->class_id, (int)(s - c->scopes)) == SA_SELF_RANGE) {
+    emit_super_unsupported(c, id, "super in a reopened Range method that answers by identity (==, eql?, equal?)", "a Range value has no identity here", b);
+    free(sb.p);
+    return 1;
+  }
+  /* (a Float or an Integer has Numeric and Comparable above it: its super of == reaches Comparable#==, which
+     compares by <=> (0.0 == -0.0, 1.0 == 1), its eql? Numeric#eql?, and a Float's equal? tells a heap Float apart) */
+  if (barm == BSUP_SAME && !boxed_self && super_self_by_value(c, s)) {
+    int vk = (int)repr_self_kind_for(c, s->class_id, (int)(s - c->scopes));
+    if (vk == SA_SELF_FLOAT || vk == SA_SELF_INT) {
+      emit_super_unsupported(c, id, "super in a reopened Float or Integer ==, eql? or equal?", "it reaches Comparable#== or Numeric#eql?, which compare by value", b);
+      free(sb.p);
+      return 1;
+    }
+  }
+  if (barm == BSUP_SAME && !boxed_self && super_self_by_value(c, s) && s->ret != TY_BOOL) {
+    emit_super_unsupported(c, id, "super in a reopened ==, eql? or equal? of a class held by value whose method answers other than a boolean,", NULL, b);
+    free(sb.p);
+    return 1;
+  }
   if (barm == BSUP_SAME) {
     Buf kb; memset(&kb, 0, sizeof kb);
     if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_boxed_fwd_param(c, s, 0, &kb);
@@ -19732,9 +19823,14 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     int tk = ++g_tmp;
     buf_printf(&vb, "({ sp_RbVal _a%d = %s; SP_GC_ROOT_RBVAL(_a%d); ", tk, kb.p ? kb.p : "sp_box_nil()", tk);
     emit_super_blockarg_effect(c, id, &vb);
-    if (boxed_self) buf_printf(&vb, "sp_RbVal _s%d = %s; ", tk, sb.p);
+    int vself = !boxed_self && super_self_by_value(c, s);
+    if (vself) emit_reopen_self_boxed(c, s, &sb);
+    if (boxed_self || vself) buf_printf(&vb, "sp_RbVal _s%d = %s; ", tk, sb.p);
     else buf_printf(&vb, "sp_RbVal _s%d = sp_box_nullable_obj_dyn((void *)%s, 0); ", tk, g_self);
-    buf_printf(&vb, "(sp_bool)(_a%d.tag == _s%d.tag && _a%d.v.p == _s%d.v.p); })", tk, tk, tk, tk);
+    /* (a by-value self is compared by its kind's value: a Float's whole
+       double, which v.p covers only half of where a pointer is 32 bits) */
+    if (vself) buf_printf(&vb, "sp_poly_equal(_a%d, _s%d); })", tk, tk);
+    else buf_printf(&vb, "(sp_bool)(_a%d.tag == _s%d.tag && _a%d.v.p == _s%d.v.p); })", tk, tk, tk, tk);
     free(kb.p);
   }
   else if (barm == BSUP_KERNEL_ROW) {
@@ -19774,7 +19870,14 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     emit_super_blockarg_effect(c, id, &vb);
     if (barm == BSUP_FALSE) buf_puts(&vb, "((sp_bool)0); })");
     else if (barm == BSUP_FROZEN) {
-      if (boxed_self) buf_printf(&vb, "((sp_bool)sp_poly_frozen(%s)); })", sb.p);
+      if (!boxed_self && super_self_by_value(c, s))
+      {
+        /* (a scalar is frozen; a Range is unless it is a dup, `(1..2).dup`) */
+        if (repr_self_kind_for(c, s->class_id, (int)(s - c->scopes)) == SA_SELF_RANGE)
+          buf_printf(&vb, "((sp_bool)!(%s).unfrozen); })", g_self);
+        else buf_puts(&vb, "((sp_bool)1); })");
+      }
+      else if (boxed_self) buf_printf(&vb, "((sp_bool)sp_poly_frozen(%s)); })", sb.p);
       else buf_printf(&vb, "((sp_bool)sp_gc_is_frozen(%s)); })", g_self);
     }
     else if (boxed_self) {
@@ -20839,6 +20942,10 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     if (barm == BSUP_RESPOND_TO) { emit_super_respond_to(c, id, s, b); return; }
     if (barm == BSUP_FREEZE) { emit_super_freeze(c, id, s, b); return; }
     if (barm == BSUP_IS_A || barm == BSUP_INSTANCE_OF) {
+      if (!repr_self_boxed(c, (int)(s - c->scopes)) && super_self_by_value(c, s)) {
+        emit_super_unsupported(c, id, "super in a reopened is_a? or instance_of? of a class held by value, whose class is not read here,", NULL, b);
+        return;
+      }
       emit_super_class_predicate(c, id, s, barm, b);
       return;
     }
@@ -20861,6 +20968,16 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
        time -- the call may sit in a branch that never runs. */
     const char *scn = class_ruby_name(c, s->class_id);
     if (!scn) scn = c->classes[s->class_id].name;
+    /* (a reopened builtin's method has nothing above it but Object's and Kernel's: where one of those answers the
+       name, CRuby's super reaches it and this raise would not; Numeric has no instance of its own, and its method
+       runs only for a Numeric whose class lacks the name, so it keeps the raise) */
+    if (class_is_builtin_reopen(c, s->class_id) && !comp_class_is_module(c, &c->classes[s->class_id]) && super_name_in_object(uname) &&
+        strcmp(scn, "Numeric") != 0) {
+      char what[300];
+      snprintf(what, sizeof what, "super in a reopened %s method %s, which reaches Object's or Kernel's method of the name,", scn, uname);
+      emit_super_unsupported(c, id, what, NULL, b);
+      return;
+    }
     /* The raise never returns, so the trailing value only has to type-check
        in the slot. An UNRESOLVED super -- a module never included, so nothing
        says what it answers -- has no concrete type, and default_value's "0"
@@ -26999,8 +27116,10 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
 }
 
 /* Does the text call sp_poly_is_a? Its definition and its prototype are
-   not calls. */
+   not calls. A boxed pattern's === (sp_poly_case_eq and its forms) asks it
+   through the runtime's hook, for a class value too. */
 static int calls_poly_is_a(const char *t) {
+  if (t && strstr(t, "sp_poly_case_eq")) return 1;
   for (const char *q = t ? strstr(t, "sp_poly_is_a(") : NULL; q; q = strstr(q + 1, "sp_poly_is_a(")) {
     if (q > t && (q[-1] == '_' || isalnum((unsigned char)q[-1]))) continue;
     if (q - t >= 4 && !strncmp(q - 4, "int ", 4)) continue;

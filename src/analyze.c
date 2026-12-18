@@ -3695,13 +3695,13 @@ int desugar_const_set_write_left(Compiler *c, LowerCtx *lc, int id) {
   if (!n || n[0] < 'A' || n[0] > 'Z' || !is_c_ident(n) || vk == NK_SplatNode || vk == NK_KeywordHashNode) return 0;
   int rv = nt_ref(nt, id, "receiver");
   if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
-    /* self is the class where the body runs, not in a method, block or
-       `class << x` body in it, nor in its header */
+    /* self is the class where the body runs (in a `class << x` body, the
+       singleton class), not in a method or block in it, nor in its header */
     const int *par = lower_parents(c, lc);
     for (int p = id, q = par[id]; q >= 0; p = q, q = par[q]) {
       NodeKind k = nt_kind(nt, q);
-      if (nt_is_class_or_mod_kind(k)) return p == nt_ref(nt, q, "body");
-      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 0;
+      if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return p == nt_ref(nt, q, "body");
+      if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return 0;
     }
     return 0;
   }
@@ -9831,9 +9831,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
        the C did not compile, for any name. A Range of Strings or of Floats
        is one too (sp_StrRange, sp_FloatRange): a String Range's Method
        read the pointer as the struct and crashed, a Float Range's did not
-       compile. */
+       compile. So does a Complex or a Rational. */
     /* (nil is no pointer the self slot carries either: its box rides in the array) */
-    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE || rt == TY_NIL || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
+    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
+                    rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_NIL || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
                     (rt == TY_EXCEPTION && is_gated_exception_accessor(sym));   /* (a class-gated accessor its class may lack) */
     /* A boxed local that may hold an instance of a class whose sym has
        versions (bam_versions_of), its Method only called or asked about
@@ -11240,14 +11241,18 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
-/* The generated public_send needs a Symbol on every iteration, but an
-   Array reduction converts its operator once, even on an empty Array.
+/* The generated public_send needs a Symbol on every iteration, but a
+   reduction converts its operator once, even if each yields nothing.
    Stage the conversion after the receiver and any initial value. */
 static int rrs_hold_operator(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   TyKind rt = infer_type(c, recv);
-  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) return 0;
+  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) {
+    if (!ty_is_object(rt)) return 0;
+    int ci = ty_object_class(rt);
+    if (an_enum_reaches(c, ci) != 1 || cplan_enum_may_undef(c, ci, nt_str(nt, id, "name"), 1)) return 0;
+  }
   /* A module's method can be copied between the two passes. Read
      public_send's operator from this copy of the generated block. */
   int body = nt_ref(nt, nt_ref(nt, id, "block"), "body"), n = 0;
@@ -11963,7 +11968,8 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
     if (nt_ref(nt, ba, "expression") == id) return 0;   /* (`&expr.to_proc`: the block argument's) */
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
-  if (!psb_may_be_symbol(c, ex)) return 0;
+  int may_sym = psb_may_be_symbol(c, ex);
+  if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
   char vn[48];
@@ -11981,6 +11987,13 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   if (w < 0 || lam < 0) return 0;
   nt_node_set_str(nt, w, "name", vn);
   nt_node_set_ref(nt, w, "value", ex);
+  /* (a Symbol it holds is one of the program's literals, where no Symbol made
+     at run time reaches it: the lambda's send takes the literals' names as its
+     arms, as a send by a local holding a literal does, an_send_name_is_computed,
+     not every method of every class, which reached methods the program never
+     names, `SSLContext#alpn_select_cb=` from json's `as_json` beside a `def []`
+     answering a Symbol) */
+  if (may_sym == 2) nt_node_set_int(nt, w, "svq_literal_names", 1);
   nt_node_set_str(nt, lam, "name", "to_proc");
   nt_node_set_ref(nt, lam, "receiver", rds[0]);
   if (line) nt_node_set_int(nt, lam, "node_line", line);
@@ -17357,8 +17370,14 @@ static int desugar_to_enum(Compiler *c) {
        blockless form, which its own arms answer an Enumerator for, unless
        the program defines the method itself. Left alone, `h[:k].to_enum`
        typed nothing and its `.each { }` raised NoMethodError. */
-    if (rt == TY_POLY && !an_user_defines_or_reads(c, m) &&
-        !program_makes_method(nt, n0, nt_str(nt, id, "name"))) is_builtin = 1;
+    /* (a class of the program with its own enum_for that nothing constructs, nor any class under it, answers no
+       boxed value: an_live_user_defines_or_reads) */
+    if (rt == TY_POLY && !an_user_defines_or_reads(c, m)) {
+      const char *tn = nt_str(nt, id, "name");
+      int made = program_makes_method(nt, n0, tn);
+      if (made && an_user_defines_or_reads(c, tn) && !an_live_user_defines_or_reads(c, tn)) made = 0;
+      if (!made) is_builtin = 1;
+    }
     /* map and the selecting calls, on the receivers whose blockless form
        returns an Enumerator for them (poly_blockless_enum_name) */
     int blockless_enum = extra == 0 && poly_blockless_enum_name(m) &&
@@ -17741,8 +17760,18 @@ static void oa_elem_call_evidence(Compiler *c, OAS *sl, int S, int node, const i
    class the slot narrowed to last round: that class is the evidence, as a
    local written from the read already gives it (`nb = nodes[j]` keeps the
    type of last round), noted to hold only if the slot narrows to it again */
+/* A row literal whose every element is boxed: it tells no kind */
+static int oa_boxed_row(Compiler *c, int node) {
+  if (g_promote_mode || node < 0 || nt_kind(c->nt, node) != NK_ArrayNode || infer_type(c, node) != TY_POLY_ARRAY) return 0;
+  int en = 0; const int *els = nt_arr(c->nt, node, "elements", &en);
+  int boxed = en > 0;
+  for (int k = 0; k < en && boxed; k++) boxed = nt_kind(c->nt, els[k]) != NK_SplatNode && infer_type(c, els[k]) == TY_POLY;
+  return boxed;
+}
 static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
   oa_note_empty(c, S, node);
+  /* (not a row of another kind against a seed: the slot stays the boxed array) */
+  if (oa_boxed_row(c, node)) { sl[S].alive = 0; return -1; }
   int ec, boxed = 0;
   if (node >= 0 && infer_type(c, node) == TY_POLY) {
     sl[S].poly_elem = 1; boxed = 1;
@@ -17965,6 +17994,20 @@ static int oa_is_walk_disc(Compiler *c, OaCtx *ctx, int id) {
   ctx->flags[id] = (unsigned char)((ctx->flags[id] & ~OA_WD_MASK) | OA_WD_NO);
   return 0;
 }
+static int oa_instance_slot(Compiler *c, OaCtx *ctx, int id);
+/* Is `w` a write of an ivar the pass tracks, which step 5 classifies the value of, whose own value is dropped? */
+static int oa_ivar_write_tracked(Compiler *c, const OaCtx *ctx, int w) {
+  if (!ctx->ivnames.n || nt_kind(c->nt, w) != NK_InstanceVariableWriteNode || (ctx->dead && ctx->dead[w]) || !ctx->par ||
+      w >= ctx->nc)
+    return 0;
+  /* (the write's own value goes nowhere the pass models unless the write is a statement with a statement after
+     it: an argument, a return or block value, an element or the right side of another write is a use) */
+  int p = ctx->par[w], bn = 0;
+  if (p < 0 || p >= ctx->nc || nt_kind(c->nt, p) != NK_StatementsNode) return 0;
+  const int *bl = nt_arr(c->nt, p, "body", &bn);
+  if (bn < 2 || bl[bn - 1] == w) return 0;
+  return oa_instance_slot(c, (OaCtx *)ctx, w) >= 0;
+}
 static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
   if (id < 0 || id >= ctx->nc) return 0;
   if (ctx->flags[id] & OA_VOK_FORBID) return 0;
@@ -17982,7 +18025,12 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
         if (lv && oa_find(ctx->sl, ctx->n, sidx, lv) >= 0) return 1;
       }
     }
+    if (pk == NK_InstanceVariableWriteNode && nt_ref(nt, p, "value") == id && oa_ivar_write_tracked(c, ctx, p)) return 1;
     return 0;
+  }
+  if (ctx->ivnames.n) {
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w)
+      if (nt_ref(nt, w, "value") == id && oa_ivar_write_tracked(c, ctx, w)) return 1;
   }
   if (ctx->has_lv_slot) {
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
@@ -21057,6 +21105,8 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
          An empty `[]` element is a row with no kind of its own yet: neutral,
          and built at the component's kind if it narrows (oa_note_empty). */
       if (is_empty_array_literal(nt, el[e], c->node_cap) && !OA_CLS_IS_NESTED(ec)) continue;
+      /* (a boxed row ends nothing: a foreign row after it is still the conflict) */
+      if (ec == -1 && oa_boxed_row(c, el[e])) continue;
       /* a foreign row is the conflict the seed check reports, whatever rows came before it */
       if (ec < 0 && !OA_CLS_IS_ROW(ec)) { if (ec == -2 && ek != NK_SplatNode) sl[S].cls = -2; sl[S].alive = 0; break; }
       sl[S].cls = oa_cls_join(sl[S].cls, ec);
@@ -30857,6 +30907,7 @@ static int self_mutator_call(const char *nm) {
    such a write can still leave is not lost: the runtime sets the array's
    may_nil where it fills one (sp_IntArray_set_slow), and the whole-array
    reads ask that flag, so this mark only types the elements read out. */
+static int index_gap_past_len(Compiler *c, int recv, long long k, int depth);
 static int index_write_gaps(Compiler *c, int call, int ix) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call, "receiver");
@@ -30876,18 +30927,64 @@ static int index_write_gaps(Compiler *c, int call, int ix) {
     const char *a = nt_str(nt, lr, "name"), *b = nt_str(nt, recv, "name");
     return a && b && sp_streq(a, b);
   }
-  if (nt_kind(nt, ix) != NK_IntegerNode || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  if (nt_kind(nt, ix) != NK_IntegerNode) return 0;
   long long k = nt_int(nt, ix, "value", 0);
+  return k >= 1 && index_gap_past_len(c, recv, k, 0);
+}
+/* Can the array `recv` names be shorter than k+1 elements, by its sources?
+   A local's array literals (the shortest one), another name it was
+   assigned or bound from, and the array a reader's instance variable holds
+   (`Box.new(b).v[2] = v`), followed while they are names of an array;
+   any other value is taken as long enough. */
+static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || depth > 6) return 0;
+  recv = nt_paren_single(nt, recv);
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_ArrayNode) { int en = 0; nt_arr(nt, recv, "elements", &en); return k > en; }
+  if (rk == NK_InstanceVariableReadNode) {
+    const char *iv = nt_str(nt, recv, "name");
+    int nw = 0; const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    for (int i = 0; i < nw && iv; i++) {
+      const char *wn = nt_str(nt, ws[i], "name");
+      if (wn && sp_streq(wn, iv) && index_gap_past_len(c, nt_ref(nt, ws[i], "value"), k, depth + 1)) return 1;
+    }
+    return 0;
+  }
+  if (rk == NK_CallNode) {
+    /* (a reader: `def v = @v`) */
+    int rr = nt_ref(nt, recv, "receiver");
+    if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
+    int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);
+    int b = mi >= 0 && mi < c->nscopes ? scope_body_last(c, mi) : -1;
+    return b >= 0 && nt_kind(nt, b) == NK_InstanceVariableReadNode && index_gap_past_len(c, b, k, depth + 1);
+  }
+  if (rk != NK_LocalVariableReadNode) return 0;
   Scope *sc = comp_scope_of(c, recv);
   const char *nm = nt_str(nt, recv, "name");
   if (k < 1 || !sc || !nm) return 0;
   for (int id = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); id >= 0; id = comp_lvw_next_valued(c, id, (int)(sc - c->scopes), nm)) {
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
     int wv = nt_ref(nt, id, "value");
-    if (wv < 0 || nt_kind(nt, wv) != NK_ArrayNode) continue;
-    int en = 0; nt_arr(nt, wv, "elements", &en);
-    if (k > en) return 1;
+    if (wv < 0) continue;
+    NodeKind wk = nt_kind(nt, nt_paren_single(nt, wv));
+    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode) &&
+        index_gap_past_len(c, wv, k, depth + 1)) return 1;
   }
+  /* (a positional parameter: the arguments its calls pass, an initialize's
+     those of new) */
+  LocalVar *lv = scope_local(sc, nm);
+  int pi = -1;
+  if (lv && lv->is_param && sc->name && sc->def_node >= 0)
+    for (int q = 0; q < sc->nparams; q++)
+      if (sc->pnames[q] && sp_streq(sc->pnames[q], nm)) { pi = q; break; }
+  if (pi < 0 || (sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return 0;
+  const char *cnames[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
+  for (int ci = 0; ci < 2 && cnames[ci]; ci++)
+    for (int id = an_calls_named_first(c, cnames[ci]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (pi < an && !nt_is_nonpos_arg_kind(nt_kind(nt, av[pi])) && index_gap_past_len(c, av[pi], k, depth + 1)) return 1;
+    }
   return 0;
 }
 
@@ -31052,6 +31149,20 @@ static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth)
 }
 static int nullable_elem_mutation(Compiler *c, int call) {
   return nullable_elem_mutation_w(c, NULL, call, 0);
+}
+/* ...one that is shown to leave a nil: a nil-able value stored, or a write
+   index_write_gaps shows lands past the end (array_mutation_stores, not
+   strict), where a write the in-range proof only fails to cover is not */
+static int nullable_elem_gap_shown(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  int from, to, elems;
+  int g = array_mutation_stores(c, call, 0, &from, &to, &elems);
+  if (g) return g > 0;
+  int ca = nt_ref(nt, call, "arguments"); int an = 0;
+  const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
+  for (int k = from; k < to; k++)
+    if (elems ? nullable_int_elem_expr_at(c, av[k], 1) : nullable_int_value(c, av[k])) return 1;
+  return 0;
 }
 
 /* The array a mutation lands in, past the calls chained before it that
@@ -31386,6 +31497,16 @@ static int mark_slot_fn(Compiler *c, int *bits, int node, int tail, void *ud) {
   return 1;
 }
 static int mark_elem_slot(Compiler *c, int v, int bits) { return elem_slots_d(c, v, 0, 0, mark_slot_fn, &bits); }
+/* What a name a nil was stored through hands the array it is another name
+   of (a local assigned from it, a parameter bound to it, an ivar a reader
+   hands out): the nil can be in that array (NIE_STORED | NIE_REACH). When
+   the store shown leaves one (NIE_GAP: `c = b; c[2] = 1`), that array's own
+   reads are typed for it too (NIE_MARKED), as the store through its own name
+   types them; a write the in-range proof only fails to cover does not type
+   them, which the proved loop read answers (NIE_REACH). */
+static int nie_alias_bits(int name_bits) {
+  return NIE_STORED | NIE_REACH | ((name_bits & NIE_GAP) ? NIE_MARKED | NIE_GAP : 0);
+}
 
 /* Can a nil be in the array `v` denotes at run time, through any name of it
    (NIE_REACH, or the typing mark itself)? */
@@ -35252,7 +35373,7 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
        the method stores into it (`def add(x, k) = x << h[k]`) is in the
        argument's array too */
     if ((ty_is_num_array(p->type)) && (p->nullable_int_elem & NIE_STORED))
-      changed |= mark_elem_slot(c, a, NIE_STORED | NIE_REACH);
+      changed |= mark_elem_slot(c, a, nie_alias_bits(p->nullable_int_elem));
     /* a mixed parameter boxes the argument's array (mark_boxed_arrays) */
     if (p->type == TY_POLY && nie_boxed_store) changed |= mark_boxed_value(c, a);
     if ((!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
@@ -36504,7 +36625,7 @@ static int mark_block_param_arrays(Compiler *c) {
       const char *pnm = src >= 0 ? block_param_name(c, blk, pk) : NULL;
       LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
       if (!plv || (!ty_is_num_array(plv->type))) continue;
-      if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, src, NIE_STORED | NIE_REACH);
+      if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, src, nie_alias_bits(plv->nullable_int_elem));
       if (!(plv->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, src)) { plv->nullable_int_elem |= NIE_REACH; changed = 1; }
     }
   }
@@ -36549,7 +36670,7 @@ static int mark_block_param_arrays(Compiler *c) {
           /* a mixed parameter boxes the argument's array (mark_boxed_arrays) */
           if (plv->type == TY_POLY && nie_boxed_store) changed |= mark_boxed_value(c, av);
           if (!typed) continue;
-          if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, av, NIE_STORED | NIE_REACH);
+          if (plv->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, av, nie_alias_bits(plv->nullable_int_elem));
           if (!(plv->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, av)) { plv->nullable_int_elem |= NIE_REACH; changed = 1; }
         }
       }
@@ -37717,7 +37838,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *ws = comp_scope_of(c, id);
       LocalVar *wl = ws && nt_str(nt, id, "name") ? scope_local(ws, nt_str(nt, id, "name")) : NULL;
       if (wl && (ty_is_num_array(wl->type))) {
-        if (wl->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, NIE_STORED | NIE_REACH);
+        if (wl->nullable_int_elem & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(wl->nullable_int_elem));
         if (!(wl->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { wl->nullable_int_elem |= NIE_REACH; changed = 1; }
       }
     }
@@ -37730,7 +37851,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (iv < 0) continue;
       if (!ty_is_num_array(ci->ivar_types[iv])) continue;
       /* (a marked ivar marks the array it was assigned from, as a local does) */
-      if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, NIE_STORED | NIE_REACH);
+      if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(ci->ivar_nullable_int_elem[iv]));
       if (!(ci->ivar_nullable_int_elem[iv] & NIE_REACH) && elem_nil_reach_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_REACH; changed = 1; }
       if (!(ci->ivar_nullable_int_elem[iv] & NIE_MARKED) && nullable_int_elem_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_MARKED; changed = 1; }
     }
@@ -37739,7 +37860,8 @@ static void mark_nullable_int_locals(Compiler *c) {
        ivar or the ivar an object call hands out (`k.arr << v`, `k.arr[i] = v`). */
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       int recv = nt_ref(nt, id, "receiver");
-      if (recv >= 0 && nullable_elem_mutation(c, id)) changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH);
+      if (recv >= 0 && nullable_elem_mutation(c, id))
+        changed |= mark_elem_slot(c, recv, NIE_MARKED | NIE_STORED | NIE_REACH | (nullable_elem_gap_shown(c, id) ? NIE_GAP : 0));
     }
     changed |= mark_boxed_arrays(c);
     /* `ks.each { |k| h[k] = ... }`: the block parameter IS the element
@@ -42427,11 +42549,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 }
 
 /* A new local read or write of `name`. */
-/* Can `node` evaluate to a Symbol: a literal, or one made at run time? */
+/* Can `node` evaluate to a Symbol: a literal, or one made at run time? 2
+   where only literals were found (no Symbol made at run time), 1 where one
+   may be made at run time, 0 where none can be one. */
 static int psb_may_be_symbol(Compiler *c, int node) {
   PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
   psb_collect(c, node, 0, &syms, 0);
-  return syms.n > 0 || syms.dyn;
+  return syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {

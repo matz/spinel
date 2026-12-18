@@ -7039,7 +7039,7 @@ static void emit_typed_merge_loop(TyKind at, int blk, int to, int ti, int tk, Bu
 
 /* A boxed value slot can accept a source of another layout without
    coercing its values. Both tables are held across the conflict block. */
-static void emit_hash_update_widen(Compiler *c, TyKind rt, TyKind at, int blk, int tr, int to, Buf *b) {
+static void emit_hash_update_widen(Compiler *c, int src, TyKind rt, TyKind at, int blk, int tr, int to, Buf *b) {
   TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt), akt = ty_hash_key(at);
   const char *hn = ty_hash_cname(rt);
   int ti = ++g_tmp, tk = ++g_tmp, trk = ++g_tmp;
@@ -7047,7 +7047,7 @@ static void emit_hash_update_widen(Compiler *c, TyKind rt, TyKind at, int blk, i
   snprintf(akey, sizeof akey, "_t%d", tk);
   snprintf(aho, sizeof aho, "_t%d", to);
   /* (the argument's value boxed, the handle's own box where it holds one) */
-  Buf abx = {0, 0, 0}; emit_hash_val_box_text(c, at, aho, akey, &abx);
+  Buf abx = {0, 0, 0}; emit_hash_val_boxed(c, src, at, aho, akey, &abx);
   const char *aval = abx.p ? abx.p : "sp_box_nil()";
   emit_typed_merge_loop(at, blk, to, ti, tk, b);
   buf_printf(b, " %s _t%d = ", c_bytes_type_name(kt), trk);
@@ -7154,7 +7154,7 @@ static int emit_hash_update_one(Compiler *c, int id, int recv, TyKind rt, const 
   int byv = ar.kind == RK_VOBJ;
   int to = hold_operand(c, arg, at, 0, ++g_tmp, !byv, " ", b);
   emit_hash_update_check(rt, name, tr, b);
-  if (widen) emit_hash_update_widen(c, rt, at, blk, tr, to, b);
+  if (widen) emit_hash_update_widen(c, arg, rt, at, blk, tr, to, b);
   else {
     if (at != rt) {
       to = emit_merge_conversion(c, arg, at, rt, mdef, byv, to, b);

@@ -14261,6 +14261,7 @@ static void sp_mark_at_exit_hooks(void) {
 void sp_Enumerator_scan(void *p);
 sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e);
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e);
+sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e);
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 /* Array#bsearch without a block returns an Enumerator whose size is unknown.
    Its receiver remains the source shown by Enumerator#inspect. */

@@ -20352,14 +20352,23 @@ sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons) {
 /* A bounded String Range's members, laid out at each walk's start from its
    ends as they are then: CRuby's Enumerator calls #each again at each walk,
    so `e = s.upto("e")` walked after `s << "a"` counts from "aa" */
-typedef struct { sp_RbVal box; } sp_srange_each_cap;
+typedef struct { sp_RbVal box; const char *meth; } sp_srange_each_cap;
 static void sp_srange_each_cap_scan(void *p) { sp_mark_rbval(((sp_srange_each_cap *)p)->box); }
 static void sp_srange_each_gen(sp_Fiber *f) {
   sp_srange_each_cap *cap = (sp_srange_each_cap *)f->user_data;
   sp_PolyArray *items = sp_srange_items_poly(sp_srange_value(cap->box.v.p));
   SP_GC_ROOT(items);
   for (sp_int i = 0; i < items->len; i++) sp_Fiber_yield(items->data[i]);
-  f->yielded_value = cap->box;   /* the walk answers the Range */
+  /* the walk answers the Range; a named one (map, group_by, ...) what its
+     walk over these members answers with each block value nil */
+  f->yielded_value = cap->box;
+  if (cap->meth) {
+    sp_Enumerator *w = sp_Enumerator_new_from_items(items);
+    w->meth = cap->meth;
+    int ok = 0;
+    sp_RbVal r = sp_enum_value_walk_stop(w, &ok);
+    if (ok) f->yielded_value = r;
+  }
 }
 sp_Enumerator *sp_srange_each(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
@@ -20368,7 +20377,7 @@ sp_Enumerator *sp_srange_each(sp_RbVal box) {
   if (!r.first) sp_raise_cls("TypeError", "can't iterate from NilClass");
   sp_srange_each_cap *cap = (sp_srange_each_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_srange_each_cap_scan);
   SP_GC_ROOT(cap);
-  cap->box = box;
+  cap->box = box; cap->meth = NULL;
   sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_gen(sp_srange_each_gen, cap, sp_box_nil()));
   /* (its #inspect names the Range, as CRuby's does) */
   e->source = box; e->has_src = TRUE; sp_gc_wb((void *)e);
@@ -20387,7 +20396,10 @@ sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth) {
     e = sp_enum_size_nil(sp_Enumerator_new_from_rev(sp_box_str_array(a)));
     e->source = box; sp_gc_wb((void *)e);
   }
-  else e = sp_srange_each(box);
+  else {
+    e = sp_srange_each(box);
+    ((sp_srange_each_cap *)e->gen_cap)->meth = meth;
+  }
   e->meth = meth;
   return e;
 }

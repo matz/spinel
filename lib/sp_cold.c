@@ -5430,11 +5430,17 @@ sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e) {SP_GC_ROOT(e);
   *d = *e;
   return d;
 }
+/* A public copy of a generator walk that #next has started would share its
+   fiber, so it raises as CRuby's does (until #rewind) */
+sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (e && e->gen && e->fib) sp_raise_cls("TypeError", "can't copy execution context");
+  return sp_Enumerator_dup(e);
+}
 /* Public dup clears frozen state; clone and internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an arithmetic sequence has no allocator in CRuby: its dup raises */
   if (e && e->is_aseq) sp_raise_cls("TypeError", "allocator undefined for Enumerator::ArithmeticSequence");
-  sp_Enumerator *d = sp_Enumerator_dup(e);
+  sp_Enumerator *d = sp_Enumerator_clone(e);
   if (d) d->frozen = FALSE;
   return d;
 }

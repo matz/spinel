@@ -616,9 +616,9 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
    with nothing else edited between: the tree after one is the tree before
    it. Counted so that a step whose answers stand on the tree (the edits less
    these) is not taken for one over a changed tree. */
-static unsigned long g_nt_transient_edits, g_nt_real_seen = ULONG_MAX;
-static int g_nt_probe_depth;
-unsigned long an_nt_net_edits(const NodeTable *nt) { return nt->edits - g_nt_transient_edits; }
+unsigned long g_nt_transient_edits;
+static unsigned long g_nt_real_seen = ULONG_MAX;
+int g_nt_probe_depth;
 /* The call's answer with its block taken off, as a builtin that leaves the
    block unused answers it: the block is put back after. The tree is then
    the tree before, and its edits count as a probe's (g_nt_transient_edits)

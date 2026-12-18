@@ -6391,7 +6391,7 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   return sp_box_obj(w, SP_BUILTIN_ENUMERATOR);
 }
 
-SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
+static sp_int sp_enum_walk_fill(sp_RbVal v, const sp_exc_guard_state *error) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   SP_GC_ROOT(w);
   while (!w->walk_done && w->walk_base + w->walk_buf->len <= w->walk_next) {
@@ -6411,7 +6411,12 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     sp_RbVal feed = w->has_feed ? w->feed : sp_box_nil();
     SP_GC_ROOT_RBVAL(feed);
     w->has_feed = FALSE; w->feed = sp_box_nil();
-    sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, feed, &it);
+    sp_EnumRunStep step;
+    if (error) {
+      it = sp_Fiber_raise(w->fib, error->cls, error->msg, error->obj);
+      step = sp_Fiber_alive(w->fib) ? SP_ENUM_RUN_YIELD : SP_ENUM_RUN_RETURN;
+      error = NULL;
+    } else step = sp_enum_run_pull(w, &w->fib, &w->cursor, feed, &it);
     if (step != SP_ENUM_RUN_YIELD) {
       if (step == SP_ENUM_RUN_RETURN) {
         sp_gc_wb(w); w->gen_result = it;
@@ -6427,6 +6432,10 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     sp_PolyArray_push(w->walk_buf, it);
   }
   return w->walk_base + w->walk_buf->len;
+}
+
+SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
+  return sp_enum_walk_fill(v, NULL);
 }
 
 /* A stored chunk_while, slice_when, slice_before, slice_after or chunk
@@ -21938,105 +21947,109 @@ static sp_RbVal sp_enum_collect_step(sp_RbVal walk, sp_int i, int pair, int spre
   return sp_Fiber_yield(sp_poly_is_empty_step(step) ? step : *item);
 }
 
-/* Both a direct block and an Enumerator's consumer supply one answer
-   per step. Pull the next item only after folding the current answer. */
+/* A collector keeps its partial result when the iterator rescues an
+   exception at yield. Only accepting an answer runs inside that yield:
+   sorting all the keys and returning the result happen after each. */
+typedef struct {
+  int op, seen;
+  sp_RbVal item, answer;
+  sp_RbVal min, max, min_key, max_key;
+  sp_PolyArray *items, *aux;  /* sort keys or rejected partition */
+  sp_PolyPolyHash *groups;
+} sp_EnumCollector;
+
+static void sp_enum_collect_accept(void *ctx) {
+  sp_EnumCollector *c = ctx;
+  sp_RbVal e = c->item, k = c->answer;
+  switch (c->op) {
+    case SP_PENUM_SORT_BY:
+      sp_PolyArray_push(c->items, e);
+      sp_PolyArray_push(c->aux, k);
+      break;
+    case SP_PENUM_FILTER_MAP:
+      if (sp_poly_truthy(k)) sp_PolyArray_push(c->items, k);
+      break;
+    case SP_PENUM_FLAT_MAP:
+      /* A program object's to_ary runs before each advances. */
+      k = sp_poly_ary_operand(k);
+      c->answer = k;
+      if (k.tag == SP_TAG_OBJ && sp_poly_is_array_kind(k.cls_id)) sp_PolyArray_concat_into(c->items, k);
+      else sp_PolyArray_push(c->items, k);
+      break;
+    case SP_PENUM_GROUP_BY: {
+      sp_PolyPolyHash *h = c->groups;
+      sp_int slot = h->len > 0 ? sp_PolyPolyHash_find_slot(h, k) : -1;
+      sp_PolyArray *g = NULL; SP_GC_ROOT(g);
+      if (slot >= 0) g = (sp_PolyArray *)h->vals[slot].v.p;
+      else {
+        g = sp_PolyArray_new();
+        sp_PolyPolyHash_set(h, k, sp_box_poly_array(g));
+      }
+      sp_PolyArray_push(g, e);
+      break;
+    }
+    case SP_PENUM_PARTITION:
+      sp_PolyArray_push(sp_poly_truthy(k) ? c->items : c->aux, e);
+      break;
+    case SP_PENUM_MIN_BY: case SP_PENUM_MAX_BY: case SP_PENUM_MINMAX_BY: {
+      if (!c->seen) {
+        c->min = c->max = e;
+        c->min_key = c->max_key = k;
+        c->seen = 1;
+        break;
+      }
+      if (c->op != SP_PENUM_MAX_BY) {
+        sp_oint cmp = sp_sort_key_cmp(k, c->min_key);
+        if (cmp.nil) sp_poly_cmp_fail(k, c->min_key);
+        if (cmp.v < 0) { c->min = e; c->min_key = k; }
+      }
+      if (c->op != SP_PENUM_MIN_BY) {
+        sp_oint cmp = sp_sort_key_cmp(k, c->max_key);
+        if (cmp.nil) sp_poly_cmp_fail(k, c->max_key);
+        if (cmp.v > 0) { c->max = e; c->max_key = k; }
+      }
+      break;
+    }
+  }
+}
+
 static sp_RbVal sp_enum_collect(sp_RbVal walk, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(walk); SP_GC_ROOT(blk);
-  sp_RbVal e = sp_box_nil(); SP_GC_ROOT_RBVAL(e);
+  sp_EnumCollector c = { .op = op };
+  c.item = c.answer = c.min = c.max = c.min_key = c.max_key = sp_box_nil();
+  SP_GC_ROOT_RBVAL(c.item); SP_GC_ROOT_RBVAL(c.answer);
+  SP_GC_ROOT_RBVAL(c.min); SP_GC_ROOT_RBVAL(c.max);
+  SP_GC_ROOT_RBVAL(c.min_key); SP_GC_ROOT_RBVAL(c.max_key);
+  SP_GC_ROOT(c.items); SP_GC_ROOT(c.aux); SP_GC_ROOT(c.groups);
+  if (op == SP_PENUM_GROUP_BY) c.groups = sp_PolyPolyHash_new();
+  if (op == SP_PENUM_SORT_BY || op == SP_PENUM_PARTITION) c.aux = sp_PolyArray_new();
+  if (c.aux || op == SP_PENUM_FLAT_MAP || op == SP_PENUM_FILTER_MAP) c.items = sp_PolyArray_new();
   int pair = blk ? 0 : sp_poly_yields_pair(walk);
+  int spread = op == SP_PENUM_FLAT_MAP || op == SP_PENUM_FILTER_MAP;
+  sp_Enumerator *w = !blk && sp_enum_is_walker(walk) ? (sp_Enumerator *)walk.v.p : NULL;
+  for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
+    c.answer = sp_enum_collect_step(walk, i, pair, spread, blk, &c.item);
+    if (!w || !w->fib) { sp_enum_collect_accept(&c); continue; }
+    sp_exc_guard_state st;
+    if (sp_exc_call_guarded(sp_enum_collect_accept, &c, &st)) {
+      if (st.stack_overflow || st.uw_kind != SP_UNWIND_NONE || !st.cls) sp_exc_replay(&st);
+      SP_GC_ROOT(st.obj); SP_GC_ROOT(st.cause); SP_GC_ROOT_STR(st.msg);
+      /* The failed item has been consumed. The iterator may yield from
+         its rescue, return, or let the exception leave the walk. */
+      sp_enum_walk_fill(walk, &st);
+    }
+  }
   switch (op) {
-    case SP_PENUM_SORT_BY: {
-      /* the block answers every element first, in order, as CRuby's does;
-         the keys are ordered after, by the checked merge sort (a key's own
-         <=> included), so a pair that does not compare raises only then */
-      sp_PolyArray *keys = sp_PolyArray_new(); SP_GC_ROOT(keys);
-      sp_PolyArray *elems = sp_PolyArray_new(); SP_GC_ROOT(elems);
-      for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
-        sp_RbVal k = sp_enum_collect_step(walk, i, pair, 0, blk, &e); SP_GC_ROOT_RBVAL(k);
-        sp_PolyArray_push(keys, k);
-        sp_PolyArray_push(elems, e);
-      }
-      return sp_box_poly_array(sp_PolyArray_by_keys_ck(elems, keys));
-    }
-    case SP_PENUM_FLAT_MAP: case SP_PENUM_FILTER_MAP: {
-      /* flat_map splices an Array answer, or the Array a program object's
-         #to_ary answers, and keeps any other as one element; filter_map
-         keeps the truthy answers */
-      sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-      for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
-        sp_RbVal r = sp_enum_collect_step(walk, i, pair, 1, blk, &e); SP_GC_ROOT_RBVAL(r); SP_GC_ROOT_RBVAL(r);
-        if (op == SP_PENUM_FILTER_MAP) { if (sp_poly_truthy(r)) sp_PolyArray_push(out, r); continue; }
-        /* a program object answering #to_ary is spliced as that Array (nil
-           keeps it, anything else is CRuby's TypeError) */
-        r = sp_poly_ary_operand(r);
-        if (r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id)) sp_PolyArray_concat_into(out, r);
-        else sp_PolyArray_push(out, r);
-      }
-      return sp_box_poly_array(out);
-    }
-    case SP_PENUM_GROUP_BY: {
-      /* the elements under the key the block answers, keys in the order
-         they first came */
-      sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
-      sp_RbVal k = sp_box_nil();
-      sp_PolyArray *g = NULL;
-      SP_GC_ROOT_RBVAL(k); SP_GC_ROOT(g);
-      for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
-        k = sp_enum_collect_step(walk, i, pair, 0, blk, &e);
-        sp_int slot = h->len > 0 ? sp_PolyPolyHash_find_slot(h, k) : -1;
-        if (slot >= 0) {
-          g = (sp_PolyArray *)h->vals[slot].v.p;
-        } else {
-          g = sp_PolyArray_new();
-          sp_PolyPolyHash_set(h, k, sp_box_poly_array(g));
-        }
-        sp_PolyArray_push(g, e);
-      }
-      return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
-    }
-    case SP_PENUM_PARTITION: {
-      sp_PolyArray *yes = sp_PolyArray_new(); SP_GC_ROOT(yes);
-      sp_PolyArray *no = sp_PolyArray_new(); SP_GC_ROOT(no);
-      for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
-        sp_RbVal answer = sp_enum_collect_step(walk, i, pair, 0, blk, &e);
-        sp_PolyArray_push(sp_poly_truthy(answer) ? yes : no, e);
-      }
+    case SP_PENUM_SORT_BY: return sp_box_poly_array(sp_PolyArray_by_keys_ck(c.items, c.aux));
+    case SP_PENUM_FLAT_MAP: case SP_PENUM_FILTER_MAP: return sp_box_poly_array(c.items);
+    case SP_PENUM_GROUP_BY: return sp_box_obj(c.groups, SP_BUILTIN_POLY_POLY_HASH);
+    case SP_PENUM_MIN_BY: return c.min;
+    case SP_PENUM_MAX_BY: return c.max;
+    case SP_PENUM_PARTITION: case SP_PENUM_MINMAX_BY: {
       sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-      sp_PolyArray_push(r, sp_box_poly_array(yes));
-      sp_PolyArray_push(r, sp_box_poly_array(no));
+      sp_PolyArray_push(r, op == SP_PENUM_PARTITION ? sp_box_poly_array(c.items) : c.min);
+      sp_PolyArray_push(r, op == SP_PENUM_PARTITION ? sp_box_poly_array(c.aux) : c.max);
       return sp_box_poly_array(r);
-    }
-    case SP_PENUM_MINMAX_BY: {
-      /* the first element of the least key and the first of the greatest,
-         [nil, nil] for none */
-      sp_RbVal mn = sp_box_nil(), mx = sp_box_nil(); SP_GC_ROOT_RBVAL(mn); SP_GC_ROOT_RBVAL(mx);
-      sp_RbVal mnk = sp_box_nil(), mxk = sp_box_nil(); SP_GC_ROOT_RBVAL(mnk); SP_GC_ROOT_RBVAL(mxk);
-      for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
-        sp_RbVal k = sp_enum_collect_step(walk, i, pair, 0, blk, &e); SP_GC_ROOT_RBVAL(k);
-        if (i == 0) { mn = mx = e; mnk = mxk = k; continue; }
-        sp_oint c = sp_sort_key_cmp(k, mnk);
-        if (c.nil) sp_poly_cmp_fail(k, mnk);
-        if (c.v < 0) { mn = e; mnk = k; }
-        c = sp_sort_key_cmp(k, mxk);
-        if (c.nil) sp_poly_cmp_fail(k, mxk);
-        if (c.v > 0) { mx = e; mxk = k; }
-      }
-      sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
-      sp_PolyArray_push(r, mn);
-      sp_PolyArray_push(r, mx);
-      return sp_box_poly_array(r);
-    }
-    case SP_PENUM_MIN_BY: case SP_PENUM_MAX_BY: {
-      sp_RbVal best = sp_box_nil(); SP_GC_ROOT_RBVAL(best);
-      sp_RbVal bestk = sp_box_nil(); SP_GC_ROOT_RBVAL(bestk);
-      for (sp_int i = 0; i < sp_poly_arr_len_ex(walk); i++) {
-        sp_RbVal k = sp_enum_collect_step(walk, i, pair, 0, blk, &e); SP_GC_ROOT_RBVAL(k);
-        if (i == 0) { best = e; bestk = k; continue; }
-        sp_oint c = sp_sort_key_cmp(k, bestk);
-        if (c.nil) sp_poly_cmp_fail(k, bestk);
-        if (op == SP_PENUM_MAX_BY ? c.v > 0 : c.v < 0) { best = e; bestk = k; }
-      }
-      return best;
     }
   }
   return sp_box_nil();

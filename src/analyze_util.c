@@ -6634,10 +6634,13 @@ int an_fwd_block_is_named_param(Compiler *c, int id) {
   return s && s->blk_param && xn && sp_streq(s->blk_param, xn);
 }
 /* Is node v a callable written in place: a lambda literal, `proc { }`,
-   `lambda { }` or `Proc.new { }`, or `method(:name)`? Read from the
+   `lambda { }` or `Proc.new { }`, or `method(:name)` with no receiver
+   (the only form an_fwd_block_never_nil takes as never nil)? Read from the
    tree, not from a type an early pass may still widen, so the type rule
-   and codegen ask the same question (one Kernel method of these names the
-   program defines denies). */
+   and codegen ask the same question. A method of one of these names the
+   program defines on either side denies: an instance one may be the
+   Kernel method, a class one `Proc.new` itself or what a receiverless
+   call in a class method reaches. */
 static int fwd_callable_literal(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
@@ -6647,16 +6650,16 @@ static int fwd_callable_literal(Compiler *c, int v) {
   const char *nm = nt_str(nt, v, "name");
   int recv = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block"), argc = 0;
   nt_call_args(nt, v, &argc);
-  if (!nm || an_user_defines_method(c, nm)) return 0;
+  if (!nm || an_user_defines_method(c, nm) || comp_name_answered_any_side(c, nm)) return 0;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   if (sp_streq(nm, "method"))
-    return (recv < 0 || rk == NK_SelfNode) && argc == 1 && blk < 0 &&
+    return recv < 0 && argc == 1 && blk < 0 &&
            nt_kind(nt, nt_call_args(nt, v, &argc)[0]) == NK_SymbolNode;
   int literal_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && argc == 0;
   if (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) return recv < 0 && literal_blk;
   if (sp_streq(nm, "new")) {
     const char *cn = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-    return cn && sp_streq(cn, "Proc") && literal_blk && an_user_defines_method(c, "new") == 0;
+    return cn && sp_streq(cn, "Proc") && literal_blk;
   }
   return 0;
 }

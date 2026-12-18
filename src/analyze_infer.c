@@ -425,9 +425,11 @@ void infer_memo_boundary(void) {
 /* Drop the kept answers derived at edit count `at` or later: read off a
    state a pass then put back (infer_write_types' reset locals), which the
    owners' versions, put back with it, no longer tell apart. */
+static void table_lv_forget_since(unsigned long at);
 void infer_memo_forget_since(unsigned long at) {
   for (int id = 0; id < g_imemo_cap; id++)
     if (g_imemo_stamp[id] && g_imemo_deps[id].at >= at) g_imemo_stamp[id] = 0;
+  table_lv_forget_since(at);
 }
 static void imemo_mode_init(void) {
   const char *m = getenv("SPINEL_IMEMO");
@@ -2082,13 +2084,34 @@ int an_unpack_lit_may_pad(const NodeTable *nt, int arg) {
    each local is walked once. idx: a local's visit number while it is in a
    group not yet closed (-1 once it is closed); stk: those locals; low: the
    least visit number the walk reached (-1 when it went deeper than it
-   keeps); one visit budget for a table's whole check, charged per write and
-   per boxed value visited. */
+   keeps); deps: the owners whose types the walk read (the memo's keys,
+   imemo_owner_ver; TLV_ANY: every type), which a kept verdict is checked
+   against; refs: the kept verdicts it took, each as the put it was (a
+   chain of locals would copy every earlier link's owners into each
+   verdict); one visit budget for a table's whole check, charged per write
+   and per boxed value visited. */
+typedef struct { const LocalVar *lv; unsigned seq; } TlvRef;
 typedef struct {
   int budget, depth, low, nvis;
   const LocalVar **hk; int *hv; int hcap, hn;
   const LocalVar **stk; int nstk, stkcap;
+  int *deps; int ndeps, depcap, dfloor;
+  TlvRef *refs; int nrefs, refcap;
 } TableWalk;
+static void table_walk_dep(TableWalk *tw, int sc) {
+  if (tw->ndeps > tw->dfloor && tw->deps[tw->ndeps - 1] == sc) return;   /* (not into an outer local's) */
+  if (tw->ndeps == tw->depcap) {
+    tw->depcap = tw->depcap ? tw->depcap * 2 : 64;
+    tw->deps = sp_xrealloc(tw->deps, sizeof *tw->deps * (size_t)tw->depcap);
+  }
+  tw->deps[tw->ndeps++] = sc;
+}
+#define TLV_ANY INT_MIN
+/* (a node of no scope is the program's, whose moves every kept verdict is checked against) */
+static void table_walk_dep_node(Compiler *c, TableWalk *tw, int node) {
+  int sc = node >= 0 && node < c->node_cap && c->nscope ? c->nscope[node] : TLV_ANY;
+  if (sc >= 0 || sc == TLV_ANY) table_walk_dep(tw, sc);
+}
 static int *table_walk_slot(TableWalk *tw, const LocalVar *lv, int add) {
   if (add && 2 * (tw->hn + 1) > tw->hcap) {
     int oc = tw->hcap; const LocalVar **ok = tw->hk; int *ov = tw->hv;
@@ -2107,44 +2130,169 @@ static int *table_walk_slot(TableWalk *tw, const LocalVar *lv, int add) {
   }
   return &tw->hv[h];
 }
-static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw->stk); }
-/* Each local's verdict, kept for the round over every table's check: an
-   unrolled setup storing one local at every site, or into many tables,
-   walked its every write per site. A verdict does not depend on the table
-   asking. */
+static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw->stk); free(tw->deps); free(tw->refs); }
+/* Each local's verdict, kept over every table's check: an unrolled setup
+   storing one local at every site, or into many tables, walked its every
+   write per site. A verdict does not depend on the table asking, only on the
+   types its walk read, which move between two tables' checks of one round
+   (a return a re-narrow round reset and re-derives later in it): it is kept
+   with the owners it read, the type edit count its walk began at and the
+   kept verdicts it took (as the puts they were), and taken while none of
+   those owners has moved since and each verdict it took stands, unchanged
+   (a lookup that reads what the walk cannot name: while no type has moved). */
 static struct {
   unsigned gen; const NodeTable *nt; int cnt;
-  const LocalVar **keys; signed char *vals; int cap, n;
+  const LocalVar **keys; signed char *vals; unsigned long *stamp, *vat; unsigned *seq;
+  int *dofs, *dlen, *rofs, *rlen; unsigned *vis; int cap, n;
+  int *pool; int npool, poolcap;
+  TlvRef *rpool; int nrpool, rpoolcap;
+  unsigned nseq, vgen;
+  int *vstk, *vidx; int vcap;
 } g_tlv;
+#define TLV_UNCHECKED ULONG_MAX
 static void table_lv_sync(Compiler *c) {
   if (g_tlv.gen == g_narrow_gen && g_tlv.nt == c->nt && g_tlv.cnt == c->nt->count) return;
-  if (g_tlv.cap) {
-    memset(g_tlv.keys, 0, sizeof *g_tlv.keys * (size_t)g_tlv.cap);
-    memset(g_tlv.vals, 0, sizeof *g_tlv.vals * (size_t)g_tlv.cap);
-  }
-  g_tlv.n = 0; g_tlv.gen = g_narrow_gen; g_tlv.nt = c->nt; g_tlv.cnt = c->nt->count;
+  if (g_tlv.cap) memset(g_tlv.keys, 0, sizeof *g_tlv.keys * (size_t)g_tlv.cap);
+  g_tlv.n = 0; g_tlv.npool = 0; g_tlv.nrpool = 0; g_tlv.gen = g_narrow_gen; g_tlv.nt = c->nt; g_tlv.cnt = c->nt->count;
 }
-static int table_lv_get(const LocalVar *lv) {
+/* (a state a pass put back, owners' versions with it: infer_memo_forget_since) */
+static void table_lv_forget_since(unsigned long at) {
+  for (int h = 0; h < g_tlv.cap; h++)
+    if (g_tlv.keys[h] && g_tlv.stamp[h] >= at) g_tlv.dlen[h] = -1, g_tlv.stamp[h] = 0, g_tlv.vat[h] = TLV_UNCHECKED;
+}
+static int table_lv_find(const LocalVar *lv) {
   if (!g_tlv.cap) return -1;
   for (unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(g_tlv.cap - 1);; h = (h + 1) & (unsigned)(g_tlv.cap - 1)) {
     if (!g_tlv.keys[h]) return -1;
-    if (g_tlv.keys[h] == lv) return g_tlv.vals[h];
+    if (g_tlv.keys[h] == lv) return (int)h;
   }
 }
-static void table_lv_put(const LocalVar *lv, int v) {
-  if (an_pure_reads) return;
+/* Does slot h's verdict stand: its owners unmoved, and every verdict it
+   took (and theirs) standing as the put it took? Walked without recursion,
+   a chain being as long as the program's; one that stands is not walked
+   again until a type moves. */
+static int table_lv_stands(int h0) {
+  unsigned long e = comp_ty_edits;
+  if (g_tlv.vat[h0] == e) return 1;
+  unsigned g = ++g_tlv.vgen;
+  int n = 0;
+  #define TLV_VPUSH(h) do { \
+    if (n == g_tlv.vcap) { \
+      g_tlv.vcap = g_tlv.vcap ? g_tlv.vcap * 2 : 64; \
+      g_tlv.vstk = sp_xrealloc(g_tlv.vstk, sizeof *g_tlv.vstk * (size_t)g_tlv.vcap); \
+      g_tlv.vidx = sp_xrealloc(g_tlv.vidx, sizeof *g_tlv.vidx * (size_t)g_tlv.vcap); \
+    } \
+    g_tlv.vstk[n] = (h); g_tlv.vidx[n++] = -1; g_tlv.vis[h] = g; } while (0)
+  TLV_VPUSH(h0);
+  while (n) {
+    int t = g_tlv.vstk[n - 1];
+    if (g_tlv.vidx[n - 1] < 0) {
+      if (!imemo_owners_stand(g_tlv.pool + g_tlv.dofs[t], g_tlv.dlen[t], g_tlv.stamp[t])) return 0;
+      g_tlv.vidx[n - 1] = 0;
+    }
+    if (g_tlv.vidx[n - 1] < g_tlv.rlen[t]) {
+      const TlvRef *r = &g_tlv.rpool[g_tlv.rofs[t] + g_tlv.vidx[n - 1]++];
+      int hr = table_lv_find(r->lv);
+      if (hr < 0 || g_tlv.seq[hr] != r->seq) return 0;
+      if (g_tlv.vat[hr] == e) continue;   /* (stands: one two verdicts took, a diamond, checked once) */
+      if (g_tlv.vis[hr] == g) return 0;   /* (on the walk's stack: a cycle) */
+      TLV_VPUSH(hr);
+      continue;
+    }
+    g_tlv.vat[t] = e; n--;
+  }
+  #undef TLV_VPUSH
+  return 1;
+}
+/* The kept verdict of lv while it stands, noted as taken by the walk; -1
+   when there is none */
+static int table_lv_get(const LocalVar *lv, TableWalk *tw) {
+  int h = table_lv_find(lv);
+  if (h < 0 || !table_lv_stands(h)) return -1;
+  if (tw->nrefs == tw->refcap) {
+    tw->refcap = tw->refcap ? tw->refcap * 2 : 32;
+    tw->refs = sp_xrealloc(tw->refs, sizeof *tw->refs * (size_t)tw->refcap);
+  }
+  tw->refs[tw->nrefs++] = (TlvRef){ lv, g_tlv.seq[h] };
+  return g_tlv.vals[h];
+}
+static int table_lv_slot(const LocalVar *lv) {
   if (2 * (g_tlv.n + 1) > g_tlv.cap) {
     int oc = g_tlv.cap; const LocalVar **ok = g_tlv.keys; signed char *ov = g_tlv.vals;
+    unsigned long *os = g_tlv.stamp, *ova = g_tlv.vat; unsigned *oq = g_tlv.seq, *ovi = g_tlv.vis;
+    int *oo = g_tlv.dofs, *ol = g_tlv.dlen, *oro = g_tlv.rofs, *orl = g_tlv.rlen;
     g_tlv.cap = oc ? oc * 2 : 64; g_tlv.n = 0;
     g_tlv.keys = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.keys);
     g_tlv.vals = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vals);
-    for (int i = 0; i < oc; i++) if (ok[i]) table_lv_put(ok[i], ov[i]);
-    free(ok); free(ov);
+    g_tlv.stamp = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.stamp);
+    g_tlv.dofs = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.dofs);
+    g_tlv.dlen = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.dlen);
+    g_tlv.vat = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vat);
+    g_tlv.seq = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.seq);
+    g_tlv.vis = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vis);
+    g_tlv.rofs = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.rofs);
+    g_tlv.rlen = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.rlen);
+    for (int i = 0; i < oc; i++) if (ok[i]) {
+      int h = table_lv_slot(ok[i]);
+      g_tlv.vals[h] = ov[i]; g_tlv.stamp[h] = os[i]; g_tlv.dofs[h] = oo[i]; g_tlv.dlen[h] = ol[i];
+      g_tlv.vat[h] = ova[i]; g_tlv.seq[h] = oq[i]; g_tlv.vis[h] = ovi[i]; g_tlv.rofs[h] = oro[i]; g_tlv.rlen[h] = orl[i];
+    }
+    free(ok); free(ov); free(os); free(oo); free(ol); free(ova); free(oq); free(ovi); free(oro); free(orl);
   }
   unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(g_tlv.cap - 1);
   while (g_tlv.keys[h] && g_tlv.keys[h] != lv) h = (h + 1) & (unsigned)(g_tlv.cap - 1);
-  if (!g_tlv.keys[h]) g_tlv.n++;
-  g_tlv.keys[h] = lv; g_tlv.vals[h] = (signed char)v;
+  if (!g_tlv.keys[h]) { g_tlv.n++; g_tlv.keys[h] = lv; }
+  return (int)h;
+}
+static int table_dep_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+/* The owners a walk read (deps[0..n), repeats allowed), each once, as a
+   slice of the pool: its length in *nd (-1: TLV_ANY among them), its
+   offset returned */
+static int table_lv_deps(const int *deps, int n, int *nd_out) {
+  if (g_tlv.npool + n > g_tlv.poolcap) {
+    while (g_tlv.npool + n > g_tlv.poolcap) g_tlv.poolcap = g_tlv.poolcap ? g_tlv.poolcap * 2 : 1024;
+    g_tlv.pool = sp_xrealloc(g_tlv.pool, sizeof *g_tlv.pool * (size_t)g_tlv.poolcap);
+  }
+  int *d = g_tlv.pool + g_tlv.npool, nd = 0;
+  memcpy(d, deps, sizeof *d * (size_t)n);
+  qsort(d, (size_t)n, sizeof *d, table_dep_cmp);
+  for (int i = 0; i < n; i++) if (!nd || d[nd - 1] != d[i]) d[nd++] = d[i];
+  if (nd && d[0] == TLV_ANY) { *nd_out = -1; return g_tlv.npool; }
+  int ofs = g_tlv.npool;
+  g_tlv.npool += nd; *nd_out = nd;
+  return ofs;
+}
+static int table_ref_cmp(const void *a, const void *b) {
+  const TlvRef *x = a, *y = b;
+  if (x->lv != y->lv) return (uintptr_t)x->lv < (uintptr_t)y->lv ? -1 : 1;
+  return (x->seq > y->seq) - (x->seq < y->seq);
+}
+/* The verdicts a walk took (refs[0..n), repeats allowed), each once, as a
+   slice of the ref pool: its length in *nr, its offset returned */
+static int table_lv_refs(const TlvRef *refs, int n, int *nr_out) {
+  if (g_tlv.nrpool + n > g_tlv.rpoolcap) {
+    while (g_tlv.nrpool + n > g_tlv.rpoolcap) g_tlv.rpoolcap = g_tlv.rpoolcap ? g_tlv.rpoolcap * 2 : 256;
+    g_tlv.rpool = sp_xrealloc(g_tlv.rpool, sizeof *g_tlv.rpool * (size_t)g_tlv.rpoolcap);
+  }
+  TlvRef *r = g_tlv.rpool + g_tlv.nrpool;
+  int nr = 0;
+  if (n) memcpy(r, refs, sizeof *r * (size_t)n);
+  qsort(r, (size_t)n, sizeof *r, table_ref_cmp);
+  for (int i = 0; i < n; i++) if (!nr || r[nr - 1].lv != r[i].lv || r[nr - 1].seq != r[i].seq) r[nr++] = r[i];
+  int ofs = g_tlv.nrpool;
+  g_tlv.nrpool += nr; *nr_out = nr;
+  return ofs;
+}
+/* Keep lv's verdict with its pool slice of scopes and the type edit count
+   its walk began at */
+static void table_lv_put(const LocalVar *lv, int v, int ofs, int nd, int rofs, int nr, unsigned long stamp) {
+  int h = table_lv_slot(lv);
+  g_tlv.vals[h] = (signed char)v; g_tlv.stamp[h] = stamp;
+  g_tlv.dofs[h] = ofs; g_tlv.dlen[h] = nd; g_tlv.rofs[h] = rofs; g_tlv.rlen[h] = nr;
+  g_tlv.seq[h] = ++g_tlv.nseq; g_tlv.vat[h] = TLV_UNCHECKED;
 }
 static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw);
 static int table_elem_int_returning(Compiler *c, int node, TableWalk *tw) {
@@ -2163,10 +2311,12 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   const NodeTable *nt = c->nt;
   int *at = table_walk_slot(tw, lv, 0);
   if (at && *at >= 0) { if (*at < tw->low) tw->low = *at; return 2; }
-  int kept = table_lv_get(lv);
+  int kept = table_lv_get(lv, tw);
   if (kept >= 0) return kept;
   if (tw->depth == 64) { tw->low = -1; return 0; }
-  int me = tw->nvis++, outer_low = tw->low;
+  int me = tw->nvis++, outer_low = tw->low, d0 = tw->ndeps, r0 = tw->nrefs, outer_floor = tw->dfloor;
+  unsigned long st0 = comp_ty_edits;   /* (a type the walk itself moves does not count as read before it) */
+  tw->dfloor = d0;
   *table_walk_slot(tw, lv, 1) = me;
   if (tw->nstk == tw->stkcap) {
     tw->stkcap = tw->stkcap ? tw->stkcap * 2 : 32;
@@ -2190,14 +2340,17 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
      out of budget holds only for this walk) */
   if (tw->low >= me) {
     const LocalVar *m;
+    int nd = 0, nr = 0, ofs = tw->budget >= 0 && !an_pure_reads ? table_lv_deps(tw->deps + d0, tw->ndeps - d0, &nd) : -1;
+    int rofs = ofs >= 0 ? table_lv_refs(tw->refs + r0, tw->nrefs - r0, &nr) : -1;
     do {
       m = tw->stk[--tw->nstk];
       *table_walk_slot(tw, m, 0) = -1;
-      if (tw->budget >= 0) table_lv_put(m, k);
+      if (ofs >= 0) table_lv_put(m, k, ofs, nd, rofs, nr, st0);
     } while (m != lv);
     tw->low = INT_MAX;
   }
   if (outer_low < tw->low) tw->low = outer_low;
+  tw->dfloor = outer_floor;
   return k;
 }
 /* A boxed conditional as a table element (`k == 0 ? method(:peek) : @ram`),
@@ -2229,17 +2382,26 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
       /* (a local its writes made a row of Integers may have grown other
          elements since, `x = [1]; x << "b"`: its type says so) */
       TyKind lt = lv->type, rt = comp_ntype(c, node);
+      table_walk_dep(tw, lv->owner); table_walk_dep_node(c, tw, node);
       if (!table_kind_may_be_entry(lt) || !table_kind_may_be_entry(rt)) return 0;
       return table_local_int_returning(c, s, lv, nm, tw);
     }
   }
   TyKind vt = comp_ntype(c, node);
+  table_walk_dep_node(c, tw, node);
   /* (a `method(:m)` of a method the program has answers what m answers: an Integer, or anything; one not typed yet
      is taken as the table's, an Integer, until it is) */
   if (vt == TY_METHOD && is_method_obj_call(c, node)) {
+    /* (the lookup reads what the receiver's type, `x.method(:m)`, and the
+       program's shape make of the name: the owners the memo notes) */
+    int dep[IMEMO_DEPS], rec = imemo_sub_open();
     int mi = method_obj_target_mi(c, node);
+    int nd = imemo_sub_close(rec, dep);
+    if (nd < 0) table_walk_dep(tw, TLV_ANY);
+    for (int i = 0; i < nd; i++) table_walk_dep(tw, dep[i]);
     if (mi >= 0) {
       TyKind rt = c->scopes[mi].ret;
+      table_walk_dep(tw, mi);
       return rt == TY_INT || rt == TY_UNKNOWN ? 1 : rt == TY_NIL ? 2 : 0;
     }
   }

@@ -24,3 +24,7 @@ true
 :eq
 :eq
 :ne
+:miss
+:miss
+:hit
+:hit

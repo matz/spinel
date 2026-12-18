@@ -73,3 +73,25 @@ class Ex
   def to_s = "late"
 end
 puts "#{ex}"
+
+# a non-String to_s result stays encoding-neutral while an actual String sets the encoding
+class EncFallback
+  def to_s = 5
+end
+ef = [EncFallback.new, 1][0]
+p "#{ef}#{'a'.b}".encoding.name
+class EncFallback
+  def to_s = 6
+end
+p "#{ef}#{'a'.b}".encoding.name
+class EncStr
+  def initialize(flag) = @flag = flag
+  def to_s = @flag ? "s" : nil
+end
+es_nil = [EncStr.new(false), 1][0]
+es_str = [EncStr.new(true), 1][0]
+p "#{es_nil}#{'a'.b}".encoding.name, "#{es_str}#{'a'.b}".encoding.name
+class EncStr
+  def to_s = "late"
+end
+p "#{es_nil}#{'a'.b}".encoding.name

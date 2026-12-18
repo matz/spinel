@@ -21120,6 +21120,9 @@ static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const
     cpoly_family(p, cap, PB_IO_SYSWRITE);
   if (is_text_print(name) && kwh < 0) cpoly_family(p, cap, PB_IO_PRINT);
   if (sp_streq(name, "putc") && argc == 1 && plain) cpoly_family(p, cap, PB_IO_PUTC);
+  /* (printf with a splat: the arm formats the gathered list; without one,
+     the boxed IO call takes it, emit_poly_io_call) */
+  if (sp_streq(name, "printf") && kwh < 0 && splat_a >= 0) cpoly_family(p, cap, PB_IO_PRINTF);
   if (((sp_streq(name, "seek") && (argc == 1 || argc == 2)) ||
        (sp_streq(name, "read") && argc == 1 && (ret == TY_POLY || ret == TY_STRING))) && plain) {
     int int_args = 1;

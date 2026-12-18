@@ -90,6 +90,18 @@ module Fluxpinel
         @dirs.map { |lib| "#{Program::ROOT}/#{DIR}/#{File.basename(File.dirname(lib))}/lib" }
       end
 
+      # the directories of the gems (the one above each lib directory)
+      def homes
+        @dirs.map { |lib| File.dirname(lib) }
+      end
+
+      # the path in the binary of a file of a gem, or nil for any other
+      # file
+      def path(file)
+        home = homes.find { |h| file.start_with?(h + "/") }
+        home && "#{Program::ROOT}/#{DIR}/#{File.basename(home)}/#{file.delete_prefix(home + '/')}"
+      end
+
       # The places of the gems that need the files of the gem when the
       # program runs: an autoload whose path is no string literal, and a
       # read of the place of the file (__dir__, __FILE__). A file that

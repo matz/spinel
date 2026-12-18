@@ -1417,8 +1417,10 @@ option `--select`.
     directory of a gem, under `/@fluxpinel/gems/GEM-VERSION`. The lib
     directories are in the `$LOAD_PATH` of the binary. `File.open` reads
     a file of the table, so a gem reads a data file of its own.
-  - With `--select`, a program that requires a gem has no choice of
-    places: the interpreter runs all of the program.
+  - With `--select`, the files of the gems are files of the choice
+    (section 3.3.22). A gem that needs its files when the program runs
+    stays a gem of the first kind: the interpreter runs all of the
+    program.
 - **The name of the binary.** With no `-o`, it is the name of the file
   with no `.rb`. The command fails before it runs spinel when the binary
   is the Ruby file itself: the binary replaces a file of its name. The
@@ -1663,7 +1665,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The line of a place has two nodes that the rule can take.
   - spinel refuses a place in a file that is not a file of the program.
   - spinel fails on the rewritten program.
-  - A file of the program is not under the directory of the command.
+  - A file of the program is not under the directory of the command,
+    and is no file of a gem.
   - The path of the main file is not a path from that directory, or it
     has a `..` or a link.
 - **The stage.** The choice changes no file of the user. spinel reads the
@@ -1679,6 +1682,24 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The main file is a copy from the start. It gets
     `require "fluxpinel"` before its first statement, on the line of
     that statement.
+- **The gems of RubyGems.** The files of the gems that the program
+  requires are files of the choice, so a rule takes a place in a gem.
+  - The directory of the gem `GEM-VERSION` is `.gems/GEM-VERSION` in the
+    stage. spinel takes the lib directories of the stage with `-I`, so a
+    require of a name of a gem finds the file of the stage.
+  - A file of the user under `.gems` of the directory of the command
+    ends the choice.
+  - The table of the binary has each file of the directories of the
+    gems, and `$LOAD_PATH` has their lib directories, as in a binary
+    with no `--select` (section 3.3.21). A file of a gem in the native
+    part is loaded from the start: a require of it from the interpreter
+    runs nothing.
+  - The directories of the build go in `$LOAD_PATH` when the
+    interpreter starts (`fx_start_steps`, `src/main.c`). A file that the
+    interpreter runs from the top level of the native part thus
+    requires a gem. The native part gives the runtime its own
+    directories before that, for a require of a name that the program
+    makes when it runs.
 - **The paths of a copy.** spinel makes `__FILE__` and `__dir__` from
   the real path of the file that it reads. A copy thus gets the two as
   text: the path of the file of the user, and its directory

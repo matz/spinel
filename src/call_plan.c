@@ -12406,7 +12406,8 @@ const BuiltinOp *cplan_builtin_op_row(Compiler *c, int id, TyKind rt, const char
   const int *argv = call_args(c->nt, id, &argc);
   CallPlanArgKinds args = { c, argv };
   if (argcp) *argcp = argc;
-  const BuiltinOp *op = bop_find_stage(fam, name, argc, nt_ref(c->nt, id, "block") >= 0,
+  int blk = fam == BOP_BOXED_FALLBACK ? boxed_row_has_block(c, id, name) : nt_ref(c->nt, id, "block") >= 0;
+  const BuiltinOp *op = bop_find_stage(fam, name, argc, blk,
                                        nt_argv_has_splat(c->nt, argv, argc),
                                        stage >= 0 ? cplan_bop_arg : NULL, &args, stage);
   /* A class-preserving handle result needs the original String. A subclass

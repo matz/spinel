@@ -7100,7 +7100,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         TyKind mai = infer_type(c, argv[ai]);
         /* Conversion and splat expansion can supply any key/value layout,
            including on a single source with a forwarded conflict Proc. */
-        if (conflict && !ty_is_hash(mai)) mai = TY_POLY_POLY_HASH;
+        if (mai == TY_CLASS || (conflict && !ty_is_hash(mai))) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }

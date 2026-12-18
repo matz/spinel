@@ -3287,6 +3287,19 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     const char *proc_meth = cop == CALLABLE_OP_AREF ? "[]"
                           : nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name")
                           : "call";
+    /* A spread materializes the positional arguments and keyword hash.
+       Capture the receiver first, then expand the arguments before an
+       &expression can rebind the Proc or mutate the source Hash. */
+    int spread_recv = -1, spread_args = -1;
+    char kwp[24];
+    if (call_args_need_spread(nt, argv, argc)) {
+      Buf pr = expr_buf(c, recv);
+      spread_recv = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_ptr(g_pre, "sp_Proc", spread_recv, pr.p, "\n");
+      free(pr.p);
+      spread_args = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
+    }
     /* `.call { |x| ... }`: the literal block rides the _sp_proc_blk
        side-channel to the callee's &block param (#2648), and so does a Proc
        passed with `&` (`pr.call(1, &b)`). It is handed to the call itself
@@ -3323,24 +3336,16 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         free(pv.p);
       }
     }
-    /* <proc>.call with any splat among the arguments: materialize the full
-       argument list (fixed args pushed, each splat expanded) and spread it at
-       call time -- the length is dynamic, unlike the fixed sp_int[16] list.
-       #2691, #2729 */
-    {
-      if (call_args_need_spread(nt, argv, argc)) {
-        char kwp[24];
-        int ta = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
-        buf_puts(b, blk_tmp[0] ? "((void)sp_proc_call_spread_blk(" : "((void)sp_proc_call_spread(");
-        if (proc_nil_raises) buf_puts(b, "sp_proc_recv(");
-        emit_expr(c, recv, b);
-        if (proc_nil_raises) buf_printf(b, ", \"%s\")", proc_meth);
-        if (blk_tmp[0]) buf_printf(b, ", %s", blk_tmp);
-        buf_printf(b, ", sp_box_poly_array(_t%d), %s), ", ta, kwp);
-        emit_proc_ret_unbox(c, rty, b);
-        buf_puts(b, ")");
-        return 1;
-      }
+    if (spread_args >= 0) {
+      buf_puts(b, blk_tmp[0] ? "((void)sp_proc_call_spread_blk(" : "((void)sp_proc_call_spread(");
+      if (proc_nil_raises) buf_puts(b, "sp_proc_recv(");
+      buf_printf(b, "_t%d", spread_recv);
+      if (proc_nil_raises) buf_printf(b, ", \"%s\")", proc_meth);
+      if (blk_tmp[0]) buf_printf(b, ", %s", blk_tmp);
+      buf_printf(b, ", sp_box_poly_array(_t%d), %s), ", spread_args, kwp);
+      emit_proc_ret_unbox(c, rty, b);
+      buf_puts(b, ")");
+      return 1;
     }
     /* Universal boxed return: the proc publishes its result in _sp_proc_poly_ret
        (see emit_proc_literal); evaluate the call for effect, then unbox the slot

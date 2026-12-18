@@ -84,6 +84,26 @@ extern int sp_active_workers;        /* live worker count; sp_sched.c */
 #endif
 typedef intptr_t sp_int;
 typedef double sp_float;
+/* How the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math,
+   so that the runtime, not the generated code, decides what a Float is. With sp_float as double
+   they are the literal itself and the C constants of double, and the C is as it was. A runtime
+   built with another sp_float defines them first. (The C constants are read where they are used,
+   after <float.h> and <math.h>.) */
+#ifndef SP_FLT
+#define SP_FLT(x) x
+#define SP_FLT_MAX DBL_MAX
+#define SP_FLT_MIN DBL_MIN
+#define SP_FLT_EPSILON DBL_EPSILON
+#define SP_FLT_INFINITY (1.0/0.0)
+#define SP_FLT_DIG DBL_DIG
+#define SP_FLT_MANT_DIG DBL_MANT_DIG
+#define SP_FLT_MAX_EXP DBL_MAX_EXP
+#define SP_FLT_MIN_EXP DBL_MIN_EXP
+#define SP_FLT_MAX_10_EXP DBL_MAX_10_EXP
+#define SP_FLT_MIN_10_EXP DBL_MIN_10_EXP
+#define SP_FLT_PI M_PI
+#define SP_FLT_E M_E
+#endif
 typedef bool sp_bool;
 
 /* CRuby's nil.object_id, false.object_id and true.object_id. */

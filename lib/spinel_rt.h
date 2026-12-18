@@ -5261,6 +5261,7 @@ SP_NORETURN SP_COLD static void sp_raise_private_call(const char *m, sp_RbVal v,
   sp_raise_nomethod(sp_sprintf("private method '%s' called for %s", m, sp_nomethod_recv_desc(v)));
   abort();
 }
+SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, const char *owner);
 /* The NameError of `recv.method(:m)` where the receiver has no such method:
    CRuby names the receiver's class ("undefined method 'm' for class
    'NilClass'"), where a call's NoMethodError describes the receiver. */
@@ -6178,7 +6179,9 @@ static int sp_poly_user_cmp(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *ou
   if (!sp_user_binop_hook) return 0;
   /* (an object of the program's subclass of Array or Hash takes its class's
      id first: its own operator answers before Object's) */
-  if (!(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_MATCHDATA) && !sp_poly_is_user_obj(a) &&
+  /* (a Rational, Complex or Regexp is asked too: a reopening's == is Object's guarded method, under the builtin's id) */
+  if (!(a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_MATCHDATA || a.cls_id == SP_BUILTIN_RATIONAL || a.cls_id == SP_BUILTIN_COMPLEX ||
+                                a.cls_id == SP_BUILTIN_REGEX)) && !sp_poly_is_user_obj(a) &&
       !sp_poly_is_user_obj(a = sp_poly_bsub_obj(a)) && !sp_poly_kernel_op_recv(a, op)) return 0;
   sp_bool h = FALSE;
   sp_RbVal r = sp_user_binop_hook(op, a, b, &h);
@@ -10207,15 +10210,13 @@ static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) { v =
 /* A merge block can change the source. Keep its original keys in order
    and read each surviving entry at the time the walk reaches it. */
 sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h);
-/* A positional hint for the next surviving key, with a lazy raw-key
-   index when deletions shift the order. The caller roots tab across yields. */
+/* The caller roots hashes before beginning a walk and across yields. */
 typedef struct {
-  sp_IntArray *tab;
-  sp_int cap;
-  uint32_t built_gen;
+  sp_IntArray *hashes;
   sp_int pos;
 } sp_hash_cursor;
-int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *ridx, sp_RbVal raw_k, sp_RbVal *out_v);
+sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
+int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
 /* Merge every pair of one boxed hash into another, whatever variants the two
    hold: the destination's variant decides how each key is stored, and a key
    it cannot represent is skipped rather than mistyped. Backs the splatted
@@ -13304,6 +13305,7 @@ static void sp_mark_at_exit_hooks(void) {
 void sp_Enumerator_scan(void *p);
 sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e);
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e);
+sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e);
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 /* Array#bsearch without a block returns an Enumerator whose size is unknown.
    Its receiver remains the source shown by Enumerator#inspect. */
@@ -15287,6 +15289,12 @@ sp_RbVal sp_poly_fetch(sp_RbVal recv, sp_RbVal key, int has_dflt, sp_RbVal dflt)
 sp_RbVal sp_poly_fetch_blk(sp_RbVal recv, sp_RbVal key, sp_Proc *blk);
 /* merge!/update(other) { |k, old, new| } on a boxed Hash */
 sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val);
+/* A merge compares each incoming key before yielding. Keep the actual
+   stored key rooted across the block so a shifted slot can be found
+   without calling hash or eql? again. */
+typedef struct { sp_int slot, hash; sp_RbVal key; } sp_hash_match;
+int sp_hash_merge_entry(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old);
+void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal value);
 sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name);
 /* A blockless collector's Enumerator (`[1, 2, 3].map`, `a.index`) answers
    what the collector answers when `each` is given a block

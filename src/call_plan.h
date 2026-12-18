@@ -1060,6 +1060,12 @@ int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name);
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
+/* Does the record prove that visibility blocks this builtin constructor? */
+int cplan_builtin_new_closed(Compiler *c, int call, int recv);
+/* A deferred constructor can still supply its layout. Emission must
+   retain the guard instead of constructing the destination directly. */
+const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls);
+int cplan_builtin_new_fast(Compiler *c, int call, int recv);
 /* A blockless call written Hash.new, resolved to the builtin. Use a
    fresh lookup during rewrites, the settled plan during emission. */
 int cplan_plain_hash_new(Compiler *c, int call, int fresh);
@@ -1578,6 +1584,7 @@ typedef struct {
 } CplanClsFallback;
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The alias that captures the original [] on this class, or -1. */
+int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
 /* Would this call have access to the saved constructor once live? */
 int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name);
@@ -1929,7 +1936,7 @@ typedef enum {
   /* a String's element store, ahead of the switch (emit_poly_str_aset_prearm) */
   PB_STR_ASET,
   /* its builtin cases after the class arms (emit_poly_cases_n) */
-  PB_INDEX_CASES, PB_IO_READ_NB, PB_IO_READPARTIAL, PB_IO_READPARTIAL_BUF, PB_IO_SETSOCKOPT, PB_IO_WRITE, PB_IO_SYSWRITE, PB_IO_PRINT, PB_IO_PUTC, PB_IO_SEEK_READ,
+  PB_INDEX_CASES, PB_IO_READ_NB, PB_IO_READPARTIAL, PB_IO_READPARTIAL_BUF, PB_IO_SETSOCKOPT, PB_IO_WRITE, PB_IO_SYSWRITE, PB_IO_PRINT, PB_IO_PUTC, PB_IO_PRINTF, PB_IO_SEEK_READ,
   PB_UNSHIFT, PB_PUSH, PB_PACK, PB_JOIN_N, PB_INCLUDE_CASES, PB_ARR_INDEX, PB_INTERSECT, PB_STRFTIME,
   PB_AREF_STR, PB_AREF_SYM, PB_AREF_POLY, PB_PRED_N,
   /* its `default:` arm (emit_poly_defaults_n): the generic one and what it
@@ -2143,6 +2150,7 @@ void cplan_chain_undef_hold(int on);
 typedef enum { CP_STR_NONE, CP_STR_BUILTIN, CP_STR_UNDEF } PolyStringArm;
 PolyStringArm cplan_poly_string_arm(Compiler *c, int id, const char *name);
 int cplan_super_needs_method_missing(Compiler *c, int id);
+int cplan_cmethod_protected_open(Compiler *c, int id, int owner);
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name);
 int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, int mi, const MethodLookup *ml);
 /* The visibility of the method call id binds on class ci's chain (its class
@@ -2563,6 +2571,8 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
+/* Require the selected singleton definition to be live when a kept alias runs. */
+int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, int def);
 /* A cell test for an undef on String. A clear cell reaches the original
    builtin. -1 when the history needs different arms. */
 int cplan_string_undef_guard(Compiler *c, int id, const char *name);

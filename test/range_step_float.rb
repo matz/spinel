@@ -48,3 +48,12 @@ end
 puts fstep(0.5).inspect
 puts fstep(1).inspect
 begin; fstep(nil); rescue => e; puts "#{e.class}: #{e.message}"; end
+
+# The end's prelude must run after the begin is read
+def fstep_order(a)
+  r = []
+  ((r << :begin; a)..[(r << :end; 2.5)].first).step(1) { |x| r << x }
+  r
+end
+puts fstep_order(0.5).inspect
+puts fstep_order(1).inspect

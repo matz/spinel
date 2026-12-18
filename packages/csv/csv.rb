@@ -26,39 +26,104 @@ class CSV
   class MalformedCSVError < RuntimeError
   end
 
+  # Rows share the index of the original headers until they add a column.
+  class HeaderState
+    attr_reader :headers, :index
+
+    def initialize(headers)
+      @headers = headers
+      @index = CSV.header_index(headers)
+    end
+
+    # CSV#headers can expose a live array. Replacing even one string
+    # with an equal but unfrozen copy requires a new snapshot.
+    def matches?(headers)
+      return true if @headers.equal?(headers)
+      return false if @headers.size != headers.size
+      i = 0
+      while i < headers.size
+        return false unless @headers[i].equal?(headers[i])
+        i += 1
+      end
+      true
+    end
+  end
+
   # One parsed row when headers are in play: the fields, addressable by header
   # name as well as by index.
   class Row
     include Enumerable
 
-    attr_reader :headers
-
-    def initialize(headers, fields)
-      @headers = headers
+    # Each row owns its column list. Only the lookup index is shared,
+    # so padding and appending a column affect this row alone.
+    def initialize(headers, fields, header_row = false, header_state: nil)
+      @headers = headers.dup
+      CSV.freeze_headers(@headers) if header_state.nil?
       @fields = fields
+      if @headers.size < fields.size
+        CSV.pad_columns(@headers, fields.size)
+      elsif fields.size < @headers.size
+        @fields = CSV.pad_columns(fields.dup, @headers.size)
+      end
+      @header_row = header_row
+      @header_state = header_state
+    end
+
+    # a copy, as CRuby answers it: the caller cannot reach the
+    # row's own headers through the array it is handed
+    def headers
+      @headers.dup
+    end
+
+    def header_row?
+      @header_row
     end
 
     def fields
       @fields
     end
 
+    # The first index of `key` in the headers, or nil.
+    def header_index_of(key)
+      # A header appended by []= can be a mutable String. Check the
+      # cached position and fall back to == for renamed or unusual keys.
+      st = @header_state
+      if !st.nil? && (key.is_a?(String) || key.is_a?(Symbol) || key.nil?)
+        idx = st.index
+        unless idx.nil?
+          i = idx[key]
+          return i if !i.nil? && @headers[i] == key
+        end
+      end
+      @headers.index(key)
+    end
+
     def [](key)
       if key.is_a?(Integer)
         @fields[key]
       else
-        i = @headers.index(key)
+        i = header_index_of(key)
         i.nil? ? nil : @fields[i]
       end
+    end
+
+    # A table resolves a named column once for rows that still use the
+    # original index. A row with extra columns does its own lookup.
+    def column_value(key, state, i)
+      return self[key] unless @header_state.equal?(state)
+      i.nil? ? nil : @fields[i]
     end
 
     def []=(key, value)
       if key.is_a?(Integer)
         @fields[key] = value
+        CSV.pad_columns(@headers, @fields.size) if key >= @headers.size
       else
-        i = @headers.index(key)
+        i = header_index_of(key)
         if i.nil?
           @headers << key
           @fields << value
+          @header_state = HeaderState.new(@headers) unless @header_state.nil?
         else
           @fields[i] = value
         end
@@ -83,11 +148,11 @@ class CSV
     end
 
     def header?(name)
-      @headers.include?(name)
+      !header_index_of(name).nil?
     end
 
     def include?(name)
-      @headers.include?(name)
+      !header_index_of(name).nil?
     end
 
     def to_a
@@ -137,13 +202,17 @@ class CSV
   class Table
     include Enumerable
 
-    def initialize(rows, headers)
+    def initialize(rows, headers, header_state = nil)
       @rows = rows
       @headers = headers
+      @header_state = header_state
     end
 
+    # CRuby's Table answers the first row's headers (its own list
+    # when it holds no rows), as a copy the caller cannot reach the
+    # rows through
     def headers
-      @headers
+      @rows.empty? ? (@headers.is_a?(Array) ? @headers.dup : @headers) : @rows.first.headers
     end
 
     def each
@@ -154,13 +223,17 @@ class CSV
     def [](index)
       if index.is_a?(Integer)
         @rows[index]
+      elsif (index.is_a?(String) || index.is_a?(Symbol)) &&
+            !@header_state.nil? && !@header_state.index.nil?
+        i = @header_state.index[index]
+        @rows.map { |r| r.column_value(index, @header_state, i) }
       else
         @rows.map { |r| r[index] }
       end
     end
 
     def <<(row)
-      @rows << (row.is_a?(Row) ? row : Row.new(@headers, row))
+      @rows << (row.is_a?(Row) ? row : Row.new(headers, row))
       self
     end
 
@@ -193,14 +266,14 @@ class CSV
     end
 
     def to_a
-      out = [@headers]
+      out = [headers]
       @rows.each { |r| out << r.fields }
       out
     end
 
     def to_csv
       s = String.new
-      s << CSV.generate_line(@headers)
+      s << CSV.generate_line(headers)
       @rows.each { |r| s << CSV.generate_line(r.fields) }
       s
     end
@@ -225,41 +298,164 @@ class CSV
     rows
   end
 
-  # Yields each row of raw fields in `str` as it completes. The scan reads
-  # bytes, not characters: indexing a String by character takes time in
-  # proportion to the index once it holds a non-ASCII character, and a
-  # delimiter matched byte for byte cannot start inside another character
-  # (UTF-8 is self-synchronizing). A field is one byteslice of the input --
-  # of its text, or of the inside of its quotes, with any doubled quote then
-  # undoubled -- and is never appended to in place, so it stays a String the
-  # compiler need not copy into a growable buffer.
-  #
-  # A quote opens a quoted field only at the field's start, and only a
-  # col_sep or a line end may follow the quote that closes it; anything else
-  # is MalformedCSVError, or under `liberal` literal text of the field.
-  def self.each_raw_row(str, col_sep, quote_char, skip_blanks, liberal = false)
+  # A header -> first-index Hash for `headers`, or nil when a header is
+  # of a kind whose eql? and == part ways (a Float, say), where only
+  # the linear Array#index scan answers as CRuby's Row does.
+  def self.header_index(headers)
+    idx = {}
+    i = 0
+    while i < headers.size
+      h = headers[i]
+      return nil unless h.is_a?(String) || h.is_a?(Symbol) || h.nil?
+      # A mutable name added by []= can later shadow any name after it.
+      break if h.is_a?(String) && !h.frozen?
+      idx[h] = i unless idx.key?(h)
+      i += 1
+    end
+    idx
+  end
+
+  def self.freeze_headers(headers)
+    headers.each { |h| h.freeze if h.is_a?(String) }
+  end
+
+  # Freeze the original strings once, even when no data row follows.
+  def self.header_index_state(headers)
+    freeze_headers(headers)
+    HeaderState.new(headers)
+  end
+
+  def self.pad_columns(columns, width)
+    columns << nil while columns.size < width
+    columns
+  end
+
+  # CRuby's col_sep check, with its message: nil, and a value whose
+  # to_s is empty, are ArgumentErrors. Any other value names its
+  # separator through to_s (a Symbol or an Integer included).
+  def self.normalize_col_sep(col_sep)
+    raise ArgumentError.new(":col_sep must be 1 or more characters: #{col_sep.inspect}") if col_sep.nil?
+    given = col_sep
+    col_sep = col_sep.to_s
+    unless col_sep.bytesize >= 1
+      raise ArgumentError.new(":col_sep must be 1 or more characters: #{given.inspect}")
+    end
+    col_sep
+  end
+
+  # CRuby's quote_char check, with its message: nil turns quoting
+  # off; any other value is read through to_s and must name one
+  # character.
+  def self.normalize_quote_char(quote_char)
+    return nil if quote_char.nil?
+    quote_char = quote_char.to_s
+    unless quote_char.length == 1
+      raise ArgumentError.new(":quote_char has to be nil or a single character String")
+    end
+    quote_char
+  end
+
+  # Scan by byte so that indexing past non-ASCII text stays linear. A
+  # delimiter cannot start inside a UTF-8 character. A field takes one
+  # byteslice, with doubled quotes unescaped only when present.
+  # Yield each record and its end offset. For parse, foreach and #each,
+  # track when CRuby switches from splitting lines to its robust parser.
+  # On a partial input return the end of the last complete record so
+  # the caller can carry the unfinished one into the next read. At EOF
+  # return the block value for an unterminated record, or nil.
+  def self.each_raw_row(str, col_sep, quote_char, skip_blanks, liberal = false,
+                        partial: false, track_robust: false, line: 1)
+    # CRuby's option checks run before any row is read, so an empty
+    # input with bad options raises just as a full one does
+    col_sep = normalize_col_sep(col_sep)
+    quote_char = normalize_quote_char(quote_char)
     n = str.bytesize
     sl = col_sep.bytesize
-    sb = sl > 0 ? col_sep.getbyte(0) : -1
-    # a quote_char of other than one character never opens a quoted field
-    ql = quote_char.length == 1 ? quote_char.bytesize : 0
+    sb = col_sep.getbyte(0)
+    ql = quote_char.nil? ? 0 : quote_char.bytesize
     qb = ql > 0 ? quote_char.getbyte(0) : -1
+    # A delimiter at the very end may be a prefix of a longer one,
+    # including CRLF. Leave it until the following bytes are available.
+    limit = n
+    if partial
+      width = sl > ql ? sl : ql
+      limit = n - (width > 1 ? width : 2) + 1
+    end
+    last_end = 0
+    # byteindex refuses an offset inside a character and a needle that
+    # is not valid in its encoding, so the C-scan fast path is taken
+    # only when every offset the scan stops at is a character boundary
+    # (just past a delimiter) and the needles are valid and encoding-
+    # compatible; anything else keeps the per-byte walk, which reads
+    # any bytes at all.
+    fast = str.valid_encoding? && col_sep.valid_encoding? &&
+           (quote_char.nil? || quote_char.valid_encoding?) &&
+           (col_sep.ascii_only? || col_sep.encoding == str.encoding) &&
+           (quote_char.nil? || quote_char.ascii_only? || quote_char.encoding == str.encoding)
     row = []
     field = nil
     quoted = false
     started = false
-    line = 1
     i = 0
+    robust = false
+    # each needle's next occurrence, cached across fields (-2
+    # unsearched, -1 none left): a cached occurrence at or after `i`
+    # is still the next one, so a needle is searched again only once
+    # `i` passes it and the searches walk the input once per needle
+    # in all. Searching afresh at every field would rescan to the
+    # end for a needle that never occurs, which is quadratic.
+    nx0 = -2
+    nx1 = -2
+    nx2 = -2
+    nx3 = -2
 
-    while i < n
+    while i < limit
       # up to the next delimiter: a quote, col_sep or a line end
       j = i
-      while j < n
-        b = str.getbyte(j)
-        break if b == 10 || b == 13
-        break if b == qb && (ql == 1 || bytes_at?(str, j, quote_char, ql))
-        break if b == sb && (sl == 1 || bytes_at?(str, j, col_sep, sl))
-        j += 1
+      if fast
+        j = n
+        if sl == 1 && ql <= 1
+          # a delimiter standing at i (the separator after a quoted
+          # field, a quote opening one) needs no C scan to find:
+          # one-byte delimiters are ASCII, so a byte match is a
+          # character match, and the cached occurrences stay valid
+          # (none is passed without the refresh check below seeing
+          # it)
+          b = str.getbyte(i)
+          j = i if b == 10 || b == 13 || b == sb || b == qb
+        end
+        if j == n
+          if nx0 == -2 || (nx0 >= 0 && nx0 < i)
+            q = str.byteindex("\n", i)
+            nx0 = q.nil? ? -1 : q
+          end
+          j = nx0 if nx0 >= 0 && nx0 < j
+          if nx1 == -2 || (nx1 >= 0 && nx1 < i)
+            q = str.byteindex("\r", i)
+            nx1 = q.nil? ? -1 : q
+          end
+          j = nx1 if nx1 >= 0 && nx1 < j
+          if ql > 0
+            if nx2 == -2 || (nx2 >= 0 && nx2 < i)
+              q = str.byteindex(quote_char, i)
+              nx2 = q.nil? ? -1 : q
+            end
+            j = nx2 if nx2 >= 0 && nx2 < j
+          end
+          if nx3 == -2 || (nx3 >= 0 && nx3 < i)
+            q = str.byteindex(col_sep, i)
+            nx3 = q.nil? ? -1 : q
+          end
+          j = nx3 if nx3 >= 0 && nx3 < j
+        end
+      else
+        while j < n
+          b = str.getbyte(j)
+          break if b == 10 || b == 13
+          break if b == qb && (ql == 1 || bytes_at?(str, j, quote_char, ql))
+          break if b == sb && (sl == 1 || bytes_at?(str, j, col_sep, sl))
+          j += 1
+        end
       end
       if j > i
         piece = str.byteslice(i, j - i)
@@ -267,10 +463,19 @@ class CSV
         started = true
       end
       i = j
-      break if i >= n
+      break if i >= limit
       b = str.getbyte(i)
 
-      if b == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql)) && (!field.nil? || quoted)
+      # a col_sep standing here wins over a quote_char that is its
+      # first character, as in CRuby (a "\";" separator splits where
+      # a lone quote would open a field)
+      if b == sb && (sl == 1 || bytes_at?(str, i, col_sep, sl))
+        row << (field.nil? ? (quoted ? "" : nil) : field)
+        field = nil
+        quoted = false
+        started = true
+        i += sl
+      elsif b == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql)) && (!field.nil? || quoted)
         # a quote inside an unquoted field, or after a quoted one's close
         raise MalformedCSVError.new("Illegal quoting in line #{line}.") unless liberal
         field = field.nil? ? quote_char : field + quote_char
@@ -286,11 +491,39 @@ class CSV
         doubled = false
         closed = false
         while !closed
-          while i < n
-            break if str.getbyte(i) == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql))
-            i += 1
+          if fast
+            p = nil
+            if ql == 1
+              # a short quoted field closes within a few bytes: peek
+              # at them before paying for a C scan, whose call
+              # overhead is the whole cost at that size (a one-byte
+              # quote is ASCII, so a byte match is a character match
+              # at the boundary `i` stands on)
+              k = i
+              lim = i + 16 < n ? i + 16 : n
+              while k < lim
+                if str.getbyte(k) == qb
+                  p = k
+                  break
+                end
+                k += 1
+              end
+            end
+            if p.nil?
+              p = str.byteindex(quote_char, i)
+              return last_end if partial && p.nil?
+              raise MalformedCSVError.new("Unclosed quoted field") if p.nil?
+            end
+            i = p
+          else
+            while i < n
+              break if str.getbyte(i) == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql))
+              i += 1
+            end
+            return last_end if partial && i >= n
+            raise MalformedCSVError.new("Unclosed quoted field") if i >= n
           end
-          raise MalformedCSVError.new("Unclosed quoted field") if i >= n
+          return last_end if partial && i + ql >= limit
           if i + ql < n && bytes_at?(str, i + ql, quote_char, ql)
             doubled = true
             i += ql + ql
@@ -299,6 +532,9 @@ class CSV
           end
         end
         piece = str.byteslice(s0, i - s0)
+        if track_robust && !robust
+          robust = doubled || piece.include?(col_sep) || piece.include?("\n") || piece.include?("\r")
+        end
         piece = piece.gsub(quote_char + quote_char, quote_char) if doubled
         field = field.nil? ? piece : field + piece
         i += ql
@@ -311,28 +547,26 @@ class CSV
             quoted = false
           end
         end
-      elsif b == sb && (sl == 1 || bytes_at?(str, i, col_sep, sl))
-        row << (field.nil? ? (quoted ? "" : nil) : field)
-        field = nil
-        quoted = false
-        started = true
-        i += sl
       else
         # a line end: LF, CRLF or CR
+        crlf = b == 13 && i + 1 < n && str.getbyte(i + 1) == 10
+        i += crlf ? 2 : 1
         row << (field.nil? ? (quoted ? "" : nil) : field) if started
-        yield row unless skip_blanks && row.empty?
+        last_end = i
+        unless skip_blanks && row.empty?
+          yield row, i, robust
+          line += 1
+        end
         row = []
         field = nil
         quoted = false
         started = false
-        line += 1
-        i += (b == 13 && i + 1 < n && str.getbyte(i + 1) == 10) ? 2 : 1
       end
     end
 
+    return last_end if partial
     row << (field.nil? ? (quoted ? "" : nil) : field) if started
-    yield row unless row.empty?
-    nil
+    yield row, n, robust unless row.empty?
   end
 
   # Whether the bytes of `pat` (pl of them) start at byte i of `str`.
@@ -367,45 +601,59 @@ class CSV
   end
 
   def self.parse_header_list(headers, col_sep, quote_char)
-    return headers if headers.is_a?(Array)
+    # the caller's array is copied: rows keep their headers as
+    # parsed, whatever the caller later does to its own array
+    return headers.dup if headers.is_a?(Array)
     return parse_line(headers, col_sep: col_sep, quote_char: quote_char) if headers.is_a?(String)
     nil
   end
 
-  # CSV.parse(str) -> rows; with headers: a CSV::Table. A block is handed each
-  # row (or CSV::Row) and the call answers nil, as CRuby does.
+  # With a block, yield each row as it is parsed, before any error in a
+  # later row. Like CSV#each, return str unless CRuby uses its robust
+  # parser, in which case return nil. Without a block, build the array
+  # of rows or the CSV::Table in the same single pass.
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
                  skip_blanks: false, converters: nil, liberal_parsing: false)
-    raw = split_rows(str, col_sep, quote_char, skip_blanks, liberal_parsing)
-
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-    body = []
-    if infer
-      hdrs = raw.empty? ? [] : raw[0]
-      i = 1
-      while i < raw.size
-        body << raw[i]
-        i += 1
+    robust = liberal_parsing && !quote_char.nil?
+
+    if hdrs.nil? && !infer
+      out = []
+      each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing,
+                   track_robust: block_given? && !robust) do |r, _, switched|
+        robust = true if switched
+        if block_given?
+          yield convert_row(r, converters)
+        else
+          out << convert_row(r, converters)
+        end
       end
-    else
-      body = raw
+      return robust ? nil : str if block_given?
+      return out
     end
 
-    if hdrs.nil?
-      if block_given?
-        body.each { |r| yield convert_row(r, converters) }
-        return nil
+    hstate = hdrs.nil? ? nil : header_index_state(hdrs)
+    rows = []
+    each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing,
+                 track_robust: block_given? && !robust) do |r, _, switched|
+      robust = true if switched
+      if hdrs.nil?
+        hdrs = r
+        hstate = header_index_state(hdrs)
+      else
+        row = Row.new(hdrs, convert_row(r, converters), header_state: hstate)
+        if block_given?
+          yield row
+        else
+          rows << row
+        end
       end
-      return body.map { |r| convert_row(r, converters) }
     end
-
-    rows = body.map { |r| Row.new(hdrs, convert_row(r, converters)) }
-    if block_given?
-      rows.each { |r| yield r }
-      return nil
-    end
-    Table.new(rows, hdrs)
+    return robust ? nil : str if block_given?
+    # an empty input under inferred headers: the Table's headers are []
+    hdrs = [] if hdrs.nil?
+    Table.new(rows, hdrs, hstate)
   end
 
   # The first row of `str`, or nil when it holds none. The rest of `str` is
@@ -452,82 +700,190 @@ class CSV
          liberal_parsing: liberal_parsing)
   end
 
-  # CSV.foreach(path) { |row| ... } -- the rows of a file, one at a time. The
-  # file is read a line at a time, so only the current record is in memory. A
-  # record ends at the first line end with an even count of quote_char before
-  # it: every quote_char opens or closes a quoted field (a doubled one inside
-  # does both), so an odd count means a quoted field runs on into the next line.
+  # CSV.foreach(path) { |row| ... } -- the rows of a file, one at a time.
   def self.foreach(path, col_sep: ",", quote_char: "\"", headers: false,
                    skip_blanks: false, converters: nil, liberal_parsing: false)
-    hdrs = parse_header_list(headers, col_sep, quote_char)
-    want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-    each_file_record(path, col_sep, quote_char, liberal_parsing) do |rec|
-      each_raw_row(rec, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
+    # Open before validating, even on empty input. Putting Row.new in a
+    # File.open block retains Row even when the program never uses CSV.
+    file = File.open(path)
+    begin
+      col_sep = normalize_col_sep(col_sep)
+      quote_char = normalize_quote_char(quote_char)
+      hdrs = parse_header_list(headers, col_sep, quote_char)
+      hstate = hdrs.nil? ? nil : header_index_state(hdrs)
+      want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
+      each_file_row(file, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
         if want_hdrs
           hdrs = r
+          hstate = header_index_state(hdrs)
           want_hdrs = false
+          nil # A header alone never calls the user's block.
         elsif hdrs.nil?
           yield convert_row(r, converters)
         else
-          yield Row.new(hdrs, convert_row(r, converters))
+          yield Row.new(hdrs, convert_row(r, converters), header_state: hstate)
         end
       end
+    ensure
+      file.close
     end
-    nil
   end
 
-  # Yields the file at `path` in pieces that each end where a row does. A
-  # col_sep holding a LF makes a line end no row end, so that file is one piece,
-  # as is one read with liberal parsing, where a quote may stand for itself.
-  def self.each_file_record(path, col_sep, quote_char, liberal = false)
-    if liberal || col_sep.include?("\n")
-      yield File.read(path)
-      return nil
+  # Like gets(nil, limit), finish a UTF-8 character cut by the limit.
+  # Only the last three bytes can start an incomplete character.
+  def self.read_sample(file, limit)
+    buf = file.read(limit)
+    return buf if buf.nil? || buf.bytesize < limit || file.external_encoding != Encoding::UTF_8
+
+    have = 1
+    lead = buf.getbyte(-1)
+    while have < 3 && have < limit && (lead & 0xc0) == 0x80
+      have += 1
+      lead = buf.getbyte(-have)
     end
-    quoting = quote_char.length == 1
-    # the lines of a record a quoted field carries across line ends
-    held = []
-    open_quotes = 0
-    File.foreach(path) do |line|
-      open_quotes += line.count(quote_char) if quoting
-      if open_quotes.odd?
-        held << line
-      elsif held.empty?
-        yield line
-      else
-        held << line
-        yield held.join
-        held.clear
-        open_quotes = 0
+    return buf if lead < 0xc2 || lead > 0xf4
+    width = lead >= 0xf0 ? 4 : (lead >= 0xe0 ? 3 : 2)
+    if have < width
+      extra = file.read(width - have)
+      buf << extra unless extra.nil?
+    end
+    buf
+  end
+
+  # CRuby samples 32 KiB, reading one more character after a trailing CR
+  # to distinguish it from CRLF. A single sample uses a string scanner.
+  # IO#read(length) returns binary bytes. Restore the file's encoding
+  # before scanning so fields have the same encoding as in File.read.
+  def self.each_file_row(file, col_sep, quote_char, skip_blanks, liberal)
+    chunk_size = 32_768
+    buf = read_sample(file, chunk_size)
+    return nil if buf.nil?
+    if buf.getbyte(-1) == 13
+      extra = read_sample(file, 1)
+      buf << extra unless extra.nil?
+    end
+    buf.force_encoding(file.external_encoding)
+    single = true
+    robust = liberal && !quote_char.nil?
+    next_line = 1
+    until file.eof?
+      single = false
+      used = each_raw_row(buf, col_sep, quote_char, skip_blanks, liberal,
+                          partial: true, track_robust: !robust, line: next_line) do |r, _, switched|
+        robust = true if switched
+        next_line += 1
+        yield r
       end
+      # Only an unfinished record survives. Grow the next read with
+      # that record to keep rescanning a very long field linear.
+      left = buf.bytesize - used
+      part = file.read(left > chunk_size ? left : chunk_size)
+      break if part.nil?
+      part.force_encoding(file.external_encoding)
+      buf = left == 0 ? part : buf.byteslice(used, left) + part
     end
-    # the file ended inside a quoted field
-    raise MalformedCSVError.new("Unclosed quoted field") unless held.empty?
-    nil
+    # The multi-input scanner returns the block value only when it
+    # yields a final record without a line ending.
+    last = each_raw_row(buf, col_sep, quote_char, skip_blanks, liberal,
+                        track_robust: !robust, line: next_line) do |r, _, switched|
+      robust = true if switched
+      yield r
+    end
+    return nil if robust
+    single ? buf : last
   end
 
   # ---- generating ----
 
-  def self.quote_field(value, col_sep, quote_char, force_quotes, quote_empty)
-    return "" if value.nil? && !force_quotes
-    s = value.nil? ? "" : value.to_s
-    need = force_quotes ||
-           s.include?(col_sep) || s.include?(quote_char) ||
-           s.include?("\n") || s.include?("\r") ||
-           (s.empty? && quote_empty)
-    return s unless need
-    quote_char + s.gsub(quote_char, quote_char + quote_char) + quote_char
+  # Whether CRuby would quote `s`: it holds a line end, or any
+  # character of col_sep or of quote_char (a "::" separator quotes
+  # "c:d" for its ":", an "ab" separator quotes "plain"). A
+  # one-byte separator and quote take the fast path in append_field.
+  # For invalid encodings keep the whole-string checks.
+  def self.quote_needed?(s, col_sep, quote_char)
+    unless col_sep.valid_encoding? && quote_char.valid_encoding? && s.valid_encoding?
+      return s.include?(col_sep) || s.include?(quote_char) ||
+             s.include?("\n") || s.include?("\r")
+    end
+    return true if s.include?("\n") || s.include?("\r")
+    # Skip adjacent repetitions in either string.
+    i = 0
+    while i < col_sep.length
+      c = col_sep[i]
+      return true if (i == 0 || col_sep[i - 1] != c) && s.include?(c)
+      i += 1
+    end
+    i = 0
+    while i < quote_char.length
+      c = quote_char[i]
+      return true if (i == 0 || quote_char[i - 1] != c) && s.include?(c)
+      i += 1
+    end
+    false
+  end
+
+  # A separator made of one repeated ASCII character (e.g. "::")
+  # needs the same single-byte test as a comma.
+  def self.separator_byte(sep)
+    b = sep.getbyte(0)
+    return -1 if b.nil? || b > 127
+    i = 1
+    while i < sep.bytesize
+      return -1 if sep.getbyte(i) != b
+      i += 1
+    end
+    b
+  end
+
+  def self.append_field(out, value, col_sep, quote_char, force_quotes, quote_empty, sb, qb)
+    return if value.nil? && !force_quotes
+    s = value.to_s
+    n = s.bytesize
+    need = force_quotes || (n == 0 && quote_empty)
+    unless need
+      # Check all four delimiters in one pass on short fields. For
+      # long fields the C searches in include? are cheaper.
+      if sb >= 0 && qb >= 0 && n <= 32
+        i = 0
+        while i < n
+          b = s.getbyte(i)
+          if b == qb || b == 10 || b == 13 || b == sb
+            need = b != sb || col_sep.bytesize == 1 || s.valid_encoding? ||
+                   quote_needed?(s, col_sep, quote_char)
+            break
+          end
+          i += 1
+        end
+      elsif col_sep.bytesize == 1 && quote_char.bytesize == 1
+        need = s.include?(col_sep) || s.include?(quote_char) || s.include?("\n") || s.include?("\r")
+      else
+        need = quote_needed?(s, col_sep, quote_char)
+      end
+    end
+    if need
+      out << quote_char
+      out << (s.include?(quote_char) ? s.gsub(quote_char, quote_char + quote_char) : s)
+      out << quote_char
+    else
+      out << s
+    end
   end
 
   # One CSV line (with its row separator) for `row`.
   def self.generate_line(row, col_sep: ",", quote_char: "\"", row_sep: "\n",
                          force_quotes: false, quote_empty: true)
     fields = row.is_a?(Row) ? row.fields : row
+    col_sep = col_sep.nil? ? "" : col_sep.to_s unless col_sep.is_a?(String)
+    row_sep = row_sep == :auto ? "\n" : row_sep.to_s unless row_sep.is_a?(String)
+    # Only the reader accepts a non-String quote_char through to_s.
+    sb = separator_byte(col_sep)
+    qb = quote_char.bytesize == 1 ? quote_char.getbyte(0) : -1
     out = String.new
     i = 0
-    while i < fields.size
+    size = fields.size
+    while i < size
       out << col_sep if i > 0
-      out << quote_field(fields[i], col_sep, quote_char, force_quotes, quote_empty)
+      append_field(out, fields[i], col_sep, quote_char, force_quotes, quote_empty, sb, qb)
       i += 1
     end
     out << row_sep
@@ -548,7 +904,7 @@ class CSV
   end
 
   # CSV.open(path, "w") { |csv| csv << row } / CSV.open(path) { |csv| csv.each }
-  def self.open(path, mode = "r", col_sep: ",", quote_char: "\"", row_sep: "\n",
+  def self.open(path, mode = "r", col_sep: ",", quote_char: "\"", row_sep: :auto,
                 force_quotes: false, quote_empty: true, headers: false,
                 write_headers: nil, skip_blanks: false, converters: nil,
                 liberal_parsing: false)
@@ -567,7 +923,7 @@ class CSV
   # ---- instance ----
 
   # A reader over `data` (a String), and a writer accumulating into it.
-  def initialize(data = "", col_sep: ",", quote_char: "\"", row_sep: "\n",
+  def initialize(data = "", col_sep: ",", quote_char: "\"", row_sep: :auto,
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil,
                  liberal_parsing: false)
@@ -604,12 +960,15 @@ class CSV
     end
     @skip_blanks = skip_blanks
     @converters = converters
-    @rows = nil
+    @raw_rows = nil
+    @row_ends = []
     @pos = 0
+    @offset = 0
+    @robust = liberal_parsing && !quote_char.nil?
+    @header_state = nil
+    @write_lineno = nil
     if @write_headers && !@write_header_list.nil?
-      @string << CSV.generate_line(@write_header_list, col_sep: @col_sep, quote_char: @quote_char,
-                                   row_sep: @row_sep, force_quotes: @force_quotes,
-                                   quote_empty: @quote_empty)
+      write_line(@write_header_list)
     end
   end
 
@@ -617,17 +976,58 @@ class CSV
     @string
   end
 
+  # the readers answer the normalized separators and raise on
+  # invalid ones, as CRuby's do: its checks run at first use, not
+  # at construction
   def col_sep
-    @col_sep
+    CSV.normalize_col_sep(@col_sep)
   end
 
   def quote_char
-    @quote_char
+    CSV.normalize_quote_char(@quote_char)
+  end
+
+  # Auto detection uses the first physical line end, even inside quotes.
+  def row_sep
+    col_sep
+    quote_char
+    return "" if @row_sep.nil?
+    return @row_sep.to_s unless @row_sep == :auto
+    cr = @string.byteindex("\r")
+    lf = @string.byteindex("\n")
+    return "\n" if cr.nil? || (!lf.nil? && lf < cr)
+    lf == cr + 1 ? "\r\n" : "\r"
+  end
+
+  # The read position counts logical input rows, including a consumed
+  # header. A writer has its own count, including write_headers.
+  def lineno
+    @write_lineno || @pos
+  end
+
+  def inspect
+    s = "#<CSV io_type:StringIO encoding:#{@string.encoding} lineno:#{lineno} col_sep:#{col_sep.inspect} row_sep:#{row_sep.inspect}"
+    quote = quote_char
+    s << " quote_char:#{quote.inspect}" unless quote.nil?
+    s << " skip_blanks:true" if @skip_blanks
+    s << " liberal_parsing:true" if liberal_parsing?
+    hdrs = headers
+    s << " headers:#{hdrs.inspect}" if hdrs
+    s << ">"
+    s
   end
 
   def headers
     return nil unless @headers
-    @write_header_list || @read_headers || @headers
+    return @write_header_list || @headers if @read_headers.nil?
+    if @header_state.nil?
+      @header_state = CSV.header_index_state(@read_headers.dup)
+    elsif @header_state.headers.equal?(@read_headers)
+      # Expose one editable copy of the inferred names. Explicit header
+      # arrays already belong to the caller.
+      @read_headers = @read_headers.dup
+    end
+    @read_headers
   end
 
   def write_headers?
@@ -638,38 +1038,36 @@ class CSV
     @liberal_parsing ? true : false
   end
 
-  def rows
-    if @rows.nil?
-      raw = CSV.split_rows(@string, @col_sep, @quote_char, @skip_blanks, @liberal_parsing)
-      if @infer_headers
-        if raw.empty?
-          @rows = []
-        else
-          hdrs = raw[0]
-          @read_headers = hdrs
-          out = []
-          i = 1
-          while i < raw.size
-            out << CSV::Row.new(hdrs, CSV.convert_row(raw[i], @converters))
-            i += 1
-          end
-          @rows = out
-        end
-      elsif !@read_headers.nil?
-        @rows = raw.map { |r| CSV::Row.new(@read_headers, CSV.convert_row(r, @converters)) }
-      else
-        @rows = raw.map { |r| CSV.convert_row(r, @converters) }
+  # Cache raw fields, then build each Row at consumption time. Edits to
+  # CSV#headers apply to later rows and leave earlier ones intact.
+  def shift
+    if @raw_rows.nil?
+      raw = []
+      CSV.each_raw_row(@string, @col_sep, @quote_char, @skip_blanks,
+                       @liberal_parsing, track_robust: !@robust) do |r, offset, switched|
+        raw << r
+        @row_ends << offset
+        @robust = true if switched
+      end
+      @raw_rows = raw
+      if @infer_headers && !raw.empty?
+        @read_headers = raw[0]
+        @header_state = CSV.header_index_state(@read_headers)
+        @pos = 1
       end
     end
-    @rows
-  end
-
-  def shift
-    rs = rows
-    return nil if @pos >= rs.size
-    r = rs[@pos]
+    if !@read_headers.nil? && (@header_state.nil? || !@header_state.matches?(@read_headers))
+      @header_state = CSV.header_index_state(@read_headers.dup)
+    end
+    if @pos >= @raw_rows.size
+      @offset = @string.bytesize
+      return nil
+    end
+    fields = CSV.convert_row(@raw_rows[@pos], @converters)
+    @offset = @row_ends[@pos]
     @pos += 1
-    r
+    return fields if @read_headers.nil?
+    CSV::Row.new(@read_headers, fields, header_state: @header_state)
   end
 
   def gets
@@ -680,24 +1078,21 @@ class CSV
     shift
   end
 
-  # The reader is a stream: #each and #read start where the last #shift left
-  # off and consume what they hand back, as CRuby's do.
+  # Return the input remaining at entry, including skipped blank lines.
+  # CRuby's robust parser returns nil even after a shift or a prior each.
   def each
-    rs = rows
-    while @pos < rs.size
-      r = rs[@pos]
-      @pos += 1
+    start = @offset
+    while (r = shift)
       yield r
     end
-    self
+    return nil if @robust
+    @string.byteslice(start, @string.bytesize - start)
   end
 
   def read
-    rs = rows
     out = []
-    while @pos < rs.size
-      out << rs[@pos]
-      @pos += 1
+    while (r = shift)
+      out << r
     end
     out
   end
@@ -711,8 +1106,24 @@ class CSV
   end
 
   def rewind
+    @raw_rows = nil
+    @row_ends = []
+    @robust = @liberal_parsing && !@quote_char.nil?
+    @read_headers = nil if @infer_headers
+    @header_state = nil
     @pos = 0
+    @offset = 0
+    @write_lineno = 0 unless @write_lineno.nil?
     self
+  end
+
+  def write_line(fields)
+    @string << CSV.generate_line(fields, col_sep: @col_sep, quote_char: @quote_char,
+                                 row_sep: @row_sep, force_quotes: @force_quotes,
+                                 quote_empty: @quote_empty)
+    @write_lineno = (@write_lineno || 0) + 1
+    @offset = @string.bytesize
+    @raw_rows = [] if @raw_rows.nil? || !@raw_rows.empty?
   end
 
   def <<(row)
@@ -721,19 +1132,14 @@ class CSV
         raise NoMethodError.new("undefined method 'collect' for nil")
       end
       fields = @write_header_list.map { |h| row[h] }
-      @string << CSV.generate_line(fields, col_sep: @col_sep, quote_char: @quote_char,
-                                   row_sep: @row_sep, force_quotes: @force_quotes,
-                                   quote_empty: @quote_empty)
+      write_line(fields)
     else
       if @write_header_list.nil? && (@headers == true || @headers.is_a?(String))
         fields = row.is_a?(Row) ? row.fields.dup : row
         @write_header_list = fields if fields.is_a?(Array)
       end
-      @string << CSV.generate_line(row, col_sep: @col_sep, quote_char: @quote_char,
-                                   row_sep: @row_sep, force_quotes: @force_quotes,
-                                   quote_empty: @quote_empty)
+      write_line(row)
     end
-    @rows = nil
     self
   end
 

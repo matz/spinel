@@ -19376,9 +19376,18 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
   const char *msg = nt_str(c->nt, id, "alias_absent");
   if (!msg) return 0;
   emit_indent(b, indent);
+  int guarded = nt_str(c->nt, id, "alias_source") != NULL;
+  if (guarded) {
+    CplanCells cs;
+    if (!cplan_alias_undef(c, id, &cs)) return 0;
+    buf_puts(b, "if (");
+    emit_guarded_presence(c, &cs, b);
+    buf_puts(b, ") ");
+  }
   buf_puts(b, "sp_raise_cls(\"NameError\", \"");
   emit_c_escaped(b, msg);
   buf_puts(b, "\");\n");
+  if (guarded) emit_dedit_alias_copy(c, id, b, indent);
   return 1;
 }
 

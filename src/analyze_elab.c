@@ -25442,7 +25442,16 @@ void elab_absent_aliases(Compiler *c) {
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
       int stopped = h->b && h->a >= 0 && lr_alias_source_stopped(c, h->a, v);
-      if (!stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
+      /* A deferred singleton alias can run on either side of a later
+         undef or definition. Keep the alias and check the live entry
+         where it runs, even if the source exists at the end of load. */
+      int guarded = 0;
+      if (!stopped && h->b && h->a >= 0 && elab_runs_later(c, v->node)) {
+        const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
+        for (int k = 0; src && k < src->n; k++)
+          if (src->v[k].kind == LR_UNDEF && !src->v[k].absent) { guarded = 1; break; }
+      }
+      if (!guarded && !stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
       /* (a `class Class` reopening is registered as the module Class__reopen) */
       int reopen = h->a != LR_MAIN && h->a == comp_core_class(c, CORE_CLASS_REOPEN);
@@ -25453,6 +25462,11 @@ void elab_absent_aliases(Compiler *c) {
       if (h->b) snprintf(msg, sizeof msg, "undefined method '%s' for class '#<Class:%s>'", v->target, cn);
       else snprintf(msg, sizeof msg, "undefined method '%s' for %s '%s'", v->target, mod ? "module" : "class", cn);
       nt_node_set_str(nt, v->node, "alias_absent", msg);
+      if (guarded) {
+        nt_node_set_int(nt, v->node, "alias_owner", h->a);
+        nt_node_set_str(nt, v->node, "alias_source", v->target);
+        continue;
+      }
       v->absent = 1;
       dropped = 1;
     }

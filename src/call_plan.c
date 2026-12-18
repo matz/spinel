@@ -27931,6 +27931,41 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, Cpla
   *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
   return own == ELAB_NO;
 }
+/* A definition and an undef write the same version cell. Test only
+   the undef versions, so a later definition restores the source. */
+int cplan_alias_undef(Compiler *c, int id, CplanCells *out) {
+  const char *name = nt_str(c->nt, id, "alias_source");
+  if (!name) return 0;
+  int cls = nt_int(c->nt, id, "alias_owner", -1);
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_history_versions(c, cls, 1, name, vs, VER_MAX_ARMS);
+  *out = (CplanCells){0};
+  for (int i = 0; i < n; i++) {
+    if (vs[i].v->kind != LR_UNDEF) continue;
+    int j = out->n++;
+    ver_cell_name(vs[i].cell, out->cell[j]);
+    out->val[j] = vs[i].n;
+    out->ans[j] = 1;
+  }
+  return out->n != 0;
+}
+
+static void ver_alias_cell(Compiler *c, int id, int keep) {
+  const char *name = nt_str(c->nt, id, "alias_source");
+  if (!name) return;
+  if (!keep) ver_need_history_guard(c, nt_int(c->nt, id, "alias_owner", -1), 1, name);
+  else {
+    CplanCells cs;
+    if (cplan_alias_undef(c, id, &cs)) ver_cell_keep(c, cs.cell[0]);
+  }
+}
+
+static void ver_alias_cells(Compiler *c, int keep) {
+  NT_FOREACH_KIND(c->nt, NK_AliasMethodNode, id) ver_alias_cell(c, id, keep);
+  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id))
+    ver_alias_cell(c, id, keep);
+}
+
 /* The removal statement itself reads the cell to reject a repeat,
    even when no later call dispatches on the method. */
 static void ver_io_edit_cells(Compiler *c, int keep) {
@@ -27992,6 +28027,7 @@ void ver_cells_settle(Compiler *c) {
   c->ver_cell_dropped = sp_xcalloc((size_t)c->ngvars + 1, 1);
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
+  if (any) ver_alias_cells(c, 1);
   if (any) ver_io_edit_cells(c, 1);
   /* (a Method's maker copies the tests of the entry it captures into its
      own arity and parameters, cplan_method_arms: where the program makes
@@ -28227,6 +28263,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
 static int ver_cells_put(Compiler *c);
 void ver_cells_write(Compiler *c) {
   ver_io_edit_cells(c, 0);
+  ver_alias_cells(c, 0);
   /* (the Kernel cells the include calls write, as globals before the types are derived) */
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);
@@ -28588,7 +28625,7 @@ static int ver_cells_put(Compiler *c) {
     int nv = g->cls < 0 ? elab_chain_versions(c, -1, 1, g->name, vs, VER_MAX_ARMS)
            : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
-                      : elab_history_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS);
+                      : elab_history_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS);
     if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, vs, nv, pass);
     for (int j = 0; j < nv; j++)
       ver_write_version(c, nt, par, &cells, &vs[j], g->vis, pass, &w, &nw, &nh);

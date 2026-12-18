@@ -3605,7 +3605,7 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
 }
 
 /* A constant call's user singleton target, shared by inference, rewrites
-   and builtin emitters. Unregistered constants need no target lookup.
+   and builtin emitters. Class reopenings can also supply constructors.
    Ordinary user classes never need this precedence decision; native package
    bindings supply their own builtin names. The caller supplies the receiver
    node; a receiver that is not a constant has no target. */
@@ -3617,8 +3617,12 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   cplan_set(&none, -1, -1, UC_NONE, CP_NONE);
   if (!cn || c->nclasses == 0) return none;
   int ci = const_node_class_index(c, recv);
-  if (ci < 0) return none;
-  if (!c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
+  /* A builtin can inherit a program's Class#new without a class
+     entry of its own. Its aliases share that lookup. */
+  int inherited = nt_name_is(nt, id, SYM_NEW) && comp_core_class(c, CORE_CLASS_REOPEN) >= 0 &&
+                  const_node_builtin_name(c, recv);
+  if (!inherited && ci < 0) return none;
+  if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
       (c->n_native_funcs == 0 || comp_native_find(c, cn, nt_str(nt, id, "name")) < 0) &&
       (c->n_ffi_funcs == 0 || ffi_find_func(c, cn, nt_str(nt, id, "name")) < 0)) return none;
   if (cplan_builtin_call(c, id)) return none;

@@ -38,3 +38,9 @@ module Local
   Hash = Factory.new
   p Hash.new(8)
 end
+
+begin
+  H.new(unknown: 1, &(puts(:block); nil))
+rescue ArgumentError => error
+  puts error.message
+end

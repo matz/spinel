@@ -18507,14 +18507,7 @@ static int emit_hash_new_arg_guard_impl(Compiler *c, int id, Buf *b, int boxed) 
   TyKind rty = rtyr.as_ty;
   const char *hn = ty_hash_cname(rty), *dv = default_value_from_compiler(c, rty);
   buf_puts(b, "({ ");
-  for (int i = 0; i < argc; i++) {
-    if (nt_kind(nt, argv[i]) == NK_KeywordHashNode) {
-      int en = 0; const int *el = nt_arr(nt, argv[i], "elements", &en);
-      for (int e = 0; e < en; e++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(nt, el[e], "value"), b); buf_puts(b, "); "); }
-      continue;
-    }
-    buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
-  }
+  emit_raise_operands(c, id, 0, 0, b);
   if (hcap >= 0) emit_hash_new_capacity_check(c, hcap, b);
   buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"");
   for (const char *q = msg; *q; q++) {

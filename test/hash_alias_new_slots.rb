@@ -41,3 +41,16 @@ rescue NameError => error
   p error.class
 end
 p $cache[:z]
+
+module Outer
+  module Internal
+    Lookup = Hash
+  end
+  private_constant :Internal
+end
+begin
+  $cache = Outer::Internal::Lookup.new(p(3))
+rescue NameError => error
+  p error.class
+end
+p $cache[:z]

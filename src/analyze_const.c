@@ -878,12 +878,13 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
 /* See analyze.h. */
 int an_const_read_may_raise(Compiler *c, int id) {
   if (an_const_path_keys(c, id, NULL, 0, NULL) != 0 || !an_const_effect_runs_nothing(an_const_read_effect(c, id))) return 1;
+  if (const_path_is_private(c, id)) return 1;
   /* (each segment of a path, the leaf first: `Scope::HIDDEN::X` stops at
      the private one, and `Outer::TOPV` read in Item, whose own Outer lacks
      TOPV, at the scope the record settles holds none) */
   for (int seg = id; nt_kind(c->nt, seg) == NK_ConstantPathNode; seg = nt_ref(c->nt, seg, "parent")) {
     int scope = -1;
-    if (const_path_is_private(c, seg) || const_path_misses_toplevel(c, seg) || (elab_path_names_none(c, seg, &scope) && scope >= 0))
+    if (const_path_misses_toplevel(c, seg) || (elab_path_names_none(c, seg, &scope) && scope >= 0))
       return 1;
   }
   return 0;

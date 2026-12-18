@@ -24671,7 +24671,7 @@ int widen_default_cmp_eq_params(Compiler *c) {
       /* (a class with no <=> below Object reaches a reopened Object's) */
       for (int ko = 0; mi < 0 && ko < c->nclasses; ko++)
         if (c->classes[ko].name && sp_streq(c->classes[ko].name, "Object") && is_builtin_reopen(c->classes[ko].name))
-          mi = comp_method_in_class(c, ko, "<=>");
+          mi = call_target(c, id, ko, "<=>", 0, NULL);
       if (mi < 0) continue;
       Scope *m = &c->scopes[mi];
       if (m->is_cmethod || m->nparams < 1) continue;

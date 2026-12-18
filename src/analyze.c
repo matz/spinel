@@ -24249,8 +24249,8 @@ static void oa_supers_add(OaSupers *su, const char *name, int cls, int cm, int o
   su->name[su->n] = name; su->cls[su->n] = cls; su->cm[su->n] = (unsigned char)cm;
   su->own[su->n] = (unsigned char)own; su->down[su->n] = (unsigned char)down; su->n++;
 }
-/* The name a `super` runs under: its def's, or the Symbol of the
-   define_method whose block holds it. Where the parent map reaches neither
+/* The name a `super` runs under: its def's, or the Symbol or String of
+   the define_method whose block holds it. Where the parent map reaches neither
    (a node a later round put in, or no map), the method scope it sits in
    names it; NULL (any) when nothing does, the define_method's name is
    computed, or the super is in a block while some define_method takes its
@@ -24272,7 +24272,11 @@ static const char *oa_super_method_name(Compiler *c, const int *par, int nc, int
       if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method"))) {
         int args = nt_ref(nt, call, "arguments"), argc = 0;
         const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-        return argc >= 1 && nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : NULL;
+        /* a Symbol or a String literal names it, as scope construction
+           reads the name */
+        NodeKind ak = argc >= 1 ? nt_kind(nt, argv[0]) : NK__COUNT;
+        return ak == NK_SymbolNode ? nt_str(nt, argv[0], "value")
+             : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
       }
     }
   }

@@ -258,3 +258,15 @@ end
 p A19.new([W.new(1)]).names
 p P19.new([W.new(1)]).names
 p P19.new([W.new(1), W.new(1)]).names
+
+# selfnew_dsm_string
+class C20
+  define_singleton_method("new") { |xs| super(xs.map { |x| x.n == 1 ? Other.new : x }) }
+  def initialize(xs); @xs = xs; end
+end
+class D20 < C20
+  def initialize(xs); @dx = xs; xs << W.new(9) if xs.size == 3; end
+  def cls = @dx.map { |a| a.class.name }
+end
+p D20.new([W.new(2)]).cls
+p D20.new([W.new(1)]).cls

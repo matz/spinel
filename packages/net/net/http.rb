@@ -18,8 +18,11 @@
 #   both sides keep it alive (keep_alive_timeout, max_retries); a request
 #   with no session asks for `Connection: close`. There is no pipelining, no
 #   connection pool shared between sessions and no HTTP/2
-# * no proxy support, no cookie jar, no automatic redirect following
-#   (#get_response hands back the 3xx and its Location, as CRuby's does)
+# * a proxy is spoken to in plain http (Net::HTTP.Proxy, the p_addr
+#   arguments, or http_proxy and no_proxy in the environment); an https
+#   request goes through it in a CONNECT tunnel
+# * no cookie jar, no automatic redirect following (#get_response hands
+#   back the 3xx and its Location, as CRuby's does)
 # * a gzip or deflate body is inflated whole once it is read; not streamed
 require "socket"
 require "timeout"
@@ -911,17 +914,60 @@ module Net
     def self.socket_type = BufferedIO
 
     # An alias of new, as CRuby's.
-    def self.newobj(address, port = 80, p_addr = nil, p_port = nil, p_user = nil, p_pass = nil)
-      new(address, port, p_addr, p_port, p_user, p_pass)
+    def self.newobj(address, port = 80, p_addr = :ENV, p_port = nil, p_user = nil, p_pass = nil, p_no_proxy = nil, p_use_ssl = nil)
+      new(address, port, p_addr, p_port, p_user, p_pass, p_no_proxy, p_use_ssl)
     end
 
-    # There is no proxy (see the top of this file): Net::HTTP is never a
-    # proxy class and a connection never goes through one.
-    def self.proxy_class? = false
-    def self.proxy_address = nil
-    def self.proxy_port = nil
-    def self.proxy_user = nil
-    def self.proxy_pass = nil
+    # What a class made by Net::HTTP.Proxy connects through. `from_env`
+    # reads the proxy from the environment (http_proxy, no_proxy) when a
+    # connection is made, as CRuby's `Proxy(:ENV)` does.
+    class ProxySettings
+      attr_reader :from_env, :address, :port, :user, :pass, :use_ssl
+
+      def initialize(from_env, address, port, user, pass, use_ssl)
+        @from_env = from_env
+        @address = address
+        @port = port
+        @user = user
+        @pass = pass
+        @use_ssl = use_ssl
+      end
+    end
+
+    # The settings of each class Net::HTTP.Proxy made, keyed by that class.
+    # CRuby keeps them in the class's own instance variables; Spinel keeps a
+    # class-level instance variable of a class made at run time in one slot
+    # for all the classes one `Class.new` makes, so two proxy classes would
+    # share their settings there.
+    PROXY_CLASSES = {}
+
+    # CRuby's Net::HTTP.Proxy: a subclass of Net::HTTP whose connections go
+    # through the proxy at p_addr (Net::HTTP itself when p_addr is nil):
+    #
+    #     Net::HTTP::Proxy("proxy.example", 8080).start("example.com") { |http| ... }
+    #
+    # The class is always a subclass of Net::HTTP, even when the receiver is
+    # a subclass of it: Spinel's Class.new takes only a constant superclass.
+    def self.Proxy(p_addr = :ENV, p_port = nil, p_user = nil, p_pass = nil, p_use_ssl = nil)
+      return self if p_addr.nil?
+      klass = Class.new(HTTP)
+      PROXY_CLASSES[klass] = if p_addr == :ENV
+        ProxySettings.new(true, nil, nil, p_user, p_pass, p_use_ssl)
+      else
+        ProxySettings.new(false, p_addr.to_s, p_port || default_port, p_user, p_pass, p_use_ssl)
+      end
+      klass
+    end
+
+    # The proxy settings of a class Net::HTTP.Proxy made, nil for any other.
+    def self.__proxy_settings = PROXY_CLASSES[self]
+
+    def self.proxy_class? = !PROXY_CLASSES[self].nil?
+    def self.proxy_address = PROXY_CLASSES[self]&.address
+    def self.proxy_port = PROXY_CLASSES[self]&.port
+    def self.proxy_user = PROXY_CLASSES[self]&.user
+    def self.proxy_pass = PROXY_CLASSES[self]&.pass
+    def self.proxy_use_ssl = PROXY_CLASSES[self]&.use_ssl
 
     attr_reader :address, :port
     attr_accessor :use_ssl, :open_timeout, :read_timeout, :write_timeout
@@ -964,17 +1010,41 @@ module Net
     attr_accessor :ipaddr
 
     # CRuby's positional proxy arguments, `Net::HTTP.new(host, port, p_addr,
-    # p_port, p_user, p_pass)`. This client has no proxy support, so the
-    # one value it can honour is the one that asks for none: `nil`, which a
-    # program passes to make a connection direct -- the spelling a Rails app
-    # uses to keep an egress proxy from re-resolving an address it pinned
-    # (see `ipaddr` above). A named proxy raises rather than connecting
-    # straight past it. CRuby's default, `:ENV`, reads the proxy from the
-    # environment; the default here is nil, which is what this client has
-    # always done with the environment.
-    def initialize(address, port = 80, p_addr = nil, p_port = nil, p_user = nil, p_pass = nil)
-      unless p_addr.nil?
-        raise NotImplementedError, "net/http: proxies are not supported (Net::HTTP.new given proxy #{p_addr})"
+    # p_port, p_user, p_pass, p_no_proxy)`. The default, `:ENV`, reads the
+    # proxy from the environment when the connection is made (http_proxy,
+    # https_proxy, no_proxy; URI::Generic#find_proxy). `nil` makes the
+    # connection direct -- the spelling a Rails app uses to keep an egress
+    # proxy from re-resolving an address it pinned (see `ipaddr` above). A
+    # class made by Net::HTTP.Proxy hands its own settings to each instance,
+    # and the arguments are not read.
+    def initialize(address, port = 80, p_addr = :ENV, p_port = nil, p_user = nil, p_pass = nil, p_no_proxy = nil, p_use_ssl = nil)
+      settings = self.class.__proxy_settings
+      @proxy_from_env = false
+      @proxy_address = nil
+      @proxy_port = nil
+      @proxy_user = nil
+      @proxy_pass = nil
+      @proxy_use_ssl = nil
+      @proxy_uri = nil
+      @proxy_uri_found = false
+      if !settings.nil?
+        @proxy_from_env = settings.from_env
+        @proxy_address = settings.address
+        @proxy_port = settings.port
+        @proxy_user = settings.user
+        @proxy_pass = settings.pass
+        @proxy_use_ssl = settings.use_ssl
+      elsif p_addr == :ENV
+        @proxy_from_env = true
+      elsif !p_addr.nil?
+        # CRuby's p_no_proxy: the hosts the proxy is not used for, as no_proxy.
+        unless !p_no_proxy.nil? && !URI::Generic.use_proxy?(address, address, port, p_no_proxy)
+          @proxy_address = p_addr.to_s
+          @proxy_port = p_port || HTTP.default_port
+          @proxy_user = p_user
+          @proxy_pass = p_pass
+          @proxy_use_ssl = p_use_ssl
+        end
       end
       @address = address
       @port = port
@@ -1023,9 +1093,12 @@ module Net
     # Net::HTTP.start(host, port, use_ssl: true) { |http| ... }
     # `ipaddr:` is the connect target; `Host:` and the TLS hostname stay
     # `address`. `nil` reads as unset, which is what CRuby's default is.
-    def self.start(address, port = 80, use_ssl: false, ipaddr: nil,
+    # The positional proxy arguments are new's (p_addr :ENV reads the
+    # environment); a class made by Net::HTTP.Proxy connects through its own.
+    def self.start(address, port = 80, p_addr = :ENV, p_port = nil, p_user = nil, p_pass = nil,
+                   use_ssl: false, ipaddr: nil,
                    open_timeout: 60, read_timeout: 60, write_timeout: 60)
-      http = HTTP.new(address, port)
+      http = new(address, port, p_addr, p_port, p_user, p_pass)
       http.use_ssl = use_ssl
       http.ipaddr = ipaddr.to_s
       http.open_timeout = open_timeout
@@ -1043,21 +1116,21 @@ module Net
     def self.get_response(uri, headers = nil)
       u = URI(uri)
       https = u.scheme == "https"
-      http = HTTP.new(u.host, u.port)
+      http = new(u.host, u.port)
       http.use_ssl = https
       http.start { |h| h.request(HTTPRequest.new("GET", u.request_uri, headers)) }
     end
 
     def self.post(uri, body, headers = nil)
       u = URI(uri)
-      http = HTTP.new(u.host, u.port)
+      http = new(u.host, u.port)
       http.use_ssl = (u.scheme == "https")
       http.start { |h| h.post(u.request_uri, body, headers) }
     end
 
     def self.put(uri, body, headers = nil)
       u = URI(uri)
-      http = HTTP.new(u.host, u.port)
+      http = new(u.host, u.port)
       http.use_ssl = (u.scheme == "https")
       http.start { |h| h.put(u.request_uri, body, headers) }
     end
@@ -1066,7 +1139,7 @@ module Net
       u = URI(uri)
       req = HTTPRequest.new("POST", u.request_uri)
       req.set_form_data(params)
-      http = HTTP.new(u.host, u.port)
+      http = new(u.host, u.port)
       http.use_ssl = (u.scheme == "https")
       http.start { |h| h.request(req) }
     end
@@ -1108,10 +1181,17 @@ module Net
     # through its stages; a pool does, to tell a dead idle connection (a
     # failure before the write) from a request the server may have.
     def connect
-      debug "opening connection to #{conn_address}:#{@port}..."
-      @socket = connect_with_timeout
+      via_proxy = proxy?
+      if via_proxy && @proxy_use_ssl
+        raise NotImplementedError, "net/http: a proxy spoken to over TLS (p_use_ssl) is not supported"
+      end
+      conn_addr = via_proxy ? proxy_address.to_s : conn_address
+      conn_port = via_proxy ? proxy_port.to_i : @port
+      debug "opening connection to #{conn_addr}:#{conn_port}..."
+      @socket = connect_with_timeout(conn_addr, conn_port)
       debug "opened"
       if @use_ssl
+        proxy_tunnel if via_proxy
         begin
           context = OpenSSL::SSL::SSLContext.new
           context.verify_mode = @verify_mode unless @verify_mode.nil?
@@ -1174,13 +1254,46 @@ module Net
     # deadline, as CRuby's connect uses, which reads a refused connection
     # from the socket's error. A timeout of 0 or less means "no limit",
     # which is how CRuby reads nil there.
-    def connect_with_timeout
+    def connect_with_timeout(host = conn_address, port = @port)
       limit = @open_timeout.nil? ? 0 : @open_timeout
-      return TCPSocket.new(conn_address, @port) if limit <= 0
-      TCPSocket.new(conn_address, @port, connect_timeout: limit)
+      return TCPSocket.new(host, port) if limit <= 0
+      TCPSocket.new(host, port, connect_timeout: limit)
     rescue IO::TimeoutError
       raise OpenTimeout
     end
+
+    # An https connection through a proxy: CONNECT asks the proxy for a
+    # tunnel to address:port, and TLS is spoken through it. A proxy that
+    # refuses (407 for credentials it wants) raises its answer's error, as
+    # CRuby's HTTPResponse#value does.
+    def proxy_tunnel
+      @wire_buffer = String.new
+      @wire_socket = @socket
+      buf = "CONNECT #{conn_address}:#{@port} HTTP/1.1\r\nHost: #{@address}:#{@port}\r\n"
+      user = proxy_user
+      unless user.nil?
+        buf << "Proxy-Authorization: Basic #{["#{user}:#{proxy_pass}"].pack("m0")}\r\n"
+      end
+      buf << "\r\n"
+      debug "<- #{buf.dump}"
+      wire_write(buf)
+      status = wire_gets
+      raise EOFError, "end of file reached" if status.nil?
+      debug "-> #{status.dump}"
+      line = status.chomp
+      m = /\AHTTP(?:\/(\d+\.\d+))?\s+(\d\d\d)(?:\s+(.*))?\z/.match(line)
+      raise HTTPBadResponse, "wrong status line: #{line.dump}" if m.nil?
+      res = HTTPResponse.response_class(m[2].to_s).new(m[1].to_s, m[2].to_s, m[3].to_s.strip)
+      while (line = wire_gets)
+        debug "-> #{line.dump}"
+        break if line.strip.empty?
+      end
+      res.value
+      # What the proxy sent past its answer belongs to the TLS session.
+      raise HTTPBadResponse, "net/http: the proxy sent data after its CONNECT answer" unless @wire_buffer.empty?
+      nil
+    end
+    private :proxy_tunnel
 
     # CRuby's private hook for the address the socket connects to: the pinned
     # `ipaddr` when one is set, otherwise `address`. A reopening of Net::HTTP
@@ -1311,11 +1424,59 @@ module Net
       request(req)
     end
 
-    def proxy? = false
-    def proxy_address = nil
-    def proxy_port = nil
-    def proxy_user = nil
-    def proxy_pass = nil
+    # Whether the connection goes through a proxy: the one given to new or
+    # Net::HTTP.Proxy, or under :ENV the one the environment names for this
+    # host (proxy_uri).
+    def proxy?
+      @proxy_from_env ? !proxy_uri.nil? : !@proxy_address.nil?
+    end
+
+    def proxy_from_env? = @proxy_from_env
+
+    # The proxy the environment names for http://address:port, nil for none;
+    # looked up once, as CRuby's.
+    def proxy_uri
+      return nil unless @proxy_from_env
+      unless @proxy_uri_found
+        @proxy_uri = URI::HTTP.new("http", nil, address, port, "", nil, nil).find_proxy
+        @proxy_uri_found = true
+      end
+      @proxy_uri
+    end
+
+    def proxy_address
+      @proxy_from_env ? proxy_uri&.hostname : @proxy_address
+    end
+
+    def proxy_port
+      @proxy_from_env ? proxy_uri&.port : @proxy_port
+    end
+
+    # Under :ENV the proxy URI's userinfo, unescaped, as CRuby reads it on a
+    # system whose environment is private to its user.
+    def proxy_user
+      return @proxy_user unless @proxy_from_env
+      user = proxy_uri&.user
+      user.nil? ? nil : URI.decode_uri_component(user)
+    end
+
+    def proxy_pass
+      return @proxy_pass unless @proxy_from_env
+      pass = proxy_uri&.password
+      pass.nil? ? nil : URI.decode_uri_component(pass)
+    end
+
+    alias proxyaddr proxy_address
+    alias proxyport proxy_port
+
+    # CRuby's writers, read when the next connection is made.
+    attr_writer :proxy_address, :proxy_port, :proxy_user, :proxy_pass
+
+    def proxy_from_env=(value)
+      @proxy_from_env = value
+      @proxy_uri = nil
+      @proxy_uri_found = false
+    end
 
     def send_request(name, path, body = nil, headers = nil)
       req = HTTPGenericRequest.new(name, !body.nil?, name != "HEAD", path, headers)
@@ -1331,6 +1492,10 @@ module Net
       if !req.body_stream.nil? && !req.key?("content-length") && !req.chunked?
         raise ArgumentError, "Content-Length not given and Transfer-Encoding is not `chunked'"
       end
+      # Plain http through a proxy carries its credentials on each request;
+      # https gave them to the proxy once, on CONNECT (proxy_tunnel).
+      user = proxy_user
+      req.proxy_basic_auth(user, proxy_pass) unless user.nil? || @use_ssl
       started = @started
       start unless started
       @one_shot = !started
@@ -1485,17 +1650,28 @@ module Net
       body
     end
 
+    # CRuby's: the host the request is addressed to, with the port unless it
+    # is the scheme's default, which is what a virtual host on a
+    # non-standard port depends on. An IPv6 address goes in brackets.
+    def addr_port
+      addr = @address.include?(":") ? "[#{@address}]" : @address
+      @port == (@use_ssl ? 443 : 80) ? addr : "#{addr}:#{@port}"
+    end
+
+    # The request target: a proxy asked for plain http wants the absolute
+    # URI; https goes through a CONNECT tunnel and keeps the path.
+    def edit_path(path)
+      return path if @use_ssl || path.start_with?("ftp://") || !proxy?
+      "http://#{addr_port}#{path}"
+    end
+    private :addr_port, :edit_path
+
     def write_request(req)
       out = String.new
-      out << "#{req.method} #{req.path} HTTP/1.1\r\n"
+      out << "#{req.method} #{edit_path(req.path)} HTTP/1.1\r\n"
       # The default Host goes out only when the request carries none, as
-      # CRuby's `req['host'] ||= addr_port`. The port belongs in it unless it
-      # is the scheme's default, which is what a virtual host on a
-      # non-standard port depends on.
-      unless req.key?("host")
-        default = @use_ssl ? 443 : 80
-        out << (@port == default ? "Host: #{@address}\r\n" : "Host: #{@address}:#{@port}\r\n")
-      end
+      # CRuby's `req['host'] ||= addr_port`.
+      out << "Host: #{addr_port}\r\n" unless req.key?("host")
       have_len = false
       req.each_capitalized do |k, v|
         have_len = true if k == "Content-Length"

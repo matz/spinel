@@ -89,12 +89,17 @@ class Bp
   def deconstruct_keys(keys, &b) = { a: 1 }
 end
 bp = [Bp.new, 1][0]
+bpt = Bp.new
 p(case bp; in [n] then n; else :no; end, case bp; in {a: n} then n; else :no; end)
+p(case bpt; in [n] then n; else :no; end, case bpt; in {a: n} then n; else :no; end)
+p((bpt in [1]), (bpt in {a: 1}))
 class Bp
   def deconstruct = [2]
   def deconstruct_keys(keys) = { a: 2 }
 end
 p(case bp; in [n] then n; else :no; end, case bp; in {a: n} then n; else :no; end)
+p(case bpt; in [n] then n; else :no; end, case bpt; in {a: n} then n; else :no; end)
+p((bpt in [2]), (bpt in {a: 2}))
 
 class Ka
   def deconstruct_keys(keys) = { a: keys.size }
@@ -106,3 +111,19 @@ class Ka
   def deconstruct_keys(keys) = { a: 10 }
 end
 p(case ka; in {a: n} then n; else :no; end)
+
+# a typed subject's block-taking version, in a method body's tail and in a
+# block
+class Bq
+  def deconstruct_keys(keys, &b) = { a: 1 }
+  def deconstruct(&b) = [1]
+end
+def bq_keys(x) = case x; in {a: n} then n; else :no; end
+p bq_keys(Bq.new)
+[Bq.new].each { |e| p(case e; in [n] then n; else :no; end) }
+class Bq
+  def deconstruct_keys(keys) = { a: 2 }
+  def deconstruct = [2]
+end
+p bq_keys(Bq.new)
+[Bq.new].each { |e| p(case e; in [n] then n; else :no; end) }

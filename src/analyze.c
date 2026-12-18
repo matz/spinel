@@ -29523,6 +29523,68 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   return 0;
 }
 
+/* The planned implied calls whose version the case and pattern lowering calls with no block
+   (call_node_implied_names): `===` (a `when` value, a pin, a pattern's value or constant) and a pattern's
+   `deconstruct` and `deconstruct_keys` on the value it matches, as triples of the node that makes one, its
+   operand and the name the row gives, listed on the first ask */
+typedef struct { int *v; const char **name; int n, cap, made; } PfImpliedSites;
+static void pf_implied_sites(Compiler *c, PfImpliedSites *st) {
+  if (st->made) return;
+  st->made = 1;
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    if (!nt_implied_possible(nt, id)) continue;
+    IcCall buf[16];
+    int n = 0;
+    IcCall *calls = call_node_implied_names(c, id, buf, 16, &n);
+    for (int i = 0; i < n; i++) {
+      if (is_case_eq(calls[i].name) ? calls[i].operand < 0 : !is_pattern_protocol_name(calls[i].name)) continue;
+      if (st->n == st->cap) {
+        st->cap = st->cap ? 2 * st->cap : 64;
+        st->v = sp_xrealloc(st->v, sizeof *st->v * 2 * (size_t)st->cap);
+        st->name = sp_xrealloc(st->name, sizeof *st->name * (size_t)st->cap);
+      }
+      st->v[2 * st->n] = id;
+      st->v[2 * st->n + 1] = calls[i].operand;
+      st->name[st->n] = calls[i].name;
+      st->n++;
+    }
+    if (calls != buf) free(calls);
+  }
+}
+/* Is scope s, a yielding `===`, `==`, `deconstruct` or `deconstruct_keys`, the one such a call may run: the plan's
+   answer at the site for a class its operand may hold, its type's class or one below it, any where it is boxed or
+   not typed yet (a pattern's matched value: any of s's class and those below it), the `===` or the `==` Kernel#===
+   runs (cplan_case_eqq_target); on the class side a class's own `===`, where the operand may be a class; for a
+   boxed array pattern also the deconstruct dispatcher's (the call with no site)? The case and pattern
+   lowering calls it with no block, which only the clone takes (when_eqq_fn, emit_class_cmethod_eqq,
+   comp_deconstruct_method), and a `===` in the shape it calls (eqq_takes_one). */
+static int pf_implied_version_wanted(Compiler *c, int s, PfImpliedSites *st) {
+  const Scope *src = &c->scopes[s];
+  int cm = src->is_cmethod, pat = is_pattern_protocol_name(src->name);
+  if (pat ? cm : !eqq_takes_one(c, s) || (cm && !is_case_eq(src->name))) return 0;
+  pf_implied_sites(c, st);
+  int nd = 0;
+  const int *ds = comp_descendants(c, src->class_id, &nd);
+  for (int i = 0; i < st->n; i++) {
+    if (pat ? !sp_streq(st->name[i], src->name) : !is_case_eq(st->name[i])) continue;
+    int host = st->v[2 * i], op = st->v[2 * i + 1];
+    TyKind t = pat ? TY_POLY : infer_type(c, op);
+    int any = t == TY_POLY || t == TY_UNKNOWN;
+    if (cm ? !any && t != TY_CLASS : !any && !ty_is_object(t)) continue;
+    for (int j = -1; j < nd; j++) {
+      int k = j < 0 ? src->class_id : ds[j];
+      if (!cm && !any && k != ty_object_class(t) && !is_descendant(c, k, ty_object_class(t))) continue;
+      int at = pat  ? cplan_implied_target(c, host, op, k, src->name, 0, NULL)
+             : cm ? cplan_implied_target(c, host, op, k, "===", CT_CMETHOD, NULL)
+                  : cplan_case_eqq_target(c, host, op, k, NULL, NULL);
+      if (at == s || (pat && sp_streq(src->name, "deconstruct") &&
+                      cplan_implied_target(c, -1, NTI_MATCHED, k, src->name, 0, NULL) == s)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* Is an alias of src's method, in its class or a class below, wanted as
    pf_wanted wants a name (`alias << concat`: a boxed `<<` reaches concat
    through the binop hook, which calls the clone)? */
@@ -30032,6 +30094,7 @@ int make_yield_proc_forms(Compiler *c) {
   mark_ctor_cycles(c);
   char *init_versions = pf_init_versions(c, n0);
   char *top_recv = pf_top_receiver_versions(c, n0);
+  PfImpliedSites implied_sites = { 0 };
   for (int next = 1; next < c->nscopes; next++) {
     int s = next;
     Scope *src = &c->scopes[s];
@@ -30093,6 +30156,11 @@ int make_yield_proc_forms(Compiler *c) {
     int hook = src->class_id >= 0 && !src->is_cmethod &&
                (is_object_hook_name(src->name) ||
                 (is_initialize_hook_name(src->name) && !is_initialize_name(src->name)));
+    /* and a `when` value's, a pin's or a class value's ===, the == Kernel#=== runs, and a pattern's deconstruct
+       and deconstruct_keys (pf_implied_version_wanted) */
+    int case_eqq = src->class_id >= 0 &&
+                   (is_case_eq(src->name) || is_eqeq_name(src->name) || is_pattern_protocol_name(src->name)) &&
+                   pf_implied_version_wanted(c, s, &implied_sites);
     /* an initialize version a construction runs by a proc form of its own
        (pf_init_versions) */
     int init_version = s < n0 && init_versions[s] && pf_scope_named(c, src, src->name) != s;
@@ -30101,7 +30169,8 @@ int make_yield_proc_forms(Compiler *c) {
        entry's arm passes the proc on to the version's clone */
     int named = pf_scope_named(c, src, src->name);
     int entry_arm = src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields;
-    if (src->class_id >= 0 && !shadow_clone && !exc_init && !display && !conv && !exc_text && !hook && !init_version && !entry_arm && !pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) &&
+    if (src->class_id >= 0 && !shadow_clone && !exc_init && !display && !conv && !exc_text && !hook && !case_eqq &&
+        !init_version && !entry_arm && !pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) &&
         !pf_alias_wanted(c, src) && !pf_in_class_dispatch(c, src) && !(src->ctor_cycle && ctor_graph_init(c, s)))
       continue;
     /* A method the program reopens has two definitions in the scope table
@@ -30109,8 +30178,9 @@ int make_yield_proc_forms(Compiler *c) {
        clone. Cloning the first left the poly dispatch arm running the
        package's transport where every other call site ran the program's
        stub in front of it (#4502). An initialize version is not called by
-       its name: the sites the plan answers it at call its clone. */
-    if (named != s && !init_version && !top_bound && !entry_arm) {
+       its name: the sites the plan answers it at call its clone, and so do
+       the case and pattern sites a version is answered at (case_eqq). */
+    if (named != s && !init_version && !top_bound && !entry_arm && !case_eqq) {
       src->pf_by_name = 1;
       continue;
     }
@@ -30199,6 +30269,8 @@ int make_yield_proc_forms(Compiler *c) {
   }
   free(init_versions);
   free(top_recv);
+  free(implied_sites.v);
+  free(implied_sites.name);
   mtab_leave(c);
   return made;
 }
@@ -37681,6 +37753,20 @@ static void mark_nullable_int_locals(Compiler *c) {
       LocalVar *plv = bsc ? scope_local(bsc, pnm) : NULL;
       if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
       if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY) { plv->nullable_int = 1; changed = 1; }
+    }
+    /* `case v when obj`: obj's === takes the subject, nil included, as a call's parameter takes its argument */
+    NT_FOREACH_KIND(nt, NK_CaseNode, id) {
+      int pred = nt_ref(nt, id, "predicate");
+      if (pred < 0 || !nullable_int_value(c, pred)) continue;
+      int nw = 0; const int *whens = nt_arr(nt, id, "conditions", &nw);
+      for (int k = 0; k < nw; k++) {
+        int wc = 0; const int *wconds = nt_arr(nt, whens[k], "conditions", &wc);
+        for (int j = 0; j < wc; j++) {
+          LocalVar *plv = when_eqq_param(c, whens[k], wconds[j]);
+          if (!plv || plv->rbs_seeded || !ty_is_int_or_float(plv->type) || plv->nullable_int) continue;
+          plv->nullable_int = 1; changed = 1;
+        }
+      }
     }
     /* `a.each_slice(n) { |w, x| }` and `a.each_cons(n) { |w, x| }` bind a
        row's elements: a parameter past a short last row or past n is nil,

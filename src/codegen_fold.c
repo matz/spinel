@@ -8783,17 +8783,9 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
         else if (at == TY_POLY && (ty_is_object(pt) || (ptn && ptn[0] && ptn[strlen(ptn) - 1] == '*'))) {
           Buf ub; memset(&ub, 0, sizeof ub);
           emit_expr(c, provided, &ub);
-          Buf uck; memset(&uck, 0, sizeof uck);
           /* a seeded parameter is asserted where the dynamic value becomes a
              static type -- the same place an ivar seed is (#3412) */
-          if (p && p->rbs_seeded)
-            emit_rbs_checked_text_nil(c, pt, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()",
-                                      p->rbs_decl_type == TY_UNKNOWN ? -1 : p->rbs_nilable, &uck);
-          else buf_puts(&uck, ub.p ? ub.p : "sp_box_nil()");
-          /* a seeded Array[untyped] takes an Array of any kind (#8452) */
-          if (p && p->rbs_seeded && pt == TY_POLY_ARRAY) buf_printf(out, "sp_poly_as_poly_array(%s)", uck.p ? uck.p : "");
-          else emit_unbox_text(c, pt, uck.p ? uck.p : "", out);
-          free(uck.p);
+          emit_boxed_param_arg(c, p, pr, m->pnames[idx], ub.p ? ub.p : "sp_box_nil()", out);
           free(ub.p);
         }
         /* A string param whose argument is context-typed TY_STRING but whose

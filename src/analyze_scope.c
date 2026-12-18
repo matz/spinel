@@ -16771,9 +16771,9 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
   if (m >= 0 && f->memo[m].walked) return f->memo[m].set[k];
   return 1;
 }
-/* See analyze_internal.h. */
-/* See analyze.h. */
-int poly_cls_value_reaches(Compiler *c, int call, int k) {
+/* A written call can further restrict the class facts by walking its
+   receiver. A pattern supplies the class value directly (call < 0). */
+static int cls_value_reaches_at(Compiler *c, int recv, int call, int k) {
   if (k < 0 || k >= c->nclasses) return 1;
   /* a method of Class, Module or the classes every class is an instance
      of answers for any class value, a builtin's included: `class Class;
@@ -16790,7 +16790,6 @@ int poly_cls_value_reaches(Compiler *c, int call, int k) {
      (`list.pluck(*keys) if list.is_a?(Relation)` on an untyped `list`
      holds a Relation, not Base, whose `self.pluck(col)` takes no splat,
      #10939) */
-  int recv = nt_ref(c->nt, call, "receiver");
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
   /* (a set holds class v's Class object as member v + cls_fact_ncls, the
      class count the facts were solved with: a class registered after them,
@@ -16806,12 +16805,21 @@ int poly_cls_value_reaches(Compiler *c, int call, int k) {
     }
     if (!any) return 0;
   }
+  if (call < 0) return 1;
   const char *cvals = poly_recv_class_values(c, call);
   if (!cvals) return 1;
   /* a value of the class or of a class under it (which inherits it) */
   for (int v = 0; v < c->nclasses; v++)
     if (cvals[v] && (v == k || is_descendant(c, v, k))) return 1;
   return 0;
+}
+/* See analyze.h. */
+int cls_value_reaches(Compiler *c, int recv, int k) {
+  return cls_value_reaches_at(c, recv, -1, k);
+}
+/* See analyze.h. */
+int poly_cls_value_reaches(Compiler *c, int call, int k) {
+  return cls_value_reaches_at(c, nt_ref(c->nt, call, "receiver"), call, k);
 }
 /* See analyze.h. */
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi) {

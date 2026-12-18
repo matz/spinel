@@ -13975,6 +13975,7 @@ sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args);
 void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v);
 /* The Array an array pattern matches, out of a #deconstruct answer that may
    be none: CRuby's TypeError for anything but an Array */
+sp_RbVal sp_pm_check_deconstruct_keys(sp_RbVal v);
 sp_PolyArray *sp_pm_deconstruct_arr(sp_RbVal v);
 /* ...and a #deconstruct answer itself, kept as it is where it is an Array */
 sp_RbVal sp_pm_deconstructed_chk(sp_RbVal v);

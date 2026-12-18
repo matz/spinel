@@ -1099,6 +1099,13 @@ int cplan_targets_has(Compiler *c, int id, int mi);
 /* A flag of cplan_implied_target's side alone (call_target does not read it): see there */
 enum { CIT_TABLE = 16384 };
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml);
+/* The method an implied `===` on an object of class cls runs (op the operand of the row at site: a `when` value, a
+   pin, a pattern's value): the plan's `===`, else Kernel#===, which is rb_equal, so the class's `==` (*via_eq 1:
+   rb_equal matches the same object before it calls `==`). -1 for none; *ml's why MLW_RECORD where the record proves
+   the method undefined at the site: an undefined `===` raises, an undefined `==` (*via_eq 1) raises for any but
+   the same object. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml and
+   via_eq may be NULL */
+int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml, int *via_eq);
 /* The scope the display of operand node site (the part, argument or
    receiver a call or interpolation displays, ic_operand_host; -1 for a
    dispatcher or a survey of the program's classes) runs for an instance of
@@ -1140,8 +1147,9 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
    or the entry over the versions (cplan_implied_target's ML_METHOD,
    ML_ENTRY). Into out[0..cap), with that method into mis[0..cap); the
    count. The lowering calls it in an arm of the class ahead of the
-   dispatcher, so a site's own arms are bounded by the classes whose
-   answer there is not the program's one. */
+   dispatcher. Array patterns also get arms for no-block clones and
+   answers requiring validation. Hash patterns get every user method
+   since the keys and the return check belong to the pattern. */
 int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap);
 /* The classes an object held as class cls at operand node site may be: cls
    first, then the classes below it, less those no reached code names

@@ -10,6 +10,7 @@
 typedef struct {
   sp_int cls_id;            /* first, as in an object of spinel */
   const char *path;         /* the path of the file, as the backtrace writes it */
+  const char *real;         /* the real path of a loaded file (absolute_path), else NULL */
   const char *label;        /* "block in A#m" (a heap String) */
   const char *base_label;   /* "m" (a heap String) */
   int line;                 /* 0 for a frame before its first statement */
@@ -75,7 +76,9 @@ static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_
     l->cls_id = fx_location_cls->inst_id;
     l->label = label;
     l->base_label = base;
-    l->path = n ? fx_source_of(n)->path : L.path;
+    const FxSource *src = n ? fx_source_of(n) : NULL;
+    l->path = src ? src->path : L.path;
+    l->real = src && src->file ? src->real : NULL;
     l->line = n ? fx_line(n) : 0;
     sp_PolyArray_push(a, sp_box_obj(l, (int)l->cls_id));
   }
@@ -92,9 +95,11 @@ static int fx_location_core(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   FxLocation *l = (FxLocation *)r.v.p;
   SP_GC_ROOT(l);
   if (!strcmp(name, "path")) { *out = fx_location_str(l->path); return 1; }
-  /* the main program's path, as given, from the working directory; a
-     loaded file's path is its real path already */
+  /* the real path of a loaded file, which a require through a link names
+     by the link in path; the main program's path, as given, from the
+     working directory */
   if (!strcmp(name, "absolute_path")) {
+    if (l->real) { *out = fx_location_str(l->real); return 1; }
     const char *s = sp_file_expand_path(l->path, NULL);
     SP_GC_ROOT_STR(s);
     *out = fx_location_str(s);

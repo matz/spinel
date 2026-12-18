@@ -4585,6 +4585,17 @@ bisect-test: $(SPINEL) bin/spinel-bisect
 	rm -rf "$$TMPDIR"; \
 	[ $$ok -eq 1 ] && echo "bisect-test: pass" || exit 1
 
+.PHONY: reduce-test
+gate-props: reduce-test
+reduce-test: $(SPINEL) bin/spinel-reduce
+	@set -e; \
+	d=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-reduce.XXXXXX"); trap 'rm -rf "$$d"' EXIT; \
+	tmp="$$d/reducer's files"; mkdir "$$tmp"; \
+	printf 'puts 42\n' > "$$d/input.rb"; \
+	rc=0; TMPDIR="$$tmp" SPINEL="$(SPINEL)" bin/spinel-reduce "$$d/input.rb" > "$$d/log" 2>&1 || rc=$$?; \
+	[ $$rc -eq 1 ] && grep -q 'nothing to reduce' "$$d/log" || { cat "$$d/log"; exit 1; }; \
+	echo "reduce-test: pass"
+
 # `spinel diff`, end to end, on the answers the tool has to give: a
 # program both runtimes agree on (exit 0), a documented divergence (exit 1,
 # exception-diff), a refusal (exit 2, compile-error), and a confirmation run

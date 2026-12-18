@@ -953,16 +953,15 @@ int an_blockless_bang_enum_name(const char *nm) {
     if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
-/* Is blockless call id (map!, select!, ...: an_blockless_bang_enum_name) the
-   receiver of a `.with_index { }`, `.with_index(n) { }`, `.each { }` or
-   `.size` written on it? On a boxed receiver only these make the
-   Enumerator (sp_enum_bang_new); another use raises NoMethodError. A
-   boxed Hash's transform_values and transform_keys have a form of their
-   own (sp_poly_as_pp_hash) and are left out. */
-int an_bang_enum_consumed(Compiler *c, int id) {
+/* A destructive Hash transform can return a stored Enumerator. The
+   runtime checks the boxed receiver when it builds that Enumerator.
+   Non-destructive transforms have their own route. Other methods need
+   a direct consumer such as each, with_index or size. */
+int an_boxed_bang_enum(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || strncmp(nm, "transform_", 10) == 0) return 0;
+  if (is_hash_transform_bang(nm)) return !an_user_defines_or_reads(c, nm);
+  if (!nm || is_hash_transform(nm)) return 0;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
   const char *pn = nt_str(nt, p, "name");

@@ -430,6 +430,7 @@ int is_identifier_method_name(const char *n); /* a method name written as an ide
 static inline int is_binary_operator(const char *n) { return bn_has(n, BN_BINARY_OPERATOR); } /* == != eql? equal? === =~ <=> < <= > >= + - * / % ** << >> & | ^ */
 static inline int is_object_receiver_handoff(const char *n) { return bn_has(n, BN_OBJECT_RECEIVER_HANDOFF); } /* to_enum enum_for instance_eval instance_exec method public_method */
 static inline int is_div_or_mod(const char *n) { return n && (sp_streq(n, "/") || sp_streq(n, "%")); } /* % / */
+static inline int is_fdiv_name(const char *n) { return n && sp_streq(n, "fdiv"); } /* floating quotient */
 static inline int is_div_name(const char *n) { return n && sp_streq(n, "div"); } /* div: the named floored quotient */
 static inline int is_divmod_name(const char *n) { return n && sp_streq(n, "divmod"); } /* divmod: the [quotient, modulo] pair */
 static inline int is_modulo_name(const char *n) { return n && sp_streq(n, "modulo"); } /* modulo: the named method, not the % operator */

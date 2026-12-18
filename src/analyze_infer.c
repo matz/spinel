@@ -2892,8 +2892,8 @@ static int infer_int_pow_overflows(long long base, long long exp) {
      - a negative literal exponent: Integer for a literal 1 / -1 base,
        Rational for another constant base, boxed for a run-time base (it can
        be 1 or -1: sp_poly_pow resolves it);
-     - --int-overflow=promote: boxed unless both are constants (the pair can
-       leave the word), the Bignum for a constant pair that does;
+     - a constant pair past the target word is a Bignum in every mode;
+     - --int-overflow=promote: boxed unless both are constants;
      - a run-time exponent that mark_int_pow_signed found the facts do not
        show >= 0: boxed, and the result is by the exponent's sign at run
        time. An exponent shown >= 0 keeps the plain Integer. */
@@ -2903,10 +2903,8 @@ TyKind infer_int_pow_type(Compiler *c, int id, int recv, int exp) {
   int cbase = recv >= 0 && infer_const_int_node(nt, recv, &base);
   int cexp = infer_const_int_node(nt, exp, &e);
   if (cexp && e < 0) return recv >= 0 && an_unit_int_literal(nt, recv) ? TY_INT : cbase ? TY_RATIONAL : TY_POLY;
-  if (g_promote_mode) {
-    if (!(cbase && cexp)) return TY_POLY;
-    return infer_int_pow_overflows(base, e) ? TY_BIGINT : TY_UNKNOWN;
-  }
+  if (cbase && cexp) return infer_int_pow_overflows(base, e) ? TY_BIGINT : TY_UNKNOWN;
+  if (g_promote_mode) return TY_POLY;
   return !cexp && comp_pow_signed(c, id) ? TY_POLY : TY_UNKNOWN;
 }
 
@@ -8069,8 +8067,8 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
     /* Float <=> Rational: compare via the rational's float value (#2596) */
     if (sp_streq(name, "<=>") && argc == 1 && comp_ntype(c, argv[0]) == TY_RATIONAL) { *out = TY_INT; return 1; }
     /* Float#fdiv(Complex) is self / c, a Complex */
-    if (sp_streq(name, "fdiv") && argc == 1 && comp_ntype(c, argv[0]) == TY_COMPLEX) { *out = TY_COMPLEX; return 1; }
-    if (sp_streq(name, "fdiv") && argc == 1) { *out = TY_FLOAT; return 1; }
+    if (is_fdiv_name(name) && argc == 1 && comp_ntype(c, argv[0]) == TY_COMPLEX) { *out = TY_COMPLEX; return 1; }
+    if (is_fdiv_name(name) && argc == 1) { *out = TY_FLOAT; return 1; }
     {
       const BuiltinOp *op = an_bop_find(c, id, rt, name, argc, nt_ref(nt, id, "block") >= 0);
       if (op && op->result != TY_UNKNOWN) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
@@ -8320,7 +8318,7 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
     if ((sp_streq(name, "numerator") || sp_streq(name, "ord")) && argc == 0) { *out = TY_BIGINT; return 1; }
     if ((sp_streq(name, "denominator") || sp_streq(name, "size")) && argc == 0) { *out = TY_INT; return 1; }
     if (sp_streq(name, "nonzero?") && argc == 0) { *out = TY_POLY; return 1; }   /* self or nil */
-    if (sp_streq(name, "fdiv") && argc == 1) { *out = TY_FLOAT; return 1; }
+    if (is_fdiv_name(name) && argc == 1) { *out = TY_FLOAT; return 1; }
     if (sp_streq(name, "pow") && argc == 1) { *out = TY_BIGINT; return 1; }
     /* A Float operand divides in floats, as CRuby converts the Bignum to its
        nearest double: modulo and remainder answer a Float, and div the
@@ -12302,6 +12300,42 @@ static int infer_kernel_sleep(const NodeTable *nt, const char *name, int recv, i
 }
 
 
+/* Results that need an operand value or more than the ordinary
+   receiver rules. Reusing the inferred operands avoids another walk
+   down the receiver chain (#2707). TY_UNKNOWN falls through. */
+static TyKind infer_binary_result(Compiler *c, int id, const char *name,
+                                  int recv, TyKind rt, int arg, TyKind at) {
+  const NodeTable *nt = c->nt;
+  if (is_pow_op(name)) {
+    if (rt == TY_INT && at == TY_INT) return infer_int_pow_type(c, id, recv, arg);
+    if (rt == TY_BIGINT && at == TY_INT) {
+      /* A negative exponent can give a Rational too large for the word. */
+      long long e;
+      if (infer_const_int_node(nt, arg, &e) ? e < 0 : (g_promote_mode || comp_pow_signed(c, id)))
+        return TY_POLY;
+    }
+    if (rt == TY_INT && at == TY_COMPLEX) return TY_COMPLEX;
+    /* The denominator and the base's sign decide Rational, Float or Complex. */
+    if (rt == TY_INT && at == TY_RATIONAL) return TY_POLY;
+  }
+  if (rt == TY_INT && (at == TY_RATIONAL || at == TY_COMPLEX)) {
+    if (is_fdiv_name(name)) return TY_FLOAT;
+    if (is_div_name(name)) return at == TY_RATIONAL && g_promote_mode ? TY_POLY : TY_INT;
+  }
+  if (is_shovel_name(name)) {
+    long long base, amount;
+    if (infer_const_int_node(nt, recv, &base) && infer_const_int_node(nt, arg, &amount) &&
+        infer_int_shl_overflows(base, amount))
+      return TY_BIGINT;
+  }
+  /* A nested array read can recover the entry type of a boxed table. */
+  if (is_aref_name(name)) {
+    if (poly_double_index_int(c, id)) return TY_INT;
+    if (poly_index_int_array(c, id) || const_poly_index_int_array(c, id)) return TY_INT_ARRAY;
+  }
+  return TY_UNKNOWN;
+}
+
 static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind prelude = infer_call_prelude(c, id);
   if (prelude != TY_UNKNOWN) return prelude;
@@ -12831,80 +12865,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
         call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0))
     return infer_type(c, recv);
 
-  /* A literal integer power whose result exceeds int64 (`10 ** 30`, `2 ** 70`)
-     is a Bignum in every overflow mode (CRuby). Type it bigint so codegen emits
-     sp_bigint_pow rather than the saturating float sp_int_pow. */
-  if (sp_streq(name, "**") && recv >= 0 && argc == 1) {
-    long long base, exp;
-    if (infer_const_int_node(nt, recv, &base) && infer_const_int_node(nt, argv[0], &exp) &&
-        infer_int_pow_overflows(base, exp))
-      return TY_BIGINT;
-  }
-  /* Integer ** <Integer>: infer_int_pow_type answers a Rational for a negative
-     literal and a boxed value for a run-time exponent the facts do not show
-     >= 0 (sp_poly_pow resolves the class by the exponent's sign at run time). */
-  /* The cheap operand-type and name gates come BEFORE infer_type(c, recv): that
-     receiver re-inference recurses through infer_call, so calling it for every
-     1-arg call node makes a wide call graph explode (#2707). */
-  if (a0 == TY_INT && is_pow_op(name) && recv >= 0 && argc == 1 &&
-      infer_type(c, recv) == TY_INT) {
-    TyKind pt = infer_int_pow_type(c, id, recv, argv[0]);
-    if (pt != TY_UNKNOWN) return pt;
-  }
-  /* A Bignum's `**` by an Integer that may be negative is a Rational, a
-     big one, so it is boxed (sp_poly_pow): a negative literal exponent, and
-     a run-time one under promote or one mark_int_pow_signed found the facts
-     do not show >= 0 */
-  if (a0 == TY_INT && sp_streq(name, "**") && recv >= 0 && argc == 1 &&
-      infer_type(c, recv) == TY_BIGINT) {
-    long long e;
-    if (infer_const_int_node(nt, argv[0], &e) ? e < 0 : (g_promote_mode || comp_pow_signed(c, id)))
-      return TY_POLY;
-  }
-  /* Integer with a Rational/Complex operand: ** Complex is Complex; ** Rational
-     is what the exponent's denominator makes it at run time; fdiv is Float, div
-     is the Integer floor. */
-  if (recv >= 0 && argc == 1 && (a0 == TY_COMPLEX || a0 == TY_RATIONAL) &&
-      (sp_streq(name, "**") || sp_streq(name, "fdiv") || sp_streq(name, "div")) &&
-      infer_type(c, recv) == TY_INT) {
-    if (sp_streq(name, "**") && a0 == TY_COMPLEX) return TY_COMPLEX;
-    /* (a Rational exponent with denominator 1 is the exact Rational, any
-       other a Float, and a negative base's a Complex: boxed) */
-    if (sp_streq(name, "**") && a0 == TY_RATIONAL) return TY_POLY;
-    if (sp_streq(name, "fdiv") && (a0 == TY_RATIONAL || a0 == TY_COMPLEX)) return TY_FLOAT;
-    /* promote lets the exact floor of a Rational quotient pass the word */
-    if (is_div_name(name) && a0 == TY_RATIONAL && g_promote_mode) return TY_POLY;
-    if (sp_streq(name, "div") && (a0 == TY_RATIONAL || a0 == TY_COMPLEX)) return TY_INT;
-  }
-  /* A literal left shift whose result exceeds int64 (`1 << 64`, the 2**64 mask)
-     is a Bignum -- type it bigint so codegen emits a bigint shift, not a UB C
-     `1LL << 64LL`. */
-  if (sp_streq(name, "<<") && recv >= 0 && argc == 1) {
-    long long base, amount;
-    if (infer_const_int_node(nt, recv, &base) && infer_const_int_node(nt, argv[0], &amount) &&
-        infer_int_shl_overflows(base, amount))
-      return TY_BIGINT;
+  if (recv >= 0 && argc == 1) {
+    TyKind special = infer_binary_result(c, id, name, recv, rt, argv[0], a0);
+    if (special != TY_UNKNOWN) return special;
   }
 
-  /* `@table[i][j]` on a poly-array dispatch table of int-returning entries
-     yields an int (a method/peek table). Resolves the optcarrot CPU's
-     fetch/peek/store, which would otherwise run boxed-poly. */
-  if (recv >= 0 && sp_streq(name, "[]") && argc == 1 && poly_double_index_int(c, id))
-    return TY_INT;
-  /* `@nested[i]` on a poly array of int arrays yields an int array (nested
-     array of int arrays -- @chr_banks / @nmt_mem). Without this the element
-     read is a boxed poly and cascades poly through the PPU. */
-  if (recv >= 0 && sp_streq(name, "[]") && argc == 1 && poly_index_int_array(c, id))
-    return TY_INT_ARRAY;
-  /* `CONST[i]` on a poly-array constant of int arrays (WAVE_FORM / TILE_LUT
-     shapes) yields an int array; codegen unboxes the poly element. */
-  if (recv >= 0 && sp_streq(name, "[]") && argc == 1 && const_poly_index_int_array(c, id))
-    return TY_INT_ARRAY;
-
-  /* Complex / Rational value types. */
-  /* A class-tagged poly value answers #name/#to_s/#inspect with its class name
-     (Base.subclasses / #ancestors hand back boxed classes, #2656). Only when no
-     user class defines the method -- then it dispatches to that instead. */
   /* Boxed (poly) receivers: the run of poly-face arms of infer_call (analyze_infer_recv.c). */
   /* A boxed receiver ordered against a class: Module#< and friends answer
      nil for unrelated classes, so the result stays boxed as it does for a

@@ -814,6 +814,8 @@ int frozen_literal_id(Compiler *c, int v) {
   }
   else if ((k == NK_StringNode || k == NK_SourceFileNode) && nt_int(nt, v, "fzl", 0)) {
     const char *s = nt_str(nt, v, "content");
+    char mapped[SP_OUT_PATH_MAX];
+    if (k == NK_SourceFileNode) s = codegen_out_path(s, mapped, sizeof mapped);
     size_t len = !s ? 0 : k == NK_StringNode ? nt_str_len(nt, v, "content") : strlen(s);
     id = fzl_intern_raw(s ? s : "", len);
   }
@@ -7415,7 +7417,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   }
   if (ty_k == NK_SourceFileNode) {
     /* __FILE__ is a literal of its file: frozen under that file's pragma. */
-    const char *sc = nt_str(nt, id, "content");
+    char mapped[SP_OUT_PATH_MAX];
+    const char *sc = codegen_out_path(nt_str(nt, id, "content"), mapped, sizeof mapped);
     emit_str_literal_n(b, sc ? sc : "", sc ? strlen(sc) : 0,
                        (int)nt_int(nt, id, "fzl", 0));
     return;

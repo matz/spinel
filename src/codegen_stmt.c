@@ -15481,6 +15481,8 @@ void emit_line_directive(Compiler *c, int id, Buf *b) {
   const char *path = nt_file_path(c->nt, fid);
   if (!path) path = c->nt->source_file;
   if (!path || !*path) path = "source.rb";
+  char mapped[SP_OUT_PATH_MAX];
+  path = codegen_out_path(path, mapped, sizeof mapped);
   /* A `#line` directive must start a line. When this statement is emitted
      mid-line (e.g. an inlined block/proc body written after `{ `), break the
      line first so the `#` lands in column 0 rather than as a stray token.
@@ -15501,6 +15503,8 @@ void emit_current_line_directive(Compiler *c, Buf *b) {
   if (!g_line_map) return;
   const char *path = g_lm_last_line > 0 ? nt_file_path(c->nt, g_lm_last_fid) : NULL;
   if (g_lm_last_line > 0 && !path) path = c->nt->source_file;
+  char mapped[SP_OUT_PATH_MAX];
+  path = codegen_out_path(path, mapped, sizeof mapped);
   if (b->len > 0 && b->p[b->len - 1] != '\n') buf_puts(b, "\n");
   if (g_lm_last_line > 0 && path && *path && g_lm_last_depth > 0)
     buf_printf(b, "#line %d \"%s\" /* block %d */\n", g_lm_last_line, path, g_lm_last_depth);

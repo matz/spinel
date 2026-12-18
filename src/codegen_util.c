@@ -1218,6 +1218,36 @@ void unit_begin_in(Buf *dst, const char *tag, const char *group) {
 void unit_pragma_reset(Buf *dst) {
   if (g_incremental) buf_puts(dst, "#pragma spinel unit prog prog\n");
 }
+/* --file-prefix-map OLD=NEW (any number of times, as the C compiler's
+   -ffile-prefix-map): every source path the C holds -- a raise frame, a
+   Proc's or a Method's location, __FILE__, __dir__, a #line, the backtrace's
+   file table -- goes through codegen_out_path, which replaces a leading OLD
+   with NEW; the last OLD given that matches is the one taken. With none
+   given the path is written as it is. */
+typedef struct { char *old_p; char *new_p; } FilePrefixMap;
+static FilePrefixMap *g_fpm = NULL;
+static int g_fpm_n = 0;
+int codegen_file_prefix_map(const char *spec) {
+  const char *eq = spec ? strchr(spec, '=') : NULL;
+  if (!eq || eq == spec) return 0;
+  g_fpm = sp_xrealloc(g_fpm, sizeof(*g_fpm) * (size_t)(g_fpm_n + 1));
+  g_fpm[g_fpm_n].old_p = sp_xstrdup(spec);
+  g_fpm[g_fpm_n].old_p[eq - spec] = '\0';
+  g_fpm[g_fpm_n].new_p = sp_xstrdup(eq + 1);
+  g_fpm_n++;
+  return 1;
+}
+const char *codegen_out_path(const char *path, char *buf, size_t sz) {
+  if (!path || !g_fpm_n) return path;
+  for (int i = g_fpm_n - 1; i >= 0; i--) {
+    size_t ol = strlen(g_fpm[i].old_p);
+    if (strncmp(path, g_fpm[i].old_p, ol) != 0) continue;
+    snprintf(buf, sz, "%s%s", g_fpm[i].new_p, path + ol);
+    return buf;
+  }
+  return path;
+}
+
 /* A required file is spelled as the main file's directory joined with the
    require path (`main.rb`, `sub/helper.rb`; or `/abs/main.rb`,
    `/abs/sub/helper.rb`), so the path past that directory is the same

@@ -8842,7 +8842,19 @@ static int pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, i
    rest of the round reads each slot as its writes derived it, as before, and
    lv_keep_decisions puts the pins back at its end. */
 static int iwt_local_take(Compiler *c, PinShadow *pins, LocalVar *lv, TyKind newt, int val_node) {
-  if (!lv || lv->is_block_param) return 0;
+  if (!lv) return 0;
+  /* A block parameter is typed from its yields (infer_block_params); a write the block's body makes to one a
+     nested block captures, which keeps its slot (desugar_reassigned_block_params), widens it as a parameter's
+     body write does (`|n| n = {} if c; [1].each { p n }`: the Integer slot was given the hash) */
+  if (lv->is_block_param) {
+    /* (a container: another value a write gives one keeps converting into the slot's type, as it did;
+       and the program's own parameter: one a lowering made, `&b` forwarded as a block, is written its
+       Array as before, which widened it every round and the fixpoint did not settle) */
+    if (strncmp(lv->name, "__", 2) == 0) return 0;
+    int ctr = ty_is_array(newt) || ty_is_hash(newt) || (newt == TY_POLY && val_node >= 0 && an_empty_container_kind(c, val_node));
+    if (!ctr || lv->type == TY_UNKNOWN || ty_unify(lv->type, newt) != TY_POLY) return 0;
+    return slot_take(c, lv, newt, val_node);
+  }
   /* Params are typed from call sites (monotonic widen); a body assignment
      of a different type widens them too (e.g. `x = "s"` in an int param's
      body -> poly). Only widen -- never let an unknown RHS reset them. */
@@ -30258,9 +30270,12 @@ int infer_block_params(Compiler *c) {
          is; the receiver does, and it says poly. Keeping the array type
          assigned the loop's sp_RbVal element to an sp_FloatArray * and the
          program did not compile. */
-      if (pt == TY_UNKNOWN || !pure_block_param(c, s, p0)) continue;
-      lv_set_type(lv, pt); changed = 1;
-      continue;
+      if (pt == TY_UNKNOWN) continue;
+      if (pure_block_param(c, s, p0)) { lv_set_type(lv, pt); changed = 1; continue; }
+      /* ...and the program's own parameter its body assigns an Array, one a nested block captures (the body's
+         write did not split it from its slot, desugar_reassigned_block_params): the slot holds the element
+         and the Array both, as CRuby's does (`|n| n = nil.to_a if c; [1].each { p n }`) */
+      if (!block_param_is_programs(c, block, 0)) continue;
     }
     if (bp_keeps_oa_pin(lv, pt)) continue;
     if (lv_widen(lv, pt)) changed = 1;

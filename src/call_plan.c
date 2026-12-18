@@ -27132,14 +27132,14 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
     if (vs[i].v->node != def) continue;
     ver_need_history_vis(c, cls, 1, target);
     int base = nt->count;
-    char cell[32], msg[512];
+    char cell[32];
     ver_cell_name(vs[i].cell, cell);
     DispArm arm = { cell, vs[i].n, NULL, 0 };
-    snprintf(msg, sizeof msg, "undefined method '%s' for class '#<Class:%s>'", target, class_ruby_name(c, cls));
-    int args[] = { ast_const_read(nt, "NameError"), ast_str(nt, msg) };
-    int err = ast_call_args(nt, -1, "raise", args, 2);
+    /* Runtime lookup raises directly, independent of lexical constants
+       and any program-defined raise. */
+    int args[] = { ast_int(nt, cls), ast_str(nt, target), ast_str(nt, class_ruby_name(c, cls)) };
+    int err = ast_call_args(nt, -1, "__singleton_alias_missing", args, 3);
     nt_mark_builtin_call(nt, err);
-    nt_node_set_int(nt, err, "kernel_recv", 1);
     int guard = disp_choose(nt, disp_cell_any(nt, &arm, 1), nt_new_node(nt, "NilNode"), err);
     comp_grow_node_arrays(c);
     for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[node];

@@ -6470,7 +6470,9 @@ static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw,
     const char *wnm = nt_str(nt, wi, "name");
     Scope *ws = comp_scope_of(c, wi);
     int wc = ws && ws->class_id >= 0 ? ws->class_id : cls;
-    if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode ||
+    /* (an or-write's value too: `@h ||= {a: 1}`) */
+    if (!wnm || !sp_streq(wnm, inm) ||
+        (nt_kind(nt, wi) != NK_InstanceVariableWriteNode && nt_kind(nt, wi) != NK_InstanceVariableOrWriteNode) ||
         !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
     int wl[16];
     int nl = value_leaves(c, nt_ref(nt, wi, "value"), wl, 0, 16);
@@ -7023,7 +7025,12 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
           return 0;
         }
       }
-      else if (rpk != NK_InstanceVariableReadNode) return 0;
+      /* (or a getter that answers an ivar, `def store = (@store ||= {})`,
+         whose ivar the store loop's getter branch finds) */
+      else if (rpk != NK_InstanceVariableReadNode &&
+               !(rpk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0 &&
+                 ty_is_hash(ot)))
+        return 0;
       /* into a parameter, a boxed other that is a parameter too is checked
          at the binding, as a merge!'s is */
       if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
@@ -7034,7 +7041,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          other's keys and values are the evidence a merge! of it is, and
          the fold below widens the Hash where it is built (a boxed other
          is of kinds nothing here knows) */
-      if (!ty_is_hash(infer_type(c, recv))) return 0;
+      if (rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
       is_idx_write = 1; is_merge = 1;
       kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
       vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;

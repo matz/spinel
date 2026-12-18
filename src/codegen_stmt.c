@@ -25783,7 +25783,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   { int rv = str_mutate_append_bang_arms(c, id, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
   { int rv = str_mutate_reassign_arms(c, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
 
-  if (argc == 2 && sp_streq(name, "[]=") && nt_ref(nt, id, "tf_position") >= 0) {
+  if (argc == 2 && sp_streq(name, "[]=") && nt_ref(nt, id, "tf_hash") >= 0) {
     /* Boxing a local may allocate. Keep each boxed value live while
        preparing the next operand. */
     int h = ++g_tmp, k = ++g_tmp, v = ++g_tmp;
@@ -25793,7 +25793,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
     emit_root_boxed_node(c, argv[0], k, " ", b);
     emit_root_boxed_node(c, argv[1], v, " ", b);
     buf_printf(b, "sp_hash_transform_store(_t%d, _t%d, _t%d, ", h, k, v);
-    emit_int_expr(c, nt_ref(nt, id, "tf_position"), b); buf_puts(b, "); }\n");
+    emit_int_expr(c, nt_ref(nt, id, "tf_hash"), b); buf_puts(b, "); }\n");
     return 1;
   }
   /* `h[x] = (x = 5)`, `a[i] = (i = 2; v)`: CRuby reads the receiver and

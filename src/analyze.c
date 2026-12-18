@@ -7183,7 +7183,7 @@ typedef struct { char h[96], k[96], n[96], o[96], v[96], r[96], i[96]; int keys;
 static int tf_walk_old(NodeTable *nt, const TfWalk *w) {
   return te_call(nt, te_lvread(nt, w->o), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
 }
-static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
+static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val, int walk) {
   if (!w->keys) {
     /* The block can delete its own key. Finish it before deciding
        whether there is still an entry to update. */
@@ -7191,11 +7191,10 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
                      ast_args(nt, (int[2]){ te_lvread(nt, w->k), te_lvread(nt, w->v) }, 2), -1);
     /* Keep an indexed write for the ordinary store analysis. The
        transform write only commits to an entry the block left alive.
-       Its position is a hint, invalidated by deletions. */
-    nt_node_set_ref(nt, st, "tf_position", te_lvread(nt, w->i));
-    int inc = te_call(nt, te_lvread(nt, w->i), "+", te_args1(nt, ast_int(nt, 1)), -1);
-    nt_mark_builtin_call(nt, inc);
-    int steps[] = { te_lvwrite(nt, w->v, val), st, te_lvwrite(nt, w->i, inc) };
+       The iterator supplies its cached hash before the callback. */
+    nt_node_set_ref(nt, st, "tf_hash", te_lvread(nt, w->i));
+    nt_node_set_ref(nt, walk, "tf_entry", te_lvread(nt, w->i));
+    int steps[] = { te_lvwrite(nt, w->v, val), st, nt_new_node(nt, "NilNode") };
     return ast_paren(nt, ast_stmts(nt, steps, 3));
   }
   int ifn = nt_new_node(nt, "IfNode");
@@ -7289,7 +7288,7 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
      run the destructuring pass again on these same statements. */
   int walk = blk;
   nt_node_set_ref(nt, walk, "parameters", bparams);
-  nt_node_set_ref(nt, walk, "body", te_stmts1(nt, tf_walk_step(nt, &w, bval)));
+  nt_node_set_ref(nt, walk, "body", te_stmts1(nt, tf_walk_step(nt, &w, bval, walk)));
   int st[7], ns = 0;
   /* (a frozen receiver raises before the block runs: clear raises
      FrozenError as the bang form does, and runs only then) */

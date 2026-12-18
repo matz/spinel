@@ -1,0 +1,8 @@
+1
+[:prior, 1]
+2
+[:prior, 2]
+1
+#<struct Row value=1>
+2
+#<struct Row value=2>

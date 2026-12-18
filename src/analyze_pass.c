@@ -7648,6 +7648,22 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           TyKind folded = lv->type;
           int fits = fold_evidence(&folded, 0, 0, hkt, hvt);
           if (fits && folded == lv->type) continue;
+          /* A boxed key or value whose other part fits decides from the
+             settled types, in the re-narrow (pivs_hold_box_store), as an
+             Array parameter's does below: it can be one that only reads
+             boxed until then, and the widening has no way back. A parameter
+             the re-narrow types again from its callers widens again on each
+             round; only its first widening counts as one that moves, or the
+             re-narrow never ended. */
+          if (!is_merge && (kt == TY_POLY || vt == TY_POLY)) {
+            TyKind own = lv->type;
+            TyKind sk = kt == TY_POLY ? ty_hash_key(lv->type) : hkt;
+            TyKind sv = vt == TY_POLY ? ty_hash_val(lv->type) : hvt;
+            if (fold_evidence(&own, 0, 0, sk, sv) && own == lv->type) {
+              if (pivs_hold_box_store(c)) continue;
+              if (!lv->push_widened) pivs_box_store_widened(c);
+            }
+          }
           lv_set_type(lv, TY_POLY_POLY_HASH); lv->push_widened = 1; changed = 1;
           continue;
         }
@@ -11540,12 +11556,16 @@ typedef struct {
 } ClKept;
 struct ContainerMemo {
   ClStamp at; ClKept *e; int cap, used;
+  /* (the table a probe that took a call's block off asks, swapped in while it runs: its tree is not the one the
+     answers outside rest on, and the edits it puts back do not count against those, an_nt_net_edits) */
+  struct { ClStamp at; ClKept *e; int cap, used; } other;
+  int probe_tab;
   int walking;     /* (the walks under way: an ask inside one goes on in its list) */
   int shadow, shadowing; unsigned long shadow_hits, shadow_bad;   /* SPINEL_CONTAINER_MEMO_SHADOW=1 */
 };
 static ClStamp cl_stamp(Compiler *c) {
   const NodeTable *nt = c->nt;
-  return (ClStamp){ nt, nt->edits, nt->version, comp_scope_index_gen(), c->scope_edit_gen, comp_table_gen,
+  return (ClStamp){ nt, an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt), nt->version, comp_scope_index_gen(), c->scope_edit_gen, comp_table_gen,
                     comp_vis_gen, comp_instantiated_gen, comp_class_shape_gen(), c->mixin_gen, cplan_targets_drops(),
                     nt->count, c->nscopes, c->nclasses, elab_const_keys_gen(c), c->ver_built };
 }
@@ -11565,7 +11585,8 @@ void container_memo_free(Compiler *c) {
   if (!m) return;
   if (m->shadow) fprintf(stderr, "container-memo-shadow: %lu kept answers, %lu differ\n", m->shadow_hits, m->shadow_bad);
   for (int i = 0; i < m->cap; i++) cl_kept_clear(&m->e[i]);
-  free(m->e); free(m);
+  for (int i = 0; i < m->other.cap; i++) cl_kept_clear(&m->other.e[i]);
+  free(m->e); free(m->other.e); free(m);
   c->container_memo = NULL;
 }
 /* The table, emptied when what its answers rest on moved */
@@ -11574,6 +11595,13 @@ static struct ContainerMemo *cl_memo(Compiler *c) {
   if (!m) {
     m = c->container_memo = sp_xcalloc(1, sizeof *m);
     m->shadow = getenv("SPINEL_CONTAINER_MEMO_SHADOW") != NULL;
+  }
+  int probe = an_nt_in_probe();
+  if (probe != m->probe_tab) {
+    ClStamp at = m->at; ClKept *e = m->e; int cap = m->cap, used = m->used;
+    m->at = m->other.at; m->e = m->other.e; m->cap = m->other.cap; m->used = m->other.used;
+    m->other.at = at; m->other.e = e; m->other.cap = cap; m->other.used = used;
+    m->probe_tab = probe;
   }
   ClStamp now = cl_stamp(c);
   if (!cl_stamp_eq(&m->at, &now)) {
@@ -11598,8 +11626,8 @@ static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int l
   }
 }
 /* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
-static const ClKept *cl_kept_find(Compiler *c, VoKey key, int depth, const ContainerLiterals *out, int levels) {
-  const ClKept *e = cl_kept_slot(cl_memo(c), key, depth, levels, out->builders, out->calls, out->or_writes);
+static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, int depth, const ContainerLiterals *out, int levels) {
+  const ClKept *e = cl_kept_slot(m, key, depth, levels, out->builders, out->calls, out->or_writes);
   if (!e || !e->key.kind) return NULL;
   unsigned gen = wbas_shared_gen();
   return !e->typed || (gen && e->gen == gen) ? e : NULL;
@@ -11698,7 +11726,7 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
     m->walking--;
     return;
   }
-  const ClKept *e = cl_kept_find(c, key, depth, out, out->levels);
+  const ClKept *e = cl_kept_find(m, key, depth, out, out->levels);
   if (e && m->shadow && !m->shadowing) {
     cl_kept_shadow(c, e, out, depth, step, arg);
     return;

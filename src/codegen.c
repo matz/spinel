@@ -8,6 +8,7 @@
 #include "implicit_calls.h"
 #include "codegen_call_arms.h"
 #include "timing.h"
+#include "sp_strtab.h"
 
 /* The program's methods by name, sorted (built once per compile): a call's
    targets taken by name, without a pass over every scope per call. */
@@ -7253,32 +7254,37 @@ static const char *gc_temp_arr_or_nil_ivar(Compiler *c, Scope *s, const char *fn
   return 0;
 }
 
-/* A root's line in the function text, for gc_roots_take_back's last-first
-   walk and unused_roots_take_back's erasures (len: the line's bytes). */
-typedef struct { size_t off, len; int local; } GcRootAt;
+/* A pointer local's root line in the function text, for gc_roots_take_back's
+   last-first walk. */
+typedef struct { size_t off; int local; } GcRootAt;
 static int gc_root_at_cmp_desc(const void *x, const void *y) {
   size_t a = ((const GcRootAt *)x)->off, b = ((const GcRootAt *)y)->off;
   return a < b ? 1 : a > b ? -1 : 0;
 }
 
+/* The root lines the emitter writes for a local's slot or cell
+   (emit_gc_root_var_refs_pfx_h): a pointer, a boxed value, a bytes String,
+   and a String Range's two handles. */
+static const char *const LOCAL_ROOT_MACROS[] = { "SP_GC_ROOT(", "SP_GC_ROOT_RBVAL(", "SP_GC_ROOT_STR(",
+                                                 "SP_GC_ROOT_SRANGE(", NULL };
+/* The C names of a local's slot and cell, by the prefix before its name. */
+static const char *const LOCAL_C_PFX[] = { "lv_", "_cellv_", "_cellh_", "_cell_", NULL };
 /* Is [p, e) one of the C names local rn is reached by (its slot or its
    cell's)? */
 static int local_c_ident(const char *p, size_t n, const char *rn) {
-  static const char *const PFX[] = { "lv_", "_cell_", "_cellv_", "_cellh_", NULL };
   size_t rl = strlen(rn);
-  for (int i = 0; PFX[i]; i++) {
-    size_t pl = strlen(PFX[i]);
-    if (n == pl + rl && !strncmp(p, PFX[i], pl) && !strncmp(p + pl, rn, rl)) return 1;
+  for (int i = 0; LOCAL_C_PFX[i]; i++) {
+    size_t pl = strlen(LOCAL_C_PFX[i]);
+    if (n == pl + rl && !strncmp(p, LOCAL_C_PFX[i], pl) && !strncmp(p + pl, rn, rl)) return 1;
   }
   return 0;
 }
-/* Does line [p, e) name one of rn's C names? */
-static int line_names_local(const char *p, const char *e, const char *rn) {
-  for (const char *q = p; q < e; ) {
-    if (!(isalpha((unsigned char)*q) || *q == '_')) { q++; continue; }
-    const char *s = q;
-    while (q < e && (isalnum((unsigned char)*q) || *q == '_')) q++;
-    if (local_c_ident(s, (size_t)(q - s), rn)) return 1;
+/* The local name a C name [p, p + n) is made from (`lv_y`, `_cellv_y` ->
+   `y`), as its offset and length in *nm, *nl; 0 when it is no local's. */
+static int local_of_c_ident(const char *p, size_t n, const char **nm, size_t *nl) {
+  for (int i = 0; LOCAL_C_PFX[i]; i++) {
+    size_t pl = strlen(LOCAL_C_PFX[i]);
+    if (n > pl && !strncmp(p, LOCAL_C_PFX[i], pl)) { *nm = p + pl; *nl = n - pl; return 1; }
   }
   return 0;
 }
@@ -7313,10 +7319,9 @@ static int line_only_declares_local(const char *start, const char *p, const char
   }
   if (e <= p || e[-1] != ';') return 0;
   e--;
-  static const char *const ROOT[] = { "SP_GC_ROOT(", "SP_GC_ROOT_RBVAL(", NULL };
-  for (int i = 0; ROOT[i]; i++) {
-    size_t rl = strlen(ROOT[i]);
-    if ((size_t)(e - p) > rl + 1 && !strncmp(p, ROOT[i], rl) && e[-1] == ')')
+  for (int i = 0; LOCAL_ROOT_MACROS[i]; i++) {
+    size_t rl = strlen(LOCAL_ROOT_MACROS[i]);
+    if ((size_t)(e - p) > rl + 1 && !strncmp(p, LOCAL_ROOT_MACROS[i], rl) && e[-1] == ')')
       return local_c_ident(p + rl, (size_t)(e - 1 - (p + rl)), rn);
   }
   const char *eq = NULL;
@@ -7346,33 +7351,25 @@ static int line_only_declares_local(const char *start, const char *p, const char
   const char *v = eq + 3;
   size_t vn = (size_t)(e - v);
   /* the first values a local is declared with (local_init_value, oint_nil) */
-  static const char *const INIT[] = { "NULL", "0", "0LL", "0.0", "{0}", "(sp_Range){0}", "sp_box_nil()",
-                                      "sp_oint_nil()", "sp_ofloat_nil()", "sp_oint_of(0)", "sp_ofloat_of(0.0)", NULL };
+  static const char *const INIT[] = { "NULL", "0", "0LL", "0.0", "{0}", "(sp_Range){0}", "(sp_StrRange){0}",
+                                      "((sp_StrRange){0})", "sp_box_nil()", "sp_oint_nil()", "sp_ofloat_nil()",
+                                      "sp_oint_of(0)", "sp_ofloat_of(0.0)", NULL };
   for (int i = 0; INIT[i]; i++) if (vn == strlen(INIT[i]) && !strncmp(v, INIT[i], vn)) return 1;
   if (vn > 1 && v[0] == '&') return local_c_ident(v + 1, vn - 1, rn);
   return 0;
 }
-/* The local a root line `SP_GC_ROOT[_RBVAL](x);` at [p, e) roots, as the
-   name its slot and cell names are made from (`lv_y`, `_cellv_y` -> `y`),
-   into rn; 0 for any other line. */
-static int root_line_local(const char *p, const char *e, char *rn, size_t rnsz) {
+/* Is line [p, e) a root line `SP_GC_ROOT...(x);` of a local's slot or
+   cell? The local's name (`lv_y`, `_cellv_y` -> `y`) in *nm, *nl. */
+static int root_line_local(const char *p, const char *e, const char **nm, size_t *nl) {
   while (p < e && (*p == ' ' || *p == '\t')) p++;
-  static const char *const ROOT[] = { "SP_GC_ROOT(", "SP_GC_ROOT_RBVAL(", NULL };
-  static const char *const PFX[] = { "lv_", "_cellv_", "_cellh_", "_cell_", NULL };
-  for (int i = 0; ROOT[i]; i++) {
-    size_t rl = strlen(ROOT[i]);
-    if ((size_t)(e - p) <= rl + 2 || strncmp(p, ROOT[i], rl)) continue;
+  while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+  for (int i = 0; LOCAL_ROOT_MACROS[i]; i++) {
+    size_t rl = strlen(LOCAL_ROOT_MACROS[i]);
+    if ((size_t)(e - p) <= rl + 2 || strncmp(p, LOCAL_ROOT_MACROS[i], rl)) continue;
     const char *x = p + rl, *xe = x;
     while (xe < e && (isalnum((unsigned char)*xe) || *xe == '_')) xe++;
     if (xe + 2 != e || xe[0] != ')' || xe[1] != ';') return 0;
-    for (int k = 0; PFX[k]; k++) {
-      size_t pl = strlen(PFX[k]);
-      if ((size_t)(xe - x) > pl && !strncmp(x, PFX[k], pl) && (size_t)(xe - x - pl) < rnsz) {
-        memcpy(rn, x + pl, (size_t)(xe - x - pl)); rn[xe - x - pl] = '\0';
-        return 1;
-      }
-    }
-    return 0;
+    return local_of_c_ident(x, (size_t)(xe - x), nm, nl);
   }
   return 0;
 }
@@ -7389,48 +7386,83 @@ static int root_line_local(const char *p, const char *e, char *rn, size_t rnsz) 
    reads keeps nothing alive for the body either: its root goes too. */
 static void unused_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
   if (fn_off >= b->len) return;
-  GcRootAt *at = NULL; int nat = 0, cap = 0;
-  char rn[300];
-  /* the locals already scanned: a cell's value and handle are two root lines
-     of one local, which is scanned, and decided, once */
-  SpOwnedStrList seen = {0};
+  /* One walk over the function's text indexes, by local, every line that
+     names its slot or cell, and notes the locals a root line roots; each
+     of those is then decided on its own lines alone. Nothing is erased
+     until every local is decided, so the offsets hold throughout. */
+  SpStrIntMap ids = {0};               /* local name -> its index */
+  typedef struct { size_t off, len; int next; } LineHit;
+  LineHit *hit = NULL; int nhit = 0, hitcap = 0;
+  int *head = NULL, *tail = NULL, nid = 0, idcap = 0;
+  char **name = NULL;                  /* by index: the local's name (owned) */
+  int *rooted = NULL, nrooted = 0, rootcap = 0;  /* by first root line */
+  char *isroot = NULL;
+  char key[300];
   for (size_t o = fn_off; o < b->len; ) {
     const char *lp = b->p + o, *lnl = memchr(lp, '\n', b->len - o);
     const char *le = lnl ? lnl : b->p + b->len;
     size_t next = (size_t)(le - b->p) + 1;
-    if (!root_line_local(lp, le, rn, sizeof rn)) { o = next; continue; }
-    if (!sp_owned_strlist_add_copy(&seen, rn, 8)) { o = next; continue; }
-    /* every line that names the slot or its cell: each hit of the name */
-    int n0 = nat, used = 0;
-    size_t last_line = (size_t)-1;
-    size_t rl = strlen(rn);
-    for (const char *h = strstr(b->p + fn_off, rn); h && !used; h = strstr(h + 1, rn)) {
-      /* (each of its C names ends `_<rn>`) */
-      if (h[-1] != '_' || isalnum((unsigned char)h[rl]) || h[rl] == '_') continue;
-      const char *p = h, *e = h;
-      while (p > b->p + fn_off && p[-1] != '\n') p--;
-      while (*e && *e != '\n') e++;
-      size_t off = (size_t)(p - b->p);
-      if (off == last_line) continue;
-      last_line = off;
-      if (!line_names_local(p, e, rn)) continue;
-      if (!line_only_declares_local(b->p + fn_off, p, e, rn)) { used = 1; break; }
-      SP_VEC_ENSURE(at, cap, nat + 1, 16);
-      at[nat].off = off; at[nat].len = (size_t)(e - p) + (*e == '\n' ? 1 : 0); nat++;
+    size_t llen = (size_t)(le - lp) + (lnl ? 1 : 0);
+    const char *rnm; size_t rnl;
+    int root_line = root_line_local(lp, le, &rnm, &rnl);
+    for (const char *q = lp; q < le; ) {
+      if (!(isalpha((unsigned char)*q) || *q == '_')) { q++; continue; }
+      const char *t = q;
+      while (q < le && (isalnum((unsigned char)*q) || *q == '_')) q++;
+      const char *nm; size_t nl;
+      if (!local_of_c_ident(t, (size_t)(q - t), &nm, &nl) || nl >= sizeof key) continue;
+      int id = sp_strint_get_n(&ids, nm, nl, -1);
+      if (id < 0) {
+        memcpy(key, nm, nl); key[nl] = '\0';
+        id = nid++;
+        if (nid > idcap) {
+          idcap = idcap ? idcap * 2 : 64;
+          head = sp_xrealloc(head, sizeof *head * (size_t)idcap);
+          tail = sp_xrealloc(tail, sizeof *tail * (size_t)idcap);
+          isroot = sp_xrealloc(isroot, (size_t)idcap);
+          name = sp_xrealloc(name, sizeof *name * (size_t)idcap);
+        }
+        name[id] = sp_xstrdup(key);
+        sp_strint_put_ref(&ids, name[id], id, 64);
+        head[id] = tail[id] = -1; isroot[id] = 0;
+      }
+      /* (each line once per local) */
+      if (tail[id] >= 0 && hit[tail[id]].off == o) continue;
+      SP_VEC_ENSURE(hit, hitcap, nhit + 1, 64);
+      hit[nhit] = (LineHit){ o, llen, -1 };
+      if (tail[id] >= 0) hit[tail[id]].next = nhit; else head[id] = nhit;
+      tail[id] = nhit++;
+      if (root_line && nl == rnl && !memcmp(nm, rnm, nl) && !isroot[id]) {
+        isroot[id] = 1;
+        SP_VEC_ENSURE(rooted, rootcap, nrooted + 1, 16);
+        rooted[nrooted++] = id;
+      }
+    }
+    o = next;
+  }
+  BufRange *cut = NULL; int ncut = 0, cutcap = 0;
+  for (int r = 0; r < nrooted; r++) {
+    int id = rooted[r];
+    const char *rn = name[id];
+    int used = 0;
+    for (int h = head[id]; h >= 0 && !used; h = hit[h].next) {
+      const char *p = b->p + hit[h].off, *e = memchr(p, '\n', hit[h].len);
+      if (!e) e = p + hit[h].len;
+      used = !line_only_declares_local(b->p + fn_off, p, e, rn);
     }
     /* the decision is asked only for a local the scan found unused, as one
        about to be taken back (decide.c) */
-    if (used || (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), rn))) nat = n0;
-    o = next;
+    if (used || (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), rn))) continue;
+    for (int h = head[id]; h >= 0; h = hit[h].next) {
+      SP_VEC_ENSURE(cut, cutcap, ncut + 1, 16);
+      cut[ncut++] = (BufRange){ hit[h].off, hit[h].len };
+    }
   }
-  sp_owned_strlist_free(&seen);
-  /* each line once, the last first: an erasure moves only the text after it */
-  if (nat > 1) qsort(at, (size_t)nat, sizeof *at, gc_root_at_cmp_desc);
-  for (int i = 0; i < nat; i++) {
-    if (i > 0 && at[i].off == at[i - 1].off) continue;
-    buf_erase(b, at[i].off, at[i].len);
-  }
-  free(at);
+  buf_erase_ranges(b, cut, ncut);
+  free(cut);
+  for (int k = 0; k < nid; k++) free(name[k]);
+  free(name); free(hit); free(head); free(tail); free(isroot); free(rooted);
+  sp_strint_free_refs(&ids);
 }
 
 static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {

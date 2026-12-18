@@ -19479,6 +19479,18 @@ static int cplan_definer_result_read(Compiler *c, const int *par, const char *na
   }
   return 1;
 }
+/* May anything read the value of method mi, a def: a call of its name that does not throw it away, a Symbol
+   or a String naming it, or an alias's spelling read so (cplan_definer_result_read), a `super` from another
+   method of the name, or CRuby calling the name with no call node of the program's (ic_core_callback)? */
+int cplan_method_value_read(Compiler *c, int mi) {
+  if (mi < 0 || mi >= c->nscopes) return 1;
+  const Scope *m = &c->scopes[mi];
+  const char *name = m->name;
+  if (!name || m->def_node < 0 || ic_core_callback(name, m->is_cmethod ? 1 : 0)) return 1;
+  for (int s = 0; s < c->nscopes; s++)
+    if (s != mi && c->scopes[s].name && sp_streq(c->scopes[s].name, name) && scope_calls_super(c, s)) return 1;
+  return cplan_definer_result_read(c, comp_parent_map(c), name, -1);
+}
 /* Is the value of definer call id read (its name's Symbol, or an attr's Array of them): where it stands, or, where
    it is the answer of the method its body is, through the class bodies it ends (a def's, or a define_method's or
    define_singleton_method's block), by

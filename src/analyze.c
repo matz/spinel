@@ -23429,15 +23429,31 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
        parameter boxed: one the program defines builds what its own body
        says, a copy (`Array.new(xs) { ... }` drops the block) holds what xs
        holds, a fill (`Array.new(n, v)`) is not built at the narrowed kind. */
-    int vr = nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+    /* the value the default answers, through the wrappers
+       oa_classify_value looks through: a Mutex#synchronize block's last
+       statement, parentheses and a statement list's last statement */
+    int t = v;
+    for (int guard = 0; t >= 0 && guard < 64; guard++) {
+      int st = oa_synchronize_tail(c, t);
+      if (st >= 0) { t = st; continue; }
+      NodeKind tk = nt_kind(nt, t);
+      if (tk == NK_ParenthesesNode && nt_ref(nt, t, "body") >= 0) { t = nt_ref(nt, t, "body"); continue; }
+      if (tk == NK_StatementsNode) {
+        int bn = 0;
+        const int *bb = nt_arr(nt, t, "body", &bn);
+        if (bn > 0) { t = bb[bn - 1]; continue; }
+      }
+      break;
+    }
+    int vr = t >= 0 && nt_kind(nt, t) == NK_CallNode ? nt_ref(nt, t, "receiver") : -1;
     if (vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
-        is_array_new(nt_str(nt, vr, "name"), nt_str(nt, v, "name")) && !oa_built_array_arg(c, v)) {
+        is_array_new(nt_str(nt, vr, "name"), nt_str(nt, t, "name")) && !oa_built_array_arg(c, t)) {
       sl[i].alive = 0;
       continue;
     }
     /* an if / unless (or ternary) default: its arms' Arrays are not noted
        as values built at the narrowed kind, so keep the parameter boxed */
-    if (nt_kind(nt, v) == NK_IfNode || nt_kind(nt, v) == NK_UnlessNode) {
+    if (t >= 0 && (nt_kind(nt, t) == NK_IfNode || nt_kind(nt, t) == NK_UnlessNode)) {
       sl[i].alive = 0;
       continue;
     }

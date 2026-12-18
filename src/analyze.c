@@ -6109,7 +6109,7 @@ static void synth_enum_to_a(Compiler *c) {
     RangeEachVersions versions;
     cplan_range_each_versions(c, cls[k], &versions);
     for (int v = 0; v < (versions.n ? versions.n : 1); v++) {
-      int esi = versions.n ? versions.scope[v] : call_target(c, -1, cls[k], "each", CT_OWN | CT_SHARED, NULL);
+      int esi = versions.n ? versions.arms[v].scope : call_target(c, -1, cls[k], "each", CT_OWN | CT_SHARED, NULL);
       if (esi >= 0)
         NT_FOREACH_KIND(nt, NK_YieldNode, nid) {
           if (c->nscope[nid] != esi) continue;
@@ -6242,6 +6242,7 @@ static void synth_enum_to_a(Compiler *c) {
       }
     }
     synth_enum_stream(c, cls[k], yarity, packed, helpers, &versions);
+    free(versions.arms);
   }
   free(cls); free(eachdef);
 }
@@ -6416,6 +6417,7 @@ static void synth_to_enum_generators(Compiler *c) {
       RangeEachVersions versions;
       cplan_range_each_versions(c, ci, &versions);
       mcall = cplan_range_each_call(c, &versions, mcall);
+      free(versions.arms);
     }
     /* outer block: Enumerator.new { |__ey| <mcall> } */
     int eyreq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, eyreq, "name", "__ey");

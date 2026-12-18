@@ -29541,11 +29541,12 @@ static int ver_cells_put(Compiler *c) {
            : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
                       : elab_history_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS);
-    /* A saved singleton alias reads one cell, regardless of how many
-       definitions have written it. A dispatch arm limit cannot truncate
-       those writes, even when a presence reader shares the guard. */
+    /* A history guard reads one cell, regardless of how many definitions
+       have written it. A dispatch arm limit cannot truncate those writes,
+       even when a singleton alias shares a presence reader's guard. */
     ElabVersion *own = NULL;
-    if (g->sg && nv < 0) nv = elab_own_versions(c, g->cls, 1, g->name, &own);
+    if (nv < 0 && (g->sg || (g->cls >= 0 && !g->vis && !g->chain)))
+      nv = elab_own_versions(c, g->cls, g->sg, g->name, &own);
     const ElabVersion *versions = own ? own : vs;
     if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, versions, nv, pass);
     for (int j = 0; j < nv; j++)
@@ -31546,6 +31547,15 @@ int cplan_poly_reflect_array_arm(Compiler *c, int id) {
   return poly_class_reflect_arm(c, id, nm, NULL);
 }
 
+/* A resumed Range walk reads a single history cell. Size the version
+   list from the record, then check the full lookup chain: a mixin or
+   ancestor must not be silently dropped. The caller frees *vs. */
+static int range_each_chain(Compiler *c, int ci, ElabVersion **vs) {
+  int n = elab_own_versions(c, ci, 0, "each", vs);
+  if (n <= 0 || elab_chain_versions(c, ci, 0, "each", *vs, n) != n) return 0;
+  return n;
+}
+
 /* A generator may cross definitions or run before the first one.
    A fixed map walk already has its own receiver-bound generator. */
 static int range_each_defer_history(Compiler *c, int id, const ElabVersion *vs, int n) {
@@ -31565,9 +31575,11 @@ int cplan_range_each_deferred(Compiler *c, int id) {
   const char *msg = NULL;
   if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) ||
       !(enum_call_blockless_enumerator(c->nt, id) || enum_call_no_each_form(c->nt, id, &msg) == ENE_GEN)) return 0;
-  ElabVersion vs[VER_MAX_ARMS];
-  int n = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS);
-  return range_each_defer_history(c, id, vs, n);
+  ElabVersion *vs;
+  int n = range_each_chain(c, ci, &vs);
+  int defer = range_each_defer_history(c, id, vs, n);
+  free(vs);
+  return defer;
 }
 
 /* A restored alias can be the only Ruby iterator on Range. Its target
@@ -31580,29 +31592,33 @@ int cplan_range_each_source(Compiler *c, int mi) {
 }
 
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
-  out->n = 0;
+  *out = (RangeEachVersions){0};
   if (ci != comp_core_class(c, CORE_RANGE)) return;
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS);
+  ElabVersion *vs;
+  int nv = range_each_chain(c, ci, &vs);
+  if (nv < 2) { free(vs); return; }
+  out->arms = sp_xmalloc((size_t)nv * sizeof *out->arms);
   int n = 0;
   for (int i = 0; i < nv; i++) {
     const LrDef *v = vs[i].v;
-    if (vs[i].hist != vs[0].hist || v->body) return;
+    if (vs[i].hist != vs[0].hist || v->body) goto done;
     if (v->kind == LR_UNDEF) continue;
-    if (v->kind != LR_DEF && v->kind != LR_ALIAS) return;
+    if (v->kind != LR_DEF && v->kind != LR_ALIAS) goto done;
     int owner = -1;
     int scope = ct_def_version(c, ci, "each", 0, v, &owner);
-    if (scope < 0 || c->scopes[scope].class_id != ci) return;
-    out->scope[n] = scope;
-    out->value[n++] = vs[i].n;
+    if (scope < 0 || c->scopes[scope].class_id != ci) goto done;
+    out->arms[n].scope = scope;
+    out->arms[n++].value = vs[i].n;
   }
   /* A collector already guarded on the live Ruby version must call
      its body directly. Its block's result is private to the collector,
      even with only one Ruby arm beside the undef. */
-  if (!n || nv < 2) return;
+  if (!n) goto done;
   out->cell = vs[0].cell;
   out->n = n;
   ver_need_history_guard(c, ci, 0, "each");
+done:
+  free(vs);
 }
 
 /* The helper runs after the caller has ruled out the native and missing
@@ -31613,11 +31629,11 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
   char cell[32];
   ver_cell_name(plan->cell, cell);
   int result = call;
-  ver_pin(c, call, plan->scope[plan->n - 1], 0);
+  ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
   for (int i = plan->n - 2; i >= 0; i--) {
     int arm = nt_clone_subtree(nt, call);
-    ver_pin(c, arm, plan->scope[i], 0);
-    DispArm test = { cell, plan->value[i], "each", plan->cell + 1, 0 };
+    ver_pin(c, arm, plan->arms[i].scope, 0);
+    DispArm test = { cell, plan->arms[i].value, "each", plan->cell + 1, 0 };
     result = disp_choose(nt, disp_cell_any(nt, &test, 1), arm, result);
   }
   return result;
@@ -31626,19 +31642,20 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
 /* A method or lambda can run both before and after a reopened Range loses
    each. Use the load record's own version cells to distinguish the two
    calls. A removal or a mixin needs a full ancestor lookup. */
-int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
-  int ci = comp_core_class(c, CORE_RANGE);
-  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0)) return -1;
-  int undef = ver_chain_undef(c, ci, 0, "each") == 1;
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS), n = 0;
+static int range_each_guards(Compiler *c, int id, int ci, const ElabVersion *vs, int nv,
+                             int deferred, int *native, RangeEachPlan *live) {
   if (deferred && !range_each_defer_history(c, id, vs, nv)) return -1;
   /* Either losing each or restoring it can depend on a run-time
      condition. The call span alone cannot select the live version. */
-  int conditional = 0;
-  for (int i = 0; i < nv; i++)
-    conditional |= vs[i].v->may || vs[i].v->arm1;
-  if (!undef && !conditional && !deferred) return -1;
+  int conditional = 0, n = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (v->body || vs[i].hist != vs[0].hist) return -1;
+    conditional |= v->may || v->arm1;
+    if (v->kind == LR_UNDEF) n++;
+    else if (v->kind != LR_DEF && !(v->kind == LR_ALIAS && !v->may)) return -1;
+  }
+  if (!n && !conditional && !deferred) return -1;
   /* A generator created before a reopening can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
   if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
@@ -31651,22 +31668,12 @@ int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, Rang
        distinguishes them even with no Ruby definition in the history. */
     if (!some) return -1;
   }
-  DispArm arms[VER_MAX_ARMS];
-  char sel[VER_MAX_ARMS][32];
-  for (int i = 0; i < nv; i++) {
-    const LrDef *v = vs[i].v;
-    if (v->body || vs[i].hist != vs[0].hist) return -1;
-    if (v->kind == LR_DEF || (v->kind == LR_ALIAS && !v->may)) continue;
-    if (v->kind != LR_UNDEF) return -1;
-    ver_cell_name(vs[i].cell, sel[n]);
-    arms[n] = (DispArm){ sel[n], vs[i].n, "each", vs[i].cell + 1, 0 };
-    n++;
-  }
+  char sel[32];
+  ver_cell_name(vs[0].cell, sel);
   /* Version zero still selects the native iterator before any
      definition runs, even if a later definition is unconditional. */
   if (!n && (conditional || deferred)) {
-    ver_cell_name(vs[0].cell, sel[0]);
-    DispArm zero = { sel[0], 0, "each", vs[0].cell + 1, 0 };
+    DispArm zero = { sel, 0, "each", vs[0].cell + 1, 0 };
     NodeTable *nt = (NodeTable *)c->nt;
     *native = disp_cell_any(nt, &zero, 1);
     /* A group of conditional definitions installs its dispatcher even
@@ -31678,7 +31685,7 @@ int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, Rang
       int active = conditional_arm_guard(c, mi, "each");
       if (active >= 0) {
         int absent = disp_choose(nt, active, nt_new_node(nt, "FalseNode"), nt_new_node(nt, "TrueNode"));
-        DispArm group = { sel[0], vs[0].n, "each", vs[0].cell + 1, 0 };
+        DispArm group = { sel, vs[0].n, "each", vs[0].cell + 1, 0 };
         *native = disp_choose(nt, disp_cell_any(nt, &group, 1), absent, *native);
       }
     }
@@ -31692,10 +31699,26 @@ int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, Rang
   *live = n == nv ? RANGE_EACH_NATIVE : RANGE_EACH_RUBY;
   /* Version zero is the native iterator. A call may span that state,
      a missing method, and a Ruby definition that restores it. */
-  DispArm zero = { sel[0], 0, "each", vs[0].cell + 1, 0 };
+  DispArm zero = { sel, 0, "each", vs[0].cell + 1, 0 };
   *native = n < nv && !past_native ? disp_cell_any((NodeTable *)c->nt, &zero, 1) : -1;
   ver_need_history_guard(c, ci, 0, "each");
-  return disp_cell_any((NodeTable *)c->nt, arms, n);
+  DispArm *arms = sp_xmalloc((size_t)n * sizeof *arms);
+  for (int i = 0, j = 0; i < nv; i++)
+    if (vs[i].v->kind == LR_UNDEF)
+      arms[j++] = (DispArm){ sel, vs[i].n, "each", vs[i].cell + 1, 0 };
+  int missing = disp_cell_any((NodeTable *)c->nt, arms, n);
+  free(arms);
+  return missing;
+}
+
+int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
+  int ci = comp_core_class(c, CORE_RANGE);
+  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0)) return -1;
+  ElabVersion *vs;
+  int nv = range_each_chain(c, ci, &vs);
+  int missing = nv ? range_each_guards(c, id, ci, vs, nv, deferred, native, live) : -1;
+  free(vs);
+  return missing;
 }
 RangeEachPlan cplan_range_each(Compiler *c, int id) {
   if (!c || (id >= 0 && cplan_builtin_call(c, id))) return RANGE_EACH_NATIVE;

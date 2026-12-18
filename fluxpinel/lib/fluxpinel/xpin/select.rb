@@ -83,6 +83,8 @@ module Fluxpinel
         parts = []
         first = true
         unless autoloads.empty?
+          reason = inherited(stage, autoloads.uniq)
+          return none(reason) if reason
           wants = autoloads.uniq.map do |file, line|
             Want.new(Rules::AUTOLOAD, file, line, "#{file}:#{line}", *Rules::Autoload::TARGET)
           end
@@ -110,16 +112,49 @@ module Fluxpinel
         none("spinel refuses a place after #{ROUNDS} runs")
       end
 
+      # A class of the program whose superclass is a constant of one of
+      # the autoloads: the reason for no choice, or nil. spinel compiles
+      # such a class with no warning, so no read of the constant goes to
+      # the interpreter there. The names are those that the text of an
+      # autoload tells (rules/autoload.rb).
+      def self.inherited(stage, autoloads)
+        names = autoloads.flat_map do |file, line|
+          locate = Locate.new(File.binread(stage.path(file)))
+          next [] unless locate.ok?
+          locate.nodes(line, *Rules::Autoload::TARGET).reject { |n| Rules::Autoload.literal?(n) }
+                .filter_map { |n| Rules::Autoload.name_of(n) }
+        end.uniq
+        return nil if names.empty?
+        stage.files.each do |file|
+          source = File.binread(stage.path(file))
+          next unless names.any? { |name| source.include?(name) }
+          locate = Locate.new(source)
+          next unless locate.ok?
+          locate.walk(locate.root) do |node|
+            next unless node.is_a?(Prism::ClassNode) && node.superclass.respond_to?(:name)
+            next unless names.include?(node.superclass.name.to_s)
+            return "#{file}:#{node.location.start_line}: the superclass #{node.superclass.name} is a constant of an autoload"
+          end
+        end
+        nil
+      end
+
       # The reads of the constants that spinel finds in no file of the
       # program go to the interpreter (undefined.rb). It answers the parts
       # of the reads, or the reason for no choice.
       def self.reads(stage, names)
         return [[], nil] if names.empty?
         words = names.map { |name| name.split("::").last }
+        # a file with no such word stays a link
+        files = stage.files.select { |file| words.any? { |word| File.binread(stage.path(file)).include?(word) } }
+        files.each do |file|
+          plain = Locate.new(File.binread(stage.path(file)))
+          name, line = plain.ok? ? Undefined.assigned(plain.root, names) : nil
+          next unless name
+          return [nil, "#{file}:#{line}: spinel does not keep the constant #{name}, as it does not know the type of its value"]
+        end
         parts = []
-        stage.files.each do |file|
-          # a file with no such word stays a link
-          next unless words.any? { |word| File.binread(stage.path(file)).include?(word) }
+        files.each do |file|
           text = stage.text(file)
           path = stage.main?(file) ? "__FILE__" : file.inspect
           locate = Locate.new(text)

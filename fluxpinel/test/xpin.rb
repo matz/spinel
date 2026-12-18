@@ -674,6 +674,20 @@ def section_compile_gems(checks, root, _prefix, _sources)
   out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
   checks << ["gems: --select tells a read of the place of a file in a gem that spinel compiles",
              st.success? && out == words && err.empty?, out + err]
+  # a constant of the program with a value from a constant of the
+  # autoload: spinel does not keep it, and the choice ends
+  kept = "xpin: the interpreter runs all of the program: #{gems}/chaingem-1.0.0/lib/chaingem.rb:11: " \
+         "spinel does not keep the constant GREETING, as it does not know the type of its value\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/chain.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a constant with a value from a constant of an autoload",
+             st.success? && out == kept && err.empty?, out + err]
+  # a class of the program under a class of the autoload: spinel compiles
+  # it with no warning, and the choice ends
+  above = "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/sup.rb')}:5: " \
+          "the superclass Base is a constant of an autoload\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/sup.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a class under a class of an autoload",
+             st.success? && out == above && err.empty?, out + err]
   # the binary of such a choice reads the files of the autoload from the
   # directory of the gem
   auto, = Open3.capture2("ruby", "-I", File.join(home, "gems", "autogem-1.0.0", "lib"), "bin/auto.rb", "you", chdir: dir)

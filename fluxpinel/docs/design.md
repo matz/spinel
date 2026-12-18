@@ -1653,6 +1653,11 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The rule leaves an `autoload` with a string literal as its path.
     spinel resolves such a path when it compiles.
   - The build does not look for such a line in a file of the user.
+  - A class of the program with such a constant as its superclass is a
+    limit. spinel compiles the class with no warning, and its binary
+    raises `NameError` there. The choice ends for such a program, when
+    the text of the `autoload` tells the name of the constant. A name
+    that the program makes when it runs is not known to the build.
 - **A constant of the interpreter alone.** The code that the
   interpreter runs can define a constant: the file of a `load`, or the
   file of an `autoload`. The compiled part does not have such a
@@ -1674,6 +1679,12 @@ spinel refuses. spinel compiles the rest of the program. With no
     of its value. Such a refusal thus waits for the next run.
   - The operand of `defined?` stays as it is. So does the name of a
     class or of a module in its definition.
+  - spinel warns in the same way of a constant that the program
+    assigns, when it does not know the type of the value.
+    `LIST = Words::ALL.sort` is such an assignment, with `Words::ALL` a
+    constant of the interpreter alone. spinel then names `LIST`, and the
+    interpreter does not have it. A program with such an assignment has
+    no choice.
   - A call of `const_get` with the name of such a constant stays in the
     compiled part, and raises `NameError`.
 - **The constants.** spinel keeps a constant of the program in a C
@@ -1704,6 +1715,10 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The choice does not find the node of a place.
   - The line of a place has two nodes that the rule can take.
   - spinel refuses a place in a file that is not a file of the program.
+  - spinel does not keep a constant that the program assigns, as the
+    value comes from a constant of the interpreter alone.
+  - The superclass of a class of the program is a constant of an
+    `autoload` that the interpreter runs.
   - spinel fails on the rewritten program.
   - A file of the program is not under the directory of the command,
     and is no file of a gem.

@@ -24,6 +24,12 @@
 #
 # The rule leaves an autoload whose path is a string literal: spinel
 # resolves it, or the line fails with the interpreter too.
+#
+# A class of the program with such a constant as its superclass is a
+# limit. spinel compiles the class with no warning, and its binary raises
+# NameError at the class. The choice ends for a program with such a
+# class, when the text of the autoload tells the name (select.rb). A name
+# that the program makes when it runs is not known here.
 
 require_relative "../eval_with"
 
@@ -43,6 +49,13 @@ module Fluxpinel
           def self.literal?(node)
             args = node.arguments&.arguments || []
             args.size == 2 && args[1].is_a?(Prism::StringNode)
+          end
+
+          # the name of the constant of the autoload, when the text of
+          # the call tells it (a Symbol or a String), or nil
+          def self.name_of(node)
+            first = (node.arguments&.arguments || []).first
+            first.is_a?(Prism::SymbolNode) || first.is_a?(Prism::StringNode) ? first.unescaped : nil
           end
 
           def rewrite(node, place)

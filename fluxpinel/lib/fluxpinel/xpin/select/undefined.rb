@@ -28,6 +28,15 @@
 #
 # Two reads stay as they are: the operand of `defined?`, and the name of a
 # class or a module in its definition.
+#
+# spinel warns in the same way of a constant that the program assigns,
+# when it does not know the type of the value:
+#
+#   LIST = Words::ALL.sort    # Words::ALL is of the interpreter alone
+#
+# spinel then names LIST, and not Words::ALL. The interpreter does not
+# have LIST, so a program with such an assignment has no choice
+# (`assigned`, select.rb).
 
 require "prism"
 require_relative "edit"
@@ -62,6 +71,25 @@ module Fluxpinel
         end
 
         def self.definition?(node) = node.is_a?(Prism::ClassNode) || node.is_a?(Prism::ModuleNode)
+
+        # The first assignment in a file of a constant with the last name
+        # of one of the constants: the name and the line, or nil. spinel
+        # also warns of a constant of the program, when it does not know
+        # the type of its value (`LIST = Words::ALL.sort`, with Words::ALL
+        # a constant of the interpreter alone). The interpreter does not
+        # have such a constant, so the rewrite of its reads is wrong.
+        def self.assigned(node, names)
+          kind = node.class.name.delete_prefix("Prism::")
+          if kind.match?(/\AConstant.*(Write|Target)Node\z/)
+            name = (node.respond_to?(:name) ? node.name : node.target.name).to_s
+            return [name, node.location.start_line] if names.any? { |n| n.split("::").last == name }
+          end
+          node.compact_child_nodes.each do |child|
+            found = assigned(child, names)
+            return found if found
+          end
+          nil
+        end
 
         # the text of a read, as spinel names the constant
         def self.name_of(node, place) = place.text(node).delete(" \t\n")

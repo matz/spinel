@@ -401,7 +401,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
          (`k.new(*args)`) is expanded now, as `Array.new(*args)`'s is */
       int an; const int *av = nt_call_args(nt, id, &an);
       if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
-      if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l]);
+      if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l], anode);
       /* A known earlier call has no guard to mark its fallback. Preserve
          that proof when the local becomes a constant. A prior def or a
          nil guard already kept the original class-value route above. */

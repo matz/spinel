@@ -1084,7 +1084,7 @@ int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
 /* First binding of a saved constructor name, including a prior def. */
 int an_record_alias_start(Compiler *c, int an);
-int an_lower_record_index_alias(Compiler *c, int id, int ci);
+int an_lower_record_index_alias(Compiler *c, int id, int ci, int an);
 /* Visibility predicate for a captured constructor, or -1. table_only
    means the caller already supplies the respond_to_missing? arm. */
 int an_record_alias_pred(Compiler *c, int id, int table_only);

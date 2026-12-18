@@ -43758,10 +43758,9 @@ static void cm_alias_guard(Compiler *c, int id, int base, int *pre, int np, int 
    `($flag ? Time.stamp(a) : Time.stamp(a))`: the first is renamed to the
    builtin's call, the second stays as written and raises the NoMethodError
    CRuby raises for a method that is not there. */
-static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, int sent) {
+static int cm_alias_wrap_checked(Compiler *c, int id, int ci, int an, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   char flag[400];
-  int an = cm_alias_flag_node(ci, nm);
   cm_alias_flag_name(c, an, flag, sizeof flag);
   int base = nt->count;
   /* Evaluate the arguments once before asking which definition is live.
@@ -43799,9 +43798,9 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
 /* Share the live call and evaluate operands once across all intervals.
    Each denied visibility needs its own ordinary dispatch for the
    NoMethodError or method_missing call under the original name. */
-static int cm_alias_access_arm(Compiler *c, int id, int ci, const char *name) {
+static int cm_alias_access_arm(Compiler *c, int id, int ci, int an) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int an = cm_alias_flag_node(ci, name);
+  const char *name = call_node_own_name(nt, id);
   int mask = cplan_record_alias_denials(c, id, ci, name, an);
   if (mask < 0) {
     /* Keep a denied public_send eligible for the class hook rewrite. */
@@ -43874,7 +43873,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
       unsure = order != PROG_BEFORE && !elab_def_before_call(c, id, an);
     }
     if (unsure || (!index && def >= 0)) {
-      cm_alias_wrap_checked(c, id, ci, nm, 0);
+      cm_alias_wrap_checked(c, id, ci, an, 0);
       return;
     }
   }
@@ -43885,10 +43884,10 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
              "supported; see docs/limitations.md", c->classes[ci].name, nm);
     unsupported_feature(c, id, msg);
   }
-  if (index) {
-    id = cm_alias_access_arm(c, id, ci, nm);
-    if (id < 0) return;
-  }
+  /* Visibility belongs to the alias. Check it before substituting
+     the builtin name, including for non-constructor aliases. */
+  id = cm_alias_access_arm(c, id, ci, an);
+  if (id < 0) return;
   /* A saved constructor either follows its first capture or has a
      runtime guard. The last spelling of the alias has no bearing on it. */
   if (!index && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
@@ -43928,9 +43927,9 @@ static int cm_alias_order_unproven(Compiler *c, const int *par, int id, int an) 
   }
   return 0;
 }
-int an_lower_record_index_alias(Compiler *c, int id, int ci) {
+int an_lower_record_index_alias(Compiler *c, int id, int ci, int an) {
   NodeTable *nt = (NodeTable *)c->nt;
-  id = cm_alias_access_arm(c, id, ci, call_node_own_name(nt, id));
+  id = cm_alias_access_arm(c, id, ci, an);
   if (id < 0) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) cm_alias_set_receiver(c, id, ci);
@@ -43986,7 +43985,7 @@ static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int o
   int arm = sd_if(nt, both, live, other);
   nt_node_set_int(nt, live, "cm_alias_early", 0);
   comp_stamp_scope_from(c, base, id);
-  if (c->classes[ci].is_struct) an_lower_record_index_alias(c, live, ci);
+  if (c->classes[ci].is_struct) an_lower_record_index_alias(c, live, ci, an);
   else rewrite_builtin_cm_alias_call_in(c, live, 1);
   return arm;
 }
@@ -44081,10 +44080,10 @@ static int cm_alias_record_send(Compiler *c, int id, int recv) {
   }
   int guarded = !elab_def_before_call(c, id, an);
   if (guarded) {
-    id = cm_alias_wrap_checked(c, id, ci, nm, 1);
+    id = cm_alias_wrap_checked(c, id, ci, an, 1);
     if (id < 0) return 0;
   }
-  return an_lower_record_index_alias(c, id, ci) || guarded;
+  return an_lower_record_index_alias(c, id, ci, an) || guarded;
 }
 
 /* Wait for receiver types. An ordinary instance method with the same

@@ -7172,8 +7172,17 @@ static int tf_walk_old(NodeTable *nt, const TfWalk *w) {
   return te_call(nt, te_lvread(nt, w->o), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
 }
 static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
-  if (!w->keys)
-    return te_call(nt, te_lvread(nt, w->h), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), val }, 2), -1);
+  if (!w->keys) {
+    /* The block can delete its own key. Finish it before deciding
+       whether there is still an entry to update. */
+    int st = te_call(nt, te_lvread(nt, w->h), "[]=",
+                     ast_args(nt, (int[2]){ te_lvread(nt, w->k), te_lvread(nt, w->v) }, 2), -1);
+    int live = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, live, "predicate", te_call(nt, te_lvread(nt, w->h), "key?", te_args1(nt, te_lvread(nt, w->k)), -1));
+    nt_node_set_ref(nt, live, "statements", te_stmts1(nt, st));
+    int steps[] = { te_lvwrite(nt, w->v, val), live };
+    return ast_paren(nt, ast_stmts(nt, steps, 2));
+  }
   int ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, ifn, "predicate", te_call(nt, te_lvread(nt, w->n), "key?", te_args1(nt, tf_walk_old(nt, w)), -1));
   int el = nt_new_node(nt, "ElseNode");
@@ -7186,7 +7195,7 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
     te_call(nt, te_lvread(nt, w->n), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), nt_new_node(nt, "TrueNode") }, 2), -1) };
   return ast_paren(nt, ast_stmts(nt, st, 4));
 }
-/* transform_keys! and transform_values! with a break: the bang
+/* transform_keys! and transform_values!: the bang
    forms change the receiver as they walk it, so a `break v` answers v and
    leaves the entries walked before it changed (CRuby's
    rb_hash_transform_values_bang and rb_hash_transform_keys_bang). Splicing
@@ -7195,7 +7204,7 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
    each local suffixed with the call's node tag:
 
      __tfh = recv; __tfh.clear if __tfh.frozen?
-     __tfh.each { |__tfk, p| __tfh[__tfk] = (b) }
+     __tfh.each { |__tfk, p| __tfv = (b); __tfh[__tfk] = __tfv if __tfh.key?(__tfk) }
 
    and for transform_keys!, which deletes each old key unless a new key
    took it already, then stores the old value under the new key:
@@ -7209,8 +7218,8 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
 
    Hash#each answers its receiver; each_with_index answers __tfo unless a
    break left it. A `next v` the block owns supplies v through
-   tf_block_value. Answers 0, changing nothing, for a values block with no
-   break, a block with a redo, one whose parameters are not one plain name (`|v|`;
+   tf_block_value. Answers 0, changing nothing, for a block with a redo,
+   one whose parameters are not one plain name (`|v|`;
    not `|(a, b)|`, `_1` or `it`), a mapping argument,
    and transform_keys! asked late (below): those keep the splice. */
 static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
@@ -7220,7 +7229,6 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, id, "arguments") >= 0) return 0;
   /* A key change deletes the old key before trying to insert the new
      one. During iteration the insertion can raise on the very first step. */
-  if (!sp_streq(nm, "transform_keys!") && vp_first_jump(nt, blk, VJ_BREAK) < 0) return 0;
   if (vp_first_jump(nt, blk, VJ_REDO) >= 0) return 0;
   /* (asked late, a parameter's Hash of one key kind is read through a copy
      the new keys widen, which the caller's Hash never sees: the splice's

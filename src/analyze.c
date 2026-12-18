@@ -15351,13 +15351,16 @@ int an_range_uses_each(Compiler *c, int id, const char *name) {
 static int enum_hold_range_operands(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, SD_HOLD_TAIL);
-  if (np <= 0) { free(pre); return np == 0; }
+  int recv = nt_ref(nt, id, "receiver");
+  /* A block can reassign the receiver even when every argument is
+     inert. The normal result must read the pre-walk receiver. */
+  int returns_self = nt_int(nt, id, "enum_self_result", -1) == recv;
+  if (np < 0 || (!np && !returns_self)) { free(pre); return np == 0; }
   pre = sp_xrealloc(pre, sizeof(int) * (size_t)(np + 2));
   memmove(pre + 1, pre, sizeof(int) * (size_t)np);
-  int one = 0, recv = nt_ref(nt, id, "receiver");
+  int one = 0;
   pre[np+1] = sd_hold(c, nt, comp_scope_of(c, id), id, "erng", -1, recv, pre, &one);
-  if (nt_int(nt, id, "enum_self_result", -1) == recv)
-    nt_node_set_int(nt, id, "enum_self_result", pre[np+1]);
+  if (returns_self) nt_node_set_int(nt, id, "enum_self_result", pre[np+1]);
   nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, pre, np + 2)));
   free(pre);
   comp_grow_node_arrays(c);

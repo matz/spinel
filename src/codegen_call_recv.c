@@ -7379,6 +7379,21 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* Both operands are evaluated before merge starts. The implicit
+   conversion, like the conflict block, sees an already copied receiver. */
+static int emit_typed_merge_copy(Compiler *c, int recv, int arg, TyKind rt, Repr source, int mdef, int blk, Buf *b) {
+  buf_puts(b, "({ ");
+  int tc = hold_operand(c, recv, rt, 0, ++g_tmp, 1, " ", b);
+  int byv = mdef >= 0 && source.kind == RK_VOBJ;
+  int to = hold_operand(c, arg, mdef >= 0 ? source.as_ty : rt, 0, ++g_tmp, !byv, " ", b);
+  int tr = ++g_tmp;
+  buf_printf(b, "%s _t%d = sp_%sHash_dup(_t%d); SP_GC_ROOT(_t%d);", c_type_name(rt), tr, ty_hash_cname(rt), tc, tr);
+  if (mdef >= 0) to = emit_merge_conversion(c, arg, source.as_ty, rt, mdef, byv, to, b);
+  emit_hash_update_pairs(c, recv, rt, blk, tr, to, b);
+  buf_printf(b, " _t%d; })", tr);
+  return 1;
+}
+
 /* Keep the specialized merge where the receiver and source agree,
    or widen to the result chosen by analysis. */
 static int emit_hash_merge_plain(Compiler *c, int id, int recv, int arg, TyKind rt, const char *hn, Buf *b) {
@@ -7406,11 +7421,7 @@ static int emit_hash_merge_plain(Compiler *c, int id, int recv, int arg, TyKind 
        as that Hash; any other class is CRuby's TypeError */
     int mdef = -1;
     TyKind mk = obj_container_conv(c, arg, at, "to_hash", &mdef);
-    if (mk == rt) {
-      buf_printf(b, "sp_%sHash_merge(", hn); emit_expr(c, recv, b); buf_puts(b, ", ");
-      emit_obj_container_conv(c, arg, mdef, "to_hash", b); buf_puts(b, ")");
-      return 1;
-    }
+    if (mk == rt && mdef >= 0) return emit_typed_merge_copy(c, recv, arg, rt, at_repr, mdef, -1, b);
     if (mk != TY_UNKNOWN) return emit_hash_merge_to_hash_widen(c, recv, arg, mk, mdef, b);
     /* conv_cls_name_of leaves a Complex and a Rational to the numeric
        slots, which convert them; neither has a #to_hash */
@@ -7470,16 +7481,10 @@ static int emit_hash_merge(Compiler *c, int id, int recv, int arg, TyKind rt, co
     if ((rt == TY_POLY_POLY_HASH || repr_hash_is(result, TY_POLY, TY_POLY)) &&
         emit_merge_any_block_boxed(c, id, recv, arg, b)) return 1;
     if (rt != TY_POLY_POLY_HASH && repr_hash_is(result, ty_hash_key(rt), ty_hash_val(rt))) {
-      /* A source expression can change the original. Copy only after
-         evaluating both operands, then share update's conflict loop. */
-      buf_puts(b, "({ ");
-      int tc = hold_operand(c, recv, rt, 0, ++g_tmp, 1, " ", b);
-      int to = hold_operand(c, arg, rt, 0, ++g_tmp, 1, " ", b);
-      int tr = ++g_tmp;
-      buf_printf(b, "%s _t%d = sp_%sHash_dup(_t%d); SP_GC_ROOT(_t%d);", c_type_name(rt), tr, hn, tc, tr);
-      emit_hash_update_pairs(c, recv, rt, blk, tr, to, b);
-      buf_printf(b, " _t%d; })", tr);
-      return 1;
+      Repr ar = repr_of(c, arg);
+      int mdef = -1;
+      if (ty_is_object(ar.as_ty) && obj_container_conv(c, arg, ar.as_ty, "to_hash", &mdef) != rt) mdef = -1;
+      return emit_typed_merge_copy(c, recv, arg, rt, ar, mdef, blk, b);
     }
   }
   else if (nt_kind(nt, arg) == NK_SplatNode) {

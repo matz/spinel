@@ -549,8 +549,12 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
       an_empty_container_kind(c, arg) == 1) {
     emit_indent(b, indent);
     /* (the program's own Array#inspect prints it, as for any Array) */
-    if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0)
-      buf_puts(b, "{ sp_RbVal _ea = sp_box_poly_array(sp_PolyArray_new()); SP_GC_ROOT_RBVAL(_ea); sp_puts_line(sp_poly_inspect(_ea)); }\n");
+    if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0 ||
+        !cplan_builtin_new_fast(c, arg, nt_ref(c->nt, arg, "receiver"))) {
+      buf_puts(b, "{ sp_RbVal _ea = ");
+      emit_boxed(c, arg, b);
+      buf_puts(b, "; SP_GC_ROOT_RBVAL(_ea); sp_puts_line(sp_poly_inspect(_ea)); }\n");
+    }
     else buf_puts(b, "fputs(\"[]\\n\", stdout);\n");
     return;
   }
@@ -2241,7 +2245,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
   else if (repr_of_slot(c, lv).handle) {
     emit_strbuf_value(c, v, b);
   }
-  else if (vk == NK_CallNode && lv && (ty_is_array(lv->type) || ty_is_hash(lv->type)) &&
+  else if (vk == NK_CallNode && lv && lv->type != TY_UNKNOWN &&
            emit_guarded_builtin_new(c, v, lv->type, b)) { }
   else if (is_empty_array && lv && array_kind(lv->type)) {
     /* `a = []` -> a new array of the variable's resolved element type */
@@ -15926,6 +15930,7 @@ int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b) {
   }
   /* a bare `Array.new` / `Hash.new` is as empty as the literal */
   if (vk == NK_CallNode && node_is_empty_container(c, v)) {
+    if (slot != TY_UNKNOWN && emit_guarded_builtin_new(c, v, slot, b)) return 1;
     const char *rn = nt_str(nt, nt_ref(nt, v, "receiver"), "name");
     if (rn && sp_streq(rn, "Hash") && ty_is_hash(slot) && ty_hash_cname(slot)) {
       /* a `capacity:` value left to run runs after the Hash is built */
@@ -21346,7 +21351,7 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
       if (nt_ref(nt, v, "hash_capacity") >= 0) { v_hash_cap = 1; v_empty_hash = 0; }
     }
   }
-  if (vk == NK_CallNode && (ty_is_array(lv->type) || ty_is_hash(lv->type)) &&
+  if (vk == NK_CallNode && lv->type != TY_UNKNOWN &&
       emit_guarded_builtin_new(c, v, lv->type, b)) { }
   else if (v_empty_arr && lv->type == TY_POLY_ARRAY) {
     if (v_lit_frozen) { int _ft = ++g_tmp;

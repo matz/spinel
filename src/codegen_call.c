@@ -16786,11 +16786,7 @@ int json_to_json_is_builtin(Compiler *c, int id, int recv) {
 static const char *empty_container_class(Compiler *c, int node) {
   node = nt_paren_single(c->nt, node);
   if (!node_is_empty_container(c, node)) return NULL;
-  NodeKind k = nt_kind(c->nt, node);
-  if (k == NK_ArrayNode) return "Array";
-  if (k != NK_CallNode) return "Hash";
-  int r = nt_ref(c->nt, node, "receiver");
-  return nt_name_is(c->nt, r, SYM_ARRAY) ? "Array" : "Hash";
+  return an_empty_container_kind(c, node) == 1 ? "Array" : "Hash";
 }
 
 static int emit_range_step_bad_stride(Compiler *c, int id, int recv, int arg,
@@ -25505,13 +25501,21 @@ void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vi
    before lookup and the constructor (including its prelude) only after it. */
 int emit_guarded_builtin_new(Compiler *c, int id, TyKind slot, Buf *b) {
   int cls;
+  if (slot != TY_UNKNOWN) {
+    if (!ty_is_array(slot) && !ty_is_obj_array(slot) && !ty_is_hash(slot)) return 0;
+    id = nt_paren_single(c->nt, id);
+  }
   if (id == g_cg.fn.hash_cap_inner) return 0;
   const LocalVar *vis = cplan_builtin_new_guard(c, id, &cls);
   if (!vis) return 0;
+  /* A failing & conversion precedes lookup. The regular call path
+     already stages the operands and raises the conversion error. */
+  const char *cn;
+  if (nt_call_block_arg(c->nt, id) >= 0 && cplan_block_arg(c, id, &cn) == CB_RAISE) return 0;
   if (slot != TY_UNKNOWN) {
     if (nt_ref(c->nt, id, "block") >= 0) return 0;
     int core = const_recv_core_class(c, nt_ref(c->nt, id, "receiver"));
-    if (!(core == CORE_ARRAY && ty_is_array(slot)) && !(core == CORE_HASH && ty_is_hash(slot))) return 0;
+    if (core != (ty_is_hash(slot) ? CORE_HASH : CORE_ARRAY)) return 0;
   }
   ViewMark args = view_mark();
   Buf pre = {0}, val = {0};

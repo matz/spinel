@@ -9250,7 +9250,7 @@ else if (dk == NK_NilNode) {
   /* a number slot that holds its nil beside the value takes the default's
      oint form (a plain default is wrapped as never nil) */
   else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
-  else if ((ty_is_hash(pt) || ty_is_array(pt)) && emit_guarded_builtin_new(c, dv, pt, out)) { }
+  else if (pt != TY_UNKNOWN && emit_guarded_builtin_new(c, dv, pt, out)) { }
   else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
   default_self_leave(sv_sb_dv);
 }

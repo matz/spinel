@@ -1036,11 +1036,12 @@ static int node_has_side_effect(Compiler *c, int id) {
   if (nt_is_super_kind(k) ||
       k == NK_YieldNode || nt_is_write_kind(k))
     return 1;
-  /* a bare Array.new / Hash.new is as empty and as unobservable as the
-     literal `[]` / `{}`, which is no effect; a builtin operator over
+  /* A bare constructor is unobservable only when lookup cannot
+     raise for visibility. A builtin operator over
      scalars is none where its operand's implicit call (to_int, coerce)
      reaches no method of the program's (scalar_op_runs_no_code) */
-  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) && !node_is_empty_container(c, id)) return 1;
+  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) &&
+      (!node_is_empty_container(c, id) || !cplan_builtin_new_fast(c, id, nt_ref(c->nt, id, "receiver")))) return 1;
   if (k == NK_CaseNode && case_tests_regexp(c, id)) return 1;
   return -1;
 }

@@ -5513,7 +5513,7 @@ static int an_enum_reaches(Compiler *c, int ci) {
   return r;
 }
 
-typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_RANGE_EACH } EnumGuard;
+typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH } EnumGuard;
 static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;
   int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
@@ -5524,7 +5524,7 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   if (test == EG_RANGE_EACH && cond < 0) return -1;
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
-  int seed = test == EG_RANGE_SUM && ac == 1 && infer_type(c, av[0]) == TY_POLY ? av[0] : -1;
+  int seed = (test == EG_RANGE_SUM || test == EG_SUM_SEED) && ac == 1 && infer_type(c, av[0]) == TY_POLY ? av[0] : -1;
   int seed_write = -1;
   NodeKind rk = nt_kind(nt, recv);
   int held = seed >= 0 || (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode);
@@ -5533,7 +5533,7 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   if (held && sc >= 0 && sc < c->nscopes) scope_local_intern(&c->scopes[sc], hn);
   int lowered = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
   if (lowered < 0 || kept < 0) return -1;
-  if (test != EG_RANGE_EACH) nt_node_set_int(nt, kept, "enum_guard_skip", 1);
+  if (test == EG_RANGE_SUM || test == EG_MIXIN) nt_node_set_int(nt, kept, "enum_guard_skip", 1);
   int write = -1;
   if (held) {
     write = ast_lvar_write(nt, hn, recv);
@@ -5548,10 +5548,12 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
       nt_node_set_int(nt, builtin, "range_each_arm", RANGE_EACH_NATIVE);
       kept = disp_choose(nt, native, builtin, kept);
     }
-  } else if (test == EG_RANGE_SUM) {
-    int obj = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
-    cond = ast_call_args(nt, -1, "__range_sum_walk", &obj, 1);
-    nt_mark_builtin_call(nt, cond);
+  } else if (test == EG_RANGE_SUM || test == EG_SUM_SEED) {
+    if (test == EG_RANGE_SUM) {
+      int obj = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
+      cond = ast_call_args(nt, -1, "__range_sum_walk", &obj, 1);
+      nt_mark_builtin_call(nt, cond);
+    }
     if (seed >= 0) {
       char sn[48];
       snprintf(sn, sizeof sn, "__enum_seed_%d", id);
@@ -5563,9 +5565,17 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
       int integer = ast_const_read(nt, "Integer");
       int test_seed = ast_call_args(nt, ast_lvar_read(nt, sn), "is_a?", &integer, 1);
       nt_mark_builtin_call(nt, test_seed);
-      cond = disp_choose(nt, test_seed, cond, nt_new_node(nt, "TrueNode"));
+      if (test == EG_SUM_SEED) {
+        int flt = ast_const_read(nt, "Float");
+        int floating = ast_call_args(nt, ast_lvar_read(nt, sn), "is_a?", &flt, 1);
+        nt_mark_builtin_call(nt, floating);
+        cond = disp_choose(nt, test_seed, nt_new_node(nt, "TrueNode"), floating);
+        nt_node_set_int(nt, lowered, "enum_numeric_seed", 1);
+        nt_node_set_int(nt, kept, "enum_object_seed", 1);
+      }
+      else cond = disp_choose(nt, test_seed, cond, nt_new_node(nt, "TrueNode"));
     }
-    nt_node_set_int(nt, lowered, "enum_guard_walk", 1);
+    if (test == EG_RANGE_SUM) nt_node_set_int(nt, lowered, "enum_guard_walk", 1);
   } else {
     int enm = ast_const_read(nt, "Enumerable");
     /* is_a? narrows the value assigned by its receiver. A Range guard
@@ -15388,7 +15398,13 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
   /* A user accumulator can act or raise between yields. Numeric
      accumulators retain Array#sum's compensated summation. */
-  if (kind == ES_SUM_INIT && ty_is_object(infer_type(c, av[0]))) kind = ES_SUM_OBJECT;
+  if (kind == ES_SUM_INIT && !nt_int(nt, id, "enum_numeric_seed", 0)) {
+    TyKind seed = infer_type(c, av[0]);
+    if (nt_int(nt, id, "enum_object_seed", 0) || ty_is_object(seed)) kind = ES_SUM_OBJECT;
+    else if (seed == TY_POLY && enum_stream_serves(c, id, cid, enum_stream_helper_names[ES_SUM_OBJECT]) &&
+             enum_stream_serves(c, id, cid, enum_stream_helper_names[ES_SUM_INIT]))
+      return an_guard_enum_call(c, id, nt_ref(nt, id, "receiver"), EG_SUM_SEED) >= 0;
+  }
   const char *hname = enum_stream_helper_names[kind];
   if (!enum_stream_serves(c, id, cid, hname)) return 0;
   nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));

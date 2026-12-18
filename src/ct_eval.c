@@ -120,6 +120,19 @@ static CtLocal *ct_ivar(CtEnv *e, const char *name) {
   return NULL;
 }
 
+/* instance variable l's value goes: a String it may have held is not seen
+   in e->ivar from here on, but in e->lost (CtEnv.ivar_lost past
+   CT_IVAR_LOST_MAX of them) */
+#define CT_IVAR_LOST_MAX 64
+static void ct_ivar_lose(CtEnv *e, const CtLocal *l) {
+  if (l->v.k != CT_VALUE || (l->v.mv.k != MV_STR && l->v.mv.k != MV_ARR && l->v.mv.k != MV_HASH)) return;
+  if (e->nlost == CT_IVAR_LOST_MAX) {
+    e->ivar_lost = 1;
+    return;
+  }
+  e->lost = ct_grow(e->lost, &e->clost, e->nlost + 1, sizeof *e->lost);
+  e->lost[e->nlost++] = l->v;
+}
 void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v) {
   CtLocal *l = ct_ivar(e, name);
   if (!l) {
@@ -129,6 +142,7 @@ void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v) {
     l->name = ct_strdup(name);
     l->wr = -1;
   }
+  ct_ivar_lose(e, l);
   l->v = v;
   l->nw++;
 }
@@ -142,7 +156,7 @@ void ct_env_free(CtEnv *e) {
   for (int i = 0; i < e->nran; i++) { free((char *)e->ran[i].cls); free((char *)e->ran[i].meth); }
   for (int i = 0; i < e->nrelied; i++) free(e->relied[i].name);
   for (int i = 0; i < e->nesc; i++) free(e->esc[i].into);
-  free(e->esc); free(e->stale); free(e->rstr);
+  free(e->esc); free(e->stale); free(e->rstr); free(e->lost);
   for (int i = 0; i < e->nframes; i++) {
     for (int j = 0; j < e->frames[i].nloc; j++) free(e->frames[i].loc[j].name);
     free(e->frames[i].loc);
@@ -946,6 +960,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
       for (int i = 0; i < e->nrelied; i++) if (e->relied[i].after > nfx0) e->relied[i].after = nfx0;
       /* (the loop left as written runs its calls at run time, which may write any of self's
          instance variables: none is known after it) */
+      for (int i = 0; i < e->nivar; i++) ct_ivar_lose(e, &e->ivar[i]);
       while (e->nivar > niv0) free(e->ivar[--e->nivar].name);
       for (int i = 0; i < niv0; i++) {
         /* (the whole value: a class's or a constant's tag stays readable without its mv) */

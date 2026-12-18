@@ -1,0 +1,13 @@
+let: 3
+with argument: 10
+memo: true
+method: ok 1
+ivar: [:list]
+miss: NameError: undefined local variable or method 'nope' for an instance of Example
+NameError: undefined local variable or method 'list' for an instance of Plain
+NameError: undefined local variable or method 'list' for main
+literal: 3
+global: 6
+5
+[:mm, :hi]
+[:mm, :hi]

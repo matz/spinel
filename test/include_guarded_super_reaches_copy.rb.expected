@@ -1,0 +1,9 @@
+[:c1_own, :dep]
+[:c3_own, :dep]
+[:c3_own, :dep]
+:other_dep
+[:pre, [:c4_own, :dep]]
+[:c5_own, :other_dep]
+:dep
+1
+:c2_ok

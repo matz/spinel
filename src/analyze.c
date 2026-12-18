@@ -2392,6 +2392,9 @@ void compute_reachable(Compiler *c, int typed) {
       const char *en = nt_str(c->nt, eid, "name");
       if (en && (sp_streq(en, "==") || sp_streq(en, "!=") || sp_streq(en, "eql?"))) { has_eqcall = 1; break; }
     }
+    /* (defined, or named by a Symbol: a reader, alias_method) */
+    if (an_prog_names_method("to_hash")) has_to_hash = 1;
+    if (an_prog_names_method("to_regexp")) has_to_regexp = 1;
     c->uses_kw_to_hash = (has_kwsplat || has_hmerge || has_tryconv || has_eqcall) && has_to_hash;
     c->uses_to_hash_eq = has_eqcall && has_to_hash;
     c->uses_re_conv = has_tryconv && has_to_regexp;
@@ -3073,15 +3076,6 @@ static int dyn_path_value_root(Compiler *c, int par) {
   if (!root_value) return 0;
   return guess ? -1 : 1;
 }
-/* The superclass of class k, read from its definition while the passes
-   still place classes (ClassInfo.parent may not be set yet) */
-static int dyn_holder_parent(Compiler *c, int k) {
-  if (c->classes[k].parent >= 0) return c->classes[k].parent;
-  /* (the class its definition names, as resolve_parents reads it: `<
-     Base`, `< Other::Base`, `< Impl` after `Impl = Base`) */
-  int wr = -1, q = class_super_index(c, k, &wr);
-  return q == k || q < 0 ? -1 : q;
-}
 /* The one class or module whose leaf name is nm (-1 for none or two) */
 static int dyn_holder_named(Compiler *c, const char *nm) {
   int found = -1;
@@ -3108,7 +3102,7 @@ static int dyn_holder_reaches(Compiler *c, int a, int b) {
   const NodeTable *nt = c->nt;
   while (top > 0 && !found) {
     int k = work[--top];
-    int p = dyn_holder_parent(c, k);
+    int p = an_class_parent(c, k);
     if (p == b) { found = 1; break; }
     if (p >= 0 && p < c->nclasses && !seen[p]) { seen[p] = 1; work[top++] = p; }
     const ClassInfo *ci = &c->classes[k];
@@ -3200,7 +3194,7 @@ static int dyn_anc_build(Compiler *c, DynAnc *d, int k, int depth) {
   int cap = 256, n = 0, kpos = 0;
   int *L = sp_xmalloc(sizeof(int) * (size_t)cap);
   L[n++] = k;
-  int up = comp_class_is_module(c, &c->classes[k]) ? -1 : dyn_holder_parent(c, k), ok = 1;
+  int up = comp_class_is_module(c, &c->classes[k]) ? -1 : an_class_parent(c, k), ok = 1;
   if (up >= 0 && up != k) {
     int un = dyn_anc_build(c, d, up, depth + 1);
     if (un < 0 || n + un > cap) ok = 0;
@@ -10682,12 +10676,6 @@ static int pad_unsupplied_params(Compiler *c) {
   return changed;
 }
 
-/* An inline `Hash.new` / `Hash.new(default)` in ARGUMENT position has no
-   variable whose key/value usage could pick its hash variant, so it infers
-   TY_UNKNOWN forever and codegen rejects the call -- which breaks the common
-   counting idiom each_with_object(Hash.new(0)). Rename the call to the
-   internal `__hash_new_default`, which infers (stably) as the
-   universally-boxed PolyPoly variant. */
 /* The arguments with a literal `*[a, b]` spread into `a, b` (the first splat
    only, and not one with a splat inside), written to out[0..cap): the new
    count, or -1 when nothing spreads. expand_literal_splat_args rewrites a
@@ -12428,17 +12416,15 @@ static int desugar_hash_new_capacity(Compiler *c) {
   int changed = 0;
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    int r = nt_ref(nt, id, "receiver");
-    if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode ||
-        !key_name(c, r) || !sp_streq(key_name(c, r), "Hash")) continue;
+    if (!nt_name_is(nt, id, SYM_NEW)) continue;
     int argsn = nt_ref(nt, id, "arguments"), an = 0;
     const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
     if (nt_argv_kwh(nt, av, an) < 0) continue;
     /* (a program initialize ahead of Hash's own that takes the keyword as a positional Hash sees it: the plan refuses that
        call with the keyword on it, cplan_builtin_new_form; and where it fills defaults, the fill's rewrite holds the
        keyword's value first, as CRuby runs it ahead of them, and the call is then the builtin's own) */
-    int bnf = cplan_const_user(c, id, r, 1).mi >= 0 ? BNF_REFUSE : cplan_builtin_new_form(c, id);
+    if (!cplan_hash_new(c, id, 1)) continue;
+    int bnf = cplan_builtin_new_form(c, id);
     if (bnf == BNF_REFUSE || bnf == BNF_FILL || bnf == BNF_RAISE) continue;
     int en = 0; const int *el = nt_arr(nt, av[an - 1], "elements", &en);
     /* (a `**h` passes the keyword too: the keywords' keys are checked as Hash#initialize binds them, and its capacity, 0
@@ -12930,28 +12916,6 @@ static int desugar_builtin_new_init_args(Compiler *c) {
     free(pre);
     changed = 1;
   }
-  return changed;
-}
-
-/* An optional parameter's default is hoisted to the call site. Like a
-   direct argument, Hash.new there has no variable whose key usage could
-   select its layout (#3878). Only rewrite the builtin constructor. */
-static int pin_hash_new_argument(Compiler *c, int call) {
-  if (!cplan_plain_hash_new(c, call, 1)) return 0;
-  nt_node_set_str((NodeTable *)c->nt, call, "name", "__hash_new_default");
-  return 1;
-}
-
-static int pin_arg_position_hash_new(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int argc;
-    const int *argv = nt_call_args(nt, id, &argc);
-    for (int j = 0; j < argc; j++) changed |= pin_hash_new_argument(c, argv[j]);
-  }
-  NT_FOREACH_KIND(nt, NK_OptionalParameterNode, id)
-    changed |= pin_hash_new_argument(c, nt_ref(nt, id, "value"));
   return changed;
 }
 
@@ -15666,6 +15630,13 @@ static int desugar_enum_method_recv(Compiler *c) {
            sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat") || sp_streq(nm, "count") ||
            sp_streq(nm, "partition") || sp_streq(nm, "group_by") || sp_streq(nm, "min_by") ||
            sp_streq(nm, "max_by") || sp_streq(nm, "minmax_by") || sp_streq(nm, "drop_while") || sp_streq(nm, "filter_map"));
+
+      /* the run groupings with a block read their Enumerator receiver as the
+         consumer asks (sp_adjacent_enumerator), so first(n) ends over a
+         generator that never finishes */
+      if (!enum_lazy_driven && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, id, "arguments") < 0 &&
+          is_run_grouping(nm) && !an_chunk_family_to_a(c, id) && an_reopen_owner(c, id, CORE_ARRAY) < 0)
+        enum_lazy_driven = 1;
 
       /* include?/member? stop at the first hit through the same driver (#3756) */
       if (!enum_lazy_driven && blk < 0 &&
@@ -24275,6 +24246,358 @@ static void oa_return_sources(Compiler *c, OaCtx *ctx) {
   }
 }
 
+/* The supers of the program, for oa_reflective_uses: each one's method
+   name (NULL: any name), the class it runs in (-1: any class), whether it
+   runs in a class method (its lookup climbs the singleton classes), and
+   whether it keeps its own class's method of the name too (own), and
+   whether it reaches the method in the classes below its class as well
+   (down: Class#new run from an inherited `self.new`), and the earliest
+   written of its supers (at; -2 when they are written in different files,
+   so none is surely the first). */
+typedef struct { const char **name; int *cls, *at; unsigned char *cm, *own, *down; int n, cap; } OaSupers;
+static void oa_supers_add(OaSupers *su, const NodeTable *nt, const char *name, int cls, int cm, int own, int down, int at) {
+  for (int i = 0; i < su->n; i++)
+    if (su->cls[i] == cls && su->cm[i] == cm &&
+        (su->name[i] == name || (su->name[i] && name && sp_streq(su->name[i], name)))) {
+      su->own[i] |= (unsigned char)own;
+      su->down[i] |= (unsigned char)down;
+      if (su->at[i] != at && su->at[i] != -2) {
+        if (at < 0 || su->at[i] < 0 ||
+            nt_int(nt, at, "node_file", 0) != nt_int(nt, su->at[i], "node_file", 0)) su->at[i] = -2;
+        else if (qc_written_before(nt, at, su->at[i])) su->at[i] = at;
+      }
+      return;
+    }
+  if (su->n == su->cap) {
+    su->cap = su->cap ? su->cap * 2 : 8;
+    su->name = sp_xrealloc(su->name, sizeof *su->name * (size_t)su->cap);
+    su->cls = sp_xrealloc(su->cls, sizeof *su->cls * (size_t)su->cap);
+    su->at = sp_xrealloc(su->at, sizeof *su->at * (size_t)su->cap);
+    su->cm = sp_xrealloc(su->cm, sizeof *su->cm * (size_t)su->cap);
+    su->own = sp_xrealloc(su->own, sizeof *su->own * (size_t)su->cap);
+    su->down = sp_xrealloc(su->down, sizeof *su->down * (size_t)su->cap);
+  }
+  su->name[su->n] = name; su->cls[su->n] = cls; su->at[su->n] = at; su->cm[su->n] = (unsigned char)cm;
+  su->own[su->n] = (unsigned char)own; su->down[su->n] = (unsigned char)down; su->n++;
+}
+/* The name a `super` runs under: its def's, or the Symbol or String of
+   the define_method whose block holds it. Where the parent map reaches neither
+   (a node a later round put in, or no map), the method scope it sits in
+   names it; NULL (any) when nothing does, the define_method's name is
+   computed, or the super is in a block while some define_method takes its
+   body by value (dm_any). */
+static const char *oa_super_method_name(Compiler *c, const int *par, int nc, int id, const Scope *ss, int dm_any) {
+  const NodeTable *nt = c->nt;
+  const char *fallback = ss && ss->def_node >= 0 ? ss->name : NULL;
+  if (!par || id >= nc) return fallback;
+  for (int q = par[id]; q >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_DefNode) return nt_str(nt, q, "name");
+    /* a block or lambda a define_method may take as its body by value
+       (`define_method(:via, &blk)`, `define_method(:via, l)`) runs its
+       super under that method's name, not the def it was written in */
+    if (dm_any && (k == NK_BlockNode || k == NK_LambdaNode)) return NULL;
+    if (k == NK_BlockNode && par[q] >= 0 && nt_kind(nt, par[q]) == NK_CallNode) {
+      int call = par[q];
+      const char *cn = nt_str(nt, call, "name");
+      if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method"))) {
+        int args = nt_ref(nt, call, "arguments"), argc = 0;
+        const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+        /* a Symbol or a String literal names it, as scope construction
+           reads the name */
+        NodeKind ak = argc >= 1 ? nt_kind(nt, argv[0]) : NK__COUNT;
+        return ak == NK_SymbolNode ? nt_str(nt, argv[0], "value")
+             : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+      }
+    }
+  }
+  return fallback;
+}
+/* Does the subtree write anything (an assignment, an operator write, a
+   multiple-assignment target)? A value passed through a write
+   (`super(ys = xs)`) is no plain read of what it passes. */
+static int oa_subtree_writes(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  const char *t = nt_type(nt, node);
+  if (t && (strstr(t, "Write") || strstr(t, "Target"))) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch);)
+    if (oa_subtree_writes(nt, ch)) return 1;
+  return 0;
+}
+static OaSupers oa_collect_supers(Compiler *c, const int *par, int nc) {
+  const NodeTable *nt = c->nt;
+  OaSupers su; memset(&su, 0, sizeof su);
+  /* does some define_method take its body other than as a literal block? */
+  int dm_any = 0;
+  const char *dms[2] = { "define_method", "define_singleton_method" };
+  for (int di = 0; di < 2 && !dm_any; di++)
+    for (int call = an_calls_named_first(c, dms[di]); call >= 0 && !dm_any; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      int args = nt_ref(nt, call, "arguments"), argc = 0, blk = nt_ref(nt, call, "block");
+      if (args >= 0) nt_arr(nt, args, "arguments", &argc);
+      if (argc >= 2 || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) dm_any = 1;
+    }
+  const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  /* an instance `initialize` only `new` calls: no call names it, and no
+     name is computed. Its calls are per class, never one shared by an
+     override and the method it overrides. */
+  int init_by_new = !c->names_by_value && !elab_runs_unseen(c);
+  for (int call = an_calls_named_first(c, "initialize"); call >= 0 && init_by_new; call = an_calls_named_next(call))
+    if (nt_kind(nt, call) == NK_CallNode) init_by_new = 0;
+  for (int ki = 0; ki < 2; ki++)
+    NT_FOREACH_KIND(nt, sk[ki], id) {
+      Scope *ss = comp_scope_of(c, id);
+      const char *sn = oa_super_method_name(c, par, nc, id, ss, dm_any);
+      int cm = ss ? ss->is_cmethod : 0;
+      /* The override's own parameters stay boxed with the method it
+         overrides: a call on a receiver of either class passes its one
+         argument to both, and a bare `super` passes them on. Not for an
+         `initialize` that `new` alone calls with `super(...)`: its
+         arguments are reads the pass sees, which kill what they read --
+         where none of them writes (a value passed through
+         `super(ys = xs)` is read by the write, not by the super). */
+      int own = !(sk[ki] == NK_SuperNode && init_by_new && !cm && sn && sp_streq(sn, "initialize") &&
+                  !oa_subtree_writes(nt, id));
+      oa_supers_add(&su, nt, sn, ss ? ss->class_id : -1, cm, own, 0, id);
+      /* a class method `new` that supers runs Class#new, which hands its
+         arguments on to `initialize` in the receiver's chain: the class's
+         own, an ancestor's, or a subclass's that inherits the `new`. A
+         class method super of a name the pass cannot tell may be `new`. */
+      if (cm && (!sn || sp_streq(sn, "new")))
+        oa_supers_add(&su, nt, "initialize", ss ? ss->class_id : -1, 0, 1, 1, id);
+    }
+  /* An alias's two names are one body. A super in a method an alias
+     names looks up the name the alias copies (`alias_method :via, :orig`;
+     a subclass's `via` supers into `orig`'s body), and a method holding a
+     super that an alias names is the alias's method as well: a call of
+     the alias name on a receiver of its class or the parent's passes the
+     one argument to both, so the parent's method of that name keeps the
+     same representation. Both ways, along chains of aliases. */
+  for (int grew = 1; grew;) {
+    grew = 0;
+    for (int ci = 0; ci < c->nclasses; ci++)
+      for (int a = 0; a < c->classes[ci].naliases; a++)
+        for (int i = 0, n0 = su.n; i < n0; i++) {
+          const char *nw = c->classes[ci].alias_new[a], *old = c->classes[ci].alias_old[a];
+          if (!su.name[i] || !nw || !old) continue;
+          const char *other = sp_streq(su.name[i], nw) ? old : sp_streq(su.name[i], old) ? nw : NULL;
+          if (!other) continue;
+          int before = su.n;
+          oa_supers_add(&su, nt, other, su.cls[i], su.cm[i], su.own[i], su.down[i], su.at[i]);
+          /* a class-method super that an alias of `new` names runs Class#new
+             too, so it reaches initialize like a `new` super does */
+          if (su.cm[i] && sp_streq(other, "new"))
+            oa_supers_add(&su, nt, "initialize", su.cls[i], 0, 1, 1, su.at[i]);
+          if (su.n > before) grew = 1;
+        }
+  }
+  return su;
+}
+/* Is class mc in the ancestry of a class that mixes in module mod, or of
+   one mixing in a module that mixes mod in? A super in a module's method
+   runs in each of those classes. A module mixed in where the program
+   cannot follow (a top-level include, a computed or unseen one) may sit
+   in any class's ancestry. */
+static int oa_module_super_reaches(Compiler *c, int mod, int mc) {
+  if (c->names_by_value || elab_runs_unseen(c)) return 1;
+  for (int t = 0; t < c->ntoplevel_includes; t++)
+    if (c->toplevel_includes[t] == mod) return 1;
+  int nc = c->nclasses;
+  unsigned char *in = sp_xmalloc((size_t)(nc > 0 ? nc : 1));
+  memset(in, 0, (size_t)(nc > 0 ? nc : 1));
+  in[mod] = 1;
+  /* every module and class that mixes mod in, directly or through
+     another module */
+  for (int grew = 1; grew;) {
+    grew = 0;
+    for (int k = 0; k < nc; k++) {
+      if (in[k]) continue;
+      const ClassInfo *ck = &c->classes[k];
+      for (int j = 0; j < ck->nincluded_mods && !in[k]; j++)
+        if (ck->included_mods[j] >= 0 && ck->included_mods[j] < nc && in[ck->included_mods[j]]) in[k] = 1;
+      for (int j = 0; j < ck->nprepended_mods && !in[k]; j++)
+        if (ck->prepended_mods[j] >= 0 && ck->prepended_mods[j] < nc && in[ck->prepended_mods[j]]) in[k] = 1;
+      if (in[k]) grew = 1;
+    }
+  }
+  int hit = 0;
+  for (int k = 0; k < nc && !hit; k++) {
+    if (!in[k] || k == mod) continue;
+    for (int x = k; x >= 0 && !hit; x = c->classes[x].parent)
+      if (x == mc) hit = 1;
+  }
+  free(in);
+  return hit;
+}
+/* May the program take a method named sn away (remove_method,
+   undef_method, `undef`), by that name or a computed one? */
+static int oa_name_may_be_removed(Compiler *c, const char *sn) {
+  const NodeTable *nt = c->nt;
+  const char *rm[2] = { "remove_method", "undef_method" };
+  for (int ri = 0; ri < 2; ri++)
+    for (int call = an_calls_named_first(c, rm[ri]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      int args = nt_ref(nt, call, "arguments"), argc = 0;
+      const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+      if (argc == 0) return 1;
+      for (int k = 0; k < argc; k++) {
+        NodeKind ak = nt_kind(nt, argv[k]);
+        const char *v = ak == NK_SymbolNode ? nt_str(nt, argv[k], "value")
+                      : ak == NK_StringNode ? nt_str(nt, argv[k], "content") : NULL;
+        if (!v || sp_streq(v, sn)) return 1;
+      }
+    }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int nn = 0;
+    const int *names = nt_arr(nt, u, "names", &nn);
+    for (int k = 0; k < nn; k++) {
+      const char *v = nt_kind(nt, names[k]) == NK_SymbolNode ? nt_str(nt, names[k], "value") : NULL;
+      if (!v || sp_streq(v, sn)) return 1;
+    }
+  }
+  return 0;
+}
+/* Does statement st of a class body define methods and run none of the
+   program's code: a def on no receiver or on self, a `class << self` of
+   such defs, a bare `private` / `protected` / `public`, or an `attr_*` of
+   Symbols? */
+static int oa_stmt_defines_only(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode) {
+    int r = nt_ref(nt, st, "receiver");
+    return r < 0 || nt_kind(nt, r) == NK_SelfNode;
+  }
+  if (k == NK_SingletonClassNode) {
+    int e = nt_ref(nt, st, "expression"), body = nt_ref(nt, st, "body"), n = 0;
+    if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return 0;
+    if (body < 0) return 1;
+    if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+    const int *b = nt_arr(nt, body, "body", &n);
+    for (int i = 0; i < n; i++)
+      if (!oa_stmt_defines_only(nt, b[i])) return 0;
+    return 1;
+  }
+  if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  if (nm && (sp_streq(nm, "private") || sp_streq(nm, "protected") || sp_streq(nm, "public"))) return an == 0;
+  if (!nm || !(sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor"))) return 0;
+  for (int i = 0; i < an; i++)
+    if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
+  return 1;
+}
+/* Is def d a later statement of the class body that holds node a, with
+   only statements that define methods between a's statement and d (so no
+   code of the program runs in between)? Not where a method_added hook may
+   run code at each def. */
+static int oa_defs_only_between(Compiler *c, const int *par, int a, int d) {
+  const NodeTable *nt = c->nt;
+  for (int si = 0; si < c->nscopes; si++) {
+    const char *sn = c->scopes[si].name;
+    if (sn && (sp_streq(sn, "method_added") || sp_streq(sn, "singleton_method_added"))) return 0;
+  }
+  int list = par[d];
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  int sa = a;
+  while (sa >= 0 && par[sa] != list) sa = par[sa];
+  if (sa < 0) return 0;
+  int n = 0, ia = -1, id = -1;
+  const int *st = nt_arr(nt, list, "body", &n);
+  for (int k = 0; k < n; k++) {
+    if (st[k] == sa) ia = k;
+    if (st[k] == d) id = k;
+  }
+  if (ia < 0 || id <= ia) return 0;
+  for (int k = ia + 1; k < id; k++)
+    if (!oa_stmt_defines_only(nt, st[k])) return 0;
+  /* the super's own statement: the def of `new`, or a `class << self`
+     holding it */
+  return oa_stmt_defines_only(nt, sa) && nt_kind(nt, sa) != NK_CallNode;
+}
+/* Does class x define an instance (cm 0) or class (cm 1) method named sn
+   itself, with a def surely in effect wherever the super written at node
+   `before` runs: a statement of a class body whose every enclosing node up
+   to the file's top level is a class or module body (nothing that may run
+   it late or not at all: a method, a block, a condition), written before
+   that super in the same file, so it has run by the time the code holding
+   the super can -- or written after the statement holding the super in
+   the same class body with only defs between them, where no code runs
+   before it; and no remove_method or undef in the program may take the
+   name away. */
+static int oa_class_defines(Compiler *c, int x, const char *sn, int cm, int before) {
+  if (!sn || x < 0 || before < 0 || oa_name_may_be_removed(c, sn)) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != x || sc->def_node < 0 || !sc->name || (sc->is_cmethod != 0) != (cm != 0) ||
+        !sp_streq(sc->name, sn))
+      continue;
+    int d = sc->def_node;
+    if (!par || d >= nt->count || before >= nt->count || nt_int(nt, d, "node_line", 0) <= 0 ||
+        nt_int(nt, before, "node_line", 0) <= 0)
+      continue;
+    if (!qc_written_before(nt, d, before) && !oa_defs_only_between(c, par, before, d)) continue;
+    int nested = 0;
+    for (int q = par[d]; q >= 0 && par[q] >= 0 && !nested; q = par[q]) {
+      NodeKind k = nt_kind(nt, q);
+      if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode) nested = 1;
+    }
+    if (!nested) return 1;
+  }
+  return 0;
+}
+/* Can a super named sn in class rc run on up to Object, where a
+   top-level def lives? Not when a class above rc defines sn itself: the
+   super stops there (a super in that method is a super of its own), a
+   class method's at a class method of the name. A
+   module mixed in anywhere along the way may define it, and may super on,
+   so that chain reaches. */
+static int oa_super_may_reach_object(Compiler *c, int rc, const char *sn, int cm, int at) {
+  if (!sn || comp_class_is_module(c, &c->classes[rc])) return 1;
+  for (int x = rc; x >= 0; x = c->classes[x].parent) {
+    const ClassInfo *cx = &c->classes[x];
+    if (cx->nincluded_mods || cx->nprepended_mods) return 1;
+    if (x != rc && oa_class_defines(c, x, sn, cm, at)) return 0;
+  }
+  return 1;
+}
+/* May one of the supers reach method m? Its name (or the name m is an
+   alias copy of) is the super's, and m's class is the super's class or an
+   ancestor of it. The override's own method too: a call on a receiver of
+   either class passes the one argument to both, so their parameters keep
+   one representation (and a bare `super` passes the override's on). A
+   module's method may be anywhere in an ancestry; a super in a module's
+   method reaches the classes mixing it in (oa_module_super_reaches); a
+   top-level def, only a super that runs on up to Object
+   (oa_super_may_reach_object). */
+static int oa_super_may_reach(Compiler *c, const OaSupers *su, const Scope *m) {
+  for (int i = 0; i < su->n; i++) {
+    const char *sn = su->name[i];
+    if (sn && !(m->name && sp_streq(m->name, sn)) && !(m->alias_of && sp_streq(m->alias_of, sn))) continue;
+    int rc = su->cls[i], mc = m->class_id;
+    if (rc < 0 || comp_class_is_module(c, &c->classes[mc < 0 ? rc : mc])) return 1;
+    if (mc < 0) {
+      if (oa_super_may_reach_object(c, rc, sn, su->cm[i], su->at[i])) return 1;
+      continue;
+    }
+    if (comp_class_is_module(c, &c->classes[rc])) {
+      if (oa_module_super_reaches(c, rc, mc)) return 1;
+      continue;
+    }
+    for (int x = su->own[i] ? rc : c->classes[rc].parent; x >= 0; x = c->classes[x].parent) {
+      if (x == mc) return 1;
+      /* Class#new runs the first initialize up the receiver's chain; a
+         super in that one is a super of its own */
+      if (su->down[i] && oa_class_defines(c, x, sn, 0, su->at[i])) break;
+    }
+    if (su->down[i])
+      for (int x = mc; x >= 0; x = c->classes[x].parent)
+        if (x == rc) return 1;
+  }
+  return 0;
+}
 static void oa_reflective_uses(Compiler *c, OaCtx *ctx, OaCalls *calls) {
   const NodeTable *nt = c->nt;
   OAS *sl = ctx->sl;
@@ -24309,6 +24632,23 @@ static void oa_reflective_uses(Compiler *c, OaCtx *ctx, OaCalls *calls) {
       if (mn && anh_has(&spelled, mn) && (anh_has(&supered, mn) || an_name_run_spelled(c, mn))) sl[i].alive = 0;
     }
   anh_free(&spelled); anh_free(&supered);
+  /* 5d. `super` hands the method it overrides arguments no call edge
+         carries: `super(ys)` its own values, a bare `super` the override's
+         parameters. Narrowed from its direct callers alone, the overridden
+         method's parameter was handed another class's Array through
+         `super` (TypeError, README 858). So a parameter stays boxed where a
+         `super` may reach its method (oa_super_may_reach): one of the name
+         the `super` runs under, in its class or an ancestor. */
+  {
+    OaSupers su = oa_collect_supers(c, ctx->par, ctx->nc);
+    if (su.n)
+      for (int i = 0; i < n; i++) {
+        if (sl[i].ici >= 0 || !sl[i].lv || sl[i].sidx < 0) continue;
+        Scope *m = &c->scopes[sl[i].sidx];
+        if (oa_lv_is_param(m, sl[i].lv) && oa_super_may_reach(c, &su, m)) sl[i].alive = 0;
+      }
+    free(su.name); free(su.cls); free(su.at); free(su.cm); free(su.own); free(su.down);
+  }
   /* a constant reached by a name the program computes or spells as a
      String: `const_get("X")` keeps X boxed, `const_get(name)` every one */
   if (ctx->has_const_slot) {
@@ -38397,17 +38737,18 @@ static int splat_user_method_rejects(Compiler *c, const char *name, int n) {
 /* Positional bounds for a splat passed to a builtin constructor.
    The constructor row distinguishes an optional default from a size
    and optional fill. */
-static int splat_constructor_arity(const Compiler *c, const NodeTable *nt, int id, const char *name, int *lo) {
+static int splat_constructor_arity(Compiler *c, const NodeTable *nt, int id, const char *name, int *lo) {
   if (lo) *lo = 0;
   if (!is_new_name(name)) return -1;
   int recv = nt_ref(nt, id, "receiver");
-  const char *cn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
-  /* Range.new(first, last, exclude_end = false): each arm is the literal's
-     constructor spelling (desugar_class_literal_ctors) */
-  if (cn && sp_streq(cn, "Range") && sp_streq(name, "new")) {
+  /* Range takes the literal spelling that desugar_class_literal_ctors
+     can turn into a RangeNode. */
+  if (nt_kind(nt, recv) == NK_ConstantReadNode && is_range_class_name(key_name(c, recv)) &&
+      sp_streq(name, "new")) {
     if (lo) *lo = 2;
     return 3;
   }
+  const char *cn = cplan_const_builtin(c, id, recv);
   int sh = cn ? bop_share_named(BOP_CLASS_NEW, cn) : 0;
   if (sh == BSH_NEW_DEFAULT) return 1;
   /* A fill constructor consumes size and fill separately. */
@@ -38419,7 +38760,7 @@ static int splat_constructor_arity(const Compiler *c, const NodeTable *nt, int i
    singleton methods every class inherits)? Such a method never answers
    that call. */
 static int splat_ctor_other_cnew(Compiler *c, const Scope *s, int recv) {
-  const char *cn = nt_str(c->nt, recv, "name");
+  const char *cn = const_recv_builtin_name(c, recv);
   const char *kn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
   return s->is_cmethod && cn && kn && !sp_streq(kn, cn) && !is_object_root(kn);
 }
@@ -39950,7 +40291,6 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int fixed = argc - 1;
   for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) fixed--;
   int base = nt->count;
-  int encl = c->nscope[id];
   int pre[32];
   int npre = 0;
   char tn[64];
@@ -39972,8 +40312,15 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   NodeKind rk = nt_kind(nt, recv);
   /* (each arm's receiver holds what the call's did: the classes it can be, cls_fact_same) */
   int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
-  if (recv >= 0 && (!splat_leaf_node(nt, recv) ||
-                    (last_run >= 0 && (nt_is_lvar_or_ivar_read_kind(rk))))) {
+  /* Capacity lowering needs the static Hash receiver on each arm.
+     Check a qualified constant here, before evaluating any arguments,
+     even if dispatch will take the arity error arm. */
+  if (ctor == 1 && rk == NK_ConstantPathNode && blockarg_plain_read(nt, recv) &&
+      nt_argv_kwh(nt, argv, argc) >= 0) {
+    pre[npre++] = recv;
+  }
+  else if (recv >= 0 && (!splat_leaf_node(nt, recv) ||
+                         (last_run >= 0 && nt_is_lvar_or_ivar_read_kind(rk)))) {
     recv = sd_hold(c, nt, comp_scope_of(c, id), id, "splr", -1, recv, pre, &npre);
   }
   int fargs[24];
@@ -40308,7 +40655,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   nt_node_set_ref(nt, id, "receiver", paren);
   nt_node_set_ref(nt, id, "block", -1);
   nt_node_set_ref(nt, id, "arguments", -1);
-  comp_stamp_new_scope(c, base, encl);
+  comp_stamp_nodes_from(c, base, id);
   return 1;
 }
 /* Is the call `recv.m(*rest, &block)` (or with no block), rest the
@@ -50278,7 +50625,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_hash_new_capacity", desugar_hash_new_capacity(c));        /* Hash.new(capacity: n) -> Hash.new */
     ch |= AN_PASS("desugar_queue_new_items", desugar_queue_new_items(c));            /* Queue.new(x) -> Queue.new(x.to_a) */
     ch |= AN_PASS("desugar_builtin_new_init_args", desugar_builtin_new_init_args(c));   /* an empty initialize on a builtin: its `new` is the empty value */
-    ch |= AN_PASS("pin_arg_position_hash_new", pin_arg_position_hash_new(c));        /* f(Hash.new(d)) -> PolyPoly variant */
     ch |= AN_PASS("pad_unsupplied_params", pad_unsupplied_params(c));            /* under-supplied call: placeholder param type */
     ch |= AN_PASS("desugar_builtin_super_method", desugar_builtin_super_method(c));  /* m.super_method behind a builtin -> its capture */
     ch |= AN_PASS("desugar_builtin_method_obj", desugar_builtin_method_obj(c));       /* builtin recv.method(:sym) -> wrapper def */

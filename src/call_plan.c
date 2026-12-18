@@ -3645,7 +3645,7 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
 }
 
 /* A constant call's user singleton target, shared by inference, rewrites
-   and builtin emitters. Unregistered constants need no target lookup.
+   and builtin emitters. Class reopenings can also supply constructors.
    Ordinary user classes never need this precedence decision; native package
    bindings supply their own builtin names. The caller supplies the receiver
    node; a receiver that is not a constant has no target. */
@@ -3657,8 +3657,12 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   cplan_set(&none, -1, -1, UC_NONE, CP_NONE);
   if (!cn || c->nclasses == 0) return none;
   int ci = const_node_class_index(c, recv);
-  if (ci < 0) return none;
-  if (!c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
+  /* A builtin can inherit a program's Class#new without a class
+     entry of its own. Its aliases share that lookup. */
+  int inherited = nt_name_is(nt, id, SYM_NEW) && comp_core_class(c, CORE_CLASS_REOPEN) >= 0 &&
+                  const_reopen_builtin_name(c, recv);
+  if (!inherited && ci < 0) return none;
+  if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
       (c->n_native_funcs == 0 || comp_native_find(c, cn, nt_str(nt, id, "name")) < 0) &&
       (c->n_ffi_funcs == 0 || ffi_find_func(c, cn, nt_str(nt, id, "name")) < 0)) return none;
   if (cplan_builtin_call(c, id)) return none;
@@ -3697,15 +3701,59 @@ int cplan_builtin_new_fast(Compiler *c, int call, int recv) {
   return !cplan_builtin_new_closed(c, call, recv) && !cplan_builtin_new_guard(c, call, &cls);
 }
 
+/* Splitting a constructor on the length of a splat can otherwise raise
+   ArgumentError on a call that must first fail method lookup. */
+static int builtin_new_access(Compiler *c, int call, int recv) {
+  int ci = const_node_class_index(c, recv);
+  if (ci < 0) return 1;
+  if (cplan_cmethod_undef_at(c, call, ci, "new")) return 0;
+  return !cplan_call_enforces_vis(c, call) || cplan_cmethod_visible(c, call, ci, "new");
+}
+
+static int inherited_new_visibility(Compiler *c, int call, int ci) {
+  /* Resolve aliases at the call's point. In a deferred body a word
+     must hold from the method definition onwards. */
+  if (ci >= 0 && elab_history_vis_word(c, ci, 1, "new")) {
+    int framed = elab_plan_enter(c, call);
+    LoadPoint p = elab_point_of(c, call);
+    int known = p.region >= 0 && !elab_runs_later(c, call) && !elab_in_kept_block(c, call);
+    int vis = -1;
+    if (known) vis = elab_method_vis_at(c, ci, "new", 1, p);
+    else {
+      Scope *sc = comp_scope_of(c, call);
+      if (sc && sc->def_node >= 0)
+        vis = elab_method_vis_held_from(c, ci, "new", 1, elab_point_of(c, sc->def_node));
+    }
+    if (framed) elab_plan_leave(c);
+    return vis;
+  }
+  return -1;
+}
+
+const char *cplan_const_builtin(Compiler *c, int id, int recv) {
+  const char *cls = const_recv_builtin_name(c, recv);
+  if (!cls || cplan_const_user(c, id, recv, 1).mi >= 0) return NULL;
+  if (nt_name_is(c->nt, id, SYM_NEW) && !builtin_new_access(c, id, recv)) return NULL;
+  return cls;
+}
+
+int cplan_hash_new(Compiler *c, int call, int fresh) {
+  const NodeTable *nt = c->nt;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW)) return 0;
+  int recv = nt_ref(nt, call, "receiver");
+  return const_recv_core_class(c, recv) == CORE_HASH &&
+         cplan_const_user(c, call, recv, fresh).mi < 0 &&
+         builtin_new_access(c, call, recv);
+}
+
 int cplan_plain_hash_new(Compiler *c, int call, int fresh) {
   const NodeTable *nt = c->nt;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || !nt_name_is(nt, call, SYM_NEW) ||
-      nt_ref(nt, call, "block") >= 0) return 0;
-  int recv = nt_ref(nt, call, "receiver");
-  return recv >= 0 && nt_name_is(nt, recv, SYM_HASH_CLS) &&
-         const_recv_core_class(c, recv) == CORE_HASH &&
-         (fresh ? !cplan_builtin_new_closed(c, call, recv) : cplan_builtin_new_fast(c, call, recv)) &&
-         cplan_const_user(c, call, recv, fresh).mi < 0;
+  if (!cplan_hash_new(c, call, fresh) || nt_ref(nt, call, "block") >= 0) return 0;
+  int cls;
+  if (!fresh && cplan_builtin_new_guard(c, call, &cls)) return 0;
+  int ac;
+  const int *av = nt_call_args(nt, call, &ac);
+  return ac <= 1 && !nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
 }
 
 /* Ask the native-block dispatch of the call once into blk (see
@@ -22415,6 +22463,9 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
        Its own visibility starts public, even if a later word closes it. */
     if (ctor) {
       here = builtin_new_visibility(c, id, ci, p);
+      /* A protected word on the builtin belongs to this receiver.
+         The final table may have no entry yet during splat lowering. */
+      if (here >= 0 && at) *at = ci;
       if (here < 0 && id >= 0 && builtin_new_cell(c, id, ci) >= 0) here = SP_VIS_PUBLIC;
     }
     if (here < 0) {
@@ -22447,7 +22498,8 @@ int cplan_cmethod_list_vis(Compiler *c, int id, int cls, const char *name, int v
 }
 
 static int protected_class_caller(Compiler *c, int caller, int owner) {
-  for (int d = 0; owner >= 0 && caller >= 0 && d < c->nclasses; d++, caller = other_super(c, caller))
+  /* Splat lowering can ask before resolve_parents has linked the chain. */
+  for (int d = 0; owner >= 0 && caller >= 0 && d < c->nclasses; d++, caller = an_class_parent(c, caller))
     if (caller == owner) return 1;
   return 0;
 }
@@ -30136,6 +30188,28 @@ int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *n
   return vis == SP_VIS_PUBLIC ? -1 : bci;
 }
 
+/* See call_plan.h. */
+int cplan_inherited_new_access(Compiler *c, int id, int recv, int cid, int fresh) {
+  int cls = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (cls < 0 || recv < 0 || cid == cls || !nt_name_is(c->nt, id, SYM_NEW)) return -1;
+  const CallPlan p = cplan_const_user(c, id, recv, fresh);
+  if (p.mi < 0 || p.owner_ci != cls) return -1;
+  if (!cplan_call_enforces_vis(c, id)) return SP_VIS_PUBLIC;
+  /* A receiver-side declaration supersedes the inherited visibility. */
+  int vis = inherited_new_visibility(c, id, cid);
+  if (vis >= 0)
+    return vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, cid) ? SP_VIS_PUBLIC : vis;
+  vis = cplan_method_vis(c, id, cls, "new", 0, NULL);
+  if (vis == SP_VIS_PROTECTED && !nt_str(c->nt, id, "vis_enforce")) {
+    /* Class#new is an instance method. A class object as self is an
+       instance of Class regardless of its own superclass chain. */
+    const Scope *cm;
+    int caller = cplan_site_self_class(c, id, &cm);
+    if (caller >= 0 && !comp_class_is_module(c, &c->classes[caller])) return SP_VIS_PUBLIC;
+  }
+  return vis;
+}
+
 static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, const char *vnm, CplanVisRefusal *out) {
   int cid = vrecv >= 0 ? class_recv_static_ci(c, vrecv) : -1;
   if (cid < 0 && vrecv >= 0) cid = self_class_static_ci(c, vrecv);
@@ -30152,6 +30226,15 @@ static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, co
       }
       if (!opened) cid = k;
     }
+  }
+  int access = cplan_inherited_new_access(c, id, vrecv, cid, 0);
+  if (access >= 0) {
+    if (access == SP_VIS_PUBLIC) return;
+    out->kind = CVR_CMETHOD;
+    out->vcid = comp_core_class(c, CORE_CLASS_REOPEN);
+    out->cname = const_reopen_builtin_name(c, vrecv);
+    out->vis = access;
+    return;
   }
   if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm)) {
     out->kind = CVR_NONE;
@@ -31306,10 +31389,11 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   MethodLookup ml = { .def_class = -1 };
   int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
   if (tmi < 0) {
-    /* Only a missing method permits a reader. A method that the bridge
+    /* Only a missing method permits a reader, for each conversion the
+       bridge makes, as CRuby calls the reader. A method that the bridge
        cannot call still takes precedence over an inherited reader. */
     MethodLookup attr = { .def_class = -1 };
-    if (reader && is_to_f_name(mname) && call_attr_target(c, -1, i, mname, 0, &attr)) {
+    if (reader && call_attr_target(c, -1, i, mname, 0, &attr)) {
       reader->owner = attr.def_class >= 0 && attr.def_class < c->nclasses ? attr.def_class : i;
       reader->name = comp_resolve_alias(c, i, mname);
     }

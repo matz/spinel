@@ -18484,8 +18484,7 @@ static int fresh_container_value_rec(Compiler *c, int node, int want_hash, int *
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");
   if (nm && recv >= 0) {
-    if (want_hash && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nm, "new") &&
-        nt_name_is(nt, recv, SYM_HASH_CLS) && cplan_const_user(c, node, recv, 1).mi < 0)
+    if (want_hash && cplan_plain_hash_new(c, node, 1))
       return 1;
     TyKind rt = infer_type(c, recv);
     if ((want_hash ? ty_is_hash(rt) : ty_is_array(rt)) &&
@@ -28924,8 +28923,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
   }
 
   /* Array.new(n) { |i| ... }: i is the integer index */
-  if (recv >= 0 && sp_streq(name, "new") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ARRAY)) {
+  if (sp_streq(name, "new") && is_array_class_name(cplan_const_builtin(c, id, recv))) {
     const char *p0 = block_param_name(c, block, 0);
     if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
               if (l->type != TY_INT) { lv_set_type(l, TY_INT); changed = 1; } }

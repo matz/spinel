@@ -123,6 +123,14 @@ module OpenSSL
         return false unless other.is_a?(Name)
         cmp(other) == 0
       end
+
+      def eql?(other) = other.is_a?(Name) && cmp(other) == 0
+
+      # X509_NAME_hash, 32 bits: format("%08x.0", name.hash) is the file name
+      # c_rehash gives a certificate by its subject.
+      def hash = Native.x509_name_hash(@der, 0)
+
+      def hash_old = Native.x509_name_hash(@der, 1)
     end
 
     class Certificate

@@ -571,9 +571,9 @@ int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b) {
   /* PolyPoly's order[] holds slot indexes, not keys; the other variants
      store the key itself in order[] (#2430) */
   int ppk = rt == TY_POLY_POLY_HASH;
-  buf_printf(b, " sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);"
-                " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {",
-             hnc, tf, hnc, tf, ti, ti, th, ti);
+  buf_printf(b, " sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);", hnc, tf, hnc, tf);
+  if (ppk) buf_printf(b, " _t%d->ident = _t%d->ident;", tf, th);
+  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
   if (!poly) emit_hash_compact_pair(c, recv, rt, th, tf, ti, b);
   else if (ppk)
     buf_printf(b, " sp_RbVal _k9 = _t%d->keys[_t%d->order[_t%d]];"
@@ -1257,6 +1257,8 @@ int emit_op_hash_compact(Compiler *c, const BopCtx *x, Buf *b) {
     int th = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
     buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", th); emit_hash_recv_named(c, x, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, tr, tr);
+    /* Copy comparison mode before the first insertion. */
+    buf_printf(b, " _t%d->ident = _t%d->ident;", tr, th);
     /* compact keeps the default and default proc, like dup */
     buf_printf(b, " _t%d->default_v = _t%d->default_v; _t%d->dproc = _t%d->dproc; _t%d->dproc_self = _t%d->dproc_self;", tr, th, tr, th, tr, th);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);

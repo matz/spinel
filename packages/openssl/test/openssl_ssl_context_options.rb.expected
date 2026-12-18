@@ -1,0 +1,36 @@
+[false, 4, "TLSv1.3"]
+[nil, nil, nil, nil]
+true
+true
+[0, 1, 2, 3]
+true
+false
+true
+false
+["ECDHE-ECDSA-AES256-GCM-SHA384", "TLSv1.2", 256, 256]
+OpenSSL::SSL::SSLError
+"no implicit conversion of Integer into String"
+true
+true
+true
+[30, "ca.pem", "/etc/certs", "app", 0]
+:SSLv23
+"TLSv1_2"
+:TLSv1_2_client
+:TLSv1_1_server
+"unknown SSL method `Nope'"
+"unknown SSL method `TLS'"
+"unknown SSL method `TLSv1_3'"
+"no implicit conversion of Integer into String"
+true
+false
+[["TLSv1.2", "ECDHE-ECDSA-AES128-GCM-SHA256"], "accepted"]
+"server: OpenSSL::SSL::SSLError"
+[["TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384"], "accepted"]
+"TLSv1.3"
+"TLSv1.2"
+"TLSv1.2"
+String
+Array
+String
+"accepted"

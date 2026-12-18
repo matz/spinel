@@ -996,19 +996,172 @@ static X509_STORE *sp_ssl_default_store(void) {
 static X509_STORE *sp_ssl_default_store(void) { return NULL; }
 #endif
 
+
+/* The context settings SSLSocket#connect and #accept hand over as one text,
+   a line each ("o" options, "t" session timeout and "m" session cache mode
+   in decimal; "c" cipher list, "f" and "p" ca_file and ca_path, "i" session
+   id context in hex, so a name holding a newline stays one value), so the
+   native calls keep one more argument as the settings grow. The ca_file and
+   ca_path come back in *file and *path (malloc'd), to be loaded by
+   sp_ssl_load_locations once the context's store is the one to load into. */
+static char *sp_ssl_unhex(const char *hex, size_t *outlen) {
+  size_t n = strlen(hex) / 2, k;
+  char *out = malloc(n + 1);
+  if (!out) return NULL;
+  for (k = 0; k < n; k++) {
+    unsigned int b = 0;
+    sscanf(hex + 2 * k, "%2x", &b);
+    out[k] = (char)b;
+  }
+  out[n] = 0;
+  if (outlen) *outlen = n;
+  return out;
+}
+
+static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **path) {
+  *file = NULL;
+  *path = NULL;
+  if (!tuning) return 1;
+  size_t n = sp_str_byte_len(tuning);
+  const char *p = tuning, *end = tuning + n;
+  int ok = 1;
+  while (ok && p < end) {
+    const char *e = memchr(p, '\n', (size_t)(end - p));
+    if (!e) e = end;
+    size_t len = (size_t)(e - p);
+    if (len >= 2 && p[1] == ':') {
+      char *val = malloc(len - 1);
+      if (!val) { sp_ssl_note("out of memory"); ok = 0; break; }
+      memcpy(val, p + 2, len - 2);
+      val[len - 2] = 0;
+      switch (p[0]) {
+        case 'c': {
+          char *list = sp_ssl_unhex(val, NULL);
+          if (!list || !SSL_CTX_set_cipher_list(ctx, list)) { sp_ssl_note("SSL_CTX_set_cipher_list"); ok = 0; }
+          free(list);
+          break;
+        }
+        case 'o':
+          SSL_CTX_clear_options(ctx, SSL_CTX_get_options(ctx));
+          SSL_CTX_set_options(ctx, (uint64_t)strtoull(val, NULL, 10));
+          break;
+        case 't': SSL_CTX_set_timeout(ctx, strtol(val, NULL, 10)); break;
+        case 'm': SSL_CTX_set_session_cache_mode(ctx, strtol(val, NULL, 10)); break;
+        case 'f': free(*file); *file = sp_ssl_unhex(val, NULL); break;
+        case 'p': free(*path); *path = sp_ssl_unhex(val, NULL); break;
+        case 'i': {
+          size_t m = 0;
+          char *id = sp_ssl_unhex(val, &m);
+          if (!id || m > SSL_MAX_SID_CTX_LENGTH ||
+              !SSL_CTX_set_session_id_context(ctx, (const unsigned char *)id, (unsigned int)m)) {
+            sp_ssl_note("SSL_CTX_set_session_id_context");
+            ok = 0;
+          }
+          free(id);
+          break;
+        }
+      }
+      free(val);
+    }
+    p = e + 1;
+  }
+  if (!ok) { free(*file); free(*path); *file = NULL; *path = NULL; }
+  return ok;
+}
+
+static int sp_ssl_load_locations(SSL_CTX *ctx, char *file, char *path) {
+  int ok = 1;
+  if (file || path) {
+    if (!SSL_CTX_load_verify_locations(ctx, file && *file ? file : NULL, path && *path ? path : NULL)) {
+      sp_ssl_note("SSL_CTX_load_verify_locations");
+      ok = 0;
+    }
+  }
+  free(file);
+  free(path);
+  return ok;
+}
+
+/* ciphers=: the cipher list a text names, one cipher a line as
+   "name\tversion\tbits\talg_bits" in the order OpenSSL enables them, or ""
+   with the reason in last_error when the list matches no cipher. A NULL or
+   empty text answers the default list. */
+const char *sp_ssl_cipher_list(const char *spec) {
+  sp_ssl_errbuf[0] = 0;
+  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+  if (!ctx) { sp_ssl_note("SSL_CTX_new"); return sp_str_dup_external(""); }
+  if (spec && sp_str_byte_len(spec) > 0 && !SSL_CTX_set_cipher_list(ctx, spec)) {
+    sp_ssl_note("SSL_CTX_set_cipher_list");
+    SSL_CTX_free(ctx);
+    return sp_str_dup_external("");
+  }
+  SSL *ssl = SSL_new(ctx);
+  STACK_OF(SSL_CIPHER) *list = ssl ? SSL_get_ciphers(ssl) : NULL;
+  size_t cap = 256, len = 0;
+  char *out = malloc(cap);
+  if (out) out[0] = 0;
+  for (int i = 0; out && list && i < sk_SSL_CIPHER_num(list); i++) {
+    const SSL_CIPHER *ci = sk_SSL_CIPHER_value(list, i);
+    int alg = 0, bits = SSL_CIPHER_get_bits(ci, &alg);
+    char line[200];
+    int w = snprintf(line, sizeof line, "%s\t%s\t%d\t%d\n", SSL_CIPHER_get_name(ci), SSL_CIPHER_get_version(ci), bits, alg);
+    if (len + (size_t)w + 1 > cap) { cap = (len + (size_t)w + 1) * 2; out = realloc(out, cap); if (!out) break; }
+    memcpy(out + len, line, (size_t)w + 1);
+    len += (size_t)w;
+  }
+  const char *r = sp_str_dup_external(out ? out : "");
+  free(out);
+  if (ssl) SSL_free(ssl);
+  SSL_CTX_free(ctx);
+  ERR_clear_error();
+  return r;
+}
+
+/* The values a context reads before the program sets them, and the option
+   constants, from the library it runs on: 0 the options of a new context, 1
+   the session cache mode of one, 2 SSL_OP_ALL, 3 OP_NO_COMPRESSION, 4
+   OP_NO_TICKET, 5 OP_NO_SSLv2, 6 OP_NO_SSLv3, 7 OP_NO_TLSv1, 8 OP_NO_TLSv1_1,
+   9 OP_NO_TLSv1_2, 10 OP_NO_TLSv1_3, 11 OP_CIPHER_SERVER_PREFERENCE, 12
+   OP_NO_RENEGOTIATION. */
+sp_int sp_ssl_ctx_value(sp_int what) {
+  sp_int r = 0;
+  SSL_CTX *ctx;
+  switch (what) {
+    case 0: ctx = SSL_CTX_new(TLS_method()); if (ctx) { r = (sp_int)SSL_CTX_get_options(ctx); SSL_CTX_free(ctx); } return r;
+    case 1: ctx = SSL_CTX_new(TLS_method()); if (ctx) { r = (sp_int)SSL_CTX_get_session_cache_mode(ctx); SSL_CTX_free(ctx); } return r;
+    case 2: return (sp_int)SSL_OP_ALL;
+    case 3: return (sp_int)SSL_OP_NO_COMPRESSION;
+    case 4: return (sp_int)SSL_OP_NO_TICKET;
+    case 5: return (sp_int)SSL_OP_NO_SSLv2;
+    case 6: return (sp_int)SSL_OP_NO_SSLv3;
+    case 7: return (sp_int)SSL_OP_NO_TLSv1;
+    case 8: return (sp_int)SSL_OP_NO_TLSv1_1;
+    case 9: return (sp_int)SSL_OP_NO_TLSv1_2;
+    case 10: return (sp_int)SSL_OP_NO_TLSv1_3;
+    case 11: return (sp_int)SSL_OP_CIPHER_SERVER_PREFERENCE;
+    case 12: return (sp_int)SSL_OP_NO_RENEGOTIATION;
+  }
+  return 0;
+}
+
 static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                         sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                        sp_int min, sp_int max, const char *alpn_protos) {
+                        sp_int min, sp_int max, const char *alpn_protos, const char *tuning) {
   sp_ssl_errbuf[0] = 0;
 
   SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
   if (!ctx) { sp_ssl_note("SSL_CTX_new"); return -1; }
   if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return -1; }
+  char *ca_file = NULL, *ca_path = NULL;
+  if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return -1; }
+  int own_ca = ca_file || ca_path;
   size_t alpn_len = alpn_protos ? sp_str_byte_len(alpn_protos) : 0;
   if (alpn_len > 0) {
     if (alpn_len > UINT_MAX ||
         SSL_CTX_set_alpn_protos(ctx, (const unsigned char *)alpn_protos, (unsigned int)alpn_len) != 0) {
       sp_ssl_note("SSL_CTX_set_alpn_protos");
+      free(ca_file);
+      free(ca_path);
       SSL_CTX_free(ctx);
       return -1;
     }
@@ -1025,7 +1178,7 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
   }
 
   if (verify) {
-    if (!custom_store) {
+    if (!custom_store && !own_ca) {
       /* The trust anchors are the operating system's. Nothing is bundled here,
          so a CA the OS stops trusting stops being trusted with it. */
       X509_STORE *def = sp_ssl_default_store();
@@ -1050,6 +1203,9 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
      * remains reusable. */
     SSL_CTX_set1_cert_store(ctx, custom_store);
   }
+  /* ca_file and ca_path are loaded into the store the context ends up with,
+     a custom store included, as CRuby loads them */
+  if (!sp_ssl_load_locations(ctx, ca_file, ca_path)) { SSL_CTX_free(ctx); return -1; }
   if (!sp_ssl_use_chain(ctx, chain, curve, priv)) { SSL_CTX_free(ctx); return -1; }
 
   SSL *ssl = SSL_new(ctx);
@@ -1214,8 +1370,8 @@ static void sp_ssl_io_want(sp_ssl_conn *c, int ret, const char *what) {
 
 sp_int sp_ssl_connect_nb(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                          sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                         sp_int min, sp_int max, const char *alpn_protos) {
-  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max, alpn_protos);
+                         sp_int min, sp_int max, const char *alpn_protos, const char *tuning) {
+  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max, alpn_protos, tuning);
   if (i < 0) { sp_ssl_want_state = 4; return -1; }
   sp_ssl_conn *c = &sp_ssl_tab[i];
   sp_ssl_arm_nonblock(c);
@@ -3653,7 +3809,8 @@ const char *sp_ssl_alpn_protocol(sp_int h) {
 }
 
 sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const char *priv,
-                        sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max, sp_int alpn_token) {
+                        sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max, sp_int alpn_token,
+                        const char *tuning) {
   SSL_CTX *ctx;
   SSL *ssl;
   int i;
@@ -3662,11 +3819,14 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   sp_ssl_errbuf[0] = 0;
   if (!(ctx = sp_ssl_server_ctx(chain, curve, priv))) return -1;
   if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return -1; }
+  char *ca_file = NULL, *ca_path = NULL;
+  if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return -1; }
   SSL_CTX_set_verify(ctx, (int)verify, NULL);
   if (cert_store.tag != SP_TAG_NIL) {
     sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
     if (store && store->store) SSL_CTX_set1_cert_store(ctx, store->store);
   }
+  if (!sp_ssl_load_locations(ctx, ca_file, ca_path)) { SSL_CTX_free(ctx); return -1; }
   if (alpn_token > 0) {
     SSL_CTX_set_alpn_select_cb(ctx, sp_ssl_alpn_select_cb, (void *)(intptr_t)alpn_token);
   }

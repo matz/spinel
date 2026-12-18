@@ -6710,6 +6710,17 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       return 1;
     }
     if (repr_as_ty(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
+    /* (a boxed receiver's blockless each: one that is no collection raises the NoMethodError of the method the
+       call names, `"abc".max_by`, not of each) */
+    { int ea = argv[0], er = nt_kind(nt, ea) == NK_CallNode ? nt_ref(nt, ea, "receiver") : -1;
+      int ec = 0; (void)nt_call_args(nt, ea, &ec);
+      if (er >= 0 && ec == 0 && nt_ref(nt, ea, "block") < 0 && sp_streq(nt_str(nt, ea, "name"), "each") &&
+          repr_of(c, er).kind == RK_BOXED) {
+        buf_puts(b, "sp_enum_named(sp_poly_each_enum(");
+        emit_boxed(c, er, b);
+        buf_printf(b, ", \"%s\"), SPL(\"%s\"))", lab, lab);
+        return 1;
+      } }
     buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
     buf_printf(b, ", SPL(\"%s\"))", lab);
     return 1;

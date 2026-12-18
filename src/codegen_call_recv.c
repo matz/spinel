@@ -1077,6 +1077,8 @@ static void emit_dig_keys(Compiler *c, int recv, int argc, const int *argv, Buf 
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  if (nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode)
+    return emit_boxed_key_list_call(c, x->id, x->recv, argc, argv, "sp_poly_dig_list", b);
   if (nt_argv_has_splat(c->nt, argv, argc))
     return emit_dig_splat(c, x->recv, argc, argv, b);
   emit_dig_keys(c, x->recv, argc, argv, b);

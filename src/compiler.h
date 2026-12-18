@@ -2895,6 +2895,8 @@ int        comp_class_mangled_name_exists(Compiler *c, const char *mangled); /* 
 /* The first-created class for a CORE_* slot, -1 if no class has been made
    or the slot is negative. */
 int        comp_core_class(const Compiler *c, int k);   /* CORE_* or a negative slot; -1 if none */
+/* Core slot of the class-object method this definition replaces, or -1. */
+int        comp_replaced_class_core(Compiler *c, const Scope *s, const char *name);
 int        comp_builtin_class_named(Compiler *c, const char *name);   /* by core slot, else by name */
 /* The classes whose def_node is node, lowest index first: a builder write
    makes several. -1 if none (or node < 0). */

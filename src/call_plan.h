@@ -634,6 +634,10 @@ int cplan_super_reads_self(Compiler *c, int id);
    defined?'s operand (never called)? The message, built when it is read, asks the class its name, then its inspect,
    so none of those methods of its class's ancestors and descendants may itself super into Module's with no arm. */
 int cplan_super_names_class(Compiler *c, int id);
+/* For a bare or parameter-preserving super replacing a builtin, how
+   to report the missing call with the forwarded arguments. */
+enum { FSE_NONE, FSE_MISSING, FSE_SUPER };
+int cplan_forwarded_super_error(Compiler *c, int id);
 /* Is super node id, in a class method, the call of a definition hook (`inherited`, `method_added`) that only a builtin's no-op answers? */
 int cplan_core_hook(Compiler *c, int id);
 int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name's top-level history is a program Kernel def */

@@ -3036,6 +3036,18 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
   if (p->bsuper == BSUP_NONE && uname)
     p->bsuper = (unsigned char)(s->is_cmethod ? cplan_super_class_arm(c, id, s, uname, p->bowner, &unread)
                                               : cplan_super_instance_arm(c, id, s, uname, p->bowner, &unread));
+  /* A class override can reach Module's visibility operation. When
+     lowering did not consume the forwarding word, there is no runtime
+     implementation to update the named methods. A replacement of the
+     operation on Module itself really does have a missing super. */
+  if (uname && s->is_cmethod && class_method_vis_of_name(uname) && p->bsuper == BSUP_NONE &&
+      p->bpath == BSP_NONE && !st->super_behind && !cplan_super_defined_operand(c, id) &&
+      !send_def_just_supers(c, (int)(s - c->scopes)) && comp_replaced_class_core(c, s, uname) < 0) {
+    cplan_set(p, -1, s->class_id, UC_SUPER, CP_REFUSE);
+    p->rkind = CR_FEATURE; p->rfrom = CRF_LIMIT;
+    p->msg = "super into a builtin class-method visibility operation is not supported";
+    return;
+  }
   if (unread && p->bsuper == BSUP_NONE && p->bpath == BSP_NONE) {
     char msg[300];
     snprintf(msg, sizeof msg, "`...` forwarded by `super(...)` into the builtin `%s` is not supported; "
@@ -3080,12 +3092,26 @@ static int cplan_display_super_unarmed(Compiler *c, int cls) {
 }
 
 /* See call_plan.h. */
+int cplan_forwarded_super_error(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || !s->is_cmethod_copy || !send_def_just_supers(c, (int)(s - c->scopes))) return FSE_NONE;
+  int core = comp_replaced_class_core(c, s, comp_scope_def_name(c, s));
+  if (core < 0) return FSE_NONE;
+  /* Only a forwarding-only (...) has the ordinary missing-call text.
+     With a leading parameter the call is reported as super. */
+  if (core == CORE_BASIC_OBJECT || cplan_def_forwards_only(c, s)) return FSE_MISSING;
+  return FSE_SUPER;
+}
+
+/* See call_plan.h. */
 int cplan_super_names_class(Compiler *c, int id) {
-  /* (a name Class's or Module's rows define CRuby answers, where this one has no arm; and the class's name read
-     through such a super: master's text for now) */
+  /* A row normally answers super unless the method replaced the row
+     itself. Avoid recursively building the error through name or inspect. */
   const char *row, *nm = cplan_super_unarmed_name(c, id, &row);
-  return nm && !is_method_missing_method(nm) && !cplan_row_defines(row, nm) &&
-         !cplan_display_super_unarmed(c, comp_scope_of(c, id)->class_id);
+  const Scope *s = comp_scope_of(c, id);
+  return nm && !is_method_missing_method(nm) &&
+         (!cplan_row_defines(row, nm) || cplan_forwarded_super_error(c, id) != FSE_NONE) &&
+         !cplan_display_super_unarmed(c, s->class_id);
 }
 
 /* See call_plan.h. */

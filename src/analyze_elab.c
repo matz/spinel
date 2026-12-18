@@ -14450,6 +14450,7 @@ static int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, in
 /* A forwarding definition resumes lookup at the next chain entry,
    which can be an extended module on the very same singleton. */
 typedef struct { Compiler *c; const char *name; LoadPoint point; int unsure, guard; } LrWordWalk;
+enum { LR_WORD_BUILTIN = LR_W_END + 1 };
 static int lr_word_skip(void *ud, int cls, const LrMixin *m) {
   LrWordWalk *w = ud;
   (void)cls;
@@ -14493,7 +14494,15 @@ static int lr_word_own(void *ud, int cls, int sg) {
   int unsure = 0;
   int o = lr_search_own(w->c, cls, sg, w->name, w->point, 0, 0, &v, &unsure, 0);
   if (unsure || (o != ELAB_YES && o != ELAB_NO)) return LR_W_END;
-  if (o == ELAB_NO || (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope, w->name))) return 0;
+  /* Module's own builtin precedes its includes. Prepends and an
+     actual replacement of the word have already had their turn. */
+  if (o == ELAB_NO && !v && !sg && cls >= 0 && cls == lr_core(w->c->lrec, CORE_MODULE) &&
+      class_method_vis_of_name(w->name)) return LR_WORD_BUILTIN;
+  if (o == ELAB_NO) return 0;
+  /* A replacement at the builtin's own slot cannot forward to the
+     displaced builtin. Its super starts after that table. */
+  if (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope, w->name) &&
+      comp_replaced_class_core(w->c, &w->c->scopes[v->scope], w->name) < 0) return 0;
   return LR_W_STOP;
 }
 static int lr_word_mixin(void *ud, int cls, int ref) {

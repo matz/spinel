@@ -1207,7 +1207,7 @@ int emit_op_array_sum0(Compiler *c, const BopCtx *x, Buf *b) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_FloatArray *_t%d = ", t);
     emit_nil_ck_recv(c, recv, rt, "sum", 0, b);
-    buf_printf(b, "; _t%d->len == 0 ? sp_box_int(0) : sp_box_float(sp_FloatArray_sum(_t%d, 0.0)); })", t, t);
+    buf_printf(b, "; _t%d->len == 0 ? sp_box_int(0) : sp_box_float(sp_FloatArray_sum(_t%d, SP_FLT(0.0))); })", t, t);
     return 1;
   }
   if (rt == TY_INT_ARRAY && g_promote_mode) {

@@ -1393,7 +1393,7 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "int64_t _t%d = sp_bsearch_key_mid(_t%d, _t%d);\n", kmid, klo, khi);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "double _t%d = sp_key2f(_t%d);\n", fx, kmid);
+    buf_printf(g_pre, "sp_float _t%d = sp_key2f(_t%d);\n", fx, kmid);
     if (p0) { snprintf(pv, sizeof pv, "_t%d", fx); emit_iter_param_assign(c, block, p0_orig, p0, TY_FLOAT, pv, g_pre, g_indent + 1); }
     IterStep st; emit_iter_step_open(c, block, 1, g_indent + 1, &st);
     int save = g_indent; g_indent++;
@@ -2572,9 +2572,9 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
     }
   }
   else {
-    buf_puts(b, acct == TY_FLOAT ? "0.0" : "0");
+    buf_puts(b, acct == TY_FLOAT ? "SP_FLT(0.0)" : "0");
   }
-  if (acct == TY_FLOAT) buf_printf(b, "; sp_float _t%d = 0.0", tc);
+  if (acct == TY_FLOAT) buf_printf(b, "; sp_float _t%d = SP_FLT(0.0)", tc);
   if (acct == TY_STRING) buf_printf(b, "; SP_GC_ROOT(_t%d)", tacc);
   /* the length read at each step, as CRuby's each reads it: a block that
      pushes onto the receiver is summed over what it added, one that pops
@@ -2652,7 +2652,7 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
          the sum */
       /* Compensate finite additions and preserve Infinity and NaN. */
       buf_printf(b, "sp_float_sum_step(&_t%d, &_t%d, %s)",
-                 tacc, tc, valb.p ? valb.p : "0.0");
+                 tacc, tc, valb.p ? valb.p : "SP_FLT(0.0)");
     }
     free(inner.p); free(valb.p);
   }
@@ -3738,7 +3738,7 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
      box (#4779) */
   emit_float_expr(c, recv, b); buf_printf(b, "; sp_float _t%d = ", tl); emit_float_expr(c, sv[0], b);
   buf_printf(b, "; sp_float _t%d = ", ts);
-  if (sc >= 2) { if (!emit_num_step_poly(c, sv[1], TY_FLOAT, 0, b)) emit_float_expr(c, sv[1], b); } else buf_puts(b, "1.0");
+  if (sc >= 2) { if (!emit_num_step_poly(c, sv[1], TY_FLOAT, 0, b)) emit_float_expr(c, sv[1], b); } else buf_puts(b, "SP_FLT(1.0)");
   buf_printf(b, "; if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");", ts);
   /* an infinite or huge count cannot be materialised (CRuby's blockless
      form is lazy): raise as sp_FloatArray_from_step does rather than push
@@ -3984,7 +3984,7 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
   else {
     /* CRuby: a seedless fold over an empty collection is nil */
     const char *mt = (et == TY_INT) ? "0"
-                   : (et == TY_FLOAT) ? "0.0"
+                   : (et == TY_FLOAT) ? "SP_FLT(0.0)"
                    : (et == TY_STRING) ? "NULL" : default_value_from_compiler(c, et);
     { char first[96]; typed_elem_getf(first, sizeof first, rt, k, "_t%d, 0", ta); buf_printf(b, "_t%d > 0 ? %s : %s", tn, first, mt); }
     start = 1;
@@ -4188,7 +4188,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   }
   else { buf_printf(b, "sp_%sArray_length(_t%d) > 0 ? sp_%sArray_get%s(_t%d, 0) : %s; ", k, ta, k,
                     acc_h ? typed_elem_store_sfx(rt) : "", ta,
-                    acc_ty == TY_INT ? "0" : acc_ty == TY_FLOAT ? "0.0"
+                    acc_ty == TY_INT ? "0" : acc_ty == TY_FLOAT ? "SP_FLT(0.0)"
                     : acc_ty == TY_STRING ? "NULL"
                     : acc_ty == TY_POLY ? "sp_box_nil()"
                     : (ty_is_array(acc_ty) || ty_is_object(acc_ty)) ? "NULL" : "0"); start = 1; }
@@ -5688,7 +5688,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   char first_rd[96]; fold_elem_getf(first_rd, sizeof first_rd, ono, hold, rt, k, trv, "0");
   buf_printf(g_pre, "%s _t%d = _t%d > 0 ? %s : %s;", ecs, tacc, tn, first_rd,
-             ono ? oint_nil(et) : et == TY_INT ? "0" : et == TY_FLOAT ? "0.0" :
+             ono ? oint_nil(et) : et == TY_INT ? "0" : et == TY_FLOAT ? "SP_FLT(0.0)" :
              et == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, et));
   /* The comparator can remove either operand before allocating.
      Root both in the enclosing frame, once for the whole walk. */
@@ -9642,7 +9642,7 @@ void emit_array_elem_at(TyKind at, int tmp, int elem_idx, Buf *b) {
   else if (at == TY_STR_ARRAY)
     buf_printf(b, "(_t%d && %d < _t%d->len ? _t%d->data[%d] : NULL)", tmp, elem_idx, tmp, tmp, elem_idx);
   else if (at == TY_FLOAT_ARRAY)
-    buf_printf(b, "(_t%d && %d < _t%d->len ? _t%d->data[%d] : 0.0)", tmp, elem_idx, tmp, tmp, elem_idx);
+    buf_printf(b, "(_t%d && %d < _t%d->len ? _t%d->data[%d] : SP_FLT(0.0))", tmp, elem_idx, tmp, tmp, elem_idx);
   else
     buf_printf(b, "(_t%d && %d < _t%d->len ? _t%d->data[%d] : sp_box_nil())", tmp, elem_idx, tmp, tmp, elem_idx);
 }

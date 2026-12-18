@@ -3058,7 +3058,7 @@ void emit_float_pair_in_order(Compiler *c, const char *r, int r_oint, const char
   else {
     Repr ar = repr_of(c, arg);
     buf_printf(b, "sp_float _t%d = ", tn);
-    if (ar.as_ty == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, arg, b); buf_puts(b, ")"); }
+    if (ar.as_ty == TY_INT) { buf_puts(b, "(sp_float)("); emit_expr(c, arg, b); buf_puts(b, ")"); }
     else if (ar.big) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, arg, b); buf_puts(b, ")"); }
     else emit_float_operand_in(c, arg, lcls ? lcls : "Float", b);
   }
@@ -3075,7 +3075,7 @@ static int emit_float_op_nil_in_order(Compiler *c, int recv, int arg, TyKind rt,
   if (!r_oint && !(repr_as_ty(c, arg) == TY_FLOAT && cmp_operand_may_be_nil(c, arg))) return 0;
   Buf rb; memset(&rb, 0, sizeof rb);
   if (r_oint) emit_oint_expr(c, recv, TY_FLOAT, &rb);
-  else if (rt == TY_INT) { buf_puts(&rb, "(double)("); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
+  else if (rt == TY_INT) { buf_puts(&rb, "(sp_float)("); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
   else if (rt == TY_BIGINT) { buf_puts(&rb, "sp_bigint_to_double("); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
   else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, what, &rb);
   int tx = ++g_tmp, tn = ++g_tmp;
@@ -3087,7 +3087,7 @@ static int emit_float_op_nil_in_order(Compiler *c, int recv, int arg, TyKind rt,
 }
 /* A float-result operand as the arithmetic arm reads it (emit_scalar_operand). */
 static void emit_float_operand_expr(Compiler *c, int node, Buf *b) {
-  emit_scalar_operand(c, node, "0.0", b);
+  emit_scalar_operand(c, node, "SP_FLT(0.0)", b);
 }
 /* An FFI integer (dbl 0) or double (dbl 1) argument of kind `at`, cast to
    the C type of `spec`. nil is no number there: a boxed nil, an Integer or
@@ -5948,7 +5948,7 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
 static void emit_float_rationalize_epsilon(Compiler *c, int node, Buf *b) {
   TyKind et = repr_as_ty(c, node);
   if (rationalize_eps_is_number(et)) emit_rationalize_eps_float(c, node, et, b);
-  else { buf_puts(b, "({ "); emit_rationalize_eps_raise(c, node, b); buf_puts(b, " 0.0; })"); }
+  else { buf_puts(b, "({ "); emit_rationalize_eps_raise(c, node, b); buf_puts(b, " SP_FLT(0.0); })"); }
 }
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b) {
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (void)(");
@@ -6990,7 +6990,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       else { buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       /* Rational#fdiv divides by 0.0 for a zero of either sign, so the
          quotient's sign is the receiver's: -0.0 + 0.0 is 0.0 */
-      if (lft_rat && sp_streq(name, "fdiv")) buf_puts(b, " + 0.0");
+      if (lft_rat && sp_streq(name, "fdiv")) buf_puts(b, " + SP_FLT(0.0)");
       buf_puts(b, "))");
       return 1;
     }
@@ -7147,7 +7147,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "sp_Rational _t%d; if (_t%d.nil) { %s(void)(%s); _t%d = sp_rational_new(0, 1); }"
                       " else { %s_t%d = sp_float_rationalize(_t%d.v, %s); } _t%d; })",
                    tr, t, np.p ? np.p : "", nv.p ? nv.p : "0", tr,
-                   fp.p ? fp.p : "", tr, t, fv.p ? fv.p : "0.0", tr);
+                   fp.p ? fp.p : "", tr, t, fv.p ? fv.p : "SP_FLT(0.0)", tr);
         free(np.p); free(nv.p); free(fp.p); free(fv.p);
       }
       else
@@ -7187,8 +7187,8 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     if (crt == TY_FLOAT && argc == 1 && repr_as_ty(c, argv[0]) == TY_RATIONAL &&
         (is_modulo_alias(name))) {
       int tx = ++g_tmp, ty2 = ++g_tmp;
-      buf_printf(b, "({ double _t%d = ", tx); emit_expr(c, recv, b);
-      buf_printf(b, "; double _t%d = sp_rational_to_f(", ty2); emit_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_float _t%d = ", tx); emit_expr(c, recv, b);
+      buf_printf(b, "; sp_float _t%d = sp_rational_to_f(", ty2); emit_expr(c, argv[0], b);
       buf_printf(b, "); sp_fmod(_t%d, _t%d); })", tx, ty2);
       return 1;
     }
@@ -15237,7 +15237,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       else if (rt == TY_BIGINT) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, "the receiver of a Float `**`", b);
       buf_puts(b, ", ");
-      if (at0 == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      if (at0 == TY_INT) { buf_puts(b, "(sp_float)("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else if (a0r.big) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else emit_float_operand_in(c, argv[0], rt == TY_FLOAT ? "Float" : "Integer", b);
       buf_puts(b, ")");
@@ -15251,7 +15251,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       const char *fmodfn = at0 == TY_INT ? "sp_fmod_intdiv" : "sp_fmod";
       if (emit_float_op_nil_in_order(c, recv, argv[0], rt, "%", fmodfn, "the receiver of a Float `%`", b)) return 1;
       buf_printf(b, "%s(", fmodfn);
-      if (rt == TY_INT) { buf_puts(b, "(double)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+      if (rt == TY_INT) { buf_puts(b, "(sp_float)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else if (rt == TY_BIGINT) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, recv, b); buf_puts(b, ")"); }
       else emit_coerce(c, recv, TY_FLOAT, CO_HOLD, "the receiver of a Float `%`", b);
       buf_puts(b, ", ");
@@ -15311,15 +15311,15 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, "%s(", lft9 == TY_INT ? "sp_oint_val" : "sp_ofloat_val");
           emit_oint_expr(c, recv, lft9, b); buf_printf(b, ", \"%s\")", name);
         }
-        else emit_scalar_operand(c, recv, "0.0", b);
+        else emit_scalar_operand(c, recv, "SP_FLT(0.0)", b);
         buf_printf(b, "; %s", ap.p ? ap.p : ""); emit_ctype(c, rgt9, b);
         buf_printf(b, " %s = %s", rv, av.p ? av.p : "0");
         free(ap.p); free(av.p);
         buf_puts(b, "; ");
         buf_printf(b, "%s%s%s %s %s%s%s; })",
-                   lft9 == TY_INT ? "(double)" : lft9 == TY_BIGINT ? "sp_bigint_to_double(" : "", lv,
+                   lft9 == TY_INT ? "(sp_float)" : lft9 == TY_BIGINT ? "sp_bigint_to_double(" : "", lv,
                    lft9 == TY_BIGINT ? ")" : "", name,
-                   rgt9 == TY_INT ? "(double)" : rgt9 == TY_BIGINT ? "sp_bigint_to_double(" : "", rv,
+                   rgt9 == TY_INT ? "(sp_float)" : rgt9 == TY_BIGINT ? "sp_bigint_to_double(" : "", rv,
                    rgt9 == TY_BIGINT ? ")" : "");
         return 1;
       }
@@ -15337,21 +15337,21 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
          receiver with NoMethodError, the operand with the comparison's
          ArgumentError (sp_ofloat_cmp_opnd) */
       buf_puts(b, "(");
-      if (lft9 == TY_INT) buf_puts(b, "(double)(");
+      if (lft9 == TY_INT) buf_puts(b, "(sp_float)(");
       else if (lft9 == TY_BIGINT) buf_puts(b, "sp_bigint_to_double(");
       if (lnf.p) buf_puts(b, lnf.p);
       else if (lfn) { buf_puts(b, "sp_ofloat_val("); emit_oint_expr(c, recv, TY_FLOAT, b); buf_printf(b, ", \"%s\")", name); }
-      else emit_scalar_operand(c, recv, "0.0", b);
+      else emit_scalar_operand(c, recv, "SP_FLT(0.0)", b);
       if (lft9 == TY_INT || lft9 == TY_BIGINT) buf_puts(b, ")");
       buf_printf(b, " %s ", name);
-      if (rgt9 == TY_INT) buf_puts(b, "(double)(");
+      if (rgt9 == TY_INT) buf_puts(b, "(sp_float)(");
       else if (rgt9 == TY_BIGINT) buf_puts(b, "sp_bigint_to_double(");
       if (rnf.p) buf_puts(b, rnf.p);
       /* a nil right operand: a comparison's ArgumentError, an arithmetic's TypeError */
       else if (rfn && is_arith_op(name) && lft9 == TY_INT) { buf_puts(b, "sp_ofloat_opnd_in("); emit_oint_expr(c, argv[0], TY_FLOAT, b); buf_puts(b, ", \"Integer\")"); }
       else if (rfn && is_arith_op(name)) { buf_puts(b, "sp_ofloat_opnd("); emit_oint_expr(c, argv[0], TY_FLOAT, b); buf_puts(b, ")"); }
       else if (rfn) { buf_puts(b, "sp_ofloat_cmp_opnd("); emit_oint_expr(c, argv[0], TY_FLOAT, b); buf_printf(b, ", \"%s\", \"Float\")", name); }
-      else emit_scalar_operand(c, argv[0], "0.0", b);
+      else emit_scalar_operand(c, argv[0], "SP_FLT(0.0)", b);
       if (rgt9 == TY_INT || rgt9 == TY_BIGINT) buf_puts(b, ")");
       buf_puts(b, ")");
       free(lnf.p); free(rnf.p);
@@ -15388,7 +15388,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       }
       else if (at == TY_FLOAT) {
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
-        buf_printf(b, "; double _t%d = ", tu); emit_expr(c, argv[0], b);
+        buf_printf(b, "; sp_float _t%d = ", tu); emit_expr(c, argv[0], b);
         if (sp_streq(name, "+"))
           buf_printf(b, "; sp_time_add_f(_t%d, _t%d); })", tt, tu);
         else
@@ -24162,8 +24162,8 @@ void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Bu
   }
   if (t == TY_INT || t == TY_FLOAT || t == TY_BIGINT || t == TY_POLY || t == TY_UNKNOWN) {
     int td = ++g_tmp;
-    buf_printf(b, "{ double _t%d = ", td); emit_float_expr(c, node, b);
-    buf_printf(b, "; %s = (int64_t)_t%d; %s = (int32_t)((_t%d - (double)(int64_t)_t%d) * 1e9); } ",
+    buf_printf(b, "{ sp_float _t%d = ", td); emit_float_expr(c, node, b);
+    buf_printf(b, "; %s = (int64_t)_t%d; %s = (int32_t)((_t%d - (sp_float)(int64_t)_t%d) * 1e9); } ",
                sv, td, nv, td, td);
     return;
   }

@@ -1612,8 +1612,8 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
 int an_prog_meta_by_value(void);
-/* 1 or -1 when `id` is that Integer literal, parenthesized or not; 0 otherwise */
-int an_unit_int_literal(const NodeTable *nt, int id);
+/* A single word-sized Integer literal, including nested parentheses. */
+int an_pow_literal(const NodeTable *nt, int id, long long *value);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise
    (analyze_infer.c) */
 int an_queue_timeout_arg(const NodeTable *nt, int id);

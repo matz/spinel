@@ -2854,19 +2854,8 @@ int an_queue_timeout_arg(const NodeTable *nt, int id) {
   return nt_ref(nt, el[0], "value");
 }
 
-/* 1 or -1 when `id` is that Integer literal, parenthesized or not (`(-1)`);
-   0 otherwise. A power of either with a negative exponent is an Integer in
-   CRuby, not the Rational any other base gives. */
-int an_unit_int_literal(const NodeTable *nt, int id) {
-  while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode) {
-    int body = nt_ref(nt, id, "body"), n = 0;
-    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    if (!st || n != 1) return 0;
-    id = st[0];
-  }
-  long long v;
-  if (!infer_const_int_node(nt, id, &v) || (v != 1 && v != -1)) return 0;
-  return (int)v;
+int an_pow_literal(const NodeTable *nt, int id, long long *value) {
+  return id >= 0 && infer_const_int_node(nt, nt_paren_single(nt, id), value);
 }
 
 /* Whether v is outside the target's Integer word (sp_int: 32 bits on
@@ -2902,9 +2891,16 @@ static int infer_int_pow_overflows(long long base, long long exp) {
 TyKind infer_int_pow_type(Compiler *c, int id, int recv, int exp) {
   const NodeTable *nt = c->nt;
   long long base, e;
-  int cbase = recv >= 0 && infer_const_int_node(nt, recv, &base);
-  int cexp = infer_const_int_node(nt, exp, &e);
-  if (cexp && e < 0) return recv >= 0 && an_unit_int_literal(nt, recv) ? TY_INT : cbase ? TY_RATIONAL : TY_POLY;
+  int cbase = an_pow_literal(nt, recv, &base);
+  int cexp = an_pow_literal(nt, exp, &e);
+  if (cexp && e < 0) {
+    if (!cbase) return TY_POLY;
+    if (base == 1 || base == -1) return TY_INT;
+    /* A Rational's denominator must fit as a positive word. */
+    if (base == LLONG_MIN || e == LLONG_MIN ||
+        infer_int_pow_overflows(base < 0 ? -base : base, -e)) return TY_POLY;
+    return TY_RATIONAL;
+  }
   if (cbase && cexp) return infer_int_pow_overflows(base, e) ? TY_BIGINT : TY_UNKNOWN;
   if (g_promote_mode) return TY_POLY;
   return !cexp && comp_pow_signed(c, id) ? TY_POLY : TY_UNKNOWN;
@@ -12311,14 +12307,17 @@ static int infer_kernel_sleep(const NodeTable *nt, const char *name, int recv, i
 static TyKind infer_binary_result(Compiler *c, int id, const char *name,
                                   int recv, TyKind rt, int arg, TyKind at) {
   const NodeTable *nt = c->nt;
-  if (is_pow_op(name)) {
-    if (rt == TY_INT && at == TY_INT) return infer_int_pow_type(c, id, recv, arg);
-    if (rt == TY_BIGINT && at == TY_INT) {
-      /* A negative exponent can give a Rational too large for the word. */
+  if (rt == TY_BIGINT && (is_pow_op(name) || is_pow_name(name))) {
+    /* Both spellings take the same boxed path for reciprocal powers. */
+    if (at == TY_INT) {
       long long e;
-      if (infer_const_int_node(nt, arg, &e) ? e < 0 : (g_promote_mode || comp_pow_signed(c, id)))
+      if (an_pow_literal(nt, arg, &e) ? e < 0 : (g_promote_mode || comp_pow_signed(c, id)))
         return TY_POLY;
     }
+    if (g_promote_mode && at == TY_POLY) return TY_POLY;
+  }
+  if (is_pow_op(name)) {
+    if (rt == TY_INT && at == TY_INT) return infer_int_pow_type(c, id, recv, arg);
     if (rt == TY_INT && at == TY_COMPLEX) return TY_COMPLEX;
     /* The denominator and the base's sign decide Rational, Float or Complex. */
     if (rt == TY_INT && at == TY_RATIONAL) return TY_POLY;

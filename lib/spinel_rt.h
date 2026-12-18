@@ -5546,6 +5546,13 @@ sp_PolyArray *sp_poly_rect(sp_RbVal v, const char *m);
    UB for INT_MIN; promote mode boxes it as a bigint, wrap mode keeps the
    documented wrapping C arithmetic. fabs covers -0.0 -> 0.0 too. */
 static sp_RbVal sp_poly_abs(sp_RbVal v) { if (v.tag == SP_TAG_INT) { if (v.v.i >= 0) return v; return SP_POLY_INT_OP(sub, (sp_int)0, v.v.i); } if (v.tag == SP_TAG_FLT) return sp_box_float(fabs(v.v.f)); if (v.tag == SP_TAG_BIGINT) { sp_Bigint *b = (sp_Bigint *)v.v.p; return sp_bigint_sign(b) < 0 ? sp_box_bigint(sp_bigint_sub(sp_bigint_new_int(0), b)) : v; } if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) return sp_complex_abs_v(*(sp_Complex *)v.v.p); if (sp_poly_is_rational(v)) return sp_box_rational(sp_rational_abs(sp_poly_as_rational(v))); if (sp_poly_is_brat(v) && v.v.p) { sp_BigRational *_br = (sp_BigRational *)v.v.p; return sp_bigint_sign(_br->num) < 0 ? sp_box_brat(sp_bigint_sub(sp_bigint_new_int(0), _br->num), _br->den) : v; } sp_raise_poly_nomethod0("abs", v); }
+/* Rational#rationalize(eps) with a boxed eps: exact unless a Float or a
+   Complex (whose abs is a Float), as sp_rational_rationalize tells apart. */
+static inline sp_Rational sp_rational_rationalize_v(sp_Rational r, sp_RbVal eps) {
+  int cplx = eps.tag == SP_TAG_OBJ && eps.cls_id == SP_BUILTIN_COMPLEX;
+  sp_RbVal e = sp_poly_abs(eps);
+  return sp_rational_rationalize(r, sp_poly_to_f_with_rational(e), !cplx && e.tag != SP_TAG_FLT);
+}
 /* Numeric#polar on a poly value: [abs, arg], as the typed arms answer it. */
 static sp_PolyArray *sp_poly_polar(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) && !sp_poly_numeric_p(v) && !sp_poly_is_rat_kind(v))
@@ -10604,7 +10611,6 @@ static sp_RbVal sp_poly_with_m(sp_RbVal v, sp_RbVal ov) {
 sp_RbVal sp_poly_to_r_m_ops(sp_RbVal v, int ov);
 static inline sp_RbVal sp_poly_to_r_m(sp_RbVal v) { return sp_poly_to_r_m_ops(v, SP_OV_MODE); }
 sp_RbVal sp_poly_rationalize_m_ops(sp_RbVal v, int argc, sp_RbVal eps, const sp_PolyModeOps *ops);
-sp_Rational sp_rational_rationalize_v(sp_Rational r, sp_RbVal eps);  /* Rational#rationalize(boxed eps) */
 static inline sp_RbVal sp_poly_rationalize_m(sp_RbVal v, int argc, sp_RbVal eps) { return sp_poly_rationalize_m_ops(v, argc, eps, sp_poly_mode_ops()); }
 sp_RbVal sp_poly_to_c_m(sp_RbVal v);
 /* Array-reduction methods on a boxed array value -- an element of a poly array,

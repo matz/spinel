@@ -23362,14 +23362,6 @@ static sp_Rational sp_complex_rationalize_m(sp_Complex c, int has_eps, sp_RbVal 
   return has_eps ? sp_float_rationalize(sp_complex_re_f(c), sp_poly_to_f_with_rational(ops->abs(eps))) : sp_float_rationalize0(sp_complex_re_f(c));
 }
 
-/* A boxed eps is exact unless it is a Float or a Complex (whose abs is a
-   Float), as sp_rational_rationalize tells the two apart. */
-sp_Rational sp_rational_rationalize_v(sp_Rational r, sp_RbVal eps) {
-  int cplx = eps.tag == SP_TAG_OBJ && eps.cls_id == SP_BUILTIN_COMPLEX;
-  sp_RbVal e = sp_poly_abs(eps);
-  return sp_rational_rationalize(r, sp_poly_to_f_with_rational(e), !cplx && e.tag != SP_TAG_FLT);
-}
-
 sp_RbVal sp_poly_rationalize_m_ops(sp_RbVal v, int argc, sp_RbVal eps, const sp_PolyModeOps *ops) {
   if (v.tag == SP_TAG_NIL) return sp_box_rational(sp_rational_new(0, 1));
   if (v.tag == SP_TAG_INT) return sp_box_rational(sp_rational_new(v.v.i, 1));
@@ -23385,7 +23377,9 @@ sp_RbVal sp_poly_rationalize_m_ops(sp_RbVal v, int argc, sp_RbVal eps, const sp_
     return sp_box_rational(argc ? sp_float_rationalize(v.v.f, sp_poly_to_f(eps)) : sp_float_rationalize0(v.v.f));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p) {
     if (!argc) return v;
-    return sp_box_rational(sp_rational_rationalize_v(*(sp_Rational *)v.v.p, eps));
+    /* a Complex eps is already its Float abs; any other is exact unless a Float */
+    sp_RbVal e = ops->abs(eps);
+    return sp_box_rational(sp_rational_rationalize(*(sp_Rational *)v.v.p, sp_poly_to_f_with_rational(e), e.tag != SP_TAG_FLT));
   }
   if (sp_poly_is_brat(v) && v.v.p) {
     if (!argc) return v;

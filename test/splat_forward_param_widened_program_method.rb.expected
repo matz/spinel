@@ -1,0 +1,7 @@
+[1, 2]
+[:own_last, [1, 2]]
+[:own_last, [1, 2, 3]]
+5
+[3, 1]
+[:mm, :first, [2]]
+"wrong number of arguments (given 2, expected 0..1)"

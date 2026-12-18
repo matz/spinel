@@ -1,0 +1,29 @@
+[:hit, :miss]
+:miss
+:arr
+:hash
+:alt
+[true, false]
+[:n, :no]
+[:b, :no]
+:iv
+NoMatchingPatternError
+[:m, :k]
+[:m, :-]
+[:-, :-]
+:m
+:m
+:-
+loud 2
+NoMatchingPatternError
+loud 2
+NoMatchingPatternError
+"2: 3 === 2 does not return true"
+["2: #<Ctr> === 2 does not return true", 1]
+["[2]: #<Ctr> === 2 does not return true", 2]
+["{a: 2}: #<Ctr> === 2 does not return true", 3]
+["2: #<Ctr> === 2 does not return true", 4]
+["[1, 2]: #<Ctr> === 2 does not return true", 6]
+["5: #<EqOnly> === 5 does not return true", 6]
+["[5]: #<EqOnly> === 5 does not return true", 6]
+["2: #<EqOnly> === 2 does not return true", 7]

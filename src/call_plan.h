@@ -474,7 +474,8 @@ int call_node_names(Compiler *c, int id, const char *out[2]);
 /* The calls node id makes CRuby make that the plan binds by version: an
    implied call whose lowering asks the plan which method it runs
    (cplan_implied_target), as its row of tools/implied_calls.yml says
-   (NtImplied.planned), with the operand that receives it. Into buf[0..cap)
+   (NtImplied.planned), with the operand that receives it; none for a call
+   that runs no builtin (ic_node_runs_builtin). Into buf[0..cap)
    when they fit, else an array it allocates, which the caller frees; their
    count in *count. The collectors that read call_node_names
    for a call's own names read these too: the entries' survey and
@@ -853,6 +854,10 @@ int cplan_cv_ctor_builds(Compiler *c, int id, int k);
 int cplan_as_new(Compiler *c, int id, int k);
 /* Does call `id`, which has no receiver, take the BOP_KERNEL row of its name: an internal row for a call the compiler made, any other where no method of the program's own (a top-level function or the enclosing class's) answers the name? */
 int cplan_kernel_row(Compiler *c, int id, const char *name);
+/* 1 when call id, on a boxed receiver, has the class value's arm of a
+   reflection that answers an Array (ancestors, included_modules,
+   subclasses: poly_class_reflect_arm) */
+int cplan_poly_reflect_array_arm(Compiler *c, int id);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
    instance_methods, ...) in place of the builtin? Not when that method's
@@ -1098,6 +1103,13 @@ int cplan_targets_has(Compiler *c, int id, int mi);
 /* A flag of cplan_implied_target's side alone (call_target does not read it): see there */
 enum { CIT_TABLE = 16384 };
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml);
+/* The method an implied `===` on an object of class cls runs (op the operand of the row at site: a `when` value, a
+   pin, a pattern's value): the plan's `===`, else Kernel#===, which is rb_equal, so the class's `==` (*via_eq 1:
+   rb_equal matches the same object before it calls `==`). -1 for none; *ml's why MLW_RECORD where the record proves
+   the method undefined at the site: an undefined `===` raises, an undefined `==` (*via_eq 1) raises for any but
+   the same object. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml and
+   via_eq may be NULL */
+int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml, int *via_eq);
 /* The scope the display of operand node site (the part, argument or
    receiver a call or interpolation displays, ic_operand_host; -1 for a
    dispatcher or a survey of the program's classes) runs for an instance of
@@ -1139,8 +1151,9 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
    or the entry over the versions (cplan_implied_target's ML_METHOD,
    ML_ENTRY). Into out[0..cap), with that method into mis[0..cap); the
    count. The lowering calls it in an arm of the class ahead of the
-   dispatcher, so a site's own arms are bounded by the classes whose
-   answer there is not the program's one. */
+   dispatcher. Array patterns also get arms for no-block clones and
+   answers requiring validation. Hash patterns get every user method
+   since the keys and the return check belong to the pattern. */
 int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap);
 /* The classes an object held as class cls at operand node site may be: cls
    first, then the classes below it, less those no reached code names
@@ -1342,7 +1355,14 @@ int cplan_masgn_takes_apart(Compiler *c, int mw, int value, TyKind t);
    scope the plan answers called directly behind the String kind's test
    (a box of a String carries no class id of the program's) */
 typedef enum { CTA_TABLE, CTA_ENTRY, CTA_VERSION, CTA_KIND } CtaHow;
-typedef struct CplanToAry { int mi; CtaHow how; } CplanToAry;
+/* live: mi is a conditional def's dispatch, and the arm runs it only
+   where the run time's test finds a version defined (emit_implied_entry_test);
+   elsewhere the value stays itself, as CRuby's has no to_ary to call */
+typedef struct CplanToAry { int mi; CtaHow how; int live; } CplanToAry;
+/* 1 when instance method mi is a conditional def's dispatch whose else arm
+   raises NoMethodError and whose run-time test of a defined version the
+   emitter can make (emit_implied_entry_test) */
+int cplan_conditional_live(Compiler *c, int mi);
 /* The classes whose to_ary that call reaches on a boxed operand, where
    the record proves it: into out[0..cap), with the method each runs
    there and how into ans[0..cap) (may be NULL); the count */
@@ -1771,8 +1791,10 @@ const char *cplan_remove_method_why(void);
 /* CPX_TARGET reads only the direct chain target under its name view, respecting builtin-only aliases.
    CPX_BOUND, with a self_ci < 0: the node's own plan (cplan_user_fresh's), asked only for the method it
    binds: its target, owner and way are the full plan's, its dispatch form is no answer (a switch over
-   the descendants, whose form walks every one, is left CP_SWITCH, a chain call CP_DIRECT). */
-enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8, CPX_BOUND = 16 };
+   the descendants, whose form walks every one, is left CP_SWITCH, a chain call CP_DIRECT).
+   CPX_OWN, with CPX_TARGET: under the call's own name, not an emission view's (a `!=` the emitter lowers
+   through `==` reads `!=`): the method the call as written runs. */
+enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8, CPX_BOUND = 16, CPX_OWN = 32 };
 CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags);
 /* Is the node codegen is at read as itself: no view, no instance_exec scope
    move or class, no inline splice? Only there may a memo per node answer
@@ -2953,6 +2975,12 @@ int cplan_bare_settled(Compiler *c, int id, int self);
 /* Does any call of the program find no method where it runs
    (cplan_missing)? Asked once, then remembered. */
 int cplan_program_missing(Compiler *c);
+/* The class mixes in Enumerable, and neither it nor a reachable
+   subclass supplies the requested method, each or method_missing. */
+int cplan_enum_missing_each(Compiler *c, int id, int ci);
+int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
+/* Is the Enumerable name itself undefined when this call runs? */
+int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
 /* Is name one of Enumerable's methods and instance class cls an includer of
    Enumerable, or one of Comparable's and cls an includer of Comparable,
    whatever cls defines? The module's methods are in its ancestry then, for

@@ -1,0 +1,10 @@
+[:hit, :miss, :hit, :hit, :hit, :hit, :hit, :hit, :hit]
+[:hit, :miss, :hit, :hit, :hit, :miss, :miss, :miss, :miss]
+[:a, :b]
+[:b, :a]
+[:a, :b]
+:hit
+:miss
+:miss
+[:h, :m]
+[:h, :m]

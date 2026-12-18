@@ -220,8 +220,11 @@ typedef struct {
    name does not see; the loop read hc_index_in_range proves in range asks
    it (repr elem_nil_reach) before it reads the element untested. NIE_STORED:
    such a nil can be stored THROUGH this name, so the names it was assigned
-   or bound from reach it too (mark_elem_slot). */
-enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4 };
+   or bound from reach it too (mark_elem_slot). NIE_GAP: the nil stored
+   through this name is shown (a nil-able value, a write past the end
+   index_write_gaps shows), so those names are typed for it too
+   (nie_alias_bits). */
+enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4, NIE_GAP = 8 };
 /* The literal indices of a rest's elements whose stores are kept apart
    (LocalVar.rest_elem_at): the first REST_ELEM_HEAD and the last
    REST_ELEM_TAIL. ELEM_ANY: an index not known, or past them. */
@@ -2070,10 +2073,11 @@ typedef struct {
      first scope of its name (mih_first) */
   struct {
     int *head, *first, cap;
-    /* ...and its counts: the AST nodes of each scope (nodes) and the call
-       sites naming each first scope's method (calls), for the node table
-       nt held ntcount nodes of and nscopes scopes */
-    int *nodes, *calls, nscopes, ntcount;
+    /* ...and its counts: the AST nodes of each scope (nodes), the call
+       sites naming each first scope's method (calls), and the supers and
+       calls of another name the plan binds to each scope (bound), for the
+       node table nt held ntcount nodes of and nscopes scopes */
+    int *nodes, *calls, *bound, nscopes, ntcount;
     const NodeTable *nt;
   } mih;
   /* the classes a boxed receiver can be an instance of, per call, and the
@@ -3126,6 +3130,7 @@ int        comp_cmethod_in_class(Compiler *c, int class_id, const char *name);
 int        comp_cmethod_in_chain(Compiler *c, int class_id, const char *name, int *def_class);
 int        allocate_super_reaches_class(Compiler *c, int id);   /* a super in an own allocate that reaches Class#allocate */
 int        class_any_cmethod_eqq(Compiler *c, int host, int op, int ci);
+int        eqq_takes_one(Compiler *c, int mi);
 int        class_own_cmethod_eqq(Compiler *c, int host, int op, int ci);
 int        class_eqq_answers_value(Compiler *c);
 /* The IO family: File, IO and the socket classes share the IO handle type.
@@ -3543,6 +3548,8 @@ int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_scope_def_name(Compiler *c, const Scope *s);
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
+int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
+int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
 int comp_super_is_class_new(Compiler *c, int id);
 int comp_super_class_new_boxed(Compiler *c, int id);
 int comp_new_receiver(Compiler *c, int k);

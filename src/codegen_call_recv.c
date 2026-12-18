@@ -25,7 +25,7 @@
    where the call's consumer takes the oint, raise_tail_value_c's otherwise */
 static const char *raise_tail_c(Compiler *c, int id, TyKind t) { return oint_kind(t) && repr_opt_producer(c, id) ? oint_nil(t) : raise_tail_value_c(c, t); }
 
-static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, Buf *b);
+static int emit_blk_value_in_frame(Compiler *c, int blk, TyKind vt, int want_h, Buf *b);
 /* The value of the block blk a `fetch` or `delete` runs when it finds
    nothing, as `({ bind; leading statements; setup; value; })`, in a slot of
    kind vt (nil, or vt's default, for an empty body; `boxed` boxes the
@@ -34,7 +34,7 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, 
    it builds its elements in `setup`, which lands in g_pre, ahead of the
    whole call, unless it is captured here -- there the parameter was still
    unset, so `{ |k| [k] }` held nil. A body with a `next` of its own answers
-   through the slot emit_blk_value_via_next keeps, the whole body run:
+   through the slot emit_blk_value_in_frame keeps, the whole body run:
    spliced here, that `next` would be a C `continue`, which is not a
    loop's. */
 static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, int boxed, TyKind vt, Buf *b) {
@@ -43,7 +43,7 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
   const char *empty = vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt);
   buf_puts(b, "({ ");
   if (bind) buf_puts(b, bind);
-  if (emit_blk_value_via_next(c, blk, vt, 0, b)) {
+  if (emit_blk_value_in_frame(c, blk, vt, 0, b)) {
     buf_puts(b, "; })");
     return;
   }
@@ -979,6 +979,43 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
   }
 }
 
+/* Snapshot each splat where it occurs. A later key or a fallback block
+   can mutate the source array before the last key is read. */
+static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
+  int tk = ++g_tmp;
+  emit_root_new(b, "sp_PolyArray", tk, " ");
+  for (int a = 0; a < argc; a++) {
+    /* Keep argument hoists at their evaluation point, after earlier keys. */
+    Buf pre = {0}, value = {0};
+    emit_split_pre(c, argv[a], emit_boxed, &pre, &value);
+    if (pre.p) buf_puts(b, pre.p);
+    if (nt_kind(c->nt, argv[a]) == NK_SplatNode) {
+      int ts = ++g_tmp;
+      buf_puts(b, "{ ");
+      emit_root_ptrf(b, "sp_PolyArray", ts, " ", "sp_poly_to_poly_array(%s)", value.p);
+      buf_printf(b, "for (sp_int _i = 0; _i < _t%d->len; _i++)"
+                    " sp_PolyArray_push(_t%d, _t%d->data[_i]); }", ts, tk, ts);
+    }
+    else buf_printf(b, " sp_PolyArray_push(_t%d, %s);", tk, value.p);
+    free(pre.p); free(value.p);
+  }
+  return tk;
+}
+
+int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  buf_puts(b, "({ (void)("); emit_expr(c, x->recv, b); buf_puts(b, "); ");
+  int keys = emit_splat_keys(c, argc, argv, b);
+  if (nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode) {
+    CgPre saved = cg_pre_enter(b, 0);
+    emit_block_arg_check_staged(c, x->id, b);
+    cg_pre_leave(saved);
+  }
+  buf_printf(b, "sp_env_values_at(_t%d); })", keys);
+  return 1;
+}
+
 static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
   Buf rb; int ch = hold_recv_open(c, recv, TY_POLY, b, &rb);
   if (argc == 1) {
@@ -992,23 +1029,8 @@ static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf 
     free(pre.p); free(value.p);
   }
   else {
-    int tk = ++g_tmp;
-    buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tk, "");
-    for (int a = 0; a < argc; a++) {
-      /* Keep argument hoists at their evaluation point, after earlier keys. */
-      Buf pre = {0}, value = {0}; Buf *saved_pre = g_pre;
-      g_pre = &pre; emit_boxed(c, argv[a], &value); g_pre = saved_pre;
-      if (pre.p) buf_puts(b, pre.p);
-      if (nt_kind(c->nt, argv[a]) == NK_SplatNode) {
-        int ts = ++g_tmp;
-        buf_printf(b, "{ sp_PolyArray *_t%d = sp_poly_to_poly_array(%s); SP_GC_ROOT(_t%d);"
-                      " for (sp_int _i = 0; _i < _t%d->len; _i++)"
-                      " sp_PolyArray_push(_t%d, _t%d->data[_i]); }",
-                   ts, value.p, ts, ts, tk, ts);
-      }
-      else buf_printf(b, " sp_PolyArray_push(_t%d, %s);", tk, value.p);
-      free(pre.p); free(value.p);
-    }
+    buf_puts(b, "({ ");
+    int tk = emit_splat_keys(c, argc, argv, b);
     /* sp_poly_dig_n, as the boxed arm: a step onto a scalar is a TypeError
        naming its class, as CRuby raises, not an index into it */
     int tr = ++g_tmp;
@@ -1016,6 +1038,24 @@ static int emit_dig_splat(Compiler *c, int recv, int argc, const int *argv, Buf 
   }
   free(rb.p);
   if (ch) buf_puts(b, "; })");
+  return 1;
+}
+
+/* A lookup or default block can observe side effects of the last key.
+   Hold the receiver and evaluate the whole path before taking the first step. */
+static void emit_dig_keys(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  Buf rb = {0};
+  emit_boxed(c, recv, &rb);
+  emit_rooted_key_call(c, "sp_poly_dig_n", rb.p, argv, argc, b);
+  free(rb.p);
+}
+
+int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  if (nt_argv_has_splat(c->nt, argv, argc))
+    return emit_dig_splat(c, x->recv, argc, argv, b);
+  emit_dig_keys(c, x->recv, argc, argv, b);
   return 1;
 }
 
@@ -1174,44 +1214,6 @@ static int emit_slice_okey_key(Compiler *c, int key, TyKind rt, int th, int tr, 
   /* (a String value copied as the handle the Hash holds, elem_held) */
   else buf_printf(b, "; if (sp_%sHash_has_key_okey(_t%d, _t%d)) sp_%sHash_set%s(_t%d, _t%d.v, sp_%sHash_get_okey%s(_t%d, _t%d)); }",
                   hn, th, tk, hn, typed_elem_store_sfx(rt), tr, tk, hn, typed_elem_store_sfx(rt), th, tk);
-  return 1;
-}
-
-/* values_at's answer for a key the typed hash _t<th> (kind rt) does not
-   hold, pushed onto the result _t<tr>: what Hash#[] answers for it, the
-   default (or nil), not nil alone. key_boxed is the key, boxed; only a
-   default proc reads it, so a table with typed values, which has none,
-   takes sp_box_nil() */
-static void emit_values_at_miss(Compiler *c, TyKind rt, int th, int tr, const char *key_boxed, Buf *b) {
-  char hs[32]; snprintf(hs, sizeof hs, "_t%d", th);
-  buf_printf(b, " sp_PolyArray_push(_t%d, sp_poly_hash_foreign_miss(", tr);
-  emit_boxed_text(c, rt, hs, b);
-  buf_printf(b, ", %s));", key_boxed);
-}
-
-/* One key of values_at / fetch_values in the table's own kind, as `_t<tk>`.
-   A Bignum key (hash_bigint_key), or a boxed key on an Integer-keyed table,
-   is the Integer it holds: `okg` guards the lookup by whether an sp_int
-   holds it, and `*tkb` is the temp that keeps the key boxed, for the
-   KeyError to name. A block's parameter is typed as the table's key kind,
-   so with a block a boxed key keeps the conversion that raises for a key of
-   another class, and a Bignum key is refused. 0 after a refusal. */
-static int emit_values_at_key(Compiler *c, int id, int key, TyKind kt, int is_fetch, int tk, int *tkb, char *okg, Buf *b) {
-  int blk = is_fetch && nt_ref(c->nt, id, "block") >= 0;
-  int big = hash_bigint_key(c, key, kt);
-  if (!big && (kt != TY_INT || blk || repr_of(c, key).kind != RK_BOXED)) {
-    buf_printf(b, " %s _t%d = ", c_bytes_type_name(kt), tk); emit_hash_key(c, key, kt, b); buf_puts(b, ";");
-    return 1;
-  }
-  if (blk) {
-    unsupported_feature(c, id, "Hash#fetch_values with a block and a key of another class than the hash's keys");
-    return 0;
-  }
-  int tko = ++g_tmp;
-  *tkb = ++g_tmp;
-  buf_puts(b, " "); emit_root_boxed_node(c, key, *tkb, " ", b);
-  buf_printf(b, "sp_oint _t%d = sp_poly_okey(_t%d); sp_int _t%d = _t%d.v;", tko, *tkb, tk, tko);
-  snprintf(okg, 40, "!_t%d.nil && ", tko);
   return 1;
 }
 
@@ -4333,6 +4335,20 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* A forwarded block is evaluated once, after all the keys. A nil Proc
+   leaves the original IndexError or KeyError on a miss. */
+static int emit_fetch_values_proc(Compiler *c, int blk, Buf *b) {
+  Buf pp = {0};
+  int pb = resolve_forwarded_block(c, blk);
+  const char *fwd = forwarded_real_proc(blk, pb);
+  if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
+  else buf_puts(&pp, fwd ? fwd : "NULL");
+  int tp = ++g_tmp;
+  buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tp, pp.p ? pp.p : "NULL", tp);
+  free(pp.p);
+  return tp;
+}
+
 int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc, recv = x->recv;
@@ -4350,18 +4366,7 @@ int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b) {
   int mark = hold_array_indices(c, argv, argc, b);
   const char *dest = fallback ? "Poly" : an;
   buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d); ", dest, to, dest, to);
-  if (fvarg) {
-    /* a proc handed in (`&b` holding one, or nil): called with each
-       missing index, where a nil one leaves the IndexError */
-    Buf pp; memset(&pp, 0, sizeof pp);
-    int pb = resolve_forwarded_block(c, fblk);
-    const char *fwd = forwarded_real_proc(fblk, pb);
-    if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
-    else buf_puts(&pp, fwd ? fwd : "NULL");
-    tpa = ++g_tmp;
-    buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tpa, pp.p ? pp.p : "NULL", tpa);
-    free(pp.p);
-  }
+  if (fvarg) tpa = emit_fetch_values_proc(c, fblk, b);
   Buf pe = {0};
   const char *sfx = nil_store_sfx(c, an, NIL_STORE_BOXED);
   if (!fallback) emit_elem_entry(&pe, 0, rt, an, "push", sfx);
@@ -6479,13 +6484,13 @@ static int hash_lit_empty(const NodeTable *nt, int n) {
   return en == 0;
 }
 
-/* A block body with a `next` of its own answers through a slot: the next
+/* A block with next or redo runs in a frame after parameter binding. A next
    assigns it and leaves the do{}while(0) emit_block_value_into wraps the
    body in, where a bare `continue` would skip the caller's use of the value.
-   Emits `({ T _tN = nil; ...; _tN; })` and answers 1; 0 for a body with no
-   next, which the caller reads as leading statements and a tail. */
-static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, Buf *b) {
-  if (vp_first_jump(c->nt, nt_ref(c->nt, blk, "body"), VJ_NEXT) < 0) return 0;
+   Emits `({ T _tN = nil; ...; _tN; })` and answers 1; 0 for a body without
+   either jump, which the caller reads as leading statements and a tail. */
+static int emit_blk_value_in_frame(Compiler *c, int blk, TyKind vt, int want_h, Buf *b) {
+  if (!iter_step_needs_frame(c, blk)) return 0;
   int t = ++g_tmp;
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", t);
   /* (one representation: a String value of either face is held as the handle) */
@@ -6506,7 +6511,7 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, 
 /* (`want_h`: a String value is answered as its handle, not its bytes) */
 static void emit_blk_value_as(Compiler *c, int blk, TyKind vt, int want_h, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (emit_blk_value_via_next(c, blk, vt, want_h, b)) return;
+  if (emit_blk_value_in_frame(c, blk, vt, want_h, b)) return;
   int bbody = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
   int bval = bn > 0 ? bb[bn - 1] : -1;
@@ -6665,7 +6670,7 @@ static int emit_merge_block_boxed(Compiler *c, int id, int recv, int arg, int mb
       snprintf(ns, sizeof ns, "_tv%d", tk);
       emit_merge_rest_param(c, mblk, ks, os, ns, b); }
     Buf nv; memset(&nv, 0, sizeof nv);
-    if (emit_blk_value_via_next(c, mblk, TY_POLY, 0, &nv)) {
+    if (emit_blk_value_in_frame(c, mblk, TY_POLY, 0, &nv)) {
       buf_printf(b, " sp_PolyPolyHash_set(_t%d, _tk%d, %s); }", tr, tk, nv.p);
       free(nv.p);
     }
@@ -6812,6 +6817,9 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
     }
     else if (i != bad && ty_is_object(at) && (obj_container_conv(c, argv[i], at, "to_hash", &def) != TY_UNKNOWN || merge_arg_dyn_to_hash(c, argv[i], at)))
       buf_printf(b, "_t%d = sp_kw_splat_conv(_t%d, 0); ", t0 + i, t0 + i);
+    /* (a boxed one may hold a program object, which converts through its #to_hash found at run time) */
+    else if (i != bad && !ty_is_object(at) && c->uses_kw_to_hash)
+      buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) _t%d = sp_kw_splat_conv(_t%d, 0); ", t0 + i, t0 + i, t0 + i);
     buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
                   " sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Hash\", sp_convert_src_name(_t%d))); ",
                t0 + i, t0 + i, t0 + i);
@@ -6824,8 +6832,7 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
 /* A read of an Integer-keyed typed hash whose key can be nil (a nil
    literal, a nullable Integer) or of another class (a boxed key that is not
    an Integer): no key equals it, so the read misses --
-   `[]` answers the default, key? false, fetch(k, d) its default, values_at
-   a nil element -- where the plain key spelling unwrapped it and raised.
+   `[]` answers the default, key? false, fetch(k, d) its default.
    The key is bound once; the ordinary emission of the call reads its value
    through a view binding. Answers 1 when it emitted. */
 static int g_nilkey_busy = -1;
@@ -6844,12 +6851,10 @@ static int emit_hash_nilkey_read(Compiler *c, int id, const char *name, int recv
   int is_aref = sp_streq(name, "[]") && argc == 1;
   int is_q = is_key_query(name) && argc == 1;
   int is_fetch = sp_streq(name, "fetch") && argc == 2;
-  int is_va = sp_streq(name, "values_at") && argc == 1;
-  if (!(is_aref || is_q || is_fetch || is_va)) return 0;
+  if (!(is_aref || is_q || is_fetch)) return 0;
   Repr cr = repr_of(c, id);
   TyKind ct = cr.as_ty;
   if (is_fetch && !(cr.kind == RK_BOXED || repr_as_ty(c, argv[1]) == ct)) return 0;
-  if (is_va && !(ct == TY_POLY_ARRAY || ct == TY_INT_ARRAY || ct == TY_STR_ARRAY)) return 0;
   if (g_n_argov + 2 > MAX_ARG_OVERRIDE) return 0;
   int tk = ++g_tmp, tr = ++g_tmp;
   if (kbox && kt != TY_NIL) {
@@ -6880,22 +6885,13 @@ static int emit_hash_nilkey_read(Compiler *c, int id, const char *name, int recv
     else buf_printf(b, "(_t%d ? sp_strbuf_read(_t%d->default_v) : (const char *)NULL)", tr, tr);
   }
   else if (is_q) buf_puts(b, cr.kind == RK_BOXED ? "sp_box_bool(0)" : "(sp_bool)0");
-  else if (is_fetch) {
+  else {
     /* a fetch whose hit answers an oint (a hash whose values may be nil,
        DESIGN.md D3b-ii) takes its default in that form too */
     if (cr.kind == RK_BOXED) emit_boxed(c, argv[1], b);
     else if (oint_kind(ct) && repr_opt_producer(c, id)) emit_oint_expr(c, argv[1], ct, b);
     else emit_expr(c, argv[1], b);
   }
-  /* values_at: the one key's miss is the hash's default (Hash#[]), not nil */
-  else if (ct == TY_POLY_ARRAY) {
-    char hs[32]; snprintf(hs, sizeof hs, "_t%d", tr);
-    buf_puts(b, "({ sp_PolyArray *_va = sp_PolyArray_new(); sp_PolyArray_push(_va, sp_poly_hash_foreign_miss(");
-    emit_boxed_text(c, rt, hs, b);
-    buf_puts(b, ", sp_box_nil())); _va; })");
-  }
-  else if (ct == TY_INT_ARRAY) buf_puts(b, "({ sp_IntArray *_va = sp_IntArray_new(); sp_IntArray_push_nilable(_va, sp_oint_nil()); _va; })");
-  else { buf_puts(b, "({ sp_StrArray *_va = sp_StrArray_new(); "); emit_array_entry(b, "Str", "push"); buf_puts(b, "(_va, NULL); _va; })"); }
   buf_puts(b, " : ");
   /* the hit: the ordinary emission, the key and receiver read through their binds */
   int kb = (kbox && kt != TY_NIL) ? view_bind_temp(key, tk) : view_bind(key, "_t%d.v", tk);
@@ -7219,6 +7215,63 @@ static int emit_hash_fetch_block_arg(Compiler *c, int id, int recv, int argc, co
   return 1;
 }
 
+static void emit_hash_fetch_values_miss(Compiler *c, int id, int blk, int tp, int th, int key, Buf *b) {
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) {
+    Buf bind = {0};
+    if (!emit_single_yield_binds(c, blk, key, &bind))
+      emit_fetch_blk_param(c, id, blk, TY_POLY, key, &bind);
+    emit_fallback_block_value(c, blk, bind.p, 1, TY_POLY, b);
+    free(bind.p);
+    return;
+  }
+  buf_puts(b, "({ ");
+  if (tp >= 0) buf_printf(b, "if (!_t%d) ", tp);
+  buf_printf(b, "{ sp_exc_stage_recv(_t%d); sp_raise_key_not_found(_t%d); } ", th, key);
+  if (tp >= 0)
+    buf_printf(b, "_sp_proc_poly_args[0] = _t%d; sp_int _sl[1] = { sp_poly_slot_i(_t%d) };"
+                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); ", key, key, tp);
+  else buf_puts(b, "sp_box_nil(); ");
+  buf_puts(b, "})");
+}
+
+/* Both operations answer a boxed array in key order. Stage every key
+   before probing, even when the very first miss will raise. Emit one
+   loop so a fallback block occurs only once in the generated C. */
+int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  if (!argc && an_zero_arg_builtin_shadowed(c, x->name, argc)) return 0;
+  int fetch = sp_streq(x->name, "fetch_values");
+  int blk = fetch ? nt_ref(c->nt, x->id, "block") : -1;
+  int th = ++g_tmp, keys, n = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, x->recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
+  if (nt_argv_has_splat(c->nt, argv, argc)) {
+    int ts = emit_splat_keys(c, argc, argv, b);
+    keys = ++g_tmp;
+    buf_printf(b, "sp_RbVal *_t%d = _t%d->data; sp_int _t%d = _t%d->len; ", keys, ts, n, ts);
+  }
+  else {
+    keys = emit_rooted_key_list(c, argv, argc, b);
+    buf_printf(b, "sp_int _t%d = %d; ", n, argc);
+  }
+  int tp = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? emit_fetch_values_proc(c, blk, b) : -1;
+  int tr = ++g_tmp, i = ++g_tmp, key = ++g_tmp, val = ++g_tmp;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\"); "
+                "sp_PolyArray *_t%d = sp_PolyArray_new_cap(_t%d); SP_GC_ROOT(_t%d); "
+                "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) { sp_RbVal _t%d = _t%d[_t%d]; ",
+             th, x->name, tr, n, tr, i, i, n, i, key, keys, i);
+  if (fetch) {
+    buf_printf(b, "sp_bool _found; sp_RbVal _t%d = sp_poly_hash_probe(_t%d, _t%d, &_found);"
+                  " if (!_found) _t%d = ", val, th, key, val);
+    emit_hash_fetch_values_miss(c, x->id, blk, tp, th, key, b);
+    buf_puts(b, "; ");
+  }
+  else buf_printf(b, "sp_RbVal _t%d = sp_poly_index_poly(_t%d, _t%d); ", val, th, key);
+  buf_printf(b, "sp_PolyArray_push(_t%d, _t%d); } _t%d; })", tr, val, tr);
+  return 1;
+}
+
 int emit_hash_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -7260,233 +7313,6 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
           emit_filter_bang_result(name, tr, torig, twp, box, b);
           return 1;
         }
-      }
-      if (sp_streq(name, "dig") && argc >= 1) {
-        /* dig(*keys): the key list only exists at run time, so walk it there.
-           Emitting the splat as a single key read the key array through the
-           key's own type and the C did not compile. */
-        /* the receiver is held across the keys, which may allocate */
-        if (nt_argv_has_splat(nt, argv, argc))
-          return emit_dig_splat(c, recv, argc, argv, b);
-        TyKind vt = ty_hash_val(rt);
-        TyKind kt = ty_hash_key(rt);
-        /* Static key-type mismatch (string key on sym hash, a String on an
-           Integer-keyed one, etc.) -> nil: a key of another class is never
-           eql? to any key the hash holds (1.0 is not 1 either) */
-        TyKind arg0t = repr_as_ty(c, argv[0]);
-        int ksc = kt == TY_INT || kt == TY_FLOAT || kt == TY_STRING || kt == TY_SYMBOL;
-        int asc = arg0t == TY_INT || arg0t == TY_FLOAT || arg0t == TY_STRING || arg0t == TY_SYMBOL;
-        if (ksc && asc && kt != arg0t) {
-          buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
-          /* more keys: CRuby takes them all, and the answer is the walk's
-             boxed nil, whatever the hash's values are */
-          if (argc >= 2) {
-            for (int di = 1; di < argc; di++) { buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[di], b); }
-            buf_puts(b, "); sp_box_nil(); })");
-          }
-          else if (oint_kind(vt)) { buf_puts(b, "); "); oint_open(c, id, vt, b); buf_puts(b, oint_nil(vt)); oint_close(c, id, b); buf_puts(b, "; })"); }
-          else if (vt == TY_STRING) buf_puts(b, "); NULL; })");
-          else buf_puts(b, "); sp_box_nil(); })");
-          return 1;
-        }
-        const char *getter = vt == TY_INT ? "oget" : "get";
-        if (argc == 1) {
-          Buf rb; int ch = hold_recv_open(c, recv, rt, b, &rb);
-          if (vt == TY_INT) oint_open(c, id, TY_INT, b);
-          /* (a key that may be nil or another class takes the _okey op,
-             where it misses: converted, nil raised TypeError) */
-          buf_printf(b, "sp_%sHash_%s%s(%s, ", hn, getter, hash_okey_sfx(c, argv[0], kt), rb.p); free(rb.p);
-          emit_hash_key_o(c, argv[0], kt, b); buf_puts(b, ")");
-          if (vt == TY_INT) oint_close(c, id, b);
-          if (ch) buf_puts(b, "; })");
-        }
-        else {
-          /* multi-step dig: use a compound statement to guarantee
-             left-to-right key-expression evaluation order. */
-          int tr = ++g_tmp, th = ++g_tmp;
-          buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th);
-          emit_recv_rooted(c, recv, th, rt, b);
-          /* first key -> box to sp_RbVal so remaining steps are uniform */
-          buf_printf(b, "sp_RbVal _t%d = ", tr);
-          if (vt == TY_INT) {
-            int tk0 = ++g_tmp;
-            buf_printf(b, "sp_box_oint(sp_%sHash_%s(_t%d, ", hn, getter, th);
-            emit_hash_key(c, argv[0], kt, b);
-            buf_puts(b, "));"); (void)tk0;
-          }
-          else if (vt == TY_STRING) {
-            buf_printf(b, "SP_SEBOX(sp_%sHash_get_e(_t%d, ", hn, th);
-            emit_hash_key(c, argv[0], kt, b);
-            buf_puts(b, "));");
-          }
-          else {
-            /* TY_POLY: getter already returns sp_RbVal */
-            buf_printf(b, "sp_%sHash_%s(_t%d, ", hn, getter, th);
-            emit_hash_key(c, argv[0], kt, b);
-            buf_puts(b, ");");
-          }
-          /* the keys left walk at run time (sp_poly_dig_from): only the
-             first receiver is known to be a container, so every later step
-             checks what it landed on; nil ends the walk, anything that
-             cannot be dug is CRuby's TypeError (#3567), a program object
-             with its own #dig takes the keys left, and an Array step
-             converts its key as an index whatever the top hash's key type */
-          char cur[32]; snprintf(cur, sizeof cur, "_t%d", tr);
-          buf_printf(b, " _t%d = ", tr);
-          emit_rooted_key_call(c, "sp_poly_dig_from", cur, argv + 1, argc - 1, b);
-          buf_puts(b, ";");
-          buf_printf(b, " _t%d; })", tr);
-        }
-        return 1;
-      }
-      if (sp_streq(name, "fetch_values") && argc == 0 && !an_zero_arg_builtin_shadowed(c, name, argc)) {
-        /* no key: an empty array, from a Hash that is not nil */
-        int tr = ++g_tmp;
-        buf_printf(b, "({ %s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b);
-        buf_printf(b, "; if (!_t%d) sp_nil_recv(\"fetch_values\"); sp_PolyArray_new(); })", tr);
-        return 1;
-      }
-      if ((sp_streq(name, "values_at") || sp_streq(name, "fetch_values")) && argc >= 1) {
-        /* collect looked-up values into a poly array; values_at yields nil for
-           a missing key, fetch_values raises KeyError */
-        int is_fetch = sp_streq(name, "fetch_values");
-        TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
-        int th = ++g_tmp, tr = ++g_tmp;
-        /* the table is rooted across the keys, as the result already is */
-        buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_recv_rooted(c, recv, th, rt, b);
-        emit_root_new(b, "sp_PolyArray", tr, "");
-        /* a proc handed in (`&b` holding one, or nil): called with each
-           missing key, where a nil one leaves the KeyError */
-        int fvpa = -1;
-        { int fvb0 = is_fetch ? nt_ref(nt, id, "block") : -1;
-          if (fvb0 >= 0 && nt_kind(nt, fvb0) == NK_BlockArgumentNode) {
-            Buf pp; memset(&pp, 0, sizeof pp);
-            int pb = resolve_forwarded_block(c, fvb0);
-            const char *fwd = forwarded_real_proc(fvb0, pb);
-            if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
-            else buf_puts(&pp, fwd ? fwd : "NULL");
-            fvpa = ++g_tmp;
-            buf_puts(b, " "); emit_root_ptr(b, "sp_Proc", fvpa, pp.p, "");
-            free(pp.p);
-          } }
-        for (int a = 0; a < argc; a++) {
-          int tk = ++g_tmp, tkb = -1; char okg[40] = "";
-          int is_splat = nt_kind(nt, argv[a]) == NK_SplatNode;
-          int ts = 0, ti = 0;
-          if (is_splat) {
-            /* values_at(*keys): each element of the splatted array is a
-               separate key (#3277). */
-            ts = ++g_tmp; ti = ++g_tmp;
-            buf_printf(b, " { sp_PolyArray *_t%d = ", ts); emit_expr(c, argv[a], b);
-            buf_printf(b, "; for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) {", ti, ti, ts, ti);
-            buf_printf(b, " %s _t%d = ", c_bytes_type_name(kt), tk);
-            if (kt == TY_STRING) buf_printf(b, "%ssp_poly_to_s(sp_PolyArray_get(_t%d, _t%d))%s;", env_key_open(nt, argv[a]), ts, ti, env_key_close(nt, argv[a]));
-            /* a poly-keyed table takes the element boxed, as it is (#7051) */
-            else if (kt == TY_POLY) buf_printf(b, "sp_PolyArray_get(_t%d, _t%d);", ts, ti);
-            else buf_printf(b, "(%s)sp_poly_to_i(sp_PolyArray_get(_t%d, _t%d));", c_bytes_type_name(kt), ts, ti);
-          }
-          else if (hash_key_misses(c, argv[a], kt) &&
-                   !(hash_nil_key_stored(c, argv[a], kt) && !(is_fetch && nt_ref(nt, id, "block") >= 0))) {
-            /* a key of a kind the table cannot hold: values_at answers the
-               hash's miss, fetch_values raises naming the key, boxed once here */
-            int fv_blk = nt_ref(nt, id, "block");
-            if (is_fetch && fvpa >= 0) {
-              buf_printf(b, " sp_RbVal _t%d = ", tk); emit_boxed(c, argv[a], b); buf_puts(b, ";");
-              buf_printf(b, " if (_t%d) { _sp_proc_poly_args[0] = _t%d; sp_int _sl[1] = { sp_poly_slot_i(_sp_proc_poly_args[0]) };"
-                            " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl)); }"
-                            " else { sp_exc_stage_recv(", fvpa, tk, tr, fvpa);
-              { char htmp[32]; snprintf(htmp, sizeof htmp, "_t%d", th); emit_boxed_text(c, rt, htmp, b); }
-              buf_printf(b, "); sp_raise_key_not_found(_t%d); }", tk);
-              continue;
-            }
-            if (is_fetch && fv_blk >= 0) {
-              unsupported_feature(c, id, "Hash#fetch_values with a block and a key of another class than the hash's keys");
-              return 0;
-            }
-            buf_printf(b, " sp_RbVal _t%d = ", tk); emit_boxed(c, argv[a], b); buf_puts(b, ";");
-            if (is_fetch) {
-              char htmp[32]; snprintf(htmp, sizeof htmp, "_t%d", th);
-              buf_puts(b, " sp_exc_stage_recv(");
-              emit_boxed_text(c, rt, htmp, b);
-              buf_printf(b, "); sp_raise_key_not_found(_t%d);", tk);
-            }
-            else { char ks[32]; snprintf(ks, sizeof ks, "_t%d", tk); emit_values_at_miss(c, rt, th, tr, ks, b); }
-            continue;
-          }
-          /* (a boxed key is kept as it was for fetch_values' KeyError,
-             which names it, not its conversion to the table's key kind) */
-          else if (is_fetch && repr_of(c, argv[a]).kind == RK_BOXED && (kt == TY_STRING || kt == TY_SYMBOL)) {
-            tkb = ++g_tmp;
-            buf_puts(b, " "); emit_root_boxed_node(c, argv[a], tkb, " ", b);
-            buf_printf(b, "%s _t%d = ({ sp_RbVal _hk = _t%d; ", c_bytes_type_name(kt), tk, tkb);
-            if (kt == TY_STRING) buf_puts(b, "sp_rbval_string_bytes(_hk); });");
-            else buf_puts(b, "_hk.tag == SP_TAG_SYM ? (sp_sym)_hk.v.i : (sp_sym)-1; });");
-          }
-          else if (!emit_values_at_key(c, id, argv[a], kt, is_fetch, tk, &tkb, okg, b)) return 0;
-          /* A boxed-value hash answers its default on a miss, and values_at
-             wants that default; only a typed-value hash needs the has_key
-             guard, whose zero would otherwise read as a real value. */
-          int use_default = !is_fetch && vt == TY_POLY;
-          if (!use_default) buf_printf(b, " if (%ssp_%sHash_has_key(_t%d, _t%d))", okg, hn, th, tk);
-          buf_printf(b, " sp_PolyArray_push(_t%d, ", tr);
-          char getexpr[128]; snprintf(getexpr, sizeof getexpr, "sp_%sHash_get(_t%d, _t%d)", hn, th, tk);
-          if (vt == TY_POLY) buf_puts(b, getexpr);
-          else { char hs[24], ks[24]; snprintf(hs, sizeof hs, "_t%d", th); snprintf(ks, sizeof ks, "_t%d", tk); emit_hash_val_boxed(c, recv, rt, hs, ks, b); }
-          buf_puts(b, ");");
-          int fv_blk = nt_ref(nt, id, "block");
-          if (is_fetch && fv_blk >= 0 &&
-              nt_kind(nt, fv_blk) == NK_BlockNode) {
-            /* fetch_values(...) { |k| fallback }: the block supplies the
-               value for each MISSING key instead of raising */
-            const char *fp0 = block_param_name(c, fv_blk, 0);
-            int fvb = nt_ref(nt, fv_blk, "body");
-            int fvn = 0; if (fvb >= 0) nt_arr(nt, fvb, "body", &fvn);
-            buf_puts(b, " else {");
-            if (fp0) {
-              char keytmp[32]; snprintf(keytmp, sizeof keytmp, "_t%d", tk);
-              buf_printf(b, " lv_%s = ", rename_local(fp0));
-              if (kt == TY_POLY) buf_puts(b, keytmp);
-              else emit_boxed_text(c, kt, keytmp, b);
-              buf_puts(b, ";");
-            }
-            if (fvn > 0) {
-              /* the whole body, its leading statements too, inside this
-                 key's arm (they ran nowhere) */
-              Buf inner = {0}, vb = {0};
-              Buf *sv_pre = g_pre; g_pre = &inner;
-              int svlm = g_line_map; g_line_map = 0;
-              IterStep st; emit_iter_step_open(c, fv_blk, 1, 0, &st);
-              emit_iter_step_tail(c, &st, &vb);
-              g_line_map = svlm; g_pre = sv_pre;
-              if (inner.p) buf_printf(b, " %s", inner.p);
-              buf_printf(b, " sp_PolyArray_push(_t%d, %s);", tr, vb.p ? vb.p : "sp_box_nil()");
-              free(inner.p); free(vb.p);
-            }
-            buf_puts(b, " }");
-          }
-          else if (is_fetch) {
-            char keytmp[32], htmp[32];
-            snprintf(keytmp, sizeof keytmp, "_t%d", tk);
-            snprintf(htmp, sizeof htmp, "_t%d", th);
-            if (fvpa >= 0) {
-              buf_printf(b, " else if (_t%d) { _sp_proc_poly_args[0] = ", fvpa);
-              if (tkb >= 0) buf_printf(b, "_t%d", tkb);
-              else emit_boxed_text(c, kt, keytmp, b);
-              buf_printf(b, "; sp_int _sl[1] = { sp_poly_slot_i(_sp_proc_poly_args[0]) };"
-                            " sp_PolyArray_push(_t%d, sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl)); }", tr, fvpa);
-            }
-            buf_puts(b, " else { sp_exc_stage_recv(");
-            emit_boxed_text(c, rt, htmp, b);
-            buf_puts(b, "); sp_raise_key_not_found(");
-            if (tkb >= 0) buf_printf(b, "_t%d", tkb);
-            else emit_boxed_text(c, kt, keytmp, b);
-            buf_puts(b, "); }");
-          }
-          else if (!use_default) { buf_puts(b, " else"); emit_values_at_miss(c, rt, th, tr, "sp_box_nil()", b); }
-          if (is_splat) buf_puts(b, " } }");
-        }
-        buf_printf(b, " _t%d; })", tr);
-        return 1;
       }
       /* A block supersedes a positional default: CRuby warns and calls the
            block, where the default was being returned (#3566). Treating the
@@ -7745,10 +7571,8 @@ else {
           if (hash_lit_empty(nt, argv[ai])) continue;
           int to = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;
           buf_puts(b, " "); emit_root_boxed_node(c, argv[ai], to, "", b);
-          if (repr_of(c, argv[ai]).kind == RK_BOXED)
-            buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
-                          " sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Hash\", sp_convert_src_name(_t%d)));",
-                       to, to, to);
+          /* (a boxed argument converts as merge's does: a program object through its #to_hash) */
+          if (repr_of(c, argv[ai]).kind == RK_BOXED) emit_merge_arg_hash_check(c, to, b);
           if (tb >= 0) {
             int tk = ++g_tmp, tv = ++g_tmp;
             buf_printf(b, " sp_int _t%d = sp_poly_arr_len_ex(_t%d);"
@@ -7990,7 +7814,7 @@ else {
           snprintf(ns, sizeof ns, "_t%d", tv);
           emit_merge_rest_param(c, blk, ks, os, ns, b); }
         buf_printf(b, " sp_PolyPolyHash_set(_t%d, _t%d, ", tr, tk);
-        if (!emit_blk_value_via_next(c, blk, TY_POLY, 0, b)) {
+        if (!emit_blk_value_in_frame(c, blk, TY_POLY, 0, b)) {
           buf_puts(b, "({ ");
           int bbody = nt_ref(nt, blk, "body");
           int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
@@ -13025,6 +12849,19 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else emit_expr(c, argv[0], b);
       buf_printf(b, "; ");
+      /* an exception-subclass instance walks its carried cls_name chain, as
+         for a constant argument above, by the name the class value carries */
+      if (class_is_exc_subclass(c, cid)) {
+        if (sp_streq(name, "instance_of?")) {
+          buf_puts(b, "strcmp(((sp_Exception *)("); emit_expr(c, recv, b);
+          buf_printf(b, "))->cls_name, sp_class_to_s(_t%d)) == 0; })", k);
+        }
+        else {
+          buf_puts(b, "sp_exc_is_a((volatile sp_Exception *)("); emit_expr(c, recv, b);
+          buf_printf(b, "), sp_class_to_s(_t%d)); })", k);
+        }
+        return 1;
+      }
       if (sp_streq(name, "instance_of?")) {
         int rtf = cid >= 0 && cid < c->nclasses && cplan_rt_family(c, cid);
         if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_value_type && (class_has_descendants(c, cid) || rtf)) {
@@ -16641,6 +16478,11 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   view_bind_temp_read(recv, "sp_poly_unbox_s", tvb);
   view_push(c, recv, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
+  /* gsub!/sub! answer nil only where nothing matched, which the text comparison below cannot tell from a match
+     that wrote the same bytes: the runtime's matched flag says, cleared ahead of the transform (a block form's
+     loop is hoisted into the prelude) */
+  int subm = sp_streq(bang, "gsub!") || sp_streq(bang, "sub!");
+  if (subm && nil_nc) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_re_sub_matched = 0;\n"); }
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
   Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
   /* the transform read the receiver's bytes and sp_poly_str_become hands the
@@ -16666,7 +16508,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   if (nil_nc) {
     tchg = ++g_tmp;
     buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb,
-               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : "");
+               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : subm ? " || sp_re_sub_matched" : "");
   }
   /* The box's String takes the new contents in place (sp_poly_str_become
      answers the box it was given), and the box is the answer, below. The
@@ -19743,8 +19585,11 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   Buf nb; memset(&nb, 0, sizeof nb);
   buf_puts(&nb, "({ ");
   ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &nb);
-  buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, ", tmi, ta);
+  /* (the argument runs ahead of the receiver's check, as the call's operands do) */
+  int targ = ++g_tmp;
+  buf_printf(&nb, "sp_RbVal _t%d = ", targ);
   emit_boxed(c, arg, &nb);
+  buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", ta, tmi, ta, targ);
   if (sp_streq(name, "=~")) buf_printf(&nb, "); sp_box_oint(_t%d); })", tmi);
   else buf_printf(&nb, "); (sp_bool)_t%d.nil; })", tmi);
   if (sp_streq(name, "!~") && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, nb.p, b);
@@ -20623,39 +20468,10 @@ static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, con
        NoMethodError on an Array that answers it. The runtime walk dispatches on
        the receiver's own kind at each step (#3509). */
     if (!cplan_boxed_own_arm(c, name, argc)) {
-      /* the receiver is held across the arguments, which may allocate */
-      if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
+      if (nt_argv_has_splat(nt, argv, argc))
         return emit_dig_splat(c, recv, argc, argv, b);
-      int any_splat = nt_argv_has_splat(nt, argv, argc);
-      if (!any_splat) {
-        Buf rb; int ch = hold_recv_open(c, recv, TY_POLY, b, &rb);
-        emit_rooted_key_call(c, "sp_poly_dig_n", rb.p, argv, argc, b); free(rb.p);
-        if (ch) buf_puts(b, "; })");
-        c->args_in_call = recv;
-        return 1;
-      }
-      /* a splat beside other keys (`dig(*path, :k)`): the keys in order,
-         each splat's elements in its place, walked as plain keys are */
-      Buf rb; int ch = hold_recv_open(c, recv, TY_POLY, b, &rb);
-      int tk = ++g_tmp, tr = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tk, " ");
-      for (int a = 0; a < argc; a++) {
-        if (nt_kind(nt, argv[a]) == NK_SplatNode) {
-          int ts = ++g_tmp;
-          buf_printf(b, "{ sp_PolyArray *_t%d = sp_poly_to_poly_array(", ts); emit_boxed(c, argv[a], b);
-          buf_printf(b, "); SP_GC_ROOT(_t%d); for (sp_int _i = 0; _i < _t%d->len; _i++)"
-                        " sp_PolyArray_push(_t%d, _t%d->data[_i]); } ", ts, ts, tk, ts);
-        }
-        else {
-          buf_printf(b, "sp_PolyArray_push(_t%d, ", tk); emit_boxed(c, argv[a], b); buf_puts(b, "); ");
-        }
-      }
-      /* sp_poly_dig_n walks every receiver #dig walks (a Struct and a
-         program object too) and raises the call's NoMethodError for the rest */
-      buf_printf(b, "sp_RbVal _t%d = %s; sp_poly_dig_n(_t%d, _t%d->len, _t%d->data); })",
-                 tr, rb.p, tr, tk, tk);
-      free(rb.p);
-      if (ch) buf_puts(b, "; })");
+      emit_dig_keys(c, recv, argc, argv, b);
+      c->args_in_call = recv;
       return 1;
     }
     break;

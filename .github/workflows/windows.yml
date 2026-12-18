@@ -58,7 +58,7 @@ jobs:
         with:
           msystem: UCRT64
           update: false
-          install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby
+          install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl
 
       - name: Fetch libprism sources
         run: make deps
@@ -106,6 +106,26 @@ jobs:
       # that compiles only on POSIX stops this build here.
       - name: Build the bundled packages
         run: make -j$(nproc) runtime-pic
+
+      # The probe built the package (its _pic object is there), and a
+      # program that requires it links statically: libcrypto.a needs the
+      # Windows libraries it calls after it on the line, which
+      # lib/win32/overlay/packages/openssl/openssl.rb adds. The answer is
+      # NIST SP 800-38A F.5.1's first block.
+      - name: Compile and run a program that requires openssl
+        run: |
+          make -j$(nproc) packages/openssl/sp_openssl.o
+          test -f packages/openssl/sp_openssl_pic.o
+          cat > ossl.rb <<'EOF'
+          require "openssl"
+          c = OpenSSL::Cipher.new("aes-128-ctr")
+          c.encrypt
+          c.key = ["2b7e151628aed2a6abf7158809cf4f3c"].pack("H*")
+          c.iv = ["f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"].pack("H*")
+          puts (c.update(["6bc1bee22e409f96e93d7e117393172a"].pack("H*")) + c.final).unpack1("H*")
+          EOF
+          bin/spinel ossl.rb -o ossl.exe
+          test "$(timeout 60 ./ossl.exe)" = "874d6191b620e3261bef6864990db6ce"
 
       - name: A package Windows has no facility for is absent
         run: |

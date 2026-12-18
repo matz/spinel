@@ -22,7 +22,7 @@ nil block through new's super: answered
 bare instance_method: NotImplementedError: spinel: Module#instance_method is not supported
 typed hash: answered
 name that is there: answered
-name an alias adds: NotImplementedError: spinel: Module#instance_method is not supported
+name an alias adds: answered
 package method: answered
 pp method: NotImplementedError: spinel: Module#instance_method is not supported
 slice

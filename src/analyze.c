@@ -51915,9 +51915,15 @@ static void an_phase_method_backstops(Compiler *c) {
              program's other Method calls mixed with an Integer. A rest
              wrapper's thunk takes the rest whatever this says.
              Under --int-overflow=promote the int default is what widens to
-             the poly signature every call site there rides, so it stays. */
+             the poly signature every call site there rides, so it stays --
+             but only for Integer evidence: a parameter the sites pass any
+             other value takes the poly type it would widen to now, as the
+             widening comes after the blocks it reaches are bound
+             (`[1, 2].method(:each_with_object).call([]) { |x, a| a << x }`
+             typed the forwarded block's memo Integer, and the Array read as
+             one). */
           if (is_bam_wrap)
-            lv_set_type(p, g_promote_mode ? TY_INT :
+            lv_set_type(p, g_promote_mode ? (ev == TY_INT ? TY_INT : TY_POLY) :
                            (ev == TY_STRING || ev == TY_SYMBOL || ev == TY_BOOL || ty_is_array(ev)) ? ev :
                            ev == TY_POLY && sc->rest_idx < 0 ? TY_POLY : TY_INT);
           else

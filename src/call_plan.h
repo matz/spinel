@@ -2151,6 +2151,10 @@ int cplan_super_needs_method_missing(Compiler *c, int id);
 int cplan_cmethod_protected_open(Compiler *c, int id, int owner);
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name);
 int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, int mi, const MethodLookup *ml);
+/* An inherited Class#new on a constant receiver: SP_VIS_PUBLIC when
+   admitted, the refusing visibility otherwise, -1 for any other target.
+   Ask fresh during rewriting, as for cplan_const_user. */
+int cplan_inherited_new_access(Compiler *c, int id, int recv, int cid, int fresh);
 /* The visibility of the method call id binds on class ci's chain (its class
    method's with CPV_CMETHOD), at the call's point: the plan's one answer of
    it, which every visibility refusal reads. Per version, as the record has

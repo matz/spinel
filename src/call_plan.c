@@ -29776,6 +29776,28 @@ int cplan_builtin_reopen_vis_class(Compiler *c, int id, TyKind rt, const char *n
   return vis == SP_VIS_PUBLIC ? -1 : bci;
 }
 
+/* See call_plan.h. */
+int cplan_inherited_new_access(Compiler *c, int id, int recv, int cid, int fresh) {
+  int cls = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (cls < 0 || recv < 0 || cid == cls || !nt_name_is(c->nt, id, SYM_NEW)) return -1;
+  const CallPlan p = cplan_const_user(c, id, recv, fresh);
+  if (p.mi < 0 || p.owner_ci != cls) return -1;
+  if (!cplan_call_enforces_vis(c, id)) return SP_VIS_PUBLIC;
+  /* A receiver-side declaration supersedes the inherited visibility. */
+  int vis = builtin_new_visibility(c, id, cid, 1);
+  if (vis >= 0)
+    return vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, cid) ? SP_VIS_PUBLIC : vis;
+  vis = cplan_method_vis(c, id, cls, "new", 0, NULL);
+  if (vis == SP_VIS_PROTECTED && !nt_str(c->nt, id, "vis_enforce")) {
+    /* Class#new is an instance method. A class object as self is an
+       instance of Class regardless of its own superclass chain. */
+    const Scope *cm;
+    int caller = cplan_site_self_class(c, id, &cm);
+    if (caller >= 0 && !comp_class_is_module(c, &c->classes[caller])) return SP_VIS_PUBLIC;
+  }
+  return vis;
+}
+
 static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, const char *vnm, CplanVisRefusal *out) {
   int cid = vrecv >= 0 ? class_recv_static_ci(c, vrecv) : -1;
   if (cid < 0 && vrecv >= 0) cid = self_class_static_ci(c, vrecv);
@@ -29793,22 +29815,14 @@ static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, co
       if (!opened) cid = k;
     }
   }
-  /* An inherited Class#new keeps the visibility of the instance method
-     until the receiver changes it. The original builtin's public default
-     cannot describe that method, even before a later private_class_method. */
-  int cls = comp_core_class(c, CORE_CLASS_REOPEN);
-  if (cls >= 0 && vrecv >= 0 && vnm && sp_streq(vnm, "new")) {
-    const CallPlan p = cplan_const_user(c, id, vrecv, 0);
-    if (p.mi >= 0 && p.owner_ci == cls && cid != cls) {
-      int vis = builtin_new_visibility(c, id, cid, 1);
-      if (vis < 0) vis = cplan_method_vis(c, id, cls, vnm, 0, NULL);
-      if (vis == SP_VIS_PUBLIC || (vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, cls))) return;
-      out->kind = CVR_CMETHOD;
-      out->vcid = cls;
-      out->cname = const_reopen_builtin_name(c, vrecv);
-      out->vis = vis;
-      return;
-    }
+  int access = cplan_inherited_new_access(c, id, vrecv, cid, 0);
+  if (access >= 0) {
+    if (access == SP_VIS_PUBLIC) return;
+    out->kind = CVR_CMETHOD;
+    out->vcid = comp_core_class(c, CORE_CLASS_REOPEN);
+    out->cname = const_reopen_builtin_name(c, vrecv);
+    out->vis = access;
+    return;
   }
   if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm)) {
     out->kind = CVR_NONE;

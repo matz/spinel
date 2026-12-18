@@ -12906,8 +12906,19 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
-sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
+const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
+sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype);
+sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 const char *sp_sockopt_inspect(sp_SockOpt *o);
+sp_SockOpt *sp_sockopt_make(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal data);
+sp_SockOpt *sp_sockopt_int_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_bool_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v);
+sp_SockOpt *sp_sockopt_linger_new(sp_RbVal onoff, sp_RbVal secs);
+sp_int sp_sockopt_int(sp_SockOpt *o);
+sp_bool sp_sockopt_bool(sp_SockOpt *o);
+sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o);
+sp_PolyArray *sp_sock_ip_address_list(void);
+sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);
 sp_oint sp_file_size_q(const char *path);   /* File.size?: nil when missing or empty */

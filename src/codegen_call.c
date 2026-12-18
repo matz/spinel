@@ -30352,6 +30352,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     int cruby_known = 0;
     for (int ki = 0; tcn && CRUBY_KNOWN[ki]; ki++)
       if (sp_streq(tcn, CRUBY_KNOWN[ki])) { cruby_known = 1; break; }
+    if (tcn && sp_streq(tcn, "Addrinfo") && sp_feature_required("socket")) cruby_known = 1;
     if (tcn && !cruby_known && const_node_class_index(c, argv[0]) < 0 &&
         !is_builtin_class_name(tcn) && !is_builtin_exception_name(tcn) &&
         !holder_const(c, -1, tcn, NULL)) {
@@ -30416,6 +30417,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   }
 
+  if (emit_socket_option_cmethod(c, b, name, recv, argc, argv)) return;
   if (emit_or_take_back(c, id, b, emit_numeric_coerce_call)) return;
 
   if (emit_or_take_back(c, id, b, emit_complex_rational_call)) return;

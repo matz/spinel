@@ -7145,6 +7145,10 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       }
       *out = TY_POLY; return 1;
     }
+    if (sp_feature_required("socket") && is_socket_option_const(c->nt, recv) &&
+        (((sp_streq(name, "new") || sp_streq(name, "int") || sp_streq(name, "bool")) && argc == 4) ||
+         (sp_streq(name, "linger") && argc == 2)))
+      { *out = TY_SOCKOPT; return 1; }
     if (rk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Addrinfo") && sp_feature_required("socket")) {
       if (((sp_streq(name, "tcp") || sp_streq(name, "udp")) && argc == 2) ||
@@ -7180,6 +7184,8 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "gethostbyname",      1, 1,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getservbyname",      1, 2,          0,            TY_INT        },
+        { CORE_SOCKET, "ip_address_list",    0, 0,          0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "getnameinfo",        1, 2,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "tcp_server_sockets", 1, 2,          ACM_NO_BLOCK, TY_POLY_ARRAY },
         { CORE_SOCKET, "sockaddr_in",        2, 2,          0,            TY_STRING     },
         { CORE_SOCKET, "pack_sockaddr_in",   2, 2,          0,            TY_STRING     },
@@ -14020,7 +14026,8 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   }
   /* Socket::<CONST> is an Integer flag; the runtime resolves its value, so
      an unknown name raises NameError there rather than typing here. */
-  if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm)
+  if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm &&
+      !is_socket_option_const(c->nt, id))
     { *out = TY_INT; return 1; }
   if (nm && const_node_class_index(c, id) >= 0) { *out = TY_CLASS; return 1; }
   /* (a module of the program that includes Errno or Math: the runtime's

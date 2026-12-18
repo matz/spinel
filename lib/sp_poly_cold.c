@@ -951,6 +951,11 @@ static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
           extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
           return sp_display_counted_bytes(sp_addrinfo_to_sockaddr((sp_Addrinfo *)v.v.p), length);
         }
+        /* Socket::Option#to_s is its data, as the typed arm answers */
+        case SP_BUILTIN_SOCKOPT: {
+          const char *d = ((sp_SockOpt *)v.v.p)->data;
+          return sp_display_counted_bytes(d ? d : "", length);
+        }
         case SP_BUILTIN_TIME_RANGE: return sp_trange_to_s((sp_TimeRange *)v.v.p);
         case SP_BUILTIN_OBJ_RANGE: return sp_orange_to_s((sp_ObjRange *)v.v.p);
         case SP_BUILTIN_FIBER: return sp_Fiber_inspect((sp_Fiber *)v.v.p);
@@ -1399,6 +1404,10 @@ const char *sp_poly_inspect(sp_RbVal v)
         /* #<Addrinfo: 127.0.0.1:53 UDP>, as the typed inspect renders it: a
            boxed one (an element of recvfrom's pair) showed the address below */
         case SP_BUILTIN_ADDRINFO: return sp_addrinfo_inspect((sp_Addrinfo *)v.v.p);
+        case SP_BUILTIN_SOCKOPT: {
+          extern const char *sp_sockopt_inspect(sp_SockOpt *o);
+          return sp_sockopt_inspect((sp_SockOpt *)v.v.p);
+        }
         default:
           /* a user object: the generated per-class ivar walk renders
              #<Name:0x... @a=..., ...> like CRuby's default inspect */

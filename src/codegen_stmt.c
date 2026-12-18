@@ -922,6 +922,11 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
       buf_puts(b, " : \"nil\"); }\n");
     }
   }
+  else if (t == TY_SOCKOPT) {
+    /* #<Socket::Option: ...>, as Socket::Option#inspect renders it; NULL is nil */
+    buf_puts(b, "sp_puts_line(sp_poly_inspect(sp_box_nullable_obj((void *)(");
+    emit_expr(c, arg, b); buf_puts(b, "), SP_BUILTIN_SOCKOPT)));\n");
+  }
   else if (t == TY_ADDRINFO) {
     /* #<Addrinfo: ...>, as Addrinfo#inspect renders it; NULL is nil */
     buf_puts(b, "sp_puts_line(sp_poly_inspect(sp_box_nullable_obj((void *)(");

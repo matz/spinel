@@ -524,6 +524,11 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_puts(&conv, "sp_process_status_str(");
         EMIT_IV(); buf_puts(&conv, ", 0)");
       }
+      else if (t == TY_SOCKOPT) {
+        /* Socket::Option#to_s is its data */
+        buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
+        EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_SOCKOPT))");
+      }
       else if (t == TY_ADDRINFO) {
         /* Addrinfo#to_s is its packed sockaddr, which CRuby's interpolation
            shows; the handle arm below would show its inspect. NULL is nil,
@@ -4255,7 +4260,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     }
     /* Socket::<CONST>: the value is platform-dependent, so the runtime (where
        the system headers are in scope) resolves it by name. */
-    if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket")) {
+    if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket") &&
+        !is_socket_option_const(c->nt, id)) {
       buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
       return 1;
     }

@@ -1258,7 +1258,8 @@ typedef struct {
 } sp_Addrinfo;
 /* Socket::Option: what #getsockopt answers. Spinel carries the integer-valued
    options only, so the payload is the int itself rather than a byte string. */
-typedef struct { sp_int family, level, optname, value; } sp_SockOpt;
+/* data: the option's bytes (a BINARY String), as getsockopt(2) answers them */
+typedef struct { sp_int family, level, optname; const char *data; } sp_SockOpt;
 
 /* ---- Box/Encoding helpers relocated from spinel_rt.h: hot-ish ones
    (sp_box_class 7x / sp_box_nullable_obj 64x / sp_box_int_array 24x /

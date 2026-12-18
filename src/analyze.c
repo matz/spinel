@@ -5546,6 +5546,14 @@ static int an_guard_enum_call(Compiler *c, int id, int recv) {
   for (int k = k0; k < nt->count; k++) c->nscope[k] = sc;
   return lowered;
 }
+/* Does the constant mn name Enumerable, itself or through a chain of constant aliases (`Enum = Enumerable`)? */
+static int names_enumerable(const Compiler *c, const char *mn) {
+  for (int d = 0; mn && d < 16; d++) {
+    if (sp_streq(mn, "Enumerable")) return 1;
+    mn = const_alias_source((Compiler *)c, mn);
+  }
+  return 0;
+}
 static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt, int id) {
   int body = class_def_body(nt, id);
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -5555,8 +5563,7 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
     if (!nm || !sp_streq(nm, "include") || nt_ref(nt, bb[k], "receiver") >= 0) continue;
     int n2; const int *av = nt_call_args(nt, bb[k], &n2);
     for (int j = 0; j < n2; j++) {
-      const char *mn = key_name(c, av[j]);
-      if (mn && sp_streq(mn, "Enumerable")) return 1;
+      if (names_enumerable(c, key_name(c, av[j]))) return 1;
     }
   }
   return 0;
@@ -15808,6 +15815,10 @@ static int desugar_enum_method_recv(Compiler *c) {
     }
     if (!demr_class_may_have_e2a(&ctx, cid) ||
         call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;  /* not an #each class */
+    /* (an #each alone is no Enumerable: a class Enumerable reaches by no path answers its methods with
+       NoMethodError, as CRuby does; a Struct is one, and a super lowered onto the builtin is Enumerable's) */
+    if (!c->classes[cid].is_struct && !ewi_mm && !nt_int(nt, id, "enum_super", 0) && an_enum_reaches(c, cid) == 0 &&
+        !comp_enum_reaches(c, cid)) continue;
     /* A Struct's blockless #each returns an Enumerator over its members (CRuby),
        not the LocalJumpError the synthesized yielding #each would raise. Route
        it through the member array's blockless #each, which materializes the

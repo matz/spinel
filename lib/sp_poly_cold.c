@@ -21951,12 +21951,30 @@ static sp_RbVal sp_enum_collect_step(sp_RbVal walk, sp_int i, int pair, int spre
    exception at yield. Only accepting an answer runs inside that yield:
    sorting all the keys and returning the result happen after each. */
 typedef struct {
-  int op, seen;
-  sp_RbVal item, answer;
+  int op, seen, pending;
+  sp_RbVal item, answer, first, first_key;
   sp_RbVal min, max, min_key, max_key;
   sp_PolyArray *items, *aux;  /* sort keys or rejected partition */
   sp_PolyPolyHash *groups;
 } sp_EnumCollector;
+
+static sp_int sp_enum_key_cmp(sp_RbVal a, sp_RbVal b) {
+  sp_oint cmp = sp_sort_key_cmp(a, b);
+  if (cmp.nil) sp_poly_cmp_fail(a, b);
+  return cmp.v;
+}
+
+static void sp_enum_extrema(sp_EnumCollector *c, sp_RbVal lo, sp_RbVal lk, sp_RbVal hi, sp_RbVal hk) {
+  if (!c->seen || (c->op != SP_PENUM_MAX_BY && sp_enum_key_cmp(lk, c->min_key) < 0)) {
+    c->min = lo;
+    c->min_key = lk;
+  }
+  if (!c->seen || (c->op != SP_PENUM_MIN_BY && sp_enum_key_cmp(hk, c->max_key) > 0)) {
+    c->max = hi;
+    c->max_key = hk;
+  }
+  c->seen = 1;
+}
 
 static void sp_enum_collect_accept(void *ctx) {
   sp_EnumCollector *c = ctx;
@@ -21991,23 +22009,23 @@ static void sp_enum_collect_accept(void *ctx) {
     case SP_PENUM_PARTITION:
       sp_PolyArray_push(sp_poly_truthy(k) ? c->items : c->aux, e);
       break;
-    case SP_PENUM_MIN_BY: case SP_PENUM_MAX_BY: case SP_PENUM_MINMAX_BY: {
-      if (!c->seen) {
-        c->min = c->max = e;
-        c->min_key = c->max_key = k;
-        c->seen = 1;
+    case SP_PENUM_MIN_BY: case SP_PENUM_MAX_BY:
+      sp_enum_extrema(c, e, k, e, k);
+      break;
+    case SP_PENUM_MINMAX_BY: {
+      /* Compare each pair before updating either extreme. If the
+         iterator rescues a failed comparison, both items are spent. */
+      if (!c->pending) {
+        c->first = e;
+        c->first_key = k;
+        c->pending = 1;
         break;
       }
-      if (c->op != SP_PENUM_MAX_BY) {
-        sp_oint cmp = sp_sort_key_cmp(k, c->min_key);
-        if (cmp.nil) sp_poly_cmp_fail(k, c->min_key);
-        if (cmp.v < 0) { c->min = e; c->min_key = k; }
-      }
-      if (c->op != SP_PENUM_MIN_BY) {
-        sp_oint cmp = sp_sort_key_cmp(k, c->max_key);
-        if (cmp.nil) sp_poly_cmp_fail(k, c->max_key);
-        if (cmp.v > 0) { c->max = e; c->max_key = k; }
-      }
+      c->pending = 0;
+      sp_int order = sp_enum_key_cmp(c->first_key, k);
+      if (order > 0) sp_enum_extrema(c, e, k, c->first, c->first_key);
+      else if (order < 0) sp_enum_extrema(c, c->first, c->first_key, e, k);
+      else sp_enum_extrema(c, c->first, c->first_key, c->first, c->first_key);
       break;
     }
   }
@@ -22016,6 +22034,8 @@ static void sp_enum_collect_accept(void *ctx) {
 static sp_RbVal sp_enum_collect(sp_RbVal walk, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(walk); SP_GC_ROOT(blk);
   sp_EnumCollector c = { .op = op };
+  c.first = c.first_key = sp_box_nil();
+  SP_GC_ROOT_RBVAL(c.first); SP_GC_ROOT_RBVAL(c.first_key);
   c.item = c.answer = c.min = c.max = c.min_key = c.max_key = sp_box_nil();
   SP_GC_ROOT_RBVAL(c.item); SP_GC_ROOT_RBVAL(c.answer);
   SP_GC_ROOT_RBVAL(c.min); SP_GC_ROOT_RBVAL(c.max);
@@ -22039,6 +22059,7 @@ static sp_RbVal sp_enum_collect(sp_RbVal walk, int op, sp_Proc *blk) {
       sp_enum_walk_fill(walk, &st);
     }
   }
+  if (c.pending) sp_enum_extrema(&c, c.first, c.first_key, c.first, c.first_key);
   switch (op) {
     case SP_PENUM_SORT_BY: return sp_box_poly_array(sp_PolyArray_by_keys_ck(c.items, c.aux));
     case SP_PENUM_FLAT_MAP: case SP_PENUM_FILTER_MAP: return sp_box_poly_array(c.items);

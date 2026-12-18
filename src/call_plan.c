@@ -16997,6 +16997,22 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name,
   return !const_cmethod_may_be_made_at_run(c, name, in_proc, call) || const_call_under_own_defined(c, id, k);
 }
 
+/* May the class method_missing of candidate mm answer call id on a class value? Where the receiver
+   is a Class.new call (cplan_class_new names its site class, whatever it answers of the class's
+   records), the value is a class of the site class, whose class methods are its own chain's: a
+   class of that chain answers, and a module's own `def self.method_missing` (the module's
+   singleton) does not. A module's method an extend brings, or another receiver: yes. */
+static int cls_mm_reaches(Compiler *c, int id, const PolyCand *mm) {
+  int recv = nt_ref(c->nt, id, "receiver"), site = -1, k = mm->cls;
+  recv = recv >= 0 ? nt_paren_single(c->nt, recv) : -1;
+  if (recv < 0 || nt_kind(c->nt, recv) != NK_CallNode) return 1;
+  int kind = cplan_class_new(c, recv, &site);
+  if (kind == CNEW_NONE || site < 0 || site >= c->nclasses) return 1;
+  if (k < 0 || k >= c->nclasses) return 1;
+  if (comp_class_is_module(c, &c->classes[k]))
+    return !(mm->mi >= 0 && mm->mi < c->nscopes && c->scopes[mm->mi].is_cmethod);
+  return is_descendant(c, site, k);
+}
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   int n = 0;
   if (!name || cls_builtin_answers(name)) return 0;
@@ -17004,8 +17020,12 @@ int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   for (int i = 0; i < n; i++)
     if (!cplan_before_record_alias(c, id, pc[i].cls, name)) return 0;
   if (cplan_object_method_named(c, name)) return 0;
-  comp_cmethod_candidates(c, "method_missing", &n);
-  if (n > 0 || cplan_object_method_named(c, "method_missing")) return 0;
+  /* a class method_missing answers a class value whose class is its class or one under it: the receiver's
+     class where a Class.new call makes it (cls_mm_reaches), any class value otherwise */
+  const PolyCand *mm = comp_cmethod_candidates(c, "method_missing", &n);
+  for (int i = 0; i < n; i++)
+    if (cls_mm_reaches(c, id, &mm[i])) return 0;
+  if (cplan_object_method_named(c, "method_missing")) return 0;
   int argc = 0; nt_call_args(c->nt, id, &argc);
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_reopen_answers(c, id, k, name)) return 0;

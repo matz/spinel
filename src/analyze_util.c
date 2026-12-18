@@ -6719,10 +6719,11 @@ static int at_main_top_level(Compiler *c, int v) {
    Kernel function or a method every object answers (also when the
    desugar retargeted the call at the builtin's `__bam_N` wrapper), or a
    plain `def` of it written directly among the top-level statements,
-   earlier in the same file than v. */
+   earlier in the same file than v. An alias, undef or remove_method of
+   the name anywhere denies: the program may take it away first. */
 static int method_target_on_main(Compiler *c, int v, const char *sym) {
   const NodeTable *nt = c->nt;
-  if (!sym) return 0;
+  if (!sym || prog_aliases_to(c, sym)) return 0;
   if (is_kernel_module_function(sym) || builtin_object_method_known(sym)) return 1;
   const int *par = comp_parent_map(c);
   if (!par) return 0;
@@ -6734,7 +6735,7 @@ static int method_target_on_main(Compiler *c, int v, const char *sym) {
        `__bam_N`: the builtin it stands for, by the name stamped on it) */
     const char *orig = nt_str(nt, d, "bam_sym");
     if (orig) {
-      if (is_kernel_module_function(orig) || builtin_object_method_known(orig)) return 1;
+      if (!prog_aliases_to(c, orig) && (is_kernel_module_function(orig) || builtin_object_method_known(orig))) return 1;
       continue;
     }
     if (nt_ref(nt, d, "receiver") >= 0) continue;

@@ -5732,7 +5732,11 @@ static void emit_array_new_block(Compiler *c, int id, int argc, const int *argv,
   if (fresh) array_new_fresh_runs(k, tr, tn, ti, trun, tend);
   else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
   g_indent++;
-  if (irn) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int lv_%s = _t%d;\n", irn, ti); }
+  if (irn) {
+    emit_indent(g_pre, g_indent);
+    emit_int_block_local(g_pre, scope_local(comp_scope_of(c, blk), ip), irn, ti);
+    buf_puts(g_pre, "\n");
+  }
   if (tail >= 0) emit_array_new_tail(c, ar, k, bbody, bn, tail, tr, ti, fresh, an_next, tail_o, sfx);
   else { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_nil());\n", tr); }
   g_indent--;

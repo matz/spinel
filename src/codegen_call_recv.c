@@ -17198,9 +17198,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (ebpn) {
           Scope *ebs = comp_scope_of(c, eblk);
           LocalVar *eblv = ebs ? scope_local(ebs, ebp) : NULL;
-          if (eblv && eblv->type == TY_POLY) buf_printf(b, " sp_RbVal lv_%s = sp_box_int(_t%d);", ebpn, te);
-          else if (eblv && slot_is_oint(eblv)) buf_printf(b, " sp_oint lv_%s = sp_oint_of(_t%d);", ebpn, te);
-          else buf_printf(b, " sp_int lv_%s = _t%d;", ebpn, te);
+          buf_puts(b, " ");
+          emit_int_block_local(b, eblv, ebpn, te);
         }
         emit_iter_step_lead(c, ebody, ebn, b, 0);
         if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);

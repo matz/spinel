@@ -14849,6 +14849,17 @@ void inherit_members(Compiler *c) {
        the parent's pin disagrees with the child's */
     char *own_pin = (char *)sp_xcalloc((size_t)(oldn > 0 ? oldn : 1), 1);
     for (int k = 0; k < oldn && own_pin; k++) own_pin[k] = class_ivar_pinned(ci, old[k]) ? 1 : 0;
+    /* a Struct class under a class that is none (`class X < Struct`, whose
+       X.new(:a) makes the Struct), where X's ivars are a class method's
+       alone: the members stay ivars[0..nmembers), X's slots after them, and
+       X's struct has no field (check_class_layout_prefix) */
+    int pc_inst = 0;
+    for (int k = 0; k < pc->nivars && !pc_inst; k++) pc_inst = comp_ivar_on(pc, k, IVS_INST);
+    if (ci->is_struct && !pc->is_struct && !pc_inst)
+      for (int k = 0; k < ci->nmembers && k < oldn; k++) {
+        int idx = comp_ivar_intern(ci, old[k], old_sd[k]);
+        ivar_set_type(ci, idx, oldt[k]);
+      }
     for (int k = 0; k < pc->nivars; k++) {
       int idx = comp_ivar_intern(ci, pc->ivars[k], pc->ivar_side[k]);
       ivar_set_type(ci, idx, pc->ivar_types[k]);

@@ -3548,6 +3548,26 @@ spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initiali
 == test/reject/struct_aset_reader_method_and_attr.rb [promote] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [default] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [promote] rc=0
+== test/reject/struct_base_each_enumerable.rb [default] rc=1
+spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_enumerable.rb [promote] rc=1
+spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_map_splat.rb [default] rc=1
+spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_map_splat.rb [promote] rc=1
+spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_super.rb [default] rc=1
+spinel: test/reject/struct_base_each_super.rb:11: super in a Struct's each below an each the program writes is not supported
+== test/reject/struct_base_each_super.rb [promote] rc=1
+spinel: test/reject/struct_base_each_super.rb:11: super in a Struct's each below an each the program writes is not supported
+== test/reject/struct_base_ivar.rb [default] rc=1
+spinel: test/reject/struct_base_ivar.rb:3: an instance variable in a method of a `class X < Struct` base, under the Struct that X.new makes
+== test/reject/struct_base_ivar.rb [promote] rc=1
+spinel: test/reject/struct_base_ivar.rb:3: an instance variable in a method of a `class X < Struct` base, under the Struct that X.new makes
+== test/reject/struct_base_super.rb [default] rc=1
+spinel: test/reject/struct_base_super.rb:4: super in a method of a `class X < Struct` base is not supported
+== test/reject/struct_base_super.rb [promote] rc=1
+spinel: test/reject/struct_base_super.rb:4: super in a method of a `class X < Struct` base is not supported
 == test/reject/struct_new_hash_const_alias_after_read.rb [default] rc=1
 spinel: test/reject/struct_new_hash_const_alias_after_read.rb:5: Data.define with member names known only at run time (a splat of a list the compiler cannot read): write the names, or a constant of literal symbols
 == test/reject/struct_new_hash_const_alias_after_read.rb [promote] rc=1

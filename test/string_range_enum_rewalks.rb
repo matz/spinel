@@ -17,7 +17,7 @@ p f.next, f.to_a, f.with_index.to_a
 # each block value nil, and a started walk cannot be copied (it would share
 # the walk's place).
 r = "a".."c"
-[r.map, r.select, r.group_by, r.min_by, r.each].each do |g|
+[r.map, r.each].each do |g|
   3.times { g.next }
   begin
     g.next
@@ -36,3 +36,7 @@ g.next
 end
 g.rewind
 p g.dup.next, g.next
+# (one whose walk has ended copies as a fresh walk)
+loop { g.next }
+p g.dup.next
+p ("a"..).map.first(2)

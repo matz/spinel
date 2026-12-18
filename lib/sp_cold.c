@@ -5431,10 +5431,15 @@ sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e) {SP_GC_ROOT(e);
   return d;
 }
 /* A public copy of a generator walk that #next has started would share its
-   fiber, so it raises as CRuby's does (until #rewind) */
+   fiber, so it raises as CRuby's does (until #rewind); one of a walk that has
+   ended starts over */
 sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
-  if (e && e->gen && e->fib) sp_raise_cls("TypeError", "can't copy execution context");
-  return sp_Enumerator_dup(e);
+  if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
+  if (!e->gen_finished && sp_Fiber_alive(e->fib)) sp_raise_cls("TypeError", "can't copy execution context");
+  sp_Enumerator *d = sp_Enumerator_dup(e);
+  d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
+  d->feed = sp_box_nil(); d->has_feed = FALSE;
+  return d;
 }
 /* Public dup clears frozen state; clone and internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);

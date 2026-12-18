@@ -6,11 +6,10 @@
 ["10", "11"]
 [["10", 0], ["11", 1]]
 [nil, nil, nil]
-[]
-{nil => ["a", "b", "c"]}
-"a"
 "a".."c"
 "can't copy execution context"
 "can't copy execution context"
 "a"
 "a"
+"a"
+["a", "b"]

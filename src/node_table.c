@@ -1692,7 +1692,7 @@ static void nt_rename_note(NodeTable *nt, const char *from, const char *to) {
 char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return NULL;
-  nt->version++;
+  nt->version++; nt->edited_over = 1;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
@@ -1750,7 +1750,7 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
     if (held && !nt_sym_has_ptr(nt, held, strlen(held))) free(held);
     return;
   }
-  nt->version++;
+  nt->version++; nt->edited_over = 1;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {

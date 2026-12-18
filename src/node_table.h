@@ -237,7 +237,8 @@ typedef struct {
   unsigned long int_edits;
   /* The nodes edited since nt_edited_reset, NT_EDITED_MAX at most; past
      that, or an edit no one node of the table names (a version moved from
-     outside, nt_version_bump_unnoted), edited_over. Nodes appended since are
+     outside, nt_version_bump_unnoted, or a string swapped in for a re-entry
+     and put back, nt_node_swap_str), edited_over. Nodes appended since are
      in the list too: the reader leaves out what was not there before. */
   int edited[NT_EDITED_MAX];
   int nedited, edited_over;

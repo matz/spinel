@@ -8118,9 +8118,10 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
 /* Does Array call `call` leave its receiver as it was, answer something
    other than it, and yield it to no block? Its builtin row says: a call
    with no row, one whose name mutates a container, one that answers its
-   receiver (`itself`, `each { }`) or yields it (`tap`, `then`) does not. A
-   block it takes is handed elements, and its reads of the name are checked
-   themselves. */
+   receiver (`itself`, `each { }`) or yields it (`tap`, `then`), or an
+   iterator with no block whose row answers anything that may hold the
+   receiver, an Enumerator (`each_slice(1)`, `map`) above all, does not. A block it takes is handed elements, and
+   its reads of the name are checked themselves. */
 static int param_call_keeps_recv(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
@@ -8132,8 +8133,25 @@ static int param_call_keeps_recv(Compiler *c, int call) {
   if (!nm || !bop_row_takes(BOP_ANY_ARRAY, nm, argc, hb) || bop_name_mutates(nm, BOP_MUT_CONTAINER) ||
       bop_answers_recv(BOP_ANY_ARRAY, nm, argc, hb) || array_answers_receiver_name(nm) ||
       cplan_user(c, call).mi >= 0) return 0;
-  if (!hb) return 1;
+  /* (an iterator called with no block may answer an Enumerator over the
+     receiver, which hands it back: `x.each_slice(1).each { }`. Its
+     blockless row has to say it answers something that cannot hold the
+     receiver: a scalar, an element, a sum or an index, or a new container
+     of the receiver's kind (`sum`, `count`, `min`, `sort`); any other
+     answer, and an iterator with no blockless row (`map`), denies) */
   const IterRow *r = iter_row_of(BOP_ANY_ARRAY, nm, argc);
+  if (!hb) {
+    if (!r) return 1;
+    const BuiltinOp *op = bop_find(BOP_ANY_ARRAY, nm, argc, 0);
+    if (!op) return 0;
+    switch (op->result) {
+    case TY_NIL: case TY_INT: case TY_FLOAT: case TY_STRING: case TY_SYMBOL: case TY_BOOL:
+    case BOPR_ELEM: case BOPR_ARRAY_SUM: case BOPR_ARRAY_SUM_SEED: case BOPR_ARRAY_INDEX: case BOPR_SELF:
+      return 1;
+    default:
+      return 0;
+    }
+  }
   if (!r) return 0;
   for (int q = 0; q < r->nyield && q < 3; q++)
     if (r->yield[q] == YS_RECV) return 0;

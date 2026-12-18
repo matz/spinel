@@ -6938,8 +6938,12 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          hash local into an array; without the second, `h.replace([1, 2])`
          did -- and each stopped compiling. A parameter an Array was bound
          to is one too: it is the caller's Array, which the binding widens
-         with what the method stores, as it does for a concat (838). */
+         with what the method stores, as it does for a concat, the other
+         Array's boxed elements included (cat_argv: `[2, "s"]`) (838). */
       is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
+      if (!recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0) {
+        cat_argv = argv; cat_an = an;
+      }
     }
     else if (name && sp_streq(name, "default_proc=") && an == 1) {
       /* installing a default proc needs the poly-valued variant (the proc

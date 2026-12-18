@@ -1,6 +1,7 @@
 # An empty [] a helper only pushes into holds the helper's element kind
 # however the helper spells its pushes: at its tail, in a conditional arm,
-# beside a rescue, answering the Array, recursively, or from initialize.
+# beside a rescue, answering the Array, recursively, from initialize, or
+# answering a value a blockless call computes from it (sum, count, sort).
 def tail(list, v) = list << v
 
 def guarded(list, v)
@@ -23,6 +24,11 @@ def walk(list, n)
   walk(list, n - 1) if n > 0
 end
 
+def totalled(list, v)
+  list << v
+  list.sum + list.count + list.sort.size
+end
+
 class Sink
   def initialize(list)
     list.push(7)
@@ -37,6 +43,7 @@ class Bag
     @d = []
     @e = []
     @f = []
+    @g = []
   end
 
   def run
@@ -46,7 +53,8 @@ class Bag
     answered(@d, 4)
     walk(@e, 2)
     Sink.new(@f)
-    [@a, @b, @c, @d, @e, @f].map(&:sum)
+    totalled(@g, 5)
+    [@a, @b, @c, @d, @e, @f, @g].map(&:sum)
   end
 end
 

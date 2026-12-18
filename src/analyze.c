@@ -2399,8 +2399,9 @@ void compute_reachable(Compiler *c, int typed) {
        its #to_int (rows 8 and 0): defined, or named by a Symbol (a reader,
        a Struct member, alias_method) */
     c->uses_rat_conv = has_krat && (has_to_r || an_prog_names_method("to_r") || an_prog_names_method("to_int"));
-    /* Kernel#Complex converts a lone program object through its #to_c (row 9) */
-    c->uses_c_conv = has_kcpx && has_to_c;
+    /* Kernel#Complex converts a lone program object through its #to_c (row 9):
+       defined, or named by a Symbol (alias_method) */
+    c->uses_c_conv = has_kcpx && (has_to_c || an_prog_names_method("to_c"));
     /* (and the chain entry a class's row calls where an instance may meet more than one version of the method,
        cplan_hook_entry: no call names it) */
     #define MARK_CONV(NM) do { MARK_NAME(NM); \

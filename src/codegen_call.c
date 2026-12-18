@@ -6098,6 +6098,45 @@ static int rat_operand_no_number(Compiler *c, int node) {
 static int rat_boxed_strict(Compiler *c) {
   return !an_rational_conv_maybe(c) || an_rational_operand_conv_free(c, TY_BOOL);
 }
+/* A lone Kernel#Complex operand of a known program class that answers #to_c
+   in a form the conversion bridge has no row for (sp_obj_conv_sw row 9 calls
+   a method of the class's own that takes no arguments): one that takes
+   arguments (CRuby's ArgumentError) or a rest parameter, an attr_reader or
+   a method_missing. The runtime would read it as an object without #to_c
+   and raise TypeError where CRuby converts. Refused. (An Array or Hash
+   subclass's #to_c is called ahead of the conversion.) */
+static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  if (!an_complex_operand_object(c, t)) return;
+  int cid = ty_object_class(t);
+  if (cid < 0 || cid >= c->nclasses) return;
+  /* the builtin the class extends, if any */
+  int r = cid, bs = 0;
+  while (c->classes[r].parent >= 0 && !class_is_builtin_reopen(c, c->classes[r].parent)) r = c->classes[r].parent;
+  if (c->classes[r].parent >= 0) bs = builtin_class_id(c->classes[c->classes[r].parent].name);
+  else bs = class_builtin_superclass(c, r);
+  /* a String subclass's object is read as its text, as CRuby reads a
+     String before any #to_c */
+  if (bs && bs == builtin_class_id("String")) return;
+  int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_c", 0, NULL);
+  const char *why = NULL;
+  if (mi >= 0) {
+    if (c->scopes[mi].yields) why = "takes a block (block_given? or yield)";
+    if (!why && !conv_takes_no_args(c, mi))
+      why = "takes arguments, a rest parameter, or a default the conversion cannot evaluate";
+  } else {
+    ClassInfo *ci = &c->classes[cid];
+    for (int r = 0; r < ci->nreaders && !why; r++)
+      if (ci->readers[r] && sp_streq(ci->readers[r], "to_c")) why = "is an attribute reader";
+    if (!why && cplan_implied_target(c, ic_operand_host(c, node), node, cid, "method_missing", 0, NULL) >= 0)
+      why = "would be answered by method_missing";
+  }
+  if (why) {
+    char msg[256];
+    snprintf(msg, sizeof msg, "Kernel#Complex of an object whose #to_c %s: the conversion has no call of it", why);
+    unsupported_feature(c, node, msg);
+  }
+}
 
 /* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
 int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
@@ -6117,6 +6156,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
   }
   if (recv < 0 && sp_streq(name, "Complex") && argc >= 1) {
     int soft_convert = 0, exception_node = -1;
+    if (argc == 1 || nt_kind(nt, argv[1]) == NK_KeywordHashNode) cpx_refuse_unbridged_to_c(c, argv[0]);
     /* The exception keyword is not an imaginary component (#3869).
        String parsing and nullable conversion handle it below. */
     if (argc == 2 && nt_type(nt, argv[1]) &&

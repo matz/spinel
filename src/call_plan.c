@@ -3086,12 +3086,7 @@ int cplan_forwarded_super_error(Compiler *c, int id) {
   if (core < 0) return FSE_NONE;
   /* Only a forwarding-only (...) has the ordinary missing-call text.
      With a leading parameter the call is reported as super. */
-  if (core == CORE_BASIC_OBJECT) return FSE_MISSING;
-  if (cplan_def_forwards(c, s)) {
-    int required = 0;
-    nt_arr(c->nt, nt_ref(c->nt, s->def_node, "parameters"), "requireds", &required);
-    if (!required) return FSE_MISSING;
-  }
+  if (core == CORE_BASIC_OBJECT || cplan_def_forwards_only(c, s)) return FSE_MISSING;
   return FSE_SUPER;
 }
 

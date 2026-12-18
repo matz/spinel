@@ -568,13 +568,15 @@ static const BuiltinOp bop_rows[] = {
   /* Socket::Option. Spinel carries the integer-valued options only, so the
      readers answer through the int the option holds. #class is typed here
      and emitted by the generic class arm. */
-  { TY_SOCKOPT, "int",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->value" },
-  { TY_SOCKOPT, "bool",    0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "(($r)->value != 0)" },
+  { TY_SOCKOPT, "int",     0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_sockopt_int($r)" },
+  { TY_SOCKOPT, "bool",    0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_sockopt_bool($r)" },
+  { TY_SOCKOPT, "data",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data" },
+  { TY_SOCKOPT, "to_s",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->data" },
+  { TY_SOCKOPT, "linger",  0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sockopt_linger($r)" },
   { TY_SOCKOPT, "level",   0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "$[($r)->level$]" },
   { TY_SOCKOPT, "optname", 0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->optname" },
   { TY_SOCKOPT, "family",  0, 0, BF_ANY, TY_INT,    BOPE_TEMPLATE, "($r)->family" },
   { TY_SOCKOPT, "inspect", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_sockopt_inspect($r)" },
-  { TY_SOCKOPT, "to_s",    0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_sockopt_inspect($r)" },
   { TY_SOCKOPT, "class",   0, 0, BF_ANY, TY_CLASS,  BOPE_NONE },
 
   /* Addrinfo: the value is immutable, so each reader is a field read. The
@@ -618,6 +620,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_ADDRINFO, "ipv6_mc_orglocal?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 14)" },
   { TY_ADDRINFO, "ipv6_mc_global?", 0, 0, BF_ANY, TY_BOOL,   BOPE_TEMPLATE, "sp_addrinfo_is(($r), 15)" },
   { TY_ADDRINFO, "to_sockaddr",  0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
+  { TY_ADDRINFO, "inspect_sockaddr", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect_sockaddr($r)" },
   { TY_ADDRINFO, "inspect",      0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_inspect($r)" },
   { TY_ADDRINFO, "to_s",         0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "sp_addrinfo_to_sockaddr($r)" },
   { TY_ADDRINFO, "class",        0, 0, BF_ANY, TY_CLASS,  BOPE_NONE },
@@ -1358,6 +1361,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENV, "!=", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($e0), (sp_bool)1)", 0 },
   { TY_ENV, "nil?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (sp_bool)0)", 0 },
   { TY_ENV, "itself", 0, 0, BF_ANY, TY_ENV, BOPE_TEMPLATE, "$r", 0 },
+  { TY_ENV, "values_at", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY_ARRAY, BOPE_ENV_VALUES_AT, NULL, 0, 0, BOPF_ARGV },
   { TY_ENV, "[]",     1, 1, BF_ANY,      TY_UNKNOWN, BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_ENV, "delete", 1, 1, BF_ANY,      TY_UNKNOWN, BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_ENV, "fetch",  1, 1, BF_NONE,     TY_UNKNOWN, BOPE_NONE },
@@ -1537,7 +1541,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT_RANGE, "respond_to?",      0, 127, BF_ANY,      TY_BOOL,        BOPE_NONE },
   { TY_FLOAT_RANGE, "to_s",             0, 127, BF_ANY,      TY_STRING,      BOPE_NONE },
   { TY_FLOAT_RANGE, "inspect",          0, 127, BF_ANY,      TY_STRING,      BOPE_NONE },
-  { TY_FLOAT_RANGE, "minmax",           0,   0, BF_ANY,      TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_frange_iter_raise($r, 0); sp_box_nil(); })" },
+  /* (without a block the row above reads the two ends; with one it iterates, and raises -- boxed, as the
+     other iterating rows answer: typed as the FloatArray, the Enumerable arm that runs `each` for it boxed
+     each's nil as that array's pointer) */
+  { TY_FLOAT_RANGE, "minmax",           0,   0, BF_REQUIRED, TY_POLY,        BOPE_TEMPLATE, "({ sp_frange_iter_raise($r, 0); sp_box_nil(); })" },
   { TY_FLOAT_RANGE, "step",             0, 127, BF_REQUIRED, TY_FLOAT_RANGE, BOPE_NONE },  /* with a block: the receiver, as CRuby */
   { TY_FLOAT_RANGE, "step",             0, 127, BF_ANY,      TY_FLOAT_ARRAY, BOPE_NONE },
   { TY_FLOAT_RANGE, "bsearch",          0, 127, BF_REQUIRED, TY_FLOAT,       BOPE_NONE },
@@ -2956,8 +2963,8 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, ">=",               1,   1, BF_ANY,      TY_BOOL,        BOPE_NONE, NULL, 0, 0, BOPF_ARGS_BUILTIN },
   { BOP_ANY_HASH, "keys",             0, 127, BF_ANY,      BOPR_HASH_KEYS, BOPE_NONE },
   { BOP_ANY_HASH, "values",           0, 127, BF_ANY,      BOPR_HASH_VALS, BOPE_NONE, NULL, 0, 0, BOPF_ELEM_NIL },
-  { BOP_ANY_HASH, "values_at",        0, 127, BF_ANY,      TY_POLY_ARRAY,  BOPE_NONE },
-  { BOP_ANY_HASH, "fetch_values",     0, 127, BF_ANY,      TY_POLY_ARRAY,  BOPE_NONE },
+  { BOP_ANY_HASH, "values_at",        0, BOP_ARGC_ANY, BF_ANY, TY_POLY_ARRAY, BOPE_HASH_VALUES_AT, NULL, 0, 0, BOPF_ARGV },
+  { BOP_ANY_HASH, "fetch_values",     0, BOP_ARGC_ANY, BF_ANY, TY_POLY_ARRAY, BOPE_HASH_VALUES_AT, NULL, 0, 0, BOPF_ARGV },
   { BOP_ANY_HASH, "to_a",             0, 127, BF_NONE,     TY_POLY_ARRAY,  BOPE_NONE },
   { BOP_ANY_HASH, "entries",          0, 127, BF_NONE,     TY_POLY_ARRAY,  BOPE_NONE },
   { BOP_ANY_HASH, "sort",             0, 127, BF_NONE,     TY_POLY_ARRAY,  BOPE_NONE },
@@ -3003,7 +3010,11 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, "[]=",              2,   2, BF_ANY,      BOPR_HASH_STORE, BOPE_NONE },  /* the assigned value */
   { BOP_ANY_HASH, "store",            2,   2, BF_ANY,      BOPR_HASH_STORE, BOPE_NONE },
   { BOP_ANY_HASH, "fetch",            1,   2, BF_ANY,      TY_UNKNOWN,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
-  { BOP_ANY_HASH, "dig",              1, 127, BF_ANY,      TY_UNKNOWN,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
+  /* One ordinary key is the same read as []. A path of unknown depth
+     (even a single splat) or multiple steps can return any Ruby value. */
+  { BOP_ANY_HASH, "dig",              1,   1, BF_ANY,      TY_POLY,        BOPE_HASH_DIG, NULL, 0, 0, BOPF_MAY_NIL | BOPF_SPREAD },
+  { BOP_ANY_HASH, "dig",              1,   1, BF_ANY,      BOPR_HASH_VAL,  BOPE_HASH_AREF, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_HASH, "dig",              2, BOP_ARGC_ANY, BF_ANY, TY_POLY,    BOPE_HASH_DIG, NULL, 0, 0, BOPF_MAY_NIL | BOPF_ARGV },
   { BOP_ANY_HASH, "==",               1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_NONE, NULL, 0, 0, BOPF_ARGS_BUILTIN },
   { BOP_ANY_HASH, "eql?",             1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_NONE, NULL, 0, 0, BOPF_ARGS_BUILTIN },
   { BOP_ANY_HASH, "hash",             0,   0, BF_ANY,      TY_UNKNOWN,     BOPE_NONE },
@@ -3108,10 +3119,10 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "find_all",              0, 127, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "sort_by",               0, 127, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "sort_by!",              0, 127, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_KEEP_ELEMS },
-  { BOP_ANY_ARRAY, "find",                  1, 127, BF_REQUIRED, TY_POLY,       BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },  /* find(ifnone): the element or the proc's value */
-  { BOP_ANY_ARRAY, "detect",                1, 127, BF_REQUIRED, TY_POLY,       BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
-  { BOP_ANY_ARRAY, "find",                  0,   0, BF_REQUIRED, BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
-  { BOP_ANY_ARRAY, "detect",                0,   0, BF_REQUIRED, BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_ARRAY, "find",                  1, 127, BF_REQUIRED, TY_POLY,       BOPE_ARRAY_FIND, NULL, 0, 0, BOPF_MAY_NIL },  /* find(ifnone): the element or the proc's value */
+  { BOP_ANY_ARRAY, "detect",                1, 127, BF_REQUIRED, TY_POLY,       BOPE_ARRAY_FIND, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_ARRAY, "find",                  0,   0, BF_REQUIRED, BOPR_ELEM,     BOPE_ARRAY_FIND, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_ARRAY, "detect",                0,   0, BF_REQUIRED, BOPR_ELEM,     BOPE_ARRAY_FIND, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "bsearch",               0, 127, BF_REQUIRED, BOPR_ELEM,     BOPE_ARRAY_BSEARCH, NULL, 0, 0, BOPF_MAY_NIL },  /* element or nil */
   { BOP_ANY_ARRAY, "bsearch_index",         0, 127, BF_REQUIRED, TY_INT,        BOPE_ARRAY_BSEARCH, NULL, 0, 0, BOPF_MAY_NIL },  /* index, or nil */
   { BOP_ANY_ARRAY, "at",                    1,   1, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },  /* like [i] */
@@ -3124,8 +3135,8 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "last",                  0, 127, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "min",                   1,   1, BF_NONE,     BOPR_SELF,     BOPE_ARRAY_NMIN, NULL, 0, 0, BOPF_KEEP_ELEMS },  /* min(n)/max(n): a subarray */
   { BOP_ANY_ARRAY, "max",                   1,   1, BF_NONE,     BOPR_SELF,     BOPE_ARRAY_NMIN, NULL, 0, 0, BOPF_KEEP_ELEMS },
-  { BOP_ANY_ARRAY, "min",                   0, 127, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
-  { BOP_ANY_ARRAY, "max",                   0, 127, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_ARRAY, "min",                   0, 127, BF_ANY,      BOPR_ELEM,     BOPE_ARRAY_EXTREME, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_ARRAY, "max",                   0, 127, BF_ANY,      BOPR_ELEM,     BOPE_ARRAY_EXTREME, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "pop",                   1,   1, BF_ANY,      BOPR_SELF,     BOPE_ARRAY_SHIFT_N, NULL, 0, 0, BOPF_KEEP_ELEMS },  /* pop(n)/shift(n): the removed subarray */
   { BOP_ANY_ARRAY, "shift",                 1,   1, BF_ANY,      BOPR_SELF,     BOPE_ARRAY_SHIFT_N, NULL, 0, 0, BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "pop",                   0, 127, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_TAKEN_NIL },
@@ -3156,7 +3167,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "flatten!",              0,   0, BF_NONE,     TY_POLY,       BOPE_ARRAY_COMPACT_BANG, NULL, 0, 0, BOPF_SELF_OR_NIL | BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "keep_if",               0, 127, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_KEEP_ELEMS },  /* always self */
   { BOP_ANY_ARRAY, "delete_if",             0, 127, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_KEEP_ELEMS },
-  { BOP_ANY_ARRAY, "each_index",            0, 127, BF_ANY,      BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF | BOPF_KEEP_ELEMS },
+  { BOP_ANY_ARRAY, "each_index",            0, 127, BF_ANY,      BOPR_SELF,     BOPE_ARRAY_EACH_INDEX, NULL, 0, 0, BOPF_SELF | BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "reverse",               0, 127, BF_ANY,      BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_KEEP_ELEMS },  /* flatten: typed arrays have no nesting */
   { BOP_ANY_ARRAY, "sort",                  0, 127, BF_ANY,      BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_KEEP_ELEMS },
   { BOP_ANY_ARRAY, "uniq",                  0, 127, BF_ANY,      BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_KEEP_ELEMS },
@@ -3197,8 +3208,8 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "repeated_permutation",  0, 127, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF },
   { BOP_ANY_ARRAY, "each_slice",            1,   1, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF },  /* Ruby >= 3.1: the block form returns self */
   { BOP_ANY_ARRAY, "each_cons",             1,   1, BF_REQUIRED, BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_SELF },
-  { BOP_ANY_ARRAY, "delete",                1,   1, BF_REQUIRED, TY_POLY,       BOPE_NONE, NULL, 0, 0, BOPF_TAKEN_NIL },  /* the not-found block's value mixes in */
-  { BOP_ANY_ARRAY, "delete",                1,   1, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_TAKEN_NIL },
+  { BOP_ANY_ARRAY, "delete",                1,   1, BF_REQUIRED, TY_POLY,       BOPE_ARRAY_DELETE, NULL, 0, 0, BOPF_TAKEN_NIL },  /* the not-found block's value mixes in */
+  { BOP_ANY_ARRAY, "delete",                1,   1, BF_ANY,      BOPR_ELEM,     BOPE_ARRAY_DELETE, NULL, 0, 0, BOPF_TAKEN_NIL },
   { BOP_ANY_ARRAY, "delete_at",             1,   1, BF_ANY,      BOPR_ELEM,     BOPE_TEMPLATE, "$<sp_$AArray_delete_at$O($h, $i0)$>", 0, 0, BOPF_TAKEN_NIL },   /* the element, or nil: an sp_oint for the scalar kinds */
 
   /* Array, any kind: the codegen rows emit_array_call looks up before its
@@ -3332,9 +3343,9 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "append",                0,   0, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_$AArray *_t$t = $r; if (_t$t && _t$t->frozen) sp_raise_frozen_array_at(_t$t, $Y); _t$t; })", 0, 0, BOPF_SELF },  /* no values (a block operand is never called): self, or FrozenError */
   { BOP_ANY_ARRAY, "append",                0, 127, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF },
   { BOP_ANY_ARRAY, "unshift",               0,   0, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_$AArray *_t$t = $r; if (_t$t && _t$t->frozen) sp_raise_frozen_array_at(_t$t, $Y); _t$t; })", 0, 0, BOPF_SELF },  /* no values (a block operand is never called): self, or FrozenError */
-  { BOP_ANY_ARRAY, "unshift",               0, 127, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF },
+  { BOP_ANY_ARRAY, "unshift",               1, 127, BF_ANY,      BOPR_SELF,     BOPE_ARRAY_PREPEND, NULL, 0, 0, BOPF_SELF },
   { BOP_ANY_ARRAY, "prepend",               0,   0, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_$AArray *_t$t = $r; if (_t$t && _t$t->frozen) sp_raise_frozen_array_at(_t$t, $Y); _t$t; })", 0, 0, BOPF_SELF },  /* no values: self, or FrozenError (K-035, mirrors insert's identical argc-0 row) */
-  { BOP_ANY_ARRAY, "prepend",               1, 127, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF },
+  { BOP_ANY_ARRAY, "prepend",               1, 127, BF_ANY,      BOPR_SELF,     BOPE_ARRAY_PREPEND, NULL, 0, 0, BOPF_SELF },
   { BOP_ANY_ARRAY, "fill",                  0,   3, BF_ANY,      BOPR_SELF,     BOPE_ARRAY_FILL, NULL, 0, 0, BOPF_SELF },  /* fill(v, ...) or fill(...) { } */
   { BOP_ANY_ARRAY, "map!",                  0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF },
   { BOP_ANY_ARRAY, "collect!",              0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_SELF },
@@ -3369,11 +3380,11 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "rfind",                 0,   1, BF_NONE,     TY_UNKNOWN,    BOPE_NONE },
   { BOP_ANY_ARRAY, "rfind",                 0,   1, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "index",                 0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
-  { BOP_ANY_ARRAY, "index",                 0,   1, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_ARRAY, "index",                 0,   0, BF_REQUIRED, TY_INT,        BOPE_ARRAY_BLOCK_INDEX, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "find_index",            0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
   { BOP_ANY_ARRAY, "find_index",            0,   1, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "rindex",                0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
-  { BOP_ANY_ARRAY, "rindex",                0,   1, BF_ANY,      TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
+  { BOP_ANY_ARRAY, "rindex",                0,   0, BF_REQUIRED, TY_INT,        BOPE_ARRAY_BLOCK_INDEX, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "slice_before",          0,   0, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE },
   { BOP_ANY_ARRAY, "slice_when",            0,   0, BF_ANY,      TY_UNKNOWN,    BOPE_NONE },
   { BOP_ANY_ARRAY, "chunk_while",           0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE, NULL, 0, 0, BOPF_NOT_CHAIN_RECV },

@@ -1,0 +1,4 @@
+:q
+NotImplementedError
+"M.append_features under a condition (def self.append_features ... if c) ran and an include with a receiver (K.include(M)) does not call it; include M in the class body"
+false

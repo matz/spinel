@@ -2390,13 +2390,479 @@ void emit_class_value_key(Compiler *c, int recv, const char *val, Buf *b) {
   buf_printf(b, class_value_key_form(c, recv), val);
 }
 
+/* ---- shared Class-value `new` switches ----
+
+   A `new` on a class value only the run knows switches over the program's
+   classes, each arm building its class in place: the allocation, the ivar
+   defaults, a yielding initialize spliced in. A switch is written at every
+   such site, and one inside another's arm (a constructor whose initialize
+   makes another object of a class it reads from a constant) once in every
+   copy of that arm: a large program's C grew past what the C compiler takes
+   (2.3 GB, a 400 KB switch written into a 6.7 MB arm of a switch written in
+   turn at each site).
+
+   A switch that names nothing of its site but temporaries declared ahead
+   of it -- the class value, the arguments, the block -- is written once as
+   a static function taking those, keyed by its text with the temporaries
+   renumbered, and each site calls it. One that writes a local or self,
+   reads a temp the scan cannot find the declaration of, or leaves its body
+   some way other than its end (a goto to a label of its own is inside)
+   stays in place.
+
+   A send by a name the run gives (emit_dynamic_send) is the same shape: a
+   switch over the program's method names, each arm a call on the receiver,
+   written at every such send, and shared the same way (dsend_share). */
+typedef struct { size_t at, n; } DnSpan;
+typedef struct { unsigned long long h; char *key; int id; } DnShared;
+static DnShared *g_dn;
+static int g_dn_n, g_dn_cap, g_dn_next;
+
+static int dn_idch(char ch) { return isalnum((unsigned char)ch) || ch == '_'; }
+static int dn_is(const char *s, size_t n, const char *w) { return strlen(w) == n && memcmp(s, w, n) == 0; }
+/* a word that may stand before an expression statement, so `else _t1 = x` declares nothing */
+static int dn_stmt_word(const char *s, size_t n) {
+  return dn_is(s, n, "else") || dn_is(s, n, "return") || dn_is(s, n, "case") || dn_is(s, n, "do") ||
+         dn_is(s, n, "goto") || dn_is(s, n, "sizeof");
+}
+/* Does the `)` at s[at] close `SP_CLEANUP(`, as in `int SP_CLEANUP(f) _x = ...`, a declaration? */
+static int dn_cleanup_close(const char *s, size_t at) {
+  int depth = 0;
+  for (size_t p = at + 1, lo = at > 256 ? at - 256 : 0; p-- > lo;) {
+    if (s[p] == ')') depth++;
+    else if (s[p] == '(' && --depth == 0) return p >= 10 && memcmp(s + p - 10, "SP_CLEANUP", 10) == 0 && (p == 10 || !dn_idch(s[p - 11]));
+  }
+  return 0;
+}
+/* `_t<digits>` */
+static int dn_temp_name(const char *s, size_t n) {
+  if (n < 3 || s[0] != '_' || s[1] != 't') return 0;
+  for (size_t k = 2; k < n; k++) if (!isdigit((unsigned char)s[k])) return 0;
+  return 1;
+}
+/* The next token of s[i..n): its kind (1 a word, 2 punctuation, 0 the end),
+   past `#line` lines and string or character literals. */
+static int dn_tok(const char *s, size_t n, size_t *i, DnSpan *t) {
+  for (;;) {
+    while (*i < n && isspace((unsigned char)s[*i])) (*i)++;
+    if (*i >= n) return 0;
+    if (s[*i] == '#' && (*i == 0 || s[*i - 1] == '\n')) {
+      while (*i < n && s[*i] != '\n') (*i)++;
+      continue;
+    }
+    if (s[*i] == '"' || s[*i] == '\'') {
+      char q = s[(*i)++];
+      while (*i < n && s[*i] != q) *i += s[*i] == '\\' ? 2 : 1;
+      (*i)++;
+      continue;
+    }
+    break;
+  }
+  t->at = *i;
+  if (dn_idch(s[*i]) && !isdigit((unsigned char)s[*i])) {
+    while (*i < n && dn_idch(s[*i])) (*i)++;
+    t->n = *i - t->at;
+    return 1;
+  }
+  if (isdigit((unsigned char)s[*i])) {
+    while (*i < n && (dn_idch(s[*i]) || s[*i] == '.')) (*i)++;
+    t->n = *i - t->at;
+    return 2;
+  }
+  t->n = 1; (*i)++;
+  return 2;
+}
+static unsigned long long dn_hash(const char *s, size_t n, unsigned long long h) {
+  for (size_t k = 0; k < n; k++) { h ^= (unsigned char)s[k]; h *= 1099511628211ULL; }
+  return h;
+}
+/* A set of names (spans of one text), open addressing */
+typedef struct { DnSpan *v; size_t cap, n; const char *s; } DnSet;
+static int dn_set_has(const DnSet *d, const char *w, size_t n) {
+  if (!d->cap) return 0;
+  for (size_t b = dn_hash(w, n, 14695981039346656037ULL) & (d->cap - 1); d->v[b].n; b = (b + 1) & (d->cap - 1))
+    if (d->v[b].n == n && memcmp(d->s + d->v[b].at, w, n) == 0) return 1;
+  return 0;
+}
+static void dn_set_add(DnSet *d, size_t at, size_t n) {
+  if (dn_set_has(d, d->s + at, n)) return;
+  if (2 * (d->n + 1) > d->cap) {
+    DnSet g = { sp_xcalloc(d->cap ? 2 * d->cap : 256, sizeof(DnSpan)), d->cap ? 2 * d->cap : 256, 0, d->s };
+    for (size_t k = 0; k < d->cap; k++) if (d->v[k].n) dn_set_add(&g, d->v[k].at, d->v[k].n);
+    free(d->v); *d = g;
+  }
+  size_t b = dn_hash(d->s + at, n, 14695981039346656037ULL) & (d->cap - 1);
+  while (d->v[b].n) b = (b + 1) & (d->cap - 1);
+  d->v[b] = (DnSpan){ at, n }; d->n++;
+}
+/* The type a temp `nm` is declared with ahead of `end` in s (searching back
+   at most a window): `sp_X ` or `sp_X *`, into ty; 0 when none is found.
+   A local or self may be a parameter of the function (`sp_X *self,`), or
+   declared at its top, further back. */
+static int dn_decl_type(const char *s, size_t end, const char *nm, char *ty, size_t tsz) {
+  size_t nl = strlen(nm), win = nm[0] == '_' ? (size_t)1 << 16 : (size_t)1 << 20;
+  size_t lo = end > win ? end - win : 0;
+  for (size_t p = end; p-- > lo + 1;) {
+    /* (not past the function's start: the `}` that closes the one before) */
+    if (s[p] == '\n' && p + 2 < end && s[p + 1] == '}' && s[p + 2] == '\n') return 0;
+    if (p + nl + 3 > end || memcmp(s + p, nm, nl) != 0 || dn_idch(s[p + nl]) || dn_idch(s[p - 1])) continue;
+    if (memcmp(s + p + nl, " = ", 3) != 0 &&
+        !(nm[0] != '_' && (s[p + nl] == ',' || s[p + nl] == ')' || s[p + nl] == ';'))) continue;
+    size_t q = p, star = 0;
+    while (q > lo && s[q - 1] == ' ') q--;   /* (`sp_X *_t1` or `sp_X * _t1`) */
+    if (q > lo && s[q - 1] == '*') { q--; star = 1; }
+    while (q > lo && s[q - 1] == ' ') q--;
+    size_t te = q;
+    while (q > lo && dn_idch(s[q - 1])) q--;
+    /* (a temp's nearest `_tN = ` is its declaration; a local's nearest mention may be any use of it) */
+    int bad = te - q < 4 || memcmp(s + q, "sp_", 3) != 0 || te - q + 4 > tsz ||
+              (q > lo && !(s[q - 1] == ' ' || s[q - 1] == ';' || s[q - 1] == '{' || s[q - 1] == '(' ||
+                           s[q - 1] == ',' || s[q - 1] == '\n'));
+    if (bad && nm[0] == '_') return 0;
+    if (bad) continue;
+    snprintf(ty, tsz, "%.*s%s", (int)(te - q), s + q, star ? " *" : " ");
+    return 1;
+  }
+  return 0;
+}
+/* Does s[0..n) write the name w, or take its address: `w =` (not `==`), a
+   compound assignment, `++`/`--` on either side, or `&w`? */
+static int dn_written(const char *s, size_t n, const char *w, size_t wn) {
+  DnSpan t, p1 = {0}, p2 = {0}; int k, k1 = 0, k2 = 0;
+  size_t i = 0;
+  while ((k = dn_tok(s, n, &i, &t)) != 0) {
+    if (k == 1 && t.n == wn && memcmp(s + t.at, w, wn) == 0 &&
+        !(k1 == 2 && (s[p1.at] == '.' || (s[p1.at] == '>' && p1.at > 0 && s[p1.at - 1] == '-')))) {
+      size_t j = i; while (j < n && s[j] == ' ') j++;
+      if (j < n && s[j] == '=' && (j + 1 >= n || s[j + 1] != '=')) return 1;
+      if (j + 1 < n && strchr("+-*/%&|^", s[j]) && s[j + 1] == '=') return 1;
+      if (j + 2 < n && (s[j] == '<' || s[j] == '>') && s[j + 1] == s[j] && s[j + 2] == '=') return 1;
+      if (j + 1 < n && (s[j] == '+' || s[j] == '-') && s[j + 1] == s[j]) return 1;
+      if (k1 == 2 && (s[p1.at] == '+' || s[p1.at] == '-') && k2 == 2 && s[p2.at] == s[p1.at]) return 1;
+      /* (`&w` takes the address where `&` is unary: not `a & w` or `a && w`) */
+      if (k1 == 2 && s[p1.at] == '&' && !(k2 == 2 && s[p2.at] == '&') &&
+          !(k2 == 1 || (k2 == 2 && (s[p2.at] == ')' || s[p2.at] == ']')))) return 1;
+    }
+    p2 = p1; k2 = k1; p1 = t; k1 = k;
+  }
+  return 0;
+}
+/* The length of the prefix of a numbered temporary at s[i..n): `_` and
+   lower-case letters (`_t`, `_r`, `_wb`, `_err`, `_sp_dflt`) or a spliced
+   yield's `lv__y`, before digits; 0 for any other word. */
+static size_t dn_temp_prefix(const char *s, size_t i, size_t n) {
+  if (i + 5 < n && memcmp(s + i, "lv__y", 5) == 0 && isdigit((unsigned char)s[i + 5])) return 5;
+  /* (a local or self, passed in or declared in the switch, by first mention too: `lv_` then its name) */
+  if (i + 3 < n && memcmp(s + i, "lv_", 3) == 0 && dn_idch(s[i + 3])) return 3;
+  if (i + 4 <= n && memcmp(s + i, "self", 4) == 0 && (i + 4 == n || !dn_idch(s[i + 4]))) return 4;
+  if (s[i] != '_') return 0;
+  size_t e = i + 1;
+  if (e + 3 < n && memcmp(s + e, "sp_", 3) == 0) e += 3;   /* (`_sp_dflt`) */
+  while (e < n && islower((unsigned char)s[e])) e++;
+  return e > i + 1 && e < n && isdigit((unsigned char)s[e]) ? e - i : 0;
+}
+/* The key a switch is shared by: its text with each temporary (and a
+   spliced yield's local prefix) renumbered by first mention, #line lines
+   dropped, after the parameters' types. */
+static char *dn_key(const char *s, size_t n, const char *sig) {
+  Buf k = {0};
+  buf_puts(&k, sig); buf_puts(&k, "\n");
+  /* each name its index by first mention: (offset, length, index) by hash */
+  size_t *mp = NULL, mcap = 0, nord = 0;
+  for (size_t i = 0; i < n;) {
+    if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) { while (i < n && s[i] != '\n') i++; continue; }
+    /* (a string or character literal as it is: a temp-shaped word in one is text, not a temp) */
+    if (s[i] == '"' || s[i] == '\'') {
+      size_t e = i + 1;
+      while (e < n && s[e] != s[i]) e += s[e] == '\\' ? 2 : 1;
+      if (e < n) e++;
+      if (e > n) e = n;
+      buf_putn(&k, s + i, e - i); i = e;
+      continue;
+    }
+    size_t m = !i || !dn_idch(s[i - 1]) ? dn_temp_prefix(s, i, n) : 0;
+    if (!m) { buf_putn(&k, s + i, 1); i++; continue; }
+    size_t e = i + m;
+    int whole = s[i] != '_' && m != 5;   /* (a local's or self's whole word) */
+    if (whole) while (e < n && dn_idch(s[e])) e++;
+    else {
+      while (e < n && isdigit((unsigned char)s[e])) e++;
+      /* (an argument array's element, `_a<N>_<k>`: the whole renumbered, its k kept) */
+      size_t f = e;
+      if (f + 1 < n && s[f] == '_' && isdigit((unsigned char)s[f + 1])) {
+        f++;
+        while (f < n && isdigit((unsigned char)s[f])) f++;
+        if (f >= n || !dn_idch(s[f])) e = f;
+      }
+    }
+    /* (a word going on past the digits is not a temporary, but `lv__y<N>_x` is) */
+    if (!whole && !(m == 5 && s[i] == 'l') && e < n && dn_idch(s[e])) { buf_putn(&k, s + i, e - i); i = e; continue; }
+    if (2 * (nord + 1) > mcap) {
+      size_t ncap = mcap ? 2 * mcap : 256, *nm = sp_xcalloc(ncap * 3, sizeof *nm);
+      for (size_t q = 0; q < mcap; q++) {
+        if (!mp[3 * q + 1]) continue;
+        size_t bk = dn_hash(s + mp[3 * q], mp[3 * q + 1], 14695981039346656037ULL) & (ncap - 1);
+        while (nm[3 * bk + 1]) bk = (bk + 1) & (ncap - 1);
+        memcpy(&nm[3 * bk], &mp[3 * q], 3 * sizeof *nm);
+      }
+      free(mp); mp = nm; mcap = ncap;
+    }
+    size_t bk = dn_hash(s + i, e - i, 14695981039346656037ULL) & (mcap - 1);
+    while (mp[3 * bk + 1] && !(mp[3 * bk + 1] == e - i && memcmp(s + mp[3 * bk], s + i, e - i) == 0))
+      bk = (bk + 1) & (mcap - 1);
+    if (!mp[3 * bk + 1]) { mp[3 * bk] = i; mp[3 * bk + 1] = e - i; mp[3 * bk + 2] = nord++; }
+    size_t idx = mp[3 * bk + 2];
+    buf_putn(&k, s + i, m);
+    buf_printf(&k, "%zu", idx);
+    i = e;
+  }
+  free(mp);
+  return k.p ? k.p : sp_xstrdup("");
+}
+/* Is ty (dn_decl_type's `sp_X ` or `sp_X *`) a value type's object held by value? */
+static int dn_value_type(Compiler *c, const char *ty) {
+  size_t n = strlen(ty);
+  if (n < 5 || ty[n - 1] != ' ' || ty[n - 2] == '*' || memcmp(ty, "sp_", 3) != 0) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].is_value_type && c->classes[k].c_name && strlen(c->classes[k].c_name) == n - 4 &&
+        memcmp(ty + 3, c->classes[k].c_name, n - 4) == 0) return 1;
+  return 0;
+}
+/* b from `start` to its end is a switch writing its answer into `ret`:
+   `head` (ret's declaration) ... `} ret; })`. Shared as a function named
+   from `fn`, when it reads nothing of its site but temporaries declared
+   ahead of it, the region becomes `sp_RbVal ret = fn<N>(those); ret; })`. */
+static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, const char *ret, const char *fn) {
+  if (g_incremental || b == &g_procs || !b->p) return;
+  char tail[48];
+  snprintf(tail, sizeof tail, "} %s; })", ret);
+  size_t hl = strlen(head), tl = strlen(tail);
+  if (start + hl + tl > b->len || memcmp(b->p + start, head, hl) != 0 ||
+      memcmp(b->p + b->len - tl, tail, tl) != 0) return;
+  const char *s = b->p + start;
+  size_t n = b->len - start - (tl - 2);   /* through the switch's `} ` */
+  /* the names the body declares: a word after a type word or `type *`, before `=`, `;` or `[` */
+  DnSet decl = { 0 }; decl.s = s;
+  /* (and the labels it defines, `name:` past a `goto name` it jumps by) */
+  DnSet lab = { 0 }; lab.s = s;
+  { DnSpan p2 = {0}, p1 = {0}; int k2 = 0, k1 = 0, k;
+    /* (in a declaration: `int _a = x, _b = y;` declares _b after the comma, at the declaration's own depth) */
+    int in_decl = 0, depth = 0, decl_depth = 0;
+    DnSpan t; size_t i = 0;
+    while ((k = dn_tok(s, n, &i, &t)) != 0) {
+      if (k == 2) {
+        char ch = s[t.at];
+        if (ch == '(' || ch == '[' || ch == '{') depth++;
+        else if (ch == ')' || ch == ']' || ch == '}') { depth--; if (depth < decl_depth) in_decl = 0; }
+        else if (ch == ';' && depth == decl_depth) in_decl = 0;
+      }
+      if (k == 1) {
+        size_t j = i; while (j < n && s[j] == ' ') j++;
+        int follows = j < n && ((s[j] == '=' && (j + 1 >= n || s[j + 1] != '=')) || s[j] == ';' || s[j] == '[' || s[j] == ',');
+        int after_type = (k1 == 1 && !dn_stmt_word(s + p1.at, p1.n)) ||
+                         (k1 == 2 && s[p1.at] == '*' && k2 == 1 && !dn_stmt_word(s + p2.at, p2.n)) ||
+                         (k1 == 2 && s[p1.at] == ')' && dn_cleanup_close(s, p1.at));
+        int listed = in_decl && depth == decl_depth && k1 == 2 && (s[p1.at] == ',' || (s[p1.at] == '*' && k2 == 2 && s[p2.at] == ','));
+        int wb = t.n > 3 && (memcmp(s + t.at, "_wb", 3) == 0 || memcmp(s + t.at, "_wv", 3) == 0);
+        if ((follows && (after_type || listed)) || wb) {
+          dn_set_add(&decl, t.at, t.n);
+          if (!in_decl) { in_decl = 1; decl_depth = depth; }
+        }
+        /* (a label opens a statement; a temp is never one, whatever a nested `?:` puts beside it) */
+        if (j < n && s[j] == ':' && (j + 1 >= n || s[j + 1] != ':') && !dn_is(s + t.at, t.n, "default") &&
+            k1 == 2 && strchr(";{}:", s[p1.at]) && !dn_temp_name(s + t.at, t.n))
+          dn_set_add(&lab, t.at, t.n);
+      }
+      p2 = p1; k2 = k1; p1 = t; k1 = k;
+    } }
+  /* the free names: each must be a temp declared ahead of the switch */
+  Buf sig = {0}, args = {0}, ks = {0};
+  buf_puts(&ks, fn);   /* (the key's signature: the types alone, the names being renumbered in the text) */
+  DnSet par = { 0 }; par.s = s;
+  int ok = 1, np = 0;
+  { DnSpan p1 = {0}; int k1 = 0, k;
+    DnSpan t; size_t i = 0;
+    while (ok && (k = dn_tok(s, n, &i, &t)) != 0) {
+      const char *w = s + t.at;
+      int member = k1 == 2 && (s[p1.at] == '.' || (s[p1.at] == '>' && p1.at > 0 && s[p1.at - 1] == '-'));
+      p1 = t; k1 = k;
+      if (k != 1 || member) continue;
+      /* (a goto to a label of its own stays inside) */
+      if (dn_is(w, t.n, "goto")) {
+        DnSpan g;
+        if (dn_tok(s, n, &i, &g) != 1 || !dn_set_has(&lab, s + g.at, g.n)) { ok = 0; break; }
+        p1 = g; k1 = 1;
+        continue;
+      }
+      if (dn_is(w, t.n, "return") || dn_is(w, t.n, "continue") ||
+          dn_is(w, t.n, "__label__") || dn_is(w, t.n, "_gcf")) { ok = 0; break; }
+      if (dn_set_has(&decl, w, t.n) || dn_set_has(&par, w, t.n) || dn_set_has(&lab, w, t.n)) continue;
+      /* (a local of the site, or self, is passed in where the switch only reads it: the site's own stays rooted) */
+      int site_var = dn_is(w, t.n, "self") || (t.n > 3 && memcmp(w, "lv_", 3) == 0);
+      /* (a block's captures, read through its _cap: passed in as it is) */
+      int cap = dn_is(w, t.n, "_cap");
+      if ((site_var || cap) && dn_written(s, n, w, t.n)) { ok = 0; break; }
+      /* (a block's own arguments are not passed) */
+      if (dn_is(w, t.n, "args") || dn_is(w, t.n, "argc")) { ok = 0; break; }
+      if (!site_var && !cap) {
+        if (w[0] != '_') continue;
+        if (w[1] == '_' || (t.n > 5 && memcmp(w, "_fzl_", 5) == 0) || (t.n > 3 && memcmp(w, "_SP", 3) == 0)) continue;
+        /* (what g_procs or the prototypes hold ahead of this: a block's function, its
+           capture struct, scan and parameter tables, a Hash's default-proc helper) */
+        if ((t.n > 6 && memcmp(w, "_proc_", 6) == 0) || (t.n > 5 && memcmp(w, "_hdp_", 5) == 0) ||
+            dn_is(w, t.n, "_sp_iter_collect")) continue;
+        if (!dn_temp_name(w, t.n)) { ok = 0; break; }
+      }
+      char nm[32], ty[160];
+      if (t.n >= sizeof nm) { ok = 0; break; }
+      memcpy(nm, w, t.n); nm[t.n] = 0;
+      if (cap) snprintf(ty, sizeof ty, "void *");
+      else if (!dn_decl_type(b->p, start, nm, ty, sizeof ty)) { ok = 0; break; }
+      /* (a site local or self that holds a value type's object by value: a
+         field write through it, `lv_p.iv_x = v`, which dn_written does not
+         see, would write the function's copy. Through a pointer, it reaches
+         the site's object) */
+      else if (site_var && dn_value_type(c, ty)) { ok = 0; break; }
+      dn_set_add(&par, t.at, t.n);
+      buf_printf(&sig, "%s%s%s", np ? ", " : "", ty, nm);
+      buf_printf(&args, "%s%s", np ? ", " : "", nm);
+      buf_printf(&ks, " %s", ty);
+      np++;
+    } }
+  free(decl.v); free(par.v); free(lab.v);
+  if (!ok) { free(sig.p); free(args.p); free(ks.p); return; }
+  const char *sg = sig.p ? sig.p : "void";
+  char *key = dn_key(s, n, ks.p);
+  free(ks.p);
+  unsigned long long h = dn_hash(key, strlen(key), 14695981039346656037ULL);
+  int id = -1;
+  for (int q = 0; q < g_dn_n; q++)
+    if (g_dn[q].h == h && strcmp(g_dn[q].key, key) == 0) { id = g_dn[q].id; break; }
+  if (id < 0) {
+    if (g_dn_n == g_dn_cap) { g_dn_cap = g_dn_cap ? 2 * g_dn_cap : 64; g_dn = sp_xrealloc(g_dn, (size_t)g_dn_cap * sizeof *g_dn); }
+    id = g_dn_next++;
+    g_dn[g_dn_n++] = (DnShared){ h, key, id };
+    key = NULL;
+    /* (its arms allocate from pools a constructor defines further down:
+       declared ahead, as a proc body's are) */
+    for (const char *q = s; (q = strstr(q, "SP_POOL_NEW(")) != NULL && q < s + n;) {
+      q += 12;
+      size_t ln = 0;
+      while (q + ln < s + n && dn_idch(q[ln])) ln++;
+      for (int k = 0; k < c->nclasses; k++)
+        if (c->classes[k].c_name && dn_is(q, ln, c->classes[k].c_name)) { emit_pool_fwd_ahead(c, k); break; }
+    }
+    buf_printf(&g_proc_protos, "static sp_RbVal %s%d(%s);\n", fn, id, sg);
+    buf_printf(&g_procs, "static sp_RbVal %s%d(%s) {\n", fn, id, sg);
+    buf_putn(&g_procs, s, n);
+    buf_printf(&g_procs, "\nreturn %s;\n}\n", ret);
+  }
+  free(key);
+  b->len = start; b->p[b->len] = 0;
+  buf_printf(b, "sp_RbVal %s = %s%d(", ret, fn, id);
+  buf_puts(b, args.p ? args.p : ""); buf_puts(b, "); ");
+  buf_puts(b, tail + 2);
+  free(sig.p); free(args.p);
+}
+/* See codegen_call_arms.h. */
+void dnew_share(Compiler *c, SwitchRtId *sid, Buf *b) {
+  char head[48], ret[24];
+  snprintf(head, sizeof head, "sp_RbVal _t%d = sp_box_nil(); ", sid->rt);
+  snprintf(ret, sizeof ret, "_t%d", sid->rt);
+  switch_share(c, b, sid->start, head, ret, "sp_dnew_");
+}
+/* See codegen_internal.h. */
+void dsend_share(Compiler *c, Buf *b, size_t start, int t) {
+  char head[64], ret[24];
+  snprintf(head, sizeof head, "sp_RbVal _r%d; switch (_t%d) { ", t, t);
+  snprintf(ret, sizeof ret, "_r%d", t);
+  switch_share(c, b, start, head, ret, "sp_dsend_");
+}
+/* A block written at many sites (the same block
+   literal in a method inlined at each arm of a switch, say), gets a
+   function per site, each the same text but for its own id and the temps'
+   numbers, its parameter tables and capture struct with it. The first is
+   kept; a later one reading the same, struct and all, is not written,
+   and its site makes the proc from the first (filling a struct of its own
+   where it captures). So the sites themselves read
+   the same, and a switch around them can be shared. */
+typedef struct { unsigned long long h; size_t meta_at, meta_n, body_at, body_n; const char *pid; } ProcSame;
+static ProcSame *g_ps;
+static int g_ps_n, g_ps_cap;
+/* meta then body, the id `pid` (where it ends a name: `_proc_<pid>`) as `@`, temps renumbered */
+static char *proc_same_key(const char *meta, size_t mn, const char *body, size_t bn, const char *pid) {
+  Buf t = {0};
+  size_t pl = strlen(pid);
+  for (int part = 0; part < 2; part++) {
+    const char *s = part ? body : meta;
+    size_t n = part ? bn : mn;
+    for (size_t i = 0; i < n;) {
+      /* (a #line line goes whole, its newline too: two copies of a block at
+         lines of other lengths read the same, as with --no-line-map) */
+      if (s[i] == '#' && (i == 0 || s[i - 1] == '\n')) {
+        while (i < n && s[i] != '\n') i++;
+        if (i < n) i++;
+        continue;
+      }
+      /* (a string or character literal as it is: the id in one is text) */
+      if (s[i] == '"' || s[i] == '\'') {
+        size_t e = i + 1;
+        while (e < n && s[e] != s[i]) e += s[e] == '\\' ? 2 : 1;
+        if (e < n) e++;
+        if (e > n) e = n;
+        buf_putn(&t, s + i, e - i); i = e;
+        continue;
+      }
+      if (i && s[i - 1] == '_' && i + pl <= n && memcmp(s + i, pid, pl) == 0 && (i + pl == n || !dn_idch(s[i + pl]))) {
+        buf_puts(&t, "@"); i += pl; continue;
+      }
+      buf_putn(&t, s + i, 1); i++;
+    }
+    buf_puts(&t, "\n@@\n");
+  }
+  char *k = dn_key(t.p ? t.p : "", t.len, "");
+  free(t.p);
+  return k;
+}
+/* See codegen_internal.h. */
+const char *proc_same_body(Buf *procs, size_t meta_at, size_t meta_n, const char *body, const char *pid) {
+  if (g_incremental || !body) return NULL;
+  size_t bn = strlen(body);
+  char *key = proc_same_key(procs->p ? procs->p + meta_at : "", meta_n, body, bn, pid);
+  unsigned long long h = dn_hash(key, strlen(key), 14695981039346656037ULL);
+  const char *same = NULL;
+  for (int q = 0; q < g_ps_n && !same; q++) {
+    const ProcSame *e = &g_ps[q];
+    if (e->h != h) continue;   /* (not the lengths: the #line lines in them differ) */
+    char *ok = proc_same_key(procs->p + e->meta_at, e->meta_n, procs->p + e->body_at, e->body_n, e->pid);
+    if (strcmp(ok, key) == 0) same = e->pid;
+    free(ok);
+  }
+  free(key);
+  if (same) {
+    /* (its parameter tables and capture struct, written ahead, go blank: nothing names them) */
+    if (meta_n) memset(procs->p + meta_at, ' ', meta_n);
+    return same;
+  }
+  if (g_ps_n == g_ps_cap) { g_ps_cap = g_ps_cap ? 2 * g_ps_cap : 256; g_ps = sp_xrealloc(g_ps, (size_t)g_ps_cap * sizeof *g_ps); }
+  /* (the body goes in at the end of procs, where the caller appends it) */
+  g_ps[g_ps_n++] = (ProcSame){ h, meta_at, meta_n, procs->len, bn, pid };
+  return NULL;
+}
+/* (a new program's emission starts with no switch shared) */
+void dnew_share_reset(void) {
+  for (int q = 0; q < g_dn_n; q++) free(g_dn[q].key);
+  free(g_dn); g_dn = NULL; g_dn_n = g_dn_cap = g_dn_next = 0;
+  free(g_ps); g_ps = NULL; g_ps_n = g_ps_cap = 0;
+}
+
 /* See codegen_call_arms.h. */
 void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int boxed, SwitchRtId *sid, Buf *b) {
   char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
+  size_t start = b->len;
   buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", rt2);
   /* (the id a site class's arm builds for, bound once: emit_ctor_rt_arg) */
   if (sid) {
-    *sid = (SwitchRtId){ .at = b->len, .kt = kt, .tok = -1, .up = g_arm.rt_switch };
+    *sid = (SwitchRtId){ .at = b->len, .start = start, .rt = rt2, .kt = kt, .tok = -1, .up = g_arm.rt_switch };
     if (c->has_rt_classes) {
       snprintf(sid->name, sizeof sid->name, "_t%d", ++g_tmp);
       sid->text = sid->name;
@@ -2423,9 +2889,11 @@ void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int box
 /* See codegen_call_arms.h. */
 void bind_switch_rt_id(Compiler *c, SwitchRtId *sid, Buf *b) {
   if (sid->tok >= 0) view_pop(c, sid->tok);
-  if (!sid->read) return;
-  char decl[64]; snprintf(decl, sizeof decl, "sp_int %s = _t%d.cls_id; ", sid->text, sid->kt);
-  buf_insert_at(b, sid->at, decl);
+  if (sid->read) {
+    char decl[64]; snprintf(decl, sizeof decl, "sp_int %s = _t%d.cls_id; ", sid->text, sid->kt);
+    buf_insert_at(b, sid->at, decl);
+  }
+  dnew_share(c, sid, b);
 }
 
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);

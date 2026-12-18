@@ -407,6 +407,7 @@ struct LoadRecord {
   int ref_depth;
   unsigned long ref_asks;    /* outermost lr_class_ref_at lookup depth and ask counter (elab_ref_memo_state) */
   struct { const NodeTable *nt; int node, cnt, kind; unsigned ver; unsigned long edits; } lrbc;   /* lr_body_call single-entry cache */
+  struct { const NodeTable *nt; int cnt, any, nilp; unsigned ver; unsigned long edits; ANameHash runs, defs; char **own; int nown, cown; struct LrSbxCond { const char *iv; int x; } *cond; int ncond, ccond; } sbx;   /* the stored-block index (lr_sbx) */
   struct { const NodeTable *nt; unsigned base_ver; int cnt, open; ANameHash roots; } lrc;         /* lr_const_root_undefined / lr_const_names_open cache */
   struct { int mod, cls, hdr, note; LoadPoint p; int copies, spliced, anc_dirty, const_dirty, fold_fail, param_writable; const char *param, *biv; int bstate, blit, bframe; } feat;           /* feature-hook splicing scratch state */
   struct LrFeatDep { int cls, dep, node, append_node; char *iv; unsigned char front, unknown; } *fdep; int nfdep, cfdep;                               /* feature-hook dependency notes (lr_feat_dep_note) */
@@ -4086,6 +4087,12 @@ static int lr_send_names_nothing(const NodeTable *nt, int n, const int *av, int 
     if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_ForwardingArgumentsNode || k == NK_BlockArgumentNode) return 0;
   }
   return 1;
+}
+/* See analyze.h. */
+int elab_send_names_nothing(const NodeTable *nt, int n) {
+  int ac = 0, used = 0;
+  const int *av = nt_call_args(nt, n, &ac);
+  return !call_sent_name(nt, n, &used) && lr_send_names_nothing(nt, n, av, ac, used);
 }
 /* Record the name lr_name just took as made at `node`, in sites v, n:
    an attr form's reader or writer (accs), an alias (als) */
@@ -23517,7 +23524,357 @@ static const LrDef *lr_feat_sole_opening_def(Compiler *c, int mod, const char *h
   }
   return NULL;
 }
+/* Does node x, a def, an alias, an undef or a call that makes or removes a method, name nil? or a name it cannot
+   tell? */
+static int lr_touches_nil_p(const NodeTable *nt, int x) {
+  NodeKind k = nt_kind(nt, x);
+  if (k == NK_DefNode) return sp_streq(nt_str(nt, x, "name"), "nil?");
+  if (k == NK_UndefNode) return 1;
+  if (k == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, x, "new_name");
+    if (nn < 0 || nt_kind(nt, nn) != NK_SymbolNode) return 1;
+    return sp_streq(nt_str(nt, nn, "value"), "nil?");
+  }
+  if (k != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, x, "name");
+  if (!cn || !(sp_streq(cn, "alias_method") || sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") ||
+               sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method")))
+    return 0;
+  int an = 0, args = nt_ref(nt, x, "arguments");
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (an < 1) return 1;
+  for (int i = 0; i < an; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
+    const char *an0 = nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content");
+    if (!an0 || sp_streq(an0, "nil?")) return 1;
+  }
+  return 0;
+}
+static LoadRecord *lr_sbx(Compiler *c);
+/* Does def d write local nm anywhere, or does the program define nil? */
+static int lr_param_changed(Compiler *c, int d, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int n = 0, *ids = nt_subtree_ids((NodeTable *)nt, &d, 1, &n), w = 0;
+  for (int i = 0; !w && i < n; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+         k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableTargetNode) && sp_streq(nt_str(nt, ids[i], "name"), nm))
+      w = 1;
+  }
+  free(ids);
+  return w || lr_sbx(c)->sbx.nilp;
+}
+/* The def whose local the read rd is bound to, by the read's depth: -1 for a local of a block or lambda between
+   the read and the def (a block parameter of the same name shadows the def's), or where no def encloses it */
+static int lr_local_def(const NodeTable *nt, const int *par, int rd) {
+  int depth = nt_int(nt, rd, "depth", -1), n = 0;
+  if (depth < 0) return -1;
+  for (int q = par[rd]; q >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_BlockNode || k == NK_LambdaNode) n++;
+    else if (k == NK_DefNode) return n == depth ? q : -1;
+    else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return -1;
+  }
+  return -1;
+}
+/* Is `x` in the else of `if p.nil?` in def d, p an optional parameter of d (the read is bound to d's, lr_local_def)
+   that defaults to nil and that d never writes (a call of no arguments takes the then branch)? */
+static int lr_super_dead(Compiler *c, const int *par, int x, int d) {
+  const NodeTable *nt = c->nt;
+  int ps = nt_ref(nt, d, "parameters");
+  for (int q = x; q >= 0 && par[q] >= 0 && q != d; q = par[q]) {
+    int u = par[q];
+    if (nt_kind(nt, u) != NK_IfNode || nt_ref(nt, u, "subsequent") != q) continue;
+    int pr = nt_ref(nt, u, "predicate"), rv = pr >= 0 && nt_kind(nt, pr) == NK_CallNode ? nt_ref(nt, pr, "receiver") : -1;
+    if (rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode || !nt_str(nt, pr, "name") || !sp_streq(nt_str(nt, pr, "name"), "nil?") ||
+        nt_ref(nt, pr, "arguments") >= 0 || nt_ref(nt, pr, "block") >= 0 || ps < 0 || lr_local_def(nt, par, rv) != d)
+      continue;
+    int on = 0;
+    const int *os = nt_arr(nt, ps, "optionals", &on);
+    for (int i = 0; i < on; i++) {
+      int dv = nt_ref(nt, os[i], "value");
+      if (nt_str(nt, os[i], "name") && sp_streq(nt_str(nt, os[i], "name"), nt_str(nt, rv, "name")) && dv >= 0 && nt_kind(nt, dv) == NK_NilNode)
+        return !lr_param_changed(c, d, nt_str(nt, rv, "name"));
+    }
+  }
+  return 0;
+}
+static int lr_program_defines(Compiler *c, const char *nm) {
+  return nm && anh_has(&lr_sbx(c)->sbx.defs, nm);
+}
+/* Is `nm` a parameter of def d? */
+static int lr_def_has_param(const NodeTable *nt, int d, const char *nm) {
+  int ps = d >= 0 ? nt_ref(nt, d, "parameters") : -1;
+  if (ps < 0 || !nm) return 0;
+  const char *arrs[2] = { "requireds", "optionals" };
+  for (int a = 0; a < 2; a++) {
+    int n = 0;
+    const int *v = nt_arr(nt, ps, arrs[a], &n);
+    for (int i = 0; i < n; i++) if (nt_str(nt, v[i], "name") && sp_streq(nt_str(nt, v[i], "name"), nm)) return 1;
+  }
+  return 0;
+}
+/* Where the value of expression x is used: 0 nowhere (a statement that is not the last of its body), 1 as the value
+   of `top` (the last statement of a def's body, through the branches of an if and parentheses), 2 anywhere else (a
+   receiver, an argument, a predicate, an operand). With top < 0, the last statement of a class or module body is the
+   body's value, and that of the program is used nowhere. */
+static int lr_value_use(const NodeTable *nt, const int *par, int x, int top) {
+  for (;;) {
+    int p = par[x];
+    if (p < 0) return 2;
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode) {
+      int bn = 0;
+      const int *bv = nt_arr(nt, p, "body", &bn);
+      if (bn < 1 || bv[bn - 1] != x) return 0;
+    }
+    else if (p == top) return 1;
+    else if (k == NK_ProgramNode) return 0;
+    else if (k == NK_IfNode || k == NK_UnlessNode) { if (nt_ref(nt, p, "predicate") == x) return 2; }
+    else if (k == NK_ClassNode || k == NK_ModuleNode) { if (top >= 0 || nt_ref(nt, p, "body") != x) return 2; }
+    else if (k != NK_ElseNode && k != NK_ParenthesesNode) return 2;
+    x = p;
+  }
+}
+/* A literal Symbol or String's text, or NULL */
+static const char *lr_lit_name(const NodeTable *nt, int x) {
+  NodeKind k = x >= 0 ? nt_kind(nt, x) : NK_NONE;
+  return k == NK_SymbolNode ? nt_str(nt, x, "value") : k == NK_StringNode ? nt_str(nt, x, "content") : NULL;
+}
+/* Is x, a node whose value is the block a def stored to an ivar (a read of the ivar, a call of its getter), in a
+   form that does not run the block where it stands: a statement whose value is used nowhere, the operand of
+   `defined?`, or the receiver of `source_location`? 2 for the block argument of a call, which lr_stored_arg_ok
+   answers. */
+static int lr_stored_read_form(const NodeTable *nt, const int *par, int x) {
+  int u = par[x];
+  if (u >= 0 && nt_kind(nt, u) == NK_DefinedNode) return 1;
+  if (lr_value_use(nt, par, x, -1) == 0) return 1;
+  if (u >= 0 && nt_kind(nt, u) == NK_CallNode && nt_ref(nt, u, "receiver") == x && nt_str(nt, u, "name") &&
+      sp_streq(nt_str(nt, u, "name"), "source_location") && nt_ref(nt, u, "arguments") < 0 && nt_ref(nt, u, "block") < 0)
+    return 1;
+  int call = u >= 0 && nt_kind(nt, u) == NK_BlockArgumentNode ? par[u] : -1;
+  return call >= 0 && nt_kind(nt, call) == NK_CallNode ? 2 : 0;
+}
+/* Is x, the block argument of a call, that of class_eval (class_exec, module_eval, module_exec, instance_eval,
+   instance_exec) on a parameter of the enclosing def, which runs the stored block as the parameter's? */
+static int lr_stored_arg_ok(Compiler *c, const int *par, int x) {
+  const NodeTable *nt = c->nt;
+  int call = par[par[x]];
+  const char *cn = nt_str(nt, call, "name");
+  int rv = nt_ref(nt, call, "receiver");
+  if (!cn || !(sp_streq(cn, "class_eval") || sp_streq(cn, "class_exec") || sp_streq(cn, "module_eval") ||
+               sp_streq(cn, "module_exec") || sp_streq(cn, "instance_eval") || sp_streq(cn, "instance_exec")) ||
+      lr_program_defines(c, cn) || rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode)
+    return 0;
+  int dd = lr_local_def(nt, par, rv);
+  return dd >= 0 && lr_def_has_param(nt, dd, nt_str(nt, rv, "name")) && !lr_param_changed(c, dd, nt_str(nt, rv, "name"));
+}
+/* Can the block a def stores to ivar `iv` run from anywhere in the program? The stored value is reachable only
+   through the ivar, so the answer is no when each node of the program that reads an ivar of that name, or calls
+   the compiler's getter of it, is in a form lr_stored_read_form or lr_stored_arg_ok takes. A read
+   in any other form, in any class (a method above or below the def's class, a method of Module, an eval block),
+   answers yes. So does each call that can read an ivar by a name the record cannot see: instance_variable_get and
+   remove_instance_variable of this name or of a computed one, attr_reader, attr_accessor and attr of it, a send, a
+   __send__, a public_send or a method lookup with a computed name, a Symbol or String literal that names one of the
+   two ivar readers (a literal send, `&:instance_variable_get`, an alias), binding, eval, and an eval of a String.
+   One pass of the table answers for each name (lr_sbx_build): r->sbx.runs has the ivars a node of the program may
+   run a block from, r->sbx.any is set by a node that may read an ivar of any name, and r->sbx.cond has the block
+   arguments, which each ask answers (a local's depth, an int field, decides one, and the index reads no int field).
+   The pass also has the names of the program's defs (lr_program_defines) and whether a node of it may define
+   nil? (lr_param_changed). */
+static void lr_sbx_clear(LoadRecord *r) {
+  for (int i = 0; i < r->sbx.nown; i++) free(r->sbx.own[i]);
+  r->sbx.nown = 0;
+  anh_free(&r->sbx.runs); anh_free(&r->sbx.defs);
+  memset(&r->sbx.runs, 0, sizeof r->sbx.runs);
+  memset(&r->sbx.defs, 0, sizeof r->sbx.defs);
+  r->sbx.any = r->sbx.nilp = r->sbx.ncond = 0;
+  r->sbx.nt = NULL;
+}
+static const char *lr_sbx_name(LoadRecord *r, ANameHash *h, const char *pre, const char *nm) {
+  size_t pl = strlen(pre), l = strlen(nm);
+  char *k = sp_xmalloc(pl + l + 1);
+  memcpy(k, pre, pl);
+  memcpy(k + pl, nm, l + 1);
+  int at = h ? anh_find(h, k) : -1;
+  if (at >= 0) { free(k); return h->key[at]; }
+  if (r->sbx.nown == r->sbx.cown) {
+    r->sbx.cown = r->sbx.cown ? r->sbx.cown * 2 : 16;
+    r->sbx.own = sp_xrealloc(r->sbx.own, sizeof(char *) * (size_t)r->sbx.cown);
+  }
+  r->sbx.own[r->sbx.nown++] = k;
+  if (h) anh_add(h, k);
+  return k;
+}
+static void lr_sbx_run(LoadRecord *r, const char *pre, const char *nm) { lr_sbx_name(r, &r->sbx.runs, pre, nm); }
+/* (a read or a getter call x of ivar pre+nm, by its form) */
+static void lr_sbx_read(LoadRecord *r, const NodeTable *nt, const int *par, int x, const char *pre, const char *nm) {
+  int f = lr_stored_read_form(nt, par, x);
+  if (f == 0) lr_sbx_run(r, pre, nm);
+  if (f != 2) return;
+  if (r->sbx.ncond == r->sbx.ccond) {
+    r->sbx.ccond = r->sbx.ccond ? r->sbx.ccond * 2 : 16;
+    r->sbx.cond = sp_xrealloc(r->sbx.cond, sizeof *r->sbx.cond * (size_t)r->sbx.ccond);
+  }
+  r->sbx.cond[r->sbx.ncond].iv = lr_sbx_name(r, NULL, pre, nm);
+  r->sbx.cond[r->sbx.ncond++].x = x;
+}
+static void lr_sbx_build(Compiler *c, LoadRecord *r) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  const char *gfmt = class_ivar_accessor_fmt[0];
+  size_t gl = (size_t)(strchr(gfmt, '%') - gfmt);
+  lr_sbx_clear(r);
+  for (int x = 0; x < nt->count; x++) {
+    NodeKind k = nt_kind(nt, x);
+    if (k == NK_NONE) continue;
+    const char *nm = nt_str(nt, x, "name");
+    if (!r->sbx.nilp && lr_touches_nil_p(nt, x)) r->sbx.nilp = 1;
+    if (k == NK_DefNode && nm) lr_sbx_name(r, &r->sbx.defs, "", nm);
+    if ((k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode) && nm) {
+      lr_sbx_run(r, "", nm);
+      continue;
+    }
+    if (k == NK_InstanceVariableReadNode && nm) {
+      /* (the compiler's getter of a body-level ivar, `def self.__spinel_civget_x = @x`: its calls are the reads) */
+      int gd = x;
+      while (gd >= 0 && nt_kind(nt, gd) != NK_DefNode) gd = par[gd];
+      const char *dn = gd >= 0 ? nt_str(nt, gd, "name") : NULL;
+      if (dn && strncmp(dn, gfmt, gl) == 0 && sp_streq(dn + gl, nm + 1) && lr_value_use(nt, par, x, gd) == 1) continue;
+      lr_sbx_read(r, nt, par, x, "", nm);
+      continue;
+    }
+    if (k == NK_CallNode && nm && strncmp(nm, gfmt, gl) == 0) {
+      lr_sbx_read(r, nt, par, x, "@", nm + gl);
+      continue;
+    }
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *t = lr_lit_name(nt, x);
+      if (t && (sp_streq(t, "instance_variable_get") || sp_streq(t, "remove_instance_variable"))) r->sbx.any = 1;
+      continue;
+    }
+    if (k != NK_CallNode || !nm) continue;
+    int args = nt_ref(nt, x, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (sp_streq(nm, "instance_variable_get") || sp_streq(nm, "remove_instance_variable")) {
+      const char *t = an == 1 ? lr_lit_name(nt, av[0]) : NULL;
+      if (!t) r->sbx.any = 1;
+      else lr_sbx_run(r, "", t);
+    }
+    else if (sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr")) {
+      for (int i = 0; i < an; i++) {
+        const char *t = lr_lit_name(nt, av[i]);
+        if (!t) r->sbx.any = 1;
+        else lr_sbx_run(r, "@", t);
+      }
+    }
+    else if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send") || sp_streq(nm, "method") ||
+             sp_streq(nm, "public_method") || sp_streq(nm, "instance_method") || sp_streq(nm, "public_instance_method")) {
+      if (an < 1 || !lr_lit_name(nt, av[0])) r->sbx.any = 1;
+    }
+    else if (sp_streq(nm, "binding") || sp_streq(nm, "eval")) r->sbx.any = 1;
+    else if ((sp_streq(nm, "instance_eval") || sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && an > 0) r->sbx.any = 1;
+  }
+  r->sbx.nt = nt; r->sbx.cnt = nt->count; r->sbx.ver = nt->version; r->sbx.edits = nt->edits - nt->int_edits;
+}
+/* The record with its stored-block index, which is the table's while the table's count, version and edits but an
+   int field's are the ones the pass saw: the walk splices a hook's copy between two asks, and the next ask reads
+   the table again. */
+static LoadRecord *lr_sbx(Compiler *c) {
+  LoadRecord *r = lr_get(c);
+  const NodeTable *nt = c->nt;
+  if (r->sbx.nt != nt || r->sbx.cnt != nt->count || r->sbx.ver != nt->version || r->sbx.edits != nt->edits - nt->int_edits) lr_sbx_build(c, r);
+  return r;
+}
+static int lr_ivar_block_runs(Compiler *c, const char *iv) {
+  LoadRecord *r = lr_sbx(c);
+  if (r->sbx.any || anh_has(&r->sbx.runs, iv)) return 1;
+  const int *par = comp_parent_map(c);
+  for (int i = 0; i < r->sbx.ncond; i++)
+    if (sp_streq(r->sbx.cond[i].iv, iv) && !lr_stored_arg_ok(c, par, r->sbx.cond[i].x)) return 1;
+  return 0;
+}
+/* Does def `d` only store its block, so that a call of no arguments whose value is used nowhere leaves the block
+   unrun? The block parameter has two uses in d: the value of a statement `@iv = block`, and the receiver of
+   `block.source_location`. Any other use of it (a call on it, an argument, `(@iv = block).call`, a store whose value
+   is an operand) may run it. *ret is set when a store is the value of d, which the caller of d must not use. d has
+   no yield, block argument, lambda or def, calls no method the program defines, and has no super that is not dead
+   (lr_super_dead); the block must not run from the ivar either (lr_ivar_block_runs). */
+static int lr_def_stores_block(Compiler *c, int d, int *ret) {
+  const NodeTable *nt = c->nt;
+  int ps = nt_ref(nt, d, "parameters"), bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  if (!bn) return 0;
+  const int *par = comp_parent_map(c);
+  int n = 0, *ids = nt_subtree_ids((NodeTable *)nt, &d, 1, &n), ok = 1, stores = 0;
+  *ret = 0;
+  for (int i = 0; ok && i < n; i++) {
+    int x = ids[i];
+    NodeKind k = nt_kind(nt, x);
+    if (k == NK_YieldNode || k == NK_ForwardingArgumentsNode || k == NK_BlockArgumentNode || k == NK_LambdaNode || k == NK_DefNode && x != d)
+      ok = 0;
+    else if (k == NK_ForwardingSuperNode || k == NK_SuperNode) { if (!lr_super_dead(c, par, x, d)) ok = 0; }
+    else if (k == NK_CallNode && lr_program_defines(c, nt_str(nt, x, "name"))) ok = 0;
+    else if (k == NK_LocalVariableReadNode && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), bn)) {
+      int q = par[x];
+      if (q >= 0 && nt_kind(nt, q) == NK_InstanceVariableWriteNode && nt_ref(nt, q, "value") == x) {
+        int use = lr_value_use(nt, par, q, d);
+        if (use == 2) ok = 0;
+        else if (use == 1) *ret = 1;
+        stores = 1;
+      }
+      else if (q >= 0 && nt_kind(nt, q) == NK_CallNode && nt_ref(nt, q, "receiver") == x && nt_str(nt, q, "name") &&
+               sp_streq(nt_str(nt, q, "name"), "source_location") && nt_ref(nt, q, "arguments") < 0 && nt_ref(nt, q, "block") < 0) ;
+      else ok = 0;
+    }
+    else if (k == NK_LocalVariableWriteNode && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), bn)) ok = 0;
+  }
+  for (int i = 0; ok && stores && i < n; i++) {
+    int w = ids[i], v = nt_kind(nt, w) == NK_InstanceVariableWriteNode ? nt_ref(nt, w, "value") : -1;
+    if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, v, "name"), bn)) continue;
+    ok = !lr_ivar_block_runs(c, nt_str(nt, w, "name"));
+  }
+  free(ids);
+  return ok && stores;
+}
+/* Is `node` a statement of the block of a receiverless call in a class or module body, to a method of the body's
+   singleton chain that only keeps its block (lr_def_block: `included do ... end` of a Concern, which stores the block
+   to run it as the includer's)? The statement then does not run on the body's class where the block stands. */
+static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int blk = -1;
+  for (int q = node; q >= 0 && par[q] >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, par[q]);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_LambdaNode) return 0;
+    if (k == NK_BlockNode) { blk = par[q]; break; }
+  }
+  int call = blk >= 0 ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk || nt_ref(nt, call, "receiver") >= 0 ||
+      nt_ref(nt, call, "arguments") >= 0 || !nt_str(nt, call, "name"))
+    return 0;
+  for (int q = par[call]; q >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_ModuleNode || k == NK_ClassNode) break;
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 0;
+  }
+  const LrDef *own = NULL;
+  int oc = cls;
+  /* (a def of the name in the block may replace the method the call ran, which the lookup at node's point misses) */
+  int bn = 0, *bids = nt_subtree_ids((NodeTable *)nt, &blk, 1, &bn), rd = 0;
+  for (int i = 0; !rd && i < bn; i++)
+    rd = nt_kind(nt, bids[i]) == NK_DefNode && sp_streq(nt_str(nt, bids[i], "name"), nt_str(nt, call, "name"));
+  free(bids);
+  if (rd) return 0;
+  if (lr_sg_chain_find(c, cls, nt_str(nt, call, "name"), p, &own, &oc) != ELAB_YES || !own || own->kind != LR_DEF) return 0;
+  int ret = 0;
+  if (!lr_def_stores_block(c, own->node, &ret)) return 0;
+  /* (a def whose value is the stored block: `run { ... }.call` runs it) */
+  return !ret || lr_value_use(nt, par, call, -1) == 0;
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
+  if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
   const LrDef *d = NULL;
@@ -23825,7 +24182,7 @@ enum { LR_UNDEF_RUNTIME = -2 };
 /* Check each name against the history before the statement. A prior
    hook can restore a name. Leave uncertain edits to the usual hook
    handling rather than committing a failure ahead of that call. */
-static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *av, int n) {
+static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *av, int n, int after_hook) {
   SpStrSet seen = {0};
   int i;
   for (i = 0; i < n; i++) {
@@ -23833,18 +24190,22 @@ static int lr_undef_count(Compiler *c, int cls, int sg, LoadPoint p, const int *
     int repeat = !sp_strset_add_ref(&seen, name, 8);
     int presence = lr_undef_presence(c, cls, sg, name, p, repeat);
     if (presence == ELAB_UNKNOWN) { i = LR_UNDEF_RUNTIME; break; }
+    const LrDef *hook = NULL;
+    int live = (i || after_hook) && lr_hook_live(c, cls, lr_event_hook(LR_UNDEF, sg), p, &hook);
+    int body = live ? lr_class_method_body(c, hook) : -1;
+    /* A preceding callback can remove an existing name as well as
+       restore an absent one. An unresolved hook proves neither. */
+    if (!sg && body >= 0 && lr_hook_restores(c, body, name)) continue;
+    if (live && (body < 0 || lr_between_redefines_as(c, name, &body, 0, 1, sg, 1))) {
+      i = LR_UNDEF_RUNTIME;
+      break;
+    }
     if (presence == ELAB_YES) continue;
     /* The walk has not installed method-body versions yet. Only fold
        an absence that the pending body effects cannot change. */
     if (!repeat && md_has_pending_body_mutator(c, name, sg ? name : NULL, p, class_ruby_name(c, cls))) {
       i = -1;
       break;
-    }
-    const LrDef *hook = NULL;
-    if (i && lr_hook_live(c, cls, lr_event_hook(LR_UNDEF, sg), p, &hook)) {
-      int body = lr_class_method_body(c, hook);
-      if (!sg && body >= 0 && lr_hook_restores(c, body, name)) continue;
-      if (!hook || lr_between_redefines_as(c, name, &body, 0, 1, sg, 1)) i = -1;
     }
     break;
   }
@@ -23896,7 +24257,7 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
     if (sg) nt_node_set_ref(nt, node, "receiver", recv);
     return -1;
   }
-  int count = lr_undef_count(c, cls, sg, before, av, n);
+  int count = lr_undef_count(c, cls, sg, before, av, n, nt_int(nt, node, "undef_tail", 0));
   if (count == LR_UNDEF_RUNTIME) {
     /* The versioned removal plan checks each name before writing
        its cell. A hook must run between checks, so give the walk
@@ -26718,6 +27079,8 @@ void elab_free(Compiler *c) {
   free(r->fdep);
   free(r->ivw.node); free(r->ivw.next); free(r->ivw.head);
   free(r->mhooks);
+  lr_sbx_clear(r);
+  free(r->sbx.own); free(r->sbx.cond);
   anh_free(&r->prov.names);
   for (int i = 0; i < r->prov.n; i++) free(r->prov.name[i]);
   free(r->prov.cls); free(r->prov.np); free(r->prov.hdr); free(r->prov.owner);

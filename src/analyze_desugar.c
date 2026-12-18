@@ -6202,7 +6202,7 @@ static int env_enum_method(const char *n) {
     "all?", "none?", "one?", "find", "detect", "find_all", "min_by", "max_by",
     "sort", "sort_by", "map", "collect", "flat_map", "filter_map", "group_by",
     "partition", "sum", "reduce", "inject", "invert", "key", "rassoc",
-    "assoc", "slice", "except", "values_at", "count", "inspect", "hash",
+    "assoc", "slice", "except", "count", "inspect", "hash",
     "empty?",
     /* the wider Enumerable/query surface (#2832) */
     "to_hash", "entries", "first", "min", "max", "minmax", "tally", "uniq",
@@ -6365,8 +6365,7 @@ int desugar_env_enum(Compiler *c) {
     /* ENV keys are Strings at the C level: a statically non-String argument to
        the string-keyed queries is CRuby's TypeError, not a silent miss (#3000).
        Rewrite the call into the raise before the snapshot desugar. */
-    if (sp_streq(nm, "assoc") || sp_streq(nm, "key") || sp_streq(nm, "slice") ||
-        sp_streq(nm, "values_at")) {
+    if (sp_streq(nm, "assoc") || sp_streq(nm, "key") || sp_streq(nm, "slice")) {
       int qargs = nt_ref(nt, id, "arguments");
       int qn = 0; const int *qav = qargs >= 0 ? nt_arr(nt, qargs, "arguments", &qn) : NULL;
       const char *badc = NULL;
@@ -6421,7 +6420,7 @@ int desugar_env_enum(Compiler *c) {
     if (!lit) nt_node_set_int(nt, id, "env_value_recv", recv + 1);
     /* the reads that take variable names check them as ENV[] does: an
        embedded NUL raises (emit_hash_key reads the mark) */
-    if (sp_streq(nm, "assoc") || sp_streq(nm, "slice") || sp_streq(nm, "values_at") || sp_streq(nm, "fetch")) {
+    if (sp_streq(nm, "assoc") || sp_streq(nm, "slice") || sp_streq(nm, "fetch")) {
       int qn; const int *qav = nt_call_args(nt, id, &qn);
       for (int k = 0; k < qn && (k == 0 || !sp_streq(nm, "fetch")); k++) {
         nt_node_set_int(nt, qav[k], "env_key", 1);
@@ -15543,12 +15542,13 @@ done:
    an each, a method of the name or a method_missing: CRuby's NoMethodError for each, after
    the receiver and the arguments run, `(r = b; args; r.each)`; the call's block runs
    never. The self-call is codegen's (call_misses_enum_each). */
-static int ene_class_ok(Compiler *c, int id, int ci) {
+static int ene_class_ok(Compiler *c, int id, int ci, int exact) {
   if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci])) return 0;
   int ac;
   const int *av = nt_call_args(c->nt, id, &ac);
   return !nt_argv_has(c->nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
-         cplan_enum_missing_each(c, id, ci) && !cplan_enum_undefined(c, id, ci, nt_str(c->nt, id, "name"));
+         (exact ? cplan_enum_missing_each_exact(c, id, ci) : cplan_enum_missing_each(c, id, ci)) &&
+         !cplan_enum_undefined(c, id, ci, nt_str(c->nt, id, "name"));
 }
 /* The class of call id's receiver when it is one ene_class_ok takes, or -1 */
 int enum_no_each_call_class(Compiler *c, int id) {
@@ -15557,17 +15557,17 @@ int enum_no_each_call_class(Compiler *c, int id) {
   TyKind rt = infer_type(c, recv);
   if (!ty_is_object(rt)) return -1;
   int ci = ty_object_class(rt);
-  return ene_class_ok(c, id, ci) ? ci : -1;
+  return ene_class_ok(c, id, ci, 0) ? ci : -1;
 }
-/* The classes ene_class_ok takes for call id, none a subclass of another, into
+/* Skip subclasses only when their ancestor's guard covers them. Collect into
    q (at most qmax); their count. Only the classes in cand (the program's
    Enumerables with no each, ene_candidates) are asked. */
 static int ene_poly_classes(Compiler *c, int id, const int *cand, int ncand, int *q, int qmax) {
   int nq = 0;
   for (int i = 0; i < ncand && nq < qmax; i++) {
     int ci = cand[i], under = 0;
-    for (int j = 0; j < ncand && !under; j++) under = cand[j] != ci && is_descendant(c, ci, cand[j]) && ene_class_ok(c, id, cand[j]);
-    if (!under && ene_class_ok(c, id, ci)) {
+    for (int j = 0; j < ncand && !under; j++) under = cand[j] != ci && is_descendant(c, ci, cand[j]) && ene_class_ok(c, id, cand[j], 0);
+    if (!under && ene_class_ok(c, id, ci, 1)) {
       /* (a nested class's name is no constant read: such a program keeps the call) */
       if (strchr(class_ruby_name(c, ci), ':')) return 0;
       q[nq++] = ci;
@@ -15780,7 +15780,8 @@ int desugar_enum_no_each_call(Compiler *c) {
       for (int g = 0; g < nq; g++) {
         int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
         int kc = ast_const_read(nt, class_ruby_name(c, q[g]));
-        int t = ast_call_args(nt, rd, "is_a?", &kc, 1);
+        const char *test = cplan_enum_missing_each(c, id, q[g]) ? "is_a?" : "instance_of?";
+        int t = ast_call_args(nt, rd, test, &kc, 1);
         nt_mark_builtin_call(nt, t);
         if (guard < 0) { guard = t; continue; }
         int or = nt_new_node(nt, "OrNode");
@@ -20417,10 +20418,13 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     if (fwd_order_ignored_block_arg(c, id, blk, ex)) { changed = 1; continue; }
     /* a callable that is nil (`&pr` where every value pr takes is nil): the call without a block, which on
-       a boxed receiver answers the Enumerator where the forward answered an Array of nils */
-    if (ex >= 0 && (nt_kind(nt, ex) == NK_LocalVariableReadNode ||
+       a boxed receiver answers the Enumerator where the forward answered an Array of nils. A local's nil
+       is taken once the optimistic stage is over: there a value whose type has not arrived yet (a proc a
+       call chain returns) is no part of the local's type, and the dropped block does not come back */
+    if (ex >= 0 && ((nt_kind(nt, ex) == NK_LocalVariableReadNode && !g_infer_optimistic) ||
                     nt_kind(nt, ex) == NK_NilNode) &&
-        infer_type(c, ex) == TY_NIL && nt_ref(nt, id, "receiver") >= 0) {
+        infer_type(c, ex) == TY_NIL &&
+        (nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop"))) {
       nt_node_set_ref(nt, id, "block", -1);
       changed = 1;
       continue;
@@ -20535,7 +20539,9 @@ int desugar_value_callable_forwards(Compiler *c) {
        form, after a read that acts (`&nil_returning_call`), ahead of the call as the nil test's read is */
     if (ct == TY_NIL) {
       TyKind nil_pty[4];
-      if (fwd_cmethod_runs(c, id, nt_ref(nt, id, "receiver"), nil_pty) > 0) {
+      /* (Kernel#loop's once the optimistic stage is over, as the local's nil above) */
+      if (fwd_cmethod_runs(c, id, nt_ref(nt, id, "receiver"), nil_pty) > 0 ||
+          (!g_infer_optimistic && cplan_kernel_loop(c, id))) {
         nt_node_set_ref(nt, id, "block", -1);
         if (exk != NK_LocalVariableReadNode && subtree_has_side_effect(c, ex)) {
           int stm[2] = { ex, -1 };
@@ -20545,13 +20551,31 @@ int desugar_value_callable_forwards(Compiler *c) {
       }
       continue;
     }
-    if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) continue;
+    if (ct != TY_PROC && ct != TY_METHOD && ct != TY_POLY) {
+      /* a value of another kind given to Kernel#loop (true, an Integer in an instance variable, a Class) is
+         converted where the call runs (__blk_conv), which raises CRuby's TypeError. A Symbol, a Hash and a
+         program's object have conversions of their own. */
+      if (ty_is_unknown_or_void(ct) || ct == TY_SYMBOL || ct == TY_CURRY || ty_is_hash(ct) || ty_is_object(ct) ||
+          !cplan_kernel_loop(c, id)) continue;
+      int cbase = nt->count, cv = block_conversion_call(nt, ex);
+      if (cv < 0) continue;
+      nt_node_set_ref(nt, blk, "expression", cv);
+      comp_stamp_scope_from(c, cbase, id);
+      c->uses_blk_conv = 1;
+      changed = 1;
+      continue;
+    }
     }
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) recv = fwd_arysub_self_recv(c, id, name);
-    if (recv < 0) continue;
+    /* Kernel#loop's emitter runs a literal block's body: a callable in a local or another value is called by
+       the block `{ c.call }`, and one that may be nil is tested where the call runs, the blockless loop
+       answering its Enumerator. Left as `&c`, the loop ran no body and never returned. (The method's own block
+       is spliced where the method is inlined.) */
+    int kloop = recv < 0 && cplan_kernel_loop(c, id);
+    if (recv < 0 && !kloop) continue;
     /* Array#fill keeps its `&b` form where the program defines a fill of
        its own that an Array reaches, or a splat gives the arguments
        (`super(*a, &b)` in an Array subclass's fill: the fill emitter reads
@@ -20631,7 +20655,7 @@ int desugar_value_callable_forwards(Compiler *c) {
        fwd_hoist_callable's would be read by the test before its write ran) */
     if (cmp_nilable) hoist = 0;
     int encl = c->nscope[id];
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = kloop ? TY_UNKNOWN : infer_type(c, recv);
     /* an Array or Hash subclass instance's call the builtin answers is the
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
@@ -20669,7 +20693,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                          (nt_int(nt, id, "dyn_arm", 0) &&
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
-                         cm_arity > 0;
+                         cm_arity > 0 || kloop;
     /* (and a builtin written in Ruby, `count(&b)` with a b that may be nil: its copy tells block_given? from the
        call as written, so the blockless call goes apart, as CRuby's `&nil` passes no block) */
     if (!blockless_form && (local_nilable || read_nilable) && !anon &&
@@ -20685,7 +20709,8 @@ int desugar_value_callable_forwards(Compiler *c) {
        overrides the bare-int default). */
     TyKind pty[4];
     int arity, two_pairs = 0;
-    if (sp_streq(name, "each_with_object")) {
+    if (kloop) arity = 0;
+    else if (sp_streq(name, "each_with_object")) {
       /* each_with_object(init) { |elem, memo| }: two params, the element and the
          accumulator. Array receivers only (a `{}` hash memo is unsupported even
          for a literal block). The memo type is recovered from how the callable
@@ -21049,7 +21074,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     int may_hash = !anon && ct == TY_POLY && psb_may_be_hash(c, ex);
     if (hoist)
       fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN, nil_hoist || capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
-                         nil_hoist || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
+                         nil_hoist || kloop || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
     /* (the receiver of a `&.` call, read ahead of the comparator's conversion) */
     const char *cmp_safe_recv = NULL;
     if (((cmp_nilable || (fill_nilable && cmp_name)) && nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex)) &&
@@ -27509,6 +27534,82 @@ void analyze_cond_def_groups(Compiler *c) {
   cdef_note_conv_hooks(c, nt, v, n);
   cdef_form_groups(c, nt, v, n);
 }
+/* The includes of module mod (`include M`, M the module's name or a path ending in it; `K.include(M)` raises)
+   whose `def self.append_features(base)` is under a run-time condition, none of its defs calling super: where
+   one ran (the global mark its def writes) the include runs the hook and then
+   `included`, and mixes nothing in, as CRuby's include does with a program's append_features that calls no super;
+   elsewhere the include stays, mixing the module in as Module's append_features does */
+static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark) {
+  int cp = nt_ref(nt, mod, "constant_path");
+  const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+  if (!mn) return;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 ||
+        !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "include") || nt_int(nt, id, "cond_feat_done", 0)) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    /* (a path's last name: another module of that name is included by the same two sends) */
+    if (ac != 1 || !nt_is_const_ref_kind(nt_kind(nt, av[0])) || !nt_str(nt, av[0], "name") ||
+        !sp_streq(nt_str(nt, av[0], "name"), mn)) continue;
+    /* `K.include(M)` is the record's at the top level only, never under the condition this makes: where the hook's
+       def ran, the include raises NotImplementedError ahead of the mixin it would make without the hook */
+    if (rv >= 0) {
+      nt_node_set_int(nt, id, "cond_feat_done", 1);
+      char msg[256];
+      snprintf(msg, sizeof msg, "%s.append_features under a condition (def self.append_features ... if c) ran and an include "
+               "with a receiver (K.include(%s)) does not call it; include %s in the class body", mn, mn, mn);
+      int rz = fwd_cmp_raise(nt, "NotImplementedError", msg, NULL, NULL, NULL, NULL);
+      int pr = nt_new_node(nt, "GlobalVariableReadNode");
+      nt_node_set_str(nt, pr, "name", mark);
+      int st = nt_new_node(nt, "StatementsNode"), ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_arr(nt, st, "body", &rz, 1);
+      nt_node_set_ref(nt, ifn, "predicate", pr);
+      nt_node_set_ref(nt, ifn, "statements", st);
+      nt_node_set_ref(nt, ifn, "subsequent", -1);
+      for (int q = 0; q < n0; q++) {
+        if (nt_kind(nt, q) != NK_StatementsNode) continue;
+        int bn = 0; const int *b = nt_arr(nt, q, "body", &bn);
+        int at = -1;
+        for (int i = 0; i < bn && at < 0; i++) if (b[i] == id) at = i;
+        if (at < 0) continue;
+        int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+        memcpy(nb, b, sizeof(int) * (size_t)at);
+        nb[at] = ifn;
+        memcpy(nb + at + 1, b + at, sizeof(int) * (size_t)(bn - at));
+        nt_node_set_arr(nt, q, "body", nb, bn + 1);
+        free(nb);
+        break;
+      }
+      continue;
+    }
+    int inc = nt_clone_subtree(nt, id);
+    nt_node_set_int(nt, inc, "cond_feat_done", 1);
+    int pr = nt_new_node(nt, "GlobalVariableReadNode");
+    nt_node_set_str(nt, pr, "name", mark);
+    int calls[2];
+    const char *hooks[2] = { "append_features", "included" };
+    for (int h = 0; h < 2; h++) {
+      int args = nt_new_node(nt, "ArgumentsNode"), sym = nt_new_node(nt, "SymbolNode"), self = nt_new_node(nt, "SelfNode");
+      nt_node_set_str(nt, sym, "value", hooks[h]);
+      int a2[2] = { sym, self };
+      nt_node_set_arr(nt, args, "arguments", a2, 2);
+      int call = nt_new_node(nt, "CallNode"), rc = nt_clone_subtree(nt, av[0]);
+      nt_node_set_str(nt, call, "name", "__send__");
+      nt_node_set_ref(nt, call, "receiver", rc);
+      nt_node_set_ref(nt, call, "arguments", args);
+      nt_node_set_ref(nt, call, "block", -1);
+      calls[h] = call;
+    }
+    int st = nt_new_node(nt, "StatementsNode"), el = nt_new_node(nt, "ElseNode");
+    nt_node_set_arr(nt, st, "body", calls, 2);
+    nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, inc));
+    nt_node_reset(nt, id, "IfNode");
+    nt_node_set_ref(nt, id, "predicate", pr);
+    nt_node_set_ref(nt, id, "statements", st);
+    nt_node_set_ref(nt, id, "subsequent", el);
+  }
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   struct CondGroups *cg = c->cond_groups;
@@ -27535,7 +27636,28 @@ int desugar_conditional_defs(Compiler *c) {
        to the load record: the open history's entry runs what answers when
        the branch did not run (ver_named_else). Such a lone def under an
        `if` of its body is marked cond_lone (cdef_form_groups) */
-    if (r->left) continue;
+    if (r->left) {
+      /* a module's own append_features under a run-time condition, none of whose defs calls super: each def marks
+         that it ran, which the includes of the module test (cdef_feature_includes) */
+      if (!bad && g[0].cm && g[0].cls >= 0 && class_def_is_module(nt, g[0].cls) && sp_streq(base, "append_features")) {
+        int sup = 0;
+        for (int k = 0; k < ng && !sup; k++)
+          sup = nt_subtree_has_kind(nt, g[k].def, NK_SuperNode) || nt_subtree_has_kind(nt, g[k].def, NK_ForwardingSuperNode);
+        if (!sup) {
+          char mark[48];
+          snprintf(mark, sizeof mark, "$__spinel_feat%d", ++groups);
+          for (int k = 0; k < ng; k++) {
+            int wk = fwd_new_node_like(nt, g[k].def, "GlobalVariableWriteNode");
+            nt_node_set_str(nt, wk, "name", mark);
+            nt_node_set_int(nt, wk, "disp_made", 1);
+            nt_node_set_ref(nt, wk, "value", nt_new_node(nt, "TrueNode"));
+            cdef_insert_after(nt, g[k].st, g[k].def, wk);
+          }
+          cdef_feature_includes(nt, g[0].cls, mark);
+        }
+      }
+      continue;
+    }
     if (bad || (ng >= 2 && same)) continue;
     if (ng == 1) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
@@ -32212,6 +32334,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0 ||
             ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0) && comp_enum_reaches(c, ci))) &&
            comp_enum_answers_first(c, id, ci, qn);
+      /* A call on self can lose the outer name before the copy
+         reaches each. Leave that lookup to the guarded self call. */
+      if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&
+          cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
+          cplan_enum_missing_each(c, id, ci)) ok = 0;
       /* a super lowered onto the builtin (lower_builtin_supers) is Enumerable's, past the class's own method */
       if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) && comp_enum_reaches(c, ci)) ok = 1;
       /* a class that answers the name itself keeps the name it was called by */
@@ -37991,7 +38118,13 @@ static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int body, int
   alias_pair_names(nt, s, &nw, &od);
   if (!nw || !od || strchr(nw, '#') || sp_streq(nw, od)) return 0;
   int ar = 0;
-  if (!builtin_method_arity(cls, od, &ar) || ar > 8) return 0;
+  if (!builtin_method_arity(cls, od, &ar)) {
+    /* (or Object's, which the class inherits where its own table has none, Array's dup: its count where that is fixed) */
+    const SpAritySpec *orow = builtin_arity_spec_find("Object", od, 0, 0);
+    if (!orow || orow->min < 0 || orow->min != orow->max) return 0;
+    ar = orow->min;
+  }
+  if (ar > 8) return 0;
   /* (a def of the old name after the alias, `alias orig_abs abs; def abs`, leaves the alias the builtin's, as
      alias_rewrite_stmt's forwarder does: its call is the builtin's alone. One before it is the alias's own.) */
   if (alias_class_defines_upto(nt, cls, od, n0, body, k)) return 0;
@@ -43559,11 +43692,14 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
      unless an undef_method of the name stands on the chain: then method_missing takes it) */
   if (mm_builtin_above_answers(c, k, nm, 0)) {
     /* (a builtin the class makes private or protected answers no public_send or call on another receiver: method_missing does) */
-    if ((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) return 1;
+    if (((!pub && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode)) || cplan_method_vis(c, id, k, nm, 0, NULL) == SP_VIS_PUBLIC) &&
+        !(!any_vis && cplan_root_word_closed_x(c, id, 1))) return 1;
   }
   /* (an Object method the class makes private or protected, `private :to_s`, answers no public_send or call on
      another receiver: method_missing does) */
   if (vis != SP_VIS_PUBLIC) return 0;
+  /* (nor one a `private :name` word of an Object or Kernel reopening closed to this call, cplan_root_word_closed) */
+  if (!any_vis && cplan_root_word_closed_x(c, id, 1)) return 0;
   /* (a blank slate, a class under BasicObject, that has no Kernel answers only BasicObject's own methods; one
      that has Kernel answers Kernel's, and the roots, below, answer it nothing) */
   if (!cplan_self_reaches_object(c, k) && cplan_class_kernel(c, k) == KERN_LACKS) return basicobject_own_method(nm);
@@ -45890,6 +46026,9 @@ int desugar_missing_method_calls(Compiler *c) {
        Kernel there, so method_missing takes it, as CRuby's lookup misses; the lowerings' own raise and new keep
        Kernel's, written after the parse) */
     if (object_answers && bare && !reaches_obj && id < c->parsed_nodes) object_answers = 0;
+    /* (a `private :name` word of an Object or Kernel reopening closes the name to this call: the receivers whose class
+       has a method_missing take it there, as CRuby sends a private call, cplan_root_word_closed) */
+    if (object_answers && !bare && mm_any && cplan_root_word_closed_x(c, id, 1)) object_answers = 0;
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
     if (object_answers && !str_missing) continue;
     int mark = nt->count;

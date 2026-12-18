@@ -1,0 +1,39 @@
+Enumerator
+Infinity
+3
+[NilClass, 2]
+[Enumerator, 0]
+Enumerator
+4
+5
+Enumerator
+6
+:after
+7
+:after
+no implicit conversion of Integer into Proc
+3
+nil
+nil
+1
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+LocalJumpError: break from proc-closure
+LocalJumpError: break from proc-closure
+Enumerator
+1
+[:after, 8]
+[:after, 8]
+[:after, 8]
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+no implicit conversion of Integer into Proc
+no implicit conversion of TrueClass into Proc
+no implicit conversion of TrueClass into Proc
+no implicit conversion of Integer into Proc
+no implicit conversion of Class into Proc
+no implicit conversion of Array into Proc
+nil
+Enumerator

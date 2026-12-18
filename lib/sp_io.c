@@ -32,10 +32,12 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
 #include <netinet/tcp.h>
-#if !defined(_WIN32) && !defined(__wasi__)
+/* (not every libc has these: Windows, WASI and a bare newlib have neither,
+   and their constants are left out of the table where so) */
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__has_include) || __has_include(<netinet/udp.h>))
 #include <netinet/udp.h>   /* UDP_CORK */
 #endif
-#if !defined(_WIN32) && !defined(__wasi__)
+#if !defined(_WIN32) && !defined(__wasi__) && (!defined(__has_include) || __has_include(<net/if.h>))
 #include <net/if.h>   /* the IFF_ flags and IFNAMSIZ of Socket's constants */
 #endif
 #ifdef __APPLE__
@@ -3826,6 +3828,16 @@ sp_int sp_sock_const_get(const char *name) {
   if (!entry) sp_raise_cls("NameError", sp_sprintf("uninitialized constant Socket::%s", name));
   return entry->value;
 }
+/* The name after PREFIX of the first constant with that prefix and value V
+   ("KEEPALIVE" for "SO_", SO_KEEPALIVE), as CRuby's inspect names an option
+   or level; NULL when no constant has them. */
+static const char *sp_sock_const_name(const char *prefix, sp_int v) {
+  size_t n = strlen(prefix);
+  for (size_t i = 0; i < sizeof sp_sock_constants / sizeof sp_sock_constants[0]; i++)
+    if (sp_sock_constants[i].value == v && strncmp(sp_sock_constants[i].name, prefix, n) == 0)
+      return sp_sock_constants[i].name + n;
+  return NULL;
+}
 
 /* Socket.const_defined?(name) for a name known at run time. CRuby walks a
    `::` path a segment at a time: a segment no constant can be named raises
@@ -4183,6 +4195,7 @@ sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {S
   /* the protocol getaddrinfo(3) answers for the type: Addrinfo.tcp's is
      IPPROTO_TCP and .udp's IPPROTO_UDP, as CRuby's; .ip's 0 */
   sp_int proto = stype == SOCK_STREAM ? IPPROTO_TCP : stype == SOCK_DGRAM ? IPPROTO_UDP : 0;
+  sp_sock_int_arg(port);   /* (a port past an int is CRuby's RangeError) */
   if (!host || !*host || inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1) {
     sp_Addrinfo *a = sp_addrinfo_new(host, port, stype, 0);
     a->protocol = proto;
@@ -4280,6 +4293,11 @@ static sp_Addrinfo *sp_addrinfo_unix_bytes(const char *p, size_t n, sp_int stype
    type and protocol, from a host and a port (an IP one) or a path (a UNIX
    one); one given an Addrinfo answers it, when its family and type are the
    receiver's. Any other count of arguments raises ArgumentError. */
+/* Addrinfo.unix(path[, socktype]): the path's bytes, a NUL and what
+   follows it included (an abstract name) */
+sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype) {SP_GC_ROOT_STR(path);
+  return sp_addrinfo_unix_bytes(path ? path : "", path ? (size_t)sp_str_byte_len(path) : 0, stype);
+}
 sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(x); SP_GC_ROOT_RBVAL(y);
@@ -4307,7 +4325,7 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
      protocol family (PF_UNSPEC, a packed receiver's, takes either) */
   sp_int port = sp_sock_port_arg_st(y, a->socktype);
   sp_net_addr_row row;
-  int n = sp_net_getaddrinfo_hints(host, (int)port, (int)a->pfamily, (int)a->socktype, (int)a->protocol, 0, &row, 1);
+  int n = sp_net_getaddrinfo_hints(host, sp_sock_int_arg(port), (int)a->pfamily, (int)a->socktype, (int)a->protocol, 0, &row, 1);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host));
   const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
@@ -4330,7 +4348,7 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal fa
   sp_int pr = proto.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(proto, 0);
   sp_int fl = flags.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(flags, 0);
   sp_net_addr_row rows[64];
-  int n = sp_net_getaddrinfo_hints(host, (int)port, (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
+  int n = sp_net_getaddrinfo_hints(host, sp_sock_int_arg(port), (int)fam, (int)st, (int)pr, (int)fl, rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
   sp_PolyArray *out = sp_PolyArray_new();
@@ -4455,7 +4473,7 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
          array names, with the socket type and protocol, as CRuby resolves it */
       sp_int rf = pf > 0 ? pf : afam;
       sp_net_addr_row row;
-      int n = sp_net_getaddrinfo_hints(ipraw, (int)port, (int)rf, (int)st, (int)pr, AI_NUMERICHOST, &row, 1);
+      int n = sp_net_getaddrinfo_hints(ipraw, sp_sock_int_arg(port), (int)rf, (int)st, (int)pr, AI_NUMERICHOST, &row, 1);
       if (n <= 0) {
         sp_sock_raise_if_unresolved("getaddrinfo");
         sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", ipraw));
@@ -5235,19 +5253,276 @@ sp_int sp_sock_setsockopt(sp_File *f, sp_int level, sp_int opt, sp_int value) {S
   if (rc != 0) sp_sock_raise_errno("setsockopt(2)");
   return 0;
 }
+extern sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 sp_SockOpt *sp_sock_getsockopt(sp_File *f, sp_int level, sp_int opt) {SP_GC_ROOT(f);
-  extern int sp_net_getsockopt_int(int fd, int level, int optname);
-  extern sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, sp_int value);
   extern int sp_net_fd_family(int fd);
   sp_sock_require(f, "getsockopt");
   int fd = sp_io_fd_use(f);
-  errno = 0;
-  int v = sp_net_getsockopt_int(fd, (int)level, (int)opt);
+  char buf[256];
+  socklen_t len = sizeof buf;
+  int rc = getsockopt(fd, (int)level, (int)opt, buf, &len);
+  int err = errno;
   int family = sp_net_fd_family(fd);
   sp_io_fd_unuse(f);
-  /* (an option can hold -1; a failure sets errno) */
-  if (v == -1 && errno != 0) sp_sock_raise_errno("getsockopt(2)");
-  return sp_sockopt_new((sp_int)family, level, opt, (sp_int)v);
+  if (rc != 0) { errno = err; sp_sock_raise_errno("getsockopt(2)"); }
+  char *d = (char *)sp_str_from_bytes(buf, (size_t)len);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new((sp_int)family, level, opt, d);
+}
+/* Socket::Option: a family, a level, an option name and the option's bytes,
+   as CRuby's option.c keeps them. The constructors read their names as
+   setsockopt does (sp_sock_level_arg, sp_sock_optname_arg). */
+static sp_int sp_sockopt_family(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (sp_rbval_is_string(v)) return sp_sock_named_const(sp_rbval_string_bytes(v), 1);
+  if (v.tag == SP_TAG_SYM) return sp_sock_named_const(sp_sym_to_s_frozen((sp_sym)v.v.i), 1);
+  return sp_sock_opt_int(v);
+}
+static sp_int sp_sockopt_intarg(sp_RbVal v) { return v.tag == SP_TAG_INT ? v.v.i : sp_sock_opt_int(v); }
+static int sp_sockopt_truthy(sp_RbVal v) { return !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.i)); }
+static const char *sp_sockopt_pack_int(int v) {
+  char *d = (char *)sp_str_from_bytes((const char *)&v, sizeof v);
+  sp_str_mark_binary(d);
+  return d;
+}
+sp_SockOpt *sp_sockopt_make(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal data) {
+  SP_GC_ROOT_RBVAL(fam); SP_GC_ROOT_RBVAL(lev); SP_GC_ROOT_RBVAL(opt); SP_GC_ROOT_RBVAL(data);
+  sp_int f = sp_sockopt_family(fam);
+  sp_int l = sp_sock_level_arg(lev);
+  sp_int o = sp_sock_optname_arg(l, opt);
+  if (!sp_rbval_is_string(data)) {
+    extern const char *sp_poly_class_name(sp_RbVal v);
+    const char *what = data.tag == SP_TAG_NIL ? "nil" : data.tag == SP_TAG_BOOL ? (data.v.i ? "true" : "false")
+                     : data.tag == SP_TAG_INT ? "Integer" : sp_poly_class_name(data);
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", what));
+  }
+  return sp_sockopt_new(f, l, o, sp_rbval_string_bytes(data));
+}
+sp_SockOpt *sp_sockopt_int_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(fam); SP_GC_ROOT_RBVAL(lev); SP_GC_ROOT_RBVAL(opt); SP_GC_ROOT_RBVAL(v);
+  sp_int f = sp_sockopt_family(fam);
+  sp_int l = sp_sock_level_arg(lev);
+  sp_int o = sp_sock_optname_arg(l, opt);
+  int n = sp_sock_int_arg(sp_sockopt_intarg(v));
+  const char *d = sp_sockopt_pack_int(n);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new(f, l, o, d);
+}
+sp_SockOpt *sp_sockopt_bool_new(sp_RbVal fam, sp_RbVal lev, sp_RbVal opt, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(fam); SP_GC_ROOT_RBVAL(lev); SP_GC_ROOT_RBVAL(opt);
+  sp_int f = sp_sockopt_family(fam);
+  sp_int l = sp_sock_level_arg(lev);
+  sp_int o = sp_sock_optname_arg(l, opt);
+  const char *d = sp_sockopt_pack_int(sp_sockopt_truthy(v) ? 1 : 0);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new(f, l, o, d);
+}
+/* Socket::Option.linger(onoff, secs): onoff true or false, or an Integer
+   as given */
+sp_SockOpt *sp_sockopt_linger_new(sp_RbVal onoff, sp_RbVal secs) {
+  SP_GC_ROOT_RBVAL(onoff); SP_GC_ROOT_RBVAL(secs);
+  struct linger lg;
+  memset(&lg, 0, sizeof lg);
+  lg.l_onoff = onoff.tag == SP_TAG_INT ? sp_sock_int_arg(onoff.v.i) : sp_sockopt_truthy(onoff) ? 1 : 0;
+  lg.l_linger = sp_sock_int_arg(sp_sockopt_intarg(secs));
+  char *d = (char *)sp_str_from_bytes((const char *)&lg, sizeof lg);
+  sp_str_mark_binary(d);
+  SP_GC_ROOT_STR(d);
+  return sp_sockopt_new(AF_UNSPEC, SOL_SOCKET, SO_LINGER, d);
+}
+static size_t sp_sockopt_len(sp_SockOpt *o) { return o && o->data ? (size_t)sp_str_byte_len(o->data) : 0; }
+sp_int sp_sockopt_int(sp_SockOpt *o) {
+  size_t n = sp_sockopt_len(o);
+  int v = 0;
+  if (n != sizeof v)
+    sp_raise_cls("TypeError", sp_sprintf("size differ.  expected as sizeof(int)=%zu but %zu", sizeof v, n));
+  memcpy(&v, o->data, sizeof v);
+  return v;
+}
+/* #bool reads an int or a single byte, as CRuby's sockopt_bool */
+sp_bool sp_sockopt_bool(sp_SockOpt *o) {
+  size_t n = sp_sockopt_len(o);
+  if (n == 1) return o->data[0] != 0;
+  int v = 0;
+  if (n != sizeof v)
+    sp_raise_cls("TypeError", sp_sprintf("size differ.  expected as sizeof(int)=%zu but %zu", sizeof v, n));
+  memcpy(&v, o->data, sizeof v);
+  return v != 0;
+}
+static int sp_sockopt_is_linger(sp_SockOpt *o) {
+  return o && o->level == SOL_SOCKET && o->optname == SO_LINGER;
+}
+/* #linger: [onoff, secs], onoff true or false where it is 1 or 0 */
+sp_PolyArray *sp_sockopt_linger(sp_SockOpt *o) {SP_GC_ROOT(o);
+  if (!sp_sockopt_is_linger(o)) sp_raise_cls("TypeError", "linger socket option expected");
+  struct linger lg;
+  size_t n = sp_sockopt_len(o);
+  if (n != sizeof lg)
+    sp_raise_cls("TypeError", sp_sprintf("size differ.  expected as sizeof(struct linger)=%zu but %zu", sizeof lg, n));
+  memcpy(&lg, o->data, sizeof lg);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  sp_PolyArray_push(a, lg.l_onoff == 0 || lg.l_onoff == 1 ? sp_box_bool(lg.l_onoff) : sp_box_int(lg.l_onoff));
+  sp_PolyArray_push(a, sp_box_int(lg.l_linger));
+  return a;
+}
+/* The options CRuby's inspect shows as an int, by level */
+static int sp_sockopt_int_kind(sp_int level, sp_int opt) {
+  static const char *const so[] = { "SO_ACCEPTCONN", "SO_BROADCAST", "SO_DEBUG", "SO_DONTROUTE", "SO_KEEPALIVE",
+    "SO_OOBINLINE", "SO_RCVBUF", "SO_RCVLOWAT", "SO_REUSEADDR", "SO_SNDBUF", "SO_SNDLOWAT", NULL };
+  static const char *const ip[] = { "IP_MULTICAST_LOOP", "IP_MULTICAST_TTL", NULL };
+  static const char *const ip6[] = { "IPV6_MULTICAST_HOPS", "IPV6_MULTICAST_IF", "IPV6_MULTICAST_LOOP",
+    "IPV6_UNICAST_HOPS", "IPV6_V6ONLY", NULL };
+  static const char *const tcp[] = { "TCP_NODELAY", NULL };
+  const char *const *t = level == SOL_SOCKET ? so : level == IPPROTO_IP ? ip : level == IPPROTO_TCP ? tcp : NULL;
+#ifdef IPPROTO_IPV6
+  if (level == IPPROTO_IPV6) t = ip6;
+#endif
+  for (int i = 0; t && t[i]; i++) if (sp_sock_const(t[i]) == opt) return 1;
+  return 0;
+}
+const char *sp_sockopt_inspect(sp_SockOpt *o) {SP_GC_ROOT(o);
+  if (!o) return sp_sprintf("nil");
+  const char *fam = sp_sock_const_name("AF_", o->family);
+  int ipfam = o->family == AF_INET;
+#ifdef AF_INET6
+  ipfam = ipfam || o->family == AF_INET6;
+#endif
+  const char *lev = NULL, *pre = NULL;
+  if (o->level == SOL_SOCKET) { lev = "SOCKET"; pre = "SO_"; }
+  else if (ipfam) {
+    lev = sp_sock_const_name("IPPROTO_", o->level);
+    pre = o->level == IPPROTO_IP ? "IP_" : o->level == IPPROTO_TCP ? "TCP_" : o->level == IPPROTO_UDP ? "UDP_" : NULL;
+#ifdef IPPROTO_IPV6
+    if (o->level == IPPROTO_IPV6) pre = "IPV6_";
+#endif
+  }
+  const char *opt = pre ? sp_sock_const_name(pre, o->optname) : NULL;
+  char head[160];
+  int k = fam ? snprintf(head, sizeof head, "#<Socket::Option: %s", fam)
+              : snprintf(head, sizeof head, "#<Socket::Option: family:%lld", (long long)o->family);
+  k += lev ? snprintf(head + k, sizeof head - k, " %s", lev)
+           : snprintf(head + k, sizeof head - k, " level:%lld", (long long)o->level);
+  if (opt) snprintf(head + k, sizeof head - k, " %s", opt);
+  else snprintf(head + k, sizeof head - k, " optname:%lld", (long long)o->optname);
+  size_t n = sp_sockopt_len(o);
+  int v = 0;
+  if (n == sizeof v) memcpy(&v, o->data, sizeof v);
+  if (sp_sockopt_is_linger(o) && n == sizeof(struct linger)) {
+    struct linger lg;
+    memcpy(&lg, o->data, sizeof lg);
+    const char *on = lg.l_onoff == 0 ? "off" : lg.l_onoff == 1 ? "on" : sp_sprintf("%d", lg.l_onoff);
+    return sp_sprintf("%s %s %dsec>", head, on, lg.l_linger);
+  }
+  if (n == sizeof v && o->level == SOL_SOCKET && o->optname == SO_TYPE) {
+    const char *t = sp_sock_const_name("SOCK_", v);
+    return t ? sp_sprintf("%s SOCK_%s>", head, t) : sp_sprintf("%s %d>", head, v);
+  }
+  if (n == sizeof v && o->level == SOL_SOCKET && o->optname == SO_ERROR)
+    return sp_sprintf("%s %s (%d)>", head, strerror(v), v);
+  if (n == sizeof v && (ipfam || o->level == SOL_SOCKET) && sp_sockopt_int_kind(o->level, o->optname))
+    return sp_sprintf("%s %d>", head, v);
+  extern const char *sp_str_inspect(const char *s);
+  return sp_sprintf("%s %s>", head, sp_str_inspect(o->data));
+}
+/* Socket.getnameinfo(sockaddr, flags = 0): [host, service] of a packed
+   sockaddr, an Addrinfo, or an array [family, port, host] / [family, port,
+   name, address] (the last element is looked up), as CRuby's
+   sock_s_getnameinfo reads them */
+sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
+  extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
+  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_int sp_poly_length_m(sp_RbVal v);
+  extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
+  SP_GC_ROOT_RBVAL(sa);
+  int fl = flags.tag == SP_TAG_NIL ? 0 : flags.tag == SP_TAG_INT ? (int)flags.v.i : (int)sp_sock_opt_int(flags);
+  struct sockaddr_storage ss;
+  socklen_t sslen = 0;
+  memset(&ss, 0, sizeof ss);
+  const char *bytes = NULL;
+  size_t blen = 0;
+  if (sp_rbval_is_string(sa)) {
+    bytes = sp_rbval_string_bytes(sa);
+    blen = (size_t)sp_str_byte_len(bytes);
+  } else if (sa.tag == SP_TAG_OBJ && sa.cls_id == SP_BUILTIN_ADDRINFO && sa.v.p) {
+    bytes = sp_addrinfo_to_sockaddr((sp_Addrinfo *)sa.v.p);
+    blen = (size_t)sp_str_byte_len(bytes);
+  }
+  if (bytes) {
+    if (blen > sizeof ss) sp_raise_cls("ArgumentError", "too long sockaddr");
+    memcpy(&ss, bytes, blen);
+    sslen = (socklen_t)blen;
+  } else {
+    sp_int len = sp_poly_length_m(sa);
+    if (len != 3 && len != 4)
+      sp_raise_cls("ArgumentError", sp_sprintf("array size should be 3 or 4, %lld given", (long long)len));
+    sp_RbVal af = sp_poly_index_poly(sa, sp_box_int(0));
+    SP_GC_ROOT_RBVAL(af);
+    sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+    SP_GC_ROOT_RBVAL(pv);
+    sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(len - 1));
+    SP_GC_ROOT_RBVAL(hv);
+    sp_int fam = af.tag == SP_TAG_INT ? af.v.i
+               : sp_rbval_is_string(af) ? sp_sock_named_const(sp_rbval_string_bytes(af), 1)
+               : af.tag == SP_TAG_SYM ? sp_sock_named_const(sp_sym_to_s_frozen((sp_sym)af.v.i), 1)
+               : sp_sock_opt_int(af);
+    /* the service and the host are copied here: the lookup runs off the
+       world, where a collection may move or free a String */
+    char port[64], hostbuf[1025];
+    const char *serv = NULL;
+    if (pv.tag == SP_TAG_INT) { snprintf(port, sizeof port, "%lld", (long long)pv.v.i); serv = port; }
+    else if (sp_rbval_is_string(pv)) {
+      const char *ps = sp_rbval_string_bytes(pv);
+      if (strlen(ps) >= sizeof port) sp_raise_resolution_error(EAI_SERVICE, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_SERVICE)));
+      snprintf(port, sizeof port, "%s", ps); serv = port;
+    }
+    else if (pv.tag != SP_TAG_NIL) { snprintf(port, sizeof port, "%lld", (long long)sp_sock_opt_int(pv)); serv = port; }
+    if (!sp_rbval_is_string(hv) && hv.tag != SP_TAG_NIL)
+      sp_raise_cls("TypeError", "no implicit conversion into String");
+    const char *host = NULL;
+    if (hv.tag != SP_TAG_NIL) {
+      const char *hs = sp_rbval_string_bytes(hv);
+      if (strlen(hs) >= sizeof hostbuf) sp_raise_resolution_error(EAI_NONAME, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_NONAME)));
+      snprintf(hostbuf, sizeof hostbuf, "%s", hs); host = hostbuf;
+    }
+#ifdef NI_DGRAM
+    int stype = (fl & NI_DGRAM) ? SOCK_DGRAM : 0;
+#else
+    int stype = 0;
+#endif
+    int gai = 0;
+    int n = sp_net_first_sockaddr(host, serv, (int)fam, stype, &ss, (int)sizeof ss, &gai);
+    if (n < 0 && gai != 0) sp_raise_resolution_error(gai, sp_sprintf("getaddrinfo: %s", gai_strerror(gai)));
+    if (n < 0) sp_raise_cls("SocketError", "getaddrinfo: no address fits a sockaddr");
+    sslen = (socklen_t)n;
+  }
+  char hbuf[1025], sbuf[64];
+  int rc = sp_net_nameinfo(&ss, (int)sslen, hbuf, (int)sizeof hbuf, sbuf, (int)sizeof sbuf, fl);
+  if (rc != 0) sp_raise_resolution_error(rc, sp_sprintf("getnameinfo: %s", gai_strerror(rc)));
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  sp_PolyArray_push(r, sp_box_str_new(sp_str_dup_external(hbuf)));
+  sp_PolyArray_push(r, sp_box_str_new(sp_str_dup_external(sbuf)));
+  return r;
+}
+/* Socket.ip_address_list: an Addrinfo of no socket type for each address
+   of the host's interfaces */
+sp_PolyArray *sp_sock_ip_address_list(void) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  enum { W = 80, CAP = 256 };
+  char *rows = (char *)malloc((size_t)W * CAP);
+  if (!rows) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  int n = sp_net_ip_address_list(rows, W, CAP);
+  if (n < 0) { free(rows); sp_sock_raise_errno("getifaddrs"); }
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  for (int i = 0; i < n; i++) {
+    const char *ip = sp_str_dup_external(rows + (size_t)i * W);
+    SP_GC_ROOT_STR(ip);
+    sp_PolyArray_push(r, sp_box_addrinfo(sp_addrinfo_new(ip, 0, 0, 0)));
+  }
+  free(rows);
+  return r;
 }
 sp_int sp_sock_listen(sp_File *f, sp_int backlog) {SP_GC_ROOT(f);
   sp_sock_require(f, "listen");

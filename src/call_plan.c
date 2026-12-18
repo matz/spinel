@@ -7336,7 +7336,7 @@ static int ver_arms_closed(Compiler *c, int rcls, const char *name, int face, in
        arms it and tests its cell: over two or more versions; a lone one
        has no entry, and keeps its def's) */
     int v = elab_version_vis(c, &vs[i]);
-    if (v < 0 && nv >= 2) closed = open = 1;
+    if (v < 0) closed = open = 1;
     else if (ver_closed_to(v = v < 0 ? vs[i].v->vis : v, face)) {
       if (!closed && vis) *vis = v;
       closed = 1;
@@ -7365,7 +7365,8 @@ static int ver_def_vis(Compiler *c, int rcls, const char *name, int def) {
    visibility varies (elab_method_vis_varies) only. */
 static int ver_vis_runs(Compiler *c, int rcls, int sg, const char *name) {
   ElabVersion vs[VER_MAX_ARMS];
-  if (rcls < 0 || rcls >= c->nclasses || c->classes[rcls].is_builtin_const || !elab_method_vis_varies(c, name)) return 0;
+  if (rcls < 0 || rcls >= c->nclasses || (c->classes[rcls].is_builtin_const && (sg || rcls != comp_core_class(c, CORE_OBJECT))) ||
+      !elab_method_vis_varies(c, name)) return 0;
   for (int i = 0, nv = elab_chain_versions(c, rcls, sg, name, vs, VER_MAX_ARMS); i < nv; i++)
     if (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE && elab_version_vis(c, &vs[i]) < 0) return 1;
   return 0;

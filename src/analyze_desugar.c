@@ -3053,6 +3053,120 @@ static void kernel_reopen_mirror_nested(const Compiler *c, NodeTable *nt, int no
   for (int i = 0; i < nr; i++) kernel_reopen_mirror_nested(c, nt, nt_ref_at(nt, node, i), names, nn, 0);
 }
 
+/* ---- visibility words in an iterator's block of a class or module body ----
+   `1.times { private :m }`, `names.each { |_| public :a, :b }`: a block whose
+   statements are visibility words with literal names, nothing else, given to
+   an iterator that answers its receiver (times, each, upto, ...). The words
+   take effect when the block runs, as many times as it runs, none where it
+   runs none; nothing in the block can see the method between them. Each word
+   becomes, in the block, a write of a flag the body holds, and after the
+   iterator's statement the word itself, under that flag: a word the run
+   decides, whose visibility the method's cells carry where it runs
+   (`private :m if c`). Not where two words name one method (their order in
+   the run would matter), nor module_function or a class-side word. */
+static int ivw_iter_name(const char *nm) {
+  static const char *const ok[] = { "times", "each", "each_with_index", "reverse_each", "upto", "downto", "step", NULL };
+  for (int i = 0; nm && ok[i]; i++) if (sp_streq(nm, ok[i])) return 1;
+  return 0;
+}
+static int ivw_word(const NodeTable *nt, int w) {
+  if (nt_kind(nt, w) != NK_CallNode || nt_ref(nt, w, "receiver") >= 0 || nt_ref(nt, w, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, w, "name");
+  int v = nm ? visibility_of_name(nm) : 0;
+  if (v != BVIS_PRIVATE && v != BVIS_PUBLIC && v != BVIS_PROTECTED) return 0;
+  int an = 0; const int *av = nt_call_args(nt, w, &an);
+  if (an < 1) return 0;
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
+  return 1;
+}
+/* The words of statement st's block, *n of them, where st is such an iterator call; NULL otherwise */
+static const int *ivw_block_words(const NodeTable *nt, int st, int *n) {
+  *n = 0;
+  if (nt_kind(nt, st) != NK_CallNode || !ivw_iter_name(nt_str(nt, st, "name")) || nt_safe_nav(nt, st)) return NULL;
+  int blk = nt_ref(nt, st, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return NULL;
+  int body = nt_ref(nt, blk, "body");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return NULL;
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  if (bn < 1) return NULL;
+  for (int i = 0; i < bn; i++) if (!ivw_word(nt, bb[i])) return NULL;
+  /* (one word per name) */
+  for (int i = 0; i < bn; i++) {
+    int an = 0; const int *av = nt_call_args(nt, bb[i], &an);
+    for (int a = 0; a < an; a++)
+      for (int j = i; j < bn; j++) {
+        int bn2 = 0; const int *bv = nt_call_args(nt, bb[j], &bn2);
+        for (int b2 = j == i ? a + 1 : 0; b2 < bn2; b2++)
+          if (sp_streq(nt_str(nt, av[a], "value"), nt_str(nt, bv[b2], "value"))) return NULL;
+      }
+  }
+  *n = bn;
+  return bb;
+}
+static int ivw_body(Compiler *c, NodeTable *nt, int body) {
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int bn = 0; const int *bb0 = nt_arr(nt, body, "body", &bn);
+  int any = 0;
+  for (int k = 0; k < bn && !any; k++) { int wn = 0; any = ivw_block_words(nt, bb0[k], &wn) != NULL; }
+  if (!any) return 0;
+  int *bb = sp_xmalloc(sizeof(int) * (size_t)bn);
+  memcpy(bb, bb0, sizeof(int) * (size_t)bn);
+  int cap = bn * 4 + 4, nout = 0;
+  int *out = sp_xmalloc(sizeof(int) * (size_t)cap);
+  for (int k = 0; k < bn; k++) {
+    int st = bb[k], wn = 0;
+    const int *ws0 = ivw_block_words(nt, st, &wn);
+    if (!ws0) { out[nout++] = st; continue; }
+    int *ws = sp_xmalloc(sizeof(int) * (size_t)wn);
+    memcpy(ws, ws0, sizeof(int) * (size_t)wn);
+    if (nout + 3 * wn + 1 > cap) { cap = nout + 3 * wn + 16; out = sp_xrealloc(out, sizeof(int) * (size_t)cap); }
+    int *flags = sp_xmalloc(sizeof(int) * (size_t)wn);
+    for (int i = 0; i < wn; i++) {
+      char name[128]; snprintf(name, sizeof name, "__visrun_%s", comp_node_tag(c, ws[i]));
+      /* (the flag, false ahead of the iterator) */
+      int w0 = fwd_new_node_like(nt, ws[i], "LocalVariableWriteNode"), nl = fwd_new_node_like(nt, ws[i], "FalseNode");
+      nt_node_set_str(nt, w0, "name", name); nt_node_set_int(nt, w0, "depth", 0); nt_node_set_ref(nt, w0, "value", nl);
+      out[nout++] = w0;
+      /* (its write in the block, where the word stood) */
+      int w1 = fwd_new_node_like(nt, ws[i], "LocalVariableWriteNode"), tr = fwd_new_node_like(nt, ws[i], "TrueNode");
+      nt_node_set_str(nt, w1, "name", name); nt_node_set_int(nt, w1, "depth", 1); nt_node_set_ref(nt, w1, "value", tr);
+      flags[i] = w1;
+      /* (the word after the iterator, under the flag) */
+      int rd = fwd_new_node_like(nt, ws[i], "LocalVariableReadNode"), ifn = fwd_new_node_like(nt, ws[i], "IfNode");
+      int is = fwd_new_node_like(nt, ws[i], "StatementsNode");
+      nt_node_set_str(nt, rd, "name", name); nt_node_set_int(nt, rd, "depth", 0);
+      nt_node_set_arr(nt, is, "body", &ws[i], 1);
+      nt_node_set_ref(nt, ifn, "predicate", rd);
+      nt_node_set_ref(nt, ifn, "statements", is);
+      nt_node_set_ref(nt, ifn, "subsequent", -1);
+      ws[i] = ifn;
+    }
+    int blk = nt_ref(nt, st, "block"), bbody = nt_ref(nt, blk, "body");
+    nt_node_set_arr(nt, bbody, "body", flags, wn);
+    out[nout++] = st;
+    for (int i = 0; i < wn; i++) out[nout++] = ws[i];
+    free(ws); free(flags);
+  }
+  nt_node_set_arr(nt, body, "body", out, nout);
+  free(out); free(bb);
+  return 1;
+}
+static int ivw_walk(Compiler *c, NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_LambdaNode || nt_is_block_kind(k)) return 0;
+  int changed = 0;
+  if (k == NK_ClassNode || k == NK_ModuleNode) changed |= ivw_body(c, nt, nt_ref(nt, n, "body"));
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) changed |= ivw_walk(c, nt, _ch); }
+  return changed;
+}
+int desugar_iter_block_vis_words(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int r = 0; r < nt_nroots(nt); r++) changed |= ivw_walk(c, nt, nt_root(nt, r));
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_kernel_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, hoisted = 0;

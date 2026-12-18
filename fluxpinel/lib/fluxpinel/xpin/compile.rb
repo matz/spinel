@@ -346,7 +346,10 @@ module Fluxpinel
         end
         stage.build
         kernel_c = File.join(@work, "kernel.c")
-        selection = Select.run(stage, autoloads) { |at| trial(at, file, kernel_c, stage.options) }
+        # an autoload of a path of the run can load each file of the gems
+        # that spinel does not compile
+        others = autoloads.empty? ? [] : @gems.ruby_files - program.gem_files
+        selection = Select.run(stage, autoloads, others) { |at| trial(at, file, kernel_c, stage.options) }
         return selection unless selection.native?
         # the places go to the user before the link, which takes the time
         selection.parts.each do |part|

@@ -1653,11 +1653,33 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The rule leaves an `autoload` with a string literal as its path.
     spinel resolves such a path when it compiles.
   - The build does not look for such a line in a file of the user.
-  - A class of the program with such a constant as its superclass is a
-    limit. spinel compiles the class with no warning, and its binary
-    raises `NameError` there. The choice ends for such a program, when
-    the text of the `autoload` tells the name of the constant. A name
-    that the program makes when it runs is not known to the build.
+  - An `autoload` that spinel resolves is no such line, whatever its
+    second argument is. `File.expand_path("words/list", __dir__)` is such
+    an argument. The load graph has a site for the line, and the file is
+    a file of the program.
+  - The rule is for a constant with a value of a builtin class, such as
+    a Regexp or a String. Such a value is the same on the two sides.
+  - A class or a module of the file is one of the interpreter alone. The
+    compiled part makes no object of it and calls no method of it.
+    spinel warns of some reads of such a class and not of the other
+    ones, such as a superclass.
+  - The build thus looks at the files that such an `autoload` can load
+    (`loaded.rb`). They are the Ruby files of the lib directories of the
+    gems that spinel does not compile. The build names the classes and
+    modules that those files define and that no compiled file defines.
+    A read of such a name in a compiled file ends the choice.
+  - Such a definition is a `class`, a `module`, or a constant with a
+    value of `Struct.new`, `Class.new`, `Module.new` or `Data.define`.
+    A compiled file defines the same class when it has the same path
+    from the top level, such as `Words::Base`.
+  - A module before the `::` of a path is no such read
+    (`Words` in `Words::LIST`). The read of the path goes to the
+    interpreter as a whole.
+  - The check compares last names. A class of another module with the
+    same name thus ends the choice too.
+  - A limit stays. The value of a constant of the file can be an object
+    of a class of the file. The compiled part reads the constant, and a
+    call of a method of the object fails there.
 - **A constant of the interpreter alone.** The code that the
   interpreter runs can define a constant: the file of a `load`, or the
   file of an `autoload`. The compiled part does not have such a
@@ -1717,8 +1739,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - spinel refuses a place in a file that is not a file of the program.
   - spinel does not keep a constant that the program assigns, as the
     value comes from a constant of the interpreter alone.
-  - The superclass of a class of the program is a constant of an
-    `autoload` that the interpreter runs.
+  - A compiled file reads a class or a module of a file that an
+    `autoload` of a path of the run can load.
   - spinel fails on the rewritten program.
   - A file of the program is not under the directory of the command,
     and is no file of a gem.

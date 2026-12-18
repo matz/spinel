@@ -31,6 +31,7 @@
 #   consts.rb     the statements that give the constants of the program
 #                 to the interpreter
 #   undefined.rb  the reads of a constant that the interpreter alone has
+#   loaded.rb     the classes that the interpreter alone has
 #   stage.rb      the directory where spinel reads the rewritten files
 #   run (here)    the rounds: spinel runs again on the rewritten program,
 #                 until it refuses no place
@@ -44,6 +45,7 @@ require_relative "select/locate"
 require_relative "select/rules"
 require_relative "select/consts"
 require_relative "select/undefined"
+require_relative "select/loaded"
 require_relative "select/stage"
 
 module Fluxpinel
@@ -78,13 +80,19 @@ module Fluxpinel
       # stage: the directory of the program, made (Stage#build).
       # autoloads: the lines with an autoload of a path of the run, as
       # pairs of a file of the program and a line. spinel does not refuse
-      # such a line, so the choice starts with them.
-      def self.run(stage, autoloads = [])
+      # such a line, so the choice starts with them. others: the Ruby
+      # files that such an autoload can load (loaded.rb).
+      def self.run(stage, autoloads = [], others = [])
         parts = []
         first = true
         unless autoloads.empty?
-          reason = inherited(stage, autoloads.uniq)
-          return none(reason) if reason
+          # a class of a file that an autoload can load is one of the
+          # interpreter alone, and the compiled part does not use it
+          file, line, name = Loaded.read(stage.files, others)
+          if file
+            return none("#{file}:#{line}: #{name} is a class or a module of a file that the interpreter loads, " \
+                        "and the compiled part does not use it")
+          end
           wants = autoloads.uniq.map do |file, line|
             Want.new(Rules::AUTOLOAD, file, line, "#{file}:#{line}", *Rules::Autoload::TARGET)
           end
@@ -110,33 +118,6 @@ module Fluxpinel
           parts.concat(added)
         end
         none("spinel refuses a place after #{ROUNDS} runs")
-      end
-
-      # A class of the program whose superclass is a constant of one of
-      # the autoloads: the reason for no choice, or nil. spinel compiles
-      # such a class with no warning, so no read of the constant goes to
-      # the interpreter there. The names are those that the text of an
-      # autoload tells (rules/autoload.rb).
-      def self.inherited(stage, autoloads)
-        names = autoloads.flat_map do |file, line|
-          locate = Locate.new(File.binread(stage.path(file)))
-          next [] unless locate.ok?
-          locate.nodes(line, *Rules::Autoload::TARGET).reject { |n| Rules::Autoload.literal?(n) }
-                .filter_map { |n| Rules::Autoload.name_of(n) }
-        end.uniq
-        return nil if names.empty?
-        stage.files.each do |file|
-          source = File.binread(stage.path(file))
-          next unless names.any? { |name| source.include?(name) }
-          locate = Locate.new(source)
-          next unless locate.ok?
-          locate.walk(locate.root) do |node|
-            next unless node.is_a?(Prism::ClassNode) && node.superclass.respond_to?(:name)
-            next unless names.include?(node.superclass.name.to_s)
-            return "#{file}:#{node.location.start_line}: the superclass #{node.superclass.name} is a constant of an autoload"
-          end
-        end
-        nil
       end
 
       # The reads of the constants that spinel finds in no file of the

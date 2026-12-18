@@ -8412,6 +8412,15 @@ int ffi_find_func(Compiler *c, const char *mod, const char *name) {
   return -1;
 }
 
+/* Look up an FFI func by (module, name) whose name every module also
+   answers with a builtin method (Object#dup, Module#name). Returns index
+   or -1. */
+int ffi_find_func_over_builtin(Compiler *c, const char *mod, const char *name) {
+  if (!mod || !name || c->n_ffi_funcs == 0) return -1;
+  if (!builtin_every_object_answers(name, 1) && !core_class_value_answers("Module#", name)) return -1;
+  return ffi_find_func(c, mod, name);
+}
+
 /* Look up an FFI buffer by (module, name). Returns index or -1. */
 int ffi_find_buf(Compiler *c, const char *mod, const char *name) {
   for (int i = 0; i < c->n_ffi_bufs; i++)

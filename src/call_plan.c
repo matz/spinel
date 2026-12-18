@@ -27579,6 +27579,25 @@ static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, con
   c->ver_guards[c->nver_guards++] = (struct VerGuard){ .name = name_dup(name), .cls = cls, .sg = sg };
   return &c->ver_guards[k];
 }
+/* A late lookup can find a lone hook even when the caller can run
+   before its definition. Use the same version cell as presence readers.
+   A chain with several versions needs ordinary version dispatch. */
+int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]) {
+  const Scope *s = &c->scopes[mi];
+  if (s->is_cmethod_copy) {
+    int src = comp_def_oldest(c, s->def_node);
+    if (src < 0) return 0;
+    s = &c->scopes[src];
+  }
+  int cls = s->class_id, sg = s->is_cmethod != 0;
+  LoadPoint def = elab_point_of(c, s->def_node);
+  if (cls < 0 || def.region < 0 || elab_cmp(def, elab_point_of(c, id)) == PROG_BEFORE) return 0;
+  ElabVersion v[1];
+  if (elab_history_versions(c, cls, sg, s->name, v, 1) != 1 || v->v->node != s->def_node) return 0;
+  ver_need_history_guard(c, cls, sg, s->name);
+  ver_cell_name(v->cell, cell);
+  return v->n;
+}
 /* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
    side's, or a builtin's class side's (sg) */
 static void ver_need_history_vis(Compiler *c, int cls, int sg, const char *name) {
@@ -29284,7 +29303,7 @@ static int ver_cells_put(Compiler *c) {
     int nv = g->cls < 0 ? elab_chain_versions(c, -1, 1, g->name, vs, VER_MAX_ARMS)
            : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
-                      : elab_history_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS);
+                      : elab_history_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS);
     if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, vs, nv, pass);
     for (int j = 0; j < nv; j++)
       ver_write_version(c, nt, par, &cells, &vs[j], g->vis, pass, &w, &nw, &nh);

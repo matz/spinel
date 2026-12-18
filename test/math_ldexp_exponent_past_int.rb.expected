@@ -1,0 +1,8 @@
+integer 2147483648 too big to convert to 'int'
+integer -2147483649 too small to convert to 'int'
+integer 4294967296 too big to convert to 'int'
+"integer 2147483648 too big to convert to 'int'"
+"integer 1099511627776 too big to convert to 'int'"
+"bignum too big to convert into 'long'"
+Infinity
+0.0

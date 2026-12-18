@@ -1,0 +1,13 @@
+true
+false
+/x
+3
+/other
+8
+102
+GET
+route
+ghost anything 0
+ghost more 1
+undefined method 'verb' for an instance of Other
+wrong number of arguments (given 1, expected 0)

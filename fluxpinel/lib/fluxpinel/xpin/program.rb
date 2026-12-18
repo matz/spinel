@@ -25,6 +25,9 @@ module Fluxpinel
 
       # the files as real paths, in order
       attr_reader :files
+      # the files of the gems of RubyGems that the program requires, as
+      # real paths, in order
+      attr_reader :gem_files
 
       # main: the real path of the main file. graph: the text of the load
       # graph of the main file. more: other files for the table, as real
@@ -42,6 +45,7 @@ module Fluxpinel
         found = graph.lines(chomp: true).filter_map { |l| l[/\Afile \d+ (.+)\z/, 1] }
                      .select { |f| File.file?(f) }.map { |f| File.realpath(f) }
         @files = ([main] + found.reject { |f| libraries.any? { |d| f.start_with?(d) } } + more).uniq.sort
+        @gem_files = found.select { |f| gems.any? { |d| f.start_with?(d + "/") } }.uniq.sort
         above = dirs.select { |d| @files.any? { |f| f.start_with?(d + "/") } }
         @base = base_of(@files + above.map { |d| File.join(d, ".") })
       end

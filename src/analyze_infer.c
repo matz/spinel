@@ -10769,7 +10769,7 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
        yet: its runs are an Array's, as a typed Array's are) */
     int empty_lit = nt_kind(nt, recv) == NK_ArrayNode && crt != TY_POLY;
     if (crt == TY_POLY_ARRAY || crt == TY_INT_ARRAY || crt == TY_FLOAT_ARRAY || crt == TY_STR_ARRAY || empty_lit ||
-        (crt == TY_RANGE && range_enum_redispatch(c, id))) {
+        (crt == TY_RANGE && range_enum_redispatch(c, id)) || crt == TY_ENUMERATOR) {
       *out = an_chunk_family_to_a(c, id) ? TY_POLY_ARRAY : TY_ENUMERATOR;
       return 1;
     }

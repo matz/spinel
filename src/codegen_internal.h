@@ -1322,6 +1322,7 @@ typedef struct {
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
+  enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
   int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ;
@@ -1556,7 +1557,7 @@ int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an 
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
-void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
+void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
 int scope_def_line(Compiler *c, Scope *s);
 const char *scope_def_file(Compiler *c, Scope *s);
 int display_method_scope(Compiler *c, int site, int cid, int want_inspect, int *defcls);
@@ -1703,6 +1704,11 @@ void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc
    rewrites them, and a nil value, skipped as if it were a raise, ran after
    the keywords, or never when their check raised. */
 void emit_args_run(Compiler *c, const int *argv, int argc);
+/* A positional list ending in a KeywordHashNode before &expr. The
+   initializer can read the operands or the literal itself. */
+void emit_kw_arg_first(Compiler *c, int elem, int snapshot);
+void emit_held_keyword_hash(Compiler *c, int id, int block);
+void emit_args_run_before(Compiler *c, const int *argv, int argc, int block);
 /* The bare temp an argument that ran first is held in, -1 when it is not one. */
 int ran_first_temp_of(int node);
 /* The temp an argument that ran first reads (arg_ran_first) from the
@@ -2393,7 +2399,6 @@ const char *nil_store_sfx(Compiler *c, const char *k, int node);
 int enum_builtin_node(Compiler *c, int node);
 const char *nomethod_head(const char *name);
 int kernel_private_method(const char *name);
-const char *enum_walk_name(Compiler *c, int id, int recv, const char *name);
 void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int t, int indent, Buf *b);
 int typed_array_lit_flag_free(Compiler *c, int node);
 const char *raise_tail_value(TyKind t);
@@ -2518,11 +2523,17 @@ int frozen_literal_id(Compiler *c, int v);
 int emit_frozen_literal_handle(Compiler *c, int v, Buf *b);
 int fzl_intern_raw(const char *content, size_t len);
 void emit_frozen_literal_bytes(Buf *b, int id);
+void emit_frozen_literal_object(Buf *b, int id);
 int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 void emit_str_append_text(Compiler *c, int source, Buf *b, const char *sref, const char *t);
-const char *fzl_id_name(int id);
-void fzl_emit_defs(const char *t, Buf *out);
+/* Save literal uses with a speculative emission. Unwind discarded output,
+   or publish the uses of an independently retained file-scope body. */
+int fzl_mark(void);
+void fzl_unwind(int mark);
+void fzl_publish(int mark);
+void fzl_emit_defs(Buf *out);
+void repr_check_frozen_handles(const char *t);
 /* Emit a Ruby string literal. len is the true byte count (may exceed strlen
    when the string contains embedded NUL bytes). */
 /* What a `round`-family call's trailing keyword hash says, as far as it can
@@ -2964,8 +2975,10 @@ int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
+int call_block_reaches_no_method_missing(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
@@ -3857,6 +3870,7 @@ int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int in
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
 int emit_inline_expr(Compiler *c, int id, Buf *b);
+void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local, const char *element, Buf *b);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
@@ -4103,7 +4117,6 @@ void emit_method_signature(Compiler *c, Scope *s, Buf *b);
 /* the names method s's entry takes its arguments by, as its signature spells them, each after ", " */
 void emit_method_entry_args(Compiler *c, Scope *s, Buf *args);
 void emit_method_self_ctype(Compiler *c, const Scope *s, Buf *b);   /* instance method s's self type, as its signature spells it before `self` */
-int iter_scope_emitted(Compiler *c, int s);   /* scope s is written out: reached, or a proc-form clone emission writes (codegen.c) */
 /* Prune unread pure constant initializations before feature scans and emission (#10592, codegen_util.c). */
 void cg_prune_unread_pure_consts(Compiler *c);
 int cg_const_pruned(const Compiler *c, int ci);
@@ -4211,6 +4224,7 @@ void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *
 void emit_member_cmp_text(Compiler *c, ClassInfo *ci, int i, const char *fn,
                           const char *left, const char *right, Buf *b);
 /* the head of a Range walk that stops at the ends of sp_int (see codegen_util.c) */
+void emit_for_int_range(Compiler *c, int coll, Buf *b);
 void emit_range_walk_head(Buf *b, int indent, const char *var, int decl, const char *first,
                           const char *step, const char *last, const char *nonempty);
 int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const char *first,

@@ -2047,7 +2047,7 @@ typedef struct {
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;
   int lazy_hoist_n;
-  int has_cm_builtin_alias;   /* a singleton alias captured a builtin's class method (alias_builtin 2) */
+  int has_cm_builtin_alias;   /* check singleton aliases of builtin methods and record constructors */
   /* the scope + 1 whose block a yield under emit_proc_yield hands its
      arguments to (a proc form, or a method with a `&blk` it calls), or 0 */
   int proc_arg_src;
@@ -2070,10 +2070,11 @@ typedef struct {
      first scope of its name (mih_first) */
   struct {
     int *head, *first, cap;
-    /* ...and its counts: the AST nodes of each scope (nodes) and the call
-       sites naming each first scope's method (calls), for the node table
-       nt held ntcount nodes of and nscopes scopes */
-    int *nodes, *calls, nscopes, ntcount;
+    /* ...and its counts: the AST nodes of each scope (nodes), the call
+       sites naming each first scope's method (calls), and the supers and
+       calls of another name the plan binds to each scope (bound), for the
+       node table nt held ntcount nodes of and nscopes scopes */
+    int *nodes, *calls, *bound, nscopes, ntcount;
     const NodeTable *nt;
   } mih;
   /* the classes a boxed receiver can be an instance of, per call, and the
@@ -2276,7 +2277,12 @@ typedef struct {
      hook guard reads the class's chain version cells (cplan_hook_live_cells);
      sg: a builtin's class side, whose presence readers read its chain's cells
      with vis (ver_cside_reads) */
-  struct VerGuard { char *name; int cls, cells, vis, chain, sg; } *ver_guards;
+  struct VerGuard {
+    char *name;
+    int cls, cells, vis, chain, sg;
+    struct VerHookCell { int cell, version, present; } *hook;
+    int nhook;
+  } *ver_guards;
   int nver_guards;
   /* the entries are made (ver_entries_build): the versions the calls get
      are kept, and a call that reaches a later prepend's copy binds its
@@ -3336,6 +3342,11 @@ int cls_fact_bounded(Compiler *c, int k);
    known, k is bounded, and k is not in it? A call on recv then never
    reaches k's method, so the binding and the dispatch may leave it out. */
 int cls_fact_excludes(Compiler *c, int recv, int k);
+/* ...or, for a native class (a package's native_struct, whose instances the
+   pass follows from their native_new and their bindings' answers), the set
+   names its classes and holds no builtin the core table lacks: an object a
+   binding hands back as a C value is in such a set as one (cf_bv_set). */
+int cls_fact_excludes_instance(Compiler *c, int recv, int k);
 /* ...and as a Class object: may recv's value not be class k itself (a
    `new` on it then builds no k)? */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k);
@@ -3372,8 +3383,13 @@ int cls_fact_join(Compiler *c, int a, int b);
    what a block takes from one: the facts hold the classes beside the
    builtins'), is checked as cls_fact_join's walk checks a joined value;
    a use the join does not hold denies it. 1 when a join was denied (the
-   fixpoint then runs again, the slots it typed widening to a box). */
+   fixpoint then runs again, the slots it typed widening to a box). A write
+   whose value or container is still typed as a box there is held, as the
+   re-narrow may settle it. */
 int cls_fact_join_verify(Compiler *c);
+/* After the re-narrow: the writes cls_fact_join_verify held, asked on the
+   settled types. 1 when a join was denied (the fixpoint runs again). */
+int cls_fact_join_settle(Compiler *c);
 
 typedef struct { int cls; int mi; int rdcls; int native; } PolyCand;
 const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n);
@@ -3528,6 +3544,8 @@ int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_scope_def_name(Compiler *c, const Scope *s);
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
+int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
+int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
 int comp_super_is_class_new(Compiler *c, int id);
 int comp_super_class_new_boxed(Compiler *c, int id);
 int comp_new_receiver(Compiler *c, int k);

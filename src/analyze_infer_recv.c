@@ -765,9 +765,35 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
 /* A Float consumer accepts either result of a seedless Float Array sum:
    Integer zero when empty, Float otherwise. Ask the builtin row so an
    overridden sum keeps its ordinary boxed-result promotion. */
+/* Is class k class cid or below it? */
+static int op_assign_class_below(Compiler *c, int k, int cid) {
+  for (int n = 0; k >= 0 && k < c->nclasses && n <= c->nclasses; n++, k = c->classes[k].parent)
+    if (k == cid) return 1;
+  return 0;
+}
 TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write) {
   int value = nt_ref(c->nt, write, "value");
   TyKind rhs = infer_type(c, value);
+  if (ty_is_object(lhs)) {
+    /* The operator the write runs is the one of the class the local holds, which may be a subclass with an override:
+       the answers of the class and of those below it, joined as an object call's are (a boxed value where they
+       cannot share a type). An answer that is an object of the local's class or below is the local's own type, as
+       the slot it is stored in. */
+    const char *op = nt_str(c->nt, write, "binary_operator");
+    int cid = ty_object_class(lhs);
+    TyKind join = TY_UNKNOWN;
+    for (int k = 0; op && k < c->nclasses; k++) {
+      if (!op_assign_class_below(c, k, cid) || c->classes[k].is_native_class) continue;
+      int mi = call_target(c, write, k, op, 0, NULL);
+      if (mi < 0) continue;
+      TyKind r = (TyKind)c->scopes[mi].ret;
+      if (r == TY_UNKNOWN) return lhs;
+      if (ty_is_object(r) && op_assign_class_below(c, ty_object_class(r), cid)) r = lhs;
+      if (join == TY_UNKNOWN) join = r;
+      else if (join != r) return TY_POLY;
+    }
+    return join == TY_UNKNOWN ? lhs : join;
+  }
   /* `x **= e` is the power of the local by e: a Rational or boxed value where
      the Integer power is one */
   if (lhs == TY_INT && rhs == TY_INT && is_pow_op(nt_str(c->nt, write, "binary_operator"))) {

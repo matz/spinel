@@ -4673,8 +4673,10 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
      unwrapped first, its nil raised TypeError where the send answers nil */
   int arm_oint = !self_ret && oint_kind(at) && node_may_be_nil(c, arm);
   /* (...and so does a method of the program's whose answer is its oint, which the call hands on as it is, where the
-     arm's own facts say no nil: a top-level def's on a builtin receiver) */
-  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT;
+     arm's own facts say no nil: a top-level def's on a builtin or object receiver, not on a receiver of no one type, whose call is a dispatch of its own) */
+  int arm_rt = nt_ref(nt, arm, "receiver") >= 0 ? (int)repr_as_ty(c, nt_ref(nt, arm, "receiver")) : TY_UNKNOWN;
+  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT &&
+                  arm_rt != TY_POLY && !ty_is_unknown_or_void((TyKind)arm_rt);
   arm_oint |= arm_ret_o;
   /* The dispatch publishes the selected String answer as a box. */
   int arm_str = !self_ret && (ty_is_string(at));

@@ -3648,6 +3648,118 @@ const char *sp_x509_build(const char *base, const char *fields, const char *curv
   }
 }
 
+/* Certificate#extensions: a count, then each extension as a 4-byte length
+   and its DER, in the certificate's order. "" with the reason when the DER
+   does not parse. */
+static SP_TLS sp_x509_out sp_x509_exts_out, sp_x509_ext_out;
+
+const char *sp_x509_extensions(const char *der) {
+  X509 *x = sp_x509_from_der(der);
+  size_t at = 4;
+  int count, ok = 1;
+
+  sp_ssl_errbuf[0] = 0;
+  if (!x) return sp_x509_fail("d2i_X509");
+  count = X509_get_ext_count(x);
+  if (count < 0) count = 0;
+  ok = sp_x509_room(&sp_x509_exts_out, at) != NULL;
+  for (int i = 0; ok && i < count; i++) {
+    const X509_EXTENSION *ext = X509_get_ext(x, i);
+    int n = ext ? i2d_X509_EXTENSION((X509_EXTENSION *)ext, NULL) : -1;
+    unsigned char *p;
+    if (n <= 0 || (size_t)n > (size_t)INT_MAX - 4 - at || !sp_x509_room(&sp_x509_exts_out, at + 4 + (size_t)n)) { ok = 0; break; }
+    p = (unsigned char *)sp_x509_exts_out.p + at;
+    sp_put_be32(p, (uint32_t)n);
+    p += 4;
+    if (i2d_X509_EXTENSION((X509_EXTENSION *)ext, &p) != n) { ok = 0; break; }
+    at += 4 + (size_t)n;
+  }
+  X509_free(x);
+  if (!ok) return sp_x509_fail("i2d_X509_EXTENSION");
+  ERR_clear_error();
+  sp_put_be32((unsigned char *)sp_x509_exts_out.p, (uint32_t)count);
+  sp_ffi_bin_len = (int)at;
+  return sp_x509_exts_out.p;
+}
+
+/* One reading of the extension in `der`, behind a 0x01 byte: its name as
+   CRuby's oid answers it (the short name, or the dotted numbers), its value
+   as OpenSSL prints it, the DER of its value, or "1" for a critical one and
+   "0" for another. "" with the reason when the DER is no extension. */
+const char *sp_x509_ext_field(const char *der, sp_int code) {
+  const unsigned char *p = (const unsigned char *)der;
+  size_t size = sp_str_byte_len(der);
+  X509_EXTENSION *ext;
+  BIO *out = NULL;
+  const char *bytes = "";
+  unsigned char *enc = NULL;
+  long n = 0;
+
+  sp_ssl_errbuf[0] = 0;
+  if (size > (size_t)INT_MAX / 2) return sp_x509_fail("extension data too large");
+  ERR_clear_error();
+  ext = d2i_X509_EXTENSION(NULL, &p, (long)size);
+  if (!ext) return sp_x509_fail("d2i_X509_EXTENSION");
+  switch ((char)code) {
+  case 'o': {
+    const ASN1_OBJECT *obj = X509_EXTENSION_get_object(ext);
+    int nid = OBJ_obj2nid(obj);
+    if (nid != NID_undef) { bytes = OBJ_nid2sn(nid); n = (long)strlen(bytes); }
+    else if ((out = BIO_new(BIO_s_mem()))) {
+      int w = i2a_ASN1_OBJECT(out, obj);
+      n = BIO_get_mem_data(out, (char **)&bytes);
+      if (w <= 0 || n != w || ERR_peek_error()) n = -1;
+    }
+    else n = -1;
+    break;
+  }
+  case 'v':
+    if ((out = BIO_new(BIO_s_mem()))) {
+      int printed = X509V3_EXT_print(out, ext, 0, 0);
+      if (!printed && ERR_GET_REASON(ERR_peek_error()) != ERR_R_MALLOC_FAILURE) {
+        ERR_clear_error();
+        (void)BIO_reset(out);
+        printed = ASN1_STRING_print(out, X509_EXTENSION_get_data(ext));
+      }
+      n = (printed && !ERR_peek_error()) ? BIO_get_mem_data(out, (char **)&bytes) : -1;
+    }
+    else n = -1;
+    break;
+  case 'd': {
+    const ASN1_OCTET_STRING *data = X509_EXTENSION_get_data(ext);
+    bytes = (const char *)ASN1_STRING_get0_data(data);
+    n = ASN1_STRING_length(data);
+    break;
+  }
+  case 'c':
+    bytes = X509_EXTENSION_get_critical(ext) ? "1" : "0";
+    n = 1;
+    break;
+  case 'e':   /* (the extension encoded again: its DER, as CRuby's to_der gives it) */
+    n = i2d_X509_EXTENSION(ext, &enc);
+    if (n <= 0) n = -1;
+    bytes = (const char *)enc;
+    break;
+  default:
+    X509_EXTENSION_free(ext);
+    return sp_x509_fail("unknown extension field");
+  }
+  if (n < 0 || n > INT_MAX - 1 || !sp_x509_room(&sp_x509_ext_out, (size_t)n + 1)) {
+    BIO_free(out);
+    OPENSSL_free(enc);
+    X509_EXTENSION_free(ext);
+    return sp_x509_fail("out of memory");
+  }
+  sp_x509_ext_out.p[0] = 1;
+  if (n) memcpy(sp_x509_ext_out.p + 1, bytes, (size_t)n);
+  BIO_free(out);
+  OPENSSL_free(enc);
+  X509_EXTENSION_free(ext);
+  ERR_clear_error();
+  sp_ffi_bin_len = (int)n + 1;
+  return sp_x509_ext_out.p;
+}
+
 /* One field of the certificate in `der`, for the readers: version, serial,
    the two times as decimal digits (a time OpenSSL cannot read answers ""),
    the subject and the issuer as their DER, the public key as its

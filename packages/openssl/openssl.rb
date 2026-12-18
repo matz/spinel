@@ -183,6 +183,10 @@ module OpenSSL
     native_func :x509_build,  [:string, :string, :string, :string, :string], :cbinstr, "sp_x509_build"
     native_func :x509_field,  [:string, :int], :cbinstr, "sp_x509_field"
     native_func :x509_verify, [:string, :string], :int, "sp_x509_verify"
+    # Certificate#extensions: a count, then each extension as a 4-byte length
+    # and its DER; and one reading of an extension's DER behind a 0x01 byte.
+    native_func :x509_extensions, [:string], :cbinstr, "sp_x509_extensions"
+    native_func :x509_ext_field,  [:string, :int], :cbinstr, "sp_x509_ext_field"
     # X509::Name, which is its DER.
     native_func :x509_name_der,     [:string], :cbinstr, "sp_x509_name_der"
     native_func :x509_name_add,     [:string, :string, :string, :int], :cbinstr, "sp_x509_name_add"

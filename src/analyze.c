@@ -50677,6 +50677,64 @@ static int nil_default_maybe_taken(Compiler *c, Scope *sc, int i) {
   return taken;
 }
 
+/* A call on the ivar `ivn` that the narrowing to an Array of Integers
+   allows: a writer whose values are counted (an Integer, or a copy of an
+   element of the ivar; an Array of Integers for concat and replace), or a
+   method that adds no element. Any other method, and a block that can
+   store, keeps the ivar an Array of untyped. *saw is set by an Integer
+   that is stored. */
+static int renarrow_self_elem_copy(Compiler *c, int v, const char *ivn);
+static int renarrow_stored_ok(Compiler *c, int v, const char *ivn, int *saw) {
+  if (infer_type(c, v) == TY_INT) { *saw = 1; return 1; }
+  return renarrow_self_elem_copy(c, v, ivn);
+}
+static int renarrow_call_ok(Compiler *c, int id, const char *nm, const int *argv, int an, const char *ivn, int *saw) {
+  static const char *const adds_none[] = {
+    "[]", "at", "fetch", "dig", "first", "last", "length", "size", "count", "empty?", "any?", "all?", "none?",
+    "include?", "index", "find_index", "rindex",
+    "sum", "min", "max", "minmax", "join", "inspect", "to_s", "dup", "clone", "hash",
+    "==", "!=", "eql?", "frozen?", "pop", "shift", "delete", "delete_at", "slice!",
+    "sort", "reverse", "take", "drop", "slice", "sample", "shuffle", "rotate", "compact", "uniq", "select",
+    "reject", "map", "collect", "find", "detect", "partition", "group_by",
+    "zip", "pack", "to_h", "values_at", "bsearch", "tally", "inject", "reduce", "filter", "lazy",
+    "take_while", "drop_while", "min_by", "max_by", "sort_by", "cycle", "flatten", "assoc",
+    "nil?", "is_a?", "respond_to?", "object_id", "equal?", "instance_of?", "kind_of?", NULL };
+  /* these answer the receiver, which a program can append to through the
+     answer (`@a.to_a << "s"`), where this walk does not look: allowed only
+     as a statement whose value is dropped */
+  static const char *const returns_self[] = {
+    "each", "each_with_index", "each_index", "reverse_each", "each_slice", "each_cons", "each_entry",
+    "to_a", "to_ary", "itself", "freeze", "clear", "delete_if", "keep_if", "select!", "reject!",
+    "reverse!", "sort!", "compact!", "uniq!", "rotate!", "shuffle!", NULL };
+  /* a program that reopens Array for the method (or mixes into it, or
+     defines it through define_method or alias) may store any kind */
+  if (!nm || elab_reopen_answers(c, "Array", nm)) return 0;
+  if (is_push_alias(nm) || !strcmp(nm, "unshift") || !strcmp(nm, "prepend")) {
+    if (nt_ref(c->nt, id, "block") >= 0) return 0;
+    for (int a = 0; a < an; a++)
+      if (nt_kind(c->nt, argv[a]) == NK_SplatNode || !renarrow_stored_ok(c, argv[a], ivn, saw)) return 0;
+    return 1;
+  }
+  if (is_index_assign(nm)) return an == 2 && !an_range_index(c, argv[0]) && renarrow_stored_ok(c, argv[1], ivn, saw);
+  if (!strcmp(nm, "insert")) {
+    if (an < 2 || nt_ref(c->nt, id, "block") >= 0 || infer_type(c, argv[0]) != TY_INT) return 0;
+    for (int a = 1; a < an; a++)
+      if (nt_kind(c->nt, argv[a]) == NK_SplatNode || !renarrow_stored_ok(c, argv[a], ivn, saw)) return 0;
+    return 1;
+  }
+  if (!strcmp(nm, "concat") || !strcmp(nm, "replace")) {
+    if (nt_ref(c->nt, id, "block") >= 0) return 0;
+    for (int a = 0; a < an; a++)
+      if (nt_kind(c->nt, argv[a]) == NK_SplatNode || infer_type(c, argv[a]) != TY_INT_ARRAY) return 0;
+    return 1;
+  }
+  for (int k = 0; adds_none[k]; k++)
+    if (!strcmp(nm, adds_none[k])) return 1;
+  for (int k = 0; returns_self[k]; k++)
+    if (!strcmp(nm, returns_self[k])) return an_value_dropped(c, comp_parent_map(c), id);
+  return 0;
+}
+
 /* Re-narrow a POLY_ARRAY ivar to IntArray when every element source is now
    (post-fixpoint) int. The monotonic usage pass locks the slot to POLY_ARRAY
    the first time it sees a push whose element type is still unknown -- e.g.
@@ -50689,6 +50747,21 @@ static int nil_default_maybe_taken(Compiler *c, Scope *sc, int i) {
 /* (the ivar writes and the calls on an ivar, by name, in one walk for every
    ivar: a walk of the program per ivar grew with the ivars times the
    program, and a class per attribute made every attribute such an ivar) */
+/* `@t[j]` read back from the ivar `ivn` it is stored into, with an Integer
+   index: it copies an element the slot already holds, so it adds no kind of
+   its own. A Range, a splat or an index not typed Integer reads a slice. */
+static int renarrow_self_elem_copy(Compiler *c, int v, const char *ivn) {
+  if (v < 0 || nt_kind(c->nt, v) != NK_CallNode) return 0;
+  const char *nm = nt_str(c->nt, v, "name");
+  int recv = nt_ref(c->nt, v, "receiver");
+  if (!nm || !sp_streq(nm, "[]") || recv < 0 || nt_kind(c->nt, recv) != NK_InstanceVariableReadNode) return 0;
+  const char *rn = nt_str(c->nt, recv, "name");
+  if (!rn || !sp_streq(rn, ivn) || elab_reopen_answers(c, "Array", "[]")) return 0;
+  int args = nt_ref(c->nt, v, "arguments"), an = 0;
+  const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &an) : NULL;
+  return an == 1 && nt_kind(c->nt, av[0]) != NK_SplatNode && infer_type(c, av[0]) == TY_INT;
+}
+
 static void renarrow_int_array_ivars(Compiler *c) {
   ANameIndex ix = {0};
   int built = 0;
@@ -50716,12 +50789,7 @@ static void renarrow_int_array_ivars(Compiler *c) {
           const char *nm = nt_str(c->nt, id, "name");
           int args = nt_ref(c->nt, id, "arguments"); int an = 0;
           const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &an) : NULL;
-          if (nm && is_push_alias(nm)) {
-            for (int a = 0; a < an; a++) { saw = 1; if (infer_type(c, argv[a]) != TY_INT) { ok = 0; break; } }
-          }
-          else if (nm && is_index_assign(nm) && an == 2) {
-            saw = 1; if (infer_type(c, argv[1]) != TY_INT) ok = 0;
-          }
+          if (!renarrow_call_ok(c, id, nm, argv, an, ivn, &saw)) ok = 0;
         }
         else {
           int v = nt_ref(c->nt, id, "value");

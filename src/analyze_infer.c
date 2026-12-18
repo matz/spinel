@@ -2075,7 +2075,164 @@ int an_unpack_lit_may_pad(const NodeTable *nt, int arg) {
    1 = int-returning when indexed/called (int bit, int array get, bound
    method/proc call, or a poly assumed to be such a callable); 2 = neutral
    filler (nil/unknown); 0 = a clearly non-int kind. */
-static int table_elem_int_returning(Compiler *c, int node) {
+/* The walk of a table's elements through locals and conditionals, a
+   depth-first walk over the locals that finds each group of locals reading
+   one another (Tarjan's strongly connected components): every local of a
+   group reaches the same writes, so the group's verdict is each one's, and
+   each local is walked once. idx: a local's visit number while it is in a
+   group not yet closed (-1 once it is closed); stk: those locals; low: the
+   least visit number the walk reached (-1 when it went deeper than it
+   keeps); one visit budget for a table's whole check, charged per write and
+   per boxed value visited. */
+typedef struct {
+  int budget, depth, low, nvis;
+  const LocalVar **hk; int *hv; int hcap, hn;
+  const LocalVar **stk; int nstk, stkcap;
+} TableWalk;
+static int *table_walk_slot(TableWalk *tw, const LocalVar *lv, int add) {
+  if (add && 2 * (tw->hn + 1) > tw->hcap) {
+    int oc = tw->hcap; const LocalVar **ok = tw->hk; int *ov = tw->hv;
+    tw->hcap = oc ? oc * 2 : 64; tw->hn = 0;
+    tw->hk = sp_xcalloc((size_t)tw->hcap, sizeof *tw->hk);
+    tw->hv = sp_xcalloc((size_t)tw->hcap, sizeof *tw->hv);
+    for (int i = 0; i < oc; i++) if (ok[i]) *table_walk_slot(tw, ok[i], 1) = ov[i];
+    free(ok); free(ov);
+  }
+  if (!tw->hcap) return NULL;
+  unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(tw->hcap - 1);
+  while (tw->hk[h] && tw->hk[h] != lv) h = (h + 1) & (unsigned)(tw->hcap - 1);
+  if (!tw->hk[h]) {
+    if (!add) return NULL;
+    tw->hk[h] = lv; tw->hn++;
+  }
+  return &tw->hv[h];
+}
+static void table_walk_free(TableWalk *tw) { free(tw->hk); free(tw->hv); free(tw->stk); }
+/* Each local's verdict, kept for the round over every table's check: an
+   unrolled setup storing one local at every site, or into many tables,
+   walked its every write per site. A verdict does not depend on the table
+   asking. */
+static struct {
+  unsigned gen; const NodeTable *nt; int cnt;
+  const LocalVar **keys; signed char *vals; int cap, n;
+} g_tlv;
+static void table_lv_sync(Compiler *c) {
+  if (g_tlv.gen == g_narrow_gen && g_tlv.nt == c->nt && g_tlv.cnt == c->nt->count) return;
+  if (g_tlv.cap) {
+    memset(g_tlv.keys, 0, sizeof *g_tlv.keys * (size_t)g_tlv.cap);
+    memset(g_tlv.vals, 0, sizeof *g_tlv.vals * (size_t)g_tlv.cap);
+  }
+  g_tlv.n = 0; g_tlv.gen = g_narrow_gen; g_tlv.nt = c->nt; g_tlv.cnt = c->nt->count;
+}
+static int table_lv_get(const LocalVar *lv) {
+  if (!g_tlv.cap) return -1;
+  for (unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(g_tlv.cap - 1);; h = (h + 1) & (unsigned)(g_tlv.cap - 1)) {
+    if (!g_tlv.keys[h]) return -1;
+    if (g_tlv.keys[h] == lv) return g_tlv.vals[h];
+  }
+}
+static void table_lv_put(const LocalVar *lv, int v) {
+  if (an_pure_reads) return;
+  if (2 * (g_tlv.n + 1) > g_tlv.cap) {
+    int oc = g_tlv.cap; const LocalVar **ok = g_tlv.keys; signed char *ov = g_tlv.vals;
+    g_tlv.cap = oc ? oc * 2 : 64; g_tlv.n = 0;
+    g_tlv.keys = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.keys);
+    g_tlv.vals = sp_xcalloc((size_t)g_tlv.cap, sizeof *g_tlv.vals);
+    for (int i = 0; i < oc; i++) if (ok[i]) table_lv_put(ok[i], ov[i]);
+    free(ok); free(ov);
+  }
+  unsigned h = (unsigned)((uintptr_t)lv >> 4) & (unsigned)(g_tlv.cap - 1);
+  while (g_tlv.keys[h] && g_tlv.keys[h] != lv) h = (h + 1) & (unsigned)(g_tlv.cap - 1);
+  if (!g_tlv.keys[h]) g_tlv.n++;
+  g_tlv.keys[h] = lv; g_tlv.vals[h] = (signed char)v;
+}
+static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw);
+static int table_elem_int_returning(Compiler *c, int node, TableWalk *tw) {
+  tw->depth = 0; tw->low = INT_MAX;
+  int k = table_elem_int_returning_d(c, node, tw);
+  /* (a group left open went deeper than the walk keeps: walked again) */
+  while (tw->nstk) *table_walk_slot(tw, tw->stk[--tw->nstk], 0) = -1;
+  return k;
+}
+/* A local other than a parameter read as a table element: one when each of
+   its writes is a plain one of a value that is, whatever type the read has
+   so far (a write later in the source, carried back by a loop, may not be in
+   it yet). A read of a local of the group being walked adds nothing: the
+   group's verdict holds its writes (`e = k == 0 ? method(:peek) : e`). */
+static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const char *nm, TableWalk *tw) {
+  const NodeTable *nt = c->nt;
+  int *at = table_walk_slot(tw, lv, 0);
+  if (at && *at >= 0) { if (*at < tw->low) tw->low = *at; return 2; }
+  int kept = table_lv_get(lv);
+  if (kept >= 0) return kept;
+  if (tw->depth == 64) { tw->low = -1; return 0; }
+  int me = tw->nvis++, outer_low = tw->low;
+  *table_walk_slot(tw, lv, 1) = me;
+  if (tw->nstk == tw->stkcap) {
+    tw->stkcap = tw->stkcap ? tw->stkcap * 2 : 32;
+    tw->stk = sp_xrealloc(tw->stk, sizeof *tw->stk * (size_t)tw->stkcap);
+  }
+  tw->stk[tw->nstk++] = lv;
+  tw->low = INT_MAX; tw->depth++;
+  int sc = (int)(s - c->scopes), k = 2, any = 0;
+  for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0 && k; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (comp_scope_of(c, w) != s || !wn || !sp_streq(wn, nm)) continue;
+    if (--tw->budget < 0) { k = 0; break; }
+    int wk = nt_kind(nt, w) == NK_LocalVariableWriteNode ? table_elem_int_returning_d(c, nt_ref(nt, w, "value"), tw) : 0;
+    if (wk == 0) k = 0;
+    else if (wk == 1) k = 1;
+    any = 1;
+  }
+  tw->depth--;
+  if (!any) k = 0;
+  /* (the first local of a group closes it, with its verdict for each; one
+     out of budget holds only for this walk) */
+  if (tw->low >= me) {
+    const LocalVar *m;
+    do {
+      m = tw->stk[--tw->nstk];
+      *table_walk_slot(tw, m, 0) = -1;
+      if (tw->budget >= 0) table_lv_put(m, k);
+    } while (m != lv);
+    tw->low = INT_MAX;
+  }
+  if (outer_low < tw->low) tw->low = outer_low;
+  return k;
+}
+/* A boxed conditional as a table element (`k == 0 ? method(:peek) : @ram`),
+   or a plain write of one (`@fetch[a] = @last = ...`): each arm's value is
+   classified as an element of its own. */
+typedef struct { Compiler *c; int root, k; TableWalk *tw; } TableArms;
+static int table_arm_int_returning(const VpLeaf *leaf, void *ud) {
+  TableArms *a = ud;
+  if (leaf->kind == VPK_NIL) return 0;
+  int k = leaf->kind == VPK_EXPR && leaf->node != a->root
+            ? table_elem_int_returning_d(a->c, leaf->node, a->tw) : 0;
+  if (k == 0) { a->k = 0; return 1; }
+  if (k == 1) a->k = 1;
+  return 0;
+}
+static int table_kind_may_be_entry(TyKind t) {
+  return t == TY_POLY || t == TY_UNKNOWN || t == TY_NIL || t == TY_INT || t == TY_INT_ARRAY
+      || t == TY_METHOD || t == TY_PROC;
+}
+static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
+  const NodeTable *nt = c->nt;
+  int is_local = nt_kind(nt, node) == NK_LocalVariableReadNode;
+  if (is_local) {
+    const char *nm = nt_str(nt, node, "name");
+    Scope *s = comp_scope_of(c, node);
+    LocalVar *lv = nm && s ? scope_local(s, nm) : NULL;
+    if (!lv) return 0;
+    if (!lv->is_param && !lv->is_block_param) {
+      /* (a local its writes made a row of Integers may have grown other
+         elements since, `x = [1]; x << "b"`: its type says so) */
+      TyKind lt = lv->type, rt = comp_ntype(c, node);
+      if (!table_kind_may_be_entry(lt) || !table_kind_may_be_entry(rt)) return 0;
+      return table_local_int_returning(c, s, lv, nm, tw);
+    }
+  }
   TyKind vt = comp_ntype(c, node);
   /* (a `method(:m)` of a method the program has answers what m answers: an Integer, or anything; one not typed yet
      is taken as the table's, an Integer, until it is) */
@@ -2086,9 +2243,19 @@ static int table_elem_int_returning(Compiler *c, int node) {
       return rt == TY_INT || rt == TY_UNKNOWN ? 1 : rt == TY_NIL ? 2 : 0;
     }
   }
-  if (vt == TY_INT || vt == TY_INT_ARRAY || vt == TY_METHOD || vt == TY_PROC ||
-      vt == TY_POLY)
+  if (vt == TY_INT || vt == TY_INT_ARRAY || vt == TY_METHOD || vt == TY_PROC)
     return 1;
+  /* a box is taken for a dispatch entry only as a parameter or a block's,
+     handed one (`@fetch[a] = peek`), or a conditional whose every arm is one:
+     a method's answer that is boxed may be any Array, whose element the
+     narrowed read unboxed as 0 */
+  if (vt == TY_POLY) {
+    if (--tw->budget < 0) return 0;
+    if (is_local) return 1;
+    TableArms a = { c, node, 2, tw };
+    for_each_value_position(nt, node, VP_WRITES | VPS_ALL, table_arm_int_returning, &a);
+    return a.k;
+  }
   if (vt == TY_NIL || vt == TY_UNKNOWN) return 2;
   return 0;
 }
@@ -2096,6 +2263,8 @@ static int table_elem_int_returning(Compiler *c, int node) {
 static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char *ivname) {
   const NodeTable *nt = c->nt;
   int saw = 0;
+  TableWalk tw __attribute__((cleanup(table_walk_free))) = { .budget = 1 << 20 };
+  table_lv_sync(c);
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k == NK_NONE) continue;
@@ -2113,7 +2282,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
       if (!s || s->class_id != cid) continue;
       int an; const int *av = nt_call_args(nt, id, &an);
       if (an < 2) continue;
-      int k = table_elem_int_returning(c, av[1]);
+      int k = table_elem_int_returning(c, av[1], &tw);
       if (k == 0) return 0;
       if (k == 1) saw = 1;
       continue;
@@ -2137,7 +2306,7 @@ static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char 
       int en = 0;
       const int *els = nt_arr(nt, arr, "elements", &en);
       for (int e = 0; e < en; e++) {
-        int k = table_elem_int_returning(c, els[e]);
+        int k = table_elem_int_returning(c, els[e], &tw);
         if (k == 0) return 0;
         if (k == 1) saw = 1;
       }

@@ -10602,7 +10602,10 @@ static int value_rebound(Compiler *c, const int *vals, const char *ds, int nv, i
     }
     for (int j = i + 1; nspl > 1 && kw && j < nv; j++) if (subtree_has_side_effect(c, vals[j])) return 1;
   }
-  for (int j = 0; j < nafter; j++) if (read_rebound_by(c, x, after[j])) return 1;
+  /* The argument list is complete before a block operand or a default
+     runs. Either can mutate a spread in place without rebinding its name. */
+  for (int j = 0; j < nafter; j++)
+    if (read_rebound_by(c, x, after[j]) || (spl && subtree_has_side_effect(c, after[j]))) return 1;
   return 0;
 }
 

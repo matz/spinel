@@ -2231,7 +2231,7 @@ int *an_parent_map(const NodeTable *nt) {
    (cplan_block_value_ignored), climbing from the node through the places a
    value is passed on (vp_climb, over AN_DROP_CLIMB). parent is c->nt's, or
    a lowering's map of it. */
-int an_value_dropped(Compiler *c, const int *parent, int node) {
+static int value_dropped(Compiler *c, const int *parent, int node, int include_ignored_result) {
   const NodeTable *nt = c->nt;
   VpUp up;
   VpUpKind ended = vp_climb(nt, parent, node, AN_DROP_CLIMB, &up);
@@ -2243,12 +2243,34 @@ int an_value_dropped(Compiler *c, const int *parent, int node) {
   if (ended == VPU_ENDED && nt_kind(nt, up.parent) == NK_ProgramNode) return 1;
   /* a begin's body beside an else, and an ensure clause, are run for their effect */
   if (vp_up_effect_clause(nt, &up)) return 1;
+  if (!include_ignored_result) return 0;
   int call = vp_up_block_call(nt, parent, &up);
   return call >= 0 && cplan_block_value_ignored(c, call);
+}
+int an_value_dropped(Compiler *c, const int *parent, int node) {
+  return value_dropped(c, parent, node, 1);
 }
 int an_node_dropped(Compiler *c, int n) {
   return n >= 0 && n < c->nt->count && an_value_dropped(c, comp_parent_map(c), n);
 }
+
+/* Only a read discarded by Ruby leaves a block parameter lazy. Arguments
+   still read the Proc when an optimized lookup is known to miss, as does
+   the final expression of a block whose caller ignores the result. */
+int an_block_param_read(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  Scope *scope = comp_scope_of(c, id);
+  if (!scope || !scope->blk_param || !scope->blk_param[0]) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || !sp_streq(scope->blk_param, name)) return 0;
+  const int *parents = comp_parent_map(c);
+  int parent = parents ? parents[id] : -1;
+  if (nt_kind(nt, parent) == NK_BlockArgumentNode) return 0;
+  if (nt_kind(nt, parent) == NK_CallNode && nt_ref(nt, parent, "receiver") == id &&
+      sp_streq(cplan_call_name(nt, parent), "call")) return 0;
+  return !value_dropped(c, parents, id, 0);
+}
+
 /* The outermost node whose value node n's value is, climbing through the
    arms of conditionals and the right of `&&` or `||` (vp_climb over
    VPS_ALL): n itself when nothing takes it as its own value; -1 when the

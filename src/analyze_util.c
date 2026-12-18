@@ -7042,6 +7042,7 @@ static int hash_new_in_def(Compiler *c, int id) {
   }
   return in_def[id];
 }
+
 /* A `Hash.new { |h, k| ... }` block that is lowered to a real sp_Proc, which
    the hash's default calls through sp_dyn_hash_dproc. The bare function
    declares nothing but the hash and the key: a local the block writes, the

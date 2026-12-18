@@ -4863,6 +4863,10 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
   }
   Buf late; memset(&late, 0, sizeof late);
   for (int i = 0; i <= s->nlocals; i++) {
+    /* Binding a forwarded block can allocate. Do it once other incoming
+       references are rooted and before copying the block into a cell. */
+    if (i == last_ref_param + 1 && s->blk_param && *s->blk_param && !s->yields)
+      buf_printf(b, "    lv_%s = sp_proc_enter_block(lv_%s);\n", s->blk_param, s->blk_param);
     if (last_ref_param >= 0 && i == last_ref_param + 1) {
       if (late.p) buf_puts(b, late.p);
       if (lazy_before) buf_puts(b, CDEFER_PARAMS_END);
@@ -7031,13 +7035,11 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
     if (args) buf_printf(args, ", lv_%s%s", s->pnames[i], pv ? "__in" : "");
   }
   free(pvol);
-  /* &block param that escapes (not inlined): passes the block as sp_Proc *.
-     const: a method's block parameter is read-only (check_blk_param_writes
-     refuses an assignment), so a write that got past that check stops the C
-     build instead of running. */
+  /* A block parameter is bound once after rooting the other parameters.
+     check_blk_param_writes rejects assignments in the Ruby source. */
   if (abi.has_blk_param) {
     if (wrote++) buf_puts(b, ", ");
-    buf_printf(b, "sp_Proc *const lv_%s", s->blk_param);
+    buf_printf(b, "sp_Proc *lv_%s", s->blk_param);
     if (args) buf_printf(args, ", lv_%s", s->blk_param);
   }
   if (!wrote) buf_puts(b, "void");
@@ -9945,6 +9947,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      proc containing a `yield` has to capture that parameter the same way. */
   int scope_blk_is_param = s->is_lowered_yield || s->is_proc_form;
   g_cg.fn.ret_seeded = s->ret_rbs_seeded;
+  g_cg.fn.block_param_scope = abi.has_blk_param ? si + 1 : 0;
   g_cg.fn.current_scope_is_lowered = scope_blk_is_param;
   g_cg.fn.lowered_blk_name = scope_blk_is_param ? s->blk_param : NULL;
   /* a method body is a fresh break context: a stray enclosing serial must
@@ -11368,6 +11371,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      (sp_brk_seq starts at 1), taking sp_brk_throw's not-found tail: CRuby's
      LocalJumpError "break from proc-closure", value staged as #exit_value. */
   g_cg.loop.c_depth = 0;
+  g_cg.fn.block_param_scope = 0;
   g_cg.fn.fiber_body = body;
   g_cg.loop.brk_skip_id = -1;
   g_cg.fn.exc_frame_depth = 0; g_cg.fn.method_pr_exc_depth = 0; g_cg.fn.rescue_save_depth = 0;
@@ -12942,6 +12946,7 @@ static void enter_proc_frame(ProcFrame *frame) {
   g_cg.loop = (CgLoopState){ .next_ty = TY_UNKNOWN, .brk_skip_id = -1, .brk_call = -1 };
   g_cg.fn.res = (CgResultState){ .ty = TY_UNKNOWN };
   g_cg.fn.fiber_body = -1;
+  g_cg.fn.block_param_scope = 0;
   g_cg.fn.in_proc_body = 1;
   g_cg.fn.c_ret_void = 0;
   g_cg.yield.block_id = -1;
@@ -13225,13 +13230,16 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
 
   /* proc {} / Proc.new {} are procs; lambda {} and ->(){} are lambdas */
   const char *cn = nt_str(nt, create, "name");
-  int is_lambda = is_lambda_node || (cn && sp_streq(cn, "lambda"));
+  int explicit_proc = is_block_node ? nt_int(nt, create, "explicit_proc", 0) : 0;
+  int is_lambda = is_lambda_node || explicit_proc == 2 || (cn && sp_streq(cn, "lambda"));
 
 
   /* Inside another proc that owns a home (a block lifted within a block
      lifted), the method's frame is reached through that proc's home. */
   int in_home_proc = g_cg.fn.method_pr_label == NULL && g_cg.fn.proc_return_home != NULL && !sp_streq(g_cg.fn.proc_return_home, "-1");
-  int ret_proc = (g_cg.fn.method_pr_label != NULL || in_home_proc) && proc_does_nonlocal_return(c, create);
+  /* Fusing &lambda { ... } into a call's block preserves the lambda's
+     own return target even if the callee keeps the block. */
+  int ret_proc = !is_lambda && (g_cg.fn.method_pr_label != NULL || in_home_proc) && proc_does_nonlocal_return(c, create);
   /* A lambda whose body creates such a proc is that proc's home (CRuby: its
      `return` leaves the lambda), with a frame of its own; its value arrives boxed */
   int pr_lambda = is_lambda && lambda_creates_returning_proc(c, body);
@@ -13546,6 +13554,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     stp_name = nt_str(nt, create, "stp_name");
     if (!stp_name) stp_name = nt_str(nt, literal, "stp_name");
   }
+  /* Lifting a closure makes the enclosing frame escape, including
+     its block handler even if the body never names that parameter. */
+  int escape = bs && g_cg.fn.block_param_scope == bs->idx + 1;
+  if (escape) buf_printf(b, "(sp_proc_materialize(lv_%s), ", bs->blk_param);
+  if (is_block_node && !explicit_proc) buf_puts(b, "sp_proc_as_block(");
   if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
   /* (a split call's block that reads no self: bound to any receiver, -3) */
   int own_free = receiver.own_proc && !receiver.rself;
@@ -13630,6 +13643,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_puts(b, ", (sp_int)-1)");
   }
 
+  if (is_block_node && !explicit_proc) buf_puts(b, ")");
+  if (escape) buf_puts(b, ")");
   free(params.v); free(used.v); free(locals.v); free(caps.v); free(receiver.rself_src.p);
 }
 

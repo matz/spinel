@@ -7590,8 +7590,13 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
             nt_ref(nt, bex, "receiver") < 0 && lblk >= 0 &&
             nt_kind(nt, lblk) == NK_BlockNode &&
             !(recv < 0 && sp_streq(nm, "loop") &&
-              (is_lambda_constructor(lname) || vp_first_jump(nt, lblk, VJ_BREAK) >= 0)))
+              (is_lambda_constructor(lname) || vp_first_jump(nt, lblk, VJ_BREAK) >= 0)) &&
+            !(nt_name_is(nt, id, SYM_NEW) && const_recv_core_class(c, recv) == CORE_HASH)) {
+          /* A fused &proc { ... } already has an identity if the callee
+             forwards its block. A literal block does not yet have one. */
+          nt_node_set_int(nt, lblk, "explicit_proc", is_lambda_constructor(lname) ? 2 : 1);
           nt_node_set_ref(nt, id, "block", nt_int(nt, bex, "stp_arity", 0) ? sym_proc_yield_block(c, bex, lblk) : lblk);
+        }
       }
     }
   }
@@ -48951,17 +48956,16 @@ static void an_phase_block_inline(Compiler *c) {
       if (e >= 0 && e < c->nt->count) blk_arg_expr[e] = 1;
     }
   }
-  /* `Fiber.new(&blk)` / `Thread.new(&blk)` keep the block in the fiber
-     (sp_Fiber_new_callable), which reads it as a value: that forward is an
-     escape, so the method keeps a real &blk rather than being yield-inlined
-     with no slot for it. */
+  /* A Hash keeps its default block, just as a Fiber or Thread keeps
+     its callable. Forwarding to one of these constructors is an escape.
+     The caller's captures need cells and the forwarder a real Proc slot. */
   NT_FOREACH_KIND(c->nt, NK_CallNode, p) {
-    const char *cn = nt_str(c->nt, p, "name");
-    int r = nt_ref(c->nt, p, "receiver"), bk = nt_ref(c->nt, p, "block");
-    if (!cn || !sp_streq(cn, "new") || r < 0 || bk < 0) continue;
-    if (nt_kind(c->nt, r) != NK_ConstantReadNode || nt_kind(c->nt, bk) != NK_BlockArgumentNode) continue;
-    const char *rn = nt_str(c->nt, r, "name");
-    if (!rn || (!sp_streq(rn, "Fiber") && !sp_streq(rn, "Thread"))) continue;
+    if (!nt_name_is(c->nt, p, SYM_NEW)) continue;
+    int bk = nt_call_block_arg(c->nt, p);
+    if (bk < 0) continue;
+    int r = nt_ref(c->nt, p, "receiver");
+    const char *rn = const_recv_builtin_name(c, r);
+    if (!rn || (!sp_streq(rn, "Hash") && !sp_streq(rn, "Fiber") && !is_thread_const_name(rn))) continue;
     int e = nt_ref(c->nt, bk, "expression");
     if (e >= 0 && e < c->nt->count) blk_arg_expr[e] = 0;
   }

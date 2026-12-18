@@ -2321,11 +2321,8 @@ void emit_expr_oint(Compiler *c, int id, Buf *b) { emit_expr_mode(c, id, 1, b); 
 
 /* Node `node` emitted where its value is thrown away: inside `((void)(...))`,
    on the left of a comma whose right is the value the position answers, or
-   as a statement whose value is dropped. It is seen as discarded there
-   (Repr.discarded, a view), and so is each node its value can come from (an
-   arm of a conditional, the right of `&&` or `||`: the value-position climb
-   from that node reaches it), so an emitter can leave out what only a read
-   needs. */
+   as a statement whose value is dropped. The discarded view lets the
+   emitter omit work needed only when a consumer reads the value. */
 void emit_expr_for_effect(Compiler *c, int node, Buf *b) {
   int v = effect_view_open(c, node);
   /* an Integer or Float that may be nil (node_may_be_nil: not one bound to a
@@ -2353,7 +2350,10 @@ void effect_view_close(Compiler *c, int v) {
    `.v` when the slot is an oint read as a plain scalar. */
 static void emit_local_read_face(Compiler *c, int id, const char *name, LocalVar *lv, Buf *b) {
   int want = g_oint_read; g_oint_read = 0;
+  int materialize = lv && lv->type == TY_PROC && an_block_param_read(c, id);
+  if (materialize) buf_puts(b, "sp_proc_materialize(");
   emit_local_ref(c, id, name, b);
+  if (materialize) buf_puts(b, ")");
   if (slot_is_oint(lv) && !want) buf_puts(b, ".v");
 }
 

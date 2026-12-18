@@ -1,0 +1,50 @@
+true
+true
+12
+1
+true
+true
+-2
+6
+6
+true
+7
+"default_proc takes two arguments (2 for 1)"
+"default_proc takes two arguments (2 for 3)"
+5
+"default_proc takes two arguments (2 for 0)"
+7
+false
+2
+true
+2
+true
+6
+true
+2
+true
+false
+false
+"3!"
+true
+9
+true
+true
+false
+true
+6
+true
+true
+8
+"wrong number of arguments (given 1, expected 0)"
+1
+6
+7
+6
+5
+:after
+false
+nil
+true
+true
+true

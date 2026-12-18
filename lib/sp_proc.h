@@ -23,7 +23,7 @@
 #include "sp_alloc.h"   /* sp_PolyArray, sp_box_sym, sp_box_poly_array, sp_raise_cls */
 #include "sp_string.h"  /* sp_box_str_new */
 
-typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int arity; sp_bool lambda_p; sp_int param_count; const sp_sym *param_kinds; const sp_sym *param_names; sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */ void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */ sp_int ie_cls; const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */ sp_int src_line; sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */ sp_bool self_set; /* 0: no block of the program made it */ struct sp_Proc *shape_of; /* the proc whose shape this one took (sp_proc_take_shape): #parameters read through it, so a Method's proc answers the Method's, which its capture holds; NULL: its own */ } sp_Proc;
+typedef struct sp_Proc { void *fn; void *cap; void (*cap_scan)(void *); sp_int arity; sp_bool lambda_p; unsigned char block_state; sp_int param_count; const sp_sym *param_kinds; const sp_sym *param_names; sp_bool frozen; /* Object#freeze observed (sp_gc_alloc zero-fills) */ void *origin; /* dup/clone lineage root for Proc#== (NULL: self is the root) */ sp_int ie_cls; const char *src_file; /* #source_location of the block or lambda it was built from (sp_proc_at), NULL: none */ sp_int src_line; sp_RbVal self_rb; /* the self its block was made in, for #binding.receiver */ sp_bool self_set; /* 0: no block of the program made it */ struct sp_Proc *shape_of; /* the proc whose shape this one took (sp_proc_take_shape): #parameters read through it, so a Method's proc answers the Method's, which its capture holds; NULL: its own */ } sp_Proc;
 /* arity: the count this accumulator realizes at -- Proc#curry(n)'s n, else
    the target's required-parameter count (CRuby's min arity, so a variadic
    base realizes on its first call). Carried here so a curry that travels
@@ -50,6 +50,18 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;                        /* defined in t
 typedef struct { sp_int n; sp_RbVal v[]; } sp_ProcWide;
 extern SP_TLS sp_ProcWide *_sp_proc_poly_wide;                   /* defined in the generated TU */
 
+/* Spinel already has a Proc for a method's literal block. Ruby creates
+   its observable identity only when the block parameter is read. Forwarding
+   it with & before that read still passes the original block handler. */
+enum { SP_BLOCK_PROC, SP_BLOCK_FRESH, SP_BLOCK_BOUND };
+static inline sp_Proc *sp_proc_as_block(sp_Proc *p) {
+  if (p) p->block_state = SP_BLOCK_FRESH;
+  return p;
+}
+static inline sp_Proc *sp_proc_materialize(sp_Proc *p) {
+  if (p && p->block_state) p->block_state = SP_BLOCK_PROC;
+  return p;
+}
 /* The lineage root of a proc: dups/clones of one proc share it, so Proc#== /
    #eql? compare roots (a dup == its original) while distinct literals differ. */
 static inline sp_Proc *sp_proc_root(sp_Proc *p) { return (p && p->origin) ? (sp_Proc *)p->origin : p; }
@@ -67,6 +79,15 @@ sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v);
 void sp_Proc_scan(void *p);
 sp_Proc *sp_proc_new_meta(void *fn, void *cap, void (*cap_scan)(void *), sp_int arity, sp_bool lambda_p, sp_int param_count, const sp_sym *param_kinds, const sp_sym *param_names);
 sp_Proc *sp_proc_dup(sp_Proc *p, int keep_frozen);
+/* Bind after all arguments have run. The first frame can use the
+   literal itself. Forwarding a still implicit block gives the new frame
+   its own identity without changing the caller's, sharing the captures. */
+static inline sp_Proc *sp_proc_enter_block(sp_Proc *p) {
+  if (!p || !p->block_state) return p;
+  if (p->block_state == SP_BLOCK_BOUND) return sp_proc_dup(p, 0);
+  p->block_state = SP_BLOCK_BOUND;
+  return p;
+}
 /* stamps a Proc built from a block or lambda literal with that literal's #source_location */
 static inline sp_Proc *sp_proc_at(sp_Proc *p, const char *file, sp_int line) { if (p) { p->src_file = file; p->src_line = line; } return p; }
 /* Stamp the self a proc's block was made in, which #binding.receiver

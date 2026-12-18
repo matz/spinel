@@ -470,6 +470,7 @@ typedef struct {
   int           proc_toplevel_return;
   int           proc_as_lambda;   /* the body declares _sp_as_lambda: a define_method may run it as a lambda */
   int           proc_lost_yield_scope;
+  int           block_param_scope; /* 1 + scope whose &block is a C parameter of this function */
   int           current_scope_is_lowered;
   const char   *lowered_blk_name;
   const char   *yielder_name;
@@ -3327,7 +3328,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b);
-void ensure_hash_dproc_set_tramp(TyKind hrt);
+const char *hash_dproc_set_tramp(TyKind hrt);
 int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);

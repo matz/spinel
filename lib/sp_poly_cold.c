@@ -3148,6 +3148,47 @@ void sp_poly_hash_writeback(sp_RbVal orig, sp_PolyPolyHash *work)
   sp_poly_hash_writeback_ex(orig, work, 1);
 }
 
+/* One callback address in generated code and the runtime: default_proc
+   can identify a stored Proc without inspecting a raw block's captures. */
+sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self) {
+  SP_GC_ROOT(h);
+  SP_GC_ROOT(self);
+  SP_GC_ROOT_RBVAL(key);
+  return sp_penum_call2((sp_Proc *)self, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH), key);
+}
+
+sp_RbVal sp_sym_hash_dproc(sp_SymPolyHash *h, sp_sym key, void *self) {
+  SP_GC_ROOT(h);
+  SP_GC_ROOT(self);
+  return sp_penum_call2((sp_Proc *)self, sp_box_obj(h, SP_BUILTIN_SYM_POLY_HASH), sp_box_sym(key));
+}
+
+sp_RbVal sp_str_hash_dproc(sp_StrPolyHash *h, const char *key, void *self) {
+  SP_GC_ROOT(h);
+  SP_GC_ROOT(self);
+  sp_RbVal boxed = sp_box_str_new(key);
+  SP_GC_ROOT_RBVAL(boxed);
+  return sp_penum_call2((sp_Proc *)self, sp_box_obj(h, SP_BUILTIN_STR_POLY_HASH), boxed);
+}
+
+/* Hash accepts ordinary procs of any arity. For a lambda, a negative
+   arity encodes a minimum of -arity-1 parameters. */
+void sp_hash_check_default_proc(sp_Proc *proc) {
+  if (!proc || !proc->lambda_p) return;
+  sp_int arity = proc->arity;
+  if (arity == 2 || (arity < 0 && arity >= -3)) return;
+  int required = arity < 0 ? (int)(-(arity + 1)) : (int)arity;
+  sp_raise_cls("TypeError", sp_sprintf("default_proc takes two arguments (2 for %d)", required));
+}
+
+sp_PolyPolyHash *sp_PolyPolyHash_new_with_proc(sp_Proc *proc) {
+  if (!proc) return sp_PolyPolyHash_new();
+  SP_GC_ROOT(proc);
+  sp_hash_check_default_proc(proc);
+  proc = sp_proc_enter_block(proc);
+  return sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, sp_proc_materialize(proc));
+}
+
 sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc *blk)
 {
   SP_GC_ROOT(blk);
@@ -3178,7 +3219,7 @@ sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc
   }
   case 'H': {
     sp_dyn_new_arity(argc, blk ? 0 : 1);
-    sp_PolyPolyHash *h = blk ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, blk)
+    sp_PolyPolyHash *h = blk ? sp_PolyPolyHash_new_with_proc(blk)
                        : argc ? sp_PolyPolyHash_new_with_default(av[0]) : sp_PolyPolyHash_new();
     return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
   }

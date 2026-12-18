@@ -55636,6 +55636,151 @@ int desugar_const_recv_vis_words(Compiler *c) {
   }
   return changed;
 }
+/* A Math function a method of a `module Math` reopening makes private or public when it runs
+   (`def self.hide = private_class_method(:cbrt)`), where no def of the program's has the name: the word sets a
+   flag of the name (`$__spinel_mvis_cbrt`) and answers Math, and each `Math.cbrt(x)` raises CRuby's
+   NoMethodError while the flag is set, its arguments read first; `Math.respond_to?(:cbrt)` reads it. */
+typedef struct { char **names; int n; } MvisSet;
+static int mvis_has(const MvisSet *m, const char *nm) {
+  for (int i = 0; nm && i < m->n; i++) if (sp_streq(m->names[i], nm)) return 1;
+  return 0;
+}
+static int mvis_is_math(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  return (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, n, "parent") < 0)) &&
+         sp_streq(nt_str(nt, n, "name"), "Math");
+}
+static int mvis_word(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "receiver") >= 0 || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || !(sp_streq(nm, "private_class_method") || sp_streq(nm, "public_class_method"))) return 0;
+  int an = 0; const int *av = nt_call_args(nt, n, &an);
+  if (!an) return 0;
+  for (int i = 0; i < an; i++) {
+    if (nt_kind(nt, av[i]) != NK_SymbolNode || !is_math_fn_name(nt_str(nt, av[i], "value"))) return 0;
+  }
+  return 1;
+}
+/* the words in defs under node (in_def: inside one), and the names of the program's `def self.m` of Math */
+static void mvis_scan(const NodeTable *nt, int n, int in_def, int depth, int **words, int *nw, int *cap, MvisSet *own) {
+  if (n < 0 || depth > 512) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  if (k == NK_DefNode) {
+    if (nt_ref(nt, n, "receiver") >= 0 && own->n < 4096) own->names[own->n++] = sp_xstrdup(nt_str(nt, n, "name"));
+    in_def = 1;
+  }
+  if (in_def && mvis_word(nt, n)) {
+    if (*nw == *cap) *words = sp_xrealloc(*words, sizeof(int) * (size_t)(*cap = *cap ? *cap * 2 : 8));
+    (*words)[(*nw)++] = n;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) mvis_scan(nt, ch, in_def, depth + 1, words, nw, cap, own);
+}
+static int mvis_if(NodeTable *nt, int pred, int then_v, int else_v) {
+  int ifn = nt_new_node(nt, "IfNode"), ts = ast_stmts(nt, &then_v, 1), es = ast_stmts(nt, &else_v, 1), el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ts);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
+}
+static void mvis_flag(char *g, size_t cap, const char *nm) { snprintf(g, cap, "$__spinel_mvis_%s", nm); }
+int desugar_math_runtime_vis(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, *words = NULL, nw = 0, cap = 0, changed = 0;
+  MvisSet own = { sp_xmalloc(sizeof(char *) * 4096), 0 }, set = { sp_xmalloc(sizeof(char *) * 64), 0 };
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ModuleNode || !mvis_is_math(nt, nt_ref(nt, id, "constant_path"))) continue;
+    int body = nt_ref(nt, id, "body"), ch;
+    if (body < 0) continue;
+    for (NtChildIter it = nt_children(nt, body); nt_child_next(nt, &it, &ch);) mvis_scan(nt, ch, 0, 0, &words, &nw, &cap, &own);
+  }
+  for (int i = 0; i < nw; i++) {
+    int an = 0; const int *av = nt_call_args(nt, words[i], &an);
+    for (int j = 0; j < an; j++) {
+      const char *nm = nt_str(nt, av[j], "value");
+      if (mvis_has(&own, nm)) goto skip_word;
+    }
+    for (int j = 0; j < an; j++) {
+      const char *nm = nt_str(nt, av[j], "value");
+      if (!mvis_has(&set, nm) && set.n < 64) set.names[set.n++] = sp_xstrdup(nm);
+    }
+    /* the word: each flag written, then Math */
+    {
+      int pub = sp_streq(nt_str(nt, words[i], "name"), "public_class_method");
+      int *st = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+      for (int j = 0; j < an; j++) {
+        char g[160]; mvis_flag(g, sizeof g, nt_str(nt, av[j], "value"));
+        st[j] = ast_gvar_write(nt, g, nt_new_node(nt, pub ? "FalseNode" : "TrueNode"));
+      }
+      st[an] = ast_const_read(nt, "Math");
+      int body = ast_stmts(nt, st, an + 1);
+      free(st);
+      nt_node_reset_keep_loc(nt, words[i], "ParenthesesNode");
+      nt_node_set_ref(nt, words[i], "body", body);
+      changed = 1;
+    }
+    skip_word:;
+  }
+  /* the calls on Math of a flagged name */
+  for (int id = 0; set.n && id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) ||
+        !mvis_is_math(nt, nt_ref(nt, id, "receiver"))) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    int resp = nm && sp_streq(nm, "respond_to?") && an >= 1 && an <= 2 && nt_kind(nt, av[0]) == NK_SymbolNode &&
+               mvis_has(&set, nt_str(nt, av[0], "value"));
+    if (!resp && !mvis_has(&set, nm)) continue;
+    for (int j = 0; j < an; j++) {
+      NodeKind ak = nt_kind(nt, av[j]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) goto skip_call;
+    }
+    {
+      char g[160], nmb[128];
+      snprintf(nmb, sizeof nmb, "%s", resp ? nt_str(nt, av[0], "value") : nm);
+      mvis_flag(g, sizeof g, nmb);
+      int clone = nt_clone_subtree(nt, id);
+      int *st = sp_xmalloc(sizeof(int) * (size_t)(an + 1)), ns = 0;
+      if (resp) {
+        /* (include_all answers true either way) */
+        int ia = an == 2 ? av[1] : -1;
+        int priv = ast_gvar_read(nt, g);
+        int pred = ia >= 0 ? nt_clone_subtree(nt, ia) : -1;
+        int ans = pred >= 0 ? mvis_if(nt, pred, nt_new_node(nt, "TrueNode"), mvis_if(nt, priv, nt_new_node(nt, "FalseNode"), clone))
+                            : mvis_if(nt, priv, nt_new_node(nt, "FalseNode"), clone);
+        st[ns++] = ans;
+      }
+      else {
+        int cargs = nt_ref(nt, clone, "arguments"), ca = 0;
+        const int *cav = cargs >= 0 ? nt_arr(nt, cargs, "arguments", &ca) : NULL;
+        int *reads = sp_xmalloc(sizeof(int) * (size_t)(ca + 1));
+        for (int j = 0; j < ca; j++) {
+          char ln[64]; snprintf(ln, sizeof ln, "__mvis_%d_%d", id, j);
+          st[ns++] = ast_lvar_write(nt, ln, cav[j]);
+          reads[j] = ast_lvar_read(nt, ln);
+        }
+        if (cargs >= 0) nt_node_set_arr(nt, cargs, "arguments", reads, ca);
+        free(reads);
+        char msg[256]; snprintf(msg, sizeof msg, "private method '%s' called for module Math", nmb);
+        int ea[2] = { ast_str(nt, msg), ast_sym(nt, nmb) };
+        int exc = ast_call(nt, ast_const_read(nt, "NoMethodError"), "new", ast_args(nt, ea, 2));
+        int rz = ast_call(nt, -1, "raise", ast_args(nt, &exc, 1));
+        st[ns++] = mvis_if(nt, ast_gvar_read(nt, g), rz, clone);
+      }
+      int body = ast_stmts(nt, st, ns);
+      free(st);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", body);
+      changed = 1;
+    }
+    skip_call:;
+  }
+  for (int i = 0; i < own.n; i++) free(own.names[i]);
+  for (int i = 0; i < set.n; i++) free(set.names[i]);
+  free(own.names); free(set.names); free(words);
+  return changed;
+}
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

@@ -150,6 +150,10 @@ module OpenSSL
           raise Error, Native.last_error if bytes.empty?
           bytes
         end
+
+        def to_bn(form = :uncompressed)
+          BN.new(to_octet_string(form), 2)
+        end
       end
 
       # The curve is carried, not inferred: the byte lengths of both halves

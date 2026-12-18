@@ -15365,6 +15365,31 @@ int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p)
   return elab_original_cmethod_at(c, cls, name, p) && elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
 }
 
+/* A visibility word on the singleton can change an inherited new.
+   Before the first word, extend can have installed a non-public
+   constructor. Publish its visibility at the mixin, not at the def
+   (which only installs it in the module). */
+int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis) {
+  LoadRecord *r = c->lrec;
+  if (!r || cell < 0 || cell >= r->nhist) return -1;
+  const LrHist *h = &r->hist[cell];
+  LrClass *k = lr_class(r, h->a);
+  if (!k || !k->nmix || !h->n) return -1;
+  LoadPoint at = elab_point_of(c, h->v[0].node);
+  for (int j = k->nmix - 1; j >= 0; j--) {
+    if (k->mix[j].kind != LR_EXTEND) continue;
+    const LrDef *def = NULL;
+    int unsure = 0;
+    int o = lr_search_mix(c, h->a, 1, k, j, "new", -1, at, at.region < 0, 1, &def, 0, &unsure, 0);
+    if (unsure) return -1;
+    if (o == ELAB_NO) continue;
+    if (o != ELAB_YES || !def) return -1;
+    *vis = def->vis;
+    return k->mix[j].node;
+  }
+  return -1;
+}
+
 int elab_builtin_new_vis_cell(Compiler *c, int cls) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, "new", 0) : NULL;

@@ -29178,7 +29178,13 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
     if (r->call >= 0 || r->written == pass) continue;   /* (written ones claim their keys first, then the new ones write) */
     r->written = 1;
     if (r->call == VER_BUILTIN_VIS) {
-      /* A builtin has no def to write. Its visibility starts public (0). */
+      /* The builtin starts public. An extension may supply a private or
+         protected constructor before the first singleton visibility word. */
+      int vis = SP_VIS_PUBLIC;
+      int node = elab_builtin_new_vis_mixin(c, r->cell, &vis);
+      int st = node >= 0 ? ver_write_stmt(c, nt, par, node) : -1;
+      if (st >= 0 && par[st] >= 0 && ver_cell_once(cells, node, -2 - r->cell) && pass)
+        ver_write_add(w, nw, (VerWrite){ par[st], st, node, vis, r->cell, 1, 0, -1, 0, 1 });
       ElabVersion original = { NULL, r->cell, r->cell, 0 };
       ver_word_writes(c, par, cells, w, nw, nh, &original, 1, pass);
       continue;

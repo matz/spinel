@@ -19142,6 +19142,20 @@ void emit_super_new_args(Compiler *c, int id, int initm, int by_pf, const char *
   }
 }
 
+/* Bind within the selected arm. Explicit arguments precede the block
+   operand and defaults, while a forwarding super reuses the caller's slots. */
+static void emit_super_args(Compiler *c, int id, Scope *s, int mi, const char *lead, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, m, lead, b);
+  else {
+    int argc, saved = g_argov.n;
+    const int *argv = nt_call_args(c->nt, id, &argc);
+    emit_args_before_nil_block(c, id, m, argv, argc);
+    emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+    view_unbind(saved);
+  }
+}
+
 /* One target of an exception reopening, selected by emit_exc_reopen_pick_head.
    A default, splat gather or arity check belongs to this arm alone. Keep
    its roots live through the call and evaluate defaults on the receiver.
@@ -19152,8 +19166,7 @@ void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *s
   CgPre saved = cg_pre_enter(&pre, 0);
   ArmDflt arm = arm_dflt_enter(self, m);
   buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, m), self);
-  if (super_from && nt_kind(c->nt, id) == NK_ForwardingSuperNode)
-    emit_zsuper_args(c, super_from, m, ", ", &call);
+  if (super_from) emit_super_args(c, id, super_from, mi, ", ", &call);
   else emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), ", ", &call);
   arm_dflt_leave(arm);
   if (super_from) emit_super_block_arg(c, id, super_from, m, 1, &call);
@@ -20607,14 +20620,7 @@ static void emit_super_call_tail(Compiler *c, int id, Scope *s, int mi, int has_
      argument list still has no instance receiver (elems_want_hold). */
   if (m->is_cmethod && has_recv && m->nparams) buf_puts(b, ", ");
   const char *lead = has_recv && !m->is_cmethod ? ", " : "";
-  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, m, lead, b);
-  else {
-    int argc, saved = g_argov.n;
-    const int *argv = nt_call_args(c->nt, id, &argc);
-    emit_args_before_nil_block(c, id, m, argv, argc);
-    emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
-    view_unbind(saved);
-  }
+  emit_super_args(c, id, s, mi, lead, b);
   emit_super_block_arg(c, id, s, m, has_recv || m->nparams > 0, b);
   buf_puts(b, ")");
 }

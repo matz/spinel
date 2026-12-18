@@ -31655,14 +31655,14 @@ static int range_each_guards(Compiler *c, int id, int ci, const ElabVersion *vs,
     if (v->kind == LR_UNDEF) n++;
     else if (v->kind != LR_DEF && !(v->kind == LR_ALIAS && !v->may)) return -1;
   }
-  if (!n && !conditional && !deferred) return -1;
   /* A generator created before a reopening can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
   if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
     if (!elab_in_method_body(c, id) || cplan_undef_before(c, id, ci, "each")) return -1;
-    const LrDef *ds[VER_MAX_ARMS];
+    const LrDef **ds = sp_xmalloc(((size_t)nv + 1) * sizeof *ds);
     int framed = elab_plan_enter(c, id), some = 0;
-    ct_every_span(c, id, ci, "each", 0, ds, VER_MAX_ARMS, &some);
+    ct_every_span(c, id, ci, "each", 0, ds, nv + 1, &some);
+    free(ds);
     if (framed) elab_plan_leave(c);
     /* Native and undef are both NULL in the span. Version zero
        distinguishes them even with no Ruby definition in the history. */
@@ -31672,7 +31672,7 @@ static int range_each_guards(Compiler *c, int id, int ci, const ElabVersion *vs,
   ver_cell_name(vs[0].cell, sel);
   /* Version zero still selects the native iterator before any
      definition runs, even if a later definition is unconditional. */
-  if (!n && (conditional || deferred)) {
+  if (!n) {
     DispArm zero = { sel, 0, "each", vs[0].cell + 1, 0 };
     NodeTable *nt = (NodeTable *)c->nt;
     *native = disp_cell_any(nt, &zero, 1);
@@ -31693,7 +31693,6 @@ static int range_each_guards(Compiler *c, int id, int ci, const ElabVersion *vs,
     ver_need_history_guard(c, ci, 0, "each");
     return -1;
   }
-  if (!n) return -1;
   int past_native = cplan_undef_before(c, id, ci, "each");
   if (n == nv && past_native) return -1;
   *live = n == nv ? RANGE_EACH_NATIVE : RANGE_EACH_RUBY;

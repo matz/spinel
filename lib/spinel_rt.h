@@ -15245,7 +15245,7 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val);
 /* A merge compares each incoming key before yielding. Keep the actual
    stored key rooted across the block so a shifted slot can be found
    without calling hash or eql? again. */
-typedef struct { sp_int slot; sp_RbVal key; } sp_hash_match;
+typedef struct { sp_int slot, hash; sp_RbVal key; } sp_hash_match;
 int sp_hash_merge_entry(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old);
 void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal value);
 void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int pos);

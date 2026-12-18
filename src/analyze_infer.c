@@ -15767,10 +15767,13 @@ TyKind infer_uncached(Compiler *c, int id) {
         return c->hash_want[id];
       /* an argument of a call whose receiver is boxed (`[l, 1][0].call({}, 2)`)
          goes to code the run time picks, which no use here describes: the
-         general Hash, which every callee may read and fill */
+         general Hash, which every callee may read and fill. Not a write
+         (`obj.map = {}`): each class's store builds the empty container at
+         its own attribute's kind, and the write answers the one stored */
       const int *par = nt_parents((NodeTable *)nt);
       int pa = par ? par[id] : -1, pc = pa >= 0 && nt_kind(nt, pa) == NK_ArgumentsNode ? par[pa] : -1;
-      if (pc >= 0 && nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "arguments") == pa) {
+      if (pc >= 0 && nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "arguments") == pa &&
+          !is_writer_name(nt_str(nt, pc, "name"))) {
         int rv = nt_ref(nt, pc, "receiver");
         if (rv >= 0 && infer_type(c, rv) == TY_POLY) return TY_POLY_POLY_HASH;
       }

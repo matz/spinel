@@ -6005,8 +6005,16 @@ SP_NORETURN SP_COLD void sp_raise_nomethod_obj(const char *msg, sp_RbVal name, s
 }
 
 SP_NORETURN SP_COLD void sp_raise_super_nomethod(sp_Class cls, const char *name) {
-  sp_PolyArray *a = sp_PolyArray_new();
+  sp_raise_super_nomethod_args(cls, name, sp_PolyArray_new(), 0);
+}
+
+SP_NORETURN SP_COLD void sp_raise_super_nomethod_args(sp_Class cls, const char *name, sp_PolyArray *a, int ordinary) {
   SP_GC_ROOT(a);
+  if (ordinary) {
+    sp_RbVal recv = sp_box_class(cls);
+    sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
+    sp_raise_nomethod_obj(sp_sprintf("undefined method '%s' for %s", name, sp_nomethod_recv_desc(recv)), sym, recv, a);
+  }
   sp_Exception *e = sp_exc_new("NoMethodError", NULL);
   SP_GC_ROOT(e);
   e->msg = sp_exc_msg_deferred;

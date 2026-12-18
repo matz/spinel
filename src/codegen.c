@@ -18739,13 +18739,9 @@ static void zsuper_gather_close(Buf *o) {
   buf_puts(o, o == g_pre ? "\n" : " ");
 }
 
-/* The positionals a bare `super` in s passes, with its rest spread among
-   them and, with kwpos, its keywords as one more positional Hash, gathered
-   into one Array rooted where it is built (o); -1 when the method has no
-   named rest and kwpos is 0. */
-static int zsuper_gather(Compiler *c, Scope *s, int kwpos, Buf *o) {
-  LocalVar *rv = s->rest_idx >= 0 && s->pnames[s->rest_idx] ? scope_local(s, s->pnames[s->rest_idx]) : NULL;
-  if (!rv && !kwpos) return -1;
+/* Pack forwarded positionals, including fixed parameters when the
+   NoMethodError must retain them as its arguments. */
+static int zsuper_pack(Compiler *c, Scope *s, int kwpos, Buf *o) {
   int ct = ++g_tmp;
   zsuper_gather_open(o);
   emit_root_new(o, "sp_PolyArray", ct, "");
@@ -18806,6 +18802,15 @@ static int zsuper_gather(Compiler *c, Scope *s, int kwpos, Buf *o) {
     zsuper_gather_close(o);
   }
   return ct;
+}
+
+/* The positionals a bare `super` in s passes, with its rest spread among
+   them and, with kwpos, its keywords as one more positional Hash, gathered
+   into one Array rooted where it is built (o); -1 when the method has no
+   named rest and kwpos is 0. */
+static int zsuper_gather(Compiler *c, Scope *s, int kwpos, Buf *o) {
+  if (!kwpos && !(s->rest_idx >= 0 && s->pnames[s->rest_idx] && scope_local(s, s->pnames[s->rest_idx]))) return -1;
+  return zsuper_pack(c, s, kwpos, o);
 }
 
 /* A bare `super` in a method taking `*rest`: CRuby passes its positionals
@@ -20873,8 +20878,14 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
   if (super_names_class_emitted(c, id)) {
     char own[48];
     snprintf(own, sizeof own, "((sp_Class){%d, NULL})", s->class_id);
-    buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", cmethod_takes_self_cls(c, s) ? cmethod_self_cls(c, s) : own,
-               uname, tail);
+    const char *rc = cmethod_takes_self_cls(c, s) ? cmethod_self_cls(c, s) : own;
+    int error = cplan_forwarded_super_error(c, id);
+    if (error != FSE_NONE) {
+      buf_puts(b, "({ ");
+      int args = zsuper_pack(c, s, 0, b);
+      buf_printf(b, "sp_raise_super_nomethod_args(%s, \"%s\", _t%d, %d); %s; })", rc, uname, args,
+                 error == FSE_MISSING, tail);
+    } else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, uname, tail);
     return;
   }
   const char *scn2 = class_ruby_name(c, s->class_id);

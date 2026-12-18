@@ -3264,6 +3264,10 @@ int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *nam
    cplan_presence's, CT_OWN for cls's own versions): 0 for any other answer,
    and in a program that defines respond_to_missing? */
 int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out);
+/* The version cell and the visibility cell of cls's one version of instance method `name` whose visibility only
+   the run tells (elab_version_vis -1: `private :m if c` in the class body), where both are kept: a reader with
+   no call (the reflection table) reads the visibility the run gave it. 0 for any other. */
+int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar **ver, const LocalVar **vis);
 /* Does every version of cs answer as none live does (els), each known now: the answer reads no cell */
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */

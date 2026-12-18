@@ -16410,8 +16410,11 @@ void emit_presence_answer(Compiler *c, const CplanPresArm *a, Buf *b) {
 }
 /* See codegen_call_arms.h. */
 void emit_presence_arms(Compiler *c, const CplanPresList *l, const char *key, Buf *b) {
+  int oc = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < l->n; i++) {
-    buf_printf(b, "%s%d ? ", key, l->arm[i].cls);
+    /* (Object's arm: an Object.new box keys as the builtin Object, SP_BUILTIN_OBJECT) */
+    if (oc >= 0 && l->arm[i].cls == oc) buf_printf(b, "(%s%d || %sSP_BUILTIN_OBJECT) ? ", key, oc, key);
+    else buf_printf(b, "%s%d ? ", key, l->arm[i].cls);
     emit_presence_answer(c, &l->arm[i], b);
     buf_puts(b, " : ");
   }

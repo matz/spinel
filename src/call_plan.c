@@ -9175,6 +9175,22 @@ static int presence_own_copy_cells(Compiler *c, int id, int cls, unsigned side, 
   return presence_own_copy(c, id, cls, side, name) && presence_cells_of(c, cls, 0, name, mask, 1, VER_FINDS_NONE, 0, out) && out->n > 0;
 }
 /* See call_plan.h. */
+/* See call_plan.h. */
+int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar **ver, const LocalVar **vis) {
+  ElabVersion vs[2];
+  *ver = *vis = NULL;
+  /* (a reopened Kernel's def is Object's copy, which carries Kernel's words: desugar_kernel_reopen) */
+  if (cls >= 0 && cls == comp_core_class(c, CORE_KERNEL) && name && cplan_kernel_def(c, name)) cls = comp_core_class(c, CORE_OBJECT);
+  if (cls < 0 || !name || elab_history_versions(c, cls, 0, name, vs, 2) != 1 || vs[0].cell < 0 || vs[0].v->kind != LR_DEF) return 0;
+  if (elab_version_vis(c, &vs[0]) != -1) return 0;
+  char cn[32], vn[32];
+  ver_cell_name(vs[0].cell, cn);
+  ver_vis_cell_name(vs[0].cell, vn);
+  const LocalVar *g = comp_gvar(c, cn + 1), *w = comp_gvar(c, vn + 1);
+  if (!g || !w || cplan_cell_dropped(c, g) || cplan_cell_dropped(c, w)) return 0;
+  *ver = g; *vis = w;
+  return 1;
+}
 int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   return !respond_to_missing_answers(c, id, cls) && presence_cells_at(c, id, cls, side, name, mask, out);
 }

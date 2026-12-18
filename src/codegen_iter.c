@@ -5483,9 +5483,23 @@ static void emit_poly_auto_splat(Compiler *c, int block, int telem, Buf *b, int 
   emit_indent(b, indent + 1); buf_puts(b, "}\n");
 }
 
+/* Save the entry hash alongside the synthetic key binding. Use the
+   local's actual storage, including a capture cell for a lifted block. */
+static void emit_transform_entry(Compiler *c, int block, const char *table, int boxed, int index, Buf *b, int indent) {
+  int hash = nt_ref(c->nt, block, "tf_entry");
+  if (hash < 0) return;
+  emit_indent(b, indent);
+  emit_local_ref(c, hash, nt_str(c->nt, hash, "name"), b);
+  int poly = repr_as_ty(c, hash) == TY_POLY;
+  buf_puts(b, poly ? " = sp_box_int(" : " = ");
+  if (boxed) buf_printf(b, "(_cur%d.hashes ? _cur%d.hashes->data[_t%d] : 0)", index, index, index);
+  else buf_printf(b, "%s->hs[%s->order[_t%d]]", table, table, index);
+  buf_puts(b, poly ? ");\n" : ";\n");
+}
+
 /* `each { |k, v| }` (each_pair) over the boxed receiver _t<ta>, at index
    _t<ti>: a builtin Hash binds its entry's key and value straight from the
-   table (sp_poly_hash_pair), the values sp_poly_each_elem would put in a
+   snapshot, the values sp_poly_each_elem would put in a
    [k, v] Array for emit_poly_auto_splat to take apart again -- an Array per
    entry, which a MessagePack packer paid on every map it wrote. Any other
    receiver takes that path. _t<th> is whether the receiver is a builtin
@@ -5500,7 +5514,9 @@ static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti,
   emit_indent(b, indent + 2);
   buf_printf(b, "sp_RbVal _t%d;\n", tv);
   emit_indent(b, indent + 2);
-  buf_printf(b, "sp_poly_hash_pair(_t%d, _t%d, &_t%d, &_t%d);\n", ta, ti, tk, tv);
+  buf_printf(b, "_t%d = _keys%d->data[_t%d];"
+                " if (!sp_hash_snapshot_value(_t%d, &_cur%d, _t%d, &_t%d)) continue;\n",
+             tk, ti, ti, ta, ti, tk, tv);
   for (int pj = 0; pj < npp; pj++) {
     const char *pnj = block_param_name(c, block, pj);
     if (!pnj) break;
@@ -6493,8 +6509,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     { Scope *usc = comp_scope_of(c, block);
       LocalVar *ulv = usc ? scope_local(usc, p0_orig ? p0_orig : p0) : NULL;
       emit_indent(b, indent + 1);
-      int ulh = repr_of_slot(c, ulv).handle;
-      buf_printf(b, "lv_%s = %s_t%d->data[_t%d]%s;\n", p0, str_handle_face_open(ulh), ta, ti, str_handle_face_close(ulh)); }
+      Repr ur = repr_of_slot(c, ulv);
+      /* (a boxed parameter takes the member's String object in a box) */
+      if (ur.kind == RK_BOXED) buf_printf(b, "lv_%s = SP_SEBOX(_t%d->data[_t%d]);\n", p0, ta, ti);
+      else buf_printf(b, "lv_%s = %s_t%d->data[_t%d]%s;\n", p0, str_handle_face_open(ur.handle), ta, ti, str_handle_face_close(ur.handle)); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return 1;
@@ -7654,12 +7672,17 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       titer = emit_hash_iter_push(hp.p, b, indent);
       free(hp.p);
       emit_indent(b, indent);
-      /* The loop step also runs for a block-local next. The pair binder
-         retains the yielded key independently of parameter assignments. */
-      if (thash)
-        buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); "
-                      "_t%d = _t%d ? sp_hash_pair_advance(_t%d, _t%d, &_t%d, _t%d) : _t%d + 1) {\n",
-                   ti, ti, ta, ti, thash, ta, ti, tn, walk_key, ti);
+      /* A callback may delete the current entry and any number of
+         earlier ones. Walk original keys, reading only surviving values.
+         The Array arm still follows its live length. */
+      if (thash) {
+        buf_printf(b, "sp_hash_cursor _cur%d = {0}; SP_GC_ROOT(_cur%d.hashes);"
+                      " sp_PolyArray *_keys%d = _t%d ? sp_hash_snapshot_begin(_t%d, &_cur%d) : NULL;"
+                      " SP_GC_ROOT(_keys%d);\n", ti, ti, ti, thash, ta, ti, ti);
+        emit_indent(b, indent);
+        buf_printf(b, "for (sp_int _t%d = 0; _t%d < (_t%d ? _keys%d->len : sp_poly_arr_len_ex(_t%d)); _t%d++) {\n",
+                   ti, ti, thash, ti, ta, ti);
+      }
       else
         buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); ({ if (_t%d && sp_poly_arr_len_ex(_t%d) > _t%d)"
                       " sp_raise_cls(\"RuntimeError\", \"can't add a new key into hash during iteration\"); _t%d++; })) {\n",
@@ -7710,8 +7733,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         buf_puts(b, ";\n");
       }
     }
-    else if (thash)
+    else if (thash) {
       emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, b, indent);
+      emit_transform_entry(c, block, NULL, ta, ti, b, indent + 1);
+    }
     else if (npp_poly >= 2 && !gather) {
       int telem = ++g_tmp;
       emit_indent(b, indent + 1);
@@ -7931,6 +7956,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
                   " \"can't add a new key into hash during iteration\"); ", rb.p, tn0);
     hash_walk_step(rt, rb.p, t, tk0, tn0, b);
     hash_walk_key_note(rt, rb.p, t, tk0, b, indent + 1);
+    if (rt == TY_POLY_POLY_HASH) emit_transform_entry(c, block, rb.p, 0, t, b, indent + 1);
     if (p0 && !p1) {
       /* a SOLO block param receives the boxed [k, v] PAIR (CRuby yields the
          pair as one argument; two params auto-splat it below) */
@@ -8961,7 +8987,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent);
     emit_root_ptr_node(c, "sp_TimeRange", recv, tr, "\n", b);
     emit_indent(b, indent);
-    buf_printf(b, "double _t%d = ", ts); emit_float_expr(c, sargv[0], b);
+    buf_printf(b, "sp_float _t%d = ", ts); emit_float_expr(c, sargv[0], b);
     buf_printf(b, "; sp_trange_step_check_blk(_t%d);\n", tr);
     emit_indent(b, indent);
     emit_root_ptrf(b, "sp_Time", tv, "\n", "_t%d->first", tr);
@@ -9203,7 +9229,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tf = ++g_tmp, tb = ++g_tmp, tu = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "if (sp_poly_cmp_ck(_t%d, sp_box_int(0)) == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
       emit_indent(b, indent);
-      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : 0.0;\n",
+      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : SP_FLT(0.0);\n",
                  tf, ts, tb, tc, tu, tf, ts);
       emit_indent(b, indent);
       buf_printf(b, "for (sp_int _t%d = 0; !(_t%d && isinf(_t%d) && _t%d > 0); _t%d++, _t%d = _t%d ? _t%d : sp_poly_add(_t%d, _t%d))",
@@ -9337,7 +9363,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        boxed receiver's Float arm) unboxes, a typed Integer widens, and a
        non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
-    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "1.0");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "SP_FLT(1.0)");
     buf_puts(b, ";\n");
     /* a nil limit is ruby_float_step's infinite end in the step's direction */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);
@@ -9397,7 +9423,9 @@ void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent,
   if (!nt_int(c->nt, id, "scan_rtcheck", 0)) return;
   int tl = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  emit_expr(c, recv, &rb);
+  /* (a boxed subject, the String arm of a dispatch, is read as its String) */
+  if (repr_as_ty(c, recv) == TY_POLY) emit_str_expr(c, recv, &rb);
+  else emit_expr(c, recv, &rb);
   emit_indent(pre, indent);
   buf_printf(pre, "int64_t _t%d = sp_str_byte_len(%s);\n", tl, rb.p ? rb.p : "NULL");
   snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(%s) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",

@@ -4359,6 +4359,13 @@ static void cg_cands_collect(Compiler *c, int n0, CgCands *cs) {
     const char *qn = owner >= 0 && owner < c->nclasses ? class_ruby_name(c, owner) : NULL;
     if (!v || !qn || !*qn) continue;
     char path[512];
+    /* The library owns the root name independently of the nested slot.
+       Offer both spellings to the ordinary literal lookup arms. */
+    if (is_loaded_stdlib_class(v)) {
+      cg_cand_add(cs, v, -1, 0);
+      if (snprintf(path, sizeof path, "::%s", v) < (int)sizeof path)
+        cg_cand_add(cs, path, -1, 0);
+    }
     if (snprintf(path, sizeof path, "%s::%s", qn, v) >= (int)sizeof path) continue;
     cg_cand_add(cs, path, -2, 1);
   }
@@ -14556,7 +14563,9 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     int class_recv = rt == TY_CLASS ? dsend_class_recv(c, id, recv) : -1;
     if (class_recv >= 0) own_method = call_target(c, id, class_recv, "method", CT_CMETHOD, NULL) >= 0;
     /* a typed builtin receiver (an Array, a String) answers its class's builtin methods, as a boxed one's arms do */
-    const char *tbcls = cls < 0 && rt != TY_POLY && class_recv < 0 && !ty_is_untyped(rt) ? builtin_class_of_type(rt) : NULL;
+    /* (true or false: TrueClass and FalseClass answer the same names) */
+    const char *tbcls = cls < 0 && rt != TY_POLY && class_recv < 0 && !ty_is_untyped(rt) ?
+                        (rt == TY_BOOL ? "TrueClass" : builtin_class_of_type(rt)) : NULL;
     if ((cls < 0 && rt != TY_POLY && class_recv < 0 && !tbcls) || (own_method && !bonly)) continue;
     char **own = NULL;
     int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
@@ -23929,6 +23938,7 @@ static int fwd_same_name_builtin(const FwdCtx *fx, int def, int call, const char
 }
 static int any_call_passes_keywords(const NodeTable *nt, const char *name);
 static int any_call_passes_block(const NodeTable *nt, const char *name);
+static int fwd_callers_pass_keywords(const NodeTable *nt, const char *name);
 /* a name whose builtin takes any arguments: a proc's call, a send */
 static int fwd_takes_anything_name(const char *name) {
   return sp_streq(name, "call") || sp_streq(name, "send") || sp_streq(name, "__send__") ||
@@ -25408,6 +25418,10 @@ static int any_call_passes_keywords(const NodeTable *nt, const char *name) {
   }
   return 0;
 }
+/* Does a call of forwarder `name` pass keywords: one by its name, or a `new` for an initialize? */
+static int fwd_callers_pass_keywords(const NodeTable *nt, const char *name) {
+  return any_call_passes_keywords(nt, name) || (sp_streq(name, "initialize") && any_call_passes_keywords(nt, "new"));
+}
 /* Does a def of `name` other than `self` still take `...`? */
 static int fwd_def_still_forwards(const NodeTable *nt, const char *name, int self) {
   for (int id = 0; id < nt->count; id++) {
@@ -25635,7 +25649,11 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
          form, which takes the block as the `&` this rewrite passes. */
       int dyn_new = is_new && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
                     nt_kind(nt, recv) != NK_ConstantReadNode && nt_kind(nt, recv) != NK_ConstantPathNode;
-      if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && fwd_any_def_yields(nt, cn)) {
+      /* (...unless a caller passes keywords: the __fwd_N model binds a slot per key, which it hands the target by
+         position or drops, where the target's own check has to see them, `def m(a) = yield a` raising for
+         `m(1, z: 3)` and a default for a key no caller passes kept) */
+      if ((is_new || (is_super && !lead)) && !dyn_new && sh >= 0 && (sh & 4) && !fwd_callers_pass_keywords(nt, dname) &&
+          fwd_any_def_yields(nt, cn)) {
         ok = 0; break;
       }
       if (sh < 0 || nt_ref(nt, id, "block") >= 0) { ok = 0; break; }
@@ -29475,6 +29493,52 @@ static int fold_if_arm(Compiler *c, int id, int pred, int ans, Scope *s, unsigne
   return 1;
 }
 
+/* Whether `read` (a local read) is an optional parameter of the builtin
+   clone whose one call site (copy_site, by def node) leaves it to its `= nil`
+   default, in a body that never writes it: then it is nil there. Only once
+   the site is the copy's own (its enum_site) and calls it (rewritten onto
+   the copy, the receiver its first argument): before that, the call's
+   arguments are one short of the copy's parameters, and a shared copy (a
+   held name's sends, enum_send_copy_take) may take more calls later. */
+static Scope *copy_omitted_nil_param(Compiler *c, int read, const int *copy_site, int n0) {
+  const NodeTable *nt = c->nt;
+  if (!copy_site || read < 0 || nt_kind(nt, read) != NK_LocalVariableReadNode) return NULL;
+  const char *vn = nt_str(nt, read, "name");
+  Scope *ps = vn ? comp_scope_of(c, read) : NULL;
+  if (!ps || ps->def_node < 0 || ps->def_node >= n0 || copy_site[ps->def_node] < 0 || !ps->pdefault) return NULL;
+  int call = copy_site[ps->def_node];
+  const char *cnm = nt_str(nt, call, "name");
+  if (nt_int(nt, ps->def_node, "enum_site", -1) != call || nt_ref(nt, call, "receiver") >= 0 ||
+      !cnm || !ps->name || !sp_streq(cnm, ps->name)) return NULL;
+  int cn; const int *cv = nt_call_args(nt, call, &cn);
+  if (nt_argv_has(nt, cv, cn, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return NULL;
+  for (int pi = 0; pi < ps->nparams; pi++) {
+    if (!ps->pnames || !ps->pnames[pi] || !sp_streq(ps->pnames[pi], vn)) continue;
+    int dv = ps->pdefault[pi];
+    return pi >= cn && dv >= 0 && nt_kind(nt, dv) == NK_NilNode && !scope_writes_local(c, ps, vn) ? ps : NULL;
+  }
+  return NULL;
+}
+
+/* The answer of the test `pred` on such a parameter (copy_omitted_nil_param),
+   or -1: `p` is false, `nil.equal?(p)` true (unless the program defines an
+   `equal?` of its own). *ps is the parameter's scope. */
+static int copy_omitted_nil_test(Compiler *c, int pred, const int *copy_site, int n0, Scope **ps) {
+  const NodeTable *nt = c->nt;
+  if (pred < 0) return -1;
+  if (nt_kind(nt, pred) == NK_LocalVariableReadNode)
+    return (*ps = copy_omitted_nil_param(c, pred, copy_site, n0)) ? 0 : -1;
+  if (nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "block") >= 0) return -1;
+  const char *mn = nt_str(nt, pred, "name");
+  int recv = nt_ref(nt, pred, "receiver");
+  int an; const int *av = nt_call_args(nt, pred, &an);
+  if (!mn || !sp_streq(mn, "equal?") || recv < 0 || nt_kind(nt, recv) != NK_NilNode || an != 1) return -1;
+  if (!(*ps = copy_omitted_nil_param(c, av[0], copy_site, n0))) return -1;
+  /* (the builtin's own test, which no `equal?` the program defines answers:
+     mark_builtin_nil_tests) */
+  return cplan_builtin_call(c, pred) ? 1 : -1;
+}
+
 /* Does the program define an instance method `===` on Class or Module (a
    `class Class` reopening, recorded as the Class reopening's own methods, or
    a Module one), which every `K === v` with K a class calls? */
@@ -29686,12 +29750,16 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
    arms typed, `out << v` beside `out.concat(v)` made every result a boxed
    array where the emitter it replaced answered the element's own kind. */
 int fold_static_is_a(Compiler *c) {
-  if (g_infer_optimistic) return 0;
-  /* A store held until the re-narrow (pivs_hold_box_store) may still
-     widen an Array a local reads its element from: `x = buf[1]` reads an
-     Integer until then, and `x.is_a?(Array)` would lose its arm for good.
-     The fixpoint runs again after the re-narrow, and the folds with it. */
-  if (pivs_arr_stores_pending(c)) return 0;
+  /* The class tests read types, which must have settled: not in the
+     optimistic rounds, nor while a store held until the re-narrow
+     (pivs_hold_box_store) may still widen an Array a local reads its
+     element from: `x = buf[1]` reads an Integer until then, and
+     `x.is_a?(Array)` would lose its arm for good. The fixpoint runs again
+     after the re-narrow, and the folds with it. An omitted `= nil`
+     argument's test reads only the program's shape, so it is decided in
+     every round: the answer a copy gives then types its callers in the
+     same fixpoint, as the passes that read their types expect. */
+  int typed = !g_infer_optimistic && !pivs_arr_stores_pending(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;
@@ -29726,35 +29794,25 @@ int fold_static_is_a(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_CaseNode) {
-      if (fold_case_when_classes(c, id, &blocks)) changed = 1;
+      if (typed && fold_case_when_classes(c, id, &blocks)) changed = 1;
       continue;
     }
     if (!nt_is_cond_kind(k)) continue;
     int pred = nt_ref(nt, id, "predicate");
-    /* `if n` on an optional parameter of a builtin clone whose one call site
-       leaves it out: the parameter is its nil default, so the arm is
-       decided. `min_by(n = nil)` and `tally(hash = nil)` otherwise kept both
-       arms, and the answer came back boxed. */
-    if (pred >= 0 && nt_kind(nt, pred) == NK_LocalVariableReadNode && copy_site) {
-      int ans = -1;
-      const char *vn = nt_str(nt, pred, "name");
-      Scope *ps = vn ? comp_scope_of(c, pred) : NULL;
-      if (ps && ps->def_node >= 0 && ps->def_node < n0 && copy_site[ps->def_node] >= 0 && ps->pdefault) {
-        int call = copy_site[ps->def_node];
-        int cn; const int *cv = nt_call_args(nt, call, &cn);
-        int plain = !nt_argv_has(nt, cv, cn, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
-        for (int pi = 0; plain && pi < ps->nparams; pi++) {
-          if (!ps->pnames || !ps->pnames[pi] || !sp_streq(ps->pnames[pi], vn)) continue;
-          int dv = ps->pdefault[pi];
-          if (pi >= cn && dv >= 0 && nt_kind(nt, dv) == NK_NilNode && !scope_writes_local(c, ps, vn)) ans = 0;
-          break;
-        }
-      }
-      if (ans < 0) continue;
-      if (k == NK_UnlessNode) ans = !ans;
-      changed |= fold_if_arm(c, id, pred, ans, ps, is_elsif, n0);
+    /* `if n` or `if nil.equal?(n)` on an optional parameter of a builtin
+       clone whose one call site leaves it out: the parameter is its nil
+       default, so the arm is decided. `min_by(n = nil)` and `tally(hash =
+       nil)` otherwise kept both arms, and the answer came back boxed; so
+       did `find(ifnone = nil)`, whose `ifnone.call` arm boxed the element
+       it found. */
+    Scope *ps = NULL;
+    int nil_ans = copy_omitted_nil_test(c, pred, copy_site, n0, &ps);
+    if (nil_ans >= 0) {
+      if (k == NK_UnlessNode) nil_ans = !nil_ans;
+      changed |= fold_if_arm(c, id, pred, nil_ans, ps, is_elsif, n0);
       continue;
     }
+    if (!typed) continue;
     int recv, exact, case_eq, knode;
     const char *kn;
     if (!local_class_test(c, nt, pred, &recv, &kn, &knode, &exact, &case_eq)) continue;
@@ -29946,9 +30004,17 @@ static const LowerRow *enum_walk_row_unbroken(const NodeTable *nt, int id) {
    method's parameter what its callers pass, a call of a method of the
    program's what it answers; anything else is not known to be one. */
 static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int depth);
+/* Set while the walk asks of a boxed receiver (enum_walk_steps_code_poly): a value of a type that is no Enumerator
+   takes the call as written, so it is no other Enumerator */
+static int ew_poly_walk;
+static int enum_is_a_named(Compiler *c, const char *rn, const char *cls);
 static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
   Compiler *c = (Compiler *)ud;
   const NodeTable *nt = c->nt;
+  if (ew_poly_walk) {
+    TyKind t = infer_type(c, n);
+    if (t != TY_POLY && t != TY_ENUMERATOR && t != TY_UNKNOWN) return VO_STOP_0;
+  }
   switch (nt_kind(nt, n)) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode:
   case NK_ElseNode: case NK_BeginNode: case NK_OrNode: case NK_ReturnNode:
@@ -30003,7 +30069,14 @@ static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int d
   for (int id = an_calls_named_first(c, sc->name); id >= 0 && !res; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int an = 0; const int *av = nt_call_args(nt, id, &an);
-    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) || pi >= an) { res = 1; break; }
+    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) { res = 1; break; }
+    /* (a call short of a parameter raises ArgumentError where no parameter has a default: it hands nothing) */
+    if (pi >= an) {
+      int opt = 0;
+      for (int k = 0; k < sc->nparams && !opt; k++) opt = sc->pdefault && sc->pdefault[k] >= 0;
+      if (!opt) continue;
+      res = 1; break;
+    }
     seen = 1;
     res = vo_walk_node(w, av[pi], depth + 1);
   }
@@ -30030,6 +30103,91 @@ static int enum_walk_steps_code(Compiler *c, int recv) {
     .on_vp_special = NULL
   };
   return !vo_walk_run(c, &cfg, recv, c);
+}
+/* The same question of a boxed receiver: is every Enumerator it may hold a generator's, or one with no end? */
+static int enum_walk_steps_code_poly(Compiler *c, int recv) {
+  ew_poly_walk = 1;
+  int r = enum_walk_steps_code(c, recv);
+  ew_poly_walk = 0;
+  return r;
+}
+
+/* The helpers a boxed receiver's call takes by enum_walk_poly_split: the forms whose emitter reads a boxed value
+   through to_a first (the walk's others, map and select and their kin, already walk a boxed Enumerator a step
+   at a time) */
+static int enum_walk_poly_helper(const char *hn) {
+  static const char *const hs[] = { "__enumw_inject1", "__enumw_sum0", "__enumw_sum1", "__enumw_each_slice",
+                                    "__enumw_each_cons", NULL };
+  for (int i = 0; hs[i]; i++) if (sp_streq(hn, hs[i])) return 1;
+  return 0;
+}
+/* `recv.m(args) { }` on a boxed receiver that may hold such an Enumerator ->
+     (__ewrecv = recv; __ewrecv.is_a?(Enumerator) ? __enumw_m(__ewrecv, args) { } : __ewrecv.m(args') { }')
+   the Enumerator walked one step at a time, as a typed one is, and any other value taking the call as written
+   (marked enum_walk_kept, which this rewrite leaves alone), with a copy of the arguments and of the block. 0 where
+   a node cannot be made. */
+static int enum_walk_poly_split(Compiler *c, int id, const char *hn) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
+  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  int base = nt->count;
+  char rn[64]; snprintf(rn, sizeof rn, "__ewrecv_%s", comp_node_tag(c, id));
+  int w = nt_new_node(nt, "LocalVariableWriteNode"), r1 = nt_new_node(nt, "LocalVariableReadNode");
+  int r2 = nt_new_node(nt, "LocalVariableReadNode"), walk = nt_new_node(nt, "CallNode"), kept = nt_new_node(nt, "CallNode");
+  int ifn = nt_new_node(nt, "IfNode"), ts = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
+  int eln = nt_new_node(nt, "ElseNode"), body = nt_new_node(nt, "StatementsNode"), wargs = nt_new_node(nt, "ArgumentsNode");
+  int pred = enum_is_a_named(c, rn, "Enumerator");
+  if (w < 0 || r1 < 0 || r2 < 0 || walk < 0 || kept < 0 || ifn < 0 || ts < 0 || es < 0 || eln < 0 || body < 0 ||
+      wargs < 0 || pred < 0) return 0;
+  int *na = sp_xmalloc(sizeof(int) * (size_t)(an + 1)), *ka = sp_xmalloc(sizeof(int) * (size_t)(an ? an : 1));
+  na[0] = r1;
+  for (int j = 0; j < an; j++) {
+    na[j + 1] = av[j];
+    ka[j] = nt_clone_subtree(nt, av[j]);
+    if (ka[j] < 0) { free(na); free(ka); return 0; }
+  }
+  int kargs = -1;
+  if (an) {
+    kargs = nt_new_node(nt, "ArgumentsNode");
+    if (kargs < 0) { free(na); free(ka); return 0; }
+    nt_node_set_arr(nt, kargs, "arguments", ka, an);
+  }
+  nt_node_set_arr(nt, wargs, "arguments", na, an + 1);
+  free(na); free(ka);
+  int kblk = blk >= 0 ? nt_clone_subtree(nt, blk) : -1;
+  if (blk >= 0 && kblk < 0) return 0;
+  nt_node_set_str(nt, w, "name", rn); nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_ref(nt, w, "value", recv);
+  nt_node_set_str(nt, r1, "name", rn); nt_node_set_int(nt, r1, "depth", 0);
+  nt_node_set_str(nt, r2, "name", rn); nt_node_set_int(nt, r2, "depth", 0);
+  nt_node_set_str(nt, walk, "name", hn);
+  nt_node_set_ref(nt, walk, "arguments", wargs);
+  if (blk >= 0) nt_node_set_ref(nt, walk, "block", blk);
+  nt_node_set_str(nt, kept, "name", nt_str(nt, id, "name"));
+  nt_node_set_ref(nt, kept, "receiver", r2);
+  if (kargs >= 0) nt_node_set_ref(nt, kept, "arguments", kargs);
+  if (kblk >= 0) nt_node_set_ref(nt, kept, "block", kblk);
+  nt_node_set_int(nt, kept, "enum_walk_kept", 1);
+  nt_node_set_arr(nt, ts, "body", &walk, 1);
+  nt_node_set_arr(nt, es, "body", &kept, 1);
+  nt_node_set_ref(nt, eln, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", pred);
+  nt_node_set_ref(nt, ifn, "statements", ts);
+  nt_node_set_ref(nt, ifn, "subsequent", eln);
+  int stmts[2] = { w, ifn };
+  nt_node_set_arr(nt, body, "body", stmts, 2);
+  nt_node_set_type(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  /* (the block moved off id: the held block-parameter index is rebuilt) */
+  c->an.pivs_hold_ready = 0;
+  comp_grow_node_arrays(c);
+  comp_stamp_new_nodes(c, base, c->nscope[id], c->node_cbody[id]);
+  Scope *sc = comp_scope_of(c, id);
+  if (sc) scope_local_intern(sc, rn);
+  return 1;
 }
 
 typedef struct { int id; const LowerRow *r; unsigned char stepped; } EnumWalkCand;
@@ -30105,7 +30263,18 @@ int desugar_enum_walk_calls(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (infer_type(c, recv) != TY_ENUMERATOR) continue;
+    TyKind rt = infer_type(c, recv);
+    /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators are all generators or
+       endless ones (with a breaking block too: any other keeps its path): a test of the value at the run */
+    if (rt == TY_POLY && enum_walk_poly_helper(hn) && !nt_int(nt, id, "enum_walk_kept", 0) && cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) &&
+        !nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") &&
+        comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) < 0 &&
+        enum_walk_steps_code_poly(c, recv) &&
+        call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) >= 0) {
+      if (enum_walk_poly_split(c, id, hn)) changed = 1;
+      continue;
+    }
+    if (rt != TY_ENUMERATOR) continue;
     /* (not a Symbol's proc made a block, whose call takes a step's values
        its own way, nor a name the program gives Enumerator itself) */
     if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
@@ -35674,6 +35843,15 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int bad = 0;
     int argc; const int *av = nt_call_args(nt, id, &argc);
     if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
+    /* a send of a literal name (`a.__send__(:then) { |x, y| }`) is that call, which a later pass makes of it: its
+       block takes the shape now, before a round binds the parameters the call's yield would not spread */
+    if (is_send_family(nm) && argc >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) {
+      const char *ln = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : nt_str(nt, av[0], "content");
+      if (!ln || !*ln || is_send_family(ln) || send_family_user_answers(c, id, recv, nm)) continue;
+      nm = ln;
+      av++;
+      argc--;
+    }
     TyKind rt = infer_type(c, recv);
     if (nt_argv_has_splat(nt, av, argc)) {
       const IterRow *r = iter_row(BOP_ANY_ARRAY, nm, argc, IRF_GAP_SHAPE);
@@ -42479,6 +42657,24 @@ static void pb_walk(const NodeTable *nt, const int *parent, InhNames *r, char **
     if (!builder) inh_add_name(&r->known, q);
     pb_walk(nt, parent, r, qn, class_def_body(nt, id));
     if (builder) inh_add_name(&r->known, q);
+  }
+}
+
+/* A builtin's `nil.equal?(x)` (builtins/*.rb) is CRuby's own test of
+   whether an optional argument was given: it binds the builtin method,
+   so an `equal?` the program defines on Object or NilClass does not
+   answer it, as CRuby's C implementation calls none. Run once, ahead of
+   the passes; a copy of the method carries the mark. */
+void mark_builtin_nil_tests(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    int an; (void)nt_call_args(nt, id, &an);
+    if (!nm || !sp_streq(nm, "equal?") || recv < 0 || nt_kind(nt, recv) != NK_NilNode || an != 1 ||
+        nt_ref(nt, id, "block") >= 0) continue;
+    if (nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_BUILTIN) continue;
+    nt_mark_builtin_call(nt, id);
   }
 }
 

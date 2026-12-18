@@ -122,7 +122,7 @@ int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b) {
 /* Keep Float digits unconverted until the keyword expressions have run. */
 int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b) {
   int is_float = repr_as_ty(c, node) == TY_FLOAT;
-  buf_printf(b, "%s _t%d = ", is_float ? "double" : "sp_int", temp);
+  buf_printf(b, "%s _t%d = ", is_float ? "sp_float" : "sp_int", temp);
   if (is_float) emit_scalar_operand(c, node, "0", b);
   else emit_int_expr(c, node, b);
   buf_puts(b, "; ");
@@ -246,8 +246,8 @@ int emit_op_int_divmod(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind ret = repr_as_ty(c, id);
   if (a0 == TY_FLOAT) {
     int tb = ++g_tmp, tq = ++g_tmp, tm = ++g_tmp, o = ++g_tmp;
-    buf_printf(b, "({ double _t%d = ", tb); emit_expr(c, argv[0], b);
-    buf_printf(b, "; double _t%d, _t%d; sp_flo_divmod((double)(%s), _t%d, &_t%d, &_t%d);"
+    buf_printf(b, "({ sp_float _t%d = ", tb); emit_expr(c, argv[0], b);
+    buf_printf(b, "; sp_float _t%d, _t%d; sp_flo_divmod((sp_float)(%s), _t%d, &_t%d, &_t%d);"
                   " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                   " sp_PolyArray_push(_t%d, sp_box_divmod_q(_t%d));"
                   " sp_PolyArray_push(_t%d, sp_box_float(_t%d)); _t%d; })",
@@ -286,7 +286,7 @@ int emit_op_int_div(Compiler *c, const BopCtx *x, Buf *b) {
     int tx = ++g_tmp, tn = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = (%s); sp_float _t%d = ", tx, r, tn);
     emit_expr(c, argv[0], b);
-    buf_printf(b, "; sp_float_div_%s((double)_t%d, _t%d); })",
+    buf_printf(b, "; sp_float_div_%s((sp_float)_t%d, _t%d); })",
                repr_of(c, id).kind == RK_BOXED ? "v" : "i", tx, tn);
   } else if (repr_of(c, argv[0]).big) {
     emit_int_big_call_held(c, "sp_bigint_to_int(sp_bigint_div(", r, argv[0], "))", b);
@@ -347,7 +347,7 @@ int emit_op_int_modulo(Compiler *c, const BopCtx *x, Buf *b) {
     emit_int_big_call_held(c, "sp_bigint_mod(", r, argv[0], ")", b);
   } else if (int_divisor_coerce_fail(c, r, argv[0], b)) {
   } else if (a0 == TY_FLOAT) {
-    buf_printf(b, "sp_fmod((double)(%s), ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    buf_printf(b, "sp_fmod((sp_float)(%s), ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
   } else if (a0 == TY_RATIONAL) {
     buf_printf(b, "sp_int_rat_mod(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
   } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
@@ -370,9 +370,9 @@ int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind a0 = repr_as_ty(c, argv[0]);
   if (a0 == TY_FLOAT) {
     int tb = ++g_tmp;
-    buf_printf(b, "({ double _t%d = ", tb); emit_expr(c, argv[0], b);
+    buf_printf(b, "({ sp_float _t%d = ", tb); emit_expr(c, argv[0], b);
     buf_printf(b, "; _t%d == 0 ? (sp_raise_cls(\"ZeroDivisionError\", \"divided by 0\"), 0.0)"
-                  " : (double)(%s) - _t%d * trunc((double)(%s) / _t%d); })",
+                  " : (sp_float)(%s) - _t%d * trunc((sp_float)(%s) / _t%d); })",
                tb, r, tb, r, tb);
   } else if (a0 == TY_RATIONAL) {
     buf_printf(b, "sp_int_rat_rem(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
@@ -449,9 +449,9 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
       /* an excluded end cannot clamp, as CRuby says (after the receiver) */
       if (hi3 >= 0 && nt_kind(nt, hi3) != NK_NilNode && nt_range_excl(nt, argv[0]))
         buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
-      buf_printf(b, " double _lo%d = ", tv3);
+      buf_printf(b, " sp_float _lo%d = ", tv3);
       if (lo3 >= 0) emit_float_expr(c, lo3, b); else buf_puts(b, "-HUGE_VAL");
-      buf_printf(b, "; double _hi%d = ", tv3);
+      buf_printf(b, "; sp_float _hi%d = ", tv3);
       if (hi3 >= 0) emit_float_expr(c, hi3, b); else buf_puts(b, "HUGE_VAL");
       buf_printf(b, "; (sp_int_flt_cmp(_t%d, _lo%d) < 0) ? sp_box_float(_lo%d)"
                     " : (sp_int_flt_cmp(_t%d, _hi%d) == 1) ? sp_box_float(_hi%d)"
@@ -525,7 +525,7 @@ int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc != 1) return 0;
   const char *r = x->rtext;
   if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
-    buf_printf(b, "((sp_int)ceil((double)(%s) / (", r); emit_expr(c, argv[0], b); buf_puts(b, ")))");
+    buf_printf(b, "((sp_int)ceil((sp_float)(%s) / (", r); emit_expr(c, argv[0], b); buf_puts(b, ")))");
   } else {
     buf_printf(b, "sp_ceildiv(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
   }
@@ -691,7 +691,7 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
         nt_type(nt, nt_paren_single(nt, argv[0])) &&
         nt_kind(nt, nt_paren_single(nt, argv[0])) != NK_RangeNode) {
       int tf = ++g_tmp;
-      buf_printf(b, "({ double _t%d = (%s); sp_FloatRange _fr%d = ", tf, r, tf); emit_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_float _t%d = (%s); sp_FloatRange _fr%d = ", tf, r, tf); emit_expr(c, argv[0], b);
       buf_printf(b, "; sp_box_float(_t%d < _fr%d.first ? _fr%d.first : (_t%d > _fr%d.last ? _fr%d.last : _t%d)); })",
                  tf, tf, tf, tf, tf, tf, tf);
       return 1;
@@ -709,15 +709,15 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
         int tf3 = ++g_tmp, tlo = -1, thi = -1;
         int lo_f = flo >= 0 && repr_as_ty(c, flo) == TY_FLOAT;
         int hi_f = fhi >= 0 && repr_as_ty(c, fhi) == TY_FLOAT;
-        buf_printf(b, "({ double _t%d = (%s);", tf3, r);
+        buf_printf(b, "({ sp_float _t%d = (%s);", tf3, r);
         if (flo >= 0) {
           tlo = ++g_tmp;
-          buf_printf(b, " %s _t%d = ", lo_f ? "double" : "sp_int", tlo);
+          buf_printf(b, " %s _t%d = ", lo_f ? "sp_float" : "sp_int", tlo);
           emit_expr(c, flo, b); buf_puts(b, ";");
         }
         if (fhi >= 0) {
           thi = ++g_tmp;
-          buf_printf(b, " %s _t%d = ", hi_f ? "double" : "sp_int", thi);
+          buf_printf(b, " %s _t%d = ", hi_f ? "sp_float" : "sp_int", thi);
           emit_expr(c, fhi, b); buf_puts(b, ";");
         }
         if (excl3 && fhi >= 0)
@@ -729,15 +729,15 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
         }
         buf_puts(b, " ");
         if (flo >= 0)
-          buf_printf(b, "(_t%d < (double)_t%d) ? %s(_t%d) : ", tf3, tlo,
+          buf_printf(b, "(_t%d < (sp_float)_t%d) ? %s(_t%d) : ", tf3, tlo,
                      lo_f ? "sp_box_float" : "sp_box_int", tlo);
         if (fhi >= 0)
-          buf_printf(b, "(_t%d > (double)_t%d) ? %s(_t%d) : ", tf3, thi,
+          buf_printf(b, "(_t%d > (sp_float)_t%d) ? %s(_t%d) : ", tf3, thi,
                      hi_f ? "sp_box_float" : "sp_box_int", thi);
         buf_printf(b, "sp_box_float(_t%d); })", tf3);
       } else {
         int tf2 = ++g_tmp, trg2 = ++g_tmp;
-        buf_printf(b, "({ double _t%d = (%s); sp_Range _t%d = ", tf2, r, trg2);
+        buf_printf(b, "({ sp_float _t%d = (%s); sp_Range _t%d = ", tf2, r, trg2);
         emit_expr(c, argv[0], b);
         buf_printf(b, "; sp_float_clamp_range(_t%d, _t%d); })", tf2, trg2);
       }
@@ -765,14 +765,14 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
     if ((t0 == TY_INT || t0 == TY_FLOAT) && (t1 == TY_INT || t1 == TY_FLOAT)) {
       int lo_f2 = t0 == TY_FLOAT, hi_f2 = t1 == TY_FLOAT;
       int tf4 = ++g_tmp, tlo2 = ++g_tmp, thi2 = ++g_tmp;
-      buf_printf(b, "({ double _t%d = (%s); %s _t%d = ", tf4, r, lo_f2 ? "double" : "sp_int", tlo2);
+      buf_printf(b, "({ sp_float _t%d = (%s); %s _t%d = ", tf4, r, lo_f2 ? "sp_float" : "sp_int", tlo2);
       emit_expr(c, argv[0], b);
-      buf_printf(b, "; %s _t%d = ", hi_f2 ? "double" : "sp_int", thi2);
+      buf_printf(b, "; %s _t%d = ", hi_f2 ? "sp_float" : "sp_int", thi2);
       emit_expr(c, argv[1], b);
-      buf_printf(b, "; if ((double)_t%d > (double)_t%d)"
+      buf_printf(b, "; if ((sp_float)_t%d > (sp_float)_t%d)"
                     " sp_raise_cls(\"ArgumentError\", \"min argument must be less than or equal to max argument\");"
-                    " (_t%d < (double)_t%d) ? %s(_t%d)"
-                    " : (_t%d > (double)_t%d) ? %s(_t%d)"
+                    " (_t%d < (sp_float)_t%d) ? %s(_t%d)"
+                    " : (_t%d > (sp_float)_t%d) ? %s(_t%d)"
                     " : sp_box_float(_t%d); })",
                  tlo2, thi2,
                  tf4, tlo2, lo_f2 ? "sp_box_float" : "sp_box_int", tlo2,
@@ -837,11 +837,11 @@ int emit_op_float_eqq(Compiler *c, const BopCtx *x, Buf *b) {
   } else if (a0q == TY_RATIONAL) {
     int tq = ++g_tmp;
     buf_printf(b, "({ sp_Rational _t%d = ", tq); emit_expr(c, argv[0], b);
-    buf_printf(b, "; ((double)_t%d.num / (double)_t%d.den) == (%s); })", tq, tq, r);
+    buf_printf(b, "; ((sp_float)_t%d.num / (sp_float)_t%d.den) == (%s); })", tq, tq, r);
   } else if (a0q == TY_COMPLEX) {
     int tq = ++g_tmp;
     buf_printf(b, "({ sp_Complex _t%d = ", tq); emit_expr(c, argv[0], b);
-    buf_printf(b, "; sp_complex_im_f(_t%d) == 0.0 && sp_complex_re_f(_t%d) == (%s); })", tq, tq, r);
+    buf_printf(b, "; sp_complex_im_f(_t%d) == SP_FLT(0.0) && sp_complex_re_f(_t%d) == (%s); })", tq, tq, r);
   } else if (a0qr.kind == RK_BOXED) {
     int tq = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tq); emit_boxed(c, argv[0], b);
@@ -1142,7 +1142,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "(sp_bigint_to_double(%s) / ", r);
       if (ar.big) { buf_puts(b, "sp_bigint_to_double("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       else if (at == TY_FLOAT) { buf_puts(b, "("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      else { buf_puts(b, "(double)("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
+      else { buf_puts(b, "(sp_float)("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_puts(b, ")");
       break;
     }
@@ -1176,9 +1176,9 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         buf_printf(b, "; sp_float _t%d, _t%d;"
                       " if (isnan(_t%d)) _t%d = _t%d = _t%d;"
                       " else { if (_t%d == 0.0) sp_raise_cls(\"ZeroDivisionError\", \"divided by 0\");"
-                      " _t%d = (_t%d == 0.0 || (isinf(_t%d) && !isinf(_t%d))) ? _t%d : fmod(_t%d, _t%d);"
+                      " _t%d = (_t%d == SP_FLT(0.0) || (isinf(_t%d) && !isinf(_t%d))) ? _t%d : fmod(_t%d, _t%d);"
                       " _t%d = (isinf(_t%d) && !isinf(_t%d)) ? _t%d : round((_t%d - _t%d) / _t%d);"
-                      " if (_t%d * _t%d < 0) { _t%d += _t%d; _t%d -= 1.0; } }"
+                      " if (_t%d * _t%d < 0) { _t%d += _t%d; _t%d -= SP_FLT(1.0); } }"
                       " sp_RbVal _t%d = sp_box_f_to_int(_t%d); SP_GC_ROOT_RBVAL(_t%d);"
                       " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                       " sp_PolyArray_push(_t%d, _t%d); sp_PolyArray_push(_t%d, sp_box_float(_t%d)); _t%d; })",
@@ -1573,7 +1573,7 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
   if (!rationalize_eps_is_number(et)) {
     buf_printf(b, "({ (void)(%s); ", r);
     emit_rationalize_eps_raise(c, arg, b);
-    buf_puts(b, " sp_float_rationalize0(0.0); })");
+    buf_puts(b, " sp_float_rationalize0(SP_FLT(0.0)); })");
   }
   else {
     buf_printf(b, "sp_float_rationalize(%s, ", r);

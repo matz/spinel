@@ -28,7 +28,7 @@ rescue RuntimeError => e
 end
 p other
 
-# A shift in a boxed hash big enough for a lazy index.
+# A shift in a boxed hash after the table has grown.
 many = {:head => 1, 1 => 2}
 30.times { |i| many[i] = i }
 r = {:head => 0}.merge(many) do |key, _, value|
@@ -74,3 +74,13 @@ result = moving.merge(moving) do |k, old, value|
   old + value
 end
 p moving.empty?, result.size, result[:start], result[39]
+
+# Changing how keys are found would invalidate the snapshot.
+src = {1 => :one, :two => 2}
+begin
+  src.merge(src) { src.rehash }
+rescue RuntimeError => e
+  puts e.message
+end
+src.rehash
+p src

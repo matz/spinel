@@ -18,3 +18,5 @@ true
 41
 2
 78
+rehash during iteration
+{1 => :one, two: 2}

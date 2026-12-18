@@ -38,3 +38,12 @@ r = {:head => 0}.merge(many) do |key, _, value|
   value
 end
 p r.size, r[1], r[2], r[29]
+
+# Each conflict shifts the next entry into the slot just visited.
+moving = {:start => 1, 0 => 2}
+40.times { |i| moving[i] = i }
+result = moving.merge(moving) do |k, old, value|
+  moving.delete(k)
+  old + value
+end
+p moving.empty?, result.size, result[:start], result[39]

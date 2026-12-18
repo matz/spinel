@@ -1907,14 +1907,16 @@ int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *ridx, sp_RbVal raw_k, sp_
   if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
     sp_PolyPolyHash *x = (sp_PolyPolyHash *)h.v.p;
     if (x->len == 0) return 0;
-    sp_int cur = ridx->pos;
-    if (cur >= 0 && cur < x->len) {
+    /* Deleting the entry just yielded slides its successor one place
+       left. Probe that slot too before rebuilding the raw-key index. */
+    for (sp_int back = 0; back <= 1; back++) {
+      sp_int cur = ridx->pos - back;
+      if (cur < 0 || cur >= x->len) continue;
       sp_int oi = x->order[cur];
-      if (sp_rbval_raw_eq(x->keys[oi], raw_k)) {
-        *out_v = x->vals[oi];
-        ridx->pos = cur + 1;
-        return 1;
-      }
+      if (!sp_rbval_raw_eq(x->keys[oi], raw_k)) continue;
+      *out_v = x->vals[oi];
+      ridx->pos = cur + 1;
+      return 1;
     }
     if (x->len > 16) {
       if (!ridx->tab || ridx->built_gen != x->mod_gen) {

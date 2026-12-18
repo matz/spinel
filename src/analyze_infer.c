@@ -12307,6 +12307,20 @@ static int infer_kernel_sleep(const NodeTable *nt, const char *name, int recv, i
 }
 
 
+/* A module's ffi_func of a name every module answers with a builtin method
+   (`LibC.dup(fd)`): the function's declared return, ahead of the builtin's
+   rules in infer_call_inner (emit_const_ffi_call). A module's
+   `def self.dup` keeps its own return. */
+static int infer_const_ffi_call(Compiler *c, int id, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (an_builtin_only || recv < 0 || !nt_type(nt, recv) || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  int fi = ffi_find_func_over_builtin(c, const_key_at(c, recv), nt_str(nt, id, "name"));
+  if (fi < 0 || cplan_const_user(c, id, recv, 1).mi >= 0) return 0;
+  *out = ffi_ret_to_ty(c->ffi_funcs[fi].ret);
+  return 1;
+}
+
 static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind prelude = infer_call_prelude(c, id);
   if (prelude != TY_UNKNOWN) return prelude;
@@ -12338,6 +12352,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     int source = nt_ref(nt, recv, "receiver");
     if (source >= 0 && infer_type(c, source) == TY_ENUMERATOR) return TY_POLY;
   }
+  { TyKind fr; if (infer_const_ffi_call(c, id, &fr)) return fr; }
   /* a dynamic send lowered to a name-dispatch (desugar_dynamic_send) yields one
      of several boxed method results -> poly. */
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn); if (dn > 0) return TY_POLY; }

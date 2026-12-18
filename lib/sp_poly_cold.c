@@ -6439,6 +6439,7 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   SP_GC_ROOT(w);
   sp_PolyArray *buf = sp_PolyArray_new();
   sp_gc_wb((void *)w); w->walk_buf = buf; w->walk_base = 0;
+  if (w != e) w->walk_of = e;
   return sp_box_obj(w, SP_BUILTIN_ENUMERATOR);
 }
 
@@ -6464,7 +6465,14 @@ SP_COLD sp_int sp_enum_walk_len(sp_RbVal v) {
     w->has_feed = FALSE; w->feed = sp_box_nil();
     sp_EnumRunStep step = sp_enum_run_pull(w, &w->fib, &w->cursor, feed, &it);
     if (step != SP_ENUM_RUN_YIELD) {
-      if (step == SP_ENUM_RUN_RETURN) { sp_gc_wb(w); w->gen_result = it; }
+      if (step == SP_ENUM_RUN_RETURN) {
+        sp_gc_wb(w); w->gen_result = it;
+        /* (the walked Enumerator keeps it: what its each with a block answered, sp_enum_walk_result) */
+        if (w->walk_of) {
+          sp_Enumerator *o = (sp_Enumerator *)w->walk_of;
+          sp_gc_wb((void *)o); o->gen_result = it; o->walk_answered = TRUE;
+        }
+      }
       w->walk_done = TRUE;
       break;
     }
@@ -7441,11 +7449,11 @@ sp_int sp_poly_size_n(sp_RbVal v, sp_bool *none) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL || v.tag == SP_TAG_FLT ||
       sp_poly_is_user_obj(v) || sp_poly_sizeless_builtin(v) ||
       (v.tag == SP_TAG_CLASS && !sp_poly_root_defines("size")))
-    sp_raise_poly_nomethod("size", v);
+    sp_raise_poly_nomethod0("size", v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) {
     /* a File::Stat rides the handle: its size is the stat's */
     if (sp_poly_io_is_stat(v)) { sp_oint n = sp_stat_size((sp_File *)v.v.p); *none = n.nil; return n.v; }
-    if (!sp_poly_io_owns(v)) sp_raise_poly_nomethod("size", v);
+    if (!sp_poly_io_owns(v)) sp_raise_poly_nomethod0("size", v);
     return sp_File_size((sp_File *)v.v.p);
   }
   if (v.tag == SP_TAG_INT) return (sp_int)sizeof(sp_int);
@@ -15744,7 +15752,7 @@ sp_int sp_poly_length_m(sp_RbVal v) {
                                v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE ||
                                v.cls_id == SP_BUILTIN_OBJ_RANGE ||
                                (v.cls_id == SP_BUILTIN_IO && !sp_poly_root_defines("length")))))
-    sp_raise_poly_nomethod("length", v);
+    sp_raise_poly_nomethod0("length", v);
   /* String#length is CHARACTERS. sp_poly_length answers the byte count, which
      is what its container and iteration callers want and what a boxed string
      reaching THIS entry must not get: the two agree on ASCII and part company
@@ -16574,6 +16582,8 @@ sp_RbVal sp_enum_walk_result(sp_Enumerator *e) {
       e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p)
     return sp_enum_walk_result((sp_Enumerator *)e->source.v.p);
   if (e->has_src || e->source.tag != SP_TAG_NIL) return e->source;
+  /* (a generator a walk ran to its end answers what its body answered) */
+  if (e->gen && e->walk_answered) return e->gen_result;
   return sp_box_poly_array(sp_Enumerator_to_a(e));
 }
 
@@ -22415,7 +22425,7 @@ sp_bool sp_poly_range_exclude_end_p(sp_RbVal v) {
     if (v.cls_id == SP_BUILTIN_TIME_RANGE) return ((sp_TimeRange *)v.v.p)->excl != 0;
     if (v.cls_id == SP_BUILTIN_OBJ_RANGE) return ((sp_ObjRange *)v.v.p)->excl != 0;
   }
-  sp_raise_poly_nomethod("exclude_end?", v);
+  sp_raise_poly_nomethod0("exclude_end?", v);
 }
 
 sp_int sp_powmod_arg(sp_int b, sp_int e, sp_RbVal m) {

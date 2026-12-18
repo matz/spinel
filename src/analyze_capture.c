@@ -232,11 +232,13 @@ int an_hash_merge_source_list(const NodeTable *nt, int id) {
 static int a_hash_lifts_conflict(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int many = an_hash_merge_source_list(nt, id);
-  if (!many && !is_hash_merge_bang(nt_str(nt, id, "name"))) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || (!is_hash_merge_bang(name) && !sp_streq(name, "merge"))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   TyKind rt = infer_type(c, recv);
   if (rt == TY_POLY) return 1;
+  if (!many && sp_streq(name, "merge")) return 0;
   if (!ty_is_hash(rt)) return 0;
   if (many || (rt == TY_POLY_POLY_HASH && nt_call_has_block_arg(nt, id))) return 1;
   int argc;

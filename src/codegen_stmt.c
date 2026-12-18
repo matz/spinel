@@ -14864,6 +14864,24 @@ static void emit_ensure_else(Compiler *c, int stmts, const char *resultvar,
   emit_indent(b, indent); buf_puts(b, "}\n");
 }
 
+/* A second break from inside ensure can itself be canceled by a raise
+   rescued there. Keep the pending loop result rooted until the clause
+   finishes. A winning jump bypasses the restore. */
+static void emit_ensure_body(Compiler *c, int body, int eid, Buf *b, int indent) {
+  int save = g_c_loop_depth > 0 && g_loop_break_var && g_ie_res_poly &&
+             an_subtree_has_local_jump(c->nt, body);
+  if (save) {
+    emit_indent(b, indent);
+    buf_printf(b, "sp_RbVal _pending%d = _brkf%d ? %s : sp_box_nil(); SP_GC_ROOT_RBVAL(_pending%d);\n",
+               eid, eid, g_loop_break_var, eid);
+  }
+  emit_stmts(c, body, b, indent);
+  if (save) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_brkf%d) %s = _pending%d;\n", eid, g_loop_break_var, eid);
+  }
+}
+
 /* Emit a BeginNode whose body (and else, when ensure is present) provably
    cannot raise or non-locally unwind (an_begin_elides_setjmp). Skips setjmp,
    sp_exc_stack framing, and dead rescue clauses while preserving exact CRuby
@@ -14937,7 +14955,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
     EnsureCtx self_ctx = g_ensure_stack[g_ensure_depth - 1];
     g_ensure_depth--;
     buf_printf(b, "_ensure%d: {\n", eid);
-    emit_stmts(c, ensure_stmts, b, indent);
+    emit_ensure_body(c, ensure_stmts, eid, b, indent);
     emit_indent(b, indent); buf_puts(b, "}\n");
     emit_redo_region_close(b, &self_ctx, indent);
     if (g_ensure_depth > g_loop_ensure_base) {
@@ -15247,7 +15265,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     emit_indent(b, indent);
     buf_printf(b, "int _rsp%d SP_CLEANUP(sp_rescue_sp_restore) = sp_rescue_sp; if (_excf%d) sp_rescue_push(sp_inflight_cause);\n",
                eid, eid);
-    emit_stmts(c, ensure_stmts, b, indent);
+    emit_ensure_body(c, ensure_stmts, eid, b, indent);
     emit_indent(b, indent);
     buf_puts(b, "}\n");
     emit_indent(b, indent);
@@ -25748,6 +25766,16 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   { int rv = str_mutate_append_bang_arms(c, id, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
   { int rv = str_mutate_reassign_arms(c, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
 
+  if (argc == 2 && sp_streq(name, "[]=") && nt_ref(nt, id, "tf_position") >= 0) {
+    /* The transform walk holds all three operands in locals. */
+    emit_indent(b, indent);
+    buf_puts(b, "sp_hash_transform_store(");
+    emit_boxed(c, recv, b); buf_puts(b, ", ");
+    emit_boxed(c, argv[0], b); buf_puts(b, ", ");
+    emit_boxed(c, argv[1], b); buf_puts(b, ", ");
+    emit_int_expr(c, nt_ref(nt, id, "tf_position"), b); buf_puts(b, ");\n");
+    return 1;
+  }
   /* `h[x] = (x = 5)`, `a[i] = (i = 2; v)`: CRuby reads the receiver and
      the key before the value runs. The statement arms below read the key
      inside the set's argument list, after the value's assignment, so a

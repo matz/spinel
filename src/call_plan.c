@@ -31459,12 +31459,28 @@ int cplan_poly_reflect_array_arm(Compiler *c, int id) {
   return poly_class_reflect_arm(c, id, nm, NULL);
 }
 
+/* A generator may cross definitions or run before the first one.
+   A fixed map walk already has its own receiver-bound generator. */
+static int range_each_defer_history(Compiler *c, int id, const ElabVersion *vs, int n) {
+  if (!n) return 0;
+  for (int i = 0; i < n; i++) {
+    const LrDef *v = vs[i].v;
+    if (v->body || vs[i].hist != vs[0].hist ||
+        (v->kind != LR_DEF && v->kind != LR_UNDEF && !(v->kind == LR_ALIAS && !v->may))) return 0;
+  }
+  const LrDef *first = vs[0].v;
+  return !is_map_alias(nt_str(c->nt, id, "name")) || n > 1 || first->kind == LR_UNDEF || first->may || first->arm1 ||
+         !elab_def_before_call(c, id, first->node);
+}
+
 int cplan_range_each_deferred(Compiler *c, int id) {
   int ci = comp_core_class(c, CORE_RANGE);
   const char *msg = NULL;
-  return ci >= 0 && !nt_int(c->nt, id, "range_each_arm", 0) &&
-         ver_chain_undef(c, ci, 0, "each") == 1 &&
-         (enum_call_blockless_enumerator(c->nt, id) || enum_call_no_each_form(c->nt, id, &msg) == ENE_GEN);
+  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) ||
+      !(enum_call_blockless_enumerator(c->nt, id) || enum_call_no_each_form(c->nt, id, &msg) == ENE_GEN)) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS);
+  return range_each_defer_history(c, id, vs, n);
 }
 
 /* A restored alias can be the only Ruby iterator on Range. Its target
@@ -31527,16 +31543,16 @@ int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, Rang
   int ci = comp_core_class(c, CORE_RANGE);
   if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0)) return -1;
   int undef = ver_chain_undef(c, ci, 0, "each") == 1;
-  if (!undef && deferred) return -1;
   ElabVersion vs[VER_MAX_ARMS];
   int nv = elab_chain_versions(c, ci, 0, "each", vs, VER_MAX_ARMS), n = 0;
+  if (deferred && !range_each_defer_history(c, id, vs, nv)) return -1;
   /* Either losing each or restoring it can depend on a run-time
      condition. The call span alone cannot select the live version. */
   int conditional = 0;
   for (int i = 0; i < nv; i++)
     conditional |= vs[i].v->may || vs[i].v->arm1;
-  if (!undef && !conditional) return -1;
-  /* A generator created while each is missing can be resumed anywhere
+  if (!undef && !conditional && !deferred) return -1;
+  /* A generator created before a reopening can be resumed anywhere
      after its creation. Its creation site is not the walk's call span. */
   if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
     if (!elab_in_method_body(c, id) || cplan_undef_before(c, id, ci, "each")) return -1;
@@ -31561,7 +31577,7 @@ int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, Rang
   }
   /* Version zero still selects the native iterator before any
      definition runs, even if a later definition is unconditional. */
-  if (!n && conditional) {
+  if (!n && (conditional || deferred)) {
     ver_cell_name(vs[0].cell, sel[0]);
     DispArm zero = { sel[0], 0, "each", vs[0].cell + 1, 0 };
     NodeTable *nt = (NodeTable *)c->nt;

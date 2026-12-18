@@ -6277,6 +6277,7 @@ static int to_enum_builtin_method(const char *m) {
 static void synth_to_enum_generators(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (c->nscopes == 0) return;
+  int range = comp_core_class(c, CORE_RANGE), range_def = -1;
   /* Collect the set of target method names across all to_enum/enum_for calls. */
   int nnames = 0, cnames = 8;
   char **names = sp_xmalloc(sizeof(char *) * (size_t)cnames);
@@ -6292,8 +6293,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!cn) continue;
     if (sp_streq(cn, "first") || sp_streq(cn, "take") || sp_streq(cn, "find") ||
         sp_streq(cn, "detect") || sp_streq(cn, "take_while") || sp_streq(cn, "lazy") ||
-        sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn) || is_quantifier(cn) || is_with_object_alias(cn) ||
-        (comp_core_class(c, CORE_RANGE) >= 0 && is_map_alias(cn) && nt_ref(nt, id, "block") < 0))
+        sp_streq(cn, "include?") || sp_streq(cn, "member?") || is_each_gen_reader(cn) || is_quantifier(cn) || is_with_object_alias(cn))
       names[nnames++] = sp_xstrdup("each");
   }
   /* "each" seeded only for those calls serves a class whose objects they
@@ -6321,7 +6321,7 @@ static void synth_to_enum_generators(Compiler *c) {
     }
     names[nnames++] = sp_xstrdup(buf);
   }
-  if (nnames == 0) { free(names); free(szn); return; }
+  if (nnames == 0 && range < 0) { free(names); free(szn); return; }
 
   /* Collect (class, method-name, def_node) triples: a yielding instance method
      whose name is a to_enum target. Snapshot before synthesis grows c->scopes. */
@@ -6332,6 +6332,10 @@ static void synth_to_enum_generators(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     Scope *m = &c->scopes[s];
     if (!m->name || m->is_cmethod) continue;
+    /* A Range collector always calls each without arguments. Its
+       implementation can also be the method restored by an alias. */
+    if (range >= 0 && range_def < 0 && m->class_id == range &&
+        (is_each_name(comp_scope_user_name(m)) || cplan_range_each_source(c, s))) range_def = m->def_node;
     /* a module's own copy of the method has no receiver to iterate (the
        includers' copies get their helpers): a generator on the module --
        activesupport's Enumerable#index_by, `to_enum(:index_by)` on its
@@ -6354,10 +6358,11 @@ static void synth_to_enum_generators(Compiler *c) {
     tc[ntr] = m->class_id; tdef[ntr] = m->def_node; tm[ntr] = sp_xstrdup(m->name); ntr++;
   }
 
-  for (int kk = 0; kk < 3 * ntr; kk++) {
-    int k = kk / 3, sized = kk % 3 == 1, range_map = kk % 3 == 2;
-    int ci = tc[k];
-    const char *m = tm[k];   /* stable strdup: survives nt_new_node reallocs */
+  for (int kk = 0; kk < 2 * ntr + (range_def >= 0); kk++) {
+    int k = kk / 2, sized = kk % 2, range_walk = k == ntr;
+    int ci = range_walk ? range : tc[k];
+    int source_def = range_walk ? range_def : tdef[k];
+    const char *m = range_walk ? "each" : tm[k];
     /* the second helper, `__to_sized_enum#m(..., __sz)`, for a call with a
        size block: Enumerator.new(__sz), whose size calls the block
        (desugar_to_enum hands it on as a lambda). A prefix of its own: under
@@ -6368,12 +6373,9 @@ static void synth_to_enum_generators(Compiler *c) {
       for (int j = 0; j < nsz && !want; j++) want = sp_streq(szn[j], m);
       if (!want) continue;
     }
-    /* The Enumerator from Range#map has the receiver's size. An explicit
-       to_enum(:each) on the same Range has no size callback. */
-    if (range_map && (ci != comp_core_class(c, CORE_RANGE) || !sp_streq(m, "each"))) continue;
-    char hname[160]; snprintf(hname, sizeof hname, range_map ? "__to_range_map#%s" :
+    char hname[160]; snprintf(hname, sizeof hname, range_walk ? "__to_range_walk#%s" :
                               sized ? "__to_sized_enum#%s" : "__to_enum#%s", m);
-    if ((sized || range_map) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
+    if ((sized || range_walk) && call_target(c, -1, ci, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
 
     int fyield = te_yield_step(nt);
     /* inner block: m { |*__ev| __ey.yield(*__ev) } */
@@ -6388,7 +6390,9 @@ static void synth_to_enum_generators(Compiler *c) {
     nt_node_set_str(nt, inner_blk, "enum_tramp", "1");
     /* m takes only required parameters: the helper takes the same (below)
        and hands them to m, as `enum_for(__method__, dir)` hands dir on */
-    int nreq = 0; const int *reqs = te_required_only_params(nt, tdef[k], &nreq);
+    /* map takes no arguments. Any arity error belongs to the call
+       of each inside the generator, not the creation of the helper. */
+    int nreq = 0; const int *reqs = range_walk ? NULL : te_required_only_params(nt, source_def, &nreq);
     int margs = -1;
     if (nreq > 0) {
       char **pn = sp_xmalloc(sizeof(char *) * (size_t)nreq);
@@ -6407,7 +6411,12 @@ static void synth_to_enum_generators(Compiler *c) {
       for (int i = 0; i < nreq && !clash; i++) clash = sp_streq(nt_str(nt, reqs[i], "name"), szp);
       if (clash) strcat(szp, "_");
     }
-    int mcall = te_call(nt, -1, m, margs, inner_blk);   /* implicit self.m -> cap_self */
+    int mcall = te_call(nt, -1, m, margs, inner_blk);
+    if (range_walk) {
+      RangeEachVersions versions;
+      cplan_range_each_versions(c, ci, &versions);
+      mcall = cplan_range_each_call(c, &versions, mcall);
+    }
     /* outer block: Enumerator.new { |__ey| <mcall> } */
     int eyreq = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, eyreq, "name", "__ey");
     int outer_params = nt_new_node(nt, "ParametersNode"); nt_node_set_arr(nt, outer_params, "requireds", &eyreq, 1);
@@ -6416,25 +6425,18 @@ static void synth_to_enum_generators(Compiler *c) {
     nt_node_set_ref(nt, outer_blk, "parameters", outer_bp);
     nt_node_set_ref(nt, outer_blk, "body", te_stmts1(nt, mcall));
     int size_arg = sized ? te_args1(nt, te_lvread(nt, szp)) : -1;
-    if (range_map) {
-      /* As for to_enum with a size block, query the captured receiver
-         on each Enumerator#size, never while building the Enumerator. */
-      int size = te_call(nt, nt_new_node(nt, "SelfNode"), "size", -1, -1);
-      int block = nt_new_node(nt, "BlockNode");
-      nt_node_set_ref(nt, block, "body", te_stmts1(nt, size));
-      size_arg = te_args1(nt, te_call(nt, -1, "lambda", -1, block));
-    }
+    if (range_walk) size_arg = an_range_size_args(nt, nt_new_node(nt, "SelfNode"));
     int enumnew = te_call(nt, te_const(nt, "Enumerator"), "new", size_arg, outer_blk);
     int mbody = te_stmts1(nt, enumnew);
 
-    Scope *ms = comp_scope_new(c, hname, tdef[k]);
+    Scope *ms = comp_scope_new(c, hname, source_def);
     elab_names_add(c, hname);   /* a call of it runs the program's method m */
     { ms->class_id = ci; comp_touch_scope_shape(c, ms->idx); }
     { ms->body = mbody; comp_touch_scope(ms->idx); }
     int ms_idx = c->nscopes - 1;
     /* m's required parameters, the helper's own (not m's block parameter:
        the helper hands m the block that yields to the Enumerator) */
-    reqs = te_required_only_params(nt, tdef[k], &nreq);   /* (the node arrays may have moved) */
+    if (!range_walk) reqs = te_required_only_params(nt, source_def, &nreq);   /* (the node arrays may have moved) */
     for (int i = 0; i < nreq; i++)
       scope_add_param(ms, nt_str(nt, reqs[i], "name"), nt_wname(nt, reqs[i]), -1);
     if (sized) scope_add_param(ms, szp, NULL, -1);
@@ -13981,16 +13983,16 @@ static int demr_rewrite_range_enum0(Compiler *c, NodeTable *nt, int id, DemrRecv
      the blockless map answered the member Array's Enumerator) */
   if (rac == 0 && rrecv >= 0 && demr_recv_ty(c, rty) == TY_RANGE &&
       an_reopen_owner(c, id, CORE_RANGE) < 0) {
-    /* A later undef or restoration matters when the Enumerator runs,
-       even when the native iterator is still live at creation. */
+    /* Iterator changes are observed at consumption, even if the native
+       iterator is still live at creation. */
     if (cplan_range_each_deferred(c, id) || cplan_range_each(c, id) == RANGE_EACH_MISSING) return 0;
     /* The blockless map itself is the Enumerator. Materializing the
        receiver here would run a reopened each before the first read. */
     if (is_map_alias(nt_str(nt, id, "name")) && cplan_range_each(c, id) != RANGE_EACH_NATIVE) {
       int ci = comp_core_class(c, CORE_RANGE);
-      if (call_target(c, id, ci, "__to_range_map#each", CT_METHODS, NULL) < 0 ||
-          !name_is_synth_method(c, "__to_range_map#each")) return 0;
-      nt_node_set_str(nt, id, "name", "__to_range_map#each");
+      if (call_target(c, id, ci, "__to_range_walk#each", CT_METHODS, NULL) < 0 ||
+          !name_is_synth_method(c, "__to_range_walk#each")) return 0;
+      nt_node_set_str(nt, id, "name", "__to_range_walk#each");
       *changed = 1;
       return 1;
     }

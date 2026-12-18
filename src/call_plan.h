@@ -3765,7 +3765,7 @@ int cplan_range_each_source(Compiler *c, int mi);
 int cplan_range_each_deferred(Compiler *c, int id);
 /* Return the missing test and set *native to the native test, each -1
    when absent. *live is the remaining implementation. A direct call can
-   have a native test alone. A deferred missing walk can outlive its
+   have a native test alone. A deferred walk can outlive its
    creation span and checks the iterator again when resumed. */
 int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live);
 

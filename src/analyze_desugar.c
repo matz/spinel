@@ -16002,6 +16002,17 @@ static int ene_int_count(Compiler *c, int id, int depth) {
   if (!op || ac != 1 || (!sp_streq(op, "+") && !sp_streq(op, "-") && !sp_streq(op, "*"))) return 0;
   return ene_int_count(c, nt_ref(nt, id, "receiver"), depth + 1) && ene_int_count(c, av[0], depth + 1);
 }
+/* Range#map asks the saved receiver for its size on every size
+   query. Neither creating nor consuming the generator calls size. */
+int an_range_size_args(NodeTable *nt, int recv) {
+  int size = ast_call(nt, recv, "size", -1);
+  int block = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, block, "body", ast_stmts(nt, &size, 1));
+  int callback = ast_call(nt, -1, "lambda", -1);
+  nt_node_set_ref(nt, callback, "block", block);
+  return ast_args(nt, &callback, 1);
+}
+
 /* An Enumerator saves its arguments at creation and starts its walk
    with the live iterator when the generator runs. */
 static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int ac,
@@ -16011,9 +16022,10 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
      A slice or group is a single value even when it is an Array. */
   int n = enum_pair_source_call(nt, id) ? 2 : 1;
   const char *method = nt_str(nt, id, "name");
-  /* map forwards the yield itself, including zero and multiple
-     arguments. A slice or group must remain one argument. */
-  int raw = is_map_alias(method);
+  /* A blockless, full traversal forwards its input, not a computed
+     key or partition. Preserve the method's packing of each yield. */
+  int members = !ac && poly_blockless_walk_enum_name(method);
+  int raw = (members || is_map_alias(method)) && enum_pair_spread_iter_name(method);
   int memo = n == 2 && is_with_object_alias(method);
   int items[2], values[2];
   for (int i = 0; i < n; i++) {
@@ -16039,12 +16051,12 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
   nt_node_set_ref(nt, block, "parameters", bp);
   nt_node_set_ref(nt, block, "body", ast_stmts(nt, &push, 1));
   int source = nt_clone_subtree(nt, recv);
-  if (live == RANGE_EACH_RUBY && n == 2)
-    source = ast_call_args(nt, source, "__to_enum#each", NULL, 0);
+  if (live == RANGE_EACH_RUBY)
+    source = ast_call_args(nt, source, "__to_range_walk#each", NULL, 0);
   /* Use the streaming pair walk for both forms. each_with_object
      forwards the saved memo in place of the running index. */
   int walk = n == 2 ? ast_call_args(nt, source, "each_with_index", NULL, 0)
-                    : ast_call_args(nt, source, method, args, ac);
+                    : ast_call_args(nt, source, members ? "map" : method, args, ac);
   nt_node_set_int(nt, walk, "range_each_arm", live);
   int original = nt_ref(nt, id, "block");
   if (original >= 0) {
@@ -16104,8 +16116,9 @@ int desugar_enum_no_each_call(Compiler *c) {
         infer_type(c, recv) == TY_RANGE && an_range_uses_each(c, id, nm) &&
         an_reopen_owner(c, id, CORE_RANGE) < 0 && !cplan_has_method_missing(c, id, range_cls, 0)) {
       resume = cplan_range_each_guards(c, id, 1, &native, &live);
-      if (resume >= 0) ci = range_cls;
+      if (resume >= 0 || native >= 0) ci = range_cls;
     }
+    int deferred = resume >= 0 || native >= 0;
     int range = ci >= 0 && ci == comp_core_class(c, CORE_RANGE);
     int probe = !range && range_cls >= 0 && !lazy_enum &&
                 infer_type(c, recv) == TY_RANGE && (direct || an_range_uses_each(c, id, nm)) &&
@@ -16182,8 +16195,8 @@ int desugar_enum_no_each_call(Compiler *c) {
     for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
       int a = cargs[i];
-      if (!check_count && !an_operand_must_run(c, a) && (resume < 0 || nt_kind(nt, a) == NK_IntegerNode)) continue;
-      if (!check_count && !in_recv && !dyn_count && resume < 0) { abody[na++] = a; continue; }
+      if (!check_count && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
+      if (!check_count && !in_recv && !dyn_count && !deferred) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -16248,13 +16261,13 @@ int desugar_enum_no_each_call(Compiler *c) {
       /* (blockless: the Enumerator, whose walk runs the each) */
       char yn[160];
       snprintf(yn, sizeof yn, "__ene_y_%s", comp_node_tag(c, id));
-      if (resume >= 0) {
+      if (deferred) {
         int walk = ene_range_resume(c, id, r, cargs, ac, yn, live);
         if (native >= 0) {
           int builtin = ene_range_resume(c, id, r, cargs, ac, yn, RANGE_EACH_NATIVE);
           walk = disp_choose(nt, native, builtin, walk);
         }
-        each = disp_choose(nt, resume, each, walk);
+        each = resume >= 0 ? disp_choose(nt, resume, each, walk) : walk;
       }
       int yp = nt_new_node(nt, "RequiredParameterNode");
       nt_node_set_str(nt, yp, "name", yn);
@@ -16267,7 +16280,9 @@ int desugar_enum_no_each_call(Compiler *c) {
       nt_node_set_ref(nt, eblk, "body", ast_stmts(nt, &each, 1));
       int ek = nt_new_node(nt, "ConstantReadNode");
       nt_node_set_str(nt, ek, "name", "Enumerator");
-      each = ast_call(nt, ek, "new", -1);
+      int size_arg = -1;
+      if (range && is_map_alias(nm)) size_arg = an_range_size_args(nt, ast_lvar_read(nt, tn));
+      each = ast_call(nt, ek, "new", size_arg);
       nt_node_set_ref(nt, each, "block", eblk);
       /* (#inspect shows the call it stands for: `#<Enumerator: #<B>:map>`, `each_slice(2)`, but a
          generator's own for chunk_while and its kin, as CRuby's) */

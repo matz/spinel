@@ -24256,14 +24256,15 @@ int block_of_body(Compiler *c, int body) {
 
 /* How many statements open block body `body` by rebinding a parameter the
    body assigns: desugar_reassigned_block_params turns `|x|` into `|P_<slot of x>|`
-   and prepends `x = P_<slot of x>`, marked `bp_rebind`. They set up the iteration,
+   and prepends `x = P_<slot of x>`, marked `bp_rebind`. A destructured
+   parameter starts with a synthetic `destr_splice` assignment. Both set up the iteration,
    like the parameter binding itself, so a `redo` re-runs the body after
    them: before them, it put the parameter back to the yielded value and lost
    the body's write. */
 int block_param_rebind_len(const NodeTable *nt, int body) {
   int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   int k = 0;
-  while (k < n && nt_int(nt, st[k], "bp_rebind", 0)) k++;
+  while (k < n && (nt_int(nt, st[k], "bp_rebind", 0) || nt_int(nt, st[k], "destr_splice", 0))) k++;
   return k;
 }
 

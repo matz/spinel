@@ -44,3 +44,16 @@ second = {"k" => 3}
 args[0] = second
 f.call(*args)
 p second
+
+# The container and the Hash stored later may have different layouts.
+nested = {"k" => 1}
+rows2 = [[0]]
+rows2[0][0] = nested
+rows2[0][0].merge!({"k" => 2}) { |_, old, value| [old, value] }
+p nested
+
+member = {"k" => 3}
+holders = {slot: 0}
+holders[:slot] = member
+holders[:slot].merge!({"k" => 4}) { |_, old, value| [old, value] }
+p member

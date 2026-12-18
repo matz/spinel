@@ -4907,6 +4907,18 @@ static int vk_alias_sources(Compiler *c, int sid, const char *name, int *out, in
   }
   return n;
 }
+/* Use the same root and subscript depth to index stores and to follow
+   reads back to their sources. */
+static int vk_store_root(const NodeTable *nt, int r, int *depth) {
+  *depth = 0;
+  if (r >= 0) r = nt_paren_single(nt, r);
+  while (r >= 0 && *depth < 3 && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
+         nt_name_is(nt, r, SYM_AREF)) {
+    r = nt_paren_single(nt, nt_ref(nt, r, "receiver"));
+    (*depth)++;
+  }
+  return r;
+}
 static void vk_stores_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (vk_stores.nt == nt && vk_stores.count == nt->count && vk_stores.edits == nt->edits) return;
@@ -4925,14 +4937,8 @@ static void vk_stores_build(Compiler *c) {
     else if (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
       r = nt_ref(nt, id, "receiver");
     else continue;
-    int d = 0;
-    r = r >= 0 ? nt_paren_single(c->nt, r) : -1;
-    while (r >= 0 && d < 3 && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
-           nt_name_is(nt, r, SYM_AREF)) {
-      r = nt_paren_single(c->nt, nt_ref(nt, r, "receiver"));
-      d++;
-    }
-    int key = 0; const char *name = NULL;
+    int d, key = 0; const char *name = NULL;
+    r = vk_store_root(nt, r, &d);
     int vkind = r >= 0 ? vk_var_of(c, r, &key, &name) : 0;
     if (!vkind) continue;
     vk_store_add(vk_name_hash(name), vkind, key, d, id, name);
@@ -14334,19 +14340,20 @@ static int widen_hash_elems_of_lits(Compiler *c, const ContainerLiterals *lits, 
   }
   return ch;
 }
-/* A read can return a Hash added after the Array was created. Follow
+/* A read can return a Hash stored after its container was created. Follow
    the same indexed writes (including aliases) as the value-kind walk. */
 static int widen_hash_elems_of_stores(Compiler *c, int recv, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   int key = 0, ch = 0;
   const char *name = NULL;
-  int kind = vk_var_of(c, nt_paren_single(nt, recv), &key, &name);
+  int level, root = vk_store_root(nt, recv, &level);
+  int kind = root >= 0 ? vk_var_of(c, root, &key, &name) : 0;
   if (!kind || depth > 6) return 0;
   vk_stores_build(c);
   unsigned h = vk_name_hash(name);
   for (int i = vk_index_first(vk_stores.v, vk_stores.n, h); i < vk_stores.n && vk_stores.v[i].h == h; i++) {
     const VkStore *s = &vk_stores.v[i];
-    if (s->depth || !vk_store_matches(c, s, kind, key, name)) continue;
+    if (s->depth != level || !vk_store_matches(c, s, kind, key, name)) continue;
     int call = s->node, from, to, elems, argc;
     if (nt_kind(nt, call) != NK_CallNode || array_mutation_stores(c, call, 0, &from, &to, &elems) < 0) continue;
     const int *args = nt_call_args(nt, call, &argc);
@@ -14540,8 +14547,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
         if (rr >= 0) container_literals(c, rr, &lits, 0);
         else container_reopen_self_literals(c, comp_scope_of(c, v), &lits, 0);
         int ch = widen_hash_elems_of_lits(c, &lits, rk, hk, hv, depth);
-        if (rr >= 0 && (ty_is_array(rt) || rt == TY_POLY))
-          ch |= widen_hash_elems_of_stores(c, rr, hk, hv, depth);
+        if (rr >= 0) ch |= widen_hash_elems_of_stores(c, rr, hk, hv, depth);
         free_container_literals(&lits);
         if (dflt >= 0) ch |= widen_boxed_store_hash_sources(c, dflt, hk, hv, depth + 1);
         return ch;

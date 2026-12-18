@@ -1921,6 +1921,18 @@ static FxSubTail *fx_bsub_tail(sp_RbVal v) {
   return s ? &s->t : NULL;
 }
 
+/* The runtime hands a hook an instance of a class under Array, Hash or String
+   boxed under its class (sp_poly_bsub_obj); the value of the program is the
+   box of its handle. Any other value comes back as it was. */
+static sp_RbVal fx_bsub_unview(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p) return v;
+  const sp_gc_hdr *h = (const sp_gc_hdr *)v.v.p - 1;
+  if (h->scan == fx_arysub_scan) v.cls_id = SP_BUILTIN_POLY_ARRAY;
+  else if (h->scan == fx_hashsub_scan) v.cls_id = SP_BUILTIN_POLY_POLY_HASH;
+  else if (h->scan == fx_strsub_scan) v.cls_id = SP_BUILTIN_STRBUF;
+  return v;
+}
+
 /* The class of an instance, for the runtime; -1 for a plain value. */
 static int fx_hook_bsub_cls(sp_RbVal v) {
   const FxSubTail *t = fx_bsub_tail(v);

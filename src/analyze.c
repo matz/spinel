@@ -7138,6 +7138,13 @@ static int tf_collect_jump(const NodeTable *nt, int jump, void *ud) {
   j->n++;
   return 0;
 }
+/* Record the exit only after its value has run. A normal completion
+   through rescue can supersede an earlier break just as next can. */
+static int tf_exit_value(NodeTable *nt, const char *value, const char *leave, int val, int br) {
+  int set[] = { te_lvwrite(nt, value, val), te_lvwrite(nt, leave, nt_new_node(nt, br ? "TrueNode" : "FalseNode")),
+                te_lvread(nt, value) };
+  return ast_paren(nt, ast_stmts(nt, set, 3));
+}
 /* A step takes the value *after* the block has returned, including
    any ensure clauses. Give next a local exit with that value. If the
    block also has break, forward that exit to the enclosing walk. */
@@ -7151,30 +7158,25 @@ static int tf_block_value(NodeTable *nt, int blk, const char *tag) {
   jumps.ids = sp_xmalloc(sizeof(int) * (size_t)jumps.n);
   jumps.cap = jumps.n; jumps.n = 0;
   vp_each_jump(nt, blk, VJ_NEXT | VJ_BREAK, tf_collect_jump, &jumps);
-  for (int i = 0; i < jumps.n; i++) {
-    int n = 0; const int *av = nt_call_args(nt, jumps.ids[i], &n);
-    if (nt_argv_has(nt, av, n, NT_ARG_SPLAT)) { free(jumps.ids); return -1; }
-  }
   char leave[96], value[96];
   snprintf(leave, sizeof leave, "__tf_leave_%s", tag);
   snprintf(value, sizeof value, "__tf_value_%s", tag);
   for (int i = 0; i < jumps.n; i++) {
     int jump = jumps.ids[i];
-    if (forward) {
-      /* Record the exit after its operand runs. An ensure may replace
-         either kind of exit with the other one. */
-      int br = nt_kind(nt, jump) == NK_BreakNode;
-      int n = 0; const int *av = nt_call_args(nt, jump, &n);
-      int val = !n ? nt_new_node(nt, "NilNode") : n == 1 ? av[0] : ast_array(nt, av, n);
-      int set[] = { te_lvwrite(nt, value, val), te_lvwrite(nt, leave, nt_new_node(nt, br ? "TrueNode" : "FalseNode")),
-                    te_lvread(nt, value) };
-      nt_node_set_ref(nt, jump, "arguments", te_args1(nt, ast_paren(nt, ast_stmts(nt, set, 3))));
+    int n = 0; const int *av = nt_call_args(nt, jump, &n);
+    int splat = nt_argv_has(nt, av, n, NT_ARG_SPLAT);
+    if (forward || splat) {
+      int val = !n ? nt_new_node(nt, "NilNode") : n == 1 && !splat ? av[0] : ast_array(nt, av, n);
+      if (forward) val = tf_exit_value(nt, value, leave, val, nt_kind(nt, jump) == NK_BreakNode);
+      nt_node_set_ref(nt, jump, "arguments", te_args1(nt, val));
     }
     nt_node_set_type(nt, jump, "BreakNode");
   }
   free(jumps.ids);
   int done = nt_new_node(nt, "BreakNode"), loop = nt_new_node(nt, "WhileNode");
-  nt_node_set_ref(nt, done, "arguments", te_args1(nt, ast_paren(nt, body)));
+  int normal = ast_paren(nt, body);
+  if (forward) normal = tf_exit_value(nt, value, leave, normal, 0);
+  nt_node_set_ref(nt, done, "arguments", te_args1(nt, normal));
   nt_node_set_ref(nt, loop, "predicate", nt_new_node(nt, "TrueNode"));
   nt_node_set_ref(nt, loop, "statements", te_stmts1(nt, done));
   if (!forward) return loop;
@@ -7236,7 +7238,7 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
    break left it. A `next v` the block owns supplies v through
    tf_block_value. Answers 0, changing nothing, for a values block with no
    break, a block with a redo, one whose parameters are not one plain name (`|v|`;
-   not `|(a, b)|`, `_1` or `it`), a mapping argument, a `next` with a splat,
+   not `|(a, b)|`, `_1` or `it`), a mapping argument,
    and transform_keys! asked late (below): those keep the splice. */
 static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -7262,7 +7264,6 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   snprintf(w.v, sizeof w.v, "__tfv_%s", tag); snprintf(w.r, sizeof w.r, "__tfr_%s", tag);
   snprintf(w.i, sizeof w.i, "__tfi_%s", tag);
   int bval = tf_block_value(nt, blk, tag);
-  if (bval < 0) return 0;
   int kp = nt_new_node(nt, "RequiredParameterNode");
   nt_node_set_str(nt, kp, "name", w.keys ? w.i : w.k);
   int ps[2] = { w.keys ? param : kp, w.keys ? kp : param };

@@ -996,10 +996,35 @@ int an_blockless_chunk_raises(Compiler *c, int id) {
   if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_ENUMERATOR) return 1;
   return rt == TY_POLY && !an_user_recv_defines_method(c, nm);
 }
-/* Is call id an `each { }` that, on a boxed receiver, takes the arm for a
-   collector's Enumerator? An Enumerable method's walk of its own receiver
-   (`self`, or the `__self` of a yielding method inlined at its call) is
-   not: it yields the items, whatever made them. */
+/* The name a walk over a value that is no collection reports. Inside one of
+   builtins/enumerable.rb's definitions (`v.minmax` is `__enum_minmax(v)`),
+   the walk of its own receiver is that method's: CRuby says
+   "undefined method 'minmax' for an instance of Integer", where the walk
+   named `each`. A call written as a block `index` runs find_index's copy
+   and raises with `index`. Anything else keeps its own name. */
+const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
+  Scope *s = id >= 0 ? comp_scope_of(c, id) : NULL;
+  if (!s || !s->name || strncmp(s->name, "__enum_", 7) != 0) return name;
+  if (recv >= 0) {
+    NodeKind rk = nt_kind(c->nt, recv);
+    const char *rn = rk == NK_LocalVariableReadNode ? nt_str(c->nt, recv, "name") : NULL;
+    if (rk != NK_SelfNode && !(rn && sp_streq(rn, "__self"))) return name;
+  }
+  /* a block index runs find_index's copy, and its walk raises with index */
+  const char *wa = s->def_node >= 0 ? nt_str(c->nt, s->def_node, "enum_walk_as") : NULL;
+  if (wa) return wa;
+  static char buf[4][96];
+  static int k;
+  char *o = buf[k++ & 3];
+  snprintf(o, 96, "%s", s->name + 7);
+  /* a clone's name carries `__<n>` (`__enum_any?__12`) */
+  char *cut = strstr(o + 1, "__");
+  if (cut) *cut = 0;
+  return o[0] ? o : name;
+}
+/* A collector reads the result of its each block. Enumerable's internal
+   walks normally only consume elements, but each_with_object passes the
+   user's block result back to each and returns the memo separately. */
 int an_each_collector_arm(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_EACH)) return 0;
@@ -1008,8 +1033,9 @@ int an_each_collector_arm(Compiler *c, int id) {
   /* (an Enumerator's each reads through its enum_each_wrap hop) */
   if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") && nt_ref(nt, recv, "receiver") >= 0)
     recv = nt_ref(nt, recv, "receiver");
-  if (nt_kind(nt, recv) == NK_SelfNode) return 0;
-  if (nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF)) return 0;
+  if ((nt_kind(nt, recv) == NK_SelfNode ||
+       (nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF))) &&
+      !is_with_object_alias(enum_walk_name(c, id, recv, NULL))) return 0;
   return an_program_makes_collector_enum(c) || an_program_reads_yielder_yield(c);
 }
 

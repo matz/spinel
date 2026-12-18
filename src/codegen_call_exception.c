@@ -967,6 +967,8 @@ int emit_source_site(Compiler *c, int id, const char *label, Buf *b) {
   /* a required file is named by its full path, as CRuby's loaded feature */
   char full[PATH_MAX];
   if (fi > 0 && path[0] != '/' && realpath(path, full)) path = full;
+  char mapped[SP_OUT_PATH_MAX];
+  path = codegen_out_path(path, mapped, sizeof mapped);
   char lab[512];
   if (label) snprintf(lab, sizeof lab, "%s", label);
   else raise_site_label(c, id, lab, sizeof lab);

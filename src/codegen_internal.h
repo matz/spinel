@@ -1942,6 +1942,7 @@ void ucall_refused(int id);
 int inline_splice_depth(void);
 /* the call whose body emit_inline_call_x splices innermost, or -1 */
 int inline_splice_call(void);
+int inline_splice_call_past_dtb(Compiler *c);   /* the innermost spliced call that is no `__dtb ` helper's */
 void inline_splice_depth_reset(int d);
 /* One refusal: where and what. Recorded in order for --emit-types. */
 typedef struct { const char *file; int line; const char *msg; } SpDiag;

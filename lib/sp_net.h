@@ -131,6 +131,24 @@ int sp_net_service_port(const char *service, int socktype);
  * (SO_REUSEADDR, SO_KEEPALIVE, TCP_NODELAY, SO_RCVBUF, ...). */
 int sp_net_setsockopt_int(int fd, int level, int optname, int value);
 int sp_net_ip_address_list(char *rows, int width, int cap);
+/* One entry getifaddrs(3) reports, for Socket.getifaddrs: the interface's
+   name, index and flags, and its four addresses (the address, the netmask,
+   the broadcast and the destination address), each with its family (0 for
+   none) and text: the IP for AF_INET and AF_INET6, else the text CRuby's
+   Addrinfo#inspect_sockaddr writes ("PACKET[...]", "LINK[...]") with the
+   sockaddr's bytes. */
+typedef struct {
+  int family, rawlen;
+  char text[200];
+  unsigned char raw[128];
+} sp_net_ifaddr_addr;
+typedef struct {
+  char name[64];
+  unsigned ifindex, flags;
+  char flag_text[256];   /* " UP,LOOPBACK,0x10000": the flags as Socket::Ifaddr#inspect shows them */
+  sp_net_ifaddr_addr a[4];
+} sp_net_ifaddr;
+int sp_net_ifaddrs(sp_net_ifaddr **out);
 int sp_net_nameinfo(const void *sa, int salen, char *host, int hcap, char *serv, int scap, int flags);
 int sp_net_first_sockaddr(const char *host, const char *serv, int family, int socktype,
                           void *out, int cap, int *gai);

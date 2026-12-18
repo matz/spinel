@@ -4964,7 +4964,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      outermost dispatch, and stop at DSEND_REENTRY_MAX: calls through
      several sites that each lead back would otherwise multiply them at
      every level. */
-  int via = inline_splice_call(), copies = 0, *outer_copies = NULL;
+  int via = inline_splice_call_past_dtb(c), copies = 0, *outer_copies = NULL;
   for (const DsendFrame *f = g_arm.dsend; f; f = f->up) {
     if (f->id != id) continue;
     if (f->via == via) return 0;
@@ -9812,6 +9812,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 /* (a reader that leaves any block unused, `x.first(&b)` with a block given or
                    `x.take(2) { }`: its arm is the blockless call, as bi_default_probe emits it) */
                 builtin_ignores_block_at(c, id, name) ||
+                /* (json's #to_json of a core value, json_to_json_drops_block) */
+                (sp_streq(name, "to_json") && sp_feature_required("json") && json_to_json_drops_block(c, id)) ||
                 /* (and the searches given the value to find, which CRuby
                    reads in place of the block: `x.count(3) { }`) */
                 (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||
@@ -9917,6 +9919,12 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      whatever the analysis recorded for an answer nothing reads */
   if (bt == TY_UNKNOWN && tr < 0 && argc == 1 && call_is_setter_assign(nt, id)) bt = atmp_ty[0];
   if (bt == TY_UNKNOWN) return 0;
+  /* a String the program reopens with the name under a run-time condition: the re-entered call is the
+     reopen's entry, which answers boxed whichever version runs, not the builtin row's type */
+  if (ret == TY_POLY && bt != TY_POLY) {
+    int smi = comp_builtin_kind_reopen_mi(c, id, TY_STRING, name);
+    if (smi >= 0 && c->scopes[smi].ret == TY_POLY) bt = TY_POLY;
+  }
   /* (an arm run for its effect, a setter's whose value is
      its argument's temp (tr < 0), answers into no slot of the call's type:
      a setter read as the handle keeps its synthesized writers'
@@ -19291,6 +19299,16 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     emit_boxed(c, recv, b);
     buf_printf(b, ", \"%s\", %d); _t%d->meth = SPL(\"%s\"); _t%d; })",
                name, is_select_reject(name), te, name, te);
+    return 1;
+  }
+  /* (sort_by, max_by and the other walks: the items under the call's name; a value that is no collection is the
+     call's NoMethodError, sp_poly_enum_chk) */
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      repr_of(c, recv).kind == RK_BOXED && repr_as_ty(c, id) == TY_ENUMERATOR &&
+      poly_blockless_walk_enum_name(name)) {
+    buf_puts(b, "sp_enum_named(sp_poly_each_enum(");
+    emit_boxed(c, recv, b);
+    buf_printf(b, ", \"%s\"), SPL(\"%s\"))", name, name);
     return 1;
   }
   if (recv >= 0 && argc <= sp_streq(name, "find") && nt_ref(nt, id, "block") < 0 &&

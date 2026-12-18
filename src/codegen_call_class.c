@@ -1264,6 +1264,19 @@ static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt
   free(fallback.p);
 }
 
+/* A folded constant needs no lookup, but the call still evaluates its
+   receiver and optional inheritance flag, in that order. The dynamic
+   guard evaluates the receiver itself. The name here is a literal. */
+static int emit_const_get_effects(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  int run = !order_operand_inert(c, id, recv, 0);
+  int flag = argc == 2 && !order_operand_inert(c, id, argv[1], 0);
+  if (!run && !flag) return 0;
+  buf_puts(b, "(");
+  if (run) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
+  if (flag) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
+  return 1;
+}
+
 /* A receiver can see the value, inherit the library class through
    Object, or see neither. Keep the receiver for a qualified NameError. */
 static void emit_const_get_guard(Compiler *c, int recv, const char *name, const char *key, LocalVar *library_slot, Buf *b) {
@@ -2151,6 +2164,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int library = cgv && const_get_library_choice(c, cg_rk, cg_qm, cg_inherit);
         int cg_guard = library || const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit);
         if (cg_guard) emit_const_get_guard(c, recv, cg_qm, cg_key, library ? cgv : NULL, b);
+        else cg_guard = emit_const_get_effects(c, id, recv, argc, argv, b);
         if (library) {
           Buf ref = {0};
           buf_printf(&ref, "cst_%s", cg_key);
@@ -2188,8 +2202,10 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          above knows only VALUE constants, so `Object.const_get(:Foo)` on a
          class the program defines fell through to the NameError below (#3969). */
       if (cg_cls >= 0) {
+        int effects = emit_const_get_effects(c, id, recv, argc, argv, b);
         if (repr_as_ty(c, id) == TY_CLASS) buf_printf(b, "((sp_Class){%d})", cg_cls);
         else buf_printf(b, "sp_box_class((sp_Class){%d})", cg_cls);
+        if (effects) buf_puts(b, ")");
         if (cg_mg) buf_puts(b, ")");
         return 1;
       }
@@ -2202,6 +2218,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int guard = cg_rk == CG_NONE && !strstr(cg_qm, "::") && is_loaded_stdlib_class(cg_builtin) &&
                     (repr_as_ty(c, recv) == TY_CLASS || repr_as_ty(c, recv) == TY_POLY);
         if (guard) emit_const_get_guard(c, recv, cg_qm, NULL, NULL, b);
+        else guard = emit_const_get_effects(c, id, recv, argc, argv, b);
         Buf vb = {0};
         emit_builtin_class_value(c, cg_builtin, &vb);
         emit_boxed_text(c, TY_CLASS, vb.p, b);

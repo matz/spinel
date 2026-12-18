@@ -6547,17 +6547,31 @@ static void emit_blk_value_as(Compiler *c, int blk, TyKind vt, int want_h, Buf *
   buf_puts(b, "; })");
 }
 
-/* A merge's block value stored into the result hash `_t<tr>` at key `_t<tk>`, and the `else {` that follows
-   (the caller copies the entry there): an oint-valued Hash takes the block's oint, a Hash that holds the
-   handle the String the block answers, any other the value as it is. */
+/* Guard the source for one walk and the destination for one yield. */
+static void emit_merge_guard(int to, int boxed, Buf *b) {
+  buf_printf(b, " int SP_CLEANUP(sp_hash_iter_leave) _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d%s, NULL);",
+             ++g_tmp, to, boxed ? ".v.p" : "");
+}
+
+/* A conflict can replace or delete an entry. A deleted key stays
+   absent, even on self-update. Only look it up again if the size changed
+   since a block cannot insert keys into either table. */
 static void emit_merge_blk_store(Compiler *c, int blk, TyKind rt, const char *hn, int mvn, int tr, int tk, Buf *b) {
   int hold = !mvn && typed_elem_is_handle(rt);
-  buf_puts(b, " ");
+  int len = ++g_tmp, val = ++g_tmp;
+  emit_merge_guard(tr, 0, b);
+  TyKind vt = ty_hash_val(rt);
+  buf_printf(b, " sp_int _t%d = _t%d->len; %s _t%d = ", len, tr,
+             mvn ? "sp_oint" : hold ? "sp_String *" : c_type_name(vt), val);
+  if (mvn) emit_blk_value_as_o(c, blk, vt, b);
+  else emit_blk_value_as(c, blk, vt, hold, b);
+  buf_puts(b, ";");
+  if (vt == TY_POLY) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", val);
+  if (hold) buf_printf(b, " SP_GC_ROOT(_t%d);", val);
+  buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));
+  buf_printf(b, " if (_t%d->len == _t%d || sp_%sHash_has_key(_t%d, _t%d)) ", tr, len, hn, tr, tk);
   emit_elem_entry(b, 1, rt, hn, mvn ? "oset" : "set", "");
-  buf_printf(b, "(_t%d, _t%d, ", tr, tk);
-  if (mvn) emit_blk_value_as_o(c, blk, ty_hash_val(rt), b);
-  else emit_blk_value_as(c, blk, ty_hash_val(rt), hold, b);
-  buf_puts(b, "); }\nelse { ");
+  buf_printf(b, "(_t%d, _t%d, _t%d); }\nelse { ", tr, tk, val);
 }
 /* A nilable numeric result stays in the same slot through an ordinary
    tail, a next or an empty body. */
@@ -6627,49 +6641,42 @@ static void emit_merge_rest_param_typed(Compiler *c, int mblk, TyKind kt, const 
   free(bk.p); free(bo.p); free(bn.p);
 }
 
-/* Each source is iterated only while its entries are merged. A new
-   key raises, but the block may replace values or delete entries. */
-static void emit_merge_source_guard(int to, int boxed, Buf *b) {
-  buf_printf(b, " int SP_CLEANUP(sp_hash_iter_leave) _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d%s, NULL);",
-             ++g_tmp, to, boxed ? ".v.p" : "");
-}
-
 /* A literal block receives boxed key, old and new values on a collision. */
 static void emit_boxed_merge_pairs(Compiler *c, int mblk, int tr, int tb, Buf *b) {
   const NodeTable *nt = c->nt;
   int mbody = nt_ref(nt, mblk, "body");
   int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
-  const char *mp[3];
-  for (int i = 0; i < 3; i++) {
-    const char *pn = block_param_name(c, mblk, i);
-    mp[i] = pn ? rename_local(pn) : NULL;
-  }
-  emit_merge_source_guard(tb, 1, b);
-  int tp = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
+  emit_merge_guard(tb, 1, b);
+  int tp = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp, old = ++g_tmp, tv = ++g_tmp;
   buf_printf(b, " sp_hash_cursor _cur%d = {0}; SP_GC_ROOT(_cur%d.hashes);", ti, ti);
   buf_printf(b, " sp_PolyArray *_t%d = sp_hash_snapshot_begin(_t%d, &_cur%d); SP_GC_ROOT(_t%d);", tp, tb, ti, tp);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {"
-                " sp_RbVal _tk%d = _t%d->data[_t%d], _tv%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_tv%d);"
-                " if (!sp_hash_snapshot_value(_t%d, &_cur%d, _tk%d, &_tv%d)) continue;",
-             ti, ti, tp, ti, tk, tp, ti, tk, tk, tb, ti, tk, tk);
-  buf_printf(b, " if (sp_PolyPolyHash_has_key(_t%d, _tk%d)) {", tr, tk);
+                " sp_RbVal _t%d = _t%d->data[_t%d], _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);"
+                " if (!sp_hash_snapshot_value(_t%d, &_cur%d, _t%d, &_t%d)) continue;",
+             ti, ti, tp, ti, tk, tp, ti, tv, tv, tb, ti, tk, tv);
+  int match = ++g_tmp;
+  buf_printf(b, " sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); sp_hash_match _t%d;"
+                " if (sp_hash_merge_entry(_t%d, _t%d, _t%d, &_t%d, &_t%d)) { SP_GC_ROOT_RBVAL(_t%d.key);",
+             old, old, match, tr, tk, tv, match, old, match);
   ArmBinding binding = boxed_merge_binding(c, mblk);
   int view = view_push_binding(c, mblk, &binding, mbb, mbn);
-  if (mp[0]) buf_printf(b, " sp_RbVal lv_%s = _tk%d;", mp[0], tk);
-  if (mp[1]) buf_printf(b, " sp_RbVal lv_%s = sp_PolyPolyHash_get(_t%d, _tk%d);", mp[1], tr, tk);
-  if (mp[2]) buf_printf(b, " sp_RbVal lv_%s = _tv%d;", mp[2], tk);
-  { char ks[32], os[64], ns[32];
-    snprintf(ks, sizeof ks, "_tk%d", tk);
-    snprintf(os, sizeof os, "sp_PolyPolyHash_get(_t%d, _tk%d)", tr, tk);
-    snprintf(ns, sizeof ns, "_tv%d", tk);
-    emit_merge_rest_param(c, mblk, ks, os, ns, b); }
+  char names[3][32];
+  snprintf(names[0], sizeof names[0], "_t%d.key", match);
+  snprintf(names[1], sizeof names[1], "_t%d", old);
+  snprintf(names[2], sizeof names[2], "_t%d", tv);
+  for (int i = 0; i < 3; i++) {
+    const char *pn = block_param_name(c, mblk, i);
+    if (!pn) continue;
+    const char *local = rename_local(pn);
+    buf_printf(b, " sp_RbVal lv_%s = %s; SP_GC_ROOT_RBVAL(lv_%s);", local, names[i], local);
+  }
+  emit_merge_rest_param(c, mblk, names[0], names[1], names[2], b);
   emit_block_fresh_locals(c, mblk, b, 0);
-  buf_printf(b, " sp_PolyPolyHash_set(_t%d, _tk%d, ", tr, tk);
+  emit_merge_guard(tr, 0, b);
+  int result = ++g_tmp;
+  buf_printf(b, " sp_RbVal _t%d = ", result);
   emit_blk_value_as(c, mblk, TY_POLY, 0, b);
-  buf_puts(b, "); }");
-  /* newline before `else`: the arm above ends with `}`, and the two would
-     otherwise concatenate into the `} else` form the C style forbids */
-  buf_printf(b, "\nelse sp_PolyPolyHash_set(_t%d, _tk%d, _tv%d); }", tr, tk, tk);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_hash_merge_commit(_t%d, _t%d, _t%d); } }", result, tr, match, result);
   if (view >= 0) view_pop(c, view);
 }
 
@@ -6922,7 +6929,7 @@ static void emit_typed_merge_loop(TyKind at, int blk, int to, int ti, int tk, Bu
       buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_bytes_type_name(kt), tk, to, ti);
     return;
   }
-  emit_merge_source_guard(to, 0, b);
+  emit_merge_guard(to, 0, b);
   int ks = ++g_tmp;
   const char *arr = ty_is_string(kt) ? "sp_StrArray" : "sp_IntArray";
   buf_printf(b, " %s *_t%d = sp_%sHash_keys(_t%d); SP_GC_ROOT(_t%d);", arr, ks, ty_hash_cname(at), to, ks);

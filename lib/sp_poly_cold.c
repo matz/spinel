@@ -6815,7 +6815,8 @@ void sp_poly_bang_recv_check(sp_RbVal recv, const char *meth) { recv = sp_arr_re
 sp_Enumerator *sp_enum_bang_new(sp_RbVal recv, const char *meth) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_STR(meth);
   int hash = recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id);
-  int tk = strcmp(meth, "transform_keys") == 0, tv = strcmp(meth, "transform_values") == 0;
+  int tk = strcmp(meth, "transform_keys") == 0 || strcmp(meth, "transform_keys!") == 0;
+  int tv = strcmp(meth, "transform_values") == 0 || strcmp(meth, "transform_values!") == 0;
   sp_poly_bang_recv_check(recv, meth);
   sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
   sp_int n = sp_poly_length(recv);

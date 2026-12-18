@@ -7437,7 +7437,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int id = iwcu_cache.ids[ci];
     const char *ty = nt_type(nt, id);
     NodeKind ty_k = nt_kind(nt, id);
-    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id))) continue;
+    /* (a send's arm stores nothing of its own, but a transform_keys! or
+       transform_values! arm lowered to its replace splice, whose Hash the
+       receiver must be able to hold, as the call written does) */
+    if (!ty || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id) && !nt_str(nt, id, "bang_splice"))) continue;
     IwcuStore st;
     if (!iwcu_classify_write(c, nt, &ivw_ix, id, ty_k, &st, &changed)) continue;
     int recv = st.recv, kt = st.kt, vt = st.vt;

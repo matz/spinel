@@ -14300,6 +14300,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       nt_node_set_str(nt, call, "name", use[k]);
       comp_sym_intern(c, use[k]);
+      /* (a Hash's transform_keys! / transform_values! { } arm lowers as the
+         call written does, once its receiver is typed a Hash (desugar_transform_wait): the transformed
+         Hash spliced back with replace, which widens the receiver to the
+         keys and values the block gives; held at its own kind, the arm had
+         no C for a key of another kind and the send raised NoMethodError) */
+      if (sblk >= 0 && recv >= 0 && (sp_streq(use[k], "transform_keys!") || sp_streq(use[k], "transform_values!")))
+        nt_node_set_int(nt, call, "tf_wait", 1);
       /* The dispatch keys each arm on the NAME it was built for, so a later
          desugar that rewrites the name (`first` -> `[]`) leaves the arm
          unreachable and the send raises. Mark them as owned. */

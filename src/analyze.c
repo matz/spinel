@@ -6613,6 +6613,9 @@ static int desugar_transform_wait(Compiler *c) {
     int own = 0;
     if (ty_is_object(t)) own = call_target(c, id, ty_object_class(t), nm, 0, NULL) >= 0;
     else if (ty_is_hash(t)) own = comp_builtin_kind_reopen_mi(c, id, t, nm) >= 0;
+    /* (a dynamic send's arm lowers only on a receiver typed a Hash: on any
+       other, the name may be another class's method) */
+    if (nt_int(nt, id, "dyn_arm", 0) && !ty_is_hash(t)) own = 1;
     nt_node_set_int(nt, id, "tf_wait", 2);
     changed = 1;
     if (own) continue;

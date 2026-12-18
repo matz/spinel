@@ -13594,6 +13594,22 @@ static void dsend_add_core_public(void *ud, const char *m, int vis) {
   if (vis == 1) dsend_add_name(x->own, x->nown, x->cap, x->seen, m);
 }
 
+/* The builtin block iterators a block-carrying send on a boxed receiver arms (the send's lowering) */
+static int dsend_block_iter_name(const char *m) {
+  static const char *const it[] = { "each", "each_with_index", "map", "collect", "flat_map", "select", "filter",
+                                    "reject", "find", "detect", "sort_by", "min_by", "max_by", "minmax_by",
+                                    "group_by", "partition", "filter_map", NULL };
+  for (int k = 0; it[k]; k++) if (sp_streq(m, it[k])) return 1;
+  return 0;
+}
+/* Does a send's argument list (past the name) pass keywords? */
+static int dsend_has_keywords(const NodeTable *nt, const int *argv, int argc) {
+  for (int k = 1; k < argc; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    if (ak == NK_KeywordHashNode || ak == NK_HashNode) return 1;
+  }
+  return 0;
+}
 static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, int *nown, int *cap,
                                     ANameHash *seen) {
   const char *bnames[512];
@@ -14265,6 +14281,24 @@ static int desugar_dynamic_send_inner(Compiler *c) {
             int core = builtin_core_class_slot(held[k]);
             if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
             dsend_add_builtin_names(c, held[k], &own, &nown, &cap, &seen);
+          }
+        }
+        /* A send that carries a block (a forwarder's `o.send(m, *args, &blk)`) takes the builtins' block iterators
+           alone, whose boxed routes take a block and the arguments as the arm hands them: `fwd(h, :max_by) { }`
+           raised NoMethodError where a Hash's max_by answers. */
+        else if (nt_ref(nt, id, "block") >= 0 && nt_kind(nt, recv) != NK_SelfNode && !dsend_has_keywords(nt, argv, argc)) {
+          if (nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
+          for (int k = 0; k < nheld; k++) {
+            int core = builtin_core_class_slot(held[k]);
+            if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
+            char **bn = NULL; int nbn = 0, bcap = 0; ANameHash bseen; memset(&bseen, 0, sizeof bseen);
+            dsend_add_builtin_names(c, held[k], &bn, &nbn, &bcap, &bseen);
+            for (int j = 0; j < nbn; j++) {
+              if (dsend_block_iter_name(bn[j])) dsend_add_name(&own, &nown, &cap, &seen, bn[j]);
+              free(bn[j]);
+            }
+            free(bn);
+            anh_free(&bseen);
           }
         }
         anh_free(&seen);
@@ -29159,6 +29193,18 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
     const char *wn = nt_str(nt, w, "name");
     if (wn && !anh_has(&builds, wn) && bi_value_builds_name(nt, nt_ref(nt, w, "value"))) anh_add(&builds, wn);
   }
+  /* and does the program build a Symbol anywhere (`("max" + by).to_sym`, `:"#{q}_by"`), which a forwarder's
+     parameter may hand its send (`def fwd(o, m, &b) = o.send(m, &b)`)? */
+  int any_built_sym = 0;
+  for (int v = 0; v < n0 && !any_built_sym; v++) {
+    NodeKind vk = nt_kind(nt, v);
+    if (vk == NK_InterpolatedSymbolNode) any_built_sym = 1;
+    else if (vk == NK_CallNode) {
+      const char *vn = nt_str(nt, v, "name");
+      int vr = nt_ref(nt, v, "receiver");
+      any_built_sym = vn && is_symbol_conversion(vn) && vr >= 0 && bi_value_builds_name(nt, vr);
+    }
+  }
   for (int id = 0; id < n0 && late < 2; id++) {
     NodeKind k = nt_kind(nt, id);
     int held = -1;   /* the expression the name is */
@@ -29186,7 +29232,7 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
     if (held < 0) continue;
     if (late < 1) late = 1;
     const char *vn = nt_kind(nt, held) == NK_LocalVariableReadNode ? nt_str(nt, held, "name") : NULL;
-    if (bi_value_builds_name(nt, held) || (vn && anh_has(&builds, vn))) late = 2;
+    if (bi_value_builds_name(nt, held) || (vn && (anh_has(&builds, vn) || any_built_sym))) late = 2;
   }
   anh_free(&builds);
   return late;

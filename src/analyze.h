@@ -2063,6 +2063,7 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);
 int ie_caller_class_value(Compiler *c, int id);
+int ie_mixed_class_target(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;

@@ -1597,8 +1597,10 @@ CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name,
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
 int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
 /* Once the alias is live, -1 for a statically denied call, otherwise
-   the visibility bits (1 << SP_VIS_*) that need a runtime denial. */
-int cplan_record_alias_denials(Compiler *c, int id, int ci, const char *name, int an);
+   the visibility bits (1 << SP_VIS_*) that need a runtime denial.
+   *bound_open is -1 for a single decision. Otherwise it gives the
+   protected access decision for instance_exec, opposite to yield. */
+int cplan_record_alias_denials(Compiler *c, int id, int ci, const char *name, int an, int *bound_open);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);

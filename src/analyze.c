@@ -43854,7 +43854,7 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, int an, int sent) 
 static int cm_alias_access_arm(Compiler *c, int id, int ci, int an) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *name = call_node_own_name(nt, id);
-  int mask = cplan_record_alias_denials(c, id, ci, name, an);
+  int bound_open, mask = cplan_record_alias_denials(c, id, ci, name, an, &bound_open);
   if (mask < 0) {
     /* Keep a denied public_send eligible for the class hook rewrite. */
     int recv = nt_ref(nt, id, "receiver");
@@ -43874,6 +43874,11 @@ static int cm_alias_access_arm(Compiler *c, int id, int ci, int an) {
     nt_node_set_int(nt, denied, "record_alias_denied", vis);
     int tag = ast_int(nt, vis);
     int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &tag, 1);
+    if (vis == SP_VIS_PROTECTED && bound_open >= 0) {
+      int bound = sd_bcall(nt, "__rself_bound", -1, NULL, 0);
+      int no = nt_new_node(nt, "FalseNode");
+      pred = bound_open ? sd_if(nt, bound, no, pred) : sd_if(nt, bound, pred, no);
+    }
     arm = sd_if(nt, pred, denied, arm);
   }
   cm_alias_guard(c, id, base, pre, np, arm);

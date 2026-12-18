@@ -905,6 +905,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                                     "on a value with no instance variable layout (nil, a builtin value, Object.new): "
                                     "the value has no slot to hold it at run time"); }
       int tself = ++g_tmp;
+      /* The result belongs to the caller. A forwarded block's view can
+         change the inferred representation while its body is in scope. */
+      Repr call_result = repr_of(c, id);
       int is_cls_ie = (nrt == TY_CLASS);
       {
         Buf rb; memset(&rb, 0, sizeof rb);
@@ -1003,10 +1006,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int fmi = fsc ? (int)(fsc - c->scopes) : -1;
         cls_fwd_tail = fmi >= 0 && node_is_scope_tail(c, fmi, id);
       }
-      int nbox = (cls_fwd_tail ? g_cg.fn.res.poly : repr_of(c, id).kind == RK_BOXED) && nbtr.kind != RK_BOXED;
+      int nbox = (cls_fwd_tail ? g_cg.fn.res.poly : call_result.kind == RK_BOXED) && nbtr.kind != RK_BOXED;
       /* an Integer or Float tail the consumer takes with its nil (a
          receiver without the ivar reads it nil): held as the oint */
-      if (nscalar && oint_kind(nbt) && (repr_opt_producer(c, id) || (cls_fwd_tail && g_cg.fn.res.oint) || nbox)) {
+      if (nscalar && oint_kind(nbt) && (call_result.opt_producer || (cls_fwd_tail && g_cg.fn.res.oint) || nbox)) {
         int tr = ++g_tmp;
         Buf vb; memset(&vb, 0, sizeof vb);
         emit_oint_expr(c, nbb[nbn - 1], nbt, &vb);

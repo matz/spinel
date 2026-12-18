@@ -1693,6 +1693,20 @@ static void emit_block_default(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiR
   g_cg.loop.enum_item_empty_tmp = sv_es;
 }
 
+/* Keep setup for both positional and keyword defaults inside the
+   branch that binds a missing argument. */
+static void emit_block_default_arm(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiRen *bi, int indent, Buf *b) {
+  Buf pre = {0}, val = {0};
+  CgPre sv = cg_pre_enter(&pre, indent);
+  emit_block_default(c, pl, dv, pt, bi, &val);
+  cg_pre_leave(sv);
+  int wrapped = pre.len != 0;
+  if (wrapped) buf_puts(b, "({ ");
+  buf_drain_to(&pre, b);
+  buf_drain_to(&val, b);
+  if (wrapped) buf_puts(b, "; })");
+}
+
 /* Bind block `blk`'s keyword parameters and **kwrest from a call's trailing
    keyword hash `ykw` (-1: the call passes none), for a yield or block.call
    and for instance_exec. `bsc` holds the parameters' slots. */
@@ -1801,12 +1815,12 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
       else if (ko) buf_printf(b, "%s(_v)", oint_unbox(kt));
       else emit_unbox_repr(c, repr_rendered(c, kt, kh), "_v", b);
       buf_puts(b, " : ");
-      if (dv >= 0) emit_block_default(c, kl, dv, kt, bi, b);
+      if (dv >= 0) emit_block_default_arm(c, kl, dv, kt, bi, indent, b);
       else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
       buf_puts(b, "; })");
     }
     else if (vn >= 0) emit_block_arg_coerced_lv(c, vn, kl, kt, b);
-    else if (dv >= 0) emit_block_default(c, kl, dv, kt, bi, b);
+    else if (dv >= 0) emit_block_default_arm(c, kl, dv, kt, bi, indent, b);
     else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
     buf_puts(b, as_expr ? "; " : ";\n");
   }
@@ -2075,18 +2089,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else if (oint_kind(et) && slot_is_oint(ol)) buf_printf(b, "%s(%s)", oint_of(ot), eb.p ? eb.p : "0");
     else buf_puts(b, eb.p ? eb.p : "");
     buf_puts(b, " : ");
-    if (dv >= 0) {
-      /* Statements the default emits belong to the missing argument arm. */
-      Buf pre = {0}, val = {0};
-      CgPre sv = cg_pre_enter(&pre, indent);
-      emit_block_default(c, ol, dv, ot, bi, &val);
-      cg_pre_leave(sv);
-      int wrapped = pre.len != 0;
-      if (wrapped) buf_puts(b, "({ ");
-      buf_drain_to(&pre, b);
-      buf_drain_to(&val, b);
-      if (wrapped) buf_puts(b, "; })");
-    }
+    if (dv >= 0) emit_block_default_arm(c, ol, dv, ot, bi, indent, b);
     else buf_puts(b, odflt);
     buf_puts(b, ")");
     free(eb.p);

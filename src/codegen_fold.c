@@ -8082,6 +8082,7 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
    on, positionally, into a method whose parameter is mutated the same way
    (depth-limited)? Asked about a poly-array parameter a caller wants to
    pass a TYPED array to. */
+static int param_rebound_first(Compiler *c, Scope *m, const char *name);
 static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 3 || mi < 0) return 0;
@@ -8105,22 +8106,183 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
       int tmi = cs->class_id >= 0 ? call_target(c, q, cs->class_id, cnm, 0, NULL) : -1;
       if (tmi < 0) tmi = call_target(c, q, -1, cnm, CT_TOP, NULL);
       if (tmi < 0 || k >= c->scopes[tmi].nparams || !c->scopes[tmi].pnames[k]) continue;
-      if (scope_mutates_array_local(c, tmi, c->scopes[tmi].pnames[k], depth + 1)) return 1;
+      /* (a callee that first binds its parameter to a new Array mutates
+         that one, as the method asked about would: param_rebound_first) */
+      if (!param_rebound_first(c, &c->scopes[tmi], c->scopes[tmi].pnames[k]) &&
+          scope_mutates_array_local(c, tmi, c->scopes[tmi].pnames[k], depth + 1)) return 1;
     }
   }
   return 0;
+}
+
+/* Does Array call `call` leave its receiver as it was, answer something
+   other than it, and yield it to no block? Its builtin row says: a call
+   with no row, one whose name mutates a container, one that answers its
+   receiver (`itself`, `each { }`) or yields it (`tap`, `then`) does not. A
+   block it takes is handed elements, and its reads of the name are checked
+   themselves. */
+static int param_call_keeps_recv(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  int blk = nt_ref(nt, call, "block"), argc = 0, hb = blk >= 0;
+  nt_call_args(nt, call, &argc);
+  /* (a row or the name family saying it answers its receiver denies:
+     `itself`'s row carries no identity flag; a call the program's own
+     method answers, a reopened `Array#size`, is no builtin's) */
+  if (!nm || !bop_row_takes(BOP_ANY_ARRAY, nm, argc, hb) || bop_name_mutates(nm, BOP_MUT_CONTAINER) ||
+      bop_answers_recv(BOP_ANY_ARRAY, nm, argc, hb) || array_answers_receiver_name(nm) ||
+      cplan_user(c, call).mi >= 0) return 0;
+  if (!hb) return 1;
+  const IterRow *r = iter_row_of(BOP_ANY_ARRAY, nm, argc);
+  if (!r) return 0;
+  for (int q = 0; q < r->nyield && q < 3; q++)
+    if (r->yield[q] == YS_RECV) return 0;
+  return 1;
+}
+
+/* Does node `root` leave the Array local `name` holds as it was, and hand
+   it nowhere? Each read of the name has to be the receiver of a call
+   param_call_keeps_recv takes; anything else, an alias (`y = x`), an
+   argument, an element of a literal, a call that answers it (`x.itself`)
+   or hands it to a block (`x.tap { }`), a `yield` or `super`, or a write
+   of the name, may let the Array be changed, then or later. */
+static int param_reads_safe(Compiler *c, int root, const char *name) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int n = 0, ok = 1;
+  int *ids = nt_subtree_ids((NodeTable *)nt, &root, 1, &n);
+  for (int i = 0; i < n && ok; i++) {
+    int id = ids[i];
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) { ok = 0; break; }
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, name)) continue;
+    if (k == NK_LocalVariableReadNode) {
+      /* (through parentheses: `(x).size`, `(a; x).size`) */
+      VpUp up;
+      ok = vp_climb(nt, par, id, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_ENDED && up.parent >= 0 &&
+           nt_kind(nt, up.parent) == NK_CallNode && nt_ref(nt, up.parent, "receiver") == up.node &&
+           param_call_keeps_recv(c, up.parent);
+    }
+    else if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
+             k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+             k == NK_LocalVariableTargetNode)
+      ok = 0;
+  }
+  free(ids);
+  return ok;
+}
+
+/* Does method m's first statement bind parameter `name` to a new Array
+   (`a = a.dup`, `a += [x]`), leaving the argument as it was and handing it
+   nowhere (param_reads_safe), as do its parameters' defaults, which run
+   before? What the method mutates after it is that Array, not the
+   argument. */
+static int param_rebound_first(Compiler *c, Scope *m, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < m->nparams; k++) {
+    int dv = m->pdefault ? m->pdefault[k] : -1;
+    if (dv >= 0 && !param_reads_safe(c, dv, name)) return 0;
+  }
+  int b = m->body;
+  while (b >= 0) {
+    NodeKind bk = nt_kind(nt, b);
+    if (bk == NK_ParenthesesNode) {
+      int body = nt_ref(nt, b, "body"), cnt = 0;
+      if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) {
+        const int *st = nt_arr(nt, body, "body", &cnt);
+        b = cnt > 0 ? st[0] : -1;
+      }
+      else b = body;
+      continue;
+    }
+    if (bk != NK_StatementsNode) break;
+    int cnt = 0;
+    const int *st = nt_arr(nt, b, "body", &cnt);
+    b = cnt > 0 ? st[0] : -1;
+  }
+  NodeKind k = b >= 0 ? nt_kind(nt, b) : NK_NilNode;
+  if (k != NK_LocalVariableWriteNode && k != NK_LocalVariableOperatorWriteNode) return 0;
+  const char *wn = nt_str(nt, b, "name");
+  if (!wn || !sp_streq(wn, name)) return 0;
+  int v = nt_ref(nt, b, "value");
+  if (v < 0) return 0;
+  /* (a new Array: `a = a.to_a`, `a.itself`, `a.tap {}` hand back the same
+     one; an operator write only for the operators that build one) */
+  if (k == NK_LocalVariableWriteNode && !is_fresh_array(c, v)) return 0;
+  if (k == NK_LocalVariableOperatorWriteNode) {
+    const char *op = nt_str(nt, b, "binary_operator");
+    if (!op || !(sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "|") || sp_streq(op, "&"))) return 0;
+  }
+  return param_reads_safe(c, v, name);
+}
+
+/* May method m answer parameter `name`'s own Array (`def same(a) = a`,
+   `a.sort!`, `a.tap { }`) to call `provided` is an argument of, where the
+   call's value is used? The caller then holds the copy where it held its
+   argument. A method whose values cannot all be named may. */
+static int param_answered(Compiler *c, Scope *m, const char *name, int provided) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  /* (from above the argument: one that is a call, `sb.items`, is not the
+     call it is an argument of) */
+  int call = provided >= 0 ? par[provided] : -1;
+  while (call >= 0 && nt_kind(nt, call) != NK_CallNode && nt_kind(nt, call) != NK_SuperNode) call = par[call];
+  /* (a call in parentheses whose statement drops the value, `(same(a));`,
+     is not used: an_def_value_used counts any parenthesized call as used) */
+  VpUp up;
+  if (call >= 0 && vp_climb(nt, par, call, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_DROPPED) return 0;
+  if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
+  int lv[256];
+  int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);
+  if (n < 0) return 1;
+  for (int i = 0; i < n; i++) {
+    /* down the receivers of calls that may answer theirs: one whose row
+       or name family says so (`sort!`, `each { }`, `itself`), one with no
+       Array row, or one the program's own method answers; a builtin row
+       answering something else (`dup`, `size`) stops it */
+    int x = lv[i];
+    for (;;) {
+      int one = -1;
+      if (x >= 0 && vp_one(nt, x, VPS_NONE, &one) == VP1_NODE) x = one;
+      if (x < 0 || nt_kind(nt, x) != NK_CallNode) break;
+      const char *cn = nt_str(nt, x, "name");
+      int argc = 0, hb = nt_ref(nt, x, "block") >= 0;
+      nt_call_args(nt, x, &argc);
+      if (cn && bop_row_takes(BOP_ANY_ARRAY, cn, argc, hb) && !bop_answers_recv(BOP_ANY_ARRAY, cn, argc, hb) &&
+          !array_answers_receiver_name(cn) && cplan_user(c, x).mi < 0) break;
+      x = nt_ref(nt, x, "receiver");
+    }
+    const char *rn = x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode ? nt_str(nt, x, "name") : NULL;
+    if (rn && sp_streq(rn, name)) return 1;
+  }
+  return 0;
+}
+
+/* Would parameter `idx` of `m`, taking argument `provided` as a copy of
+   another Array kind, mutate storage the caller still holds? 1 where the
+   method mutates the parameter itself (*direct 1) or hands it on to where
+   it is (push_widened), or answers it (param_answered, *direct 2); 0 for a
+   literal or a new Array, whose copy is the only
+   one there is, and where the method binds the parameter to another value
+   first (param_rebound_first). */
+static int copied_array_arg_mutated(Compiler *c, Scope *m, int idx, int provided, int *direct) {
+  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
+  *direct = 0;
+  return m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
+         (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
+         !param_rebound_first(c, m, m->pnames[idx]) &&
+         ((*direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
+          (p && p->push_widened) ||
+          (param_answered(c, m, m->pnames[idx], provided) && (*direct = 2)));
 }
 
 /* Refuse an Array[Integer] / [String] / [Float] argument `provided` that
    parameter `idx` of `m`, a general Array, would take as a copy the method
    mutates (see the binding in emit_arg_or_default_fill). */
 void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at) {
-  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
   int direct = 0;
-  if (m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
-      (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
-      ((direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
-       (p && p->push_widened))) {
+  if (copied_array_arg_mutated(c, m, idx, provided, &direct)) {
     char msg[512];
     snprintf(msg, sizeof msg,
              "an Array[%s] is passed to `%s`'s parameter `%s`, which the method %s: the "
@@ -8129,8 +8291,27 @@ void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKin
              "(an rbs seed, or callers that all pass Array[%s]), or build the argument as a general Array.",
              at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float",
              m->name ? m->name : "?", m->pnames[idx],
-             direct ? "mutates" : "hands on to where it is mutated",
+             direct == 2 ? "returns, the caller then holding the copy" : direct ? "mutates" : "hands on to where it is mutated",
              at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float");
+    unsupported_feature(c, provided, msg);
+  }
+}
+
+/* ...and the other way: a general Array argument `provided` that parameter
+   `idx` of `m`, an Array[Integer] / [String] / [Float] its RBS seed
+   declares, takes as a copy of its kind, which the method mutates: the
+   mutation would not reach the caller's array (#825). */
+static void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt) {
+  int direct = 0;
+  if (copied_array_arg_mutated(c, m, idx, provided, &direct)) {
+    const char *k = pt == TY_INT_ARRAY ? "Integer" : pt == TY_STR_ARRAY ? "String" : "Float";
+    char msg[512];
+    snprintf(msg, sizeof msg,
+             "a general Array is passed to `%s`'s parameter `%s`, declared Array[%s], which the method %s: "
+             "the argument would be copied into an Array[%s], so the mutation would not reach the caller's "
+             "array. Build the argument as an Array[%s], or declare the parameter as Array[untyped].",
+             m->name ? m->name : "?", m->pnames[idx], k,
+             direct == 2 ? "returns, the caller then holding the copy" : direct ? "mutates" : "hands on to where it is mutated", k, k);
     unsupported_feature(c, provided, msg);
   }
 }
@@ -8529,6 +8710,12 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
          the C did not build (#5147). */
       if ((ty_is_prim_array(pt)) &&
           (ar.elem == TY_POLY || ar.kind == RK_BOXED)) {
+        /* (the conversion of a general Array is a copy, which a method
+           that mutates the parameter must not be handed in the caller's
+           array's place, refuse_copied_poly_array_arg; a parameter only an RBS
+           seed types, as one inference typed is the binding's to widen) */
+        if (ar.elem == TY_POLY && ar.kind != RK_BOXED && p && p->rbs_seeded)
+          refuse_copied_poly_array_arg(c, m, idx, provided, pt);
         Buf ab = {0}, bx = {0};
         emit_expr(c, provided, &ab);
         if (ar.elem == TY_POLY) emit_boxed_text(c, TY_POLY_ARRAY, ab.p ? ab.p : "NULL", &bx);
@@ -14885,7 +15072,21 @@ else {
        calls it. The plain name was never emitted. */
     int pf_d = m && m->yields ? scope_proc_form_of(c, mi) : -1;
     Scope *callee = pf_d >= 0 ? &c->scopes[pf_d] : m;
-    if (pf_d >= 0 && blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
+    /* (the block the call gives, as the switch arms take it: a `&blk`
+       naming the inlined method's own block is that method's caller's
+       block, or the real proc it was handed, or none; taken as written, it
+       read the inlined method's block parameter, which has no C local) */
+    if (pf_d >= 0 && blk_node >= 0) {
+      int blk0 = blk_node;
+      blk_node = resolve_forwarded_block(c, blk0);
+      const char *fwd = forwarded_real_proc(blk0, blk_node);
+      if (blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
+      else if (fwd) {
+        blk_tmp = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        emit_root_ptr(g_pre, "sp_Proc", blk_tmp, fwd, "\n");
+      }
+    }
     /* the clone answers boxed, whatever this call's type: its value goes
        through the conversion a switch arm's takes (emit_disp_arm_assign) */
     Buf pf_call; memset(&pf_call, 0, sizeof pf_call);

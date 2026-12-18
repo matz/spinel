@@ -1,0 +1,8 @@
+{rows: [{n: 1, arr: [10]}, {n: 2, arr: [1.5]}]}
+{rows: [{n: 1, arr: [10, "s"]}, {n: 2, arr: [20]}]}
+{arr: [:sym]}
+{arr: [2.5]}
+[{arr: ["s"]}, {arr: ["s"]}]
+{arr: [10]}
+{arr: [:sym]}
+{arr: [:sym]}

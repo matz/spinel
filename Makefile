@@ -819,31 +819,14 @@ build/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
 	@mkdir -p build/regexp
 	$(CC) -c $(COPT) $(SEC_FLAGS) $(RE_CASE_FLAGS) $(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $< -o $@
 
-# lib/spinel_rt_responds_generated.h is a plain filename here, not part of
-# the $(wildcard ...) above: on a from-clean build it does not exist yet
-# when $(RT_HDRS) is first expanded, and make caches that directory
-# listing for the rest of this invocation, so the wildcard would never
-# pick it up even after its own rule generates it later in the same run.
-# Every rule below that lists $(RT_HDRS) compiles a .c file that
-# transitively includes lib/spinel_rt.h, which #includes this header, so
-# without this every one of them races the generator under -j$(nproc) on
-# a fresh checkout (observed in CI: build/sp_poly_cold.o losing that race
-# with "fatal error: spinel_rt_responds_generated.h: No such file or
-# directory"). A plain filename here is looked up as a real prerequisite
-# with its own rule, not a wildcard scan, so it is immune to the caching
-# above and make schedules its generation before any of these rules runs.
+# A clean tree's wildcard cannot see the generated header yet.
 RT_HDRS = $(wildcard lib/*.h lib/*.inc lib/regexp/*.h lib/regexp/*.inc lib/regexp/shim/*.h lib/regexp/shim/mruby/*.h) $(PLATFORM_HDRS) lib/spinel_rt_responds_generated.h
 
-# One rule for every lib/*.c object. The per-object header lists here used to be
-# written by hand and had drifted: build/sp_array.o never named lib/sp_str.h,
-# though sp_array.h includes it, so an edit to sp_str.h left a stale sp_array.o
-# in the archive while the generated TU -- which includes the header directly --
-# picked the change up. The two halves of one program then disagreed about an
-# inline function and nothing said so. The threaded variant below already
-# depended on the whole header set; this is the same answer for this half.
-build/%.o: lib/%.c $(RT_HDRS)
+# Wait for the generated header even before depfiles exist. The depfiles
+# add it as a normal prerequisite for objects that include it.
+build/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib $< -o $@
+	$(CC) -c $(COPT) $(SPINEL_DEPFLAGS) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib $< -o $@
 
 
 # Bundled carried-C spin packages (Path B): compiled standalone, NOT into the
@@ -865,9 +848,9 @@ packages/$(1)/sp_$(1)_mt.o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.
 endef
 $(foreach p,$(PKG_NATIVE_PKGS),$(eval $(call PKG_OBJ_RULES,$(p))))
 
-build/sp_cold.o: lib/sp_cold.c $(RT_HDRS)
+build/sp_cold.o: lib/sp_cold.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p build
-	$(CC) -c $(COPT) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
+	$(CC) -c $(COPT) $(SPINEL_DEPFLAGS) -Wno-all $(SEC_FLAGS) $(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim lib/sp_cold.c -o build/sp_cold.o
 
 SP_RT_LIB = lib/libspinel_rt.a
 
@@ -972,13 +955,15 @@ $(SP_BIGINT_NONE_OBJ): lib/nobigint/sp_bigint_none.c
 # Generate compile + archive rules for a runtime archive variant:
 # $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
 # Specific regexp pattern rule precedes generic lib rule for GNU Make 3.81 (macOS).
+RT_DEP_DIRS := build
 define RT_VARIANT_RULES
+RT_DEP_DIRS += $(2)
 $(2)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
 	@mkdir -p $$(@D)
 	$$(CC) -c $(3) $$(SEC_FLAGS) $$(RE_CASE_FLAGS) $(4) $$(RT_WERROR) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
-$(2)/%.o: lib/%.c $$(RT_HDRS)
+$(2)/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p $$(@D)
-	$$(CC) -c $(3) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+	$$(CC) -c $(3) $$(SPINEL_DEPFLAGS) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
 $(1): $$(patsubst lib/regexp/%.c,$(2)/regexp/%.o,$$(RE_SRC)) $$(addprefix $(2)/,$$(addsuffix .o,$$(RT_MEMBERS) $(5))) $(6)
 	$$(AR_DET) ar rcs $$@ $$^
 endef
@@ -1073,6 +1058,11 @@ SP_RT_MT_TSAN_LIB = lib/libspinel_rt_mt_tsan.a
 TSAN_DEF = $(MT_DEF) -fsanitize=thread -g
 RE_MT_TSAN_OBJ = $(patsubst lib/regexp/%.c,build/mt-tsan/regexp/%.o,$(RE_SRC))
 $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_TSAN_LIB),build/mt-tsan,-O1,$$(TSAN_DEF),, ))
+
+RT_DEP_OBJS := $(foreach dir,$(RT_DEP_DIRS),$(patsubst lib/%.c,$(dir)/%.o,$(wildcard lib/*.c)))
+RT_DEPS := $(wildcard $(RT_DEP_OBJS:.o=.d))
+$(filter-out $(RT_DEPS:.d=.o),$(RT_DEP_OBJS)): FORCE
+-include $(RT_DEPS)
 
 tsan-archive: $(SP_RT_MT_TSAN_LIB)
 
@@ -1221,7 +1211,9 @@ bin/spinel-bisect: tools/bisect_search.rb
 
 # The builds, gate driver and OpenSSL prefix probes need no corpus scan.
 # gate-legs and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show,$(MAKECMDGOALS)),)
+ifneq ($(filter-out all deps regexp $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show \
+    $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) \
+    $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o,$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk
@@ -2164,6 +2156,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@members","type":"obj_array"' "$$tmp/ojrs.json" || { echo "infer-test: FAIL (a store of a value boxed until the re-narrow denied every join)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@all","type":"poly_array"' "$$tmp/ojap.json" || { echo "infer-test: FAIL (an object of a class apart from the join pushed into the joined Array left it typed)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@all","type":"poly_array"' "$$tmp/ojbp.json" || { echo "infer-test: FAIL (a box pushed into the joined Array left it typed)"; ok=0; }; \
+	$(SPINEL) test/obj_join_unbuilt_base_call.rb --emit-types -o "$$tmp/ojub2.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_unbuilt_base_call)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Base"' "$$tmp/ojub2.json" || { echo "infer-test: FAIL (a call only subclasses define, on an element read whose class no code builds, denied the join)"; ok=0; }; \
 	grep -q '"line":16,"col":4,.*"kind":"CallNode","name":"widen","dispatch":"direct","callee":"widen"' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a direct call names its callee)"; ok=0; }; \
 	grep -q '"line":13,"col":19,.*"kind":"CallNode","name":"dist2","dispatch":"switch","candidates":\["Point#dist2"\]' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a switch lists its candidate defs)"; ok=0; }; \
 	grep -q '"kind":"DefNode","name":"dist2",.*"owner":"Point","signature":"(untyped) -> Integer","widened":true' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a def carries its owner and signature)"; ok=0; }; \
@@ -2317,11 +2311,24 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	mkdir -p "$$tmp/emssig" && cp "$$tmp/ems.rbs" "$$tmp/emssig/" && $(SPINEL) test/infer/emit_rbs_main_singleton.rb --rbs "$$tmp/emssig" -o "$$tmp/ems" >/dev/null 2>&1 && "$$tmp/ems" | cmp -s - test/infer/emit_rbs_main_singleton.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_main_singleton's own --emit-rbs did not run as the program)"; ok=0; }; \
 	$(SPINEL) test/while_mul_keeps_local_kind.rb --warn-widen -c -o "$$tmp/wml.c" 2> "$$tmp/wml.err" >/dev/null || { echo "infer-test: FAIL (compile while_mul_keeps_local_kind)"; cat "$$tmp/wml.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/wml.err"; then echo "infer-test: FAIL (--warn-widen: a local a while multiplies keeps the kind its writes give it)"; cat "$$tmp/wml.err"; ok=0; fi; \
+	$(SPINEL) test/array_self_copy_keeps_int.rb --warn-widen -c --no-line-map -o "$$tmp/asc.c" 2> "$$tmp/asc.err" >/dev/null || { echo "infer-test: FAIL (compile array_self_copy_keeps_int)"; cat "$$tmp/asc.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/asc.err" || ! grep -q 'sp_IntArray \* iv_entries;' "$$tmp/asc.c"; then echo "infer-test: FAIL (--warn-widen: an Array ivar of Integers that an element copy of itself writes stays Array[Integer])"; cat "$$tmp/asc.err"; ok=0; fi; \
+	$(SPINEL) test/array_self_copy_slice.rb -c --no-line-map -o "$$tmp/asl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_slice)"; ok=0; }; \
+	if grep -q 'sp_IntArray \* iv_a;' "$$tmp/asl.c" || ! grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asl.c"; then echo "infer-test: FAIL (an Array ivar that a splat or a non-Integer index copies from itself stays Array of untyped)"; ok=0; fi; \
+	$(SPINEL) test/array_self_copy_writers.rb -c --no-line-map -o "$$tmp/asw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_writers)"; ok=0; }; \
+	if [ "$$(grep -c 'sp_PolyArray \* iv_[a-e];' "$$tmp/asw.c")" != 5 ] || ! grep -q 'sp_IntArray \* iv_f;' "$$tmp/asw.c"; then echo "infer-test: FAIL (an Array ivar that unshift, prepend, insert or concat gives a String stays Array of untyped; Integers from the same writers keep Array[Integer])"; ok=0; fi; \
+	for t in array_self_copy_reopen_index array_self_copy_reopen_push array_self_copy_prepend_index; do \
+	  $(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/asr.c" >/dev/null 2>&1 && grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asr.c" || { echo "infer-test: FAIL ($$t: an Array that the program reopens for [] or push stays Array of untyped)"; ok=0; }; \
+	done; \
+	$(SPINEL) test/array_self_copy_returns_self.rb -c --no-line-map -o "$$tmp/asy.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_returns_self)"; ok=0; }; \
+	if [ "$$(grep -c 'sp_PolyArray \* iv_[a-c];' "$$tmp/asy.c")" != 3 ] || ! grep -q 'sp_IntArray \* iv_d;' "$$tmp/asy.c"; then echo "infer-test: FAIL (an Array ivar whose to_a, itself, to_ary or tap answer is appended to stays Array of untyped; a dropped each, reverse! or clear keeps Array[Integer])"; ok=0; fi; \
 	rm -rf "$$tmp/uhsig" && mkdir -p "$$tmp/uhsig" && $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --emit-rbs -o "$$tmp/uhsig/uh.rbs" >/dev/null 2>&1 && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" -o "$$tmp/uh" >/dev/null 2>&1 && "$$tmp/uh" > "$$tmp/uh.out" 2>&1 && cmp -s "$$tmp/uh.out" test/infer/rbs_untyped_hash_reads_back.rb.expected && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" --emit-rbs -o "$$tmp/uh2.rbs" >/dev/null 2>&1 && cmp -s "$$tmp/uhsig/uh.rbs" "$$tmp/uh2.rbs" || { echo "infer-test: FAIL (--rbs read rbs_untyped_hash_reads_back's own Hash[untyped, untyped] as no Hash: refused, or the next --emit-rbs wrote another signature)"; ok=0; }; \
 	$(SPINEL) test/object_array_ivar_dup.rb --warn-widen -c --no-line-map -o "$$tmp/oad.c" 2> "$$tmp/oad.err" >/dev/null || { echo "infer-test: FAIL (compile object_array_ivar_dup)"; cat "$$tmp/oad.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/oad.err" || ! grep -q 'sp_PtrArray \* iv_jobs;' "$$tmp/oad.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable with dup among its uses is an array of pointers)"; cat "$$tmp/oad.err"; ok=0; fi; \
+	$(SPINEL) test/object_array_ivar_dup_dest.rb --warn-widen -c --no-line-map -o "$$tmp/oadd.c" 2> "$$tmp/oadd.err" >/dev/null || { echo "infer-test: FAIL (compile object_array_ivar_dup_dest)"; cat "$$tmp/oadd.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/oadd.err" || ! grep -q 'sp_PtrArray \* iv_snap;' "$$tmp/oadd.c" || ! grep -q 'sp_PtrArray \* iv_last;' "$$tmp/oadd.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable that holds a dup of another is an array of pointers)"; cat "$$tmp/oadd.err"; ok=0; fi; \
 	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives; do \
 	  $(SPINEL) test/$$t.rb --warn-widen -c -o "$$tmp/wwn.c" 2> "$$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile $$t)"; cat "$$tmp/wwn.err"; ok=0; }; \
 	  if grep -q ': warning: ' "$$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, or a hidden method the program did not write; $$t)"; cat "$$tmp/wwn.err"; ok=0; fi; \

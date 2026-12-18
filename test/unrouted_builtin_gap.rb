@@ -84,9 +84,9 @@ end
 h = { a: 1, b: 2 }
 attempt("typed hash") { h.transform_values }
 
-# A lookup by a literal name that is there is the gap too, and so is one the
-# record cannot prove absent (an alias adds it). The names that are nowhere
-# raise CRuby's NameError (test/unrouted_builtin_name_lookup.rb).
+# A lookup by a literal name that is there is the gap too; one an alias adds
+# is answered, as CRuby answers it. The names that are nowhere raise CRuby's
+# NameError (test/unrouted_builtin_name_lookup.rb).
 attempt("name that is there") { Integer.instance_method(:puts) }
 class Integer; alias_method :zork, :itself; end
 attempt("name an alias adds") { Integer.instance_method(:zork) }

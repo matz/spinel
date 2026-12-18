@@ -1211,7 +1211,9 @@ bin/spinel-bisect: tools/bisect_search.rb
 
 # The builds, gate driver and OpenSSL prefix probes need no corpus scan.
 # gate-legs and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show,$(MAKECMDGOALS)),)
+ifneq ($(filter-out all deps regexp $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show \
+    $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) \
+    $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o,$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk
@@ -1589,6 +1591,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/subdispatch_copy_unrooted.rb -c --no-line-map -o "$$tmp/scu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subdispatch_copy_unrooted: -c)"; ok=0; }; \
 	grep -qE '_gcf\.v\[[0-9]+\] = sp_box_nullable_obj_dyn\(\(void \*\)\(\(lv_a\)->iv_shape\), 0\);' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch's box of a call's answer lost its root)"; ok=0; }; \
 	grep -qE '\(\{ sp_RbVal _t[0-9]+ = _gcf\.v\[[0-9]+\]; sp_int _t[0-9]+ = lv_B[0-9]+_[0-9]+_i; sp_int _t[0-9]+ = 0; switch \(_t[0-9]+\.cls_id\)' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch roots its copy of a box its hold already rooted)"; ok=0; }; \
+	$(SPINEL) test/each_with_index_dead_enum_arm.rb -c --no-line-map -o "$$tmp/ewde.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (each_with_index_dead_enum_arm: -c)"; ok=0; }; \
+	awk '/ sp_weighted\(sp_FloatArray \* lv_a\) \{ *$$/,/^}/' "$$tmp/ewde.c" > "$$tmp/ewde_w.c"; \
+	grep -qE 'lv_s \+= ' "$$tmp/ewde_w.c" && \
+	! grep -qE '_cell[vh]?__y[0-9]+_recv|qeach_with_index_[0-9]+_y\b|SP_GC_ROOT_RBVAL' "$$tmp/ewde_w.c" || { echo "infer-test: FAIL (the block form of each_with_index declares and roots the locals of the Enumerator arm it leaves out)"; ok=0; }; \
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); SP_GC_ROOT\(' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a pointer temporary's root inside a loop is a push and a pop where a frame slot can hold it)"; ok=0; }; \
@@ -2154,6 +2160,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@members","type":"obj_array"' "$$tmp/ojrs.json" || { echo "infer-test: FAIL (a store of a value boxed until the re-narrow denied every join)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@all","type":"poly_array"' "$$tmp/ojap.json" || { echo "infer-test: FAIL (an object of a class apart from the join pushed into the joined Array left it typed)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@all","type":"poly_array"' "$$tmp/ojbp.json" || { echo "infer-test: FAIL (a box pushed into the joined Array left it typed)"; ok=0; }; \
+	$(SPINEL) test/obj_join_unbuilt_base_call.rb --emit-types -o "$$tmp/ojub2.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_unbuilt_base_call)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Base"' "$$tmp/ojub2.json" || { echo "infer-test: FAIL (a call only subclasses define, on an element read whose class no code builds, denied the join)"; ok=0; }; \
 	grep -q '"line":16,"col":4,.*"kind":"CallNode","name":"widen","dispatch":"direct","callee":"widen"' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a direct call names its callee)"; ok=0; }; \
 	grep -q '"line":13,"col":19,.*"kind":"CallNode","name":"dist2","dispatch":"switch","candidates":\["Point#dist2"\]' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a switch lists its candidate defs)"; ok=0; }; \
 	grep -q '"kind":"DefNode","name":"dist2",.*"owner":"Point","signature":"(untyped) -> Integer","widened":true' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a def carries its owner and signature)"; ok=0; }; \
@@ -2307,11 +2315,32 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	mkdir -p "$$tmp/emssig" && cp "$$tmp/ems.rbs" "$$tmp/emssig/" && $(SPINEL) test/infer/emit_rbs_main_singleton.rb --rbs "$$tmp/emssig" -o "$$tmp/ems" >/dev/null 2>&1 && "$$tmp/ems" | cmp -s - test/infer/emit_rbs_main_singleton.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_main_singleton's own --emit-rbs did not run as the program)"; ok=0; }; \
 	$(SPINEL) test/while_mul_keeps_local_kind.rb --warn-widen -c -o "$$tmp/wml.c" 2> "$$tmp/wml.err" >/dev/null || { echo "infer-test: FAIL (compile while_mul_keeps_local_kind)"; cat "$$tmp/wml.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/wml.err"; then echo "infer-test: FAIL (--warn-widen: a local a while multiplies keeps the kind its writes give it)"; cat "$$tmp/wml.err"; ok=0; fi; \
+	$(SPINEL) test/array_self_copy_keeps_int.rb --warn-widen -c --no-line-map -o "$$tmp/asc.c" 2> "$$tmp/asc.err" >/dev/null || { echo "infer-test: FAIL (compile array_self_copy_keeps_int)"; cat "$$tmp/asc.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/asc.err" || ! grep -q 'sp_IntArray \* iv_entries;' "$$tmp/asc.c"; then echo "infer-test: FAIL (--warn-widen: an Array ivar of Integers that an element copy of itself writes stays Array[Integer])"; cat "$$tmp/asc.err"; ok=0; fi; \
+	$(SPINEL) test/io_write_nonblock_guard_narrow.rb --warn-widen -c --no-line-map -o "$$tmp/iwn.c" 2> "$$tmp/iwn.err" >/dev/null || { echo "infer-test: FAIL (compile io_write_nonblock_guard_narrow)"; cat "$$tmp/iwn.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/iwn.err" || ! grep -q 'sp_int sp_Writer_send_some(' "$$tmp/iwn.c"; then echo "infer-test: FAIL (--warn-widen: IO#write_nonblock guarded against :wait_writable narrows to Integer)"; cat "$$tmp/iwn.err"; ok=0; fi; \
+	$(SPINEL) test/io_write_nonblock_guard_one_marker.rb --warn-widen -c --no-line-map -o "$$tmp/iwm.c" 2> "$$tmp/iwm.err" >/dev/null || { echo "infer-test: FAIL (compile io_write_nonblock_guard_one_marker)"; cat "$$tmp/iwm.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/iwm.err" || ! grep -q 'sp_int sp_Sub_send_some(' "$$tmp/iwm.c"; then echo "infer-test: FAIL (--warn-widen: a guard on :wait_writable alone narrows an IO#write_nonblock result)"; cat "$$tmp/iwm.err"; ok=0; fi; \
+	for t in io_write_nonblock_guard_no_exit:send_some io_write_nonblock_guard_reassigned:send_some io_write_nonblock_guard_reopened_eq:send_some io_write_nonblock_guard_safe_nav:send_some io_write_nonblock_guard_safe_nav_nilable:go io_write_nonblock_guard_reopen_case_eq:t io_write_nonblock_guard_reopen_def_self_eq:t io_write_nonblock_guard_reopen_is_a:t io_write_nonblock_guard_reopen_integer_eq:t; do \
+	  $(SPINEL) test/$${t%%:*}.rb --warn-widen -c --no-line-map -o "$$tmp/iwk.c" 2> "$$tmp/iwk.err" >/dev/null || { echo "infer-test: FAIL (compile $${t%%:*})"; cat "$$tmp/iwk.err"; ok=0; }; \
+	  grep -q "the return of \`$${t##*:}\` widened to untyped" "$$tmp/iwk.err" || { echo "infer-test: FAIL (an IO#write_nonblock result with no guard that leaves, a second write, a reopened ==, ===, or is_a?, or a nilable receiver stays boxed; $${t%%:*})"; cat "$$tmp/iwk.err"; ok=0; }; \
+	done; \
+	$(SPINEL) test/array_self_copy_slice.rb -c --no-line-map -o "$$tmp/asl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_slice)"; ok=0; }; \
+	if grep -q 'sp_IntArray \* iv_a;' "$$tmp/asl.c" || ! grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asl.c"; then echo "infer-test: FAIL (an Array ivar that a splat or a non-Integer index copies from itself stays Array of untyped)"; ok=0; fi; \
+	$(SPINEL) test/array_self_copy_writers.rb -c --no-line-map -o "$$tmp/asw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_writers)"; ok=0; }; \
+	if [ "$$(grep -c 'sp_PolyArray \* iv_[a-e];' "$$tmp/asw.c")" != 5 ] || ! grep -q 'sp_IntArray \* iv_f;' "$$tmp/asw.c"; then echo "infer-test: FAIL (an Array ivar that unshift, prepend, insert or concat gives a String stays Array of untyped; Integers from the same writers keep Array[Integer])"; ok=0; fi; \
+	for t in array_self_copy_reopen_index array_self_copy_reopen_push array_self_copy_prepend_index; do \
+	  $(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/asr.c" >/dev/null 2>&1 && grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asr.c" || { echo "infer-test: FAIL ($$t: an Array that the program reopens for [] or push stays Array of untyped)"; ok=0; }; \
+	done; \
+	$(SPINEL) test/array_self_copy_returns_self.rb -c --no-line-map -o "$$tmp/asy.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_returns_self)"; ok=0; }; \
+	if [ "$$(grep -c 'sp_PolyArray \* iv_[a-c];' "$$tmp/asy.c")" != 3 ] || ! grep -q 'sp_IntArray \* iv_d;' "$$tmp/asy.c"; then echo "infer-test: FAIL (an Array ivar whose to_a, itself, to_ary or tap answer is appended to stays Array of untyped; a dropped each, reverse! or clear keeps Array[Integer])"; ok=0; fi; \
 	rm -rf "$$tmp/uhsig" && mkdir -p "$$tmp/uhsig" && $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --emit-rbs -o "$$tmp/uhsig/uh.rbs" >/dev/null 2>&1 && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" -o "$$tmp/uh" >/dev/null 2>&1 && "$$tmp/uh" > "$$tmp/uh.out" 2>&1 && cmp -s "$$tmp/uh.out" test/infer/rbs_untyped_hash_reads_back.rb.expected && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" --emit-rbs -o "$$tmp/uh2.rbs" >/dev/null 2>&1 && cmp -s "$$tmp/uhsig/uh.rbs" "$$tmp/uh2.rbs" || { echo "infer-test: FAIL (--rbs read rbs_untyped_hash_reads_back's own Hash[untyped, untyped] as no Hash: refused, or the next --emit-rbs wrote another signature)"; ok=0; }; \
 	$(SPINEL) test/object_array_ivar_dup.rb --warn-widen -c --no-line-map -o "$$tmp/oad.c" 2> "$$tmp/oad.err" >/dev/null || { echo "infer-test: FAIL (compile object_array_ivar_dup)"; cat "$$tmp/oad.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/oad.err" || ! grep -q 'sp_PtrArray \* iv_jobs;' "$$tmp/oad.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable with dup among its uses is an array of pointers)"; cat "$$tmp/oad.err"; ok=0; fi; \
+	$(SPINEL) test/object_array_ivar_dup_dest.rb --warn-widen -c --no-line-map -o "$$tmp/oadd.c" 2> "$$tmp/oadd.err" >/dev/null || { echo "infer-test: FAIL (compile object_array_ivar_dup_dest)"; cat "$$tmp/oadd.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/oadd.err" || ! grep -q 'sp_PtrArray \* iv_snap;' "$$tmp/oadd.c" || ! grep -q 'sp_PtrArray \* iv_last;' "$$tmp/oadd.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable that holds a dup of another is an array of pointers)"; cat "$$tmp/oadd.err"; ok=0; fi; \
 	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives; do \
 	  $(SPINEL) test/$$t.rb --warn-widen -c -o "$$tmp/wwn.c" 2> "$$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile $$t)"; cat "$$tmp/wwn.err"; ok=0; }; \
 	  if grep -q ': warning: ' "$$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, or a hidden method the program did not write; $$t)"; cat "$$tmp/wwn.err"; ok=0; fi; \

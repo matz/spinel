@@ -66,7 +66,7 @@ static const EmbedFile *embed_for_read(Compiler *c, int arg) {
   for (int i = 0; i < nembeds; i++)
     if (sp_streq(embeds[i].path, rp)) {
       free(rp);
-      if (!g_unsup_probe) embeds[i].used = 1;
+      if (!g_unsup.probe) embeds[i].used = 1;
       return &embeds[i];
     }
   /* (only a path the option would take: a regular file of at most 1 MiB there at the build, not /proc's) */
@@ -74,7 +74,7 @@ static const EmbedFile *embed_for_read(Compiler *c, int arg) {
   int takes = stat(rp, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 1024 * 1024 &&
               strncmp(rp, "/proc/", 6) != 0;
   /* (told only to a build that gives the option: one without it reads every file at run time, as CRuby does) */
-  if (!g_unsup_probe && takes && nembeds > 0) {
+  if (!g_unsup.probe && takes && nembeds > 0) {
     int ln;
     const char *file = unsup_pos(c, arg, &ln);
     size_t len = strlen(file) + strlen(rp) + 32;
@@ -839,7 +839,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (csep >= 0 || (chomp.p && !sp_streq(chomp.p, "0") && !sp_streq(chomp.p, "1"))) {
           buf_puts(b, "sp_file_readlines_sep(");
           emit_path_expr(c, argv[0], b); buf_puts(b, ", ");
-          if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_writes_rs ? "sp_rs_default()" : "\"\\n\"");
+          if (csep >= 0) emit_str_expr(c, csep, b); else buf_puts(b, g_cgp.writes_rs ? "sp_rs_default()" : "\"\\n\"");
           buf_printf(b, ", %s)", chomp.p ? chomp.p : "0");
           free(chomp.p); return 1;
         }
@@ -962,10 +962,10 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           emit_gc_root_tmp_refs(c, res, rv, b);
         }
         sv_loop = cg_loop_enter();
-        g_ie_next_var = g_loop_break_var = scalar ? result : NULL;
-        g_loop_break_ty = res;
-        g_ie_res_poly = rr.kind == RK_BOXED; g_ie_next_ty = res; g_ie_next_oint = 0;
-        g_brk_ser_var = NULL;
+        g_cg.loop.next_var = g_cg.loop.break_var = scalar ? result : NULL;
+        g_cg.loop.break_ty = res;
+        g_cg.loop.res_poly = rr.kind == RK_BOXED; g_cg.loop.next_ty = res; g_cg.loop.next_oint = 0;
+        g_cg.loop.brk_ser_var = NULL;
         sv_pre = cg_pre_enter(b, 0);
         buf_puts(b, "do { ");
       }
@@ -2081,23 +2081,23 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         return 1;
       }
       case MOP_LDEXP:
-        /* a Bignum exponent overflows a C long -> RangeError (CRuby), not a
-           pointer-to-int cast that silently truncates to Infinity (#2616);
+        /* the exponent converts as CRuby's NUM2INT: a Bignum past a C long
+           raises RangeError (#2616), and so does a value past a C int, which
+           a cast would silently wrap (`Math.ldexp(1.0, 2**32)` is not 1.0);
            one whose value fits (`z.bit_length - 100` under promote, a Bignum
            by its type) is that value */
         if (repr_of(c, argv[1]).big) {
           buf_puts(b, "({ sp_float _sp_lx = "); emit_math_arg(c, argv[0], b);
           buf_puts(b, "; sp_Bigint *_sp_le = "); emit_expr(c, argv[1], b);
-          buf_puts(b, "; if (!sp_bigint_fits_int(_sp_le)) sp_raise_cls(\"RangeError\", \"bignum too big to convert into `long'\");"
-                      " int64_t _sp_li = sp_bigint_to_int(_sp_le);"
-                      " ldexp(_sp_lx, _sp_li > 2147483647 ? 2147483647 : _sp_li < -2147483647 ? -2147483647 : (int)_sp_li); })");
+          buf_puts(b, "; if (!sp_bigint_fits_int(_sp_le)) sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\");"
+                      " ldexp(_sp_lx, sp_int_to_cint(sp_bigint_to_int(_sp_le))); })");
           return 1;
         }
         buf_puts(b, "ldexp(");
-        emit_math_arg(c, argv[0], b); buf_puts(b, ", (int)");
+        emit_math_arg(c, argv[0], b); buf_puts(b, ", sp_int_to_cint(");
         /* the exponent may be a poly array element (`Math.ldexp(f[0], f[1])`):
            emit_int_expr coerces it to sp_int instead of casting a struct (#2592) */
-        emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+        emit_int_expr(c, argv[1], b); buf_puts(b, "))");
         return 1;
       default: break;
       }
@@ -2136,7 +2136,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* a state given is read as generate's options (sp_json_generate_options),
        the receiver evaluated first */
     if (argc == 1) {
-      g_conv_emitted++;
+      g_conv.emitted++;
       int t = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, recv, t, " ", b);
       buf_printf(b, "sp_json_generate_options(_t%d, ", t); emit_boxed(c, argv[0], b);
@@ -2245,6 +2245,59 @@ int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b) {
   return 1;
 }
 
+/* Socket::Option.new(family, level, optname, data) / .int / .bool /
+   .linger(onoff, secs): each argument boxed and read as CRuby's option.c
+   reads it (lib/sp_io.c), left to right. Ahead of the other call arms,
+   which read Socket::Option as a Socket constant. */
+int emit_socket_option_cmethod(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv) {
+  if (recv < 0 || !sp_feature_required("socket")) return 0;
+  /* opt.instance_of? / is_a? / kind_of?(Socket::Option) */
+  if (argc == 1 && is_socket_option_const(c->nt, argv[0]) &&
+      (sp_streq(name, "instance_of?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))) {
+    if (repr_as_ty(c, recv) == TY_SOCKOPT) {
+      buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") != NULL)");
+      return 1;
+    }
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_SOCKOPT && _t%d.v.p; })", t, t, t);
+    return 1;
+  }
+  /* and of a typed option or Addrinfo against another constant: each is its
+     own class, whose ancestors are Object, Kernel and BasicObject */
+  TyKind rt = repr_as_ty(c, recv);
+  if (argc == 1 && (rt == TY_SOCKOPT || rt == TY_ADDRINFO) && nt_kind(c->nt, argv[0]) == NK_ConstantReadNode &&
+      (sp_streq(name, "instance_of?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))) {
+    const char *an = nt_str(c->nt, argv[0], "name");
+    if (an && const_node_class_index(c, argv[0]) < 0) {
+      int own = rt == TY_ADDRINFO && sp_streq(an, "Addrinfo");
+      int anc = sp_streq(an, "Object") || sp_streq(an, "Kernel") || sp_streq(an, "BasicObject");
+      buf_puts(b, "(("); emit_expr(c, recv, b);
+      buf_printf(b, ") != NULL && %d)", own || (!sp_streq(name, "instance_of?") && anc));
+      return 1;
+    }
+  }
+  if (!is_socket_option_const(c->nt, recv)) return 0;
+  static const ModArm k_sockopt_arms[] = {
+    {"new", MOD_OP_BASE, 4, 4, "sp_sockopt_make", 0}, {"int", MOD_OP_BASE, 4, 4, "sp_sockopt_int_new", 0},
+    {"bool", MOD_OP_BASE, 4, 4, "sp_sockopt_bool_new", 0}, {"linger", MOD_OP_BASE, 2, 2, "sp_sockopt_linger_new", 0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_sockopt_arms, name, argc);
+  if (!arm) return 0;
+  int tv[4];
+  buf_puts(b, "({ ");
+  for (int k = 0; k < argc; k++) {
+    tv[k] = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tv[k]);
+    emit_boxed(c, argv[k], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv[k]);
+  }
+  buf_printf(b, "%s(", arm->fn);
+  for (int k = 0; k < argc; k++) buf_printf(b, "%s_t%d", k ? ", " : "", tv[k]);
+  buf_puts(b, "); })");
+  return 1;
+}
+
 int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* Thread class methods: Thread.current / Thread.pass (recv is the Thread
      constant). Handled before the Class.new dispatch since they are not `new`. */
@@ -2325,8 +2378,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", 0, 0)");
           return 1;
         case AIOP_UNIX1:
-          buf_puts(b, "sp_addrinfo_new("); emit_str_expr(c, argv[0], b);
-          buf_puts(b, ", 0, sp_sock_const(\"SOCK_STREAM\"), 1)");
+          buf_puts(b, "sp_addrinfo_unix("); emit_str_expr(c, argv[0], b);
+          buf_puts(b, ", sp_sock_const(\"SOCK_STREAM\"))");
           return 1;
         case AIOP_UNIX2: {
           /* Addrinfo.unix(path, socktype): a Symbol, a String or an Integer
@@ -2337,7 +2390,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           buf_printf(b, "sp_int _t%d = ", tt);
           if (repr_as_ty(c, argv[1]) == TY_NIL) buf_puts(b, "sp_sock_const(\"SOCK_STREAM\")");
           else emit_sock_family_arg(c, argv[1], 0, b);
-          buf_printf(b, "; sp_addrinfo_new(_t%d, 0, _t%d, 1); })", tp, tt);
+          buf_printf(b, "; sp_addrinfo_unix(_t%d, _t%d); })", tp, tt);
           return 1;
         }
         case AIOP_GAI: {
@@ -2442,7 +2495,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     /* Socket class methods (#2922) */
     if (tcn && sp_streq(tcn, "Socket") && sp_feature_required("socket")) {
       enum { SOCKOP_CONNECT = MOD_OP_BASE, SOCKOP_PAIR, SOCKOP_PACK_IN, SOCKOP_TCP_SERVER_SOCKETS, SOCKOP_GETADDRINFO,
-             SOCKOP_GETSERV };
+             SOCKOP_GETSERV, SOCKOP_GETNAMEINFO };
       static const ModArm k_socket_arms[] = {
         {"gethostname", MOD_LIT0, 0, 0, "sp_sock_gethostname()", 0}, {"sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0},
         {"pack_sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0}, {"unpack_sockaddr_in", MOD_STR1, 1, 1, "sp_sock_unpack_sockaddr_in", 0},
@@ -2453,6 +2506,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         {"getaddrinfo", SOCKOP_GETADDRINFO, 2, -1, NULL, 0},
         {"gethostbyname", MOD_STR1, 1, 1, "sp_sock_gethostbyname", 0},
         {"getservbyname", SOCKOP_GETSERV, 1, 2, NULL, 0},
+        {"ip_address_list", MOD_LIT0, 0, 0, "sp_sock_ip_address_list()", 0},
+        {"getnameinfo", SOCKOP_GETNAMEINFO, 1, 2, NULL, 0},
       };
       const ModArm *arm = MOD_ARM_FIND(k_socket_arms, name, argc);
       if (arm) {
@@ -2511,6 +2566,15 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           if (argc > 1) emit_native_value_arg(c, "string?", argv[1], b); else buf_puts(b, "NULL");
           buf_puts(b, ")");
           return 1;
+        case SOCKOP_GETNAMEINFO: {
+          /* Socket.getnameinfo(sockaddr, flags = 0): both boxed, left to right */
+          int ts = ++g_tmp, tf = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, argv[0], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tf);
+          if (argc > 1) emit_boxed(c, argv[1], b); else buf_puts(b, "sp_box_nil()");
+          buf_printf(b, "; sp_sock_getnameinfo(_t%d, _t%d); })", ts, tf);
+          return 1;
+        }
         case SOCKOP_GETADDRINFO:
           buf_puts(b, "sp_sock_getaddrinfo(");
           emit_native_value_arg(c, "string?", argv[0], b);
@@ -2576,7 +2640,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         switch (arm->op) {
         case BPROCOP_KILL: {
           /* Process.kill(sig, *pids): per-pid sends, counting successes (#2750) */
-          g_uses_symbols = 1;   /* :USR1 designators resolve through the sym table */
+          g_cgp.uses_symbols = 1;   /* :USR1 designators resolve through the sym table */
           int tk5 = ++g_tmp;
           buf_printf(b, "({ sp_int _t%d = 0;", tk5);
           for (int k = 1; k < argc; k++) {
@@ -2602,7 +2666,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
              TU out of spinel_rt.h's static-inline family entirely. The
              [:child, :out|:err|Integer] redirect is recognized inline. */
           int is_exec = arm->flag;
-          g_uses_symbols = 1;
+          g_cgp.uses_symbols = 1;
           int tcmd = ++g_tmp;
           int targs = ++g_tmp;
           int topts = ++g_tmp;

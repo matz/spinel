@@ -1284,6 +1284,12 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	done; \
 	printf '#!/bin/sh\necho "$$@" >> "$$0.args"\nexec cc "$$@"\n' > "$$tmp/ccwrap"; \
 	chmod +x "$$tmp/ccwrap"; \
+	printf '#!/bin/sh\necho "$$@" >> "$$0.args"\necho "#define __unix__ 1"\n' > "$$tmp/hostcc"; \
+	chmod +x "$$tmp/hostcc"; \
+	$(SPINEL) --cc="$$tmp/hostcc" "$$tmp/p.rb" --print-build >"$$tmp/probe.out" 2>&1 && \
+	  [ "$$(wc -l < "$$tmp/hostcc.args")" -eq 1 ] && \
+	  grep -Eqx -- '-E -dM -x c (/dev/null|NUL)' "$$tmp/hostcc.args" || \
+	  { echo "cli-opts-test: FAIL (--print-build should only probe hosted compiler predefines)"; cat "$$tmp/probe.out" "$$tmp/hostcc.args"; ok=0; }; \
 	for o in 0 1 2; do \
 	  : > "$$tmp/ccwrap.args"; \
 	  $(SPINEL) -O$$o --cc="$$tmp/ccwrap" "$$tmp/p.rb" -o "$$tmp/j$$o" >"$$tmp/j.out" 2>&1 || \
@@ -2630,6 +2636,12 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	  echo "rbs-seed-test: FAIL (a nested seed against rows of the other kind in a class a computed instance_variable_set reaches was not refused)"; ok=0; \
 	elif ! grep -q 'seed contradicted' "$$tmp/nscc.err"; then \
 	  echo "rbs-seed-test: FAIL (nested seed conflict with a computed instance_variable_set refused for another reason)"; sed -n 1,2p "$$tmp/nscc.err"; ok=0; fi; \
+	;; \
+	boxed_row_then_conflict) \
+	if $(SPINEL) test/rbs-seed/boxed_row_then_conflict.rb --rbs test/rbs-seed/sig -o "$$tmp/brc" >"$$tmp/brc.err" 2>&1; then \
+	  echo "rbs-seed-test: FAIL (an Integer row and a Float row after a boxed row met an Array[Array[Integer]] seed and were not refused)"; ok=0; \
+	elif ! grep -q 'seed contradicted' "$$tmp/brc.err"; then \
+	  echo "rbs-seed-test: FAIL (the rows after a boxed row refused for another reason)"; sed -n 1,2p "$$tmp/brc.err"; ok=0; fi; \
 	;; \
 	nested_array_literal_rows_conflict) \
 	if $(SPINEL) test/rbs-seed/nested_array_literal_rows_conflict.rb --rbs test/rbs-seed/sig -o "$$tmp/nlrc" >"$$tmp/nlrc.err" 2>&1; then \

@@ -657,3 +657,357 @@ void narrow_nil_guard_params(Compiler *c) {
   }
   anh_free(&dupn);
 }
+
+/* ---- IO#write_nonblock / Socket#connect_nonblock guard narrowing ----------
+   `written = io.write_nonblock(buf, exception: false)` (and `connect_nonblock`
+   on a typed IO/Socket handle) returns either an Integer fitting in `sp_int`
+   or the `:wait_writable` Symbol. Because the call types `written` as TY_POLY,
+   a subsequent `return 0 if written == :wait_writable || written == :wait_readable`
+   left `written` boxed in `count += written` and widened both `count` and the
+   method's return. Once the `:wait_writable` arm is ruled out (or `Integer` is
+   proved) after the single assignment to `written`, reads of `written` in the
+   narrowed region are provably `TY_INT` and unbox via `c->nilnarrow`. */
+
+static int nb_local_read_matches(Compiler *c, int node, Scope *s, const char *nm) {
+  const NodeTable *nt = c->nt;
+  node = nt_paren_single(nt, node);
+  if (node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
+  const char *rn = nt_str(nt, node, "name");
+  return rn && sp_streq(rn, nm) && comp_scope_of(c, node) == s;
+}
+
+static int nb_sym_lit_is(const NodeTable *nt, int node, const char *sym) {
+  node = nt_paren_single(nt, node);
+  if (node < 0 || nt_kind(nt, node) != NK_SymbolNode) return 0;
+  const char *v = nt_str(nt, node, "value");
+  return v && sp_streq(v, sym);
+}
+
+static int nb_cmp_reopened(Compiler *c, int call_id, const char *op, int lhs) {
+  if (an_builtin_reopen_answers(c, call_id, op, lhs, TY_SYMBOL, 0) ||
+      an_builtin_reopen_answers(c, call_id, op, lhs, TY_INT, 0))
+    return 1;
+  if (sp_streq(op, "!=") &&
+      (an_builtin_reopen_answers(c, call_id, "==", lhs, TY_SYMBOL, 0) ||
+       an_builtin_reopen_answers(c, call_id, "==", lhs, TY_INT, 0)))
+    return 1;
+  return 0;
+}
+
+static int nb_const_is_builtin(Compiler *c, int node, const char *want) {
+  const NodeTable *nt = c->nt;
+  node = nt_paren_single(nt, node);
+  if (node < 0 || !nt_is_const_ref_kind(nt_kind(nt, node))) return 0;
+  const char *cn = key_name(c, node);
+  int ci = const_node_class_index(c, node);
+  if (ci >= 0) {
+    if (comp_class_in_namespace(c, ci)) return 0;
+    cn = c->classes[ci].name;
+  }
+  else {
+    const char *bn = const_node_builtin_name(c, node);
+    if (bn) cn = bn;
+  }
+  return cn && sp_streq(cn, want);
+}
+
+/* Does the program give the class test `K === v` (K the constant node kn, node the call or case holding it) another answer:
+   Module#=== or a Class one (class_case_eq_defined), or K's own singleton === (`class << Symbol`, `def Symbol.===`) */
+static int nb_case_eq_reopened(Compiler *c, int node, int kn) {
+  if (class_case_eq_defined(c, node)) return 1;
+  int ci = kn >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, kn)) ? const_node_class_index(c, kn) : -1;
+  return ci >= 0 && call_target(c, node, ci, "===", CT_CMETHOD, NULL) >= 0;
+}
+
+/* True whenever `pred` is guaranteed truthy when `nm == :sym`. */
+static int nb_pred_matches_wait(Compiler *c, int pred, Scope *s, const char *nm, const char *sym) {
+  const NodeTable *nt = c->nt;
+  pred = nt_paren_single(nt, pred);
+  if (pred < 0) return 0;
+  NodeKind k = nt_kind(nt, pred);
+  if (k == NK_OrNode) {
+    return nb_pred_matches_wait(c, nt_ref(nt, pred, "left"), s, nm, sym) ||
+           nb_pred_matches_wait(c, nt_ref(nt, pred, "right"), s, nm, sym);
+  }
+  if (k != NK_CallNode || nt_ref(nt, pred, "block") >= 0) return 0;
+  const char *cn = nt_str(nt, pred, "name");
+  int recv = nt_ref(nt, pred, "receiver");
+  int an = 0; const int *av = nt_call_args(nt, pred, &an);
+  if (!cn || recv < 0 || an != 1 || !av) return 0;
+  NodeKind ak = nt_kind(nt, av[0]);
+  if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+  if (sp_streq(cn, "==") || sp_streq(cn, "eql?") || sp_streq(cn, "equal?")) {
+    if (nb_cmp_reopened(c, pred, cn, recv)) return 0;
+    return (nb_local_read_matches(c, recv, s, nm) && nb_sym_lit_is(nt, av[0], sym)) ||
+           (nb_sym_lit_is(nt, recv, sym) && nb_local_read_matches(c, av[0], s, nm));
+  }
+  if (sp_streq(cn, "===")) {
+    if (nb_sym_lit_is(nt, recv, sym) && nb_local_read_matches(c, av[0], s, nm))
+      return !nb_cmp_reopened(c, pred, "===", recv);
+    if (nb_const_is_builtin(c, recv, "Symbol") && nb_local_read_matches(c, av[0], s, nm))
+      return !nb_case_eq_reopened(c, pred, recv);
+    return 0;
+  }
+  if ((sp_streq(cn, "is_a?") || sp_streq(cn, "kind_of?") || sp_streq(cn, "instance_of?")) &&
+      nb_local_read_matches(c, recv, s, nm) && nb_const_is_builtin(c, av[0], "Symbol"))
+    return !an_user_defines_or_reads(c, cn);
+  return 0;
+}
+
+/* True only when `nm` cannot be `:sym` (so it must be `TY_INT`). */
+static int nb_pred_matches_int(Compiler *c, int pred, Scope *s, const char *nm, const char *sym) {
+  const NodeTable *nt = c->nt;
+  pred = nt_paren_single(nt, pred);
+  if (pred < 0) return 0;
+  NodeKind k = nt_kind(nt, pred);
+  if (k == NK_AndNode) {
+    return nb_pred_matches_int(c, nt_ref(nt, pred, "left"), s, nm, sym) ||
+           nb_pred_matches_int(c, nt_ref(nt, pred, "right"), s, nm, sym);
+  }
+  if (k != NK_CallNode || nt_ref(nt, pred, "block") >= 0) return 0;
+  const char *cn = nt_str(nt, pred, "name");
+  int recv = nt_ref(nt, pred, "receiver");
+  int an = 0; const int *av = nt_call_args(nt, pred, &an);
+  if (!cn || recv < 0 || an != 1 || !av) return 0;
+  NodeKind ak = nt_kind(nt, av[0]);
+  if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
+  if (sp_streq(cn, "!=")) {
+    if (nb_cmp_reopened(c, pred, "!=", recv)) return 0;
+    return (nb_local_read_matches(c, recv, s, nm) && nb_sym_lit_is(nt, av[0], sym)) ||
+           (nb_sym_lit_is(nt, recv, sym) && nb_local_read_matches(c, av[0], s, nm));
+  }
+  if ((sp_streq(cn, "is_a?") || sp_streq(cn, "kind_of?") || sp_streq(cn, "instance_of?")) &&
+      nb_local_read_matches(c, recv, s, nm) && nb_const_is_builtin(c, av[0], "Integer"))
+    return !an_user_defines_or_reads(c, cn);
+  if (sp_streq(cn, "===") && nb_const_is_builtin(c, recv, "Integer") &&
+      nb_local_read_matches(c, av[0], s, nm))
+    return !nb_case_eq_reopened(c, pred, recv);
+  return 0;
+}
+
+static int nb_else_diverges(Compiler *c, int node) {
+  if (node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) == NK_ElseNode)
+    return isa_node_diverges(c, nt_ref(nt, node, "statements"));
+  return isa_node_diverges(c, node);
+}
+
+/* Mark reads of `nm` in `root` with `TY_INT` and record whether any read changed. */
+static void nb_mark_reads(Compiler *c, int root, Scope *s, const char *nm, int *marked) {
+  if (root < 0) return;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, root);
+  if (k == NK_LocalVariableReadNode) {
+    const char *rn = nt_str(nt, root, "name");
+    if (rn && sp_streq(rn, nm) && comp_scope_of(c, root) == s) {
+      if (comp_nilnarrow_stored(c, root) != TY_INT) *marked = 1;
+      comp_set_nilnarrow(c, root, TY_INT);
+    }
+    return;
+  }
+  int is_container = (k == NK_ArrayNode || k == NK_HashNode);
+  int nr = nt_num_refs(nt, root);
+  for (int i = 0; i < nr; i++) nb_mark_reads(c, nt_ref_at(nt, root, i), s, nm, marked);
+  int na = nt_num_arrs(nt, root);
+  for (int i = 0; i < na; i++) {
+    int n2 = 0;
+    const int *a = nt_arr_at(nt, root, i, &n2);
+    for (int j = 0; j < n2; j++) {
+      if (is_container && a[j] >= 0 && nt_kind(nt, a[j]) == NK_LocalVariableReadNode) {
+        const char *enm = nt_str(nt, a[j], "name");
+        if (enm && sp_streq(enm, nm)) continue;
+      }
+      nb_mark_reads(c, a[j], s, nm, marked);
+    }
+  }
+}
+
+/* Walk statements strictly after the single write `w_id` (starting at `start_i`
+   in a StatementsNode) and narrow guarded reads of `nm` to `TY_INT`. */
+static void nb_mark_guards(Compiler *c, int root, Scope *s, const char *nm, const char *sym, int start_i, int *marked) {
+  if (root < 0) return;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, root);
+  if (k == NK_NONE || nt_is_class_mod_def_kind(k)) return;
+  if (k == NK_CaseNode) {
+    int subj = nt_ref(nt, root, "predicate");
+    if (nb_local_read_matches(c, subj, s, nm)) {
+      int nw = 0; const int *wv = nt_arr(nt, root, "conditions", &nw);
+      int wait_covered = 0;
+      for (int w = 0; wv && w < nw; w++) {
+        if (nt_kind(nt, wv[w]) != NK_WhenNode) continue;
+        int nc = 0; const int *cv = nt_arr(nt, wv[w], "conditions", &nc);
+        int all_int = nc > 0;
+        for (int j = 0; j < nc; j++) {
+          if (nb_sym_lit_is(nt, cv[j], sym) && !nb_cmp_reopened(c, wv[w], "===", cv[j]))
+            wait_covered = 1;
+          if (nb_const_is_builtin(c, cv[j], "Symbol") && !nb_case_eq_reopened(c, root, cv[j]))
+            wait_covered = 1;
+          if (!(nb_const_is_builtin(c, cv[j], "Integer") && !nb_case_eq_reopened(c, root, cv[j])))
+            all_int = 0;
+        }
+        if (all_int) nb_mark_reads(c, nt_ref(nt, wv[w], "statements"), s, nm, marked);
+      }
+      if (wait_covered) {
+        int ec = nt_ref(nt, root, "else_clause");
+        if (ec >= 0) nb_mark_reads(c, ec, s, nm, marked);
+      }
+    }
+  }
+  if (k == NK_IfNode) {
+    int pred = nt_ref(nt, root, "predicate");
+    int then_b = nt_ref(nt, root, "statements");
+    int else_b = nt_ref(nt, root, "subsequent");
+    if (nb_pred_matches_wait(c, pred, s, nm, sym) && else_b >= 0)
+      nb_mark_reads(c, else_b, s, nm, marked);
+    else if (nb_pred_matches_int(c, pred, s, nm, sym) && then_b >= 0)
+      nb_mark_reads(c, then_b, s, nm, marked);
+  }
+  if (k == NK_UnlessNode) {
+    int pred = nt_ref(nt, root, "predicate");
+    int then_b = nt_ref(nt, root, "statements");
+    int else_b = nt_ref(nt, root, "else_clause");
+    if (nb_pred_matches_wait(c, pred, s, nm, sym) && then_b >= 0)
+      nb_mark_reads(c, then_b, s, nm, marked);
+    else if (nb_pred_matches_int(c, pred, s, nm, sym) && else_b >= 0)
+      nb_mark_reads(c, else_b, s, nm, marked);
+  }
+  if (k == NK_StatementsNode) {
+    int n = 0; const int *bb = nt_arr(nt, root, "body", &n);
+    for (int i = start_i; i < n; i++) {
+      NodeKind ck = nt_kind(nt, bb[i]);
+      int narrows_after = 0;
+      if (ck == NK_IfNode) {
+        int pred = nt_ref(nt, bb[i], "predicate");
+        int then_b = nt_ref(nt, bb[i], "statements");
+        int else_b = nt_ref(nt, bb[i], "subsequent");
+        if (nb_pred_matches_wait(c, pred, s, nm, sym) && isa_node_diverges(c, then_b))
+          narrows_after = 1;
+        else if (nb_pred_matches_int(c, pred, s, nm, sym) && nb_else_diverges(c, else_b))
+          narrows_after = 1;
+      }
+      else if (ck == NK_UnlessNode) {
+        int pred = nt_ref(nt, bb[i], "predicate");
+        int then_b = nt_ref(nt, bb[i], "statements");
+        int else_b = nt_ref(nt, bb[i], "else_clause");
+        if (nb_pred_matches_int(c, pred, s, nm, sym) && isa_node_diverges(c, then_b))
+          narrows_after = 1;
+        else if (nb_pred_matches_wait(c, pred, s, nm, sym) && nb_else_diverges(c, else_b))
+          narrows_after = 1;
+      }
+      else if (ck == NK_CaseNode && nb_local_read_matches(c, nt_ref(nt, bb[i], "predicate"), s, nm)) {
+        int nw = 0; const int *wv = nt_arr(nt, bb[i], "conditions", &nw);
+        int prior_diverge = 1;
+        for (int w = 0; wv && w < nw && !narrows_after; w++) {
+          if (nt_kind(nt, wv[w]) != NK_WhenNode) { prior_diverge = 0; continue; }
+          int nc = 0; const int *cv = nt_arr(nt, wv[w], "conditions", &nc);
+          int hit = 0;
+          for (int j = 0; j < nc && !hit; j++) {
+            if (nb_sym_lit_is(nt, cv[j], sym) && !nb_cmp_reopened(c, wv[w], "===", cv[j])) hit = 1;
+            if (nb_const_is_builtin(c, cv[j], "Symbol") && !nb_case_eq_reopened(c, bb[i], cv[j])) hit = 1;
+          }
+          int diverges = isa_node_diverges(c, nt_ref(nt, wv[w], "statements"));
+          if (hit && prior_diverge && diverges) narrows_after = 1;
+          if (!diverges) prior_diverge = 0;
+        }
+      }
+      if (narrows_after) {
+        for (int j = i + 1; j < n; j++) nb_mark_reads(c, bb[j], s, nm, marked);
+      }
+      nb_mark_guards(c, bb[i], s, nm, sym, 0, marked);
+    }
+    return;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) nb_mark_guards(c, _ch, s, nm, sym, 0, marked); }
+}
+
+/* Locate the StatementsNode directly containing `w_id` and its index, so only
+   statements strictly following the write are narrowed (guards before a write
+   or after a conditional write could still observe nil). */
+static int nb_find_write_stmt(const NodeTable *nt, int root, int w_id, int *out_stmt, int *out_idx) {
+  if (root < 0) return 0;
+  NodeKind k = nt_kind(nt, root);
+  if (k == NK_NONE || nt_is_class_mod_def_kind(k)) return 0;
+  if (k == NK_StatementsNode) {
+    int n = 0; const int *bb = nt_arr(nt, root, "body", &n);
+    for (int i = 0; i < n; i++) {
+      if (bb[i] == w_id) { *out_stmt = root; *out_idx = i; return 1; }
+      if (nb_find_write_stmt(nt, bb[i], w_id, out_stmt, out_idx)) return 1;
+    }
+    return 0;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); )
+      if (nb_find_write_stmt(nt, _ch, w_id, out_stmt, out_idx)) return 1; }
+  return 0;
+}
+
+static int nb_write_source_int_or_wait(Compiler *c, int val) {
+  const NodeTable *nt = c->nt;
+  val = nt_paren_single(nt, val);
+  if (val < 0 || nt_kind(nt, val) != NK_CallNode || nt_ref(nt, val, "block") >= 0) return 0;
+  const char *name = nt_str(nt, val, "name");
+  if (!name) return 0;
+  /* (`io&.write_nonblock(..)` answers nil for a nil io, which passes the guard and is no Integer) */
+  if (nt_safe_nav(nt, val)) return 0;
+  int is_write = sp_streq(name, "write_nonblock");
+  int is_conn = !is_write && sp_streq(name, "connect_nonblock");
+  if (!is_write && !is_conn) return 0;
+  int recv = nt_ref(nt, val, "receiver");
+  if (recv < 0 || infer_type(c, recv) != TY_IO) return 0;
+  int an = 0; const int *av = nt_call_args(nt, val, &an);
+  if (!av || an < 1 || nt_argv_has_splat(nt, av, an)) return 0;
+  if (is_conn) {
+    int kwh = nt_argv_kwh(nt, av, an);
+    int pos = kwh >= 0 ? an - 1 : an;
+    if (pos < 1 || pos > 2 || an > 3) return 0;
+  }
+  if (io_reopen_class(c, val, name) >= 0 ||
+      an_builtin_reopen_answers(c, val, name, recv, TY_IO, 0))
+    return 0;
+  return 1;
+}
+
+static int nb_count_writes_in_scope(Compiler *c, int root, Scope *s, const char *nm) {
+  if (root < 0) return 0;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, root);
+  if (k == NK_NONE || nt_is_class_mod_def_kind(k)) return 0;
+  int count = 0;
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
+      k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
+      k == NK_LocalVariableAndWriteNode) {
+    const char *wn = nt_str(nt, root, "name");
+    if (wn && sp_streq(wn, nm) && comp_scope_of(c, root) == s)
+      count += (k == NK_LocalVariableWriteNode) ? 1 : 2;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) {
+      count += nb_count_writes_in_scope(c, _ch, s, nm);
+      if (count > 1) return count;
+    } }
+  return count;
+}
+
+int narrow_nonblock_guards(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int marked = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+    Scope *s = comp_scope_of(c, id);
+    if (!s || s->cs_synth) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int val = nt_ref(nt, id, "value");
+    if (!nm || val < 0) continue;
+    LocalVar *lv = scope_local(s, nm);
+    if (!lv || lv->type != TY_POLY || lv->is_param || lv->is_block_param ||
+        lv->is_cell || lv->rbs_seeded) continue;
+    if (!nb_write_source_int_or_wait(c, val)) continue;
+    int body = s->body >= 0 ? s->body : (s->def_node >= 0 ? nt_ref(nt, s->def_node, "body") : -1);
+    if (body < 0) continue;
+    if (isa_captured_write(c, body, s, nm)) continue;
+    if (nb_count_writes_in_scope(c, body, s, nm) != 1) continue;
+    int st_node = -1, st_idx = -1;
+    if (!nb_find_write_stmt(nt, body, id, &st_node, &st_idx)) continue;
+    nb_mark_guards(c, st_node, s, nm, "wait_writable", st_idx + 1, &marked);
+  }
+  return marked;
+}

@@ -14,7 +14,7 @@ int main(void) {
   view_hold_boxed_temp(c, 0, N + 1, &nested);
   assert(ran_first_temp_of(0) == N + 1);
   view_unwind(inner);
-  assert(g_n_argov == N);
+  assert(g_argov.n == N);
   /* Every argument must still read its evaluated temp. Pop each after
      checking it so the reverse lookup stays linear over the whole test. */
   for (int i = N - 1; i >= 0; i--) {
@@ -22,7 +22,7 @@ int main(void) {
     view_unbind(i);
   }
   view_unwind(outer);
-  assert(view_depth() == 0 && !g_n_argov);
+  assert(view_depth() == 0 && !g_argov.n);
   comp_free(c);
   nt_free(nt);
   return 0;

@@ -182,10 +182,10 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   int first = g_pre && recv >= 0 && argc >= 1 && is_match_family(name) && !ty_is_unknown_or_void(rt) &&
               rk != NK_SelfNode && rk != NK_StringNode && rk != NK_SymbolNode && rk != NK_NilNode &&
               rk != NK_RegularExpressionNode && nt_kind(nt, argv[0]) != NK_RegularExpressionNode &&
-              subtree_has_side_effect(c, argv[0]) && g_n_argov < MAX_ARG_OVERRIDE;
+              subtree_has_side_effect(c, argv[0]) && g_argov.n < MAX_ARG_OVERRIDE;
   if (!first) return emit_call_regexp_arms_inner(c, id, b, nt, name, recv, argc, argv, rt, a0);
   size_t mark = g_pre->len;
-  int t0 = g_tmp, sv = g_n_argov, tr = ++g_tmp;
+  int t0 = g_tmp, sv = g_argov.n, tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
   if (oint_kind(rt) && repr_opt_producer(c, recv)) {
     emit_oint_expr(c, recv, rt, &rb);
@@ -389,8 +389,8 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
            own nodes carry no "unescaped" (a variable read fell to an empty
            string, #2018). A //n literal's text is BINARY when an escape spells a
            high byte, which the compiled pattern knows. */
-        if (g_re_flg[rre] & 32) buf_printf(b, "sp_re_source_str(%s)", re_pat_name(rre));
-        else emit_str_literal(b, g_re_src[rre]);
+        if (g_re.flg[rre] & 32) buf_printf(b, "sp_re_source_str(%s)", re_pat_name(rre));
+        else emit_str_literal(b, g_re.src[rre]);
         return 1;
       case RLA_UNARY_FN:
         buf_printf(b, "%s(%s)", rla->fn, re_pat_name(rre));
@@ -1803,7 +1803,7 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
       /* held as what it is, an Integer or a box (the row converts it) */
       Repr r1 = repr_of(c, argv[1]);
       int bx = r1.kind == RK_BOXED || r1.as_ty != TY_INT || r1.kind == RK_OPT || r1.may_nil;
-      b2 = g_n_argov;
+      b2 = g_argov.n;
       int t2 = hold_operand(c, argv[1], bx ? TY_POLY : TY_INT, bx, ++g_tmp, 1, " ", b);
       view_bind_temp(argv[1], t2);
     }
@@ -1862,7 +1862,7 @@ int str_fresh_value(Compiler *c, int n) {
   }
   if (nt_kind(nt, n) == NK_InterpolatedStringNode) return 1;
   if (nt_kind(nt, n) == NK_YieldNode) {
-    int bbody = g_block_id >= 0 ? nt_ref(nt, g_block_id, "body") : -1;
+    int bbody = g_cg.yield.block_id >= 0 ? nt_ref(nt, g_cg.yield.block_id, "body") : -1;
     int bn = 0;
     const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
     if (bn <= 0 || !bb) return 0;
@@ -2072,8 +2072,8 @@ static int str_mut_convert(Compiler *c, const StrMutOp *o, int recv, Buf *b) {
   /* (an object's #to_str renders here, inline, rooted as _s<ts>: collected
      into the call's conversion hold (conv_hold_begin), it was declared in
      front of the row, ahead of the hold of the operand it reads) */
-  ConvHold *hold0 = g_conv_hold;
-  g_conv_hold = NULL;
+  ConvHold *hold0 = g_conv.hold;
+  g_conv.hold = NULL;
   if (recv >= 0) {
     if (!o->boxed && ty_is_object(repr_as_ty(c, o->node)))
       buf_printf(b, " int _one%d = sp_str_aset_single_byte(_t%d);", ts, recv);
@@ -2091,7 +2091,7 @@ static int str_mut_convert(Compiler *c, const StrMutOp *o, int recv, Buf *b) {
   }
   else emit_str_insert_text(c, o->node, b);
   buf_printf(b, "; SP_GC_ROOT_STR(_s%d);", ts);
-  g_conv_hold = hold0;
+  g_conv.hold = hold0;
   return ts;
 }
 
@@ -2148,7 +2148,7 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
   int form = argc == 3 ? (rx ? SA_RE_N : k0 == TY_POLY ? SA_BOX_N : SA_SPAN)
            : rx ? SA_RE : k0 == TY_RANGE ? SA_RANGE : k0 == TY_STRING ? SA_STR
            : k0 == TY_INT && r0.kind != RK_OPT && !r0.may_nil ? SA_INDEX : SA_BOX;
-  int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
+  int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   StrMutOp k[2], v;
   for (int i = 0; i < argc - 1; i++)
     str_mut_hold_as(c, x->id, argv, argc, i, i == 1 || form == SA_INDEX || form == SA_SPAN || form == SA_BOX || form == SA_BOX_N,
@@ -2234,7 +2234,7 @@ int emit_op_string_aset(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_string_insert(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
+  int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   StrMutOp a, v;
   str_mut_hold(c, x->id, argv, argc, 0, 1, &a, b);
   str_mut_hold(c, x->id, argv, argc, 1, 0, &v, b);
@@ -2271,7 +2271,7 @@ int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   if (!bytesplice_form_ok(c, argv, argc)) return 0;
-  int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
+  int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   /* (a held boxed operand is bound too: the conversions below read the
      node, and must read the value its hold kept, not run it again. Every
      operand after the first is held even where it reads as pure, `idx[0]`
@@ -2289,12 +2289,12 @@ int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
   snprintf(rs, sizeof rs, "sp_String_cstr(_t%d)", t);
   /* (a #to_str renders here, inline, as str_mut_convert renders it: in the
      call's conversion hold it would be declared ahead of the row) */
-  ConvHold *hold0 = g_conv_hold;
-  g_conv_hold = NULL;
+  ConvHold *hold0 = g_conv.hold;
+  g_conv.hold = NULL;
   buf_puts(b, " (void)");
   emit_bytesplice_in_place(c, argv, argc, rs, h, b);
   buf_puts(b, ";");
-  g_conv_hold = hold0;
+  g_conv.hold = hold0;
   str_mut_self_answer(c, x, t, b);
   view_unbind(mark);
   return 1;
@@ -2438,7 +2438,7 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind k0 = r0.kind == RK_BOXED ? TY_POLY : repr_as_ty(c, argv[0]);
   int rx = re >= 0 || k0 == TY_REGEX;
   int sform = argc == 1 && k0 == TY_STRING, rform = argc == 1 && k0 == TY_RANGE;
-  int chk, t = str_mut_open(c, x, &chk, b), mark = g_n_argov;
+  int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   StrMutOp a0, a1;
   str_mut_hold_as(c, x->id, argv, argc, 0, !(rx || sform || rform), rx && argc == 2 && re < 0, &a0, b);
   if (argc == 2) str_mut_hold(c, x->id, argv, argc, 1, 1, &a1, b);
@@ -2457,7 +2457,7 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
                   " if (_t%d && strstr(%s, _t%d)) { _hit%d = sp_str_dup(_t%d);", tk, tk, tk, cs.p, tk, tk, tk);
     /* sub would set `$~`, which slice! leaves alone; a program that never
        reads it has sub record nothing */
-    if (g_reads_match_regs)
+    if (g_cgp.reads_match_regs)
       buf_printf(b, " sp_String_set_bin(_t%d, sp_str_remove_first(%s, _hit%d)); }", t, cs.p, tk);
     else
       buf_printf(b, " sp_String_set_bin(_t%d, sp_str_sub(%s, _hit%d, (&(\"\\xff\")[1]))); }", t, cs.p, tk);

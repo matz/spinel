@@ -26,6 +26,8 @@ module Fluxpinel
         KIND = /: node \d+ (\((\w+)(?: `([^`]*)`)?\).*)\z/
         WARNING = "warning: "
         SYNTAX_ERROR = "(SyntaxError)"
+        # the warning of a constant that no file of the program defines
+        UNDEFINED = /\Awarning: uninitialized constant (\S+): defined nowhere in the program/
 
         # file: as spinel names it. why: the text with no node. kind and
         # name: those of the node, or nil. node: the text of spinel about
@@ -41,12 +43,18 @@ module Fluxpinel
         attr_reader :lines
         # the places that spinel refuses
         attr_reader :list
+        # The constants that spinel finds in no file of the program, as
+        # the program names them (`A::B`, or `B` in the body of A). spinel
+        # names such a constant at one of its reads only.
+        attr_reader :undefined
 
         # ok: spinel made its output. lines: its stdout and stderr.
         def initialize(ok, lines)
           @ok = ok
           @lines = lines
-          places = lines.filter_map { |l| l.match(PLACE)&.captures }.reject { |_, _, text| text.start_with?(WARNING) }
+          places = lines.filter_map { |l| l.match(PLACE)&.captures }
+          @undefined = places.filter_map { |_, _, text| text[UNDEFINED, 1] }.uniq
+          places = places.reject { |_, _, text| text.start_with?(WARNING) }
           @syntax = places.any? { |_, _, text| text.end_with?(SYNTAX_ERROR) }
           @list = places.map do |file, line, text|
             node = text.match(KIND)

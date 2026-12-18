@@ -43704,16 +43704,20 @@ static void cm_alias_on_class(Compiler *c, int copy, int ci) {
   comp_node_set_class(c, owner, ci);
 }
 
-/* The guard is nil before either statement, false after a previous def,
-   and true after the alias. Pin the middle arm to that def: ordinary
-   lookup by name would follow the later alias to []. */
-static int cm_alias_prior_arm(Compiler *c, int id, int ci, int an, const char *flag, int same, int other) {
+/* The guard is nil before either statement and true during capture.
+   False selects a prior def or a terminal undef, never both. Neither
+   can follow an alias to [] or resume lookup on an ancestor. */
+static int cm_alias_inactive_arm(Compiler *c, int id, int ci, int an, const char *flag, int same, int other) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mi = an < 0 ? -1 : nt_int(nt, an, "record_alias_prior", 0) - 1;
-  if (mi < 0) return other;
+  if (mi < 0 && (an < 0 || !nt_int(nt, an, "record_alias_stop", 0))) return other;
   int call = cm_alias_copy(nt, id, 0);
   if (!nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, call, "receiver")))) cm_alias_on_class(c, call, ci);
-  cplan_ver_pin(c, call, mi);
+  if (mi >= 0) cplan_ver_pin(c, call, mi);
+  else {
+    nt_node_set_int(nt, call, "record_alias_else", id + 1);
+    nt_node_set_int(nt, call, "record_alias_stopped", 1);
+  }
   int off = nt_new_node(nt, "FalseNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &off, 1);
   if (same >= 0) {
@@ -43756,7 +43760,7 @@ static void cm_alias_guard(Compiler *c, int id, int base, int *pre, int np, int 
   if (pre) pre[np] = arm;
   int body = ast_stmts(nt, pre ? pre : &arm, np + 1);
   free(pre);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);
 }
@@ -43765,10 +43769,9 @@ static void cm_alias_guard(Compiler *c, int id, int base, int *pre, int np, int 
    `($flag ? Time.stamp(a) : Time.stamp(a))`: the first is renamed to the
    builtin's call, the second stays as written and raises the NoMethodError
    CRuby raises for a method that is not there. */
-static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, int sent) {
+static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, int an, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   char flag[400];
-  int an = cm_alias_flag_node(ci, nm);
   cm_alias_flag_name(c, an, flag, sizeof flag);
   int base = nt->count;
   /* Evaluate the arguments once before asking which definition is live.
@@ -43788,7 +43791,7 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
   }
   int live = cm_alias_live_call(nt, id), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
-  int prior = cm_alias_prior_arm(c, id, ci, an, flag, -1, early);
+  int prior = cm_alias_inactive_arm(c, id, ci, an, flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
   cm_alias_guard(c, id, base, pre, np, ifn);
   /* A class-side method_missing needs the class receiver. Otherwise
@@ -43863,11 +43866,10 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
           return;
         }
       }
-      /* Even an earlier def may first be called after the capture. */
-      unsure = order != PROG_BEFORE && !elab_def_before_call(c, id, an);
+      unsure = nt_int(nt, an, "record_alias_stop", 0) || (order != PROG_BEFORE && !elab_def_before_call(c, id, an));
     }
     if (unsure || (!index && def >= 0)) {
-      cm_alias_wrap_checked(c, id, ci, nm, 0);
+      cm_alias_wrap_checked(c, id, ci, nm, an, 0);
       return;
     }
   }
@@ -43999,7 +44001,7 @@ static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int o
   int both = nt_new_node(nt, "AndNode");
   nt_node_set_ref(nt, both, "left", ast_gvar_read(nt, flag));
   nt_node_set_ref(nt, both, "right", same);
-  other = cm_alias_prior_arm(c, id, ci, an, flag, same, other);
+  other = cm_alias_inactive_arm(c, id, ci, an, flag, same, other);
   int arm = sd_if(nt, both, live, other);
   nt_node_set_int(nt, live, "cm_alias_early", 0);
   comp_stamp_scope_from(c, base, id);
@@ -44067,10 +44069,10 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
 /* See analyze_internal.h. */
 int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner) {
   int ci = cm_alias_owner(c, id, recv);
-  int an = cplan_record_index_alias_node(c, ci, nm);
+  int self = recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode;
+  if (self && (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2)) return -1;
+  int an = self ? cplan_inherited_record_alias(c, id, ci, nm) : cplan_record_index_alias_node(c, ci, nm);
   if (an < 0) return -1;
-  if ((recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) &&
-      (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2 || class_has_subclass(c, ci))) return -1;
   *owner = ci;
   return an;
 }
@@ -44083,9 +44085,9 @@ static int cm_alias_record_send(Compiler *c, int id, int recv) {
   const char *nm = call_node_own_name(nt, id);
   int ci, an = an_record_send_alias(c, id, recv, nm, &ci);
   if (an < 0) return 0;
-  int guarded = !elab_def_before_call(c, id, an);
+  int guarded = nt_int(nt, an, "record_alias_stop", 0) || !elab_def_before_call(c, id, an);
   if (guarded) {
-    id = cm_alias_wrap_checked(c, id, ci, nm, 1);
+    id = cm_alias_wrap_checked(c, id, ci, nm, an, 1);
     if (id < 0) return 0;
   }
   return an_lower_record_index_alias(c, id, ci) || guarded;
@@ -44109,7 +44111,7 @@ static int desugar_record_value_aliases(Compiler *c) {
     int id = calls[i], recv = nt_ref(nt, id, "receiver");
     if (nt_ref(nt, id, "block") >= 0) continue;
     if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) {
-      if (nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
         changed |= cm_alias_record_send(c, id, recv);
     } else changed |= cm_alias_value_call(c, id, 1);
   }
@@ -44216,8 +44218,8 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         cm_alias_mark(c, after, par[an], an, flag, CMA_PUBLIC, &entry);
       } else {
         if (!is_aref_name(rn)) continue;
-        int prior, close;
-        if (!an_record_index_alias(c, k, i, &prior, &close)) {
+        int prior, close, stop;
+        if (!an_record_index_alias(c, k, i, &prior, &close, &stop)) {
           /* The first capture proved the repeats. A later alias_method
              is also accounted for, but needs no second flag write. */
           if (cm_alias_flag_node(k, nw) >= 0) nt_node_set_int(nt, an, "record_index_alias", 1);
@@ -44225,6 +44227,11 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         }
         int def = prior >= 0 ? c->scopes[prior].def_node : -1;
         if (prior >= 0 && (def < 0 || nt_kind(nt, par[def]) != NK_StatementsNode)) continue;
+        if (stop >= 0) {
+          if (nt_kind(nt, par[stop]) != NK_StatementsNode) continue;
+          cm_alias_mark(c, after, par[stop], stop, flag, CMA_PRIOR, &entry);
+          nt_node_set_int(nt, an, "record_alias_stop", stop + 1);
+        }
         if (close >= 0) {
           /* Like alias_method, a one-Symbol visibility call returns its name. */
           int argc;

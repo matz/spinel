@@ -12,6 +12,11 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Resolve a literal Struct dig to its final member, or -1 for a runtime
+   step. On success owner names the leaf's class. path, if supplied, takes
+   the member index for each of the count keys. */
+int struct_dig_member(Compiler *c, ClassInfo **owner, const int *keys, int count, int *path);
+
 /* The item projection in the compiler's Enumerable definition. */
 int an_builtin_enum_item_call(const NodeTable *nt, int id);
 
@@ -496,7 +501,7 @@ int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p)
 /* Does at first capture the record constructor after at most one prior
    def (*prior, or -1), with only repeats and at most one closing
    visibility declaration (*close, or -1) later? */
-int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close);
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close, int *stop);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */

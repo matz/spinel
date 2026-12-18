@@ -15387,15 +15387,23 @@ static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved)
   return v->vis;
 }
 
-int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close) {
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close, int *stop) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, 1, name, 0) : NULL;
   int capture_vis = -1;
-  *prior = *close = -1;
+  *prior = *close = *stop = -1;
   for (int j = 0; h && j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (v->absent) continue;
     if (v->unplaced) return 0;
+    /* A final unconditional undef can reuse the inactive arm when
+       the constructor did not replace an earlier definition. */
+    if (capture_vis >= 0 && *prior < 0 && *close < 0 && v->kind == LR_UNDEF && j == h->n - 1 &&
+        !v->body && !elab_point_may(c, v->node) && !elab_point_partial(c, v->node) &&
+        elab_def_before_call(c, v->node, at)) {
+      *stop = v->node;
+      break;
+    }
     if (capture_vis < 0 && *prior < 0 && v->kind == LR_DEF && v->scope > 0) {
       if (!elab_def_before_call(c, at, v->node)) return 0;
       *prior = v->scope;

@@ -6159,7 +6159,7 @@ static int alias_target_defined_before(Compiler *c, ClassInfo *cls, int cid, con
 
 /* Only lower a direct call when [] still meant the constructor at the
    alias. Leave the class method table intact for dynamic receivers. */
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close) {
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close, int *stop) {
   ClassInfo *cl = &c->classes[ci];
   if (!cl->is_struct || !cl->alias_sg[i] || !is_aref_name(cl->alias_old[i])) return 0;
   /* A singleton prepend can answer either name ahead of the class. */
@@ -6167,7 +6167,7 @@ int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close) {
   const LrMixin *mx = elab_class_mixins(c, ci, &n);
   for (int j = 0; j < n; j++)
     if (mx[j].kind == LR_SG_PREPEND) return 0;
-  return elab_record_alias(c, ci, cl->alias_new[i], cl->alias_node[i], prior, close);
+  return elab_record_alias(c, ci, cl->alias_new[i], cl->alias_node[i], prior, close, stop);
 }
 
 /* The class or module body node `n` stands in, innermost first, or -1 at the
@@ -13404,6 +13404,7 @@ static int cmethod_sends_to_own(Compiler *c, int mi, int ci, int def_cls) {
 }
 /* (the method's own part of the answer: what its body and the methods it
    reaches say, without the siblings' say) */
+static const char *cls_call_name(Compiler *c, int id);
 static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
   const NodeTable *nt = c->nt;
   int need = 0;
@@ -13414,6 +13415,13 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* `allocate` / `self.allocate` builds the calling class, as a bare `new` does */
     if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
+    /* An inherited alias of Struct.[] constructs the calling class,
+       just as a bare new does. Keep self on the specialized copy. */
+    if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
+        cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) {
+      if (has_new) *has_new = 1;
+      need = 1;
+    }
     if (nt_ref(nt, id, "receiver") >= 0) continue;   /* receiverless only */
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

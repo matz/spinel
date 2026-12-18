@@ -92,7 +92,7 @@ int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d);
    (a hook's own `base.class_eval` block, hook_base_eval_block)?
    analyze_scope.c */
 int scope_is_detached(const Scope *s);
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close);
+int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close, int *stop);
 /* lr_fire_mixin's choice to copy a hook's body, shared with the scope
    walk (analyze_elab.c): the mixin site's half, the hook's half, and
    whether the hook's body holds a super */
@@ -1506,6 +1506,7 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
    `&` of a leaf stays on the call */
 enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
+void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);

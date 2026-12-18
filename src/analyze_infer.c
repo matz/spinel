@@ -9532,23 +9532,12 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     }
     if (is_dig_name(name) && argc >= 1) {
       if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
+      ClassInfo *owner = sc;
+      int leaf = struct_dig_member(c, &owner, argv, argc, NULL);
+      if (leaf >= 0) { *out = owner->ivar_types[leaf]; return 1; }
       int mi = struct_member_idx(c, sc, argv[0]);
       if (mi >= 0) {
         TyKind mt = sc->ivar_types[mi];
-        if (argc == 1) { *out = mt; return 1; }
-        /* nested struct members: walk the remaining literal keys */
-        {
-          ClassInfo *cur = sc; int cmi = mi; int di = 1;
-          while (di < argc) {
-            TyKind mt2 = cur->ivar_types[cmi];
-            if (!ty_is_object(mt2) || !c->classes[ty_object_class(mt2)].is_struct) break;
-            ClassInfo *nx = &c->classes[ty_object_class(mt2)];
-            int nmi = struct_member_idx(c, nx, argv[di]);
-            if (nmi < 0) break;
-            cur = nx; cmi = nmi; di++;
-          }
-          if (di == argc && di > 1) { *out = cur->ivar_types[cmi]; return 1; }
-        }
         /* dig(member, key, ...): index into the member's container */
         if (ty_is_hash(mt) && argc == 2) { *out = ty_hash_val(mt); return 1; }
         if (ty_is_array(mt) && argc == 2) { *out = ty_array_elem(mt); return 1; }

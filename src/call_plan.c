@@ -3761,6 +3761,32 @@ int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name) {
   return !cplan_call_enforces_vis(c, id) || cplan_cmethod_visible(c, id, ci, name);
 }
 
+/* An undef on an intervening singleton blocks inheritance. An alias
+   owner's own terminal undef is already covered by its activation flag. */
+static int record_alias_blocked(Compiler *c, int cls, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_chain_versions(c, cls, 1, name, vs, VER_MAX_ARMS);
+  if (n < 0) return 1;
+  for (int i = 0; i < n; i++) {
+    if (vs[i].v->kind != LR_UNDEF) continue;
+    int an = cplan_record_index_alias_node(c, elab_version_owner(c, &vs[i]), name);
+    if (an < 0 || nt_int(c->nt, an, "record_alias_stop", 0) != vs[i].v->node + 1) return 1;
+  }
+  return 0;
+}
+
+/* A constructor alias is inherited until an intervening singleton
+   method or undef shadows it. Its caller supplies the constructed class. */
+int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name) {
+  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    int an = cplan_record_index_alias_node(c, k, name);
+    if (an >= 0) return class_side_undef(c, id, k, name) == 1 ? -1 : an;
+    if (comp_sg_accessor_own(c, k, name) || cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
+        record_alias_blocked(c, k, name) || c->classes[k].parent == k) break;
+  }
+  return -1;
+}
+
 /* A builder's Struct or Data superclass is outside the program chain.
    The arm before the first binding resumes singleton lookup there. */
 static int record_alias_parent(Compiler *c, int cls) {
@@ -3779,7 +3805,7 @@ int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
   /* A boxed fallback dispatches on the remaining values. The owner's
      live alias has its own arm, so it cannot supply a [] target here. */
   int recv = nt_ref(c->nt, id, "receiver");
-  return (recv >= 0 && comp_ntype(c, recv) == TY_POLY) || !elab_def_before_call(c, call, an);
+  return nt_int(c->nt, an, "record_alias_stop", 0) || (recv >= 0 && comp_ntype(c, recv) == TY_POLY) || !elab_def_before_call(c, call, an);
 }
 
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags);
@@ -10693,7 +10719,8 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (open) mtab_enter(c);
   /* Resolve the fallback on the ancestor from the start, so both
      the table and the version checks consult the same owner. */
-  if ((flags & CT_CMETHOD) && !(flags & CT_OWN) && cplan_before_record_alias(c, id, cls, name)) {
+  if ((flags & CT_CMETHOD) && !(flags & CT_OWN) && cplan_before_record_alias(c, id, cls, name) &&
+      !nt_int(c->nt, id, "record_alias_stopped", 0)) {
     int parent = record_alias_parent(c, cls);
     if (parent >= 0) cls = parent;
   }
@@ -16716,7 +16743,7 @@ static int core_mixin_no_hook(const NodeTable *nt, int cref) {
    `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
    `extend`, `class << self` in a def), whose effect depends on when the method runs? Then a call no class
    method answers now is no proof of CRuby's NoMethodError, and stays refused. */
-static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int skip_sends, int before_alias) {
+static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int skip_sends, int guarded_call) {
   static const char *const definers[] = {
     "define_singleton_method", "define_method", "module_function", "extend", "alias_method", "alias",
     "attr_accessor", "attr_reader", "attr_writer", "attr", "public_class_method", "private_class_method",
@@ -16728,7 +16755,16 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
   for (int i = 0; i < n; i++) {
     const char *cn = nt_str(nt, ids[i], "name");
     if (!cn || !str_in(cn, definers)) continue;
-    if (before_alias && nt_int(nt, ids[i], "record_index_alias", 0)) continue;
+    if (guarded_call >= 0) {
+      if (nt_int(nt, ids[i], "record_index_alias", 0)) continue;
+      /* The dispatch containing this arm cannot also define the method
+         before it calls it. Other computed sends remain possible definers. */
+      int na = 0;
+      const int *arms = nt_arr(nt, ids[i], "dyn_send_arms", &na);
+      int own = 0;
+      for (int j = 0; j < na; j++) if (arms[j] == guarded_call) { own = 1; break; }
+      if (own) continue;
+    }
     /* The owner arm of a split calls a user method. Its body and
        the builtin arm are scanned separately for actual definitions. */
     if (is_send_family(cn) && (skip_sends || nt_int(nt, ids[i], "user_send_split", 0))) continue;
@@ -16769,6 +16805,7 @@ static int cls_reopen_answers(Compiler *c, int id, int k, const char *name) {
    is empty. The load record may stop at a reopened core ancestor. */
 static int cls_guarded_miss(Compiler *c, int id, int k, const char *name) {
   if (!cplan_before_record_alias(c, id, k, name)) return 0;
+  if (nt_int(c->nt, id, "record_alias_stopped", 0)) return 1;
   int an = cplan_record_index_alias_node(c, k, name);
   LoadPoint at = elab_point_of(c, an_record_alias_start(c, an));
   if (elab_method_at(c, k, name, 1, at, NULL) != ELAB_NO) return 0;
@@ -16852,7 +16889,8 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name,
   for (int j = 0; j < c->nclasses; j++)
     if (cls_reopen_answers(c, id, j, name)) return 0;
   if (cplan_sg_cm_absent_at(c, id, k, name, 0)) return 1;
-  return !const_cmethod_may_be_made_at_run(c, name, in_proc, guarded) || const_call_under_own_defined(c, id, k);
+  int call = guarded ? nt_int(c->nt, id, "record_alias_else", 0) - 1 : -1;
+  return !const_cmethod_may_be_made_at_run(c, name, in_proc, call) || const_call_under_own_defined(c, id, k);
 }
 
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {

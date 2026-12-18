@@ -15868,6 +15868,8 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   if (nt_kind(c->nt, id) == NK_ConstantWriteNode || nt_kind(c->nt, id) == NK_ConstantPathWriteNode)
     emit_class_presence_store(c, id, b, indent);
   g_cg.fn.setter_stmt_id = saved_setter;
+  /* (and never reached emit_call's note: --warn-boxed-builtin) */
+  if (g_opt_warn_boxed_builtin && nt_kind(c->nt, id) == NK_CallNode) bb_note_call(c, id);
   /* a call the statement emitters placed themselves (puts, an iterator with
      its block) never reached emit_call's stamp: the same default (#4522) */
   if (nt_kind(c->nt, id) == NK_CallNode && !(g_nd.decide_cap > id && g_nd.decide[id])) {

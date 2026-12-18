@@ -24752,6 +24752,228 @@ static void warn_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
   }
 }
 
+/* ---- --warn-boxed-builtin: a builtin method called on a boxed receiver ----
+
+   A receiver held boxed (an sp_RbVal: two or more kinds can reach it, or a
+   kind and nil) does not reach the typed emitter of the builtin it names:
+   the call goes through the run-time dispatch over the boxed value (the
+   poly arms, the BOP_BOXED_FALLBACK helpers, a re-entered builtin arm), a
+   second implementation written apart from the typed one. emit_call notes
+   each such call (bb_note_call) as emission meets it; after emission, one
+   warning per call site, in source order, at the call: the receiver's
+   kinds as far as the analysis traced them, and the why chain of the
+   receiver (--warn-widen's) to where it became untyped. */
+int core_method_name(const char *n);          /* analyze_desugar.c */
+int object_public_method_name(const char *n); /* analyze_desugar.c */
+static const NodeTable *g_bb_cmp_nt;
+static int *g_bb_ids;
+static int g_bb_n, g_bb_cap;
+static unsigned char *g_bb_seen;
+static int g_bb_seen_cap;
+
+void bb_note_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count) return;
+  if (id < g_bb_seen_cap && g_bb_seen[id]) return;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return;
+  const char *name = nt_str(nt, id, "name");
+  /* a builtin's name, not one every object answers alike (class, nil?,
+     is_a?, to_s, ...): those have one boxed answer, the object face's. The
+     equalities stay: each class answers its own (Array#==, Range#===). */
+  if (!name || !core_method_name(name)) return;
+  if (object_public_method_name(name) && !sp_streq(name, "==") && !sp_streq(name, "!=") &&
+      !sp_streq(name, "===") && !sp_streq(name, "eql?")) return;
+  if (repr_of(c, recv).kind != RK_BOXED) return;
+  if ((int)nt_int(nt, id, "node_line", 0) <= 0 || node_in_unwritten_method(c, id)) return;
+  /* the program's own files (and its -I roots'), not the compiler's lib/,
+     builtins/ or a pre-installed package: what a program's author can
+     change */
+  { int tier = nt_file_tier(nt, (int)nt_int(nt, id, "node_file", 0));
+    if (tier == SP_LIB_LIB || tier == SP_LIB_BUILTIN || tier == SP_LIB_PACKAGE) return; }
+  if (id >= g_bb_seen_cap) {
+    int ncap = nt->count > id + 1 ? nt->count : id + 1;
+    g_bb_seen = sp_xrealloc(g_bb_seen, (size_t)ncap);
+    memset(g_bb_seen + g_bb_seen_cap, 0, (size_t)(ncap - g_bb_seen_cap));
+    g_bb_seen_cap = ncap;
+  }
+  g_bb_seen[id] = 1;
+  SP_VEC_ENSURE(g_bb_ids, g_bb_cap, g_bb_n + 1, 16);
+  g_bb_ids[g_bb_n++] = id;
+}
+
+static int bb_add_kind(TyKind *k, int n, int cap, TyKind t) {
+  /* (a container of untyped, Array[untyped], is a kind; untyped itself is none) */
+  if (t == TY_UNKNOWN || t == TY_VOID || t == TY_POLY || n >= cap) return n;
+  for (int i = 0; i < n; i++) if (k[i] == t) return n;
+  k[n++] = t;
+  return n;
+}
+/* The kinds the boxed receiver `recv` was traced to hold: the chain of
+   origins (Compiler.norigin, the slots' SlotWhy) followed to where two
+   concrete kinds met, or to the expression it was born at. Answers how
+   many; *born is that node, -1 when the chain is lost. */
+static int bb_kinds(Compiler *c, int recv, TyKind *k, int cap, int *born) {
+  int n = 0, id = recv;
+  *born = -1;
+  const NodeTable *nt = c->nt;
+  for (int depth = 0; depth < 40 && id >= 0 && id < c->node_cap; depth++) {
+    /* an element read out of an Array literal (`[h, :emi][0]`), or the
+       literal itself: its elements' kinds, which the origin (the first
+       untyped element) does not list */
+    int lit = nt_kind(nt, id) == NK_ArrayNode ? id : -1;
+    if (lit < 0 && nt_kind(nt, id) == NK_CallNode) {
+      int r = nt_ref(nt, id, "receiver");
+      if (r >= 0 && nt_kind(nt, r) == NK_ArrayNode) lit = r;
+    }
+    /* `a || b`, `a && b`: both sides */
+    if (nt_kind(nt, id) == NK_OrNode || nt_kind(nt, id) == NK_AndNode) {
+      TyKind l = comp_ntype_settled(c, nt_ref(nt, id, "left")), r = comp_ntype_settled(c, nt_ref(nt, id, "right"));
+      if (l != TY_POLY && r != TY_POLY) {
+        n = bb_add_kind(k, n, cap, l); n = bb_add_kind(k, n, cap, r);
+        if (n > 0) { *born = id; return n; }
+      }
+    }
+    if (lit >= 0) {
+      int ne = 0; const int *el = nt_arr(nt, lit, "elements", &ne);
+      for (int i = 0; i < ne; i++) n = bb_add_kind(k, n, cap, comp_ntype_settled(c, el[i]));
+      if (n > 0) { *born = lit; return n; }
+    }
+    const LocalVar *rl = why_read_slot(c, id);
+    if (rl) {
+      const SlotWhy *w = &rl->why;
+      int wn = w->node >= 0 && w->node < c->node_cap ? w->node : -1;
+      if (w->reason) { if (wn < 0 || wn == id) break; id = wn; continue; }
+      if (wn >= 0 && !ty_degraded(comp_ntype_settled(c, wn))) {
+        n = bb_add_kind(k, n, cap, comp_ntype_settled(c, wn));
+        if (w->other >= 0 && w->other < c->node_cap && w->other != wn) n = bb_add_kind(k, n, cap, comp_ntype_settled(c, w->other));
+        else n = bb_add_kind(k, n, cap, w->prev);
+        *born = wn;
+        return n;
+      }
+    }
+    int next = c->norigin[id];
+    /* Kernel#Array(x) and its kin answer x itself, boxed, for an untyped
+       x: the kinds are x's */
+    if (next == id && nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
+      const char *cn = nt_str(nt, id, "name");
+      int na = 0; const int *av = nt_call_args(nt, id, &na);
+      if (cn && na == 1 && (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "String")) &&
+          ty_degraded(comp_ntype_settled(c, av[0]))) { id = av[0]; continue; }
+    }
+    if (next == id || next < 0 || next >= c->node_cap) {
+      TyKind t = comp_ntype_settled(c, id);
+      n = bb_add_kind(k, n, cap, t);
+      const SlotWhy *rw = why_return_of(c, id);
+      if (rw) {
+        n = bb_add_kind(k, n, cap, rw->then);
+        if (rw->other >= 0 && rw->other < c->node_cap) n = bb_add_kind(k, n, cap, comp_ntype_settled(c, rw->other));
+        else n = bb_add_kind(k, n, cap, rw->prev);
+      }
+      *born = id;
+      return n;
+    }
+    id = next;
+  }
+  return n;
+}
+/* "Array[Integer] | nil" -- the traced kinds, or "untyped" */
+static void bb_kinds_text(Compiler *c, int recv, Buf *out) {
+  TyKind k[8]; int born;
+  int n = bb_kinds(c, recv, k, 8, &born);
+  if (n == 0) { buf_puts(out, "untyped"); return; }
+  for (int i = 0; i < n; i++) {
+    char r[128]; why_rbs(c, k[i], r, sizeof r);
+    buf_printf(out, "%s%s", i ? " | " : "", r);
+  }
+  /* one kind and nothing else: the other is nil, or one the chain lost */
+  if (n == 1) buf_puts(out, " | ?");
+}
+static int bb_cmp(const void *a, const void *b) {
+  const NodeTable *nt = g_bb_cmp_nt;
+  int x = *(const int *)a, y = *(const int *)b;
+  long fx = nt_int(nt, x, "node_file", 0), fy = nt_int(nt, y, "node_file", 0);
+  if (fx != fy) return fx < fy ? -1 : 1;
+  long lx = nt_int(nt, x, "node_line", 0), ly = nt_int(nt, y, "node_line", 0);
+  if (lx != ly) return lx < ly ? -1 : 1;
+  long cx = nt_int(nt, x, "node_col", 0), cy = nt_int(nt, y, "node_col", 0);
+  if (cx != cy) return cx < cy ? -1 : 1;
+  return x < y ? -1 : x > y;
+}
+static void bb_sort(Compiler *c) {
+  g_bb_cmp_nt = c->nt;
+  qsort(g_bb_ids, (size_t)g_bb_n, sizeof *g_bb_ids, bb_cmp);
+}
+/* The receiver's why: the chain --warn-widen prints for a slot, from the
+   receiver's own node */
+static void bb_why(WhyOut *o, int recv) {
+  SlotWhy w; memset(&w, 0, sizeof w);
+  w.node = recv; w.other = -1; w.prev = TY_UNKNOWN; w.then = TY_UNKNOWN;
+  why_chain(o, &w, "receiver");
+}
+static void warn_boxed_builtins(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  bb_sort(c);
+  for (int i = 0; i < g_bb_n; i++) {
+    int id = g_bb_ids[i], recv = nt_ref(nt, id, "receiver");
+    Buf kt; memset(&kt, 0, sizeof kt);
+    bb_kinds_text(c, recv, &kt);
+    fprintf(stderr, "spinel: %s:%d:%d: warning: builtin `%s` called on a boxed receiver (%s): the run-time dispatch answers it, not the typed emitter\n",
+            emit_file_path(c, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0),
+            (int)nt_int(nt, id, "node_col", 0) + 1, nt_str(nt, id, "name"), kt.p ? kt.p : "untyped");
+    free(kt.p);
+    WhyOut o = { c, NULL, 0 };
+    bb_why(&o, recv);
+  }
+}
+/* The warnings emission settles: --warn-widen's slots of the compiler's own
+   methods whose splices it decided (WS_LATE), and --warn-boxed-builtin's
+   calls, which it noted */
+static void warn_after_emission(Compiler *c) {
+  if (g_opt_warn_widen) {
+    g_ws_pass = WS_LATE;
+    each_widened_slot(c, warn_widened_slot, NULL);
+    g_ws_pass = WS_ALL;
+  }
+  if (g_opt_warn_boxed_builtin) warn_boxed_builtins(c);
+}
+/* The --emit-types records of the same calls, into the diagnostics. Answers
+   the running count. */
+static int json_boxed_builtins(Compiler *c, Buf *b, int dn) {
+  const NodeTable *nt = c->nt;
+  bb_sort(c);
+  for (int i = 0; i < g_bb_n; i++) {
+    int id = g_bb_ids[i], recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (dn > 0) buf_puts(b, ",\n");
+    buf_puts(b, "    {\"file\":\"");
+    json_escape_into(b, emit_file_path(c, (int)nt_int(nt, id, "node_file", 0)));
+    buf_printf(b, "\",\"line\":%d,\"col\":%d", (int)nt_int(nt, id, "node_line", 0), (int)nt_int(nt, id, "node_col", 0));
+    { int eln = (int)nt_int(nt, id, "node_end_line", 0);
+      if (eln > 0) buf_printf(b, ",\"end_line\":%d,\"end_col\":%d", eln, (int)nt_int(nt, id, "node_end_col", 0)); }
+    buf_puts(b, ",\"severity\":\"warning\",\"kind\":\"boxed_builtin\",\"method\":\"");
+    json_escape_into(b, name);
+    buf_puts(b, "\",\"receiver_kinds\":[");
+    { TyKind k[8]; int born;
+      int n = bb_kinds(c, recv, k, 8, &born);
+      for (int j = 0; j < n; j++) {
+        char r[128]; why_rbs(c, k[j], r, sizeof r);
+        if (j) buf_puts(b, ",");
+        buf_puts(b, "\""); json_escape_into(b, r); buf_puts(b, "\"");
+      } }
+    buf_puts(b, "],\"message\":\"");
+    Buf msg; memset(&msg, 0, sizeof msg);
+    buf_printf(&msg, "Spinel: builtin `%s` called on a boxed receiver: the run-time dispatch answers it, not the typed emitter", name);
+    json_escape_into(b, msg.p ? msg.p : "");
+    free(msg.p);
+    buf_puts(b, "\",\"why\":[");
+    { WhyOut o = { c, b, 0 }; bb_why(&o, recv); }
+    buf_puts(b, "]}");
+    dn++;
+  }
+  return dn;
+}
+
 /* The --emit-types record of one widened slot. */
 typedef struct { Buf *b; int n; } WidenJson;
 static void json_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
@@ -25037,6 +25259,7 @@ static char *build_types_json(Compiler *c) {
   { WidenJson j = { &b, dn };
     each_widened_slot(c, json_widened_slot, &j);
     dn = j.n; }
+  if (g_opt_warn_boxed_builtin) dn = json_boxed_builtins(c, &b, dn);
   /* What codegen decided, per node it decided for (#4522): every emitted
      CallNode's dispatch, every BlockNode's fate. A block nothing lowered to a
      function of its own was spliced in place. */
@@ -31744,11 +31967,7 @@ char *codegen_program(const NodeTable *nt) {
       ext_generate_cruby_shim(c);
   }
   g_spliced_known = 1;
-  if (g_opt_warn_widen) {
-    g_ws_pass = WS_LATE;
-    each_widened_slot(c, warn_widened_slot, NULL);
-    g_ws_pass = WS_ALL;
-  }
+  warn_after_emission(c);
   /* Every refusal was reported as its unit was abandoned; the run fails here,
      once, with nothing written (SP_COLLECT_ERRORS emits the rest regardless,
      for a reduction). */

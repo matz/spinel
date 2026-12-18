@@ -23424,50 +23424,33 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
     for (int k = 0; k < M->nparams; k++)
       if (M->pnames[k] && sp_streq(M->pnames[k], plv->name)) { v = M->pdefault[k]; break; }
     if (v < 0 || (dead && dead[v]) || is_empty_array_literal(nt, v, c->node_cap)) continue;
+    /* a default behind a wrapper (a Mutex#synchronize block, parentheses,
+       statements) answers its last statement's value, which is not built
+       at the parameter's narrowed kind, so keep the parameter boxed */
+    NodeKind vk = nt_kind(nt, v);
+    if (vk == NK_ParenthesesNode || vk == NK_StatementsNode || oa_synchronize_tail(c, v) >= 0) {
+      sl[i].alive = 0;
+      continue;
+    }
     /* an `Array.new` default the pass builds is the block form after an
        Integer size or none (oa_built_array_arg). Any other keeps the
        parameter boxed: one the program defines builds what its own body
        says, a copy (`Array.new(xs) { ... }` drops the block) holds what xs
        holds, a fill (`Array.new(n, v)`) is not built at the narrowed kind. */
-    /* the value the default answers, through the wrappers
-       oa_classify_value looks through: a Mutex#synchronize block's last
-       statement, parentheses and a statement list's last statement (each
-       step goes to a child node, so the walk ends) */
-    int t = v;
-    while (t >= 0) {
-      int st = oa_synchronize_tail(c, t);
-      if (st >= 0) { t = st; continue; }
-      NodeKind tk = nt_kind(nt, t);
-      if (tk == NK_ParenthesesNode && nt_ref(nt, t, "body") >= 0) { t = nt_ref(nt, t, "body"); continue; }
-      if (tk == NK_StatementsNode) {
-        int bn = 0;
-        const int *bb = nt_arr(nt, t, "body", &bn);
-        if (bn > 0) { t = bb[bn - 1]; continue; }
-      }
-      break;
-    }
-    /* an empty `[]` inside a wrapper is not built at the parameter's kind
-       (only an empty `[]` that is the default itself is, above), so keep
-       the parameter boxed */
-    if (t != v && t >= 0 && is_empty_array_literal(nt, t, c->node_cap)) {
-      sl[i].alive = 0;
-      continue;
-    }
-    int vr = t >= 0 && nt_kind(nt, t) == NK_CallNode ? nt_ref(nt, t, "receiver") : -1;
+    int vr = vk == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
     if (vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
-        is_array_new(nt_str(nt, vr, "name"), nt_str(nt, t, "name")) && !oa_built_array_arg(c, t)) {
+        is_array_new(nt_str(nt, vr, "name"), nt_str(nt, v, "name")) && !oa_built_array_arg(c, v)) {
       sl[i].alive = 0;
       continue;
     }
     /* an if / unless (or ternary) default: its arms' Arrays are not noted
        as values built at the narrowed kind, so keep the parameter boxed */
-    if (t >= 0 && (nt_kind(nt, t) == NK_IfNode || nt_kind(nt, t) == NK_UnlessNode)) {
+    if (vk == NK_IfNode || vk == NK_UnlessNode) {
       sl[i].alive = 0;
       continue;
     }
     oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, v);
-    /* the Array the default answers is built at the parameter's kind */
-    if (t >= 0 && (nt_kind(nt, t) == NK_ArrayNode || oa_built_array_arg(c, t))) oa_note_src(i, t);
+    if (vk == NK_ArrayNode || oa_built_array_arg(c, v)) oa_note_src(i, v);
   }
 }
 /* The multi-write a target is one of, when its value is a call (`x, y =

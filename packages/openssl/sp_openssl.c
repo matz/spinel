@@ -2960,6 +2960,65 @@ const char *sp_rsa_public_der(const char *n_bytes, const char *e_bytes) {
   return sp_rsa_pub_out.p;
 }
 
+/* RSA key generation: a private key of `bits` bits and public exponent
+   `exp` as the PKCS#1 DER sp_pkey_read answers for a private key, which
+   openssl/pkey.rb reads back. "" with the reason in last_error, worded as
+   CRuby's PKeyError messages are. */
+static SP_TLS sp_x509_out sp_rsa_gen_out;
+
+const char *sp_rsa_generate(sp_int bits, sp_int exp) {
+  EVP_PKEY_CTX *ctx = NULL;
+  EVP_PKEY *pkey = NULL;
+  BIGNUM *e = NULL;
+  const char *why = NULL;
+  int len = 0;
+  char msg[160];
+
+  sp_ssl_errbuf[0] = 0;
+  if (bits < 0) {
+    snprintf(msg, sizeof msg, "EVP_PKEY_CTX_ctrl_str(ctx, \"rsa_keygen_bits\", \"%lld\"): invalid negative value", (long long)bits);
+    return sp_ec_fail(msg);
+  }
+  if (bits < 512) {
+    snprintf(msg, sizeof msg, "EVP_PKEY_CTX_ctrl_str(ctx, \"rsa_keygen_bits\", \"%lld\"): key size too small", (long long)bits);
+    return sp_ec_fail(msg);
+  }
+  if (bits > 16384) {
+    snprintf(msg, sizeof msg, "EVP_PKEY_CTX_ctrl_str(ctx, \"rsa_keygen_bits\", \"%lld\"): key size too large", (long long)bits);
+    return sp_ec_fail(msg);
+  }
+  if (exp < 3 || (exp & 1) == 0) return sp_ec_fail("EVP_PKEY_keygen: pub exponent out of range");
+  if ((ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL)) && (e = BN_new()) && BN_set_word(e, (BN_ULONG)exp) &&
+      EVP_PKEY_keygen_init(ctx) > 0 && EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, (int)bits) > 0 &&
+      EVP_PKEY_CTX_set1_rsa_keygen_pubexp(ctx, e) > 0) {
+    if (EVP_PKEY_keygen(ctx, &pkey) > 0 && pkey) {
+#if defined(__GNUC__) || defined(__clang__)
+# pragma GCC diagnostic push
+# pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+      RSA *rsa = EVP_PKEY_get1_RSA(pkey);
+      if (rsa && (len = i2d_RSAPrivateKey(rsa, NULL)) > 0 && sp_x509_room(&sp_rsa_gen_out, (size_t)len)) {
+        unsigned char *q = (unsigned char *)sp_rsa_gen_out.p;
+        if (i2d_RSAPrivateKey(rsa, &q) != len) len = 0;
+      }
+      else len = 0;
+      RSA_free(rsa);
+#if defined(__GNUC__) || defined(__clang__)
+# pragma GCC diagnostic pop
+#endif
+    }
+    else why = "EVP_PKEY_keygen";
+  }
+  else why = "EVP_PKEY_CTX_ctrl_str(ctx, \"rsa_keygen_bits\")";
+  EVP_PKEY_free(pkey);
+  EVP_PKEY_CTX_free(ctx);
+  BN_free(e);
+  ERR_clear_error();
+  if (len <= 0) return sp_ec_fail(why ? why : "i2d_RSAPrivateKey");
+  sp_ffi_bin_len = len;
+  return sp_rsa_gen_out.p;
+}
+
 /* ---------- The server half ----------
 
    A server's SSL_CTX is built per accept from the certificate and key bytes

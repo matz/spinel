@@ -1,0 +1,17 @@
+[256, [1, 0, 1]]
+[OpenSSL::PKey::RSA, true, true, OpenSSL::PKey::RSA, false]
+[OpenSSL::BN, OpenSSL::BN, OpenSSL::BN, OpenSSL::BN, OpenSSL::BN, OpenSSL::BN, OpenSSL::BN, OpenSSL::BN]
+[2048, 65537, true, true]
+[nil, nil, nil, nil, nil, nil]
+[128, 128, true, true]
+[256, true, false]
+true
+[1024, 3, true, true]
+[65537, 128, true]
+[true, true, true]
+17
+[[256], OpenSSL::PKey::PKeyError, "EVP_PKEY_CTX_ctrl_str(ctx, \"rsa_keygen_bits\", \"256\"): key size too small"]
+[[-5], OpenSSL::PKey::PKeyError, "EVP_PKEY_CTX_ctrl_str(ctx, \"rsa_keygen_bits\", \"-5\"): invalid negative value"]
+[[1024, 4], OpenSSL::PKey::PKeyError, "EVP_PKEY_keygen: pub exponent out of range"]
+[[1024, 0], OpenSSL::PKey::PKeyError, "EVP_PKEY_keygen: pub exponent out of range"]
+[false, false, false, false, false, false, false, false]

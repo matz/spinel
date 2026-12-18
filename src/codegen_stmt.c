@@ -8738,25 +8738,24 @@ static void when_pre_close(WhenPre *wp, Buf *b) {
 }
 static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   int reidx = re_lit_index(c, cond);
-  /* `when nil` on an Integer or Float scrutinee matches its nil flag:
-     compared as a number, nil read as 0 and matched a 0. A String
-     scrutinee holds nil as NULL, a Symbol as (sp_sym)-1. */
-  if (nt_kind(c->nt, cond) == NK_NilNode && (pt == TY_INT || pt == TY_FLOAT || pt == TY_STRING || pt == TY_SYMBOL)) {
+  /* A when expression known to return nil still runs for its effects.
+     Compare the subject's nil flag or sentinel, never its value with 0. */
+  int by_value = pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE || pt == TY_RATIONAL || pt == TY_COMPLEX;
+  int literal_nil = nt_kind(c->nt, cond) == NK_NilNode;
+  if ((literal_nil || repr_of(c, cond).as_ty == TY_NIL) &&
+      (oint_kind(pt) || pt == TY_STRING || pt == TY_SYMBOL || pt == TY_BOOL || by_value)) {
+    if (!literal_nil) {
+      buf_puts(b, "((void)(");
+      emit_expr_for_effect(c, cond, b);
+      buf_puts(b, "), ");
+    }
     if (oint_kind(pt)) case_nil_test(t, 1, b);
     else if (pt == TY_SYMBOL) buf_printf(b, "(_t%d == (sp_sym)-1)", t);
-    else buf_printf(b, "(_t%d == NULL)", t);
+    else if (pt == TY_STRING) buf_printf(b, "(_t%d == NULL)", t);
+    else buf_printf(b, "((void)_t%d, 0)", t);
+    if (!literal_nil) buf_puts(b, ")");
   }
-  /* A Boolean, Symbol or Range scrutinee is never nil (one that may be is
-     boxed): compared as a value, nil read as 0 and matched false, or a
-     Range struct met an int the C compiler refuses */
-  else if (nt_kind(c->nt, cond) == NK_NilNode &&
-           (pt == TY_BOOL || pt == TY_SYMBOL || pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE)) {
-    buf_printf(b, "((void)_t%d, 0)", t);
-  }
-  /* a Range, Rational or Complex held by value is never nil, true or false:
-     compared as C, the struct did not build against the literal */
-  else if ((pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE || pt == TY_RATIONAL || pt == TY_COMPLEX) &&
-           (nt_kind(c->nt, cond) == NK_NilNode || nt_kind(c->nt, cond) == NK_TrueNode || nt_kind(c->nt, cond) == NK_FalseNode)) {
+  else if (by_value && (nt_kind(c->nt, cond) == NK_TrueNode || nt_kind(c->nt, cond) == NK_FalseNode)) {
     buf_printf(b, "((void)_t%d, 0)", t);
   }
   else if (reidx >= 0 && pt == TY_STRING) {

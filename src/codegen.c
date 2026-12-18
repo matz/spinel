@@ -3050,16 +3050,10 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Hash.new / Hash.new(default) whose variant no key usage ever narrowed:
      box an empty PolyPolyHash carrying the default (it used to fall to the
      constant path and raise "uninitialized constant Hash"). */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode &&
-      nt_name_is(c->nt, node, SYM_NEW) &&
-      nt_ref(c->nt, node, "block") < 0) {
-    int hrecv = nt_ref(c->nt, node, "receiver");
-    NodeKind hk = nt_kind(c->nt, hrecv);
-    const char *hcn = hrecv >= 0 ? nt_str(c->nt, hrecv, "name") : NULL;
-    int han = 0; int haN = nt_ref(c->nt, node, "arguments");
-    const int *hav = haN >= 0 ? nt_arr(c->nt, haN, "arguments", &han) : NULL;
-    if ((nt_is_const_ref_kind(hk)) &&
-        hcn && sp_streq(hcn, "Hash") && han <= 1) {
+  if (tr.untyped && cplan_plain_hash_new(c, node, 0)) {
+    int han;
+    const int *hav = nt_call_args(c->nt, node, &han);
+    if (han <= 1) {
       /* a `new` the plan refuses (an initialize the builtin construction does not run) is refused here as where
          the call is emitted for its effect */
       refuse_from_plan(c, node, CRF_LIMIT, "refuse-limit");
@@ -12456,28 +12450,6 @@ static int text_names_ident(const char *t, const char *id) {
   }
   return 0;
 }
-static void emit_proc_ie_self(Compiler *c, int ie_mark, int ie_cls, int rself, int body, const char *fb, Buf *pb) {
-  if (ie_cls >= 0 && fb)
-    buf_printf(pb, "    sp_%s *self = (sp_%s *)(_sp_ie_self ? _sp_ie_self : ((_proc_cap_%s *)_cap)->__self); _sp_ie_self = NULL;\n",
-               c->classes[ie_cls].c_name, c->classes[ie_cls].c_name, fb);
-  else if (ie_cls >= 0)
-    buf_printf(pb, "    sp_%s *self = (sp_%s *)_sp_ie_self; _sp_ie_self = NULL;\n"
-               "    if (!self) sp_raise_cls(\"NotImplementedError\", \"proc bound to instance_eval called without it\");\n",
-               c->classes[ie_cls].c_name, c->classes[ie_cls].c_name);
-  else if (ie_mark >= 0) buf_puts(pb, "    _sp_ie_self = NULL;\n");  /* the caller set it; no later call may read it */
-  /* a literal an instance_eval runs has that self: a runtime self of the
-     body this literal sits in is not its own. Nor is it a body's whose
-     self use is all in nested blocks: its function declares no _sp_rself,
-     so a nested block inlined into it reads the self it captured */
-  if (rself != 1) { g_ie_rself_on = 0; return; }
-  if (g_rself_default_boxed) { buf_printf(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound(); (void)_sp_rself_bound;\n    sp_RbVal _sp_rself = sp_ie_rself(((_proc_cap_%s *)_cap)->__rself_dflt); (void)_sp_rself;\n", g_rself_default_boxed_pid); g_ie_rself_on = 1; return; }
-  Buf rb; memset(&rb, 0, sizeof rb);
-  g_ie_rself_on = 0;
-  emit_boxed(c, (int)nt_int(c->nt, body, "ie_rself_at", 0) - 1, &rb);
-  buf_printf(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound(); (void)_sp_rself_bound;\n    sp_RbVal _sp_rself = sp_ie_rself(%s); (void)_sp_rself;\n", rb.p ? rb.p : "sp_box_nil()");
-  free(rb.p);
-  g_ie_rself_on = 1;
-}
 
 /* Leading parameters may use the raw argument carrier, the boxed
    channel or a String handle, as selected by the settled slot. */
@@ -12675,6 +12647,214 @@ static void leave_proc_frame(ProcFrame *frame) {
 }
 
 /* Does the program call source_location (of a Proc it may only know at run time)? */
+static int proc_source_line(const NodeTable *nt, int create, int symbol) {
+  /* Symbol and compiler-generated Proc values have no source location. */
+  return symbol ? 0 : proc_literal_line(nt, create);
+}
+
+/* The same receiver layout governs the environment fields, GC scan,
+   function prologue and capture stores. The maker owns rself_src. */
+typedef struct {
+  int ie_mark, ie_cls, own_proc, rself, scls;
+  int ie_rb, cap_self, ie_fb, cap_cls;
+  int self_is_value, self_boxed, rself_boxed, inherit_rself;
+  const char *self_cls, *self_sc;
+  Buf rself_src;
+} ProcReceiver;
+
+static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) {
+  const NodeTable *nt = c->nt;
+  /* A block that references self and escapes into a real proc must capture self
+     through _cap (#1436). A heap-object self is captured by pointer; a
+     value-type (by-value) self is captured by value in a `sp_X __self_val`
+     field. A class-method self has no instance and is left as-is. */
+  /* A body that shares the class of the block it sits in runs on its maker's
+     self, unless an instance_eval / exec of its own runs it there too: then
+     it takes the receiver it is handed, as a block of another class does. */
+  int ie_body = ie_class_of(c, body);
+  int ie_mark = ie_body == ie_class_of(c, create) && ie_own_class_of(c, body) != ie_body ? -1 : ie_body;
+  /* (the block of a call split by class, handed to a class's own
+     instance_exec: it reads its self at run time, ie_own_split_blocks) */
+  int own_proc = nt_kind(nt, create) == NK_BlockNode && nt_int(nt, create, "ie_own_proc", 0);
+  if (own_proc) ie_mark = -1;
+  if (ie_mark < -1) unsupported(c, create, "proc run by instance_eval on more than one class");
+  int ie_cls = ie_mark >= 0 && proc_uses_self(c, create, body, ie_mark) ? ie_mark : -1;
+  int rself = ie_mark < 0 && body >= 0 ? (int)nt_int(nt, body, "ie_rself_lit", 0) : 0, sv_rself_on = g_ie_rself_on;
+  int scls = g_ie_class_id >= 0 ? g_ie_class_id : bs && !bs->is_cmethod ? bs->class_id : -1;
+  /* A lambda made by a runtime-self invocation inherits its effective
+     receiver on a plain call. Keep it boxed across the function boundary. */
+  int from_boxed = rself == 1 && sv_rself_on;
+  int ie_rb = !from_boxed && ie_cls < 0 && ie_mark < 0 && proc_takes_ie_boxed_self(c, create, body, scls);
+  int cap_self = !from_boxed && !ie_rb && ie_cls < 0 && scls >= 0 &&
+                 (proc_uses_self(c, create, body, scls) ||
+                  alias_chain_uses_self(c, body, 0, proc_body_uses_self, scls) ||
+                  alias_chain_uses_self(c, proc_params_node(c, create), 0, proc_body_uses_self, scls));
+  int ie_fb = ie_cls >= 0 && scls >= 0 && is_descendant(c, scls, ie_cls) &&
+              !c->classes[scls].is_value_type && !is_boxed_self_class_name(c->classes[scls].name);
+  /* A class method that takes the receiving class as a leading parameter has
+     it in `_sp_cls`; a lifted block's function signature is (_cap, argc, args)
+     and knows nothing of it, so a sibling class-method call inside the block
+     referenced an identifier that is not in scope. Carry it in the capture
+     struct, the way instance self is carried (#3797). */
+  int cap_cls = ie_cls < 0 && bs && bs->is_cmethod &&
+                cmethod_takes_self_cls(c, bs);
+  int self_is_value = cap_self && c->classes[scls].is_value_type;
+  /* an Object / Array / Hash / Numeric reopening holds self boxed (its
+     methods take `sp_RbVal self`): captured as the boxed value */
+  int self_boxed = ie_rb || (cap_self && !self_is_value && is_boxed_self_class_name(c->classes[scls].name));
+  /* A runtime-self body's fallback self (sp_ie_rself's, for a call no
+     instance_exec rebinds) is its maker's self, boxed: a text of the
+     maker's C scope where it names that self (a block instance_eval or
+     another runtime-self body runs on), so it is taken there into the
+     capture rather than spelled in the proc's own function. */
+  Buf rself_src; memset(&rself_src, 0, sizeof rself_src);
+  if (rself == 1 && (from_boxed || own_proc || (!cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)))) {
+    int sv_on = g_ie_rself_on; g_ie_rself_on = 0;
+    if (sv_rself_on) buf_puts(&rself_src, "_sp_rself");
+    /* (a split call's block: the self of the call, which the body's own
+       self node, marked for the receiver, does not read) */
+    else if (own_proc) emit_call_self_boxed(c, create, &rself_src);
+    else emit_boxed(c, (int)nt_int(nt, body, "ie_rself_at", 0) - 1, &rself_src);
+    g_ie_rself_on = sv_on;
+  }
+  int rself_boxed = rself_src.p && (from_boxed || own_proc || (g_self && text_names_ident(rself_src.p, g_self)));
+  const char *self_cls = cap_self ? c->classes[scls].c_name : NULL;
+  /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
+     scalar (emit_method_signature): captured by value, with nothing to mark */
+  const char *self_sc = NULL;
+  if (cap_self && !self_is_value && !self_boxed && self_cls) {
+    int smi = g_ie_class_id >= 0 ? -1 : (bs ? (int)(bs - c->scopes) : -1);
+    switch (repr_self_kind_for(c, scls, smi)) {
+      case SA_SELF_INT:
+      case SA_SELF_SYM:   self_sc = "sp_int"; break;
+      case SA_SELF_FLOAT: self_sc = "double"; break;
+      case SA_SELF_NIL:
+      case SA_SELF_BOOL:  self_sc = "int"; break;
+      case SA_SELF_RANGE: self_sc = "sp_Range"; break;
+      default: break;
+    }
+  }
+  return (ProcReceiver){
+    .ie_mark = ie_mark, .ie_cls = ie_cls, .own_proc = own_proc, .rself = rself, .scls = scls,
+    .ie_rb = ie_rb, .cap_self = cap_self, .ie_fb = ie_fb, .cap_cls = cap_cls,
+    .self_is_value = self_is_value, .self_boxed = self_boxed, .rself_boxed = rself_boxed,
+    .inherit_rself = from_boxed, .self_cls = self_cls, .self_sc = self_sc, .rself_src = rself_src,
+  };
+}
+
+static void emit_proc_self_fields(const ProcReceiver *receiver) {
+  if (receiver->cap_self && receiver->self_is_value) buf_printf(&g_procs, " sp_%s __self_val;", receiver->self_cls);
+  else if (receiver->self_boxed) buf_puts(&g_procs, " sp_RbVal __self_rb;");
+  else if (receiver->self_sc) buf_printf(&g_procs, " %s __self_sv;", receiver->self_sc);
+  else if (receiver->cap_self || receiver->ie_fb) buf_puts(&g_procs, " void *__self;");
+  if (receiver->cap_cls) buf_puts(&g_procs, " sp_Class __self_cls;");
+  if (receiver->rself_boxed) buf_puts(&g_procs, " sp_RbVal __rself_dflt;");
+  if (receiver->inherit_rself) buf_puts(&g_procs, " sp_bool __rself_bound;");
+}
+
+static void emit_proc_self_marks(Compiler *c, const ProcReceiver *receiver) {
+  if (receiver->cap_self && receiver->self_is_value) {
+    if (class_needs_scan(&c->classes[receiver->scls]))
+      buf_printf(&g_procs, "  sp_%s__gc_scan(&_c->__self_val);\n", receiver->self_cls);
+  }
+  else if (receiver->self_boxed) buf_puts(&g_procs, "  sp_mark_rbval(_c->__self_rb);\n");
+  else if (!receiver->self_sc && (receiver->cap_self || receiver->ie_fb)) buf_puts(&g_procs, "  if (_c->__self) sp_gc_mark(_c->__self);\n");
+  if (receiver->rself_boxed) buf_puts(&g_procs, "  sp_mark_rbval(_c->__rself_dflt);\n");
+}
+
+static void emit_proc_ie_self(Compiler *c, const ProcReceiver *receiver, const char *pid, int body, Buf *pb) {
+  int ie_cls = receiver->ie_cls;
+  if (ie_cls >= 0 && receiver->ie_fb)
+    buf_printf(pb, "    sp_%s *self = (sp_%s *)(_sp_ie_self ? _sp_ie_self : ((_proc_cap_%s *)_cap)->__self); _sp_ie_self = NULL;\n",
+               c->classes[ie_cls].c_name, c->classes[ie_cls].c_name, pid);
+  else if (ie_cls >= 0)
+    buf_printf(pb, "    sp_%s *self = (sp_%s *)_sp_ie_self; _sp_ie_self = NULL;\n"
+               "    if (!self) sp_raise_cls(\"NotImplementedError\", \"proc bound to instance_eval called without it\");\n",
+               c->classes[ie_cls].c_name, c->classes[ie_cls].c_name);
+  else if (receiver->ie_mark >= 0) buf_puts(pb, "    _sp_ie_self = NULL;\n");  /* the caller set it; no later call may read it */
+  /* a literal an instance_eval runs has that self: a runtime self of the
+     body this literal sits in is not its own. Nor is it a body's whose
+     self use is all in nested blocks: its function declares no _sp_rself,
+     so a nested block inlined into it reads the self it captured */
+  if (receiver->rself != 1) { g_ie_rself_on = 0; return; }
+  Buf rb = {0};
+  g_ie_rself_on = 0;
+  if (receiver->rself_boxed) buf_printf(&rb, "((_proc_cap_%s *)_cap)->__rself_dflt", pid);
+  else if (receiver->ie_rb) buf_puts(&rb, "self");
+  else emit_boxed(c, (int)nt_int(c->nt, body, "ie_rself_at", 0) - 1, &rb);
+  /* Boxing the fallback may allocate. Skip it on a bound invocation
+     and keep the effective receiver live until the body returns. */
+  buf_puts(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound();\n");
+  buf_printf(pb, "    sp_RbVal _sp_rself = _sp_rself_bound ? sp_ie_rself(sp_box_nil()) : %s;\n",
+             rb.p ? rb.p : "sp_box_nil()");
+  /* Only this invocation can supply a new receiver. A plain call uses
+     the captured one, including its lookup mode for rewritten bare calls. */
+  if (receiver->inherit_rself)
+    buf_printf(pb, "    _sp_rself_bound = _sp_rself_bound || ((_proc_cap_%s *)_cap)->__rself_bound;\n", pid);
+  buf_puts(pb, "    SP_GC_ROOT_RBVAL(_sp_rself);\n");
+  free(rb.p);
+  g_ie_rself_on = 1;
+}
+
+static void emit_proc_self_load(Compiler *c, const ProcReceiver *receiver, const char *pid, int body, Buf *pb) {
+  /* Captured instance self, read back from _cap (#1436). (void) guards the
+     over-approximating use-of-self detection. */
+  if (receiver->cap_self && receiver->self_is_value) {
+    buf_printf(pb, "    sp_%s self = ((_proc_cap_%s *)_cap)->__self_val;\n", receiver->self_cls, pid);
+    buf_puts(pb, "    (void)self;\n");
+  }
+  else if (receiver->self_boxed) {
+    buf_printf(pb, "    sp_RbVal self = ((_proc_cap_%s *)_cap)->__self_rb;\n", pid);
+    buf_puts(pb, "    (void)self;\n");
+  }
+  else if (receiver->self_sc) {
+    buf_printf(pb, "    %s self = ((_proc_cap_%s *)_cap)->__self_sv;\n", receiver->self_sc, pid);
+    buf_puts(pb, "    (void)self;\n");
+  }
+  else if (receiver->cap_self) {
+    buf_printf(pb, "    sp_%s *self = (sp_%s *)((_proc_cap_%s *)_cap)->__self;\n", receiver->self_cls, receiver->self_cls, pid);
+    buf_puts(pb, "    (void)self;\n");
+  }
+  if (receiver->cap_cls) {
+    buf_printf(pb, "    sp_Class _sp_cls = ((_proc_cap_%s *)_cap)->__self_cls;\n", pid);
+    buf_puts(pb, "    (void)_sp_cls;\n");
+  }
+  emit_proc_ie_self(c, receiver, pid, body, pb);
+}
+
+static void emit_proc_self_store(const ProcReceiver *receiver, const char *pid, Scope *bs, const char *sv_self) {
+  /* Capture the enclosing instance self: by value for a value-type class
+     (deref if the enclosing method holds self as a pointer, e.g. an
+     initialize body), else by pointer (#1436). */
+  if (receiver->cap_self && receiver->self_is_value) {
+    int self_ptr = g_self_deref && sp_streq(g_self_deref, "->");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "_capv_%s->__self_val = %s%s;\n", pid, self_ptr ? "*" : "", sv_self ? sv_self : "self");
+  }
+  else if (receiver->self_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_rb = %s;\n", pid, sv_self ? sv_self : "self"); }
+  else if (receiver->self_sc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_sv = %s;\n", pid, sv_self ? sv_self : "self"); }
+  else if (receiver->cap_self || receiver->ie_fb) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self = (void *)%s;\n", pid, sv_self ? sv_self : "self"); }
+  /* the receiving class, as the enclosing class method knows it: forwarded
+     from another proc's capture struct when this one is nested */
+  if (receiver->cap_cls) {
+    emit_indent(g_pre, g_indent);
+    if (g_cap_struct && !env_struct_is(bs, g_cap_struct))
+      buf_printf(g_pre, "_capv_%s->__self_cls = ((%s *)_cap)->__self_cls;\n", pid, g_cap_struct);
+    else
+      buf_printf(g_pre, "_capv_%s->__self_cls = %s;\n", pid, bs->yields && sv_self ? sv_self : "_sp_cls");
+  }
+  if (receiver->rself_boxed) {
+    /* Boxing a value receiver can collect and promote the environment
+       before its newly allocated fallback is stored. */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "_capv_%s->__rself_dflt = %s; sp_gc_wb(_capv_%s);\n", pid, receiver->rself_src.p, pid);
+    if (receiver->inherit_rself) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "_capv_%s->__rself_bound = _sp_rself_bound;\n", pid);
+    }
+  }
+}
+
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ck = nt_kind(nt, create);
@@ -12763,73 +12943,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
 
   const char *pid = uid_new();
   int ncap = caps.n;
-  /* A block that references self and escapes into a real proc must capture self
-     through _cap (#1436). A heap-object self is captured by pointer; a
-     value-type (by-value) self is captured by value in a `sp_X __self_val`
-     field. A class-method self has no instance and is left as-is. */
-  /* A body that shares the class of the block it sits in runs on its maker's
-     self, unless an instance_eval / exec of its own runs it there too: then
-     it takes the receiver it is handed, as a block of another class does. */
-  int ie_body = ie_class_of(c, body);
-  int ie_mark = ie_body == ie_class_of(c, create) && ie_own_class_of(c, body) != ie_body ? -1 : ie_body;
-  /* (the block of a call split by class, handed to a class's own
-     instance_exec: it reads its self at run time, ie_own_split_blocks) */
-  int own_proc = is_block_node && nt_int(nt, create, "ie_own_proc", 0);
-  if (own_proc) ie_mark = -1;
-  if (ie_mark < -1) unsupported(c, create, "proc run by instance_eval on more than one class");
-  int ie_cls = ie_mark >= 0 && proc_uses_self(c, create, body, ie_mark) ? ie_mark : -1;
-  int rself = ie_mark < 0 && body >= 0 ? (int)nt_int(nt, body, "ie_rself_lit", 0) : 0, sv_rself_on = g_ie_rself_on;
-  int scls = g_ie_class_id >= 0 ? g_ie_class_id : bs && !bs->is_cmethod ? bs->class_id : -1;
-  int ie_rb = ie_cls < 0 && ie_mark < 0 && proc_takes_ie_boxed_self(c, create, body, scls);
-  int cap_self = !ie_rb && ie_cls < 0 && scls >= 0 &&
-                 (proc_uses_self(c, create, body, scls) ||
-                  alias_chain_uses_self(c, body, 0, proc_body_uses_self, scls) ||
-                  alias_chain_uses_self(c, proc_params_node(c, create), 0, proc_body_uses_self, scls));
-  int ie_fb = ie_cls >= 0 && scls >= 0 && is_descendant(c, scls, ie_cls) &&
-              !c->classes[scls].is_value_type && !is_boxed_self_class_name(c->classes[scls].name);
-  /* A class method that takes the receiving class as a leading parameter has
-     it in `_sp_cls`; a lifted block's function signature is (_cap, argc, args)
-     and knows nothing of it, so a sibling class-method call inside the block
-     referenced an identifier that is not in scope. Carry it in the capture
-     struct, the way instance self is carried (#3797). */
-  int cap_cls = ie_cls < 0 && bs && bs->is_cmethod &&
-                cmethod_takes_self_cls(c, bs);
-  int self_is_value = cap_self && c->classes[scls].is_value_type;
-  /* an Object / Array / Hash / Numeric reopening holds self boxed (its
-     methods take `sp_RbVal self`): captured as the boxed value */
-  int self_boxed = ie_rb || (cap_self && !self_is_value && is_boxed_self_class_name(c->classes[scls].name));
-  /* A runtime-self body's fallback self (sp_ie_rself's, for a call no
-     instance_exec rebinds) is its maker's self, boxed: a text of the
-     maker's C scope where it names that self (a block instance_eval or
-     another runtime-self body runs on), so it is taken there into the
-     capture rather than spelled in the proc's own function. */
-  Buf rself_src; memset(&rself_src, 0, sizeof rself_src);
-  if (rself == 1 && (own_proc || (!cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)))) {
-    int sv_on = g_ie_rself_on; g_ie_rself_on = 0;
-    if (sv_rself_on) buf_puts(&rself_src, "_sp_rself");
-    /* (a split call's block: the self of the call, which the body's own
-       self node, marked for the receiver, does not read) */
-    else if (own_proc) emit_call_self_boxed(c, create, &rself_src);
-    else emit_boxed(c, (int)nt_int(nt, body, "ie_rself_at", 0) - 1, &rself_src);
-    g_ie_rself_on = sv_on;
-  }
-  int rself_boxed = rself_src.p && (own_proc || (g_self && (sv_rself_on || text_names_ident(rself_src.p, g_self))));
-  const char *self_cls = cap_self ? c->classes[scls].c_name : NULL;
-  /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
-     scalar (emit_method_signature): captured by value, with nothing to mark */
-  const char *self_sc = NULL;
-  if (cap_self && !self_is_value && !self_boxed && self_cls) {
-    int smi = g_ie_class_id >= 0 ? -1 : (bs ? (int)(bs - c->scopes) : -1);
-    switch (repr_self_kind_for(c, scls, smi)) {
-      case SA_SELF_INT:
-      case SA_SELF_SYM:   self_sc = "sp_int"; break;
-      case SA_SELF_FLOAT: self_sc = "double"; break;
-      case SA_SELF_NIL:
-      case SA_SELF_BOOL:  self_sc = "int"; break;
-      case SA_SELF_RANGE: self_sc = "sp_Range"; break;
-      default: break;
-    }
-  }
+  int sv_rself_on = g_ie_rself_on;
+  ProcReceiver receiver = proc_receiver(c, bs, create, body);
 
   ProcMetadata meta;
   emit_proc_metadata(c, create, pid, is_lambda, nnumbered, &meta);
@@ -12838,15 +12953,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      the cap struct itself first (sp_Proc_scan does not), then each cell --
      matching the sp_hashproc convention; marking only the cells would leave
      the cap struct unreachable and free it out from under the proc. */
-  if (ncap > 0 || cap_self || self_boxed || rself_boxed || ie_fb || cap_cls || ret_proc || brk_blk || re_lex) {
+  int has_env = ncap || receiver.cap_self || receiver.self_boxed || receiver.rself_boxed ||
+                receiver.ie_fb || receiver.cap_cls || ret_proc || brk_blk;
+  if (has_env || re_lex) {
     buf_printf(&g_procs, "typedef struct {");
     emit_cap_fields(c, bs, &caps, &g_procs);
-    if (cap_self && self_is_value) buf_printf(&g_procs, " sp_%s __self_val;", self_cls);
-    else if (self_boxed) buf_puts(&g_procs, " sp_RbVal __self_rb;");
-    else if (self_sc) buf_printf(&g_procs, " %s __self_sv;", self_sc);
-    else if (cap_self || ie_fb) buf_puts(&g_procs, " void *__self;");
-    if (cap_cls) buf_puts(&g_procs, " sp_Class __self_cls;");
-    if (rself_boxed) buf_puts(&g_procs, " sp_RbVal __rself_dflt;");
+    emit_proc_self_fields(&receiver);
     if (ret_proc) buf_puts(&g_procs, " sp_int _home;");  /* home method's proc-return id (sp_proc_home.id) */
     if (brk_blk) buf_puts(&g_procs, " sp_int _brkhome;");  /* the call site's break serial (sp_brk_push) */
     if (re_lex) buf_puts(&g_procs, " sp_re_home_box *_rehome;");  /* the $~ frame it was made in (sp_re_home) */
@@ -12855,14 +12967,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_printf(&g_procs, "  sp_gc_mark(p);\n");
     buf_printf(&g_procs, "  _proc_cap_%s *_c = (_proc_cap_%s *)p;\n", pid, pid);
     emit_cap_marks(&caps, &g_procs);
-    if (cap_self && self_is_value) {
-      if (class_needs_scan(&c->classes[scls]))
-        buf_printf(&g_procs, "  sp_%s__gc_scan(&_c->__self_val);\n", self_cls);
-    }
-    else if (self_boxed) buf_puts(&g_procs, "  sp_mark_rbval(_c->__self_rb);\n");
-    else if (self_sc) {}
-    else if (cap_self || ie_fb) buf_puts(&g_procs, "  if (_c->__self) sp_gc_mark(_c->__self);\n");
-    if (rself_boxed) buf_puts(&g_procs, "  sp_mark_rbval(_c->__rself_dflt);\n");
+    emit_proc_self_marks(c, &receiver);
     /* (the registers its home leaves when it returns) */
     if (re_lex) buf_puts(&g_procs, "  if (_c->_rehome) sp_gc_mark(_c->_rehome);\n");
     buf_puts(&g_procs, "}\n");
@@ -12897,14 +13002,16 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      collected when the block met it (#8525) */
   ConvHold *sv_conv_hold = g_conv_hold; g_conv_hold = NULL;
   g_self = "self"; g_result_var = NULL; g_ret_type = TY_POLY; g_ret_handle = 0; g_ret_oint = 0; g_ensure_depth = 0; g_result_poly = 0;
+  int ie_cls = receiver.ie_cls, ie_rb = receiver.ie_rb;
+  int cap_self = receiver.cap_self, self_is_value = receiver.self_is_value;
   int sv_bcls = bs ? bs->class_id : -1, sv_bcm = bs ? bs->is_cmethod : 0;
   /* a block written in a class method reads `self` as the class object, as
      the method's own body does: the proc function has no `self` (#7166) */
   char cm_self_p[32];
-  if (ie_cls < 0 && !ie_rb && bs && bs->class_id >= 0 && bs->is_cmethod)
+  if (ie_cls < 0 && !receiver.ie_rb && bs && bs->class_id >= 0 && bs->is_cmethod)
     g_self = proc_cmethod_self(c, bs, cm_self_p, sizeof cm_self_p);
   /* (a runtime-self body with no self of its own runs on the runtime's) */
-  if (rself_boxed && ie_cls < 0 && (own_proc || !(bs && bs->class_id >= 0 && bs->is_cmethod))) g_self = "_sp_rself";
+  if (receiver.rself_boxed && ie_cls < 0 && (receiver.own_proc || !(bs && bs->class_id >= 0 && bs->is_cmethod))) g_self = "_sp_rself";
   if (ie_cls >= 0) g_ie_class_id = ie_cls;
   int bs_moved = ie_cls >= 0 && sv_bcls >= 0;
   if (bs_moved) {
@@ -12939,7 +13046,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
        conversion bridge's default): it runs in its caller's registers */
     buf_printf(pb, "    sp_re_frame _sp_lx SP_CLEANUP(sp_re_frame_pop); sp_re_lex_enter(&_sp_lx, _cap ? ((_proc_cap_%s *)_cap)->_rehome : sp_re_home());\n", pid);
   size_t proc_frame_ins = pb->len;
-  if (ncap == 0 && !cap_self && !self_boxed && !ie_fb && !cap_cls && !ret_proc) buf_puts(pb, "    (void)_cap;\n");
+  if (!has_env && !re_lex) buf_puts(pb, "    (void)_cap;\n");
   buf_puts(pb, "    (void)args;\n");
   buf_puts(pb, "    (void)argc;\n");
   if (g_proc_as_lambda) buf_printf(pb, "    sp_bool _sp_as_lambda = sp_ie_lambda_take((void *)_proc_%s); (void)_sp_as_lambda;\n", pid);
@@ -12967,31 +13074,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       emit_proc_param_cell(c, bs, bpn, pb);
     }
   }
-  /* Captured instance self, read back from _cap (#1436). (void) guards the
-     over-approximating use-of-self detection. */
-  if (cap_self && self_is_value) {
-    buf_printf(pb, "    sp_%s self = ((_proc_cap_%s *)_cap)->__self_val;\n", self_cls, pid);
-    buf_puts(pb, "    (void)self;\n");
-  }
-  else if (self_boxed) {
-    buf_printf(pb, "    sp_RbVal self = ((_proc_cap_%s *)_cap)->__self_rb;\n", pid);
-    buf_puts(pb, "    (void)self;\n");
-  }
-  else if (self_sc) {
-    buf_printf(pb, "    %s self = ((_proc_cap_%s *)_cap)->__self_sv;\n", self_sc, pid);
-    buf_puts(pb, "    (void)self;\n");
-  }
-  else if (cap_self) {
-    buf_printf(pb, "    sp_%s *self = (sp_%s *)((_proc_cap_%s *)_cap)->__self;\n", self_cls, self_cls, pid);
-    buf_puts(pb, "    (void)self;\n");
-  }
-  if (cap_cls) {
-    buf_printf(pb, "    sp_Class _sp_cls = ((_proc_cap_%s *)_cap)->__self_cls;\n", pid);
-    buf_puts(pb, "    (void)_sp_cls;\n");
-  }
-  g_rself_default_boxed = rself_boxed; g_rself_default_boxed_pid = pid;
-  emit_proc_ie_self(c, ie_mark, ie_cls, rself, body, ie_fb ? pid : NULL, pb);
-  g_rself_default_boxed = 0;
+  emit_proc_self_load(c, &receiver, pid, body, pb);
   /* Lambda: strict arity -- requireds + trailing posts mandatory, optionals
      widen the max, a splat rest lifts it entirely. */
   int pnk = proc_params_node(c, create);
@@ -13112,18 +13195,20 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      (sp_proc_inspect, `#<Proc:0x... file:line>`) read */
   /* (not a Symbol's to_proc, `&:name` or `:name.to_proc`: CRuby's has no location) */
   /* (nor a block the compiler wrote, a Hash's `&h`: it has no line) */
-  int stamp = !proc_literal_is_symbol(c->nt, create) && proc_literal_line(c->nt, create) > 0;
+  int symbol = proc_literal_is_symbol(nt, create);
+  int line = proc_source_line(nt, create, symbol);
+  int stamp = line > 0;
   /* (a Symbol's: its name, which #inspect prints as `(&:name)`) */
   const char *stp_name = NULL;
-  if (proc_literal_is_symbol(c->nt, create)) {
+  if (symbol) {
     int sblk = (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block");
     stp_name = nt_str(nt, create, "stp_name");
     if (!stp_name && sblk >= 0) stp_name = nt_str(nt, sblk, "stp_name");
   }
   if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
   /* (a split call's block that reads no self: bound to any receiver, -3) */
-  int own_free = own_proc && !rself;
-  if (ie_mark >= 0 || rself || own_free) buf_puts(b, "({ sp_Proc *_pie = ");
+  int own_free = receiver.own_proc && !receiver.rself;
+  if (receiver.ie_mark >= 0 || receiver.rself || own_free) buf_puts(b, "({ sp_Proc *_pie = ");
   /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
      once the proc holds a root, so a value self's box is not swept by the
      proc's own allocation */
@@ -13141,8 +13226,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      shape source, read where the proc is built (sp_proc_shape_from) */
   int fsh = tblk >= 0 ? nt_ref(nt, tblk, "fwd_shape") : -1;
   if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
-  if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk &&
-      (!re_lex || !g_pre)) {
+  if (!has_env && (!re_lex || !g_pre)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
                pid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
@@ -13162,29 +13246,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
          cell arrived through that proc's own capture struct, and the nested
          proc has to forward it from there (#3416). */
       emit_cap_fill(g_pre, g_indent, pid, &caps);
-      /* Capture the enclosing instance self: by value for a value-type class
-         (deref if the enclosing method holds self as a pointer, e.g. an
-         initialize body), else by pointer (#1436). */
-      if (cap_self && self_is_value) {
-        int self_ptr = g_self_deref && sp_streq(g_self_deref, "->");
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "_capv_%s->__self_val = %s%s;\n", pid, self_ptr ? "*" : "", sv_self ? sv_self : "self");
-      }
-      else if (self_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_rb = %s;\n", pid, sv_self ? sv_self : "self"); }
-      else if (self_sc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self_sv = %s;\n", pid, sv_self ? sv_self : "self"); }
-      else if (cap_self || ie_fb) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__self = (void *)%s;\n", pid, sv_self ? sv_self : "self"); }
-      /* Capture the home method's proc-return frame so the proc's `return`
-         longjmps to it (the creating method declared `_pr`). */
-      /* the receiving class, as the enclosing class method knows it: forwarded
-         from another proc's capture struct when this one is nested */
-      if (cap_cls) {
-        emit_indent(g_pre, g_indent);
-        if (g_cap_struct && !env_struct_is(bs, g_cap_struct))
-          buf_printf(g_pre, "_capv_%s->__self_cls = ((%s *)_cap)->__self_cls;\n", pid, g_cap_struct);
-        else
-          buf_printf(g_pre, "_capv_%s->__self_cls = %s;\n", pid, bs->yields && sv_self ? sv_self : "_sp_cls");
-      }
-      if (rself_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__rself_dflt = %s;\n", pid, rself_src.p); }
+      emit_proc_self_store(&receiver, pid, bs, sv_self);
       if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_home = %s;\n", pid, in_home_proc ? g_proc_return_home : "_h.id"); }
       if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, brk_home_var); }
       if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_rehome = sp_re_home();\n", pid); }
@@ -13195,24 +13257,29 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (tramp) buf_puts(b, ")");
   if (fsh >= 0) { buf_puts(b, ", "); emit_boxed(c, fsh, b); buf_puts(b, ")"); }
   if (bself >= 0) {
-    Buf st; memset(&st, 0, sizeof st);
-    /* (a value-type self held as a pointer, an initialize body's, is the
-       struct the box takes by value: dereferenced, as the capture is) */
-    TyKind sty = an_self_node_type(c, bself);
-    int vderef = comp_ty_value_obj(c, sty) && g_self_deref && sp_streq(g_self_deref, "->");
-    if (vderef) buf_puts(&st, "(*");
-    emit_expr(c, bself, &st);
-    if (vderef) buf_puts(&st, ")");
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
-    emit_boxed_text(c, sty, st.p ? st.p : "", b);
+    /* Binding#receiver observes the same receiver as a normal invocation. */
+    if (sv_rself_on) buf_puts(b, "_sp_rself");
+    else if (receiver.ie_rb) buf_puts(b, sv_self);
+    else {
+      Buf st; memset(&st, 0, sizeof st);
+      /* (a value-type self held as a pointer, an initialize body's, is the
+         struct the box takes by value: dereferenced, as the capture is) */
+      TyKind sty = an_self_node_type(c, bself);
+      int vderef = comp_ty_value_obj(c, sty) && g_self_deref && sp_streq(g_self_deref, "->");
+      if (vderef) buf_puts(&st, "(*");
+      emit_expr(c, bself, &st);
+      if (vderef) buf_puts(&st, ")");
+      emit_boxed_text(c, sty, st.p ? st.p : "", b);
+      free(st.p);
+    }
     buf_puts(b, "); })");
-    free(st.p);
   }
-  if (ie_mark >= 0 || rself || own_free) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", ie_mark >= 0 ? ie_mark + 1 : own_free ? -3 : -rself);
+  if (receiver.ie_mark >= 0 || receiver.rself || own_free) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", receiver.ie_mark >= 0 ? receiver.ie_mark + 1 : own_free ? -3 : -receiver.rself);
   if (stamp) {
     buf_puts(b, ", ");
     emit_node_file_as_source(c, create, b);   /* the string __FILE__ is in that file */
-    buf_printf(b, ", (sp_int)%d)", proc_literal_line(c->nt, create));
+    buf_printf(b, ", (sp_int)%d)", line);
   }
   else if (stp_name) {
     /* (line -1 marks the name, which #source_location answers nil for) */
@@ -13221,7 +13288,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_puts(b, ", (sp_int)-1)");
   }
 
-  free(params.v); free(used.v); free(locals.v); free(caps.v); free(rself_src.p);
+  free(params.v); free(used.v); free(locals.v); free(caps.v); free(receiver.rself_src.p);
 }
 
 /* Emit the struct + the constructor (sp_<Class>_new) for one class. */

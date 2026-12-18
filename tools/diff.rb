@@ -26,6 +26,7 @@
 #
 # Written in the spinel subset and compiled by spinel (see tools/README.md).
 
+require "tmpdir"
 require_relative "tool_common"
 require_relative "diff_normalize"
 require_relative "diff_classify"
@@ -149,19 +150,29 @@ def main
   die("spinel-diff: no such file: " + src, 4) if !File.exist?(src)
   die("spinel-diff: cannot find " + ruby + " (set --ruby PATH)", 4) if !have_cmd(ruby)
   spinel = find_spinel
+  if keep
+    dir = Dir.mktmpdir("spinel-diff-")
+    status = compare_program(src, prog_args, ruby, spinel, emit_issue, dir)
+    puts "  scratch kept under " + dir
+  else
+    status = Dir.mktmpdir("spinel-diff-") do |dir|
+      compare_program(src, prog_args, ruby, spinel, emit_issue, dir)
+    end
+  end
+  exit(status)
+end
+
+def compare_program(src, prog_args, ruby, spinel, emit_issue, dir)
   cwd = dir_name(src)
   base = base_name(src)
   cwd = "." if cwd.length == 0
-  tmp = tmp_path("diff", src, "")
+  tmp = File.join(dir, base)
   bin = tmp + ".bin"
-  c_out = tmp + ".c"
-  files = [bin, c_out]
   pre34 = ruby_pre34(ruby)
-  dirs = [File.expand_path(cwd), tmp_path("diff", src, "")]
+  dirs = [File.expand_path(cwd), tmp]
 
   # the reference run
   ref = run_captured([ruby, base] + prog_args, tmp + ".ref.out", tmp + ".ref.err", cwd)
-  files.push(tmp + ".ref.out"); files.push(tmp + ".ref.err")
 
   # the spinel build: no C is the compiler's refusal, a C that does not build
   # is the link error; the compiler says which on stderr
@@ -178,7 +189,6 @@ def main
   got2 = nil
   if compile_ok && link_ok
     got = run_captured([bin] + prog_args, tmp + ".got.out", tmp + ".got.err", cwd)
-    files.push(tmp + ".got.out"); files.push(tmp + ".got.err")
   end
 
   ref_n = DiffRun.new(dn_stdout(ref.stdout, dirs, pre34), dn_stderr(ref.stderr, dirs, pre34), ref.status, ref.signal, ref.timed_out)
@@ -188,7 +198,6 @@ def main
   # runs once more and must agree with itself
   if label == "exception-diff" || label == "output-diff"
     g2 = run_captured([bin] + prog_args, tmp + ".got2.out", tmp + ".got2.err", cwd)
-    files.push(tmp + ".got2.out"); files.push(tmp + ".got2.err")
     got2 = DiffRun.new(dn_stdout(g2.stdout, dirs, pre34), dn_stderr(g2.stderr, dirs, pre34), g2.status, g2.signal, g2.timed_out)
     label = dc_classify(compile_ok, link_ok, ref_n, got_n, got2)
   end
@@ -214,7 +223,6 @@ def main
     end
     if ref_n.stdout != got_n.stdout
       rep = rep + "\n" + unified(ref_n.stdout, got_n.stdout, "stdout (ruby)", "stdout (spinel)", tmp + ".a", tmp + ".b")
-      files.push(tmp + ".a"); files.push(tmp + ".b")
     end
   end
   if emit_issue
@@ -223,18 +231,7 @@ def main
   else
     print rep
   end
-  if !keep
-    files.each do |f|
-      begin
-        File.delete(f) if File.exist?(f)
-      rescue StandardError
-        nil
-      end
-    end
-  else
-    puts "  scratch kept under " + tmp + ".*"
-  end
-  exit(dc_exit_code(label))
+  dc_exit_code(label)
 end
 
 main

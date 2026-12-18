@@ -271,22 +271,11 @@ src/analyze_desugar.c desugar_value_callable_forwards comp_method_in_chain a nam
 # version in call_target replaces
 src/analyze.c desugar_redef_version_calls the renaming of a redefined method's calls
 
-# the String sharing analysis and routes, which are being removed (#9258)
-src/analyze.c promote_shared_stored_strings_pass the String sharing analysis
-src/analyze.c strbuf_block_forward_container the String sharing analysis
-src/analyze.c strbuf_container_source_walk_body the String sharing analysis
-src/analyze.c strbuf_demand_user_elem_call the String sharing analysis
+# Class liveness and method presence queries across classes.
 src/analyze.c cr_live_weak which segment classes answer a constant call's name (class liveness)
 src/analyze.c cr_live_event which segment classes answer a constant call's name (class liveness)
 src/analyze.c class_takes_merge_argc whether the class's own merge takes the arguments
-src/codegen_call.c strbuf_call_picks_up the String sharing routes
 src/codegen_call.c user_defines_or_reads_walk which classes define or read the name
-src/codegen_stmt.c strbuf_route_boxed_exc_message the String sharing routes
-src/codegen_stmt.c strbuf_route_loop the String sharing routes
-src/codegen_stmt.c strbuf_route_operand the String sharing routes
-src/codegen_stmt.c strbuf_self_route_slot the String sharing routes
-src/codegen_stmt.c strbuf_tail_plain the String sharing routes
-src/codegen_util.c strbuf_reader_field_boxed the String sharing routes
 
 # Guard construction and callback reach read the table, not an ordinary call.
 src/analyze_pass.c cr_mark_implied the implicit-callback rows' method-table names

@@ -25783,6 +25783,15 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   { int rv = str_mutate_append_bang_arms(c, id, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
   { int rv = str_mutate_reassign_arms(c, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
 
+  if (argc == 1 && sp_streq(name, "delete") && nt_int(nt, id, "tf_remove", 0)) {
+    int h = ++g_tmp, k = ++g_tmp;
+    emit_indent(b, indent);
+    buf_puts(b, "{ ");
+    emit_root_boxed_node(c, recv, h, " ", b);
+    emit_root_boxed_node(c, argv[0], k, " ", b);
+    buf_printf(b, "sp_hash_transform_remove(_t%d, _t%d); }\n", h, k);
+    return 1;
+  }
   if (argc == 2 && sp_streq(name, "[]=") && nt_ref(nt, id, "tf_position") >= 0) {
     /* Boxing a local may allocate. Keep each boxed value live while
        preparing the next operand. */

@@ -5772,37 +5772,49 @@ static sp_RbVal sp_IntStrHash_delete_value(sp_IntStrHash *h, sp_int k) {
   return sp_box_nil();
 }
 
+static sp_RbVal sp_hash_remove_entry(sp_RbVal recv, sp_RbVal key) {
+  if (SP_UNLIKELY(!recv.v.p)) return sp_box_nil();
+  switch (recv.cls_id) {
+    case SP_BUILTIN_POLY_POLY_HASH:
+      return sp_PolyPolyHash_delete_value((sp_PolyPolyHash *)recv.v.p, key);
+    case SP_BUILTIN_STR_POLY_HASH: {
+      if (!sp_rbval_is_string(key)) return sp_box_nil();
+      const char *s = sp_rbval_string_bytes(key);
+      return s ? sp_StrPolyHash_delete_value((sp_StrPolyHash *)recv.v.p, s) : sp_box_nil();
+    }
+    case SP_BUILTIN_STR_STR_HASH: {
+      if (!sp_rbval_is_string(key)) return sp_box_nil();
+      const char *s = sp_rbval_string_bytes(key);
+      return s ? sp_StrStrHash_delete_value((sp_StrStrHash *)recv.v.p, s) : sp_box_nil();
+    }
+    case SP_BUILTIN_STR_INT_HASH: {
+      if (!sp_rbval_is_string(key)) return sp_box_nil();
+      const char *s = sp_rbval_string_bytes(key);
+      return s ? sp_box_oint(sp_StrIntHash_delete_o((sp_StrIntHash *)recv.v.p, s)) : sp_box_nil();
+    }
+    case SP_BUILTIN_SYM_POLY_HASH:
+      return key.tag == SP_TAG_SYM ? sp_SymPolyHash_delete_value((sp_SymPolyHash *)recv.v.p, (sp_sym)key.v.i) : sp_box_nil();
+    case SP_BUILTIN_INT_STR_HASH:
+      return key.tag == SP_TAG_INT ? sp_IntStrHash_delete_value((sp_IntStrHash *)recv.v.p, key.v.i) : sp_box_nil();
+    case SP_BUILTIN_INT_INT_HASH:
+      return key.tag == SP_TAG_INT ? sp_box_oint(sp_IntIntHash_delete_o((sp_IntIntHash *)recv.v.p, key.v.i)) : sp_box_nil();
+    default: return sp_box_nil();
+  }
+}
+
+/* transform_keys! checks mutability on entry and again when inserting
+   the replacement. If the callback froze the Hash, the old entry has
+   already been removed when the insertion raises. Ordinary delete still
+   checks before removal. */
+void sp_hash_transform_remove(sp_RbVal recv, sp_RbVal key) {
+  recv = sp_arr_res(recv);
+  if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id))
+    (void)sp_hash_remove_entry(recv, key);
+}
+
 sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(recv);
   sp_poly_hash_check_mutable(recv);
-  if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
-    if (SP_UNLIKELY(!recv.v.p)) return sp_box_nil();
-    switch (recv.cls_id) {
-      case SP_BUILTIN_POLY_POLY_HASH:
-        return sp_PolyPolyHash_delete_value((sp_PolyPolyHash *)recv.v.p, key);
-      case SP_BUILTIN_STR_POLY_HASH: {
-        if (!sp_rbval_is_string(key)) return sp_box_nil();
-        const char *s = sp_rbval_string_bytes(key);
-        return s ? sp_StrPolyHash_delete_value((sp_StrPolyHash *)recv.v.p, s) : sp_box_nil();
-      }
-      case SP_BUILTIN_STR_STR_HASH: {
-        if (!sp_rbval_is_string(key)) return sp_box_nil();
-        const char *s = sp_rbval_string_bytes(key);
-        return s ? sp_StrStrHash_delete_value((sp_StrStrHash *)recv.v.p, s) : sp_box_nil();
-      }
-      case SP_BUILTIN_STR_INT_HASH: {
-        if (!sp_rbval_is_string(key)) return sp_box_nil();
-        const char *s = sp_rbval_string_bytes(key);
-        return s ? sp_box_oint(sp_StrIntHash_delete_o((sp_StrIntHash *)recv.v.p, s)) : sp_box_nil();
-      }
-      case SP_BUILTIN_SYM_POLY_HASH:
-        return key.tag == SP_TAG_SYM ? sp_SymPolyHash_delete_value((sp_SymPolyHash *)recv.v.p, (sp_sym)key.v.i) : sp_box_nil();
-      case SP_BUILTIN_INT_STR_HASH:
-        return key.tag == SP_TAG_INT ? sp_IntStrHash_delete_value((sp_IntStrHash *)recv.v.p, key.v.i) : sp_box_nil();
-      case SP_BUILTIN_INT_INT_HASH:
-        return key.tag == SP_TAG_INT ? sp_box_oint(sp_IntIntHash_delete_o((sp_IntIntHash *)recv.v.p, key.v.i)) : sp_box_nil();
-      default: return sp_box_nil();
-    }
-  }
+  if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) return sp_hash_remove_entry(recv, key);
   if (recv.tag == SP_TAG_OBJ && recv.cls_id != SP_BUILTIN_POLY_ARRAY &&
       sp_poly_is_array_kind(recv.cls_id)) {
     /* A typed array has to be deleted from in place: sp_poly_to_poly_array
@@ -21656,7 +21668,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       for (sp_int i = 0; i < pairs->len; i += 2) {
         sp_RbVal old = pairs->data[i];
         sp_RbVal key = sp_penum_call1(blk, old); SP_GC_ROOT_RBVAL(key);
-        if (!sp_PolyPolyHash_has_key(written, old)) sp_poly_delete_key(recv, old);
+        if (!sp_PolyPolyHash_has_key(written, old)) sp_hash_transform_remove(recv, old);
         sp_poly_set_poly(recv, key, pairs->data[i + 1]);
         sp_PolyPolyHash_set(written, key, sp_box_bool(1));
       }

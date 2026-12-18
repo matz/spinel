@@ -7228,7 +7228,9 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
   int ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, ifn, "predicate", te_call(nt, te_lvread(nt, w->n), "key?", te_args1(nt, tf_walk_old(nt, w)), -1));
   int el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, te_call(nt, te_lvread(nt, w->h), "delete", te_args1(nt, tf_walk_old(nt, w)), -1)));
+  int drop = te_call(nt, te_lvread(nt, w->h), "delete", te_args1(nt, tf_walk_old(nt, w)), -1);
+  nt_node_set_int(nt, drop, "tf_remove", 1);
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, drop));
   nt_node_set_ref(nt, ifn, "subsequent", el);
   int nv = te_call(nt, te_lvread(nt, w->v), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
   int st[4] = {

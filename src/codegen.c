@@ -1930,7 +1930,7 @@ void emit_float_expr(Compiler *c, int node, Buf *b) {
   }
   Buf tmp; memset(&tmp, 0, sizeof tmp);
   emit_expr(c, node, &tmp);
-  if (!coerce_const_raise(tmp.p ? tmp.p : "", "0.0", b)) {
+  if (!coerce_const_raise(tmp.p ? tmp.p : "", "SP_FLT(0.0)", b)) {
     buf_puts(b, "(sp_float)(");
     emit_coerce_text(c, node, store_value_kind(c, node), TY_FLOAT, CO_CONVERT, tmp.p ? tmp.p : "",
                      "a Float operand", b);
@@ -1968,7 +1968,7 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b) {
   if (t == TY_SYMBOL) {
     buf_puts(b, "({ sp_raise_cls(\"TypeError\", sp_sprintf(\"%s can't be coerced into Float\", sp_sym_inspect(");
     emit_expr(c, node, b);
-    buf_puts(b, "))); 0.0; })");
+    buf_puts(b, "))); SP_FLT(0.0); })");
     return;
   }
   const char *cn = conv_cls_name_of(c, t);
@@ -3443,7 +3443,7 @@ void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, in
   switch (t) {
     case TY_INT:    buf_puts(&cty, oint ? "sp_oint" : "sp_int"); init = oint ? "sp_oint_of(0)" : "0"; break;
     case TY_BIGINT: buf_puts(&cty, "sp_Bigint *"); init = "NULL"; ptr = 1; break;
-    case TY_FLOAT:  buf_puts(&cty, oint ? "sp_ofloat" : "sp_float"); init = oint ? "sp_ofloat_of(0.0)" : "0.0"; break;
+    case TY_FLOAT:  buf_puts(&cty, oint ? "sp_ofloat" : "sp_float"); init = oint ? "sp_ofloat_of(SP_FLT(0.0))" : "SP_FLT(0.0)"; break;
     case TY_BOOL:   buf_puts(&cty, "sp_bool"); init = "0"; break;
     case TY_SYMBOL: buf_puts(&cty, "sp_sym"); init = "((sp_sym)-1)"; break;
     case TY_RANGE:  buf_puts(&cty, "sp_Range"); init = "{0}"; break;
@@ -3939,7 +3939,7 @@ static void emit_cell_decl_body(Compiler *c, Scope *s, LocalVar *lv, Buf *b) {
         buf_printf(b, "    sp_float *_cell_%s = (sp_float *)sp_gc_alloc(sizeof(sp_float), NULL, NULL);\n", lv->name);
         buf_printf(b, "    SP_GC_ROOT(_cell_%s);\n", lv->name);
         if (lv->is_param) buf_printf(b, "    *_cell_%s = lv_%s;\n", lv->name, lv->name);
-        else buf_printf(b, "    *_cell_%s = 0.0;\n", lv->name);
+        else buf_printf(b, "    *_cell_%s = SP_FLT(0.0);\n", lv->name);
         return;
       }
       /* A class value is a small struct of a cls_id and a rodata name -- no
@@ -4095,7 +4095,7 @@ static void cdefer_decl_named(Compiler *c, LocalVar *lv, const char *nm, int par
   buf_printf(b, "    %s _cellv_%s = ", ty, nm);
   if (param) buf_printf(b, "lv_%s", nm);
   else if (slot_is_oint(lv)) buf_puts(b, inl && oint_kind(lv->type) ? oint_nil(lv->type) : local_init_value(c, lv));
-  else if (lv->type == TY_FLOAT) buf_puts(b, "0.0");
+  else if (lv->type == TY_FLOAT) buf_puts(b, "SP_FLT(0.0)");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_box_nil()");
   else if (cell_is_typed_ptr(c, lv)) buf_puts(b, "NULL");
   else buf_puts(b, "0");
@@ -6945,7 +6945,7 @@ static void emit_self_ctype_for_kind(Compiler *c, ScopeSelfKind sk, int cls_id, 
     case SA_SELF_STRBUF:    buf_puts(b, "sp_String *"); break;
     case SA_SELF_STR_BYTES: buf_puts(b, "const char *"); break;
     case SA_SELF_INT:       buf_puts(b, "sp_int "); break;
-    case SA_SELF_FLOAT:     buf_puts(b, "double "); break;
+    case SA_SELF_FLOAT:     buf_puts(b, "sp_float "); break;
     case SA_SELF_SYM:       buf_puts(b, "sp_int "); break;
     case SA_SELF_NIL:
     case SA_SELF_BOOL:      buf_puts(b, "int "); break;
@@ -7251,7 +7251,9 @@ static int gc_elide_call_ok(const char *id, size_t n, const char *lvname, int st
     "sp_IntArray_length", "sp_PolyArray_length",
     /* the write barrier touches the remembered set and nothing else: it cannot
        allocate, and it cannot reach Ruby code */
-    "sp_gc_wb", "SP_WBO", NULL };
+    "sp_gc_wb", "SP_WBO",
+    /* a Float literal as the runtime spells it (lib/sp_types.h): a constant */
+    "SP_FLT", NULL };
   for (int i = 0; KW[i]; i++) if (strlen(KW[i]) == n && !strncmp(id, KW[i], n)) return 1;
   if (strict && ((n > 8 && !strncmp(id, "sp_poly_", 8)) || (n > 9 && !strncmp(id, "sp_unbox_", 9)))) return 0;
   for (int i = 0; SAFE[i]; i++) if (strlen(SAFE[i]) == n && !strncmp(id, SAFE[i], n)) return 1;
@@ -7450,9 +7452,9 @@ static int line_only_declares_local(const char *start, const char *p, const char
   const char *v = eq + 3;
   size_t vn = (size_t)(e - v);
   /* the first values a local is declared with (local_init_value, oint_nil) */
-  static const char *const INIT[] = { "NULL", "0", "0LL", "0.0", "{0}", "(sp_Range){0}", "(sp_StrRange){0}",
+  static const char *const INIT[] = { "NULL", "0", "0LL", "SP_FLT(0.0)", "{0}", "(sp_Range){0}", "(sp_StrRange){0}",
                                       "((sp_StrRange){0})", "sp_box_nil()", "sp_oint_nil()", "sp_ofloat_nil()",
-                                      "sp_oint_of(0)", "sp_ofloat_of(0.0)", NULL };
+                                      "sp_oint_of(0)", "sp_ofloat_of(SP_FLT(0.0))", NULL };
   for (int i = 0; INIT[i]; i++) if (vn == strlen(INIT[i]) && !strncmp(v, INIT[i], vn)) return 1;
   if (vn > 1 && v[0] == '&') return local_c_ident(v + 1, vn - 1, rn);
   return 0;
@@ -11981,7 +11983,7 @@ static void emit_cell_alloc(Compiler *c, LocalVar *lv, const char *nm, Buf *b) {
   else buf_puts(b, "NULL");
   buf_printf(b, "); SP_GC_ROOT(_cell_%s); *_cell_%s = ", nm, nm);
   if (oint_kind(lv->type) && slot_is_oint(lv)) buf_puts(b, oint_nil(lv->type));   /* a cell of the oint */
-  else if (lv->type == TY_FLOAT) buf_puts(b, "0.0");
+  else if (lv->type == TY_FLOAT) buf_puts(b, "SP_FLT(0.0)");
   else if (lv->type == TY_POLY) buf_puts(b, "sp_box_nil()");
   else if (vs) buf_puts(b, cell_value_struct_empty(lv->type));
   else if (lv->type != TY_PROC && cell_is_typed_ptr(c, lv)) buf_puts(b, "NULL");
@@ -13039,7 +13041,7 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     switch (repr_self_kind_for(c, scls, smi)) {
       case SA_SELF_INT:
       case SA_SELF_SYM:   self_sc = "sp_int"; break;
-      case SA_SELF_FLOAT: self_sc = "double"; break;
+      case SA_SELF_FLOAT: self_sc = "sp_float"; break;
       case SA_SELF_NIL:
       case SA_SELF_BOOL:  self_sc = "int"; break;
       case SA_SELF_RANGE: self_sc = "sp_Range"; break;

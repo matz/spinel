@@ -9881,7 +9881,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       else
         buf_printf(b, "; _t%d.nil ? (sp_int)0 : sp_float_to_i_checked(_t%d.v); })", tfr, tfr);
     else
-      buf_printf(b, "; _t%d.nil ? 0.0 : _t%d.v; })", tfr, tfr);
+      buf_printf(b, "; _t%d.nil ? SP_FLT(0.0) : _t%d.v; })", tfr, tfr);
     free(rs.p);
     { *out = 1; return 1; }
   }
@@ -10070,7 +10070,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "({ (void)(%s); sp_raise_cls(\"ArgumentError\","
                       " sp_sprintf(\"invalid rounding mode: %%s\", ", r);
         emit_str_literal(b, hm);
-        buf_puts(b, ")); 0.0; })");
+        buf_puts(b, ")); SP_FLT(0.0); })");
         { *out = 1; return 1; }
       }
     }
@@ -10079,7 +10079,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          value before the call decides anything, so they are bound in that
          order and only then read. */
       int tv = ++g_tmp, tn = -1, nd_float = 0;
-      buf_printf(b, "({ double _t%d = (%s); ", tv, r);
+      buf_printf(b, "({ sp_float _t%d = (%s); ", tv, r);
       if (eff_argc == 1) {
         tn = ++g_tmp;
         nd_float = emit_round_precision_bind(c, argv[0], tn, b);
@@ -10145,7 +10145,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            when n <= 0 (CRuby). Choose at runtime and return a boxed poly. */
         int tn = ++g_tmp, tv = ++g_tmp;
         buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-        buf_printf(b, "; double _t%d = (%s); (_t%d > 0)", tv, r, tn);
+        buf_printf(b, "; sp_float _t%d = (%s); (_t%d > 0)", tv, r, tn);
         buf_printf(b, " ? sp_box_float(sp_float_prec_op(_t%d, _t%d, %s))", tv, tn, precop);
         buf_printf(b, " : sp_float_round_digits_v('%c', _t%d, _t%d, %d); })", opc, tv, tn, md);
       }
@@ -10163,7 +10163,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else {
         int tg = ++g_tmp;
-        buf_printf(b, "({ double _t%d = (%s);"
+        buf_printf(b, "({ sp_float _t%d = (%s);"
                       " if (isinf(_t%d)) sp_raise_cls(\"FloatDomainError\", _t%d > 0 ? \"Infinity\" : \"-Infinity\");"
                       " if (isnan(_t%d)) sp_raise_cls(\"FloatDomainError\", \"NaN\");"
                       " %s(%s(_t%d)); })",
@@ -10199,12 +10199,12 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                     " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " if (isinf(_t%d)) {"
                     /* an infinite divisor: same sign -> [0, x], opposite -> [-1, divisor] */
-                    " if (_t%d == 0.0 || (_t%d > 0) == (_t%d > 0)) {"
+                    " if (_t%d == SP_FLT(0.0) || (_t%d > 0) == (_t%d > 0)) {"
                     " sp_PolyArray_push(_t%d, sp_box_int(0)); sp_PolyArray_push(_t%d, sp_box_float(_t%d)); }"
                     "\nelse { sp_PolyArray_push(_t%d, sp_box_int(-1)); sp_PolyArray_push(_t%d, sp_box_float(_t%d)); } }"
                     "\nelse {"
                     /* CRuby's flodivmod: the quotient follows the remainder */
-                    " double _t%d, _t%d; sp_flo_divmod(_t%d, _t%d, &_t%d, &_t%d);"
+                    " sp_float _t%d, _t%d; sp_flo_divmod(_t%d, _t%d, &_t%d, &_t%d);"
                     /* a quotient past sp_int: the Bignum in promote mode (sp_box_divmod_q) */
                     " sp_PolyArray_push(_t%d, sp_box_divmod_q(_t%d));"
                     " sp_PolyArray_push(_t%d, sp_box_float(_t%d)); } _t%d; })",
@@ -12419,7 +12419,7 @@ static int emit_native_binding_call(Compiler *c, int id, int cid, const char *na
           int tk = ++g_tmp, tv = ++g_tmp, tr = ++g_tmp;
           buf_printf(b, "({ sp_int _t%d = ", tk);
           emit_int_expr(c, argv[1], b);
-          buf_printf(b, "; %s _t%d = ", f ? "double" : "sp_int", tv);
+          buf_printf(b, "; %s _t%d = ", f ? "sp_float" : "sp_int", tv);
           if (f) emit_float_expr(c, argv[2], b);
           else emit_int_expr(c, argv[2], b);
           buf_printf(b, "; sp_int _t%d = sp_iob_put_%s(%s, %s, %d, _t%d, _t%d); SP_LIKELY(_t%d) ? _t%d : sp_IOBuffer_set_%s(",
@@ -14216,7 +14216,7 @@ void emit_range_step_stride(Compiler *c, int argc, const int *argv, int as_float
     buf_puts(b, "sp_poly_step_to_f("); emit_expr(c, argv[0], b); buf_puts(b, ")");
   }
   else if (argc >= 1) { if (as_float) emit_float_expr(c, argv[0], b); else emit_int_expr(c, argv[0], b); }
-  else buf_puts(b, as_float ? "1.0" : "1");
+  else buf_puts(b, as_float ? "SP_FLT(1.0)" : "1");
 }
 
 TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {

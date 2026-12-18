@@ -8949,7 +8949,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent);
     emit_root_ptr_node(c, "sp_TimeRange", recv, tr, "\n", b);
     emit_indent(b, indent);
-    buf_printf(b, "double _t%d = ", ts); emit_float_expr(c, sargv[0], b);
+    buf_printf(b, "sp_float _t%d = ", ts); emit_float_expr(c, sargv[0], b);
     buf_printf(b, "; sp_trange_step_check_blk(_t%d);\n", tr);
     emit_indent(b, indent);
     emit_root_ptrf(b, "sp_Time", tv, "\n", "_t%d->first", tr);
@@ -9191,7 +9191,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tf = ++g_tmp, tb = ++g_tmp, tu = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "if (sp_poly_cmp_ck(_t%d, sp_box_int(0)) == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
       emit_indent(b, indent);
-      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : 0.0;\n",
+      buf_printf(b, "int _t%d = _t%d.tag != SP_TAG_INT; sp_float _t%d = sp_poly_to_f(_t%d), _t%d = _t%d ? sp_poly_to_f_with_rational(_t%d) : SP_FLT(0.0);\n",
                  tf, ts, tb, tc, tu, tf, ts);
       emit_indent(b, indent);
       buf_printf(b, "for (sp_int _t%d = 0; !(_t%d && isinf(_t%d) && _t%d > 0); _t%d++, _t%d = _t%d ? _t%d : sp_poly_add(_t%d, _t%d))",
@@ -9325,7 +9325,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
        boxed receiver's Float arm) unboxes, a typed Integer widens, and a
        non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
-    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "1.0");
+    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, !nt_int(nt, id, "step_by", 0), b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "SP_FLT(1.0)");
     buf_puts(b, ";\n");
     /* a nil limit is ruby_float_step's infinite end in the step's direction */
     emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);

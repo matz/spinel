@@ -3544,7 +3544,7 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
        (emit_struct_new_call); one without has the slot's own nil */
     if (ivar_has_nilbit(c, (int)(cls - c->classes), a)) {
       if (nt_kind(nt, vnode) != NK_NilNode) { buf_puts(mv, "((void)("); emit_expr_for_effect(c, vnode, mv); buf_puts(mv, "), "); }
-      buf_puts(mv, ivt == TY_FLOAT ? "0.0" : "0");
+      buf_puts(mv, ivt == TY_FLOAT ? "SP_FLT(0.0)" : "0");
       if (nt_kind(nt, vnode) != NK_NilNode) buf_puts(mv, ")");
     }
     else emit_expr_slot(c, vnode, ivt, mv);

@@ -1365,7 +1365,7 @@ else {
     if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
       int tf = ++g_tmp;
       emit_indent(b, indent);
-      buf_printf(b, "{ double _t%d = ", tf); emit_float_expr(c, argv[0], b);
+      buf_printf(b, "{ sp_float _t%d = ", tf); emit_float_expr(c, argv[0], b);
       buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
                     " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\"); }\n", tf, tf, tf);
       return 1;
@@ -9182,12 +9182,12 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
               buf_printf(b, "sp_rbval_is_string(_t%d) && sp_StrArray_include(_t%d, sp_rbval_string_bytes(_t%d)); })", ts, ta, ts);
             else if (at == TY_INT_ARRAY)
               buf_printf(b, "(_t%d.tag == SP_TAG_INT ? sp_IntArray_include(_t%d, _t%d.v.i) : "
-                            "_t%d.tag == SP_TAG_FLT && _t%d.v.f == (double)(sp_int)_t%d.v.f && "
+                            "_t%d.tag == SP_TAG_FLT && _t%d.v.f == (sp_float)(sp_int)_t%d.v.f && "
                             "sp_IntArray_include(_t%d, (sp_int)_t%d.v.f)); })",
                          ts, ta, ts, ts, ts, ts, ta, ts);
             else
               buf_printf(b, "(_t%d.tag == SP_TAG_FLT ? sp_FloatArray_include(_t%d, _t%d.v.f) : "
-                            "_t%d.tag == SP_TAG_INT && sp_FloatArray_include(_t%d, (double)_t%d.v.i)); })",
+                            "_t%d.tag == SP_TAG_INT && sp_FloatArray_include(_t%d, (sp_float)_t%d.v.i)); })",
                          ts, ta, ts, ts, ta, ts);
           }
           else if ((ty_is_prim_array(at)) && !ty_is_object(pt) &&
@@ -18534,7 +18534,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
            that can hold nil is marked and bound above) */
         const char *nilv = sp_streq(k, "Poly") ? "sp_box_nil()"
                          : sp_streq(k, "Int") ? "0"
-                         : sp_streq(k, "Float") ? "0.0"
+                         : sp_streq(k, "Float") ? "SP_FLT(0.0)"
                          : "NULL";
         if (lk == NK_MultiTargetNode) {
           char gx[80]; typed_elem_getf(gx, sizeof gx, st, k, "_t%d, _t%d", tarr, tix);
@@ -27172,7 +27172,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
       emit_elem_entry(b, 0, rt, k, "set", ""); buf_printf(b, "(_t%d, _t%d, ", ta, tb);
       if (ty_is_num_array(rt))
         emit_typed_sink_text(c, v, rt == TY_INT_ARRAY ? TY_INT : TY_FLOAT,
-                             rhs[0] ? rhs : (rt == TY_INT_ARRAY ? "0" : "0.0"), b);
+                             rhs[0] ? rhs : (rt == TY_INT_ARRAY ? "0" : "SP_FLT(0.0)"), b);
       else buf_puts(b, rhs);
     }
     buf_puts(b, ")");

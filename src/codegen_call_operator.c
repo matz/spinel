@@ -431,7 +431,7 @@ static int emit_cmp_two_elem_reads(Compiler *c, int id, int recv, int arg, TyKin
     snprintf(lb_t, sizeof lb_t, "_a%d->data[_i%d]", tb, tb);
   }
   if (lrt == TY_FLOAT)
-    buf_printf(b, "({ sp_float _x%d = %s, _y%d = %s; (isnan((double)_x%d) || isnan((double)_y%d)) ? sp_oint_nil()"
+    buf_printf(b, "({ sp_float _x%d = %s, _y%d = %s; (isnan((sp_float)_x%d) || isnan((sp_float)_y%d)) ? sp_oint_nil()"
                   " : sp_oint_of((sp_int)((_x%d > _y%d) - (_x%d < _y%d))); })",
                ta, la_t, ta, lb_t, ta, ta, ta, ta, ta, ta);
   else
@@ -445,7 +445,7 @@ static int emit_cmp_two_elem_reads(Compiler *c, int id, int recv, int arg, TyKin
   buf_printf(b, " (_o%d.nil || _o%d.nil) ? ((_o%d.nil && _o%d.nil) ? sp_oint_of(0) : sp_oint_nil()) : ",
              ta, tb, ta, tb);
   if (lrt == TY_FLOAT)
-    buf_printf(b, "(isnan((double)_o%d.v) || isnan((double)_o%d.v)) ? sp_oint_nil()"
+    buf_printf(b, "(isnan((sp_float)_o%d.v) || isnan((sp_float)_o%d.v)) ? sp_oint_nil()"
                   " : sp_oint_of((sp_int)((_o%d.v > _o%d.v) - (_o%d.v < _o%d.v))); }); })",
                ta, tb, ta, tb, ta, tb);
   else
@@ -897,7 +897,7 @@ static int emit_nil_recv_arms(Compiler *c, const NodeTable *nt, const char *name
     { "to_s",        0, NIL_CONST0,  "sp_str_frozen_empty" },
     { "nil?",        0, NIL_CONST0,  "1" },
     { "to_i",        0, NIL_CONST0,  "(sp_int)0" },
-    { "to_f",        0, NIL_CONST0,  "0.0" },
+    { "to_f",        0, NIL_CONST0,  "SP_FLT(0.0)" },
     { "to_r",        0, NIL_CONST0,  "sp_rational_new(0, 1)" },
     { "rationalize", 0, NIL_CONST0,  "sp_rational_new(0, 1)" },
     /* nil.rationalize takes an epsilon of any kind and ignores it; evaluated after recv. */
@@ -1044,8 +1044,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (lrt == TY_FLOAT && lat == TY_RATIONAL) {
       int ta = ++g_tmp, tb = ++g_tmp;
       oint_unwrap_open(c, id, TY_INT, b);
-      buf_printf(b, "({ double _t%d = ", ta); emit_expr(c, recv, b);
-      buf_printf(b, "; double _t%d = sp_rational_to_f(", tb); emit_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_float _t%d = ", ta); emit_expr(c, recv, b);
+      buf_printf(b, "; sp_float _t%d = sp_rational_to_f(", tb); emit_expr(c, argv[0], b);
       buf_printf(b, "); isnan(_t%d) ? sp_oint_nil() : sp_oint_of((sp_int)((_t%d > _t%d) - (_t%d < _t%d))); })",
                  ta, ta, tb, ta, tb);
       oint_unwrap_close(c, id, b);
@@ -1132,7 +1132,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       /* a NaN operand makes <=> nil, not 0 (#2315); only floats can be NaN */
       else if (lrt == TY_FLOAT || lat == TY_FLOAT)
-        buf_printf(b, "(isnan((double)_t%d) || isnan((double)_t%d)) ? sp_oint_nil()"
+        buf_printf(b, "(isnan((sp_float)_t%d) || isnan((sp_float)_t%d)) ? sp_oint_nil()"
                       " : sp_oint_of((sp_int)((_t%d > _t%d) - (_t%d < _t%d))); })", ta, tb, ta, tb, ta, tb);
       else
         buf_printf(b, "sp_oint_of((_t%d > _t%d) - (_t%d < _t%d)); })", ta, tb, ta, tb);

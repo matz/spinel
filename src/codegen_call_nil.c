@@ -938,11 +938,11 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
   }
   if (sp_streq(nm, "to_i") && t == TY_INT && an == 0) return "0LL";
   if (sp_streq(nm, "hash") && t == TY_INT && an == 0) return "sp_rbval_hash_key(sp_box_nil())";
-  if (sp_streq(nm, "to_f") && t == TY_FLOAT && an == 0) return "0.0";
+  if (sp_streq(nm, "to_f") && t == TY_FLOAT && an == 0) return "SP_FLT(0.0)";
   /* a number the call holds boxed (promote's Integer-or-Bignum): boxed here */
   if (is_to_i_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_int(0LL)";
   if (is_hash_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_int(sp_rbval_hash_key(sp_box_nil()))";
-  if (is_to_f_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_float(0.0)";
+  if (is_to_f_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_float(SP_FLT(0.0))";
   /* nil.to_a is a fresh empty Array, of the call's kind */
   if (sp_streq(nm, "to_a") && an == 0) {
     if (t == TY_POLY_ARRAY) return "sp_PolyArray_new()";

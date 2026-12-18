@@ -1,0 +1,12 @@
+"kWh"
+uninitialized constant Meter::UNIT
+uninitialized constant Meter::UNIT
+nil
+4
+"bar"
+10
+"missing UNIT"
+"missing RANGE"
+"missing UNIT"
+"bar"
+"missing UNIT"

@@ -1,0 +1,22 @@
+["127.0.0.1", "3333"]
+["127.0.0.1", "3333"]
+["127.0.0.1", "3333"]
+["::1", "ftp"]
+["127.0.0.1", "ftp"]
+["127.0.0.1", "ftp"]
+#<ArgumentError: array size should be 3 or 4, 1 given>
+Socket::ResolutionError
+true
+"127.0.0.1:80"
+"[::1]:80"
+"::1"
+"/foo/bar"
+"UNIX foo"
+"UNIX:00:61:62"
+"empty-path-AF_UNIX-sockaddr"
+#<Addrinfo: UNIX:00:61:62 SOCK_STREAM>
+#<Addrinfo: 127.0.0.1:80 TCP>
+#<Addrinfo: UNIX foo SOCK_STREAM>
+#<RangeError: integer 4294967376 too big to convert to 'int'>
+#<RangeError: integer 4294967376 too big to convert to 'int'>
+["127.0.0.1", "3333"]

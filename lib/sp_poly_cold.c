@@ -22894,6 +22894,12 @@ sp_RbVal sp_poly_div_m_ops(sp_RbVal a, sp_RbVal b, int ov) {
   if ((sp_poly_is_rat_kind(a) || sp_poly_is_rat_kind(b)) &&
       sp_poly_is_exact_num(a) && sp_poly_is_exact_num(b))
     return sp_rat_floor_div_v(a, b);
+  /* a Bignum by a Float truncates the quotient, as CRuby's Bignum#div does
+     and the typed arm does: (-(2**64)).div(2.0 * 2**64) is 0, not -1 */
+  if (a.tag == SP_TAG_BIGINT && b.tag == SP_TAG_FLT) {
+    if (b.v.f == 0.0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    return sp_box_f_to_int(sp_bigint_to_double((sp_Bigint *)a.v.p) / b.v.f);
+  }
   if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT ||
       sp_poly_is_rational(a) || sp_poly_is_rational(b))
     return sp_float_div_v(sp_poly_to_f_with_rational(a), sp_poly_to_f_with_rational(b));

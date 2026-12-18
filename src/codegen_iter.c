@@ -9385,7 +9385,9 @@ void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent,
   if (!nt_int(c->nt, id, "scan_rtcheck", 0)) return;
   int tl = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  emit_expr(c, recv, &rb);
+  /* (a boxed subject, the String arm of a dispatch, is read as its String) */
+  if (repr_as_ty(c, recv) == TY_POLY) emit_str_expr(c, recv, &rb);
+  else emit_expr(c, recv, &rb);
   emit_indent(pre, indent);
   buf_printf(pre, "int64_t _t%d = sp_str_byte_len(%s);\n", tl, rb.p ? rb.p : "NULL");
   snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(%s) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",

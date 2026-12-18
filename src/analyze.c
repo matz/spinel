@@ -46053,7 +46053,7 @@ static void mark_scan_rtchecks(Compiler *c) {
       for (int k = 0; k < 4; k++) {
         const char *bp = block_param_name(c, blk, k);
         LocalVar *bv = bp ? scope_local(comp_scope_of(c, blk), bp) : NULL;
-        if (bv && (repr_of_slot(c, bv).handle || (bv->type == TY_POLY && strbuf_any_str_mut(c, bp, comp_scope_of(c, blk))))) {
+        if (bv && (repr_of_slot(c, bv).handle || bv->type == TY_POLY)) {
           /* The matches are new Strings, each held by the parameter alone.
              A block that grows or clears a String in place may grow or
              clear the subject under the scan, which CRuby notices at the

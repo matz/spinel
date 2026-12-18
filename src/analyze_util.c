@@ -6633,6 +6633,57 @@ int an_fwd_block_is_named_param(Compiler *c, int id) {
   const char *xn = nt_str(nt, ex, "name");
   return s && s->blk_param && xn && sp_streq(s->blk_param, xn);
 }
+/* Is node v a callable written in place: a lambda literal, `proc { }`,
+   `lambda { }` or `Proc.new { }`, or `method(:name)`? Read from the
+   tree, not from a type an early pass may still widen, so the type rule
+   and codegen ask the same question (one Kernel method of these names the
+   program defines denies). */
+static int fwd_callable_literal(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return 0;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_LambdaNode) return 1;
+  if (k != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int recv = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block"), argc = 0;
+  nt_call_args(nt, v, &argc);
+  if (!nm || an_user_defines_method(c, nm)) return 0;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  if (sp_streq(nm, "method"))
+    return (recv < 0 || rk == NK_SelfNode) && argc == 1 && blk < 0 &&
+           nt_kind(nt, nt_call_args(nt, v, &argc)[0]) == NK_SymbolNode;
+  int literal_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && argc == 0;
+  if (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) return recv < 0 && literal_blk;
+  if (sp_streq(nm, "new")) {
+    const char *cn = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+    return cn && sp_streq(cn, "Proc") && literal_blk && an_user_defines_method(c, "new") == 0;
+  }
+  return 0;
+}
+/* See analyze.h. */
+int an_fwd_block_callable_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (ex < 0) return 0;
+  if (fwd_callable_literal(c, ex)) return 1;
+  if (nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
+  /* a local: every write of it anywhere in the program is a plain one of
+     a callable written in place (a write of the name in another method
+     denies too, which only errs to the raise master has) */
+  const char *xn = nt_str(nt, ex, "name");
+  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
+                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  int any = 0;
+  for (int i = 0; i < 5; i++)
+    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !xn || !sp_streq(wn, xn)) continue;
+      if (i != 0 || !fwd_callable_literal(c, nt_ref(nt, w, "value"))) return 0;
+      any = 1;
+    }
+  return any;
+}
 /* See analyze.h. */
 int an_fwd_block_never_nil(Compiler *c, int id) {
   return !an_fwd_block_may_be_nil(c, id) || fwd_block_guarded(c, id);

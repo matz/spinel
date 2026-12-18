@@ -1990,6 +1990,10 @@ int an_fwd_block_never_nil(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
+/* Call id's `&` operand is a callable value of its own (a Proc, a Method
+   or a Curry: `&->(x) { }`, `&pr`, `&method(:puts)`), not the method's
+   block parameter and not a Symbol, which the forward desugar takes. */
+int an_fwd_block_callable_value(Compiler *c, int id);
 /* Does call id's `&` operand hold nil at each call of its method: a block parameter no call of the method
    fills, or a local only nil is written to? It then hands on no block, wherever the call goes. */
 int an_fwd_block_always_nil(Compiler *c, int id);

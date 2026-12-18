@@ -1,0 +1,17 @@
+seq
+seq
+true
+false
+teq
+teq
+true
+false
+true
+true
+true
+false
+true
+true
+super: no superclass method '+' for an instance of Time
+super: no superclass method '[]' for an instance of Array
+true

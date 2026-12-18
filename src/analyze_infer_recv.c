@@ -1225,6 +1225,16 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        guard an argument's kind (an index, a count, slice!'s Range) */
     {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
+      /* A mutator still returns self when a literal receiver needs
+         wider element slots. Record the row before refining its type. */
+      if (is_array_push_family(name) && argc && nt_kind(nt, recv) == NK_ArrayNode &&
+          rt != TY_POLY_ARRAY && ty_array_elem(rt) != TY_UNKNOWN) {
+        TyKind elem = ty_array_elem(rt);
+        for (int i = 0; i < argc; i++) {
+          TyKind at = infer_type(c, argv[i]);
+          if (at != TY_UNKNOWN && at != elem) { *out = TY_POLY_ARRAY; return 1; }
+        }
+      }
       /* A fill that cannot store its value in the receiver's slots
          widens the result. Locals widen at the write site. */
       if (op && sp_streq(name, "fill") && !fill_value_fits(c, id, rt)) {
@@ -1420,19 +1430,6 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       *out = rt; return 1;
     }
     if (sp_streq(name, "rindex")) { *out = TY_INT; return 1; }  /* int or nil */
-    if ((is_array_push_family(name)) &&
-        argc >= 1 && argv && rt != TY_POLY_ARRAY && ty_array_elem(rt) != TY_UNKNOWN) {
-      /* Heterogeneous push/unshift on a typed-array literal: lift to poly. */
-      TyKind elem_t = ty_array_elem(rt);
-      NodeKind rk = nt_kind(nt, recv);
-      if (rk == NK_ArrayNode) {
-        for (int ai = 0; ai < argc; ai++) {
-          TyKind at = infer_type(c, argv[ai]);
-          if (at != TY_UNKNOWN && at != elem_t) { *out = TY_POLY_ARRAY; return 1; }
-        }
-      }
-      { *out = rt; return 1; }
-    }
     if (is_array_push_family(name)) { *out = rt; return 1; }
     /* blockless: an Enumerator over the tuples, as CRuby answers. A poly-array
        receiver keeps the materialized Array -- chains reached through a

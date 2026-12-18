@@ -316,6 +316,11 @@ int emit_op_array_cycle_n(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   const int *argv = call_args(c->nt, x->id, &argc);
   if (rt == TY_POLY_ARRAY) {
+    if (repr_as_ty(c, x->id) == TY_ENUMERATOR) {
+      buf_puts(b, "sp_Enumerator_new_cycle("); emit_boxed(c, recv, b);
+      buf_puts(b, ", "); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
     int t = ++g_tmp, tn2 = ++g_tmp, tr2 = ++g_tmp, tj = ++g_tmp, ti2 = ++g_tmp;
     buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, t, " ", b);
     buf_printf(b, "sp_int _t%d = ", tn2); emit_int_expr(c, argv[0], b);

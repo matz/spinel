@@ -10487,6 +10487,62 @@ static int program_removes_dynamically(Compiler *c) {
   answer = dyn;
   return dyn;
 }
+/* May a removal of the forms program_removes_dynamically counts remove method `name` of class ci? Not one written
+   in the body of another class or module with no receiver, nor one whose names are literals other than `name`. */
+static int class_removed_dynamically(Compiler *c, int ci, const char *name) {
+  if (!program_removes_dynamically(c)) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  const char *cn = c->classes[ci].name, *tail = cn ? strrchr(cn, ':') : NULL;
+  tail = tail ? tail + 1 : cn;
+  int hit = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || hit) continue;
+    int an = nt_ref(nt, id, "arguments"), n = 0, first = 0;
+    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) {
+      if (n < 1) continue;
+      NodeKind k = nt_kind(nt, av[0]);
+      if (k != NK_SymbolNode && k != NK_StringNode) continue;
+      const char *sn = nt_str(nt, av[0], "value");
+      if (sn && !sp_streq(sn, "remove_method") && !sp_streq(sn, "undef_method")) continue;
+      first = 1;
+    }
+    else if (!sp_streq(nm, "remove_method") && !sp_streq(nm, "undef_method")) continue;
+    else {
+      int lit = 1;
+      for (int i = 0; i < n; i++) {
+        NodeKind k = nt_kind(nt, av[i]);
+        if (k != NK_SymbolNode && k != NK_StringNode) lit = 0;
+      }
+      if (lit) continue;   /* (the class's own list holds it) */
+    }
+    /* (the names, where each is a literal) */
+    int named = n > first, same = 0;
+    for (int i = first; i < n; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      const char *t = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (!t) named = 0;
+      else if (sp_streq(t, name)) same = 1;
+    }
+    if (named && !same) continue;
+    /* (the class, where the call has no receiver and stands in a class or module body) */
+    if (nt_ref(nt, id, "receiver") < 0) {
+      int q = par[id];
+      while (q >= 0 && nt_kind(nt, q) != NK_ClassNode && nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_DefNode &&
+             nt_kind(nt, q) != NK_BlockNode && nt_kind(nt, q) != NK_LambdaNode && nt_kind(nt, q) != NK_SingletonClassNode)
+        q = par[q];
+      if (q >= 0 && (nt_kind(nt, q) == NK_ClassNode || nt_kind(nt, q) == NK_ModuleNode)) {
+        int cp = nt_ref(nt, q, "constant_path");
+        const char *qn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+        if (qn && tail && !sp_streq(qn, tail)) continue;
+      }
+    }
+    hit = 1;
+  }
+  return hit;
+}
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -10546,23 +10602,35 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     /* (...but where the module aliases it, the one such copy comes over for the alias alone, include_shadow_copy,
        unguarded: no call of the name reaches it) */
     int alias_only = 0;
-    if (src->shadow && src->mixin_guarded) {
-      const char *un = comp_scope_user_name(src);
-      int uoc = -1, uown = comp_self_method_in_chain(c, ci, un, &uoc);
-      if (uoc == ci && uown >= 0 && !c->scopes[uown].is_include_copy && !c->scopes[uown].shadow &&
-          !elab_history_absent(c, ci, 0, un) && !mixin_reached_behind_own(c, ci, 0, uown, ms) &&
-          !class_aliases_name(c, &c->classes[ci], un, NULL) &&
-          !scope_calls_super(c, uown) &&
-          !program_removes_dynamically(c) &&
-          !(c->classes[ci].nremoves && name_list_has(c->classes[ci].removes, c->classes[ci].nremoves, un))) {   /* (a name the class removes leaves the copy the answer) */
-        if (!module_aliases_name(&c->classes[mod_id], un)) continue;
-        /* (one such copy alone: of two, which the alias names only the run tells) */
-        int ng = 0;
-        for (int k = 0; k < snap; k++)
-          if (c->scopes[k].class_id == mod_id && c->scopes[k].shadow && c->scopes[k].mixin_guarded && !c->scopes[k].is_cmethod &&
-              sp_streq(comp_scope_user_name(&c->scopes[k]), un))
-            ng++;
-        alias_only = ng == 1;
+    const char *un = src->name;
+    int viasuper = 0;
+    if (src->shadow) {
+      const char *usr = comp_scope_user_name(src);
+      int uoc = -1, uown = comp_self_method_in_chain(c, ci, usr, &uoc);
+      /* (a name the class removes leaves the copy the answer) */
+      int removed = class_removed_dynamically(c, ci, usr) || (c->classes[ci].nremoves && name_list_has(c->classes[ci].removes, c->classes[ci].nremoves, usr));
+      /* (a method of the module's own of the name stands in front of the copy: the def's super reaches that method,
+         whose chain holds the copy) */
+      int mod_own = 0;
+      for (int k = 0; k < snap && !mod_own; k++)
+        mod_own = c->scopes[k].class_id == mod_id && !c->scopes[k].shadow && !c->scopes[k].is_cmethod && c->scopes[k].name &&
+                  sp_streq(c->scopes[k].name, usr);
+      if (!removed && uoc == ci && uown >= 0 && !c->scopes[uown].is_include_copy && !c->scopes[uown].shadow) {
+        if (scope_calls_super(c, uown)) {
+          /* (a def that calls super reaches the module's copy: the live copy comes behind the def as an unguarded
+             include's does, and the stand-in of the guard's other arm is never reached) */
+          if (src->mixin_guarded && !mod_own) { own = uown; oc = ci; un = usr; viasuper = 1; }
+        }
+        else if (src->mixin_guarded && !elab_history_absent(c, ci, 0, usr) && !mixin_reached_behind_own(c, ci, 0, uown, ms)) {
+          if (!module_aliases_name(&c->classes[mod_id], usr)) continue;
+          /* (one such copy alone: of two, which the alias names only the run tells) */
+          int ng = 0;
+          for (int k = 0; k < snap; k++)
+            if (c->scopes[k].class_id == mod_id && c->scopes[k].shadow && c->scopes[k].mixin_guarded && !c->scopes[k].is_cmethod &&
+                sp_streq(comp_scope_user_name(&c->scopes[k]), usr))
+              ng++;
+          alias_only = ng == 1;
+        }
       }
     }
     if (oc != ci) own = -1;
@@ -10576,6 +10644,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       continue;
     }
     int guarded = guard && !src->is_cmethod && !src->shadow;
+    if (viasuper) guarded = 0;
     if (src->shadow) {
       /* (one the class has already, from the module mixed in before that
          brings the method: the module's chain reaches that copy, as the
@@ -10587,8 +10656,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
          include skips that module, so the module's chain ends there and a
          super falls through to what the class's own super reaches) */
       if (mixin_already_brought(c, ci, mixin_def_module(c, src), LR_INCLUDE, NULL, 0, NULL, -1)) continue;
-      mixin_shadow_name(c, ci, src, inc_shadow, sizeof inc_shadow);
-      dst_name = inc_shadow;
+      if (!viasuper) {
+        mixin_shadow_name(c, ci, src, inc_shadow, sizeof inc_shadow);
+        dst_name = inc_shadow;
+      }
     }
     /* an include of a module whose method the class already has from the
        same definition (reached through another module included before) is
@@ -10665,25 +10736,27 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
          module makes of it reaches it too: then it is copied under a
          shadow name only, which the alias names (register_include_attrs).
          Otherwise the module method is simply shadowed -- nothing to emit. */
-      int behind_own = elab_history_absent(c, ci, 0, src->name) || mixin_reached_behind_own(c, ci, 0, own, ms);
-      if (!behind_own && !module_aliases_name(&c->classes[mod_id], src->name) &&
-          !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
+      int behind_own = elab_history_absent(c, ci, 0, un) || mixin_reached_behind_own(c, ci, 0, own, ms);
+      if (!behind_own && !module_aliases_name(&c->classes[mod_id], un) &&
+          !class_aliases_name(c, &c->classes[ci], un, NULL)) {
         if (!src->is_module_function) src->is_transplanted_source = 1;
         continue;
       }
-      const char *existing = behind_own ? comp_prep_chain_target(c, ci, src->name) : NULL;
+      const char *existing = behind_own ? comp_prep_chain_target(c, ci, un) : NULL;
       /* spaces keep the shadow unwritable in Ruby source, so an explicit
          `obj.__inc_0_tag` finds nothing and raises; mc() folds them back
          to underscores, so the C symbol is unchanged (#3738) */
       snprintf(inc_shadow, sizeof inc_shadow, "__inc %d %s",
-               c->classes[ci].prep_shadow_count++, src->name);
+               c->classes[ci].prep_shadow_count++, un);
       /* (a guarded include's copy behind the override is guarded too: the
          override's super reaches it through its guard entry, and until the
          include has run what the super reached before it, the earlier
          include's copy or the hidden `= super`: super_guard_entry) */
-      if (guarded && behind_own && existing) behind = comp_method_in_class(c, ci, existing);
-      else if (guarded && behind_own) {
-        behind = mixin_method_behind(c, ci, src->name, src->def_node, -1);
+      /* (so is the copy of a module's guarded copy, by the module's guard: until the module's include has run, the
+         override's super reaches what it reached before it) */
+      if ((guarded || viasuper) && behind_own && existing) behind = comp_method_in_class(c, ci, existing);
+      else if ((guarded || viasuper) && behind_own) {
+        behind = mixin_method_behind(c, ci, un, src->def_node, -1);
         src = &c->scopes[ms];
       }
       if (existing) {
@@ -10695,7 +10768,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
         char *prev = sp_xstrdup(existing);  /* stable copy: the slot is freed below */
         ClassInfo *cif = &c->classes[ci];
         for (int kk = 0; kk < cif->nprep_chain; kk++)
-          if (sp_streq(cif->prep_from[kk], src->name)) {
+          if (sp_streq(cif->prep_from[kk], un)) {
             free(cif->prep_to[kk]);
             cif->prep_to[kk] = sp_xstrdup(inc_shadow);
             break;
@@ -10704,7 +10777,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
         free(prev);
       }
       else if (behind_own) {
-        comp_prep_chain_add(&c->classes[ci], src->name, inc_shadow);
+        comp_prep_chain_add(&c->classes[ci], un, inc_shadow);
       }
       dst_name = inc_shadow;
     }
@@ -10716,7 +10789,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     src = &c->scopes[ms];
     Scope *dst = &c->scopes[dst_idx];
     if (vguard >= 0) comp_scope_copy_shadow(c, dst_idx, vguard, NULL);
-    else if (dst_name == inc_shadow) comp_scope_set_shadow(c, dst_idx, src->shadow ? src->shadow : SHADOW_INC, comp_scope_user_name(src));
+    else if (dst_name == inc_shadow) comp_scope_set_shadow(c, dst_idx, src->shadow && !viasuper ? src->shadow : SHADOW_INC, comp_scope_user_name(src));
     else comp_scope_copy_shadow(c, dst_idx, ms, NULL);
     { dst->origin_module_ci = src->class_id + 1; comp_touch_scope(dst->idx); }  /* #owner names it (#3662) */
     dst->is_include_copy = 1;
@@ -10742,10 +10815,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     }
     else if (dst_name == inc_shadow && behind >= 0) {
       int dm = mixin_def_module(c, src);
-      dst->mixin_guarded = prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
+      dst->mixin_guarded = viasuper ? src->mixin_guarded : prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
     }
     else if (vguard >= 0) { dst->mixin_guarded = c->scopes[vguard].mixin_guarded; dst->guard_behind = c->scopes[vguard].guard_behind; }
-    else if (src->mixin_guarded && !alias_only) { dst->mixin_guarded = src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind; }
+    else if (src->mixin_guarded && !alias_only && !viasuper) { dst->mixin_guarded = src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind; }
     /* (a clone of the module's method behind its guarded copies is one too: a lookup past it finds what the class's
        own super does, guard_behind_finds_none) */
     if (src->super_behind) dst->super_behind = src->super_behind;
@@ -10850,6 +10923,12 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
           !(mx[i].kind == LR_EXTEND && mx[i].body > 0)) continue;
       if (mx[i].kind != LR_EXTEND && rtm_singleton_reach(c)) continue;   /* (master's handling, where a singleton's hook may answer) */
       list = elab_conditional_mixin_list(c, &mx[i]);
+      /* (in a block a method of the class's may run at a time the record does not prove: the class would lack the
+         module where it ran) */
+      if (list < 0 && elab_mixin_block_run(c, &mx[i]) == ELAB_MIXBLK_UNPROVED)
+        unsupported_feature(c, mx[i].node, "include or prepend in a block given to a method of the class whose use of the "
+                                           "block the compiler cannot follow; write it as a statement of the class body "
+                                           "(see docs/limitations.md)");
       if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
     }
     else if (string_prepend) {
@@ -12725,6 +12804,10 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
     if (!mx[i].applied) {
       /* (a method-body extend, or a class-body one under a condition, `extend M if c`: not one in a loop or a block,
          which may run several times or none, ext_under_branches) */
+      /* (an extend in a block a method of the class's runs, or may run: the class would lack the module's methods) */
+      if (mx[i].kind == LR_EXTEND && mx[i].body <= 0 && elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
+        unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "
+                                           "the class body (see docs/limitations.md)");
       if (mx[i].kind != LR_EXTEND || (mx[i].body <= 0 && !ext_under_branches(c, mx[i].node, fbody))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;

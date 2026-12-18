@@ -301,7 +301,9 @@ static unsigned long imemo_owner_ver(int key) {
 static int imemo_deps_hold(int id) {
   const ImemoDeps *d = &g_imemo_deps[id];
   if (d->n < 0) return comp_ty_edits <= d->at;
-  if (comp_global_ver > d->at) return 0;
+  /* (a probe that took a call's block off and put it back moved the program's version, a transient move: an answer
+     from before it stands again after it, but not inside it, and one made inside it is kept for no later tree) */
+  if ((g_nt_probe_depth > 0 ? comp_global_ver : g_cver.global_real_ver) > d->at) return 0;
   for (int i = 0; i < d->n; i++)
     if (imemo_owner_ver(d->dep[i]) > d->at) return 0;
   return 1;
@@ -9750,7 +9752,10 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
     int mi = p.dispatch == CP_SWITCH ? -1 : p.mi;
     if (mi >= 0) {
       if (g_plan_check) an_user_call_record(c, id, mi, p.via, p.owner_ci);
-      *out = c->scopes[mi].ret == TY_UNKNOWN ? TY_INT : c->scopes[mi].ret; return 1;
+      /* (a target whose answer has not settled answers nothing yet: an
+         Integer guessed here stayed in a global the write typed from it,
+         where the method came to answer an Array) */
+      *out = c->scopes[mi].ret; return 1;
     }
     /* Unresolved target -- a Method that arrived through a parameter or a
        slot, or a typed-array adapter (`<array>.method(:op)`) with no target
@@ -16670,18 +16675,36 @@ TyKind infer_type(Compiler *c, int id) {
   /* the node table's version too: an edit that bumps only it (a rename
      added without its `edits`, #9179's temporary one) still ends what the
      memo holds */
-  /* a change of the node table is a change of every owner */
+  /* A change of the node table is a change of the scopes of the nodes it
+     edited (NodeTable.edited): an answer records its own scope and each it
+     reads through a lookup, and moving every owner for each edit ended
+     every kept answer, most of a large program's misses. A node appended
+     since the last look was in no answer, nor is a tree a probe took apart
+     and put back; an edit past the list, of a node in no scope or from
+     outside the table moves every owner as before. */
   static unsigned long nt_seen;
-  unsigned long nt_now = c->nt->edits + c->nt->version;
+  static int nt_seen_count;
+  NodeTable *ent = (NodeTable *)c->nt;
+  unsigned long nt_now = ent->edits + ent->version;
   if (nt_now != nt_seen) {
     nt_seen = nt_now;
     /* (a node a probe has taken apart, or the tree it put back as it was:
        every owner moves as for any edit, but the move is a transient one) */
-    unsigned long net = c->nt->edits - g_nt_transient_edits + c->nt->version;
+    unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
     g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
     if (!g_cver.transient) g_nt_real_seen = net;
-    comp_touch_global_r(2);
+    int every = g_cver.transient || ent->edited_over;
+    for (int i = 0; i < ent->nedited && !every; i++) {
+      int x = ent->edited[i];
+      if (x >= nt_seen_count) continue;
+      Scope *sc = comp_scope_of(c, x);
+      if (!sc) every = 1;
+      else comp_touch_scope((int)(sc - c->scopes));
+    }
+    if (every) comp_touch_global_r(2);
     g_cver.transient = 0;
+    nt_edited_reset(ent);
+    nt_seen_count = ent->count;
   }
   unsigned long edits = infer_memo_edits(c);
   if (edits != g_imemo_edits) {
@@ -16841,6 +16864,7 @@ TyKind infer_type(Compiler *c, int id) {
     ImemoDeps *d = &g_imemo_deps[id];
     d->at = at0; d->n = rec.n;
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
+    if (g_nt_probe_depth > 0) { d->n = -1; d->at = 0; }
   }
   if (kept) {
     g_imemo_shadow_hits++;

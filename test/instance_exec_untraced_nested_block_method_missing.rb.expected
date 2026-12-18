@@ -1,0 +1,7 @@
+[2]
+2
+NameError: undefined local variable or method 'absent' for an instance of Example
+NameError: undefined local variable or method 'list' for an instance of Plain
+NameError: undefined local variable or method 'list' for main
+2
+1

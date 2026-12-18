@@ -1202,6 +1202,9 @@ const char *sp_int_chr_utf8(sp_int n);
 const char *sp_int_chr_ascii(sp_int n);
 const char *sp_int_chr_binary(sp_int n);
 const char *sp_int_chr_enc(sp_int n, sp_RbVal enc);
+/* Integer#chr validates the codepoint before an encoding conversion can run Ruby. */
+sp_int sp_int_chr_code(sp_int n);
+const char *sp_int_chr_encode(sp_int checked, sp_RbVal enc);
 const char *sp_int_codepoint_to_str(sp_int n);
 const char *sp_int_codepoint_to_str_in(const char *recv, sp_int n);
 sp_IntArray *sp_int_digits(sp_int n, sp_int base);

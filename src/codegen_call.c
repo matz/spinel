@@ -22029,22 +22029,31 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   refuse_setter_sym_block(c, id);
   TyKind rt = recv >= 0 ? comp_recv_type(c, recv) : TY_UNKNOWN;
-  /* chr(Encoding::UTF_8) on a boxed Integer: the codepoint, encoded */
-  if (recv >= 0 && rt == TY_POLY && name && sp_streq(name, "chr") && argc == 1 && !user_defines_or_reads(c, "chr") &&
-      nt_kind(nt, argv[0]) == NK_ConstantPathNode) {
-    const char *enm = nt_str(nt, argv[0], "name");
-    int par = nt_ref(nt, argv[0], "parent");
-    const char *parnm = (par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode)
-                        ? nt_str(nt, par, "name") : NULL;
-    int utf8 = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "UTF_8");
-    int ascii = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "US_ASCII");
-    int bytes = parnm && sp_streq(parnm, "Encoding") && enm &&
-                (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY"));
-    if (utf8 || ascii || bytes) {
-      int tvC = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tvC); emit_boxed(c, recv, b);
-      buf_printf(b, "; sp_box_str_fresh(%s(sp_poly_recv_i(\"chr\", _t%d))); })",
-                 utf8 ? "sp_int_chr_utf8" : ascii ? "sp_int_chr_ascii" : "sp_int_chr_binary", tvC);
+  if (rt == TY_POLY && name && sp_streq(name, "chr") && argc == 1 &&
+      nt_kind(nt, argv[0]) == NK_ConstantPathNode && !user_defines_or_reads(c, name)) {
+    ChrEncKind kind = cplan_chr_enc_kind(nt, argv[0]);
+    if (kind != CHR_ENC_UNSUP && kind != CHR_ENC_RUNTIME) {
+      /* Read the constant at its lexical site. A nested Encoding
+         module can bind the same name to a different encoding. */
+      int sym = comp_core_class(c, CORE_SYMBOL);
+      int mi = sym < 0 ? -1 : cplan_method_target(c, id, sym, "to_str", CT_IMPLIED, NULL);
+      if (mi < 0) emit_poly_call2_ordered(c, "sp_poly_chr_enc", "", recv, argv[0], b);
+      else {
+        /* A Symbol is immediate and does not go through the object bridge.
+           Ask the same live conversion entry as Kernel.String, after the
+           receiver and codepoint checks, with the original error argument. */
+        int v = ++g_tmp, e = ++g_tmp, n = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", v); emit_boxed(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", v, e); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = sp_poly_chr_code(_t%d, _t%d); ", e, n, v, e);
+        Buf live = {0};
+        emit_implied_entry_test(c, mi, 0, &live);
+        buf_printf(b, "if (_t%d.tag == SP_TAG_SYM%s%s) { _t%d = ", e, live.p ? " && " : "", live.p ? live.p : "", e);
+        free(live.p);
+        char self[48]; snprintf(self, sizeof self, "(sp_int)_t%d.v.i", e);
+        emit_zero_arg_boxed_call(c, mi, self, b);
+        buf_printf(b, "; (void)sp_obj_to_str_answer(_t%d, \"Symbol\"); } sp_box_str_fresh(sp_int_chr_encode(_t%d, _t%d)); })", e, n, e);
+      }
       return 1;
     }
   }

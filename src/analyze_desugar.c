@@ -16021,10 +16021,18 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
      A slice or group is a single value even when it is an Array. */
   int n = enum_pair_source_call(nt, id) ? 2 : 1;
   const char *method = nt_str(nt, id, "name");
-  /* A blockless, full traversal forwards its input, not a computed
-     key or partition. Preserve the method's packing of each yield. */
-  int members = !ac && poly_blockless_walk_enum_name(method);
-  int raw = (members || is_map_alias(method)) && enum_pair_spread_iter_name(method);
+  int source = nt_clone_subtree(nt, recv);
+  if (live == RANGE_EACH_RUBY)
+    source = ast_call_args(nt, source, "__to_range_walk#each", NULL, 0);
+  /* The generator yields the walk's inputs and takes its answers from
+     the consumer, including feed. The collector owns the final value. */
+  if (!ac && poly_blockless_walk_enum_name(method)) {
+    int av[] = { source, ast_str(nt, method) };
+    int call = ast_call_args(nt, -1, "__enum_resume_collect", av, 2);
+    nt_mark_builtin_call(nt, call);
+    return call;
+  }
+  int raw = is_map_alias(method);
   int memo = n == 2 && is_with_object_alias(method);
   int items[2], values[2];
   for (int i = 0; i < n; i++) {
@@ -16049,13 +16057,10 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
   int block = nt_new_node(nt, "BlockNode");
   nt_node_set_ref(nt, block, "parameters", bp);
   nt_node_set_ref(nt, block, "body", ast_stmts(nt, &push, 1));
-  int source = nt_clone_subtree(nt, recv);
-  if (live == RANGE_EACH_RUBY)
-    source = ast_call_args(nt, source, "__to_range_walk#each", NULL, 0);
   /* Use the streaming pair walk for both forms. each_with_object
      forwards the saved memo in place of the running index. */
   int walk = n == 2 ? ast_call_args(nt, source, "each_with_index", NULL, 0)
-                    : ast_call_args(nt, source, members ? "map" : method, args, ac);
+                    : ast_call_args(nt, source, method, args, ac);
   nt_node_set_int(nt, walk, "range_each_arm", live);
   int original = nt_ref(nt, id, "block");
   if (original >= 0) {

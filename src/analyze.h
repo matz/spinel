@@ -41,6 +41,9 @@ int call_reaches_program_method(Compiler *c, int call);
    way. */
 enum { CV_VALUE = 1, CV_SITE = 2 };
 const char *poly_recv_class_values(Compiler *c, int call);
+/* Can the Class value at node recv reach a method on class k, by the
+   class facts alone? Includes subclasses and universal class methods. */
+int cls_value_reaches(Compiler *c, int recv, int k);
 /* Can a class method of class k be reached through that receiver: k is a
    class every class value answers for (Class, Module, ...), or one of
    the receiver's Class values is k or under it; 1 when the walk cannot
@@ -350,6 +353,7 @@ typedef struct {
                            exist where it runs, so no call on one runs
                            ahead of it (lr_early_settle); 0 where one may,
                            or where the record does not place it */
+  unsigned char record_ctor; /* a definite alias of the original Struct or Data [] */
   int arm1;             /* a conditional def's dispatcher (cond_lone_disp): the
                            first of its arms (`name#__condN`, cond_arm) by
                            node, which runs where its branch does and makes
@@ -489,9 +493,9 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Does at first capture the public builtin source, with at most a prior
+/* Does at first capture the public record constructor, with at most a prior
    def (*prior, or -1) and only identical captures of name afterwards? */
-int elab_public_builtin_alias(Compiler *c, int cls, const char *name, const char *source, int at, int *prior);
+int elab_public_record_alias(Compiler *c, int cls, const char *name, int at, int *prior);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */

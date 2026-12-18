@@ -34,7 +34,7 @@ static const char *fold_seed_op_sym(Compiler *c, int id, int argc, const int *ar
     if (blk < 0) return NULL;
     { int ex = nt_ref(nt, blk, "expression");
       if (ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode)
-        return nt_str(nt, ex, "value"); } }
+        return sym_static_value(c, ex); } }
   return NULL;
 }
 
@@ -975,6 +975,14 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
   int argc = 0;
   const int *argv = NULL;
   if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
+  int block_arg = nt_call_block_arg(nt, id);
+  if (block_arg >= 0) {
+    int sym = nt_ref(nt, block_arg, "expression");
+    if (sym >= 0 && nt_kind(nt, sym) == NK_SymbolNode && !sym_static_value(c, sym)) {
+      *out = TY_POLY;
+      return 1;
+    }
+  }
   /* inject(&:&|:||:-) over a literal array of int arrays: set operation
      folding the inner arrays -> an int array. */
   if (rt == TY_POLY_ARRAY && comp_is_nested_int_array_literal(c, recv)) {

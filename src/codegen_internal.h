@@ -1078,8 +1078,10 @@ int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
-/* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg) */
-int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int node, int boxed, const char *cls, Buf *b);
+/* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg;
+   oint_subj: non-NULL when subj is the payload of an optional numeric sp_oint/sp_ofloat) */
+int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oint_subj, TyKind pt, TyKind ety, int node, int boxed, const char *cls, Buf *b);
+int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj, const char *oint_subj, Buf *b);
 /* Does the boxed operator hook's arm for user method scope `mi` (an `==`,
    emit_user_op_dispatch) call it with every value a subject of type `pt`
    holds? 0 when the hook has no arm for it or its argument guard turns
@@ -1586,8 +1588,10 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
    (cplan_boxed_implied_arms), `if (v is one) _tR = its display String; else `.
    R, the temp the arms write (an sp_String * the caller declares), or 0
    where there is no arm; the caller ends the chain with the run-time
-   display. */
-int emit_boxed_display_arms(Compiler *c, int site, const char *v, Buf *b);
+   display. An arm whose method answers no String sets the int temp
+   _t<neutral>, as sp_interp_string does: that part leaves the String's
+   encoding to the others. */
+int emit_boxed_display_arms(Compiler *c, int site, const char *v, int neutral, Buf *b);
 /* Does the display, to_s or inspect, at operand node site of an object held
    as class cid switch on the object's own class (the call plan's display
    arms, cplan_display_arms, where the object carries its class id)? */
@@ -1639,7 +1643,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    _t<back_tv> (-1 for none) to what it stored. */
 /* Does class k's writer `base=` resolve to an attr writer, the field write
    emit_boxed_writer_arms_h gives it an arm for (codegen_stmt.c)? */
-int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
+int boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base);
 /* Does a dispatch over the classes of the writer `name` (a computed send's
    `x=` with one value) give the classes with an attr writer `base=` their
    field-write arms (emit_boxed_writer_arms_h)? base is written to wbase. The
@@ -1936,6 +1940,7 @@ void emit_rbs_checked_text(Compiler *c, TyKind slot, const char *slotname,
                            const char *expr, Buf *b);
 void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
                                const char *expr, int nil_ok, Buf *b);
+void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char *pname, const char *boxed, Buf *out);
 int emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb);
 void emit_proc_literal(Compiler *c, int create, Buf *b);
 int proc_slot_is_direct(TyKind t);
@@ -2599,7 +2604,6 @@ const char *mc_ring_setf(Compiler *c, const char *fmt, ...) __attribute__((forma
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_callable(Compiler *c, int mi);
-int comp_deconstruct_keys_callable(Compiler *c, int mi);
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b);
 int comp_obj_deconstruct_pm(Compiler *c);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
@@ -3737,6 +3741,8 @@ int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_r
 int exc_um_only_acc(const char *name);
 int exc_um_reentered(int id);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
+int range_has_boxed_bound(Compiler *c, int range);
+void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b);
 int emit_range_call(Compiler *c, int id, Buf *b);
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b);
 int emit_poly_call(Compiler *c, int id, Buf *b);
@@ -3915,7 +3921,6 @@ int static_block_given_cond(Compiler *c, int pred);
 void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail);
 void emit_arm_cond(Compiler *c, int pred, int is_unless, Buf *b);
 void emit_ladder_arm_head(Compiler *c, int pred, int is_unless, Buf *b, int indent);
-int emit_pm_cond(Compiler *c, int pat, int t, TyKind pt, Buf *b);
 void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr);
 void emit_case_expr(Compiler *c, int id, Buf *b);
 void emit_control_loop(Compiler *c, int id, Buf *b, int indent, const char *result);

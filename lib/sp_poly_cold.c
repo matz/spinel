@@ -1784,6 +1784,26 @@ static inline int sp_rbval_raw_eq(sp_RbVal a, sp_RbVal b)
   }
 }
 
+/* A boxed each_pair walks live order. When a deletion shifts the next
+   entry into this position, visit it on the next turn. Do not call a
+   user key's hash or eql? while checking whether the entry moved. */
+sp_int sp_hash_pair_advance(sp_RbVal h, sp_int pos, sp_int *length, sp_RbVal key)
+{
+  sp_int len = sp_poly_length(h);
+  if (len > *length) sp_raise_cls("RuntimeError", "can't add a new key into hash during iteration");
+  if (len == *length) return pos + 1;
+  *length = len;
+  if (pos >= len) return len;
+  sp_RbVal current, value;
+  SP_GC_ROOT_RBVAL(key);
+  sp_poly_hash_pair(h, pos, &current, &value);
+  int same = h.cls_id == SP_BUILTIN_STR_INT_HASH || h.cls_id == SP_BUILTIN_STR_STR_HASH ||
+             h.cls_id == SP_BUILTIN_STR_POLY_HASH
+           ? sp_str_probe_eq(sp_rbval_string_bytes(current), sp_rbval_string_bytes(key))
+           : sp_rbval_raw_eq(current, key);
+  return pos + same;
+}
+
 sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h)
 {
   SP_GC_ROOT_RBVAL(h);

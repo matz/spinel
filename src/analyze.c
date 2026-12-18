@@ -4830,7 +4830,7 @@ static int desugar_to_enum_size_blocks(Compiler *c) {
     int plain = 1;
     for (int j = 1; j < ac && plain; j++) plain = !nt_is_nonpos_arg_kind(nt_kind(nt, av[j]));
     if (!plain) { free(av); continue; }
-    int lam = te_call(nt, -1, "lambda", -1, blk);
+    int lam = ast_builtin_lambda(nt, blk);
     nt_node_set_int(nt, lam, "node_line", nt_int(nt, id, "node_line", 0));
     av[ac] = lam;
     int args = nt_ref(nt, id, "arguments");

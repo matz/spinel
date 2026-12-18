@@ -16008,8 +16008,7 @@ int an_range_size_args(NodeTable *nt, int recv) {
   int size = ast_call(nt, recv, "size", -1);
   int block = nt_new_node(nt, "BlockNode");
   nt_node_set_ref(nt, block, "body", ast_stmts(nt, &size, 1));
-  int callback = ast_call(nt, -1, "lambda", -1);
-  nt_node_set_ref(nt, callback, "block", block);
+  int callback = ast_builtin_lambda(nt, block);
   return ast_args(nt, &callback, 1);
 }
 
@@ -28981,8 +28980,7 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
                     (nt_arr(nt, bp, "locals", &ln), ln > 0))) return;
     /* (a return or break in it leaves the call as written, as before) */
     if (own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) return;
-    size = ast_call(nt, -1, "lambda", -1);
-    nt_node_set_ref(nt, size, "block", blk);
+    size = ast_builtin_lambda(nt, blk);
   }
   int *ma = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac - 1 : 1));
   int *pre = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac : 1));
@@ -29042,8 +29040,7 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
     int lblk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, lblk, "parameters", lbp);
     nt_node_set_ref(nt, lblk, "body", ast_stmts(nt, &en, 1));
-    int lam = ast_call(nt, -1, "lambda", -1);
-    nt_node_set_ref(nt, lam, "block", lblk);
+    int lam = ast_builtin_lambda(nt, lblk);
     nt_node_set_str(nt, id, "name", "call");
     nt_node_set_ref(nt, id, "receiver", lam);
     nt_node_set_ref(nt, id, "arguments", ast_args(nt, preargs, npre));

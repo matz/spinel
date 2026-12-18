@@ -3066,6 +3066,15 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
   /* Hash.new / Hash.new(default) whose variant no key usage ever narrowed:
      box an empty PolyPolyHash carrying the default (it used to fall to the
      constant path and raise "uninitialized constant Hash"). */
+  if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode) {
+    Buf h = {0};
+    if (emit_guarded_builtin_new(c, node, TY_POLY_POLY_HASH, &h)) {
+      buf_printf(b, "sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH)", h.p);
+      free(h.p);
+      RC(RF_SPECIAL, RW_LITERAL);
+      return;
+    }
+  }
   if (tr.untyped && cplan_plain_hash_new(c, node, 0)) {
     int han;
     const int *hav = nt_call_args(c->nt, node, &han);

@@ -3347,8 +3347,16 @@ int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const
       };
       const ArrArm *arm = ARR_ARM_FIND(k_untyped_arr_arms, name, argc);
       if (arm && (!typed || arm->op)) {
+        /* Folding Array.new.size still performs the constructor lookup. */
+        int cls;
+        const LocalVar *vis = cplan_builtin_new_guard(c, nt_paren_single(nt, recv), &cls);
+        if (vis) {
+          buf_puts(b, "({ ");
+          emit_builtin_new_vis_check(c, nt_paren_single(nt, recv), cls, vis, b);
+        }
         if (arm->fn) buf_puts(b, arm->fn);
         else emit_builtin_class_value(c, "Array", b);
+        if (vis) buf_puts(b, "; })");
         return 1;
       }
     }

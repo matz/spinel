@@ -7112,10 +7112,12 @@ static int tk_maybe_nil_block(Compiler *c, NodeTable *nt, int id, int ba) {
   nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &ifn, 1));
   return blk;
 }
-/* The one required parameter of block `blk` when it takes nothing else
-   (no optional, rest, post, keyword or block parameter, no block-local),
-   -1 otherwise. */
-static int tf_block_sole_param(const NodeTable *nt, int blk) {
+static int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, int n);
+
+/* Return the single binding or the full parameter list for positional
+   destructuring. Leave optional, keyword and block-local handling to the
+   ordinary block path. */
+static int tf_block_param(const NodeTable *nt, int blk) {
   int bp = nt_ref(nt, blk, "parameters");
   if (bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode) return -1;
   int ln = 0; nt_arr(nt, bp, "locals", &ln);
@@ -7124,8 +7126,9 @@ static int tf_block_sole_param(const NodeTable *nt, int blk) {
   int rn = 0, on = 0, pon = 0, kn = 0;
   const int *rs = nt_arr(nt, pn, "requireds", &rn);
   nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &pon); nt_arr(nt, pn, "keywords", &kn);
-  if (on || pon || kn || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return -1;
+  if (on || kn || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return -1;
   int rest = nt_ref(nt, pn, "rest");
+  if (rn > 1 || pon || (rn && rest >= 0)) return pn;
   if (rest >= 0) return !rn && nt_kind(nt, rest) == NK_RestParameterNode ? rest : -1;
   if (rn != 1 || (nt_kind(nt, rs[0]) != NK_RequiredParameterNode && nt_kind(nt, rs[0]) != NK_MultiTargetNode)) return -1;
   return rs[0];
@@ -7180,10 +7183,12 @@ static int tf_block_value(NodeTable *nt, int blk, const char *tag) {
   nt_node_set_ref(nt, loop, "statements", te_stmts1(nt, done));
   if (!forward) return loop;
   int stop = nt_new_node(nt, "BreakNode"), test = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, stop, "arguments", te_args1(nt, te_call(nt, te_lvread(nt, value), "[]", te_args1(nt, ast_int(nt, 1)), -1)));
-  nt_node_set_ref(nt, test, "predicate", te_call(nt, te_lvread(nt, value), "[]", te_args1(nt, ast_int(nt, 0)), -1));
+  int flag = ast_int(nt, 0), payload = ast_int(nt, 1);
+  nt_node_set_ref(nt, stop, "arguments", te_args1(nt, sd_bcall(nt, "[]", te_lvread(nt, value), &payload, 1)));
+  nt_node_set_ref(nt, test, "predicate", sd_bcall(nt, "[]", te_lvread(nt, value), &flag, 1));
   nt_node_set_ref(nt, test, "statements", te_stmts1(nt, stop));
-  int seq[] = { te_lvwrite(nt, value, loop), test, te_call(nt, te_lvread(nt, value), "[]", te_args1(nt, ast_int(nt, 1)), -1) };
+  int result = ast_int(nt, 1);
+  int seq[] = { te_lvwrite(nt, value, loop), test, sd_bcall(nt, "[]", te_lvread(nt, value), &result, 1) };
   return ast_paren(nt, ast_stmts(nt, seq, 3));
 }
 
@@ -7247,8 +7252,7 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
    Hash#each answers its receiver; each_with_index answers __tfo unless a
    break left it. A `next v` the block owns supplies v through
    tf_block_value. Answers 0, changing nothing, for a block with a redo,
-   one whose parameters are not one plain name (`|v|`;
-   not `|(a, b)|`, `_1` or `it`), a mapping argument,
+   optional or keyword parameters, implicit parameters, a mapping argument,
    and transform_keys! asked late (below): those keep the splice. */
 static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -7262,7 +7266,7 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
      the new keys widen, which the caller's Hash never sees: the splice's
      replace widens the caller's, so transform_keys! keeps it there) */
   if (late && sp_streq(nm, "transform_keys!")) return 0;
-  int param = tf_block_sole_param(nt, blk);
+  int param = tf_block_param(nt, blk);
   if (param < 0 && nt_ref(nt, blk, "parameters") >= 0) return 0;
   TfWalk w;
   w.keys = sp_streq(nm, "transform_keys!");
@@ -7279,17 +7283,11 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
     char item[96]; snprintf(item, sizeof item, "__tf_item_%s", tag);
     param = nt_new_node(nt, "RequiredParameterNode");
     nt_node_set_str(nt, param, "name", item);
-    if (target >= 0 && nt_kind(nt, target) == NK_MultiTargetNode) {
-      const char *sides[] = { "lefts", "rights" };
-      for (int j = 0; j < 2; j++) {
-        int count; const int *parts = nt_arr(nt, target, sides[j], &count);
-        for (int k = 0; k < count; k++)
-          if (nt_kind(nt, parts[k]) == NK_RequiredParameterNode)
-            nt_node_set_type(nt, parts[k], "LocalVariableTargetNode");
-      }
-      nt_node_set_type(nt, target, "MultiWriteNode");
-      nt_node_set_ref(nt, target, "value", te_lvread(nt, item));
-      int seq[] = { target, bval };
+    if (target >= 0 && (nt_kind(nt, target) == NK_MultiTargetNode || nt_kind(nt, target) == NK_ParametersNode)) {
+      int mw = nt_new_node(nt, "MultiWriteNode");
+      if (mw < 0 || !an_block_param_targets(nt, target, mw)) return 0;
+      nt_node_set_ref(nt, mw, "value", te_lvread(nt, item));
+      int seq[] = { mw, bval };
       bval = ast_paren(nt, ast_stmts(nt, seq, 2));
     }
     else if (rest && *rest) {
@@ -7305,7 +7303,9 @@ static int transform_bang_walk(Compiler *c, int id, int recv, int late) {
   nt_node_set_arr(nt, params, "requireds", ps, 2);
   int bparams = nt_new_node(nt, "BlockParametersNode");
   nt_node_set_ref(nt, bparams, "parameters", params);
-  int walk = nt_new_node(nt, "BlockNode");
+  /* Keep a single owner of the body. An orphaned pattern block would
+     run the destructuring pass again on these same statements. */
+  int walk = blk;
   nt_node_set_ref(nt, walk, "parameters", bparams);
   nt_node_set_ref(nt, walk, "body", te_stmts1(nt, tf_walk_step(nt, &w, bval)));
   int st[7], ns = 0;
@@ -12645,7 +12645,6 @@ static int bni_place_defaults(Compiler *c, int id, const NewFills *fl, int **pre
 }
 static int kwb_lv(NodeTable *nt, Scope *sc, const char *nm, int value);
 static int kwb_reject(NodeTable *nt, Scope *sc, const char *xn);
-static int sd_bcall(NodeTable *nt, const char *name, int recv, const int *args, int n);
 /* The keys of call id's keywords that the keyword parameters of scope rmi do not name, once the operands are held (rmi >= 0):
    `{the call's keywords}.keys - [the keys scope rmi names]`, the keys CRuby's `unknown keyword` names as rmi binds its
    parameters, a `**`'s and the literal ones alike (BNF_RAISE, and a BNF_FILL or BNF_EMPTY whose `**` that binding checks;

@@ -41,6 +41,12 @@
 # a read of __dir__) makes a binary in which the interpreter runs all of
 # the program, and the files of the gems are in the table.
 #
+# With --select, such a gem goes to the choice too. The interpreter runs
+# the autoload, and each read of a constant that the program defines
+# nowhere (select/rules/autoload.rb, select/undefined.rb). The compiled
+# part of the gem reads its own place as a path of this machine, and the
+# command tells it: the binary needs the gem at that path when it runs.
+#
 # The steps of the binary with the interpreter:
 #
 #   1. spinel names each file that the program requires
@@ -103,48 +109,57 @@ module Fluxpinel
           @log = File.join(work, "build.log")
           # the gems of RubyGems that the program requires (gems.rb)
           @gems = Gems.new(@kit.spinel, @root, file)
-          place = @gems.deferred.first
-          if place
+          places = @gems.deferred
+          place = places.first
+          if place && !select
             # spinel compiles the line, and its binary needs the files of
             # the gem on the machine there
             say "#{place.file}:#{place.line}: #{place.what}"
             say "the interpreter runs all of the program"
-            return 0 if dry
             start = now
             with_interpreter(file, out, libs)
             say "built #{out} with the interpreter#{' and IRB' if libs} in #{format('%.1f s', now - start)}"
             return 0
           end
-          # with IRB or --dry-run, the output of spinel alone is not the
-          # result: it stays in the directory of the work
-          said = libs || dry ? native(file, File.join(work, "native"), show: false) : native(file, out)
-          if said.nil?
-            if dry
-              say "spinel compiles #{file}, and the binary has no interpreter"
+          autoloads = place ? needs(file, places) : []
+          said = nil
+          # spinel compiles an autoload of a path of the run, and its
+          # binary fails there: a program with one goes to the choice
+          if autoloads.empty?
+            # with IRB or --dry-run, the output of spinel alone is not the
+            # result: it stays in the directory of the work
+            said = libs || dry ? native(file, File.join(work, "native"), show: false) : native(file, out)
+            if said.nil?
+              machine_note
+              if dry
+                say "spinel compiles #{file}, and the binary has no interpreter"
+                return 0
+              end
+              return 0 unless libs
+              raise Failure, "spinel compiles #{file} with no interpreter, and IRB needs the interpreter: " \
+                             "#{WITH_IRB} takes a program that spinel refuses"
+            end
+            # the interpreter has no place in a program that spinel
+            # compiles with the Integer of the interpreter
+            if select && as_interpreter(file, dry ? File.join(work, "native") : out, show: !dry)
+              machine_note
+              say "spinel compiles #{file} with #{OVERFLOW} #{@kit.overflow}, and the binary has no interpreter"
               return 0
             end
-            return 0 unless libs
-            raise Failure, "spinel compiles #{file} with no interpreter, and IRB needs the interpreter: " \
-                           "#{WITH_IRB} takes a program that spinel refuses"
-          end
-          # the interpreter has no place in a program that spinel compiles
-          # with the Integer of the interpreter
-          if select && as_interpreter(file, dry ? File.join(work, "native") : out, show: !dry)
-            say "spinel compiles #{file} with #{OVERFLOW} #{@kit.overflow}, and the binary has no interpreter"
-            return 0
           end
           start = now
-          selection = select ? selected(file, out, rewritten, dry) : nil
+          selection = select ? selected(file, out, rewritten, dry, autoloads) : nil
           if selection&.native?
             count = selection.parts.size
             places = count == 1 ? "that place" : "those #{count} places"
+            machine_note
             if dry
               say "spinel compiles the rest of the program, and the binary has the interpreter for #{places}"
             else
               say "built #{out} with the interpreter for #{places} in #{format('%.1f s', now - start)}"
             end
           else
-            notice(said)
+            notice(said) if said
             say "the interpreter runs all of the program: #{selection.reason}" if selection
             return 0 if dry
             with_interpreter(file, out, libs)
@@ -191,6 +206,30 @@ module Fluxpinel
         # a binary with IRB has the program as files for the interpreter
         raise Failure, "compile takes #{SELECT} or #{WITH_IRB}, and not the two (#{@prog} #{USAGE})" if select && irb
         [rest.first, out, irb, select, rewritten, dry]
+      end
+
+      # --select with a gem that needs its files at the run (Gems#deferred).
+      # It answers the lines with an autoload of a path of the run, as
+      # pairs of a file and a line: the choice starts with them. The
+      # compiled part reads the place of a file as a path of this machine,
+      # and the command tells it for a binary with such a part
+      # (machine_note). A file of a gem that the program does not require
+      # has no such place.
+      def needs(file, places)
+        loaded = program_of(file).gem_files
+        mine = places.select { |place| loaded.include?(place.file) }
+        @own = mine.reject(&:autoload)
+        mine.select(&:autoload).map { |place| [place.file, place.line] }
+      end
+
+      # The lines about the reads of the place of a file in the compiled
+      # part, for a binary that has such a part.
+      def machine_note
+        return if @own.nil? || @own.empty?
+        first = @own.first
+        say "#{first.file.delete_prefix(@root + '/')}:#{first.line}: #{first.what}"
+        count = @own.size == 1 ? "1 place" : "#{@own.size} places"
+        say "the compiled part reads such a path as a path of this machine (#{count} of the gems)"
       end
 
       # spinel alone. nil when it made the binary, else the places that
@@ -277,7 +316,7 @@ module Fluxpinel
       # interpreter reads the source of a native file for the methods that
       # it runs itself (src/walk.c, the fill of the kernel), and it takes
       # a require of such a file as done.
-      def selected(file, out, rewritten, dry)
+      def selected(file, out, rewritten, dry, autoloads)
         File.write(@log, "")
         main = File.realpath(at(file))
         # spinel reads the program at the same path in another directory
@@ -301,7 +340,7 @@ module Fluxpinel
         end
         stage.build
         kernel_c = File.join(@work, "kernel.c")
-        selection = Select.run(stage) { |at| trial(at, file, kernel_c, stage.options) }
+        selection = Select.run(stage, autoloads) { |at| trial(at, file, kernel_c, stage.options) }
         return selection unless selection.native?
         # the places go to the user before the link, which takes the time
         selection.parts.each do |part|

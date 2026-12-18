@@ -8920,9 +8920,11 @@ sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx);
 static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
-static sp_bool sp_hash_default_is_proc(void *env) {
-  return env && ((sp_gc_hdr *)((char *)env - sizeof(sp_gc_hdr)))->scan == sp_Proc_scan;
-}
+/* The setter and copies between layouts share these callbacks. Their
+   addresses identify a Ruby Proc without inspecting a capture's memory. */
+sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self);
+sp_RbVal sp_dyn_sym_hash_dproc(sp_SymPolyHash *h, sp_sym key, void *self);
+sp_RbVal sp_dyn_str_hash_dproc(sp_StrPolyHash *h, const char *key, void *self);
 /* A foreign key misses the typed table. A Ruby Proc receives the original
    key, while the compiled callback takes the table's key representation. */
 sp_RbVal sp_poly_hash_foreign_miss(sp_RbVal recv, sp_RbVal key);
@@ -13518,10 +13520,6 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v);
 /* Hash#merge on a poly hash (a hash read out of a container, any variant):
    fold both operands' pairs into a general PolyPoly hash, the receiver first
    then the argument overriding (#3162). */
-typedef struct sp_poly_hash_dproc_ctx { sp_RbVal source; } sp_poly_hash_dproc_ctx;
-static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
-void sp_poly_hash_dproc_ctx_scan(void *p);
-sp_RbVal sp_poly_hash_dproc_bridge(sp_PolyPolyHash *h, sp_RbVal key, void *self);
 sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b);
 /* `recv.merge(other)` on a boxed receiver: only a Hash has merge, so nil or
    any other value is CRuby's NoMethodError, with the argument staged as its
@@ -15331,9 +15329,6 @@ static inline sp_RbVal sp_poly_sum_init_proc(sp_RbVal recv, sp_RbVal init, sp_Pr
 /* `new` on a Class value that turns out at run time to be String, Array,
    Hash or Object (`kind` 'S', 'A', 'H', 'O'), with the call's arguments
    boxed: what the constant spelling constructs, boxed. */
-static sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self) {
-  return sp_penum_call2((sp_Proc *)self, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH), key);
-}
 static void sp_dyn_new_arity(sp_int given, sp_int max) {
   sp_arity_check(given, 0, max, NULL);
 }

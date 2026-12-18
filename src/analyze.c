@@ -58018,6 +58018,13 @@ static void mark_warn_uplevel(Compiler *c) {
     size_t tcap = upl_text_cap(c, 1 + 2 * nblk);
     char *t = malloc(tcap); t[0] = 0;
     int ok = upl_line_text(c, par, id, "", t, tcap);
+    /* (a call the compiler's own code makes has no position anywhere above
+       it: its frame is no line of the program's, the main file's line 0) */
+    if (!ok && nblk == 0) {
+      int at = id;
+      while (at >= 0 && nt_int(nt, at, "node_line", 0) <= 0) at = par[at];
+      if (at < 0) ok = snprintf(t, tcap, "%s:0: warning: ", nt->source_file ? nt->source_file : "-") > 0;
+    }
     for (int j = 0; ok && j < 2 * nblk; j++) ok = upl_line_text(c, par, blk[j / 2], "\x01", t, tcap);
     if (!ok || (tail == 0 && nneed[k] > 1 + 2 * nblk)) {
       nt_node_set_int(nt, id, "upl_site", -1);

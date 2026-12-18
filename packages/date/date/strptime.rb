@@ -65,6 +65,7 @@ class Date
     # Related: Date._strptime (returns a hash).
     def strptime(string = '-4712-01-01', format = '%F', start = ITALY)
       str = to_string_value(string)
+      start = validated_start(start)
       if format == '%F' || format == '%Y-%m-%d'
         result = internal_strptime_ymd_to_date(str, start)
         return result if result
@@ -868,6 +869,7 @@ class Date
 
     # Create a Date object from parsed fragment hash.
     def internal_new_by_frags(hash, sg)
+      sg = validated_start(sg)
       raise Error, 'invalid date' if hash.nil?
       hash = sp_rewrite_frags(hash)
       hash = sp_complete_frags(hash, false)

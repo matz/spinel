@@ -15317,6 +15317,7 @@ static sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self) 
 static void sp_dyn_new_arity(sp_int given, sp_int max) {
   sp_arity_check(given, 0, max, NULL);
 }
+sp_String *sp_string_new_kw(sp_int npos, sp_RbVal src, sp_RbVal opts);
 sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc *blk);
 /* `[]` on a Class value that turns out at run time to be Array or Hash
    (`kind` 'A', 'H'), with the call's arguments boxed: what `Array[..]` and

@@ -5299,7 +5299,7 @@ static int array_fill_held_only_here(Compiler *c, int fill, int fh, const char *
    the content, then convert encoding before capacity, as String#initialize
    does. A missing option differs from an explicitly supplied nil. */
 typedef struct {
-  int enc, cap, has_enc, has_cap, hash;
+  int enc, cap, hash;
 } StringNewOpts;
 
 static int string_new_literal_keys(const NodeTable *nt, const int *pairs, int n) {
@@ -5310,15 +5310,6 @@ static int string_new_literal_keys(const NodeTable *nt, const int *pairs, int n)
     if (!kn || !(sp_streq(kn, "capacity") || sp_streq(kn, "encoding"))) return 0;
   }
   return 1;
-}
-
-static int string_new_option(int hash, const char *name, int *found, Buf *b) {
-  int v = ++g_tmp;
-  *found = ++g_tmp;
-  buf_printf(b, "sp_bool _t%d = 0; sp_RbVal _t%d = sp_poly_hash_get_pair_val(_t%d, "
-                "sp_box_sym(sp_sym_intern(\"%s\")), &_t%d); SP_GC_ROOT_RBVAL(_t%d); ",
-             *found, v, hash, name, *found, v);
-  return v;
 }
 
 static StringNewOpts emit_string_new_opts(Compiler *c, int kw, Buf *b) {
@@ -5383,15 +5374,17 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
     for (int i = 0; i < pos; i++) emit_arg_effect_stmt(c, argv[i], NULL, b);
   }
   StringNewOpts opt = emit_string_new_opts(c, kw, b);
+  if (opt.hash) {
+    buf_puts(b, "sp_strbuf_read(sp_string_new_kw(");
+    if (splat) buf_printf(b, "_t%d, ", count);
+    else buf_printf(b, "%d, ", pos);
+    if (content) buf_printf(b, "_t%d, ", content);
+    else buf_puts(b, "sp_box_nil(), ");
+    buf_printf(b, "_t%d)); })", opt.hash);
+    return;
+  }
   if (splat) buf_printf(b, "if (_t%d > 1) sp_raise_arity(_t%d, 0, 1, 0); ", count, count);
   else if (pos > 1) buf_printf(b, "sp_raise_arity(%d, 0, 1, 0); ", pos);
-  if (opt.hash) {
-    int h = opt.hash;
-    buf_printf(b, "sp_kwargs_verify(_t%d, (const char *const[]){\"encoding\", \"capacity\", 0}, "
-                  "(const char *const[]){0}, (const char *const[]){0}, 1); ", h);
-    opt.enc = string_new_option(h, "encoding", &opt.has_enc, b);
-    opt.cap = string_new_option(h, "capacity", &opt.has_cap, b);
-  }
   /* A conversion can mutate the source. Keep its handle until the
      options have been converted, and duplicate the bytes only then. */
   int th = ++g_tmp, tm = ++g_tmp, ts = ++g_tmp;
@@ -5402,13 +5395,11 @@ static void emit_string_new(Compiler *c, int argc, const int *argv, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", th);
   if (opt.enc) {
     buf_printf(b, "int _t%d = -1; ", tm);
-    if (opt.has_enc) buf_printf(b, "if (_t%d) ", opt.has_enc);
     buf_printf(b, "{ if (_t%d.tag != SP_TAG_ENCODING && !sp_rbval_is_string(_t%d)) "
                   "_t%d = sp_box_obj(sp_poly_arg_str_handle(_t%d), SP_BUILTIN_STRBUF); "
                   "_t%d = sp_force_encoding_mode(_t%d); } ", opt.enc, opt.enc, opt.enc, opt.enc, tm, opt.enc);
   }
   if (opt.cap) {
-    if (opt.has_cap) buf_printf(b, "if (_t%d) ", opt.has_cap);
     buf_printf(b, "(void)sp_poly_arg_int_chk(_t%d); ", opt.cap);
   }
   buf_printf(b, "const char *_t%d = _t%d ? sp_str_dup(sp_strbuf_read(_t%d)) : sp_str_empty_binary(); ", ts, th, th);

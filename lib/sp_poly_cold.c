@@ -12291,33 +12291,57 @@ static sp_RbVal sp_exc_attrs_value_new(const char *cn, sp_int argc, const sp_RbV
   (void)sp_exc_attrs_super(e, argc, av, kw);
   return sp_box_obj(e, SP_BUILTIN_EXCEPTION);
 }
+/* A keyword Hash reaches String.new both from **opts on the constant
+   and from a class held in a value. Bind the options before invoking
+   to_str or to_int. Either conversion can mutate the source. */
+sp_String *sp_string_new_kw(sp_int npos, sp_RbVal src, sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(opts);
+  sp_dyn_new_arity(npos, 1);
+  static const char *const keys[] = { "encoding", "capacity", NULL };
+  static const char *const none[] = { NULL };
+  sp_kwargs_verify(opts, keys, none, none, 1);
+  sp_bool has_enc = 0, has_cap = 0;
+  sp_RbVal enc = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("encoding")), &has_enc);
+  SP_GC_ROOT_RBVAL(enc);
+  sp_RbVal cap = sp_poly_hash_get_pair_val(opts, sp_box_sym(sp_sym_intern("capacity")), &has_cap);
+  SP_GC_ROOT_RBVAL(cap);
+  sp_String *source = npos ? sp_poly_arg_str_handle(src) : NULL;
+  SP_GC_ROOT(source);
+  int mode = -1;
+  if (has_enc) {
+    if (enc.tag != SP_TAG_ENCODING && !sp_rbval_is_string(enc))
+      enc = sp_box_obj(sp_poly_arg_str_handle(enc), SP_BUILTIN_STRBUF);
+    mode = sp_force_encoding_mode(enc);
+  }
+  if (has_cap) (void)sp_poly_arg_int_chk(cap);
+  sp_String *copy = source ? sp_String_new_unfrozen(sp_strbuf_read(source)) : sp_String_from_cbinstr("", 0);
+  return sp_String_force_encoding(copy, mode);
+}
+
 sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int argc, const sp_RbVal *av, sp_Proc *blk) {
   SP_GC_ROOT(blk);
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(av[argc - 1]);
   SP_GC_ROOT(kw);
-  /* keywords spread from empty Hashes are no argument */
-  if (!kw || kw->len == 0) return sp_class_value_new_fallback_blk(cls, cn, argc - 1, av, blk);
-  if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list_in(argc - 1, av, kw), SP_BUILTIN_TIME);
-  /* String.new(s, capacity: n, encoding: e): capacity is a hint, and the
-     encoding tags the copy, as the static form does */
-  if (cn && !strcmp(cn, "String")) {
-    sp_RbVal r = sp_builtin_class_new('S', argc - 1, av, NULL);
-    SP_GC_ROOT_RBVAL(r);
-    for (sp_int i = 0; i < kw->len; i++) {
-      sp_RbVal k = kw->keys[kw->order[i]], v = kw->vals[kw->order[i]];
-      const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
-      if (kn && !strcmp(kn, "capacity")) {
-        if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT)
-          sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_poly_class_name(v)));
-      }
-      else if (kn && !strcmp(kn, "encoding")) sp_String_force_encoding((sp_String *)r.v.p, sp_force_encoding_mode(v));
-      else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
-    }
-    return r;
+  /* The positional switch in the caller is bypassed for a keyword
+     vector. Dispatch its four builtins here even when **opts is empty.
+     A reopening can have a program class id, so use the resolved name. */
+  int kind = cn && cls.tag == SP_TAG_CLASS && !sp_sclass_id_p(cls.v.i) ? sp_builtin_class_id_of(cn) : -1;
+  int keys = kw && kw->len;
+  sp_int npos = argc - 1;
+  if (kind == SP_BCLS_ARRAY || kind == SP_BCLS_OBJECT)
+    return sp_builtin_class_new(kind == SP_BCLS_ARRAY ? 'A' : 'O', keys ? argc : npos, av, blk);
+  if (kind == SP_BCLS_HASH) {
+    sp_dyn_new_arity(npos, 1);
+    if (keys) (void)sp_poly_arg_int_chk(sp_kwargs_one_key(av[npos], "capacity"));
+    return sp_builtin_class_new('H', npos, av, blk);
   }
+  if (kind == SP_BCLS_STRING)
+    return sp_box_obj(sp_string_new_kw(npos, npos ? av[0] : sp_box_nil(), av[npos]), SP_BUILTIN_STRBUF);
+  if (!keys) return sp_class_value_new_fallback_blk(cls, cn, npos, av, blk);
+  if (cn && !strcmp(cn, "Time")) return sp_box_obj(sp_time_new_list_in(npos, av, kw), SP_BUILTIN_TIME);
   /* receiver: and key: are keywords of these exceptions' initialize */
   if (cn && !(cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i)) && sp_exc_attrs_family(cn))
-    return sp_exc_attrs_value_new(cn, argc - 1, av, av[argc - 1]);
+    return sp_exc_attrs_value_new(cn, npos, av, av[npos]);
   /* a `new` that takes no keywords takes them as one positional Hash */
   return sp_class_value_new_fallback_blk(cls, cn, argc, av, blk);
 }

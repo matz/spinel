@@ -4674,7 +4674,11 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
   int arm_oint = !self_ret && oint_kind(at) && node_may_be_nil(c, arm);
   /* (...and so does a method of the program's whose answer is its oint, which the call hands on as it is, where the
      arm's own facts say no nil: a top-level def's on a builtin receiver) */
-  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT;
+  /* (not on a boxed receiver: its dispatch answers in the call's own representation, an Integer where
+     the arm's facts say no nil) */
+  int arm_rv = nt_ref(nt, arm, "receiver");
+  int arm_ret_o = !self_ret && !arm_oint && oint_kind(at) && mi >= 0 && repr_scope_abi(c, mi).ret.kind == RK_OPT &&
+                  !(arm_rv >= 0 && repr_of(c, arm_rv).kind == RK_BOXED);
   arm_oint |= arm_ret_o;
   /* The dispatch publishes the selected String answer as a box. */
   int arm_str = !self_ret && (ty_is_string(at));

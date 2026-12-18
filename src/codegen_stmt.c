@@ -20574,6 +20574,9 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         if (!c->classes[_ci].instantiated) continue;
         MethodLookup ml = { .def_class = -1 };
         int _mi2 = call_target(c, id, _ci, op, 0, &ml);
+        /* (...nor does an operator nothing reaches, whose body is not emitted either: Set#- beside a counter
+           `@iter -= 1` the promote mode boxes) */
+        if (_mi2 >= 0 && !c->scopes[_mi2].reachable) continue;
         if (_mi2 >= 0) { poly_mi = _mi2; poly_defcls = ml.def_class; break; }
       }
       /* (not where a subclass of String, Array or Hash defines OP: the arm

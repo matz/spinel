@@ -3163,10 +3163,8 @@ const int *codegen_node_parents(Compiler *c, int node) {
 /* An empty `[]` / `{}` assigned into a typed slot has to be built at the SLOT's
    representation, not at the literal's own default: the literal carries no
    element or key type, so emit_expr answers an IntArray / StrPolyHash and the
-   store lands on a slot of a different C type. The global and constant writes
-   spell this out inline; class variables share the rule (#4054). Returns 1
-   when it emitted. */
-int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
+   store lands on a slot of a different C type (#4054). */
+static int emit_empty_container_value(Compiler *c, int v, TyKind slot, Buf *b) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   NodeKind vk = nt_kind(nt, v);
@@ -3211,7 +3209,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
       int save = g_cg.fn.hash_cap_inner;
       g_cg.fn.hash_cap_inner = v;
       Buf in; memset(&in, 0, sizeof in);
-      int ok = emit_empty_container_for_slot(c, v, slot, &in);
+      int ok = emit_empty_container_value(c, v, slot, &in);
       g_cg.fn.hash_cap_inner = save;
       if (!ok) { free(in.p); return 0; }
       int t = ++g_tmp;
@@ -3247,6 +3245,35 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
     return 1;
   }
   return 0;
+}
+
+/* A typed store folds away the constructor's receiver. Keep a fallible
+   alias lookup ahead of the default or capacity, including their setup. */
+int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
+  int r = v >= 0 && nt_kind(c->nt, v) == NK_CallNode ? nt_ref(c->nt, v, "receiver") : -1;
+  if (r < 0 || !nt_kind_is_constant(nt_kind(c->nt, r)) || view_const_read_done(c, r) ||
+      !an_const_read_may_raise(c, r))
+    return emit_empty_container_value(c, v, slot, b);
+  Buf pre = {0}, val = {0};
+  CgPre saved = cg_pre_enter(&pre, 0);
+  int ok = emit_empty_container_value(c, v, slot, &val);
+  cg_pre_leave(saved);
+  if (ok) {
+    buf_puts(b, "({ ");
+    /* A private path needs the ordinary read's NameError as well
+       as any presence check on its parent. */
+    if (const_path_is_private(c, r)) {
+      buf_puts(b, "(void)(");
+      emit_expr_for_effect(c, r, b);
+      buf_puts(b, "); ");
+    } else emit_const_read_stmt(c, r, b, 0);
+    buf_drain_to(&pre, b);
+    buf_puts(b, val.p);
+    buf_puts(b, "; })");
+  }
+  free(pre.p);
+  free(val.p);
+  return ok;
 }
 /* `Hash.new(d)` built as typed Hash kind ht, by the kind's own
    new_with_default entry: the default d held as the Hash holds a value --

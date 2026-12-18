@@ -3416,19 +3416,10 @@ static int hash_new_default_arg_compute(Compiler *c, int recv) {
     }
     return found;
   }
-  if (nt_kind(nt, recv) != NK_CallNode) return -1;
-  const char *nm = nt_str(nt, recv, "name");
-  if (!is_new_name(nm)) return -1;
-  int cr = nt_ref(nt, recv, "receiver");
-  if (cr < 0 || nt_kind(nt, cr) != NK_ConstantReadNode) return -1;
-  const char *cn = nt_str(nt, cr, "name");
-  if (!cn || !sp_streq(cn, "Hash")) return -1;
-  if (nt_ref(nt, recv, "block") >= 0) return -1;   /* block default: dproc path */
-  int ac; const int *av = nt_call_args(nt, recv, &ac);
-  if (ac != 1 || !av) return -1;
-  NodeKind ak = nt_kind(nt, av[0]);
-  if (ak == NK_KeywordHashNode) return -1;
-  return av[0];
+  if (!cplan_plain_hash_new(c, recv, 1)) return -1;
+  int ac;
+  const int *av = nt_call_args(nt, recv, &ac);
+  return ac == 1 ? av[0] : -1;
 }
 
 /* Ivar `nm` of class `cid`'s instances, for the element marking: the slot

@@ -1,0 +1,32 @@
+true
+true
+switch_alt_nb=false: server=ok:alt:nil client=ok:/CN=alt.example:nil:ok:alt::ping leaked=false
+switch_alt_nb=true: server=ok:alt:nil client=ok:/CN=alt.example:nil:ok:alt::ping leaked=false
+[[true, "alt.example", true], [true, "alt.example", true]]
+lambda_arg: server=ok:alt:nil client=ok:/CN=alt.example:nil:ok:alt::ping leaked=false
+[Array, 2, true, "alt.example"]
+keep_nil: server=ok:default:nil client=ok:/CN=default.example:nil:ok:default::ping leaked=false
+keep_self: server=ok:default:nil client=ok:/CN=default.example:nil:ok:default::ping leaked=false
+no_client_sni: server=ok:default:nil client=ok:/CN=default.example:nil:ok:default::ping leaked=false
+no_client_sni_called=false
+bad_return: server=err:ArgumentError:servername_cb must return an OpenSSL::SSL::SSLContext object or nil client=err:OpenSSL::SSL::SSLError leaked=false
+cb_raise_nb=false: server=err:OpenSSL::SSL::SSLError:sni_denied client=err:OpenSSL::SSL::SSLError leaked=false
+cb_raise_nb=true: server=err:OpenSSL::SSL::SSLError:sni_denied client=err:OpenSSL::SSL::SSLError leaked=false
+sni_alpn_both: server=ok:alt:expected client=ok:/CN=alt.example:expected:ok:alt:expected:ping leaked=false
+sni_alpn_default_only: server=ok:alt:expected client=ok:/CN=alt.example:expected:ok:alt:expected:ping leaked=false
+sni_alpn_alt_only: server=ok:alt:expected client=ok:/CN=alt.example:expected:ok:alt:expected:ping leaked=false
+throw_in_cb_nb=false: server=caught::sni_aborted leaked=false
+throw_in_cb_nb=true: server=caught::sni_aborted leaked=false
+mid_read_nb_ok: server=ok:"data:\"hello\"" client_cn="/CN=alt.example" leaked=false
+mid_write_nb_ok: server=ok:"wrote:2" client_cn="/CN=alt.example" leaked=false
+mid_read_nb_raise: server=err:ArgumentError:bad_sni client_cn=nil leaked=false
+mid_write_nb_throw: server=ok::from_write_nb client_cn=nil leaked=false
+bounds_direct_13: server=err:OpenSSL::SSL::SSLError
+bounds_switch_12_to_13: server=ok:TLSv1.2:peer_cert=no
+bounds_switch_13_to_12: server=err:OpenSSL::SSL::SSLError
+verify_direct_need_cert: server=err:OpenSSL::SSL::SSLError
+verify_switch_none_to_need_cert: server=ok:TLSv1.3:peer_cert=no
+verify_switch_need_cert_to_none: server=err:OpenSSL::SSL::SSLError
+cleared_cb_mid_accept: first=:wait_readable clear=FrozenError: can't modify frozen OpenSSL::SSL::SSLContext server=ok client=ok
+late_cb_mid_accept: first=:wait_readable late=FrozenError: can't modify frozen OpenSSL::SSL::SSLContext server=ok:default client=/CN=default.example called=false cb=nil
+switched_ctx_frozen=true

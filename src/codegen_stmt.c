@@ -20096,7 +20096,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
             int ncand = 0;
             for (int k = 0; k < c->nclasses; k++)
               if (comp_is_writer(&c->classes[k], base)) ncand++;
-            if (an >= 1 && ncand > 0) {
+            /* (a splat for the value is the value form's, as below) */
+            if (an >= 1 && ncand > 0 && nt_kind(nt, argv[0]) != NK_SplatNode) {
               TyKind at = repr_as_ty(c, argv[0]);
               /* a nil right-hand side has no C type of its own: held as a
                  boxed nil, as the poly receiver's dispatch below holds it */
@@ -20141,7 +20142,9 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
           int ncand = 0;
           for (int k = 0; k < c->nclasses; k++)
             if (comp_is_writer(&c->classes[k], base)) ncand++;
-          if (an >= 1 && ncand > 0) {
+          /* (a splat, `o.public_send(:x=, *args)`, is the value form's: its
+             arm checks the count and takes the one element, boxed) */
+          if (an >= 1 && ncand > 0 && nt_kind(nt, argv[0]) != NK_SplatNode) {
             TyKind at = repr_as_ty(c, argv[0]);
             /* A nil literal RHS has void type; cache it as a boxed-nil
                sp_RbVal rather than declaring an (illegal) `void` temp. */

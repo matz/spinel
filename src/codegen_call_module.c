@@ -2245,6 +2245,59 @@ int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b) {
   return 1;
 }
 
+/* Socket::Option.new(family, level, optname, data) / .int / .bool /
+   .linger(onoff, secs): each argument boxed and read as CRuby's option.c
+   reads it (lib/sp_io.c), left to right. Ahead of the other call arms,
+   which read Socket::Option as a Socket constant. */
+int emit_socket_option_cmethod(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv) {
+  if (recv < 0 || !sp_feature_required("socket")) return 0;
+  /* opt.instance_of? / is_a? / kind_of?(Socket::Option) */
+  if (argc == 1 && is_socket_option_const(c->nt, argv[0]) &&
+      (sp_streq(name, "instance_of?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))) {
+    if (repr_as_ty(c, recv) == TY_SOCKOPT) {
+      buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") != NULL)");
+      return 1;
+    }
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_SOCKOPT && _t%d.v.p; })", t, t, t);
+    return 1;
+  }
+  /* and of a typed option or Addrinfo against another constant: each is its
+     own class, whose ancestors are Object, Kernel and BasicObject */
+  TyKind rt = repr_as_ty(c, recv);
+  if (argc == 1 && (rt == TY_SOCKOPT || rt == TY_ADDRINFO) && nt_kind(c->nt, argv[0]) == NK_ConstantReadNode &&
+      (sp_streq(name, "instance_of?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))) {
+    const char *an = nt_str(c->nt, argv[0], "name");
+    if (an && const_node_class_index(c, argv[0]) < 0) {
+      int own = rt == TY_ADDRINFO && sp_streq(an, "Addrinfo");
+      int anc = sp_streq(an, "Object") || sp_streq(an, "Kernel") || sp_streq(an, "BasicObject");
+      buf_puts(b, "(("); emit_expr(c, recv, b);
+      buf_printf(b, ") != NULL && %d)", own || (!sp_streq(name, "instance_of?") && anc));
+      return 1;
+    }
+  }
+  if (!is_socket_option_const(c->nt, recv)) return 0;
+  static const ModArm k_sockopt_arms[] = {
+    {"new", MOD_OP_BASE, 4, 4, "sp_sockopt_make", 0}, {"int", MOD_OP_BASE, 4, 4, "sp_sockopt_int_new", 0},
+    {"bool", MOD_OP_BASE, 4, 4, "sp_sockopt_bool_new", 0}, {"linger", MOD_OP_BASE, 2, 2, "sp_sockopt_linger_new", 0},
+  };
+  const ModArm *arm = MOD_ARM_FIND(k_sockopt_arms, name, argc);
+  if (!arm) return 0;
+  int tv[4];
+  buf_puts(b, "({ ");
+  for (int k = 0; k < argc; k++) {
+    tv[k] = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tv[k]);
+    emit_boxed(c, argv[k], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv[k]);
+  }
+  buf_printf(b, "%s(", arm->fn);
+  for (int k = 0; k < argc; k++) buf_printf(b, "%s_t%d", k ? ", " : "", tv[k]);
+  buf_puts(b, "); })");
+  return 1;
+}
+
 int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* Thread class methods: Thread.current / Thread.pass (recv is the Thread
      constant). Handled before the Class.new dispatch since they are not `new`. */
@@ -2325,8 +2378,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", 0, 0)");
           return 1;
         case AIOP_UNIX1:
-          buf_puts(b, "sp_addrinfo_new("); emit_str_expr(c, argv[0], b);
-          buf_puts(b, ", 0, sp_sock_const(\"SOCK_STREAM\"), 1)");
+          buf_puts(b, "sp_addrinfo_unix("); emit_str_expr(c, argv[0], b);
+          buf_puts(b, ", sp_sock_const(\"SOCK_STREAM\"))");
           return 1;
         case AIOP_UNIX2: {
           /* Addrinfo.unix(path, socktype): a Symbol, a String or an Integer
@@ -2337,7 +2390,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           buf_printf(b, "sp_int _t%d = ", tt);
           if (repr_as_ty(c, argv[1]) == TY_NIL) buf_puts(b, "sp_sock_const(\"SOCK_STREAM\")");
           else emit_sock_family_arg(c, argv[1], 0, b);
-          buf_printf(b, "; sp_addrinfo_new(_t%d, 0, _t%d, 1); })", tp, tt);
+          buf_printf(b, "; sp_addrinfo_unix(_t%d, _t%d); })", tp, tt);
           return 1;
         }
         case AIOP_GAI: {
@@ -2442,7 +2495,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
     /* Socket class methods (#2922) */
     if (tcn && sp_streq(tcn, "Socket") && sp_feature_required("socket")) {
       enum { SOCKOP_CONNECT = MOD_OP_BASE, SOCKOP_PAIR, SOCKOP_PACK_IN, SOCKOP_TCP_SERVER_SOCKETS, SOCKOP_GETADDRINFO,
-             SOCKOP_GETSERV };
+             SOCKOP_GETSERV, SOCKOP_GETNAMEINFO };
       static const ModArm k_socket_arms[] = {
         {"gethostname", MOD_LIT0, 0, 0, "sp_sock_gethostname()", 0}, {"sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0},
         {"pack_sockaddr_un", MOD_STR1, 1, 1, "sp_sock_pack_sockaddr_un", 0}, {"unpack_sockaddr_in", MOD_STR1, 1, 1, "sp_sock_unpack_sockaddr_in", 0},
@@ -2453,6 +2506,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         {"getaddrinfo", SOCKOP_GETADDRINFO, 2, -1, NULL, 0},
         {"gethostbyname", MOD_STR1, 1, 1, "sp_sock_gethostbyname", 0},
         {"getservbyname", SOCKOP_GETSERV, 1, 2, NULL, 0},
+        {"ip_address_list", MOD_LIT0, 0, 0, "sp_sock_ip_address_list()", 0},
+        {"getnameinfo", SOCKOP_GETNAMEINFO, 1, 2, NULL, 0},
       };
       const ModArm *arm = MOD_ARM_FIND(k_socket_arms, name, argc);
       if (arm) {
@@ -2511,6 +2566,15 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           if (argc > 1) emit_native_value_arg(c, "string?", argv[1], b); else buf_puts(b, "NULL");
           buf_puts(b, ")");
           return 1;
+        case SOCKOP_GETNAMEINFO: {
+          /* Socket.getnameinfo(sockaddr, flags = 0): both boxed, left to right */
+          int ts = ++g_tmp, tf = ++g_tmp;
+          buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, argv[0], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tf);
+          if (argc > 1) emit_boxed(c, argv[1], b); else buf_puts(b, "sp_box_nil()");
+          buf_printf(b, "; sp_sock_getnameinfo(_t%d, _t%d); })", ts, tf);
+          return 1;
+        }
         case SOCKOP_GETADDRINFO:
           buf_puts(b, "sp_sock_getaddrinfo(");
           emit_native_value_arg(c, "string?", argv[0], b);

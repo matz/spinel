@@ -417,6 +417,8 @@ typedef struct {
   const char *self_fallback2;
   const char *self_deref_fallback2;
   int         emitting_class_fallback2;
+  int         ie_class_fallback;     /* beside emitting_class_fallback: the instance_eval class the block was written under */
+  int         ie_class_fallback2;
   int         lowered_fallback;
   const char *lowered_blk_fallback;
   const char *proc_ref;
@@ -2842,6 +2844,7 @@ int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_includes_module(Compiler *c, int cid, int mod);
+int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
@@ -3399,6 +3402,12 @@ int emit_op_array_pred0(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_dig_n(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_sum1(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_concat(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_block_index(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_each_index(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_array_prepend(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_index_v(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_slice_groups(Compiler *c, const BopCtx *x, Buf *b);

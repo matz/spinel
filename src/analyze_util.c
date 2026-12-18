@@ -972,6 +972,27 @@ const char *const_node_builtin_name(Compiler *c, int id) {
   return NULL;
 }
 
+/* Is RECV the constant Socket::Option (or ::Socket::Option), the runtime's
+   option value, where the program declares no Socket of its own? (A class
+   or module the program names Socket could hold an Option of its own; an
+   Option elsewhere, such as a top-level one, is not Socket::Option.) */
+int is_socket_option_const(const NodeTable *nt, int recv) {
+  if (recv < 0 || recv >= nt->count || nt_kind(nt, recv) != NK_ConstantPathNode) return 0;
+  const char *nm = nt_str(nt, recv, "name");
+  if (!nm || !sp_streq(nm, "Option")) return 0;
+  int p = nt_ref(nt, recv, "parent");
+  if (p < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (!(pk == NK_ConstantReadNode || (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0))) return 0;
+  const char *pn = nt_str(nt, p, "name");
+  if (!pn || !sp_streq(pn, "Socket")) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    const char *dn = class_def_name(nt, id);
+    if (dn && sp_streq(dn, "Socket")) return 0;
+  }
+  return 1;
+}
+
 /* The builtin class/module/exception name a call receiver constant resolves
    to: const_node_builtin_name(c, recv) first (which follows aliases and
    refuses shadowed user classes like `Box::File`), falling back to key_name
@@ -8856,6 +8877,22 @@ int an_send_name_is_computed(Compiler *c, int arg) {
     if (node_is_container_read(nt, arg)) return container_read_holds_computed(c, arg);
     if (node_builds_unnamed_object(c, arg)) return 0;
     return 1;
+  case NK_LocalVariableReadNode: {
+    /* the Symbol a `to_proc` split holds (sym_to_proc_poly_split), where only
+       the program's literals reach it: one of those, as a local's literal is */
+    const char *vn = nt_str(nt, arg, "name");
+    if (vn && strncmp(vn, "__svq_", 6) == 0) {
+      int any = 0, lit = 1;
+      for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+        const char *wn = nt_str(nt, w, "name");
+        if (!wn || !sp_streq(wn, vn)) continue;
+        any = 1;
+        if (!nt_int(nt, w, "svq_literal_names", 0)) lit = 0;
+      }
+      if (any && lit) return 0;
+    }
+    break;
+  }
   default:
     break;
   }

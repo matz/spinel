@@ -329,12 +329,14 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   const char *saved_self_fb = g_cg.yield.self_fallback;
   const char *saved_deref_fb = g_cg.yield.self_deref_fallback;
   int saved_emcls_fb = g_cg.yield.emitting_class_fallback;
+  int saved_ie_fb = g_cg.yield.ie_class_fallback;
   if (!fwd_block) {
     /* a literal block runs under this call site's self; the block that was
        current keeps its own self one level out (see codegen_iter.c) */
     g_cg.yield.self_fallback2 = saved_self_fb;
     g_cg.yield.self_deref_fallback2 = saved_deref_fb;
     g_cg.yield.emitting_class_fallback2 = saved_emcls_fb;
+    g_cg.yield.ie_class_fallback2 = saved_ie_fb;
     g_cg.yield.self_fallback = g_cg.self.self;
     g_cg.yield.self_deref_fallback = g_cg.self.self_deref;
     g_cg.yield.emitting_class_fallback = g_cg.self.emitting_class_id;
@@ -348,6 +350,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     g_cg.yield.slot_handle_fallback = g_cg.yield.slot_handle;
     g_cg.yield.lowered_fallback = g_cg.fn.current_scope_is_lowered;
     g_cg.yield.lowered_blk_fallback = g_cg.fn.lowered_blk_name;
+    g_cg.yield.ie_class_fallback = g_cg.self.ie_class_id;
   }
   g_cg.yield.block_id = fwd_block ? saved_block : block;
   g_cg.yield.block_nren = fwd_block ? saved_bnren : saved_nren;
@@ -633,9 +636,17 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      restored per arg; g_emitting_class_id untouched until here), and the
      spliced block body restores the caller's class via the fallback. */
   g_cg.self.emitting_class_id = ci;
+  /* ... and none of an instance_eval the call sits in: `@x` in it is the
+     constructed object's, at its class's type, where the receiver's class
+     typed it (`Pool.new(@size) { }` in `proxy.instance_eval { }` stored the
+     Integer the Proxy holds into the boxed slot the Pool's @x is). The
+     block it yields to is the caller's, and takes the caller's back. */
+  int sv_ie_cls = g_cg.self.ie_class_id;
+  g_cg.self.ie_class_id = -1;
   int save_ind = g_indent; g_indent = din;
   emit_stmts(c, m->body, b, din);
   g_indent = save_ind;
+  g_cg.self.ie_class_id = sv_ie_cls;
   emit_indent(b, g_indent + 1);
   buf_printf(b, "_t%d;\n", st);
   emit_indent(b, g_indent); buf_puts(b, "})");
@@ -14270,7 +14281,15 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
       buf_puts(b, ") ");
     }
     else if (comp_ary_is_str(c, ks[i])) buf_printf(b, "if (%ssp_rbval_is_string(%s) && sp_bsub_cls_of(%s) == %d) ", guard, v, v, ks[i]);
-    else buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p) ", guard, v, v, ks[i], v);
+    else {
+      buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p", guard, v, v, ks[i], v);
+      /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
+      if (vs[i].live) {
+        buf_puts(b, " && ");
+        if (!emit_implied_entry_test(c, vs[i].mi, 0, b)) buf_puts(b, "1");
+      }
+      buf_puts(b, ") ");
+    }
     buf_printf(b, "%s%ssp_poly_ary_answer(%s, ", rooted ? v : open, rooted ? " = " : "", v);
     emit_obj_to_ary_call(c, vs[i].mi, c->scopes[vs[i].mi].class_id, v, b);
     if (rooted) buf_puts(b, ");\n");
@@ -22021,22 +22040,31 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   refuse_setter_sym_block(c, id);
   TyKind rt = recv >= 0 ? comp_recv_type(c, recv) : TY_UNKNOWN;
-  /* chr(Encoding::UTF_8) on a boxed Integer: the codepoint, encoded */
-  if (recv >= 0 && rt == TY_POLY && name && sp_streq(name, "chr") && argc == 1 && !user_defines_or_reads(c, "chr") &&
-      nt_kind(nt, argv[0]) == NK_ConstantPathNode) {
-    const char *enm = nt_str(nt, argv[0], "name");
-    int par = nt_ref(nt, argv[0], "parent");
-    const char *parnm = (par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode)
-                        ? nt_str(nt, par, "name") : NULL;
-    int utf8 = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "UTF_8");
-    int ascii = parnm && sp_streq(parnm, "Encoding") && enm && sp_streq(enm, "US_ASCII");
-    int bytes = parnm && sp_streq(parnm, "Encoding") && enm &&
-                (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY"));
-    if (utf8 || ascii || bytes) {
-      int tvC = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", tvC); emit_boxed(c, recv, b);
-      buf_printf(b, "; sp_box_str_fresh(%s(sp_poly_recv_i(\"chr\", _t%d))); })",
-                 utf8 ? "sp_int_chr_utf8" : ascii ? "sp_int_chr_ascii" : "sp_int_chr_binary", tvC);
+  if (rt == TY_POLY && name && sp_streq(name, "chr") && argc == 1 &&
+      nt_kind(nt, argv[0]) == NK_ConstantPathNode && !user_defines_or_reads(c, name)) {
+    ChrEncKind kind = cplan_chr_enc_kind(nt, argv[0]);
+    if (kind != CHR_ENC_UNSUP && kind != CHR_ENC_RUNTIME) {
+      /* Read the constant at its lexical site. A nested Encoding
+         module can bind the same name to a different encoding. */
+      int sym = comp_core_class(c, CORE_SYMBOL);
+      int mi = sym < 0 ? -1 : cplan_method_target(c, id, sym, "to_str", CT_IMPLIED, NULL);
+      if (mi < 0) emit_poly_call2_ordered(c, "sp_poly_chr_enc", "", recv, argv[0], b);
+      else {
+        /* A Symbol is immediate and does not go through the object bridge.
+           Ask the same live conversion entry as Kernel.String, after the
+           receiver and codepoint checks, with the original error argument. */
+        int v = ++g_tmp, e = ++g_tmp, n = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", v); emit_boxed(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", v, e); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = sp_poly_chr_code(_t%d, _t%d); ", e, n, v, e);
+        Buf live = {0};
+        emit_implied_entry_test(c, mi, 0, &live);
+        buf_printf(b, "if (_t%d.tag == SP_TAG_SYM%s%s) { _t%d = ", e, live.p ? " && " : "", live.p ? live.p : "", e);
+        free(live.p);
+        char self[48]; snprintf(self, sizeof self, "(sp_int)_t%d.v.i", e);
+        emit_zero_arg_boxed_call(c, mi, self, b);
+        buf_printf(b, "; (void)sp_obj_to_str_answer(_t%d, \"Symbol\"); } sp_box_str_fresh(sp_int_chr_encode(_t%d, _t%d)); })", e, n, e);
+      }
       return 1;
     }
   }
@@ -25790,6 +25818,22 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
     buf_printf(b, "sp_poly_ary_chk(_t%d, \"at\", 0); ", t);
     view_bind_temp(recv, t);
     at_index_convert(c, id, b);
+    /* (past the check the receiver is an Array, whose element the boxed index read answers: the call held as `[]`
+       would go to the program's own `[]` dispatch, which a class nothing constructs leaves with no arm, and raised) */
+    if (argc == 1 && an_user_defines_or_reads(c, "[]") &&
+        !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) {
+      Buf ib = {0};
+      buf_printf(&ib, "sp_poly_index_poly(_t%d, ", t);
+      emit_boxed(c, argv[0], &ib);
+      buf_puts(&ib, ")");
+      Repr ir = repr_of(c, id);
+      if (ir.kind == RK_BOXED) buf_puts(b, ib.p);
+      else emit_unbox_text(c, ir.as_ty, ib.p, b);
+      free(ib.p);
+      view_unbind(sv_n);
+      buf_puts(b, "; })");
+      return 1;
+    }
     int sv_chk = g_at_chk_id; g_at_chk_id = id;
     emit_at_call_held(c, id, b);
     g_at_chk_id = sv_chk;
@@ -30328,6 +30372,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     int cruby_known = 0;
     for (int ki = 0; tcn && CRUBY_KNOWN[ki]; ki++)
       if (sp_streq(tcn, CRUBY_KNOWN[ki])) { cruby_known = 1; break; }
+    if (tcn && sp_streq(tcn, "Addrinfo") && sp_feature_required("socket")) cruby_known = 1;
     if (tcn && !cruby_known && const_node_class_index(c, argv[0]) < 0 &&
         !is_builtin_class_name(tcn) && !is_builtin_exception_name(tcn) &&
         !holder_const(c, -1, tcn, NULL)) {
@@ -30392,6 +30437,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   }
 
+  if (emit_socket_option_cmethod(c, b, name, recv, argc, argv)) return;
   if (emit_or_take_back(c, id, b, emit_numeric_coerce_call)) return;
 
   if (emit_or_take_back(c, id, b, emit_complex_rational_call)) return;

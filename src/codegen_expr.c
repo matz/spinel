@@ -524,6 +524,11 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_puts(&conv, "sp_process_status_str(");
         EMIT_IV(); buf_puts(&conv, ", 0)");
       }
+      else if (t == TY_SOCKOPT) {
+        /* Socket::Option#to_s is its data */
+        buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
+        EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_SOCKOPT))");
+      }
       else if (t == TY_ADDRINFO) {
         /* Addrinfo#to_s is its packed sockaddr, which CRuby's interpolation
            shows; the handle arm below would show its inspect. NULL is nil,
@@ -3356,8 +3361,9 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        if c`) is its value, as the statement form is nothing */
     if (cplan_cell_write_dropped(c, id)) {
       int rv = nt_ref(nt, id, "value");
-      LocalVar *cg = comp_gvar(c, nm + 1);
-      if (rv >= 0 && cg) emit_coerce(c, rv, cg->type, CO_HOLD, "a version cell's write", b);
+      HolderRef gh;
+      if (rv >= 0 && nm && nm[0] && holder_gvar(c, nm + 1, &gh))
+        emit_coerce(c, rv, gh.lv->type, CO_HOLD, "a version cell's write", b);
       else buf_puts(b, "0");
       return 1;
     }
@@ -4255,7 +4261,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     }
     /* Socket::<CONST>: the value is platform-dependent, so the runtime (where
        the system headers are in scope) resolves it by name. */
-    if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket")) {
+    if (par_nmc && nm && sp_streq(par_nmc, "Socket") && sp_feature_required("socket") &&
+        !is_socket_option_const(c->nt, id)) {
       buf_printf(b, "sp_sock_const_get(\"%s\")", nm);
       return 1;
     }
@@ -7111,12 +7118,17 @@ static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
 static int g_ie_rself_raw;
 static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (!g_ie_rself_raw && nt_int(c->nt, id, "ie_rself", 0)) {
-    if (g_cg.self.ie_rself_on) { buf_puts(b, "_sp_rself"); return; }
-    Buf tb; memset(&tb, 0, sizeof tb);
-    g_ie_rself_raw = 1; emit_self_expr(c, id, &tb); g_ie_rself_raw = 0;
-    emit_boxed_text(c, an_self_node_type(c, id), tb.p ? tb.p : "", b);
-    free(tb.p);
-    return;
+    /* A lifted Proc has a boxed invocation slot. An inlined class
+       forward already has the class receiver in its native form. */
+    TyKind want = repr_as_ty(c, id);
+    if (g_cg.self.ie_rself_on) { emit_unbox_text(c, want, "_sp_rself", b); return; }
+    if (want == TY_POLY) {
+      Buf tb = {0};
+      g_ie_rself_raw = 1; emit_self_expr(c, id, &tb); g_ie_rself_raw = 0;
+      emit_boxed_text(c, an_self_node_type(c, id), tb.p ? tb.p : "", b);
+      free(tb.p);
+      return;
+    }
   }
   /* in a `class << X` body: X's singleton class */
   { int sc = sclass_self_target(c, id);

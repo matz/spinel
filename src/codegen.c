@@ -12761,7 +12761,7 @@ static int proc_source_line(const NodeTable *nt, int create, int symbol) {
 typedef struct {
   int ie_mark, ie_cls, own_proc, rself, scls;
   int ie_rb, cap_self, ie_fb, cap_cls;
-  int self_is_value, self_boxed, rself_boxed, inherit_rself;
+  int self_is_value, self_boxed, rself_boxed, inherit_rself, bound_fallback;
   const char *self_cls, *self_sc;
   Buf rself_src;
 } ProcReceiver;
@@ -12787,7 +12787,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
   int scls = g_cg.self.ie_class_id >= 0 ? g_cg.self.ie_class_id : bs && !bs->is_cmethod ? bs->class_id : -1;
   /* A lambda made by a runtime-self invocation inherits its effective
      receiver on a plain call. Keep it boxed across the function boundary. */
-  int from_boxed = rself == 1 && sv_rself_on;
+  int maker = rself == 1 ? nt_ref(nt, proc_literal_node(nt, create), "ie_fallback") : -1;
+  int from_boxed = maker >= 0 || (rself == 1 && sv_rself_on);
   int ie_rb = !from_boxed && ie_cls < 0 && ie_mark < 0 && proc_takes_ie_boxed_self(c, create, body, scls);
   int cap_self = !from_boxed && !ie_rb && ie_cls < 0 && scls >= 0 &&
                  (proc_uses_self(c, create, body, scls) ||
@@ -12812,7 +12813,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
      another runtime-self body runs on), so it is taken there into the
      capture rather than spelled in the proc's own function. */
   Buf rself_src; memset(&rself_src, 0, sizeof rself_src);
-  if (rself == 1 && (from_boxed || own_proc || (!cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)))) {
+  if (maker >= 0) emit_boxed(c, maker, &rself_src);
+  else if (rself == 1 && (from_boxed || own_proc || (!cap_self && !ie_rb && !ie_fb && !cap_cls && !(bs && bs->is_cmethod)))) {
     int sv_on = g_cg.self.ie_rself_on; g_cg.self.ie_rself_on = 0;
     if (sv_rself_on) buf_puts(&rself_src, "_sp_rself");
     /* (a split call's block: the self of the call, which the body's own
@@ -12842,7 +12844,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     .ie_mark = ie_mark, .ie_cls = ie_cls, .own_proc = own_proc, .rself = rself, .scls = scls,
     .ie_rb = ie_rb, .cap_self = cap_self, .ie_fb = ie_fb, .cap_cls = cap_cls,
     .self_is_value = self_is_value, .self_boxed = self_boxed, .rself_boxed = rself_boxed,
-    .inherit_rself = from_boxed, .self_cls = self_cls, .self_sc = self_sc, .rself_src = rself_src,
+    .bound_fallback = maker >= 0, .inherit_rself = maker < 0 && from_boxed,
+    .self_cls = self_cls, .self_sc = self_sc, .rself_src = rself_src,
   };
 }
 
@@ -12876,21 +12879,24 @@ static void emit_proc_ie_self(Compiler *c, const ProcReceiver *receiver, const c
                "    if (!self) sp_raise_cls(\"NotImplementedError\", \"proc bound to instance_eval called without it\");\n",
                c->classes[ie_cls].c_name, c->classes[ie_cls].c_name);
   else if (receiver->ie_mark >= 0) buf_puts(pb, "    _sp_ie_self = NULL;\n");  /* the caller set it; no later call may read it */
-  /* a literal an instance_eval runs has that self: a runtime self of the
-     body this literal sits in is not its own. Nor is it a body's whose
-     self use is all in nested blocks: its function declares no _sp_rself,
-     so a nested block inlined into it reads the self it captured */
+  /* An inlined iterator reads the same receiver as its invocation. */
   if (receiver->rself != 1) { g_cg.self.ie_rself_on = 0; return; }
   Buf rb = {0};
   g_cg.self.ie_rself_on = 0;
   if (receiver->rself_boxed) buf_printf(&rb, "((_proc_cap_%s *)_cap)->__rself_dflt", pid);
   else if (receiver->ie_rb) buf_puts(&rb, "self");
   else emit_boxed(c, (int)nt_int(c->nt, body, "ie_rself_at", 0) - 1, &rb);
-  /* Boxing the fallback may allocate. Skip it on a bound invocation
-     and keep the effective receiver live until the body returns. */
-  buf_puts(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound();\n");
-  buf_printf(pb, "    sp_RbVal _sp_rself = _sp_rself_bound ? sp_ie_rself(sp_box_nil()) : %s;\n",
-             rb.p ? rb.p : "sp_box_nil()");
+  if (receiver->bound_fallback || receiver->ie_rb) {
+    /* A builtin instance_exec bound this receiver at creation. Bare
+       calls on an ordinary invocation must use that binding too. */
+    buf_puts(pb, "    sp_bool _sp_rself_bound = TRUE; (void)_sp_rself_bound;\n");
+    buf_printf(pb, "    sp_RbVal _sp_rself = sp_ie_rself(%s);\n", rb.p);
+  } else {
+    /* Boxing the fallback may allocate. Skip it on a bound invocation. */
+    buf_puts(pb, "    sp_bool _sp_rself_bound = sp_ie_rself_bound();\n");
+    buf_printf(pb, "    sp_RbVal _sp_rself = _sp_rself_bound ? sp_ie_rself(sp_box_nil()) : %s;\n",
+               rb.p ? rb.p : "sp_box_nil()");
+  }
   /* Only this invocation can supply a new receiver. A plain call uses
      the captured one, including its lookup mode for rewritten bare calls. */
   if (receiver->inherit_rself)
@@ -12964,8 +12970,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   NodeKind ck = nt_kind(nt, create);
   int is_lambda_node = ck == NK_LambdaNode;
   int is_block_node = ck == NK_BlockNode;
-  if (!is_lambda_node && !is_block_node && nt_ref(nt, create, "block") < 0) { unsupported(c, create, "proc literal without a block"); return; }
-  nd_stamp(proc_literal_node(nt, create), ND_BLOCK_PROC);
+  int literal = proc_literal_node(nt, create);
+  if (literal < 0) { unsupported(c, create, "proc literal without a block"); return; }
+  nd_stamp(literal, ND_BLOCK_PROC);
 
   Scope *bs = comp_scope_of(c, create);  /* enclosing scope: holds params + locals */
   int body = proc_body_node(c, create);
@@ -13305,9 +13312,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* (a Symbol's: its name, which #inspect prints as `(&:name)`) */
   const char *stp_name = NULL;
   if (symbol) {
-    int sblk = (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block");
     stp_name = nt_str(nt, create, "stp_name");
-    if (!stp_name && sblk >= 0) stp_name = nt_str(nt, sblk, "stp_name");
+    if (!stp_name) stp_name = nt_str(nt, literal, "stp_name");
   }
   if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
   /* (a split call's block that reads no self: bound to any receiver, -3) */
@@ -13316,7 +13322,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
      once the proc holds a root, so a value self's box is not swept by the
      proc's own allocation */
-  int bself = nt_ref(nt, (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), "binding_self");
+  int bself = nt_ref(nt, literal, "binding_self");
   int tbs = bself >= 0 ? ++g_tmp : 0;
   if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
   /* a generator helper's trampoline (synth_to_enum_generators tags it): when
@@ -13363,7 +13369,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (bself >= 0) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
     /* Binding#receiver observes the same receiver as a normal invocation. */
-    if (sv_rself_on) buf_puts(b, "_sp_rself");
+    if (receiver.bound_fallback) buf_printf(b, "_capv_%s->__rself_dflt", pid);
+    else if (sv_rself_on) buf_puts(b, "_sp_rself");
     else if (receiver.ie_rb) buf_puts(b, sv_self);
     else {
       Buf st; memset(&st, 0, sizeof st);
@@ -26999,8 +27006,10 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
 }
 
 /* Does the text call sp_poly_is_a? Its definition and its prototype are
-   not calls. */
+   not calls. A boxed pattern's === (sp_poly_case_eq and its forms) asks it
+   through the runtime's hook, for a class value too. */
 static int calls_poly_is_a(const char *t) {
+  if (t && strstr(t, "sp_poly_case_eq")) return 1;
   for (const char *q = t ? strstr(t, "sp_poly_is_a(") : NULL; q; q = strstr(q + 1, "sp_poly_is_a(")) {
     if (q > t && (q[-1] == '_' || isalnum((unsigned char)q[-1]))) continue;
     if (q - t >= 4 && !strncmp(q - 4, "int ", 4)) continue;

@@ -8524,8 +8524,29 @@ static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
   int ra[2] = { ec, nt_new_frozen_str_like(nt, -1, msg) }, rargs = nt_new_node(nt, "ArgumentsNode"), raise = fwd_new_call(nt, -1, "raise", -1);
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
   nt_node_set_ref(nt, raise, "arguments", rargs);
+  nt_node_set_int(nt, raise, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, raise);
   return raise;
 }
+
+/* Check a fixed argument list before replacing its receiver with a
+   materializing walk. Dynamic splats keep their own arity checks. */
+int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc;
+  const int *args = nt_call_args(nt, id, &argc);
+  if (argc <= max || nt_argv_has_splat(nt, args, argc)) return 0;
+  int base = nt->count, *pre = NULL, np = sd_hold_discarded_call(c, id, &pre);
+  if (np < 0) { free(pre); return 0; }
+  pre[np++] = cvb_argument_error(c, argc, expected);
+  int body = ast_stmts(nt, pre, np);
+  free(pre);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -15927,6 +15948,18 @@ int enum_no_each_call_class(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0) return -1;
   TyKind rt = infer_type(c, recv);
+  /* A Range with #each undefined keeps its own endpoint operations.
+     Inherited Enumerable calls still ask it for #each. */
+  if (rt == TY_RANGE) {
+    const char *name = nt_str(c->nt, id, "name");
+    int ci = comp_core_class(c, CORE_RANGE);
+    if (ci < 0 || !name || cplan_range_each(c, id) != RANGE_EACH_MISSING ||
+        cplan_has_method_missing(c, id, ci, 0)) return -1;
+    if (sp_streq(name, "each")) return ci;
+    return an_range_uses_each(c, id, name) &&
+           core_method_vis("Enumerable", name, 0, NULL) == 1 &&
+           an_reopen_owner(c, id, CORE_RANGE) < 0 ? ci : -1;
+  }
   if (!ty_is_object(rt)) return -1;
   int ci = ty_object_class(rt);
   return ene_class_ok(c, id, ci, 0) ? ci : -1;
@@ -15969,6 +16002,80 @@ static int ene_int_count(Compiler *c, int id, int depth) {
   if (!op || ac != 1 || (!sp_streq(op, "+") && !sp_streq(op, "-") && !sp_streq(op, "*"))) return 0;
   return ene_int_count(c, nt_ref(nt, id, "receiver"), depth + 1) && ene_int_count(c, av[0], depth + 1);
 }
+/* Range#map asks the saved receiver for its size on every size
+   query. Neither creating nor consuming the generator calls size. */
+int an_range_size_args(NodeTable *nt, int recv) {
+  int size = ast_call(nt, recv, "size", -1);
+  int block = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, block, "body", ast_stmts(nt, &size, 1));
+  int callback = ast_builtin_lambda(nt, block);
+  return ast_args(nt, &callback, 1);
+}
+
+/* An Enumerator saves its arguments at creation and starts its walk
+   with the live iterator when the generator runs. */
+static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int ac,
+                            const char *yielder, RangeEachPlan live) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* The pair-producing iterators pass the index or memo separately.
+     A slice or group is a single value even when it is an Array. */
+  int n = enum_pair_source_call(nt, id) ? 2 : 1;
+  const char *method = nt_str(nt, id, "name");
+  int source = nt_clone_subtree(nt, recv);
+  if (live == RANGE_EACH_RUBY)
+    source = ast_call_args(nt, source, "__to_range_walk#each", NULL, 0);
+  /* The generator yields the walk's inputs and takes its answers from
+     the consumer, including feed. The collector owns the final value. */
+  if (!ac && poly_blockless_walk_enum_name(method)) {
+    int av[] = { source, ast_str(nt, method) };
+    int call = ast_call_args(nt, -1, "__enum_resume_collect", av, 2);
+    nt_mark_builtin_call(nt, call);
+    return call;
+  }
+  int raw = is_map_alias(method);
+  int memo = n == 2 && is_with_object_alias(method);
+  int items[2], values[2];
+  for (int i = 0; i < n; i++) {
+    char name[160];
+    snprintf(name, sizeof name, "__ene_item%d_%s", i, comp_node_tag(c, id));
+    items[i] = nt_new_node(nt, raw ? "RestParameterNode" : "RequiredParameterNode");
+    nt_node_set_str(nt, items[i], "name", name);
+    values[i] = i == 1 && memo ? nt_clone_subtree(nt, args[0]) : ast_lvar_read(nt, name);
+    LocalVar *v = scope_local_intern(comp_scope_of(c, id), name);
+    if (v) v->is_block_param = 1;
+  }
+  int params = nt_new_node(nt, "ParametersNode");
+  if (raw) {
+    nt_node_set_ref(nt, params, "rest", items[0]);
+    int splat = nt_new_node(nt, "SplatNode");
+    nt_node_set_ref(nt, splat, "expression", values[0]);
+    values[0] = splat;
+  } else nt_node_set_arr(nt, params, "requireds", items, n);
+  int bp = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bp, "parameters", params);
+  int push = ast_call_args(nt, ast_lvar_read(nt, yielder), "yield", values, n);
+  int block = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, block, "parameters", bp);
+  nt_node_set_ref(nt, block, "body", ast_stmts(nt, &push, 1));
+  /* Use the streaming pair walk for both forms. each_with_object
+     forwards the saved memo in place of the running index. */
+  int walk = n == 2 ? ast_call_args(nt, source, "each_with_index", NULL, 0)
+                    : ast_call_args(nt, source, method, args, ac);
+  nt_node_set_int(nt, walk, "range_each_arm", live);
+  int original = nt_ref(nt, id, "block");
+  if (original >= 0) {
+    /* A grouping operation keeps its predicate. Forward the groups
+       yielded by its result, not the predicate's arguments. */
+    nt_node_set_ref(nt, walk, "block", nt_clone_subtree(nt, original));
+    walk = ast_call_args(nt, walk, "each", NULL, 0);
+  }
+  nt_node_set_ref(nt, walk, "block", block);
+  if (memo) {
+    int body[] = { walk, nt_clone_subtree(nt, args[0]) };
+    return ast_paren(nt, ast_stmts(nt, body, 2));
+  }
+  return walk;
+}
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -15994,7 +16101,9 @@ int desugar_enum_no_each_call(Compiler *c) {
     int lazy_enum = form == ENE_GEN || form == ENE_LAZY ||
                     (form == ENE_ARGERR && !is_reduce_alias(nm) && nt_ref(nt, id, "block") < 0) ||
                     (form == ENE_NONE && (enum_call_blockless_enumerator(nt, id) || dyn_count));
-    if (!lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
+    int direct = sp_streq(nm, "each") && comp_core_class(c, CORE_RANGE) >= 0 && nt_ref(nt, id, "arguments") < 0;
+    int counted = (sp_streq(nm, "min") || sp_streq(nm, "first")) && nt_ref(nt, id, "arguments") >= 0;
+    if (!direct && !counted && !lazy_enum && form == ENE_NONE && !enum_call_runs_each_first(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
@@ -16002,7 +16111,32 @@ int desugar_enum_no_each_call(Compiler *c) {
        `(t = recv; t.is_a?(K) ? <K's answer> : t.sort)`, its arguments pure (they are
        left out of K's answer and kept in the call) */
     int q[8], nq = 0;
+    int base = nt->count, sc = c->nscope[id];
     int ci = enum_no_each_call_class(c, id);
+    int native = -1, resume = -1;
+    RangeEachPlan live = RANGE_EACH_NATIVE;
+    int range_cls = comp_core_class(c, CORE_RANGE);
+    if (range_cls >= 0 && lazy_enum && (form == ENE_NONE || form == ENE_GEN) &&
+        infer_type(c, recv) == TY_RANGE && an_range_uses_each(c, id, nm) &&
+        an_reopen_owner(c, id, CORE_RANGE) < 0 && !cplan_has_method_missing(c, id, range_cls, 0)) {
+      resume = cplan_range_each_guards(c, id, 1, &native, &live);
+      if (resume >= 0 || native >= 0) ci = range_cls;
+    }
+    int deferred = resume >= 0 || native >= 0;
+    int range = ci >= 0 && ci == comp_core_class(c, CORE_RANGE);
+    int probe = !range && range_cls >= 0 && !lazy_enum &&
+                infer_type(c, recv) == TY_RANGE && (direct || an_range_uses_each(c, id, nm)) &&
+                an_reopen_owner(c, id, CORE_RANGE) < 0 && !cplan_has_method_missing(c, id, range_cls, 0);
+    if ((range || probe) && !lazy_enum && an_guard_range_each(c, id, recv) >= 0) {
+      changed = 1;
+      continue;
+    }
+    if ((direct || (counted && form == ENE_NONE)) && !range) continue;
+    const char *check_count = NULL;
+    if (range && counted && ac == 1 && !nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) {
+      check_count = sp_streq(nm, "first") ? "__range_first_count" : "__range_min_count";
+      form = ENE_EACH;
+    }
     if (ci < 0) {
       /* (only a call the program wrote in its own files: one a rewrite built, a copy's or a wrapper's, is
          left to it, and so is a library's) */
@@ -16045,7 +16179,6 @@ int desugar_enum_no_each_call(Compiler *c) {
        `(t = recv; a = arg; t.each; t).member?(a)`, and the call stays, with its block,
        typed as it is without the rewrite, never reached) */
     int in_recv = form == ENE_NONE && !lazy_enum && nq == 0;
-    int base = nt->count, sc = c->nscope[id];
     /* One effect per argument, a count check, the dispatch and up to
        two receiver operations. zip accepts an arbitrary argument list. */
     size_t slots = (size_t)ac + 4;
@@ -16055,19 +16188,19 @@ int desugar_enum_no_each_call(Compiler *c) {
     int r = recv;
     char tn[160];
     snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
-    if (form != ENE_LAZY && (nq > 0 || lazy_enum || in_recv || subtree_has_side_effect(c, recv))) {
+    if (form != ENE_LAZY && (range || nq > 0 || lazy_enum || in_recv || an_operand_must_run(c, recv))) {
       int w = ast_lvar_write(nt, tn, recv); nt_node_set_int(nt, w, "depth", 0);
       body[nb++] = w;
       r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
       scope_local_intern(comp_scope_of(c, id), tn);
     }
-    /* (an argument with no effect is left out: it changes nothing, and the
-       value of a raise the paren ends in is typed when it stands alone) */
+    /* Even a scalar operator with no user calls can raise before each
+       dispatch. Use the same test as for a discarded argument before a raise. */
     for (int i = 0; i < ac; i++) cargs[i] = av[i];
     for (int i = 0; i < ac; i++) {
       int a = cargs[i];
-      if (!subtree_has_side_effect(c, a)) continue;
-      if (!in_recv && !dyn_count) { abody[na++] = a; continue; }
+      if (!check_count && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
+      if (!check_count && !in_recv && !dyn_count && !deferred) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
@@ -16075,6 +16208,14 @@ int desugar_enum_no_each_call(Compiler *c) {
       abody[na++] = aw;
       cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
       scope_local_intern(comp_scope_of(c, id), an);
+    }
+    if (check_count) {
+      /* Evaluate the argument before Range checks the endpoint. Its
+         conversion belongs to the method, after that check. */
+      int operands[] = { nt_clone_subtree(nt, r), cargs[0] };
+      int check = ast_call_args(nt, -1, check_count, operands, 2);
+      nt_mark_builtin_call(nt, check);
+      abody[na++] = check;
     }
     /* The rewrite discards the fold, but not the operator conversion
        that precedes each. Only run it on the missing-each branch. */
@@ -16114,12 +16255,24 @@ int desugar_enum_no_each_call(Compiler *c) {
         nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &rz, 1));
         abody[na++] = ifn;
       }
-      each = ast_call_args(nt, r, "each", NULL, 0);
+      /* A synthetic blockless Range#each would take the native Enumerator
+         shortcut. Its missing call has no arguments and retains the range. */
+      if (range)
+        each = disp_raise_parts(c, "each", ast_str(nt, "undefined method 'each' for an instance of Range"), r, -1, 0, 0);
+      else each = ast_call_args(nt, r, "each", NULL, 0);
     }
     if (lazy_enum) {
       /* (blockless: the Enumerator, whose walk runs the each) */
       char yn[160];
       snprintf(yn, sizeof yn, "__ene_y_%s", comp_node_tag(c, id));
+      if (deferred) {
+        int walk = ene_range_resume(c, id, r, cargs, ac, yn, live);
+        if (native >= 0) {
+          int builtin = ene_range_resume(c, id, r, cargs, ac, yn, RANGE_EACH_NATIVE);
+          walk = disp_choose(nt, native, builtin, walk);
+        }
+        each = resume >= 0 ? disp_choose(nt, resume, each, walk) : walk;
+      }
       int yp = nt_new_node(nt, "RequiredParameterNode");
       nt_node_set_str(nt, yp, "name", yn);
       int params = nt_new_node(nt, "ParametersNode");
@@ -16131,7 +16284,9 @@ int desugar_enum_no_each_call(Compiler *c) {
       nt_node_set_ref(nt, eblk, "body", ast_stmts(nt, &each, 1));
       int ek = nt_new_node(nt, "ConstantReadNode");
       nt_node_set_str(nt, ek, "name", "Enumerator");
-      each = ast_call(nt, ek, "new", -1);
+      int size_arg = -1;
+      if (range && is_map_alias(nm)) size_arg = an_range_size_args(nt, ast_lvar_read(nt, tn));
+      each = ast_call(nt, ek, "new", size_arg);
       nt_node_set_ref(nt, each, "block", eblk);
       /* (#inspect shows the call it stands for: `#<Enumerator: #<B>:map>`, `each_slice(2)`, but a
          generator's own for chunk_while and its kin, as CRuby's) */
@@ -20325,6 +20480,21 @@ static int fwd_subtree_may_rebind(Compiler *c, int e, int cx) {
   return nt_kind(nt, cx) != NK_LocalVariableReadNode || fwd_local_closure_written(c, cx);
 }
 
+/* A streaming helper requires a block. Split a nullable local before
+   renaming the call so the nil arm retains the original operation.
+   Moving the test ahead of the arguments is safe only for a stable read. */
+int an_stream_block_pass(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  int ex = nt_ref(nt, blk, "expression");
+  if (nt_int(nt, blk, "fwd_non_nil", 0) || nt_int(nt, blk, "fwd_nil_tested", 0) ||
+      fpi_blk_arg_nonnil(nt, comp_parent_map(c), id, ex)) return 1;
+  if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode || nt_safe_nav(nt, id)) return 0;
+  TyKind type = infer_type(c, ex);
+  if ((type != TY_PROC && type != TY_POLY && type != TY_NIL) || fwd_subtree_may_rebind(c, nt_ref(nt, id, "receiver"), ex) ||
+      fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex)) return 0;
+  return fwd_nil_test_kept_forward(c, id, blk) ? -1 : 0;
+}
+
 /* Does any class, module or the top level define an instance method `name`? */
 /* (the names, made once for the scopes as they are: asked of every boxed receiver's call, the walk over every
    scope was most of desugar_value_callable_forwards on a program of many methods) */
@@ -22437,6 +22607,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (comp_ntype(c, id) != TY_UNKNOWN) continue;
     /* a Hash or Range reopen's own method of the name is the call's target */
     if (an_reopen_owner(c, id, ty_is_hash(rt) ? CORE_HASH : CORE_RANGE) >= 0) continue;
+    /* desugar_enum_method_recv and desugar_enum_no_each_call own non-native Range walks */
+    if (rt == TY_RANGE && cplan_range_each(c, id) != RANGE_EACH_NATIVE) continue;
     /* so is an Enumerable reopening's method the class has none of
        (desugar_builtin_enum_calls) */
     if (an_enum_prog_method(c, nm) && !builtin_method_known(ty_is_hash(rt) ? "Hash" : "Range", nm)) continue;
@@ -22455,6 +22627,7 @@ int desugar_enumerable_via_to_a(Compiler *c) {
        itself carries no mark and keeps answering its array. */
     if (how == 2) nt_node_set_str(nt, toa, "enum_recv", "1");
     nt_node_set_int(nt, toa, "range_hop", 1);   /* srange_member_hop */
+    if (rt == TY_RANGE) nt_node_set_int(nt, toa, "range_each_arm", RANGE_EACH_NATIVE);
     for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
     changed = 1;
   }
@@ -28817,8 +28990,7 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
                     (nt_arr(nt, bp, "locals", &ln), ln > 0))) return;
     /* (a return or break in it leaves the call as written, as before) */
     if (own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) return;
-    size = ast_call(nt, -1, "lambda", -1);
-    nt_node_set_ref(nt, size, "block", blk);
+    size = ast_builtin_lambda(nt, blk);
   }
   int *ma = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac - 1 : 1));
   int *pre = (int *)malloc(sizeof(int) * (size_t)(ac > 1 ? ac : 1));
@@ -28878,8 +29050,7 @@ static void own_enum_to_enum(NodeTable *nt, int id, const char *mname) {
     int lblk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, lblk, "parameters", lbp);
     nt_node_set_ref(nt, lblk, "body", ast_stmts(nt, &en, 1));
-    int lam = ast_call(nt, -1, "lambda", -1);
-    nt_node_set_ref(nt, lam, "block", lblk);
+    int lam = ast_builtin_lambda(nt, lblk);
     nt_node_set_str(nt, id, "name", "call");
     nt_node_set_ref(nt, id, "receiver", lam);
     nt_node_set_ref(nt, id, "arguments", ast_args(nt, preargs, npre));
@@ -32931,7 +33102,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        Array emitters left it to the method no class answers. */
     if (g_enum_late) {
       int lb = nt_ref(nt, id, "block");
-      if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode) continue;
+      if (lb >= 0 && nt_kind(nt, lb) != NK_BlockNode && !nt_int(nt, id, "enum_stream_walk", 0)) continue;
       if (lb >= 0 && enum_sym_proc_block(nt, lb) && !(ty_is_array(rt) && (sp_streq(name, "group_by") || rt == TY_POLY_ARRAY))) continue;
     }
     int copy = (int)nt_int(nt, id, "enum_copy", -1);

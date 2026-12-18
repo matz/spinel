@@ -1,0 +1,13 @@
+[nil, nil, nil]
+:nil
+:int
+[1, 2]
+:ary
+[1, 2]
+:int
+[:fill, :fill]
+"can't convert BadArray to Array (BadArray#to_ary gives Integer)"
+"can't convert BadCount to Integer (BadCount#to_int gives Symbol)"
+"negative array size"
+"no implicit conversion of String into Integer"
+"no implicit conversion from nil to integer"

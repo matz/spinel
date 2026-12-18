@@ -117,17 +117,17 @@ void emit_native_rest_args(Compiler *c, const NativeMethod *m, int argc, const i
    as its in-place twin (`_new` read `_init`) on this object, an expression
    of the subclass's type, which keeps the class it was given */
 void emit_native_ctor_head(Compiler *c, const char *csym, int ci, Buf *b) {
-  const char *nw = g_native_into ? strstr(csym, "_new") : NULL;
+  const char *nw = g_cg.fn.native_into ? strstr(csym, "_new") : NULL;
   if (!nw) { buf_printf(b, "%s(%d", csym, ci); return; }
   buf_printf(b, "%.*s_init%s((%s *)(%s), (%s)->cls_id", (int)(nw - csym), csym, nw + 4,
-             c->classes[ci].c_struct, g_native_into, g_native_into);
+             c->classes[ci].c_struct, g_cg.fn.native_into, g_cg.fn.native_into);
 }
 static int emit_native_share_ctor(Compiler *c, int id, int ci, const NativeMethod *m, int argc, const int *argv,
                                   Buf *b) {
   /* (a super in a subclass's initialize, g_native_into: the instance's own
      holder tells whether the String it keeps is shared, a super statement's
      value being unrecorded, #9258) */
-  Scope *ms = g_native_into && nt_kind(c->nt, id) == NK_SuperNode ? comp_scope_of(c, id) : NULL;
+  Scope *ms = g_cg.fn.native_into && nt_kind(c->nt, id) == NK_SuperNode ? comp_scope_of(c, id) : NULL;
   (void)ms;
   if (!(m->share & NSH_KEEPS) || !m->share_csym || m->rest)
     return 0;
@@ -654,7 +654,7 @@ void ctor_arm_arg(Compiler *c, Scope *is, int j, const char *val, int pd_uid,
                          Buf *pdpre, Buf *args) {
   const char *pn = is && is->pnames ? is->pnames[j] : NULL;
   LocalVar *pv = pn ? scope_local(is, pn) : NULL;
-  if (!pd_uid || !pn || g_nren >= MAX_RENAME) {
+  if (!pd_uid || !pn || g_ren.n >= MAX_RENAME) {
     buf_puts(args, val);
     return;
   }
@@ -1048,9 +1048,9 @@ static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const
   }
   int t = ctor_alloc_decl(c, cid, rtid, b);
   char *selftxt = ctor_self_text(c, cid, initm, t);
-  const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
-  g_ctor_self = selftxt;
-  g_ctor_self_deref = is_val ? "." : "->";
+  const char *sv_cs = g_cg.self.ctor_self, *sv_csd = g_cg.self.ctor_self_deref;
+  g_cg.self.ctor_self = selftxt;
+  g_cg.self.ctor_self_deref = is_val ? "." : "->";
   /* A default that has to hoist a statement (a rooted temp for an allocating
      expression) must hoist it INSIDE this statement expression: the enclosing
      prelude runs before the object exists. */
@@ -1070,7 +1070,7 @@ static void ctor_alloc_init(Compiler *c, int cid, int initm, int argsNode, const
   buf_drain_to(&apre, b);
   ctor_init_call(c, cid, initm, t, args.p ? args.p : "", b);
   free(args.p);
-  g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+  g_cg.self.ctor_self = sv_cs; g_cg.self.ctor_self_deref = sv_csd;
   ctor_block_leave(saved);
   view_unwind(operands);
   free(selftxt);
@@ -2057,7 +2057,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
        call site, where nothing declares it */
     ArgLayout L;
     arg_layout(c, ks, NULL, pos_argc, -1, 0, &L);
-    int pd_uid = call_defaults_ordered(c, ks, &L) ? ++g_tmp : 0, pd_base = g_nren;
+    int pd_uid = call_defaults_ordered(c, ks, &L) ? ++g_tmp : 0, pd_base = g_ren.n;
     Buf *sv_pre = g_pre;
     g_pre = &apre;
     for (int a = 0; a < ks->nparams; a++) {
@@ -2096,7 +2096,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
       free(ub.p);
     }
     arg_layout_free(&L);
-    g_nren = pd_base;
+    g_ren.n = pd_base;
     if (ctor_init_takes_block(c, kmi)) {
       buf_puts(&cb, ks->nparams ? ", " : lead);
       emit_ctor_block_value(c, id, &cb);
@@ -2309,7 +2309,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     if (!ctor_arm_takes(c, is, argc)) continue;
     ArgLayout L;
     arg_layout(c, is, NULL, argc, -1, 0, &L);
-    int pd_uid = call_defaults_ordered(c, is, &L) ? ++g_tmp : 0, pd_base = g_nren;
+    int pd_uid = call_defaults_ordered(c, is, &L) ? ++g_tmp : 0, pd_base = g_ren.n;
     Buf pdpre = {0}, ab = {0};
     Buf *sv_pre = cg_pre_capture(&pdpre);
     for (int j = 0; j < is->nparams; j++) {
@@ -2320,7 +2320,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
       free(ub.p);
     }
     arg_layout_free(&L);
-    g_nren = pd_base;
+    g_ren.n = pd_base;
     cg_pre_restore(sv_pre);
     if (ctor_init_takes_block(c, initm)) buf_puts(&ab, is->nparams > 0 ? ", NULL" : "NULL");
     emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, NULL, b);
@@ -2636,7 +2636,7 @@ static int dn_value_type(Compiler *c, const char *ty) {
    from `fn`, when it reads nothing of its site but temporaries declared
    ahead of it, the region becomes `sp_RbVal ret = fn<N>(those); ret; })`. */
 static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, const char *ret, const char *fn) {
-  if (g_incremental || b == &g_procs || !b->p) return;
+  if (g_incremental || b == &g_pbuf.procs || !b->p) return;
   char tail[48];
   snprintf(tail, sizeof tail, "} %s; })", ret);
   size_t hl = strlen(head), tl = strlen(tail);
@@ -2710,7 +2710,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       if (!site_var && !cap) {
         if (w[0] != '_') continue;
         if (w[1] == '_' || (t.n > 5 && memcmp(w, "_fzl_", 5) == 0) || (t.n > 3 && memcmp(w, "_SP", 3) == 0)) continue;
-        /* (what g_procs or the prototypes hold ahead of this: a block's function, its
+        /* (what g_pbuf.procs or the prototypes hold ahead of this: a block's function, its
            capture struct, scan and parameter tables, a Hash's default-proc helper) */
         if ((t.n > 6 && memcmp(w, "_proc_", 6) == 0) || (t.n > 5 && memcmp(w, "_hdp_", 5) == 0) ||
             dn_is(w, t.n, "_sp_iter_collect")) continue;
@@ -2755,10 +2755,10 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       for (int k = 0; k < c->nclasses; k++)
         if (c->classes[k].c_name && dn_is(q, ln, c->classes[k].c_name)) { emit_pool_fwd_ahead(c, k); break; }
     }
-    buf_printf(&g_proc_protos, "static sp_RbVal %s%d(%s);\n", fn, id, sg);
-    buf_printf(&g_procs, "static sp_RbVal %s%d(%s) {\n", fn, id, sg);
-    buf_putn(&g_procs, s, n);
-    buf_printf(&g_procs, "\nreturn %s;\n}\n", ret);
+    buf_printf(&g_pbuf.proc_protos, "static sp_RbVal %s%d(%s);\n", fn, id, sg);
+    buf_printf(&g_pbuf.procs, "static sp_RbVal %s%d(%s) {\n", fn, id, sg);
+    buf_putn(&g_pbuf.procs, s, n);
+    buf_printf(&g_pbuf.procs, "\nreturn %s;\n}\n", ret);
   }
   free(key);
   b->len = start; b->p[b->len] = 0;
@@ -2875,7 +2875,7 @@ void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int box
   }
   /* (a class boxed by its name, an object's #class read back out of a
      boxed slot, switches on the id of the program's class of that name) */
-  if (boxed && g_emit_class_names) {
+  if (boxed && g_cgp.emit_class_names) {
     int k = ++g_tmp;
     buf_printf(b, "sp_int _t%d = _t%d.tag == SP_TAG_CLASS ? ", k, kt); emit_class_value_key(c, recv, kv, b);
     buf_printf(b, " : -1; "
@@ -3530,9 +3530,9 @@ void emit_super_class_new(Compiler *c, int id, Buf *b) {
      class value the splice's self holds) */
   char rid[256];
   const char *cls = ctor_rt_id(cmethod_takes_self_cls(c, s) ? cmethod_self_cls(c, s) : NULL, rid, sizeof rid);
-  if (s->yields && g_self && g_emitting_class_id >= 0) {
-    if (g_emitting_class_id != own) buf_printf(b, "(%s *)", class_ctype(c, own));
-    emit_super_new_ctor(c, id, g_emitting_class_id, cls, b);
+  if (s->yields && g_cg.self.self && g_cg.self.emitting_class_id >= 0) {
+    if (g_cg.self.emitting_class_id != own) buf_printf(b, "(%s *)", class_ctype(c, own));
+    emit_super_new_ctor(c, id, g_cg.self.emitting_class_id, cls, b);
     return;
   }
   if (!nr) { emit_super_new_ctor(c, id, own, cls, b); return; }
@@ -4299,7 +4299,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
        members read, each `**` operand converted where it stands
        (emit_args_run): `S.new(@v, f(2))` read what f left in @v, and
        `Q.new(y: f(2), x: @v)` read @v ahead of f */
-    int argov_saved = g_n_argov;
+    int argov_saved = g_argov.n;
     if (args_order_matters(c, argv, argc, NULL, 0) ||
         (kwh >= 0 && subtree_has_side_effect(c, kwh) && struct_kwh_out_of_order(c, cls, kwh)))
       emit_args_run(c, argv, argc);
@@ -4725,8 +4725,8 @@ void emit_exc_reopen_construct_as(Compiler *c, const char *cname, int initm, int
      prelude runs before the exception exists */
   char selfb[32];
   snprintf(selfb, sizeof selfb, "_t%d", te);
-  const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
-  g_ctor_self = selfb; g_ctor_self_deref = "->";
+  const char *sv_cs = g_cg.self.ctor_self, *sv_csd = g_cg.self.ctor_self_deref;
+  g_cg.self.ctor_self = selfb; g_cg.self.ctor_self_deref = "->";
   Buf apre, abuf;
   memset(&apre, 0, sizeof apre); memset(&abuf, 0, sizeof abuf);
   CgPre sv_pre = cg_pre_enter(&apre, 0);
@@ -4736,7 +4736,7 @@ void emit_exc_reopen_construct_as(Compiler *c, const char *cname, int initm, int
   if (call_id >= 0) emit_ctor_block_slot(c, call_id, initm, ", ", &abuf);
   else if (ctor_init_takes_block(c, initm)) buf_puts(&abuf, ", NULL");
   cg_pre_leave(sv_pre);
-  g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
+  g_cg.self.ctor_self = sv_cs; g_cg.self.ctor_self_deref = sv_csd;
   buf_drain_to(&apre, b);
   buf_printf(b, "%s(_t%d%s); _t%d; })", mc_method(c, im), te, abuf.p ? abuf.p : "", te);
   free(abuf.p);
@@ -5574,7 +5574,7 @@ static int array_new_size_hold(Compiler *c, int size, int fill, int after, int t
   /* (after: code of the program's runs between the size and the call, a
      `&` operand typed nil, so the size converts after it, as CRuby's) */
   int late = (after || !array_fill_reads_same_after(c, size, fill)) && nt_kind(c->nt, size) != NK_SplatNode &&
-             g_n_argov < MAX_ARG_OVERRIDE &&
+             g_argov.n < MAX_ARG_OVERRIDE &&
              (sr.kind == RK_BOXED || sr.big || repr_opt_kind(c, size) == TY_INT ||
               repr_as_ty(c, size) != TY_INT);
   if (!late) {
@@ -5689,10 +5689,10 @@ static void emit_array_new_tail(Compiler *c, Repr ar, const char *k, int bbody, 
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "do {\n");
     g_indent++;
     sv_loop = cg_loop_enter();
-    g_ie_next_var = anbuf; g_ie_res_poly = et == TY_POLY;
-    g_ie_next_ty = et;
-    g_ie_next_handle = eth;
-    g_ie_next_oint = tail_o && oint_kind(et);   /* the slot is the oint: `next` stores that form */
+    g_cg.loop.next_var = anbuf; g_cg.loop.res_poly = et == TY_POLY;
+    g_cg.loop.next_ty = et;
+    g_cg.loop.next_handle = eth;
+    g_cg.loop.next_oint = tail_o && oint_kind(et);   /* the slot is the oint: `next` stores that form */
   }
   TyKind elem_t = ty_array_elem(at);
   Buf vb; memset(&vb, 0, sizeof vb);
@@ -6169,7 +6169,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   const char *dn = uid_new();
   /* Built into a buffer of its own and appended once complete, as a
      proc literal's function is: a nested default block's function
-     written straight into g_procs landed in the middle of this one. */
+     written straight into g_pbuf.procs landed in the middle of this one. */
   Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
   int literals = fzl_mark();
   Buf *pb = &dproc_buf;
@@ -6183,23 +6183,23 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      the code that wrote it, even a method of the same class, not the
      temporary) */
   Scope *dps = comp_scope_of(c, hblk);
-  int dp_reopen_ok = g_emitting_class_id >= 0 &&
-                     (!class_is_builtin_reopen(c, g_emitting_class_id) ||
-                      (c->classes[g_emitting_class_id].name &&
-                       (sp_streq(c->classes[g_emitting_class_id].name, "Time") ||
-                        sp_streq(c->classes[g_emitting_class_id].name, "Fiber"))));
-  int dp_self = (dp_reopen_ok && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
-                 dproc_self_is_ident(g_self) && dps && !dps->is_cmethod &&
-                 (dps->class_id == g_emitting_class_id || is_descendant(c, g_emitting_class_id, dps->class_id)) &&
-                 (sp_streq(g_self, "self") || (dps->name && is_initialize_name(dps->name))));
-  char *dp_self_at = dp_self ? sp_xstrdup(g_self) : NULL;
+  int dp_reopen_ok = g_cg.self.emitting_class_id >= 0 &&
+                     (!class_is_builtin_reopen(c, g_cg.self.emitting_class_id) ||
+                      (c->classes[g_cg.self.emitting_class_id].name &&
+                       (sp_streq(c->classes[g_cg.self.emitting_class_id].name, "Time") ||
+                        sp_streq(c->classes[g_cg.self.emitting_class_id].name, "Fiber"))));
+  int dp_self = (dp_reopen_ok && g_cg.self.self && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") &&
+                 dproc_self_is_ident(g_cg.self.self) && dps && !dps->is_cmethod &&
+                 (dps->class_id == g_cg.self.emitting_class_id || is_descendant(c, g_cg.self.emitting_class_id, dps->class_id)) &&
+                 (sp_streq(g_cg.self.self, "self") || (dps->name && is_initialize_name(dps->name))));
+  char *dp_self_at = dp_self ? sp_xstrdup(g_cg.self.self) : NULL;
   /* (the struct is named by the class's C name: a long name is hashed) */
-  const char *dp_cls = dp_self ? c->classes[g_emitting_class_id].c_name : NULL;
+  const char *dp_cls = dp_self ? c->classes[g_cg.self.emitting_class_id].c_name : NULL;
   /* A value-typed class's method holds self by value: the hash takes a
      heap copy (its box's), which the function reads back by value, as
      the method's own `self` */
-  const char *dp_val = !dp_self && g_emitting_class_id >= 0 && g_self && sp_streq(g_self, "self") &&
-                       comp_ty_value_obj(c, ty_object(g_emitting_class_id)) ? c->classes[g_emitting_class_id].c_name : NULL;
+  const char *dp_val = !dp_self && g_cg.self.emitting_class_id >= 0 && g_cg.self.self && sp_streq(g_cg.self.self, "self") &&
+                       comp_ty_value_obj(c, ty_object(g_cg.self.emitting_class_id)) ? c->classes[g_cg.self.emitting_class_id].c_name : NULL;
   buf_printf(pb, "static sp_RbVal _sp_hash_dproc_%s(sp_PolyPolyHash *_self_h, sp_RbVal _key, void *_dproc_self) {\n", dn);
   if (dp_self) buf_printf(pb, "  sp_%s *self = (sp_%s *)_dproc_self; (void)self;\n", dp_cls, dp_cls);
   else if (dp_val) buf_printf(pb, "  sp_%s self = *(sp_%s *)_dproc_self; (void)self;\n", dp_val, dp_val);
@@ -6214,8 +6214,8 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   }
   if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
   if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
-  const char *sv_self = g_self;
-  if (dp_self) g_self = "self";
+  const char *sv_self = g_cg.self.self;
+  if (dp_self) g_cg.self.self = "self";
   CgPre sv_pre = cg_pre_enter(pb, 1);
   /* This is a separate C function returning sp_RbVal. A deferred exit
      through ensure must use its own return slot and unwind stack, even
@@ -6223,24 +6223,24 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   CgFnState saved = g_cg.fn;
   CgLoopState loop = g_cg.loop;
   CgEnsureStacks outer;
-  if (g_ensure_depth || g_rescue_save_depth) outer = g_eh;
+  if (g_cg.fn.ensure_depth || g_cg.fn.rescue_save_depth) outer = g_eh;
   g_cg.loop = (CgLoopState){ .brk_skip_id = -1, .brk_call = -1 };
-  g_fn_pr_label = g_method_pr_label = NULL;
-  g_fn_pr_var = g_method_pr_var = NULL;
-  g_ensure_depth = g_exc_frame_depth = g_rescue_save_depth = 0;
-  g_ret_type = g_fn_ret_type = TY_POLY;
-  g_ret_handle = g_ret_oint = g_c_ret_void = 0;
-  g_result_var = NULL;
-  g_result_poly = 0;
+  g_cg.fn.fn_pr_label = g_cg.fn.method_pr_label = NULL;
+  g_cg.fn.fn_pr_var = g_cg.fn.method_pr_var = NULL;
+  g_cg.fn.ensure_depth = g_cg.fn.exc_frame_depth = g_cg.fn.rescue_save_depth = 0;
+  g_cg.fn.ret_type = g_cg.fn.fn_ret_type = TY_POLY;
+  g_cg.fn.ret_handle = g_cg.fn.ret_oint = g_cg.fn.c_ret_void = 0;
+  g_cg.fn.res.var = NULL;
+  g_cg.fn.res.poly = 0;
   ahead_body_enter(c);
   emit_hash_default_body(c, hblk, pb);
   ahead_body_leave(c);
   g_cg.fn = saved;
   g_cg.loop = loop;
-  if (g_ensure_depth || g_rescue_save_depth) g_eh = outer;
-  cg_pre_leave(sv_pre); g_self = sv_self;
+  if (g_cg.fn.ensure_depth || g_cg.fn.rescue_save_depth) g_eh = outer;
+  cg_pre_leave(sv_pre); g_cg.self.self = sv_self;
   buf_puts(pb, "}\n");
-  buf_drain_to(&dproc_buf, &g_procs);
+  buf_drain_to(&dproc_buf, &g_pbuf.procs);
   fzl_publish(literals);
   if (dp_val) {
     /* (the copy is rooted across the hash's own allocation, which runs
@@ -6316,10 +6316,10 @@ static int emit_native_sub_constructor(Compiler *c, int id, int ci, int argc, co
   int t = ++g_tmp;
   char tn[32]; snprintf(tn, sizeof tn, "_t%d", t);
   Buf ib = {0};
-  const char *sv = g_native_into;
-  g_native_into = tn;
+  const char *sv = g_cg.fn.native_into;
+  g_cg.fn.native_into = tn;
   int ok = emit_native_ctor(c, id, c->classes[ci].nsub_root - 1, argc, argv, &ib);
-  g_native_into = sv;
+  g_cg.fn.native_into = sv;
   if (ok) {
     const char *cn = c->classes[ci].c_name;
     buf_printf(b, "({ sp_%s *%s = sp_%s_new(); SP_GC_ROOT(%s); %s; %s; })", cn, tn, cn, tn, ib.p, tn);

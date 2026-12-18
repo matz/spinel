@@ -109,19 +109,19 @@ static inline ReprQueryCtx repr_ctx_plain(void) {
 
 static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
   return (ReprQueryCtx){
-    .ie_class_id = g_ie_class_id,
-    .ie_nil_ivars = g_ie_nil_ivars,
-    .class_body_id = g_class_body_id,
-    .sn_skip = g_sn_skip,
+    .ie_class_id = g_cg.self.ie_class_id,
+    .ie_nil_ivars = g_cg.self.ie_nil_ivars,
+    .class_body_id = g_cg.self.class_body_id,
+    .sn_skip = g_cg.arm.sn_skip,
     .io_skip_node = c->io_builtin_node,
-    .pd_skip = g_poly_builtin_arm ? g_pd_skip : -1,
+    .pd_skip = g_arm.builtin_arm ? g_arm.pd_skip : -1,
     .arm_cls = g_arm.arm_cls,
   };
 }
 
 static int repr_cg_ctx_is_plain(const Compiler *c, int node) {
-  return g_ie_class_id < 0 && !g_ie_nil_ivars && g_class_body_id < 0 &&
-         g_sn_skip < 0 && c->io_builtin_node != node && !g_poly_builtin_arm && !g_arm.arm_cls;
+  return g_cg.self.ie_class_id < 0 && !g_cg.self.ie_nil_ivars && g_cg.self.class_body_id < 0 &&
+         g_cg.arm.sn_skip < 0 && c->io_builtin_node != node && !g_arm.builtin_arm && !g_arm.arm_cls;
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
@@ -1493,7 +1493,7 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
 
 static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
-         g_block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
+         g_cg.yield.block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
          c->nt->nstr_swaps == 0 && c->nt->str_swap_overflow == 0 &&
          !imemo_dep_on && !ivs_in_flight(c) && comp_ty_edits != 0;
 }

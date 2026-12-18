@@ -8324,6 +8324,9 @@ void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKin
    mutation would not reach the caller's array (#825). */
 void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt) {
   int direct = 0;
+  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
+  /* an inferred typed Array parameter took this copy before seeds existed (late_ivar_widen_keeps_global_store) */
+  if (!p || !p->rbs_seeded) return;
   if (copied_array_arg_mutated(c, m, idx, provided, &direct)) {
     const char *k = pt == TY_INT_ARRAY ? "Integer" : pt == TY_STR_ARRAY ? "String" : "Float";
     char msg[512];

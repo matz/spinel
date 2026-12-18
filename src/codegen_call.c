@@ -10782,7 +10782,7 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
   /* an Array of another kind into a seed-pinned typed Array parameter:
      boxed, then read back through the parameter's converting entry, as
      emit_array_store_value converts a store (cplan_arm_args_fit keeps the arm) */
-  else if (seeded_array_kind_mismatch(pt, at)) {
+  else if (pv && pv->rbs_seeded && seeded_array_kind_mismatch(pt, at)) {
     Buf bx; memset(&bx, 0, sizeof bx);
     emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, &bx);
     emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", pa);

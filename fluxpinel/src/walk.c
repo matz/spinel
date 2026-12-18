@@ -3066,6 +3066,16 @@ static sp_RbVal fx_new_string(const uint8_t *p, size_t len) {
   return sp_box_str_new(d);
 }
 
+/* The same, in the encoding of the String src that the bytes come from: a
+   substring of a binary String is binary. */
+static sp_RbVal fx_new_string_like(const char *src, const uint8_t *p, size_t len) {
+  char *d = sp_str_alloc(len);
+  if (len) memcpy(d, p, len);
+  d[len] = 0;
+  sp_str_bin_like(src, d);
+  return sp_box_str_new(d);
+}
+
 /* The frozen String of a literal. One text has one String, as in CRuby
    with frozen literals and in the code that spinel emits: two literals of
    the same bytes are equal?, and a literal answers the same object at each

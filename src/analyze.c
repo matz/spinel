@@ -23431,9 +23431,10 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
        holds, a fill (`Array.new(n, v)`) is not built at the narrowed kind. */
     /* the value the default answers, through the wrappers
        oa_classify_value looks through: a Mutex#synchronize block's last
-       statement, parentheses and a statement list's last statement */
+       statement, parentheses and a statement list's last statement (each
+       step goes to a child node, so the walk ends) */
     int t = v;
-    for (int guard = 0; t >= 0 && guard < 64; guard++) {
+    while (t >= 0) {
       int st = oa_synchronize_tail(c, t);
       if (st >= 0) { t = st; continue; }
       NodeKind tk = nt_kind(nt, t);
@@ -23458,7 +23459,8 @@ static void oa_param_defaults(Compiler *c, OAS *sl, int n, const int *read_slot,
       continue;
     }
     oa_classify_value(c, sl, n, read_slot, call_ret, claimed, i, v);
-    if (nt_kind(nt, v) == NK_ArrayNode || oa_built_array_arg(c, v)) oa_note_src(i, v);
+    /* the Array the default answers is built at the parameter's kind */
+    if (t >= 0 && (nt_kind(nt, t) == NK_ArrayNode || oa_built_array_arg(c, t))) oa_note_src(i, t);
   }
 }
 /* The multi-write a target is one of, when its value is a call (`x, y =

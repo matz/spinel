@@ -99,6 +99,8 @@ class Copies
   # the same through a Mutex#synchronize block or parentheses
   def locked(xs = LOCK.synchronize { Array.new([Other.new]) { W.new(3) } }) = xs.sum { |a| a.n }
   def paren(f, xs = (g = f; g ? [W.new(1)] : [W.new(2)])) = xs.sum { |a| a.n }
+  # a block form built inside the block is built at the parameter's kind
+  def built(xs = LOCK.synchronize { Array.new(2) { W.new(4) } }) = xs.sum { |a| a.n }
 end
 LOCK = Mutex.new
 
@@ -131,3 +133,4 @@ puts c.copy, c.copy([W.new(2)]), c.same, c.same([W.new(2)])
 puts c.plain, c.plain([W.new(2)]), c.fill, c.fill([W.new(2)])
 puts c.pick(true), c.pick(false), c.pick(true, [W.new(3)])
 puts c.locked, c.locked([W.new(2)]), c.paren(true), c.paren(false), c.paren(true, [W.new(3)])
+puts c.built, c.built([W.new(2)])

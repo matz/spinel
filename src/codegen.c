@@ -4935,6 +4935,86 @@ static int dsm_memo_host(Compiler *c, int si) {
   int m = dsm_memo_companion(c, si);
   return m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node) && env_per_class(c, &c->scopes[m]) ? m : -1;
 }
+/* Has class method si a version, another def of its name on its class (`def self.show` defined again, or a
+   `class Class` reopening's `def show` copied into a program class)? */
+static int cm_versioned(const Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  if (!s->is_cmethod || s->class_id < 0 || s->def_node < 0) return 0;
+  const char *dn = nt_str(c->nt, s->def_node, "name");
+  for (int q = 0; dn && q < c->nscopes; q++) {
+    const Scope *o = &c->scopes[q];
+    if (q == si || !o->is_cmethod || o->class_id != s->class_id || o->def_node < 0 || o->def_node == s->def_node) continue;
+    const char *on = nt_str(c->nt, o->def_node, "name");
+    if (on && sp_streq(on, dn)) return 1;
+  }
+  return 0;
+}
+/* The program classes below class d (every program class, for a `class Class` reopening) with a class-level
+   ivar named nm of their own held as d's is (its type and its nil), into out: how many, at most cap. A version of
+   an inherited class method reads the one of the class it runs on (cm_civ_picks) */
+static int cm_civ_family(Compiler *c, int d, const char *nm, int *out, int cap) {
+  const ClassInfo *di = &c->classes[d];
+  int dj = -1, n = 0;
+  for (int j = 0; j < di->nivars && dj < 0; j++) if (comp_ivar_on(di, j, IVS_CLASS) && sp_streq(di->ivars[j], nm)) dj = j;
+  if (dj < 0) return 0;
+  int any = d == comp_core_class(c, CORE_CLASS_REOPEN);
+  for (int k = 0; k < c->nclasses && n < cap; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (k == d || ki->is_builtin_const || ki->is_native_class || comp_class_is_module(c, ki)) continue;
+    int below = any;
+    for (int a = ki->parent, g = 0; !below && a >= 0 && g <= c->nclasses; a = c->classes[a].parent, g++) below = a == d;
+    if (!below) continue;
+    int kj = -1;
+    for (int j = 0; j < ki->nivars && kj < 0; j++) if (comp_ivar_on(ki, j, IVS_CLASS) && sp_streq(ki->ivars[j], nm)) kj = j;
+    if (kj < 0) continue;
+    TyKind dt = di->ivar_types[dj] == TY_UNKNOWN ? TY_INT : di->ivar_types[dj];
+    TyKind kt = ki->ivar_types[kj] == TY_UNKNOWN ? TY_INT : ki->ivar_types[kj];
+    if (dt != kt || civ_is_oint(c, d, dj) != civ_is_oint(c, k, kj)) continue;
+    out[n++] = k;
+  }
+  return n;
+}
+/* Does version si read a class-level ivar some class below its class holds too? */
+static int cm_versioned_civ(Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  if (!s->is_cmethod || s->class_id < 0) return 0;
+  const ClassInfo *di = &c->classes[s->class_id];
+  int any = 0;
+  for (int j = 0; j < di->nivars && !any; j++) any = comp_ivar_on(di, j, IVS_CLASS);
+  if (!any || !cm_versioned(c, si)) return 0;
+  int fam[1];
+  for (int j = 0; j < di->nivars; j++)
+    if (comp_ivar_on(di, j, IVS_CLASS) && cm_civ_family(c, c->scopes[si].class_id, di->ivars[j], fam, 1)) return 1;
+  return 0;
+}
+/* Around version si's function (cm_versioned_civ): each class-level ivar of its class that a class below holds
+   too names the one of the class the call runs on (_sp_cls), the class's own for any other; pop (after the
+   function) puts the names back */
+void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
+  const Scope *s = &c->scopes[si];
+  if (!cm_self_cls_node(s) || !cmethod_takes_self_cls(c, s) || !cm_versioned_civ(c, si)) return;
+  int d = s->class_id;
+  const ClassInfo *di = &c->classes[d];
+  int *fam = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  for (int j = 0; j < di->nivars; j++) {
+    if (!comp_ivar_on(di, j, IVS_CLASS)) continue;
+    int nf = cm_civ_family(c, d, di->ivars[j], fam, c->nclasses);
+    if (!nf) continue;
+    const char *iv = iv_c(di->ivars[j] + 1);
+    for (int set = 0; set < 2; set++) {
+      if (set && !civ_defined_probed(c, di->ivars[j])) break;
+      const char *sf = set ? "__set" : "";
+      if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s%s\")\n", di->name, iv, sf); continue; }
+      buf_printf(b, "#pragma push_macro(\"civ_%s_%s%s\")\n#undef civ_%s_%s%s\n#define civ_%s_%s%s (*(", di->name, iv, sf,
+                 di->name, iv, sf, di->name, iv, sf);
+      for (int f = 0; f < nf; f++)
+        buf_printf(b, "!_sp_cls.name && _sp_cls.cls_id == %d ? &civ_%s_%s%s : ", fam[f], c->classes[fam[f]].name, iv, sf);
+      if (civ_slot_per_builtin(c, d)) buf_printf(b, "&civ_%s_%s%s__tab[SP_CIV_SLOT(_sp_cls)]))\n", di->name, iv, sf);
+      else buf_printf(b, "&civ_%s_%s%s))\n", di->name, iv, sf);
+    }
+  }
+  free(fam);
+}
 static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
   const Scope *s = &c->scopes[si];
   w->ix[si] = w->low[si] = ++w->next;
@@ -4944,7 +5024,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
      method its arms call does: class_reopen_own_cmethod answers the table's method, not the entry) */
   int reopen_entry = s->entry && s->class_id >= 0 &&
                      (s->class_id == comp_core_class(c, CORE_CLASS_REOPEN) || s->class_id == module_reopen_class(c));
-  int ans = reopen_entry || class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0,
+  int ans = reopen_entry || class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0 ||
+            cm_versioned_civ(c, si),
       has_desc = 0;
   /* a descendant some reached code names (comp_new_receiver), off the
      class's descendant list rather than every class (#10546); a site
@@ -5115,13 +5196,6 @@ static void emit_iter_collect_proc(void) {
     "  return 0;\n}\n");
 }
 
-/* Is scope `s` written out: kept by reachability, or a proc-form clone that
-   proc_form_live says emission writes? A call of a scope that is not is a name
-   with no function. */
-int iter_scope_emitted(Compiler *c, int s) {
-  return c->scopes[s].reachable || (c->scopes[s].is_proc_form && proc_form_live(c, s));
-}
-
 /* The class's #each in a form that takes a real block, or -1. A `def each(&b)`
    already does; a `def each; ...yield...; end` has a proc-form clone (#3399). */
 static int iter_each_proc_form(Compiler *c, int site, int k) {
@@ -5150,7 +5224,7 @@ static int iter_each_proc_form(Compiler *c, int site, int k) {
      anything else of its own (StringIO#each(sep), with a separator) is not one
      the normalization can drive. */
   if (c->scopes[pf].nparams != 0 || c->scopes[pf].rest_idx >= 0) return -1;
-  if (!iter_scope_emitted(c, pf)) return -1;   /* nothing reaches that #each */
+  if (!scope_written(c, &c->scopes[pf])) return -1;   /* nothing reaches that #each */
   return pf;
 }
 
@@ -5242,7 +5316,7 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
     /* a to_a forwarding its block has a proc-form clone; that is the emitted
        function for a call from poly dispatch (#3399) */
     { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }
-    if (mi >= 0 && !iter_scope_emitted(c, mi)) mi = -1;   /* a #to_a nothing reaches is not called */
+    if (mi >= 0 && !scope_written(c, &c->scopes[mi])) mi = -1;   /* a #to_a nothing reaches is not called */
     Buf tail = {0}, tpre = {0};
     int ok = mi >= 0 && cplan_conv_zero_enters(c, mi);
     if (ok) obj_to_a_call_args(c, mi, &tpre, &tail);
@@ -5319,20 +5393,35 @@ static int mih_reaches_builtin(Compiler *c, int id) {
   int k = c->scopes[s].class_id;
   return comp_plain_class(c, k) && c->classes[k].core_slot < 0;
 }
-static void mih_count_call(Compiler *c, int id) {
-  const char *nm = nt_str(c->nt, id, "name");
-  if (!nm || mih_reaches_builtin(c, id)) return;
+/* (a call of every method of name nm, counted on the name's first scope) */
+static void mih_count_name(Compiler *c, const char *nm) {
   unsigned h = sp_strhash(nm) & (unsigned)(c->mih.cap - 1);
   while (c->mih.head[h] >= 0 && !sp_streq(c->scopes[c->mih.head[h]].name, nm))
     h = (h + 1) & (unsigned)(c->mih.cap - 1);
   if (c->mih.head[h] >= 0) c->mih.calls[c->mih.head[h]]++;
 }
+/* Node id's counts: a call counts for every method of its name, and where the plan binds it to a method of another
+   name (cplan_user: a prepended or hidden copy, an alias's target), the one the emitter calls, for that method too; a
+   super, which names no method, for the method the plan binds it to. A call in an entry the C does not write calls
+   nothing (scope_entry_unwritten). */
+static void mih_count_node(Compiler *c, int id) {
+  int k = nt_kind(c->nt, id);
+  const char *nm = k == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  if (k == NK_CallNode ? !nm || mih_reaches_builtin(c, id) : k != NK_SuperNode && k != NK_ForwardingSuperNode) return;
+  if (scope_entry_unwritten(c, comp_scope_of(c, id))) return;
+  if (nm) mih_count_name(c, nm);
+  int mi = cplan_user(c, id).mi;
+  if (mi >= 0 && mi < c->mih.nscopes && (!nm || (c->scopes[mi].name && !sp_streq(c->scopes[mi].name, nm))))
+    c->mih.bound[mi]++;
+}
 static void mih_count_calls(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes;
   free(c->mih.calls);
+  free(c->mih.bound);
   c->mih.calls = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
-  if (!c->mih.calls) return;
+  c->mih.bound = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
+  if (!c->mih.calls || !c->mih.bound) return;
   int cap = 1; while (cap < ns * 2 + 8) cap <<= 1;
   free(c->mih.head); free(c->mih.first);
   int *head = c->mih.head = (int *)malloc(sizeof(int) * (size_t)cap);
@@ -5349,7 +5438,7 @@ static void mih_count_calls(Compiler *c) {
     if (head[h] < 0) head[h] = si;
     first[si] = head[h];
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, id) mih_count_call(c, id);
+  for (int id = 0; id < nt->count; id++) mih_count_node(c, id);
 }
 static int method_inline_hint(Compiler *c, Scope *s) {
   /* debug builds want real frames; an --incremental unit's callers in other
@@ -5366,7 +5455,7 @@ static int method_inline_hint(Compiler *c, Scope *s) {
     for (int id = c->mih.ntcount; id < nt->count; id++) {
       int sc = c->nscope[id];
       if (sc >= 0 && sc < c->nscopes) c->mih.nodes[sc]++;
-      if (nt_kind(nt, id) == NK_CallNode) mih_count_call(c, id);
+      mih_count_node(c, id);
     }
     c->mih.ntcount = nt->count;
   }
@@ -5381,7 +5470,7 @@ static int method_inline_hint(Compiler *c, Scope *s) {
     }
     mih_count_calls(c);
   }
-  if (!c->mih.nodes || !c->mih.calls) return 0;
+  if (!c->mih.nodes || !c->mih.calls || !c->mih.bound) return 0;
   int si = (int)(s - c->scopes);
   if (si < 0 || si >= c->mih.nscopes) return 0;
   int limit = 90;
@@ -5391,7 +5480,7 @@ static int method_inline_hint(Compiler *c, Scope *s) {
   /* few enough call sites that expanding it cannot multiply the program */
   int callmax = 12;
   if (g_mih_callers_override > 0) callmax = g_mih_callers_override;
-  int calls = c->mih.first[si] >= 0 ? c->mih.calls[c->mih.first[si]] : 0;
+  int calls = c->mih.bound[si] + (c->mih.first[si] >= 0 ? c->mih.calls[c->mih.first[si]] : 0);
   if (calls > callmax) return 0;
   return calls > 0;
 }
@@ -16077,10 +16166,17 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
   free(bx.p);
   return 1;
 }
+/* A reopened builtin class (`class Array; def each`): its values are the builtin's, boxed with the builtin's
+   class id, not objects of the program's class i, and its methods take the boxed value, so the hook has no arm
+   for i (an Array.new anywhere made it instantiated, and its arm passed a struct pointer the methods do not take) */
+static int obj_to_a_builtin_reopen(Compiler *c, int i) {
+  return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
+}
 int obj_to_a_any(Compiler *c, int host, int op) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
     if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0) return 1;
@@ -16123,6 +16219,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
       if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+      if (obj_to_a_builtin_reopen(c, i)) continue;
       char msg[512];
       CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
       int mi = h.mi, defc = h.def_class;
@@ -17181,20 +17278,20 @@ int obj_arm_calls_own_inspect(Compiler *c, int cid) {
    plan answers with it (CallPlan.bsuper BSUP_OBJ_TEXT), or the builtin's own
    inspect of an object (builtin_only: such a super, lowered)? Only
    then is sp_obj_kernel_inspect emitted. A site no emitted code holds does
-   not count: one in a method that is not written out (iter_scope_emitted),
+   not count: one in a method that is not written out (scope_written),
    or a respond_to? probe (rt_probe, the analysis' stand-in for a name asked
    after, such as an alias of inspect no call reaches). */
 static int obj_kernel_inspect_used(Compiler *c) {
   for (int q = 0; q < 2; q++)
     NT_FOREACH_KIND(c->nt, q ? NK_ForwardingSuperNode : NK_SuperNode, sn) {
       Scope *ss = comp_scope_of(c, sn);
-      if (ss && ss->name && iter_scope_emitted(c, (int)(ss - c->scopes)) && is_inspect_name(comp_scope_def_name(c, ss)) &&
+      if (ss && ss->name && scope_written(c, ss) && is_inspect_name(comp_scope_def_name(c, ss)) &&
           cplan_user_fresh(c, sn).bsuper == BSUP_OBJ_TEXT)
         return 1;
     }
   NT_FOREACH_KIND(c->nt, NK_CallNode, cn) {
     const Scope *cs = comp_scope_of(c, cn);
-    if (nt_int(c->nt, cn, "rt_probe", 0) || (cs && cs->name && !iter_scope_emitted(c, (int)(cs - c->scopes)))) continue;
+    if (nt_int(c->nt, cn, "rt_probe", 0) || (cs && cs->name && !scope_written(c, cs))) continue;
     int r = nt_ref(c->nt, cn, "receiver");
     TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
     if (cplan_builtin_call(c, cn) && nt_name_is(c->nt, cn, SYM_INSPECT) && ty_is_object(rt)) return 1;
@@ -19736,10 +19833,10 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
 }
 
 /* Is super node id one that raises CRuby's NoMethodError naming its class (cplan_super_names_class), in a method
-   that is written out (iter_scope_emitted)? */
+   that is written out (scope_written)? */
 static int super_names_class_emitted(Compiler *c, int id) {
   const Scope *s = comp_scope_of(c, id);
-  return cplan_super_names_class(c, id) && iter_scope_emitted(c, (int)(s - c->scopes));
+  return cplan_super_names_class(c, id) && scope_written(c, s);
 }
 
 /* Whether the program has such a super: its message is sp_super_nomethod_text's */
@@ -21376,7 +21473,7 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   Scope *m = &c->scopes[mi];
   int pi;
   LocalVar *p = arm_arg_local(c, m, &pi);
-  if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || (!m->reachable && !m->is_proc_form) ||
+  if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || !scope_written(c, m) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
   for (int i = 0; i < m->nparams; i++)
     if (i != pi && i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
@@ -23952,7 +24049,7 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
        parameters: the slots of the versions it calls are the program's) */
     if (scope_is_made_entry(c, s)) continue;
     /* (a method no call reaches has no function in the C) */
-    if (!s->reachable && !s->is_proc_form) continue;
+    if (!scope_written(c, s)) continue;
     if (!scope_sig_degraded(c, s) || scope_code_left_out(c, si)) continue;
     if (g_ws_pass != WS_ALL && (g_ws_pass == WS_LATE) != scope_splices_decide(c, si)) continue;
     int dln = (int)nt_int(nt, s->def_node, "node_line", 0);
@@ -24808,12 +24905,12 @@ int class_builtin_parent(Compiler *c, int cid) {
 }
 
 /* Does node i sit in a method codegen does not write out (one nothing
-   reaches, iter_scope_emitted)? Its code is no code of the program's, so
+   reaches, scope_written)? Its code is no code of the program's, so
    no whole-program scan counts what it would need. */
 static int node_scope_unemitted(Compiler *c, int i) {
   int si = i < c->node_cap ? c->nscope[i] : 0;
   const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-  return sc && sc->def_node >= 0 && sc->name && !iter_scope_emitted(c, si);
+  return sc && sc->def_node >= 0 && sc->name && !scope_written(c, &c->scopes[si]);
 }
 
 /* Conservative pre-scan: does the program use the class-introspection helper
@@ -24833,7 +24930,7 @@ static int node_scope_unemitted(Compiler *c, int i) {
    arm's Array and NoMethodError, which no emitted code builds. */
 static int class_has_emitted_imethod(Compiler *c, int k) {
   for (int s = 1; s < c->nscopes; s++)
-    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod && iter_scope_emitted(c, s))
+    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod && scope_written(c, &c->scopes[s]))
       return 1;
   return 0;
 }
@@ -25042,7 +25139,7 @@ static int scope_types_unseen(Compiler *c, int si) {
   Scope *sc = &c->scopes[si];
   if (sc->def_node < 0 || !sc->name) return 0;
   if (strncmp(sc->name, "__enum_", 7) == 0) return 1;
-  return !iter_scope_emitted(c, si);
+  return !scope_written(c, &c->scopes[si]);
 }
 static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
   if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
@@ -25244,7 +25341,7 @@ static int scan_ret_leaf_polyish(const VpLeaf *leaf, void *ud) {
 }
 /* Does the read of a thread-family constant (node i) run no thread: it sits
    in a method codegen does not write out (one nothing reaches,
-   iter_scope_emitted), or it names the class or module a body defines
+   scope_written), or it names the class or module a body defines
    (`class Thread` reopening it, a definition rather than a use)? *par is
    the parent map, made once. */
 static int thread_read_idle(Compiler *c, int **par, int i) {
@@ -30930,7 +31027,9 @@ char *codegen_program(const NodeTable *nt) {
     size_t pm_at = body->len;
     int loop_callee = loop_callees && loop_callees[s];
     if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);
+    emit_cm_civ_picks(c, s, 0, body);
     EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
+    emit_cm_civ_picks(c, s, 1, body);
     g_unsup.quiet = 0;
     if (g_diag.n == ndiag0 && poll_pure_wrapped(c, s)) poll_pure_split(c, s, body, pm_at);
     /* An instance method of a class no instance of which is ever built is

@@ -209,6 +209,7 @@ int basicobject_own_method(const char *n);
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
@@ -488,6 +489,7 @@ const char *an_block_env_gap(const NodeTable *nt, int block);   /* why a define_
    bare `yield` returns the block's value -- and since it inlines per call
    site, use THIS site's block value type rather than the unified return. */
 TyKind method_call_ret(Compiler *c, int mi, int call_id);
+int an_encl_always_given_block(Compiler *c, int call_id);
 /* A program's own Object method serving a call on a boxed receiver, for a
    name the builtin surface lacks (see analyze_infer.c). */
 int sclass_value_call(Compiler *c, int id);   /* analyze_infer.c */

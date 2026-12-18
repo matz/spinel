@@ -73,7 +73,8 @@ static const EmbedFile *embed_for_read(Compiler *c, int arg) {
   struct stat st;
   int takes = stat(rp, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 1024 * 1024 &&
               strncmp(rp, "/proc/", 6) != 0;
-  if (!g_unsup.probe && takes) {
+  /* (told only to a build that gives the option: one without it reads every file at run time, as CRuby does) */
+  if (!g_unsup.probe && takes && nembeds > 0) {
     int ln;
     const char *file = unsup_pos(c, arg, &ln);
     size_t len = strlen(file) + strlen(rp) + 32;

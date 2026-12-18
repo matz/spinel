@@ -2442,6 +2442,11 @@ void compute_reachable(Compiler *c, int typed) {
       int live = 0;
       if (st->reachable || st->entry || !st->name || st->replaced) continue;
       for (int i = 0; !live && synth_stands_for(st->name, i, &proto); i++) live = cn_live(&cn_set, proto);
+      /* (...and a class's materializer: as live as any Enumerable method a boxed receiver may be sent, whose walk
+         calls it, sp_obj_each_a, where the class's each is only its method_missing's and no call of each keeps it) */
+      if (!live && st->class_id >= 0 && sp_streq(st->name, "__enum_to_a") &&
+          comp_method_in_chain(c, st->class_id, "each", NULL) < 0)
+        for (int i = 0; !live && (proto = extend_enumerable_name(i)) != NULL; i++) live = cn_live(&cn_set, proto);
       if (!live) continue;
       /* a change only when it reached something: a method held for its
          class (cr_live_reach) stays unreached */
@@ -21896,7 +21901,7 @@ static int ur_read_implied(Compiler *c, ANameHash *read) {
   IcCall buf[64], *calls = buf;
   for (int id = 0; id < nt->count; id++) {
     int k = ic_node_calls(c, id, buf, 64);
-    if (k == 0 || (nt_kind(nt, id) == NK_CallNode && ic_runs_program_method(c, id))) continue;
+    if (k == 0) continue;
     if (k == IC_ANY) return 1;
     if (k > 64) {
       calls = sp_xmalloc(sizeof *calls * (size_t)k);
@@ -39465,11 +39470,21 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       /* (a delegator's forward to the same name of a name only the tables
          give counts for: what it reaches decides, splat_builtin_spec_range) */
       if (spec && splat_fw_same_scope(nt, s)) continue;
-      if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) {
+      /* (so does the dispatcher a def under a run-time condition is lowered to, desugar_conditional_defs: its arms
+         are the methods `name#__condN` of its class) */
+      int cdisp = s->def_node >= 0 && nt_int(nt, s->def_node, "cond_dispatch", 0) && s->entry == ENTRY_NONE;
+      if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED || cdisp) {
         /* A version/visibility dispatch entry gathers (*__condr, **__condk)
            only to forward to its real targets; check those targets instead of
            letting its synthetic kwrest/rest abort length dispatch. */
-        int to[VER_MAX_ARMS + 1], ntgt = ver_entry_targets(c, si, to, NULL);
+        int to[VER_MAX_ARMS + 1], ntgt = cdisp ? 0 : ver_entry_targets(c, si, to, NULL);
+        size_t cl = strlen(cnm);
+        for (int sj = 0; cdisp && sj < c->nscopes && ntgt < VER_MAX_ARMS; sj++) {
+          const Scope *a = &c->scopes[sj];
+          if (a->class_id == s->class_id && a->is_cmethod == s->is_cmethod && a->name && !strncmp(a->name, cnm, cl) &&
+              a->name[cl] == '#' && a->def_node >= 0 && nt_int(nt, a->def_node, "cond_arm", 0))
+            to[ntgt++] = sj;
+        }
         for (int ti = 0; ti < ntgt; ti++) {
           int tm = to[ti];
           if (tm < 0 || tm == si) continue;

@@ -145,3 +145,19 @@ hn = outer_n(["n"])
 pick_n = ARGV.size > 5 ? hn : IntBoxN.new
 fill_n(pick_n.items)
 p pick_n.items, hn.items
+
+# A repeated member keyword checks every value: one from a declared
+# parameter keeps the member typed.
+class IntBoxR
+  attr_reader :items
+  def initialize = @items = [1]
+end
+SR = Struct.new(:items, keyword_init: true)
+def mk_r(a) = SR.new(items: a, items: ["r"])
+# @rbs (Array[String]) -> untyped
+def outer_r(s) = mk_r(s)
+def fill_r(a) = a << 5
+kr = outer_r(["k"])
+pick_r = ARGV.size > 5 ? kr : IntBoxR.new
+fill_r(pick_r.items)
+p pick_r.items, kr.items

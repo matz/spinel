@@ -15438,7 +15438,13 @@ static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
           int key = nt_ref(nt, ke[q], "key");
           const char *kv = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
           if (!kv) return 0;
-          if (sp_streq(kv, mname)) a = nt_ref(nt, ke[q], "value");
+          /* (a repeated key: the binder takes the first value, Ruby the
+             last; every one has to be new) */
+          if (sp_streq(kv, mname)) {
+            int kvv = value_node_or_self(nt, nt_ref(nt, ke[q], "value"));
+            if (kvv < 0 || nt_kind(nt, kvv) != NK_ArrayNode || !is_fresh_array(c, kvv)) return 0;
+            a = kvv;
+          }
         }
         if (a < 0) continue;
       }
@@ -15460,11 +15466,22 @@ static int struct_member_args_fresh(Compiler *c, int cls, int iv) {
    through another class's write (`@items = s.items`). */
 static int struct_member_widens_no_params(Compiler *c, int cls, int iv, const char *ivn) {
   if (!struct_member_args_fresh(c, cls, iv)) return 0;
+  /* (each nested ask starts a walk of its own, so members whose writes
+     read each other, `@a = @b` and `@b = @a`, would ask without end: a
+     member already being asked about answers that it does not widen) */
+  enum { SMW_MAX = 32 };
+  static struct { int cls, iv; } busy[SMW_MAX];
+  static int nbusy;
+  for (int i = 0; i < nbusy; i++)
+    if (busy[i].cls == cls && busy[i].iv == iv) return 0;
+  if (nbusy >= SMW_MAX) return 0;
+  busy[nbusy].cls = cls; busy[nbusy].iv = iv; nbusy++;
   SrcWalk ws;
   src_walk_init(&ws, 0);
   ws.no_params = 1;
   int wf = ivar_writes_fresh(c, cls, ivn, 0, NULL, &ws, 0);
   src_walk_free(&ws);
+  nbusy--;
   return wf >= 0 && !reader_ivar_set_outside(c, cls, ivn);
 }
 /* A plain write `ivn = ...` that class cls itself makes (ivar_node_class),

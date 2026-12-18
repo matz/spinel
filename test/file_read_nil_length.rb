@@ -1,6 +1,7 @@
 # IO#read(nil) is read with no length: the rest of the stream, as CRuby
 # does, where the nil was converted to an Integer and raised TypeError.
-path = "/tmp/spinel_read_nil_#{Process.pid}"
+require "tmpdir"
+path = File.join(Dir.tmpdir, "spinel_read_nil_#{Process.pid}")
 File.write(path, "abcdef")
 f = File.open(path)
 p f.read(2)

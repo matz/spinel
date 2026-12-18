@@ -17387,11 +17387,13 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
     if (!builtin_arity_spec_row("Kernel", name, 1, with_block, argc, exp, n) || !exp[0]) return 0;
     *eval_recv = 0;
   }
+  else if (cplan_hash_new(c, id, 0)) {
+    if (!class_arity_spec_row(c, id, "Hash", name, with_block, &argc, kwh, exp, n) || !exp[0]) return 0;
+    *eval_recv = 0;
+  }
   else if (rty2_k == NK_ConstantReadNode) {
     const char *cn = key_name(c, recv);
     if (!cn) return 0;
-    /* the analyzer renames Hash.new-with-default; the spec row is "new" */
-    if (sp_streq(name, "__hash_new_default")) name = "new";
     /* a user class owns the class methods it defines, and a module that
        extends itself its instance methods too; the rest of its surface is
        Class's or Module's own (name, superclass, ancestors) with Object's
@@ -18555,11 +18557,7 @@ int emit_hash_new_capacity_wrap(Compiler *c, int id, Buf *b, int boxed) {
    dropped the default, and answered. */
 static int emit_hash_new_arg_guard_impl(Compiler *c, int id, Buf *b, int boxed) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!name || !(is_hash_constructor(name)) || recv < 0 ||
-      nt_kind(nt, recv) != NK_ConstantReadNode || !key_name(c, recv) ||
-      !sp_streq(key_name(c, recv), "Hash")) return 0;
+  if (!cplan_hash_new(c, id, 0)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int npos = argc;
   char msg[256]; msg[0] = 0;
@@ -18591,14 +18589,7 @@ static int emit_hash_new_arg_guard_impl(Compiler *c, int id, Buf *b, int boxed) 
   TyKind rty = rtyr.as_ty;
   const char *hn = ty_hash_cname(rty), *dv = default_value_from_compiler(c, rty);
   buf_puts(b, "({ ");
-  for (int i = 0; i < argc; i++) {
-    if (nt_kind(nt, argv[i]) == NK_KeywordHashNode) {
-      int en = 0; const int *el = nt_arr(nt, argv[i], "elements", &en);
-      for (int e = 0; e < en; e++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(nt, el[e], "value"), b); buf_puts(b, "); "); }
-      continue;
-    }
-    buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
-  }
+  emit_raise_operands(c, id, 0, 0, b);
   if (hcap >= 0) emit_hash_new_capacity_check(c, hcap, b);
   buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"");
   for (const char *q = msg; *q; q++) {
@@ -19638,26 +19629,51 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
    private method. Emits the raise as an expression and answers 1 when the
    call is refused; the receiver still evaluates for its effects, and the
    never-taken comma value keeps the expression's static type. */
+/* Open a visibility raise and retain its receiver and argument list
+   across operand evaluation. The caller stages them with the message. */
+static int emit_vis_operands(Compiler *c, int id, int vrecv, Buf *args, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* emit_raise_operands keeps each prelude with its operand. Only
+     plain positional arguments have a known slot per operand. */
+  int vac = 0; const int *vav = call_args(nt, id, &vac);
+  int staged = !nt_argv_has(nt, vav, vac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  int tv = ++g_tmp, t0 = g_tmp + 1;
+  g_tmp += vac;
+  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = ", tv);
+  if (vrecv >= 0) emit_boxed(c, vrecv, b);
+  else emit_call_self_boxed(c, id, b);
+  buf_puts(b, "; ");
+  if (vrecv < 0 || repr_box_holds_heap(c, vrecv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  emit_raise_operands(c, id, staged, t0, b);
+  if (staged) {
+    buf_printf(args, "%d, (sp_RbVal[]){", vac);
+    for (int k = 0; k < vac; k++) buf_printf(args, "%s_t%d", k ? ", " : "", t0 + k);
+    buf_puts(args, vac ? "}" : "sp_box_nil()}");
+  }
+  return tv;
+}
+
 /* The class-method side of emit_vis_refusal: emit the NoMethodError for the
    class-method refusal decided by call_plan (CVR_CMETHOD). */
-static int emit_cmethod_vis_refusal(Compiler *c, int id, int cid, int vis, const char *vnm, Buf *b) {
-  const char *vrn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
-  int is_mod = comp_class_is_module(c, &c->classes[cid]);
-  /* An empty constructor can get its layout only from the destination.
-     A statement expression ending in integer zero is not a null pointer. */
-  TyKind t = repr_as_ty(c, id);
-  const char *dead = default_value_from_compiler(c, t);
-  if (t == TY_UNKNOWN && is_new_name(vnm)) {
-    int core = const_recv_core_class(c, nt_ref(c->nt, id, "receiver"));
-    if (core == CORE_ARRAY || core == CORE_HASH) dead = "(void *)0";
-  }
-  /* Each operand's setup belongs with that operand, including a
-     keyword hash or &expression that runs before the visibility error. */
-  buf_puts(b, "({ ");
-  emit_raise_operands(c, id, 0, 0, b);
-  buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); %s; })",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn,
-             dead);
+static int emit_cmethod_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, Buf *b) {
+  int cid = vr->vcid, vis = vr->vis;
+  const char *vnm = vr->vnm;
+  const char *vrn = vr->cname ? vr->cname : class_ruby_name(c, cid);
+  if (!vrn) vrn = c->classes[cid].name;
+  int is_mod = vr->cname ? is_builtin_module_name(vr->cname) : comp_class_is_module(c, &c->classes[cid]);
+  Buf args = {0};
+  int tv = emit_vis_operands(c, id, vr->vrecv, &args, b);
+  buf_puts(b, args.len ? "sp_stage_recv_args_msg(" : "sp_stage_recv_msg(");
+  buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), _t%d",
+             vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, is_mod ? "module" : "class", vrn, tv);
+  if (args.len) buf_printf(b, ", %s", args.p);
+  free(args.p);
+  buf_puts(b, "); }))");
+  /* A destination can supply an empty constructor's only layout. */
+  int core = is_new_name(vnm) && repr_as_ty(c, id) == TY_UNKNOWN
+             ? const_recv_core_class(c, vr->vrecv) : -1;
+  if (core == CORE_ARRAY || core == CORE_HASH) buf_puts(b, ", (void *)0)");
+  else emit_raise_placeholder(c, id, b);
   return 1;
 }
 
@@ -19692,26 +19708,9 @@ static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr
   int boxed = vr->boxed, named = vr->named, any_class = vr->any_class;
   const char *vnm = vr->vnm, *cname = vr->cname;
   const char *kind = vis == SP_VIS_PRIVATE ? "private" : "protected";
-  const NodeTable *nt = c->nt;
-  /* The receiver, then the arguments in source order and the `&expr`
-     (emit_raise_operands), run ahead of the raise (each one's prelude in
-     front of it) as statements of its message argument, which stages the
-     receiver and the positional arguments on the exception (#receiver,
-     #args), as the missing method's raise does (emit_missing_raise). */
-  int vac = 0; const int *vav = call_args(nt, id, &vac);
-  int staged = !nt_argv_has(nt, vav, vac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
-  int tv = ++g_tmp, t0 = g_tmp + 1;
-  g_tmp += vac;
-  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = ", tv); emit_boxed(c, vrecv, b);
-  buf_puts(b, "; ");
-  if (repr_box_holds_heap(c, vrecv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
-  emit_raise_operands(c, id, staged, t0, b);
-  Buf args; memset(&args, 0, sizeof args);
-  if (staged) {
-    buf_printf(&args, "%d, (sp_RbVal[]){", vac);
-    for (int k = 0; k < vac; k++) buf_printf(&args, "%s_t%d", k ? ", " : "", t0 + k);
-    buf_puts(&args, vac ? "}" : "sp_box_nil()}");
-  }
+  Buf args = {0};
+  int tv = emit_vis_operands(c, id, vrecv, &args, b);
+  int staged = args.len != 0;
   const LocalVar *live_g = (!guard && c->scopes[mi].class_id < 0 && vis == SP_VIS_PRIVATE)
                              ? cplan_top_def_live_cell_var(c, id, vnm) : NULL;
   if (boxed) {
@@ -19810,7 +19809,7 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   if (vr.kind == CVR_NONE) return 0;
   if (vr.kind == CVR_ROOT) { emit_root_vis_refusal(c, id, &vr, guard, b); return 1; }
   if (vis_override >= 0) vr.vis = vis_override;
-  if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, vr.vcid, vr.vis, vr.vnm, b);
+  if (vr.kind == CVR_CMETHOD) return emit_cmethod_vis_refusal(c, id, &vr, b);
   int vrecv = vr.vrecv, vcid = vr.vcid, at_main = vr.at_main, vis = vr.vis;
   const char *vnm = vr.vnm;
   const char *vrn = at_main ? "main" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
@@ -20939,6 +20938,14 @@ static int emit_missing_call(Compiler *c, int id, Buf *b) {
   emit_missing_raise(c, id, kind, NULL, self, -1, anon, NULL, id, b);
   return 1;
 }
+/* A constructor rejected at lookup still evaluates its operands. Its
+   unreachable result must have the type of the destination slot. */
+int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b) {
+  int face = view_push_typed_face(c, id, slot, 0);
+  int raised = emit_missing_call(c, id, b) || emit_vis_refusal(c, id, b);
+  view_pop(c, face);
+  return raised;
+}
 /* A call that runs into one finding no method in its operands, in CRuby's
    order (missing_call_raised: `1 / n + zz`, `-zz`, `{a: 1}[zz]`): it
    never reaches its own method, so it is that call's raise, after the
@@ -21002,6 +21009,18 @@ int call_misses_enum_each(Compiler *c, int id) {
   if (ms->class_id != ci && class_def_is_class(nt, c->classes[ms->class_id].def_node)) return 0;
   return cplan_enum_missing_each(c, id, ci);
 }
+/* A call on self in the copy of a method for `class X < Struct` itself:
+   CRuby has no allocator for X (TypeError), so the copy never runs. The
+   copies for X.new(:a, ...)'s classes route the call. */
+static int unrouted_in_struct_base_copy(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return 0;
+  int ci = g_cg.self.emitting_class_id;
+  if (ci < 0 || ci >= c->nclasses || c->classes[ci].is_struct) return 0;
+  int bid = class_builtin_superclass(c, ci);
+  return bid == -145 || bid == -146;
+}
+
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
    visibility and count the call has): the NoMethodError or NameError the
@@ -21035,7 +21054,7 @@ static int emit_unrouted_gap(Compiler *c, int id, Buf *b) {
   int gap = cu == CU_GAP;
   if (gap) {
     if (g_plan_check) cplan_served("unrouted");
-    warn_unrouted_call(c, id, own);
+    if (!unrouted_in_struct_base_copy(c, id)) warn_unrouted_call(c, id, own);
     /* the call an arm emits to see whether a builtin answers it: the
        builtin declined it (ArmCtx.gap_watch) */
     if (id == g_arm.gap_watch && g_arm.gap_hit) *g_arm.gap_hit = 1;

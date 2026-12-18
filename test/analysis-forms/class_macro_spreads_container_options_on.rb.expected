@@ -1,0 +1,3 @@
+:unixtime
+[:format, :format=, :time_type, :time_type=]
+{time_type: [:enum, {default: :string, list: [:string, :unixtime]}], format: [:hash, {default: {}, keys: {k: 1}}], "@type": [:string, {list: [:x]}], hidden: [:string, {skip_accessor: true, list: [:y]}]}

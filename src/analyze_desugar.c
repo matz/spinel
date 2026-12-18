@@ -18787,11 +18787,10 @@ static int fwd_bam_lambda_count(Compiler *c, int ex) {
    its blockless form. */
 static int fwd_cmethod_runs(Compiler *c, int id, int recv, TyKind *pty) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
+  const char *cls = cplan_const_builtin(c, id, recv);
   int ny = 0;
   const char *ycls = NULL;
-  if (builtin_cmethod_block_use(key_name(c, recv), cplan_call_name(nt, id), &ny, &ycls) != BU_RUNS || ny < 1 || ny > 4) return 0;
-  if (!cplan_builtin_call(c, id) && cplan_const_user(c, id, recv, 1).mi >= 0) return 0;
+  if (!cls || builtin_cmethod_block_use(cls, cplan_call_name(nt, id), &ny, &ycls) != BU_RUNS || ny < 1 || ny > 4) return 0;
   switch (ycls ? builtin_core_class_slot(ycls) : -1) {
     case CORE_INTEGER: pty[0] = TY_INT; break;
     case CORE_FLOAT: pty[0] = TY_FLOAT; break;
@@ -18813,9 +18812,9 @@ static int fwd_cmethod_runs(Compiler *c, int id, int recv, TyKind *pty) {
 static int fwd_order_ignored_block_arg(Compiler *c, int id, int blk, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (ex < 0 || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || nt_int(nt, blk, "fwd_ign_ordered", 0)) return 0;
-  if (builtin_cmethod_block_use(key_name(c, recv), cplan_call_name(nt, id), NULL, NULL) != BU_IGNORES) return 0;
-  if (!cplan_builtin_call(c, id) && cplan_const_user(c, id, recv, 1).mi >= 0) return 0;
+  if (ex < 0 || nt_int(nt, blk, "fwd_ign_ordered", 0)) return 0;
+  const char *cls = cplan_const_builtin(c, id, recv);
+  if (!cls || builtin_cmethod_block_use(cls, cplan_call_name(nt, id), NULL, NULL) != BU_IGNORES) return 0;
   int ac = 0, acts = 0;
   const int *av = call_args(nt, id, &ac);
   for (int k = 0; k < ac; k++) acts |= fwd_call_arg_acts(c, av, ac, k);
@@ -22389,6 +22388,12 @@ int desugar_enumerable_via_to_a(Compiler *c) {
     if (rnm && sp_streq(rnm, "to_a")) continue;
     TyKind rt = comp_ntype(c, recv);
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
+    /* a run grouping with a block over a Range reads the Range as the
+       consumer asks (range_enum_redispatch), which an endless one needs: no
+       Array lists it */
+    if (rt == TY_RANGE && is_run_grouping(nm) && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "arguments") < 0 &&
+        range_enum_redispatch(c, id))
+      continue;
     /* Hash#compact is the Hash's own: it drops the nil values */
     if (ty_is_hash(rt) && sp_streq(nm, "compact")) continue;
     /* A blockless `.each` receiver is an Enumerator, whatever the chain rules
@@ -36220,8 +36225,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       if (rlv && rlv->is_param) elem = TY_POLY;
     }
     /* Array.new(n) { } yields the index */
-    if (m == 0 && sp_streq(nm, "new") && argc == 1 && nt_kind(nt, recv) == NK_ConstantReadNode &&
-        nt_name_is(nt, recv, SYM_ARRAY)) {
+    if (m == 0 && sp_streq(nm, "new") && argc == 1 && is_array_class_name(cplan_const_builtin(c, id, recv))) {
       m = 1;
       elem = TY_INT;
     }
@@ -45868,6 +45872,35 @@ static void mm_retarget_class_call(Compiler *c, NodeTable *nt, int id, int args,
   comp_stamp_nodes_from(c, mark, id);
 }
 
+/* A receiver with a hook still answers its builtin and user methods. */
+static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm)) return 0;
+  /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
+     module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
+     the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
+     method called on a receiver is missing to its caller, and CRuby's dispatch hands it to method_missing;
+     a send or __send__ the lowering retargeted (send_blind) reaches the private one too (`K.send(:format, ..)`),
+     unless an undef on the class side takes the name away (class_side_undef) */
+  { const char *own = NULL;
+    int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
+    int bclosed = vis == 1 && r >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+    if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) return 0; }
+  /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
+     not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
+     name is missing, and the rewrite is not undone, so the call waits for a later round) */
+  MethodLookup ml; memset(&ml, 0, sizeof ml);
+  /* (an undef in force where the call runs takes the name away, whatever copy the tables keep for the calls
+     before it: cplan_cmethod_undef_at; a statically closed explicit-receiver class method also dispatches to
+     class-side method_missing in CRuby) */
+  int mi = call_target(c, id, k, nm, CT_CMETHOD, &ml);
+  int closed = r >= 0 && mi >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
+  if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
+      (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
+       cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
+  return 1;
+}
+
 /* `K.m(a)` on a class or module K of the program whose class-method chain
    has no m but a method_missing of its own: `K.method_missing(:m, a)`, as
    CRuby's dispatch has it (its super, in the hook, raises the NoMethodError
@@ -45911,31 +45944,14 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     }
     if (is_method_missing_method(nm)) continue;
     int k = r >= 0 ? const_node_class_index(c, r) : cplan_self_class(c, id);
-    if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) continue;
+    if (k < 0 || k >= c->nclasses) continue;
+    /* Even a builtin class can supply its own hook when its inherited
+       Class#new is inaccessible. An admitted constructor keeps its plan. */
+    int access = cplan_inherited_new_access(c, id, r, k, 1);
+    if (access == SP_VIS_PUBLIC) continue;
+    if (access < 0 && (c->classes[k].is_native_class || c->classes[k].core_slot >= 0)) continue;
     if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) < 0) continue;
-    if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm)) continue;
-    /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
-       module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
-       the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
-       method called on a receiver is missing to its caller, and CRuby's dispatch hands it to method_missing;
-       a send or __send__ the lowering retargeted (send_blind) reaches the private one too (`K.send(:format, ..)`),
-       unless an undef on the class side takes the name away (class_side_undef) */
-    { const char *own = NULL;
-      int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-      int bclosed = vis == 1 && r >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
-      if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) continue; }
-    /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
-       not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
-       name is missing, and the rewrite is not undone, so the call waits for a later round) */
-    MethodLookup ml; memset(&ml, 0, sizeof ml);
-    /* (an undef in force where the call runs takes the name away, whatever copy the tables keep for the calls
-       before it: cplan_cmethod_undef_at; a statically closed explicit-receiver class method also dispatches to
-       class-side method_missing in CRuby) */
-    int mi = call_target(c, id, k, nm, CT_CMETHOD, &ml);
-    int closed = r >= 0 && mi >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
-    if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
-        (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
-         cmethod_chain_has_record_cmethod(c, k, nm))) continue;
+    if (access < 0 && !mm_class_call_missing(c, id, r, k, nm)) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }

@@ -12645,14 +12645,34 @@ static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, c
   return n;
 }
 
+/* Do two values of a name's local spell the same name shape: one kind, and for an interpolation the same parts,
+   its literal ones with the same text? (A split that writes the statement into each of its arms leaves the
+   local with copies of one write.) */
+static int dsend_name_same_shape(const NodeTable *nt, int a, int b) {
+  NodeKind k = nt_kind(nt, a);
+  if (a < 0 || b < 0 || k != nt_kind(nt, b)) return 0;
+  if (k == NK_StringNode) return sp_streq(nt_str(nt, a, "content"), nt_str(nt, b, "content"));
+  if (k == NK_SymbolNode) return sp_streq(nt_str(nt, a, "value"), nt_str(nt, b, "value"));
+  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 0;
+  int na = 0, nb = 0;
+  const int *pa = nt_arr(nt, a, "parts", &na), *pb = nt_arr(nt, b, "parts", &nb);
+  if (na != nb) return 0;
+  for (int i = 0; i < na; i++) {
+    NodeKind pk = nt_kind(nt, pa[i]);
+    if (pk != nt_kind(nt, pb[i])) return 0;
+    if (pk == NK_StringNode && !sp_streq(nt_str(nt, pa[i], "content"), nt_str(nt, pb[i], "content"))) return 0;
+  }
+  return 1;
+}
 /* The expression a send's name is: the name itself, or for a local
    written once in its scope (`msg = "plugin_#{name}_init"; send msg`), the
-   value it was written. */
+   value it was written; written more than once with values of one shape
+   (dsend_name_same_shape), the first. */
 static int dsend_name_source(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return arg;
   const char *vn = nt_str(nt, arg, "name");
-  int scope = arg < nt->count ? c->nscope[arg] : -1, src = -1, nw = 0;
+  int scope = arg < nt->count ? c->nscope[arg] : -1, src = -1, nw = 0, same = 1;
   if (!vn) return arg;
   /* the scope's writes of the name, from the (scope, name) index: the
      whole table was scanned for them per send asked about */
@@ -12661,9 +12681,12 @@ static int dsend_name_source(Compiler *c, int arg) {
     const char *wn = nt_str(nt, id, "name");
     if (!wn || !sp_streq(wn, vn)) continue;
     nw++;
-    if (nt_kind(nt, id) == NK_LocalVariableWriteNode) src = nt_ref(nt, id, "value");
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) { same = 0; continue; }
+    int v = nt_ref(nt, id, "value");
+    if (src < 0) src = v;
+    else if (!dsend_name_same_shape(nt, src, v)) same = 0;
   }
-  return nw == 1 && src >= 0 ? src : arg;
+  return src >= 0 && (nw == 1 || same) ? src : arg;
 }
 
 /* The local whose writes a send's name is narrowed by: the name's own, or

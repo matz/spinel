@@ -14724,9 +14724,12 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
        method's), the other funnel's function for its own: a Symbol slot
        leaving a method that also returns an Integer is boxed first, under
        the slot's own name so the exits below read it unchanged */
-    int hconv = has_retval && self->oret_ty == TY_STRING && self->retv_ty == TY_STRING &&
+    /* a funnel with no value of its own (typed nil, or untyped like the
+       top level's) renders as void: there is no slot to convert it into */
+    int ohas = has_retval && self->oret_ty != TY_NIL && self->oret_ty != TY_UNKNOWN;
+    int hconv = ohas && self->oret_ty == TY_STRING && self->retv_ty == TY_STRING &&
                 self->oret_h != self->retv_h;
-    int conv = hconv || (has_retval && self->oret_ty != self->retv_ty &&
+    int conv = hconv || (ohas && self->oret_ty != self->retv_ty &&
                (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY));
     if (conv) {
       char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
@@ -14742,7 +14745,7 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
       emit_repr_ctype(c, repr_rendered(c, self->oret_ty, self->oret_h), b);
       buf_printf(b, " _retv%d = _rvo%d; ", eid, eid);
     }
-    emit_ensure_return_1(c, eid, has_retval, conv ? self->oret_ty : self->retv_ty,
+    emit_ensure_return_1(c, eid, ohas, conv ? self->oret_ty : self->retv_ty,
                          conv ? self->oret_h : self->retv_h, b, indent);
     if (conv) buf_puts(b, "}");
     buf_puts(b, "}\n");

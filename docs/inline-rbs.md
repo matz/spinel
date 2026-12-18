@@ -46,7 +46,11 @@ An applied annotation uses the existing RBS seed trust model:
    causes a compile error at the store. See
    [Contradictions](rbs-extract.md#contradictions).
 2. **A seeded parameter converts its argument** on a dynamic call.
-   An incompatible argument raises `TypeError`.
+   Conversion depends on the parameter type. For example, an `Integer`
+   parameter converts a boxed String with `String#to_i`. A seeded object
+   or pointer parameter can raise `TypeError` on a failed type check.
+   The same conversions apply to a boxed subject passed by `when` or a
+   pin to the program's `===` or to the `==` called by `Kernel#===`.
 3. **With `-DSP_RBS_CHECK`**, boxed values that narrow into pinned slots
    undergo tag checks. A mismatch aborts the program. See
    [Checking seeds](rbs-extract.md#checking-seeds).

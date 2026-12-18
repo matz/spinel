@@ -1470,6 +1470,10 @@ static int infer_case_pattern_locals(Compiler *c) {
           TyKind et = (elem_t != TY_UNKNOWN) ? elem_t : TY_POLY;
           TyKind mg = ty_unify(lv->type, et);
           if (mg != lv->type) lv_set_type(lv, mg);
+          /* A sparse numeric array can contain a gap at any index. A
+             successful user matcher can bind that nil to the target. */
+          if (ty_is_num_array(arr_t) && ty_is_int_or_float(mg) && !lv->rbs_seeded)
+            lv->nullable_int = 1;
         }
       }
       /* Bind simple LV target to scrutinee type */
@@ -1577,9 +1581,16 @@ static int map_bang_with_index_array(const NodeTable *nt, int id) {
    typed Array or a PolyArray it holds itself: a local that aliases a row
    (`r = m[0]`) would widen apart from the row it shares. */
 static int local_has_target_write(Compiler *c, Scope *sc, const char *name);
+static int local_writes_all_fresh_d(Compiler *c, Scope *ls, const char *name, int depth);
 static int local_writes_all_fresh(Compiler *c, Scope *ls, const char *name) {
+  return local_writes_all_fresh_d(c, ls, name, 0);
+}
+/* (...or a read of another such local of the scope, `x = f`: the two name one Array, which the alias flows widen
+   together) */
+static int local_writes_all_fresh_d(Compiler *c, Scope *ls, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   int seen = 0;
+  if (depth > 4) return 0;
   /* (a target `a, z = m[0], 1`, a `for` variable or a pattern capture, and
      `a ||= v` / `a &&= v`, bind a value this does not see) */
   if (local_has_target_write(c, ls, name)) return 0;
@@ -1590,7 +1601,13 @@ static int local_writes_all_fresh(Compiler *c, Scope *ls, const char *name) {
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, name) || comp_scope_of(c, w) != ls) continue;
-    if (!is_fresh_array(c, nt_ref(nt, w, "value"))) return 0;
+    int v = nt_ref(nt, w, "value");
+    if (!is_fresh_array(c, v)) {
+      const char *vn = nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+      LocalVar *vl = vn && comp_scope_of(c, v) == ls && !sp_streq(vn, name) ? scope_local(ls, vn) : NULL;
+      if (!vl || vl->is_param || vl->is_block_param || vl->rbs_seeded || !local_writes_all_fresh_d(c, ls, vn, depth + 1))
+        return 0;
+    }
     seen = 1;
   }
   return seen;
@@ -1637,6 +1654,14 @@ int widen_arrays_from_map_bang(Compiler *c) {
        later answers, which no type here tells (sp_enum_bang_new) */
     int blockless = blk < 0 && wi_arr < 0 && nt_ref(nt, id, "arguments") < 0;
     if (blk < 0 && !blockless) continue;
+    /* (...but the blockless map! under a with_index block, `a.map!.with_index { }`, writes what that block
+       answers, which the with_index call above weighs) */
+    if (blockless) {
+      const int *par = comp_parent_map(c);
+      int up = par ? par[id] : -1;
+      if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id &&
+          map_bang_with_index_array(nt, up) >= 0) continue;
+    }
     int body = blockless ? -1 : nt_ref(nt, blk, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn <= 0 && !blockless) continue;
@@ -17056,6 +17081,13 @@ static int widen_boxed_hash_sources(Compiler *c, int v, int depth) {
   return ch;
 }
 
+/* A seeded Array[untyped] takes the caller's actual array, including
+   for an implicit matcher call. Widen it at the source before lowering. */
+static int widen_seeded_array_arg(Compiler *c, const LocalVar *p, int arg) {
+  if (!p->rbs_seeded || arg < 0 || (p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type) != TY_POLY_ARRAY) return 0;
+  return ty_is_prim_array(infer_type(c, arg)) && widen_arg_array(c, arg);
+}
+
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -17151,12 +17183,7 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       TyKind at0 = infer_type(c, anode);
       if (ty_is_hash(at0) && at0 != TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, anode);
     }
-    /* and a typed Array where it says the general one (`Array[untyped]` and
-       `[1, 2]`): a push through the parameter is the caller's push, which
-       the copy at the call took in its place */
-    if (p->rbs_seeded && anode >= 0 && (p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type) == TY_POLY_ARRAY &&
-        ty_is_prim_array(infer_type(c, anode)))
-      changed |= widen_arg_array(c, anode);
+    changed |= widen_seeded_array_arg(c, p, anode);
     if (p->rbs_seeded && anode >= 0) changed |= param_seed_takes_bigint(p, infer_type(c, anode));
     if (p->rbs_seeded && (anode < 0 || param_seed_holds_arg(c, p, anode, infer_type(c, anode)))) {
       /* the declaration types the parameter; an empty-`{}`-only local passed
@@ -20144,11 +20171,11 @@ int rejoin_changed_pattern_locals(Compiler *c, const NodeTypes *before) {
   }
   return changed;
 }
-/* A `when Klass` or `in Klass` arm whose class has a class method `===` of
+/* A `when obj` arm or a `when Klass` or `in Klass` arm with a method `===` of
    the program's own (class_own_cmethod_eqq) calls it with the case subject,
    as emit_class_cmethod_eqq does, so the subject is that call's argument:
    it is bound as a written call's argument is (infer_param_types_ex, the
-   BOXED parameter). The parameter is boxed, so only the element writes
+   BOXED parameter). For a boxed parameter only the element writes
    through it reach the subject here: an array of the caller's that a store
    through the parameter cannot fit is widened where it is built
    (widen_arg_array), or followed back through a boxed subject
@@ -20173,12 +20200,17 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
       else continue;
       for (int j = 0; j < nc; j++) {
         NodeKind ck = nt_kind(nt, conds[j]);
-        if (!nt_is_const_ref_kind(ck)) continue;
-        int ci = const_node_class_index(c, conds[j]);
-        int mi = ci >= 0 ? class_own_cmethod_eqq(c, -1, -1, ci) : -1;
-        if (mi < 0) continue;
-        LocalVar *p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
-        if (!p || p->type != TY_POLY) continue;
+        LocalVar *p = NULL;
+        if (nt_kind(nt, arms[w]) == NK_WhenNode)
+          p = when_eqq_param(c, arms[w], conds[j]);
+        if (!p && nt_is_const_ref_kind(ck)) {
+          int ci = const_node_class_index(c, conds[j]);
+          int mi = ci >= 0 ? class_own_cmethod_eqq(c, arms[w], conds[j], ci) : -1;
+          if (mi >= 0) p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+        }
+        if (!p) continue;
+        ch |= widen_seeded_array_arg(c, p, pred);
+        if (p->type != TY_POLY) continue;
         if (at != TY_POLY) {
           if (p->boxed_push_elem != TY_UNKNOWN && p->boxed_push_elem != ty_array_elem(at)) ch |= widen_arg_array(c, pred);
         }
@@ -28996,6 +29028,20 @@ static int seed_proc_params(Compiler *c, int create, int check_forwarded) {
   return changed;
 }
 
+/* The parameter of the === an object `when` condition cond (of the when node wn) calls with the one value, in the
+   shape the case emitter calls (eqq_takes_one, emit_when_user_eq), or NULL: the planned version's, or for a
+   yielding one its proc-form clone's, which the emitter calls with no block (none made yet: NULL) */
+LocalVar *when_eqq_param(Compiler *c, int wn, int cond) {
+  TyKind wt = infer_type(c, cond);
+  if (!ty_is_object(wt)) return NULL;
+  /* (=== only: the #== Kernel#=== reaches keeps the type its operator calls give it, and the arm passes the
+     subject in that form or steps aside) */
+  int mi = cplan_implied_target(c, wn, cond, ty_object_class(wt), "===", 0, NULL);
+  if (mi < 0 || !eqq_takes_one(c, mi)) return NULL;
+  if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+  return mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
+}
+
 int infer_block_params(Compiler *c) {
   nn_inference_round(c);
   const NodeTable *nt = c->nt;
@@ -29390,16 +29436,10 @@ int infer_block_params(Compiler *c) {
           changed = 1;
         /* an object whose class defines === takes the subject as that
            method's argument, as a call would */
-        if (ty_is_object(wt)) {
-          TyKind st = infer_type(c, pred);
-          int mi = cplan_implied_target(c, whens[k], wconds[j], ty_object_class(wt), "===", 0, NULL);
-          Scope *ms = mi >= 0 ? &c->scopes[mi] : NULL;
-          /* the one shape the case emitter calls (emit_when_user_eq) */
-          LocalVar *plv = ms && ms->nparams == 1 && ms->rest_idx < 0 && ms->kwrest_idx < 0 && !ms->blk_param
-                        ? scope_local(ms, ms->pnames[0]) : NULL;
-          if (plv && !plv->rbs_seeded && !ty_is_unknown_or_void(st) && lv_widen(plv, st))
-            changed = 1;
-        }
+        LocalVar *plv = when_eqq_param(c, whens[k], wconds[j]);
+        TyKind st = plv ? infer_type(c, pred) : TY_UNKNOWN;
+        if (plv && !plv->rbs_seeded && !ty_is_unknown_or_void(st) && lv_widen(plv, st))
+          changed = 1;
       }
     }
   }

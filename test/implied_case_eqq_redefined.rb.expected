@@ -17,3 +17,46 @@
 :k
 :miss
 :k
+:int
+:ary
+:obj
+:box
+:cls
+:int
+:box
+:cls
+:hit
+:box
+:ks
+:ki
+:hit
+:box
+:ks
+:ki
+[true, true]
+[false, false]
+[false, false]
+[true, true]
+[false, false]
+[false, false]
+[true, true, false]
+[false, false, true]
+[true, true, false]
+[false, false, true]
+:lit
+:buf
+:sub
+:in
+[true, true, true, true]
+[false, false, false, false]
+:hit
+:hit
+:miss
+:miss
+:a
+:a
+:a
+:b
+:b
+:a
+:a

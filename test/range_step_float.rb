@@ -33,3 +33,27 @@ begin; (1.0..2.0).step(0).to_a; rescue => e; puts "#{e.class}: #{e.message}"; en
 begin; (1.0..2.0).step(0.0).to_a; rescue => e; puts "#{e.class}: #{e.message}"; end
 begin; (1..10).step(0).to_a; rescue => e; puts "#{e.class}: #{e.message}"; end
 begin; (1..10).step(s(0)) { |i| }; rescue => e; puts "#{e.class}: #{e.message}"; end
+
+# --- block form over a literal whose begin is an Integer in one call and a
+# Float in another: walked in Floats from the begin each call passes (the
+# Integer Range built first refused a Float begin with NotImplementedError) ---
+def fstep(a)
+  r = []
+  (a..2.5).step(0.5) { |x| r << x }
+  (a..3).step(0.5) { |x| r << x }
+  (a...3.0).step(1) { |x| r << x }
+  (a..-2.5).step(-1.5) { |x| r << x }
+  r
+end
+puts fstep(0.5).inspect
+puts fstep(1).inspect
+begin; fstep(nil); rescue => e; puts "#{e.class}: #{e.message}"; end
+
+# The end's prelude must run after the begin is read
+def fstep_order(a)
+  r = []
+  ((r << :begin; a)..[(r << :end; 2.5)].first).step(1) { |x| r << x }
+  r
+end
+puts fstep_order(0.5).inspect
+puts fstep_order(1).inspect

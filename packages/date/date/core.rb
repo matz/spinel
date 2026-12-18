@@ -12,6 +12,10 @@ class Date
   class << self
     # Same as Date.new.
     def civil(year = -4712, month = 1, day = 1, start = ITALY)
+      civil_date(year, month, day, start, true)
+    end
+
+    private def civil_date(year, month, day, start, keep_fraction)
       if Integer === year && Integer === month && Integer === day &&
          month >= 1 && month <= 12 && day >= 1 && day <= 28
         # Days 1..28 exist in every month of both the Julian and Gregorian
@@ -34,7 +38,7 @@ class Date
           # civil_fallback, which raises "invalid date".
         end
       end
-      civil_fallback(year, month, day, start)
+      civil_fallback(year, month, day, start, keep_fraction)
     end
 
     # call-seq:
@@ -58,7 +62,9 @@ class Date
     # See argument {start}[rdoc-ref:language/calendars.rdoc@Argument+start].
     #
     # Related: Date.jd.
-    alias_method :new, :civil
+    def new(year = -4712, month = 1, day = 1, start = ITALY)
+      civil_date(year, month, day, start, false)
+    end
 
     # call-seq:
     #   Date.valid_civil?(year, month, mday, start = Date::ITALY) -> true or false
@@ -104,10 +110,10 @@ class Date
     #
     # Related: Date.new.
     def jd(jd = 0, start = ITALY)
-      jd = convert_numeric_to_int(jd, "jd")
+      jd, fraction = split_fractional_day(jd, "jd")
       obj = allocate
       obj.__send__(:initialize, jd, start)
-      obj
+      fraction ? obj.__send__(:_plus_fraction, fraction) : obj
     end
 
     # call-seq:
@@ -194,11 +200,12 @@ class Date
           return new_from_jd(jd, start)
         end
       end
-      yday = convert_numeric_to_int(yday, "yday")
+      yday, fraction = split_fractional_day(yday, "yday")
       year = convert_numeric_to_int(year, "year")
       jd = internal_valid_ordinal?(year, yday, start)
       raise Date::Error, "invalid date" unless jd
-      new_from_jd(jd, start)
+      date = new_from_jd(jd, start)
+      fraction ? date.__send__(:_plus_fraction, fraction) : date
     end
 
     # call-seq:
@@ -269,12 +276,13 @@ class Date
         jd = commercial_to_jd(cwyear, cweek, cwday, start)
         return new_from_jd(jd, start) if jd < commercial_to_jd(cwyear + 1, 1, 1, start)
       end
-      cwday  = convert_numeric_to_int(cwday, "cwday")
+      cwday, fraction = split_fractional_day(cwday, "cwday")
       cweek  = convert_numeric_to_int(cweek, "cweek")
       cwyear = convert_numeric_to_int(cwyear, "year")
       jd = internal_valid_commercial?(cwyear, cweek, cwday, start)
       raise Date::Error, "invalid date" unless jd
-      new_from_jd(jd, start)
+      date = new_from_jd(jd, start)
+      fraction ? date.__send__(:_plus_fraction, fraction) : date
     end
 
     # call-seq:
@@ -332,13 +340,32 @@ class Date
       Integer(obj)
     end
 
-    def civil_fallback(year, month, day, start)
-      day   = convert_numeric_to_int(day, "day")
+    def split_fractional_day(day, field)
+      return [day, nil] if Integer === day
+      raise TypeError, "invalid #{field} (not numeric)" unless Numeric === day
+      rational = day.to_r
+      whole = rational.floor
+      fraction = rational - whole
+      [whole, fraction.zero? ? nil : fraction]
+    end
+
+    def warn_fractional_day
+      warn("Date with fractional day is deprecated, use DateTime if you need a fractional day",
+           category: :deprecated, uplevel: 2)
+    end
+
+    def civil_fallback(year, month, day, start, keep_fraction)
+      day, fraction = split_fractional_day(day, "day")
       month = convert_numeric_to_int(month, "month")
       year  = convert_numeric_to_int(year, "year")
       jd = internal_valid_civil?(year, month, day, start)
       raise Date::Error, "invalid date" unless jd
-      new_from_jd(jd, start)
+      date = new_from_jd(jd, start)
+      if fraction
+        return date.__send__(:_plus_fraction, fraction) if keep_fraction
+        warn_fractional_day
+      end
+      date
     end
 
     # ---------------------------------------------------------------------------
@@ -1084,6 +1111,7 @@ class Date
   end
 
   private def _plus_fraction(r)
+    Date.__send__(:warn_fractional_day) if r.denominator != 1
     total = r + day_fraction
     days = total.floor
     frac = total - days

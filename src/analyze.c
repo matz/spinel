@@ -9769,6 +9769,27 @@ static int desugar_builtin_method_obj(Compiler *c) {
       sub_bcls = c->classes[k].name;
     }
     else rt = rt_of[q];
+    /* A capture of the name in the body of the name's own wrapper, of a
+       receiver of its kind (a `method` wrapper's body asks for a name only the
+       run time knows, and the capture arms that makes for each name include
+       `method` again): that wrapper, not a copy of it, whose body would make
+       another set of wrappers, round after round. A boxed receiver is the kind
+       a wrapper that takes any receiver holds as its rest (poly_self). */
+    {
+      int es = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
+      const Scope *ess = es > 0 && es < c->nscopes ? &c->scopes[es] : NULL;
+      const char *esym = ess && ess->def_node >= 0 && ess->name ? nt_str(nt, ess->def_node, "bam_sym") : NULL;
+      const LocalVar *er = esym ? scope_local((Scope *)ess, "__bam_r") : NULL;
+      int an0 = 0; const int *av0 = esym ? nt_call_args(nt, id, &an0) : NULL;
+      if (!imcap && esym && sp_streq(esym, sym) && er && (er->type == rt || (rt == TY_POLY && er->type == TY_POLY_ARRAY)) &&
+          an0 == 1 && av0) {
+        if (nt_kind(nt, av0[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av0[0], "SymbolNode");
+        nt_node_set_str(nt, av0[0], "bam_sym", sym);
+        nt_node_set_str(nt, av0[0], "value", ess->name);
+        changed = 1;
+        continue;
+      }
+    }
     /* A user-object receiver whose sym is an attr/struct accessor with NO real
        def has no callable target (accessors inline at the call site), so
        method(:attr) / method(:attr=) would fail. Synthesize the same __bam_

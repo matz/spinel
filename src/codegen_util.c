@@ -7739,19 +7739,28 @@ int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
   return first;
 }
 
+/* A fixed key list stays on the stack. Each key is held from the
+   moment it is evaluated, including across all subsequent lookups. */
+int emit_rooted_key_list(Compiler *c, const int *argv, int argc, Buf *b) {
+  int keys = ++g_tmp;
+  int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
+  emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, ta, b);
+  buf_printf(b, "sp_RbVal _t%d[] = {", keys);
+  for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", ta[i]);
+  if (!argc) buf_puts(b, "sp_box_nil()");
+  buf_puts(b, "}; ");
+  free(ta);
+  return keys;
+}
+
 /* Boxed key-list builtins also hold the receiver before their keys. */
 void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
                           const int *argv, int argc, Buf *b) {
   int tr = ++g_tmp;
   buf_puts(b, "({ ");
   emit_root_rbval(b, tr, recv, " ");
-  int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
-  emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, ta, b);
-  buf_printf(b, "%s(_t%d, %d, (sp_RbVal[]){", fn, tr, argc);
-  for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", ta[i]);
-  if (!argc) buf_puts(b, "sp_box_nil()");
-  buf_puts(b, "}); })");
-  free(ta);
+  int keys = emit_rooted_key_list(c, argv, argc, b);
+  buf_printf(b, "%s(_t%d, %d, _t%d); })", fn, tr, argc, keys);
 }
 
 void emit_main_exit(Buf *b) {

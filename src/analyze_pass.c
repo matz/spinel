@@ -29701,6 +29701,10 @@ int infer_block_params(Compiler *c) {
        int (fill's block form takes the index and returns the value to store). */
     else if ((sp_streq(name, "each_index") || sp_streq(name, "fill")) && ty_is_array(rt))
       pt = TY_INT;
+    /* A Hash yields each missing key unchanged, including keys the
+       table cannot hold. A use such as k << 1 cannot infer an Array. */
+    else if (sp_streq(name, "fetch_values") && ty_is_hash(rt))
+      pt = TY_POLY;
     /* fetch_values yields the missing key as supplied. Conversion to
        an integer is only for the lookup. */
     else if (sp_streq(name, "fetch_values") && ty_is_array(rt)) {
@@ -29832,7 +29836,10 @@ int infer_block_params(Compiler *c) {
        site in the same iteration, before infer_block_params runs), widening
        it to the element scalar type collapses the outer array type to TY_POLY.
        Codegen emits a scoped shadow for the block param instead. */
-    if (ty_is_array(lv->type) && !ty_is_array(pt)) {
+    /* A missing Hash key enters the parameter itself before any writes
+       in the block. The same slot must hold both it and a later Array. */
+    int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
+    if (!boxed_key && ty_is_array(lv->type) && !ty_is_array(pt)) {
       /* ...unless the variable is a PURE block parameter, one no write site
          in the scope assigns: its array type can only have come from the
          usage pass reading a push inside the block (`@rows.each { |r| r <<

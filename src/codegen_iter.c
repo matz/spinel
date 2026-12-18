@@ -2188,17 +2188,9 @@ static void emit_lone_yield_to_ary(Compiler *c, int blk, int splat_tmp, Buf *b, 
   else buf_erase(b, at, b->len - at);
 }
 
-/* Bind block `blk`'s parameters from one step of a walk over a boxed
-   receiver. How many values a step yields is the run time's: one for an
-   Array element or a Hash entry's pair, two for the pair Hash#select
-   yields, as many as the step yielded for an Enumerator. `vals` is a C
-   expression answering them as a fresh sp_PolyArray *; they bind by the
-   proc distribution, a lone Array auto-splatted where the block's shape
-   asks for it, as the yield of each value would bind them. Answers 0,
-   binding nothing, for a plain block (block_binds_gathered), which the
-   walks bind by their own reads. */
-int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr) {
-  if (!block_binds_gathered(c, blk)) return 0;
+/* Bind the values of one yield, including the implicit destructuring
+   of a lone Array when the parameter list calls for it. */
+static void emit_boxed_yield_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr) {
   int P = 0; while (block_param_name(c, blk, P)) P++;
   int O = 0; while (block_opt_name(c, blk, O)) O++;
   int Q = 0; while (block_post_name(c, blk, Q)) Q++;
@@ -2214,6 +2206,30 @@ int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int in
                t, t, t, as_expr ? " " : "\n");
   }
   emit_block_binds_gathered(c, blk, t, TY_POLY_ARRAY, 0, -1, blk, b, indent, as_expr, NULL);
+}
+
+/* A single boxed value can bind directly to a lone required parameter.
+   Other shapes need the usual yield distribution, even a trailing comma. */
+int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b) {
+  if (!block_binds_gathered(c, blk) && !block_param_name(c, blk, 1) && !block_rest_marker(c, blk)) return 0;
+  char vals[64];
+  snprintf(vals, sizeof vals, "sp_yielded_args(0, _t%d)", value);
+  emit_boxed_yield_binds(c, blk, vals, b, 0, 1);
+  return 1;
+}
+
+/* Bind block `blk`'s parameters from one step of a walk over a boxed
+   receiver. How many values a step yields is the run time's: one for an
+   Array element or a Hash entry's pair, two for the pair Hash#select
+   yields, as many as the step yielded for an Enumerator. `vals` is a C
+   expression answering them as a fresh sp_PolyArray *; they bind by the
+   proc distribution, a lone Array auto-splatted where the block's shape
+   asks for it, as the yield of each value would bind them. Answers 0,
+   binding nothing, for a plain block (block_binds_gathered), which the
+   walks bind by their own reads. */
+int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr) {
+  if (!block_binds_gathered(c, blk)) return 0;
+  emit_boxed_yield_binds(c, blk, vals, b, indent, as_expr);
   return 1;
 }
 
@@ -8256,6 +8272,30 @@ int is_enum_stream_walk(Compiler *c, int id) {
   return er >= 0 && repr_as_ty(c, er) == TY_ENUMERATOR;
 }
 
+/* The Float range Range#step walks in Floats. A literal whose begin
+   arrives boxed is an Integer in one call and a Float in another: walked
+   from its ends as written, it never builds the Integer Range that cannot
+   hold a Float begin (sp_range_lo_bound). A receiver already held in a
+   temp (a break's no-break answer) is that Range. */
+static void emit_step_frange_recv(Compiler *c, int recv, TyKind rt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int rn = rt == TY_RANGE && view_value_slot(c, recv) < 0 ? nt_paren_single(nt, recv) : -1;
+  int rlo = rn >= 0 && nt_kind(nt, rn) == NK_RangeNode ? nt_ref(nt, rn, "left") : -1;
+  if (rlo >= 0 && repr_of(c, rlo).kind == RK_BOXED) {
+    int rhi = nt_ref(nt, rn, "right"), tf = ++g_tmp, tl = ++g_tmp;
+    Buf rpre = {0}, rval = {0};
+    if (rhi >= 0) emit_split_pre(c, rhi, emit_boxed, &rpre, &rval);
+    buf_printf(b, "({ sp_RbVal _t%d = ", tf); emit_boxed(c, rlo, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tf);
+    buf_drain_to(&rpre, b);
+    buf_printf(b, "sp_RbVal _t%d = %s; sp_range_frange_box(_t%d, _t%d, %d); })",
+               tl, rval.p ? rval.p : "sp_box_nil()", tf, tl, nt_range_excl(nt, rn));
+    free(rval.p);
+  }
+  else if (rt == TY_RANGE) { buf_puts(b, "sp_range_frange("); emit_expr(c, recv, b); buf_puts(b, ")"); }
+  else emit_expr(c, recv, b);
+}
+
 static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
@@ -9001,8 +9041,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       int tr = ++g_tmp, ts2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "sp_FloatRange _t%d = ", tr);
-      if (rt == TY_RANGE) { buf_puts(b, "sp_range_frange("); emit_expr(c, recv, b); buf_puts(b, ")"); }
-      else emit_expr(c, recv, b);
+      emit_step_frange_recv(c, recv, rt, b);
       buf_puts(b, ";\n");
       emit_indent(b, indent);
       buf_printf(b, "sp_float _t%d = ", ts2); emit_range_step_stride(c, sargc, sargv, 1, b); buf_puts(b, ";\n");

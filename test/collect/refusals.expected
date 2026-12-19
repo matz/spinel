@@ -1562,6 +1562,10 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/class_paren_superclass_rescue.rb:8: unsupported superclass expression (RescueModifierNode): write the superclass as a constant
 == test/reject/class_paren_superclass_rescue.rb [promote] rc=1
 spinel: test/reject/class_paren_superclass_rescue.rb:8: unsupported superclass expression (RescueModifierNode): write the superclass as a constant
+== test/reject/class_reopen_in_block.rb [default] rc=1
+spinel: test/reject/class_reopen_in_block.rb:7: `class Class` is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
+== test/reject/class_reopen_in_block.rb [promote] rc=1
+spinel: test/reject/class_reopen_in_block.rb:7: `class Class` is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
 == test/reject/class_reopen_reserved_name.rb [default] rc=1
 spinel: test/reject/class_reopen_reserved_name.rb:4: the constant name Class__reopen is reserved by the compiler
 == test/reject/class_reopen_reserved_name.rb [promote] rc=1

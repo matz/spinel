@@ -1648,6 +1648,21 @@ static void class_reopen_stmt(Compiler *c, int s, int depth) {
   nt_node_set_str(nt, recv, "name", CLASS_REOPEN_NAME);
 }
 
+/* A `class Class` the top level holds elsewhere than as a statement (in a block, a lambda, a value), which names
+   the builtin Class there too: left a class of the program's named Class, its methods and mixins were given to
+   modules as well, so it is refused as Class.class_eval there is. One in a class or module body names a constant
+   of that body's. */
+static void class_reopen_misplaced(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 4096) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ClassNode && is_class_const(nt, nt_ref(nt, n, "constant_path")))
+    unsupported_feature(c, n, "`class Class` is not supported here: methods are added to Class only by a top-level "
+                              "`class Class` or `Class.class_eval { ... }`");
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) class_reopen_misplaced(c, ch, depth + 1);
+}
 void desugar_class_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* The reopening is carried under a name of its own, which the extension
@@ -1662,6 +1677,7 @@ void desugar_class_reopen(Compiler *c) {
       unsupported_feature(c, id, "the constant name Class__reopen is reserved by the compiler");
   }
   for (int i = 0; i < nt_nroots(nt); i++) class_reopen_stmts(c, prog_root_stmts(c, i), 0);
+  for (int i = 0; i < nt_nroots(nt); i++) class_reopen_misplaced(c, prog_root_stmts(c, i), 0);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!is_class_eval_name(nm) || !is_class_const(nt, nt_ref(nt, id, "receiver"))) continue;

@@ -1896,6 +1896,8 @@ static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbV
    delete any number of successors, or mutate a key that already occurs
    twice. No callback or rebuild is needed to look up a survivor. */
 sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor) {
+  /* No entries means no snapshot, including the parallel stored hashes. */
+  if (!sp_poly_length(h)) return NULL;
   SP_GC_ROOT_RBVAL(h);
   if (h.tag == SP_TAG_OBJ && h.cls_id == SP_BUILTIN_POLY_POLY_HASH && h.v.p) {
     sp_PolyPolyHash *x = h.v.p;
@@ -2454,7 +2456,7 @@ static void sp_poly_hash_copy_pairs(sp_RbVal dst, sp_RbVal src, int existing_onl
   SP_GC_ROOT(ks);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
-  for (sp_int i = 0; i < ks->len; i++) {
+  for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
     if (!sp_hash_snapshot_value(src, &cursor, ks->data[i], &v)) continue;
     if (existing_only && !sp_poly_has_key(dst, ks->data[i])) continue;
     sp_poly_set_poly(dst, ks->data[i], v);
@@ -2947,7 +2949,7 @@ sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b)
     SP_GC_ROOT(cursor.hashes);
     sp_PolyArray *ks = sp_hash_snapshot_begin(hs[h], &cursor);
     SP_GC_ROOT(ks);
-    for (sp_int i = 0; i < ks->len; i++) {
+    for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
       if (!sp_hash_snapshot_value(hs[h], &cursor, ks->data[i], &v)) continue;
       sp_PolyPolyHash_set(r, ks->data[i], v);
     }
@@ -9391,7 +9393,7 @@ sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, 
   SP_GC_ROOT(ks);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil(), old = sp_box_nil();
   SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(old);
-  for (sp_int i = 0; i < ks->len; i++) {
+  for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
     k = ks->data[i];
     if (!sp_hash_snapshot_value(other, &cursor, k, &v)) continue;
     if (blk && recv.cls_id == SP_BUILTIN_POLY_POLY_HASH && recv.v.p) {
@@ -16950,7 +16952,7 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
   SP_GC_ROOT(raw_idx.hashes);
   sp_PolyArray *ks = sp_hash_snapshot_begin(a, &raw_idx);
   SP_GC_ROOT(ks);
-  for (sp_int i = 0; i < ks->len; i++) {
+  for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
     k = ks->data[i];
     if (!sp_hash_snapshot_value(a, &raw_idx, k, &va)) continue;
     sp_bool found = FALSE;
@@ -21618,7 +21620,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL);
       sp_hash_cursor cur = {0}; SP_GC_ROOT(cur.hashes);
       sp_PolyArray *ks = sp_hash_snapshot_begin(recv, &cur); SP_GC_ROOT(ks);
-      for (sp_int i = 0; i < ks->len; i++) {
+      for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
         sp_RbVal k = ks->data[i], v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
         if (!sp_hash_snapshot_value(recv, &cur, k, &v)) continue;
         v = sp_penum_call1(blk, v);

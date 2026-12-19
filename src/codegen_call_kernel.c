@@ -1317,6 +1317,9 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
       /* (an argument with no type, one that raises before it has a value
          (`p Foo::Missing`), hands on the box: its reader holds it as one) */
       if (at == TY_UNKNOWN || (repr_of(c, id).kind == RK_BOXED && repr_of(c, argv[0]).kind != RK_BOXED)) buf_puts(b, tv);
+      /* (an argument of no type, a call that raises before it answers: its
+         box, as such a call's own value is) */
+      else if (ty_is_unknown_or_void(at) && ty_is_unknown_or_void(repr_of(c, id).as_ty)) buf_puts(b, tv);
       else if (oint_kind(at) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
       else emit_unbox_text(c, at, tv, b);
       buf_puts(b, "; })");

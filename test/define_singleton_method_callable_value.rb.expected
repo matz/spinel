@@ -1,0 +1,25 @@
+"la 1 2 A::B"
+"la 1 3 A::B"
+ArgumentError wrong number of arguments (given 0, expected 1..2)
+"pr 1 2"
+ArgumentError wrong number of arguments (given 1, expected 2)
+"Foo(1) 1 0 -"
+"Foo(1) 2 3 -"
+"Foo(1) 4 0 blk"
+"Foo(2) 5 0 -"
+false
+7
+"held x Cfg"
+"hi a! "
+"hi b? blk"
+8
+"stub a"
+"real b Clip"
+"two 1 Re"
+"three 2"
+1
+2
+ArgumentError
+"lit 1 Foo(4)"
+"lam 2"
+ArgumentError

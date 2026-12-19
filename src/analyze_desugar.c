@@ -25475,6 +25475,70 @@ static int dmp_value_may_be_method(NodeTable *nt, int body, int i, int v) {
   return !seen || dmp_local_writes(nt, body, 0, ln) != seen;
 }
 
+/* Is every write of body-level local `nm` in a body's lexical scope (a
+   block's included) a plain one of a Proc literal, so that whatever write
+   last ran, the local holds a Proc? 0 where there is no write. */
+static int dmp_local_proc_writes(NodeTable *nt, int id, int lvl, const char *nm, int *n) {
+  if (id < 0) return 1;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode) return 1;
+  int lk = dmc_local_kind(k);
+  const char *vn = lk > 0 ? nt_str(nt, id, "name") : NULL;
+  if (vn && sp_streq(vn, nm) && nt_int(nt, id, "depth", 0) == lvl) {
+    if (k != NK_LocalVariableWriteNode || dmp_literal_block(nt, nt_ref(nt, id, "value")) < 0) return 0;
+    ++*n;
+  }
+  if (nt_is_block_kind(k)) lvl++;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); )
+      if (!dmp_local_proc_writes(nt, _ch, lvl, nm, n)) return 0; }
+  return 1;
+}
+/* ...and is one of them a statement of the body before statement i, so
+   that the local holds one there whatever branch ran? */
+static int dmp_local_holds_proc(Compiler *c, NodeTable *nt, int body, int i, int v) {
+  if (nt_kind(nt, v) != NK_LocalVariableReadNode || nt_int(nt, v, "depth", 0) != 0) return 0;
+  /* (a `proc { }` of the program's own `proc` may answer anything) */
+  if (an_user_defines_method(c, "proc") || an_user_defines_method(c, "lambda")) return 0;
+  const char *ln = nt_str(nt, v, "name");
+  int n = 0;
+  if (!ln || !dmp_local_proc_writes(nt, body, 0, ln, &n) || !n) return 0;
+  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  for (int j = 0; j < i && j < bn; j++)
+    if (nt_kind(nt, bv[j]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, bv[j], "name"), ln)) return 1;
+  return 0;
+}
+
+/* Is call v a Method maker's (`r.method(:x)`, public_method,
+   singleton_method), one that surely answers a Method: not on `&.`, which
+   may answer nil, nor a name the program defines a method of? */
+static int dmp_method_maker(Compiler *c, NodeTable *nt, int v) {
+  if (nt_kind(nt, v) != NK_CallNode || nt_safe_nav(nt, v)) return 0;
+  const char *sn = nt_str(nt, v, "name");
+  int an = 0;
+  nt_call_args(nt, v, &an);
+  return sn && an == 1 && nt_ref(nt, v, "block") < 0 &&
+         (sp_streq(sn, "method") || sp_streq(sn, "public_method") || sp_streq(sn, "singleton_method")) &&
+         !an_user_defines_method(c, sn);
+}
+/* Is value `v` (statement i's argument in body) a Method a maker answers
+   (dmp_method_maker), or a body local each of whose writes, statements of
+   the body before i, is such a maker's call? */
+static int dmp_value_is_method(Compiler *c, NodeTable *nt, int body, int i, int v) {
+  if (nt_kind(nt, v) == NK_CallNode) return dmp_method_maker(c, nt, v);
+  if (nt_kind(nt, v) != NK_LocalVariableReadNode || nt_int(nt, v, "depth", 0) != 0) return 0;
+  const char *ln = nt_str(nt, v, "name");
+  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  int seen = 0;
+  for (int j = 0; j < i && j < bn && ln; j++) {
+    int w = bv[j];
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, w, "name"), ln)) continue;
+    int wv = nt_ref(nt, w, "value");
+    if (wv < 0 || !dmp_method_maker(c, nt, wv)) return 0;
+    seen++;
+  }
+  return seen && dmp_local_writes(nt, body, 0, ln) == seen;
+}
+
 /* Is v a read of a parameter of method def (its block's included)? */
 static int dmp_def_param(NodeTable *nt, int def, int v) {
   if (nt_kind(nt, v) != NK_LocalVariableReadNode || nt_int(nt, v, "depth", 0) != 0) return 0;
@@ -25517,11 +25581,19 @@ static int dmp_def_param(NodeTable *nt, int def, int v) {
 
    __ie_bind binds the self the Proc's body reads at run time (the literals
    such a body may come from read their self at run time, ie_untraced_site)
-   and runs it as a lambda (sp_ie_bind_lambda). A Method or UnboundMethod
-   maker's value is left to the routes that take it. Only a statement of
-   the body (bare or under a visibility word); 0 when nothing was done. */
+   and runs it as a lambda (sp_ie_bind_lambda). A Method a `&` hands a
+   define_singleton_method outside a method body runs on the receiver it
+   was made on, so the block calls it as it is:
+
+     $__spinel_dmp_T = <method>
+     define_singleton_method(:m) { |*a, **k, &b| $__spinel_dmp_T.call(*a, **k, &b) }
+
+   Any other Method or UnboundMethod maker's value is left to the routes
+   that take it. A define_singleton_method on another receiver than self
+   (a constant, a variable) is taken too, at the top level and in a class
+   body, with a literal name. Only a statement of the body (bare or under
+   a visibility word); 0 when nothing was done. */
 static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int id, const char *cn, int src, int blk) {
-  (void)cn;
   int body = lc->body;
   /* (in a method body the value is a local of the method's, which the
      block captures: each run of the method defines its own) */
@@ -25547,7 +25619,18 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
   NodeKind nk = nt_kind(nt, av[0]);
   int keyed = nk == NK_LocalVariableReadNode && !in_def;
   if (nk != NK_SymbolNode && nk != NK_StringNode && !keyed && !(in_def && nk == NK_LocalVariableReadNode)) return 0;
-  if (!(in_def && dmp_def_param(nt, lc->owner, src)) && dmp_value_may_be_method(nt, body, i, src)) return 0;
+  /* A Method a `&` hands a define_singleton_method outside a method body
+     is the lambda its to_proc makes, which runs the method on the receiver
+     the Method was made on, whatever the defined method's receiver: the
+     block calls the stored Method as it is. (A Method as an argument binds
+     to the receiver or raises, which this does not model.) */
+  int meth = 0;
+  if (!(in_def && dmp_def_param(nt, lc->owner, src)) && dmp_value_may_be_method(nt, body, i, src) &&
+      !dmp_local_holds_proc(c, nt, body, i, src)) {
+    if (in_def || keyed || !sp_streq(cn, "define_singleton_method") || blk < 0 ||
+        nt_kind(nt, blk) != NK_BlockArgumentNode || !dmp_value_is_method(c, nt, body, i, src)) return 0;
+    meth = 1;
+  }
   char g[96];
   snprintf(g, sizeof g, in_def ? "__spinel_dmp_%s" : "$__spinel_dmp_%s", comp_node_tag(c, id));
   char text[700];
@@ -25560,6 +25643,10 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
     snprintf(text, sizeof text,
              "%s = nil\n"
              "proc { |*__dmp_a, **__dmp_k, &__dmp_b| __ie_bind(%s, self).call(*__dmp_a, **__dmp_k, &__dmp_b) }\n", g, g);
+  else if (meth)
+    snprintf(text, sizeof text,
+             "%s = nil\n"
+             "proc { |*__dmp_a, **__dmp_k, &__dmp_b| %s.call(*__dmp_a, **__dmp_k, &__dmp_b) }\n", g, g);
   else
     snprintf(text, sizeof text,
              "%s = nil\n"
@@ -25604,7 +25691,7 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
   }
   comp_grow_node_arrays(c);
   for (int k = 0; k < npre; k++) nt_node_set_int(nt, pre[k], "dmp_write", 1);
-  c->an.ie_bind_lambda = 1;
+  if (!meth) c->an.ie_bind_lambda = 1;
   int args = nt_ref(nt, id, "arguments");
   nt_node_set_arr(nt, args, "arguments", av, 1);
   if (blk >= 0) nt_node_reset(nt, blk, "NilNode");
@@ -25627,6 +25714,13 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
    a copy. */
 int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   NodeTable *nt = (NodeTable *)c->nt;
+  /* at the top level, only a define_singleton_method on another receiver, a statement of its own */
+  if (lc->owner >= 0 && nt_kind(nt, lc->owner) == NK_ProgramNode) {
+    int tc = dm_stmt_call(nt, stmt);
+    const char *tn = tc >= 0 && tc == stmt ? nt_str(nt, tc, "name") : NULL;
+    int tr = tn ? nt_ref(nt, tc, "receiver") : -1;
+    if (!tn || !sp_streq(tn, "define_singleton_method") || tr < 0 || nt_kind(nt, tr) == NK_SelfNode) return 0;
+  }
   /* `[...].each { |n| define_method(n, <proc>) }`: the block's one
      statement, as a body's (the walk unrolls the loop over its literal
      names, collect_dm_each_unroll) */
@@ -25691,16 +25785,35 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   if (id < 0) return 0;
   const char *cn = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
+  /* (a define_singleton_method on another receiver, `K.define_singleton_method(:m, &pr)`, outside a method body:
+     one a read names, a constant or a variable, which reading after the value is stored reads the same) */
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+  int other = rk != NK_SelfNode;
   if (!cn || (!sp_streq(cn, "define_method") && !sp_streq(cn, "define_singleton_method")) ||
-      (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
+      (other && (!sp_streq(cn, "define_singleton_method") || nt_kind(nt, lc->owner) == NK_DefNode ||
+                 !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
+                   rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode)))) return 0;
   int args = nt_ref(nt, id, "arguments");
   int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   int blk = nt_ref(nt, id, "block");
+  if (other && (an < 1 || !nt_is_str_or_sym_kind(nt_kind(nt, av[0])))) return 0;
   int src = -1;
   if (an == 2 && blk < 0) src = av[1];
   else if (an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode)
     src = nt_ref(nt, blk, "expression");
   if (src < 0) return 0;
+  /* (the value is stored ahead of the call, so ahead of the receiver's read: a variable receiver takes a local's
+     value or a Proc literal only, neither of which can rebind it; a constant one any) */
+  if (other && !nt_is_const_ref_kind(rk) && nt_kind(nt, src) != NK_LocalVariableReadNode && dmp_literal_block(nt, src) < 0)
+    return 0;
+  /* (nor on `&.`, whose nil receiver skips the value; nor on a constant path whose parent is computed, which runs
+     before the value in CRuby; nor where the program's own `proc` or `lambda` may make the value, which a literal's
+     reading would not run) */
+  if (other) {
+    int rp = rk == NK_ConstantPathNode ? nt_ref(nt, recv, "parent") : -1;
+    if (nt_safe_nav(nt, id) || (rp >= 0 && !nt_is_const_ref_kind(nt_kind(nt, rp))) ||
+        an_user_defines_method(c, "proc") || an_user_defines_method(c, "lambda")) return 0;
+  }
   int in_def = nt_kind(nt, lc->owner) == NK_DefNode;
   if (bv[i] == id && !in_def) {
     int copy = dmo_copy_module_def(nt, id, cn, src, blk), bound = 0;

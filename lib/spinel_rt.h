@@ -6777,6 +6777,7 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD SP_NORETURN void sp_sort_cmp_failed(sp_R
   for (;;) {}
 }
 void sp_sort_idx_merge_ck(sp_int *idx, const sp_RbVal *keys, sp_int n, sp_int *tmp);
+void sp_sort_idx_by_poly_run(sp_int *idx, const sp_RbVal *keys, sp_int n, int ck);
 static SP_O0_INLINE void sp_sort_idx_by_poly_ck(sp_int *idx, const sp_RbVal *keys, sp_int n) {
   if (n < 2) return;
   sp_int *tmp = (sp_int *)sp_gc_alloc((size_t)n * sizeof(sp_int), NULL, NULL); SP_GC_ROOT(tmp);   /* GC-owned, as in sp_sort_idx_by_poly */

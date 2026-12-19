@@ -1061,8 +1061,20 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case 'I': {
       if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       if (r->pos < r->len && r->s[r->pos] == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
+      int rec = r->pos < r->len && r->s[r->pos] == 'S';
       sp_RbVal inner = sp_mar_r(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
+      /* (a Struct with instance variables beside its members: set by the class's loader, by name) */
+      if (rec && inner.tag == SP_TAG_OBJ && inner.v.p && inner.cls_id >= 0 && sp_obj_cls_name_fn) {
+        sp_RbVal siv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(siv);
+        for (long i = 0; i < nivar; i++) {
+          sp_marshal_v.arr_push(siv, sp_mar_r(r));
+          sp_marshal_v.arr_push(siv, sp_mar_r(r));
+        }
+        int ok = 0;
+        if (nivar) sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok);
+        return inner;
+      }
       /* (an instance of a subclass of Range: the instance variables around
          its record are its own, set by the class's loader) */
       int rk = inner.tag == SP_TAG_OBJ && inner.v.p && sp_bsub_cls_fn && sp_obj_cls_name_fn &&

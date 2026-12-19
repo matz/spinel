@@ -47996,6 +47996,71 @@ static int lcg_defined(const NodeTable *nt, const char *nm) {
   }
   return 0;
 }
+/* The names class path cp writes into segs after the n there: a bare name
+   appends to the enclosing path, a rooted or qualified one starts its own
+   (a qualified one's head read from the top level). -1 for a path whose
+   head is an expression. */
+static int nesting_path(const NodeTable *nt, int cp, const char **segs, int n) {
+  const char *rev[32];
+  int k = 0, at = cp;
+  while (at >= 0 && nt_kind(nt, at) == NK_ConstantPathNode && k < 32) {
+    rev[k++] = nt_str(nt, at, "name");
+    at = nt_ref(nt, at, "parent");
+  }
+  if (at >= 0) {
+    if (nt_kind(nt, at) != NK_ConstantReadNode || k == 32) return -1;
+    rev[k++] = nt_str(nt, at, "name");
+  }
+  if (nt_kind(nt, cp) == NK_ConstantPathNode) n = 0;
+  if (n + k > 32) return -1;
+  while (k > 0) segs[n++] = rev[--k];
+  return n;
+}
+/* `Module.nesting` is lexical: the classes and modules whose bodies hold
+   the call, innermost first, each read by its full path from the top level */
+static void desugar_module_nesting(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), "nesting") ||
+        nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rv)) || !sp_streq(nt_str(nt, rv, "name"), "Module") ||
+        (nt_kind(nt, rv) == NK_ConstantPathNode && nt_ref(nt, rv, "parent") >= 0)) continue;
+    const int *par = nt_parents(nt);
+    int hdr[32], nh = 0;
+    for (int cur = id, p = par[id]; p >= 0; cur = p, p = par[p]) {
+      NodeKind pk = nt_kind(nt, p);
+      if (nt_ref(nt, p, "body") != cur) continue;
+      if (pk == NK_SingletonClassNode) unsupported_feature(c, id, "Module.nesting inside `class << x`");
+      if ((pk == NK_ClassNode || pk == NK_ModuleNode) && nh < 32) hdr[nh++] = p;
+    }
+    const char *segs[32][32];
+    int ns[32], elems[32];
+    for (int i = nh - 1; i >= 0; i--) {
+      if (i < nh - 1) memcpy(segs[i], segs[i + 1], sizeof segs[i]);
+      ns[i] = nesting_path(nt, nt_ref(nt, hdr[i], "constant_path"), segs[i], i < nh - 1 ? ns[i + 1] : 0);
+      if (ns[i] < 0) unsupported_feature(c, id, "Module.nesting under a class or module whose path is an expression");
+    }
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    for (int i = 0; i < nh; i++) {
+      int at = -1;
+      for (int j = 0; j < ns[i]; j++) {
+        int nn = nt_new_node(nt, "ConstantPathNode");
+        nt_node_set_str(nt, nn, "name", segs[i][j]);
+        if (at >= 0) nt_node_set_ref(nt, nn, "parent", at);
+        nt_node_set_int(nt, nn, "node_line", line);
+        nt_node_set_int(nt, nn, "node_file", file);
+        comp_grow_node_arrays(c);
+        c->nscope[nn] = c->nscope[id];
+        at = nn;
+      }
+      elems[i] = at;
+    }
+    nt_node_reset_keep_loc(nt, id, "ArrayNode");
+    nt_node_set_arr(nt, id, "elements", elems, nh);
+  }
+}
 /* `Object.const_get("R::Cam")` / `Object.const_get(:Cam)` with a literal
    name whose every segment the program defines is that constant, `R::Cam`:
    read as the call, a `new` or `[]` on it took a switch over every class of
@@ -49313,6 +49378,7 @@ static void an_phase_desugar_register(Compiler *c) {
      elab_fire_after, lr_fire_mixin) */
   AN_STEP_V("desugar_eval_method_block", desugar_eval_method_block(c));          /* k.class_eval(&o.method(:m)) -> o.m(k) */
   lower_run(c, &lc, LW_NIL_BLOCK_ARG);
+  AN_STEP_V("desugar_module_nesting", desugar_module_nesting(c));          /* Module.nesting -> [::A::B, ::A] */
   AN_STEP_V("desugar_literal_const_get", desugar_literal_const_get(c));          /* Object.const_get("A::B") -> A::B */
   AN_STEP_V("desugar_self_const_get", desugar_self_const_get(c));            /* const_get(:X) / self::X in a class method -> per subclass */
   AN_STEP_V("desugar_holder_block_self_const", desugar_holder_block_self_const(c));  /* self.class::X in a Data.define block -> Holder::X */

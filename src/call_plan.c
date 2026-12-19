@@ -7606,6 +7606,13 @@ int cplan_protected_caller(Compiler *c, int id, int caller) {
   const int *par = elab_node_parents(c, &n);
   int bsc = block_self_call_in(c, par, n, id, NULL), r = bsc >= 0 ? ct_block_self_caller(c, par, n, bsc, caller, NULL) : caller;
   if (framed) elab_plan_leave(c);
+  /* (a block an instance_eval or instance_exec runs on an instance of a
+     class the analysis tells, `c.instance_exec { c.saved }`: self is that
+     instance) */
+  if (r == CPLAN_SELF_UNKNOWN) {
+    int iec = ie_class_of(c, id);
+    if (iec >= 0 && iec < c->nclasses) r = iec;
+  }
   return r;
 }
 /* See call_plan.h. */

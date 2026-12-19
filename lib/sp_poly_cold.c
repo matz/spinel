@@ -4875,6 +4875,9 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
          was built (a literal or Regexp.new) (#3681) */
       if (v.cls_id == SP_BUILTIN_REGEX)
         return v.v.p ? sp_re_source_hash(v.v.p) : 0;
+      /* a MatchData by its match, as its == and its own #hash read it */
+      if (v.cls_id == SP_BUILTIN_MATCHDATA)
+        return v.v.p ? sp_MatchData_hash((sp_MatchData *)v.v.p) : 0;
       if (v.cls_id == SP_BUILTIN_PROC)   /* hashed by its lineage root, as it compares */
         return v.v.p ? (sp_int)((uintptr_t)sp_proc_root((sp_Proc *)v.v.p) * 31u) : 0;
       if (v.cls_id == SP_BUILTIN_METHOD) {
@@ -8258,6 +8261,7 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) { a
       return r;
     }
     case SP_BUILTIN_REGEX: return sp_re_eq(a.v.p, b.v.p);
+    case SP_BUILTIN_MATCHDATA: return sp_MatchData_eq((sp_MatchData *)a.v.p, (sp_MatchData *)b.v.p);
     case SP_BUILTIN_METHOD: {   /* the same receiver's same method, as a Hash key compares them */
       return sp_bm_same((sp_BoundMethod *)a.v.p, (sp_BoundMethod *)b.v.p);
     }

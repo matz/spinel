@@ -1960,6 +1960,19 @@ const char *sp_openssl_bn_string(sp_RbVal value, sp_int base) {
   return sp_openssl_bn_out.p;
 }
 
+sp_int sp_ec_group_degree(const char *curve) {
+  SP_GC_ROOT_STR(curve);
+  EC_GROUP *group = curve ? EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve)) : NULL;
+  if (!group) {
+    ERR_clear_error();
+    sp_raise_cls("OpenSSL::PKey::EC::Group::Error", "EC_GROUP_new_by_curve_name");
+  }
+  int degree = EC_GROUP_get_degree(group);
+  EC_GROUP_free(group);
+  ERR_clear_error();
+  return (sp_int)degree;
+}
+
 sp_RbVal sp_ec_group_order(const char *curve) {SP_GC_ROOT_STR(curve);
   if (!curve) sp_raise_cls("OpenSSL::PKey::EC::Group::Error", "EC_GROUP is not initialized");
   EC_GROUP *group = EC_GROUP_new_by_curve_name(OBJ_txt2nid(curve));

@@ -24421,9 +24421,16 @@ static int format_arg_calls_own(Compiler *c, int a) {
    interpolation whose other parts are all empty (`"#{s}#{""}"`), so one
    counts only where a literal part that is not empty stands among its
    parts, by the part's text as the table holds it, or where its one part
-   is embedded (`"#{s}"`). */
+   is embedded (`"#{s}"`). A parenthesized sequence is its last statement's
+   (`(nil; "%#{w}d")`). */
 static int format_is_own_made(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
+  while (nt_kind(nt, v) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, v, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n < 1) return 0;
+    v = st[n - 1];
+  }
   NodeKind k = nt_kind(nt, v);
   if (k == NK_InterpolatedStringNode) {
     int n = 0;

@@ -17382,10 +17382,11 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     if (argc == 2) return masgn_store_slice(c, id, mt, tgt, recv, argv, val, vt, vt_h, val_t, recv_tmp, key_tmp, indent, b);
     Repr rr = repr_of(c, recv);
     TyKind rt = rr.as_ty;
-    /* an object Array holds the class's own pointers: the single store's
-       sp_PtrArray_set_grow, which grows past the end and refuses a frozen
-       Array (`list[0], list[1] = list[1], list[0]` was refused) */
-    if (ty_is_obj_array(rt)) {
+    /* an object Array holds the class's own pointers, and a table of rows
+       its rows' pointers: the single store's sp_PtrArray_set_grow, which
+       grows past the end and refuses a frozen Array (`list[0], list[1] =
+       list[1], list[0]` was refused) */
+    if (ty_is_ptr_array(rt)) {
       if (repr_of(c, argv[0]).as_ty == TY_RANGE) { unsupported(c, id, "multiple assignment array index target"); return 1; }
       masgn_recv_guard(c, recv, recv_tmp, "[]=", indent, b);
       emit_indent(b, indent);
@@ -19366,8 +19367,8 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       Repr recv_tr = repr_of(c, recv_id);
       TyKind recv_t = recv_tr.as_ty;
       /* two keys (`a[i, n], x = ...`) store a slice, which masgn_store
-         takes, as it takes an object Array's element */
-      if (ty_is_object(recv_t) || ty_is_obj_array(recv_t) || nt_int(nt, lefts[i], "struct_aset", 0) || idx_argc == 2) {
+         takes, as it takes an object Array's element or a table's row */
+      if (ty_is_object(recv_t) || ty_is_ptr_array(recv_t) || nt_int(nt, lefts[i], "struct_aset", 0) || idx_argc == 2) {
         char rv[32]; snprintf(rv, sizeof rv, "_t%d", tmps[i]);
         masgn_store_h(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmpts_h[i], tmps[i], ttr[i], ttk[i], indent, b);
         continue;

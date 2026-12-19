@@ -3840,13 +3840,13 @@ void check_rbs_obj_array_seeds(Compiler *c) {
       if (by)   /* the request is not applied, and the C is as without it */
         fprintf(stderr, "spinel: %s: warning: inline RBS: the type of %s %s is not applied: Array[%s] "
                         "stays a boxed array; every use of it must be one the unboxed array supports "
-                        "([], []=, push, pop, shift, delete_at, clear, delete, include?, index, count, "
+                        "([], []=, push, unshift, insert, pop, shift, delete_at, clear, delete, include?, index, count, "
                         "length, empty?, first, last, min, max, sort) from the class's own instance "
                         "methods or its attr_reader\n",
                 byp->head, cl->name, cl->ivars[iv], asked);
       else
         fprintf(stderr, "warning: --rbs: %s %s: Array[%s] stays a boxed array; every use of it must be "
-                        "one the unboxed array supports ([], []=, push, pop, shift, delete_at, clear, "
+                        "one the unboxed array supports ([], []=, push, unshift, insert, pop, shift, delete_at, clear, "
                         "delete, include?, index, count, length, empty?, first, last, min, max, sort) "
                         "from the class's own instance methods or its attr_reader\n",
                 cl->name, cl->ivars[iv], asked);

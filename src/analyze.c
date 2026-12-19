@@ -18065,8 +18065,48 @@ static int oa_boxed_row(Compiler *c, int node) {
   for (int k = 0; k < en && boxed; k++) boxed = nt_kind(c->nt, els[k]) != NK_SplatNode && infer_type(c, els[k]) == TY_POLY;
   return boxed;
 }
+/* Is call node an element read of slot S (`t[i]`, `t.first`)? (Not a
+   removal: a table of rows has no typed one, and a removed row a local holds
+   may be widened where the table's own rows are not.) */
+static int oa_own_taken(Compiler *c, OAS *sl, int S, int node, const int *read_slot, const int *par) {
+  /* (an index that is not an Integer may take a slice, which is no row) */
+  int argc; const int *argv = nt_call_args(c->nt, node, &argc);
+  if (argc == 1 && infer_type(c, argv[0]) != TY_INT) return 0;
+  int A = oa_elem_recv_slot(c, node, read_slot, par, c->nt->count, NULL, 0);
+  return A >= 0 && oa_uf_find(sl, A) == oa_uf_find(sl, S);
+}
+/* Is node an element of slot S itself: an element read of S (oa_own_taken), or
+   a local whose every write is one (`r = t[i]`)? Put back into S, such a row (or
+   object) is one of S's own kind, whatever S narrows to. */
+static int oa_own_elem(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= c->nt->count) return 0;
+  const int *par = comp_parent_map(c);
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_CallNode) return oa_own_taken(c, sl, S, node, read_slot, par);
+  if (k != NK_LocalVariableReadNode) return 0;
+  int s = c->nscope[node];
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm || s < 0 || s >= c->nscopes) return 0;
+  LocalVar *lv = scope_local(&c->scopes[s], nm);
+  if (!lv || lv->is_param || lv->is_block_param) return 0;
+  int any = 0;
+  for (int w = comp_lvw_first_sc(c, s, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (c->nscope[w] != s || !wn || !sp_streq(wn, nm)) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    int v = nt_ref(nt, w, "value");
+    if (v < 0 || nt_kind(nt, v) != NK_CallNode || !oa_own_taken(c, sl, S, v, read_slot, par)) return 0;
+    any = 1;
+  }
+  return any;
+}
 static int oa_elem_evidence(Compiler *c, OAS *sl, int S, int node, const int *read_slot) {
   oa_note_empty(c, S, node);
+  /* a row moved within its own table (`t << t[0]`, `r = t[2]; t.insert(0, r)`,
+     a swap through two locals) is no evidence either way: it is of the kind
+     the table is, typed with it once the table narrows */
+  if (oa_own_elem(c, sl, S, node, read_slot)) return -1;
   /* (not a row of another kind against a seed: the slot stays the boxed array) */
   if (oa_boxed_row(c, node)) { sl[S].alive = 0; return -1; }
   int ec, boxed = 0;
@@ -18677,6 +18717,10 @@ static int oa_recv_op_ok(const char *nm, int argc, int has_block) {
   if ((is_element_at_alias(nm)) && argc == 1) return 1;
   if (sp_streq(nm, "[]=") && argc == 2) return 1;
   if (is_push_alias(nm) && argc >= 1) return 1;
+  /* unshift and prepend add at the front, insert at an Integer index (step 4
+     checks its type): each value is an element, as a push's is */
+  if (is_prepend_alias(nm) && argc >= 1) return 1;
+  if (is_insert_name(nm) && argc >= 2) return 1;
   /* concat splices its operands' elements in: each operand is an array of
      the slot's own kind (step 4) */
   if (sp_streq(nm, "concat") && argc >= 1) return 1;
@@ -20999,12 +21043,14 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
           if (ua >= 0) nt_arr(nt, ua, "arguments", &uan);
           /* sort/min/max need the boxed comparator, which this element kind
              has no arm for, and the removals and the searches are typed
-             only for an object array: leave those tables alone */
+             only for an object array, and the rows unshift and insert
+             store are not checked below: leave those tables alone */
           if (un && (sp_streq(un, "sort") || sp_streq(un, "sort!") ||
                      sp_streq(un, "min") || sp_streq(un, "max") ||
                      sp_streq(un, "pop") || sp_streq(un, "shift") ||
                      sp_streq(un, "clear") || sp_streq(un, "delete_at") ||
-                     sp_streq(un, "concat") || oa_search_name(un))) { used = 0; break; }
+                     sp_streq(un, "concat") || is_prepend_alias(un) || is_insert_name(un) ||
+                     oa_search_name(un))) { used = 0; break; }
           if (!oa_recv_op_ok(un, uan, nt_ref(nt, u, "block") >= 0) ||
               elab_reopen_answers(c, "Array", un)) { used = 0; break; }
           /* what a store puts in the table is a row: a boxed value or another
@@ -21456,13 +21502,31 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
        body is `collection << Flag.new` has that array as its value, and
        without this edge its return slot died while its parameter narrowed,
        leaving an sp_PtrArray body under an sp_PolyArray return. The push
-       argument is element evidence exactly as in the receiver-op arm. */
+       argument is element evidence exactly as in the receiver-op arm: taken
+       for the receiver's slot, after the union, so a row read from the
+       receiver (`@t << @t[0]` as the method's last statement) is the slot's
+       own row, and a row derived from one (`@t << @t[0].map { }`) meets the
+       receiver's seed, not the return slot's lack of one. */
     else if (cn && is_push_alias(cn) &&
              can >= 1 && nt_ref(nt, v, "block") < 0 && crecv >= 0 && read_slot[crecv] >= 0) {
       int cargv_n = 0; const int *cargv = nt_arr(nt, cargs, "arguments", &cargv_n);
-      for (int a = 0; a < cargv_n; a++) sl[S].cls = oa_cls_join(sl[S].cls, oa_elem_evidence(c, sl, S, cargv[a], read_slot));
+      int R = read_slot[crecv];
       claimed[crecv] = 1;
-      oa_uf_union(sl, S, read_slot[crecv]);
+      oa_uf_union(sl, S, R);
+      for (int a = 0; a < cargv_n; a++) sl[R].cls = oa_cls_join(sl[R].cls, oa_elem_evidence(c, sl, R, cargv[a], read_slot));
+    }
+    /* unshift, prepend and insert answer the receiver as well, with the
+       conditions oa_recv_use puts on them: no splat, and an Integer index */
+    else if (cn && (is_prepend_alias(cn) || (is_insert_name(cn) && can >= 2)) &&
+             can >= 1 && nt_ref(nt, v, "block") < 0 && crecv >= 0 && read_slot[crecv] >= 0) {
+      int cargv_n = 0; const int *cargv = nt_arr(nt, cargs, "arguments", &cargv_n);
+      int first = is_insert_name(cn) ? 1 : 0;
+      int R = read_slot[crecv];
+      claimed[crecv] = 1;
+      oa_uf_union(sl, S, R);
+      for (int a = first; a < cargv_n; a++) sl[R].cls = oa_cls_join(sl[R].cls, oa_elem_evidence(c, sl, R, cargv[a], read_slot));
+      TyKind it = first ? infer_type(c, cargv[0]) : TY_INT;
+      if (nt_argv_has_splat(nt, cargv, cargv_n) || (it != TY_INT && it != TY_POLY)) sl[S].alive = 0;
     }
     /* `slot.each { }` answers the receiver too, unless its block breaks: a
        method ending in one, after an early `return`, kept its return slot
@@ -23261,6 +23325,18 @@ static int oa_elem_recv_slot(Compiler *c, int recv, const int *read_slot, const 
   return -1;
 }
 
+/* May index node idx of element read `call` take a slice: a Range or an
+   ArithmeticSequence? A boxed index may be one too: the emitter reads it
+   through the array boxed by reference when the read answers a boxed value
+   and its operands are plain (emit_array_call_arms), so only a computed one
+   the class facts leave open keeps the slot boxed. */
+static int oa_index_may_slice(Compiler *c, int call, int idx) {
+  TyKind t = infer_type(c, idx);
+  if (an_range_index(c, idx) || t == TY_ENUMERATOR) return 1;
+  return t == TY_POLY && !oa_args_plain(c->nt, call) &&
+         (cls_fact_may_hold_builtin(c, idx, CORE_RANGE) || cls_fact_may_hold_builtin(c, idx, CORE_ENUMERATOR));
+}
+
 /* narrow_object_arrays' step 4 for call id whose receiver recv reads slot S:
    a supported operation claims the read and gives the slot its evidence
    (an element read's row, a push's or a []='s element, a removal, a sort),
@@ -23289,8 +23365,11 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
     /* an element read answers a row: what is done with it (oa_row_use) */
     if (name && ((is_element_at_alias(name) && argc == 1) || (is_endpoint_query(name) && argc == 0)))
       oa_row_use(c, ctx, S, id);
-    if (name && is_push_alias(name)) {
-      for (int a = 0; a < argc; a++) sl[S].cls = oa_cls_join(sl[S].cls, oa_elem_evidence(c, sl, S, argv[a], read_slot));
+    if (name && (is_push_alias(name) || is_prepend_alias(name) || is_insert_name(name))) {
+      int first = is_insert_name(name) ? 1 : 0;
+      for (int a = first; a < argc; a++) sl[S].cls = oa_cls_join(sl[S].cls, oa_elem_evidence(c, sl, S, argv[a], read_slot));
+      /* the emitter reads insert's index as a C integer, as delete_at's */
+      if (first && infer_type(c, argv[0]) != TY_INT && infer_type(c, argv[0]) != TY_POLY) sl[S].alive = 0;
       /* a `*splat` spreads elements the slot cannot see, and the
          object-array push takes each argument as one element: the slot
          keeps the poly path, whose push spreads it. (Not `<<`: it takes
@@ -23366,9 +23445,8 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
     /* ... and a Range-keyed read is a slice, which the element read
        took as an Integer index and raised TypeError for (#9932): the
        same slot keeps the poly path; an ArithmeticSequence's read is a
-       slice too */
-    else if (name && is_element_at_alias(name) && argc == 1 &&
-             (an_range_index(c, argv[0]) || infer_type(c, argv[0]) == TY_ENUMERATOR))
+       slice too, and so may a boxed index's be (oa_index_may_slice) */
+    else if (name && is_element_at_alias(name) && argc == 1 && oa_index_may_slice(c, id, argv[0]))
       sl[S].alive = 0;
     else if (name && sp_streq(name, "[]=") && argc == 2) {
       /* a range-keyed []= is a splice, which the obj-array representation
@@ -25304,6 +25382,15 @@ static OaSlots oa_candidates(Compiler *c) {
     Scope *sc = &c->scopes[s];
     for (int li = 0; li < sc->nlocals; li++) {
       LocalVar *lv = &sc->locals[li];
+      /* A block parameter is no candidate, but a desugared one (`B1_9_tb`)
+         is marked one only once infer_block_params has run: a first round
+         that narrowed it as a plain local left its pointer-array pin, which
+         nothing here restores or drops. oa_reset_arrays put it back on the
+         poly array each round, infer_write_types re-asserted the pin, and
+         the walk's boxed element unpinned the type again, to the cap
+         (`[[[1]]].each { |tb| tb << [0] }`). The pin is this pass's own,
+         and with no slot it is withdrawn. */
+      if (lv->is_block_param && ty_is_ptr_array(lv->oa_pin)) lv->oa_pin = TY_UNKNOWN;
       if (lv->type != TY_POLY_ARRAY || lv->is_block_param || lv->rbs_seeded || cext_scope(c, s)) continue;
       OAS *slot = oa_add_slot(&slots, s, lv, &lv->oa_pin);
       if (lv->oa_seed > 0) slot->cls = lv->oa_seed - 1;
@@ -25540,11 +25627,15 @@ static void oa_prepare_nodes(Compiler *c, OaCtx *ctx) {
   memset(ctx->flags, 0, (size_t)nc);
   /* The tail of a method body is the method's value, not a discarded
      statement. When the method has no return slot, mark its tail so
-     oa_is_value_ok rejects it (#4490). */
+     oa_is_value_ok rejects it (#4490). An initialize run for its effects
+     has no C result (repr_method_ret_ty): its tail is a discarded statement
+     like any other. (Not every void: a method's own ret moves while the
+     fixpoint runs, and the decision must not move with it.) */
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
     if (sc->def_node < 0 || !sc->name || sc->body < 0) continue;
     if (ctx->return_slot && ctx->return_slot[s]) continue;
+    if (scope_is_initialize(sc) && !sc->init_value) continue;
     int bn = 0; const int *bl = nt_arr(nt, sc->body, "body", &bn);
     if (bn > 0 && bl[bn - 1] >= 0 && bl[bn - 1] < nc) ctx->flags[bl[bn - 1]] |= OA_VOK_NONRET_TAIL;
   }

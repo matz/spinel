@@ -2651,6 +2651,12 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	elif ! grep -q 'seed contradicted' "$$tmp/nscc.err"; then \
 	  echo "rbs-seed-test: FAIL (nested seed conflict with a computed instance_variable_set refused for another reason)"; sed -n 1,2p "$$tmp/nscc.err"; ok=0; fi; \
 	;; \
+	nested_array_seed_conflict_insert) \
+	if $(SPINEL) test/rbs-seed/nested_array_seed_conflict_insert.rb --rbs test/rbs-seed/sig -o "$$tmp/nsci" >"$$tmp/nsci.err" 2>&1; then \
+	  echo "rbs-seed-test: FAIL (an Integer row inserted into an Array[Array[Float]] seed was not refused)"; ok=0; \
+	elif ! grep -q 'seed contradicted' "$$tmp/nsci.err"; then \
+	  echo "rbs-seed-test: FAIL (the row inserted against a nested seed was refused for another reason)"; sed -n 1,2p "$$tmp/nsci.err"; ok=0; fi; \
+	;; \
 	boxed_row_then_conflict) \
 	if $(SPINEL) test/rbs-seed/boxed_row_then_conflict.rb --rbs test/rbs-seed/sig -o "$$tmp/brc" >"$$tmp/brc.err" 2>&1; then \
 	  echo "rbs-seed-test: FAIL (an Integer row and a Float row after a boxed row met an Array[Array[Integer]] seed and were not refused)"; ok=0; \

@@ -11847,8 +11847,10 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
        before the dispatch has a temp to hold its receiver. */
     int bound = an_builtin_reading(recv) && face_of(recv) == TY_CLASS;
     for (int i = 0; i < g_argov.n && !bound; i++) bound = g_argov.node[i] == recv;
+    /* Not every class's: a class the value cannot be (Gem::Specification's `def self.include?`, beside an app's
+       own classes) left `kind.include?(M)` to a dispatch with no arm for the classes it may be */
     for (int k = 0; !bound && k < c->nclasses; k++)
-      if (call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
+      if (!cls_fact_excludes_class_value(c, recv, k) && call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
   }
   int fl = bop_flags(TY_CLASS, name);
   if ((fl & BOPF_CLASS_ONLY) && !cplan_recv_class(c, id, recv)) return 0;

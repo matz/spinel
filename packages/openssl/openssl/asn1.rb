@@ -11,6 +11,7 @@ module OpenSSL
     native_func :asn1_decode_info, [:string, :int, :int, :int], :int, "sp_openssl_asn1_decode_info"
     native_func :asn1_decode_integer, [:string], :any, "sp_openssl_asn1_decode_integer"
     native_func :asn1_decode_value, [:string, :int], :cbinstr, "sp_openssl_asn1_decode_value"
+    native_func :asn1_traverse, [:string], :cbinstr, "sp_openssl_asn1_traverse"
   end
 
   module ASN1
@@ -54,6 +55,27 @@ module OpenSSL
       node = decode_node(der, 0, der.bytesize, 0)
       Native.asn1_decode_info(der, 0, der.bytesize, 3)
       node
+    end
+
+    TRAVERSE_CLASSES = [:UNIVERSAL, :APPLICATION, :CONTEXT_SPECIFIC, :PRIVATE].freeze
+    private_constant :TRAVERSE_CLASSES
+
+    # Each header of the encoding, in order, as CRuby yields it: one Array of
+    # depth, offset, header length, length, constructed, tag class and tag. A
+    # header the decoder stops at is yielded before the error is raised.
+    def self.traverse(der)
+      der = der.__send__(:to_der) if der.respond_to?(:to_der)
+      blob = Native.asn1_traverse(String.new(OpenSSL.send(:comparison_string, der)))
+      count = blob.byteslice(0, 4).unpack1("N")
+      at = 4
+      count.times do
+        depth, offset, header, length = blob.byteslice(at, 16).unpack("N4")
+        tag = blob.byteslice(at + 18, 4).unpack1("N")
+        yield [depth, offset, header, length, blob.getbyte(at + 16) == 1, TRAVERSE_CLASSES[blob.getbyte(at + 17)], tag]
+        at += 22
+      end
+      raise ASN1Error, blob.byteslice(at + 1, blob.bytesize - at - 1) if blob.getbyte(at) == 1
+      nil
     end
 
     def self.decode_node(der, offset, limit, depth)

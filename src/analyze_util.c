@@ -3291,9 +3291,19 @@ int lazy_method_chain(Compiler *c, int call) {
   int body = c->scopes[m].body;
   if (body < 0) return -1;
   int n = 0; const int *st = nt_arr(nt, body, "body", &n);
-  if (n != 1 || !st) return -1;
-  if (!chain_is_lazy_valued(c, st[0])) return -1;
-  return lazy_chain_self_free(c, st[0], 0) ? st[0] : -1;
+  if (!st || n < 1 || n > 2) return -1;
+  int ch = st[n - 1];
+  /* (a body that writes the chain to a local and answers the write, `x = src.lazy`, or the local after
+     it, `x = src.lazy; x`, answers the chain) */
+  if (n == 2) {
+    const char *wn = nt_kind(nt, st[0]) == NK_LocalVariableWriteNode ? nt_str(nt, st[0], "name") : NULL;
+    const char *rn = nt_kind(nt, ch) == NK_LocalVariableReadNode ? nt_str(nt, ch, "name") : NULL;
+    if (!wn || !rn || !sp_streq(wn, rn)) return -1;
+    ch = st[0];
+  }
+  if (nt_kind(nt, ch) == NK_LocalVariableWriteNode) ch = nt_ref(nt, ch, "value");
+  if (!chain_is_lazy_valued(c, ch)) return -1;
+  return lazy_chain_self_free(c, ch, 0) ? ch : -1;
 }
 int lazy_resolve_chain(Compiler *c, int n) {
   int a = lazy_alias_chain(c, n);

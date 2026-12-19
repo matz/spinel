@@ -119,6 +119,12 @@ static int lazy_alias_write_suppressible_d(Compiler *c, int write, int depth) {
     const char *wn = nt_str(nt, w, "name");
     if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 0;
   }
+  /* nor a method's last statement: the write's value is what the method answers (`def lz; x = a.lazy;
+     end`), and suppressed it answered nil */
+  if (sc && sc->def_node >= 0 && sc->body >= 0) {
+    int bn = 0; const int *bs = nt_arr(nt, sc->body, "body", &bn);
+    if (bs && bn > 0 && bs[bn - 1] == write) return 0;
+  }
   /* every read must be the receiver of a fusion-capable forcing terminal */
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     const char *rn = nt_str(nt, r, "name");

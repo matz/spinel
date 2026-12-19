@@ -1,3 +1,4 @@
+# spinel: int64
 # Kernel#Rational of a Time is its exact value, as Time#to_r: the seconds
 # and the fraction of a second, typed or boxed, as either operand.
 t = Time.at(3.5)

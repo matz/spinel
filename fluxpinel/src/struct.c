@@ -593,6 +593,19 @@ static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   return fx_record_core(r, name, argc, argv, blk, out);
 }
 
+
+/* A Struct's or a Data's own method (to_a, to_h, select, filter, values_at,
+   dig, size, ...) reads the members, whatever each the program gives the
+   class. The names of Enumerable alone go through that each. */
+static int fx_record_first(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_record_enum(name) && strcmp(name, "select") && strcmp(name, "filter")) return 0;
+  /* a Data that includes Enumerable: Enumerable#to_h comes before Data#to_h
+     (a Struct includes Enumerable itself, below its own methods) */
+  const FxClass *rk = fx_record_of(fx_class_of(r));
+  if (rk && rk->record == FX_REC_DATA && !strcmp(name, "to_h") && fx_is_a(r, fx_builtin("Enumerable"))) return 0;
+  return fx_record_core(r, name, argc, argv, blk, out);
+}
+
 /* Whether a record or a class answers name through this file or the class
    methods of object.c, for respond_to?. */
 static int fx_record_responds(sp_RbVal r, const char *name) {

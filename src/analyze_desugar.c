@@ -57161,6 +57161,40 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
   }
   return -1;
 }
+/* `class << K; begin include M end; end`: a plain begin (no rescue, else or
+   ensure) standing as a statement of a singleton class body is its
+   statements, run in order there, and the passes that read the body's
+   declarations (an include, a def) read them in its place. */
+int desugar_sclass_plain_begin(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) {
+    int body = nt_ref(nt, d, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i];
+      if (nt_kind(nt, st) != NK_BeginNode || nt_ref(nt, st, "rescue_clause") >= 0 ||
+          nt_ref(nt, st, "else_clause") >= 0 || nt_ref(nt, st, "ensure_clause") >= 0)
+        continue;
+      int s = nt_ref(nt, st, "statements"), sn = 0;
+      const int *ss = s >= 0 && nt_kind(nt, s) == NK_StatementsNode ? nt_arr(nt, s, "body", &sn) : NULL;
+      if (!ss && s >= 0) continue;
+      /* (an empty begin is nil, which nothing in a body reads but its last statement) */
+      if (sn == 0 && i == bn - 1) continue;
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn - 1 + sn + 1));
+      memcpy(nb, bb, sizeof(int) * (size_t)i);
+      if (sn) memcpy(nb + i, ss, sizeof(int) * (size_t)sn);
+      memcpy(nb + i + sn, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
+      nt_node_set_arr(nt, body, "body", nb, bn - 1 + sn);
+      free(nb);
+      bb = nt_arr(nt, body, "body", &bn);
+      i += sn - 1;
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 static int bvw_has_def(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   if (nt_kind(nt, n) == NK_DefNode) return 1;

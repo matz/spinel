@@ -8405,8 +8405,7 @@ static int bsu_own_method(Compiler *c, int id, int k) {
 static int bsu_site(Compiler *c, int id, int recv) {
   const NodeTable *nt = c->nt;
   if (cplan_builtin_call(c, id) || nt_int(nt, id, "user_method_call", 0)) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  if (rk != NK_LocalVariableReadNode && rk != NK_SelfNode) return 0;
+  /* (another receiver, `objs[0]`, is read once into a local the split reads: bam_split_user_method) */
   if (infer_type(c, recv) != TY_POLY) return 0;
   int args = nt_ref(nt, id, "arguments"), an = 0;
   nt_arr(nt, args, "arguments", &an);
@@ -8473,6 +8472,18 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym)
   }
   if (!nown) return 0;
   int base = nt->count;
+  /* (a receiver other than a local or self: evaluated once, into a local of its own) */
+  int hold = -1;
+  if (rk != NK_LocalVariableReadNode && rk != NK_SelfNode) {
+    char tn[64];
+    snprintf(tn, sizeof tn, "__bsu_%s", comp_node_tag(c, id));
+    Scope *sc = comp_scope_of(c, id);
+    if (!sc) return 0;
+    hold = ast_lvar_write(nt, tn, recv);
+    scope_local_intern(sc, tn);
+    recv = ast_lvar_read(nt, tn);
+    rk = NK_LocalVariableReadNode;
+  }
 #define BSU_RECV() (rk == NK_SelfNode ? nt_new_node(nt, "SelfNode") : \
                     (bsu_t = nt_new_local_of(nt, "LocalVariableReadNode", recv), \
                      nt_node_set_int(nt, bsu_t, "depth", nt_int(nt, recv, "depth", 0)), bsu_t))
@@ -8503,7 +8514,8 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym)
   nt_node_set_ref(nt, ifn, "predicate", cond);
   nt_node_set_ref(nt, ifn, "statements", arm[0]);
   nt_node_set_ref(nt, ifn, "subsequent", els);
-  int body = ast_stmts(nt, &ifn, 1);
+  int seq[2] = { hold, ifn };
+  int body = hold >= 0 ? ast_stmts(nt, seq, 2) : ast_stmts(nt, &ifn, 1);
   nt_node_reset(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);

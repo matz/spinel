@@ -3665,6 +3665,10 @@ int range_enum_redispatch(Compiler *c, int id) {
      the range's own ints. */
   if ((is_each_window(name)) && argc >= 1)
     return 1;
+  /* so does each_with_object's blockless Enumerator: its each { } is the
+     block form, which answers the memo */
+  if (sp_streq(name, "each_with_object") && argc == 1 && block < 0)
+    return 1;
   /* block-taking Enumerable forms the array emitters serve: partition,
      each_with_index, sort_by, chunk_while, sum { }, and the block forms of
      inject/reduce with an initial value. */

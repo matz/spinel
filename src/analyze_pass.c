@@ -19091,6 +19091,54 @@ static int bind_proc_block_arg(Compiler *c, int id) {
   return changed;
 }
 
+/* `__ie_bind(g, self).call(*a, **k, &b)`, the body of a method that
+   `define_method(:m, &pr)` makes of a Proc value only the run holds
+   (dmp_runtime_proc): the method's arguments reach the Proc boxed, so the
+   parameters of each literal the value can be are poly, as for a Proc
+   handed on with `&` (bind_proc_block_arg). `g` is the global or the
+   method's local the statement before the definer stores the value in. A
+   value read out of a local, or out of an instance, class or global
+   variable, is each value a write of it stores, however long the chain.
+   Left as they were, the parameters took the Integer default and read a
+   String argument as its address. (A keyed `$g[n]` holds its Procs in a
+   Hash, whose values are poly already.) */
+static int bind_ie_bind_value(Compiler *c, int v, uint8_t *seen) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (v < 0) return 0;
+  NodeKind k = nt_kind(nt, v), wk = k == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode
+                                   : k == NK_ClassVariableReadNode ? NK_ClassVariableWriteNode
+                                   : k == NK_GlobalVariableReadNode ? NK_GlobalVariableWriteNode : NK_NONE;
+  int changed = 0;
+  const char *vn = nt_str(nt, v, "name");
+  if (k == NK_LocalVariableReadNode) {
+    /* (a local some write of which is such a read: `pr = @pr`) */
+    Scope *sc = vn ? comp_scope_of(c, v) : NULL;
+    int si = sc ? (int)(sc - c->scopes) : -1;
+    for (int w = si >= 0 ? comp_lvw_first_valued(c, si, vn) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, vn))
+      if (nt_kind(nt, w) == NK_LocalVariableWriteNode && !seen[w]) {
+        seen[w] = 1;
+        changed |= bind_ie_bind_value(c, nt_ref(nt, w, "value"), seen);
+      }
+  }
+  if (wk == NK_NONE) return changed | widen_proc_params_poly(c, v) | widen_reaching_literals_poly(c, v);
+  for (int w = vn ? comp_kind_first(c, wk) : -1; w >= 0; w = comp_kind_next(c, w))
+    if (!seen[w] && sp_streq(nt_str(nt, w, "name"), vn)) {
+      seen[w] = 1;
+      changed |= bind_ie_bind_value(c, nt_ref(nt, w, "value"), seen);
+    }
+  return changed;
+}
+static int bind_ie_bind(Compiler *c, int id) {
+  int n; const int *args = nt_call_args(c->nt, id, &n);
+  if (n != 2) return 0;
+  /* (each write once: a chain of them as long as it is, a cycle `@a = @b; @b = @a` ending) */
+  uint8_t *seen = sp_xcalloc((size_t)c->nt->count + 1, 1);
+  int changed = bind_ie_bind_value(c, args[0], seen);
+  free(seen);
+  return changed;
+}
+
 /* A composition can hand either operand the other's boxed result. */
 static int bind_proc_operation(Compiler *c, int id, int recv, const char *name) {
   if (infer_type(c, recv) != TY_PROC) return 0;
@@ -21914,6 +21962,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (recv >= 0 && name && (is_shift_op(name) || sp_streq(name, "curry")))
       changed |= bind_proc_operation(c, id, recv, name);
     changed |= bind_proc_block_arg(c, id);
+    if (recv < 0 && c->an.ie_bind_lambda && name && sp_streq(name, "__ie_bind")) changed |= bind_ie_bind(c, id);
 
     if (recv < 0) {
       bind_bare_call(c, id, name, &changed);

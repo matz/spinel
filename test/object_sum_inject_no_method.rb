@@ -28,3 +28,14 @@ try { a.sum(3) }
 try { a.inject(5) }
 try { a.inject(10, op) }
 try { a.inject("+") }
+
+# an object of the program's with no each has no sum either
+class Plain; end
+try { [Plain.new, 1][0].sum(3) }
+
+# the arguments run before the receiver is asked
+n = 0
+try { t.inject(n += 1) }
+p n
+try { t.inject(n += 1, n += 1) }
+p n

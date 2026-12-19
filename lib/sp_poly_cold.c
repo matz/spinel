@@ -23478,7 +23478,8 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
   }
   else if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) {
     items = sp_poly_user_elems(v);
-    if (!items) return seed;
+    /* an object of the program's with no each or to_a has no sum either */
+    if (!items) sp_raise_nomethod(sp_nomethod_msg_args("sum", v, 1, &seed));
     n = items->len;
   }
   else return seed;

@@ -9183,11 +9183,16 @@ static int ver_history_vis_guard(const Compiler *c, int cls, int sg, const char 
    (elab_method_vis_at answers none), the words' versions' cells, which the words write, and the method's own where
    none has run */
 static int pres_module_cells(Compiler *c, int id, int e, const MethodLookup *ml, int cls, const char *name);
+/* Kernel's own history can contain only the words applied to a def
+   hoisted to main. Those words do not describe an inherited entry. */
+static int pres_kernel_def(Compiler *c, int cls, const char *name) {
+  return cls >= 0 && cls == comp_core_class(c, CORE_KERNEL) && name && cplan_kernel_def(c, name);
+}
 /* A reopened Kernel's def (which desugar_kernel_reopen copies into Object with
    its visibility words) whose visibility at reflection site id is not static:
    returns Object's class index so presence readers use its visibility cell. */
 static int pres_kernel_owner(Compiler *c, int id, int cls, const char *name) {
-  if (cls < 0 || cls != comp_core_class(c, CORE_KERNEL) || !cplan_kernel_def(c, name)) return -1;
+  if (!pres_kernel_def(c, cls, name)) return -1;
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || elab_kernel_def_vis_at(c, id, name) >= 0) return -1;
   return call_target(c, -1, oc, name, CT_OWN, NULL) >= 0 ? oc : -1;
@@ -9336,7 +9341,7 @@ int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar
   ElabVersion vs[2];
   *ver = *vis = NULL;
   /* (a reopened Kernel's def is Object's copy, which carries Kernel's words: desugar_kernel_reopen) */
-  if (cls >= 0 && cls == comp_core_class(c, CORE_KERNEL) && name && cplan_kernel_def(c, name)) cls = comp_core_class(c, CORE_OBJECT);
+  if (pres_kernel_def(c, cls, name)) cls = comp_core_class(c, CORE_OBJECT);
   if (cls < 0 || !name || elab_history_versions(c, cls, 0, name, vs, 2) != 1 || vs[0].cell < 0 || vs[0].v->kind != LR_DEF) return 0;
   if (elab_version_vis(c, &vs[0]) != -1) return 0;
   char cn[32], vn[32];
@@ -9763,6 +9768,14 @@ static int pres_main_hooked(Compiler *c, int id, int dm, int at) {
 void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void *ud) {
   LoadPoint p = elab_point_of(c, id);
   if (!elab_class_live_at(c, ci, 1, p)) return;
+  /* Kernel's defs are hoisted to main and copied to Object. Its own
+     surface can have no entry for the name, even at a visibility change. */
+  if (ci == comp_core_class(c, CORE_KERNEL)) {
+    int n;
+    const ElabSurface *v = elab_class_surface(c, comp_core_class(c, CORE_OBJECT), 0, &n);
+    for (int i = 0; i < n; i++)
+      if (cplan_kernel_def(c, v[i].name)) fn(ud, v[i].name);
+  }
   int mixed = 0;
   for (int k = ci; k >= 0; k = c->classes[k].parent) {
     int n;
@@ -9786,9 +9799,12 @@ int cplan_method_query_local(Compiler *c, int ci, const char *m) {
 int cplan_method_query_override(Compiler *c, int id, int ci, const char *m, int inherit, int mask, int once) {
   if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, ci, m) ||
       cplan_guarded_presence(c, ci, m, 0, NULL)) return -1;
-  /* A reopened Kernel's definitions were hoisted to main. Its rows
-     consult the copies in Object and their runtime visibility cells. */
-  if (ci == comp_core_class(c, CORE_KERNEL) && cplan_kernel_def(c, m)) return -1;
+  /* Only a single execution can use the hoisted def's point visibility.
+     Repeated queries use the visibility cells of the copy in Object. */
+  if (pres_kernel_def(c, ci, m)) {
+    int v = once ? elab_kernel_def_vis_at(c, id, m) : -1;
+    return v < 0 ? -1 : (core_bit_of_vis(v) & mask) != 0;
+  }
   if (!inherit && !cplan_method_query_local(c, ci, m)) return -1;
   int ans = once ? elab_method_query_at(c, ci, m, mask, inherit, elab_point_of(c, id)) : -1;
   CplanPresence table;
@@ -14546,7 +14562,7 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   const ClassInfo *ki = ci >= 0 ? &c->classes[ci] : NULL;
   /* A class word can leave the inherited method alone or install a
      forwarding entry. The final declaration cannot tell which was live. */
-  if (!inherit && own && ci >= 0) {
+  if (!inherit && own && ci >= 0 && !pres_kernel_def(c, ci, m)) {
     if (!cplan_method_query_local(c, ci, m)) return 0;
     if (node >= 0 && elab_history_vis_word(c, ci, 0, m) && ct_runs_at_point_only(c, node)) {
       int bits = elab_own_method_bits_at(c, ci, m, elab_point_of(c, node));

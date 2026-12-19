@@ -579,11 +579,10 @@ static void emit_values_at_boxed(const char *an, const char *pe, const char *vg,
 /* The direct call of the container conversion obj_container_conv found:
    the compiled #to_ary / #to_hash of the defining class on the operand. */
 static void emit_obj_conv_call_mi(Compiler *c, int def, int mi, int by_value, const char *recv, Buf *b) {
-  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-  if (!by_value) buf_printf(b, "(sp_%s *)", c->classes[def].c_name);
-  buf_printf(b, "(%s)", recv);
-  emit_conv_dflt_args(c, mi, b);
-  buf_puts(b, ")");
+  char self[512];
+  if (by_value) snprintf(self, sizeof self, "(%s)", recv);
+  else snprintf(self, sizeof self, "(sp_%s *)(%s)", c->classes[def].c_name, recv);
+  emit_conv_call(c, mi, self, !by_value, b);
 }
 
 static void emit_obj_conv_call(Compiler *c, int op, int def, const char *conv, int by_value, const char *recv, Buf *b) {

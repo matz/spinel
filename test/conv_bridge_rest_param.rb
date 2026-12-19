@@ -21,3 +21,13 @@ def kw(**h) = h
 [Tc.new, 1].each { |o| p((Complex(o) rescue $!)) }
 [Tm.new, 1].each { |o| p((Complex(o) rescue $!)) }
 p Integer(Tn.new), Float(Tf.new), Rational(Tq.new), Complex(Tc.new), Complex(Tm.new)
+# The defaults run in declaration order, after the receiver, as Ruby runs them
+module L; @log = []; def self.a = (@log << :a; 1); def self.b = (@log << :b; 2); def self.log = @log; end
+class Dn; def to_int(x = L.a, y = L.b, *r) = x + y; end
+class Dh; def to_hash(x = L.a, y = L.b, *r) = {x: x, y: y}; end
+class Ds; def to_str(x = L.a, y = L.b, *r) = "s#{x}#{y}"; end
+p [1, 2, 3, 4][Dn.new], L.log.dup
+p kw(**Dh.new), L.log.dup
+p({k: 1}.merge(Dh.new), L.log.dup)
+p "x" + Ds.new, L.log.dup
+p(("s12" == Ds.new), L.log.dup)

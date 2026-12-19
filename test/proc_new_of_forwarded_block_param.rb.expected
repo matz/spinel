@@ -1,0 +1,12 @@
+:ok
+:literal
+:ok
+true
+true
+[6, true]
+[3, false]
+"tried to create Proc object without a block"
+"tried to create Proc object without a block"
+"tried to create Proc object without a block"
+"A"
+6

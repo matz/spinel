@@ -25564,6 +25564,26 @@ static int guard_miss_face(Compiler *c, int id, int mi, const int *to, int n) {
   int mm = cplan_mm_method(c, -1, m->class_id, m->is_cmethod);
   return mm < 0 || mm_chain(c, mm) == 2 ? VF_VCALL : VF_NONE;
 }
+static void guarded_versions(Compiler *c, const ElabVersion *vs, int nv, CplanCells *out) {
+  for (int i = 0; i < nv && out->n < VER_MAX_ARMS; i++) {
+    if (vs[i].v->kind == LR_REMOVE) continue;  /* lookup continues in the next table */
+    int k = out->n++;
+    ver_cell_name(vs[i].cell, out->cell[k]);
+    out->val[k] = vs[i].n;
+    if (vs[i].v->kind == LR_UNDEF) continue;  /* the selector's answer is absent */
+    int v = elab_physical_version_vis(c, &vs[i]);
+    if (v < 0) ver_vis_cell_name(vs[i].cell, out->vis[k]);
+    else out->ans[k] = (unsigned char)core_bit_of_vis(v);
+  }
+}
+/* A skipped word leaves lookup with the inherited method. Its visibility
+   may change after the word, even if the method is never called. */
+static int forwarding_versions(Compiler *c, const ElabForwarding *f, ElabVersion *vs) {
+  if (f->owner < 0) return 0;
+  int n = elab_chain_versions(c, f->owner, 0, f->name, vs, VER_MAX_ARMS - 1);
+  if (n == 1 && vs[0].v->kind == LR_DEF && elab_physical_version_vis(c, vs) >= 0) return 0;
+  return n;
+}
 /* Reflection uses the call's selectors, but a method_missing arm does
    not supply a physical method. */
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out) {
@@ -25594,15 +25614,7 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
     if (own && history->cls != cls) return 1;
     ElabVersion vs[VER_MAX_ARMS];
     int nv = guard_history_arms(c, history, vs, NULL);
-    for (int i = 0; i < nv && out->n < VER_MAX_ARMS; i++) {
-      int k = out->n++;
-      ver_cell_name(vs[i].cell, out->cell[k]);
-      out->val[k] = vs[i].n;
-      if (vs[i].v->kind == LR_UNDEF) continue;  /* the selector's answer is absent */
-      int v = elab_physical_version_vis(c, &vs[i]);
-      if (v < 0) ver_vis_cell_name(vs[i].cell, out->vis[k]);
-      else out->ans[k] = (unsigned char)core_bit_of_vis(v);
-    }
+    guarded_versions(c, vs, nv, out);
     out->els = core_bit_of_vis(SP_VIS_PUBLIC);
     return 1;
   }
@@ -25635,14 +25647,19 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
   /* A conditional visibility change creates a forwarding entry. Restoring
      the original visibility leaves that entry in the local table. */
-  int base;
-  int cell = elab_forwarding_cell(c, cls, name, &base);
+  ElabForwarding f;
+  int cell = elab_forwarding_cell(c, cls, name, &f);
   if (cell >= 0) {
     if (out) {
       memset(out, 0, sizeof *out);
       out->n = 1;
       out->val[0] = 1;
-      out->els = own ? 0 : core_bit_of_vis(base);
+      if (!own) {
+        ElabVersion vs[VER_MAX_ARMS];
+        int n = forwarding_versions(c, &f, vs);
+        guarded_versions(c, vs, n, out);
+        if (n <= 0) out->els = core_bit_of_vis(f.vis);
+      }
       ver_cell_name(cell, out->cell[0]);
       ver_vis_cell_name(cell, out->vis[0]);
     }
@@ -29584,10 +29601,19 @@ static void ver_vis_after_add(Compiler *c, int node, int cell, int v, int elem, 
   c->ver_vis_after[c->nver_vis_after++] = (struct VerVisAfter){ node, cell, v, elem, cls, entry };
 }
 static void ver_forwarding_cells(Compiler *c, int keep) {
-  const LrDef *words;
-  int cell = -1, n, base;
-  while ((cell = elab_next_forwarding(c, cell, &words, &n, &base)) >= 0) {
+  ElabForwarding f;
+  int cell = -1;
+  while ((cell = elab_next_forwarding(c, cell, &f)) >= 0) {
     char entry[32], vis[32];
+    ElabVersion vs[VER_MAX_ARMS];
+    int nv = forwarding_versions(c, &f, vs);
+    if (!keep && nv > 0) ver_need_history_vis(c, f.owner, 0, f.name);
+    for (int i = 0; keep && i < nv; i++) {
+      ver_cell_name(vs[i].cell, entry);
+      ver_vis_cell_name(vs[i].cell, vis);
+      ver_cell_keep(c, entry);
+      ver_cell_keep(c, vis);
+    }
     ver_cell_name(cell, entry);
     ver_vis_cell_name(cell, vis);
     if (keep) {
@@ -29597,9 +29623,9 @@ static void ver_forwarding_cells(Compiler *c, int keep) {
     }
     ver_integer_cell(c, entry);
     ver_integer_cell(c, vis);
-    for (int j = 0; j < n; j++) {
-      const LrDef *w = &words[j];
-      if (w->vis != base) ver_vis_after_add(c, w->node, cell, 1, -1, -1, 1);
+    for (int j = 0; j < f.n; j++) {
+      const LrDef *w = &f.words[j];
+      if (w->vis != f.vis) ver_vis_after_add(c, w->node, cell, 1, -1, -1, 1);
       ver_vis_after_add(c, w->node, cell, w->vis, -1, -1, 0);
     }
   }

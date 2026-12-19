@@ -1764,7 +1764,7 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
    low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
    come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
    an answer taken back leaves */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late, low, forwarding; unsigned low_ask; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst;
@@ -28857,7 +28857,7 @@ static int lr_builtin_mixin_call(Compiler *c, int node) {
   }
   return 1;
 }
-typedef struct { Compiler *c; const char *name; LoadPoint p; int vis, kvis, origin, unsure; } LrBVis;
+typedef struct { Compiler *c; const char *name; LoadPoint p; int vis, kvis, origin, unsure, owner; } LrBVis;
 static int lr_bv_answer(LrBVis *b, int bits) {
   b->vis = (bits & 4) ? SP_VIS_PRIVATE : (bits & 2) ? SP_VIS_PROTECTED : SP_VIS_PUBLIC;
   return LR_W_STOP;
@@ -28923,7 +28923,10 @@ static int lr_bv_own(void *ud, int cls, int sg) {
     if (call >= 0 && struct_member_accessor(c, call, b->name)) return lr_bv_answer(b, 1);
   }
   if (o == ELAB_NO) return 0;
-  if (o == ELAB_YES && d) b->vis = d->vis;
+  if (o == ELAB_YES && d) {
+    b->vis = d->vis;
+    b->owner = cls;
+  }
   return LR_W_STOP;
 }
 static int lr_bv_mixin(void *ud, int cls, int ref) {   /* a builtin module (Enumerable), or one the record does not know */
@@ -28964,7 +28967,7 @@ static int lr_bv_unsure(void *ud, int cls, int ref) { (void)ud; (void)cls; (void
 static const LrWalker lr_bv_walker = { .own = lr_bv_own, .mixin = lr_bv_mixin, .builtin = lr_bv_builtin, .done = lr_bv_done, .core = lr_bv_core, .unsure = lr_bv_unsure, .tail_end = LR_TAIL_N };
 /* See the declaration at lr_method: the visibility (SP_VIS_*) of the method `name` that alias node's class cls finds where it runs, -1 for none */
 static int lr_original_vis(Compiler *c, int cls, const char *name, int node) {
-  LrBVis b = { c, name, elab_point_of(c, node), -1, -1, LR_UNKNOWN_CLASS, 0 };
+  LrBVis b = { c, name, elab_point_of(c, node), -1, -1, LR_UNKNOWN_CLASS, 0, -1 };
   return lr_walk(c, &lr_bv_walker, &b, cls, 0, 0) < 0 ? -1 : b.vis;
 }
 /* A visibility word starts at the receiver's own table. Prepends of
@@ -28978,15 +28981,17 @@ static int lr_bv_skip_mixin(void *ud, int cls, const LrMixin *mix) {
 }
 /* The inherited visibility, -1 for an existing local method, or -2 if
    the load record cannot determine the method the word reaches. */
-static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node) {
+static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner) {
   /* Reopened core methods and record members start as own entries. */
   if (lr_core_reopening(c, h->a) && core_method_vis(c->classes[h->a].name, h->name, 0, NULL) > 0) return -1;
   int call = class_def_record(c->nt, c->classes[h->a].def_node);
   if (call >= 0 && struct_member_accessor(c, call, h->name)) return -1;
-  LrBVis b = { c, h->name, elab_point_of(c, node), -1, -1, h->a, 0 };
+  LrBVis b = { c, h->name, elab_point_of(c, node), -1, -1, h->a, 0, -1 };
   LrWalker w = lr_bv_walker;
   w.skip = lr_bv_skip_mixin;
-  return b.p.region < 0 || lr_walk(c, &w, &b, h->a, 0, 0) < 0 || b.unsure || b.vis < 0 ? -2 : b.vis;
+  if (b.p.region < 0 || lr_walk(c, &w, &b, h->a, 0, 0) < 0 || b.unsure || b.vis < 0) return -2;
+  if (owner) *owner = b.owner;
+  return b.vis;
 }
 static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   LrDef *v = &h->v[j];
@@ -28995,7 +29000,7 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
     v->inherited = prev->may ? ELAB_UNKNOWN : prev->inherited;
     return;
   }
-  int vis = lr_word_inherited_vis(c, h, v->node);
+  int vis = lr_word_inherited_vis(c, h, v->node, NULL);
   v->inherited = vis == -2 ? ELAB_UNKNOWN : vis == v->vis ? ELAB_YES : ELAB_NO;
 }
 
@@ -29011,10 +29016,14 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     conditional |= v->may;
   }
   if (!conditional || !lr_vis_cellable(c, h, NULL)) return;
-  int base = lr_word_inherited_vis(c, h, h->v[0].node);
+  int owner;
+  int base = lr_word_inherited_vis(c, h, h->v[0].node, &owner);
   if (base < 0) return;
-  for (int i = 1; i < h->n; i++)
-    if (lr_word_inherited_vis(c, h, h->v[i].node) != base) return;
+  for (int i = 1; i < h->n; i++) {
+    int next;
+    if (lr_word_inherited_vis(c, h, h->v[i].node, &next) != base || next != owner) return;
+  }
+  h->forward_owner = owner;
   int inherited = ELAB_YES;
   for (int i = 0; i < h->n; i++) {
     LrDef *v = &h->v[i];
@@ -29025,23 +29034,19 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     v->inherited = inherited;
   }
 }
-int elab_forwarding_cell(Compiler *c, int cls, const char *name, int *vis) {
-  LoadRecord *r = c->lrec;
-  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+static int lr_forwarding_cell(const LoadRecord *r, const LrHist *h, ElabForwarding *out) {
   if (!h || !h->forwarding) return -1;
-  *vis = h->forwarding - 1;
+  *out = (ElabForwarding){ h->v, h->name, h->n, h->forwarding - 1, h->forward_owner };
   return (int)(h - r->hist);
 }
-int elab_next_forwarding(Compiler *c, int after, const LrDef **words, int *n, int *vis) {
+int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
+  LoadRecord *r = c->lrec;
+  return r && r->recorded && name ? lr_forwarding_cell(r, lr_hist(r, cls, 0, name, 0), out) : -1;
+}
+int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out) {
   const LoadRecord *r = c->lrec;
-  for (int i = after + 1; r && r->recorded && i < r->nhist; i++) {
-    const LrHist *h = &r->hist[i];
-    if (!h->forwarding) continue;
-    *words = h->v;
-    *n = h->n;
-    *vis = h->forwarding - 1;
-    return i;
-  }
+  for (int i = after + 1; r && r->recorded && i < r->nhist; i++)
+    if (r->hist[i].forwarding) return lr_forwarding_cell(r, &r->hist[i], out);
   return -1;
 }
 /* ---- class-body `unless method_defined?` folding during the scope walk ---- */

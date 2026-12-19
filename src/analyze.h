@@ -546,10 +546,15 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
-/* A conditional forwarding entry's history cell and inherited visibility,
-   or -1. Iterate from after = -1 to place the writes of each history. */
-int elab_forwarding_cell(Compiler *c, int cls, const char *name, int *vis);
-int elab_next_forwarding(Compiler *c, int after, const LrDef **words, int *n, int *vis);
+/* A conditional forwarding entry and the inherited method its words
+   see. Iterate from after = -1 to place the writes of each history. */
+typedef struct {
+  const LrDef *words;
+  const char *name;
+  int n, vis, owner;   /* owner < 0 for an implicit entry */
+} ElabForwarding;
+int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
+int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
 int elab_only_inherited_words(Compiler *c, int cls, const char *name);
 /* Visibility of BasicObject#method_missing on cls's chain (side sg) before any
    open/body definition of method_missing runs: the nearest applied non-body

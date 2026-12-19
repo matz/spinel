@@ -16724,6 +16724,22 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
   return poly || (rat && !flt);
 }
 
+/* `i.step(limit, s) { |v| }` with an Integer i and s and a Float limit that
+   is not a finite literal: an infinite limit in the step's direction walks
+   Integers, as CRuby's int_step does, and any other one walks Floats, so
+   the block's value is boxed (emit at the Float walk). */
+int an_step_int_float_limit(Compiler *c, int id, int infer) {
+  const NodeTable *nt = c->nt;
+  int sc; const int *sv = nt_call_args(nt, id, &sc);
+  int bn = nt_ref(nt, id, "block");
+  if (sc < 1 || sc > 2 || bn < 0 || nt_kind(nt, bn) != NK_BlockNode) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || (infer ? infer_type(c, recv) : comp_ntype(c, recv)) != TY_INT) return 0;
+  if ((infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_FLOAT || nt_kind(nt, sv[0]) == NK_FloatNode) return 0;
+  if (sc == 2 && (infer ? infer_type(c, sv[1]) : comp_ntype(c, sv[1])) != TY_INT) return 0;
+  return 1;
+}
+
 /* An Integer Range's step(r) with a Rational r (a literal's bounds both
    Integers, as written): it walks the boxed sequence from the begin,
    (1..2).step(1r/2) yielding 1, (3/2), (2/1). An endless Range is left to

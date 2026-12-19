@@ -9368,6 +9368,35 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent); buf_puts(b, "}\n");
       return 1;
     }
+    /* an Integer's Float limit that may be infinite (an_step_int_float_limit):
+       an infinite one in the step's direction walks Integers, as CRuby's
+       int_step does, any other one the Float walk; the value is boxed */
+    if (rt == TY_INT && an_step_int_float_limit(c, id, 0)) {
+      int tr = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp, tf = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", tr); emit_int_expr(c, recv, b); buf_puts(b, ";\n");
+      emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl); emit_float_expr(c, sargv[0], b); buf_puts(b, ";\n");
+      emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
+      if (sargc >= 2) emit_int_expr(c, sargv[1], b); else buf_puts(b, "1");
+      buf_puts(b, ";\n");
+      emit_indent(b, indent);
+      buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d = isinf(_t%d) && ((_t%d > 0) == (_t%d > 0));\n", tf, tl, tl, ts);
+      emit_indent(b, indent);
+      buf_printf(b, "sp_float _t%d = _t%d ? SP_FLT(0.0) : sp_float_step_size((sp_float)_t%d, _t%d, (sp_float)_t%d, 0);\n",
+                 tn, tf, tr, tl, ts);
+      emit_indent(b, indent);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d || (sp_float)_t%d < _t%d; _t%d++) {\n", ti, tf, ti, tn, ti);
+      char vx[256];
+      snprintf(vx, sizeof vx, "(_t%d ? sp_box_int(_t%d + _t%d * _t%d) : sp_box_float(sp_float_step_at((sp_float)_t%d, _t%d, (sp_float)_t%d, _t%d)))",
+               tf, tr, ti, ts, tr, tl, ts, ti);
+      if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, vx, b, indent + 1);
+      { int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
+        emit_iter_bind_rest(c, block, rs_np, TY_POLY, vx, b, indent + 1); }
+      emit_loop_body(c, body, b, indent + 1);
+      emit_indent(b, indent); buf_puts(b, "}\n");
+      return 1;
+    }
     int tb = step_bind_recv(c, id, recv, "sp_float", emit_step_recv_float, sargc, sargv, b, indent), tl = ++g_tmp, ts = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp;
     /* the limit and the step through the Float slot's conversion: a BOXED
        one (an Integer local under --int-overflow=promote, the argument of a

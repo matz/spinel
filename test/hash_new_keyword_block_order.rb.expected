@@ -1,0 +1,11 @@
+:to_hash
+:to_proc
+ArgumentError
+:capacity
+:to_proc
+TypeError
+:to_hash
+:change
+5
+{capacity: 1, extra: 4}
+"can't convert Invalid to Hash (Invalid#to_hash gives NilClass)"

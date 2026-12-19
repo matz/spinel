@@ -3841,45 +3841,60 @@ static const char *sp_sock_const_name(const char *prefix, sp_int v) {
   return NULL;
 }
 
-/* Socket.const_defined?(name) for a name known at run time. CRuby walks a
-   `::` path a segment at a time: a segment no constant can be named raises
-   NameError, an empty one names the whole path, and the first segment it does
-   not find answers false. The table holds single names, so the first segment
-   is checked and the table answers the rest, as it did before. */
+/* A direct constant read under defined? already has a single identifier. */
+sp_bool sp_sock_const_defined(const char *n) {
+  return sp_sock_const_find(n) != NULL;
+}
+
 static void sp_sock_wrong_name(const char *s, size_t len) {
   const char *msg = sp_exc_cat(2, SPL("wrong constant name "), sp_str_from_bytes(s, len));
   sp_raise_cls("NameError", sp_exc_msg_given(msg));
 }
 
-/* Keep the Ruby byte length until the entire lookup key is validated.
-   An embedded NUL is invalid in a segment, not the end of the name. */
-static sp_bool sp_sock_const_defined_bytes(const char *s, size_t size) {
+/* A Symbol names one constant. A String may walk from Object (::Socket)
+   or from Socket, where only the first lookup can inherit Object's Socket.
+   A missing segment stops the walk before validation of later segments. */
+static sp_bool sp_sock_const_path(const char *s, sp_bool symbol, sp_bool inherit) {
+  size_t size = sp_str_byte_len(s);
   const char *end = s + size;
-  const char *seg = (size >= 2 && s[0] == ':' && s[1] == ':') ? s + 2 : s;
-  const char *sep = seg;
-  while (sep < end && !(end - sep >= 2 && sep[0] == ':' && sep[1] == ':')) sep++;
-  size_t len = (size_t)(sep - seg);
-  if (!len || end - sep == 2) sp_sock_wrong_name(s, size);
-  if (!sp_const_name_p(seg, len)) sp_sock_wrong_name(seg, len);
-  /* A path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
-     names the table's constant, as CRuby resolves the path. */
-  if (len == 6 && memcmp(seg, "Socket", 6) == 0 && sep != end)
-    return sp_sock_const_defined_bytes(sep + 2, (size_t)(end - sep - 2));
-  return sep == end && sp_sock_const_find(s) != NULL;
+  enum { ROOT, SOCKET_CLASS, CONSTANTS } scope = SOCKET_CLASS;
+  const char *seg = s;
+  if (!symbol && size >= 2 && s[0] == ':' && s[1] == ':') {
+    scope = ROOT;
+    seg += 2;
+  }
+  for (;;) {
+    const char *sep = seg;
+    if (symbol) sep = end;
+    else while (sep < end && !(end - sep >= 2 && sep[0] == ':' && sep[1] == ':')) sep++;
+    size_t len = (size_t)(sep - seg);
+    if (!len || end - sep == 2) sp_sock_wrong_name(s, size);
+    if (!sp_const_name_p(seg, len)) sp_sock_wrong_name(seg, len);
+    if ((scope == ROOT || inherit) && len == 6 && !memcmp(seg, "Socket", 6)) {
+      scope = SOCKET_CLASS;
+    } else if (scope == SOCKET_CLASS && len == 9 && !memcmp(seg, "Constants", 9)) {
+      scope = CONSTANTS;
+    } else {
+      if (scope == ROOT) return FALSE;
+      if (sep == end) return sp_sock_const_defined(seg);
+      if (!sp_sock_const_defined(sp_str_from_bytes(seg, len))) return FALSE;
+      /* The platform table holds integers, never namespaces. */
+      const char *msg = sp_exc_cat(2, s, SPL(" does not refer to class/module"));
+      sp_raise_cls("TypeError", sp_exc_msg_given(msg));
+    }
+    if (sep == end) return TRUE;
+    inherit = FALSE;
+    seg = sep + 2;
+  }
 }
 
-sp_bool sp_sock_const_defined(const char *n) {
-  return sp_sock_const_defined_bytes(n ? n : "", n ? strlen(n) : 0);
-}
-
-/* Socket.const_defined? accepts a Symbol or an implicit String conversion.
-   Conversion runs after the caller has evaluated the optional inherit flag. */
+/* Conversion runs after the caller has evaluated the optional inherit flag. */
 const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
-sp_bool sp_sock_const_defined_val(sp_RbVal name) {
-  const char *s = name.tag == SP_TAG_SYM && sp_sym_name_fn
-      ? sp_sym_name_fn((sp_sym)name.v.i) : sp_poly_arg_str_chk_slow(name);
+sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit) {
+  sp_bool symbol = name.tag == SP_TAG_SYM && sp_sym_name_fn;
+  const char *s = symbol ? sp_sym_name_fn((sp_sym)name.v.i) : sp_poly_arg_str_chk_slow(name);
   SP_GC_ROOT_STR(s);
-  return sp_sock_const_defined_bytes(s ? s : "", sp_str_byte_len(s));
+  return sp_sock_const_path(s ? s : sp_str_empty, symbol, inherit);
 }
 
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the

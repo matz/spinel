@@ -2361,29 +2361,26 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
   const NodeTable *nt = c->nt;
   if (recv < 0 || argc < 1 || nt_kind(nt, recv) != NK_ConstantReadNode ||
       class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
-  const char *qm = vis_arg_name(nt, argv[0]);
-  int socket = nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket");
-  /* Only a complete C string can use the literal name shortcut. */
-  if (socket && qm && !nt_str_is(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "unescaped", qm))
-    qm = NULL;
-  if (!qm) {
-    if (!socket || argc > 2) return 0;
-    /* Hold the name across the flag. Validate it only after both arguments run. */
+  if (nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
+    if (argc > 2) return 0;
+    /* Hold the name across the flag. The runtime validates both literal
+       and converted names after evaluation, preserving their byte length. */
     int tn = ++g_tmp;
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, argv[0], tn, " ", b);
-    if (argc == 2) { emit_expr_for_effect(c, argv[1], b); buf_puts(b, "; "); }
-    buf_printf(b, "sp_sock_const_defined_val(_t%d); })", tn);
+    buf_printf(b, "sp_sock_const_defined_val(_t%d, ", tn);
+    if (argc == 2) emit_cond(c, argv[1], b);
+    else buf_puts(b, "1");
+    buf_puts(b, "); })");
     return 1;
   }
-  /* Both answers ignore inherit, but evaluating it can raise before lookup. */
-  int wrong = const_name_is_wrong(qm);
-  if (wrong || socket) {
+  const char *qm = vis_arg_name(nt, argv[0]);
+  if (!qm) return 0;
+  if (const_name_is_wrong(qm)) {
     int effects = emit_const_lookup_effects(c, id, recv, argc, argv, b);
-    if (wrong) buf_puts(b, "(sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %s\", ");
-    else buf_puts(b, "sp_sock_const_defined(");
+    buf_puts(b, "(sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %s\", ");
     emit_str_literal(b, qm);
-    buf_puts(b, wrong ? ")), 0)" : ")");
+    buf_puts(b, ")), 0)");
     if (effects) buf_puts(b, ")");
     return 1;
   }

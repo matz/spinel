@@ -15087,8 +15087,57 @@ static int demr_is_enum_regroup_name(const char *nm) {
   case 'c': return sp_streq(nm, "cycle");
   case 'e': return sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons") || sp_streq(nm, "each_entry");
   case 'r': return sp_streq(nm, "reverse_each");
+  case 's': return sp_streq(nm, "slice_before") || sp_streq(nm, "slice_after");
   default: return 0;
   }
+}
+
+/* A pattern that names its value without running code: the snapshot of the Enumerator's source that the route takes
+   ahead of the call cannot then see a change that the pattern makes, as CRuby's lazy read would. */
+static int demr_pure_pattern(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  switch (nt_kind(nt, n)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_RegularExpressionNode:
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
+  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
+    return 1;
+  case NK_RangeNode: {
+    int lo = nt_ref(nt, n, "left"), hi = nt_ref(nt, n, "right");
+    return (lo < 0 || demr_pure_pattern(nt, lo)) && (hi < 0 || demr_pure_pattern(nt, hi));
+  }
+  default:
+    return 0;
+  }
+}
+
+static int demr_slice_args_pure(const NodeTable *nt, int id) {
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  return an == 1 && demr_pure_pattern(nt, av[0]);
+}
+
+/* An Enumerator that ends: a String's each_line, each_char or each_byte, and the blockless each of an Array, a
+   Hash or a Range with an end. slice_before(pat) and slice_after(pat) read it to its end through to_a; the groups
+   of a cycle or another endless Enumerator would need the lazy walk, which stays NoMethodError. */
+static int demr_finite_enum_source(Compiler *c, NodeTable *nt, int recv) {
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_ref(nt, recv, "block") >= 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  int src = nt_ref(nt, recv, "receiver");
+  int ra = nt_ref(nt, recv, "arguments");
+  if (!rn || src < 0 || ra >= 0) return 0;
+  TyKind st = infer_type(c, src);
+  if (sp_streq(rn, "each_line") || sp_streq(rn, "each_char") || sp_streq(rn, "each_byte") ||
+      sp_streq(rn, "each_codepoint") || sp_streq(rn, "each_grapheme_cluster"))
+    return st == TY_STRING;
+  if (sp_streq(rn, "each") || sp_streq(rn, "each_entry")) {
+    if (nt_kind(nt, src) == NK_RangeNode) {
+      /* (an end that may be Float::INFINITY, written or held in a Float, is not one that ends) */
+      int hi = nt_ref(nt, src, "right");
+      return hi >= 0 && !infer_end_is_float_inf(c, hi) && infer_type(c, hi) != TY_FLOAT && infer_type(c, hi) != TY_POLY;
+    }
+    return st == TY_INT_ARRAY || st == TY_FLOAT_ARRAY || st == TY_STR_ARRAY || st == TY_POLY_ARRAY || ty_is_hash(st);
+  }
+  return 0;
 }
 
 static int demr_is_enum_blockless_name(const char *nm) {
@@ -15835,7 +15884,8 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* the blockless grouping/cycling Enumerables answer an Enumerator of their
          own; delegating through to_a gives the Array forms, which are wired
          (#3604) */
-      int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm);
+      int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm) &&
+                         (nm[0] != 's' || (demr_finite_enum_source(c, nt, recv) && demr_slice_args_pure(nt, id)));
       /* (a blockless window of a window, `a.each_slice(2).each_cons(2)`,
          regroups the windows the receiver yields: no chain arm reads it; nor
          does one read a window or a cycle of the [element, index] pairs,

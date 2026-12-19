@@ -402,7 +402,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
          (`k.new(*args)`) is expanded now, as `Array.new(*args)`'s is */
       int an; const int *av = nt_call_args(nt, id, &an);
       if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);
-      if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l]);
+      if (order == PROG_BEFORE) an_lower_record_index_alias(c, id, t.fact_ci[l], anode);
       /* A known earlier call has no guard to mark its fallback. Preserve
          that proof when the local becomes a constant. A prior def or a
          nil guard already kept the original class-value route above. */
@@ -7977,7 +7977,7 @@ static const char *send_split_target(const NodeTable *nt, int id) {
 }
 
 static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
-  if (send_top_answers(c, id, name)) return 1;
+  if (nt_int(c->nt, id, "vis_send_source", 0) || send_top_answers(c, id, name)) return 1;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
     Scope *sc = comp_scope_of(c, id);
     if (!sc || sc->class_id < 0) {
@@ -48019,7 +48019,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
       /* A saved constructor may still be waiting for its receiver type.
          Only its fallback can be missing on that class. */
       if (comp_ntype(c, r) != TY_POLY && nt_ref(nt, id, "block") < 0 && !nt_int(nt, id, "record_alias_else", 0) &&
-          cplan_record_index_alias_node(c, k, nm) >= 0) { ok = 0; break; }
+          cplan_record_alias_pending(c, id, k, nm)) { ok = 0; break; }
       MethodLookup ml; memset(&ml, 0, sizeof ml);
       if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cplan_cls_own_sg_answers(c, id, k, nm, argc)) ok = 0;
       else if (call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0) hook = 1;

@@ -6043,16 +6043,6 @@ static int ver_chain_undef(Compiler *c, int cls, int sg, const char *name) {
     if (vs[i].v->kind == LR_UNDEF) return 1;
   return 0;
 }
-int cplan_record_self_alias(Compiler *c, int id, int cls, int owner, const char *name) {
-  for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
-    if (k == owner) return 1;
-    if (pr_alias(c, k, CT_CMETHOD | CT_OWN, name) || comp_sg_accessor_own(c, k, name) ||
-        cplan_has_method(c, id, k, name, CT_CMETHOD | CT_OWN) ||
-        ver_chain_undef(c, k, 1, name) != 0 || c->classes[k].parent == k) break;
-  }
-  return 0;
-}
-
 /* cplan_chain_undef's answers, by class and name, while a pass that asks
    them of many sites and changes no chain holds them
    (cplan_chain_undef_hold): the chain's versions are the record's, which
@@ -17163,35 +17153,51 @@ int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
   return 1;
 }
 
-/* An inherited constructor needs the subclass as self. A fallback
-   on its hook would hide the inherited alias. */
-static int record_alias_inherited(Compiler *c, int ci, const char *name) {
-  for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent)
-    if (cplan_record_index_alias_node(c, k, name) >= 0) return 1;
+/* An inherited constructor needs the subclass as self. Only route
+   its call to a hook when that caller is denied in every interval. */
+static int inherited_record_hook(Compiler *c, int id, int ci, const char *name) {
+  for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent) {
+    int an = cplan_record_index_alias_node(c, k, name);
+    if (an < 0) continue;
+    int mask = nt_int(c->nt, an, "record_alias_vis_mask", 0);
+    if (!mask || (nt_int(c->nt, an, "record_alias_prior", 0) && !elab_def_before_call(c, id, an))) return -1;
+    int denied = cplan_record_alias_denials(c, id, k, name, an, NULL);
+    if (denied >= 0 && denied != mask) return -1;
+    if (!cplan_has_method_missing(c, id, ci, 1)) return -1;
+    return 1;
+  }
   return 0;
+}
+
+int cplan_record_alias_pending(Compiler *c, int id, int ci, const char *name) {
+  return c->has_cm_builtin_alias && (cplan_record_index_alias_node(c, ci, name) >= 0 ||
+                                     inherited_record_hook(c, id, ci, name) > 0);
 }
 
 /* A class value with a known set can use constant dispatch throughout.
    For an open set split only classes with hooks, retaining a general
    fallback. In either case all hooks must fit or none are split. */
-int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *closed) {
-  *closed = 0;
+int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *out) {
+  out->closed = out->inherited = 0;
   if (comp_ntype(c, recv) != TY_CLASS) return -1;
   int original = nt_int(c->nt, recv, "send_receiver", 0) - 1;
   const ClsSet *rc = cls_fact_node(c, original >= 0 ? original : recv);
   const char *name = call_node_own_name(c->nt, id);
   int n = 0;
   if (rc && !rc->all && !rc->bc && rc->n <= VER_MAX_ARMS) {
-    int hook = 0;
+    int hook = 0, inherited = 0;
     for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
       int k = m - c->cls_fact_ncls;
-      if (k < 0 || k >= c->nclasses || !c->classes[k].name || c->classes[k].core_slot >= 0 ||
-          record_alias_inherited(c, k, name)) return -1;
-      classes[n++] = k;
+      if (k < 0 || k >= c->nclasses || !c->classes[k].name || c->classes[k].core_slot >= 0) return -1;
+      int h = inherited_record_hook(c, id, k, name);
+      if (h < 0) return -1;
+      inherited |= h;
+      out->classes[n++] = k;
       if (!hook && cplan_has_method_missing(c, id, k, 1)) hook = 1;
     }
     if (n) {
-      *closed = 1;
+      out->closed = 1;
+      out->inherited = inherited;
       return hook ? n : 0;
     }
   }
@@ -17199,7 +17205,7 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *
   if (!n || cplan_object_method_named(c, "method_missing")) return -1;
   n = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (record_alias_inherited(c, k, name)) return -1;
+    if (inherited_record_hook(c, id, k, name) < 0) return -1;
     if (!cplan_has_method_missing(c, id, k, 1)) continue;
     /* Require one hook throughout the call's window. A specialized
        method copy need not itself have a load point. */
@@ -17208,7 +17214,7 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *
         c->classes[k].is_native_class ||
         elab_call_span(c, id, k, "method_missing", 1, ct_after_point(c, id), NULL, hooks, 2) != 1 || !hooks[0])
       return -1;
-    classes[n++] = k;
+    out->classes[n++] = k;
   }
   return n;
 }
@@ -22619,6 +22625,10 @@ int cplan_cmethod_protected_open(Compiler *c, int id, int owner) {
 }
 
 static int cmethod_visible_as(Compiler *c, int id, int ci, int owner, int vis) {
+  /* Class flow sees public_send before the literal send has been
+     lowered to a call carrying vis_enforce. */
+  const char *written = nt_str(c->nt, id, "name");
+  if (written && is_public_send(written)) return vis == SP_VIS_PUBLIC;
   if (vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, owner)) return 1;
   if (vis != SP_VIS_PUBLIC && !nt_str(c->nt, id, "vis_enforce") &&
       (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode || nt_int(c->nt, id, "self_call", 0)) &&
@@ -22642,18 +22652,18 @@ int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
 
 /* One call may run on either side of a visibility change. The same
    access rule applies throughout, including protected access from a
-   descendant. A literal send reaches the constructor in either state. */
-int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an, int *bound_open) {
+   descendant. A literal send reaches the constructor in every state. */
+int cplan_record_alias_denials(Compiler *c, int id, int ci, const char *name, int an, int *bound_open) {
   int ignored;
   if (!bound_open) bound_open = &ignored;
   *bound_open = -1;
-  if (!cplan_call_enforces_vis(c, id)) return SP_VIS_PUBLIC;
+  if (!cplan_call_enforces_vis(c, id)) return 0;
   int word = an >= 0 ? nt_int(c->nt, an, "record_alias_word", 0) - 1 : -1;
   int settled = word < 0 || (!nt_int(c->nt, an, "record_alias_cond", 0) && elab_def_before_call(c, id, word));
   /* Only the protected arm can differ between a lexical yield and a
      rebind. public_send must still enforce public visibility on both. */
   int prot = settled ? cplan_method_vis(c, id, ci, name, CPV_CMETHOD, NULL) == SP_VIS_PROTECTED
-                     : nt_int(c->nt, an, "record_alias_hidden", 0) == SP_VIS_PROTECTED;
+                     : (nt_int(c->nt, an, "record_alias_vis_mask", 0) & (1 << SP_VIS_PROTECTED)) != 0;
   if (prot && !nt_str(c->nt, id, "vis_enforce") && !is_public_send(nt_str(c->nt, id, "name"))) {
     int target = ie_mixed_class_target(c, id);
     if (target >= 0) {
@@ -22662,10 +22672,12 @@ int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int
     }
   }
   if (settled && *bound_open < 0)
-    return cplan_cmethod_visible(c, id, ci, name) ? SP_VIS_PUBLIC : -1;
-  if (*bound_open >= 0) return SP_VIS_PROTECTED;
-  int hidden = nt_int(c->nt, an, "record_alias_hidden", 0);
-  return cmethod_visible_as(c, id, ci, ci, hidden) ? SP_VIS_PUBLIC : hidden;
+    return cplan_cmethod_visible(c, id, ci, name) ? 0 : -1;
+  int mask = nt_int(c->nt, an, "record_alias_vis_mask", 0) & ~(1 << SP_VIS_PUBLIC);
+  for (int vis = SP_VIS_PRIVATE; vis <= SP_VIS_PROTECTED; vis++)
+    if ((mask & (1 << vis)) && cmethod_visible_as(c, id, ci, ci, vis)) mask &= ~(1 << vis);
+  if (*bound_open >= 0) mask |= 1 << SP_VIS_PROTECTED;
+  return mask;
 }
 
 /* (the face of the entry whose scope is e: VF_NONE for none) */
@@ -27988,6 +28000,25 @@ static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, con
   if (!(k & (k - 1))) c->ver_guards = sp_xrealloc(c->ver_guards, sizeof *c->ver_guards * (size_t)(k ? 2 * k : 1));
   c->ver_guards[c->nver_guards++] = (struct VerGuard){ .name = name_dup(name), .cls = cls, .sg = sg };
   return &c->ver_guards[k];
+}
+/* A late lookup can find a lone hook even when the caller can run
+   before its definition. Use the same version cell as presence readers.
+   A chain with several versions needs ordinary version dispatch. */
+int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]) {
+  const Scope *s = &c->scopes[mi];
+  if (s->is_cmethod_copy) {
+    int src = comp_def_oldest(c, s->def_node);
+    if (src < 0) return 0;
+    s = &c->scopes[src];
+  }
+  int cls = s->class_id, sg = s->is_cmethod != 0;
+  LoadPoint def = elab_point_of(c, s->def_node);
+  if (cls < 0 || def.region < 0 || elab_cmp(def, elab_point_of(c, id)) == PROG_BEFORE) return 0;
+  ElabVersion v[1];
+  if (elab_history_versions(c, cls, sg, s->name, v, 1) != 1 || v->v->node != s->def_node) return 0;
+  ver_need_history_guard(c, cls, sg, s->name);
+  ver_cell_name(v->cell, cell);
+  return v->n;
 }
 /* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
    side's, or a builtin's class side's (sg) */

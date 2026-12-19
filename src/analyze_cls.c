@@ -4181,7 +4181,7 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
         /* Before the alias runs, the original method may still answer.
            Keep that result through the ordinary class-side flow below. */
         if (elab_def_before_call(c, v, alias_node) &&
-            cplan_record_alias_access(c, v, kc, nm, alias_node, NULL) == SP_VIS_PUBLIC) continue;
+            !cplan_record_alias_denials(c, v, kc, nm, alias_node, NULL)) continue;
       }
       /* a Class value's `exception`, too, as the call is desugared later */
       if (is_exception_ctor_name(nm) && exc_ctor_class(c, v, kc)) {
@@ -5136,7 +5136,7 @@ static void cf_call(CF *f, int v) {
       else {
         cf_construct(f, v, owner, argv + 1, argc - 1, blk, "[]");
         if (elab_def_before_call(c, v, an) &&
-            (!is_public_send(nm) || cplan_record_alias_access(c, v, owner, lit, an, NULL) == SP_VIS_PUBLIC)) return;
+            (!is_public_send(nm) || !cplan_record_alias_denials(c, v, owner, lit, an, NULL))) return;
       }
     }
   }

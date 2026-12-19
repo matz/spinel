@@ -13048,6 +13048,22 @@ void register_extends(Compiler *c) {
    }
    free(mx);
   }
+  /* A send replaced on Kernel or BasicObject runs with the receiving
+     class as self. Specialize the exact definition selected at the word,
+     just as for a Module reopening. */
+  if (c->has_record) {
+    int *calls, n = an_calls_named_any(c, send_family_names, c->nt->count, &calls);
+    for (int j = 0; j < n; j++) {
+      int mi = nt_int(c->nt, calls[j], "vis_send_source", 0);
+      if (mi <= 0) continue;
+      int cls = nt_int(c->nt, calls[j], "vis_send_class", 0) - 1;
+      int src = c->scopes[mi].class_id;
+      if (src < 0 || cls < 0) continue;
+      specialize_cmethod_for(c, mi, NULL, src, cls, 0, -1);
+      did_clone = 1;
+    }
+    free(calls);
+  }
   /* The cloned bodies introduced new local nodes, and register_locals ran
      before this pass: a local first assigned in the clone had no slot, so
      it was never declared and every read of it answered nil (#4535). The
@@ -13438,17 +13454,11 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (allocate_super_reaches_class(c, id)) { if (has_new) *has_new = 1; need = 1; continue; }
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* `allocate` / `self.allocate` builds the calling class, as a bare `new` does */
-    /* The receiver matters to a saved constructor, but it does not
-       determine the result of a separate call to an overridden new. */
-    if (nt_int(nt, id, "record_self_owner", 0)) { need = 1; continue; }
     if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
-    /* An inherited alias of Struct.[] constructs the calling class,
-       just as a bare new does. Keep self on the specialized copy. */
+    /* A saved constructor needs its own receiver, but tells us nothing
+       about the return type of a separate call to an overridden new. */
     if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
-        cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) {
-      if (has_new) *has_new = 1;
-      need = 1;
-    }
+        cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) need = 1;
     if (nt_ref(nt, id, "receiver") >= 0) continue;   /* receiverless only */
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

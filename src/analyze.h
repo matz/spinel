@@ -514,10 +514,10 @@ int elab_builtin_new_vis_cell(Compiler *c, int cls);
 /* A first capture of the record constructor, optionally replacing one
    prior scope. An optional terminal undef is recorded in stop.
    Through last_word the history holds only repeats of the
-   capture and certain visibility words. hidden is the one nonpublic
-   visibility, or SP_VIS_PUBLIC when the alias stays public. */
+   capture and certain visibility words. vis_mask holds one bit
+   (1 << SP_VIS_*) per visibility the alias takes. */
 typedef struct {
-  int prior, hidden;
+  int prior, vis_mask;
   const LrDef *capture, *last_word, *stop;
 } ElabRecordAlias;
 int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecordAlias *out);

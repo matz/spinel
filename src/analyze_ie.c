@@ -405,8 +405,8 @@ static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_P
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
 /* A method supplied by the program can yield without rebinding self.
    Its body, not the spelling of the call, determines the target. */
-static int ie_builtin_class_runner(Compiler *c, int id, int sci) {
-  return sci < 0 || call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, NULL) < 0;
+static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml) {
+  return sci < 0 ? -1 : call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, ml);
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
@@ -1374,7 +1374,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
-    if (is_instance_eval_family(nm) && ie_builtin_class_runner(c, id, sci)) {
+    if (is_instance_eval_family(nm) && ie_class_runner_target(c, id, sci, NULL) < 0) {
       if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
@@ -2936,7 +2936,12 @@ static int ie_class_block_caller(Compiler *c, int call, int blk) {
   int sci = own ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
   const char *name = nt_str(nt, call, "name");
   if (sci < 0) return own || is_eval_exec_family(name) ? -1 : -2;
-  if (is_instance_eval_family(name) && ie_builtin_class_runner(c, call, sci)) return sci;
+  if (is_instance_eval_family(name)) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = ie_class_runner_target(c, call, sci, &ml);
+    if (ml.unsure) return -1;
+    if (mi < 0) return sci;
+  }
   int rb = 0, target = -1;
   int t = ie_forward_target(c, call, sci, 1, name, recv < 0, &rb);
   if (t == -1) return own ? sci : -2;

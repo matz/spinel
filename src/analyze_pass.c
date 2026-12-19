@@ -9226,6 +9226,9 @@ static int class_value_fill_evidence(Compiler *c) {
       int root = comp_ary_root(c, k);
       TyKind *slot = &c->classes[root].ary_kind, was = *slot, now = was;
       if (c->classes[root].ary_hash) now = TY_POLY_POLY_HASH;
+      /* A spread can supply the fill value or the array to copy. Its
+         argument nodes alone cannot establish a typed element layout. */
+      else if (f == CVC_NEW_VECTOR) now = TY_POLY_ARRAY;
       else {
         /* `[]` holds its arguments; `new(n, v)` n copies of v, `new(a)` a's
            elements, and any other form (a size, a block) nils or block values */
@@ -9234,7 +9237,7 @@ static int class_value_fill_evidence(Compiler *c) {
           TyKind vt = f == CVC_AREF ? push_elem_ty(c, argv[a])
                     : argc == 2 ? (a == 1 ? push_elem_ty(c, argv[1]) : TY_UNKNOWN)
                     : array_new_copies(at) ? ty_array_elem(at) : TY_POLY;
-                if (vt != TY_UNKNOWN) fold_evidence(&now, 1, 0, TY_INT, vt);
+          if (vt != TY_UNKNOWN) fold_evidence(&now, 1, 0, TY_INT, vt);
           if (f == CVC_NEW && argc != 2) break;
         }
         if (f == CVC_NEW && nt_ref(nt, id, "block") >= 0) fold_evidence(&now, 1, 0, TY_INT, TY_POLY);

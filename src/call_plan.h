@@ -817,7 +817,7 @@ int cplan_rt_site_body(Compiler *c, int ci);
    `k.new(..)` with arguments. The one place that says
    so; inference, the kind evidence, the instantiation pass and the emitters
    read it. */
-typedef enum { CVC_NONE, CVC_AREF, CVC_NEW } CvCtor;
+typedef enum { CVC_NONE, CVC_AREF, CVC_NEW, CVC_NEW_VECTOR } CvCtor;
 CvCtor cplan_cv_ctor(Compiler *c, int id);
 /* ...the same on the call's shape alone, for the census ahead of the type
    fixpoint (compute_instantiated): it reads no type (a constant receiver is

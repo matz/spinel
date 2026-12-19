@@ -1,0 +1,32 @@
+module Base
+  def tag(n) = "Base #{n}"
+end
+module T
+  include Base
+  def on_a(n) = "T a #{n} #{__method__}"
+  alias on_b on_a
+  alias on_x on_b
+  def tag(n) = "T+" + super
+  alias tag2 tag
+end
+class C
+  include T
+  def on_b(n) = "C b+" + super
+  def on_x(n) = "C x+" + super
+  def tag2(n) = "C+" + super
+end
+class D
+  include T
+  def on_a(n) = "D a"
+  def on_b(n) = "D b+" + super(n + 1)
+end
+class E
+  include T
+  def on_b(n) = "E b"
+end
+c = C.new
+p c.on_a(1), c.on_b(2), c.on_x(3), c.tag2(4), c.tag(5)
+d = D.new
+p d.on_a(1), d.on_b(2), d.on_x(3)
+p E.new.on_b(1), E.new.on_x(2)
+p C.instance_method(:on_b).super_method&.owner

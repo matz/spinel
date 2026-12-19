@@ -11861,7 +11861,22 @@ void register_include_attrs(Compiler *c) {
         /* a singleton alias names a class method of the module, which an
            include does not bring (#9177) */
         if (mod->alias_sg && mod->alias_sg[a]) continue;
-        if (elab_defines(c, ci, mod->alias_new[a])) continue;
+        if (elab_defines(c, ci, mod->alias_new[a])) {
+          /* ...but the def's super reaches it: the module's body of the name the
+             alias names, its copy under a shadow name where the class overrides
+             that name too, else the include's copy of it */
+          const char *nw = mod->alias_new[a];
+          int own = comp_method_in_class(c, ci, nw);
+          if (own < 0 || c->scopes[own].is_include_copy || !scope_calls_super(c, own) || comp_prep_chain_target(c, ci, nw))
+            continue;
+          const char *old_nm = module_alias_root(mod, mod->alias_old[a]);
+          int at = comp_method_in_class(c, ci, old_nm);
+          const char *body = at < 0 ? NULL
+                             : c->scopes[at].is_include_copy && c->scopes[at].origin_module_ci == mi + 1 ? old_nm
+                             : include_shadow_copy(c, ci, mi, old_nm);
+          if (body) comp_prep_chain_add(cls, nw, body);
+          continue;
+        }
         /* the module's body of the name, where the class has one of its own;
            an alias of an alias names the module's method below both */
         const char *old_nm = module_alias_root(mod, mod->alias_old[a]);

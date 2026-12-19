@@ -3660,25 +3660,29 @@ static void tpo_mark_ie_block_calls(const NodeTable *nt, int id, TpoEntry *ents,
   }
 }
 
-static int tpo_stmts_has_main_sclass(const NodeTable *nt, int stmts) {
+/* A require runs its file once at the load site. Remember the bare
+   declarations seen so far, but do not carry them to an unrelated root. */
+static int tpo_file_has_main_sclass(const NodeTable *nt, int file, int root, unsigned char *seen, int *declared) {
+  if (file < 0 || file >= nt_nroots(nt) || seen[file]) return 0;
+  seen[file] = 1;
+  int stmts = nt_ref(nt, nt_root(nt, file), "statements");
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return 0;
   int bn = 0; const int *bb = nt_arr(nt, stmts, "body", &bn);
   for (int i = 0; i < bn; i++) {
     int st = bb[i];
     NodeKind k = nt_kind(nt, st);
-    if (k == NK_SingletonClassNode) {
-      /* A class or module declared here is not the main object. Keep
-         the guard for `class << self` and a possible alias of main. */
+    if (k == NK_LoadNode) {
+      int target = (int)nt_int(nt, st, "target_file", -1);
+      if (tpo_file_has_main_sclass(nt, target, root, seen, declared)) return 1;
+    } else if (k == NK_SingletonClassNode) {
+      /* Keep the guard for `class << self` and a possible alias of main. */
       int ex = nt_ref(nt, st, "expression");
-      const char *name = ex >= 0 && nt_kind(nt, ex) == NK_ConstantReadNode ? nt_str(nt, ex, "name") : NULL;
-      if (!name) return 1;
-      int j = i - 1;
-      for (; j >= 0; j--) {
-        const char *decl = class_def_bare_name(nt, bb[j]);
-        if (decl && sp_streq(decl, name)) break;
-        if (nt_kind(nt, bb[j]) == NK_ConstantWriteNode && sp_streq(nt_str(nt, bb[j], "name"), name)) return 1;
-      }
-      if (j < 0) return 1;
+      if (ex < 0 || nt_kind(nt, ex) != NK_ConstantReadNode || !nt_name_sym(nt, ex) ||
+          declared[nt_name_sym(nt, ex)] != root) return 1;
+    } else if (class_def_bare_name(nt, st)) {
+      declared[nt_name_sym(nt, class_def_path(nt, st))] = root;
+    } else if (k == NK_ConstantWriteNode) {
+      declared[nt_name_sym(nt, st)] = 0;
     }
     if (k == NK_DefNode) {
       int r = nt_ref(nt, st, "receiver");
@@ -3826,8 +3830,12 @@ int desugar_top_public_object(Compiler *c) {
       need_ie_scan = 1;
   if (need_ie_scan) {
     int has_ie = 0, has_main_sg = 0;
+    unsigned char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
+    int *declared = sp_xcalloc((size_t)nt->sym_count + 1, sizeof *declared);
     for (int r = 0; r < nt_nroots(nt) && !has_main_sg; r++)
-      if (tpo_stmts_has_main_sclass(nt, nt_ref(nt, nt_root(nt, r), "statements"))) has_main_sg = 1;
+      has_main_sg = tpo_file_has_main_sclass(nt, r, r + 1, seen, declared);
+    free(declared);
+    free(seen);
     if (!has_main_sg) {
       NT_FOREACH_KIND(nt, NK_CallNode, cid) {
         if (nt_name_is2(nt, cid, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) { has_ie = 1; break; }

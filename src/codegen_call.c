@@ -8005,14 +8005,17 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   if ((sp_streq(name, "to_s") || sp_streq(name, "inspect")) && argc == 1) {
     int tv = ++g_tmp, tb = ++g_tmp;
     char bv[48];
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
-    if (base_arg_may_gc(c, argv[0])) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tv);
-    emit_base_arg(c, argv[0], tb, bv, sizeof bv, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_to_s_base(_t%d.v.i, %s)"
-                  " : _t%d.tag == SP_TAG_BIGINT ? sp_bigint_to_s_base(sp_poly_as_bigint(_t%d), %s)"
-                  " : (const char *)(sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given 1, expected 0)\"), (void *)0); })",
+    /* (boxed where the call's value is: a class of the program whose to_s answers another kind widens it) */
+    Buf sb = {0}, *ob = repr_of(c, id).kind == RK_BOXED ? &sb : b;
+    buf_printf(ob, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, ob);
+    if (base_arg_may_gc(c, argv[0])) buf_printf(ob, "; SP_GC_ROOT_RBVAL(_t%d)", tv);
+    emit_base_arg(c, argv[0], tb, bv, sizeof bv, ob);
+    buf_printf(ob, "; _t%d.tag == SP_TAG_INT ? sp_int_to_s_base(_t%d.v.i, %s)"
+                   " : _t%d.tag == SP_TAG_BIGINT ? sp_bigint_to_s_base(sp_poly_as_bigint(_t%d), %s)"
+                   " : (const char *)(sp_raise_cls(\"ArgumentError\","
+                   " \"wrong number of arguments (given 1, expected 0)\"), (void *)0); })",
                tv, tv, bv, tv, tv, bv);
+    if (ob == &sb) { emit_boxed_text(c, TY_STRING, sb.p ? sb.p : "NULL", b); free(sb.p); }
     return 1;
   }
   /* Hash#merge(other): fold both hashes into a general PolyPoly hash; a

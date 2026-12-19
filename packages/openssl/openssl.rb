@@ -91,7 +91,7 @@ module OpenSSL
     # The last two of connect_nb and accept_nb are the context's protocol
     # bounds, 0 for none; proto_check is min_version= and max_version='s
     # check, 0 or which bound OpenSSL refused.
-    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string], :int,
+    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string, :string], :int,
                 "sp_ssl_connect_nb"
     native_func :handshake_cont, [:int],              :int,    "sp_ssl_handshake_cont"
     native_func :read_nb,      [:int, :int],          :string, "sp_ssl_read_nb"
@@ -100,12 +100,18 @@ module OpenSSL
     # A context's own certificates as x509_load lays them out, the leaf
     # first, and its key as its curve and scalar: a server's, and a client's
     # for a server that asks. See SSLContext below.
-    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int], :int, "sp_ssl_accept_nb"
+    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_accept_nb"
     native_func :alpn_offered, [:int],                :cbinstr, "sp_ssl_alpn_offered"
     native_func :alpn_select,  [:int, :string],       :int,     "sp_ssl_alpn_select"
     native_func :alpn_protocol, [:int],               :cbinstr, "sp_ssl_alpn_protocol"
     native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
     native_func :proto_check,  [:int, :int],                      :int, "sp_ssl_proto_check"
+    # The last argument of connect_nb and accept_nb is the context's
+    # settings as SSLContext#tuning writes them. cipher_list answers the
+    # ciphers a list enables, "" for a list that matches none; ctx_value the
+    # defaults and constants of the library (sp_ssl_ctx_value).
+    native_func :cipher_list,  [:string],                         :string, "sp_ssl_cipher_list"
+    native_func :ctx_value,    [:int],                            :int, "sp_ssl_ctx_value"
 
     # EC, over the same object. Bytes in, bytes out, and an empty answer
     # means the reason is in last_error -- see openssl/pkey.rb.
@@ -207,6 +213,17 @@ module OpenSSL
   module SSL
     VERIFY_NONE = 0
     VERIFY_PEER = 1
+    OP_ALL = Native.ctx_value(2)
+    OP_NO_COMPRESSION = Native.ctx_value(3)
+    OP_NO_TICKET = Native.ctx_value(4)
+    OP_NO_SSLv2 = Native.ctx_value(5)
+    OP_NO_SSLv3 = Native.ctx_value(6)
+    OP_NO_TLSv1 = Native.ctx_value(7)
+    OP_NO_TLSv1_1 = Native.ctx_value(8)
+    OP_NO_TLSv1_2 = Native.ctx_value(9)
+    OP_NO_TLSv1_3 = Native.ctx_value(10)
+    OP_CIPHER_SERVER_PREFERENCE = Native.ctx_value(11)
+    OP_NO_RENEGOTIATION = Native.ctx_value(12)
     VERIFY_FAIL_IF_NO_PEER_CERT = 2
     VERIFY_CLIENT_ONCE = 4
 
@@ -264,8 +281,21 @@ module OpenSSL
       attr_accessor :extra_chain_cert
       attr_accessor :alpn_protocols
       attr_reader :alpn_select_cb
+      attr_accessor :ca_file
+      attr_accessor :ca_path
+      attr_accessor :timeout
+      attr_accessor :session_id_context
 
-      def initialize
+      SESSION_CACHE_OFF = 0
+      SESSION_CACHE_CLIENT = 1
+      SESSION_CACHE_SERVER = 2
+      SESSION_CACHE_BOTH = 3
+      SESSION_CACHE_NO_AUTO_CLEAR = 0x80
+      SESSION_CACHE_NO_INTERNAL = 0x300
+      SESSION_CACHE_NO_INTERNAL_LOOKUP = 0x100
+      SESSION_CACHE_NO_INTERNAL_STORE = 0x200
+
+      def initialize(version = nil)
         @verify_mode = VERIFY_PEER
         @verify_hostname = true
         @cert_store = nil
@@ -279,6 +309,147 @@ module OpenSSL
         @verify_mode_set = false
         @min_proto = 0
         @max_proto = 0
+        @ciphers = nil
+        @options = nil
+        @session_cache_mode = nil
+        @ca_file = nil
+        @ca_path = nil
+        @timeout = nil
+        @session_id_context = nil
+        self.ssl_version = version unless version.nil?
+      end
+
+      # CRuby's: the cipher list for TLS 1.2 and below, a String in OpenSSL's
+      # list syntax or an Array of names (or of [name, version, bits,
+      # alg_bits] entries, as ciphers answers them), joined with ":". A list
+      # that matches no cipher raises as CRuby's does, when it is set. The
+      # TLS 1.3 suites are not part of it.
+      def ciphers=(list)
+        return list if list.nil?
+        spec = SSLContext.cipher_spec(list)
+        if spec.empty?
+          raise SSLError, "SSL_CTX_set_cipher_list: no cipher match"
+        end
+        if Native.cipher_list(spec).empty?
+          reason = Native.last_error.split(":").last.to_s.strip
+          reason = "no cipher match" if reason.empty? || reason.start_with?("SSL_CTX")
+          raise SSLError, "SSL_CTX_set_cipher_list: #{reason}"
+        end
+        @ciphers = spec
+        list
+      end
+
+      # CRuby's: [name, protocol version, bits, alg_bits] for each cipher the
+      # context enables, the default list until ciphers= is called.
+      def ciphers
+        out = []
+        Native.cipher_list(@ciphers || "").each_line do |line|
+          f = line.chomp.split("\t")
+          out << [f[0], f[1], f[2].to_i, f[3].to_i]
+        end
+        out
+      end
+
+      def self.cipher_spec(list)
+        return SSLContext.string_arg(list) unless list.is_a?(Array)
+        names = []
+        list.each do |entry|
+          if entry.is_a?(Array)
+            names << SSLContext.string_arg(entry[0])
+          else
+            names << SSLContext.string_arg(entry)
+          end
+        end
+        names.join(":")
+      end
+
+      # CRuby's: the SSL_OP_* flags, read from a new context until set. nil
+      # sets OP_ALL.
+      def options
+        @options.nil? ? Native.ctx_value(0) : @options
+      end
+
+      def options=(value)
+        if value.nil?
+          @options = SSL::OP_ALL
+        else
+          n = SSLContext.integer_arg(value)
+          if n >= 18446744073709551616 || n < -9223372036854775808
+            raise RangeError, "bignum too big to convert into 'unsigned long'"
+          end
+          @options = n < 0 ? n + 18446744073709551616 : n
+        end
+        value
+      end
+
+      # CRuby's NUM2LONG: an Integer as is, a Float truncated, anything else
+      # a TypeError.
+      def self.integer_arg(value)
+        return value if value.is_a?(Integer)
+        return value.to_i if value.is_a?(Float)
+        what = value.nil? ? "from nil to integer" : "of #{value.inspect} into Integer"
+        what = "of #{value.class} into Integer" unless value.nil? || value == true || value == false
+        raise TypeError, "no implicit conversion #{what}"
+      end
+
+      def self.string_arg(value)
+        s = OpenSSL.send(:comparison_string, value)
+        raise ArgumentError, "string contains null byte" if s.include?("\0")
+        s
+      end
+
+      def session_cache_mode
+        @session_cache_mode.nil? ? Native.ctx_value(1) : @session_cache_mode
+      end
+
+      def session_cache_mode=(mode)
+        n = SSLContext.integer_arg(mode)
+        if n >= 9223372036854775808 || n < -9223372036854775808
+          raise RangeError, "bignum too big to convert into 'long'"
+        end
+        @session_cache_mode = n & 4294967295
+        mode
+      end
+
+      # CRuby's, which is deprecated: a method name such as :TLSv1_2, :SSLv23
+      # or :TLSv1_2_server sets both protocol bounds to that version (SSLv23
+      # and TLS give none). A name that is not one raises ArgumentError, and
+      # one that is not a Symbol or String raises TypeError. The reader does
+      # not exist.
+      SSL_METHODS = ["SSLv23", "SSLv2", "SSLv3", "TLSv1", "TLSv1_1", "TLSv1_2"]
+      SSL_METHOD_VERSIONS = [0, SSL2_VERSION, SSL3_VERSION, TLS1_VERSION, TLS1_1_VERSION, TLS1_2_VERSION]
+
+      def ssl_version=(method)
+        name = method.is_a?(Symbol) ? method.to_s : OpenSSL.send(:comparison_string, method)
+        name = name[0, name.size - 7] if name.end_with?("_client")
+        name = name[0, name.size - 7] if name.end_with?("_server")
+        i = SSL_METHODS.index(name)
+        raise ArgumentError, "unknown SSL method `#{name}'" if i.nil?
+        v = SSL_METHOD_VERSIONS[i]
+        SSLContext.check_proto(v, v)
+        @min_proto = v
+        @max_proto = v
+        method
+      end
+
+      # Not CRuby's: the settings SSLSocket#connect and #accept hand to the
+      # C as one text, a line "<letter>:<value>" for each one set.
+      def tuning
+        t = ""
+        t += "c:#{@ciphers.unpack1("H*")}\n" if @ciphers
+        t += "o:#{@options}\n" unless @options.nil?
+        t += "m:#{@session_cache_mode}\n" unless @session_cache_mode.nil?
+        t += "t:#{SSLContext.integer_arg(@timeout)}\n" unless @timeout.nil?
+        t += "f:#{SSLContext.string_arg(@ca_file).unpack1("H*")}\n" unless @ca_file.nil?
+        t += "p:#{SSLContext.string_arg(@ca_path).unpack1("H*")}\n" unless @ca_path.nil?
+        unless @session_id_context.nil?
+          id = OpenSSL.send(:comparison_string, @session_id_context)
+          if id.bytesize > 32
+            raise SSLError, "SSL_CTX_set_session_id_context: ssl session id context too long"
+          end
+          t += "i:#{id.unpack1("H*")}\n"
+        end
+        t
       end
 
       def alpn_select_cb=(cb)
@@ -863,6 +1034,15 @@ module OpenSSL
         @handle < 0 ? "" : Native.cipher(@handle)
       end
 
+      # CRuby's: [name, protocol version, bits, alg_bits] of the negotiated
+      # cipher, nil before a handshake.
+      def cipher
+        return nil if @handle < 0
+        name = Native.cipher(@handle)
+        SSLContext.new.ciphers.each { |c| return c if c[0] == name }
+        [name, Native.version(@handle), 0, 0]
+      end
+
       def alpn_protocol
         return nil if @handle < 0
         s = Native.alpn_protocol(@handle)
@@ -922,7 +1102,7 @@ module OpenSSL
                               @context.cert_store, @context.own_chain,
                               key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
                               @context.proto_min, @context.proto_max,
-                              @context.alpn_protos_bytes)
+                              @context.alpn_protos_bytes, @context.tuning)
         if h < 0
           raise SSLError, "SSL_connect returned an error: #{Native.last_error}"
         end
@@ -943,7 +1123,8 @@ module OpenSSL
         begin
           h = Native.accept_nb(fd, chain, curve, key_bytes,
                                @context.accept_verify_mode, @context.cert_store,
-                               @context.proto_min, @context.proto_max, @alpn_token)
+                               @context.proto_min, @context.proto_max, @alpn_token,
+                               @context.tuning)
         ensure
           clear_alpn_token if h < 0
         end

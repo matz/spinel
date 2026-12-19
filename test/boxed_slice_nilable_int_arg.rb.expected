@@ -24,3 +24,9 @@ TypeError
 no implicit conversion from nil to integer
 TypeError
 no implicit conversion from nil to integer
+NoMethodError
+[:recv, :idx, :idx]
+TypeError
+[:recv, :idx, :idx]
+{nil => 1}
+[:recv, :idx, :idx]

@@ -24,3 +24,18 @@ end
   try { slice_len("hello", at) }
   try { slice_len([10, 20, 30, 40], at) }
 end
+
+# the argument's own work (a block-form index) runs after the receiver
+def recv_of(log, r) = (log << :recv; r)
+def run(r)
+  log = []
+  begin
+    p recv_of(log, r).slice([1, 2].index { |v| log << :idx; v > 5 })
+  rescue NoMethodError, TypeError => e
+    p e.class
+  end
+  p log
+end
+run(nil)
+run("abc")
+run({ nil => 1 })

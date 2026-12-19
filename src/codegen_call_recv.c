@@ -19430,9 +19430,13 @@ static SliceOperand hold_slice_operand(Compiler *c, int node, Buf *b) {
   /* an Integer or Float that may be nil is held with its nil: converting it
      here raised TypeError before the receiver was asked (`nil.slice(nil)`) */
   if (oint_kind(type) && repr_of(c, node).kind == RK_OPT) {
-    buf_printf(b, "%s _t%d = ", oint_ctype(type), fresh);
-    emit_oint_expr(c, node, type, b);
-    buf_puts(b, "; ");
+    /* (what the argument hoists runs here, in its turn, as hold_operand's) */
+    Buf pre = {0}, ob = {0}, *svp = cg_pre_capture(&pre);
+    emit_oint_expr(c, node, type, &ob);
+    cg_pre_restore(svp);
+    buf_drain_to(&pre, b);
+    buf_printf(b, "%s _t%d = %s; ", oint_ctype(type), fresh, ob.p ? ob.p : oint_nil(type));
+    free(ob.p);
     return (SliceOperand){ fresh, 0, 0, 1 };
   }
   int t = hold_operand(c, node, type, 0, fresh, 1, " ", b);

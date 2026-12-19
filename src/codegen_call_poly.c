@@ -354,7 +354,10 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       int tr = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_inject_sym(_t%d, sp_poly_inject_op(", tr, tr);
+      /* the receiver is asked first: an Object answers NoMethodError for
+         the name before the operator's TypeError */
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_enum_name_chk(_t%d, \"%s\"); sp_poly_inject_sym(_t%d, sp_poly_inject_op(",
+                 tr, tr, name, tr);
       emit_boxed(c, argv[0], b); buf_puts(b, ")); })");
       return 1;
     }
@@ -371,7 +374,8 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (!cplan_boxed_own_arm(c, name, argc)) {
       int tr = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ti); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_enum_name_chk(_t%d, \"%s\"); sp_RbVal _t%d = ", tr, tr, name, ti);
+      emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_inject_init_sym(_t%d, _t%d, ", ti, tr, ti);
       if (repr_as_ty(c, argv[1]) == TY_SYMBOL) emit_expr(c, argv[1], b);
       else { buf_puts(b, "sp_poly_inject_op("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }

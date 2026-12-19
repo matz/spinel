@@ -169,7 +169,7 @@ static sp_PolyArray *fx_record_keywords(sp_RbVal self, const FxClass *rk, sp_RbV
   SP_GC_ROOT(h);
   sp_PolyArray *unknown = sp_PolyArray_new();
   SP_GC_ROOT(unknown);
-  for (sp_int j = 0; j < h->len; j++) {
+  for (sp_int j = 0; j < SP_HLEN(h); j++) {
     sp_int slot = h->order[j];
     sp_RbVal shown;
     int i = fx_record_kw_index(rk, h->keys[slot], &shown);

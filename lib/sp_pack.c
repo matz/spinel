@@ -1317,7 +1317,10 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
       if (kind == PK_SRC_FLT && SP_LIKELY(!((sp_FloatArray *)arr)->nilbits)) {
         const sp_float *src = ((sp_FloatArray *)arr)->data + idx;
         char *dst = buf + len;
-        if (avail > 0) {
+        if (avail > 0 && esize == 8 && sizeof(sp_float) != 8) {
+          /* an sp_float narrower than the directive: each converted, not copied */
+          for (int64_t k = 0; k < avail; k++, dst += 8) pk_put_fixed_flt(spec, (double)src[k], dst);
+        } else if (avail > 0) {
           switch (spec) {
             case 'D': case 'd':
               memcpy(dst, src, (size_t)avail * 8);

@@ -12694,15 +12694,69 @@ static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, c
   return n;
 }
 
+/* Do two values of a name's local spell the same name shape: one kind, and for an interpolation the same parts,
+   its literal ones with the same text? (A split that writes the statement into each of its arms leaves the
+   local with copies of one write.) */
+static int dsend_name_same_shape(const NodeTable *nt, int a, int b) {
+  NodeKind k = nt_kind(nt, a);
+  if (a < 0 || b < 0 || k != nt_kind(nt, b)) return 0;
+  if (k == NK_StringNode) return sp_streq(nt_str(nt, a, "content"), nt_str(nt, b, "content"));
+  if (k == NK_SymbolNode) return sp_streq(nt_str(nt, a, "value"), nt_str(nt, b, "value"));
+  if (k == NK_LocalVariableReadNode) return sp_streq(nt_str(nt, a, "name"), nt_str(nt, b, "name"));
+  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 0;
+  int na = 0, nb = 0;
+  const int *pa = nt_arr(nt, a, "parts", &na), *pb = nt_arr(nt, b, "parts", &nb);
+  if (na != nb) return 0;
+  for (int i = 0; i < na; i++) {
+    NodeKind pk = nt_kind(nt, pa[i]);
+    if (pk != nt_kind(nt, pb[i])) return 0;
+    if (pk == NK_StringNode && !sp_streq(nt_str(nt, pa[i], "content"), nt_str(nt, pb[i], "content"))) return 0;
+  }
+  return 1;
+}
 /* The expression a send's name is: the name itself, or for a local
    written once in its scope (`msg = "plugin_#{name}_init"; send msg`), the
-   value it was written. */
+   value it was written; written more than once with values of one shape
+   (dsend_name_same_shape), the first. */
+/* The names of the locals a String mutator is called on anywhere (`m.replace(x)`, `m << x`), by the node count they
+   were read at. (By name alone, not scope: one walk of the calls serves every send.) */
+static ANameHash g_dsm_names; static const NodeTable *g_dsm_nt; static int g_dsm_count = -1;
+static int dsend_name_mutated(Compiler *c, const char *vn) {
+  const NodeTable *nt = c->nt;
+  /* (the table only grows: a new call is read once, not the whole program again per send) */
+  if (g_dsm_nt != nt || g_dsm_count > nt->count) {
+    anh_free(&g_dsm_names); memset(&g_dsm_names, 0, sizeof g_dsm_names);
+    g_dsm_nt = nt; g_dsm_count = 0;
+  }
+  if (g_dsm_count < nt->count) {
+    int from = g_dsm_count;
+    g_dsm_count = nt->count;
+    for (int id = from; id < nt->count; id++) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      int r = nt_ref(nt, id, "receiver");
+      if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !an_str_mutator_name(nt_str(nt, id, "name"))) continue;
+      const char *rn = nt_str(nt, r, "name");
+      if (rn && !anh_has(&g_dsm_names, rn)) anh_add(&g_dsm_names, rn);
+    }
+  }
+  return anh_has(&g_dsm_names, vn);
+}
 static int dsend_name_source(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return arg;
   const char *vn = nt_str(nt, arg, "name");
-  int scope = arg < nt->count ? c->nscope[arg] : -1, src = -1, nw = 0;
+  int scope = arg < nt->count ? c->nscope[arg] : -1, src = -1, nw = 0, same = 1;
   if (!vn) return arg;
+  /* Not a parameter's: a write in a branch that does not run leaves the caller's value, which no write spells */
+  Scope *sc = comp_scope_of(c, arg);
+  for (int i = 0; sc && i < sc->nparams; i++)
+    if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return arg;
+  LocalVar *blv = sc ? scope_local(sc, vn) : NULL;
+  if (blv && blv->is_block_param) return arg;
+  if (dsend_name_mutated(c, vn)) return arg;
+  /* Not a program's own local written twice: it can be changed through another name or by a method it is passed to,
+     which no write spells; the name local desugar_user_send_others writes (us_name, not its spelling) is read by the send alone */
+  int own_name = 1;
   /* the scope's writes of the name, from the (scope, name) index: the
      whole table was scanned for them per send asked about */
   for (int id = comp_lvw_first_sc(c, scope, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
@@ -12710,9 +12764,13 @@ static int dsend_name_source(Compiler *c, int arg) {
     const char *wn = nt_str(nt, id, "name");
     if (!wn || !sp_streq(wn, vn)) continue;
     nw++;
-    if (nt_kind(nt, id) == NK_LocalVariableWriteNode) src = nt_ref(nt, id, "value");
+    if (!nt_int(nt, id, "us_name", 0)) own_name = 0;
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) { same = 0; continue; }
+    int v = nt_ref(nt, id, "value");
+    if (src < 0) src = v;
+    else if (!dsend_name_same_shape(nt, src, v)) same = 0;
   }
-  return nw == 1 && src >= 0 ? src : arg;
+  return src >= 0 && (nw == 1 || (same && own_name)) ? src : arg;
 }
 
 /* The local whose writes a send's name is narrowed by: the name's own, or
@@ -44548,6 +44606,7 @@ int desugar_user_send_others(Compiler *c) {
     wn = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
     nt_node_set_str(nt, wn, "name", nn);
     nt_node_set_int(nt, wn, "depth", 0);
+    nt_node_set_int(nt, wn, "us_name", 1);   /* (dsend_name_source: a write the send alone reads, and a split may copy) */
     nt_node_set_ref(nt, wn, "value", av[0]);
     }
     if (!splat) { int *na = malloc(sizeof(int) * (size_t)an);

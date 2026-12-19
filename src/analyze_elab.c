@@ -9279,8 +9279,10 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       const LrStmt *stmt = x->unplaced ? NULL : lr_form_stmt(x->c, node, &f);
       LrMixKind kind = lr_mix_kind(nt, node, nm, sg);
       int conditional_reopen = stmt && stmt->bmay && kind == LR_PREPEND && cls == lr_core(x->r, CORE_STRING);
-      k->mix[k->nmix++] = (LrMixin){ node, kind, mod, av[i], .cond = stmt && (stmt->fmay || conditional_reopen),
-                                     .applied = !conditional_reopen && lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1, .open = fnode,
+      /* (an unplaced body's mixin under a branch of its own: lr_body_stmt_forms) */
+      int ucond = !stmt && x->unplaced && may == 1;
+      k->mix[k->nmix++] = (LrMixin){ node, kind, mod, av[i], .cond = ucond || (stmt && (stmt->fmay || conditional_reopen)),
+                                     .applied = !ucond && !conditional_reopen && lr_stmt_applied(stmt, x->unplaced, may == LR_MAY_IN ? 0 : may) == 1, .open = fnode,
                                      .unplaced = x->unplaced != 0, .may = may == LR_MAY_IN };
       lr_chain_invalidate(x->r, cls, elab_mix_on_singleton(kind));
       /* `K.include M` in another class's body or at the top level, on a
@@ -9790,12 +9792,34 @@ static void lr_body_branch_defs(ElabRec *x, int ci, int node, unsigned char vs, 
   }
   lr_body_branch_defs(x, ci, nt_ref(nt, node, k == NK_IfNode ? "subsequent" : "else_clause"), vs, depth + 1);
 }
+/* (a mixin of an unplaced body under an `if` or `unless` of its own, `include M if c`: recorded under the
+   condition, which the run tells (LrMixin.cond)) */
+static void lr_body_branch_mixins(ElabRec *x, int ci, int fnode, int node, unsigned char *vs, int nested) {
+  const NodeTable *nt = x->c->nt;
+  NodeKind k = nt_kind(nt, node);
+  int parts[2] = { nt_ref(nt, node, "statements"), k == NK_IfNode ? nt_ref(nt, node, "subsequent") : nt_ref(nt, node, "else_clause") };
+  for (int p = 0; p < 2; p++) {
+    int b = parts[p];
+    if (b >= 0 && nt_kind(nt, b) == NK_ElseNode) b = nt_ref(nt, b, "statements");
+    if (b < 0 || nt_kind(nt, b) != NK_StatementsNode) continue;
+    int m = 0; const int *bs = nt_arr(nt, b, "body", &m);
+    for (int j = 0; j < m; j++) {
+      int r = nt_kind(nt, bs[j]) == NK_CallNode ? nt_ref(nt, bs[j], "receiver") : -2;
+      if ((r == -1 || (r >= 0 && nt_kind(nt, r) == NK_SelfNode)) && (is_include_name(nt_str(nt, bs[j], "name")) || is_prepend_name(nt_str(nt, bs[j], "name")) ||
+                                                                   sp_streq(nt_str(nt, bs[j], "name"), "extend")))
+        lr_call(x, bs[j], ci, LR_FS_NONE, vs, fnode, 1, nested);
+    }
+  }
+}
 static void lr_body_stmt_forms(ElabRec *x, int ci, int fnode, const int *st, int from, int to, unsigned char *vs, int nested, int may) {
   const NodeTable *nt = x->c->nt;
   for (int i = from; i < to; i++) {
     NodeKind k = nt_kind(nt, st[i]);
     int recv = k == NK_CallNode ? nt_ref(nt, st[i], "receiver") : -1;
-    if ((k == NK_IfNode || k == NK_UnlessNode) && x->unplaced) lr_body_branch_defs(x, ci, st[i], *vs, 0);
+    if ((k == NK_IfNode || k == NK_UnlessNode) && x->unplaced) {
+      lr_body_branch_defs(x, ci, st[i], *vs, 0);
+      if (!may) lr_body_branch_mixins(x, ci, fnode, st[i], vs, nested);
+    }
     else if (k == NK_DefNode) lr_def(x, st[i], ci, LR_FS_NONE, *vs, may);
     else if (k == NK_AliasMethodNode || k == NK_UndefNode) lr_alias_undef(x, st[i], ci, 0, *vs, may);
     else if (k == NK_CallNode && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) lr_call(x, st[i], ci, LR_FS_NONE, vs, fnode, may, nested);
@@ -27866,7 +27890,9 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {
    class body. A repeat or rescue can skip the statement, so the guard is
    written in that list each time the mixin itself runs. */
 int elab_conditional_mixin_list(Compiler *c, const LrMixin *m) {
-  if (m->body > 0) {
+  /* (an unplaced body's mixin under a branch of its own, lr_body_stmt_forms: the branch's list, which runs it
+     whenever the body does and the condition holds) */
+  if (m->body > 0 || (m->unplaced && m->cond)) {
     LoadRecord *r = elab_fresh(c);
     const int *par = r->recorded ? lr_par(c, 0) : NULL;
     int list = par && m->node >= 0 && m->node < r->n ? par[m->node] : -1;

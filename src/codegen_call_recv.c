@@ -9901,7 +9901,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "%s(_t%d", fn, tv);
       if (!pv_wide) {
         buf_puts(b, ", ");
-        if (tn >= 0) buf_printf(b, nd_float ? "sp_float_arg_i(_t%d)" : "_t%d", tn); else buf_puts(b, "0");
+        if (tn >= 0) emit_round_precision_read(nd_float, tn, b); else buf_puts(b, "0");
       }
       if (tm >= 0) buf_printf(b, ", _t%d); })", tm);
       else buf_puts(b, ", sp_box_nil()); })");

@@ -3314,6 +3314,7 @@ int emit_op_fiber_transfer(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
 /* Numeric row emitters (codegen_call_numeric.c) */
 int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b);
+void emit_round_precision_read(int how, int temp, Buf *b);
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_round(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_chr(Compiler *c, const BopCtx *x, Buf *b);

@@ -1877,6 +1877,9 @@ ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
 ArmBinding element_binding(Compiler *c, int block, int recv);
+/* Is binding b's first parameter a boxed slot the block (a nested block of it, past the split of a direct write)
+   writes over an element of another kind: one the walk binds boxed rather than shadowing it with the element's type? */
+int arm_param_kept_boxed(Compiler *c, int block, const ArmBinding *b);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);
 ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode);

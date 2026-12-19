@@ -5229,6 +5229,16 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
 SP_NORETURN SP_COLD static void sp_raise_poly_nomethod0(const char *m, sp_RbVal v) {
   sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, 0, NULL));
 }
+/* An Enumerable method (sum, inject) given arguments on a boxed Object.new
+   or BasicObject.new with no elements of its own: Object has no such
+   method, CRuby's NoMethodError with the call's arguments, raised before an
+   argument is converted. Answers v. */
+static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_plain_obj_enum_chk(sp_RbVal v, const char *m, sp_int n, sp_RbVal *args) {
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
+      !(v.v.p && ((sp_Object *)v.v.p)->singleton_to_a))
+    sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
+  return v;
+}
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value:
    nil/true/false read as themselves, a class or module as "class <Name>" or
    "module <Name>", anything else as "an instance of <Class>". Only builds the

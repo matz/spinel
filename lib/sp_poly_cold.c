@@ -23181,6 +23181,7 @@ static sp_RbVal sp_poly_inject_run(sp_PolyArray *a, sp_RbVal acc, sp_int start, 
 }
 
 sp_RbVal sp_poly_inject_sym_m(sp_RbVal v, sp_sym op, sp_InjectOp apply) {
+  { sp_RbVal o = sp_box_sym(op); sp_poly_plain_obj_enum_chk(v, "inject", 1, &o); }
   sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
   if (!a || a->len == 0) return sp_box_nil();
   return sp_poly_inject_run(a, sp_PolyArray_get(a, 0), 1, op, apply);
@@ -23188,6 +23189,7 @@ sp_RbVal sp_poly_inject_sym_m(sp_RbVal v, sp_sym op, sp_InjectOp apply) {
 
 sp_RbVal sp_poly_inject_init_sym_m(sp_RbVal v, sp_RbVal init, sp_sym op, sp_InjectOp apply) {
   SP_GC_ROOT_RBVAL(init);
+  { sp_RbVal a2[2] = { init, sp_box_sym(op) }; sp_poly_plain_obj_enum_chk(v, "inject", 2, a2); }
   sp_PolyArray *a = sp_poly_arr_recv(v, "inject");
   if (!a) return init;
   return sp_poly_inject_run(a, init, 0, op, apply);
@@ -23431,6 +23433,7 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
     return seed;
   }
   if (sp_poly_no_enum(v)) sp_raise_nomethod(sp_nomethod_msg_args("sum", v, 1, &seed));
+  sp_poly_plain_obj_enum_chk(v, "sum", 1, &seed);
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(seed);
   sp_PolyArray *items = NULL;

@@ -147,6 +147,7 @@ static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
 void imemo_dep_struct(void);   /* the method tables' and classes' shape, as the candidate memos stamp it */
 #define IMEMO_DEP_STRUCT() do { if (imemo_dep_on) imemo_dep_struct(); } while (0)
+void imemo_dep_edits(void);    /* any real node-table edit, for an answer that reads every call site */
 void imemo_dep_scopes(void);   /* the scopes' names and shapes, as the by-name scope memos stamp them */
 #define IMEMO_DEP_SCOPES() do { if (imemo_dep_on) imemo_dep_scopes(); } while (0)
 int imemo_group_key(const void *ent);
@@ -3255,6 +3256,7 @@ int        comp_ty_arysub_array(Compiler *c, TyKind t);
    explicit call reaches the public ones, an implicit conversion (to_ary) any */
 typedef enum { STROWN_PUBLIC, STROWN_ANY } StrOwnVis;
 const int *comp_strsub_own_classes(Compiler *c, const char *name, StrOwnVis vis, int *n);
+const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n);   /* the Array, Hash or String subclasses whose instances answer name with their own method or reader */
 TyKind     comp_ary_kind(Compiler *c, int cid);
 /* Whether Array answers a call named n on an instance of Array subclass
    cid: no method, reader or writer of the class chain takes the name, it
@@ -3588,7 +3590,7 @@ int comp_super_parent(Compiler *c, int class_id, int is_cmethod); /* super in `s
 const char *comp_super_builtin_root(Compiler *c, int cid, int *self);   /* the builtin at the top of class cid's chain ("Array", "Struct", "Object"); *self: cid is that reopening */
 const char *comp_super_bowner(Compiler *c, const Scope *s, const char *uname);   /* the builtin a super in instance method scope s reaches when no program method answers: the call plan's bowner */
 const Scope *comp_super_site(Compiler *c, const Scope *s);   /* the method scope a super in s resolves as: its class starts the parent chain, its def names the method asked for; a copy of an alias (Scope.super_of) is the owner's, a version entry its farthest version's */
-enum { SUPER_OBJ_SAME = 1, SUPER_OBJ_FALSE, SUPER_OBJ_FROZEN, SUPER_OBJ_SELF, SUPER_OBJ_ROW };
+enum { SUPER_OBJ_SAME = 1, SUPER_OBJ_FALSE, SUPER_OBJ_FROZEN, SUPER_OBJ_SELF, SUPER_OBJ_ROW, SUPER_OBJ_HASH, SUPER_OBJ_DUP };
 /* a super (node id) no program ancestor answers that reaches BasicObject's
    or Kernel's ==, equal?, eql?, !, nil?, frozen?, itself or
    respond_to_missing?: SUPER_OBJ_*,

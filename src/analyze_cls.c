@@ -2905,8 +2905,13 @@ static void cf_share_kind_rule(CF *f, int sh, int v, int recv_el, const int *pos
     for (int i = 0; i < b->n; i++) if (!cf_prelude_scope(f, b->mi[i])) cf_share(f, v, f->ret_el[b->mi[i]]);
     break;
   }
-  case BSH_ITER_MAP:
-    cf_add_set(f, v, cf_bv_set(f));
+  case BSH_ITER_MAP: {
+    /* (a new Array -- map, flat_map, filter_map, grep -- or Hash -- to_h,
+       transform_values -- of exactly that class, whatever the receiver's;
+       no Class object. The Enumerator a lazy one answers is added below.) */
+    unsigned long long bk[CLS_BK_WORDS] = { 0 };
+    cf_bk_bit(bk, CORE_ARRAY); cf_bk_bit(bk, CORE_HASH);
+    cf_add_set(f, v, cf_bset_mask(f, 1, 0, 0, bk));
     if (has_blk) {
       cf_store(f, v, blk);
       /* to_h takes the pair the block answers apart, flat_map the Array:
@@ -2917,6 +2922,7 @@ static void cf_share_kind_rule(CF *f, int sh, int v, int recv_el, const int *pos
       cf_store(f, v, t);
     }
     break;
+  }
   case BSH_ITER_MEMO0: case BSH_ITER_MEMO1: case BSH_SUM:
     for (int i = 0; i < npos; i++) cf_flow(f, pos[i], v);
     if (has_blk) cf_flow(f, blk, v);
@@ -3221,7 +3227,14 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
   /* an iterator may answer an Enumerator, whatever its row says it answers (`[].each` with no block is not the
      receiver, `lazy` and `chunk` are Enumerators with one), and so do to_enum and lazy */
   int enumer = nm && (is_enumerator_maker(nm) || is_lazy_name(nm));
-  for (int i = 0; i < nk && known && !enumer; i++) enumer = kinds[i] >= BSH_ITER && kinds[i] <= BSH_ITER_THEN;
+  /* (with a block, a new container of the block's values -- map, to_h -- is an Enumerator only as a Lazy's;
+     `&:sym` is a block too) */
+  int sym_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_SymbolNode;
+  for (int i = 0; i < argc && !sym_blk; i++)
+    sym_blk = nt_kind(nt, argv[i]) == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, argv[i], "expression")) == NK_SymbolNode;
+  int map_not_lazy = (has_blk || sym_blk) && !cf_may_be_core(f, recv_el, CORE_ENUMERATOR_LAZY);
+  for (int i = 0; i < nk && known && !enumer; i++)
+    enumer = kinds[i] >= BSH_ITER && kinds[i] <= BSH_ITER_THEN && !(kinds[i] == BSH_ITER_MAP && map_not_lazy);
   if (enumer) cf_add_set(f, v, cf_bset_mask(f, 0, 0, 0, cls_bk_subtree(f->c, CORE_ENUMERATOR)));
   if (enumer && blk < 0) {
     int whole = 0, memo = 0;
@@ -4167,7 +4180,8 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
         cf_construct_ut(f, v, kc, argv, argc, blk, "[]", ut_mi, ut_r, &nut, init_seen, &ninit_seen);
         /* Before the alias runs, the original method may still answer.
            Keep that result through the ordinary class-side flow below. */
-        if (elab_def_before_call(c, v, alias_node)) continue;
+        if (elab_def_before_call(c, v, alias_node) &&
+            cplan_record_alias_access(c, v, kc, nm, alias_node, NULL) == SP_VIS_PUBLIC) continue;
       }
       /* a Class value's `exception`, too, as the call is desugared later */
       if (is_exception_ctor_name(nm) && exc_ctor_class(c, v, kc)) {
@@ -5121,7 +5135,8 @@ static void cf_call(CF *f, int v) {
       if (an_class_owns_send(c, v, owner, nm)) lit = NULL;
       else {
         cf_construct(f, v, owner, argv + 1, argc - 1, blk, "[]");
-        if (elab_def_before_call(c, v, an)) return;
+        if (elab_def_before_call(c, v, an) &&
+            (!is_public_send(nm) || cplan_record_alias_access(c, v, owner, lit, an, NULL) == SP_VIS_PUBLIC)) return;
       }
     }
   }

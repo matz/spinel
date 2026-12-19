@@ -1134,6 +1134,19 @@ static sp_RbVal fx_to_str_arg(sp_RbVal v) {
   return s;
 }
 
+/* The block of gsub, sub or scan on an instance of a subclass of String: the call runs on a plain copy, and a
+   change of the instance that the block made is CRuby's "string modified". */
+typedef struct { const FxBlock *inner; sp_RbVal recv, plain; } FxStrGuard;
+
+static sp_RbVal fx_strsub_guard_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxStrGuard *g = (FxStrGuard *)ctx;
+  sp_RbVal r = fx_yield(g->inner, argc, argv);
+  if (L.ctl != FX_CTL_NONE) return r;
+  const char *a = sp_String_cstr((sp_String *)g->recv.v.p), *b = sp_String_cstr((sp_String *)g->plain.v.p);
+  if (sp_str_byte_len(a) != sp_str_byte_len(b) || strcmp(a, b)) sp_raise_cls("RuntimeError", "string modified");
+  return r;
+}
+
 static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                                sp_RbVal *out);
 
@@ -1170,6 +1183,34 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!fx_is_array(a)) return 0;
   *out = fx_send(a, name, argc, argv);
   return 1;
+}
+
+/* slice_before and slice_after, with a pattern or a block, on a Hash, a Range with an end or an Enumerator:
+   the prelude's method of the Array of the elements takes them. An Enumerator that has no size (each_line)
+   is read to its end, as the other methods of its kind here. */
+static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                              sp_RbVal *out) {
+  if (strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
+  sp_RbVal a = recv;
+  /* (a call that its arguments make an error raises it before the receiver is read: the prelude's method of
+     an empty Array answers it) */
+  if (!fx_is_array(recv) && (blk ? argc != 0 : argc != 1)) {
+    a = sp_box_poly_array(sp_PolyArray_new());
+    SP_GC_ROOT_RBVAL(a);
+    return fx_prelude_call(a, name, argc, argv, blk, out);
+  }
+  if (fx_is_array(recv)) {
+  } else if (fx_is_range(recv)) {
+    if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
+    a = fx_send(recv, "to_a", 0, NULL);
+  } else if (fx_is_hash(recv) || (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)) {
+    a = fx_send(recv, "to_a", 0, NULL);
+  } else {
+    return 0;
+  }
+  SP_GC_ROOT_RBVAL(a);
+  if (!fx_is_array(a)) return 0;
+  return fx_prelude_call(a, name, argc, argv, blk, out);
 }
 
 /* A method of Enumerable with a block, on a receiver that no builtin of
@@ -1292,6 +1333,25 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
      String of its bytes, as CRuby's String#to_s. The comparisons of the
      runtime read the class of the receiver, and take an instance for an
      object of the program, so they run on that plain String. */
+  /* A block call on an instance of a subclass of String runs on a plain String of its bytes. The methods that
+     answer the receiver answer the instance. gsub and scan raise when the block changes the receiver. */
+  if (blk && fx_strsub_of(recv)) {
+    size_t nl = strlen(name);
+    if (name[nl - 1] != '!') {
+      int self_ret = !strcmp(name, "each_line") || !strcmp(name, "each_char") || !strcmp(name, "each_byte") ||
+                     !strcmp(name, "each_codepoint") || !strcmp(name, "each_grapheme_cluster") || !strcmp(name, "upto") ||
+                     !strcmp(name, "scan");
+      int guard = !strcmp(name, "gsub") || !strcmp(name, "scan");
+      sp_RbVal plain = sp_box_str_new(sp_str_dup(sp_String_cstr((sp_String *)recv.v.p)));
+      SP_GC_ROOT_RBVAL(plain);
+      FxStrGuard g = { .inner = blk, .recv = recv, .plain = plain };
+      FxBlock gb = { .cfn = fx_strsub_guard_step, .ctx = &g, .lambda = blk->lambda };
+      if (fx_builtin_call_1(plain, name, argc, argv, guard ? &gb : blk, out)) {
+        if (self_ret && L.ctl == FX_CTL_NONE) *out = recv;
+        return 1;
+      }
+    }
+  }
   if (!blk && fx_strsub_of(recv)) {
     int to_s = argc == 0 && (!strcmp(name, "to_s") || !strcmp(name, "to_str"));
     int cmp = argc == 1 && (!strcmp(name, "==") || !strcmp(name, "!=") || !strcmp(name, "eql?") ||
@@ -1336,6 +1396,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
     }
   }
   if (fx_eval_block(recv, name, argc, argv, blk, out)) return 1;
+  if (fx_record_first(recv, name, argc, argv, blk, out)) return 1;
   if (fx_enum_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_env_core(recv, name, argc, argv, blk, out)) return 1;
   if (fx_record_core(recv, name, argc, argv, blk, out)) return 1;
@@ -1439,6 +1500,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
         return 1;
       }
     }
+    if (fx_slice_via_array(recv, name, argc, argv, blk, out)) return 1;
     if (fx_block_via_array(recv, name, argc, argv, blk, out)) return 1;
     /* a method that does not read its block: the call with no block */
     if (fx_block_unused(recv, name, argc)) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
@@ -1450,6 +1512,7 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_poly_helper(recv, name, argc, argv, out)) { fx_bop_mark(); return 1; }
   fx_bop_fn fn = fx_bop_find(recv, name, argc, argv);
   if (fn) { *out = fn(recv, argv); fx_bop_mark(); return 1; }
+  if (fx_slice_via_array(recv, name, argc, argv, NULL, out)) return 1;
   if (fx_enum_via_array(recv, name, argc, argv, out)) return 1;
   return fx_object_core(recv, name, argc, argv, out);
 }

@@ -1,0 +1,6 @@
+same object
+Never== Never
+another: no match
+Never== Integer
+true
+nan: no match

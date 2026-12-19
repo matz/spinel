@@ -1938,11 +1938,39 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          their class ids) */
       int nd = 0;
       for (int k = 0; k < c->nclasses; k++) nd += c->classes[k].is_data;
+      /* (a class whose copy hook the call has not met yet, a reopening further down defining it: its copy here runs
+         none, the run's hook set aside across it) */
+      int noff = 0;
+      for (int k = 0; k < c->nclasses; k++) noff += user_init_copy_off_at(c, id, k, fdm == FDM_CLONE);
       int td = nd ? ++g_tmp : -1;
       if (nd) buf_printf(b, "({ sp_RbVal _t%d = ", td);
-      buf_printf(b, "sp_poly_dup(");
-      emit_expr(c, recv, b);
-      buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
+      if (noff) {
+        int tv = ++g_tmp, th = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+        emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); void (*_t%d)(sp_RbVal, sp_RbVal, int) = sp_user_init_copy_hook_lib; "
+                      "if (_t%d.tag == SP_TAG_OBJ && (0", tv, th, tv);
+        for (int k = 0; k < c->nclasses; k++)
+          if (user_init_copy_off_at(c, id, k, fdm == FDM_CLONE)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+        buf_printf(b, ")) sp_user_init_copy_hook_lib = NULL; sp_RbVal _t%d_r = sp_poly_dup(_t%d, %d); "
+                      "SP_GC_ROOT_RBVAL(_t%d_r); sp_user_init_copy_hook_lib = _t%d; ", tv, tv, fdm == FDM_CLONE ? 1 : 0, tv, th);
+        /* (and the hook the call has in its place: the entry over the versions, which reads the cells) */
+        char cp[32], ob[24], op[32];
+        snprintf(cp, sizeof cp, "_t%d_r.v.p", tv); snprintf(ob, sizeof ob, "_t%d", tv); snprintf(op, sizeof op, "_t%d.v.p", tv);
+        for (int k = 0; k < c->nclasses; k++) {
+          if (!user_init_copy_off_at(c, id, k, fdm == FDM_CLONE)) continue;
+          Buf call; memset(&call, 0, sizeof call);
+          if (emit_user_init_copy_at(c, id, k, fdm == FDM_CLONE, cp, ob, op, &call))
+            buf_printf(b, "if (_t%d_r.tag == SP_TAG_OBJ && _t%d_r.cls_id == %d) { %s } ", tv, tv, k, call.p);
+          free(call.p);
+        }
+        buf_printf(b, "_t%d_r; })", tv);
+      }
+      else {
+        buf_printf(b, "sp_poly_dup(");
+        emit_expr(c, recv, b);
+        buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
+      }
       if (nd) {
         buf_printf(b, "; if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (0", td, td);
         for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_data) buf_printf(b, " || _t%d.cls_id == %d", td, k);

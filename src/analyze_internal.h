@@ -758,6 +758,7 @@ int an_builtin_reading(int recv);
 int an_read_only_inference(void);
 unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is keyed by */
 int infer_memo_usable(void);                       /* ... and whether it is in use */
+void infer_memo_recursion_cut(void);
 unsigned an_infer_tree_gen(void);                  /* the open top-level inference tree's generation, 0 outside one */
 TyKind an_builtin_answer(Compiler *c, int id);
 void an_prepare_builtin_entries(Compiler *c);
@@ -800,6 +801,8 @@ int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i); /* codegen
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread); /* codegen_fold.c */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* codegen_fold.c */
 int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided); /* codegen_fold.c */
+int ivar_fill_reads_safe(Compiler *c, int cid, const char *ivname);              /* codegen_fold.c */
+void fill_check_kind(TyKind k);   /* codegen_fold.c: the kind the fill under check gives */
 int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a value runs no program code */
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
@@ -867,6 +870,7 @@ int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 /* May an `allocate` make an object of class k with ivn unset (analyze.c)? */
 int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze.c */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname); /* codegen_fold.c */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);  /* codegen_fold.c */
 int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
 int proc_form_source(Compiler *c, int s);                        /* codegen_util.c */
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
@@ -995,6 +999,8 @@ int block_settle_types(Compiler *c, int blk, const BlockSig *s,
 int infer_block_params(Compiler *c);
 LocalVar *when_eqq_param(Compiler *c, int wn, int cond);
 int narrow_site_boxed_block_params(Compiler *c);
+/* Prefix call id with n statements. stm has room for the call at stm[n]. */
+void fwd_wrap_call(Compiler *c, int id, int *stm, int n);
 int desugar_to_proc_block_arg(Compiler *c);
 int desugar_proc_expr_block_arg(Compiler *c);
 int desugar_to_hash_splat(Compiler *c);
@@ -1091,6 +1097,9 @@ int desugar_kernel_conv_builtin_owned(Compiler *c);
 /* First binding of a saved constructor name, including a prior def. */
 int an_record_alias_start(Compiler *c, int an);
 int an_lower_record_index_alias(Compiler *c, int id, int ci);
+/* Visibility predicate for a captured constructor, or -1. table_only
+   means the caller already supplies the respond_to_missing? arm. */
+int an_record_alias_pred(Compiler *c, int id, int table_only);
 /* Record constructor alias reached by a literal send to a constant or
    fixed class self. Return the alias node and set *owner, or return -1. */
 int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner);
@@ -1848,6 +1857,7 @@ int exc_um_reentered(int id);
 int an_exc_um_reentry(int id);
 /* Defined in codegen_fold.c; 1 if class `k` is `anc` or a descendant of it. */
 int is_descendant(Compiler *c, int k, int anc);
+int class_includes_module(Compiler *c, int cid, int mod);
 /* Defined in codegen_fold.c; distinct implementations of call `call`'s
    `name` across cid's subtree. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);

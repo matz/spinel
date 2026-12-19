@@ -140,6 +140,8 @@ typedef enum {
   BSUP_FALSE,         /* BasicObject#!, Kernel#nil?: false */
   BSUP_FROZEN,        /* Kernel#frozen? */
   BSUP_SELF,          /* Kernel#itself */
+  BSUP_HASH,          /* Kernel#hash of the reopened Object */
+  BSUP_DUP,           /* Kernel#dup of the reopened Object */
   BSUP_KERNEL_ROW,    /* Kernel's builtin-op row of the name (comp_super_kernel_row) */
   BSUP_ARITY          /* a count the builtin's own method cannot take: CRuby's ArgumentError (cplan_super_wrong_count) */
 } BsuperArm;
@@ -343,6 +345,7 @@ CallPlan cplan_send_arm(Compiler *c, int id);
 CallPlan cplan_exception_render(Compiler *c, int id, int ci);
 CallPlan cplan_user(Compiler *c, int id);
 int cplan_method_value_read(Compiler *c, int mi); /* may anything read def mi's value */
+int cplan_method_value_named_only(Compiler *c, int mi);
 /* The program's def a builtin's wrapper, method mi, stands for in place of
    the builtin where its Method is made (a reopen's def of the name), -1
    where it stands for the builtin, -2 where the record cannot tell */
@@ -817,7 +820,7 @@ int cplan_rt_site_body(Compiler *c, int ci);
    `k.new(..)` with arguments. The one place that says
    so; inference, the kind evidence, the instantiation pass and the emitters
    read it. */
-typedef enum { CVC_NONE, CVC_AREF, CVC_NEW } CvCtor;
+typedef enum { CVC_NONE, CVC_AREF, CVC_NEW, CVC_NEW_VECTOR } CvCtor;
 CvCtor cplan_cv_ctor(Compiler *c, int id);
 /* ...the same on the call's shape alone, for the census ahead of the type
    fixpoint (compute_instantiated): it reads no type (a constant receiver is
@@ -1606,6 +1609,8 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
    *bound_open is -1 for a single decision. Otherwise it gives the
    protected access decision for instance_exec, opposite to yield. */
 int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an, int *bound_open);
+/* Does the receiving class inherit the capture without a shadowing entry? */
+int cplan_record_self_alias(Compiler *c, int id, int cls, int owner, const char *name);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
@@ -1615,6 +1620,10 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *nam
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
+/* For a record fallback, put the hook arms in classes (VER_MAX_ARMS
+   slots). *closed means they exhaust the receiver set. Zero when no
+   hook can run, -1 to leave dispatch alone. */
+int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *closed);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.
@@ -2865,10 +2874,9 @@ int cplan_raise_names_self(Compiler *c, int id);
    the emitter makes of mi there runs where the owner says the call misses (an arm of a switch over the
    runtime self that names another class runs on none of them)? */
 int cplan_bare_self_runs(Compiler *c, int id, int mi);
-/* ...and no core class
-   of CRuby's has a method of its name, so the miss is no builtin the
-   compiler lacks, nor a call the compiler made
-   (is_compiler_call_name)? */
+/* Does the bare call miss without a possible core answer, or raise
+   because every self undefines the Kernel or Enumerable method?
+   Excludes compiler-generated names (is_compiler_call_name). */
 int cplan_bare_raises(Compiler *c, int id);
 /* Does bare call id raise where it runs, so it gives no value: a
    public_send's privacy raise on the self the code runs with
@@ -3022,6 +3030,9 @@ int cplan_program_missing(Compiler *c);
 int cplan_enum_missing_each(Compiler *c, int id, int ci);
 /* Only valid behind an exact-class guard. A subclass may provide each. */
 int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
+/* An exact receiver can use the builtin or its undef history even
+   when a subclass supplies the iterator. Exclude custom missing hooks. */
+int cplan_enum_builtin_lookup(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
@@ -3192,6 +3203,10 @@ typedef struct { CplanEnumStep *steps; int n, cap; } CplanEnumUndef;
    mixed history requiring ordinary method dispatch. */
 int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
 int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
+/* All undef versions in the deferred alias source's single cell.
+   The caller frees values. This is a membership test, not a dispatch. */
+typedef struct { char cell[32]; int *values, n; } CplanAliasUndef;
+CplanAliasUndef cplan_alias_undef(Compiler *c, int id);
 /* One name removed or undefined by a versioned method-body remove_method,
    undef_method or `undef`: its cell presence test (before the action;
    ans==1 means the method is currently defined, else raise NameError),
@@ -3701,6 +3716,8 @@ typedef struct {
 } CplanRespondTo;
 
 int cplan_respond_to_user_defined(Compiler *c, int id, int recv);
+/* First capture whose live visibility answers this builtin probe, or -1. */
+int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const char *name, int table_only);
 int cplan_respond_to_runtime_reaches(Compiler *c, int id, TyKind rt);
 int cplan_respond_to_guard_class(Compiler *c, TyKind rt, int cls);
 int cplan_respond_to_guard_reaches(Compiler *c, TyKind rt, const char *name);

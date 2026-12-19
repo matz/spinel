@@ -1,0 +1,42 @@
+side
+true
+true
+side
+true
+side
+1
+side
+true
+side
+side
+side
+side
+side
+side
+side
+[K, Range, Time, RuntimeError, Proc, Regexp, Float]
+side
+side
+side
+side
+side
+side
+side
+side
+side
+side
+side
+side
+side
+side
+side
+side
+[K, Integer, Integer, Float, Symbol, NilClass, TrueClass, FalseClass, Range, Time, Proc, Regexp, RuntimeError, St, :kf, Rational, Complex]
+[true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, false, true, true]
+side
+[Integer]
+TypeError
+side
+TypeError
+TypeError
+[Integer]

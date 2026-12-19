@@ -1,0 +1,81 @@
+[[0, 0, 2, 26, true, :UNIVERSAL, 16]]
+[[1, 2, 2, 1, false, :UNIVERSAL, 2]]
+[[1, 5, 2, 16, true, :UNIVERSAL, 16]]
+[[2, 7, 2, 9, false, :UNIVERSAL, 6]]
+[[2, 18, 2, 3, false, :UNIVERSAL, 3]]
+[[1, 23, 2, 3, false, :UNIVERSAL, 4]]
+nil
+[[0, 0, 2, 26, true, :UNIVERSAL, 16]]
+[[1, 2, 2, 1, false, :UNIVERSAL, 2]]
+[[1, 5, 2, 16, true, :UNIVERSAL, 16]]
+[[2, 7, 2, 9, false, :UNIVERSAL, 6]]
+[[2, 18, 2, 3, false, :UNIVERSAL, 3]]
+[[1, 23, 2, 3, false, :UNIVERSAL, 4]]
+nil
+0 0 2 26 true UNIVERSAL 16
+1 2 2 1 false UNIVERSAL 2
+1 5 2 16 true UNIVERSAL 16
+2 7 2 9 false UNIVERSAL 6
+2 18 2 3 false UNIVERSAL 3
+1 23 2 3 false UNIVERSAL 4
+[0, 0, 2, 9, false, :UNIVERSAL, 2]
+2
+[[0, 0, 2, 3, true, :CONTEXT_SPECIFIC, 0]]
+[[1, 2, 2, 1, false, :UNIVERSAL, 2]]
+[[0, 0, 3, 1, false, :APPLICATION, 33]]
+[[0, 0, 2, 0, false, :PRIVATE, 1]]
+[[0, 0, 3, 128, false, :UNIVERSAL, 4]]
+[[0, 0, 2, 0, true, :UNIVERSAL, 16]]
+[[1, 2, 2, 1, false, :UNIVERSAL, 2]]
+[[1, 5, 2, 0, false, :UNIVERSAL, 0]]
+[[0, 0, 2, 1, false, :UNIVERSAL, 1]]
+[[0, 0, 2, 0, false, :UNIVERSAL, 5]]
+[[0, 0, 2, 13, false, :UNIVERSAL, 23]]
+[[0, 0, 2, 1, false, :UNIVERSAL, 2]]
+OpenSSL::ASN1::ASN1Error: Type mismatch. Total bytes read: 3 Bytes available: 4 Offset: 3
+[[0, 0, 2, 2, false, :UNIVERSAL, 1]]
+OpenSSL::ASN1::ASN1Error: invalid length for BOOLEAN
+[[0, 0, 2, 1, false, :UNIVERSAL, 1]]
+OpenSSL::ASN1::ASN1Error: Type mismatch. Total bytes read: 3 Bytes available: 4 Offset: 3
+[[0, 0, 2, 0, true, :UNIVERSAL, 16]]
+[[1, 2, 2, 1, false, :UNIVERSAL, 2]]
+OpenSSL::ASN1::ASN1Error: EOC missing in indefinite length encoding
+[[0, 0, 2, 1, false, :UNIVERSAL, 0]]
+OpenSSL::ASN1::ASN1Error: 
+[[0, 0, 2, 2, true, :UNIVERSAL, 16]]
+[[1, 2, 2, 0, true, :UNIVERSAL, 16]]
+OpenSSL::ASN1::ASN1Error: Type mismatch. Total bytes read: 4 Bytes available: 5 Offset: 4
+OpenSSL::ASN1::ASN1Error
+OpenSSL::ASN1::ASN1Error
+OpenSSL::ASN1::ASN1Error
+[[0, 0, 2, 0, false, :UNIVERSAL, 2]]
+OpenSSL::ASN1::ASN1Error
+[[0, 0, 2, 6, true, :UNIVERSAL, 16]]
+[[1, 2, 2, 1, false, :UNIVERSAL, 2]]
+[[1, 5, 2, 0, false, :UNIVERSAL, 2]]
+OpenSSL::ASN1::ASN1Error
+OpenSSL::ASN1::ASN1Error
+[[0, 0, 2, 1, false, :UNIVERSAL, 6]]
+OpenSSL::ASN1::ASN1Error
+OpenSSL::ASN1::ASN1Error
+[[0, 0, 2, 2, false, :UNIVERSAL, 23]]
+OpenSSL::ASN1::ASN1Error
+[[0, 0, 2, 0, false, :UNIVERSAL, 10]]
+OpenSSL::ASN1::ASN1Error
+[[0, 0, 2, 1, false, :UNIVERSAL, 5]]
+OpenSSL::ASN1::ASN1Error
+[[0, 0, 2, 0, false, :UNIVERSAL, 3]]
+OpenSSL::ASN1::ASN1Error
+TypeError: no implicit conversion of Integer into String
+[11829, 3000, 2999, [2999, 11827, 2, 0, false, :UNIVERSAL, 5]]
+[11998, 5999, 2999, [1, 11996, 2, 0, false, :UNIVERSAL, 0]]
+["30802000", [[[0, 0, 2, 0, true, :UNIVERSAL, 16]], [[1, 2, 2, 0, true, :UNIVERSAL, 0]]]]
+["3080200000", OpenSSL::ASN1::ASN1Error, "Type mismatch. Total bytes read: 4 Bytes", 2]
+["308020800000", [[[0, 0, 2, 0, true, :UNIVERSAL, 16]], [[1, 2, 2, 0, true, :UNIVERSAL, 0]], [[2, 4, 2, 0, false, :UNIVERSAL, 0]]]]
+["30802080000000", OpenSSL::ASN1::ASN1Error, "Type mismatch. Total bytes read: 6 Bytes", 3]
+["3080a0000000", [[[0, 0, 2, 0, true, :UNIVERSAL, 16]], [[1, 2, 2, 0, true, :CONTEXT_SPECIFIC, 0]], [[1, 4, 2, 0, false, :UNIVERSAL, 0]]]]
+["20800000", [[[0, 0, 2, 0, true, :UNIVERSAL, 0]], [[1, 2, 2, 0, false, :UNIVERSAL, 0]]]]
+["30800500", OpenSSL::ASN1::ASN1Error, "EOC missing in indefinite length encodin", 2]
+["170d3939313333313233353935395a", OpenSSL::ASN1::ASN1Error, 1]
+["170d3939313233313233353935395a", 1]
+["180f32303236303233303030303030305a", OpenSSL::ASN1::ASN1Error, 1]

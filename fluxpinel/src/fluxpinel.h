@@ -688,6 +688,8 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
 static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out);
 static int fx_record_enum(const char *name);
+static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static int fx_record_first(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_record_responds(sp_RbVal r, const char *name);
 
 /* fiber.c */
@@ -883,6 +885,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out);
 static int fx_is_fx_object(sp_RbVal v);
+static sp_RbVal fx_bsub_unview(sp_RbVal v);
 static int fx_is_kernel_object(sp_RbVal v);
 static int fx_basic_only(sp_RbVal r, const char *name);
 static int fx_unknown_builtin(const char *name);

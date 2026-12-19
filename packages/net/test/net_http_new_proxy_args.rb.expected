@@ -2,4 +2,5 @@
 443
 nil
 5
-net/http: proxies are not supported (Net::HTTP.new given proxy proxy.internal)
+[true, "proxy.internal", 3128, false]
+[false, nil, false]

@@ -252,6 +252,18 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   (`--int-overflow promote` of spinel). When spinel compiles all of the
   program with that option, the binary is one of spinel, with no
   interpreter.
+- `--ext-class A,B` is an option for a program that has no choice with
+  `--select` alone. The interpreter calls the methods of the native part
+  through a table, and the table has all classes of the program. spinel
+  then also compiles the public methods that the program does not call,
+  and it can refuse one of them. The option gives the table the named
+  classes only.
+  - The command tells names to give in one case. The choice has places
+    for the interpreter before the refusal, and spinel compiles the
+    program with the classes around those places.
+  - With the option, the code that the interpreter runs calls no method
+    of another class of the native part. Such a call fails when the
+    binary runs, and `respond_to?` answers false for such a method.
 - `--rewritten DIR` keeps the files that spinel compiled in the new
   directory `DIR`.
 - `--dry-run` tells the same lines on stdout and makes no binary. It

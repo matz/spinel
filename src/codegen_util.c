@@ -829,7 +829,8 @@ int  g_indent = 0;
    a GC): any call, container literal, lambda, string, symbol or regexp
    interpolation, or a read of the last match qualifies -- `$~` builds its
    MatchData, $` and $' their String; $& and $+ are reads, counted with
-   them. */
+   them. Operand ordering also uses this walk: even a call that cannot
+   collect can raise before the next operand runs. */
 static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
   Compiler *c = ud;

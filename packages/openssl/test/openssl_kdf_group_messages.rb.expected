@@ -1,0 +1,26 @@
+OpenSSL::KDF::KDFError: PKCS5_PBKDF2_HMAC: invalid iteration count
+PKCS5_PBKDF2_HMAC
+OpenSSL::KDF::KDFError: PKCS5_PBKDF2_HMAC: invalid iteration count
+OpenSSL::KDF::KDFError: PKCS5_PBKDF2_HMAC: invalid iteration count
+ArgumentError: negative string size (or size too big)
+RangeError: integer 1099511627776 too big to convert to 'int'
+RangeError: integer 4294967297 too big to convert to 'int'
+RangeError: integer 4294967297 too big to convert to 'int'
+"372cc981"
+[0, "ASCII-8BIT"]
+OpenSSL::KDF::KDFError: PKCS5_PBKDF2_HMAC: invalid iteration count
+RangeError: integer 2147483648 too big to convert to 'int'
+RangeError: integer 4294967297 too big to convert to 'int'
+RangeError: integer 4294967297 too big to convert to 'int'
+true
+[0, "ASCII-8BIT"]
+OpenSSL::KDF::KDFError: PKCS5_PBKDF2_HMAC: invalid iteration count
+RangeError: integer 2147483648 too big to convert to 'int'
+RangeError: integer 4294967297 too big to convert to 'int'
+RangeError: integer 4294967297 too big to convert to 'int'
+true
+OpenSSL::PKey::EC::Group::Error: EC_GROUP is not initialized
+OpenSSL::PKey::EC::Group::Error: EC_GROUP is not initialized
+OpenSSL::PKey::EC::Group::Error: EC_GROUP is not initialized
+"prime256v1"
+FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551

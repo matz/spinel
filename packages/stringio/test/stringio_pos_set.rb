@@ -19,3 +19,17 @@ rescue SystemCallError => e
   p e.class, e.message
 end
 p io.pos
+# An empty write past the end writes nothing: no "\0" up to the position,
+# and in append mode the position stays. A non-empty one pads.
+s = +"ca"
+io = StringIO.new(s)
+io.pos = 4
+p io.write(""), s
+io << ""
+io.print("")
+io.syswrite("")
+p s, io.pos
+p io.write("d"), s
+a = +"ab"
+io = StringIO.new(a, "a")
+p io.write(""), io.pos

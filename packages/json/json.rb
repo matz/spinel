@@ -58,7 +58,11 @@ module JSON
         raise ArgumentError, "exceed depth limit"
       end
     end
-    text = __dump(obj, limit ? limit.to_int : 0)
+    begin
+      text = __dump(obj, limit ? limit.to_int : 0)
+    rescue ::JSON::NestingError
+      raise ArgumentError, "exceed depth limit"
+    end
     return text if io.nil?
     io.write(text)
     io

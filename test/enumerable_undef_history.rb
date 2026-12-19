@@ -34,3 +34,15 @@ module Late
   undef reduce
 end
 c.run
+
+def apply(x)
+  x.reduce(0, :+)
+rescue NoMethodError => e
+  p e.name
+end
+apply(E.new)
+apply(F.new)
+class E
+  undef reduce
+end
+apply(E.new)

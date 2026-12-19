@@ -176,7 +176,7 @@ static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, co
   emit_indent(g_pre, g_indent);
   emit_root_rbval(g_pre, tr, rb.p, "\n");
   free(rb.p);
-  int kh = emit_struct_kw_hash(c, argv[0]);
+  int kh = emit_merged_keyword_hash(c, argv[0]);
   int te = ++g_tmp, th = ++g_tmp;
   g_cgp.uses_symbols = 1;
   int sym = comp_sym_intern(c, "highlight");
@@ -313,7 +313,7 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
      exception never raised, the place the call stands */
   char hl[160] = "sp_box_nil()", od[160] = "sp_box_nil()";
   if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode) {
-    int kh = emit_struct_kw_hash(c, argv[0]);
+    int kh = emit_merged_keyword_hash(c, argv[0]);
     g_cgp.uses_symbols = 1;
     snprintf(hl, sizeof hl, "sp_exc_kw_opt(_t%d, sp_box_sym(%d))", kh, comp_sym_intern(c, "highlight"));
     snprintf(od, sizeof od, "sp_exc_kw_opt(_t%d, sp_box_sym(%d))", kh, comp_sym_intern(c, "order"));

@@ -1,0 +1,11 @@
+#<TypeError: can't convert Hash into Rational>
+#<TypeError: can't convert Array into Rational>
+#<TypeError: can't convert Hash into Rational>
+#<TypeError: can't convert Array into Rational>
+#<TypeError: can't convert Array into Rational>
+#<TypeError: not an integer>
+#<TypeError: not an integer>
+nil
+nil
+nil
+(3/1)

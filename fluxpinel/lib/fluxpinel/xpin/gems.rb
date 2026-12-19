@@ -108,6 +108,11 @@ module Fluxpinel
         home && "#{Program::ROOT}/#{DIR}/#{File.basename(home)}/#{file.delete_prefix(home + '/')}"
       end
 
+      # each Ruby file of the lib directories, as a real path
+      def ruby_files
+        @dirs.flat_map { |d| Dir.glob(File.join(d, "**", "*.rb")).sort }.map { |f| File.realpath(f) }.uniq
+      end
+
       # The places of the gems that need the files of the gem when the
       # program runs: an autoload whose path is no string literal, and a
       # read of the place of the file (__dir__, __FILE__). A file that

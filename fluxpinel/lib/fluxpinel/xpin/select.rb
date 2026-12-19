@@ -6,7 +6,7 @@
 # binary, and spinel compiles the rest. This file is the one entry of the
 # choice:
 #
-#   selection = Select.run(stage) { |dir| ... }
+#   selection = Select.run(stage) { |dir, classes| ... }
 #
 # The block runs spinel on the main file in a directory and answers what
 # spinel said (Select::Refusals). The answer of the entry is one of two:
@@ -31,6 +31,9 @@
 #   consts.rb     the statements that give the constants of the program
 #                 to the interpreter
 #   undefined.rb  the reads of a constant that the interpreter alone has
+#   loaded.rb     the classes that the interpreter alone has
+#   table.rb      the classes of the native part that the interpreter
+#                 calls
 #   stage.rb      the directory where spinel reads the rewritten files
 #   run (here)    the rounds: spinel runs again on the rewritten program,
 #                 until it refuses no place
@@ -44,7 +47,9 @@ require_relative "select/locate"
 require_relative "select/rules"
 require_relative "select/consts"
 require_relative "select/undefined"
+require_relative "select/loaded"
 require_relative "select/stage"
+require_relative "select/table"
 
 module Fluxpinel
   module Xpin
@@ -57,16 +62,22 @@ module Fluxpinel
       # must know of the place, or nil.
       Part = Struct.new(:file, :line, :what, :note)
 
+      # classes: with no choice, the classes of a table with which spinel
+      # compiles the program (table.rb), or nil.
       class Selection
-        attr_reader :parts, :reason
+        attr_reader :parts, :reason, :classes
 
-        def initialize(parts, reason)
+        def initialize(parts, reason, classes = nil)
           @parts = parts
           @reason = reason
+          @classes = classes
         end
 
         def native? = @reason.nil?
       end
+
+      # the start of the reason for a refusal with no rule
+      NO_RULE = "no rule for "
 
       def self.none(reason) = Selection.new([], reason)
 
@@ -78,11 +89,24 @@ module Fluxpinel
       # stage: the directory of the program, made (Stage#build).
       # autoloads: the lines with an autoload of a path of the run, as
       # pairs of a file of the program and a line. spinel does not refuse
-      # such a line, so the choice starts with them.
-      def self.run(stage, autoloads = [])
+      # such a line, so the choice starts with them. others: the Ruby
+      # files that such an autoload can load (loaded.rb). The block takes
+      # the directory, and the classes of the table of that run or nil
+      # for the table of the build. try: at a refusal with no rule, spinel
+      # runs once more with the table of the classes around the places
+      # (table.rb), and the answer has those classes when spinel compiles
+      # the program so.
+      def self.run(stage, autoloads = [], others = [], try: false)
         parts = []
         first = true
         unless autoloads.empty?
+          # a class of a file that an autoload can load is one of the
+          # interpreter alone, and the compiled part does not use it
+          file, line, name = Loaded.read(stage.files, others)
+          if file
+            return none("#{file}:#{line}: #{name} is a class or a module of a file that the interpreter loads, " \
+                        "and the compiled part does not use it")
+          end
           wants = autoloads.uniq.map do |file, line|
             Want.new(Rules::AUTOLOAD, file, line, "#{file}:#{line}", *Rules::Autoload::TARGET)
           end
@@ -92,7 +116,8 @@ module Fluxpinel
           first = false
         end
         ROUNDS.times do
-          said = yield stage.dir
+          said = yield stage.dir, nil
+          return none(said.table) if !said.ok? && said.table
           return none("spinel fails on the program as a library") if !said.ok? && said.failure?
           # The code of the interpreter can define a constant that the
           # program defines nowhere, so the reads go there. A refusal can
@@ -102,7 +127,11 @@ module Fluxpinel
           if added.empty?
             return Selection.new(parts.uniq.sort_by(&:to_a), nil) if said.ok?
             added, reason = round(stage, said.list, first)
-            return none(reason) if reason
+            if reason
+              classes = try && reason.start_with?(NO_RULE) ? Table.around(parts) : []
+              return none(reason) if classes.empty? || !(yield stage.dir, classes).ok?
+              return Selection.new([], reason, classes)
+            end
             first = false
           end
           parts.concat(added)
@@ -116,10 +145,16 @@ module Fluxpinel
       def self.reads(stage, names)
         return [[], nil] if names.empty?
         words = names.map { |name| name.split("::").last }
+        # a file with no such word stays a link
+        files = stage.files.select { |file| words.any? { |word| File.binread(stage.path(file)).include?(word) } }
+        files.each do |file|
+          plain = Locate.new(File.binread(stage.path(file)))
+          name, line = plain.ok? ? Undefined.assigned(plain.root, names) : nil
+          next unless name
+          return [nil, "#{file}:#{line}: spinel does not keep the constant #{name}, as it does not know the type of its value"]
+        end
         parts = []
-        stage.files.each do |file|
-          # a file with no such word stays a link
-          next unless words.any? { |word| File.binread(stage.path(file)).include?(word) }
+        files.each do |file|
           text = stage.text(file)
           path = stage.main?(file) ? "__FILE__" : file.inspect
           locate = Locate.new(text)
@@ -151,7 +186,7 @@ module Fluxpinel
         wants = []
         refusals.each do |refusal|
           rule = Rules.for(refusal)
-          return [nil, "no rule for #{refusal.place}: #{refusal.why}"] if rule.nil?
+          return [nil, "#{NO_RULE}#{refusal.place}: #{refusal.why}"] if rule.nil?
           file = stage.original(refusal.file)
           return [nil, "#{refusal.place} is not in a file of the program"] if file.nil?
           wants << Want.new(rule, file, refusal.line, refusal.place, *rule.target(refusal))

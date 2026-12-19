@@ -209,6 +209,8 @@ int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
 int prog_root_stmts(const Compiler *c, int i);
 int prog_defines_only(const Compiler *c, int i);
+/* Per file: does it, or a file it loads, define a method, class or module (sp_require_search's `defines`)? The caller frees it. */
+unsigned char *prog_files_defining(const Compiler *c);
 void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud);
 int prog_load_sets_flag(Compiler *c, int id);
 int prog_load_deferred(const Compiler *c, int f);
@@ -478,6 +480,9 @@ int elab_main_singleton_at(Compiler *c, const char *name, LoadPoint p, const LrD
    of the name runs under a condition or from a body that may not have run). */
 enum { EMC_NONE, EMC_STOP, EMC_MAIN, EMC_CORE, EMC_EXTEND, EMC_PREPEND, EMC_OWN, EMC_INCLUDE, EMC_KERNEL, EMC_UNSURE };
 int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_object, const LrDef **out, int *step);
+/* The undef that stops instance lookup at p, including in a mixin.
+   NULL if no stop is proven. The copied method table omits mixin undefs. */
+const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* the version of cls's method `name` (singleton when sg) live at p, through
    its ancestors as they stood at p; *out (when asked) the version found. A
    hook (`inherited`, `included`, `method_added`, ...) is asked as the
@@ -1639,8 +1644,8 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
 int an_prog_meta_by_value(void);
-/* 1 or -1 when `id` is that Integer literal, parenthesized or not; 0 otherwise */
-int an_unit_int_literal(const NodeTable *nt, int id);
+/* A single word-sized Integer literal, including nested parentheses. */
+int an_pow_literal(const NodeTable *nt, int id, long long *value);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise
    (analyze_infer.c) */
 int an_queue_timeout_arg(const NodeTable *nt, int id);

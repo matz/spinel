@@ -38,27 +38,14 @@ void emit_cv_canon(Compiler *c, Buf *b, const char *fmt, ...) {
   free(e.p);
 }
 
-/* The arm of a Class-value constructor call (cplan_cv_ctor) for class ci, an
-   Array or Hash subclass it builds (cplan_cv_ctor_builds): the builtin builds
-   the contents from the call's boxed arguments (argc_txt, argv_txt: C text),
-   and a blank instance of the class takes them over, as CRuby's `[]` and the
-   builtin `new` do without running an initialize. The contents are taken in
-   the kind the class's Array holds (class_value_fill_evidence made it one
-   they fit). */
-static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
-  int hash = comp_ary_is_hash(c, ci), aref = cplan_cv_ctor(c, id) == CVC_AREF;
+/* Both [] and new fill a blank subclass from the builtin's boxed result. */
+void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b) {
+  int hash = comp_ary_is_hash(c, ci);
   const char *ct = arysub_array_ctype(c, ci);
   TyKind kd = comp_ary_kind(c, ci);
   /* (class_value_fill_evidence made the kind one the contents fit) */
   if (hash ? kd != TY_POLY_POLY_HASH : !array_new_copies(kd))
     unsupported(c, id, "a class value builds an Array or Hash subclass whose kind its arguments do not fit");
-  char blk[24] = "NULL";
-  int block = ctor_blk_tmp_of(id);
-  if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
-  buf_printf(b, "case %d: ", ci);
-  buf_puts(b, "{ sp_RbVal _b = ");
-  if (aref) buf_printf(b, "sp_builtin_class_aref('%c', %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt);
-  else buf_printf(b, "sp_builtin_class_new('%c', %s, %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt, blk);
   buf_printf(b, "SP_GC_ROOT_RBVAL(_b); sp_%s *_s = sp_%s__alloc(); SP_GC_ROOT(_s); ", c->classes[ci].c_name, c->classes[ci].c_name);
   /* (the contents arrive as the boxed Array; a typed kind takes them by element) */
   if (hash || kd == TY_POLY_ARRAY) buf_printf(b, "%s *_o = (%s *)_b.v.p; ", ct, ct);
@@ -71,21 +58,10 @@ static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, 
   arysub_box_id(c, ty_object(ci), b);
   buf_puts(b, "); } break; ");
 }
-/* ...for `new` with its arguments in the boxed temps atmp */
-static int emit_cv_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b) {
-  if (!cplan_cv_ctor_builds(c, id, ci)) return 0;
-  Buf av; memset(&av, 0, sizeof av);
-  /* (none: `k.new { }`, the block alone) */
-  if (argc == 0) buf_puts(&av, "NULL");
-  else {
-    buf_puts(&av, "(sp_RbVal[]){");
-    for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-    buf_puts(&av, "}");
-  }
-  char an[24]; snprintf(an, sizeof an, "%d", argc);
-  emit_cv_ctor_arm(c, id, ci, an, av.p, rt2, b);
-  free(av.p);
-  return 1;
+static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, const char *argv_txt, int rt2, Buf *b) {
+  buf_printf(b, "case %d: { sp_RbVal _b = sp_builtin_class_aref('%c', %s, %s); ", ci,
+             comp_ary_is_hash(c, ci) ? 'H' : 'A', argc_txt, argv_txt);
+  emit_cv_container_result(c, id, ci, rt2, b);
 }
 
 static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, const int *argv, const int *atmp, int rt2,
@@ -391,6 +367,60 @@ static void rtr_undef_universal(Compiler *c, int k, Buf *out) {
       buf_puts(out, "\""); emit_c_escaped(out, respond_universal[u]); buf_puts(out, "\", ");
     }
 }
+/* The arms of respond_to? with a name read at run time, by the value's class (_k): each class's names as one list,
+   by a switch over the class (an || chain of every name nests as deep as it is long, which overflows clang's stack
+   at a few thousand). Sets _r, and _h for a name a class hides; tv numbers the variables. */
+static void emit_rtr_switch(Compiler *c, int tv, Buf *b) {
+  buf_printf(b, "switch (_k%d) {", tv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k])) continue;
+    const CplanRtrLists *rl = rtr_lists(c, k);
+    const char *pub = rl->pub, *priv = rl->priv;
+    Buf und; memset(&und, 0, sizeof und);
+    rtr_undef_universal(c, k, &und);
+    /* a class with no names answers none (its undef took them): the
+       default arm below is a builtin value's */
+    if (!pub && !priv) {
+      buf_printf(b, " case %d:", k);
+      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
+      buf_puts(b, " break;");
+    }
+    if (pub || priv) {
+      buf_printf(b, " case %d:", k);
+      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
+      buf_printf(b, " _r%d = ", tv);
+      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
+      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
+      buf_puts(b, "0;");
+      if (priv && und.len) buf_printf(b, " _h%d = _h%d || (!_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL}));", tv, tv, tv, tv, priv);
+      else if (priv) buf_printf(b, " _h%d = !_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, tv, priv);
+      buf_puts(b, " break;");
+    }
+    free(und.p);
+  }
+  /* a builtin value, or an object of a class with no names of its own,
+     answers the Object reopening's methods */
+  {
+    const CplanRtrLists *rl = rtr_lists(c, -1);
+    const char *pub = rl->pub, *priv = rl->priv;
+    if (pub || priv) {
+      buf_printf(b, " default: _r%d = ", tv);
+      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
+      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
+      buf_puts(b, "0; break;");
+    }
+  }
+  buf_puts(b, " }");
+}
+/* ...made once (pd_helper) as a function of the key, the name and include_all: inline at each call it was a
+   switch over every class, a large program's largest functions and their frames */
+static void rtr_switch_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_bool sp_pd_%s(sp_int _k0, const char *_n0, sp_bool _a0, sp_bool *_hp0);\n", fname);
+  buf_printf(def, "/* respond_to? of a name read at run time, by class */\nstatic sp_bool sp_pd_%s(sp_int _k0, const char *_n0, sp_bool _a0, sp_bool *_hp0) {\n  sp_bool _r0 = 0, _h0 = *_hp0; (void)_a0; (void)_n0;\n  ", fname);
+  emit_rtr_switch(c, 0, def);
+  buf_puts(def, "\n  *_hp0 = _h0;\n  return _r0;\n}\n");
+}
 static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv,
                                          const char *literal) {
   const NodeTable *nt = c->nt;
@@ -473,49 +503,11 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     buf_puts(b, guarded.p);
     free(guarded.p);
   }
-  /* each class's names as one list, by a switch over the class: an ||
-     chain of every name nests as deep as it is long, which overflows
-     clang's stack at a few thousand */
-  buf_printf(b, "((({ sp_bool _r%d = 0; switch (_k%d) {", tv, tv);
-  for (int k = 0; k < c->nclasses; k++) {
-    if (comp_class_is_module(c, &c->classes[k])) continue;
-    const CplanRtrLists *rl = rtr_lists(c, k);
-    const char *pub = rl->pub, *priv = rl->priv;
-    Buf und; memset(&und, 0, sizeof und);
-    rtr_undef_universal(c, k, &und);
-    /* a class with no names answers none (its undef took them): the
-       default arm below is a builtin value's */
-    if (!pub && !priv) {
-      buf_printf(b, " case %d:", k);
-      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
-      buf_puts(b, " break;");
-    }
-    if (pub || priv) {
-      buf_printf(b, " case %d:", k);
-      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
-      buf_printf(b, " _r%d = ", tv);
-      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
-      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
-      buf_puts(b, "0;");
-      if (priv && und.len) buf_printf(b, " _h%d = _h%d || (!_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL}));", tv, tv, tv, tv, priv);
-      else if (priv) buf_printf(b, " _h%d = !_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, tv, priv);
-      buf_puts(b, " break;");
-    }
-    free(und.p);
-  }
-  /* a builtin value, or an object of a class with no names of its own,
-     answers the Object reopening's methods */
   {
-    const CplanRtrLists *rl = rtr_lists(c, -1);
-    const char *pub = rl->pub, *priv = rl->priv;
-    if (pub || priv) {
-      buf_printf(b, " default: _r%d = ", tv);
-      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
-      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
-      buf_puts(b, "0; break;");
-    }
+    const char *fn = pd_helper(c, "rtrsw", rtr_switch_make, NULL);
+    if (hides) buf_printf(b, "(((sp_pd_%s(_k%d, _n%d, _a%d, &_h%d)) || ", fn, tv, tv, tv, tv);
+    else buf_printf(b, "(((sp_pd_%s(_k%d, _n%d, _a%d, &(sp_bool){0})) || ", fn, tv, tv, tv);
   }
-  buf_printf(b, " } _r%d; }) || ", tv);
   /* a value of a guard class (Rational, Date, ...) answers the names its reopenings gave Object, which the
      default arm leaves out (root_guard_admits): tested by the value's class name */
   {
@@ -4216,15 +4208,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
-      if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      { Buf av = {0};
-        buf_puts(&av, "(sp_RbVal[]){");
-        for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-        buf_puts(&av, "}");
-        int done = emit_strsub_new_arm(c, id, ci, argc, NULL, av.p, 0, rt2, b);
-        free(av.p);
-        if (done) continue; }
+      if (emit_inherited_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       emit_cv_positional_new_arm(c, id, ci, argc, argv, atmp, rt2, &aerr, rtid, b);
     }
     /* A class the switch has no arm for is a program that cannot construct it,
@@ -4271,7 +4255,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_user_new_arm(c, id, ci, 0, NULL, 1, rt2, kv, b)) continue;
       /* an Array or Hash subclass the builtin's `new` builds with the
          call's block (cplan_cv_ctor_builds) */
-      if (emit_cv_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
+      if (cplan_cv_ctor_builds(c, id, ci) && emit_inherited_new_arm(c, id, ci, 0, NULL, rt2, b)) continue;
       /* a zero-arg .new can only construct a class whose initialize takes no
          required args; an arg-requiring ctor is CRuby's ArgumentError, and its
          C function has parameters, so its arm raises (#2450) */
@@ -4453,17 +4437,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
       /* a class built by its own `self.new` may never be instantiated at all */
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
-      if (emit_cv_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      if (emit_exc_sub_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
-      if (argc > 0) {
-        Buf av = {0};
-        buf_puts(&av, "(sp_RbVal[]){");
-        for (int a = 0; a < argc; a++) buf_printf(&av, "%s_t%d", a ? ", " : "", atmp[a]);
-        buf_puts(&av, "}");
-        int done = emit_strsub_new_arm(c, id, ci, argc, NULL, av.p, 0, rt2, b);
-        free(av.p);
-        if (done) continue;
-      }
+      if (emit_inherited_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       int initm = cplan_new_arm_initialize(c, id, ci);
       { char am[256];   /* as in the Class-valued form above */
         if (ctor_arity_error(c, ci, initm, argc, am, sizeof am)) {

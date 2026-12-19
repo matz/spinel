@@ -1,0 +1,15 @@
+"abc"
+[0, 1, 2]
+Object
+9
+:missing
+7
+"unknown keyword: :other"
+"no implicit conversion from nil to integer"
+"wrong number of arguments (given 2, expected 0..1)"
+"unknown keywords: :a, :b"
+"wrong number of arguments (given 2, expected 0..1)"
+"unknown keywords: :a, :b"
+:converted
+"x"
+"unknown encoding name - bad"

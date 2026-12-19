@@ -589,11 +589,11 @@ static void emit_values_at_boxed(const char *an, const char *pe, const char *vg,
 /* The direct call of the container conversion obj_container_conv found:
    the compiled #to_ary / #to_hash of the defining class on the operand. */
 static void emit_obj_conv_call_mi(Compiler *c, int def, int mi, int by_value, const char *recv, Buf *b) {
-  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-  if (!by_value) buf_printf(b, "(sp_%s *)", c->classes[def].c_name);
-  buf_printf(b, "(%s)", recv);
-  emit_conv_dflt_args(c, mi, b);
-  buf_puts(b, ")");
+  Buf self; memset(&self, 0, sizeof self);
+  if (by_value) buf_printf(&self, "(%s)", recv);
+  else buf_printf(&self, "(sp_%s *)(%s)", c->classes[def].c_name, recv);
+  emit_conv_call(c, mi, self.p, !by_value, b);
+  free(self.p);
 }
 
 static void emit_obj_conv_call(Compiler *c, int op, int def, const char *conv, int by_value, const char *recv, Buf *b) {
@@ -1014,16 +1014,20 @@ static int emit_splat_keys(Compiler *c, int argc, const int *argv, Buf *b) {
   return tk;
 }
 
+static void emit_ignored_key_block(Compiler *c, int id, Buf *b) {
+  if (nt_kind(c->nt, nt_ref(c->nt, id, "block")) == NK_BlockArgumentNode) {
+    CgPre saved = cg_pre_enter(b, 0);
+    emit_block_arg_check_staged(c, id, b);
+    cg_pre_leave(saved);
+  }
+}
+
 int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   buf_puts(b, "({ (void)("); emit_expr(c, x->recv, b); buf_puts(b, "); ");
   int keys = emit_splat_keys(c, argc, argv, b);
-  if (nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode) {
-    CgPre saved = cg_pre_enter(b, 0);
-    emit_block_arg_check_staged(c, x->id, b);
-    cg_pre_leave(saved);
-  }
+  emit_ignored_key_block(c, x->id, b);
   buf_printf(b, "sp_env_values_at(_t%d); })", keys);
   return 1;
 }
@@ -1405,10 +1409,10 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
       }
       buf_puts(&arg_val, ");");
     }
-    else if (nt_kwh_splats_only(nt, argv[a])) {
-      int tk = ++g_tmp;
-      buf_puts(&arg_val, " "); emit_root_boxed_node(c, argv[a], tk, " ", &arg_val);
-      buf_printf(&arg_val, "if (sp_poly_length(_t%d) != 0) sp_PolyArray_push(_t%d, _t%d);", tk, ta, tk);
+    else if (nt_kind(nt, argv[a]) == NK_KeywordHashNode) {
+      int tk = emit_merged_keyword_hash(c, argv[a]);
+      if (nt_kwh_splats_only(nt, argv[a])) buf_printf(&arg_val, " if (sp_poly_length(_t%d) != 0)", tk);
+      buf_printf(&arg_val, " sp_PolyArray_push(_t%d, _t%d);", ta, tk);
     }
     else {
       buf_printf(&arg_val, " sp_PolyArray_push(_t%d, ", ta);
@@ -7369,6 +7373,7 @@ int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, "({ ");
   int th = hold_operand(c, x->recv, rt, 0, ++g_tmp, 1, " ", b);
   int n = ++g_tmp, keys = emit_hash_key_list(c, argv, argc, n, b);
+  emit_ignored_key_block(c, x->id, b);
   int tr = ++g_tmp, ti = ++g_tmp;
   buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); sp_%sHash *_t%d = ", th, x->name, hn, tr);
   if (slice) {
@@ -13800,12 +13805,11 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     }
     /* named_captures(symbolize_names: true): symbol keys (#2530) */
     else if (sp_streq(name, "named_captures") && argc == 1) {
-      /* symbolize_names: FALSE asks for the string keys the no-argument form
-         gives; the argument was ignored and the keys came back symbols (#3640) */
-      int sym_on = 1;
-      { int kv = kwh_lookup(nt, argv[0], "symbolize_names");
-        NodeKind kvk = nt_kind(nt, kv);
-        if (kvk == NK_FalseNode) sym_on = 0; }
+      /* symbolize_names: FALSE (or nil) asks for the string keys the
+         no-argument form gives; the argument was ignored and the keys came
+         back symbols (#3640). The analyzer typed the result by the same
+         question (kwh_named_captures_string_keys), so the two agree. */
+      int sym_on = !kwh_named_captures_string_keys(nt, argv[0]);
       buf_printf(b, sym_on ? "sp_md_named_captures_sym(%s)" : "sp_md_named_captures(%s)", r);
     }
     /* #deconstruct is the captures array; #deconstruct_keys the named captures
@@ -16905,9 +16909,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (ebpn) {
           Scope *ebs = comp_scope_of(c, eblk);
           LocalVar *eblv = ebs ? scope_local(ebs, ebp) : NULL;
-          if (eblv && eblv->type == TY_POLY) buf_printf(b, " sp_RbVal lv_%s = sp_box_int(_t%d);", ebpn, te);
-          else if (eblv && slot_is_oint(eblv)) buf_printf(b, " sp_oint lv_%s = sp_oint_of(_t%d);", ebpn, te);
-          else buf_printf(b, " sp_int lv_%s = _t%d;", ebpn, te);
+          buf_puts(b, " ");
+          emit_int_block_local(b, eblv, ebpn, te);
         }
         emit_iter_step_lead(c, ebody, ebn, b, 0);
         if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
@@ -16954,7 +16957,39 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   case P0_FREEZE:
     if (!user_defines_or_reads(c, name) || (user_defines_calls_super(c, name) && !user_plain_class_defines(c, name))) {
-      buf_puts(b, "sp_poly_freeze("); emit_expr(c, recv, b); buf_puts(b, ")");
+      /* a reopened Object#freeze is the freeze of a boxed value, but for a String, an Array, a Hash and a Module,
+         which have their own */
+      int ofz = -1;
+      for (int s = 0; s < c->nscopes && ofz < 0; s++) {
+        const Scope *fs = &c->scopes[s];
+        if (fs->def_node >= 0 && !fs->is_cmethod && fs->name && sp_streq(fs->name, "freeze") && fs->class_id >= 0 &&
+            c->classes[fs->class_id].name && sp_streq(c->classes[fs->class_id].name, "Object") && repr_self_boxed(c, s) &&
+            !scope_is_shadowed(c, s))
+          ofz = s;
+      }
+      /* (the call hands on no argument: a parameter's default is not run) */
+      if (ofz >= 0 && (c->scopes[ofz].nparams > 0 || c->scopes[ofz].rest_idx >= 0 || c->scopes[ofz].kwrest_idx >= 0))
+        unsupported_feature(c, id, "a reopened Object#freeze with a parameter is not supported on a boxed receiver");
+      if (ofz >= 0) {
+        int tf = ++g_tmp;
+        const Scope *os = &c->scopes[ofz];
+        Buf cb; memset(&cb, 0, sizeof cb);
+        buf_printf(&cb, "%s(_t%d", mc_method(c, os), tf);
+        emit_trailing_blk_arg(c, os, id, -1, &cb);
+        buf_puts(&cb, ")");
+        buf_printf(b, "({ sp_RbVal _t%d = ", tf); emit_boxed(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tf);
+        emit_freeze_own_test(c, tf, b);
+        buf_printf(b, " ? sp_poly_freeze(_t%d) : ", tf);
+        if (method_is_void(os)) buf_printf(b, "(%s, sp_box_nil())", cb.p);
+        else if (repr_method_ret_ty(os) == TY_POLY) buf_puts(b, cb.p);
+        else emit_boxed_ret_call(c, os, cb.p, b);
+        buf_puts(b, "; })");
+        free(cb.p);
+      }
+      else if (!user_defines_or_reads(c, name)) {
+        buf_puts(b, "sp_poly_freeze("); emit_expr(c, recv, b); buf_puts(b, ")");
+      } else break;
       *out = 1; return 1;
     }
     break;

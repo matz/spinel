@@ -1,0 +1,2 @@
+sysclose_in_sni_cb_nb=false: server=err:OpenSSL::SSL::SSLError leaked=false
+sysclose_in_sni_cb_nb=true: server=err:OpenSSL::SSL::SSLError leaked=false

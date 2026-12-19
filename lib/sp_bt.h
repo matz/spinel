@@ -54,7 +54,7 @@ extern int sp_bt_n;
    switched stack's first frame on arm64 and faulted). SPINEL_BT_WALK=1
    takes that walk wherever backtrace() works, so it can be checked there. */
 #if defined(__APPLE__) && defined(HAVE_EXECINFO_H)
-static SP_NOINLINE SP_UNUSED int sp_bt_capture(void **buf, int max) {
+static SP_O0_INLINE SP_NOINLINE SP_UNUSED int sp_bt_capture(void **buf, int max) {
   static int forced = -1;
   if (forced < 0) { const char *e = getenv("SPINEL_BT_WALK"); forced = e && e[0] == '1'; }
   int n = forced ? 0 : backtrace(buf, max);

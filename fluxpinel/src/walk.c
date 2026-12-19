@@ -830,6 +830,7 @@ static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal
    (fx_find_super). */
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk) {
+  self = fx_bsub_unview(self);
   /* an accessor keeps the slot of its ivar in the method, which is heap
      memory that the callers see as const */
   if (m->kind == FX_M_READER) {
@@ -1725,6 +1726,19 @@ static int fx_refined_call(FxCallCache *cc, const pm_node_t *n, sp_RbVal recv, s
   return 0;
 }
 
+/* `self.private`, `self.public` and `self.protected` with no arguments in a
+   class body set the default visibility of the scope, as the bare call does */
+static int fx_self_vis_call(const pm_call_node_t *c, const FxFrame *f, const char *name, int argc) {
+  if (argc != 0 || !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE) || f->self.tag != SP_TAG_CLASS ||
+      (strcmp(name, "private") && strcmp(name, "public") && strcmp(name, "protected")))
+    return 0;
+  /* not in a method, whose self is a class for a class method: the scope that holds the default is a class
+     body, or a block with a scope of its own that is not a method's (Class.new) */
+  const FxFrame *vf = f;
+  while (vf->parent && !vf->vis_scope) vf = vf->parent;
+  return !vf->method || (vf->parent && vf->method == vf->parent->method);
+}
+
 static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
   SP_GC_SAVE();
   const sp_sym sym = fx_sym(c->name);
@@ -1774,7 +1788,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
     L.vcall = PM_NODE_FLAG_P((const pm_node_t *)c, PM_CALL_NODE_FLAGS_VARIABLE_CALL);
     /* a receiver other than `self.` sees the public methods, and the
        protected ones of a class of self */
-    if (!c->receiver) v = fx_call_self(f, name, argc, argv, blk);
+    if (!c->receiver || fx_self_vis_call(c, f, name, argc)) v = fx_call_self(f, name, argc, argv, blk);
     else v = fx_send_v(recv, name, argc, argv, blk, !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE), &f->self);
   }
   L.kwhash = NULL;
@@ -2091,6 +2105,10 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* a method of Queue, called on self in a subclass of Thread::Queue */
   if (fx_is_fx_object(self) && fx_class_by_id(self.cls_id)->qkind != 1 && fx_queue_delegate(self, name, argc, argv, blk, &out))
     return out;
+  /* a method of a Struct or a Data, called on self in a class of the
+     program below it (`to_a` in a method of class Opts < Struct) */
+  if (fx_is_fx_object(self) && fx_record_own(self, name, argc, argv, blk, &out)) return out;
+  if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self)) && fx_enum_core(self, name, argc, argv, blk, &out)) return out;
   if (fx_math_self(self, NULL, name, argc, argv, blk, &out)) return out;
   /* a function of Kernel is in the backtrace from here to the return */
   int kd __attribute__((cleanup(fx_bt_builtin_exit))) = fx_bt_kernel_enter(name);
@@ -2268,6 +2286,15 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (fx_queue_delegate(f->self, name, argc, argv, blk, &out)) return out;
     if (blk) fx_gap(sp_sprintf("super with a block to the builtin %s", name));
     if (fx_object_core(f->self, name, argc, argv, &out)) return out;
+  } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
+    /* the builtin operator reads the values: on the instance it would run
+       the operator of the program again */
+    sp_RbVal plain[2] = { sp_box_nil(), argv[0] };
+    SP_GC_ROOT_RBVAL(plain[0]);
+    SP_GC_ROOT_RBVAL(plain[1]);
+    plain[0] = sp_poly_dup(f->self, 0);
+    if (fx_bsub_tail(argv[0])) plain[1] = sp_poly_dup(argv[0], 0);
+    if (fx_builtin_call(plain[0], name, 1, plain + 1, NULL, &out)) return out;
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;
   } else if (blk) {
@@ -3066,6 +3093,16 @@ static sp_RbVal fx_new_string(const uint8_t *p, size_t len) {
   return sp_box_str_new(d);
 }
 
+/* The same, in the encoding of the String src that the bytes come from: a
+   substring of a binary String is binary. */
+static sp_RbVal fx_new_string_like(const char *src, const uint8_t *p, size_t len) {
+  char *d = sp_str_alloc(len);
+  if (len) memcpy(d, p, len);
+  d[len] = 0;
+  sp_str_bin_like(src, d);
+  return sp_box_str_new(d);
+}
+
 /* The frozen String of a literal. One text has one String, as in CRuby
    with frozen literals and in the code that spinel emits: two literals of
    the same bytes are equal?, and a literal answers the same object at each
@@ -3392,6 +3429,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   } else if (scope == L.object) {
     k = fx_builtin(cname);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
+  } else if (fx_kernel_cls(scope->cls_id)) {
+    /* A class of the kernel nested in another one is no constant of
+       scope: the kernel names it by its full name, as a read of the
+       constant finds it (fx_const_read). The body reopens that class. */
+    k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
   }
   /* fill mode enters a class of the kernel, and makes no class. The
      kernel names a nested class by its full name. */

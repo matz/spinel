@@ -96,8 +96,8 @@ b1.rb:15 call g1: none (pure)
 b1.rb:16 call p: none (tail)
 b1.rb:16 call g2: none (pure)
 == b4.rb
-b4.rb:0 call to_proc: none (pure)
 b4.rb:0 call to_hash: none (pure)
+b4.rb:0 call to_proc: none (pure)
 b4.rb:2 array: none (pure)
 b4.rb:3 array: none (pure)
 b4.rb:4 array: 0 xs INLINE across | 1 kw INLINE across | 2 If AHEAD code | guard=call steps=0

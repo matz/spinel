@@ -6336,8 +6336,16 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
      (activesupport's TimeZone, whose new looks a zone up and whose create
      builds one) keeps naming the allocation */
   int class_new = singleton && sp_streq(od, "new") && !is_builtin_reopen(cls->name) && !comp_class_is_module(c, cls);
+  /* A class may also alias a Class or Module instance method on
+     its singleton. Respect earlier overrides on the entire chain. */
+  int class_word = 0;
+  if (singleton && cid >= 0 && s >= 0 && class_object_universal_method(od) && !class_new) {
+    LoadPoint point = elab_point_of(c, s);
+    class_word = cplan_class_builtin_has(c, cid, od) && elab_builtin_cmethod_at(c, cid, od, point) &&
+                 elab_method_at(c, cid, od, 1, point, NULL) == ELAB_NO;
+  }
   if (s >= 0 && cid >= 0 &&
-      (singleton ? builtin_cmethod_known(cls->name, od) || class_new :
+      (singleton ? builtin_cmethod_known(cls->name, od) || class_new || class_word :
        alias_prim_class(cls->name) || (ep && builtin_instance_method_known(ep, od))) &&
       !alias_target_defined_before(c, cls, cid, od, s, singleton)) {
     for (int i = cls->naliases - 1; i >= 0; i--)
@@ -13430,6 +13438,9 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
     if (allocate_super_reaches_class(c, id)) { if (has_new) *has_new = 1; need = 1; continue; }
     if (nt_kind(nt, id) != NK_CallNode) continue;
     /* `allocate` / `self.allocate` builds the calling class, as a bare `new` does */
+    /* The receiver matters to a saved constructor, but it does not
+       determine the result of a separate call to an overridden new. */
+    if (nt_int(nt, id, "record_self_owner", 0)) { need = 1; continue; }
     if (allocate_on_own_class(c, id) >= 0) { if (has_new) *has_new = 1; need = 1; continue; }
     /* An inherited alias of Struct.[] constructs the calling class,
        just as a bare new does. Keep self on the specialized copy. */
@@ -13596,7 +13607,7 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
   /* (not where ci's class-side chain holds versions of `new`, cmethod_new_versioned: the call answers what the live
      version does, as inference finds it) */
   if (has_new && body_tail_is_bare_new(nt, new_body) && !nt_subtree_has_kind(nt, new_body, NK_ReturnNode) &&
-      !cmethod_new_versioned(c, ci)) {
+      !cmethod_new_versioned(c, ci) && cplan_user_new(c, -1, ci) < 0) {
     scope_set_ret(dst, ty_object(ci));
     dst->ret_specialized = 1;
   }

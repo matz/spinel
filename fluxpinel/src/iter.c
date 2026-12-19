@@ -987,10 +987,12 @@ static int fx_str_iter(sp_RbVal r, const char *name, int argc, const FxBlock *bl
   for (size_t i = 0; i < sp_str_byte_len(sp_poly_recv_s(r, name));) {
     const char *s = sp_poly_recv_s(r, name);
     size_t n = sp_str_byte_len(s), k = 1;
-    while (i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
+    if (!sp_str_is_binary(s))
+      while (i + k < n && ((unsigned char)s[i + k] & 0xC0) == 0x80) k++;
     char *c = sp_str_alloc(k);
     memcpy(c, s + i, k);
     c[k] = 0;
+    sp_str_bin_like(s, c);
     fx_y1(blk, sp_box_str_new(c));
     FX_STOP();
     i += k;

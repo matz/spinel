@@ -74,9 +74,17 @@ class K < Base
   module M63; include Enumerable; end; prepend M63
   module M64; include Enumerable; end; prepend M64
 end
+def explicit(x)
+  x.reduce(1)
+rescue StandardError => e
+  p e.class
+end
+
 k = K.new
 k.run
+explicit(k)
 class K
   undef_method :reduce
 end
 k.run
+explicit(k)

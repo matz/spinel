@@ -133,6 +133,7 @@ static inline void sp_poly_recur_drop_kind(int kind) {
    stored on the unwind-restored walk stack so a raise, throw, break or
    non-local return restores it automatically */
 #define SP_POLY_RECUR_BHOOK       14
+#define SP_POLY_RECUR_FROZEN      15
 static inline const void *sp_bhook_cls_key(int cls_id) {
   return (const void *)(uintptr_t)((unsigned)cls_id << 4);
 }

@@ -1,0 +1,3 @@
+[ArgumentError, "comparison of Array with Array failed"]
+[[:a, 1], [:b, 2]]
+:mine

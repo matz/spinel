@@ -5834,6 +5834,7 @@ static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int checke
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "body", te_stmts1(nt, nt_new_node(nt, "NilNode")));
     int fail = te_call(nt, ast_array(nt, pair, 2), "min", -1, blk);
+    nt_mark_builtin_call(nt, fail);   /* never a program's Array#min */
     out[n++] = es_if(nt, te_call(nt, te_lvread(nt, "__enum_c"), "nil?", -1, -1), &fail, 1);
     ans = te_lvread(nt, "__enum_c");
   }

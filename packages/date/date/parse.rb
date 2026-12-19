@@ -54,15 +54,20 @@ class Date
       end
 
       h = {}
-      if (m = /\A\s*(-?\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[-+]\d{2}:\d{2})\s*\z/i.match(string))
+      if (m = /\A\s*(-?\d{4})-(\d{2})-(\d{2})([Tt\s])(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[-+]\d{2}:\d{2})\s*\z/i.match(string))
+        separator = m[4]
+        if separator != 'T' && separator != 't' && separator != ' '
+          warn("Invalid RFC3339 date time separator provided, this will raise an error in a future version.",
+               category: :deprecated, uplevel: 0)
+        end
         h[:year]  = m[1].to_i
         h[:mon]   = m[2].to_i
         h[:mday]  = m[3].to_i
-        h[:hour]  = m[4].to_i
-        h[:min]   = m[5].to_i
-        h[:sec]   = m[6].to_i
-        h[:sec_fraction] = Rational(m[7].to_i, 10 ** m[7].length) if m[7]
-        zone = m[8]
+        h[:hour]  = m[5].to_i
+        h[:min]   = m[6].to_i
+        h[:sec]   = m[7].to_i
+        h[:sec_fraction] = Rational(m[8].to_i, 10 ** m[8].length) if m[8]
+        zone = m[9]
         h[:zone] = zone
         if zone[0] == 'Z' || zone[0] == 'z'
           h[:offset] = 0

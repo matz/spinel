@@ -50327,6 +50327,11 @@ static void an_phase_block_inline(Compiler *c) {
   int cfwd = 64, nfwd = 0;
   int *fwd_from = (int *)sp_xmalloc(sizeof(int) * (size_t)cfwd);
   int *fwd_to = (int *)sp_xmalloc(sizeof(int) * (size_t)cfwd);
+  /* the forwards on self (`walk2(n, &b)`), for the cycles through them */
+  int cself = 16, nself = 0;
+  int *self_from = (int *)sp_xmalloc(sizeof(int) * (size_t)cself);
+  int *self_to = (int *)sp_xmalloc(sizeof(int) * (size_t)cself);
+  const int *fpar = comp_parent_map(c);
   for (int mi = 0; mi < c->nscopes; mi++) {
     Scope *m = &c->scopes[mi];
     /* (a define_method block's method with an environment runs its prologue, which loads it: never spliced) */
@@ -50405,6 +50410,10 @@ static void an_phase_block_inline(Compiler *c) {
           Scope *cs2 = &c->scopes[callee];
           if (cs2->blk_param && cs2->blk_param[0]) {
             fwd_edge_add(&fwd_from, &fwd_to, &nfwd, &cfwd, mi, callee);
+            int ba = fpar ? fpar[id] : -1, call = ba >= 0 ? fpar[ba] : -1;
+            int rv = call >= 0 && nt_kind(c->nt, call) == NK_CallNode ? nt_ref(c->nt, call, "receiver") : -2;
+            if (call >= 0 && nt_kind(c->nt, call) == NK_CallNode && (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode))
+              fwd_edge_add(&self_from, &self_to, &nself, &cself, mi, callee);
           }
         }
       }
@@ -50441,6 +50450,31 @@ static void an_phase_block_inline(Compiler *c) {
       if (!has_ret && !scope_calls_itself(c, mi)) inline_cand[mi] = 1;
     }
   }
+  /* Nor a method the block comes back to through the methods it hands it on to on self (`walk`
+     forwarding `&b` to `walk2`, which forwards it to `walk`): splicing one splices the other without
+     end, as a self-call's does. Both stay real functions with the block as a proc. */
+  if (nself > 0) {
+    int *seen = sp_xcalloc((size_t)c->nscopes, sizeof(int)), *work = sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
+    for (int mi = 0; mi < c->nscopes; mi++) {
+      if (!inline_cand[mi]) continue;
+      int nw = 0, back = 0;
+      for (int k = 0; k < c->nscopes; k++) seen[k] = 0;
+      work[nw++] = mi;
+      while (nw > 0 && !back) {
+        int at = work[--nw];
+        for (int e = 0; e < nself && !back; e++) {
+          /* (an edge to itself: scope_calls_itself judged the self-calls, a `super` among them) */
+          if (self_from[e] != at || self_to[e] == at) continue;
+          int to = self_to[e];
+          if (to == mi) back = 1;
+          else if (!seen[to]) { seen[to] = 1; work[nw++] = to; }
+        }
+      }
+      if (back) inline_cand[mi] = 0;
+    }
+    free(seen); free(work);
+  }
+  free(self_from); free(self_to);
   /* A forwarder may only be inlined when every method it hands the block to is
      inlined too: an un-inlined callee keeps the block as a real proc past the
      call, so the forwarder's captures must live in cells (#3772). */

@@ -29113,8 +29113,10 @@ static int one_reflect_widen(Compiler *c) {
   if (rf.cnt > 0) {
     for (int k = 0; k < c->nclasses; k++) {
       ClassInfo *kc = &c->classes[k];
+      /* (not a pinned ivar: the seed is trusted, and its own parameter types would contradict the widened slot) */
       for (int i = 0; i < kc->nivars; i++)
-        if (kc->ivar_types[i] == TY_STR_ARRAY && one_reflect_named(&rf, kc->ivars[i])) {
+        if (kc->ivar_types[i] == TY_STR_ARRAY && one_reflect_named(&rf, kc->ivars[i]) &&
+            !class_ivar_pinned(kc, kc->ivars[i])) {
           ivar_set_type(kc, i, TY_POLY_ARRAY); changed = 1;
         }
       for (int i = 0; i < kc->ncvars; i++)

@@ -499,6 +499,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (FX_IS("except") || FX_IS("slice")) {
     sp_PolyPolyHash *o = FX_IS("slice") ? sp_PolyPolyHash_new() : fx_hash_dup(h);
     SP_GC_ROOT(o);
+    if (name[0] == 's') o->ident = h->ident;
     for (int i = 0; i < argc; i++) {
       if (name[0] == 'e') sp_PolyPolyHash_delete(o, argv[i]);
       else if (sp_PolyPolyHash_has_key(h, argv[i])) sp_PolyPolyHash_set(o, argv[i], sp_PolyPolyHash_get(h, argv[i]));

@@ -28011,6 +28011,18 @@ static const char *cdef_core_mixin_name(const NodeTable *nt, int id) {
   }
   return NULL;
 }
+/* The first argument of a receiverless `include`, `prepend` or `extend` that is a constant naming no builtin
+   module (a module of the program, whose ancestry may bring one: ccm_prog_core), or -1 */
+static int cdef_prog_mixin_arg(const NodeTable *nt, int id) {
+  const char *cn = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+  if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "extend") && !sp_streq(cn, "prepend"))) return -1;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    const char *mn = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? nt_str(nt, av[i], "name") : NULL;
+    if (mn && !is_builtin_module_name(mn)) return av[i];
+  }
+  return -1;
+}
 /* The includes and extends of a builtin module under a run-time condition
    in a class or module body, with the class node each is in, for
    refuse_cond_core_mixins */
@@ -28034,7 +28046,7 @@ static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int
                "(see docs/limitations.md)", class_def_key(c, v[i].cls));
       unsupported_feature_collect(c, v[i].def, msg);
     }
-    if (v[i].lf >= 0 && !v[i].cm && cdef_core_mixin_name(nt, v[i].lf)) {
+    if (v[i].lf >= 0 && !v[i].cm && (cdef_core_mixin_name(nt, v[i].lf) || cdef_prog_mixin_arg(nt, v[i].lf) >= 0)) {
       SP_VEC_ENSURE(ccm_v, ccm_cap, ccm_n + 1, 8);
       ccm_v[ccm_n][0] = v[i].lf;
       ccm_v[ccm_n++][1] = v[i].cls;
@@ -28080,7 +28092,22 @@ void refuse_cond_core_mixins(Compiler *c) {
   for (int i = 0; i < ccm_n; i++) {
     int id = ccm_v[i][0];
     const char *mn = cdef_core_mixin_name(nt, id), *w = nt_str(nt, id, "name");
-    if (!mn || ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
+    if (!mn) {
+      /* (a module of the program whose ancestry brings a builtin module: the same, by the module it brings) */
+      int arg = cdef_prog_mixin_arg(nt, id), pk = arg >= 0 ? const_node_class_index(c, arg) : -1;
+      static const char *const core[] = { "Math", "Comparable", "Enumerable", NULL };
+      for (int q = 0; core[q] && !mn && pk >= 0 && !c->classes[pk].is_builtin_const; q++)
+        if (comp_class_is_module(c, &c->classes[pk]) &&
+            (comp_chain_includes_core(c, pk, core[q]) || (q == 1 && comp_comparable_reaches(c, pk)))) mn = core[q];
+      if (!mn || ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
+      snprintf(msg, sizeof msg, "%s of the module %s, which brings the builtin module %s, under a condition only the "
+               "run time decides is not supported where the ancestry does not hold it already: the ancestry and %s's "
+               "methods would answer as if it had not run; %s it unconditionally (see docs/limitations.md)",
+               w, nt_str(nt, arg, "name"), mn, mn, w);
+      unsupported_feature_collect(c, id, msg);
+      continue;
+    }
+    if (ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
     snprintf(msg, sizeof msg, "%s of the builtin module %s under a condition only the run time decides is not "
              "supported where the ancestry does not hold it already: the ancestry and %s's methods would answer "
              "as if it had not run; %s it unconditionally (see docs/limitations.md)", w, mn, mn, w);

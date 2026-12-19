@@ -1,0 +1,25 @@
+Array#freeze
+Array#dup
+Array#clone
+Array#frozen?
+[1, 2]
+[1, 2]
+[1, 2]
+false
+Hash#freeze
+Hash#dup
+Hash#clone
+Hash#frozen?
+{a: 1}
+{a: 1}
+{a: 1}
+false
+String#dup
+String#freeze
+String#dup
+String#clone
+String#frozen?
+"xy"
+"xy"
+"xy"
+false

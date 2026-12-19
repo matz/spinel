@@ -6282,6 +6282,14 @@ static void cf_node(CF *f, int v) {
     }
     if (!anc_user && !(s->is_cmethod && sp_streq(s->name, "new"))) {
       int ik = s->is_cmethod ? -1 : cf_inst_class(f, mi);
+      /* Object#freeze and #itself answer self, which a reopened Array, Hash or String does not hold as an object of
+         the program: the value was typed as one (no sp_Array to cast to, a String that prints as nil) */
+      if (ik >= 0 && (sp_streq(c->classes[ik].name, "Array") || sp_streq(c->classes[ik].name, "Hash") ||
+                      sp_streq(c->classes[ik].name, "String")) &&
+          (sp_streq(s->name, "freeze") || (sp_streq(s->name, "itself") && sp_streq(c->classes[ik].name, "String"))))
+        unsupported_feature(c, v, sp_streq(s->name, "freeze")
+                                      ? "`super` in a `freeze` method of a reopened Array, Hash or String is unsupported"
+                                      : "`super` in an `itself` method of a reopened String is unsupported");
       int recv_el = ik >= 0 && !cf_selfless_fn(s->name) ? f->self_el[ik] : -1;
       int nk = ik >= 0 ? comp_native_answer_class(c, ik, s->name) : -1;
       if (nk >= 0 && nk != ik) cf_native_answer(f, v, recv_el, nk, s->name, argc2);

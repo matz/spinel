@@ -14559,6 +14559,20 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           return 1;
         }
       }
+      /* ...and r.each.each { } (or r.each_entry.each { }) over a Range, an Array or a Hash is r.each { }: the
+         Enumerator's each answers what the builtin's each with the block answers, r itself, where the walk
+         through the Enumerator's member Array answered that Array (the two names yield the same values there) */
+      if (trecv >= 0 && nt_kind(nt, trecv) == NK_CallNode && nt_ref(nt, trecv, "block") < 0 &&
+          nt_ref(nt, trecv, "arguments") < 0 && !nt_safe_nav(nt, trecv) &&
+          (nt_name_is(nt, trecv, SYM_EACH) || sp_streq(nt_str(nt, trecv, "name"), "each_entry"))) {
+        int n = nt_ref(nt, trecv, "receiver");
+        TyKind nty = n >= 0 ? infer_type(c, n) : TY_UNKNOWN;
+        if (nty == TY_RANGE || ty_is_array(nty) || ty_is_hash(nty)) {
+          nt_node_set_ref(nt, id, "receiver", n);
+          *changed = 1;
+          return 1;
+        }
+      }
     }
     /* Enumerable#each_entry on a receiver whose #each yields ONE value per
        element is #each: same elements, same receiver as the value. That is

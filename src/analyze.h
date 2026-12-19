@@ -1202,7 +1202,8 @@ int elab_main_history_marked(Compiler *c, const char *name, const char *mark);
    before node that follows the def, else the word the def was made under
    (kernel_vis); -1 for none, for more versions than the record's buffer
    holds, or where the record cannot place a word against node or one
-   after node may run before it again. */
+   after node may run before it again. With node < 0, only a single
+   stable Kernel definition can supply the table's visibility. */
 int elab_kernel_def_vis_at(Compiler *c, int node, const char *name);
 /* The state of the record and the node table an answer of elab_chain_versions
    was read from: a kept answer holds while the stamp does (the table's

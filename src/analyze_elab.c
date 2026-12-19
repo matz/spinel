@@ -15387,6 +15387,15 @@ int elab_kernel_def_vis_at(Compiler *c, int node, const char *name) {
   LoadRecord *r = c->lrec;
   ElabVersion vs[32];
   int n = elab_history_versions(c, LR_MAIN, 0, name, vs, 32), last = -1;
+  /* A table shared across sites may use a single stable Kernel def,
+     even when Object independently defines the same name. */
+  if (node < 0) {
+    if (n != 1 || vs[0].v->may || vs[0].v->body || vs[0].v->unplaced ||
+        !nt_int(c->nt, vs[0].v->node, "kernel_def", 0) ||
+        elab_history_vis_word(c, lr_core(r, CORE_KERNEL), 0, name)) return -1;
+    int word = (int)nt_int(c->nt, vs[0].v->node, "kernel_vis", 0);
+    return word ? lr_vis(word) : -1;
+  }
   LoadPoint p = elab_point_of(c, node);
   if (!r || p.region < 0 || !lr_ready(c, p)) return -1;
   for (int i = 0; i < n; i++)

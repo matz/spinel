@@ -9801,8 +9801,11 @@ void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void 
 /* See call_plan.h. */
 int cplan_object_query_bits(Compiler *c, int id, int ci, const char *name) {
   if (ci != comp_core_class(c, CORE_OBJECT) || !cplan_kernel_def(c, name)) return -1;
-  if (id >= 0 && !ct_runs_at_point_only(c, id)) return -1;
-  return elab_object_local_bits(c, name, id < 0 ? (LoadPoint){-1, -1, -1} : elab_point_of(c, id));
+  if (id >= 0 && ct_runs_at_point_only(c, id))
+    return elab_object_local_bits(c, name, elab_point_of(c, id));
+  /* Repeated reads of changing entries have already selected their
+     version cells. A table containing only a copy remains absent. */
+  return elab_object_local_bits(c, name, (LoadPoint){-1, -1, -1});
 }
 /* See call_plan.h. */
 int cplan_method_query_local(Compiler *c, int ci, const char *m) {

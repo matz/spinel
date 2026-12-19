@@ -8622,7 +8622,8 @@ static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn
   for (int i = 0; i < nn && oc >= 0; i++) {
     const char *qm = names[i];
     if (!cplan_kernel_def(c, qm) || call_target(c, -1, oc, qm, CT_OWN, NULL) < 0) continue;
-    int vis = core_bit_of_vis(cplan_program_method_vis(c, -1, oc, qm, 0));
+    int stable = elab_kernel_def_vis_at(c, -1, qm);
+    int vis = core_bit_of_vis(stable >= 0 ? stable : cplan_program_method_vis(c, -1, oc, qm, 0));
     if (vis < 0) continue;
     buf_puts(rows, "      if (!strcmp(name, \"");
     emit_c_escaped(rows, qm);

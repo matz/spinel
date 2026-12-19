@@ -1288,12 +1288,32 @@ static int dmu_self_elsewhere(const NodeTable *nt, const int *par, int id, int b
   }
   return 0;
 }
-static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *par, int blk, const char *own) {
+/* The calls dmu_const_reflected asks of, by name alone: gathered once and kept until the table adds a node,
+   rewrites a name or changes a kind, as every loop over a table asks (a walk of every call per loop grew as
+   the loops times the calls). What a call passes is read at each ask. */
+static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
   static const char *const R[] = { "const_get", "const_set", "remove_const", "const_source_location", NULL };
+  static struct { const NodeTable *nt; int count, n, cap; unsigned ver, kver; int *ids; } ix;
+  if (ix.nt != nt || ix.count != nt->count || ix.ver != nt->version || ix.kver != nt->kind_retype_ver) {
+    ix.n = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !str_in(nm, R)) continue;
+      SP_VEC_ENSURE(ix.ids, ix.cap, ix.n + 1, 16);
+      ix.ids[ix.n++] = id;
+    }
+    ix.nt = nt; ix.count = nt->count; ix.ver = nt->version; ix.kver = nt->kind_retype_ver;
+  }
+  *n = ix.n;
+  return ix.ids;
+}
+static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *par, int blk, const char *own) {
   size_t cl = strlen(cn);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  int nr = 0;
+  const int *rc = dmu_reflect_calls(nt, &nr);
+  for (int i = 0; i < nr; i++) {
+    int id = rc[i];
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !str_in(nm, R)) continue;
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (an < 1) continue;
     NodeKind k = nt_kind(nt, av[0]);

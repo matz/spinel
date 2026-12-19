@@ -2296,6 +2296,11 @@ static SP_O0_INLINE SP_NOINLINE sp_float sp_complex_to_f(sp_Complex c) {
     sp_raise_cls("RangeError", sp_sprintf("can't convert %s into Float", sp_complex_to_s(c)));
   return sp_complex_re_f(c);
 }
+/* As in Integer#fdiv, preserve the exact zero in the numerator while
+   dividing in floating point. The quotient must itself convert to Float. */
+static inline sp_float sp_int_fdiv_complex(sp_float x, sp_Complex y) {
+  return sp_complex_to_f(sp_complex_fdiv(sp_complex_new(x, 0, 0), y));
+}
 /* Complex#denominator: the lcm of its parts' denominators (an Integer part's
    is 1, a Float part's its Float#denominator); #numerator is the value times
    it, in Integer parts, as CRuby builds them. */

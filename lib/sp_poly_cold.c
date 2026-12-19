@@ -22130,6 +22130,9 @@ sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b) {
 
 sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (sp_poly_coerce_binop("fdiv", a, b, &_u)) return sp_poly_to_f(_u); }
+  if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) &&
+      b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
+    return sp_int_fdiv_complex(sp_poly_to_f(a), sp_poly_as_complex(b));
   /* (two Integers: the exact quotient, as the typed Integer#fdiv) */
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return sp_int_fdiv(a.v.i, b.v.i);
   if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT) &&

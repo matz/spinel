@@ -4418,7 +4418,7 @@ int poly_binop_recv_temp(Compiler *c, int recv, int arg, Buf *b, int *stmt_expr)
    in place: the hoist made `while pc < cmds.size`, pc boxed, store pc into
    the frame and read it back on every pass. */
 static int arg_runs_nothing(Compiler *c, int n);
-void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b) {
+static int boxed_arg_needs_recv_root(Compiler *c, int recv, int arg) {
   /* (an argument whose box copies a Rational, Complex or Range into a new
      cell allocates too, beside a receiver whose box holds heap: a call's
      poly answer, or a typed receiver's new box) */
@@ -4426,8 +4426,11 @@ void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int 
   /* (a receiver a variable holds as it is -- a poly local, an Object --
      needs no hold: only one whose box is a new cell or a fresh value) */
   Repr rr = repr_of(c, recv);
-  int sbox = repr_box_form(c, ar) == RF_STRUCT && repr_box_allocates(c, ar) && repr_box_holds_heap(c, recv) &&
-             (repr_box_allocates(c, rr) || arg_wants_root(c, TY_POLY, recv));
+  return repr_box_form(c, ar) == RF_STRUCT && repr_box_allocates(c, ar) && repr_box_holds_heap(c, recv) &&
+         (repr_box_allocates(c, rr) || arg_wants_root(c, TY_POLY, recv));
+}
+void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b) {
+  int sbox = boxed_arg_needs_recv_root(c, recv, arg);
   int order = (node_may_run_ruby(c->nt, arg) && !arg_runs_nothing(c, arg)) ||
               (operand_may_allocate(c, recv) && operand_may_allocate(c, arg));
   if (order || sbox) {
@@ -7036,15 +7039,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; sp_poly_pow(_t%d, sp_box_rational(_t%d)); })", tb, te);
       return 1;
     }
-    /* fdiv converts its argument to Float, which a Complex can't be (RangeError);
-       Integer#div with a Complex is a NoMethodError (#2619). */
-    if (crt == TY_INT && argc == 1 && sp_streq(name, "fdiv") &&
-        repr_as_ty(c, argv[0]) == TY_COMPLEX) {
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (void)(");
-      emit_expr_for_effect(c, argv[0], b);
-      buf_puts(b, "), (sp_raise_cls(\"RangeError\", \"can't convert Complex into Float\"), 0.0))");
-      return 1;
-    }
+    /* Integer#div with a Complex is a NoMethodError (#2619). */
     if (crt == TY_INT && argc == 1 && sp_streq(name, "div") &&
         repr_as_ty(c, argv[0]) == TY_COMPLEX) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (void)(");
@@ -12740,6 +12735,9 @@ int emit_reopen_recv_in_order(Compiler *c, int id, int mi, int recv, int boxed, 
   int first = reopen_recv_runs_first(c, m, recv, argv, argc, n) ||
               (rslot && (rslot->at == OPA_AHEAD || rslot->at == OPA_HOLD) &&
                !arg_ran_first(recv, 0) && recv_held_as_read(c, recv));
+  /* Boxing a value argument can allocate even for a local read. */
+  for (int i = 0; boxed && !first && i < argc; i++)
+    if (boxed_arg_needs_recv_root(c, recv, argv[i])) first = 1;
   if (!first && !reopen_recv_held_after(c, m, recv, boxed, n)) {
     emit_reopen_recv(c, mi, recv, boxed, box_fn, b);
     emit_args_filled(c, mi, args, ", ", b);

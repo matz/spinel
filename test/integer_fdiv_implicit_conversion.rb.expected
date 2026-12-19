@@ -1,0 +1,5 @@
+no implicit conversion to float from string
+no implicit conversion to float from nil
+no implicit conversion to float from false
+can't convert Symbol into Float
+5.5

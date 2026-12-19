@@ -2365,6 +2365,7 @@ static void cf_exc_ctor_kw(CF *f, const int *argv, int argc) {
   f->exc_kw[argv[argc - 1]] = 1;
 }
 /* the call's arguments to method mi's parameters */
+static void cf_splat_parts(CF *f, int a, int el);
 static void cf_bind_args(CF *f, int mi, const int *argv, int argc) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
@@ -2399,7 +2400,12 @@ static void cf_bind_args(CF *f, int mi, const int *argv, int argc) {
         cf_flow(f, an, pe);
         if (ppos[i] == m->rest_idx) cf_store(f, pe, an);
         /* a splat hands on its Array's elements */
-        if (an != pos[a]) { cf_load(f, an, pe); if (ppos[i] == m->rest_idx) cf_share(f, pe, an); }
+        if (an != pos[a]) {
+          int t = cf_entry(f, -(pos[a] + 2), "#sa");
+          cf_splat_parts(f, an, t);
+          cf_flow(f, t, pe);
+          if (ppos[i] == m->rest_idx) { cf_share(f, pe, an); cf_store(f, pe, t); }
+        }
       }
   }
   else {
@@ -2861,6 +2867,53 @@ static void cf_blockless_iter(CF *f, int v, int recv_el, const int *pos, int npo
 }
 /* the class-fact rule of one share kind (bop_share_kinds): what the
    call's value is made of; known cleared for a kind with no rule */
+static void cf_each_yields(CF *f, int recv_el, int pe);
+static int cf_member_el(CF *f, int x, const char *name);
+/* What `*a` spreads, into el: the elements of an Array or a Hash, and, where
+   a may hold one of the program's classes or instances, the value itself (a
+   Class object has no to_a, so `[*K]` is [K]) and what the to_a of each
+   class it may be answers: one the program defines, a Struct's members, or
+   what its each yields. */
+static void cf_splat_parts(CF *f, int a, int el) {
+  cf_load(f, a, el);
+  int rs = a >= 0 ? cf_set_of(f, a) : CF_ALL;
+  if (rs == CF_ALL || rs == CF_EMPTY || f->pool[rs].n == 0) return;
+  Compiler *c = f->c;
+  cf_flow(f, a, el);
+  CFByName *b = cf_byname(f, "to_a");
+  if (b->versioned)   /* (which of its bodies runs depends on when) */
+    for (int i = 0; i < b->n; i++) cf_load(f, f->ret_el[b->mi[i]], el);
+  cf_each_yields(f, a, el);
+  /* (the set by its index each step, as cf_each_yields reads it) */
+  for (int k = cls_set_next(&f->pool[rs], -1); k >= 0; k = cls_set_next(&f->pool[rs], k)) {
+    if (k >= c->nclasses) {   /* (a Class object, with a to_a of its own) */
+      int cm = comp_cmethod_in_chain(c, k - c->nclasses, "to_a", NULL);
+      if (cm >= 0) cf_load(f, f->ret_el[cm], el);
+      continue;
+    }
+    int tm = comp_method_in_chain(c, k, "to_a", NULL), em = f->each_mi[k];
+    if (comp_reader_in_chain(c, k, "to_a", NULL)) {   /* (an attr_reader's, a Struct member's) */
+      cf_load(f, cf_member_el(f, k, "to_a"), el);
+      if (tm < 0 || cf_prelude_scope(f, tm)) continue;
+    }
+    if (tm >= 0 && !cf_prelude_scope(f, tm)) { cf_load(f, f->ret_el[tm], el); continue; }
+    if (c->classes[k].is_struct) {
+      for (int m = 0; m < c->classes[k].nreaders; m++) cf_flow(f, cf_member_el(f, k, c->classes[k].readers[m]), el);
+      continue;
+    }
+    /* (an each the prelude makes, or one nothing else calls, which is left
+       out of the walk, tells nothing of what a to_a built on it answers: a
+       Set's, an Enumerable's) */
+    if (em >= 0 && (f->dead[em] || cf_prelude_scope(f, em))) { cf_all(f, el); return; }
+  }
+}
+/* Does the Array literal or yield at v spread a value? What it spreads is
+   read by its set (cf_splat_parts), so each round visits it, as a call */
+static int cf_has_splat(const NodeTable *nt, int v) {
+  int n = 0;
+  const int *a = nt_kind(nt, v) == NK_ArrayNode ? nt_arr(nt, v, "elements", &n) : nt_call_args(nt, v, &n);
+  return a && nt_argv_has(nt, a, n, NT_ARG_SPLAT);
+}
 static void cf_share_kind_rule(CF *f, int sh, int v, int recv_el, const int *pos, int npos, int blk, int has_blk, int splices, int *known) {
   switch (sh) {
   case BSH_PURE: case BSH_ITER_FRESH:
@@ -2919,9 +2972,10 @@ static void cf_share_kind_rule(CF *f, int sh, int v, int recv_el, const int *pos
     break;
   case BSH_FLATTEN: {
     cf_add_set(f, v, cf_bv_set(f)); cf_share(f, v, recv_el);
-    /* the nested containers' elements too, through one level of their own */
+    /* the nested containers' elements too, at any depth */
     int t = cf_entry(f, -(v + 2), "#fl");
     cf_load(f, recv_el, t);
+    cf_load(f, t, t);
     if (f->directed) { int o = cf_el_obj(f, v); cf_load(f, t, f->obj_cont[o]); }
     else cf_load(f, t, v);
     CFByName *b = cf_byname(f, "to_ary");
@@ -3129,6 +3183,11 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
      Read as a builtin call's value it had no class, and `e.value.show` on a
      thrown object raised NoMethodError for a method its class has */
   else if (nm && sp_streq(nm, "value") && argc == 0 && !CF_CLOSED(f)) cf_all(f, v);
+  /* KeyError#key is the key a fetch was handed, which the runtime has seen;
+     in a walk with no holder of that, any class */
+  if (nm && sp_streq(nm, "key") && argc == 0 && cf_may_be_core(f, recv_el, CORE_EXCEPTION)) {
+    if (f->rvis >= 0) cf_edge(f, f->rvis, v); else cf_all(f, v);
+  }
   if (cf_plain_builtin_call(f, argv, argc, blk)) {
     /* a builtin's `name` is never its receiver: Module's, Method's,
        Thread's and Encoding's answer a String, a Symbol or nil, and a
@@ -3245,7 +3304,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
        (`a.push(*[B.new])` stores a B, `a.concat(*[[B.new]])` a B's
        container), one slot for every splat of the call */
     if (spl < 0) { spl = cf_entry(f, -(v + 2), "#sp"); pos[npos++] = spl; }
-    cf_load(f, nt_ref(nt, argv[i], "expression"), spl);
+    cf_splat_parts(f, nt_ref(nt, argv[i], "expression"), spl);
   }
   int has_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
   int splices = nm && is_index_assign(nm) && cf_index_assign_splices(f, recv_el, argv, argc);
@@ -3279,6 +3338,19 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
      (`h.fetch(:z, C)`, `a.delete(x) { }`), not only an element */
   for (int i = 0; i < nk && known; i++)
     if (kinds[i] == BSH_FETCH) { if (argc >= 2) cf_flow(f, argv[argc - 1], v); if (has_blk) cf_flow(f, blk, v); }
+  /* a Hash's store answers the value it is handed, not the Hash its row
+     says keeps it */
+  if (known && sp_streq(nm, "store") && npos > 0) cf_flow(f, pos[npos - 1], v);
+  /* flatten! puts the nested containers' elements, at any depth, into the
+     receiver's own objects */
+  if (sp_streq(nm, "flatten!")) {
+    int t = cf_entry(f, -(v + 2), "#fb");
+    cf_load(f, recv_el, t);
+    cf_load(f, t, t);
+    CFByName *ta = cf_byname(f, "to_ary");
+    for (int i = 0; i < ta->n; i++) if (!cf_prelude_scope(f, ta->mi[i])) cf_load(f, f->ret_el[ta->mi[i]], t);
+    cf_store(f, recv_el, t);
+  }
   /* dig reads through the containers it finds, to any depth */
   if (known && f->directed && sp_streq(nm, "dig")) cf_load(f, v, v);
   /* the block's value becomes a parameter only as inject's memo (sum's
@@ -3495,8 +3567,9 @@ static void cf_member_args(CF *f, int x, const int *argv, int argc) {
     NodeKind ak = nt_kind(nt, argv[i]);
     if (ak == NK_BlockArgumentNode) continue;
     if (ak == NK_SplatNode) {
-      int a = nt_ref(nt, argv[i], "expression");
-      for (int r = 0; r < k->nreaders; r++) { int me = cf_member_el(f, x, k->readers[r]); cf_flow(f, a, me); cf_load(f, a, me); }
+      int t = cf_entry(f, -(argv[i] + 2), "#sa");
+      cf_splat_parts(f, nt_ref(nt, argv[i], "expression"), t);
+      for (int r = 0; r < k->nreaders; r++) cf_flow(f, t, cf_member_el(f, x, k->readers[r]));
       after_splat = 1;
       continue;
     }
@@ -5942,7 +6015,12 @@ static void cf_node(CF *f, int v) {
     if (f->directed) cf_el_obj(f, v);
     int n = 0; const int *els = nt_arr(nt, v, "elements", &n);
     for (int i = 0; i < n; i++)
-      if (nt_kind(nt, els[i]) == NK_SplatNode) cf_share(f, v, nt_ref(nt, els[i], "expression"));
+      if (nt_kind(nt, els[i]) == NK_SplatNode) {
+        int sx = nt_ref(nt, els[i], "expression"), t = cf_entry(f, -(v + 2), "#ss");
+        cf_share(f, v, sx);
+        cf_splat_parts(f, sx, t);
+        cf_store(f, v, t);
+      }
       else cf_store(f, v, els[i]);
     return;
   }
@@ -6216,7 +6294,13 @@ static void cf_node(CF *f, int v) {
     if (spread || an > CF_YARGS) {
       for (int i = 0; i < an; i++) for (int y = 0; y < CF_YARGS; y++)
         cf_flow(f, nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i], f->yarg_el[mi][y]);
-      /* (the elements of a splat, and the arguments past the slots, are not followed: any builtin) */
+      for (int i = 0; i < an; i++) {
+        if (nt_kind(nt, av[i]) != NK_SplatNode) continue;
+        int t = cf_entry(f, -(av[i] + 2), "#sa");
+        cf_splat_parts(f, nt_ref(nt, av[i], "expression"), t);
+        for (int y = 0; y < CF_YARGS; y++) cf_flow(f, t, f->yarg_el[mi][y]);
+      }
+      /* (the arguments past the slots are not followed: any builtin) */
       for (int y = 0; y < CF_YARGS; y++) cf_add_set(f, f->yarg_el[mi][y], cf_bk_any(f));
       return;
     }
@@ -7590,6 +7674,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
             vk == NK_IndexOrWriteNode || vk == NK_IndexAndWriteNode || vk == NK_IndexOperatorWriteNode ||
             vk == NK_LocalVariableOperatorWriteNode || vk == NK_InstanceVariableOperatorWriteNode ||
             vk == NK_MultiWriteNode || vk == NK_SuperNode || vk == NK_ForwardingSuperNode ||
+            ((vk == NK_ArrayNode || vk == NK_YieldNode) && cf_has_splat(nt, v)) ||
             (vk == NK_SelfNode && (cf_in_exec_block(&f, v) || nt_int(nt, v, "ie_rself", 0))))
           cf_push_int(&dyn_nodes, &ndyn, &cdyn, v);
         cf_node(&f, v);

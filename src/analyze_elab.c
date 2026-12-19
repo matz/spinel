@@ -1265,6 +1265,18 @@ static void elab_points_walk(Compiler *c, int reg) {
   }
   for (int id = 0; id < n; id++)
     if (!live[id] || par[id] < 0 || live[par[id]]) up[id] = par[id];
+  /* A Struct-subclass header (`class X < K.new(:a)` or `X = K.new(:a)`) rewrote
+     its receiver to `Struct` and kept the detached parent constant reference in
+     `struct_parent_node`: link that reference (and its path parents) to the
+     header so the point-map climb places it at the header's point, preserving
+     it across post-walk rebuilds and multi-region settlement. */
+  for (int id = 0; id < n; id++) {
+    int spn = (int)nt_int(nt, id, "struct_parent_node", -1);
+    if (spn < 0 || spn >= n) continue;
+    for (int cur = spn, parent = id; cur >= 0 && cur < n;
+         parent = cur, cur = nt_kind(nt, cur) == NK_ConstantPathNode ? nt_ref(nt, cur, "parent") : -1)
+      if (up[cur] < 0) up[cur] = parent;
+  }
   /* Reuse the reachability scratch for the part's kind and defer bit,
      so the climb asks the same placement rule as the walk. */
   for (int id = 0; id < n; id++) live[id] = (unsigned char)((r->at[id] >= 0 ? EP_SPINE : EP_NODE) << 1);
@@ -9336,6 +9348,10 @@ static void lr_record_stmt(ElabRec *x, int e) {
       lr_write(r, ELAB_CONST, owner, lr_written_name(nt, cp), node, 0, may);
     }
     int sc = class_def_super(nt, node);
+    /* (`class X < K.new(:a)` of a Struct subclass K, written as Struct.new by then: X's superclass is the Struct
+       class below K, whose class methods are K's; the reference K stands at the header's point) */
+    int spn = (int)nt_int(nt, node, "struct_parent_node", -1);
+    if (kc && spn >= 0 && !kc->has_sup) { lr_fit(r, nt->count); lr_place_ref(r, nt, spn, e, 0); sc = spn; }
     if (kc && sc >= 0 && !kc->has_sup) { kc->sup = lr_class_ref_at(x->c, sc, NULL); kc->sup_ref = sc; kc->has_sup = 1; lr_chain_invalidate(x->r, x->fc[e], 0); lr_chain_invalidate(x->r, x->fc[e], 1); }
     if (kc) { kc->open = lr_grow(kc->open, &kc->copen, kc->nopen, sizeof *kc->open); kc->open[kc->nopen++] = (LrOpen){ node, body }; }
   }
@@ -12428,6 +12444,34 @@ static int lr_word_may_name(const NodeTable *nt, int id, const char *name) {
   }
   return 0;
 }
+static int lr_method_change(const char *nm) {
+  return is_send_family(nm) || lr_nested_form(nm);
+}
+/* An unrecorded visibility word, or (for a forwarding entry) any other
+   edit of the name that the record cannot place. A later pass may have
+   expanded a splat since the history was built, so check the node itself. */
+static int lr_unrecorded_change(Compiler *c, const char *name, const LrVers *x, int forwarding) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  int *ids = NULL, seen = 0;
+  int n = an_calls_named_if(c, forwarding ? lr_method_change : lr_vis_word_call_name, nt->count, &ids);
+  for (int k = 0; k < n && !seen; k++) {
+    int id = ids[k], held = 0;
+    if (forwarding) {
+      if (nt_ref(nt, id, "arguments") < 0) continue;
+      const char *nm = call_sent_name(nt, id, NULL);
+      if (!nm) { seen = 1; break; }
+      if (!lr_nested_form(nm) || (visibility_of_name(nm) && lr_word_defines(nt, id, name, 0))) continue;
+    } else if (!vis_word_call(nt, id, NULL) ||
+               (elab_point_of(c, id).region >= 0 && !elab_in_method_body(c, id) && !elab_in_unplaced_block(c, id))) continue;
+    if (!lr_word_may_name(nt, id, name)) continue;
+    for (int i = x ? x->first : -1; i >= 0 && !held; i = r->hist[i].nlink)
+      for (int j = 0; j < r->hist[i].n && !held; j++) held = r->hist[i].v[j].node == id;
+    seen = !held;
+  }
+  free(ids);
+  return seen;
+}
 /* See analyze.h. */
 int elab_method_vis_unplaced(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
@@ -12438,18 +12482,7 @@ int elab_method_vis_unplaced(Compiler *c, const char *name) {
       if (r->hist[i].v[j].kind == LR_VIS && r->hist[i].v[j].unplaced) return 1;
   /* (or one the record holds no entry of: a word in a method body or a block it does not place that is no version,
      `class << self; public :m; end` in a body, a section there) */
-  int *ids = NULL, n = an_calls_named_if(c, lr_vis_word_call_name, c->nt->count, &ids), seen = 0;
-  for (int k = 0; k < n && !seen; k++) {
-    int id = ids[k], held = 0;
-    if (!vis_word_call(c->nt, id, NULL) || (elab_point_of(c, id).region >= 0 && !elab_in_method_body(c, id) && !elab_in_unplaced_block(c, id)) ||
-        !lr_word_may_name(c->nt, id, name))
-      continue;
-    for (int i = x ? x->first : -1; i >= 0 && !held; i = r->hist[i].nlink)
-      for (int j = 0; j < r->hist[i].n && !held; j++) held = r->hist[i].v[j].node == id;
-    seen = !held;
-  }
-  free(ids);
-  return seen;
+  return lr_unrecorded_change(c, name, x, 0);
 }
 static const LrDef *lr_alias_vis_source(Compiler *c, const LrHist *h, const LrDef *v, const LrHist **oh, int *unmapped);
 /* See analyze.h. */
@@ -26001,6 +26034,64 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
     if (ah && d >= ah->v && d < ah->v + ah->n && lr_alias_vis_source(c, ah, d, &oh, &unm)) return -1;
   }
   return !sg && d && lr_word_gated(c, d) && elab_method_vis_gated(c, name) ? -1 : v;
+}
+
+/* A visibility change to an inherited method is barred from the normal
+   version list (lr_body_word_barred). It must not hide the inherited
+   visibility before the call. For reflection after a known run we can
+   still prove when a forwarding entry has been installed. */
+int elab_inherited_word_vis(Compiler *c, int cls, const char *name, int node) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || r->walk || r->ext_building || cls < 0 || node < 0) return -1;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  if (!h || !h->n || h->v[0].kind != LR_VIS || !h->v[0].unplaced) return -1;
+  lr_run_points(c);
+  r = c->lrec;
+  h = lr_hist(r, cls, 0, name, 0);
+  if (!h || !h->n) return -1;
+  const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 0);
+  int body = lr_body_cmethod(nt, par, r->n, h->v[0].node);
+  LoadPoint p = elab_point_of(c, node);
+  if (p.region != 0 || body < 0 || body >= r->cextix || !r->extix[body]) return -1;
+  const LrExt *e = &r->ext[r->extix[body] - 1];
+  /* An inherited class method can run on a different subclass. */
+  if (e->sure >= p.seq || e->bind < 0 || !lr_runs_with_stmt(c, e->bind)) return -1;
+  /* A yield may leave the method before the visibility change. */
+  if (nt_ref(nt, e->bind, "block") >= 0) return -1;
+  LoadPoint call = elab_point_of(c, e->bind);
+  if (call.region != 0 || call.seq != e->sure) return -1;
+  int recv = nt_ref(nt, e->bind, "receiver");
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)) || const_node_class_index(c, recv) != cls) return -1;
+  int parent = lr_super(c, cls);
+  const LrClass *k = lr_class(r, cls);
+  if (parent < 0 || (k && k->nmix) || lr_chain_open(c, cls)) return -1;
+  /* A class method from further up the chain can change either class. */
+  for (int a = parent, d = 0; a >= 0 && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
+    const LrClass *ancestor = lr_class(r, a);
+    if ((ancestor && ancestor->nmix) || (a != parent && lr_hist(r, a, 0, name, 0))) return -1;
+  }
+  /* A single direct definition gives the inherited visibility throughout.
+     A parent alias or another word could instead take its visibility at run time. */
+  const LrHist *base = lr_hist(r, parent, 0, name, 0);
+  if (!base || base->n != 1 || base->v[0].kind != LR_DEF || base->v[0].body || base->v[0].unplaced) return -1;
+  const LrDef *def = NULL;
+  int vis = lr_vis_last(c, parent, name, 0, call, &def);
+  if (vis < 0 || def != &base->v[0]) return -1;
+  int changed = 0;
+  for (int i = 0; i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    int skip;
+    const char *word = vis_word_call(nt, v->node, &skip);
+    if (v->kind != LR_VIS || !v->unplaced || v->absent || !word || !visibility_of_name(word) ||
+        (skip && lr_word_overridden(c, cls, nt_str(nt, v->node, "name"), call, NULL, NULL) != ELAB_NO) ||
+        lr_word_overridden(c, cls, word, call, NULL, NULL) != ELAB_NO ||
+        !lr_runs_with_body(nt, par, r->n, v->node, body)) return -1;
+    changed |= v->vis != vis;
+    vis = v->vis;
+  }
+  /* Repeating the inherited visibility alone creates no entry. */
+  return changed && !lr_unrecorded_change(c, name, lr_vers(r, name), 1) ? vis : -1;
 }
 
 /* See analyze.h. */

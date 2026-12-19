@@ -1,0 +1,12 @@
+[ArgumentError, "one hash required"]
+[ArgumentError, "one hash required"]
+[ArgumentError, "one hash required"]
+[ArgumentError, "one hash required"]
+[ArgumentError, "one hash required"]
+[ArgumentError, "one hash required"]
+"3"
+"4"
+[KeyError, "key<y> not found"]
+[KeyError, "key{y} not found"]
+"002.2|w"
+"5"

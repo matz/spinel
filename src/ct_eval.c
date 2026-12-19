@@ -1029,7 +1029,9 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
       ct_self_core(nt, e, call, name)) {
     Mv t;
     if (!ct_value(nt, e, av[0], &t) || t.k != MV_STR) return 0;
-    ct_fx(e, CT_FX_EVAL, call)->name = ct_strdup(t.s);
+    CtFx *tf = ct_fx(e, CT_FX_EVAL, call);
+    tf->name = ct_strdup(t.s);
+    ct_fx_snap(e, tf);   /* (the frame's locals a bare name of the text reads: ct_text_names) */
     return 1;
   }
   if (!name || argc < 0 || blk >= 0) return 0;
@@ -1124,6 +1126,13 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
   case NK_IfNode: case NK_UnlessNode: {
     int is_if = nt_kind(nt, n) == NK_IfNode;
     Mv pv;
+    /* (`if block` / `unless block` of the macro's block parameter where the call passes a block literal: a Proc,
+       which is true) */
+    int pn = nt_ref(nt, n, "predicate");
+    const char *pnm = pn >= 0 && nt_kind(nt, pn) == NK_LocalVariableReadNode ? nt_str(nt, pn, "name") : NULL;
+    CtVal *pl = pnm ? ct_lookup(e, pnm) : NULL;
+    if (pl && pl->k == CT_BLOCK) { memset(&pv, 0, sizeof pv); pv.k = MV_TRUE; }
+    else
     if (ct_decides_on_rstr(nt, e, nt_ref(nt, n, "predicate")) || !ct_value(nt, e, nt_ref(nt, n, "predicate"), &pv)) return 0;
     if (mv_truthy(pv) == is_if) return ct_exec(nt, e, nt_ref(nt, n, "statements"));
     int el = nt_ref(nt, n, is_if ? "subsequent" : "else_clause");

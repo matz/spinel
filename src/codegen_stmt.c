@@ -20548,7 +20548,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
              c->toplevel_class >= 0) {
       cls_slot = 1;
       emit_indent(b, indent);
-      buf_printf(b, "civ_Toplevel_%s = ", iv_c(nm + 1));
+      buf_printf(b, "civ_toplevel_%s = ", iv_c(nm + 1));
     }
     /* True top-level or no-class scope: skip. */
     else if (!cws || (cws->class_id < 0 && !cws->is_cmethod)) { return 1; }
@@ -20871,7 +20871,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     else if (cs && cs->class_id < 0 && !cs->is_cmethod && g_cg.self.ie_class_id < 0 &&
              c->toplevel_class >= 0) {
       cls_slot = 1;
-      snprintf(ref, sizeof ref, "civ_Toplevel_%s", iv_c(nm + 1));
+      snprintf(ref, sizeof ref, "civ_toplevel_%s", iv_c(nm + 1));
     }
     else
       snprintf(ref, sizeof ref, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
@@ -22343,6 +22343,31 @@ void emit_stmt_inner(Compiler *c, int id, Buf *b, int indent) {
   emit_stmt_node(c, id, b, indent);
   emit_ivar_write_marks(c, id, b, indent);
 }
+/* A refusal raised directly for one statement of a singleton class body: under
+   --defer-refusals, defer only that statement so earlier statements in the
+   body are not rolled back. */
+static void emit_sclass_refusal_or_defer(Compiler *c, int st, const char *why, Buf *b, int indent) {
+  if (!defer_refusals_at(c, st) || !g_unsup.armed || g_unsup.probe || g_unsup.quiet) {
+    if (why) unsupported_feature(c, st, why);
+    else diagnose_unsupported_call(c, st);
+    return;
+  }
+  DeferMark dm; defer_mark(c, &dm, b);
+  if (setjmp(g_unsup.recover) == 0) {
+    if (why) unsupported_feature(c, st, why);
+    else diagnose_unsupported_call(c, st);
+  }
+  else {
+    char dmsg[2600];
+    defer_rollback(c, &dm, dmsg, sizeof dmsg);
+    emit_indent(b, indent);
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"");
+    emit_c_escaped(b, dmsg);
+    buf_puts(b, "\");\n");
+  }
+  defer_done(c, &dm);
+}
+
 static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
@@ -22687,7 +22712,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_cg.self.class_body_id >= 0)
       snprintf(ref2, sizeof ref2, "civ_%s_%s", c->classes[g_cg.self.class_body_id].name, iv_c(nm + 1));
     else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && sc2 >= 0)
-      snprintf(ref2, sizeof ref2, "civ_Toplevel_%s", iv_c(nm + 1));
+      snprintf(ref2, sizeof ref2, "civ_toplevel_%s", iv_c(nm + 1));
     else
       snprintf(ref2, sizeof ref2, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
     if (ivt2_h || ivt2 == TY_POLY) {
@@ -22879,11 +22904,31 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&
                                !nt_int(nt, stmts[k], "mixin_by_record", 0) && exk != NK_SelfNode;
-          if (sclass_bad_mix) { diagnose_unsupported_call(c, stmts[k]); continue; }
+          if (sclass_bad_mix) { emit_sclass_refusal_or_defer(c, stmts[k], NULL, b, indent); continue; }
           if (sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && !nt_str(nt, stmts[k], "alias_absent") &&
-              !body_rm && !prog_sclass_call_executable(c, stmts[k])) continue;
+              !body_rm && !prog_sclass_call_executable(c, stmts[k])) {
+            /* a declaration the scope analysis read (including a block class_eval/module_eval) is skipped. A Kernel
+               function that reads no self runs where it stands. Another call is the singleton class's (a method of
+               the program run with that self, a builtin of Module's, or CRuby's NameError), and no object stands for
+               that class at run time */
+            if (!snm || is_class_declaration_call(snm) || is_define_method_name(snm) ||
+                class_eval_block(nt, stmts[k]) >= 0) continue;
+            if (!is_class_body_acting_name(snm) || an_user_method_kinds(c, snm)) {
+              /* (in the words of a documented limit of the name, where it has one) */
+              char msg[512];
+              int stop = 0;
+              const char *why = cplan_feature_why(c, stmts[k], &stop, msg, sizeof msg);
+              if (!why) {
+                snprintf(msg, sizeof msg, "a call of `%s` with no receiver in a `class << self` body is not supported: "
+                                          "self there is the singleton class, which is not an object at run time", snm);
+                why = msg;
+              }
+              emit_sclass_refusal_or_defer(c, stmts[k], why, b, indent);
+              continue;
+            }
+          }
         }
-        emit_stmt(c, stmts[k], b, indent);
+        emit_stmt_or_defer(c, stmts[k], b, indent);
       }
       return;
     }

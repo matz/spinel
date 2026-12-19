@@ -202,11 +202,30 @@ module OpenSSL
       # An empty private half means "public only"; the two are never both
       # absent, and the private one wins when both are given, since the public
       # half derives from it.
-      # A single argument is a DER or PEM key. Constructing an empty
-      # key from a curve name remains outside this subset.
-      def initialize(curve, private_key_bytes = nil, public_key_bytes = "", point_conversion_form = 4, encoding_flags = 0)
+      # A single argument is a DER or PEM key, a curve name, or a Group; the
+      # last two make CRuby's key with a group and neither half.
+      def initialize(curve = nil, private_key_bytes = nil, public_key_bytes = "", point_conversion_form = 4, encoding_flags = 0)
+        raise TypeError, "pkey already initialized" unless @curve.nil?
         if private_key_bytes.nil?
-          key = OpenSSL::PKey.read(curve)
+          if curve.nil?
+            raise ArgumentError, "OpenSSL::PKey::EC.new cannot be called without arguments; pkeys are immutable with OpenSSL 3.0"
+          end
+          if curve.is_a?(Group)
+            name = curve.instance_variable_get(:@curve_name)
+            raise RuntimeError, "EC_GROUP is not initialized" if name.nil?
+            return init_empty(name)
+          end
+          curve = OpenSSL.send(:comparison_string, curve)
+          key = begin
+            OpenSSL::PKey.read(curve)
+          rescue PKeyError
+            nil
+          end
+          if key.nil?
+            name = Native.ec_curve_name(curve, 0)
+            raise PKeyError, "invalid curve name" if name.empty? || curve.include?("\0")
+            return init_empty(Native.ec_curve_name(curve, 1))
+          end
           unless key.is_a?(EC)
             type = key.is_a?(RSA) ? "rsaEncryption" : "ED25519"
             raise ECError, "incorrect pkey type: #{type}"
@@ -242,20 +261,44 @@ module OpenSSL
         @private_key_bytes.empty?
       end
 
-      # CRuby's predicates, and CRuby's aliases for them. A key here always
-      # has its public half, derived from the scalar or given as the point, so
-      # public? is true for every key; CRuby's EC.new(curve) makes a key with
-      # neither half, which this package has no way to build.
+      # CRuby's predicates, and CRuby's aliases for them. A key made from a
+      # curve name or a Group has neither half, and pkeys are immutable
+      # (OpenSSL 3), so it stays so.
       def private?
-        !public_only?
+        initialized!
+        !@private_key_bytes.empty?
       end
 
       def public?
-        true
+        initialized!
+        !@public_key_bytes.empty?
       end
 
       alias private_key? private?
       alias public_key? public?
+
+      def generate_key!
+        immutable!
+      end
+      def group=(_value)
+        immutable!
+      end
+      def private_key=(_value)
+        immutable!
+      end
+      def public_key=(_value)
+        immutable!
+      end
+
+      def private_key
+        initialized!
+        @private_key_bytes.empty? ? nil : BN.new(@private_key_bytes, 2)
+      end
+
+      def oid
+        initialized!
+        "id-ecPublicKey"
+      end
 
       # CRuby's name; CRuby takes an EC::Point and this takes the same point's
       # uncompressed bytes. The answer is identical either way: the X
@@ -294,14 +337,29 @@ module OpenSSL
       # malformed: a caller asking "is this good" must not be able to read
       # "the input was strange" as yes.
       def verify_raw(digest, signature, data)
+        raise PKeyError, "EVP_DigestVerify: missing parameters" if empty_key?
         Native.ecdsa_verify(@curve, @public_key_bytes, hash_of(digest, data), signature, 0) == 1
       end
 
-      def group = Group.new(Native.ec_curve_name(@curve, 1))
-      def public_key = Point.new(group, @public_key_bytes)
+      def group
+        initialized!
+        Group.new(Native.ec_curve_name(@curve, 1))
+      end
+
+      def public_key
+        initialized!
+        @public_key_bytes.empty? ? nil : Point.new(group, @public_key_bytes)
+      end
+
       def public_to_der = export_key(0)
       def private_to_der = export_key(1)
       def private_to_pem = export_key(2)
+
+      # to_der, to_pem and export of a key with no public half; the other
+      # keys are exported by public_to_der and private_to_der.
+      def to_der = unsupported_export
+      def to_pem = unsupported_export
+      def export(*) = unsupported_export
 
       # The caller has already hashed the data; libcrypto owns DER encoding.
       def dsa_sign_asn1(digest)
@@ -313,8 +371,10 @@ module OpenSSL
       end
 
       def dsa_verify_asn1(digest, signature)
-        result = Native.ecdsa_verify(@curve, @public_key_bytes,
-                                    OpenSSL.send(:comparison_string, digest), OpenSSL.send(:comparison_string, signature), 1)
+        digest = OpenSSL.send(:comparison_string, digest)
+        signature = OpenSSL.send(:comparison_string, signature)
+        raise PKeyError, "EVP_PKEY_verify: missing parameters" if empty_key?
+        result = Native.ecdsa_verify(@curve, @public_key_bytes, digest, signature, 1)
         raise PKeyError, "invalid DER signature" if result < 0
         result == 1
       end
@@ -335,12 +395,25 @@ module OpenSSL
       def verify(digest, signature, data)
         hash = hash_of(digest.nil? ? "SHA256" : digest, data)
         signature = OpenSSL.send(:comparison_string, signature)
+        raise PKeyError, "EVP_DigestVerify: missing parameters" if empty_key?
         !signature.empty? && dsa_verify_asn1(hash, signature)
       end
 
       private
 
+      def unsupported_export
+        initialized!
+        raise PKeyError, "can't export - no public key set" if @public_key_bytes.empty?
+        raise NotImplementedError, "this EC key exports through public_to_der, private_to_der and private_to_pem"
+      end
+
       def export_key(format)
+        initialized!
+        if empty_key?
+          raise PKeyError, "i2d_PUBKEY_bio: passed a null parameter" if format == 0
+          raise PKeyError, "i2d_PKCS8PrivateKey_bio: error converting private key" if format == 1
+          raise PKeyError, "PEM_write_bio_PKCS8PrivateKey: error converting private key"
+        end
         need_private!("private export") if format != 0
         bytes = Native.ec_export(@curve, @private_key_bytes, @public_key_bytes,
                                  format, @point_conversion_form, @encoding_flags)
@@ -348,7 +421,26 @@ module OpenSSL
         bytes
       end
 
+      def initialized!
+        raise RuntimeError, "PKEY wasn't initialized!" if @curve.nil?
+      end
+
+      def immutable!
+        raise PKeyError, "pkeys are immutable on OpenSSL 3.0"
+      end
+
+      def init_empty(name)
+        @curve = name
+        @point_conversion_form = 4
+        @encoding_flags = 0
+        @private_key_bytes = "".b
+        @public_key_bytes = "".b
+      end
+
+      def empty_key? = @private_key_bytes.empty? && @public_key_bytes.empty?
+
       def need_private!(what)
+        raise PKeyError, "EVP_PKEY_derive: missing private key" if empty_key? && what == "dh_compute_key"
         raise ECError, "#{what} needs a private key; this one is public only" if public_only?
       end
 

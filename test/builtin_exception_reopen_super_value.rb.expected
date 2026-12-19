@@ -1,0 +1,5 @@
+"LE[z]"
+[ArgumentError, "AE[q]", true]
+"AE[q]"
+[ArgumentError, "AE[invalid value for Integer(): \"nope\"]", true]
+ArgumentError

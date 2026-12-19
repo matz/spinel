@@ -978,10 +978,10 @@ static const BuiltinOp bop_rows[] = {
   /* rationalize(eps): the simplest rational within eps of self, by the
      Float path (it builds the [self-eps, self+eps] interval) (#3057) */
   { TY_RATIONAL, "rationalize", 1,   1, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE,
-    "sp_float_rationalize(sp_rational_to_f($r), sp_rational_to_f($e0))", BOP_K(TY_RATIONAL) },
+    "sp_rational_rationalize($r, sp_rational_to_f($e0), 1)", BOP_K(TY_RATIONAL) },
   /* a Complex epsilon: refused, as the Float conversion refuses it */
   { TY_RATIONAL, "rationalize", 1,   1, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE,
-    "sp_float_rationalize(sp_rational_to_f($r), $f0)", BOP_K(TY_COMPLEX) },
+    "sp_rational_rationalize($r, $f0, 0)", BOP_K(TY_COMPLEX) },
   /* any other epsilon: Float#rationalize's emitter, which raises the
      NoMethodError for #abs CRuby raises for a value that is no number */
   { TY_RATIONAL, "rationalize", 1,   1, BF_ANY, TY_RATIONAL,   BOPE_FLOAT_RATIONALIZE },
@@ -2886,7 +2886,6 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, "key",              1,   1, BF_ANY,      BOPR_HASH_KEY_OF, BOPE_HASH_KEY, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_HASH, "keys",             0,   0, BF_ANY,      BOPR_HASH_KEYS, BOPE_HASH_KEYS },
   { BOP_ANY_HASH, "values",           0,   0, BF_ANY,      BOPR_HASH_VALS, BOPE_TEMPLATE, "sp_$HHash_values($r)", 0, 0, BOPF_ELEM_NIL },
-  { BOP_ANY_HASH, "values_at",        0,   0, BF_ANY,      TY_POLY_ARRAY,  BOPE_TEMPLATE, "((void)($r), sp_PolyArray_new())" },  /* #2408 */
   { BOP_ANY_HASH, "inspect",          0,   0, BF_ANY,      TY_STRING,      BOPE_TEMPLATE, "sp_$HHash_inspect($r)" },
   { BOP_ANY_HASH, "to_s",             0,   0, BF_ANY,      TY_STRING,      BOPE_HASH_TO_S },
   { BOP_ANY_HASH, "to_proc",          0,   0, BF_ANY,      TY_PROC,        BOPE_HASH_TO_PROC },  /* a lambda over the hash */

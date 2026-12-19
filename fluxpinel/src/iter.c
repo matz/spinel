@@ -129,7 +129,7 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
     return 1;
   }
   if (s->hash) {
-    if (s->i >= s->hash->len) return 0;
+    if (s->i >= SP_HLEN(s->hash)) return 0;
     sp_int slot = s->hash->order[s->i++];
     *v = fx_pair(s->hash->keys[slot], s->hash->vals[slot]);
     return 1;
@@ -410,10 +410,10 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     sp_Enumerator *e;
     if (g && (g->noend || (g->fe && g->fend == HUGE_VAL))) e = sp_range_endless_step(sp_box_int(g->first), sp_box_int(1));
     else if (hash_each && !FX_IS("each_pair")) {
-      const sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
+      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
       sp_PolyArray *a = sp_PolyArray_new();
       SP_GC_ROOT(a);
-      for (sp_int i = 0; i < h->len; i++) sp_PolyArray_push(a, name[5] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
+      for (sp_int i = 0; i < SP_HLEN(h); i++) sp_PolyArray_push(a, name[5] == 'k' ? h->keys[h->order[i]] : h->vals[h->order[i]]);
       e = sp_Enumerator_new_from_items(a);
     } else e = sp_Enumerator_new_from_items(fx_seq_array(r));
     SP_GC_ROOT(e);

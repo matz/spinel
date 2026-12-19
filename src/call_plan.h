@@ -635,8 +635,8 @@ unsigned cplan_zsuper_shape(Compiler *c, const Scope *s, int mixed);
    (an_phase_value_types) has none of them. */
 int cplan_super_reads_self(Compiler *c, int id);
 /* Does super node id, in a class method, raise CRuby's NoMethodError that names its receiving class: no method of the
-   program's and no builtin's arm answers it (BSUP_NONE), its name is none Class's or Module's rows define (which
-   CRuby answers), and it is no method_missing's (whose super is BasicObject#method_missing's, naming the call) nor a
+   program's and no builtin's arm answers it (BSUP_NONE), no builtin row is left above the definition,
+   and it is no method_missing's (whose super is BasicObject#method_missing's, naming the call) nor a
    defined?'s operand (never called)? The message, built when it is read, asks the class its name, then its inspect,
    so none of those methods of its class's ancestors and descendants may itself super into Module's with no arm. */
 int cplan_super_names_class(Compiler *c, int id);
@@ -958,6 +958,9 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
+/* The version a lone hook must have reached before it can answer at id.
+   Zero when there is no single-definition guard to add. */
+int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
@@ -1602,15 +1605,13 @@ typedef struct {
 } CplanClsFallback;
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The alias that captures the original [] on this class, or -1. */
-int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
-/* Once the alias is live, -1 for no access, SP_VIS_PUBLIC for access,
-   or the visibility to enforce in the closed arm of a runtime test.
+int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
+/* Once the alias is live, -1 for a statically denied call, otherwise
+   the visibility bits (1 << SP_VIS_*) that need a runtime denial.
    *bound_open is -1 for a single decision. Otherwise it gives the
    protected access decision for instance_exec, opposite to yield. */
-int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an, int *bound_open);
-/* Does the receiving class inherit the capture without a shadowing entry? */
-int cplan_record_self_alias(Compiler *c, int id, int cls, int owner, const char *name);
+int cplan_record_alias_denials(Compiler *c, int id, int ci, const char *name, int an, int *bound_open);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
@@ -1620,10 +1621,17 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *nam
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
-/* For a record fallback, put the hook arms in classes (VER_MAX_ARMS
-   slots). *closed means they exhaust the receiver set. Zero when no
-   hook can run, -1 to leave dispatch alone. */
-int cplan_record_hook_classes(Compiler *c, int id, int recv, int *classes, int *closed);
+/* Does this class need the saved constructor rewrite before a call
+   on a class value can be retargeted to method_missing? */
+int cplan_record_alias_pending(Compiler *c, int id, int ci, const char *name);
+/* A closed set covers every receiver. Even a set without the owner
+   can contain a subclass that must dispatch to its own hook. */
+typedef struct {
+  int classes[VER_MAX_ARMS], closed, inherited;
+} CplanRecordHooks;
+/* Number of fallback arms, zero if no hook can run, -1 to leave
+   dispatch alone. */
+int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *out);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.
@@ -3743,6 +3751,7 @@ typedef struct {
    operator/comparison/hash hooks, plain `[]=` absence, `attr_reader :hash`). */
 CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k);
 CplanClassHook cplan_succ_hook(Compiler *c, int k);
+CplanClassHook cplan_infinite_hook(Compiler *c, int k);
 int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out);
 CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);

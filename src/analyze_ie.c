@@ -405,8 +405,8 @@ static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_P
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
 /* A method supplied by the program can yield without rebinding self.
    Its body, not the spelling of the call, determines the target. */
-static int ie_builtin_class_runner(Compiler *c, int id, int sci) {
-  return sci < 0 || call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, NULL) < 0;
+static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml) {
+  return sci < 0 ? -1 : call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, ml);
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
@@ -676,6 +676,12 @@ int ie_own_recv_block(Compiler *c, int call) {
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver"), blk = nt_ref(nt, call, "block");
   if (!nm || !is_instance_eval_family(nm) || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || blk < 0) return -1;
+  /* a receiver whose class writes its own instance_exec runs that method,
+     which yields as any method does: the block keeps its self */
+  if (an_user_defines_method(c, nm)) {
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt) && call_target(c, call, ty_object_class(rt), nm, 0, NULL) >= 0) return -1;
+  }
   if (nt_kind(nt, blk) != NK_BlockArgumentNode) return blk;
   int x = nt_ref(nt, blk, "expression");
   if (x < 0) return -1;
@@ -1374,7 +1380,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
-    if (is_instance_eval_family(nm) && ie_builtin_class_runner(c, id, sci)) {
+    if (is_instance_eval_family(nm) && ie_class_runner_target(c, id, sci, NULL) < 0) {
       if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
@@ -2787,7 +2793,9 @@ void build_ie_map(Compiler *c) {
         ie_rself_mark_literals(c);
       }
       if (cls == -1) continue;
-      if (ty_is_object(rt) && !is_instance_eval_family(nm)) {
+      /* (an instance_eval or instance_exec the receiver's class writes
+         itself is such a method too: its yield keeps the block's self) */
+      if (ty_is_object(rt) && (!is_instance_eval_family(nm) || call_target(c, id, cls, nm, 0, NULL) >= 0)) {
         /* not a direct instance_eval/exec: maybe a trampoline method on `cls`? */
         if (!comp_trampoline_kind(c, call_target(c, id, cls, nm, 0, NULL))) {
           cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb, &cls_ie);
@@ -2936,7 +2944,12 @@ static int ie_class_block_caller(Compiler *c, int call, int blk) {
   int sci = own ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
   const char *name = nt_str(nt, call, "name");
   if (sci < 0) return own || is_eval_exec_family(name) ? -1 : -2;
-  if (is_instance_eval_family(name) && ie_builtin_class_runner(c, call, sci)) return sci;
+  if (is_instance_eval_family(name)) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = ie_class_runner_target(c, call, sci, &ml);
+    if (ml.unsure) return -1;
+    if (mi < 0) return sci;
+  }
   int rb = 0, target = -1;
   int t = ie_forward_target(c, call, sci, 1, name, recv < 0, &rb);
   if (t == -1) return own ? sci : -2;

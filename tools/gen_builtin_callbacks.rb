@@ -582,6 +582,11 @@ INSTANCE_RECEIVERS = {
   "UncaughtThrowError" => -> { UncaughtThrowError.new(:t, 1, "m") }, "LocalJumpError" => -> { LocalJumpError.new("m") },
 }.freeze
 PSTATUS = (system("true"); $?)
+# A receiver whose VALUE decides what its method calls back, probed under the
+# class's label beside the receiver above so the row is the union of both:
+# an infinite Float's <=> asks its operand #infinite? before #coerce
+# (flo_cmp, through rb_check_funcall), where 2.5's goes to #coerce at once.
+RECEIVER_VARIANTS = { "Float" => [[-> { Float::INFINITY }, %i[<=>]]] }.freeze
 # Containers of probe objects: what a builtin calls on its elements. Two
 # elements, so that their equal hashes collide and `eql?` is asked.
 CONTAINERS = {
@@ -616,6 +621,14 @@ def probe_instances
       next if SKIP_ANYWHERE.include?(mname) || INSTANCE_SKIP_OF.fetch(cname, []).include?(mname) || (mname.end_with?("!") && cname == "NilClass")
       m = (mk.call.method(mname) rescue next)
       probe_calls(cname, mname, arity_counts(m), ->(_mk) { mk.call })
+    end
+  end
+  RECEIVER_VARIANTS.each do |cname, variants|
+    variants.each do |mk, mnames|
+      mnames.each do |mname|
+        m = (mk.call.method(mname) rescue next)
+        probe_calls(cname, mname, arity_counts(m), ->(_mk) { mk.call })
+      end
     end
   end
   CONTAINERS.each do |cname, mkc|

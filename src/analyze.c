@@ -49323,8 +49323,8 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
   }
   if (!sp_streq(nm, "__send__") && ct_method_defined(nt, nm) && send_decl_class_has(nt, owner, nm)) return 0;
   int sac; const int *sav = nt_call_args(nt, id, &sac);
-  if (sac < 1 || sac - 1 > 64 || nt_kind(nt, sav[0]) != NK_SymbolNode) return 0;
-  const char *mn = nt_str(nt, sav[0], "value");
+  if (sac < 1 || sac - 1 > 64 || (nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode)) return 0;
+  const char *mn = nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content");   /* (`send("define_method", :m)` names it as the Symbol does) */
   return mn && send_decl_name(mn);
 }
 int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
@@ -49340,7 +49340,7 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
     return done;
   }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
-  char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], "value"));
+  char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content"));
   int rest[64], nrest = sac - 1;
   for (int k = 0; k < nrest; k++) rest[k] = sav[k + 1];
   int na = nrest > 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
@@ -49350,9 +49350,13 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
     c->nscope[na] = c->nscope[id];
     nt_node_set_arr(nt, na, "arguments", rest, nrest);
   }
+  int word = sav[0];
   nt_node_set_str(nt, id, "name", mbuf);
   nt_node_set_ref(nt, id, "arguments", na);
   nt_node_set_ref(nt, id, "receiver", -1);   /* (the body's own self: `private` and its kin take no receiver) */
+  /* (the word sent, out of the tree now, no longer reads as a literal the program spells: a `:define_method` there
+     made method_body_next_to_return take the program for one with a define_method of its own) */
+  nt_node_reset_keep_loc(nt, word, "NilNode");
   return 1;
 }
 /* `LIST.each { |m| include m }` as a statement of a class or module body (also extend and prepend, on self): the modules a

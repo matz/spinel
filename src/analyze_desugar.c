@@ -25661,12 +25661,28 @@ static int dm_interp_name_may_be_dm(const NodeTable *nt, int call) {
    The program is searched only when the body owns a `next`. */
 int method_body_next_to_return(NodeTable *nt, int id) {
   if (!owned_next_walk(nt, id, 0, 0)) return 0;
-  for (int d = 0; d < nt->count; d++) {
+  /* (a literal a send names the method by, `send(:define_method, :m) { }`, calls the method: it makes none) */
+  int *sent = NULL, nsent = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, s) {
+    const char *sn = nt_str(nt, s, "name");
+    int sac; const int *sav = sn && is_send_family(sn) ? nt_call_args(nt, s, &sac) : NULL;
+    if (!sav || sac < 1) continue;
+    sent = sp_xrealloc(sent, sizeof(int) * (size_t)(nsent + 1));
+    sent[nsent++] = sav[0];
+  }
+  int dm = 0;
+  for (int d = 0; d < nt->count && !dm; d++) {
     NodeKind k = nt_kind(nt, d);
     const char *dn = k == NK_DefNode ? nt_str(nt, d, "name") : sym_or_str_literal(nt, d);
-    if (dn && (sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method"))) return 0;
-    if (k == NK_CallNode && dm_interp_name_may_be_dm(nt, d)) return 0;
+    if (dn && (sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method"))) {
+      int by_send = 0;
+      for (int j = 0; j < nsent && !by_send && k != NK_DefNode; j++) by_send = sent[j] == d;
+      dm = !by_send;
+    }
+    if (k == NK_CallNode && dm_interp_name_may_be_dm(nt, d)) dm = 1;
   }
+  free(sent);
+  if (dm) return 0;
   return owned_next_walk(nt, id, 0, 1);
 }
 

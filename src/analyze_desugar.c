@@ -12653,6 +12653,7 @@ static int dsend_name_same_shape(const NodeTable *nt, int a, int b) {
   if (a < 0 || b < 0 || k != nt_kind(nt, b)) return 0;
   if (k == NK_StringNode) return sp_streq(nt_str(nt, a, "content"), nt_str(nt, b, "content"));
   if (k == NK_SymbolNode) return sp_streq(nt_str(nt, a, "value"), nt_str(nt, b, "value"));
+  if (k == NK_LocalVariableReadNode) return sp_streq(nt_str(nt, a, "name"), nt_str(nt, b, "name"));
   if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 0;
   int na = 0, nb = 0;
   const int *pa = nt_arr(nt, a, "parts", &na), *pb = nt_arr(nt, b, "parts", &nb);
@@ -12673,10 +12674,16 @@ static int dsend_name_same_shape(const NodeTable *nt, int a, int b) {
 static ANameHash g_dsm_names; static const NodeTable *g_dsm_nt; static int g_dsm_count = -1;
 static int dsend_name_mutated(Compiler *c, const char *vn) {
   const NodeTable *nt = c->nt;
-  if (g_dsm_nt != nt || g_dsm_count != nt->count) {
+  /* (the table only grows: a new call is read once, not the whole program again per send) */
+  if (g_dsm_nt != nt || g_dsm_count > nt->count) {
     anh_free(&g_dsm_names); memset(&g_dsm_names, 0, sizeof g_dsm_names);
-    g_dsm_nt = nt; g_dsm_count = nt->count;
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    g_dsm_nt = nt; g_dsm_count = 0;
+  }
+  if (g_dsm_count < nt->count) {
+    int from = g_dsm_count;
+    g_dsm_count = nt->count;
+    for (int id = from; id < nt->count; id++) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
       int r = nt_ref(nt, id, "receiver");
       if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !an_str_mutator_name(nt_str(nt, id, "name"))) continue;
       const char *rn = nt_str(nt, r, "name");
@@ -12695,7 +12702,12 @@ static int dsend_name_source(Compiler *c, int arg) {
   Scope *sc = comp_scope_of(c, arg);
   for (int i = 0; sc && i < sc->nparams; i++)
     if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return arg;
+  LocalVar *blv = sc ? scope_local(sc, vn) : NULL;
+  if (blv && blv->is_block_param) return arg;
   if (dsend_name_mutated(c, vn)) return arg;
+  /* Not a program's own local written twice: it can be changed through another name or by a method it is passed to,
+     which no write spells; the name local desugar_user_send_others makes is read by the send alone */
+  int own_name = strncmp(vn, "__us_n", 6) == 0;
   /* the scope's writes of the name, from the (scope, name) index: the
      whole table was scanned for them per send asked about */
   for (int id = comp_lvw_first_sc(c, scope, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
@@ -12708,7 +12720,7 @@ static int dsend_name_source(Compiler *c, int arg) {
     if (src < 0) src = v;
     else if (!dsend_name_same_shape(nt, src, v)) same = 0;
   }
-  return src >= 0 && (nw == 1 || same) ? src : arg;
+  return src >= 0 && (nw == 1 || (same && own_name)) ? src : arg;
 }
 
 /* The local whose writes a send's name is narrowed by: the name's own, or

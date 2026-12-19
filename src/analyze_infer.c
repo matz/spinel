@@ -2329,6 +2329,23 @@ static int table_elem_int_returning(Compiler *c, int node, TableWalk *tw) {
    so far (a write later in the source, carried back by a loop, may not be in
    it yet). A read of a local of the group being walked adds nothing: the
    group's verdict holds its writes (`e = k == 0 ? method(:peek) : e`). */
+/* The define_method blocks that close over each def's locals
+   (Scope.env_host), as lists: kid[nscopes + h] is host h's first, kid[b]
+   the one after b; -1 ends them. Remade when the scopes move. */
+static struct { int *kid; int n; unsigned sm, edit; } g_envk;
+static const int *table_env_kids(Compiler *c) {
+  if (g_envk.kid && g_envk.n == c->nscopes && g_envk.sm == comp_scope_index_gen() && g_envk.edit == c->scope_edit_gen)
+    return g_envk.kid;
+  int n = c->nscopes;
+  g_envk.kid = sp_xrealloc(g_envk.kid, sizeof *g_envk.kid * (size_t)(2 * n + 1));
+  for (int i = 0; i < 2 * n + 1; i++) g_envk.kid[i] = -1;
+  for (int b = n - 1; b >= 0; b--) {
+    int h = c->scopes[b].env_host - 1;
+    if (h >= 0 && h < n && h != b) { g_envk.kid[b] = g_envk.kid[n + h]; g_envk.kid[n + h] = b; }
+  }
+  g_envk.n = n; g_envk.sm = comp_scope_index_gen(); g_envk.edit = c->scope_edit_gen;
+  return g_envk.kid;
+}
 static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const char *nm, TableWalk *tw) {
   const NodeTable *nt = c->nt;
   int *at = table_walk_slot(tw, lv, 0);
@@ -2347,21 +2364,25 @@ static int table_local_int_returning(Compiler *c, Scope *s, LocalVar *lv, const 
   tw->stk[tw->nstk++] = lv;
   tw->low = INT_MAX; tw->depth++;
   /* (every write that assigns this local: its scope's, a block's, or a
-     define_method block's that closes over it, Scope.env_host, found by
-     name as ibx_local_never_nil finds them) */
+     define_method block's that closes over it, Scope.env_host: in the
+     owner's scope and those blocks'; a cell some other closure shares,
+     found by name as ibx_local_never_nil finds them. Each write looked at
+     is charged, another local's of the name too.) */
   int sc = lv->owner >= 0 && lv->owner < c->nscopes ? lv->owner : (int)(s - c->scopes), k = 2, any = 0;
-  int by_name = lv->is_cell || s->env_host > 0 || c->scopes[sc].has_env_child;
-  for (int w = by_name ? comp_lvw_first(c, nm) : comp_lvw_first_sc(c, sc, nm); w >= 0 && k;
-       w = by_name ? comp_lvw_next(c, w) : comp_lvw_next_sc(c, w)) {
-    const char *wn = nt_str(nt, w, "name");
-    Scope *ws = comp_scope_of(c, w);
-    if (!wn || !sp_streq(wn, nm) || !ws || scope_local(ws, nm) != lv) continue;
-    if (--tw->budget < 0) { k = 0; break; }
-    int wk = nt_kind(nt, w) == NK_LocalVariableWriteNode ? table_elem_int_returning_d(c, nt_ref(nt, w, "value"), tw) : 0;
-    if (wk == 0) k = 0;
-    else if (wk == 1) k = 1;
-    any = 1;
-  }
+  int env = c->scopes[sc].has_env_child, by_name = !env && (lv->is_cell || s->env_host > 0);
+  const int *kid = env ? table_env_kids(c) : NULL;
+  for (int ks = sc; ks >= 0 && k; ks = env ? kid[ks == sc ? c->nscopes + sc : ks] : -1)
+    for (int w = by_name ? comp_lvw_first(c, nm) : comp_lvw_first_sc(c, ks, nm); w >= 0 && k;
+         w = by_name ? comp_lvw_next(c, w) : comp_lvw_next_sc(c, w)) {
+      if (--tw->budget < 0) { k = 0; break; }
+      const char *wn = nt_str(nt, w, "name");
+      Scope *ws = comp_scope_of(c, w);
+      if (!wn || !sp_streq(wn, nm) || !ws || scope_local(ws, nm) != lv) continue;
+      int wk = nt_kind(nt, w) == NK_LocalVariableWriteNode ? table_elem_int_returning_d(c, nt_ref(nt, w, "value"), tw) : 0;
+      if (wk == 0) k = 0;
+      else if (wk == 1) k = 1;
+      any = 1;
+    }
   tw->depth--;
   if (!any) k = 0;
   /* (the first local of a group closes it, with its verdict for each; one

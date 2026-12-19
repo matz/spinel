@@ -4960,13 +4960,15 @@ static int sg_accessor_type(Compiler *c, int id, int ci, const char *name, TyKin
    Object's own surface has stays theirs, as the emitter keeps it. Returns 1
    with the type through `out`. */
 /* `k.singleton_class` on a class value k: the class's singleton class, a
-   class value of its own (sp_sclass_id); an object's is not modeled */
+   class value of its own (sp_sclass_id); an object's is not modeled, and a
+   class method of the name the class answers (`def self.singleton_class`)
+   is the call's */
 int sclass_value_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_SINGLETON_CLASS) || nt_ref(nt, id, "arguments") >= 0 ||
       nt_ref(nt, id, "block") >= 0) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  return recv >= 0 && infer_type(c, recv) == TY_CLASS;
+  return recv >= 0 && infer_type(c, recv) == TY_CLASS && class_recv_user_cmethod(c, id, recv, "singleton_class") < 0;
 }
 
 /* The type of call `id` bound to the program's method mi of the root class
@@ -8987,10 +8989,13 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int ncc = 0; comp_cmethod_candidates(c, name, &ncc);
       if (ncc == 0) { *out = TY_POLY; return 1; }
     }
-    if (argc == 0 && sp_streq(name, "nil?")) { *out = TY_BOOL; return 1; }
-    if (argc == 0 && sp_streq(name, "singleton_class?")) { *out = TY_BOOL; return 1; }
-    if (argc == 0 && sp_streq(name, "singleton_class") && nt_ref(nt, id, "block") < 0) { *out = TY_CLASS; return 1; }
-    if (argc == 0 && sp_streq(name, "frozen?")) { *out = TY_BOOL; return 1; }
+    /* (the builtin's answers, unless the class answers with a class method of its own, whose dispatch below types
+       the call) */
+    int own_cm = class_recv_user_cmethod(c, id, recv, name) >= 0;
+    if (!own_cm && argc == 0 && sp_streq(name, "nil?")) { *out = TY_BOOL; return 1; }
+    if (!own_cm && argc == 0 && sp_streq(name, "singleton_class?")) { *out = TY_BOOL; return 1; }
+    if (!own_cm && argc == 0 && sp_streq(name, "singleton_class") && nt_ref(nt, id, "block") < 0) { *out = TY_CLASS; return 1; }
+    if (!own_cm && argc == 0 && sp_streq(name, "frozen?")) { *out = TY_BOOL; return 1; }
     /* Module#constants -> sym array, recovered from the AST (#2674) */
     /* Class.const_set(:K, v) stores into the existing constant and yields the
        value; only a literal name whose type matches is emittable (#2675). */
@@ -9192,9 +9197,11 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
          Not for the builtin's own call (builtin_only: a super's), as the
          emission has it */
       !(!cplan_builtin_call(c, id) && ty_is_object(rt) && call_answers(c, -1, ty_object_class(rt), name, 0, NULL)) &&
-      !(!cplan_builtin_call(c, id) && rt == TY_CLASS && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
-        const_node_class_index(c, recv) >= 0 &&
-        call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0) &&
+      /* (a class known where the call is -- a constant, or self for freeze, dup and clone -- whose own class
+         method of the name answers, as the emitter has it) */
+      !(!cplan_builtin_call(c, id) && rt == TY_CLASS &&
+        (!is_itself_name(name) || nt_is_const_ref_kind(nt_kind(nt, recv))) &&
+        class_recv_user_cmethod(c, id, recv, name) >= 0) &&
       !(!cplan_builtin_call(c, id) && rt == TY_POLY && an_user_defines_method(c, name)) &&
       /* (nor where TrueClass or FalseClass defines it: the reopen rule below
          types each value's side, cplan_bool_sides) */
@@ -13336,6 +13343,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (recv >= 0 && sp_streq(name, "display") && argc == 0 &&
       !(ty_is_object(rt) &&
         (call_answers(c, -1, ty_object_class(rt), name, 0, NULL))) &&
+      !(rt == TY_CLASS && class_recv_user_cmethod(c, id, recv, name) >= 0) &&
       !(rt == TY_POLY && an_user_defines_method(c, name)))
     return TY_NIL;
   if (recv >= 0 && sp_streq(name, "instance_variable_defined?") && argc == 1 &&

@@ -1504,6 +1504,31 @@ static void emit_obj_conv_call(Compiler *c, int node, TyKind t, int def, int mi,
   emit_obj_conv_call_inline(c, node, t, def, mi, conv, nil_w, hb);
   conv_hold_end(tmp);
 }
+/* An undef of conv (#to_str, #to_int) on the chain of class k that the run places (a body under an `if`): the test,
+   into *test, that it is in force, the class then answering no such method (cplan_enum_undef_cells, as a call of an
+   Enumerable method reads it); 0 where the chain holds none or its cells do not tell. */
+static int conv_undef_test(Compiler *c, int k, const char *conv, Buf *test) {
+  if (k < 0 || !comp_is_undeffed_in_chain(c, k, conv)) return 0;
+  CplanEnumUndef lookup;
+  if (cplan_enum_undef_cells(c, k, conv, &lookup) <= 0) return 0;
+  int live = cplan_enum_testable(c, &lookup);
+  if (live) {
+    buf_puts(test, "({ int _hidden = 0; ");
+    for (int j = 0; j < lookup.n; j++) {
+      const CplanEnumStep *step = &lookup.steps[j];
+      buf_puts(test, j ? "else if (" : "if (");
+      if (step->gate[0]) {
+        emit_cell_match(c, step->gate, 1, test);
+        buf_puts(test, " && ");
+      }
+      emit_cell_match(c, step->cell, step->val, test);
+      buf_printf(test, ") _hidden = %d; ", step->hidden);
+    }
+    buf_puts(test, "_hidden; })");
+  }
+  free(lookup.steps);
+  return live;
+}
 static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, int nil_w, Buf *b) {
   /* a boxed answer is judged, not merely read: a conversion that hands back
      something of the wrong kind is CRuby's TypeError, which is what these
@@ -1556,7 +1581,11 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
   /* a fresh object (`xs.first(C.new)`) is held by nothing but the argument
      while its conversion allocates: root it first */
   int fresh = !comp_ty_value_obj(c, t) && !expr_is_held_ref(c, node);
-  if (fresh || may_nil) {
+  /* (an undef the run may have placed: CRuby's TypeError once it has, the operand evaluated first) */
+  Buf hide = {0};
+  int to_str = sp_streq(conv, "to_str");
+  if ((to_str || to_int) && ty_is_object(t) && !comp_ty_value_obj(c, t)) conv_undef_test(c, ty_object_class(t), conv, &hide);
+  if (fresh || may_nil || hide.len) {
     int tr = ++g_tmp;
     Buf pre, val;
     memset(&pre, 0, sizeof pre); memset(&val, 0, sizeof val);
@@ -1575,7 +1604,15 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
     if (fresh || c->scopes[mi_c].nparams) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
     if (may_nil && to_int)
       buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_nil_to_int(%d); ", tr, nil_w);
-    else if (may_nil) buf_printf(b, "_t%d ? ", tr);
+    if (hide.len) {
+      const char *rn = class_ruby_name(c, ty_object_class(t));
+      buf_puts(b, "if (SP_UNLIKELY(");
+      if (may_nil && !to_int) buf_printf(b, "_t%d && ", tr);
+      buf_printf(b, "%s)) sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into %s\"); ",
+                 hide.p, rn ? rn : "Object", to_str ? "String" : "Integer");
+    }
+    free(hide.p);
+    if (may_nil && !to_int) buf_printf(b, "_t%d ? ", tr);
     if (unbox && may_nil) buf_puts(b, unbox);
     { char self[32]; snprintf(self, sizeof self, "_t%d", tr); emit_conv_call(c, mi_c, self, 0, b); }
     if (unbox && may_nil) buf_puts(b, tail);

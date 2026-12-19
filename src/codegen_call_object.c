@@ -2087,9 +2087,13 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         TyKind body_ty = repr_as_ty(c, then_bb[then_bn - 1]);
         int tr = ++g_tmp, tres = ++g_tmp;
         Buf rb; memset(&rb, 0, sizeof rb);
+        /* (a receiver with no type, one that raises before it has a value (`(p x.missing).then { }`),
+           is held boxed: its C type is no slot's) */
+        int recv_untyped = rtype == TY_UNKNOWN;
         if (recv_h) emit_strbuf_handle_of(c, recv, &rb);
+        else if (recv_untyped) emit_boxed(c, recv, &rb);
         else rb = expr_buf(c, recv);
-        emit_indent(g_pre, g_indent); emit_repr_ctype(c, repr_rendered(c, rtype, recv_h), g_pre);
+        emit_indent(g_pre, g_indent); emit_repr_ctype(c, repr_rendered(c, recv_untyped ? TY_POLY : rtype, recv_h), g_pre);
         buf_printf(g_pre, " _t%d = %s;", tr, rb.p ? rb.p : ""); free(rb.p);
         if (recv_h) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", tr);
         buf_puts(g_pre, "\n");

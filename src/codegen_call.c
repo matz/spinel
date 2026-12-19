@@ -6788,6 +6788,13 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
+  if (recv < 0 && argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) {
+    int t = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], t, " ", b);
+    buf_printf(b, "_t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : "
+                  "({ const char *_name = sp_poly_to_name(_t%d); sp_sym_intern_n(_name, sp_str_byte_len(_name)); }); })", t, t, t);
+    return 1;
+  }
   /* Enumerable count arguments use the same strict conversion as native counts. */
   if (recv < 0 && sp_streq(name, "__enum_count_int") && argc == 1) {
     int t = ++g_tmp;
@@ -24957,7 +24964,7 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
 /* Operand `node` run into a temp at g_pre's end and bound to it (the
    emitters read the temp), or for its effect alone when it is nil; 0 for
    one whose type is unknown */
-static int fetch_hold_operand(Compiler *c, int node) {
+int fetch_hold_operand(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (t == TY_UNKNOWN) return 0;
   Buf pre = {0}, vb = {0}, *sv = g_pre;
@@ -25960,6 +25967,17 @@ int require_is_computed_any(Compiler *c) {
     }
   return 0;
 }
+/* Call id is `M.name(...)` on a module's constant whose ffi_func of the
+   name every module also answers with a builtin method (Object#dup,
+   Module#name): the ffi_func is the module's singleton method and answers
+   first, as a `def self.dup` does. */
+static int const_ffi_over_builtin(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  return ffi_find_func_over_builtin(c, key_name(c, recv), nt_str(nt, id, "name")) >= 0;
+}
+
 /* emit_call past its wraps: the copy wrap emits its own call through here */
 static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
   { const char *pn = nt_str(c->nt, id, "name");
@@ -25979,7 +25997,7 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
     int r = nt_ref(c->nt, id, "receiver"), ca = nt_ref(c->nt, id, "arguments");
     Scope *es = comp_scope_of(c, id);
     if (!in_name && cn && is_class_name_name(cn) && ca < 0 && nt_ref(c->nt, id, "block") < 0 &&
-        repr_as_ty(c, id) == TY_STRING && !native_handle_wanted(c, id) &&
+        repr_as_ty(c, id) == TY_STRING && !native_handle_wanted(c, id) && !const_ffi_over_builtin(c, id) &&
         ((r >= 0 && repr_as_ty(c, r) == TY_CLASS && class_recv_user_cmethod(c, id, r, cn) < 0) ||
          (r < 0 && es && es->is_cmethod && es->class_id >= 0 &&
           call_target(c, id, es->class_id, cn, CT_CMETHOD, NULL) < 0))) {
@@ -30120,6 +30138,17 @@ static int emit_const_user_call(Compiler *c, int id, Buf *b) {
                                     recv);
 }
 
+/* A module's ffi_func ahead of the builtin of its name (defined above).
+   The other names reach the FFI dispatch in emit_call_cmethod_arms by
+   position. */
+static int emit_const_ffi_call(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (!const_ffi_over_builtin(c, id)) return 0;
+  if (emit_vis_refusal(c, id, b) || emit_operands_in_order(c, id, b)) return 1;
+  int argc; const int *argv = call_args(nt, id, &argc);
+  return emit_call_cmethod_arms(c, id, b, nt, nt_str(nt, id, "name"), nt_ref(nt, id, "receiver"), argc, argv);
+}
+
 /* k = Struct.new(:a, :b): the registered anonymous struct class, as a
      first-class class value */
 static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
@@ -30530,6 +30559,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   }
   const NodeTable *nt = c->nt;
   if (emit_const_user_call(c, id, b)) return;
+  if (emit_const_ffi_call(c, id, b)) return;
   if (emit_boxed_blank_slate_guard(c, id, b)) return;
   /* A provably wrong argument count raises before any type guard, as CRuby
      checks arity at dispatch (defined above). */

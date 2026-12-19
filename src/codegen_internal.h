@@ -1156,7 +1156,7 @@ typedef struct {
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
-  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ;
+  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite;
   int has_dyn_syms, obj_range_used, iter_collect_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
@@ -1749,9 +1749,11 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
 void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k, Buf *b);
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
-/* push the key of entry _t<ti> of hash _t<th> (key kind kt), boxed, onto
-   the PolyArray _t<dest> */
-void emit_push_hash_key(TyKind kt, int dest, int th, int ti, Buf *b);
+int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent);
+void emit_hash_walk_end(int mark, Buf *b, int indent);
+void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b);
+/* Push the boxed key of entry _t<ti> of hash _t<th> onto _t<dest>. */
+void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b);
 int is_empty_array_lit(const NodeTable *nt, int id);
 int proc_slot_is_ptr(TyKind t);
 int proc_slot_via_poly(Compiler *c, TyKind t);
@@ -2603,6 +2605,9 @@ int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val);
 /* Value node for keyword `name` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
+/* named_captures(kwh) with String keys: a literal false/nil symbolize_names:
+   and no ** splat beside it (codegen_fold.c) */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
 const char *encode_opt_unread(const NodeTable *nt, const int *els, int en);   /* codegen_call_recv.c */
 int enc_const_path(const NodeTable *nt, int n);   /* Encoding::X (codegen_call_recv.c) */
 int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
@@ -3359,7 +3364,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b);
-void ensure_hash_dproc_set_tramp(TyKind hrt);
+const char *hash_proc_callback(TyKind rt);
 int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);
@@ -3367,6 +3372,7 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_keys(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b);
+int emit_boxed_key_list_call(Compiler *c, int id, int recv, int argc, const int *argv, const char *op, Buf *b);
 int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b);
@@ -3378,6 +3384,11 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b);
+/* Stage a fetch operand into g_pre, retaining a String key by its handle. */
+int fetch_hold_operand(Compiler *c, int node);
+int emit_hash_lookup_key_temp(Compiler *c, int key, TyKind kt, int tk, Buf *b);
+/* Open a delete expression, binding its key to tk. Return the held receiver. */
+int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk, int *boxed, Buf *b);
 int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_invert(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_flatten(Compiler *c, const BopCtx *x, Buf *b);

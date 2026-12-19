@@ -1590,6 +1590,10 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
         ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_COMPOUND_W)) ||
         ((wt & NTK_LOCAL) && (wt & NTK_LOGICAL_W)))
       return 1; }
+  /* a global's plain write: the statement form's value is the slot's, an
+     oint where the global can hold nil (`{ $g = 5 }` read as an Integer),
+     while the expression answers the value written */
+  if (nt_kind(nt, id) == NK_GlobalVariableWriteNode) return 1;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
@@ -2731,7 +2735,13 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
 static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
   if (ty_is_nil_void_or_unknown(want_ty)) return 0;
   if (const_read_raises(c, tail)) return 1;
-  if (nt_kind(c->nt, tail) != NK_CallNode || repr_as_ty(c, tail) != TY_UNKNOWN) return 0;
+  if (nt_kind(c->nt, tail) != NK_CallNode) return 0;
+  /* a Method's call with no value into a boxed slot (`(1..2).method(:initialize).call(1, 3)`, which
+     raises FrozenError): it is called through its target's raw carrier, an sp_int, not a box */
+  int recv = nt_ref(c->nt, tail, "receiver");
+  if (want_ty == TY_POLY && ty_is_unknown_or_void(repr_as_ty(c, tail)) && recv >= 0 &&
+      repr_as_ty(c, recv) == TY_METHOD && is_call_or_yield(nt_str(c->nt, tail, "name"))) return 1;
+  if (repr_as_ty(c, tail) != TY_UNKNOWN) return 0;
   /* a boxed slot takes the gate's raise as it is, but not a call that
      answers no value (a `super` with no method above, `(const char *)0`
      after it), one that never returns, or one no class answers (`nil.at(0)`,
@@ -5055,12 +5065,12 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   int tm = emit_hash_iter_push(hp.p, b, indent);
   free(hp.p);
   emit_indent(b, indent);
-  buf_printf(b, "for (sp_int _t%d = 0; _t%d && _t%d < _t%d->len; ({", ti, t, ti, t);
+  buf_printf(b, "for (sp_int _t%d = 0; _t%d && _t%d < SP_HLEN(_t%d); ({", ti, t, ti, t);
   buf_printf(b, " if (_t%d->len > _t%d) sp_raise_cls(\"RuntimeError\","
                 " \"can't add a new key into hash during iteration\");", t, tn);
   buf_printf(b, " if (_t%d < 0) _t%d = %ssp_poly_truthy(_t%d);", tk, tk, is_rej ? "!" : "", tnv);
   buf_printf(b, " if (!_t%d) sp_%sHash_delete(_t%d, _t%d);", tk, hn, t, tkey);
-  buf_printf(b, " else if (_t%d < _t%d->len && ", ti, t);
+  buf_printf(b, " else if (_t%d < SP_HLEN(_t%d) && ", ti, t);
   if (hkt == TY_POLY) buf_printf(b, "sp_rbval_eql_key(_t%d->keys[_t%d->order[_t%d]], _t%d)", t, t, ti, tkey);
   else if (hkt == TY_STRING) buf_printf(b, "sp_str_eq(_t%d->order[_t%d], _t%d)", t, ti, tkey);
   else buf_printf(b, "_t%d->order[_t%d] == _t%d", t, ti, tkey);
@@ -7883,32 +7893,30 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
   return -1;
 }
 
-/* emit_iteration_stmt_body's Hash iterators: each / each_pair, each_value /
-   each_key, and the in-place select! family (answers 1 emitted, 0 declined,
-   -1 to go on) */
-/* A Hash walk may delete the key it was given: CRuby slides the next entry
-   into its place, so the index advances only where the key it noted is
-   still there (#3569). The key is noted at the top of each turn
-   (hash_walk_key_note): order[] holds the key itself for a String-, Symbol-
-   or Integer-keyed Hash, and a slot of keys[] for a Hash of boxed keys,
-   whose key is compared by eql?. hash_walk_step is the loop's third clause
-   after its new-key check; it also takes the length again, so a deleted
-   key does not read as one added. */
-static void hash_walk_key_decl(TyKind rt, int tk, Buf *b, int indent) {
+int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent) {
+  char h[24]; snprintf(h, sizeof h, "_t%d", th);
+  int len = ++g_tmp;
+  (void)rt;
   emit_indent(b, indent);
-  if (rt == TY_POLY_POLY_HASH) emit_root_rbval(b, tk, NULL, "\n");
-  else buf_printf(b, "uintptr_t _t%d = 0;\n", tk);
-}
-static void hash_walk_key_note(TyKind rt, const char *h, int t, int tk, Buf *b, int indent) {
+  buf_printf(b, "sp_int _t%d = %s->len;\n", len, h);
+  Buf guard = {0};
+  buf_printf(&guard, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", h);
+  int mark = emit_hash_iter_push(guard.p, b, indent);
+  free(guard.p);
   emit_indent(b, indent);
-  if (rt == TY_POLY_POLY_HASH) buf_printf(b, "_t%d = %s->keys[%s->order[_t%d]];\n", tk, h, h, t);
-  else buf_printf(b, "_t%d = (uintptr_t)%s->order[_t%d];\n", tk, h, t);
+  /* A valued next can continue directly to the increment. */
+  buf_printf(b, "for (sp_int _t%d = 0; _t%d < SP_HLEN(%s); ", ti, ti, h);
+  buf_printf(b, "({ if (%s->len > _t%d) sp_raise_hash_iter_add(); ", h, len);
+  buf_printf(b, " _t%d = SP_HLEN(%s); _t%d = sp_poly_recur_stack[_t%d].hash_next; })) {\n", len, h, ti, mark);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "sp_poly_recur_stack[_t%d].hash_next = _t%d + 1;\n", mark, ti);
+  return mark;
 }
-static void hash_walk_step(TyKind rt, const char *h, int t, int tk, int tn, Buf *b) {
-  buf_printf(b, "if (_t%d < %s->len && ", t, h);
-  if (rt == TY_POLY_POLY_HASH) buf_printf(b, "sp_rbval_eql_key(%s->keys[%s->order[_t%d]], _t%d)", h, h, t, tk);
-  else buf_printf(b, "(uintptr_t)%s->order[_t%d] == _t%d", h, t, tk);
-  buf_printf(b, ") _t%d++; else _t%d = %s->len; })) {\n", t, tn, h);
+
+void emit_hash_walk_end(int mark, Buf *b, int indent) {
+  emit_indent(b, indent);
+  buf_puts(b, "}\n");
+  emit_hash_iter_pop(mark, b, indent);
 }
 
 static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char *name, int recv, int body, const char *p0, TyKind rt) {
@@ -7934,26 +7942,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     buf_printf(b, "; SP_GC_ROOT(_t%d);\n", th);
     Buf rb; memset(&rb, 0, sizeof rb);
     buf_printf(&rb, "_t%d", th);
-    /* Mutating the key set during #each: CRuby refuses a new key outright, and
-       supports deleting the current one -- which slides the next entry into
-       this slot, so the index must not advance past it (#3569). */
-    int tn0 = ++g_tmp, tk0 = ++g_tmp;
-    emit_indent(b, indent);
-    buf_printf(b, "sp_int _t%d = %s->len;\n", tn0, rb.p);
-    hash_walk_key_decl(rt, tk0, b, indent);
-    Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
-    int tm = emit_hash_iter_push(hp.p, b, indent);
-    free(hp.p);
-    emit_indent(b, indent);
-    /* The advance is the loop's own third clause, not a statement at the end of
-       the body: `next` in the block is a C `continue`, which runs the third
-       clause and skips whatever the body ends with -- as a trailing statement
-       it was skipped and the same entry ran forever (#3782). */
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < %s->len; ", t, t, rb.p);
-    buf_printf(b, "({ if (%s->len > _t%d) sp_raise_cls(\"RuntimeError\","
-                  " \"can't add a new key into hash during iteration\"); ", rb.p, tn0);
-    hash_walk_step(rt, rb.p, t, tk0, tn0, b);
-    hash_walk_key_note(rt, rb.p, t, tk0, b, indent + 1);
+    int tm = emit_hash_walk_begin(rt, th, t, b, indent);
     if (p0 && !p1) {
       /* a SOLO block param receives the boxed [k, v] PAIR (CRuby yields the
          pair as one argument; two params auto-splat it below) */
@@ -8038,8 +8027,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       buf_puts(b, ";\n");
     }
     emit_loop_body(c, body, b, indent + 1);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    emit_hash_iter_pop(tm, b, indent);
+    emit_hash_walk_end(tm, b, indent);
     free(rb.p);
     return 1;
   }
@@ -8063,22 +8051,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     }
     Buf rb; memset(&rb, 0, sizeof rb);
     buf_printf(&rb, "_t%d", th2);
-    /* a new key stored by the block raises in the loop's step, as each's
-       does (the step clause runs on `next` too) */
-    int tn = ++g_tmp, tkk = ++g_tmp;
-    emit_indent(b, indent);
-    buf_printf(b, "sp_int _t%d = %s->len;\n", tn, rb.p);
-    hash_walk_key_decl(rt, tkk, b, indent);
-    Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
-    int tm = emit_hash_iter_push(hp.p, b, indent);
-    free(hp.p);
-    emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < ", t, t);
-    buf_puts(b, rb.p);
-    buf_printf(b, "->len; ({ if (%s->len > _t%d) sp_raise_cls(\"RuntimeError\","
-                  " \"can't add a new key into hash during iteration\"); ", rb.p, tn);
-    hash_walk_step(rt, rb.p, t, tkk, tn, b);
-    hash_walk_key_note(rt, rb.p, t, tkk, b, indent + 1);
+    int tm = emit_hash_walk_begin(rt, th2, t, b, indent);
     if (p0) {
       /* The param may be poly (shared name across hashes of differing
          element types); box a concrete element into the poly slot. */
@@ -8115,8 +8088,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
       buf_puts(b, ";\n");
     }
     emit_loop_body(c, body, b, indent + 1);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    emit_hash_iter_pop(tm, b, indent);
+    emit_hash_walk_end(tm, b, indent);
     free(rb.p);
     return 1;
   }
@@ -9354,6 +9326,35 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", t);
       int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
       emit_iter_bind_rest(c, block, rs_np, TY_INT, rs_es, b, indent + 1); }
+      emit_loop_body(c, body, b, indent + 1);
+      emit_indent(b, indent); buf_puts(b, "}\n");
+      return 1;
+    }
+    /* an Integer's Float limit that may be infinite (an_step_int_float_limit):
+       an infinite one in the step's direction walks Integers, as CRuby's
+       int_step does, any other one the Float walk; the value is boxed */
+    if (rt == TY_INT && an_step_int_float_limit(c, id, 0)) {
+      int tr = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp, tf = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp;
+      emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", tr); emit_int_expr(c, recv, b); buf_puts(b, ";\n");
+      emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl); emit_float_expr(c, sargv[0], b); buf_puts(b, ";\n");
+      emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
+      if (sargc >= 2) emit_int_expr(c, sargv[1], b); else buf_puts(b, "1");
+      buf_puts(b, ";\n");
+      emit_indent(b, indent);
+      buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d = isinf(_t%d) && ((_t%d > 0) == (_t%d > 0));\n", tf, tl, tl, ts);
+      emit_indent(b, indent);
+      buf_printf(b, "sp_float _t%d = _t%d ? SP_FLT(0.0) : sp_float_step_size((sp_float)_t%d, _t%d, (sp_float)_t%d, 0);\n",
+                 tn, tf, tr, tl, ts);
+      emit_indent(b, indent);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d || (sp_float)_t%d < _t%d; _t%d++) {\n", ti, tf, ti, tn, ti);
+      char vx[256];
+      snprintf(vx, sizeof vx, "(_t%d ? sp_box_int(_t%d + _t%d * _t%d) : sp_box_float(sp_float_step_at((sp_float)_t%d, _t%d, (sp_float)_t%d, _t%d)))",
+               tf, tr, ti, ts, tr, tl, ts, ti);
+      if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, vx, b, indent + 1);
+      { int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
+        emit_iter_bind_rest(c, block, rs_np, TY_POLY, vx, b, indent + 1); }
       emit_loop_body(c, body, b, indent + 1);
       emit_indent(b, indent); buf_puts(b, "}\n");
       return 1;

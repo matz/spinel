@@ -1,0 +1,5 @@
+:__send__
+"undefined method '__send__' for class S"
+[:private_class_method, :saved]
+true
+1

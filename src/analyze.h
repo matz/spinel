@@ -110,6 +110,7 @@ extern SpBuildModes g_mode;
 int an_rat_boxed(int id);
 int an_rat_value(Compiler *c, int n);
 int an_step_rat_bound(Compiler *c, int id, int infer);
+int an_step_int_float_limit(Compiler *c, int id, int infer);
 int an_range_step_rat(Compiler *c, int id, int infer);
 /* is a def's value (the Symbol it names) used? par: an_parent_map */
 int an_def_value_used(const NodeTable *nt, const int *par, int v);
@@ -514,10 +515,10 @@ int elab_builtin_new_vis_cell(Compiler *c, int cls);
 /* A first capture of the record constructor, optionally replacing one
    prior scope. An optional terminal undef is recorded in stop.
    Through last_word the history holds only repeats of the
-   capture and certain visibility words. hidden is the one nonpublic
-   visibility, or SP_VIS_PUBLIC when the alias stays public. */
+   capture and certain visibility words. vis_mask holds one bit
+   (1 << SP_VIS_*) per visibility the alias takes. */
 typedef struct {
-  int prior, hidden;
+  int prior, vis_mask;
   const LrDef *capture, *last_word, *stop;
 } ElabRecordAlias;
 int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecordAlias *out);

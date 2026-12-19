@@ -6133,9 +6133,9 @@ static int rat_boxed_strict(Compiler *c) {
 }
 /* A lone Kernel#Complex operand of a known program class that answers #to_c
    in a form the conversion bridge has no row for (sp_obj_conv_sw row 9 calls
-   a method of the class's own that takes no arguments): one that takes
-   arguments (CRuby's ArgumentError) or a rest parameter, an attr_reader or
-   a method_missing. The runtime would read it as an object without #to_c
+   a method of the class's own that takes no arguments, an omitted rest
+   parameter an empty Array): one that takes arguments (CRuby's
+   ArgumentError), an attr_reader or a method_missing. The runtime would read it as an object without #to_c
    and raise TypeError where CRuby converts. Refused. (An Array or Hash
    subclass's #to_c is called ahead of the conversion.) */
 static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
@@ -6156,7 +6156,7 @@ static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
   if (mi >= 0) {
     if (c->scopes[mi].yields) why = "takes a block (block_given? or yield)";
     if (!why && !conv_takes_no_args(c, mi))
-      why = "takes arguments, a rest parameter, or a default the conversion cannot evaluate";
+      why = "takes arguments, or a default the conversion cannot evaluate";
   } else {
     ClassInfo *ci = &c->classes[cid];
     for (int r = 0; r < ci->nreaders && !why; r++)

@@ -1377,10 +1377,21 @@ static int bridge_has_blk(Compiler *c, int mi) {
 static const char *bridge_blk_param(Compiler *c, int mi) { return bridge_has_blk(c, mi) ? ", sp_Proc *blk" : ""; }
 const char *bridge_blk_arg(Compiler *c, int mi)          { return bridge_has_blk(c, mi) ? ", NULL" : ""; }
 
-void emit_conv_dflt_args(Compiler *c, int mi, Buf *b) {
-  Scope *s = &c->scopes[mi];
-  for (int i = 0; i < s->nparams; i++) { buf_puts(b, ", "); emit_arg_or_default(c, s, i, -1, b); }
-  buf_puts(b, bridge_blk_arg(c, mi));
+static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *out);
+/* The direct call of conversion method `mi` on `self`, with no arguments:
+   its receiver taken first (rooted when `root`, a pointer the defaults may
+   outlive a collection of), then each default in declaration order
+   (bridge_call_text), as Ruby evaluates them -- C fixes no order among one
+   call's arguments. */
+void emit_conv_call(Compiler *c, int mi, const char *self, int root, Buf *b) {
+  if (!c->scopes[mi].nparams) { bridge_call_text(c, mi, self, b); return; }
+  int t = ++g_tmp;
+  char sv[32];
+  snprintf(sv, sizeof sv, "_bs%d", t);
+  buf_printf(b, "({ __auto_type %s = %s; ", sv, self);
+  if (root) buf_printf(b, "SP_GC_ROOT(%s); ", sv);
+  bridge_call_text(c, mi, sv, b);
+  buf_puts(b, "; })");
 }
 
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out) {
@@ -1564,9 +1575,7 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
       buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_nil_to_int(%d); ", tr, nil_w);
     else if (may_nil) buf_printf(b, "_t%d ? ", tr);
     if (unbox && may_nil) buf_puts(b, unbox);
-    buf_printf(b, "%s(_t%d", mc_method(c, &c->scopes[mi_c]), tr);
-    if (mi_c >= 0) emit_conv_dflt_args(c, mi_c, b);
-    buf_puts(b, ")");
+    { char self[32]; snprintf(self, sizeof self, "_t%d", tr); emit_conv_call(c, mi_c, self, 0, b); }
     if (unbox && may_nil) buf_puts(b, tail);
     if (may_nil && !to_int) buf_printf(b, " : %s", nil_ans);
     buf_puts(b, "; })");
@@ -1574,13 +1583,16 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
     return;
   }
   if (unbox) buf_puts(b, unbox);
-  buf_printf(b, "%s(", mc_method(c, &c->scopes[mi_c]));
-  if (!comp_ty_value_obj(c, t)) buf_printf(b, "(sp_%s *)", c->classes[def].c_name);
-  buf_puts(b, "(");
-  emit_expr(c, node, b);
-  buf_puts(b, ")");
-  if (mi_c >= 0) emit_conv_dflt_args(c, mi_c, b);
-  buf_puts(b, ")");
+  {
+    Buf self; memset(&self, 0, sizeof self);
+    int by_value = comp_ty_value_obj(c, t);
+    if (!by_value) buf_printf(&self, "(sp_%s *)", c->classes[def].c_name);
+    buf_puts(&self, "(");
+    emit_expr(c, node, &self);
+    buf_puts(&self, ")");
+    emit_conv_call(c, mi_c, self.p, !by_value, b);
+    free(self.p);
+  }
   if (unbox) buf_puts(b, tail);
 }
 
@@ -2626,9 +2638,9 @@ void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b) {
   if (mi < 0) { buf_puts(b, "NULL"); return; }
   Scope *m = &c->scopes[mi];
   Buf call = {0};
-  buf_printf(&call, "%s((sp_%s *)_t%d.v.p", mc_method(c, m), c->classes[lookup.def_class].c_name, tmp);
-  emit_conv_dflt_args(c, mi, &call);
-  buf_puts(&call, ")");
+  char self[160];
+  snprintf(self, sizeof self, "(sp_%s *)_t%d.v.p", c->classes[lookup.def_class].c_name, tmp);
+  emit_conv_call(c, mi, self, 1, &call);
   buf_printf(b, "(_t%d.tag == SP_TAG_OBJ ? ", tmp);
   if (repr_method_ret_is_handle(m)) buf_printf(b, "sp_String_cstr_nil(%s)", call.p);
   else {

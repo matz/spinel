@@ -541,3 +541,27 @@ c4 << ["x", "y"]
 p c4.shift
 c4.rewind
 p c4.read
+
+sep = +"::"
+rows_sep = []
+CSV.parse("a::b\nc::d\n", col_sep: sep) do |r|
+  rows_sep << r
+  sep.replace("--")
+end
+p [rows_sep, sep]
+
+q = +"\""
+rows_q = []
+CSV.parse("\"a,b\",c\n\"d,e\",f\n", quote_char: q) do |r|
+  rows_q << r
+  q.replace("'")
+end
+p [rows_q, q]
+
+c5 = CSV.new(+"a\nb\n")
+rows5 = []
+ret5 = c5.each do |r|
+  rows5 << r
+  c5.string.clear
+end
+p [rows5, ret5, c5.string]

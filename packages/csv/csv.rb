@@ -340,7 +340,7 @@ class CSV
     unless col_sep.bytesize >= 1
       raise ArgumentError.new(":col_sep must be 1 or more characters: #{given.inspect}")
     end
-    col_sep
+    col_sep.frozen? ? col_sep : col_sep.dup
   end
 
   # CRuby's quote_char check, with its message: nil turns quoting
@@ -352,7 +352,7 @@ class CSV
     unless quote_char.length == 1
       raise ArgumentError.new(":quote_char has to be nil or a single character String")
     end
-    quote_char
+    quote_char.frozen? ? quote_char : quote_char.dup
   end
 
   # Scan by byte so that indexing past non-ASCII text stays linear. A
@@ -964,6 +964,7 @@ class CSV
     @converters = converters
     @raw_rows = nil
     @row_ends = []
+    @read_str = nil
     @read_end = nil
     @pos = 0
     @offset = 0
@@ -1048,7 +1049,8 @@ class CSV
       raw = []
       ends = []
       robust = @robust
-      CSV.each_raw_row(@string, @col_sep, @quote_char, @skip_blanks,
+      src = @string.dup
+      CSV.each_raw_row(src, @col_sep, @quote_char, @skip_blanks,
                        @liberal_parsing, track_robust: !robust) do |r, offset, switched|
         raw << r
         ends << offset
@@ -1056,7 +1058,8 @@ class CSV
       end
       @raw_rows = raw
       @row_ends = ends
-      @read_end = @string.bytesize
+      @read_str = src
+      @read_end = src.bytesize
       @robust = robust
       if @infer_headers && !raw.empty?
         @read_headers = raw[0]
@@ -1094,8 +1097,9 @@ class CSV
       yield r
     end
     return nil if @robust
-    stop = @read_end.nil? ? @string.bytesize : @read_end
-    @string.byteslice(start, stop - start)
+    src = @read_str.nil? ? @string : @read_str
+    stop = @read_end.nil? ? src.bytesize : @read_end
+    src.byteslice(start, stop - start)
   end
 
   def read
@@ -1117,6 +1121,7 @@ class CSV
   def rewind
     @raw_rows = nil
     @row_ends = []
+    @read_str = nil
     @read_end = nil
     @robust = @liberal_parsing && !@quote_char.nil?
     @read_headers = nil if @infer_headers
@@ -1134,6 +1139,7 @@ class CSV
     @write_lineno = (@write_lineno || 0) + 1
     if @raw_rows.nil?
       @offset = @string.bytesize
+      @read_str = @string.dup
       @read_end = @offset
       @raw_rows = []
     end

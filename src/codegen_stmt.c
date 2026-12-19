@@ -4023,6 +4023,8 @@ static int guard_discard_safe(Compiler *c, int n) {
       return guard_discard_safe(c, nt_ref(nt, n, "left")) && guard_discard_safe(c, nt_ref(nt, n, "right"));
     case NK_CallNode: {
       int rv = nt_ref(nt, n, "receiver");
+      /* (a receiverless block_given? reads the frame and runs nothing) */
+      if (rv < 0 && nt_ref(nt, n, "block") < 0 && sp_streq(nt_str(nt, n, "name"), "block_given?")) return 1;
       if (rv < 0 || !guard_discard_safe(c, rv) || nt_ref(nt, n, "block") >= 0) return 0;
       int ac = 0; const int *av = call_args(nt, n, &ac);
       for (int k = 0; k < ac; k++) if (!guard_discard_safe(c, av[k])) return 0;

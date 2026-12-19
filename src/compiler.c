@@ -7727,16 +7727,35 @@ int comp_super_object_builtin(Compiler *c, const Scope *s, const char *uname, in
   case OSA_KERNEL_FALSE: kind = SUPER_OBJ_FALSE; kernel = 1; break;
   case OSA_FROZEN: kind = SUPER_OBJ_FROZEN; kernel = 1; break;
   case OSA_SELF: kind = SUPER_OBJ_SELF; kernel = 1; break;
+  case OSA_HASH: kind = SUPER_OBJ_HASH; kernel = 1; break;
+  case OSA_DUP: kind = SUPER_OBJ_DUP; kernel = 1; break;
   default:
     if (any_core) { kind = SUPER_OBJ_ROW; nargs = comp_super_plain_argc(c, id, s); kernel = 1; }
     break;
   }
-  if (!kind || comp_super_plain_argc(c, id, s) != nargs) return 0;
+  int pargc = comp_super_plain_argc(c, id, s);
+  /* (`def hash(...) = super` hands on the call's arguments, none for the ones a call of the program makes) */
+  if ((kind == SUPER_OBJ_HASH || kind == SUPER_OBJ_DUP) && pargc < 0 && nt_kind(c->nt, id) == NK_ForwardingSuperNode &&
+      s->def_node >= 0) {
+    int pn = nt_ref(c->nt, s->def_node, "parameters"), kr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+    if (kr >= 0 && nt_kind(c->nt, kr) == NK_ForwardingParameterNode && s->nparams == 0) pargc = 0;
+  }
+  if (!kind || pargc != nargs) return 0;
+  /* (Kernel#hash and #dup of the reopened Object: a reopened plain class's reach them as a call on self, BSP_OBJECT) */
+  if (kind == SUPER_OBJ_HASH || kind == SUPER_OBJ_DUP) {
+    /* (a block argument that is not nil is converted to a Proc, a TypeError for a value with no to_proc: left to
+       the lookup, which finds no method) */
+    int bk = nt_ref(c->nt, id, "block"), be = bk >= 0 && nt_kind(c->nt, bk) == NK_BlockArgumentNode ? nt_ref(c->nt, bk, "expression") : -1;
+    if (be >= 0 && nt_kind(c->nt, be) != NK_NilNode) return 0;
+    int self = 0;
+    const char *root = comp_super_builtin_root(c, s->class_id, &self);
+    if (!self || !root || builtin_core_class_slot(root) != CORE_OBJECT) return 0;
+  }
   /* (Comparable reached through Object's own include answers == too) */
-  if (!any_core && (!comp_plain_class(c, s->class_id) || class_is_comparable(c, s->class_id))) return 0;
+  if (!any_core && kind != SUPER_OBJ_HASH && kind != SUPER_OBJ_DUP && (!comp_plain_class(c, s->class_id) || class_is_comparable(c, s->class_id))) return 0;
   /* the method runs for a subclass's instance too, and a subclass that
      includes Comparable answers == by <=> */
-  for (int k = 0; k < c->nclasses && !any_core; k++)
+  for (int k = 0; k < c->nclasses && !any_core && kind != SUPER_OBJ_HASH && kind != SUPER_OBJ_DUP; k++)
     if (k != s->class_id && is_descendant(c, k, s->class_id) &&
         (!comp_plain_class(c, k) || class_is_comparable(c, k))) return 0;
   int root = s->class_id;

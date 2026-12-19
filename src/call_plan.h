@@ -140,6 +140,8 @@ typedef enum {
   BSUP_FALSE,         /* BasicObject#!, Kernel#nil?: false */
   BSUP_FROZEN,        /* Kernel#frozen? */
   BSUP_SELF,          /* Kernel#itself */
+  BSUP_HASH,          /* Kernel#hash of the reopened Object */
+  BSUP_DUP,           /* Kernel#dup of the reopened Object */
   BSUP_KERNEL_ROW,    /* Kernel's builtin-op row of the name (comp_super_kernel_row) */
   BSUP_ARITY          /* a count the builtin's own method cannot take: CRuby's ArgumentError (cplan_super_wrong_count) */
 } BsuperArm;

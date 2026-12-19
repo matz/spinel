@@ -8987,7 +8987,7 @@ int cls_fact_excludes_instance(Compiler *c, int recv, int k) {
   if (!ci->is_native_class || comp_class_is_module(c, ci)) return 0;
   /* (a receiver no value reaches excludes none, as in cls_fact_excludes) */
   if (s->n == 0 && !s->bv && !s->os && !cls_bk_any(s)) return 0;
-  if (s->all || s->os || cls_bk_has(s, CLS_BK_OTHER)) return 0;
+  if (s->all || s->os) return 0;
   return !cls_set_has(s, k);
 }
 /* See compiler.h. */

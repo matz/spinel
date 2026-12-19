@@ -1929,6 +1929,8 @@ typedef struct {
 } CgNdState;
 extern CgNdState g_nd;
 void nd_stamp(int id, int kind);
+/* --warn-boxed-builtin: note call id if it reaches a builtin on a boxed receiver (codegen.c) */
+void bb_note_call(Compiler *c, int id);
 void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add);
 int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm);
 /* --plan-check: a user-method binding codegen made at node id (nd_callee

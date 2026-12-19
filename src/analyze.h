@@ -505,6 +505,8 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* The method_defined? family at p, as for a class-body guard. -1 where
    the load record cannot decide the answer. */
 int elab_method_query_at(Compiler *c, int cls, const char *m, int mask, int inherit, LoadPoint p);
+/* Object's entry behind hoisted Kernel copies, at p or in the final table. */
+int elab_object_local_bits(Compiler *c, const char *name, LoadPoint p);
 /* Own method visibility bits at the query, 0 for absent, -1 if unknown. */
 int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);

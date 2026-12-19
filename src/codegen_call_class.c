@@ -1976,8 +1976,9 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (pa) return 1;
       int found = pk != PR_ABSENT && pr.table;
       /* (a reopened Kernel's def, hoisted into Object's table, is no method of Object's own) */
-      if (found && !inherit && ci == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, qm)) {
-        buf_puts(b, "0");
+      int local = !inherit ? cplan_object_query_bits(c, id, ci, qm) : -1;
+      if (local >= 0) {
+        buf_printf(b, "%d", (local & md_mask) != 0);
         return 1;
       }
       /* a name the program's defs leave open is answered by CRuby's own

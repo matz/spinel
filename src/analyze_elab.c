@@ -28862,15 +28862,34 @@ static int lr_bv_answer(LrBVis *b, int bits) {
   b->vis = (bits & 4) ? SP_VIS_PRIVATE : (bits & 2) ? SP_VIS_PROTECTED : SP_VIS_PUBLIC;
   return LR_W_STOP;
 }
-/* the latest entry of cls's history of the name before p that is no def of a reopened Kernel */
-static const LrDef *lr_bv_last(const LrBVis *b, int cls) {
-  const LrHist *h = cls >= LR_MAIN ? lr_hist(b->c->lrec, cls, 0, b->name, 0) : NULL;
+/* A hoisted Kernel def and its visibility words cannot create or
+   replace an Object entry. Look through both copies to the last actual
+   Object or top-level entry. */
+static const LrDef *lr_object_last(Compiler *c, int cls, const char *name, LoadPoint p) {
+  const LrHist *h = cls >= LR_MAIN ? lr_hist(c->lrec, cls, 0, name, 0) : NULL;
+  int kc = lr_core(c->lrec, CORE_KERNEL);
   for (int j = h ? h->n - 1 : -1; j >= 0; j--) {
     const LrDef *v = &h->v[j];
-    if (v->kind <= LR_VIS && !nt_int(b->c->nt, v->node, "kernel_def", 0) && !v->unplaced &&
-        elab_cmp(elab_point_of(b->c, v->node), b->p) == PROG_BEFORE) return v;
+    if (v->kind > LR_VIS || v->unplaced || nt_int(c->nt, v->node, "kernel_def", 0)) continue;
+    if (v->kind == LR_VIS && (nt_int(c->nt, v->node, "kernel_word_copy", 0) ||
+        (kc >= 0 && lr_hist_has_node(c->lrec, kc, name, v->node)))) continue;
+    if (p.region < 0 || elab_cmp(elab_point_of(c, v->node), p) == PROG_BEFORE) return v;
   }
   return NULL;
+}
+static const LrDef *lr_object_local(Compiler *c, const char *name, LoadPoint p, int *unsure) {
+  const LrDef *m = lr_object_last(c, LR_MAIN, name, p), *o = lr_object_last(c, lr_core(c->lrec, CORE_OBJECT), name, p);
+  int ord = m && o ? elab_order(c, m->node, o->node) : PROG_BEFORE;
+  *unsure = ord == PROG_UNKNOWN;
+  return m && (!o || ord == PROG_AFTER) ? m : o;
+}
+int elab_object_local_bits(Compiler *c, const char *name, LoadPoint p) {
+  if (!c->lrec || !c->lrec->recorded) return -1;
+  int unsure;
+  const LrDef *d = lr_object_local(c, name, p, &unsure);
+  if (unsure || (d && (d->may || d->body || d->gate))) return -1;
+  if (!d || d->kind == LR_REMOVE || d->kind == LR_UNDEF || d->inherited == ELAB_YES) return 0;
+  return core_bit_of_vis(d->vis);
 }
 static int lr_bv_own(void *ud, int cls, int sg) {
   LrBVis *b = ud;
@@ -28900,11 +28919,10 @@ static int lr_bv_own(void *ud, int cls, int sg) {
     if (d && nt_int(c->nt, d->node, "kernel_def", 0)) {
       /* a def of a reopened Kernel stands at the top level (main's, private) and in Object's reopening (a copy) too: it is
          Kernel's method, read at Kernel's step (lr_bv_core) if no other entry of the one table is the later */
-      const LrDef *m2 = lr_bv_last(b, LR_MAIN), *o2 = lr_bv_last(b, lr_core(c->lrec, CORE_OBJECT));
-      int ord = m2 && o2 ? elab_order(c, m2->node, o2->node) : PROG_BEFORE;
+      int unsure;
       b->kvis = od && nt_int(c->nt, od->node, "kernel_def", 0) ? od->vis : -1;
-      if (ord == PROG_UNKNOWN) return LR_W_STOP;
-      d = m2 && (!o2 || ord == PROG_AFTER) ? m2 : o2;
+      d = lr_object_local(c, b->name, b->p, &unsure);
+      if (unsure) return LR_W_STOP;
     }
     if (!d) return 0;
     if (d->kind == LR_UNDEF || d->kind == LR_REMOVE) return LR_W_STOP;

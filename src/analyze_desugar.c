@@ -2910,6 +2910,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
         int cl = nt_clone_subtree(nt, d);
         if (cl >= 0) {
           if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
+          nt_node_set_int(nt, cl, "kernel_word_copy", 1);
           objd[nobj++] = cl;
         }
       }

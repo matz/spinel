@@ -9030,6 +9030,7 @@ static int ver_entry_vis(const Compiler *c, int scope) {
    history alone), as cplan_cmethod_presence gives them: finds, what a call
    runs where none is live (VER_FINDS_*); vis_kept, whether a version's
    visibility only the run knows has its cell written for the readers */
+enum { PRES_CHAIN, PRES_OWN, PRES_COPY };  /* PRES_COPY reads one history for an inherited or projected query */
 static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int mask, int own, int finds, int vis_kept, CplanCells *out) {
   ElabVersion vs[VER_MAX_ARMS];
   int nv = own ? elab_history_versions(c, cls, sg, name, vs, VER_MAX_ARMS) : elab_chain_versions(c, cls, sg, name, vs, VER_MAX_ARMS);
@@ -9038,9 +9039,16 @@ static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->kind == LR_REMOVE) continue;
     int gone = vs[i].v->kind == LR_UNDEF;   /* (a live undef answers 0, a live def 1) */
+    int local = -1;
+    if (own == PRES_OWN && !sg && cls == comp_core_class(c, CORE_OBJECT) &&
+        nt_int(c->nt, vs[i].v->node, "kernel_def", 0)) {
+      local = elab_object_local_bits(c, name, elab_point_of(c, vs[i].v->node));
+      if (local < 0) return 0;
+      gone = !local;
+    }
     /* (the visibility its arm takes, a later `private :s` among it; one only the run knows, -1, is read from its
        visibility cell, which the entry writes for a respond_to? that reads it, ver_presence_mark) */
-    int vis = gone || mask == 7 ? SP_VIS_PUBLIC : vis_kept == 2 ? elab_physical_version_vis(c, &vs[i]) : elab_version_vis(c, &vs[i]);
+    int vis = local > 0 ? core_vis_of_bit(local) : gone || mask == 7 ? SP_VIS_PUBLIC : vis_kept == 2 ? elab_physical_version_vis(c, &vs[i]) : elab_version_vis(c, &vs[i]);
     if (vis < 0 && !vis_kept) return 0;
     ver_cell_name(vs[i].cell, out->cell[out->n]);
     out->vis[out->n][0] = 0;
@@ -9217,7 +9225,7 @@ static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup 
   /* (a module's own instance side, or reopened Object's: its chain's cells where a guard writes them, VerGuard.vis) */
   int kept = sg || (!comp_class_is_module(c, &c->classes[cls]) && cls != comp_core_class(c, CORE_OBJECT)) ? 1
            : ver_history_vis_guard(c, vcls, 0, name) >= 0 ? (mod_cells ? 2 : 1) : 0;
-  return presence_cells_of(c, vcls, sg, name, mask, koc >= 0 || cls == comp_core_class(c, CORE_OBJECT) ? 1 : own,
+  return presence_cells_of(c, vcls, sg, name, mask, koc >= 0 || (!own && cls == comp_core_class(c, CORE_OBJECT)) ? PRES_COPY : own,
                            v == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : v == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE, kept, out);
 }
 /* Does a presence reader id of module cls's own instance method `name` (call_target answered it e, ml) read the
@@ -9791,9 +9799,15 @@ void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void 
   if (mixed) cplan_chain_names(c, ci, fn, ud);
 }
 /* See call_plan.h. */
+int cplan_object_query_bits(Compiler *c, int id, int ci, const char *name) {
+  if (ci != comp_core_class(c, CORE_OBJECT) || !cplan_kernel_def(c, name)) return -1;
+  if (id >= 0 && !ct_runs_at_point_only(c, id)) return -1;
+  return elab_object_local_bits(c, name, id < 0 ? (LoadPoint){-1, -1, -1} : elab_point_of(c, id));
+}
+/* See call_plan.h. */
 int cplan_method_query_local(Compiler *c, int ci, const char *m) {
   return !elab_only_inherited_words(c, ci, m) &&
-         !(ci == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, m));
+         cplan_object_query_bits(c, -1, ci, m) != 0;
 }
 /* See call_plan.h. */
 int cplan_method_query_override(Compiler *c, int id, int ci, const char *m, int inherit, int mask, int once) {
@@ -9804,6 +9818,10 @@ int cplan_method_query_override(Compiler *c, int id, int ci, const char *m, int 
   if (pres_kernel_def(c, ci, m)) {
     int v = once ? elab_kernel_def_vis_at(c, id, m) : -1;
     return v < 0 ? -1 : (core_bit_of_vis(v) & mask) != 0;
+  }
+  if (!inherit && once) {
+    int bits = cplan_object_query_bits(c, id, ci, m);
+    if (bits >= 0) return (bits & mask) != 0;
   }
   if (!inherit && !cplan_method_query_local(c, ci, m)) return -1;
   int ans = once ? elab_method_query_at(c, ci, m, mask, inherit, elab_point_of(c, id)) : -1;
@@ -14563,6 +14581,8 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   /* A class word can leave the inherited method alone or install a
      forwarding entry. The final declaration cannot tell which was live. */
   if (!inherit && own && ci >= 0 && !pres_kernel_def(c, ci, m)) {
+    int local = cplan_object_query_bits(c, node, ci, m);
+    if (local >= 0) return local;
     if (!cplan_method_query_local(c, ci, m)) return 0;
     if (node >= 0 && elab_history_vis_word(c, ci, 0, m) && ct_runs_at_point_only(c, node)) {
       int bits = elab_own_method_bits_at(c, ci, m, elab_point_of(c, node));

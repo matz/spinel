@@ -56384,13 +56384,28 @@ static int bce_in_method_body(Compiler *c, int st) {
   }
   return 0;
 }
-/* Is s a statement that only wraps defs, running them at once as they stand: `begin def a = 1 end` with no rescue,
-   else or ensure, or `(def a = 1)`, nested too? */
+/* Is ensure clause e (-1: none) one that runs nothing: no statements, or literals alone (`ensure; nil; end`), whose
+   values the begin drops? */
+static int bce_inert_ensure(const NodeTable *nt, int e) {
+  if (e < 0) return 1;
+  int st = nt_ref(nt, e, "statements"), n = 0;
+  if (st < 0) return 1;
+  const int *ss = nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &n) : NULL;
+  if (!ss) return 0;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, ss[i]);
+    if (k != NK_NilNode && k != NK_TrueNode && k != NK_FalseNode && k != NK_IntegerNode && k != NK_SymbolNode)
+      return 0;
+  }
+  return 1;
+}
+/* Is s a statement that only wraps defs, running them at once as they stand: `begin def a = 1 end` with no rescue
+   or else and no ensure that runs anything, or `(def a = 1)`, nested too? */
 static int bce_wrapped_defs(const NodeTable *nt, int s) {
   NodeKind k = nt_kind(nt, s);
   int body;
   if (k == NK_BeginNode) {
-    if (nt_ref(nt, s, "rescue_clause") >= 0 || nt_ref(nt, s, "else_clause") >= 0 || nt_ref(nt, s, "ensure_clause") >= 0)
+    if (nt_ref(nt, s, "rescue_clause") >= 0 || nt_ref(nt, s, "else_clause") >= 0 || !bce_inert_ensure(nt, nt_ref(nt, s, "ensure_clause")))
       return 0;
     body = nt_ref(nt, s, "statements");
   }

@@ -653,6 +653,15 @@ call-chain-stack-test: $(SPINEL)
 
 test-run: call-chain-stack-test
 
+# Emission recurses at most 256 links into a receiver chain: an Array
+# append, an Integer and a String `+`, and a method-call chain of 2500
+# links each compile under an 8 MiB stack. One of test-run's legs.
+.PHONY: emit-chain-stack-test
+emit-chain-stack-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/emit_chain_stack_test.sh
+
+test-run: emit-chain-stack-test
+
 # main_body_split cuts a large top level even when a file required in a
 # dropped branch has a method with a `return`, and keeps it whole for a real
 # top-level return. One of test-run's legs.

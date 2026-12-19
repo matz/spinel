@@ -16594,6 +16594,8 @@ int desugar_thread_start_left(Compiler *c, LowerCtx *lc, int id) {
 }
 int desugar_thread_start_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_thread_start_left(c, lc, id)) return 0;
+  /* Only the spelling is new. Its visibility does not apply to start or fork. */
+  nt_set_ignore_visibility((NodeTable *)c->nt, id, 1);
   nt_node_set_int((NodeTable *)c->nt, id, "thread_ctor", 1);
   nt_node_set_str((NodeTable *)c->nt, id, "name", "new");
   return 1;

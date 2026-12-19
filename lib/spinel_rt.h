@@ -2173,6 +2173,7 @@ static SP_O0_INLINE sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int 
    one calls (_b). A name CRuby answers that spinel refuses or raises
    NoMethodError for answers false. */
 sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_console);
+int sp_core_method_vis(const char *cls, const char *name, int inherit, int *via_object);
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console);
 #ifdef SP_FEATURE_IO_CONSOLE
 static inline sp_bool sp_io_responds(sp_File *f, const char *m, int typed) { return sp_io_responds_core(f, m, typed, 1); }

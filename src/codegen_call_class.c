@@ -8647,6 +8647,8 @@ static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn
     buf_puts(rows, " & mask) != 0;\n");
     n++;
   }
+  /* An unopened Kernel has its own entry in the core table. */
+  if (kci < 0) return n;
   /* (a function an undef takes away answers false; asked by a value, the run time's list answers the others) */
   for (int i = 0; kernel_private_method_at(i); i++) {
     const char *kn = kernel_private_method_at(i);
@@ -8744,8 +8746,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   int nn = rn.n;
   /* (where an undef or remove by a run-time name edits the methods, the log's reader takes the name, emit_dedit_runtime) */
   int dedit = dedit_edit_used(c);
-  if (dedit) buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit);\n");
-  buf_puts(b, dedit ? "static int sp_refl_method_defined_tab(" : "static int sp_refl_method_defined(");
+  if (dedit) buf_puts(b, "static int sp_refl_method_defined_log(sp_Class k, const char *name, int mask, int inherit);\n");
+  buf_puts(b, "static int sp_refl_method_defined_tab(");
   buf_puts(b, "sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
   int kci = comp_core_class(c, CORE_KERNEL);
   ReflNames td, kd;
@@ -8852,117 +8854,28 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     free(rows.p);
   }
   md_chain_free(&mc);
-  /* a builtin class or module a run-time Object.const_get may return (the
-     reads desugar_dynamic_const_get_arms makes, String or Comparable) whose
-     value carries the builtin's id: CRuby's own table answers each name a
-     caller writes, as the literal branch answers `String.method_defined?(:upcase)`.
-     Where a caller's name is the run time's, or the table lacks the class,
-     the call raises NotImplementedError */
-  {
-    const NodeTable *nt = c->nt;
-    int *seen = NULL, nseen = 0, cap = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, cid) {
-      int dn = 0; const int *da = nt_arr(nt, cid, "dyn_cget_arms", &dn);
-      for (int i = 0; i < dn; i++) {
-        if (nt_kind(nt, da[i]) != NK_ConstantReadNode) continue;
-        const char *bn = nt_str(nt, da[i], "name");
-        int bid = bn ? builtin_class_id(bn) : 0;
-        if (!bid || cv_builtin_class_index(c, bn) >= 0 || (sp_streq(bn, "Kernel") && kci < 0)) continue;
-        int dup = 0;
-        for (int j = 0; j < nseen && !dup; j++) dup = seen[j] == bid;
-        if (dup) continue;
-        SP_VEC_ENSURE(seen, cap, nseen + 1, 16);
-        seen[nseen++] = bid;
-        buf_printf(b, "    case %d:\n", bid);
-        for (int q = 0; q < asked.n; q++) {
-          int vi = cplan_builtin_method_vis(c, -1, -1, bn, asked.v[q], 1, 1);
-          int vo = cplan_builtin_method_vis(c, -1, -1, bn, asked.v[q], 0, 1);
-          if (vi < 0 || vo < 0) continue;
-          buf_puts(b, "      if (!strcmp(name, \"");
-          emit_c_escaped(b, asked.v[q]);
-          buf_printf(b, "\")) return ((inherit ? %d : %d) & mask) != 0;\n", vi, vo);
-        }
-        if (!only) {
-          for (int h = 0; h < 4; h++) {
-            const char *hm = init_hooks[h];
-            if (refl_names_has(&asked, hm)) continue;
-            int bv0 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 0, 1);
-            int bv1 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 1, 1);
-            buf_printf(b, "      if (!strcmp(name, \"%s\")) return ((inherit ? %d : %d) & mask) != 0;\n",
-                       hm, bv1 > 0 ? bv1 : 4, bv0 > 0 ? bv0 : 0);
-          }
-        }
-        buf_puts(b, "      sp_raise_cls(\"NotImplementedError\", \"spinel: method_defined? on ");
-        emit_c_escaped(b, bn);
-        buf_puts(b, " held in a variable is modeled for a method name written in the program\");\n");
-      }
-    }
-    /* Own-only initialize* hook rows for unreopened builtin classes held in a
-       class value (so k = String; k.private_method_defined?(:initialize, false)
-       matches CRuby). */
-    int want_hook = !only;
-    for (int h = 0; h < 4 && !want_hook; h++) want_hook = refl_names_has(&asked, init_hooks[h]);
-    if (want_hook) {
-      static const struct { const char *name; int id; } bcls[] = {
-#define X(k, n, id, f) { n, id },
-        SP_BUILTIN_CLASSES(X)
-#undef X
-      };
-      for (size_t bi = 0; bi < sizeof bcls / sizeof bcls[0]; bi++) {
-        const char *bn = bcls[bi].name;
-        int bid = bcls[bi].id;
-        if (!bid || cv_builtin_class_index(c, bn) >= 0 || (sp_streq(bn, "Kernel") && kci < 0)) continue;
-        int dup = 0;
-        for (int j = 0; j < nseen && !dup; j++) dup = seen[j] == bid;
-        if (dup) continue;
-        Buf hrows; memset(&hrows, 0, sizeof hrows);
-        int nh = 0;
-        for (int h = 0; h < 4; h++) {
-          const char *hm = init_hooks[h];
-          if (only && !refl_names_has(&asked, hm)) continue;
-          int bv0 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 0, 1);
-          if (bv0 > 0) {
-            int bv1 = cplan_builtin_method_vis(c, -1, -1, bn, hm, 1, 1);
-            buf_printf(&hrows, "      if (!strcmp(name, \"%s\")) return ((inherit ? %d : %d) & mask) != 0;\n",
-                       hm, bv1 > 0 ? bv1 : 4, bv0);
-            nh++;
-          }
-        }
-        if (nh) {
-          SP_VEC_ENSURE(seen, cap, nseen + 1, 16);
-          seen[nseen++] = bid;
-          buf_printf(b, "    case %d:\n%s      break;\n", bid, hrows.p);
-        }
-        free(hrows.p);
-      }
-    }
-    free(seen);
-  }
   /* (the Kernel module where the program gives it no class: the builtin's value) */
   if (kci < 0 && builtin_class_id("Kernel")) {
     Buf rows; memset(&rows, 0, sizeof rows);
     int kn = refl_md_kernel_module_rows(c, -1, names, nn, only ? &asked : NULL, &rows);
-    for (int h = 0; h < 4; h++) {
-      const char *hm = init_hooks[h];
-      if (only && !refl_names_has(&asked, hm)) continue;
-      int bv0 = cplan_builtin_method_vis(c, -1, -1, "Kernel", hm, 0, 1);
-      if (bv0 > 0) {
-        int bv1 = cplan_builtin_method_vis(c, -1, -1, "Kernel", hm, 1, 1);
-        buf_printf(&rows, "      if (!strcmp(name, \"%s\")) return ((inherit ? %d : %d) & mask) != 0;\n",
-                   hm, bv1 > 0 ? bv1 : 4, bv0);
-        kn++;
-      }
-    }
-    kn += refl_md_top_def_rows(c, &td, 0, &rows);
     if (kn)
       buf_printf(b, "    case %d:\n%s      break;\n", builtin_class_id("Kernel"), rows.p);
     free(rows.p);
   }
   buf_puts(b, "  }\n");
+  /* A core class's own methods and its included modules precede any
+     definition the program adds to Object or Kernel. A module or a
+     BasicObject never reaches those definitions. */
+  buf_puts(b, "  int core = -1, via_object = 0;\n"
+              "  if (k.cls_id < 0) {\n"
+              "    core = sp_core_method_vis(sp_class_to_s(k), name, inherit, &via_object);\n"
+              "    if (core >= 0 && !via_object) return (core & mask) != 0;\n"
+              "  }\n");
   refl_md_top_def_rows(c, &td, 2, b);
   refl_md_top_def_rows(c, &kd, 1, b);
   refl_free(&td);
   refl_free(&kd);
+  buf_puts(b, "  if (core >= 0) return (core & mask) != 0;\n");
   buf_puts(b, "  if (inherit && (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
               "      !strcmp(name, \"initialize_clone\") || !strcmp(name, \"initialize_dup\"))) return (mask & 4) != 0;\n");
   buf_puts(b, "  if (inherit && (mask & 1)) {\n");
@@ -8972,6 +8885,12 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     buf_puts(b, "\")) return 1;\n");
   }
   buf_puts(b, "  }\n  return 0;\n}\n");
+  /* Only the public query takes Ruby bytes. Edit-table callers can pass
+     plain C names without a String header. */
+  buf_printf(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n"
+                "  if (!name) sp_raise_cls(\"TypeError\", \"nil is not a symbol nor a string\");\n"
+                "  if (memchr(name, 0, sp_str_byte_len(name))) return 0;\n"
+                "  return sp_refl_method_defined_%s(k, name, mask, inherit);\n}\n", dedit ? "log" : "tab");
   refl_free(&rn);
   refl_free(&asked);
 }
@@ -9535,8 +9454,8 @@ static void emit_dedit_runtime_vis(Buf *b) {
   buf_puts(b, "};\n");
   /* (1 public, 2 protected, 4 private; 0 where no method answers) */
   buf_puts(b, "static int sp_dedit_vis_of(sp_Class k, const char *name) {\n"
-              "  return sp_refl_method_defined(k, name, 1, 1) ? 1 : sp_refl_method_defined(k, name, 2, 1) ? 2 :\n"
-              "         sp_refl_method_defined(k, name, 4, 1) ? 4 : 0;\n}\n");
+              "  return sp_refl_method_defined_log(k, name, 1, 1) ? 1 : sp_refl_method_defined_log(k, name, 2, 1) ? 2 :\n"
+              "         sp_refl_method_defined_log(k, name, 4, 1) ? 4 : 0;\n}\n");
   /* the cell of name n (dedit_settle's names, sorted as strcmp sorts them), or -1 where no site of the program
      names it */
   buf_puts(b, "static int sp_dedit_cell_of(const char *n) {\n"
@@ -9856,7 +9775,7 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "    if (sp_refl_method_defined_tab(x, name, 7, 0)) return gone ? sp_refl_method_defined_tab(x, name, mask, 0) : -1;\n"
               "  }\n"
               "  return gone ? 0 : -1;\n}\n");
-  buf_puts(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n"
+  buf_puts(b, "static int sp_refl_method_defined_log(sp_Class k, const char *name, int mask, int inherit) {\n"
               "  int a = sp_dedit_says(k, name, mask, inherit);\n"
               "  return a >= 0 ? a : sp_refl_method_defined_tab(k, name, mask, inherit);\n}\n");
   /* a guarded method's entry once its name's cell is set: the receiver's
@@ -9944,7 +9863,7 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "  sp_raise_exc(e);\n"
               "  SP_UNREACHABLE();\n}\n");
   buf_puts(b, "static void sp_dedit_undef(sp_Class k, const char *name) {\n"
-              "  if (!sp_refl_method_defined(k, name, 7, 1))\n"
+              "  if (!sp_refl_method_defined_log(k, name, 7, 1))\n"
               "    sp_dedit_name_err(k, name, SP_DEDIT_UNDEF);\n"
               "  sp_sym s = sp_sym_intern(name);\n"
               "  sp_Class d = k;\n"

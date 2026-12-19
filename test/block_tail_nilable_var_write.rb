@@ -1,3 +1,4 @@
+# spinel: int64
 # A block whose last expression writes a number to a variable that can be
 # nil (a global or a local that starts as nil) answers the number. The
 # statement form's value was the variable's nilable slot, and the C did not

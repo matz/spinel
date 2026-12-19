@@ -672,8 +672,6 @@ static ElabPos elab_body_pos(const NodeTable *nt, int b, ElabPos q) {
   return q;
 }
 
-/* A written value on the statement's path: a call's (its block), a
-   require's (its file), or the parts of `x rescue y` */
 /* Is n a call with a literal block a builtin iterator runs at once or is assumed to (elab_block_when), which
    runs where its statement stands as a write's value does: a builtin iterator's on any receiver, whose block
    then may run partly (the block's case, elab_child); a block run as a class body in a value is its own (lr_nested_body) */
@@ -684,11 +682,15 @@ static int elab_block_call(Compiler *c, int n) {
   int runs = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? elab_block_when(c, n, 0) : ELAB_BLK_LATER;
   return runs == ELAB_BLK_NOW || (runs == ELAB_BLK_ASSUMED && !elab_opens_frame(nt, n));
 }
+/* A written value on the statement's path: a call's (its block), a require's (its file), the parts of `x rescue y`,
+   a write's (`s = t = v`), and the bodies of a parenthesized list or a compound statement (`x = begin ... end`,
+   `x = if c then ... end`), which run where the write stands as they do where the statement stands alone */
 static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);
-  /* (and an if or unless whose value is written, `x = (if c ... end)`: its branches may not run, as a statement's) */
-  if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode ||
-      k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode) q.kind = EP_SPINE;
+  int may;
+  if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode || k == NK_BeginNode ||
+      k == NK_CaseNode || k == NK_CaseMatchNode || nt_is_cond_kind(k) || nt_is_loop_kind(k) || elab_write_value_kind(k, &may))
+    q.kind = EP_SPINE;
   return q;
 }
 

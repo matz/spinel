@@ -1289,6 +1289,18 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
     }
     if (argc == 1) {
       TyKind at = repr_of(c, argv[0]).as_ty;
+      /* (an argument and a call with no type of their own, a value the
+         analysis made of the argument (`(held; Array.new)`), written to a
+         typed variable: read as the variable's type, which the write does
+         not convert) */
+      if (ty_is_unknown_or_void(at) && ty_is_unknown_or_void(repr_of(c, id).as_ty) && repr_of(c, id).kind != RK_BOXED) {
+        VpUp up;
+        vp_climb(nt, codegen_node_parents(c, id), id, VPS_ALL & ~VP_WRITES, &up);
+        if (up.kind == VPU_ENDED && up.parent >= 0 && vp_is_value_edge(nt, up.parent, up.node, VP_WRITES)) {
+          Repr wr = repr_of(c, up.parent);
+          if (wr.kind != RK_BOXED && !ty_is_nil_void_or_unknown(wr.as_ty)) at = wr.as_ty;
+        }
+      }
       int t = ++g_tmp;
       buf_puts(b, "({ "); t = hold_operand(c, argv[0], TY_POLY, 1, t, 1, " ", b);
       if (emit_io_frozen(c))

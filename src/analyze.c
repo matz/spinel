@@ -18189,6 +18189,7 @@ typedef struct {
   int **ivslot, *return_slot;
   int has_const_slot;
   ANameHash ivnames;
+  struct OaSpelled *named;   /* the round's names (oa_call_value_dropped), from step 4 on */
 } OaCtx;
 static int oa_ignores_block_value(Compiler *c, int call);
 static int oa_value_dropped(Compiler *c, int id);
@@ -18313,6 +18314,29 @@ static int oa_ivar_write_tracked(Compiler *c, const OaCtx *ctx, int w) {
   if (bn < 2 || bl[bn - 1] == w) return 0;
   return oa_instance_slot(c, (OaCtx *)ctx, w) >= 0;
 }
+static int oa_is_walk_disc(Compiler *c, OaCtx *ctx, int id);
+static int oa_call_value_dropped(Compiler *c, const int *par, struct OaSpelled *named, int v, int depth);
+/* Is `id`, the statement of body `st`, a block's value: the last statement
+   of a block's body, or of a branch or begin that is (`v = [1].map { a << x }`,
+   `[1].map { a << x if c }`)? The call may hand it on where no slot sees it.
+   (A branch's value that lands in a write or a method's value is modeled
+   with the construct, as before.) */
+static int oa_value_tail(Compiler *c, const OaCtx *ctx, int st, int id) {
+  const NodeTable *nt = c->nt;
+  int bn = 0;
+  const int *bl = nt_arr(nt, st, "body", &bn);
+  if (bn == 0 || bl[bn - 1] != id) return 0;
+  VpUp up;
+  if (vp_climb(nt, ctx->par, id, VPS_ALL, &up) != VPU_ENDED || up.parent < 0) return 0;
+  NodeKind ek = nt_kind(nt, up.parent);
+  return ek == NK_BlockNode || ek == NK_LambdaNode;
+}
+/* A tail's value is thrown away: where it stands, by a walk that drops it,
+   or by a block of the program's own iterator whose yields drop theirs. */
+static int oa_tail_value_dropped(Compiler *c, const OaCtx *ctx, int id) {
+  if (oa_value_dropped(c, id) || oa_is_walk_disc(c, (OaCtx *)ctx, id)) return 1;
+  return ctx->named && oa_call_value_dropped(c, ctx->par, ctx->named, id, 0);
+}
 static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
   if (id < 0 || id >= ctx->nc) return 0;
   if (ctx->flags[id] & OA_VOK_FORBID) return 0;
@@ -18321,7 +18345,10 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
     int p = ctx->par[id];
     if (p < 0 || p >= ctx->nc) return 0;
     NodeKind pk = nt_kind(nt, p);
-    if (pk == NK_StatementsNode) return !(ctx->flags[id] & OA_VOK_NONRET_TAIL);
+    if (pk == NK_StatementsNode) {
+      if (ctx->flags[id] & OA_VOK_NONRET_TAIL) return 0;
+      return !oa_value_tail(c, ctx, p, id) || oa_tail_value_dropped(c, ctx, id);
+    }
     if (pk == NK_LocalVariableWriteNode && ctx->has_lv_slot && nt_ref(nt, p, "value") == id) {
       int sidx = c->nscope[p];
       if (sidx >= 0 && sidx < c->nscopes && ctx->has_lv_slot[sidx]) {
@@ -21906,17 +21933,50 @@ static int oa_named_cmp(const void *a, const void *b) {
 /* Does the call run its block through a builtin walk that ignores the
    block's value? each & co. on an Array, a Hash, a Range or an Integer,
    unless the program redefines that walk on the receiver's class. */
+static int oa_no_args(const NodeTable *nt, int call) {
+  int argc = 0;
+  nt_call_args(nt, call, &argc);
+  return argc == 0;
+}
 static int oa_ignores_block_value(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   static const char *const walks[] = {
     "each", "each_with_index", "reverse_each", "each_entry", "times", "upto",
-    "downto", "each_key", "each_value", "each_pair", NULL };
+    "downto", "each_key", "each_value", "each_pair", "each_index", "each_slice", "each_cons",
+    "combination", "permutation", "repeated_combination", "repeated_permutation", "step", "zip", "scan",
+    "each_char", "each_byte", "each_line", "each_codepoint", "each_grapheme_cluster", NULL };
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver");
-  if (!nm || recv < 0 || !str_in(nm, walks)) return 0;
+  if (!nm) return 0;
+  /* Kernel#loop and #tap answer what the block does not (StopIteration's
+     result, the receiver), where the program makes no method of the name */
+  if ((sp_streq(nm, "loop") && recv < 0 && oa_no_args(nt, call)) || sp_streq(nm, "tap"))
+    return an_name_maker_free(c, nm, NB_MM);
+  if (recv < 0) return 0;
+  /* `a.each.with_index { }`: the blockless walk's Enumerator runs the walk
+     with the block (each_with_index likewise) */
+  if ((sp_streq(nm, "with_index") || sp_streq(nm, "each_with_index")) && nt_kind(nt, recv) == NK_CallNode &&
+      nt_ref(nt, recv, "block") < 0 && oa_no_args(nt, recv)) {
+    const char *in = nt_str(nt, recv, "name");
+    if (in && str_in(in, walks) && !sp_streq(in, "each_with_index") && !cplan_builtin_overridden(c, "Enumerator", nm))
+      return oa_ignores_block_value(c, recv);
+  }
+  if (!str_in(nm, walks)) return 0;
   TyKind rt = infer_type(c, recv);
+  /* a receiver not typed yet (an early round: `k.times { }` on a parameter)
+     or boxed (an Integer in promote mode) reaches a walk only one builtin
+     class has, and that walk drops the value, where the program makes no
+     method of the name, nor takes it in a method_missing: boxed for a round
+     there, the walk's array had a later each_with_index lowered onto its
+     copy. Only walks no Enumerator has: an Enumerator's generator may read
+     what the block answers (`r = y.yield x`) */
+  if (rt == TY_UNKNOWN || rt == TY_POLY) {
+    static const char *const typed_walks[] = { "times", "upto", "downto", "each_index", "each_char", "each_byte",
+                                               "each_line", "each_codepoint", "each_grapheme_cluster", NULL };
+    return str_in(nm, typed_walks) && an_name_maker_free(c, nm, NB_MM);
+  }
   const char *cls = ty_is_array(rt) || ty_is_ptr_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash" :
-                    rt == TY_RANGE ? "Range" : rt == TY_INT ? "Integer" : NULL;
+                    rt == TY_RANGE ? "Range" : rt == TY_INT ? "Integer" : rt == TY_STRING ? "String" : NULL;
   return cls && !cplan_builtin_overridden(c, cls, nm);
 }
 
@@ -23851,7 +23911,7 @@ static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, 
 /* Every name a call, a Symbol or a String spells, gathered on the first ask
    of a round. A send, a Method or the like whose name is not a literal may
    reach any method, and then every name counts as spelled. */
-typedef struct { ANameHash h; int built, any; } OaSpelled;
+typedef struct OaSpelled { ANameHash h; int built, any; } OaSpelled;
 static int oa_name_spelled(Compiler *c, OaSpelled *nm, const char *name) {
   const NodeTable *nt = c->nt;
   if (!nm->built) {
@@ -24334,6 +24394,7 @@ static void oa_classify_calls(Compiler *c, OaCtx *ctx, OaCalls *calls) {
   int aref_is_slot = 0, has_init_slot = 0;
   oa_build_call_names(c, sl, n, &calls->byname, &names, &cmethods, &aref_is_slot, &has_init_slot);
   oa_discarded_walks(c, ctx, &calls->named);
+  ctx->named = &calls->named;
   calls->written = oa_written_locals(c, &calls->nwritten);
 
   OaCallIds candidates = {0};
@@ -25141,6 +25202,52 @@ static int narrow_object_arrays_framed(Compiler *c) {
    a method of the program's, called on self or on an object of one class,
    whose every yield's value is itself thrown away (`def each_session;
    list.each { |s| yield s }; end`), followed a few calls deep. */
+static int oa_def_yields_dropped(Compiler *c, const int *par, OaSpelled *named, int mi, int depth);
+/* Can no call of the program read a Thread's value? Every `value` call is
+   made on an object of one of the program's classes (named, or self in its
+   instance method), and no name of the program calls it by name (`:value`
+   for send, method or &:value, or a send of a name not written out). */
+static int oa_no_thread_value_read_scan(Compiler *c);
+static int oa_no_thread_value_read(Compiler *c) {
+  /* (asked for each Thread block's tail: one scan a round) */
+  static const NodeTable *memo_nt;
+  static int memo_round = -1, memo_count = -1, memo_ans;
+  if (memo_nt != c->nt || memo_round != g_infer_round || memo_count != c->nt->count) {
+    memo_nt = c->nt; memo_round = g_infer_round; memo_count = c->nt->count;
+    memo_ans = oa_no_thread_value_read_scan(c);
+  }
+  return memo_ans;
+}
+static int oa_no_thread_value_read_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int ns = 0;
+  const int *syms = nt_nodes_of_kind(nt, NK_SymbolNode, &ns);
+  for (int i = 0; i < ns; i++) { const char *v = nt_str(nt, syms[i], "value"); if (v && sp_streq(v, "value")) return 0; }
+  int nc = 0;
+  const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &nc);
+  for (int i = 0; i < nc; i++) {
+    int id = calls[i];
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__")) {
+      int argc = 0;
+      const int *av = nt_call_args(nt, id, &argc);
+      if (argc < 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 0;
+      continue;
+    }
+    if (!sp_streq(nm, "value")) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      int sc = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
+      if (sc < 0 || sc >= c->nscopes || c->scopes[sc].is_cmethod || c->scopes[sc].class_id < 0 ||
+          class_is_builtin_or_standin(c, c->scopes[sc].class_id)) return 0;
+      continue;
+    }
+    TyKind rt = infer_type(c, recv);
+    if (!ty_is_object(rt) || class_is_builtin_or_standin(c, ty_object_class(rt))) return 0;
+  }
+  return 1;
+}
 static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, int v, int depth) {
   const NodeTable *nt = c->nt;
   /* the nodes the walk is asking about: one met again is a value that
@@ -25166,6 +25273,20 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
   int call = vp_up_block_call(nt, par, &up);
   const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
   if (!cn) return 0;
+  /* Mutex#synchronize answers its block's value */
+  if (sp_streq(cn, "synchronize") && nt_ref(nt, call, "receiver") >= 0 &&
+      infer_type(c, nt_ref(nt, call, "receiver")) == TY_MUTEX && !cplan_builtin_overridden(c, "Mutex", cn))
+    return oa_call_value_dropped(c, par, named, call, depth + 1);
+  /* a Thread's block answers what Thread#value reads, and only that */
+  if (sp_streq(cn, "new") && infer_type(c, call) == TY_THREAD) return oa_no_thread_value_read(c);
+  /* a builtin iterator moved onto its copy (`__enum_each_with_index__0(recv) { }`,
+     desugar_builtin_enum_calls): the copy's yields are the walk's */
+  int ecopy = (int)nt_int(nt, call, "enum_copy", -1);
+  if (ecopy >= 0 && nt_kind(nt, ecopy) == NK_DefNode) {
+    int ms = -1;
+    for (int i = 0; i < c->nscopes && ms < 0; i++) if (c->scopes[i].def_node == ecopy) ms = i;
+    return ms >= 0 && oa_def_yields_dropped(c, par, named, ms, depth);
+  }
   int recv = nt_ref(nt, call, "receiver"), cls = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     int s = call < c->node_cap && c->nscope ? c->nscope[call] : -1;
@@ -25177,13 +25298,25 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
     TyKind rt = infer_type(c, recv);
     if (ty_is_object(rt)) cls = ty_object_class(rt);
   }
-  if (cls < 0) return 0;
+  if (cls < 0) {
+    /* (a method of the program's the call plan names alone: a top-level
+       iterator, or a builtin walk lowered onto one, `__strw_chain_walk`) */
+    int t[CPT_MAX];
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+    return cplan_targets(c, call, t, CPT_MAX) == 1 && t[0] >= 0 && t[0] < c->nscopes &&
+           !oa_entered_unseen(&c->scopes[t[0]]) && oa_def_yields_dropped(c, par, named, t[0], depth);
+  }
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, call, cls, cn, 0, &ml);
   if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0 || dispatch_impl_count(c, call, cls, cn) != 1) return 0;
+  return oa_def_yields_dropped(c, par, named, mi, depth);
+}
+/* Does every yield of method scope mi throw its value away (one at least)? */
+static int oa_def_yields_dropped(Compiler *c, const int *par, OaSpelled *named, int mi, int depth) {
+  const NodeTable *nt = c->nt;
   int def = c->scopes[mi].def_node, ny = 0, seen = 0;
   /* a block the method hands on (&blk, super) may be read by another method's yield */
-  if (c->scopes[mi].blk_param || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
+  if (def < 0 || c->scopes[mi].blk_param || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
       nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode)) return 0;
   const int *ys = nt_nodes_of_kind(nt, NK_YieldNode, &ny);
   for (int i = 0; i < ny; i++) {

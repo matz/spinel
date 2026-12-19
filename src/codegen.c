@@ -24399,7 +24399,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   {
     static const char *const lacks[] = { "last", "join", "sample", "shuffle", "shuffle!", "flatten", "at", "pack",
                                          "rotate", "values_at", "length", "empty?", "include?", "member?",
-                                         "count", "first", NULL };
+                                         "count", "first", "[]", NULL };
     /* one entry per name: an Object#last leaves IO#length raising */
     int any = 0;
     for (int i = 0; lacks[i]; i++)

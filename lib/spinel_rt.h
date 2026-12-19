@@ -4844,6 +4844,24 @@ static SP_O0_INLINE SP_UNUSED int sp_poly_names_have(const char *const *names, c
 static SP_O0_INLINE SP_UNUSED int sp_poly_root_defines(const char *m) {
   return sp_poly_names_have(sp_poly_root_lacks_names, m);
 }
+/* `[]` on a boxed value: nil, a number but an Integer, a boolean, a Range
+   and a builtin with no #size but a Thread, a Proc or a Method have none,
+   and CRuby raises NoMethodError, where the reads answered nil. */
+static SP_O0_INLINE sp_RbVal sp_poly_index_chk(sp_RbVal v) {
+  sp_poly_coll_chk(v, "[]");
+  if (v.tag != SP_TAG_OBJ || sp_poly_root_defines("[]")) return v;
+  switch (v.cls_id) {
+    case SP_BUILTIN_THREAD: case SP_BUILTIN_PROC: case SP_BUILTIN_CURRY: case SP_BUILTIN_METHOD:
+      return v;
+    case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
+    case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:
+      sp_raise_poly_nomethod("[]", v);
+      return v;
+    default:
+      if (sp_poly_sizeless_builtin(v)) sp_raise_poly_nomethod("[]", v);
+      return v;
+  }
+}
 /* 1 when a reopened Enumerator or Enumerable defines m (or a method_missing
    that may answer it), an Array name an Enumerator lacks
    (sp_poly_enum_lacks_names): the check below leaves it to the old route. */

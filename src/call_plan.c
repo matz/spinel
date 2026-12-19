@@ -9947,6 +9947,9 @@ static int ct_cmethod_made_at(Compiler *c, int id, int ci, const char *nm, int t
    its window, nor proven absent there. Such a call takes no guess; it is
    refused (CRF_RECORD_NEW). */
 static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
+  /* Thread.start and Thread.fork build a thread even when Thread.new
+     is overridden. Only their spelling changed in desugar_thread_start. */
+  if (nt_int(c->nt, id, "thread_ctor", 0)) return -1;
   /* (`S[x]`, which desugar_struct_index_ctor gives new's name, is the
      class's own `[]`: a program's `new` is not what it calls) */
   const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";

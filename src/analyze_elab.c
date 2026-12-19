@@ -8760,7 +8760,7 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
          owner == cls && lr_record_capture(c, cls, v);
 }
 
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p);
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard);
 
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
@@ -8802,13 +8802,18 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   if (cvis && !sg && cls >= 0 && ac == 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
     if (lr_record_alias_at(x->c, cls, av[0], p)) {
-      int word = lr_word_overridden(x->c, cls, nm, p);
-      int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p) : ELAB_NO;
+      int guard = -1;
+      int word = lr_word_overridden(x->c, cls, nm, p, &guard);
+      int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p, NULL) : ELAB_NO;
       if (word == ELAB_YES || send == ELAB_YES) {
         nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
         return;
       }
-      if (word == ELAB_UNKNOWN || send == ELAB_UNKNOWN) may = 1;
+      if (word == ELAB_UNKNOWN && send == ELAB_NO && guard >= 0) {
+        nt_node_set_int((NodeTable *)nt, node, "vis_word_extend", guard + 1);
+        may = LR_MAY_IN;
+      } else if (word == ELAB_UNKNOWN || send == ELAB_UNKNOWN) may = 1;
+      else if (may) nt_node_set_int((NodeTable *)nt, node, "vis_word_builtin", 1);
     }
   }
   if (lr_form_never_runs(x, node, fc, fs)) {
@@ -9196,7 +9201,7 @@ static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   x->r->nb[b].vs = vs;   /* (the visibility the rest of the body, lr_body_defs, goes on in) */
 }
 /* A send inside a value can change an alias between two calls.
-   Only record the statement form the constructor guard can follow.
+   The constructor guard follows a conditional word at its value site.
    Ordinary methods have their own rules for visibility in a body. */
 static int lr_nested_alias_word(LrNested *n, int id, const char *name) {
   Compiler *c = n->x->c;
@@ -9204,8 +9209,7 @@ static int lr_nested_alias_word(LrNested *n, int id, const char *name) {
   if (!name || !is_send_family(name) || n->fc < 0 || n->fs != LR_FS_NONE || nt_ref(nt, id, "block") >= 0) return 0;
   int rv = nt_ref(nt, id, "receiver"), arg;
   if ((rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || !class_method_vis_of_name(vis_word_literal(nt, id, &arg))) return 0;
-  return nt_kind(nt, comp_parent_map(c)[id]) == NK_StatementsNode &&
-         lr_record_alias_at(c, n->fc, arg, elab_point_of(c, id));
+  return lr_record_alias_at(c, n->fc, arg, elab_point_of(c, id));
 }
 
 static int lr_nested_part(void *ud, int ch, ElabPos *q) {
@@ -9242,7 +9246,7 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
   }
   if (k == NK_CallNode) {
     const char *name = nt_str(nt, ch, "name");
-    if (lr_nested_form(name) || (!may && !q->partial && lr_nested_alias_word(n, ch, name))) {
+    if (lr_nested_form(name) || (!q->partial && lr_nested_alias_word(n, ch, name))) {
       lr_call(n->x, ch, n->fc, n->fs, n->vs, n->fnode, may, 1);
       return 0;
     }
@@ -10993,6 +10997,8 @@ static const LrDef *lr_kept_alias_source(Compiler *c, int cls, const LrDef *d) {
   return source;
 }
 
+enum { LR_RECORD_NONE = -1, LR_RECORD_CONDITIONAL = -2 };
+enum { LR_RECORD_CAPTURE = 1, LR_RECORD_GUARDED };
 static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved);
 /* Settle the singleton entries after lr_words_refine has determined which
    names a multi-name visibility change actually reached. */
@@ -11003,10 +11009,10 @@ static void lr_settle_singleton_entries(Compiler *c) {
      history i, which no ask here appends to, stay where they are) */
   for (int i = 0; i < r->nhist; i++) {
     if (r->hist[i].a < LR_MAIN || !r->hist[i].b) continue;
-    int saved = -1;
+    int saved = LR_RECORD_NONE;
     for (int j = 0; j < r->hist[i].n; j++) {
       LrDef *v = &r->hist[i].v[j];
-      if (saved >= 0 || v->kind == LR_ALIAS) {
+      if (saved != LR_RECORD_NONE || v->kind == LR_ALIAS) {
         int was = v->vis;
         saved = lr_record_alias_visibility(c, r->hist[i].a, v, saved);
         if (v->kind == LR_ALIAS && v->target && !v->body && !v->record_ctor) {
@@ -14473,31 +14479,47 @@ static int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, in
   lr_memo_free(&seen);
   return rc;
 }
+
 /* A forwarding definition resumes lookup at the next chain entry,
    which can be an extended module on the very same singleton. */
-typedef struct { Compiler *c; const char *name; LoadPoint point; int unsure; } LrWordWalk;
+typedef struct { Compiler *c; const char *name; LoadPoint point; int unsure, guard; } LrWordWalk;
 enum { LR_WORD_BUILTIN = LR_W_END + 1 };
 static int lr_word_skip(void *ud, int cls, const LrMixin *m) {
   LrWordWalk *w = ud;
   (void)cls;
   int before = lr_mixed_before(w->c, m, w->point, 0, m->cond || m->unplaced || elab_mixin_may(w->c, m));
-  if (before == ELAB_UNKNOWN) w->unsure = 1;
+  if (before == ELAB_UNKNOWN) {
+    /* A single conditional extend with a known override can be tested
+       using the same ancestry as is_a?. Opaque chains stay uncertain. */
+    int mod = m->kind == LR_EXTEND && !m->body && !m->unplaced ? elab_mixin_module(w->c, m) : -1;
+    const LrDef *v = NULL;
+    int unsure = 0;
+    if (mod >= 0 && w->guard < 0 &&
+        lr_search_own(w->c, mod, 0, w->name, w->point, 0, 0, &v, &unsure, 0) == ELAB_YES &&
+        !unsure && v && v->kind == LR_DEF && v->scope > 0 && !send_def_just_supers(w->c, v->scope))
+      w->guard = mod;
+    else w->unsure = 1;
+  }
   return before != ELAB_YES;
 }
 /* A bare super can still reject the argument list or run defaults.
-   Only an unrestricted forwarder is transparent to a visibility word. */
-static int lr_word_forwards(Compiler *c, int scope) {
+   Check the number of literal arguments that this word forwards. */
+static int lr_word_forwards(Compiler *c, int scope, const char *name) {
   if (!send_def_just_supers(c, scope)) return 0;
   const NodeTable *nt = c->nt;
   int p = nt_ref(nt, c->scopes[scope].def_node, "parameters");
   if (p < 0) return 0;
   int nr, no, nk, np;
-  nt_arr(nt, p, "requireds", &nr);
+  const int *args = nt_arr(nt, p, "requireds", &nr);
   nt_arr(nt, p, "optionals", &no);
   nt_arr(nt, p, "keywords", &nk);
   nt_arr(nt, p, "posts", &np);
-  return !(nr || no || nk || np) && (nt_ref(nt, p, "rest") >= 0 ||
-         nt_kind(nt, nt_ref(nt, p, "keyword_rest")) == NK_ForwardingParameterNode);
+  if (no || nk || np) return 0;
+  for (int i = 0; i < nr; i++)
+    if (nt_kind(nt, args[i]) != NK_RequiredParameterNode) return 0;
+  int argc = is_send_family(name) ? 2 : 1;
+  return nr == argc || (nr < argc && (nt_ref(nt, p, "rest") >= 0 ||
+         nt_kind(nt, nt_ref(nt, p, "keyword_rest")) == NK_ForwardingParameterNode));
 }
 static int lr_word_own(void *ud, int cls, int sg) {
   LrWordWalk *w = ud;
@@ -14512,7 +14534,7 @@ static int lr_word_own(void *ud, int cls, int sg) {
   if (o == ELAB_NO) return 0;
   /* A replacement at the builtin's own slot cannot forward to the
      displaced builtin. Its super starts after that table. */
-  if (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope) &&
+  if (v && v->kind == LR_DEF && v->scope > 0 && lr_word_forwards(w->c, v->scope, w->name) &&
       comp_replaced_class_core(w->c, &w->c->scopes[v->scope], w->name) < 0) return 0;
   return LR_W_STOP;
 }
@@ -14521,13 +14543,16 @@ static int lr_word_mixin(void *ud, int cls, int ref) {
   (void)cls;
   return lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(w->c, ref), w->name) ? 0 : LR_W_END;
 }
-static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p) {
-  LrWordWalk x = { c, name, p, 0 };
+static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard) {
+  LrWordWalk x = { c, name, p, 0, -1 };
   LrWalker w = { .own = lr_word_own, .mixin = lr_word_mixin, .name = name,
                  .skip = lr_word_skip, .unsure = lr_word_mixin, .tail_end = class_method_vis_of_name(name) ? LR_TAIL_OBJECT : lr_sg_tail_end(name) };
   int rc = lr_walk(c, &w, &x, cls, 1, 0);
   if (x.unsure || rc == LR_W_END || rc < 0) return ELAB_UNKNOWN;
-  return rc == LR_W_STOP ? ELAB_YES : ELAB_NO;
+  if (rc == LR_W_STOP) return ELAB_YES;
+  if (x.guard < 0) return ELAB_NO;
+  if (guard) *guard = x.guard;
+  return ELAB_UNKNOWN;
 }
 /* the versions of `name` along a chain: the visitor that collects them */
 typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; } LrVers_;
@@ -15104,6 +15129,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
   return !ahead ? vis : lr_vis_cellable(c, h, t) ? -1 : v->vis;
 }
 int elab_version_vis(Compiler *c, const ElabVersion *ev) {
+  if (ev->v->record_ctor == LR_RECORD_GUARDED) return -1;
   LoadRecord *r = c->lrec;
   LrHist *h = r && r->recorded && ev->hist >= 0 && ev->hist < r->nhist ? &r->hist[ev->hist] : NULL;
   if (!h || ev->v < h->v || ev->v >= h->v + h->n) return ev->v->vis;
@@ -15615,17 +15641,23 @@ int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p) {
    either method ends that run of captures. */
 static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved) {
   if (v->cut || v->absent) return saved;
-  if (v->unplaced || v->body || v->may) return -1;
-  if (v->kind == LR_VIS) return v->vis;
-  if (!lr_record_capture(c, cls, v)) return -1;
-  if (saved < 0) {
+  if (v->unplaced || v->body) return LR_RECORD_NONE;
+  if (v->kind == LR_VIS) return v->may ? LR_RECORD_CONDITIONAL : v->vis;
+  if (!lr_record_capture(c, cls, v)) return LR_RECORD_NONE;
+  /* A repeat preserves the alias's current visibility, even when only
+     the execution of a conditional word can tell which it is. */
+  if (saved == LR_RECORD_CONDITIONAL) {
+    v->record_ctor = LR_RECORD_GUARDED;
+    return saved;
+  }
+  if (saved == LR_RECORD_NONE) {
     LoadPoint p = elab_point_of(c, v->node);
     const LrDef *word = NULL;
     int o = lr_own(c, lr_hist(c->lrec, cls, 1, v->target, 0), NULL, p, 0, 1, &word);
     if (o != ELAB_NO && !(o == ELAB_YES && word->kind == LR_VIS)) return -1;
     saved = o == ELAB_NO ? SP_VIS_PUBLIC : word->vis;
   }
-  v->record_ctor = 1;
+  v->record_ctor = LR_RECORD_CAPTURE;
   v->vis = (unsigned char)saved;
   return v->vis;
 }
@@ -15652,7 +15684,8 @@ int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecord
       continue;
     }
     if (out->capture && v->kind == LR_VIS) {
-      if (v->may || v->body || v->cut || v->gate || elab_point_partial(c, v->node)) return 0;
+      if (v->body || v->cut || v->gate || elab_point_partial(c, v->node)) return 0;
+      if (v->may && v->may != LR_MAY_IN && !nt_int(c->nt, v->node, "vis_word_builtin", 0)) return 0;
       out->last_word = v;
     } else {
       if (!v->record_ctor || nt_str(c->nt, v->node, "alias_absent")) return 0;
@@ -25909,7 +25942,8 @@ int elab_body_visibility_at(Compiler *c, int node) {
    ancestors before p */
 static int lr_vis_last(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **d) {
   *d = NULL;
-  return lr_search(c, cls, sg, name, -1, p, p.region < 0, 1, d, 0) == ELAB_YES && *d ? (*d)->vis : -1;
+  if (lr_search(c, cls, sg, name, -1, p, p.region < 0, 1, d, 0) != ELAB_YES || !*d) return -1;
+  return (*d)->record_ctor == LR_RECORD_GUARDED ? -1 : (*d)->vis;
 }
 static int lr_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p) {
   const LrDef *d;

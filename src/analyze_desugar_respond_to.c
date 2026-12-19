@@ -390,6 +390,13 @@ static int rtm_class_own(Compiler *c, int id) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+  /* Class-side method tables stop before the instance-method tail.
+     A definition there can still answer for the class object. */
+  if (mi < 0 && !ml.unsure) {
+    const LrDef *v = NULL;
+    int o = elab_method_at(c, k, RESPOND_TO_MISSING_NAME, 1, elab_point_of(c, id), &v);
+    if (o == ELAB_YES && v && v->kind == LR_DEF && v->scope > 0) mi = v->scope;
+  }
   /* (a def applied whenever its body runs: one under a run-time condition is left to the method table) */
   int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
   return d >= 0 && !nt_int(c->nt, d, "cond_lone", 0) && !nt_int(c->nt, d, "cond_dispatch", 0) && elab_def_applied(c, d);
@@ -461,14 +468,17 @@ int desugar_respond_to_missing(Compiler *c) {
     int itemp = a1 >= 0 ? rtm_hold(c, nt, id, a1, ti, &iw) : 0;
     if (rtemp < 0 || ntemp < 0 || itemp < 0) continue;
     /* the method-table answer: the call as written, on the temps */
-    int keep = nt_clone_subtree(nt, id);
-    nt_node_set_int(nt, keep, "rtm_or", 1);
-    if (recv >= 0) nt_node_set_ref(nt, keep, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
-    { int ka = nt_new_node(nt, "ArgumentsNode"), kv[2];
-      kv[0] = computed ? rtm_read(c, nt, id, a0, tn, ntemp) : nt_clone_subtree(nt, a0);
-      if (a1 >= 0) kv[1] = rtm_read(c, nt, id, a1, ti, itemp);
-      nt_node_set_arr(nt, ka, "arguments", kv, a1 >= 0 ? 2 : 1);
-      nt_node_set_ref(nt, keep, "arguments", ka); }
+    int keep = c->has_cm_builtin_alias ? an_record_alias_pred(c, id, 1) : -1;
+    if (keep < 0) {
+      keep = nt_clone_subtree(nt, id);
+      nt_node_set_int(nt, keep, "rtm_or", 1);
+      if (recv >= 0) nt_node_set_ref(nt, keep, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
+      { int ka = nt_new_node(nt, "ArgumentsNode"), kv[2];
+        kv[0] = computed ? rtm_read(c, nt, id, a0, tn, ntemp) : nt_clone_subtree(nt, a0);
+        if (a1 >= 0) kv[1] = rtm_read(c, nt, id, a1, ti, itemp);
+        nt_node_set_arr(nt, ka, "arguments", kv, a1 >= 0 ? 2 : 1);
+        nt_node_set_ref(nt, keep, "arguments", ka); }
+    }
     /* respond_to_missing?(:m, include_all as true or false) */
     int rr = recv >= 0 ? rtm_read(c, nt, id, recv, tr, rtemp) : nt_new_node(nt, "SelfNode");
     int sn;

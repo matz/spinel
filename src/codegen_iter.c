@@ -1590,6 +1590,10 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
         ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_COMPOUND_W)) ||
         ((wt & NTK_LOCAL) && (wt & NTK_LOGICAL_W)))
       return 1; }
+  /* a global's plain write: the statement form's value is the slot's, an
+     oint where the global can hold nil (`{ $g = 5 }` read as an Integer),
+     while the expression answers the value written */
+  if (nt_kind(nt, id) == NK_GlobalVariableWriteNode) return 1;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;

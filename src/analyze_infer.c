@@ -5455,10 +5455,14 @@ static int ibx_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
   return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
 }
 
-/* Is expression e never nil, by its form alone: an Integer literal, an
-   Integer operator's answer, a conditional or parentheses of such, a local
-   that holds only such? A bit operation on one cannot meet an index
-   query's nil (an_int_nil_sensitive_use). Shallow on purpose. */
+/* Is expression e never nil: an Integer literal, an Integer operator's
+   answer, a conditional or parentheses of such, a local that holds only
+   such, a call of the program's methods every value of which is such
+   (cplan_targets), a builtin's Integer answer its row never makes nil and
+   that is none of its arguments? Not an assignment call (it answers its
+   value) nor a safe-navigation one. A bit operation on one cannot meet an
+   index query's nil (an_int_nil_sensitive_use). Shallow on purpose: a
+   value it cannot see is not. */
 static VoAction ibx_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -5481,11 +5485,33 @@ static VoAction ibx_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
                    ? VO_STOP_1 : VO_STOP_0;
       }
     }
+    /* (a safe-navigation call answers nil for a nil receiver, `n&.+(1)`;
+       an assignment call answers its value, not what the setter returns,
+       `(c[0] = a.index(v)) | 1`) */
+    if (nt_safe_nav(nt, e) || nt_attr_write(nt, e)) return VO_STOP_0;
     /* (a receiver not typed yet that is itself never nil, `Mod::FLAG | x`,
        answers an Integer's op as well) */
-    return (r >= 0 && ibx_int_op(c, nt_str(nt, e, "name")) &&
-            (comp_ntype(c, r) == TY_INT || vo_walk_node(w, r, depth + 1)))
-             ? VO_STOP_1 : VO_STOP_0;
+    if (r >= 0 && ibx_int_op(c, nt_str(nt, e, "name")) &&
+        (comp_ntype(c, r) == TY_INT || vo_walk_node(w, r, depth + 1)))
+      return VO_STOP_1;
+    /* a method of the program's: every value it answers is such
+       (VO_FOLLOW_CALLS; a path that answers nil, or a call it cannot see,
+       is not) */
+    int tg[CPT_MAX];
+    int ntg = cplan_targets(c, e, tg, CPT_MAX);
+    if (ntg > 0) return VO_CONT;
+    /* a builtin's Integer answer its row never makes nil and that is none
+       of the values it was handed (`ARGV.length`; not `h.store(k, v)`) */
+    if (ntg == 0 && r >= 0 && comp_ntype(c, e) == TY_INT) {
+      TyKind rt = comp_ntype(c, r);
+      int argc; const int *av = nt_call_args(nt, e, &argc);
+      AnBopArgs a = { c, av };
+      if (rt != TY_POLY && rt != TY_UNKNOWN && rt != TY_NIL &&
+          bop_share(bop_family_of(rt), nt_str(nt, e, "name")) == BSH_PURE &&
+          bop_nil_kind(rt, nt_str(nt, e, "name"), argc, nt_ref(nt, e, "block") >= 0, an_bop_arg_type, &a) == BOPN_NONE)
+        return VO_STOP_1;
+    }
+    return VO_STOP_0;
   }
   case NK_LocalVariableReadNode:
     return ibx_local_never_nil(w, c, e, nt_str(nt, e, "name"), depth) ? VO_STOP_1 : VO_STOP_0;
@@ -5533,7 +5559,7 @@ static int ibx_never_nil(Compiler *c, int e) {
   if (e < 0 || e >= c->nt->count) return 0;
   if (nt_kind(c->nt, e) == NK_IntegerNode) return 1;
   VoConfig cfg = {
-    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_CALLS,
     .max_depth = 8,
     .is_pred = 1,
     .absorb = 0,
@@ -5561,7 +5587,7 @@ static VoAction ibx_opw_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
 static int ibx_opw_never_nil(Compiler *c, int w) {
   if (w < 0 || w >= c->nt->count) return 0;
   VoConfig cfg = {
-    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_CALLS,
     .max_depth = 8,
     .is_pred = 1,
     .absorb = 0,
@@ -5626,7 +5652,8 @@ static int an_int_nil_sensitive_static(Compiler *c) {
    for nil), `x.method(:m)` (nil's Method), `x.clone(freeze: ...)`, a typed
    Array's `sum(seed) { }`, a Symbol naming `& | ^`, a method of the
    program's on Integer under a name nil answers -- by the types inference
-   has so far? Then a typed Array's index query answers boxed
+   has so far? (A bit operation whose receiver ibx_never_nil proves never
+   nil does not count.) Then a typed Array's index query answers boxed
    (BOPX_BOXED_USE), as it did before it answered an Integer that may be
    nil: a nil answer can reach such a call through any parameter, ivar,
    local or element, and the box dispatches it as nil, where an Integer

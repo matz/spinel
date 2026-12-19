@@ -15,3 +15,11 @@ true
 :run
 true
 true
+:[]=
+true
+:field=
+true
+false
+:puts
+false
+true

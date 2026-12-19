@@ -60,3 +60,19 @@ class Array
   public :length
 end
 p Array.public_method_defined?(:length, false)
+
+Operators = Struct.new(:[]=, :field) do
+  public :[]=, :field=
+end
+p Operators.public_method_defined?(p(:[]=), false)
+p Operators.public_method_defined?(p(:field=), false)
+
+Removed = Struct.new(:puts) do
+  remove_method :puts
+end
+class AfterRemoval < Removed
+  private :puts
+end
+p AfterRemoval.private_method_defined?(:puts, false)
+p AfterRemoval.private_method_defined?(p(:puts), false)
+p AfterRemoval.private_method_defined?(:puts, true)

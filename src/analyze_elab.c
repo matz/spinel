@@ -28900,7 +28900,9 @@ static int lr_bv_own(void *ud, int cls, int sg) {
   const LrHist *h = lr_hist(c->lrec, cls, sg, b->name, 0);
   int o = lr_own(c, h, cls >= 0 ? lr_table_twin(c, h) : NULL, b->p, b->p.region < 0,
                  b->origin >= 0 ? LR_ENTRY_VIS : 1, &d);
-  if (o == ELAB_NO && b->origin >= 0 && !sg && cls >= 0 && cls != b->origin) {
+  /* Only supply the builder's initial entry when the history is silent.
+     A removal leaves lookup to the next owner. */
+  if (o == ELAB_NO && !d && b->origin >= 0 && !sg && cls >= 0 && cls != b->origin) {
     int call = class_def_record(c->nt, c->classes[cls].def_node);
     if (call >= 0 && struct_member_accessor(c, call, b->name)) return lr_bv_answer(b, 1);
   }

@@ -4475,12 +4475,17 @@ int struct_member_names(Compiler *c, int val, const char **out, int cap) {
 int struct_member_accessor(Compiler *c, int val, const char *name) {
   int an; const int *argv = nt_call_args(c->nt, val, &an);
   int data = class_def_record_is_data(c->nt, val);
-  size_t len = strlen(name) - (!data && is_writer_name(name));
+  size_t len = strlen(name);
+  int writer = !data && is_writer_name(name);
   for (int a = 0; a < an; a++) {
     const char *names[128];
     int count = struct_arg_members(c, argv[a], !a && !data, names);
-    for (int i = 0; i < count; i++)
-      if (names[i] && strlen(names[i]) == len && !memcmp(name, names[i], len)) return 1;
+    for (int i = 0; i < count; i++) {
+      if (!names[i]) continue;
+      /* A reader can itself end in '=', as with Struct.new(:[]=). */
+      if (sp_streq(names[i], name)) return 1;
+      if (writer && strlen(names[i]) == len - 1 && !memcmp(name, names[i], len - 1)) return 1;
+    }
   }
   return 0;
 }

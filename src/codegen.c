@@ -17565,6 +17565,11 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
   }
   int t = ++g_tmp;
   Buf d; memset(&d, 0, sizeof d);
+  /* (a default runs on the object converted: a `super` in it is that object's, not the caller's self, which a
+     bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
+  int bind = !repr_self_boxed(c, tmi) && m->class_id >= 0 && !comp_class_is_module(c, &c->classes[m->class_id]) &&
+             !comp_ty_value_obj(c, ty_object(m->class_id));
+  CgSelfBind sv_self = bind ? cg_self_bind(self_arg, "->", m->class_id) : (CgSelfBind){ 0 };
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *pv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
     Repr pr = pv ? repr_of_slot(c, pv) : (Repr){ .as_ty = TY_POLY };
@@ -17593,6 +17598,7 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
       buf_puts(&d, " ");
     }
   }
+  if (bind) cg_self_unbind(sv_self);
   const char *fn = mc_method(c, m);
   buf_printf(out, "({ %s%s(%s", d.p ? d.p : "", fn, self_arg);
   for (int i = 0; i < m->nparams; i++) buf_printf(out, ", _bd%d_%d", t, i);

@@ -69,3 +69,17 @@ begin
 rescue NameError => error
   p error.message == "wrong constant name SOL_SOCKET\0bad"
 end
+
+class MalformedSocketName
+  def to_str
+    p :convert
+    "A\xFF"
+  end
+end
+
+begin
+  Socket.const_defined?(MalformedSocketName.new, inherit)
+  raise "accepted malformed UTF-8"
+rescue EncodingError => error
+  p error.message
+end

@@ -347,16 +347,18 @@ static int sp_ident_continue(unsigned char c) {
          (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
 }
 
-/* One constant identifier, possibly a slice of a qualified name. The first
-   character must be uppercase or titlecase. Titlecase characters have a
-   lowercase mapping but need not have the Unicode Uppercase property. */
-sp_bool sp_const_name_p(const char *s, size_t len) {
+/* A constant identifier must be a valid symbol before its spelling
+   is checked. A binary string admits any byte, with ASCII initials. */
+sp_bool sp_const_name_p(const char *s) {
+  if (!sp_str_valid_encoding(s))
+    sp_raise_cls("EncodingError", sp_str_concat(SPL("invalid symbol in encoding UTF-8 :"), sp_str_inspect(s)));
+  size_t len = sp_str_byte_len(s);
   if (!len) return FALSE;
   size_t i = 1;
   if ((unsigned char)s[0] < 0x80) {
     if (s[0] < 'A' || s[0] > 'Z') return FALSE;
   } else {
-    if (!sp_utf8_valid_len((const unsigned char *)s, len)) return FALSE;
+    if (sp_str_is_binary(s)) return FALSE;
     uint32_t cp;
     i = sp_utf8_decode(s, &cp);
     if (!sp_uc_upper_or_title(cp)) return FALSE;

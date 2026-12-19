@@ -3846,8 +3846,8 @@ sp_bool sp_sock_const_defined(const char *n) {
   return sp_sock_const_find(n) != NULL;
 }
 
-static void sp_sock_wrong_name(const char *s, size_t len) {
-  const char *msg = sp_exc_cat(2, SPL("wrong constant name "), sp_str_from_bytes(s, len));
+static void sp_sock_wrong_name(const char *s) {
+  const char *msg = sp_exc_cat(2, SPL("wrong constant name "), s);
   sp_raise_cls("NameError", sp_exc_msg_given(msg));
 }
 
@@ -3868,16 +3868,19 @@ static sp_bool sp_sock_const_path(const char *s, sp_bool symbol, sp_bool inherit
     if (symbol) sep = end;
     else while (sep < end && !(end - sep >= 2 && sep[0] == ':' && sep[1] == ':')) sep++;
     size_t len = (size_t)(sep - seg);
-    if (!len || end - sep == 2) sp_sock_wrong_name(s, size);
-    if (!sp_const_name_p(seg, len)) sp_sock_wrong_name(seg, len);
+    if (!len || end - sep == 2) sp_sock_wrong_name(s);
+    /* Check only the reached segment, in the original encoding. */
+    const char *part = len == size ? s : sp_str_byteslice(s, seg - s, len);
+    SP_GC_ROOT_STR(part);
+    if (!sp_const_name_p(part)) sp_sock_wrong_name(part);
     if ((scope == ROOT || inherit) && len == 6 && !memcmp(seg, "Socket", 6)) {
       scope = SOCKET_CLASS;
     } else if (scope == SOCKET_CLASS && len == 9 && !memcmp(seg, "Constants", 9)) {
       scope = CONSTANTS;
     } else {
       if (scope == ROOT) return FALSE;
-      if (sep == end) return sp_sock_const_defined(seg);
-      if (!sp_sock_const_defined(sp_str_from_bytes(seg, len))) return FALSE;
+      if (!sp_sock_const_defined(part)) return FALSE;
+      if (sep == end) return TRUE;
       /* The platform table holds integers, never namespaces. */
       const char *msg = sp_exc_cat(2, s, SPL(" does not refer to class/module"));
       sp_raise_cls("TypeError", sp_exc_msg_given(msg));

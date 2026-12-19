@@ -40,3 +40,12 @@ begin
 rescue NameError => error
   p error.message
 end
+
+# Validate only segments reached by lookup, preserving binary names.
+p Socket.const_defined?("Missing::A\xFF")
+p Socket.const_defined?("A\xFF".b)
+begin
+  p Socket.const_defined?("Socket::A\xFF")
+rescue EncodingError => error
+  p error.message
+end

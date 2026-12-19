@@ -24,3 +24,6 @@ false
 TypeError
 "Socket::SOL_SOCKET::X does not refer to class/module"
 "wrong constant name Socket::SOL_SOCKET"
+false
+false
+"invalid symbol in encoding UTF-8 :\"A\\xFF\""

@@ -12050,6 +12050,10 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0)) &&
       sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
+  /* an empty `[]` or `{}`, whose type reads untyped (node_is_empty_container) */
+  if (sp_streq(name, "Rational") && ty_is_untyped(a0) && !an_rational_conv_maybe(c) &&
+      nt_kind(nt, nt_paren_single(nt, argv[0])) != NK_KeywordHashNode &&
+      node_is_empty_container(c, argv[0])) return 1;
   return (ty_is_int_or_float(a0)) && nullable_int_value(c, argv[0]);
 }
 

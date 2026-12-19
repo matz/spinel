@@ -8157,6 +8157,16 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   return 0;
 }
 
+/* Does the program def an instance method `name` in class k or a class
+   above it? */
+static int program_def_on_chain(Compiler *c, int k, const char *name) {
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->is_cmethod || sc->class_id < 0 || !sc->name || !sp_streq(sc->name, name) || sc->def_node < 0) continue;
+    if (sc->class_id == k || is_descendant(c, k, sc->class_id)) return 1;
+  }
+  return 0;
+}
 /* an implicit-self call inside an instance method (or an instance_eval block): a member read,
    a dispatch on self's class (a reopen's own method, a descendant's override), or an Object
    reopening's method */
@@ -8178,6 +8188,17 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         comp_class_self_inst_mi(c, id, dispatch_cid, name) < 0)
       dispatch_cid = -1;
     if (dispatch_cid >= 0) {
+      /* an undef of the name on self's chain that stops the call where it
+         runs, with no subclass of its own of the name: the raise, as an
+         explicit self's call has it (emit_object_call); only for a method
+         the program defines on the chain (a builtin's, Enumerable#first,
+         keeps its own route, which runs it where the undef has not) */
+      if (!self->is_cmethod && g_cg.self.ie_class_id < 0 && g_cg.self.self && !cplan_pinned(c, id) &&
+          !comp_class_is_module(c, &c->classes[dispatch_cid])) {
+        int und = cplan_undef_at(c, id, dispatch_cid, name);
+        if ((und > 0 || (und < 0 && cplan_undef_stops(c, id, dispatch_cid, name))) && program_def_on_chain(c, dispatch_cid, name) &&
+            implicit_self_plan(c, id, dispatch_cid).dispatch < CP_SWITCH && emit_self_undef_raise(c, id, b)) return 1;
+      }
       if (emit_or_take_back(c, id, b, emit_implicit_self_member)) return 1;
       /* The contextual plan supplies both the target and dispatch form. */
       const CallPlan pl = implicit_self_plan(c, id, dispatch_cid);

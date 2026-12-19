@@ -3547,6 +3547,10 @@ int str_each_recv_shares(Compiler *c, int recv);
 int str_each_enum_keeps(Compiler *c, int id);   /* a String iterator's Enumerator holds the handle */
 int str_enum_h_made(Compiler *c);                   /* ...does the program make one anywhere */
 int emit_unresolved_call(Compiler *c, int id, Buf *b);
+/* The raise of a receiverless call on an object self that an undef stops:
+   CRuby's NameError for a bare name, NoMethodError otherwise, naming self
+   as it runs, after the arguments. */
+int emit_self_undef_raise(Compiler *c, int id, Buf *b);
 int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);

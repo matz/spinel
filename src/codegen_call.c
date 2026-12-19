@@ -21026,6 +21026,11 @@ static int emit_top_self_gap(Compiler *c, int id, Buf *b) {
   emit_raise_placeholder(c, id, b);
   return 1;
 }
+/* See codegen_internal.h. */
+int emit_self_undef_raise(Compiler *c, int id, Buf *b) {
+  emit_missing_raise(c, id, nt_vcall(c->nt, id) ? CM_NAMEERROR : CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+  return 1;
+}
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
 static int emit_missing_call(Compiler *c, int id, Buf *b) {

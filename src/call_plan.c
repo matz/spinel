@@ -20521,6 +20521,84 @@ static int cplan_define_singleton_method_early(Compiler *c, int dm) {
   return 0;
 }
 
+/* A define_singleton_method on a class or module a constant names (`K.define_singleton_method(:m) { }`), in a method
+   body: the walk registers its method on K's singleton from the start, not when the method runs, and the record holds
+   no version of it. That is right only for a block body and a method K does not answer otherwise: a Proc or a Method
+   for its body (`&pr`, `&K.method(:x)`) makes no method of its parameters, and another class method of the name on
+   K's chain or a subclass's (a def, another definer's block) is replaced from the start, so the calls before the
+   method runs, and the ones after another definer of the name ran, reach the wrong one. The words in buf, or NULL. */
+static const char *cplan_other_recv_dsm_gap(Compiler *c, int id, char *buf, size_t cap) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int rv = nt_ref(nt, id, "receiver");
+  if (!is_define_singleton_method_name(nm) || rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rv))) return NULL;
+  int ci = const_node_class_index(c, rv);
+  const Scope *hs = comp_scope_of(c, id);
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  const char *mn = ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+  /* (a define_singleton_method of the program's own that K answers is that method, and may run the block as a block:
+     a class method of K or of a class up its chain, an instance method of a reopened Module, Class, Object, Kernel
+     or BasicObject, or a class-side one the program makes some other way, which is taken to reach K; a class method
+     of an unrelated class answers no K) */
+  if (ci < 0 || !mn || !hs || !hs->reachable || prog_node_in_dropped_file(c, id)) return NULL;
+  static const char *const bases[] = { "Module", "Class", "Object", "Kernel", "BasicObject" };
+  int cside = 0;
+  for (int t = an_scopes_named_first(c, nm); t >= 0; t = an_scopes_named_next(c, nm, t)) {
+    const Scope *ts = &c->scopes[t];
+    if (ts->class_id < 0) continue;
+    if (ts->is_cmethod) {
+      cside = 1;
+      for (int k = ci, h = 0; k >= 0 && k < c->nclasses && h <= c->nclasses; k = c->classes[k].parent, h++)
+        if (k == ts->class_id) return NULL;
+      continue;
+    }
+    for (int b = 0; b < 5; b++)
+      if (ts->class_id == comp_builtin_class_named(c, bases[b])) return NULL;
+  }
+  if (!cside && an_user_method_reaches(c, nm, 1)) return NULL;
+  /* (not in a class method of that class itself, `def self.m = K.define_singleton_method(..)` in K: left as it was) */
+  if (hs->is_cmethod && hs->class_id == ci) return NULL;
+  /* (in a method body: a def around the call, inside the class or module body it stands in) */
+  const int *par = comp_parent_map(c);
+  int in_def = 0;
+  for (int q = par[id]; q >= 0 && !in_def; q = par[q]) {
+    NodeKind qk = nt_kind(nt, q);
+    if (nt_is_module_body_kind(qk)) break;
+    in_def = qk == NK_DefNode;
+  }
+  if (!in_def) return NULL;
+  int blk = nt_ref(nt, id, "block");
+  if (ac != 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) {
+    snprintf(buf, cap, "Module#define_singleton_method on a class or module in a method body with a Proc or a Method "
+             "for its body is not supported: the method is defined from the start, not when that method runs, and "
+             "takes none of the body's parameters (see docs/limitations.md)");
+    return buf;
+  }
+  /* (a public method K answers from the core classes is replaced from the start too: a Module's for a module
+     (Module#name), a Class's for a class (Class#new, which no module answers), or a builtin class's own) */
+  int hit = builtin_method_answers(comp_class_is_module(c, &c->classes[ci]) ? "Module" : "Class", mn, 1) ||
+            builtin_cmethod_known(c->classes[ci].name, mn);
+  long long fl = nt_int(nt, id, "node_file", 0), ln = nt_int(nt, id, "node_line", 0), co = nt_int(nt, id, "node_col", -1);
+  for (int t = an_scopes_named_first(c, mn); t >= 0 && !hit; t = an_scopes_named_next(c, mn, t)) {
+    const Scope *ts = &c->scopes[t];
+    int dn = ts->def_node;
+    if (!ts->is_cmethod || ts->class_id < 0 || dn < 0 || dn == id ||
+        (nt_int(nt, dn, "node_file", 0) == fl && nt_int(nt, dn, "node_line", 0) == ln &&
+         nt_int(nt, dn, "node_col", -1) == co)) continue;
+    /* (the walks bounded by the class count, not cut short: a chain of any length is checked whole) */
+    for (int k = ci, h = 0; k >= 0 && k < c->nclasses && h <= c->nclasses && !hit; k = c->classes[k].parent, h++)
+      hit = ts->class_id == k;
+    for (int k = ts->class_id, h = 0; k >= 0 && k < c->nclasses && h <= c->nclasses && !hit; k = c->classes[k].parent, h++)
+      hit = k == ci;
+  }
+  if (!hit) return NULL;
+  snprintf(buf, cap, "Module#define_singleton_method on a class or module in a method body is supported only for a "
+           "method the class does not answer otherwise, where the load record does not order it against the calls: "
+           "it is defined from the start, not when that method runs (see docs/limitations.md)");
+  return buf;
+}
+
 /* May a written call of `name` (an_written_call) reach an instance of class k (an_call_may_reach_instance)? A
    singleton method of an object of class k that a define_method's block makes is reached only by a call on that
    object. */
@@ -20715,6 +20793,7 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   int blk = kw ? -1 : nt_ref(nt, id, "block"), an = kw ? -1 : nt_ref(nt, id, "arguments"), ac = 0, cls = -1, sg = 0;
   const int *av = kw_undef ? nt_arr(nt, id, "names", &ac) : an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   const char *mn = kw_al ? vis_arg_name(nt, nt_ref(nt, id, "new_name")) : ac > 0 ? vis_arg_name(nt, av[0]) : NULL;
+  if (dsm && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return cplan_other_recv_dsm_gap(c, id, buf, cap);
   if ((!kw_undef && !dm && !dsm && !rm && !um && !al && !is_attr_name(nm)) || (!kw && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) ||
       (!kw && !mn) || !hs || prog_node_in_dropped_file(c, id) || (!kw && an_object_definer_missing(c, id, hs)))
     return NULL;

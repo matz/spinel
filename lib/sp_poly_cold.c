@@ -17671,6 +17671,12 @@ sp_StrStrHash *sp_StrIntHash_to_s_values(sp_StrIntHash *h) {
 sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *own) {
   sp_RbVal h = (a && a->len > 0) ? a->data[a->len - 1] : sp_box_nil();
   SP_GC_ROOT_RBVAL(h);
+  /* a named reference reads the one argument, which must be a Hash: any other
+     argument list is CRuby's ArgumentError, not a missing key */
+  if (!a || a->len != 1 || h.tag != SP_TAG_OBJ || !h.v.p || !sp_poly_is_hash_kind(h.cls_id)) {
+    free(own);
+    sp_raise_cls("ArgumentError", "one hash required");
+  }
   sp_sym name = sp_sym_intern(nm);
   sp_RbVal value;
   if (sp_fmt_hash_lookup(h, name, &value)) return value;

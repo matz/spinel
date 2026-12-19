@@ -40259,11 +40259,11 @@ static int rbp_reads(const NodeTable *nt, int node, const char *name, int level)
   return 0;
 }
 
-/* Is p, a required parameter of the block with parameter list ps and this body, one the body assigns, no
-   default of the list reads (the default runs before the split's write), and no nested block or lambda
-   captures? A parameter written with a leading underscore says it is unused: it keeps its slot. */
+/* Is p, a required or optional parameter of the block with parameter list ps and this body, one the body
+   assigns, no default of the list reads (the default runs before the split's write), and no nested block or
+   lambda captures? A parameter written with a leading underscore says it is unused: it keeps its slot. */
 static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
-  if (nt_kind(nt, p) != NK_RequiredParameterNode) return 0;
+  if (nt_kind(nt, p) != NK_RequiredParameterNode && nt_kind(nt, p) != NK_OptionalParameterNode) return 0;
   const char *pn = nt_str(nt, p, "name"), *wn = nt_wname(nt, p);
   if (!pn || !wn || wn[0] == '_' || !rbp_writes(nt, body, pn, 0)) return 0;
   int on = 0; const int *opts = nt_arr(nt, ps, "optionals", &on);
@@ -40281,6 +40281,10 @@ int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {
   if (!rbp_block(nt, id, &ps, &body)) return 0;
   const int *rq = nt_arr(nt, ps, "requireds", &rn);
   for (int i = 0; i < rn; i++) if (rbp_reassigned(nt, ps, body, rq[i])) return 1;
+  /* (an optional one too, `|a, n = 0| n = [nil] if c`: its slot took the write's type alone where the
+     iteration binds it from a boxed element) */
+  int on = 0; const int *op = nt_arr(nt, ps, "optionals", &on);
+  for (int i = 0; i < on; i++) if (rbp_reassigned(nt, ps, body, op[i])) return 1;
   return 0;
 }
 
@@ -40288,7 +40292,12 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ps, body, rn = 0;
   if (!rbp_block(nt, id, &ps, &body)) return 0;
-  const int *rq = nt_arr(nt, ps, "requireds", &rn);
+  const int *rq0 = nt_arr(nt, ps, "requireds", &rn);
+  int on = 0; const int *op = nt_arr(nt, ps, "optionals", &on);
+  int *rq = sp_xmalloc(sizeof(int) * (size_t)(rn + on + 1));
+  if (rn) memcpy(rq, rq0, sizeof(int) * (size_t)rn);
+  if (on) memcpy(rq + rn, op, sizeof(int) * (size_t)on);
+  rn += on;
   int *pre = NULL; int npre = 0;
   for (int i = 0; i < rn; i++) {
     if (!rbp_reassigned(nt, ps, body, rq[i])) continue;
@@ -40324,6 +40333,7 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
     free(out);
   }
   free(pre);
+  free(rq);
   return npre > 0;
 }
 

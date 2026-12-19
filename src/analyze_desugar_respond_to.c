@@ -344,8 +344,10 @@ static int rtm_body_versions_only(Compiler *c, int k) {
    for each. A version entry is no def of the
    program's, and is asked of none. So do
    a class object's call (a class's own `def self.respond_to_missing?` is
-   not asked), a top-level def and one on a singleton (`def
-   o.respond_to_missing?`, extend). */
+   not asked), a top-level def and an extend's. One on an object's
+   singleton (`def o.respond_to_missing?`, not an extend's copy) is asked:
+   it answers once a def on the object has run, as the object's other
+   methods do. */
 static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (rtm_class_side(c, id, recv)) return 0;
@@ -378,7 +380,7 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     if (m.at == ELAB_YES && m.d) continue;
     if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, id))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
-    if (held) continue;
+    if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
     if (m.n == ELAB_SPAN_ANY && (rtm_body_versions_only(c, sc->class_id) || elab_method_late(c, RESPOND_TO_MISSING_NAME))) continue;
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) {

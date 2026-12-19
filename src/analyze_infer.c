@@ -15382,6 +15382,10 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
     if (exc_super_reopen_initialize(c, s->class_id) >= 0) return TY_UNKNOWN;
+    /* (in a reopened builtin exception, `class LoadError`, self is the builtin's own value, an Exception:
+       the class has no struct of its own to type it by) */
+    if (is_builtin_reopen(c->classes[s->class_id].name) &&
+        builtin_value_kind(c->classes[s->class_id].name) == TY_EXCEPTION) return TY_EXCEPTION;
     return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   /* (Module's and Class's definition hooks answer nil: `super` in an `included` that also answers a Proc or an Array) */
   case BSUP_CORE_HOOK: return TY_NIL;

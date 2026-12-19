@@ -10546,6 +10546,13 @@ static int class_removed_dynamically(Compiler *c, int ci, const char *name) {
   }
   return hit;
 }
+/* Has the mixin statement that made cell `cell` run, whenever it runs at all, before statement stmt does? */
+static int mixin_cell_set_before(Compiler *c, int cell, int stmt) {
+  const struct CellWrites *cw = &c->cell_writes;
+  int at = cell > 0 && cell < cw->nat ? cw->at[cell] : -1;
+  if (at < 0 || stmt < 0 || elab_point_may(c, at) || elab_point_partial(c, at)) return 0;
+  return elab_cmp(elab_point_of(c, at), elab_point_of(c, stmt)) == PROG_BEFORE;
+}
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -10648,6 +10655,9 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     }
     int guarded = guard && !src->is_cmethod && !src->shadow;
     if (viasuper) guarded = 0;
+    /* (a module's guarded copy under a guarded include that runs after the module's own: the include's cell is the
+       later of the two, and the class's copy is guarded by it) */
+    int late_inc = guard && src->shadow && mixin_cell_set_before(c, src->mixin_guarded, stmt);
     if (src->shadow) {
       /* (one the class has already, from the module mixed in before that
          brings the method: the module's chain reaches that copy, as the
@@ -10818,10 +10828,13 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     }
     else if (dst_name == inc_shadow && behind >= 0) {
       int dm = mixin_def_module(c, src);
-      dst->mixin_guarded = viasuper ? src->mixin_guarded : prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
+      dst->mixin_guarded = viasuper && !late_inc ? src->mixin_guarded : prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
     }
     else if (vguard >= 0) { dst->mixin_guarded = c->scopes[vguard].mixin_guarded; dst->guard_behind = c->scopes[vguard].guard_behind; }
-    else if (src->mixin_guarded && !alias_only && !viasuper) { dst->mixin_guarded = src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind; }
+    else if (src->mixin_guarded && !alias_only && !viasuper) {
+      int dm = mixin_def_module(c, src);
+      dst->mixin_guarded = late_inc ? prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]) : src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind;
+    }
     /* (a clone of the module's method behind its guarded copies is one too: a lookup past it finds what the class's
        own super does, guard_behind_finds_none) */
     if (src->super_behind) dst->super_behind = src->super_behind;
@@ -14484,6 +14497,14 @@ static void prepend_cell_seed(Compiler *c, int late, int cell) {
 }
 static int prepend_cell_write_at(Compiler *c, int late, int list, int stmt, int cell, int after) {
   int g = prepend_cell_set_at(c, list, stmt, cell, after);
+  struct CellWrites *cw = &c->cell_writes;
+  if (cell >= cw->nat) {
+    int n = cell + 16;
+    cw->at = sp_xrealloc(cw->at, sizeof(int) * (size_t)n);
+    for (int i = cw->nat; i < n; i++) cw->at[i] = -1;
+    cw->nat = n;
+  }
+  if (cw->at[cell] < 0) cw->at[cell] = stmt;
   prepend_cell_seed(c, late, cell);
   return g;
 }

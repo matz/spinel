@@ -27005,6 +27005,30 @@ static void cdef_q(CdefQ *q, int op, int id, CondDef x) {
   if (q->n == q->cap) { q->cap = q->cap ? q->cap * 2 : 16; q->s = sp_xrealloc(q->s, sizeof *q->s * (size_t)q->cap); }
   q->s[q->n++] = (CdefStep){ op, id, x };
 }
+/* The if or unless value p is, alone or in parentheses (`(if c ... end)`), else -1 */
+static int cdef_paren_branch(const NodeTable *nt, int p) {
+  if (p >= 0 && (nt_kind(nt, p) == NK_IfNode || nt_kind(nt, p) == NK_UnlessNode)) return p;
+  if (p < 0 || nt_kind(nt, p) != NK_ParenthesesNode) return -1;
+  int pb = nt_ref(nt, p, "body"), pn = 0;
+  const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+  return pn == 1 && (nt_kind(nt, ps[0]) == NK_IfNode || nt_kind(nt, ps[0]) == NK_UnlessNode) ? ps[0] : -1;
+}
+/* The reopenings in the branches of such an if or unless b, walked as the statement's are (a def of the branch
+   itself keeps its own handling: the branch's value is that def's name) */
+static void cdef_value_classes(const NodeTable *nt, int b, CondDef x, CdefQ *q) {
+  for (int d = 0; b >= 0 && d < 64; d++) {
+    NodeKind k = nt_kind(nt, b);
+    if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode) return;
+    NodeKind pk = k == NK_ElseNode ? NK_ElseNode : nt_kind(nt, nt_ref(nt, b, "predicate"));
+    x.cond = 1;
+    if (pk != NK_ElseNode && pk != NK_TrueNode && pk != NK_FalseNode && pk != NK_NilNode) x.here = 1;
+    int sb = nt_ref(nt, b, "statements"), n = 0;
+    const int *s = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, s[i]) == NK_ClassNode || nt_kind(nt, s[i]) == NK_ModuleNode) cdef_q(q, CDEF_WALK, s[i], x);
+    b = k == NK_ElseNode ? -1 : nt_ref(nt, b, k == NK_IfNode ? "subsequent" : "else_clause");
+  }
+}
 static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefOpens *opens, int mark_reopen, CdefQ *q) {
   NodeKind k = nt_kind(nt, id);
   char *own = NULL;
@@ -27064,15 +27088,21 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     cdef_q(q, CDEF_WALK, nt_ref(nt, id, "body"), x);
     break;
   }
-  case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode:
-    if (nt_kind(nt, nt_ref(nt, id, "value")) == NK_CallNode) cdef_q(q, CDEF_WALK, nt_ref(nt, id, "value"), x);
+  case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode: {
+    int v = nt_ref(nt, id, "value");
+    if (nt_kind(nt, v) == NK_CallNode) cdef_q(q, CDEF_WALK, v, x);
+    else cdef_value_classes(nt, cdef_paren_branch(nt, v), x, q);   /* (`x = (if c ... end)`) */
     break;
+  }
   case NK_ParenthesesNode: {
     /* (a branch's `(protected def m = 1)`, a ternary's arm: the visibility word's def, as the branch's own
        `protected def` is; a bare def there is the load record's, as before) */
     int pb = nt_ref(nt, id, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
     if (x.here && x.st >= 0 && pn == 1 && cdef_vis_def(nt, ps[0]) >= 0) cdef_q(q, CDEF_WALK, ps[0], x);
+    /* (an if or unless whose value is used, `x = (if c ... end)`: its reopenings are conditional as the
+       statement's are) */
+    else cdef_value_classes(nt, cdef_paren_branch(nt, id), x, q);
     break;
   }
   case NK_CallNode: {
@@ -27080,6 +27110,8 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
        its defs are a class of their own, which cls -2 marks */
     int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+    /* (a call on an if's value, `(if c ... end).tap { }`: the branches, as the statement's) */
+    cdef_value_classes(nt, cdef_paren_branch(nt, r), x, q);
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !is_class_builder(rn, nt_str(nt, id, "name"))) break;
     char *p = own = sp_xmalloc(1024);
     snprintf(p, 1024, "%s/#%d", x.path, id);

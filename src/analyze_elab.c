@@ -679,7 +679,9 @@ static int elab_block_call(Compiler *c, int n) {
 }
 static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);
-  if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode) q.kind = EP_SPINE;
+  /* (and an if or unless whose value is written, `x = (if c ... end)`: its branches may not run, as a statement's) */
+  if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode ||
+      k == NK_IfNode || k == NK_UnlessNode) q.kind = EP_SPINE;
   return q;
 }
 
@@ -856,7 +858,9 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
          argument may not run. (A body in a value keeps its own order
          against the calls around it: nested_body_in_value.) */
       if (spine && ch >= 0 && ch == nt_ref(nt, p, "receiver")) {
-        if (elab_block_call(c, ch)) q.kind = EP_SPINE;
+        /* (...as does an if's value it is called on, `(if c ... end).tap { }`) */
+        if (elab_block_call(c, ch) || nt_kind(nt, ch) == NK_ParenthesesNode || nt_kind(nt, ch) == NK_IfNode ||
+            nt_kind(nt, ch) == NK_UnlessNode) q.kind = EP_SPINE;
         break;
       }
       if (spine && ch >= 0 && ch == nt_ref(nt, p, "arguments")) {

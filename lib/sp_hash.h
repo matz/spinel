@@ -31,43 +31,6 @@
    takes sixteen whatever it then holds. */
 static inline sp_int sp_hash_cap_for(sp_int n){sp_int c=4;while(c<2*n-1)c*=2;return c;}
 
-/* Each buffer reserves cap order entries, but the table grows before
-   its length can exceed cap / 2. Use the spare half to slide the live
-   window on front deletion (shift, transform_keys!). Keep it contiguous
-   for every reader, including Ruby callbacks between a delete and insert.
-   The order section follows vals, or hs for a PolyPolyHash. */
-static inline void *sp_order_shift(void *base, void *order, sp_int cap, sp_int len, size_t width) {
-  char *next = (char *)order + width;
-  if (len == 1) return base;
-  if ((char *)order != (char *)base + (size_t)(cap / 2) * width) return next;
-  return memmove(base, next, (size_t)(len - 1) * width);
-}
-#define SP_HASH_ORDER_DROP(h, k, drop) do { \
-  if ((h)->order[0] == (k)) \
-    (h)->order = sp_order_shift((h)->vals + (h)->cap, (h)->order, (h)->cap, (h)->len, sizeof *(h)->order); \
-  else drop((h)->order, (h)->len, (k)); \
-} while (0)
-
-/* A Hash's insertion order without the entry a delete takes out. The order
-   holds what the table holds for the entry -- the key pointer a String-keyed
-   Hash stored, the key of an Integer- or Symbol-keyed one, a PolyPolyHash's
-   slot -- so the entry is found by that value, not by comparing key bytes,
-   and the entries after it move down: a few in a loop, more in one memmove,
-   whose call costs more than a short loop. len is the order's length
-   before the delete. */
-static inline void sp_order_drop_str(const char **order, sp_int len, const char *k) {
-  sp_int i = 0;
-  while (i < len && order[i] != k) i++;
-  if (len - 1 - i > 16) memmove(order + i, order + i + 1, sizeof *order * (size_t)(len - 1 - i));
-  else for (; i + 1 < len; i++) order[i] = order[i + 1];
-}
-static inline void sp_order_drop_int(sp_int *order, sp_int len, sp_int k) {
-  sp_int i = 0;
-  while (i < len && order[i] != k) i++;
-  if (len - 1 - i > 16) memmove(order + i, order + i + 1, sizeof *order * (size_t)(len - 1 - i));
-  else for (; i + 1 < len; i++) order[i] = order[i + 1];
-}
-
 SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void);
 /* CRuby refuses a new key while the Hash is being iterated, before the key
    goes in. The loop's frame is on the recursion path, so a raise, a throw or

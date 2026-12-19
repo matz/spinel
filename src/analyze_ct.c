@@ -3216,6 +3216,26 @@ static int ct_ran_dm_refusal(const NodeTable *nt, const CtEnv *e) {
   return 0;
 }
 
+/* Is class or module body frame's value thrown away? As an_value_dropped
+   tells, or, where the frame is the last statement of an enclosing class or
+   module body, its value that body's, as that body's is (`module Outer;
+   module Inner; param :a; end; end` followed by more: Inner's value is
+   Outer's, which nothing reads) */
+static int ct_frame_dropped(Compiler *c, int frame) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int depth = 0; frame >= 0 && depth < 64; depth++) {
+    if (an_value_dropped(c, par, frame)) return 1;
+    int st = par[frame], sn = 0;
+    const int *ss = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &sn) : NULL;
+    if (!ss || ss[sn - 1] != frame) return 0;
+    int owner = par[st];
+    if (owner < 0 || (nt_kind(nt, owner) != NK_ClassNode && nt_kind(nt, owner) != NK_ModuleNode) || nt_ref(nt, owner, "body") != st)
+      return 0;
+    frame = owner;
+  }
+  return 0;
+}
 int ct_macro_form(Compiler *c, int call, int list, int j) {
   NodeTable *nt = (NodeTable *)c->nt;
   HostStep *h = elab_walk_host(c);
@@ -3297,7 +3317,7 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
   /* (only where the body's value is read: a class statement whose value is
      dropped, as nearly every one is, has its last statement's value read
      by no one) */
-  int read = j == bn - 1 && !(list == class_def_body(nt, frame) && an_value_dropped(c, comp_parent_map(c), frame));
+  int read = j == bn - 1 && !(list == class_def_body(nt, frame) && ct_frame_dropped(c, frame));
   if (ok && read) ok = last >= 0 && ct_fx_answers(nt, &e, &e.fx[last]);
   if (!ok) {
     if (ran) ct_state_note(c, h, call, &e, seeded, seed_nw);

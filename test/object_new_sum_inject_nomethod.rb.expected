@@ -1,0 +1,10 @@
+["undefined method 'sum' for an instance of Object", :sum, [3]]
+["undefined method 'sum' for an instance of Object", :sum, [0.5]]
+["undefined method 'inject' for an instance of Object", :inject, [5]]
+["undefined method 'inject' for an instance of Object", :inject, [:+]]
+["undefined method 'reduce' for an instance of Object", :reduce, [1]]
+["undefined method 'inject' for an instance of Object", :inject]
+["undefined method 'sum' for an instance of Object", :sum]
+6
+13
+"5 is not a symbol nor a string"

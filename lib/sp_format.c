@@ -119,8 +119,8 @@ sp_Complex sp_complex_polar(sp_float m, sp_float a, int m_is_f) {
   sp_Complex c;
   int mf = m_is_f ? 1 : 0;
   if (a == 0)      { c.re = m;  c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
-  if (a == M_PI_2) { c.re = 0.0; c.im = m;  c.fl = (unsigned char)(SP_CPLX_RE_F | (mf ? SP_CPLX_IM_F : 0)); return c; }
-  if (a == M_PI)   { c.re = -m; c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
+  if (a == (sp_float)M_PI_2) { c.re = 0.0; c.im = m;  c.fl = (unsigned char)(SP_CPLX_RE_F | (mf ? SP_CPLX_IM_F : 0)); return c; }
+  if (a == (sp_float)M_PI)   { c.re = -m; c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
   c.re = m * cos(a); c.im = m * sin(a); c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
   return c;
 }
@@ -424,9 +424,9 @@ sp_Complex sp_complex_fdiv(sp_Complex a, sp_Complex b) {
 static sp_Complex sp_complex_polar_ff(sp_float x, sp_float y) {
   sp_Complex c; c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
   if (x == 0.0 || y == 0.0) { c.re = x; c.im = 0.0; }
-  else if (y == M_PI) { c.re = -x; c.im = 0.0; }
-  else if (y == M_PI_2) { c.re = 0.0; c.im = x; }
-  else if (y == M_PI_2 + M_PI) { c.re = 0.0; c.im = -x; }
+  else if (y == (sp_float)M_PI) { c.re = -x; c.im = 0.0; }
+  else if (y == (sp_float)M_PI_2) { c.re = 0.0; c.im = x; }
+  else if (y == (sp_float)M_PI_2 + (sp_float)M_PI) {   /* (pi as Math::PI is, a float under SP_USE_FLOAT32) */ c.re = 0.0; c.im = -x; }
   else { c.re = x * cos(y); c.im = x * sin(y); }
   return c;
 }
@@ -979,7 +979,7 @@ sp_bool sp_rational_eq(sp_Rational a, sp_Rational b) {
   return a.num == b.num && a.den == b.den;
 }
 sp_float sp_rational_to_f(sp_Rational a) {
-  return (sp_float)a.num / (sp_float)a.den;
+  return (sp_float)((double)a.num / (double)a.den);   /* (a float's terms past 2**24 would round apart) */
 }
 /* 2^e as a wide integer, raising RangeError past the sp_int range. */
 static sp_rat_wide sp_rat_pow2(int e) {
@@ -1094,8 +1094,8 @@ sp_Rational sp_float_rationalize0(sp_float f) {
   if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : "Infinity");
   if (f == 0.0) { sp_Rational z; z.num = 0; z.den = 1; return z; }
   int neg = f < 0.0;
-  double x = neg ? -(double)f : (double)f;
-  double v = x;
+  sp_float x = neg ? -(sp_float)f : (sp_float)f;
+  double v = x;   /* (the convergents of the float itself, worked out in double) */
   sp_rat_wide h0 = 1, h1 = 0, k0 = 0, k1 = 1;  /* convergent num/den recurrences */
   sp_rat_wide num = 0, den = 1;
   int found = 0;
@@ -1112,7 +1112,7 @@ sp_Rational sp_float_rationalize0(sp_float f) {
     sp_rat_wide h = a * h0 + h1;
     sp_rat_wide k = a * k0 + k1;
     num = h; den = k;
-    if (k != 0 && (double)h / (double)k == x) { found = 1; break; }
+    if (k != 0 && (sp_float)((double)h / (double)k) == x) { found = 1; break; }   /* (a float's h and k past 2**24 would round apart) */
     h1 = h0; h0 = h; k1 = k0; k0 = k;
     double frac = v - a;
     if (frac == 0.0) break;

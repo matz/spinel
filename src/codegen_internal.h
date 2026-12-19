@@ -2872,6 +2872,7 @@ int program_has_blank_slate(Compiler *c);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
 int program_has_strsub(Compiler *c);   /* a class of the program that subclasses String */
 void emit_obj_switch_key(Compiler *c, int tv, Buf *b);   /* codegen.c: a class switch's key, Array subclasses included */
+int user_init_copy_off_at(Compiler *c, int id, int k, int clone);   /* codegen.c: the copy hook the boxed dup runs for k is none at call id */
 void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, const char *vfmt, ...) __attribute__((format(printf, 5, 6)));   /* codegen.c: the test that the boxed value named by the printf-formatted C text is a String, a String subclass with its own `name` left to the class switch */
 /* a call Array answers on an Array subclass instance (#7449), as an
    expression or as a statement (codegen_call_array.c) */

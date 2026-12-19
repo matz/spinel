@@ -22186,6 +22186,13 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
     if (i != pi && i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
   return mi;
 }
+/* Does the boxed copy's hook (sp_user_init_copy_dispatch) run a hook for a class k instance that the copy at call
+   id has none of: an initialize_copy a reopening further down defines, which has not run at the call? */
+int user_init_copy_off_at(Compiler *c, int id, int k, int clone) {
+  int defcls = -1;
+  if (user_init_copy_scope(c, k, clone, &defcls) < 0) return 0;
+  return cplan_copy_hook_fn(c, id, k, clone ? "initialize_clone" : "initialize_dup", &defcls) < 0;
+}
 
 /* The call of copy hook mi (defined at defcls, user_init_copy_scope) on the
    copy `copy` (a pointer) of the original, `orig_box` boxed and `orig_ptr`

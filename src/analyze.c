@@ -40738,7 +40738,11 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int ea[2] = { ecn, emn };
   int eargs = ast_args(nt, ea, 2);
   int arm = ast_call(nt, -1, "raise", eargs);
-  nt_node_set_ref(nt, arm, "block", -1);
+  /* A rejected count converts &expr like the successful arms.
+     The generated raise never invokes the block. */
+  int ctor_convert = ctor >= 0 && bxk != NK_SymbolNode && bxk != NK_NilNode &&
+                     !an_call_blk_is_own_param(c, id);
+  nt_node_set_ref(nt, arm, "block", ctor_convert ? nt_clone_subtree(nt, blk) : -1);
   /* (Kernel's raise, the compiler's own: a program's `def raise` is not the ArgumentError CRuby raises here) */
   nt_node_set_int(nt, arm, "kernel_recv", 1);
   nt_mark_builtin_call(nt, arm);
@@ -40824,7 +40828,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_ref(nt, cl, "block", fwd_blk && !(del_blk && m != 1) ? nt_clone_subtree(nt, blk) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
                                      blk >= 0 && (m == 1 || odyn || dyn_blk || ctor >= 0) ?
-                                     (bxh >= 0 || dyn_blk ? nt_clone_subtree(nt, blk) : blk) : -1);
+                                     (bxh >= 0 || dyn_blk || ctor_convert ? nt_clone_subtree(nt, blk) : blk) : -1);
     /* (a transform_keys! / transform_values! arm waiting for its receiver's type, desugar_transform_wait: each
        count's call that keeps the block waits as the arm did) */
     if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, cl, "block") >= 0) nt_node_set_int(nt, cl, "tf_wait", 1);

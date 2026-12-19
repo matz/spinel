@@ -2136,6 +2136,31 @@ int cplan_super_chain_mi(Compiler *c, int id, const Scope *s, int par, const cha
       }
     }
   }
+  /* (a class's singleton chain goes on through Object's and BasicObject's, then ends in Class; a module's in Module;
+     then Object, Kernel and BasicObject: a reopening of each is looked in, in that order, until a builtin method of
+     the name comes first) */
+  if (mi < 0 && s->is_cmethod && s->class_id >= 0) {
+    static const int owners[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+    static const int roots[] = { CORE_OBJECT, CORE_BASIC_OBJECT };
+    int is_mod = comp_class_is_module(c, &c->classes[s->class_id]);
+    for (unsigned i = 0; mi < 0 && !is_mod && i < 2; i++) {
+      int k = comp_core_class(c, roots[i]);
+      if (roots[i] == CORE_OBJECT && !cplan_self_reaches_object(c, s->class_id)) continue;
+      if (k >= 0 && k != s->class_id) mi = call_target(c, id, k, name, CT_REACH | CT_CMETHOD, ml);
+    }
+    for (unsigned i = 0; mi < 0 && i < sizeof owners / sizeof *owners; i++) {
+      if (is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) continue;
+      if (builtin_owns_instance_method(core_class_name(owners[i]), name)) break;
+      int k = comp_core_class(c, owners[i]);
+      if (k >= 0) mi = call_target(c, id, k, name, CT_REACH | CT_OWN, ml);
+      /* (a def the reopening writes: not a module's copy an include there makes, which may run later, nor a copy of
+         the method the super is in) */
+      if (mi >= 0 && (c->scopes[mi].origin_module_ci > 0 || (s->def_node >= 0 && c->scopes[mi].def_node == s->def_node))) {
+        mi = -1;
+        *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
+      }
+    }
+  }
   if (mi < 0) ml->def_class = -1;
   ml->from = start;
   return mi;

@@ -1,0 +1,7 @@
+["Object#who M 4 2", "Kernel#kwho M", "Module#mwho M", NoMethodError]
+["Object#who A 1 2", "Object#who B 3 2", "Object#who C 1 9", "Kernel#kwho A", "Module#mwho A", "Class#cwho A"]
+"Object#foo"
+"Object.foo"
+"Object#foo"
+"BasicObject.bar"
+"Object#ow Object"

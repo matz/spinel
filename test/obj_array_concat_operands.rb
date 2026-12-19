@@ -138,3 +138,10 @@ hd = Holder.new
 hd.fill
 hd.fill_made
 p hd.out.sum(&:v)
+
+# An Array.new whose block may break with another Array answers that Array,
+# which no slot sees: the receiver stays boxed. Narrowed, the concat was
+# refused.
+bk = [W.new(1)]
+bk.concat(Array.new(2) { |i| break [Z.new] if ARGV.empty?; W.new(i) })
+p bk.map(&:v)

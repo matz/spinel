@@ -23032,11 +23032,14 @@ static int oa_array_operand(Compiler *c, OaCtx *ctx, int T, int a, int rows) {
   else return 0;
   return 1;
 }
-/* A concat operand that is a call other than an Array built right there:
-   its value is one user method's (cplan_targets answers exactly one), so
-   the slot that method's return answers is the operand's own. */
+/* A concat operand that is a call: an Array built right there whose block
+   no `break` leaves with another value (`Array.new(n) { break [V.new] }`
+   answers the break's Array, which no slot sees), or a call whose value is
+   one user method's (cplan_targets answers exactly one), so the slot that
+   method's return answers is the operand's own. */
 static int oa_concat_call_operand_ok(Compiler *c, int a) {
-  if (a < 0 || nt_kind(c->nt, a) != NK_CallNode || oa_built_array_arg(c, a)) return 1;
+  if (a < 0 || nt_kind(c->nt, a) != NK_CallNode) return 1;
+  if (oa_built_array_arg(c, a)) return !nt_subtree_has_kind(c->nt, nt_ref(c->nt, a, "block"), NK_BreakNode);
   int t[CPT_MAX];
   return cplan_targets(c, a, t, CPT_MAX) == 1;
 }

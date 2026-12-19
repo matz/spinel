@@ -152,8 +152,15 @@ sp_int sp_krand_below(sp_int n) {
   return (sp_int)sp_random_below_u64(&sp_random_default, (uint64_t)n);
 }
 
+/* A Float in [0, 1) from the top bits of a draw: 53 for a double, 24 for a
+   float, whose 53-bit integer near 2**53 would round up to 1.0 */
+#if SP_USE_FLOAT32
+#define SP_RAND_UNIT(x) ((sp_float)((x) >> 40) / (sp_float)(1UL << 24))
+#else
+#define SP_RAND_UNIT(x) ((sp_float)((x) >> 11) / (sp_float)(1ULL << 53))
+#endif
 sp_float sp_krand_float(void) {
-  return (sp_float)(sp_krand_next() >> 11) / (sp_float)(1ULL << 53);
+  return SP_RAND_UNIT(sp_krand_next());
 }
 
 uint64_t sp_random_next(sp_Random *r) {SP_GC_ROOT(r);
@@ -185,7 +192,7 @@ sp_Random *sp_Random_new_float(sp_float f) {
     s = (uint64_t)(int64_t)f;
   }
   else {
-    uint64_t bits; memcpy(&bits, &f, sizeof bits);
+    uint64_t bits; SP_FLT_BITS(bits, f);
     s = bits;
   }
   sp_Random *r = (sp_Random *)sp_gc_alloc(sizeof(sp_Random), NULL, NULL);
@@ -251,7 +258,7 @@ sp_int sp_Random_rand_int(sp_Random *r, sp_int n) {SP_GC_ROOT(r);
 }
 sp_float sp_Random_rand_float(sp_Random *r) {SP_GC_ROOT(r);
   if (!r) return 0.0;
-  return (sp_float)(sp_random_next(r) >> 11) / (sp_float)(1ULL << 53);
+  return SP_RAND_UNIT(sp_random_next(r));
 }
 /* Random#rand(Float bound): a random Float in [0, bound). A non-positive bound
    raises ArgumentError like the Integer form (MRI validates both). */

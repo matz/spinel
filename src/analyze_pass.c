@@ -27135,6 +27135,22 @@ static int ivar_inherited_holder(Compiler *c, int a, int b) {
   if (ha.cls_slot || hb.cls_slot || ha.cid < 0 || hb.cid < 0 || ha.cid == hb.cid) return 0;
   return is_descendant(c, ha.cid, hb.cid) || is_descendant(c, hb.cid, ha.cid);
 }
+/* The value `x.tap { }` or `x.itself` answers is x itself (the builtins': a program's own tap or itself
+   answers what it answers), so a proc literal there is the one handed on */
+static int ple_self_answer(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < 16 && x >= 0 && nt_kind(nt, x) == NK_CallNode; k++) {
+    const char *nm = nt_str(nt, x, "name");
+    int r = nt_ref(nt, x, "receiver"), an = 0;
+    (void)nt_call_args(nt, x, &an);
+    if (r < 0 || an != 0 || !nm || an_user_defines_method(c, nm)) break;
+    int blk = nt_ref(nt, x, "block");
+    if (sp_streq(nm, "tap") ? (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
+                            : (!sp_streq(nm, "itself") || blk >= 0)) break;
+    x = r;
+  }
+  return x;
+}
 typedef struct { Compiler *c; int self; } PleMark;
 static int ple_mark_leaf(const VpLeaf *leaf, void *ud) {
   PleMark *m = ud;
@@ -27146,6 +27162,8 @@ static void ple_mark_escaped(Compiler *c, int x) {
   int n = ple_ntc;
   if (x < 0 || x >= n || !ple_escaped) return;
   ple_escaped[x] = 1;
+  { int y = ple_self_answer(c, x);
+    if (y != x) { ple_mark_escaped(c, y); return; } }
   NodeKind xk = nt_kind(nt, x);
   if (xk == NK_NONE) return;
   /* a join (`run(f && lambda { })`, `[f ? pr : nil]`): each value it can be escapes */
@@ -27195,10 +27213,11 @@ static int ple_leaf(const VpLeaf *leaf, void *ud) {
   /* (an ivar read among a tail's values: ple_mark_tail_literals) */
   if (p->ivars && leaf->kind == VPK_EXPR && nt_kind(p->c->nt, leaf->node) == NK_InstanceVariableReadNode)
     ple_mark_escaped(p->c, leaf->node);
+  int lnode = leaf->kind == VPK_EXPR ? ple_self_answer(p->c, leaf->node) : -1;
   if (leaf->kind != VPK_EXPR ||
-      !(nt_kind(p->c->nt, leaf->node) == NK_LambdaNode || is_proc_create(p->c, leaf->node))) return 0;
+      !(nt_kind(p->c->nt, lnode) == NK_LambdaNode || is_proc_create(p->c, lnode))) return 0;
   SP_VEC_ENSURE(p->lit, p->cap, p->nlit + 1, 4);
-  p->lit[p->nlit++] = leaf->node;
+  p->lit[p->nlit++] = lnode;
   return 0;
 }
 /* The proc literals among the value positions of `tail` (the value a method,
@@ -30224,6 +30243,8 @@ int infer_block_params(Compiler *c) {
     /* an Integer's Rational limit or step yields boxed Rational/Integer
        values, as a Rational receiver's walk does */
     else if (sp_streq(name, "step") && rt == TY_INT && an_step_rat_bound(c, id, 1)) pt = TY_POLY;
+    /* ...and an Integer's Float limit that may be infinite: Integers or Floats */
+    else if (sp_streq(name, "step") && rt == TY_INT && an_step_int_float_limit(c, id, 1)) pt = TY_POLY;
     else if (sp_streq(name, "step") && (ty_is_int_or_float(rt))) {
       /* a float receiver or float limit/step yields floats */
       int args = nt_ref(nt, id, "arguments");

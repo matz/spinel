@@ -572,7 +572,7 @@ int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b) {
      store the key itself in order[] (#2430) */
   int ppk = rt == TY_POLY_POLY_HASH;
   buf_printf(b, " sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);"
-                " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {",
+                " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {",
              hnc, tf, hnc, tf, ti, ti, th, ti);
   if (!poly) emit_hash_compact_pair(c, recv, rt, th, tf, ti, b);
   else if (ppk)
@@ -817,19 +817,19 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, " if (_t%d && _t%d->len > 0) {", th, th);
   /* bind the first key (raw), used for both the pair and the delete */
   if (rt == TY_POLY_POLY_HASH)
-    buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d->order[0]];", tk, th, th);
+    buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d->order[SP_HHEAD(_t%d)]];", tk, th, th, th);
   else if (kt == TY_SYMBOL)
-    buf_printf(b, " sp_sym _t%d = _t%d->order[0];", tk, th);
+    buf_printf(b, " sp_sym _t%d = _t%d->order[SP_HHEAD(_t%d)];", tk, th, th);
   else if (kt == TY_STRING)
-    buf_printf(b, " const char *_t%d = _t%d->order[0];", tk, th);
+    buf_printf(b, " const char *_t%d = _t%d->order[SP_HHEAD(_t%d)];", tk, th, th);
   else
-    buf_printf(b, " sp_int _t%d = _t%d->order[0];", tk, th);
+    buf_printf(b, " sp_int _t%d = _t%d->order[SP_HHEAD(_t%d)];", tk, th, th);
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tp, "");
   if (rt == TY_POLY_POLY_HASH) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", tp, tk);
   else if (kt == TY_SYMBOL) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(_t%d));", tp, tk);
   else if (kt == TY_STRING) buf_printf(b, " sp_PolyArray_push(_t%d, SP_SEBOX(sp_String_key_handle(_t%d)));", tp, tk);
   else buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(_t%d));", tp, tk);
-  if (rt == TY_POLY_POLY_HASH) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[0]]);", tp, th, th);
+  if (rt == TY_POLY_POLY_HASH) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[SP_HHEAD(_t%d)]]);", tp, th, th, th);
   else if (vt == TY_POLY) buf_printf(b, " sp_PolyArray_push(_t%d, sp_%sHash_get(_t%d, _t%d));", tp, hn, th, tk);
   else if (vt == TY_INT && hash_vals_nullable(c, recv)) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_oint(sp_%sHash_vget(_t%d, _t%d)));", tp, hn, th, tk);
   else if (vt == TY_INT) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(sp_%sHash_get(_t%d, _t%d)));", tp, hn, th, tk);
@@ -930,7 +930,7 @@ int emit_op_hash_invert(Compiler *c, const BopCtx *x, Buf *b) {
     int th = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
     buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, tr, tr);
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
     /* key and value access depend on the hash variant */
     TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
     /* emit key as sp_RbVal */
@@ -984,11 +984,11 @@ int emit_op_hash_flatten(Compiler *c, const BopCtx *x, Buf *b) {
   }
   /* interleave keys and values into a flat PolyArray */
   int th = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
-  TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
+  TyKind vt = ty_hash_val(rt);
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", th, tr, tr);
-  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
-  emit_push_hash_key(kt, tr, th, ti, b);
+  buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
+  emit_push_hash_key(c, rt, tr, th, ti, b);
   /* a PolyPoly table's order lists slots, not keys: the value is read at
      the slot, as emit_hash_pairs_expr reads it (a slot index handed to
      sp_PolyPolyHash_get as the key did not build) */
@@ -1183,7 +1183,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
     snprintf(vget, sizeof vget, "sp_%sHash_%s%s(_t%d, _t%d->order[_t%d])", hn, avn ? "vget" : "get", typed_elem_store_sfx(rt), th, th, ti);
   /* (a String value is boxed as the Hash holds it, the handle's own box) */
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b); buf_puts(b, ";");
-  if (env) buf_printf(b, " SP_GC_ROOT(_t%d);", th);
+  buf_printf(b, " SP_GC_ROOT(_t%d);", th);
   /* store argument */
   /* ENV.assoc returns the original key in its pair. Keep the key's
      handle so a later mutation remains visible. */
@@ -1200,9 +1200,16 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
     /* rassoc: arg has value type */
     buf_printf(b, " sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b); buf_puts(b, ";");
   }
-  if (env) buf_printf(b, is_rassoc ? " SP_GC_ROOT_RBVAL(_t%d);" : " SP_GC_ROOT_STR(_t%d);", ta);
+  if (is_rassoc) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", ta);
+  else if (env) buf_printf(b, " SP_GC_ROOT_STR(_t%d);", ta);
   buf_printf(b, " sp_PolyArray *_t%d = NULL;", tr);
-  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
+  int mark = 0, trk = 0;
+  if (is_rassoc) {
+    trk = ++g_tmp;
+    buf_puts(b, "\n");
+    mark = emit_hash_walk_begin(rt, th, ti, b, 0);
+  }
+  else buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
   if (!is_rassoc) {
     /* assoc: compare key */
     if (rt == TY_POLY_POLY_HASH)
@@ -1218,26 +1225,36 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, " if (_t%d->order[_t%d] == _t%d) {", th, ti, ta);
   }
   else {
-    /* rassoc: compare value (boxed) */
+    /* The value comparison can delete this entry. Keep the yielded pair. */
+    buf_printf(b, " __auto_type _t%d = %s;", trk, hash_order_key(rt, th, ti));
+    emit_operand_root(c, kt, 0, trk, b);
     buf_printf(b, " sp_RbVal _rv%d = ", ti);
     if (vt == TY_POLY) buf_printf(b, "%s;", vget);
     else if (vt == TY_INT) buf_printf(b, "%s(%s);", ibox, vget);
     else { emit_held_boxed_text(c, typed_elem_held(rt), vget, b); buf_puts(b, ";"); }
-    buf_printf(b, " if (sp_poly_rb_equal(_rv%d, _t%d)) {", ti, ta);
+    buf_printf(b, " SP_GC_ROOT_RBVAL(_rv%d); if (sp_poly_rb_equal(_rv%d, _t%d)) {", ti, ti, ta);
   }
   /* build pair */
-  buf_printf(b, " _t%d = sp_PolyArray_new();", tr);
+  buf_printf(b, " _t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tr, tr);
   if (one_k)
-    buf_printf(b, " SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, sp_strface_box_h(_t%d));", tr, tr, tk);
+    buf_printf(b, " sp_PolyArray_push(_t%d, sp_strface_box_h(_t%d));", tr, tk);
   else if (env) {
-    buf_printf(b, " SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, sp_box_str_new(", tr, tr);
-    if (is_rassoc) buf_printf(b, "sp_str_dup_external(_t%d->order[_t%d])", th, ti);
+    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_str_new(", tr);
+    if (is_rassoc) buf_printf(b, "sp_str_dup_external(_t%d)", trk);
     else buf_printf(b, "_t%d", ta);
     buf_puts(b, "));");
   }
-  else emit_push_hash_key(kt, tr, th, ti, b);
+  else if (is_rassoc) {
+    char key[24]; snprintf(key, sizeof key, "_t%d", trk);
+    buf_printf(b, " sp_PolyArray_push(_t%d, ", tr);
+    emit_hash_key_boxed(c, kt, key, b);
+    buf_puts(b, ");");
+  }
+  else emit_push_hash_key(c, rt, tr, th, ti, b);
   if (env && is_rassoc)
     buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", tr, ta);
+  else if (is_rassoc)
+    buf_printf(b, " sp_PolyArray_push(_t%d, _rv%d);", tr, ti);
   else if (vt == TY_POLY)
     buf_printf(b, " sp_PolyArray_push(_t%d, %s);", tr, vget);
   else if (vt == TY_INT)
@@ -1245,7 +1262,10 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   else {
     buf_printf(b, " sp_PolyArray_push(_t%d, ", tr); emit_held_boxed_text(c, typed_elem_held(rt), vget, b); buf_puts(b, ");");
   }
-  buf_printf(b, " break; } } _t%d; })", tr);  /* NULL = nil in poly context */
+  buf_puts(b, " break; } ");
+  if (is_rassoc) emit_hash_walk_end(mark, b, 0);
+  else buf_puts(b, "} ");
+  buf_printf(b, "_t%d; })", tr);  /* NULL = nil in poly context */
   return 1;
 }
 
@@ -1267,7 +1287,7 @@ int emit_op_hash_compact(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);", th, hn, tr, hn, tr);
     buf_printf(b, " _t%d->default_v = _t%d->default_v;", tr, th);
     if (oint_kind(vt)) buf_printf(b, " _t%d->default_nil = _t%d->default_nil;", tr, th);
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
     emit_hash_compact_pair(c, recv, rt, th, tr, ti, b);
     buf_printf(b, " _t%d; })", tr);
   }
@@ -1277,7 +1297,7 @@ int emit_op_hash_compact(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, tr, tr);
     /* compact keeps the default and default proc, like dup */
     buf_printf(b, " _t%d->default_v = _t%d->default_v; _t%d->dproc = _t%d->dproc; _t%d->dproc_self = _t%d->dproc_self;", tr, th, tr, th, tr, th);
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
     buf_printf(b, " sp_RbVal _v%d = _t%d->vals[_t%d->order[_t%d]];", ti, th, th, ti);
     buf_printf(b, " if (!sp_poly_nil_p(_v%d)) sp_PolyPolyHash_set(_t%d, _t%d->keys[_t%d->order[_t%d]], _v%d); }", ti, tr, th, th, ti, ti);
     buf_printf(b, " _t%d; })", tr);
@@ -1288,7 +1308,7 @@ int emit_op_hash_compact(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_hash_recv_named(c, x, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);", th, hn, tr, hn, tr);
     buf_printf(b, " _t%d->default_v = _t%d->default_v; _t%d->dproc = _t%d->dproc; _t%d->dproc_self = _t%d->dproc_self;", tr, th, tr, th, tr, th);
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, th, ti);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
     buf_printf(b, " sp_RbVal _v%d = sp_%sHash_get(_t%d, _t%d->order[_t%d]);", ti, hn, th, th, ti);
     buf_printf(b, " if (!sp_poly_nil_p(_v%d)) sp_%sHash_set(_t%d, _t%d->order[_t%d], _v%d); }", ti, hn, tr, th, ti, ti);
     buf_printf(b, " _t%d; })", tr);

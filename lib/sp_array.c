@@ -997,7 +997,7 @@ void sp_FloatArray_unshift_nil(sp_FloatArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a
 sp_float sp_float_step_size(sp_float beg,sp_float end,sp_float unit,sp_int excl){
   if(isinf(unit))return unit>0?beg<=end:beg>=end;
   sp_float n=(end-beg)/unit;
-  sp_float err=(fabs(beg)+fabs(end)+fabs(end-beg))/fabs(unit)*DBL_EPSILON;
+  sp_float err=(fabs(beg)+fabs(end)+fabs(end-beg))/fabs(unit)*SP_FLT_EPSILON;
   if(err>0.5)err=0.5;
   if(excl){
     if(n<=0)return 0;
@@ -1144,7 +1144,7 @@ typedef struct { uint64_t *k; unsigned char *used; size_t mask; int has_nil; } s
 static inline uint64_t sp_fset_key(sp_float v) {
   if (v == 0.0) return 0ULL;
   uint64_t u;
-  memcpy(&u, &v, sizeof(u));
+  SP_FLT_BITS(u, v);
   return u;
 }
 static void sp_fset_init(sp_fset *t, sp_int n) {
@@ -1891,7 +1891,15 @@ const int64_t *sp_IntArray_ffi_data(sp_IntArray *a) {
   for (sp_int i = 0; i < a->len; i++) buf[i] = (int64_t)a->data[a->start + i];
   return buf;
 }
-const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) { return a ? (const double *)a->data : (const double *)0; }
+const double  *sp_FloatArray_ffi_data(sp_FloatArray *a) {
+  if (!a) return (const double *)0;
+  if (sizeof(sp_float) == sizeof(double)) return (const double *)a->data;
+  if (a->len <= 0) return (const double *)0;   /* SP_USE_FLOAT32: :float_array is still a const double * */
+  SP_GC_ROOT(a);
+  double *buf = (double *)sp_gc_alloc_nogc((size_t)a->len * sizeof(double), NULL, NULL);
+  for (sp_int i = 0; i < a->len; i++) buf[i] = (double)a->data[i];
+  return buf;
+}
 sp_IntArray *sp_IntArray_concat(sp_IntArray *a, sp_IntArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   if (SP_UNLIKELY(!a)) sp_nil_recv("+");

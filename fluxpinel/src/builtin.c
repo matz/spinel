@@ -286,7 +286,7 @@ static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
     if (!fx_is_integer(r) && unknown > 0) {
       const char *s = "";
       SP_GC_ROOT_STR(s);
-      for (sp_int i = 0; i < h->len; i++) {
+      for (sp_int i = 0; i < SP_HLEN(h); i++) {
         sp_RbVal key = h->keys[h->order[i]];
         if (!sp_poly_eq(key, k)) s = sp_sprintf("%s%s%s", s, *s ? ", " : "", sp_poly_inspect(key));
       }
@@ -1991,7 +1991,7 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     SP_GC_ROOT_RBVAL(cat);
     if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-      for (sp_int i = 0; i < h->len; i++) {
+      for (sp_int i = 0; i < SP_HLEN(h); i++) {
         sp_RbVal key = h->keys[h->order[i]];
         const char *kn = key.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)key.v.i) : "";
         if (!strcmp(kn, "uplevel")) up = h->vals[h->order[i]];

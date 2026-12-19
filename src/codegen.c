@@ -12466,6 +12466,11 @@ void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int 
 }
 
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b);
+/* Set while a default of a conversion bridge -- a function of its own,
+   with no frame of the method's -- is spelled (bridge_call_text). A proc
+   literal there that reads $~ takes no capture, as with no prelude at all,
+   and runs in its caller's registers. */
+static int g_bridge_dflt;
 
 /* The block an inline spliced in (g_block_id) is caller code: it runs under the
    self, emitting class and rename depth its definition site had, which the
@@ -13241,10 +13246,14 @@ typedef struct {
   SavedHandlers handlers;
   CgPre pre;
   RenPark ren;
+  int bridge_dflt;
 } ProcFrame;
 
 static void enter_proc_frame(ProcFrame *frame) {
   frame->outer = g_cg;
+  /* a proc nested in a bridge default has a prelude of its own body */
+  frame->bridge_dflt = g_bridge_dflt;
+  g_bridge_dflt = 0;
   frame->pre = cg_pre_enter(NULL, 0);
   frame->handlers = enter_function_handlers();
   frame->ren = ren_park(0);
@@ -13262,6 +13271,7 @@ static void leave_proc_frame(ProcFrame *frame) {
   ren_unpark(&frame->ren);
   cg_pre_leave(frame->pre);
   g_cg = frame->outer;
+  g_bridge_dflt = frame->bridge_dflt;
   restore_function_handlers(frame->handlers);
 }
 
@@ -13876,7 +13886,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      shape source, read where the proc is built (sp_proc_shape_from) */
   int fsh = tblk >= 0 ? nt_ref(nt, tblk, "fwd_shape") : -1;
   if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
-  if (!has_env && (!re_lex || !g_pre)) {
+  if (!has_env && (!re_lex || !g_pre || g_bridge_dflt)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
                tid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
@@ -17539,7 +17549,19 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
     if (root) emit_repr_ctype(c, repr_rendered(c, pr.as_ty, pr.handle), &d);
     else buf_puts(&d, "__auto_type");
     buf_printf(&d, " _bd%d_%d = ", t, i);
-    emit_arg_or_default(c, m, i, -1, &d);
+    /* what the default hoists (an Array literal's temporaries) runs with
+       it, in its place: a bridge function has no statement to hoist to */
+    Buf pre, val;
+    memset(&pre, 0, sizeof pre); memset(&val, 0, sizeof val);
+    int sv_bd = g_bridge_dflt;
+    if (!g_pre) g_bridge_dflt = 1;
+    CgPre sv_pre = cg_pre_enter(&pre, 0);
+    emit_arg_or_default(c, m, i, -1, &val);
+    cg_pre_leave(sv_pre);
+    g_bridge_dflt = sv_bd;
+    if (pre.len) buf_printf(&d, "({\n%s%s; })", pre.p, val.p ? val.p : "");
+    else buf_puts(&d, val.p ? val.p : "");
+    free(pre.p); free(val.p);
     buf_puts(&d, "; ");
     if (root) {
       char vn[48];
@@ -22946,6 +22968,47 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n  }\n  *ok = FALSE;\n  return sp_box_nil();\n}\n");
 }
 
+/* Generate sp_obj_infinite_dispatch: the cls_id switch behind
+   sp_obj_infinite_hook. An infinite Float's <=> asks its operand #infinite?
+   before #coerce, as CRuby's flo_cmp does through rb_check_funcall; *ok is
+   FALSE where no class of the program defines a zero-parameter one, and the
+   comparison goes on to the coerce protocol. */
+static void emit_obj_infinite_dispatch(Compiler *c, Buf *b) {
+  buf_puts(b, "static sp_RbVal sp_obj_infinite_dispatch(sp_RbVal v, sp_bool *ok) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  buf_puts(b, "  *ok = TRUE;\n  switch (v.cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    CplanClassHook h = cplan_infinite_hook(c, k);
+    if (h.mi < 0) continue;
+    int mi = h.mi, defcls = h.def_class;
+    Scope *m = &c->scopes[mi];
+    const char *dcn = c->classes[defcls].c_name;
+    int has_blk = m->blk_param && m->blk_param[0];
+    char call[256];
+    if (repr_self_boxed(c, mi))
+      snprintf(call, sizeof call, "%s(v%s)", mc_method(c, m), has_blk ? ", NULL" : "");
+    else
+      snprintf(call, sizeof call, "%s(%s(sp_%s *)v.v.p%s)", mc_method(c, m),
+               c->classes[defcls].is_value_type ? "*" : "", dcn, has_blk ? ", NULL" : "");
+    /* an arm whose version is no longer live falls through: the hook then
+       says no class answers, and the comparison goes on to #coerce, as
+       the coerce dispatch's own arms do */
+    CplanCells live;
+    int guarded = cplan_hook_live_cells(c, k, "infinite?", 0, &live);
+    buf_printf(b, "    case %d: ", k);
+    if (guarded) {
+      buf_puts(b, "if (");
+      emit_cells_answer(c, &live, b);
+      buf_puts(b, ") ");
+    }
+    buf_puts(b, "return ");
+    emit_boxed_ret_call(c, m, call, b);
+    buf_puts(b, ";\n");
+    if (guarded) buf_puts(b, "      break;\n");
+  }
+  buf_puts(b, "    default: break;\n  }\n  *ok = FALSE;\n  return sp_box_nil();\n}\n");
+}
+
 static void emit_user_to_io_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_File *sp_user_to_io_dispatch(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
@@ -23091,7 +23154,7 @@ static int class_coerce_arm_scope(Compiler *c, int k, int *defcls_out) {
 static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_user_coerce_dispatch(const char *op, sp_RbVal recv, sp_RbVal obj, sp_bool *handled) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "obj");
-  buf_puts(b, "  *handled = FALSE;\n  sp_PolyArray *_pr = NULL;\n  switch (obj.cls_id) {\n");
+  buf_puts(b, "  *handled = FALSE;\n  sp_PolyArray *_pr = NULL;\n  sp_bool _nil = FALSE;\n  switch (obj.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     int defcls = -1;
     int mi = class_coerce_arm_scope(c, k, &defcls);
@@ -23129,7 +23192,12 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
       buf_printf(&callb, "%s(%s, %s%s)",
                  mc_method(c, cm), selfb, arg, bridge_blk_arg(c, mi));
       emit_boxed_ret_call(c, cm, callb.p, &boxb);
-      buf_printf(b, "_pr = sp_poly_to_poly_array(%s); break;\n",
+      /* the boxed answer read as CRuby's do_coerce reads it: an Array is the
+         pair, nil declines (see below), anything else is the TypeError */
+      buf_printf(b, "{ sp_RbVal _cr = sp_arr_res(%s); "
+                    "if (_cr.tag == SP_TAG_NIL) _nil = TRUE; "
+                    "else if (sp_rbval_is_array(_cr)) _pr = sp_poly_to_poly_array(_cr); "
+                    "else sp_raise_cls(\"TypeError\", \"coerce must return [x, y]\"); } break;\n",
                  boxb.p ? boxb.p : "sp_box_nil()");
       free(callb.p); free(boxb.p);
     }
@@ -23139,6 +23207,10 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
      distinct from a class with no usable #coerce at all, which leaves the hook
      unhandled so the caller's own error stands. */
   buf_puts(b, "  if (_pr && _pr->len != 2) sp_raise_cls(\"TypeError\", \"coerce must return [x, y]\");\n");
+  /* a nil answer declines: a comparison goes on unhandled (`<=>` answers
+     nil, a relational operator raises its own ArgumentError), arithmetic
+     is the TypeError -- rb_num_coerce_cmp against rb_num_coerce_bin */
+  buf_puts(b, "  if (_nil && !sp_coerce_cmp_op_p(op)) sp_raise_cls(\"TypeError\", \"coerce must return [x, y]\");\n");
   buf_puts(b, "  if (!_pr) return sp_box_nil();\n");
   buf_puts(b, "  SP_GC_ROOT(_pr);\n");
   /* The pair's own operator finishes the job: for the usual [Klass(other),
@@ -23567,6 +23639,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_bool sp_user_write_dispatch(sp_RbVal a, int argc, sp_RbVal *argv);\n");
   if (g_cgp.has_user_succ)
     buf_puts(b, "static sp_RbVal sp_obj_succ_dispatch(sp_RbVal v, int probe, sp_bool *ok);\n");
+  if (g_cgp.has_user_infinite)
+    buf_puts(b, "static sp_RbVal sp_obj_infinite_dispatch(sp_RbVal v, sp_bool *ok);\n");
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone);\n");
   if (program_has_arysub(c))
@@ -23725,6 +23799,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_user_write_hook = sp_user_write_dispatch;\n");
   if (g_cgp.has_user_succ)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_succ_hook, sp_obj_succ_dispatch);\n");
+  if (g_cgp.has_user_infinite)
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_infinite_hook, sp_obj_infinite_dispatch);\n");
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_init_copy_hook, sp_user_init_copy_dispatch);\n");
   if (program_has_arysub(c)) buf_puts(b, "  SP_INSTALL_HOOK(sp_bsub_dup_hook, sp_arysub_dup_dispatch);\n");   /* #7449 */
@@ -32211,6 +32287,8 @@ char *codegen_program(const NodeTable *nt) {
   for (int k = 0; k < c->nclasses; k++)
     if (cplan_succ_hook(c, k).mi >= 0 || (g_cgp.obj_range_used && cplan_range_linear_hook(c, k, NULL))) { g_cgp.has_user_succ = 1; break; }
   for (int k = 0; k < c->nclasses; k++)
+    if (cplan_infinite_hook(c, k).mi >= 0) { g_cgp.has_user_infinite = 1; break; }
+  for (int k = 0; k < c->nclasses; k++)
     if (class_has_obj_hashkey_arm(c, k)) { g_cgp.gen_obj_hashkey = 1; break; }
   for (int k = 0; k < c->nclasses && !g_cgp.gen_obj_valeq; k++) g_cgp.gen_obj_valeq = class_gen_valeq(c, k);
 
@@ -32334,6 +32412,7 @@ char *codegen_program(const NodeTable *nt) {
   if (g_cgp.has_user_to_io) emit_user_to_io_dispatch(c, body);
   if (g_cgp.has_user_write) emit_user_write_dispatch(c, body);
   if (g_cgp.has_user_succ) emit_obj_succ_dispatch(c, body);
+  if (g_cgp.has_user_infinite) emit_obj_infinite_dispatch(c, body);
   if (g_cgp.has_user_init_copy) emit_user_init_copy_dispatch(c, body);
   if (program_has_arysub(c)) emit_arysub_dup_dispatch(c, body);
   if (program_has_own_cmethod_eqq(c)) emit_cmeth_eqq_dispatch(c, body);

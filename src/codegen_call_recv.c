@@ -6408,15 +6408,15 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
-void emit_push_hash_key(TyKind kt, int dest, int th, int ti, Buf *b) {
-  if (kt == TY_SYMBOL)
-    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(_t%d->order[_t%d]));", dest, th, ti);
-  else if (kt == TY_STRING)
-    buf_printf(b, " sp_PolyArray_push(_t%d, SP_SEBOX(sp_String_key_handle(_t%d->order[_t%d])));", dest, th, ti);
-  else if (kt == TY_INT)
-    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(_t%d->order[_t%d]));", dest, th, ti);
-  else
-    buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->keys[_t%d->order[_t%d]]);", dest, th, th, ti);
+void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b) {
+  if (kt == TY_STRING) buf_printf(b, "SP_SEBOX(sp_String_key_handle(%s))", key);
+  else emit_boxed_text(c, kt, key, b);
+}
+
+void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b) {
+  buf_printf(b, " sp_PolyArray_push(_t%d, ", dest);
+  emit_hash_key_boxed(c, ty_hash_key(rt), hash_order_key(rt, th, ti), b);
+  buf_puts(b, ");");
 }
 
 /* The value at key text `k` of the typed hash text `h` (receiver node
@@ -6445,15 +6445,19 @@ void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k
    what first / first(n) / take(n) read, without walking the rest. */
 void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn, const char *lim, Buf *b) {
   int th = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;
-  TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
+  TyKind vt = ty_hash_val(rt);
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d);", th);
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tr, "");
-  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len", ti, ti, th);
-  if (lim) buf_printf(b, " && _t%d < %s", ti, lim);
-  buf_printf(b, "; _t%d++) {", ti);
+  int tc = 0;
+  if (lim) {
+    tc = ++g_tmp;
+    buf_printf(b, " for (sp_int _t%d = SP_HHEAD(_t%d), _t%d = 0; %s > 0 && _t%d < SP_HOLEN(_t%d); _t%d = SP_HNEXT(_t%d, _t%d + 1)) {",
+               ti, th, tc, lim, ti, th, ti, th, ti);
+  }
+  else buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tp, "");
-  emit_push_hash_key(kt, tp, th, ti, b);
+  emit_push_hash_key(c, rt, tp, th, ti, b);
   if (rt == TY_POLY_POLY_HASH)
     buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[_t%d]]);", tp, th, th, ti);
   else if (vt == TY_POLY)
@@ -6467,6 +6471,7 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
     buf_printf(b, " sp_PolyArray_push(_t%d, ", tp); emit_held_boxed_text(c, typed_elem_held(rt), gx, b); buf_puts(b, ");");
   }
   buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));", tr, tp);
+  if (lim) buf_printf(b, " if (++_t%d >= %s) break;", tc, lim);
   buf_printf(b, " } _t%d; })", tr);
 }
 void emit_hash_pairs_expr(Compiler *c, int recv, TyKind rt, const char *hn, Buf *b) {
@@ -6924,7 +6929,7 @@ static int emit_merge_bang_boxed_block(Compiler *c, int id, int recv, const int 
 static void emit_typed_merge_loop(TyKind at, int blk, int to, int ti, int tk, Buf *b) {
   TyKind kt = ty_hash_key(at);
   if (blk < 0) {
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, to, ti);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, to, ti);
     if (at == TY_POLY_POLY_HASH)
       buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d->order[_t%d]];", tk, to, to, ti);
     else
@@ -18174,7 +18179,7 @@ static void emit_toplevel_ivar_get_by_name(Compiler *c, const char *syv, const c
   for (int iv = 0; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
-    char slot[300]; snprintf(slot, sizeof slot, "civ_Toplevel_%s", iv_c(sym + 1));
+    char slot[300]; snprintf(slot, sizeof slot, "civ_toplevel_%s", iv_c(sym + 1));
     TyKind mt = ci->ivar_types[iv];
     buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
     if (civ_is_oint(c, main_ci, iv)) buf_printf(b, "%s(%s)", oint_box(mt), slot);
@@ -18345,7 +18350,7 @@ static void emit_toplevel_ivar_set_by_name(Compiler *c, int tv, const char *syv,
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
     TyKind mt = ci->ivar_types[iv];
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) civ_Toplevel_%s = ", any ? "else " : "", sym, iv_c(sym + 1));
+    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) civ_toplevel_%s = ", any ? "else " : "", sym, iv_c(sym + 1));
     if (civ_is_oint(c, main_ci, iv)) buf_printf(b, "%s(%s)", oint_unbox(mt), val);
     else emit_ivar_slot_value(c, mt, val, b);
     buf_puts(b, "; ");
@@ -18774,7 +18779,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int main_ci = c->toplevel_class;
       HolderRef mh;
       if (holder_ivar_named(c, main_ci, sym, IVS_CLASS, &mh)) {
-        char slot[300]; snprintf(slot, sizeof slot, "civ_Toplevel_%s", iv_c(sym + 1));
+        char slot[300]; snprintf(slot, sizeof slot, "civ_toplevel_%s", iv_c(sym + 1));
         buf_printf(b, "if (_t%d.v.p == sp_main_obj) _ivg%d = ", tv, tv);
         /* a static that holds its nil beside the value boxes with it */
         TyKind mt = mh.r.as_ty;
@@ -19593,9 +19598,23 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
            names them as NoMethodError#args */
         int vmark = g_argov.n, held = !has_splat && argc <= 2;
         SliceOperand args[2];
-        for (int i = 0; held && i < argc; i++) args[i] = hold_slice_operand(c, argv[i], b);
+        /* (an Integer that can be nil is held as its oint: its nil is a key,
+           or the NoMethodError's argument, not the TypeError of reading it
+           as a number) */
+        int oargs[2] = { 0, 0 };
         for (int i = 0; held && i < argc; i++) {
-          int slot = view_bind_temp(argv[i], args[i].tmp);
+          TyKind ot = repr_as_ty(c, argv[i]);
+          if (oint_kind(ot) && repr_opt_producer(c, argv[i])) {
+            int to = ++g_tmp;
+            buf_printf(b, "%s _t%d = ", ot == TY_FLOAT ? "sp_ofloat" : "sp_oint", to);
+            emit_oint_expr(c, argv[i], ot, b); buf_puts(b, "; ");
+            args[i] = (SliceOperand){ to, 0, 0 };
+            oargs[i] = 1;
+          }
+          else args[i] = hold_slice_operand(c, argv[i], b);
+        }
+        for (int i = 0; held && i < argc; i++) {
+          int slot = oargs[i] ? view_bind_temp_o(argv[i], args[i].tmp) : view_bind_temp(argv[i], args[i].tmp);
           if (args[i].rooted) view_hold(slot);
         }
         int tkeys = -1;
@@ -19676,7 +19695,8 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           for (int i = 0; i < argc; i++) {
             char tn[24]; snprintf(tn, sizeof tn, "_t%d", args[i].tmp);
             if (i) buf_puts(b, ", ");
-            emit_boxed_repr(c, repr_rendered(c, repr_of(c, argv[i]).as_ty, args[i].handle), tn, b);
+            if (oargs[i]) buf_printf(b, "%s(%s)", repr_as_ty(c, argv[i]) == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", tn);
+            else emit_boxed_repr(c, repr_rendered(c, repr_of(c, argv[i]).as_ty, args[i].handle), tn, b);
           }
           buf_puts(b, "})), sp_box_nil())");
         }

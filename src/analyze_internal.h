@@ -1065,6 +1065,9 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
 int elab_point_repeats(Compiler *c, int node);
 int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p);
 int elab_node_in_unentered_deferred_file(Compiler *c, int node);
+/* A proven forwarding entry made by changing an inherited method's
+   visibility in a class method before node, or -1. */
+int elab_inherited_word_vis(Compiler *c, int cls, const char *name, int node);
 int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p);
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);

@@ -2620,8 +2620,12 @@ int class_has_coerce_shape(Compiler *c, int site, int op, int k) {
   return m->nparams == 1 && m->rest_idx < 0;
 }
 /* 1 if class k defines a #coerce this TU emits and can call from the runtime
-   hook: one parameter, no rest, an array return (the [other, self] pair).
-   The coerce protocol needs it for `5 + obj` where obj only reads poly. */
+   hook: one parameter, no rest. The coerce protocol needs it for `5 + obj`
+   where obj only reads poly. The return type is not asked: a #coerce that
+   answers something other than the [other, self] pair gets an arm all the
+   same, and the dispatch raises CRuby's "coerce must return [x, y]" for it.
+   Without the arm the hook was unhandled, and `4.2 <=> obj` answered nil
+   where CRuby raises. */
 int class_coerce_emittable(Compiler *c, int k) {
   int mi = cplan_hook_entry(c, k, "coerce", 1);
   if (mi < 0) mi = call_target(c, -1, k, "coerce", CT_METHODS | CT_SHARED, NULL);
@@ -2630,7 +2634,6 @@ int class_coerce_emittable(Compiler *c, int k) {
   if (!m->reachable || m->yields || scope_is_shadowed(c, mi) || m->is_transplanted_source)
     return 0;
   if (m->nparams != 1 || m->rest_idx >= 0) return 0;
-  if (!ty_is_array(m->ret) && !ty_is_obj_array(m->ret) && m->ret != TY_POLY) return 0;
   return 1;
 }
 /* Typed String comparison accepts a zero-parameter #to_str returning a
@@ -9398,7 +9401,7 @@ const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_scl
   if (sg) {
     if (!is_builtin_module_mixin_name(leaf)) return NULL;
   } else {
-    int ok = (is_builtin_reopen_name(leaf) && !sp_streq(leaf, "Toplevel") && !sp_streq(leaf, "Class")) ||
+    int ok = (is_builtin_reopen_name(leaf) && !sp_streq(leaf, "Class")) ||
              sp_streq(leaf, "Fiber") || sp_streq(leaf, "Thread");
     if (!ok) return NULL;
   }

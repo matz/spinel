@@ -2403,6 +2403,13 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/inline_rbs_nested_table_signature.rb -c --no-line-map -o "$$tmp/nts.c" 2> "$$tmp/nts.err" >/dev/null || { echo "infer-test: FAIL (compile inline_rbs_nested_table_signature)"; cat "$$tmp/nts.err"; ok=0; }; \
 	! grep -q 'not applied' "$$tmp/nts.err" && grep -q '^static inline sp_float sp_total(' "$$tmp/nts.c" || { echo "infer-test: FAIL (an inline signature naming Array[Array[Float]] was dropped, its other types with it)"; cat "$$tmp/nts.err"; ok=0; }; \
 	else echo "infer-test: inline_rbs_nested_table_signature skipped (no rbs parser)"; fi; \
+	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
+	$(SPINEL) test/inline_rbs_table_row_moved.rb -c --no-line-map -o "$$tmp/trm.c" 2> "$$tmp/trm.err" >/dev/null || { echo "infer-test: FAIL (compile inline_rbs_table_row_moved)"; cat "$$tmp/trm.err"; ok=0; }; \
+	! grep -q 'not applied' "$$tmp/trm.err" && grep -q 'sp_PtrArray \* iv_cols;' "$$tmp/trm.c" && grep -q 'sp_PtrArray \* iv_rows;' "$$tmp/trm.c" || { echo "infer-test: FAIL (a row moved within its declared table, or an insert or unshift into it, boxed the table)"; cat "$$tmp/trm.err"; ok=0; }; \
+	else echo "infer-test: inline_rbs_table_row_moved skipped (no rbs parser)"; fi; \
+	$(SPINEL) test/nested_table_insert_unshift.rb -c --no-line-map -o "$$tmp/tiu.c" >/dev/null 2>"$$tmp/tiu.err" || { echo "infer-test: FAIL (compile nested_table_insert_unshift)"; ok=0; }; \
+	! grep -q 'did not converge' "$$tmp/tiu.err" || { echo "infer-test: FAIL (a block parameter the first round narrowed as a plain local kept its pin, and the walk's boxed element unpinned it every round: the fixpoint ran to its cap)"; ok=0; }; \
+	[ "$$(grep -c 'sp_PtrArray_insert_n(' "$$tmp/tiu.c")" -ge 6 ] && ! grep -q 'sp_PolyArray_insert' "$$tmp/tiu.c" || { echo "infer-test: FAIL (insert or unshift boxed a table of rows or an object array)"; ok=0; }; \
 	$(SPINEL) test/warn_widen_include_in_reopening.rb --emit-types -o "$$tmp/wwi.json" >/dev/null 2>&1 && \
 	  [ "$$(grep -c '"kind":"RequiredParameterNode","name":"byte"' "$$tmp/wwi.json")" = 1 ] && grep -q '"kind":"RequiredParameterNode","name":"byte","type":"int"' "$$tmp/wwi.json" || { echo "infer-test: FAIL (--emit-types gave a record of the hidden method behind an include's copy at the module method's parameter)"; ok=0; }; \
 	$(SPINEL) test/warn_widen_find_ifnone_spliced.rb --warn-widen -c -o "$$tmp/wwf.c" 2> "$$tmp/wwf.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_find_ifnone_spliced)"; cat "$$tmp/wwf.err"; ok=0; }; \

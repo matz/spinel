@@ -1379,6 +1379,25 @@ void sp_PtrArray_rotate_bang(sp_PtrArray*a,sp_int n){
   }
   if(t!=stackbuf)sp_pl_free(t);
 }
+void sp_PtrArray_insert_n(sp_PtrArray *a, const char *name, sp_int i, void *const *v, sp_int n) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv(name);
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_PTR_ARRAY); return; }
+  sp_int pos = i;
+  if (pos < 0) {
+    pos += a->len + 1;
+    if (pos < 0)
+      sp_raise_cls("IndexError", sp_sprintf("index %lld too small for array; minimum: %lld",
+                                            (long long)i, (long long)(-(a->len + 1))));
+  }
+  if (n <= 0) return;
+  if (pos > SP_ARY_MAX_SIZE - n) sp_ary_size_too_big();
+  sp_gc_wb((void *)a);
+  /* the gap first, as pushes of nil; then room for the n values */
+  while (a->len < pos) sp_PtrArray_push(a, NULL);
+  for (sp_int k = 0; k < n; k++) sp_PtrArray_push(a, NULL);
+  memmove(a->data + pos + n, a->data + pos, sizeof(void *) * (size_t)(a->len - n - pos));
+  for (sp_int k = 0; k < n; k++) a->data[pos + k] = v[k];
+}
 sp_PtrArray*sp_PtrArray_dup(sp_PtrArray*a){if(!a)return NULL;SP_GC_ROOT(a);sp_PtrArray*b=a->len>0?sp_PtrArray_new_scan_cap(a->scan_elem,a->len):sp_PtrArray_new_scan(a->scan_elem);if(a->len>0){memcpy(b->data,a->data,sizeof(void*)*(size_t)a->len);b->len=a->len;}return b;}
 sp_PtrArray*sp_PtrArray_slice(sp_PtrArray*a,sp_int start,sp_int len){SP_GC_ROOT(a);if(start<0)start+=a->len;if(start<0)start=0;if(start>=a->len||len<=0)return sp_PtrArray_new_scan(a->scan_elem);if(len>a->len-start)len=a->len-start;sp_PtrArray*b=sp_PtrArray_new_scan_cap(a->scan_elem,len);memcpy(b->data,a->data+start,sizeof(void*)*(size_t)len);b->len=len;return b;}
 void sp_PtrArray_shuffle_bang(sp_PtrArray*a){SP_GC_ROOT(a);for(sp_int i=a->len-1;i>0;i--){sp_int j=sp_krand_below(i+1);void*t=a->data[i];a->data[i]=a->data[j];a->data[j]=t;}}

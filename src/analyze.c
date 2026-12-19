@@ -9409,6 +9409,23 @@ static int desugar_builtin_super_method(Compiler *c) {
    `def __bam_N(*__bam_r) = format(*__bam_r)`, the capture's symbol retargeted at it. kcls >= 0: a class method's
    `method(:const_get)`, whose call names that class; kern: the call is Kernel's own function, whatever the program
    defines in front of it. 0 where an earlier pass made it already. */
+/* Does local read r, of an Array or a Hash type as inference has it so far, also take a literal of the
+   other kind (`x = []; x = {a: 1} if c`): an empty literal takes its type from the other write here, and
+   the local is boxed in the end, so a Method made on it binds through the boxed form */
+static int bam_local_mixes_containers(Compiler *c, int r, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode || !(ty_is_array(rt) || ty_is_hash(rt))) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  int sc = c->nscope[r], ary = 0, hash = 0;
+  if (!nm || nt_int(nt, r, "depth", 0)) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (c->nscope[w] != sc || nt_int(nt, w, "depth", 0) || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    NodeKind vk = nt_kind(nt, nt_paren_single(nt, nt_ref(nt, w, "value")));
+    ary |= vk == NK_ArrayNode;
+    hash |= vk == NK_HashNode;
+  }
+  return ary && hash;
+}
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -10184,6 +10201,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];

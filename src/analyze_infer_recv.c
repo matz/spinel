@@ -747,6 +747,12 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     fv = bn > 0 ? infer_type(c, bs[bn - 1]) : TY_NIL;
     TyKind nx = block_next_value_ty(c, body);
     if (nx != TY_UNKNOWN) fv = fv == TY_UNKNOWN ? nx : ty_unify(fv, nx);
+    /* (a join of kinds, `next :s if c; i.to_s` or `c ? :s : i.to_s`, is the first value of them
+       the slots cannot hold, as the store evidence reads it) */
+    if (fv == TY_POLY && fe != TY_POLY) {
+      unsigned fnum = 0;
+      fv = block_store_value_ty(c, body, bn > 0 ? bs[bn - 1] : -1, fv, fe, &fnum);
+    }
   }
   else {
     int an; const int *av = nt_call_args(nt, call, &an);

@@ -1749,9 +1749,11 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
 void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k, Buf *b);
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);
-/* push the key of entry _t<ti> of hash _t<th> (key kind kt), boxed, onto
-   the PolyArray _t<dest> */
-void emit_push_hash_key(TyKind kt, int dest, int th, int ti, Buf *b);
+int emit_hash_walk_begin(TyKind rt, int th, int ti, Buf *b, int indent);
+void emit_hash_walk_end(int mark, Buf *b, int indent);
+void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b);
+/* Push the boxed key of entry _t<ti> of hash _t<th> onto _t<dest>. */
+void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b);
 int is_empty_array_lit(const NodeTable *nt, int id);
 int proc_slot_is_ptr(TyKind t);
 int proc_slot_via_poly(Compiler *c, TyKind t);

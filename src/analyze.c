@@ -5559,6 +5559,14 @@ static int an_enum_reaches(Compiler *c, int ci) {
   return r;
 }
 
+/* Does class ci have method name from Enumerable through the builtin class its chain stands on: a Hash subclass's
+   map, not its select, which is Hash's own and walks the table whatever #each the subclass defines? */
+static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
+  const char *root = comp_super_builtin_root(c, ci, NULL);
+  const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
+  return owner && sp_streq(owner, "Enumerable");
+}
+
 static int an_guard_enum_call(Compiler *c, int id, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
   int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
@@ -15954,9 +15962,10 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (!demr_class_may_have_e2a(&ctx, cid) ||
         call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;  /* not an #each class */
     /* (an #each alone is no Enumerable: a class Enumerable reaches by no path answers its methods with
-       NoMethodError, as CRuby does; a Struct is one, and a super lowered onto the builtin is Enumerable's) */
+       NoMethodError, as CRuby does; a Struct is one, a super lowered onto the builtin is Enumerable's, and a Hash
+       or Array subclass has from it the names the builtin does not define itself) */
     if (!c->classes[cid].is_struct && !ewi_mm && !nt_int(nt, id, "enum_super", 0) && an_enum_reaches(c, cid) == 0 &&
-        !comp_enum_reaches(c, cid)) continue;
+        !comp_enum_reaches(c, cid) && !an_builtin_root_enum(c, cid, qn)) continue;
     /* A Struct's blockless #each returns an Enumerator over its members (CRuby),
        not the LocalJumpError the synthesized yielding #each would raise. Route
        it through the member array's blockless #each, which materializes the

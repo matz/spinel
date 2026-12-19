@@ -29507,6 +29507,24 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
   if (is_proc_create(a->c, leaf->node)) {
     if (cs_type_params_site(a->c, leaf->node, a->argv, a->argc)) a->changed = 1;
   }
+  /* a write whose value is the value (`pr = x = lambda { |s| }`): the
+     literal it writes */
+  else if (nt_kind(a->c->nt, leaf->node) == NK_LocalVariableWriteNode ||
+           nt_kind(a->c->nt, leaf->node) == NK_InstanceVariableWriteNode ||
+           nt_kind(a->c->nt, leaf->node) == NK_GlobalVariableWriteNode) {
+    int val = nt_ref(a->c->nt, leaf->node, "value");
+    if (val >= 0 && a->depth <= 4) for_each_value_position(a->c->nt, val, VPS_ALL, cs_proc_arm, a);
+  }
+  /* `lambda { |s| }.tap { }`: tap answers its receiver; a tap block with
+     no parameters cannot call it elsewhere */
+  else if (nt_kind(a->c->nt, leaf->node) == NK_CallNode && sp_streq(nt_str(a->c->nt, leaf->node, "name"), "tap") &&
+           nt_ref(a->c->nt, leaf->node, "receiver") >= 0 && nt_ref(a->c->nt, leaf->node, "arguments") < 0 &&
+           nt_ref(a->c->nt, leaf->node, "block") >= 0 &&
+           nt_kind(a->c->nt, nt_ref(a->c->nt, leaf->node, "block")) == NK_BlockNode &&
+           nt_ref(a->c->nt, nt_ref(a->c->nt, leaf->node, "block"), "parameters") < 0 &&
+           !an_user_defines_method(a->c, "tap") && a->depth <= 4) {
+    for_each_value_position(a->c->nt, nt_ref(a->c->nt, leaf->node, "receiver"), VPS_ALL, cs_proc_arm, a);
+  }
   /* a write that copies another name's proc: the literal is that name's */
   else if (leaf->node != a->recv && cs_proc_followed(a->c->nt, leaf->node) &&
            (infer_type(a->c, leaf->node) == TY_PROC || infer_type(a->c, leaf->node) == TY_POLY) &&

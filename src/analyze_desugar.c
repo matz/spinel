@@ -28060,6 +28060,22 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     cdef_q(q, CDEF_WALK, nt_ref(nt, id, "else_clause"), x);
     break;
   }
+  /* a case's arms, a loop's body (zero runs or more, whatever its predicate) and a `||=` value: entered for the alias
+     copies only; the load record answers for a def there by its versions, which the lowering leaves it */
+  case NK_CaseNode: case NK_CaseMatchNode: {
+    if (mark_reopen) break;
+    int cn = 0; const int *cv = nt_arr(nt, id, "conditions", &cn);
+    x.cond = x.here = 1;
+    for (int i = 0; i < cn; i++) cdef_q(q, CDEF_WALK, cv[i], x);
+    cdef_q(q, CDEF_WALK, nt_ref(nt, id, "else_clause"), x);
+    break;
+  }
+  case NK_WhenNode: case NK_InNode: case NK_WhileNode: case NK_UntilNode: case NK_ForNode:
+    if (mark_reopen) break;
+    x.cond = x.here = 1;
+    x.br = nt_ref(nt, id, "statements");
+    cdef_q(q, CDEF_WALK, x.br, x);
+    break;
   case NK_ClassNode: case NK_ModuleNode: {
     char *p = own = sp_xmalloc(1024);
     snprintf(p, 1024, "%s", x.path);
@@ -28139,7 +28155,15 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
       cdef_q(q, CDEF_WALK, nt_ref(nt, id, "statements"), x);
     break;
   }
-  default: break;
+  default: {
+    int may, v = nt_ref(nt, id, "value");
+    NodeKind vk = nt_kind(nt, v);
+    if (!mark_reopen && elab_write_value_kind(k, &may) && may && (vk == NK_BeginNode || nt_is_cond_kind(vk))) {
+      x.cond = x.here = 1;
+      cdef_q(q, CDEF_WALK, v, x);
+    }
+    break;
+  }
   }
   if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, id, "expression")) == NK_SelfNode) {
     x.cm = 1; x.top = -1;

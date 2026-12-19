@@ -943,7 +943,8 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
 
 /* Ruby evaluates every puts / print / p argument before writing any. The
    per-argument emitters interleave evaluation and output, which is only
-   observable when a later argument has side effects; then box all arguments
+   observable when a later argument has side effects or jumps out of the
+   call (`puts(1, (next; 2))` prints nothing); then box all arguments
    first and print the array. Returns 0 when the per-argument path is fine. */
 /* is this a pp that prints through sp_pp_inspect (pp_prints_by_rt)? That
    leaves out the program's own Array#inspect, and a Struct or Data class's
@@ -975,7 +976,7 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
   for (int k = 1; k < argc && !effectful; k++) {
     int a = argv[k];
     if (nt_kind(c->nt, a) == NK_SplatNode) a = nt_ref(c->nt, a, "expression");
-    if (a >= 0 && subtree_has_side_effect(c, a)) effectful = 1;
+    if (a >= 0 && (subtree_has_side_effect(c, a) || vp_first_exit(c->nt, a, VJ_ALL) >= 0)) effectful = 1;
   }
   if (!effectful) return 0;
   int t = ++g_tmp;

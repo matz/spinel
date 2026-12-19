@@ -3864,7 +3864,7 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     static const char *const threadm[] = { "[]", "[]=", "abort_on_exception", "abort_on_exception=", "alive?", "exit", "fetch", "join", "key?", "keys", "kill",
       "name", "name=", "priority", "priority=", "raise", "report_on_exception", "report_on_exception=", "run",
-      "status", "stop?", "terminate", "thread_variable?", "thread_variable_get", "thread_variable_set", "value",
+      "status", "stop?", "terminate", "thread_variable?", "thread_variable_get", "thread_variable_set", "thread_variables", "value",
       "wakeup", NULL };
     return sp_str_in_list(m, threadm);
   }

@@ -12706,8 +12706,8 @@ static int dsend_name_source(Compiler *c, int arg) {
   if (blv && blv->is_block_param) return arg;
   if (dsend_name_mutated(c, vn)) return arg;
   /* Not a program's own local written twice: it can be changed through another name or by a method it is passed to,
-     which no write spells; the name local desugar_user_send_others makes is read by the send alone */
-  int own_name = strncmp(vn, "__us_n", 6) == 0;
+     which no write spells; the name local desugar_user_send_others writes (us_name, not its spelling) is read by the send alone */
+  int own_name = 1;
   /* the scope's writes of the name, from the (scope, name) index: the
      whole table was scanned for them per send asked about */
   for (int id = comp_lvw_first_sc(c, scope, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
@@ -12715,6 +12715,7 @@ static int dsend_name_source(Compiler *c, int arg) {
     const char *wn = nt_str(nt, id, "name");
     if (!wn || !sp_streq(wn, vn)) continue;
     nw++;
+    if (!nt_int(nt, id, "us_name", 0)) own_name = 0;
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode) { same = 0; continue; }
     int v = nt_ref(nt, id, "value");
     if (src < 0) src = v;
@@ -44239,6 +44240,7 @@ int desugar_user_send_others(Compiler *c) {
     wn = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
     nt_node_set_str(nt, wn, "name", nn);
     nt_node_set_int(nt, wn, "depth", 0);
+    nt_node_set_int(nt, wn, "us_name", 1);   /* (dsend_name_source: a write the send alone reads, and a split may copy) */
     nt_node_set_ref(nt, wn, "value", av[0]);
     }
     if (!splat) { int *na = malloc(sizeof(int) * (size_t)an);

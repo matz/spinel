@@ -7013,23 +7013,8 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       emit_float_coerce_expr(c, argv[0], b); buf_puts(b, "))");
       return 1;
     }
-    /* Integer ** <negative literal>: a Rational in CRuby (2 ** -2 == (1/4)).
-       The non-literal-exponent form types poly and resolves in sp_poly_pow, as
-       does a run-time base (it can be 1 or -1, whose power is an Integer): the
-       literal base is the one the plain Rational answers. */
     if (crt == TY_INT && argc == 1 && is_pow_op(name) &&
-        (repr_of(c, id).kind != RK_BOXED || nt_kind(nt, recv) == NK_IntegerNode) &&
-        nt_kind(nt, argv[0]) == NK_IntegerNode &&
-        !nt_str(nt, argv[0], "bigval") && nt_int(nt, argv[0], "value", 0) < 0) {
-      long long ex = (long long)nt_int(nt, argv[0], "value", 0);
-      int ub = an_unit_int_literal(nt, recv);
-      /* a base of 1 or -1 is an Integer: 1, or -1 for an odd exponent */
-      if (ub) { buf_printf(b, "(sp_int)%d", ub < 0 && (ex & 1) ? -1 : 1); return 1; }
-      buf_puts(b, "sp_rational_pow(sp_rational_new((sp_int)(");
-      emit_expr(c, recv, b);
-      buf_printf(b, "), 1), %lldLL)", ex);
-      return 1;
-    }
+        emit_negative_int_power(c, id, recv, argv[0], NULL, b)) return 1;
     /* Integer ** Complex = the complex power (real base, complex exponent). */
     if (crt == TY_INT && argc == 1 && sp_streq(name, "**") &&
         repr_as_ty(c, argv[0]) == TY_COMPLEX) {

@@ -3308,6 +3308,7 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_negative_int_power(Compiler *c, int id, int recv, int exp, const char *r, Buf *b);
 int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b);

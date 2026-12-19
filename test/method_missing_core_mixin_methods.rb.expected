@@ -1,0 +1,6 @@
+[true, true, false, false, false, true, 2, 2]
+[true, true, :mm]
+NoMethodError
+true
+[[3], [3], 3]
+NoMethodError

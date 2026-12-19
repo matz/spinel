@@ -7658,19 +7658,6 @@ int name_is_synth_method(Compiler *c, const char *m) {
       if (dm_names_scope(c, si, m)) return 0;
     return 1;
   }
-  /* `__to_enum_<m>`, the Enumerator generator for `to_enum(:m)`
-     (synth_to_enum_generators): it shares the DefNode of the method it
-     wraps, which a user method of that name never does */
-  if (strncmp(m, "__to_enum_", 10) == 0) {
-    for (int si = 0; si < c->nscopes; si++) {
-      Scope *s = &c->scopes[si];
-      if (!s->name || !sp_streq(s->name, m) || s->def_node < 0) continue;
-      for (int sj = 0; sj < c->nscopes; sj++)
-        if (c->scopes[sj].name && sp_streq(c->scopes[sj].name, m + 10) &&
-            c->scopes[sj].def_node == s->def_node) return 1;
-    }
-    return 0;
-  }
   /* `__bam_<id>`: synthesized wrapper for a builtin/accessor Method object
      (desugar_builtin_method_obj), known by the bam_sym mark on its DefNode */
   if (strncmp(m, "__bam_", 6) == 0) {

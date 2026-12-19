@@ -149,6 +149,10 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       if (s->roles & BCR_ARG) ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
       return s->n;
     }
+    /* A streaming helper still consumes the original operands. Survey
+       their callbacks at the user's call, where their classes are known. */
+    const char *from = nt_str(nt, id, "enum_stream_from");
+    if (from && sp_streq(from, "first")) name = from;
     /* the count a copy of builtins/enumerable.rb converts (__enum_count_int,
        as min_by(n) and max_by(n) do): CRuby's rb_num2long asks it for to_int,
        as it asks a native count */

@@ -44,6 +44,8 @@ static inline sp_Range sp_range_new_step(sp_int f,sp_int l,sp_int e,sp_int s){sp
 /* a Range whose sides may be absent (`..5`, `1..`, `nil..nil`): a nil bound is
    an open side, stored as the extreme and flagged */
 static inline sp_Range sp_range_new_o(sp_oint f,sp_oint l,sp_int e){sp_Range r=sp_range_new(f.nil?SP_RANGE_NO_BEGIN:f.v,l.nil?SP_RANGE_NO_END:l.v,e);r.nobeg=f.nil;r.noend=l.nil;return r;}
+/* Range#sum needs each unless both endpoints are Integers. */
+static inline int sp_range_sum_walk(sp_Range r){return r.nobeg || r.noend || r.fe;}
 /* the bounds as nullable Integers (nil for an open side) */
 static inline sp_oint sp_range_begin_o(sp_Range r){return r.nobeg?sp_oint_nil():sp_oint_of(r.first);}
 static inline sp_oint sp_range_end_o(sp_Range r){return r.noend?sp_oint_nil():sp_oint_of(r.last);}
@@ -219,6 +221,16 @@ static inline sp_IntArray *sp_range_to_ia(sp_Range r){
 static inline void sp_range_first_n_capa(sp_int n){
   if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();
 }
+/* first(n) rejects a beginless receiver before converting the count,
+   even when Ruby code supplies the walk. */
+static inline void sp_range_first_check(sp_Range r){
+  if(r.nobeg)sp_raise_cls("RangeError","cannot get the first element of beginless range");
+}
+static inline sp_int sp_range_first_count(sp_int n){
+  if(n<0)sp_raise_cls("ArgumentError","negative array size (or size too big)");
+  sp_range_first_n_capa(n);
+  return n;
+}
 static inline sp_IntArray *sp_range_first_n(sp_Range r, sp_int n){
   sp_range_first_n_capa(n);
   sp_int s=sp_range_step(r), cnt=sp_range_count(r);
@@ -269,9 +281,12 @@ static inline sp_int sp_range_last_elem(sp_Range r){
 /* min/max of an EMPTY (backwards, or exclusive single-point) range is nil --
    CRuby returns nil there. A descending step range (5.downto(1)) still
    enumerates, so only a positive-step empty span is nil (#2412). */
-static inline sp_oint sp_range_min_v(sp_Range r){
+static inline void sp_range_min_check(sp_Range r){
   /* a beginless range has no minimum; an endless one's is its begin (#3668) */
   if(r.nobeg)sp_raise_cls("RangeError","cannot get the minimum of beginless range");
+}
+static inline sp_oint sp_range_min_v(sp_Range r){
+  sp_range_min_check(r);
   if(r.noend)return sp_oint_of(r.first);
   if(sp_range_count(r)<=0)return sp_oint_nil(); sp_int a=r.first,b=sp_range_last_elem(r); return sp_oint_of(a<b?a:b); }
 void sp_range_fend_max_raise(sp_Range r);

@@ -1074,6 +1074,7 @@ static NtWalkAction subtree_may_raise_cb(const NodeTable *nt, int id, int depth,
   /* (a constant's own implied call is the const_missing of a miss) */
   if (nt_kind_is_constant(k)) return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
   if (k == NK_ClassVariableReadNode || nt_implied_calls(nt, id, NULL, 0) > 0) return NT_WALK_STOP;
+  if (k == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return NT_WALK_STOP;
   if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) return NT_WALK_STOP;
   return NT_WALK_CONTINUE;
 }

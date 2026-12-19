@@ -28081,7 +28081,8 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
   }
   case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode: {
     int v = nt_ref(nt, id, "value");
-    if (nt_kind(nt, v) == NK_CallNode) cdef_q(q, CDEF_WALK, v, x);
+    NodeKind vk = nt_kind(nt, v);
+    if (vk == NK_CallNode || vk == NK_BeginNode || nt_is_cond_kind(vk)) cdef_q(q, CDEF_WALK, v, x);
     else cdef_value_classes(nt, cdef_paren_branch(nt, v), x, q);   /* (`x = (if c ... end)`) */
     break;
   }

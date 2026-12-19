@@ -4367,11 +4367,14 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
    Returns 1 if a condition was emitted (requires a runtime check),
    0 if the pattern always matches (no condition needed). */
 /* Emit `<value-node> === _t<scrut>`, for a value whose === is ==, as a C
-   boolean, dispatching on the scrutinee's static type (poly: sp_poly_eq with
+   boolean, dispatching on the scrutinee's static type (poly: rb_equal with
    the value boxed). The value is the receiver, so it is the left operand. */
 static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
+  /* Object#=== is rb_equal: a pin holding the very object the subject holds
+     matches before its == runs. A Float's === is its ==, so a NaN pin still
+     matches no NaN (the _nan_apart form) */
   if (pt == TY_POLY) {
-    buf_puts(b, "sp_poly_eq(");
+    buf_puts(b, "sp_poly_rb_equal_nan_apart(");
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
     else emit_expr(c, valnode, b);
     buf_printf(b, ", _t%d)", t);

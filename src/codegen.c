@@ -1570,7 +1570,9 @@ static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, 
                val.p ? val.p : "");
     free(val.p);
     buf_puts(b, "); ");
-    if (fresh) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
+    /* a held receiver is rooted too when defaults run before the call: one
+       may drop the variable that held it (`@o = nil`), then collect */
+    if (fresh || c->scopes[mi_c].nparams) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
     if (may_nil && to_int)
       buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_nil_to_int(%d); ", tr, nil_w);
     else if (may_nil) buf_printf(b, "_t%d ? ", tr);
@@ -17519,7 +17521,9 @@ static void emit_bridge_decl(Compiler *c, int tmi, int callee, Buf *b) {
    parameters reads each default into a temporary first, in declaration
    order (C fixes no order among a call's arguments), and the callee's name
    is taken after them (mc_method answers from a small rotating pool the
-   defaults' own calls draw on). */
+   defaults' own calls draw on). A temporary the collector traces is declared
+   with its parameter's slot type and rooted: a later default may collect
+   while it holds the only reference. */
 static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *out) {
   Scope *m = &c->scopes[tmi];
   if (!m->nparams) {
@@ -17529,9 +17533,20 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
   int t = ++g_tmp;
   Buf d; memset(&d, 0, sizeof d);
   for (int i = 0; i < m->nparams; i++) {
-    buf_printf(&d, "__auto_type _bd%d_%d = ", t, i);
+    LocalVar *pv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    Repr pr = pv ? repr_of_slot(c, pv) : (Repr){ .as_ty = TY_POLY };
+    int root = pv && !slot_is_oint(pv) && ty_gc_rootable(c, pr.as_ty);
+    if (root) emit_repr_ctype(c, repr_rendered(c, pr.as_ty, pr.handle), &d);
+    else buf_puts(&d, "__auto_type");
+    buf_printf(&d, " _bd%d_%d = ", t, i);
     emit_arg_or_default(c, m, i, -1, &d);
     buf_puts(&d, "; ");
+    if (root) {
+      char vn[48];
+      snprintf(vn, sizeof vn, "_bd%d_%d", t, i);
+      emit_gc_root_var_h(c, pr.as_ty, pr.handle, vn, &d);
+      buf_puts(&d, " ");
+    }
   }
   const char *fn = mc_method(c, m);
   buf_printf(out, "({ %s%s(%s", d.p ? d.p : "", fn, self_arg);

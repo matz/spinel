@@ -5587,7 +5587,9 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
   g_iter_norm_args = 0;
   iter_norm_arms(c, site, 0, &arms);
   /* Not one function per program: a to_a with parameters fills their defaults in the caller (its receiver's temp, an ivar), so its arms stay inline */
-  if (arms.p && arms.p[0] && !g_iter_norm_args && !iter_norm_reads_caller(arms.p)) {
+  static int no_hoist = -1;   /* (SPINEL_NO_PD_HOIST keeps these inline too, as pd_disabled does the dispatches) */
+  if (no_hoist < 0) no_hoist = getenv("SPINEL_NO_PD_HOIST") ? 1 : 0;
+  if (arms.p && arms.p[0] && !no_hoist && !g_iter_norm_args && !iter_norm_reads_caller(arms.p)) {
     const char *fn = pd_helper(c, arms.p, iter_norm_make, arms.p);
     buf_printf(b, "_t%d = sp_pd_%s(_t%d);\n", tv, fn, tv);
     free(arms.p);

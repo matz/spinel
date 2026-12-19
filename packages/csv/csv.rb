@@ -614,13 +614,14 @@ class CSV
   # of rows or the CSV::Table in the same single pass.
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
                  skip_blanks: false, converters: nil, liberal_parsing: false)
+    src = (block_given? || !converters.nil?) && !str.frozen? ? str.dup : str
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     robust = liberal_parsing && !quote_char.nil?
 
     if hdrs.nil? && !infer
       out = []
-      each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing,
+      each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing,
                    track_robust: block_given? && !robust) do |r, _, switched|
         robust = true if switched
         if block_given?
@@ -629,13 +630,13 @@ class CSV
           out << convert_row(r, converters)
         end
       end
-      return robust ? nil : str if block_given?
+      return robust ? nil : src if block_given?
       return out
     end
 
     hstate = hdrs.nil? ? nil : header_index_state(hdrs)
     rows = []
-    each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing,
+    each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing,
                  track_robust: block_given? && !robust) do |r, _, switched|
       robust = true if switched
       if hdrs.nil?
@@ -650,7 +651,7 @@ class CSV
         end
       end
     end
-    return robust ? nil : str if block_given?
+    return robust ? nil : src if block_given?
     # an empty input under inferred headers: the Table's headers are []
     hdrs = [] if hdrs.nil?
     Table.new(rows, hdrs, hstate)
@@ -729,7 +730,8 @@ class CSV
     end
   end
 
-  # Like gets(nil, limit), finish a UTF-8 character cut by the limit.
+  # Read up to limit bytes (blocking until limit or EOF) and finish a
+  # UTF-8 character cut by the limit, like gets(nil, limit).
   # Only the last three bytes can start an incomplete character.
   def self.read_sample(file, limit)
     buf = file.read(limit)
@@ -962,6 +964,7 @@ class CSV
     @converters = converters
     @raw_rows = nil
     @row_ends = []
+    @read_end = nil
     @pos = 0
     @offset = 0
     @robust = liberal_parsing && !quote_char.nil?
@@ -1043,13 +1046,18 @@ class CSV
   def shift
     if @raw_rows.nil?
       raw = []
+      ends = []
+      robust = @robust
       CSV.each_raw_row(@string, @col_sep, @quote_char, @skip_blanks,
-                       @liberal_parsing, track_robust: !@robust) do |r, offset, switched|
+                       @liberal_parsing, track_robust: !robust) do |r, offset, switched|
         raw << r
-        @row_ends << offset
-        @robust = true if switched
+        ends << offset
+        robust = true if switched
       end
       @raw_rows = raw
+      @row_ends = ends
+      @read_end = @string.bytesize
+      @robust = robust
       if @infer_headers && !raw.empty?
         @read_headers = raw[0]
         @header_state = CSV.header_index_state(@read_headers)
@@ -1060,7 +1068,7 @@ class CSV
       @header_state = CSV.header_index_state(@read_headers.dup)
     end
     if @pos >= @raw_rows.size
-      @offset = @string.bytesize
+      @offset = @read_end
       return nil
     end
     fields = CSV.convert_row(@raw_rows[@pos], @converters)
@@ -1086,7 +1094,8 @@ class CSV
       yield r
     end
     return nil if @robust
-    @string.byteslice(start, @string.bytesize - start)
+    stop = @read_end.nil? ? @string.bytesize : @read_end
+    @string.byteslice(start, stop - start)
   end
 
   def read
@@ -1108,6 +1117,7 @@ class CSV
   def rewind
     @raw_rows = nil
     @row_ends = []
+    @read_end = nil
     @robust = @liberal_parsing && !@quote_char.nil?
     @read_headers = nil if @infer_headers
     @header_state = nil
@@ -1122,8 +1132,11 @@ class CSV
                                  row_sep: @row_sep, force_quotes: @force_quotes,
                                  quote_empty: @quote_empty)
     @write_lineno = (@write_lineno || 0) + 1
-    @offset = @string.bytesize
-    @raw_rows = [] if @raw_rows.nil? || !@raw_rows.empty?
+    if @raw_rows.nil?
+      @offset = @string.bytesize
+      @read_end = @offset
+      @raw_rows = []
+    end
   end
 
   def <<(row)

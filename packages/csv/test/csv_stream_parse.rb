@@ -205,8 +205,8 @@ p CSV.parse(quoted + "\"open") { |_| break 42 }
 p CSV.parse("h1,h2\n" + quoted + "\"open", headers: true) { |row| break row["h1"] }
 
 # foreach opens the file before checking options, even on an empty file.
-path = File.join(Dir.tmpdir, "sp_csv_stream_parse_#{Process.pid}.csv")
-begin
+Dir.mktmpdir("sp_csv_stream_parse_") do |dir|
+  path = File.join(dir, "sample.csv")
   begin
     CSV.foreach(path, col_sep: "") { |_| }
   rescue => e
@@ -308,8 +308,6 @@ begin
   CSV.foreach(path, col_sep: "::", liberal_parsing: true) do |row|
     p [row[0][-1], row[0].valid_encoding?, row[1]]
   end
-ensure
-  File.delete(path) if File.exist?(path)
 end
 
 # the writer refuses a non-String quote_char, as CRuby's does
@@ -502,3 +500,44 @@ c.rewind
 p c.each { |_| 42 }
 p CSV.new("'a::b'::c\n", col_sep: "::", quote_char: "'").each { |_| 42 }
 p CSV.new("'a:b'::c\n", col_sep: "::", quote_char: "'").each { |_| 42 }
+
+s = +"a,b\nc,d\n"
+got = []
+ret = CSV.parse(s) { |r| got << r; s.clear }
+p [got, ret, s]
+
+s2 = +"h1,h2\n1,2\n3,4\n"
+got2 = []
+ret2 = CSV.parse(s2, headers: true) { |r| got2 << r.to_h; s2.clear }
+p [got2, ret2, s2]
+
+c = CSV.new(+"a\nb\n")
+p c.shift
+c << ["c"]
+p c.shift
+p c.shift
+
+c1 = CSV.new(+"a\nb\n")
+p c1.shift
+c1 << ["c"]
+rows1 = []
+p [rows1, c1.each { |r| rows1 << r }]
+
+c2 = CSV.new(+"a\nb\n")
+p c2.read
+c2 << ["c"]
+p c2.shift
+rows2 = []
+p [rows2, c2.each { |r| rows2 << r }, c2.string]
+
+c3 = CSV.new(+"a\nb\n")
+p c3.shift
+c3 << ["c"]
+c3.rewind
+p c3.read
+
+c4 = CSV.new(+"")
+c4 << ["x", "y"]
+p c4.shift
+c4.rewind
+p c4.read

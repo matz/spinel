@@ -2759,10 +2759,8 @@ void emit_kw_splat_conv_check(Compiler *c, TyKind t, const char *val);
    stands, the temp then holding what binds: nil, a Hash, or the Hash a user
    object's #to_hash answered; anything else raises the TypeError. */
 void emit_kw_splat_conv_temp(Compiler *c, const char *tmp);
-/* Can a boxed `**` operand be a user object whose #to_hash converts it:
-   some class of the program defines one? Its answer is a new Hash, which
-   the temp holding the operand roots. */
-int kw_splat_user_may_convert(Compiler *c);   /* a class defines method_missing: a boxed object with no #to_hash may answer one anyway */
+/* Can method_missing handle a boxed object with no #to_hash? */
+int kw_splat_user_may_convert(Compiler *c);
 /* A `**` operand of a kind that is no Hash but can still be nil at run time
    -- a nilable Integer or Float slot's nil, a pointer-backed kind's
    NULL -- or that is true or false, which CRuby's TypeError names by value:

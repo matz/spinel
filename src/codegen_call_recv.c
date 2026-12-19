@@ -12904,6 +12904,12 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
                                        argc > 0 ? argv[0] : -1, b))
       return 1;
     if (!own_reflection && emit_object_ivar_call(c, id, name, recv, rt, cid, argc, argv, b)) return 1;
+    /* ...a computed name: by the name over the class's ivars, each as its literal form */
+    if (!own_reflection && sp_streq(name, "remove_instance_variable") && argc == 1 && recv >= 0 &&
+        nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
+        nt_ref(nt, id, "block") < 0 && !comp_call_reaches_own(c, id, cid, name) &&
+        emit_object_ivar_remove_computed(c, id, recv, cid, argv[0], b))
+      return 1;
     /* remove_instance_variable(:@x) returns the removed value. The fixed object
        layout can't truly undefine a slot, so a later read still sees the field;
        an undefined name raises NameError, matching CRuby (#3020). */
@@ -18218,6 +18224,71 @@ if (ivar_sub_switch(c, cid, obj, b)) {
 }
 else emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
   buf_printf(b, " %s; })", out);
+  return 1;
+}
+
+/* ...and `o.remove_instance_variable(name)`: by the name over the ivars class k declares, each removed as its literal
+   form removes it (emit_object_ivar_remove, on the held object `obj`) and boxed into `out`; a name the class does not
+   declare is taken from the object's table where a computed write may have put it, else raises NameError */
+static void emit_ivar_remove_by_name(Compiler *c, int id, int k, const char *obj, const char *syv, const char *out, Buf *b) {
+  ClassInfo *ci = &c->classes[k];
+  int any = 0;
+  Repr rp = repr_of(c, id);
+  for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
+    const char *sym = ci->ivars[iv];
+    if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
+    HolderRef h;
+    if (!holder_ivar_named(c, k, sym, IVS_INST | IVS_CLASS, &h)) continue;
+    TyKind t = h.r.as_ty;
+    /* (a field with a nil byte answers its value with its nil, boxed where the call's answer is: as node id's) */
+    int nb = oint_kind(t) && ivar_has_nilbit(c, k, h.idx) && rp.kind == RK_BOXED;
+    Buf rb; memset(&rb, 0, sizeof rb);
+    emit_object_ivar_remove(c, nb ? id : -1, -1, obj, ty_object(k), k, sym, &rb);
+    buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) %s = ", any ? "else " : "", syv, sym, out);
+    if (nb) buf_puts(b, rb.p ? rb.p : "sp_box_nil()");
+    else if (h.r.handle) {
+      Buf sb; memset(&sb, 0, sizeof sb);
+      buf_printf(&sb, "sp_strbuf_read(%s)", rb.p ? rb.p : "NULL");
+      emit_boxed_text(c, TY_STRING, sb.p, b);
+      free(sb.p);
+    }
+    else emit_boxed_text(c, t, rb.p ? rb.p : "0", b);
+    buf_puts(b, "; ");
+    free(rb.p);
+    any = 1;
+  }
+  if (ci->computed_ivar_set && !ci->is_value_type)
+    buf_printf(b, "%s%s = sp_bivar_remove_obj((const void *)%s, %s); ", any ? "else " : "", out, obj, syv);
+  else
+    buf_printf(b, "%ssp_raise_cls(\"NameError\", sp_sprintf(\"instance variable %%s not defined\", sp_sym_to_s(%s))); ",
+               any ? "else " : "", syv);
+}
+int emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b) {
+  if (repr_of(c, recv).kind == RK_VOBJ) return 0;
+  int tv = ++g_tmp;
+  char obj[24], syv[24], out[24];
+  snprintf(obj, sizeof obj, "_t%d", tv);
+  snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
+  buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+  emit_ivar_name_check(syv, b);
+  buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
+  if (ivar_sub_switch(c, cid, obj, b)) {
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!ivar_name_sub_reach(c, k, cid)) continue;
+      char ko[200];
+      ivar_sub_case(c, k, obj, ko, sizeof ko, b);
+      buf_puts(b, "{ ");
+      emit_ivar_remove_by_name(c, id, k, ko, syv, out, b);
+      buf_puts(b, "} break;");
+    }
+    buf_puts(b, " default: ");
+    emit_ivar_remove_by_name(c, id, cid, obj, syv, out, b);
+    buf_puts(b, " break; }");
+  }
+  else emit_ivar_remove_by_name(c, id, cid, obj, syv, out, b);
+  buf_puts(b, " ");
+  emit_ivar_reflect_answer(c, id, out, b);
   return 1;
 }
 

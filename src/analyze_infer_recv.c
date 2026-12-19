@@ -1779,6 +1779,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          read is boxed (#8219) */
       if (sp_streq(name, "instance_variable_get") && argc == 1) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "instance_variable_set") && argc == 2) { *out = TY_POLY; return 1; }
+      if (sp_streq(name, "remove_instance_variable") && argc == 1 && a0k != NK_SplatNode) { *out = TY_POLY; return 1; }
     }
     /* attr reader (resolve alias so `alias v access_token` returns @access_token type) */
     if (attr_reader_ty(c, cid, name, out)) {

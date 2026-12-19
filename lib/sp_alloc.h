@@ -1492,8 +1492,8 @@ sp_bool sp_class_frozen_id(sp_int cls_id);
 sp_int sp_class_civ_slot(sp_Class k, sp_int nb);
 
 /* ---- rounding helpers relocated from spinel_rt.h (0 optcarrot uses). ---- */
-double sp_round_half_even(double x);
-double sp_round_half_down(double x);
+sp_float sp_round_half_even(sp_float x);
+sp_float sp_round_half_down(sp_float x);
 
 /* ---- BigRational (Bignum-denominator Rational, #2469): 0 optcarrot
    uses. sp_Bigint is forward-declared above (box_bigint); the specific
@@ -1522,6 +1522,11 @@ sp_RbVal sp_brat_from_bigint(sp_Bigint *n);
 const char *sp_brat_to_s(sp_BigRational *r);
 const char *sp_brat_inspect(sp_BigRational *r);
 sp_float sp_brat_to_f(sp_BigRational *r);
+#if SP_USE_FLOAT32
+double sp_brat_to_d(sp_BigRational *r);   /* the double sp_brat_to_f rounds to a float */
+#else
+#define sp_brat_to_d sp_brat_to_f                  /* (a double already) */
+#endif
 /* the exact integer quotients, each rounding the way its method does */
 sp_Bigint *sp_brat_trunc_b(sp_BigRational *r);
 sp_Bigint *sp_brat_floor_b(sp_BigRational *r);

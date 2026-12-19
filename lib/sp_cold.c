@@ -9398,8 +9398,8 @@ sp_bool sp_class_frozen_id(sp_int cls_id) {
 /* Float#round(half:) tie-breaking: :even is banker's rounding (rint under
    the default FE_TONEAREST), :down rounds ties toward zero. (:up is the
    plain round().) */
-double sp_round_half_even(double x) { return rint(x); }
-double sp_round_half_down(double x) { return x >= 0 ? ceil(x - 0.5) : floor(x + 0.5); }
+sp_float sp_round_half_even(sp_float x) { return rint(x); }
+sp_float sp_round_half_down(sp_float x) { return x >= 0 ? ceil(x - 0.5) : floor(x + 0.5); }
 /* Frozen flag of a builtin array, matching what sp_*Array_splice check (the
    struct field, which the promote path would otherwise bypass by building a new
    array, and which lets us check frozen up front before any GC root is live). */
@@ -10108,7 +10108,10 @@ const char *sp_brat_inspect(sp_BigRational *r) {SP_GC_ROOT(r);
    taken in Bignums with about 62 bits, a nonzero remainder kept in its low
    bit, and the one rounding is the conversion of that to a double. */
 sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp);
-sp_float sp_brat_to_f(sp_BigRational *r) {SP_GC_ROOT(r);
+#if SP_USE_FLOAT32
+sp_float sp_brat_to_f(sp_BigRational *r) { return (sp_float)sp_brat_to_d(r); }
+#endif
+double sp_brat_to_d(sp_BigRational *r) {SP_GC_ROOT(r);
   int sn = sp_bigint_sign(r->num), sd = sp_bigint_sign(r->den);
   if (sn == 0 || sd == 0) return sp_bigint_to_double(r->num) / sp_bigint_to_double(r->den);
   sp_Bigint *zero = sp_bigint_new_int(0); SP_GC_ROOT(zero);
@@ -10424,7 +10427,8 @@ const double *sp_ffi_float_array_data(sp_RbVal v) { v = sp_arr_res(v);SP_GC_ROOT
   return (const double *)0;  /* unreached */
 }
 /* FFI array hand-off. Concrete arrays expose their element storage zero-copy
-   (sp_int/sp_float are int64/double on 64-bit targets). A poly_array can't
+   (sp_int/sp_float are int64/double on 64-bit targets, and
+   converted into a fresh buffer where they are narrower: 32-bit sp_int, SP_USE_FLOAT32). A poly_array can't
    be punned -- its ->data is sp_RbVal[] (boxed) -- so unbox element-wise into
    a fresh GC-tracked buffer (sp_gc_alloc_nogc: no collection mid-build, so a
    sibling array arg's buffer can't be swept; freed at a later GC). */

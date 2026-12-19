@@ -213,7 +213,7 @@ static inline void sp_mar_sym_e(sp_mar_buf *b) {
    w_float output ("0", "-0", "inf", "-inf", "nan"; fixed when -4 <= exp < nd,
    else scientific with no '+' and no leading exponent zeros). Writes NUL-
    terminated text into buf (>= 64 bytes) and returns its byte length. */
-static size_t sp_mar_float_str(double f, char *buf) {
+static size_t sp_mar_float_str(sp_float f, char *buf) {
   if (isnan(f)) { memcpy(buf, "nan", 4); return 3; }
   if (isinf(f)) {
     if (f < 0) { memcpy(buf, "-inf", 5); return 4; }
@@ -558,7 +558,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       if (sp_mar_seen(b, flonum ? (void *)(uintptr_t)(fb ? fb : 0x3000000000000000ull) : NULL)) break;
       sp_mar_b(b, 'f');
       char fbuf[64];
-      size_t flen = sp_mar_float_str((double)v.v.f, fbuf);
+      size_t flen = sp_mar_float_str((sp_float)v.v.f, fbuf);
       sp_mar_bytes(b, fbuf, flen);
       break;
     }

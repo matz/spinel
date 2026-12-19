@@ -4753,6 +4753,16 @@ mcu-defines-check: $(SPINEL) $(RE_OBJ) $(PLATFORM_OBJ) lib/spinel_rt_responds_ge
 	  "$(PLATFORM_LIBS) $(if $(filter Linux,$(HOST_UNAME)),-lcrypt)" "$(RT_MEMBERS)"
 gate-mcu-defines: mcu-defines-check
 
+# A Float as a C float, SP_USE_FLOAT32 (lib/sp_types.h), for a target whose
+# FPU has single precision only. tools/float32_check.sh compiles every
+# RT_MEMBERS file with it and runs test/float32/*.rb against them, each
+# compared with its .expected (the single-precision answers). The result
+# cache does not cover it. Not a gate leg, as newlib-test is not.
+.PHONY: float32-check
+float32-check: $(SPINEL) $(RE_OBJ) $(PLATFORM_OBJ) lib/spinel_rt_responds_generated.h
+	@tools/float32_check.sh "$(SPINEL)" "$(CC)" "$(COPT)" "$(NPROC)" "$(RE_OBJ)" "$(PLATFORM_OBJ)" \
+	  "$(PLATFORM_LIBS) $(if $(filter Linux,$(HOST_UNAME)),-lcrypt)" "$(RT_MEMBERS)"
+
 # ---- Install ----
 
 PREFIX   ?= /usr/local

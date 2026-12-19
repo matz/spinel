@@ -22,7 +22,11 @@
 /* Must match sp_types.h: sp_int is pointer-width (int64 on 64-bit,
    int32 on 32-bit) so this TU's helper ABI agrees with the generated TU. */
 typedef intptr_t sp_int;
+#if SP_USE_FLOAT32   /* as sp_types.h decides */
+typedef float  sp_float;
+#else
 typedef double  sp_float;
+#endif
 /* 10^p fits sp_int only up to this exponent (p>= it collapses to 0):
    10^19 > INT64_MAX, 10^10 > INT32_MAX. */
 #if INTPTR_MAX == INT32_MAX
@@ -86,7 +90,7 @@ else {
    separator (CRuby's `"1_000.5".to_f == 1000.5`), returning 0.0 when no
    number leads. Underscores are stripped into a small scratch buffer before
    strtod so the C parser (which stops at `_`) sees clean digits. */
-double sp_str_to_f_cruby(const char *s) {
+sp_float sp_str_to_f_cruby(const char *s) {
   if (!s) return 0.0;
   const char *p = s;
   while (isspace((unsigned char)*p)) p++;
@@ -542,7 +546,7 @@ static int sp_format_hexfloat(char *buf, size_t size, const char *fmt, double v)
   return total;
 }
 
-int sp_snprintf_c_float(char *buf, size_t size, const char *fmt, double v) {
+int sp_snprintf_c_float(char *buf, size_t size, const char *fmt, sp_float v) {
   { int hf = sp_format_hexfloat(buf, size, fmt, v); if (hf != -2) return hf; }
 #if defined(_WIN32)
   /* the UCRT's %a keeps every trailing zero of the mantissa ("0x1.0000000000000p+0");
@@ -829,7 +833,7 @@ static int sp_format_dec_float(char *buf, size_t size, char conv,
 /* sprintf's float directives: directly formats from sp_float_digits_ruby's
    rounded digits on the common finite path, falling back to the C-locale
    delegation above for >14 significant digits, denormals, %a/%A, or `*`. */
-int sp_snprintf_ruby_float(char *buf, size_t size, const char *fmt, double v) {
+int sp_snprintf_ruby_float(char *buf, size_t size, const char *fmt, sp_float v) {
   if (fmt && fmt[0] == '%' && isfinite(v)) {
     const char *f = fmt + 1;
     int left = 0, plus = 0, space = 0, alt = 0, zero = 0, width = 0, prec = 6;
@@ -1042,11 +1046,11 @@ sp_int sp_str_oct(const char*s){SP_GC_ROOT_STR(s);
 /* CRuby's round_half_up / round_half_down / round_half_even (numeric.c):
    x * s rounded to an integral double, with the tie read off x itself rather
    than off the product, which may have rounded across it. */
-double sp_round_half_scaled(double x, double s, int op) {
-  double f, xs = x * s;
+sp_float sp_round_half_scaled(sp_float x, sp_float s, int op) {
+  sp_float f, xs = x * s;
   if (op == SP_PREC_HALF_EVEN) {
-    double u, v, us, vs, uf, d;
-    v = modf(x, &u);
+    sp_float u, v, us, vs, uf, d;
+    { double ud; v = modf(x, &ud); u = ud; }
     us = u * s; vs = v * s;
     if (x > 0.0) {
       f = floor(vs); uf = us + f; d = vs - f;
@@ -1133,12 +1137,12 @@ static double sp_prec_decimal_op(double x, intptr_t nd, int op) {
   return strtod(out, NULL);
 }
 static int sp_prec_overflow(intptr_t nd, int binexp) {
-  return nd >= (DBL_DIG + 2) - (binexp > 0 ? binexp / 4 : binexp / 3 - 1);
+  return nd >= (SP_FLT_DIG + 2) - (binexp > 0 ? binexp / 4 : binexp / 3 - 1);
 }
 static int sp_prec_underflow(intptr_t nd, int binexp) {
   return nd < -(binexp > 0 ? binexp / 3 + 1 : binexp / 4);
 }
-double sp_float_prec_op(double x, intptr_t nd, int op) {
+sp_float sp_float_prec_op(sp_float x, intptr_t nd, int op) {
   /* the digit count is a C int in CRuby, converted before anything else */
   sp_int_round_check_ndigits(nd);
   if (x == 0.0 || nd <= 0) return x;
@@ -1157,15 +1161,20 @@ double sp_float_prec_op(double x, intptr_t nd, int op) {
     else if (op == SP_PREC_CEIL && x > 0.0) { /* likewise */ }
     else return 0.0;
   }
-  if (nd >= DBL_DIG) {
+  if (nd >= SP_FLT_DIG) {
     /* CRuby's Rational of a NaN or an infinity is its FloatDomainError */
     if (!isfinite(x)) sp_raise_cls("FloatDomainError", isnan(x) ? "NaN" : x > 0 ? "Infinity" : "-Infinity");
     return sp_prec_decimal_op(x, nd, op);
   }
-  double s = pow(10, (double)nd);
+  sp_float s = (sp_float)pow(10, (double)nd);
+#if SP_USE_FLOAT32
+  /* the guards above are CRuby's, sized for a double: a float whose x * s
+     is past its 24-bit significand has no digit there to round */
+  if (fabs((double)x) * s >= 0x1p24) return x;
+#endif
   if (op == SP_PREC_FLOOR) {
-    double f = floor(x * s);
-    double res = (f + 1) / s;
+    sp_float f = floor(x * s);
+    sp_float res = (f + 1) / s;
     return res > x ? f / s : res;
   }
   if (op == SP_PREC_CEIL) return ceil(x * s) / s;

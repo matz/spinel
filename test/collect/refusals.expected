@@ -1366,6 +1366,42 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_string_parameter_a_keyword_default_holds.rb [promote] rc=1
 spinel: test/reject/class_macro_string_parameter_a_keyword_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_read_twice.rb [default] rc=1
+spinel: test/reject/class_macro_text_block_read_twice.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_read_twice.rb [promote] rc=1
+spinel: test/reject/class_macro_text_block_read_twice.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_reads_body_local.rb [default] rc=1
+spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_reads_body_local.rb [promote] rc=1
+spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_explicit_call.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_explicit_call.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_hook.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_hook.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_hook.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_hook.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_own_local.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_own_local.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_own_local.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_own_local.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_same_text_def.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_same_text_def.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
 spinel: 1 refusal, nothing written

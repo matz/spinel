@@ -2038,6 +2038,9 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (boxed) buf_puts(b, "sp_box_bool(");
       buf_puts(b, "({ ");
       t = emit_method_query_operands(c, b, recv, self_cls, name, argc, argv);
+      /* The site's cells and load-point facts describe the unedited
+         method table. The runtime log has precedence over either. */
+      buf_printf(b, "sp_refl_method_defined(_c%d, _md_name, %d, _md_inherit, ", t, mask);
       CplanPresList pl;
       char cn[24];
       snprintf(cn, sizeof cn, "_c%d", t);
@@ -2047,7 +2050,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         emit_presence_arms(c, &pl, key, b);
         cplan_presence_list_free(&pl);
       } else md_site_vis_arms(c, id, recv, md_inherit, mask, cn, b);
-      buf_printf(b, "sp_refl_method_defined(_c%d, _md_name, %d, _md_inherit); })", t, mask);
+      buf_puts(b, "-1); })");
       if (boxed) buf_puts(b, ")");
       return 1;
     }
@@ -8436,7 +8439,7 @@ static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask
   return q.n;
 }
 
-/* sp_refl_method_defined(klass, name, mask, inherit): what the literal
+/* sp_refl_method_defined(klass, name, mask, inherit, site_answer): what the literal
    method_defined? branch answers at compile time, as a table per class.
    mask: 1 public, 2 protected, 4 private. */
 /* a name of a class's chain, the reflection table's candidate */
@@ -8724,7 +8727,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   int nn = rn.n;
   /* (where an undef or remove by a run-time name edits the methods, the log's reader takes the name, emit_dedit_runtime) */
   int dedit = dedit_edit_used(c);
-  if (dedit) buf_puts(b, "static int sp_refl_method_defined_log(sp_Class k, const char *name, int mask, int inherit);\n");
+  if (dedit) buf_puts(b, "static int sp_refl_method_defined_log(sp_Class k, const char *name, int mask, int inherit, int site_answer);\n");
   buf_puts(b, "static int sp_refl_method_defined_tab(");
   buf_puts(b, "sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
   int kci = comp_core_class(c, CORE_KERNEL);
@@ -8953,10 +8956,11 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   buf_puts(b, "  }\n  return 0;\n}\n");
   /* Only the public query takes Ruby bytes. Edit-table callers can pass
      plain C names without a String header. */
-  buf_printf(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit) {\n"
+  buf_printf(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit, int site_answer) {\n"
                 "  if (!name) sp_raise_cls(\"TypeError\", \"nil is not a symbol nor a string\");\n"
                 "  if (memchr(name, 0, sp_str_byte_len(name))) return 0;\n"
-                "  return sp_refl_method_defined_%s(k, name, mask, inherit);\n}\n", dedit ? "log" : "tab");
+                "  return %s;\n}\n", dedit ? "sp_refl_method_defined_log(k, name, mask, inherit, site_answer)"
+                                         : "site_answer >= 0 ? site_answer : sp_refl_method_defined_tab(k, name, mask, inherit)");
   refl_free(&rn);
   refl_free(&asked);
 }
@@ -9520,8 +9524,8 @@ static void emit_dedit_runtime_vis(Buf *b) {
   buf_puts(b, "};\n");
   /* (1 public, 2 protected, 4 private; 0 where no method answers) */
   buf_puts(b, "static int sp_dedit_vis_of(sp_Class k, const char *name) {\n"
-              "  return sp_refl_method_defined_log(k, name, 1, 1) ? 1 : sp_refl_method_defined_log(k, name, 2, 1) ? 2 :\n"
-              "         sp_refl_method_defined_log(k, name, 4, 1) ? 4 : 0;\n}\n");
+              "  return sp_refl_method_defined_log(k, name, 1, 1, -1) ? 1 : sp_refl_method_defined_log(k, name, 2, 1, -1) ? 2 :\n"
+              "         sp_refl_method_defined_log(k, name, 4, 1, -1) ? 4 : 0;\n}\n");
   /* the cell of name n (dedit_settle's names, sorted as strcmp sorts them), or -1 where no site of the program
      names it */
   buf_puts(b, "static int sp_dedit_cell_of(const char *n) {\n"
@@ -9844,9 +9848,9 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "    if (sp_refl_method_defined_tab(x, name, 7, 0)) return gone ? sp_refl_method_defined_tab(x, name, mask, 0) : -1;\n"
               "  }\n"
               "  return gone ? 0 : -1;\n}\n");
-  buf_puts(b, "static int sp_refl_method_defined_log(sp_Class k, const char *name, int mask, int inherit) {\n"
+  buf_puts(b, "static int sp_refl_method_defined_log(sp_Class k, const char *name, int mask, int inherit, int site_answer) {\n"
               "  int a = sp_dedit_says(k, name, mask, inherit);\n"
-              "  return a >= 0 ? a : sp_refl_method_defined_tab(k, name, mask, inherit);\n}\n");
+              "  return a >= 0 ? a : site_answer >= 0 ? site_answer : sp_refl_method_defined_tab(k, name, mask, inherit);\n}\n");
   /* a guarded method's entry once its name's cell is set: the receiver's
      class and the classes up to the method's own (owner); an undef there
      raises, and a remove of the owner's hands the call on (1) where fwd,
@@ -9932,7 +9936,7 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "  sp_raise_exc(e);\n"
               "  SP_UNREACHABLE();\n}\n");
   buf_puts(b, "static void sp_dedit_undef(sp_Class k, const char *name) {\n"
-              "  if (!sp_refl_method_defined_log(k, name, 7, 1))\n"
+              "  if (!sp_refl_method_defined_log(k, name, 7, 1, -1))\n"
               "    sp_dedit_name_err(k, name, SP_DEDIT_UNDEF);\n"
               "  sp_sym s = sp_sym_intern(name);\n"
               "  sp_Class d = k;\n"

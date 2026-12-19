@@ -18018,6 +18018,13 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         continue;
       }
       if (!executable) {
+        /* In `private def m`, the def runs before the visibility word.
+           Retire any runtime edits just as for a standalone def. */
+        if (cn && visibility_of_name(cn) && dedit_on(c)) {
+          int argc;
+          const int *args = nt_call_args(nt, stmts[k], &argc);
+          for (int j = 0; j < argc; j++) emit_dedit_redef(c, args[j], b, indent);
+        }
         emit_const_visibility_missing(c, stmts[k], ci, b, indent);
         /* (a word that takes a name the run's cells decide tests it where it runs, as one in a begin does) */
         Buf wb; memset(&wb, 0, sizeof wb);

@@ -355,6 +355,7 @@ static int fw_const_splat_names(const NodeTable *nt, const int *par, int par_n, 
                                 const char *cname, char ***out);
 static int fw_body_const_names(const NodeTable *nt, int list_id, const char *cname, int loop_stmt, char ***out);
 static int fw_program_defines_delegator(const NodeTable *nt);
+static int fw_program_defines_def_hook(const NodeTable *nt);
 static int fw_body_has_user_delegator_def(const NodeTable *nt, int id, int in_sclass);
 static int fw_body_extends_forwardable(const NodeTable *nt, int id);
 static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int par_n, int body_id);
@@ -4345,9 +4346,16 @@ static int fw_const_splat_names(const NodeTable *nt, const int *par, int par_n, 
      between the constant's literal write and it, no code runs in between,
      so nothing anywhere else in the file -- a later const_set, a computed
      const_get (Active Support's constantize), a mutating read -- can
-     change the names it reads. */
-  { int inert = 1;
-    for (int i = wi + 1; i < at && inert; i++) inert = nt_kind(nt, bb[i]) == NK_DefNode;
+     change the names it reads. A def runs code only through a definition
+     hook: where the program defines method_added or
+     singleton_method_added, which may change the names, a def is no
+     inert statement. */
+  { int inert = 1, hooked = -1;
+    for (int i = wi + 1; i < at && inert; i++) {
+      inert = nt_kind(nt, bb[i]) == NK_DefNode;
+      if (inert && hooked < 0) hooked = fw_program_defines_def_hook(nt);
+      if (hooked > 0) inert = 0;
+    }
     if (inert) return fw_extract_array_names(nt, arr, 1, out); }
   int all_syms = 1;
   { int en = 0; const int *ev = nt_arr(nt, arr, "elements", &en);
@@ -5035,6 +5043,15 @@ static int fw_class_uses_forwardable(const NodeTable *nt, const int *par, int pa
     }
     if (sup_ext) return 1;
     cls = next_cls;
+  }
+  return 0;
+}
+
+/* Does the program define a hook a def runs (method_added, singleton_method_added)? */
+static int fw_program_defines_def_hook(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added"))) return 1;
   }
   return 0;
 }

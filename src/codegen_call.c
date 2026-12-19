@@ -16195,6 +16195,8 @@ static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int m
                                     const char *cw, const char *cs, const char *ct, int van, const int *vav,
                                     int decl, Buf *b) {
   const NodeTable *nt = c->nt;
+  int word = !cm && dedit_on(c) ? visibility_of_name(vis_word_call(nt, id, NULL)) : 0;
+  int vis = word == BVIS_PUBLIC ? 1 : word == BVIS_PROTECTED ? 2 : word == BVIS_PRIVATE ? 4 : 0;
   Buf seq; memset(&seq, 0, sizeof seq);   /* (what the word runs name by name where a cell decides a name or a write waits for its place) */
   for (int vi = 0; vi < van; vi++) {
     const char *mn = vis_arg_name(nt, vav[vi]);
@@ -16223,6 +16225,13 @@ static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int m
       buf_puts(&seq, " ? (void)0 : (void)");
       emit_word_missing(c, mn, cm, mod, vcid, &seq);
       buf_puts(&seq, ")");
+    }
+    /* Commit a literal word in the same order as its presence checks.
+       An earlier name stays changed if checking a later one raises. */
+    if (vis && (nt_kind(nt, vav[vi]) == NK_SymbolNode || nt_kind(nt, vav[vi]) == NK_StringNode)) {
+      buf_printf(&seq, "%ssp_dedit_word(((sp_Class){%d}), \"", seq.len ? ", " : "", vcid);
+      emit_c_escaped(&seq, mn);
+      buf_printf(&seq, "\", %d)", vis);
     }
     Buf ew; memset(&ew, 0, sizeof ew);
     if (emit_vis_cell_writes(c, id, vi, &ew)) buf_printf(&seq, "%s%s", seq.len ? ", " : "", ew.p);

@@ -9940,6 +9940,16 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
               "  e->has_recv = 1;\n"
               "  sp_raise_exc(e);\n"
               "  SP_UNREACHABLE();\n}\n");
+  /* A static word already updates the program's visibility cells. Where
+     an edit overrides them, the same word must update that entry too. */
+  buf_puts(b, "static void sp_dedit_word(sp_Class k, const char *name, int vis) {\n"
+              "  int present = sp_dedit_says(k, name, 7, 1);\n"
+              "  if (present < 0) return;\n"
+              "  if (!present) sp_dedit_name_err(k, name, SP_DEDIT_LOOKUP);\n"
+              "  sp_sym s = sp_sym_intern(name);\n"
+              "  sp_int i = sp_dedit_last(k, s);\n"
+              "  if (i >= 0 && sp_dedit_log[i].rm >= 2) sp_dedit_log[i].vis = vis;\n"
+              "  else if (!sp_dedit_says(k, name, vis, 1)) sp_dedit_add(k, s, 2, -1, vis);\n}\n");
   buf_puts(b, "static void sp_dedit_undef(sp_Class k, const char *name) {\n"
               "  if (!sp_refl_method_defined_log(k, name, 7, 1, -1))\n"
               "    sp_dedit_name_err(k, name, SP_DEDIT_UNDEF);\n"

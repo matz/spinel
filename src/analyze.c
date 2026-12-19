@@ -8865,6 +8865,71 @@ static int bsm_dynamic_name(Compiler *c, int id, int x) {
   }
   return 1;
 }
+/* `o.method(:sym).super_method` with o a value that may hold more than one class: the capture is the poly
+   wrapper's, so no one method's parent tells. For each class of the program whose sym is a method of its own chain
+   with a builtin's behind it (bsm_builtin_parent), the call becomes
+   `(r = o; r.instance_of?(K) ? B.instance_method(:sym).bind(r) : ... : r.method(:sym).super_method)`: the builtin
+   B's own method bound to the receiver, as CRuby's super_method answers it; any other class keeps the super_method
+   it was. 1 when it rewrote id. */
+static int bsm_poly_recv(Compiler *c, int id, int x) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, x, "receiver");
+  const char *sym = method_sym_arg(c, x);
+  if (recv < 0 || !sym || infer_type(c, recv) != TY_POLY) return 0;
+  /* (an object's own method of the name, an extend or a prepend puts one ahead of the class's that its class
+     does not tell) */
+  if (bam_program_prepends(nt)) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, e)
+    if (nt_name_is(nt, e, SYM_EXTEND)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), sym)) return 0;
+  enum { BSP_CAP = 32 };
+  int ks[BSP_CAP], n = 0;
+  const char *bos[BSP_CAP];
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k]) || !c->classes[k].name) continue;
+    int mk = call_target(c, -1, k, sym, 0, NULL);
+    const char *bo = mk >= 0 && c->scopes[mk].class_id >= 0 ? bsm_builtin_parent(c, id, mk) : NULL;
+    if (!bo) continue;
+    /* (an Object, Kernel or BasicObject method's bind to a boxed receiver calls the program's own again) */
+    if (bsm_root_name(bo)) return 0;
+    if (n == BSP_CAP) return 0;
+    ks[n] = k; bos[n] = bo; n++;
+  }
+  if (!n) return 0;
+  char rn[96];
+  snprintf(rn, sizeof rn, "__bsp_%s", comp_node_tag(c, id));
+  int base = nt->count;
+  nt_node_set_ref(nt, x, "receiver", ast_lvar_read(nt, rn));
+  int fb = te_call(nt, x, "super_method", -1, -1);
+  nt_node_set_int(nt, fb, "bsm_dyn_done", 1);
+  int tail = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, tail, "statements", te_stmts1(nt, fb));
+  for (int i = n - 1; i >= 0; i--) {
+    int s = ast_sym(nt, sym);
+    nt_node_set_str(nt, s, "unescaped", sym);
+    int um = te_call(nt, te_const(nt, bos[i]), "instance_method", te_args1(nt, s), -1);
+    int bm = te_call(nt, um, "bind", te_args1(nt, ast_lvar_read(nt, rn)), -1);
+    int test = te_call(nt, ast_lvar_read(nt, rn), "instance_of?", te_args1(nt, te_const(nt, c->classes[ks[i]].name)), -1);
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", test);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, bm));
+    nt_node_set_ref(nt, ifn, "subsequent", tail);
+    if (i > 0) {
+      int els = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, els, "statements", te_stmts1(nt, ifn));
+      tail = els;
+    }
+    else tail = ifn;
+  }
+  int st[2] = { ast_lvar_write(nt, rn, recv), tail };
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, 2));
+  comp_stamp_scope_from(c, base, id);
+  Scope *ss = comp_scope_of(c, id);
+  if (ss) scope_local_intern(ss, rn);
+  return 1;
+}
 static int desugar_builtin_super_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "super_method", NULL };
@@ -8886,7 +8951,7 @@ static int desugar_builtin_super_method(Compiler *c) {
     if (nt_str(nt, mn, "bsm_owner")) continue;
     int mi = method_obj_target_mi(c, mn);
     const char *bo = bsm_builtin_parent(c, id, mi);
-    if (!bo) continue;
+    if (!bo) { if (mn == x) changed |= bsm_poly_recv(c, id, x); continue; }
     const char *sym = comp_scope_user_name(&c->scopes[mi]);
     /* id becomes `recv.method(:sym)`: the capture's receiver (self where it
        has none), or a local's Method's own (`m.receiver`), which the local

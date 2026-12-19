@@ -1316,7 +1316,9 @@ static int emit_poly_capture_super_method(Compiler *c, int recv, Buf *b) {
     if (up == CPLAN_ARM_NONE) continue;
     char self[96];
     snprintf(self, sizeof self, "_t%d.v.p, SP_BM_SELF_OBJ", trv);
-    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", trv, trv, arms[i].cls);
+    /* (an Array, Hash or String subclass's instance is boxed as its builtin: its class is the scan's) */
+    if (c->classes[arms[i].cls].ary_root > 0) buf_printf(b, "(sp_bsub_cls_of(_t%d) == %d) ? ", trv, arms[i].cls);
+    else buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", trv, trv, arms[i].cls);
     emit_super_method_value_on(c, src, tvp, up, 0, self, b);
     buf_puts(b, " : ");
   }

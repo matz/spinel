@@ -46328,6 +46328,34 @@ static void mm_copy_facts(Compiler *c, int count) {
 }
 /* Does the split of call id decline it, leaving the call as written: an unbounded computed receiver, a call
    outside a statement, a held receiver outside a scope, or a missing class with no name? */
+/* Is call id in a block literal whose self is read at run time (ie_rself_literal marks its body)? A node an
+   earlier split made may be a parent past the map (pmax): the map is made again, as the climb below does */
+static int mm_in_rself_literal(const NodeTable *nt, int id, int **parentp, int *pmaxp) {
+  if (!*parentp || id >= *pmaxp) {
+    free(*parentp);
+    *parentp = an_parent_map(nt);
+    if (!*parentp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *pmaxp = nt->count;
+  }
+  for (int d = (*parentp)[id], n = 0; d >= 0 && n < 100000; n++) {
+    if (d >= *pmaxp) {
+      free(*parentp);
+      *parentp = an_parent_map(nt);
+      if (!*parentp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      *pmaxp = nt->count;
+      d = (*parentp)[id];
+      continue;
+    }
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_BlockNode || k == NK_LambdaNode) {
+      int body = nt_ref(nt, d, "body");
+      return body >= 0 && nt_int(nt, body, "ie_rself_lit", 0);
+    }
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+    d = (*parentp)[d];
+  }
+  return 0;
+}
 static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, int str_arm, int guard,
                              int typed_builtin, int top_only_nil,
                              const int *parent, const int *miss, int nmiss) {
@@ -47278,7 +47306,7 @@ int desugar_missing_method_calls(Compiler *c) {
     mm_copy_start(mark);
     /* (a dynamic send's arm: the split keeps the mark, which the dispatch finds its arms by) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
-    int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;
+    int miss[64], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;   /* (16 but for a rebound literal's arms) */
     /* (the classes with a method_missing whose method of the name a run-time visibility edit may close: an arm each,
        taken where the receiver no longer answers the name publicly) */
     int vmiss[16], nvmiss = 0;
@@ -47367,6 +47395,35 @@ int desugar_missing_method_calls(Compiler *c) {
           if (vcall_site && mm_made_after_a_call(c, nm, mu, k)) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
+        }
+        /* (in a literal whose self is the one its runner binds at run time, ie_rself_literal, self may be an
+           instance of any class an instance_eval runs it on, not only the class it is written in: each built class
+           whose method_missing answers nm takes its arm -- with the written class's alone, a DSL proxy's hook was
+           never reached and the call raised NoMethodError on the proxy) */
+        if (nmiss >= 0 && mm_in_rself_literal(nt, id, &parent, &pmax)) {
+          /* (a singleton class that answers the name keeps its object off the hook's arm, as mm_rself_misses records;
+             past the cap of those the added arms are taken back; this loop's arms run to 64, the rest left out with the
+             earlier ones kept) */
+          int keep = nmiss, keep_sg = nansg, sg_full = 0, added = 0;
+          for (int k = 0; k < c->nclasses && !sg_full; k++) {
+            if (c->classes[k].is_singleton_of) {
+              if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
+                if (nansg >= 16) sg_full = 1;
+                else ansg[nansg++] = k;
+              }
+              continue;
+            }
+            if (nmiss >= 64) continue;
+            if (comp_class_is_module(c, &c->classes[k]) || !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
+            int dup = 0;
+            for (int i = 0; i < nmiss && !dup; i++) dup = miss[i] == k;
+            if (dup || mm_user_cached(c, id, k, mm_cls_cache) < 0) continue;
+            if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
+            miss[nmiss++] = k;
+            added = 1;
+          }
+          if (sg_full) { nmiss = keep; nansg = keep_sg; }
+          else if (added) others = 1;
         }
       }
     }
@@ -47668,7 +47725,7 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     if (!parent) parent = an_parent_map(nt);
     int guard = str_arm && (str_guard >= 0 || hook_guard >= 0);
-    { int all[32], nall = 0;
+    { int all[80], nall = 0;
       for (int i = 0; i < nmiss; i++) all[nall++] = miss[i];
       for (int i = 0; i < nvmiss; i++) all[nall++] = vmiss[i];
       if (mm_split_declines(c, id, r, blk, reread, str_arm, guard, typed_builtin, top_only_nil, parent, all, nall)) continue; }

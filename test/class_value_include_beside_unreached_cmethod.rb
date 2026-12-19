@@ -7,4 +7,5 @@ def add(kind = nil)
   kind.include?(Runnable)
 end
 p add(Plain), add
-p Gem.win_platform?
+Gem.win_platform?
+p Gem.name

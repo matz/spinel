@@ -24,6 +24,9 @@ begin
   p h.each_slice(1).to_a, h.walks
   p h.first, h.walks > 8
   h.walks = 0
+  p h.minmax, h.walks
+  p h.minmax { |a, b| b[1] <=> a[1] }, h.walks
+  h.walks = 0
   p h.select { |k, v| v > 1 }.length, h.to_a, h.each_pair { |k, v| v }.length, h.walks
 end
 

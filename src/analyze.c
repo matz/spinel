@@ -15984,15 +15984,15 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* (a super lowered onto the builtin, lower_builtin_supers, is Enumerable's past the class's own method) */
     int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
     if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
-    /* minmax only where Enumerable really is: a Struct, or a class that mixes
-       it in, itself, through a superclass or through an included module
-       (whose own minmax builtins/enumerable.rb also answers); a class with a
+    /* minmax only where Enumerable really is: a Struct, a Hash subclass, or a
+       class that mixes it in, itself, through a superclass or through an included
+       module (whose own minmax builtins/enumerable.rb also answers); a class with a
        bare #each keeps its NoMethodError, and a conditional mixin guards the
        rewrite with is_a?(Enumerable) at run time. */
     if (nt_int(nt, id, "enum_guard_skip", 0)) continue;
     if (sp_streq(nm, "minmax") && !c->classes[cid].is_struct) {
       int er = an_enum_reaches(c, cid);
-      if (er == 0) continue;
+      if (er == 0 && !an_builtin_root_enum(c, cid, qn)) continue;
       if (er < 0) {
         int lowered = an_guard_enum_call(c, id, recv);
         if (lowered >= 0 && an_interpose_recv_call(c, lowered, "__enum_to_a", -1) >= 0) changed = 1;

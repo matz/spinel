@@ -40232,6 +40232,35 @@ static int emb_program_defines(const NodeTable *nt, const char *nm) {
   return 0;
 }
 
+/* Does the local `rd` reads hold a Method wherever it is read: every local or parameter of its name in the
+   program (this step runs before the scopes are known) is a plain write of `o.method(:sym)`, of a receiver that
+   has no effect of its own? A parameter, a target or a compound write of the name, or a write of anything
+   else, anywhere, is not */
+static int emb_local_holds_method(Compiler *c, int rd) {
+  const NodeTable *nt = c->nt;
+  const char *vn = nt_str(nt, rd, "name");
+  if (!vn) return 0;
+  static const NodeKind other[] = {
+    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode,
+    NK_LocalVariableTargetNode, NK_RequiredParameterNode, NK_OptionalParameterNode, NK_RestParameterNode,
+    NK_KeywordRestParameterNode, NK_RequiredKeywordParameterNode, NK_OptionalKeywordParameterNode,
+    NK_BlockParameterNode, NK_BlockLocalVariableNode };
+  for (size_t k = 0; k < sizeof other / sizeof other[0]; k++)
+    NT_FOREACH_KIND(nt, other[k], id)
+      if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), vn)) return 0;
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (!nt_str(nt, w, "name") || !sp_streq(nt_str(nt, w, "name"), vn)) continue;
+    int v = nt_ref(nt, w, "value");
+    const char *mn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+    if (!mn || !sp_streq(mn, "method") || nt_ref(nt, v, "block") >= 0 || !emb_pure(nt, nt_ref(nt, v, "receiver"))) return 0;
+    int ac; const int *av = nt_call_args(nt, v, &ac);
+    if (ac != 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 0;
+    n++;
+  }
+  return n > 0;
+}
+
 int desugar_eval_method_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -40241,6 +40270,27 @@ int desugar_eval_method_block(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     if (!nm || !is_eval_exec_family(nm) || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     int mc = nt_ref(nt, blk, "expression");
+    /* (a local every write of which is such a Method, `m = o.method(:m); k.class_eval(&m)`: the eval is
+       `m.call(k)`, the exec `m.call(args...)`) */
+    if (mc >= 0 && nt_kind(nt, mc) == NK_LocalVariableReadNode && emb_local_holds_method(c, mc) &&
+        emb_pure(nt, nt_ref(nt, id, "receiver")) && !emb_program_defines(nt, "method")) {
+      int exec = strstr(nm, "_exec") != NULL;
+      int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
+      int ac = 0; if (args >= 0) nt_arr(nt, args, "arguments", &ac);
+      if (!exec && ac > 0) continue;
+      if (!exec) {
+        if (recv < 0) recv = fwd_new_node_like(nt, id, "SelfNode");
+        args = fwd_new_node_like(nt, id, "ArgumentsNode");
+        if (recv < 0 || args < 0) continue;
+        nt_node_set_arr(nt, args, "arguments", &recv, 1);
+      }
+      nt_node_set_str(nt, id, "name", "call");
+      nt_node_set_ref(nt, id, "receiver", mc);
+      nt_node_set_ref(nt, id, "arguments", args);
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+      continue;
+    }
     const char *mn = mc >= 0 && nt_kind(nt, mc) == NK_CallNode ? nt_str(nt, mc, "name") : NULL;
     if (!mn || !sp_streq(mn, "method") || nt_ref(nt, mc, "block") >= 0) continue;
     int mac; const int *mav = nt_call_args(nt, mc, &mac);

@@ -446,7 +446,7 @@ class Date
       end
 
       # General path for signed years, non-standard lengths
-      m = /\A([+-]?\d+)-(\d{1,2})-(\d{1,2})\z/.match(str)
+      m = /\A([+-]?\d+)-(\d{1,2})-(\d{1,2})/.match(str)
       return nil unless m
       year = m[1].to_i
       mon  = m[2].to_i
@@ -499,7 +499,6 @@ class Date
     def internal_strptime_abdy_to_date(str, sg)
       m = /\A([A-Za-z]{3})([A-Za-z]*) +([A-Za-z]{3})([A-Za-z]*) +(\d{1,2}) +([+-]?\d+)/.match(str)
       return nil unless m
-      return nil unless m.post_match.empty?
 
       # Validate weekday via 3-byte key lookup
       key = compute_3key(m[1])
@@ -739,6 +738,9 @@ class Date
           hash[:year] ||= (today ||= Date.today).year
           hash[:yday] ||= 1
         when :civil
+          if hash[:year] && !hash[:mon] && !hash[:mday] && hash[:wday]
+            hash[:mday] = hash[:wday]
+          end
           # (each field by name, as today.__send__(sym) answers it)
           a.each do |sym|
             break unless hash[sym].nil?

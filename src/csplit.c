@@ -66,7 +66,8 @@ typedef struct {
   ItemKind kind;
   size_t body;          /* IT_FN: offset of the body's `{`; IT_UNIT: the
                            pragma's index in the UnitPragma table */
-  char name[128];
+  char *name;           /* the name it defines (IT_FN, IT_PROTO, IT_VAR), of
+                           any length: cs_noname, or malloc'd (item_name) */
   int keep_inline;      /* IT_FN: stays `static inline` in the header */
   size_t mfile;         /* the line marker in effect at st: its "file" (with
                            the quotes), or 0 when the unit has none */
@@ -297,15 +298,29 @@ static size_t first_paren(const char *t, size_t st, size_t en) {
   return en;
 }
 
-/* the identifier ending just before `p` (skipping spaces) */
-static void ident_before(const char *t, size_t lo, size_t p, char *out, size_t osz) {
-  out[0] = 0;
+/* An item's name is as long as the C has it: a Ruby name of ~100
+   characters makes a C name past 128 bytes (a test's `_proc_names_...`
+   table), and a fixed buffer that refused it made the whole split decline. */
+static char cs_noname[1];
+
+static void item_name(Item *x, const char *s, size_t l) {
+  if (x->name != cs_noname) free(x->name);
+  x->name = sp_xmalloc(l + 1);
+  memcpy(x->name, s, l); x->name[l] = 0;
+}
+
+static void cs_free_items(Item *it, int nit) {
+  for (int k = 0; k < nit; k++) if (it[k].name != cs_noname) free(it[k].name);
+  free(it);
+}
+
+/* The identifier that ends just before p (whitespace skipped), not before
+   lo, as x's name; x keeps no name when there is none. */
+static void ident_before(const char *t, size_t lo, size_t p, Item *x) {
   while (p > lo && (t[p - 1] == ' ' || t[p - 1] == '\n' || t[p - 1] == '\t')) p--;
   size_t e = p;
   while (p > lo && is_idch(t[p - 1])) p--;
-  size_t l = e - p;
-  if (l == 0 || l >= osz) return;
-  memcpy(out, t + p, l); out[l] = 0;
+  if (e > p) item_name(x, t + p, e - p);
 }
 
 /* Does the word at [w, w+wl) introduce a trailing attribute group? */
@@ -631,6 +646,7 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
     SP_VEC_ENSURE(it, cap, nit + 1, 4096);
     Item *x = &it[nit];
     memset(x, 0, sizeof *x);
+    x->name = cs_noname;
     x->st = i;
     x->unit = -1; x->home = -1;
     if (t[i] == '#') {   /* a line marker, or a directive line cc -E kept (#pragma) */
@@ -686,7 +702,7 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
     if (body) {
       x->kind = IT_FN; x->body = body;
       size_t fp = first_paren(t, x->st, body);
-      ident_before(t, x->st, fp, x->name, sizeof x->name);
+      ident_before(t, x->st, fp, x);
       if (!x->name[0]) { ok = 0; break; }
       int force = has_word(t, x->st, body, "always_inline") ||
                   has_word(t, x->st, body, "SP_ALWAYS_INLINE");
@@ -729,7 +745,7 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
     }
     if (x->kind == IT_PROTO) {
       size_t fp = first_paren(t, x->st, en);
-      ident_before(t, x->st, fp, x->name, sizeof x->name);
+      ident_before(t, x->st, fp, x);
       /* a prototype that says inline makes the function inline wherever it
          is defined (keep_inline here: 1 inline, 3 always_inline) */
       int pforce = has_word(t, x->st, en, "always_inline") ||
@@ -757,16 +773,17 @@ static int cs_lex(const char *t, size_t n, Item **items, int *nitems, UnitPragma
         while (r < lim && (t[r] == ' ' || t[r] == '*')) r++;
         size_t e = r;
         while (e < lim && is_idch(t[e])) e++;
-        if (e > r && e - r < sizeof x->name) { memcpy(x->name, t + r, e - r); x->name[e - r] = 0; }
+        if (e > r) item_name(x, t + r, e - r);
         break;
       }
-      if (!x->name[0]) ident_before(t, x->st, trim_trailing_attrs(t, x->st, lim), x->name, sizeof x->name);
+      if (!x->name[0]) ident_before(t, x->st, trim_trailing_attrs(t, x->st, lim), x);
       if (!x->name[0]) { ok = 0; break; }
     }
     nit++;
   }
   if (!ok) {
-    free(it); free(up); return -1;
+    /* the item it stopped at may have a name already */
+    cs_free_items(it, nit + 1); free(up); return -1;
   }
 
   /* The line marker in effect at each item's start: one walk over the text,
@@ -898,7 +915,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
 
   snprintf(hdr_path, hdr_sz, "%s/sp_split.h", out_dir);
   FILE *h = fopen(hdr_path, "wb");
-  if (!h) { free(t); free(it); free(inl); free(fn_part); return -1; }
+  if (!h) { free(t); cs_free_items(it, nit); free(inl); free(fn_part); return -1; }
   FILE **pf = sp_xcalloc((size_t)nparts, sizeof(FILE *));
   for (int p = 0; p < nparts; p++) {
     snprintf(part_paths[p], 4096, "%s/sp_part%d.c", out_dir, p);
@@ -909,7 +926,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
   if (!ok) {
     fclose(h);
     for (int p = 0; p < nparts; p++) if (pf[p]) fclose(pf[p]);
-    free(pf); free(t); free(it); free(inl); free(fn_part);
+    free(pf); free(t); cs_free_items(it, nit); free(inl); free(fn_part);
     return -1;
   }
   Out oh;
@@ -982,7 +999,7 @@ int c_split(const char *pre_path, const char *out_dir, int nparts,
     out_side_end(&op[p]);
     if ((op[p].bad | ferror(pf[p]) | (fclose(pf[p]) != 0)) && !bad_path) bad_path = part_paths[p];
   }
-  free(op); free(ptag); free(pf); free(t); free(it); free(inl); free(fn_part);
+  free(op); free(ptag); free(pf); free(t); cs_free_items(it, nit); free(inl); free(fn_part);
   if (bad_path) {
     fprintf(stderr, "spinel: writing %s failed (%s); compiling the C as one unit instead\n", bad_path, strerror(errno));
     return -1;
@@ -1276,12 +1293,12 @@ static int var_declarator(const char *t, size_t st, size_t en, int k, size_t *a,
 /* The name a declarator [a, b) declares: the last identifier outside any
    (), [] or {} before its initialiser, or the one inside `(*name)` for a
    pointer to function. A struct body's members and an array's size are
-   inside brackets, so `struct { char d[3]; } x` names x. */
-static void declarator_name(const char *t, size_t a, size_t b, char *out, size_t osz) {
+   inside brackets, so `struct { char d[3]; } x` names x. Returns where
+   the name starts in t, with its length in *len (0: no name). */
+static size_t declarator_name(const char *t, size_t a, size_t b, size_t *len) {
   size_t lim = trim_trailing_attrs(t, a, top_eq(t, a, b));
   size_t ls = 0, le = 0;
   int d = 0;
-  out[0] = 0;
   for (size_t q = a; q < lim; ) {
     char ch = t[q];
     if (ch == '"' || ch == '\'') { q = skip_lit(t, lim, q); continue; }
@@ -1313,7 +1330,8 @@ static void declarator_name(const char *t, size_t a, size_t b, char *out, size_t
     else if (ch == ')' || ch == ']' || ch == '}') d--;
     q++;
   }
-  if (le > ls && le - ls < osz) { memcpy(out, t + ls, le - ls); out[le - ls] = 0; }
+  *len = le - ls;
+  return ls;
 }
 
 /* Does the variable declaration [st, en) initialise anything? */
@@ -1334,9 +1352,8 @@ static void cs_vars(Split *S) {
        an anonymous struct; here the name keys the definition */
     size_t a = x->st, b = top_comma(S->t, x->st, x->en - 1);
     if (b < x->en - 1) var_declarator(S->t, x->st, x->en, 0, &a, &b);
-    char nm[128];
-    declarator_name(S->t, a, b, nm, sizeof nm);
-    if (nm[0]) memcpy(x->name, nm, sizeof nm);
+    size_t nl, ns = declarator_name(S->t, a, b, &nl);
+    if (nl) item_name(x, S->t + ns, nl);
     int d = nm_find(&S->vars, x->name, strlen(x->name));
     if (d < 0) nm_put(&S->vars, x->name, k);
     else if (!var_has_init(S->t, S->it[d].st, S->it[d].en) && var_has_init(S->t, x->st, x->en))
@@ -1476,9 +1493,11 @@ static void cs_decl_table(Split *S) {
         continue;
       }
       for (int j = 0; var_declarator(t, x->st, x->en, j, &a, &b); j++) {
-        char nm[128];
-        declarator_name(t, a, b, nm, sizeof nm);
+        size_t nl, ns = declarator_name(t, a, b, &nl);
+        char *nm = sp_xmalloc(nl + 1);
+        memcpy(nm, t + ns, nl); nm[nl] = 0;
         cs_decl_add(S, nm, DK_VAR, k, j);
+        free(nm);
       }
     }
   }
@@ -2382,7 +2401,7 @@ static void cs_split_free(Split *S) {
   for (int d = 0; d < S->ndecl; d++) free(S->decl[d].name);
   free(S->u); free(S->decl); free(S->ptag); free(S->tag_group);
   nm_free(&S->tags); nm_free(&S->groups); nm_free(&S->inl); nm_free(&S->vars); nm_free(&S->dmap);
-  free(S->it); free(S->up);
+  cs_free_items(S->it, S->nit); free(S->up);
   nm_free(&S->pnames); nm_free(&S->ktype);
   for (int k = 0; k < S->npstr; k++) free(S->pstr[k]);
   free(S->pstr); free(S->pc); free(S->nd); free(S->dep); free(S->pdecl_node); free(S->pdecl_next);

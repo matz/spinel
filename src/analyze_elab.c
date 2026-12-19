@@ -245,6 +245,7 @@ struct LoadRecord {
   unsigned char refl_any;               /* ...and one names a name the record cannot read */
   unsigned char refl_inst_value;        /* ...or lists the instance methods of a class the run gives (lr_list_class_value_shape), by the table */
   unsigned char refl_sg_any;            /* ...or lists the singleton methods of a value (`x.singleton_methods`, `x.methods(false)`): a name of the class side, and of a module an extend mixes in (lr_singleton_mixed) */
+  unsigned char refl_method_query;      /* runtime-name method_defined? and its visibility variants */
   unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
   /* ...split by its cause: a definition's (a define_method, alias_method or
@@ -4508,6 +4509,12 @@ static int lr_builder_list(Compiler *c, int n) {
   }
   return 1;
 }
+/* A runtime name can read any instance method's presence cells. Keep
+   these sites distinct from readers of the final method table. */
+static int lr_dynamic_method_query(const NodeTable *nt, int id, const char *name, int argc, const int *args) {
+  return argc > 0 && name && is_method_defined_query(name) && lr_refl_sides(nt, id, name) == 1 &&
+         !vis_arg_name(nt, args[0]);
+}
 static void lr_refl_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -4535,6 +4542,10 @@ static void lr_refl_take(Compiler *c) {
       continue;
     }
     if (sp_streq(rn, nt_str(nt, n, "name")) && lr_builder_list(c, n)) continue;
+    if (!a && lr_dynamic_method_query(nt, n, rn, ac, av)) {
+      r->refl_method_query = 1;
+      continue;
+    }
     if ((pq = is_method_presence_query(rn)))
       lr_refl_add(r, pq == 1 && a < ac ? vis_arg_name(nt, av[a]) : NULL,
                   respond_to_cells_shape(nt, n) ? LR_REFL_CELL : capture_cells_shape(nt, n) ? LR_REFL_CAPT :
@@ -12269,7 +12280,8 @@ static void lr_late_make(Compiler *c) {
     int win = -1;   /* the node's window: not opened yet, none, or open */
     int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
-    int all = (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
+    int query = r->refl_method_query && !pa && lr_dynamic_method_query(c->nt, id, pq, pac, pav);
+    int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
     for (int k = 0; k < (all ? r->nvers : nn); k++) {
       LrVers *x = all ? &r->vers[k] : lr_vers(r, nm[k]);
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
@@ -12278,10 +12290,10 @@ static void lr_late_make(Compiler *c) {
         if (all) {
           if (ls == 1 && !(y->a >= 0 && y->b && lr_list_may_list(c, id, y->a))) continue;
           /* (nor a top-level def, a private method of Object's, which no such list names) */
-          if ((ls == 2 || ch) && (y->b || y->a < 0)) continue;
+          if ((ls == 2 || ch || query) && (y->b || y->a < 0)) continue;
           /* (nor a method of a class the list does not name: a class's own list names its own, a chain's on a
              constant those of the classes of its chain and of a module) */
-          if (ls == 2 || (ch && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver"))))) {
+          if (ls == 2 || ((ch || query) && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver"))))) {
             int core, lk = lr_class_ref_at(c, nt_ref(c->nt, id, "receiver"), &core);
             if (ls == 2 ? lk >= LR_MAIN && lk != y->a : !lr_list_may_list(c, id, y->a)) continue;
           }
@@ -12385,7 +12397,7 @@ int elab_method_reflected(Compiler *c, const char *name, int sg) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || !name) return 0;
   sg = sg != 0;
-  return lr_refl_wide(r) || (!sg && r->refl_cell_list) || lr_refl_has(r->refl_table[sg], r->nrefl_table[sg], name) ||
+  return lr_refl_wide(r) || (!sg && (r->refl_cell_list || r->refl_method_query)) || lr_refl_has(r->refl_table[sg], r->nrefl_table[sg], name) ||
          (sg && lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], name) && lr_singleton_mixed(r)) ||
          lr_refl_cell_table(c, name, sg);
 }

@@ -8394,14 +8394,29 @@ int refl_md_dynamic_used(Compiler *c) {
 static void md_name_note(void *ud, const char *name);
 /* Render only the differences from the shared table. A class value
    needs a receiver test as well as a name test at a known load point. */
+typedef struct { Compiler *c; Buf *out; const char *cv, *key; int inherit, n; } MdQuery;
+static void md_query_arm(void *ud, const char *name, int chain, const CplanPresArm *arm) {
+  MdQuery *q = ud;
+  q->n++;
+  if (q->key) buf_printf(q->out, "!sp_class_sclass_p(%s) && %s == %d && ", q->cv, q->key, arm->cls);
+  if (q->inherit < 0) buf_printf(q->out, "%s_md_inherit && ", chain ? "" : "!");
+  buf_puts(q->out, "sp_str_eq_cstr(_md_name, \"");
+  emit_c_escaped(q->out, name);
+  buf_puts(q->out, "\") ? ");
+  emit_presence_answer(q->c, arm, q->out);
+  buf_puts(q->out, " : ");
+}
 static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *cv, Buf *out) {
   int once = cplan_runs_once(c, id);
   int fixed = recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv));
   int first = fixed ? const_node_class_index(c, recv) : 0;
-  if (first < 0 || first >= c->nclasses || (!fixed && !once)) return 0;
+  if (first < 0 || first >= c->nclasses) return 0;
   char key[64];
-  const char *ck = class_value_key(c, -1, cv, key, sizeof key);
-  int n = 0;
+  MdQuery q = { c, out, cv, fixed ? NULL : class_value_key(c, -1, cv, key, sizeof key), inherit, 0 };
+  if (!once) {
+    cplan_method_query_cells(c, id, inherit, mask, md_query_arm, &q);
+    if (!fixed) return q.n;
+  }
   for (int ci = first; ci < (fixed ? first + 1 : c->nclasses); ci++) {
     ReflNames rn = {0};
     cplan_method_query_names(c, id, ci, md_name_note, &rn);
@@ -8410,17 +8425,15 @@ static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask
         if (inherit >= 0 && chain != inherit) continue;
         int answer = cplan_method_query_override(c, id, ci, rn.v[i], chain, mask, once);
         if (answer < 0) continue;
-        if (!fixed) buf_printf(out, "!sp_class_sclass_p(%s) && %s == %d && ", cv, ck, ci);
-        if (inherit < 0) buf_printf(out, "%s_md_inherit && ", chain ? "" : "!");
-        buf_puts(out, "sp_str_eq_cstr(_md_name, \"");
-        emit_c_escaped(out, rn.v[i]);
-        buf_printf(out, "\") ? %d : ", answer);
-        n++;
+        CplanPresArm arm;
+        arm.cls = ci;
+        arm.ans = answer;
+        md_query_arm(&q, rn.v[i], chain, &arm);
       }
     }
     refl_free(&rn);
   }
-  return n;
+  return q.n;
 }
 
 /* sp_refl_method_defined(klass, name, mask, inherit): what the literal

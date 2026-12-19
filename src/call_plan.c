@@ -8916,6 +8916,16 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
     return;
   }
   const char *qm = is_method_presence_name_query(rn) ? method_sym_arg(c, id) : NULL;
+  /* A name only the run knows can read any live version, just as
+     a literal query of that name would. */
+  if (!qm && is_method_defined_query(rn)) {
+    int r = nt_ref(nt, id, "receiver");
+    for (int i = 0; elab_version_name(c, i); i++) {
+      const char *nm = elab_version_name(c, i);
+      if (ct_version_named(c, nm)) md_query_classes(c, id, r, rn, nm, fn, arg);
+    }
+    return;
+  }
   if (!qm || !(ct_version_named(c, qm) || ct_version_marked(c, qm) || ver_history_reads_cells(c, qm) ||
                (is_method_defined_query(rn) && elab_method_versions(c, qm) > 0))) return;
   int r = nt_ref(nt, id, "receiver");
@@ -9715,6 +9725,25 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
            elab_method_at(c, k, qm, 0, elab_point_of(c, id), NULL) == ELAB_NO &&
            cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
     presence_arm(c, ctx->out, k, NULL, PRA_NO);
+}
+/* A method body can ask before and after the same definition. Enumerate
+   exactly the class/name pairs whose cells presence_asks keeps live. */
+typedef struct { int inherit, mask; CplanQueryFn fn; void *ud; CplanPresList scratch; } QueryReader;
+static void query_reader_arm(Compiler *c, int id, const char *name, int cls, unsigned flags, void *arg) {
+  QueryReader *q = arg;
+  if (cplan_guarded_presence(c, cls, name, 0, NULL)) return;
+  for (int chain = 0; chain <= 1; chain++) {
+    if (q->inherit >= 0 && q->inherit != chain) continue;
+    q->scratch.n = 0;
+    PresListClassCtx ctx = { chain ? CT_REACH : CT_OWN, q->mask, &q->scratch };
+    pres_list_class_cb(c, id, name, cls, flags, &ctx);
+    if (q->scratch.n) q->fn(q->ud, name, chain, q->scratch.arm);
+  }
+}
+void cplan_method_query_cells(Compiler *c, int id, int inherit, int mask, CplanQueryFn fn, void *ud) {
+  QueryReader q = { inherit, mask, fn, ud, {0} };
+  presence_asks(c, id, query_reader_arm, &q);
+  cplan_presence_list_free(&q.scratch);
 }
 /* ...main's: the cells of the history of qm whose versions call id may or may not find live, main_unsure_hist,
    which ver_vis_guard_hists keeps written for the reader; each live version answers for the visibilities mask counts */
@@ -28897,10 +28926,13 @@ static void ver_obj_presence_keep(Compiler *c, int id, const char *name, int cls
     ver_cmethod_cells_keep(c, id, name, cls, list ? 0 : mask);
     return;
   }
-  /* (a respond_to? whose include_all only the run knows asks the cells of both answers, the public one and every visibility's) */
-  int both = !list && !respond_to_vis_mask(c->nt, id);
+  /* A computed flag can select either visibility mask for respond_to?
+     or either lookup depth for method_defined?. Keep both answers. */
+  int query = list && is_method_defined_query(nt_str(c->nt, id, "name"));
+  int both = (query || !list) && !respond_to_vis_mask(c->nt, id);
   for (int all = 0; all <= both; all++) {
-    int m = all ? 7 : mask;
+    int m = all && !query ? 7 : mask;
+    if (all && query) side = CT_REACH;
     if (!(list ? cplan_list_cells(c, id, cls, side, name, m, &cs) : cplan_presence_cells(c, id, cls, side, name, m, &cs)) ||
         cplan_cells_fixed(&cs)) continue;
     for (int i = 0; i < cs.n; i++) {

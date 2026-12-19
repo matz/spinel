@@ -3524,6 +3524,9 @@ void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud);
 /* The names a reflection site may find on the chain, including ones a
    later statement takes away. */
 void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void *ud);
+/* Presence arms a repeated method_defined? can read, by name and depth. */
+typedef void (*CplanQueryFn)(void *ud, const char *name, int chain, const CplanPresArm *arm);
+void cplan_method_query_cells(Compiler *c, int id, int inherit, int mask, CplanQueryFn fn, void *ud);
 /* The instance methods class cls itself holds (a def of its own, an accessor no def of its own shadows), as the final
    tables hold them: its defs in order, then its readers, then its writers (`x=`). The set is the one Object's, Kernel's
    and BasicObject's reopenings contribute to the run-time lists, which is not cplan_list_candidates': that one lists

@@ -5685,7 +5685,11 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
        last, <<, append, push, size) tests the receiver itself */
     int nil_ok = recv_never_nil(c, recv);
     const char *nm_sfx = nil_ok ? "" : "_m";
-    if ((is_element_at_alias(name)) && argc == 1) {
+    /* a boxed index may take a slice, where the analysis answered a boxed
+       value: the read goes the boxed way below, an element read of the
+       array boxed by reference */
+    int boxed_ix = argc == 1 && repr_as_ty(c, argv[0]) == TY_POLY && repr_of(c, id).kind == RK_BOXED;
+    if ((is_element_at_alias(name)) && argc == 1 && !boxed_ix) {
       int t = -1;
       const char *wn = cplan_call_name(nt, id);
       /* an array whose header the loop being emitted holds (hc_ptr_array):
@@ -5844,6 +5848,30 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
          argument has run */
       if (!nil_ok) buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\");", tr, name);
       buf_printf(b, " _t%d; })", tr);
+      return 1;
+    }
+    /* unshift, prepend and insert: the receiver, the index and every value
+       run first and are held, as CRuby takes its arguments before it changes
+       the array; then one call puts the values in (sp_PtrArray_insert_n) */
+    if ((is_prepend_alias(name) && argc >= 1) || (is_insert_name(name) && argc >= 2)) {
+      int first = is_insert_name(name) ? 1 : 0, tr = ++g_tmp, ti = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PtrArray", recv, tr, " ", b);
+      buf_printf(b, "sp_int _t%d = ", ti);
+      if (first) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
+      buf_puts(b, ";");
+      Buf vals; memset(&vals, 0, sizeof vals);
+      for (int a = first; a < argc; a++) {
+        int tv = ++g_tmp;
+        buf_printf(b, " void *_t%d = ", tv);
+        emit_poly_unboxed(c, argv[a], repr_as_ty(c, argv[a]), "sp_poly_obj_ptr(", b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d);", tv);
+        buf_printf(&vals, "%s _t%d", a > first ? "," : "", tv);
+      }
+      int ta = ++g_tmp;
+      buf_printf(b, " void *_t%d[] = {%s", ta, vals.p ? vals.p : "");
+      free(vals.p);
+      buf_printf(b, " }; sp_PtrArray_insert_n(_t%d, \"%s\", _t%d, _t%d, %d); _t%d; })",
+                 tr, name, ti, ta, argc - first, tr);
       return 1;
     }
     if (is_len_alias(name) && argc == 0) {

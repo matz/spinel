@@ -624,6 +624,11 @@ static inline sp_bool sp_PtrArray_empty(sp_PtrArray*a){if (SP_UNLIKELY(!a)) sp_n
 
 /* ---- sp_PtrArray cold ops (compiled in lib/sp_array.c) ---- */
 void *sp_PtrArray_delete_at(sp_PtrArray *a, sp_int i);
+/* Array#insert(i, v...) and #unshift(v...) on a pointer array: the n values
+   v go in at index i, which counts from the end when negative (-1 appends),
+   and a gap past the end holds nil (NULL), as a store past the end does.
+   name is the method the raise for a nil receiver names. */
+void sp_PtrArray_insert_n(sp_PtrArray *a, const char *name, sp_int i, void *const *v, sp_int n);
 void sp_PtrArray_reverse_bang(sp_PtrArray *a);
 void sp_PtrArray_rotate_bang(sp_PtrArray *a, sp_int n);
 sp_PtrArray *sp_PtrArray_dup(sp_PtrArray *a);

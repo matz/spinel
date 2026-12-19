@@ -182,8 +182,24 @@ static int recv_local_writes_unsettled(Compiler *c, int recv) {
 
 /* Does the receiver slot have a write that is definitely an array? Used to
    tell a genuine push accumulator (`out = []` ... `out << e`) from a slot
-   whose `<<` is a user class's own operator. */
-static int recv_has_array_write(Compiler *c, int recv) {
+   whose `<<` is a user class's own operator. Follows local/ivar/reader aliases
+   up to a small depth so `ids = @ids; ids << e` and `b = a; b << e` over an
+   empty `[]` keep their push evidence when another class defines `<<`. */
+/* Does module mod reach an instance of class cls: an include or prepend in a class on cls's chain or under it? For
+   two modules, whether a class mixes in both. */
+static int ivar_module_reaches(Compiler *c, int cls, int mod) {
+  int cm = comp_class_is_module(c, &c->classes[cls]);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k]) || !class_includes_module(c, k, mod)) continue;
+    if (cm ? class_includes_module(c, k, cls) : (k == cls || is_descendant(c, k, cls) || is_descendant(c, cls, k))) return 1;
+  }
+  return 0;
+}
+/* (per query: the largest depth each write's value was expanded at, plus one; the walk skips a write already
+   expanded as deep) */
+static int *rhaw_seen;
+static int rhaw_nseen;
+static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
   NodeKind rk = nt_kind(nt, recv);
@@ -199,6 +215,14 @@ static int recv_has_array_write(Compiler *c, int recv) {
     if (rargs >= 0) nt_arr(nt, rargs, "arguments", &rargc);
     const char *gname = nt_str(nt, recv, "name");
     if (rargc != 0 || !gname) return 0;
+    int ro = nt_ref(nt, recv, "receiver");
+    TyKind ort = ro >= 0 ? infer_type(c, ro) : TY_UNKNOWN;
+    int oci = ty_is_object(ort) ? ty_object_class(ort) : -1;
+    /* (a reader with no receiver reads self: the class of the scope it stands in) */
+    if (ro < 0) {
+      Scope *rs = comp_scope_of(c, recv);
+      if (rs && rs->class_id >= 0 && !comp_class_is_module(c, &c->classes[rs->class_id])) oci = rs->class_id;
+    }
     char ivn[300];
     snprintf(ivn, sizeof ivn, "@%s", gname);
     /* Drive from the WRITES to `@gname` (the name-keyed index above), not from
@@ -224,6 +248,7 @@ static int recv_has_array_write(Compiler *c, int recv) {
          class through a reader named `gname` (alias resolution is per-class,
          so this asks every class, exactly as the outer loop did). */
       for (int k = 0; k < c->nclasses; k++) {
+        if (oci >= 0 && k != oci && !is_descendant(c, k, oci)) continue;
         MethodLookup rl = { .def_class = k };
         if (call_attr_target(c, -1, k, gname, CT_ATTR, &rl) && rl.def_class == wc) return 1;
       }
@@ -234,6 +259,8 @@ static int recv_has_array_write(Compiler *c, int recv) {
        the push through it, and the slot kept the empty literal's bottom kind
        (an int array) even with Strings pushed in. */
     for (int k = 0; k < c->nclasses; k++) {
+      /* (a handwritten getter of the class, of a subclass, or inherited from an ancestor) */
+      if (oci >= 0 && k != oci && !is_descendant(c, k, oci) && !is_descendant(c, oci, k)) continue;
       int mi = call_target(c, recv, k, gname, CT_OWN, NULL);
       if (mi < 0) continue;
       const char *ivs[8];
@@ -261,6 +288,7 @@ static int recv_has_array_write(Compiler *c, int recv) {
   const char *rnm = nt_str(nt, recv, "name");
   if (!rnm) return 0;
   Scope *rscope = is_local ? comp_scope_of(c, recv) : NULL;
+  int rcls = is_ivar ? ivar_recv_class_id(c, recv) : -1;
   const char *wkind = is_ivar ? "InstanceVariableWriteNode" : "LocalVariableWriteNode";
   /* Same index, same query shape as recv_has_scalar_numeric_write above. */
   if (wrn_nt != nt || wrn_ntc != nt->count) wrn_build(c);
@@ -273,12 +301,41 @@ static int recv_has_array_write(Compiler *c, int recv) {
     const char *wnm = nt_str(nt, id, "name");
     if (!wnm || !sp_streq(wnm, rnm)) continue;
     if (is_local && comp_scope_of(c, id) != rscope) continue;
+    if (is_ivar) {
+      Scope *ws = comp_scope_of(c, id);
+      int wc = ws ? ws->class_id : -1;
+      if (wc != rcls &&
+          !(rcls >= 0 && wc >= 0 &&
+            (is_descendant(c, rcls, wc) || is_descendant(c, wc, rcls) ||
+             (comp_class_is_module(c, &c->classes[wc]) && ivar_module_reaches(c, rcls, wc)) ||
+             (comp_class_is_module(c, &c->classes[rcls]) && ivar_module_reaches(c, wc, rcls)))))
+        continue;
+    }
     int v = nt_ref(nt, id, "value");
     if (v < 0) continue;
+    v = nt_paren_single(nt, v);
     if (nt_kind(nt, v) == NK_ArrayNode) return 1;
     if (ty_is_array(infer_type(c, v))) return 1;
+    if (depth > 0) {
+      NodeKind vk = nt_kind(nt, v);
+      if ((vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode || vk == NK_CallNode) &&
+          id < rhaw_nseen && rhaw_seen[id] < depth + 1) {
+        rhaw_seen[id] = depth + 1;
+        if (recv_has_array_write_depth(c, v, depth - 1)) return 1;
+      }
+    }
   }
   return 0;
+}
+static int recv_has_array_write(Compiler *c, int recv) {
+  int *seen = calloc((size_t)c->nt->count + 1, sizeof *seen), *prev = rhaw_seen, nprev = rhaw_nseen;
+  rhaw_seen = seen;
+  rhaw_nseen = seen ? c->nt->count : 0;
+  int r = recv_has_array_write_depth(c, recv, 4);
+  rhaw_seen = prev;
+  rhaw_nseen = nprev;
+  free(seen);
+  return r;
 }
 
 /* Name-keyed index of `recv[k] = v` (`[]=`) call sites whose receiver is an

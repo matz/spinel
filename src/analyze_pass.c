@@ -1749,23 +1749,6 @@ int widen_arrays_from_map_bang(Compiler *c) {
     if (tt == ty_array_elem(lv->type)) continue;
     lv_set_type(lv, TY_POLY_ARRAY); changed = 1;
   }
-  /* A blockless transform_keys! or transform_values! of a Hash: its
-     Enumerator's each replaces the keys or the values with what a block
-     given later answers (sp_enum_bang_new), any kind of value, so a plain
-     local Hash it changes is the boxed one, as map!'s Array is above */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "transform_keys!") && !sp_streq(nm, "transform_values!")) ||
-        nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
-    const char *rnm = nt_str(nt, recv, "name");
-    Scope *ls = rnm ? comp_scope_of(c, recv) : NULL;
-    LocalVar *lv = ls ? scope_local(ls, rnm) : NULL;
-    if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
-    if (!ty_is_hash(lv->type) || lv->type == TY_POLY_POLY_HASH) continue;
-    lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1;
-  }
   return changed;
 }
 /* Every block parameter gets a slot, whether or not anything reads it. The loop
@@ -6603,7 +6586,7 @@ static int note_replace_boxed_param(Compiler *c, int id, int recv, int other, Ty
   LocalVar *lv = merge_param_recv(c, recv);
   if (!lv || lv->type != TY_POLY || lv->is_block_param) return 0;
   TyKind kt = TY_UNKNOWN, vt = TY_UNKNOWN;
-  const char *inm = nt_str(nt, id, "bang_splice") && nt_kind(nt, other) == NK_CallNode ? nt_str(nt, other, "name") : NULL;
+  const char *inm = nt_kind(nt, other) == NK_CallNode ? nt_str(nt, id, "bang_splice") : NULL;
   int tk = inm && sp_streq(inm, "transform_keys"), tv = inm && sp_streq(inm, "transform_values");
   if (tk || tv) {
     int blk = nt_ref(nt, other, "block");
@@ -7184,6 +7167,17 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       is_idx_write = 1; kt = ty_hash_key(infer_type(c, recv)); vt = infer_type(c, argv[0]);
       vnode = argv[0];
     }
+    /* A stored transform Enumerator can write any kind of key or value.
+       Record the changed side during store inference, while the caller can
+       still widen its original Hash through the parameter binding. */
+    else if (is_hash_transform_bang(name) && args < 0 && nt_ref(nt, id, "block") < 0 && recv >= 0) {
+      TyKind rt = infer_type(c, recv);
+      if (ty_is_hash(rt) || (rt == TY_POLY && an_boxed_bang_enum(c, id))) {
+        int keys = sp_streq(name, "transform_keys!");
+        *changed |= widen_hash_arg_for_store(c, recv, keys ? TY_POLY : TY_UNKNOWN, keys ? TY_UNKNOWN : TY_POLY);
+      }
+      return 0;
+    }
     else if (name && (is_hash_merge_bang(name)) && an >= 1) {
       /* merging hashes into an empty-{} local writes their keys/values:
          key+value evidence exactly like []= (#2434) */
@@ -7195,9 +7189,13 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          is left to the store, so the typed arguments beside it are still
          evidence. Into any other receiver, or with an argument of any
          other kind, the call brings none. */
+      int conflict = nt_ref(nt, id, "block") >= 0;
       int boxed = 0, other = 0;
       for (int ai = 0; ai < an && !other; ai++) {
         TyKind mai = infer_type(c, argv[ai]);
+        /* Conversion and splat expansion can supply any key/value layout,
+           including on a single source with a forwarded conflict Proc. */
+        if (mai == TY_CLASS || (conflict && !ty_is_hash(mai))) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }
@@ -7504,7 +7502,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
                    is_prepend_alias(nm) || sp_streq(nm, "insert") || sp_streq(nm, "concat") ||
                    sp_streq(nm, "replace") || sp_streq(nm, "default_proc=") ||
                    sp_streq(nm, "[]=") || sp_streq(nm, "store") || is_hash_default_setter(nm) ||
-                   is_hash_merge_bang(nm) || sp_streq(nm, "fill") || is_map_bang_alias(nm) ||
+                   is_hash_merge_bang(nm) || is_hash_transform_bang(nm) || sp_streq(nm, "fill") || is_map_bang_alias(nm) ||
                    sp_streq(nm, "fetch") || sp_streq(nm, "[]") ||
                    map_bang_with_index_array(nt, id) >= 0 ||
                    (c->has_arysub && (comp_arysub_answer(c, id, 1) & BOPF_COPY_CLASS))))
@@ -7638,13 +7636,16 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         changed |= widen_local_array_stores(c, id, recv, elem_argv, elem_from, elem_an,
                                             splice_store_elem(is_splice, (TyKind)vt));
       }
-      /* A proc or lambda literal's boxed parameter written as a Hash
+      /* A merge through a boxed local (including the receiver held
+         before &expr) writes into the same Hash its caller supplied.
+         So does a proc or lambda literal's boxed parameter
          (`proc { |t| t[:k] = 2 }`): the Hashes its calls hand it take the
          key and value, as a method's boxed parameter's callers do. An
          Integer key (`t[0] = "v"`) too: the write may be an Array's, but
          only a Hash argument widens here (widen_hash_arg_for_store) */
-      if (lv && lv->is_block_param && lv->type == TY_POLY && is_idx_write && !is_push && !is_splice &&
-          !ty_is_untyped(kt) && vt != TY_UNKNOWN && !g_infer_optimistic) {
+      if (lv && lv->type == TY_POLY && (lv->is_block_param || (is_merge && !lv->is_param)) &&
+          is_idx_write && !is_push && !is_splice && kt != TY_UNKNOWN && (is_merge || !ty_is_untyped(kt)) &&
+          vt != TY_UNKNOWN && !g_infer_optimistic) {
         changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
       }
       if (!lv || lv->is_block_param) continue;
@@ -26731,6 +26732,32 @@ int desugar_cmp_block_rest_left(Compiler *c, LowerCtx *lc, int id) {
   return cbr_block(c, id, &pn) >= 0;
 }
 
+/* A single yielded item bound to a parameter list is destructured
+   like an explicit pattern. Both forms use the recursive converter. */
+int an_block_param_targets(NodeTable *nt, int pn, int mw) {
+  if (nt_kind(nt, pn) == NK_MultiTargetNode) return bdp_fill_targets(nt, pn, mw);
+  int rest = nt_ref(nt, pn, "rest");
+  /* the parameters as targets: the requireds, the rest and the posts */
+  int src = nt_new_node(nt, "MultiTargetNode");
+  if (src < 0) return 0;
+  { int n = 0; const int *r = nt_arr(nt, pn, "requireds", &n);
+    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
+             nt_node_set_arr(nt, src, "lefts", cp, n); free(cp); } }
+  { int n = 0; const int *r = nt_arr(nt, pn, "posts", &n);
+    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
+             nt_node_set_arr(nt, src, "rights", cp, n); free(cp); } }
+  if (rest < 0) return bdp_fill_targets(nt, src, mw);
+  int splat = nt_new_node(nt, "SplatNode");
+  if (splat < 0) return 0;
+  if (nt_str(nt, rest, "name")) {
+    int t = nt_new_local_of(nt, "LocalVariableTargetNode", rest);
+    if (t < 0) return 0;
+    nt_node_set_ref(nt, splat, "expression", t);
+  }
+  nt_node_set_ref(nt, src, "rest", splat);
+  return bdp_fill_targets(nt, src, mw);
+}
+
 /* `a.sort { |*b| b[0] <=> b[1] }` -> `a.sort { |__cmpa, __cmpb| *b =
    [__cmpa, __cmpb]; b[0] <=> b[1] }`: the comparator is handed the two
    values it compares, which the parameters as written take as a
@@ -26742,30 +26769,9 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
   int pn = -1;
   int blk = cbr_block(c, id, &pn);
   if (blk < 0) return 0;
-  int rest = nt_ref(nt, pn, "rest");
-  int nreq = 0, npost = 0;
-  nt_arr(nt, pn, "requireds", &nreq);
-  nt_arr(nt, pn, "posts", &npost);
   int mw = nt_new_node(nt, "MultiWriteNode");
   if (mw < 0) return 0;
-  /* the parameters as targets: the requireds, the rest and the posts */
-  int src = nt_new_node(nt, "MultiTargetNode");
-  if (src < 0) return 0;
-  { int n = 0; const int *r = nt_arr(nt, pn, "requireds", &n);
-    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
-             nt_node_set_arr(nt, src, "lefts", cp, n); free(cp); } }
-  { int n = 0; const int *r = nt_arr(nt, pn, "posts", &n);
-    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
-             nt_node_set_arr(nt, src, "rights", cp, n); free(cp); } }
-  int splat = nt_new_node(nt, "SplatNode");
-  if (splat < 0) return 0;
-  if (nt_str(nt, rest, "name")) {
-    int t = nt_new_local_of(nt, "LocalVariableTargetNode", rest);
-    if (t < 0) return 0;
-    nt_node_set_ref(nt, splat, "expression", t);
-  }
-  nt_node_set_ref(nt, src, "rest", splat);
-  if (!bdp_fill_targets(nt, src, mw)) return 0;
+  if (!an_block_param_targets(nt, pn, mw)) return 0;
   int reqs[2], reads[2];
   for (int k = 0; k < 2; k++) {
     char an[64]; snprintf(an, sizeof an, "__cmp%c_%s", 'a' + k, comp_node_tag(c, blk));
@@ -26798,7 +26804,6 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_ref(nt, blk, "body", st);
   }
   free(bb);
-  (void)nreq; (void)npost;
   nt_node_set_arr(nt, pn, "requireds", reqs, 2);
   nt_node_set_arr(nt, pn, "posts", NULL, 0);
   nt_node_set_ref(nt, pn, "rest", -1);
@@ -27810,7 +27815,7 @@ int narrow_site_boxed_block_params(Compiler *c) {
    of initialize. They can yield different values, including arrays with
    different element representations. Box the block parameters whenever
    the plan cannot give them a single source. */
-static int new_block_target(Compiler *c, int id, int *several) {
+int an_new_block_target(Compiler *c, int id, int *several) {
   const NodeTable *nt = c->nt;
   *several = 0;
   int recv = nt_ref(nt, id, "receiver");
@@ -28210,6 +28215,7 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
   /* hash.merge/merge!/update(other) { |k, v1, v2| } binds key + both values */
   if ((sp_streq(name, "merge") || sp_streq(name, "merge!") || sp_streq(name, "update")) &&
       ty_is_hash(rt)) {
+    if (an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
     Scope *ms = comp_scope_of(c, block);
     if (bp_widen(ms, p0, ty_hash_key(rt))) changed = 1;
     const char *mp1 = block_param_name(c, block, 1);
@@ -29213,7 +29219,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     TyKind pre_ty = TY_UNKNOWN;   /* what a builtin pre-arm beside mi yields its block */
     if (sp_streq(name, "new")) {
       int several;
-      mi = new_block_target(c, id, &several);
+      mi = an_new_block_target(c, id, &several);
       if (several) return changed | block_params_box(c, block) | 2;
     }
     if (mi < 0 && recv < 0) {
@@ -29351,10 +29357,10 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            the NAME -- a poly `each_line` read as an IO's walk bound the
            Integer a user each_line yielded into a String slot. */
         /* the same for a boxed receiver's names whose dispatch default
-           hands the block to the builtin (fetch, delete, merge!, update) */
+           hands the block to the builtin (fetch, delete and Hash merges) */
         int bdflt = rt0 == TY_POLY &&
                     (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
-                     sp_streq(name, "merge!") || sp_streq(name, "update"));
+                     is_hash_merge_bang(name) || sp_streq(name, "merge"));
         /* ...and any other block an Array or a Hash yields to (each_cons,
            each_slice, ...): its dispatch default walks the container, whose
            elements the adopted method's yields do not describe */

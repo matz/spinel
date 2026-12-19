@@ -73,7 +73,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_STR_MARK_OCC(h, i)        ((void)0)
 #define SP_HK_STR_CLR_SLOT(h, i)        ((h)->keys[i] = NULL)
 #define SP_HK_STR_CLR_ALL(h)            memset((h)->keys, 0, (size_t)(h)->cap * sizeof(*(h)->keys))
-#define SP_HK_STR_ORDER_DROP(o, len, k) sp_order_drop_str((o), (len), (k))
+#define SP_HK_STR_ORDER_DROP(h, k) SP_HASH_ORDER_DROP(h, k, sp_order_drop_str)
 #define SP_HK_STR_SET_USED(h, p)        ((void)0)
 #define SP_HK_STR_ZERO_OCC(h, cap)      memset((h)->keys, 0, (size_t)(cap) * sizeof(const char *))
 #define SP_HK_STR_COPY_USED(d, s, cap)  ((void)0)
@@ -106,7 +106,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_INT_MARK_OCC(h, i)        ((h)->used[i] = TRUE)
 #define SP_HK_INT_CLR_SLOT(h, i)        ((h)->used[i] = FALSE)
 #define SP_HK_INT_CLR_ALL(h)            memset((h)->used, 0, (size_t)(h)->cap * sizeof(*(h)->used))
-#define SP_HK_INT_ORDER_DROP(o, len, k) sp_order_drop_int((o), (len), (k))
+#define SP_HK_INT_ORDER_DROP(h, k) SP_HASH_ORDER_DROP(h, k, sp_order_drop_int)
 #define SP_HK_INT_SET_USED(h, p)        ((h)->used = (sp_bool *)(p))
 #define SP_HK_INT_ZERO_OCC(h, cap)      memset((h)->used, 0, (size_t)(cap) * sizeof(sp_bool))
 #define SP_HK_INT_COPY_USED(d, s, cap)  memcpy((d)->used, (s)->used, (size_t)(cap) * sizeof(sp_bool))
@@ -489,7 +489,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     while (SP_HK_##KK##_OCC(h, idx)) { \
       if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
         sp_oint removed = (SP_UNLIKELY(vn != NULL) && sp_nilbit_get(vn, idx)) ? sp_oint_nil() : sp_oint_of(h->vals[idx]); \
-        SP_HK_##KK##_ORDER_DROP(h->order, h->len, h->keys[idx]); \
+        SP_HK_##KK##_ORDER_DROP(h, h->keys[idx]); \
         SP_HK_##KK##_CLR_SLOT(h, idx); \
         h->vals[idx] = 0; \
         if (vn) sp_nilbit_clr(vn, idx); \
@@ -1076,7 +1076,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     while (SP_HK_##KK##_OCC(h, idx)) { \
       if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
         sp_strelem removed = h->vals[idx]; \
-        SP_HK_##KK##_ORDER_DROP(h->order, h->len, h->keys[idx]); \
+        SP_HK_##KK##_ORDER_DROP(h, h->keys[idx]); \
         SP_HK_##KK##_CLR_SLOT(h, idx); \
         h->vals[idx] = NULL; \
         h->len--; \

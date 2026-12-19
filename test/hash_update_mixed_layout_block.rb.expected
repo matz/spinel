@@ -1,0 +1,11 @@
+"can't replace hash during iteration"
+{"a" => "b", "b" => "c"}
+{"a" => "b", "b" => "c"}
+["a", "old", "new"]
+2
+{"a" => ["b", "b"], "b" => ["c", "c"]}
+:ok
+{"a" => "b", "b" => "c"}
+{"a" => ["a", 1, "right"], "b" => 2, c: 3}
+1
+{"a" => ["b", 42], "b" => ["c", 3]}

@@ -12,6 +12,10 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Block forwarding and emission use the same constructor cycle marks. */
+int proc_form_source(Compiler *c, int s);
+int ctor_site_on_cycle(Compiler *c, int id, int initm);
+
 /* Resolve a literal Struct dig to its final member, or -1 for a runtime
    step. On success owner names the leaf's class. path, if supplied, takes
    the member index for each of the count keys. */
@@ -2024,6 +2028,19 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s);
 /* A `Hash.new { }` default block lowered to a real proc (analyze_util.c);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);
+int an_hash_merge_source_list(const NodeTable *nt, int id);
+/* A conflict block must be captured when the update uses the runtime
+   loop. A typed source can widen inline if the destination can store
+   both its keys and its boxed values. A to_hash conversion is separate. */
+typedef enum { HASH_UPDATE_DIRECT, HASH_UPDATE_WIDEN, HASH_UPDATE_RUNTIME } HashUpdateLayout;
+static inline HashUpdateLayout hash_update_layout(TyKind dst, TyKind src) {
+  if (src == dst) return HASH_UPDATE_DIRECT;
+  if (src == TY_POLY) return HASH_UPDATE_RUNTIME;
+  if (!ty_is_hash(src)) return HASH_UPDATE_DIRECT;
+  if (src != TY_POLY_POLY_HASH && ty_hash_val(dst) == TY_POLY &&
+      (dst == TY_POLY_POLY_HASH || ty_hash_key(dst) == ty_hash_key(src))) return HASH_UPDATE_WIDEN;
+  return HASH_UPDATE_RUNTIME;
+}
 
 /* Element type an `each_with_object([])` accumulator is filled with, inferred
    from how the memo param is pushed to (following a forwarded callable's body).
@@ -2045,7 +2062,7 @@ int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a 
 int an_block_value_dropped(Compiler *c, int id); /* Ruby throws away every answer of call id's literal block */
 int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
-int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
+int an_boxed_bang_enum(Compiler *c, int id);   /* boxed receiver uses the builtin Enumerator */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side that may be absent, nil or an infinite Float */

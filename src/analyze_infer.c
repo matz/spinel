@@ -5455,10 +5455,44 @@ static int ibx_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
   return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
 }
 
+/* Does `return` node r answer a value never nil: one such argument, or
+   several (an Array)? A bare `return` answers nil. */
+static int ibx_return_never_nil(VoWalk *w, Compiler *c, int r, int depth) {
+  int an = nt_ref(c->nt, r, "arguments"), n = 0;
+  const int *av = an >= 0 ? nt_arr(c->nt, an, "arguments", &n) : NULL;
+  if (n > 1) return 1;
+  return n == 1 && av && nt_kind(c->nt, av[0]) != NK_SplatNode && vo_walk_node(w, av[0], depth + 1);
+}
+/* Is every value method mi answers never nil: each value position of its
+   body (the left of an `&&` too, whose nil the `&&` answers) and of each
+   `return` in it? Walked here rather than through method_value_leaves,
+   which leaves an `&&`'s left operand out. */
+static int ibx_method_never_nil(VoWalk *w, Compiler *c, int mi, int depth) {
+  if (mi < 0 || mi >= c->nscopes) return 0;
+  const Scope *m = &c->scopes[mi];
+  if (m->body < 0) return 0;
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_method(mi), depth, &fr);
+  if (pr != VOR_EXPLORE) return pr == VOR_TRUE;
+  int ok = vo_walk_node(w, m->body, depth + 1);
+  if (ok) {
+    if (comp_scope_index_is_frozen()) {
+      for (int r = comp_ret_first(c, mi); r >= 0 && ok; r = comp_ret_next(c, r))
+        ok = ibx_return_never_nil(w, c, r, depth);
+    } else {
+      NT_FOREACH_KIND(c->nt, NK_ReturnNode, r) {
+        if (!ok) break;
+        if (comp_scope_of(c, r) == m) ok = ibx_return_never_nil(w, c, r, depth);
+      }
+    }
+  }
+  return vo_pred_leave(vo_walk_memo(w), &fr, ok);
+}
+
 /* Is expression e never nil: an Integer literal, an Integer operator's
    answer, a conditional or parentheses of such, a local that holds only
    such, a call of the program's methods every value of which is such
-   (cplan_targets), a builtin's Integer answer its row never makes nil and
+   (cplan_targets, ibx_method_never_nil), a builtin's Integer answer its row never makes nil and
    that is none of its arguments? Not an assignment call (it answers its
    value) nor a safe-navigation one. A bit operation on one cannot meet an
    index query's nil (an_int_nil_sensitive_use). Shallow on purpose: a
@@ -5494,12 +5528,15 @@ static VoAction ibx_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
     if (r >= 0 && ibx_int_op(c, nt_str(nt, e, "name")) &&
         (comp_ntype(c, r) == TY_INT || vo_walk_node(w, r, depth + 1)))
       return VO_STOP_1;
-    /* a method of the program's: every value it answers is such
-       (VO_FOLLOW_CALLS; a path that answers nil, or a call it cannot see,
-       is not) */
+    /* methods of the program's, every value each answers such (a call it
+       cannot see is not) */
     int tg[CPT_MAX];
     int ntg = cplan_targets(c, e, tg, CPT_MAX);
-    if (ntg > 0) return VO_CONT;
+    if (ntg > 0) {
+      for (int t = 0; t < ntg; t++)
+        if (!ibx_method_never_nil(w, c, tg[t], depth)) return VO_STOP_0;
+      return VO_STOP_1;
+    }
     /* a builtin's Integer answer its row never makes nil and that is none
        of the values it was handed (`ARGV.length`; not `h.store(k, v)`) */
     if (ntg == 0 && r >= 0 && comp_ntype(c, e) == TY_INT) {
@@ -5513,6 +5550,8 @@ static VoAction ibx_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
     }
     return VO_STOP_0;
   }
+  case NK_ReturnNode:
+    return ibx_return_never_nil(w, c, e, depth) ? VO_STOP_1 : VO_STOP_0;
   case NK_LocalVariableReadNode:
     return ibx_local_never_nil(w, c, e, nt_str(nt, e, "name"), depth) ? VO_STOP_1 : VO_STOP_0;
   case NK_InstanceVariableReadNode:
@@ -5559,7 +5598,7 @@ static int ibx_never_nil(Compiler *c, int e) {
   if (e < 0 || e >= c->nt->count) return 0;
   if (nt_kind(c->nt, e) == NK_IntegerNode) return 1;
   VoConfig cfg = {
-    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_CALLS,
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
     .max_depth = 8,
     .is_pred = 1,
     .absorb = 0,
@@ -5587,7 +5626,7 @@ static VoAction ibx_opw_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
 static int ibx_opw_never_nil(Compiler *c, int w) {
   if (w < 0 || w >= c->nt->count) return 0;
   VoConfig cfg = {
-    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_CALLS,
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
     .max_depth = 8,
     .is_pred = 1,
     .absorb = 0,

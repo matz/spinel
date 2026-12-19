@@ -5312,6 +5312,9 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);
+  /* NoMethodError#args: a helper's call with no argument list of its own staged raises with the empty list, as
+     CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
+  if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);

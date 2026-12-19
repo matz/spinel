@@ -647,15 +647,6 @@ uint32_t sp_re_opts_to_flags(intptr_t o) {
   if (o & 32) f |= RE_FLAG_NOENCODING;
   return f;
 }
-/* Unicode Uppercase includes letters with no lowercase mapping. */
-int sp_re_char_upper(uint32_t cp) {
-#ifdef RE_UNICODE_CTYPE
-  return (mrb_re_ctype(cp) & RE_CTYPE_UPPER) != 0;
-#else
-  (void)cp;
-  return 0;
-#endif
-}
 /* Is the codepoint above ASCII a digit (2) or a letter (1) by the types the
    POSIX brackets read (Unicode's decimal digits and Alphabetic), or neither
    (0)? String#succ steps those (lib/sp_str_cold.c). A build without the

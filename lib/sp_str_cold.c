@@ -19,7 +19,6 @@ extern SP_TLS int sp_re_sub_matched;   /* sp_re.h: the bang forms' "a substituti
 /* sp_re.h: what gsub / sub / scan with a String pattern leave in `$~`, when
    the program reads it (sp_re_track_last) */
 extern int sp_re_track_last;
-int sp_re_char_upper(uint32_t cp);
 int sp_re_char_alnum(uint32_t cp);   /* lib/regexp/re_spinel.c */
 void sp_re_clear_last_match(void);
 void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
@@ -360,7 +359,7 @@ sp_bool sp_const_name_p(const char *s, size_t len) {
     if (!sp_utf8_valid_len((const unsigned char *)s, len)) return FALSE;
     uint32_t cp;
     i = sp_utf8_decode(s, &cp);
-    if (!sp_re_char_upper(cp) && sp_uc_tolower(cp) == cp) return FALSE;
+    if (!sp_uc_upper_or_title(cp)) return FALSE;
   }
   for (; i < len; i++) if (!sp_ident_continue((unsigned char)s[i])) return FALSE;
   return TRUE;

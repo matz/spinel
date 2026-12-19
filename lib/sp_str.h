@@ -105,6 +105,7 @@ const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn);
 int sp_utf8_set_has(const uint32_t*cps,size_t n,uint32_t cp);
 uint32_t sp_uc_toupper(uint32_t cp);
 uint32_t sp_uc_tolower(uint32_t cp);
+sp_bool sp_uc_upper_or_title(uint32_t cp);
 /* the kinds of sp_uc_special_of */
 enum { SP_UC_UPPER = 0, SP_UC_LOWER = 1, SP_UC_FOLD = 2, SP_UC_TITLE = 3, SP_UC_SWAP = 4 };
 int sp_uc_special_of(int k, uint32_t cp, uint32_t to[3]);

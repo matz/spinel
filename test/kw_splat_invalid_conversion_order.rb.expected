@@ -1,0 +1,10 @@
+:convert
+"can't convert Empty to Hash (Empty#to_hash gives NilClass)"
+:convert
+"can't convert Target::Wrong to Hash (Target::Wrong#to_hash gives Integer)"
+:convert
+"can't convert Target::Wrong to Hash (Target::Wrong#to_hash gives Integer)"
+:convert
+{}
+:convert
+42

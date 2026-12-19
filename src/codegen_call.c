@@ -18462,11 +18462,26 @@ static int emit_bivar_copy_wrap(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* A blockless call on a String Range, or on a Range of the program's
-   objects, that desugar_str_range_methods or desugar_obj_range_via_a lowered
-   to the same call on the Range's member Array (range_enum_nosize): when it
-   answers an Enumerator, that Enumerator has no size, as the Range's own is
-   nil. The Enumerators built on it inherit that (sp_enum_inherit_size). */
+/* Check the answer as part of the implied call. The callable lowering
+   may hold it in a temporary ahead of a block operand or another splat. */
+static int emit_splat_to_hash_check_wrap(Compiler *c, int id, Buf *b) {
+  int cid = (int)nt_int(c->nt, id, "splat_to_hash", 0) - 1;
+  if (cid < 0) return 0;
+  TyKind t = repr_as_ty(c, id);
+  if (ty_is_hash(t) && recv_never_nil(c, id)) return 0;
+  const char *cn = class_ruby_name(c, cid);
+  char value[32];
+  snprintf(value, sizeof value, "_t%d", ++g_tmp);
+  buf_printf(b, "({ __auto_type %s = (", value);
+  emit_call_unwrapped(c, id, b);
+  if (ty_is_nil_void_or_unknown(t)) buf_puts(b, ", (const char *)0");
+  buf_printf(b, "); sp_check_to_hash(\"%s\", ", c_lit_text(cn ? cn : c->classes[cid].name));
+  if (repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_box(t), value);
+  else emit_boxed_repr(c, repr_rendered(c, t, t == TY_STRING && repr_native_call_handle(c, id)), value, b);
+  buf_printf(b, "); %s; })", value);
+  return 1;
+}
+
 /* `*obj` on a program object reads `obj.to_a` (desugar_splat_to_a), and
    Kernel#Array a Hash or String subclass's own to_ary / to_a
    (desugar_kernel_array_conv). An answer that may be no Array is typed a
@@ -18530,6 +18545,11 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A blockless call on a String Range, or on a Range of the program's
+   objects, that desugar_str_range_methods or desugar_obj_range_via_a lowered
+   to the same call on the Range's member Array (range_enum_nosize): when it
+   answers an Enumerator, that Enumerator has no size, as the Range's own is
+   nil. The Enumerators built on it inherit that (sp_enum_inherit_size). */
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
   if (!nt_int(c->nt, id, "range_enum_nosize", 0) || repr_as_ty(c, id) != TY_ENUMERATOR ||
       repr_of(c, id).kind == RK_BOXED) return 0;
@@ -25951,6 +25971,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* an Enumerator over a String Range's members has no size */
   if (emit_srange_enum_wrap(c, id, b)) return;
   if (emit_splat_to_a_check_wrap(c, id, b)) return;
+  if (emit_splat_to_hash_check_wrap(c, id, b)) return;
   /* a flagged constant read through a receiver that runs: once, whatever the lowering does with it */
   if (emit_const_recv_wrap(c, id, b)) return;
   int env_args = emit_env_args_before(c, id);

@@ -10601,6 +10601,8 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n);
    when `user_ok`, which the compiler sets when some class of the program
    defines method_missing, which may answer it. */
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok);
+/* Check an already converted operand, including a nil result. */
+sp_RbVal sp_check_to_hash(const char *source, sp_RbVal answer);
 /* String#encode's options from a `**` operand (sp_kw_splat_conv's answer:
    nil or a Hash), bound over the ones before it as a later key binds:
    invalid:, undef: and replace: by Symbol key, as CRuby reads them. An

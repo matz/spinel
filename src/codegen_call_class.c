@@ -8749,6 +8749,21 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, k, qm)) continue;
       int hidx = -1;
       for (int h = 0; h < 4; h++) if (sp_streq(qm, init_hooks[h])) { hidx = h; break; }
+      /* A guarded entry can still be live when the final table says undef. */
+      CplanCells chain_cs, own_cs;
+      if (cplan_guarded_presence(c, k, qm, 0, &chain_cs)) {
+        buf_puts(&rows, "      if (!strcmp(name, \"");
+        emit_c_escaped(&rows, qm);
+        cplan_guarded_presence(c, k, qm, 1, &own_cs);
+        buf_puts(&rows, "\")) return ((inherit ? ");
+        emit_guarded_presence(c, &chain_cs, &rows);
+        buf_puts(&rows, " : ");
+        emit_guarded_presence(c, &own_cs, &rows);
+        buf_puts(&rows, ") & mask) != 0;\n");
+        nrows++;
+        if (hidx >= 0) init_emitted |= (1u << hidx);
+        continue;
+      }
       if (cplan_undefined(c, k, 0, qm)) {
         if (hidx >= 0) {
           buf_puts(&rows, "      if (!strcmp(name, \"");
@@ -8776,27 +8791,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       int own = ow.table && cplan_method_query_local(c, k, qm);
       int vis = core_bit_of_vis(pr.vis);
       if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
-      CplanCells chain_cs, own_cs;
-      int guarded = cplan_guarded_presence(c, k, qm, 0, &chain_cs);
       buf_puts(&rows, "      if (!strcmp(name, \"");
       emit_c_escaped(&rows, qm);
-      if (guarded) {
-        cplan_guarded_presence(c, k, qm, 1, &own_cs);
-        buf_puts(&rows, "\")) return ((inherit ? ");
-        emit_guarded_presence(c, &chain_cs, &rows);
-        buf_puts(&rows, " : ");
-        emit_guarded_presence(c, &own_cs, &rows);
-        buf_puts(&rows, ") & mask) != 0;\n");
-      } else {
-        /* (a visibility the run tells: its cell's, while the version is live) */
-        const LocalVar *gv = NULL, *gw = NULL;
-        if (cplan_table_vis_cells(c, k, qm, &gv, &gw)) {
-          buf_printf(&rows, "\")) return (inherit || %d) && ((", own);
-          refl_vis_bits(c, k, qm, vis, &rows);
-          buf_puts(&rows, " & mask) != 0);\n");
-        }
-        else buf_printf(&rows, "\")) return (inherit || %d) && (%d & mask) != 0;\n", own, vis);
+      /* (a visibility the run tells: its cell's, while the version is live) */
+      const LocalVar *gv = NULL, *gw = NULL;
+      if (cplan_table_vis_cells(c, k, qm, &gv, &gw)) {
+        buf_printf(&rows, "\")) return (inherit || %d) && ((", own);
+        refl_vis_bits(c, k, qm, vis, &rows);
+        buf_puts(&rows, " & mask) != 0);\n");
       }
+      else buf_printf(&rows, "\")) return (inherit || %d) && (%d & mask) != 0;\n", own, vis);
       nrows++;
       if (hidx >= 0) init_emitted |= (1u << hidx);
     }

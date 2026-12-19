@@ -25700,7 +25700,10 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
         ElabVersion vs[VER_MAX_ARMS];
         int n = forwarding_versions(c, &f, vs);
         guarded_versions(c, vs, n, out);
-        if (n <= 0) out->els = core_bit_of_vis(f.vis);
+        /* A removal resumes lookup in the builtin tail. An active undef
+           already stops lookup with a zero answer in guarded_versions. */
+        int tail = n > 0 ? refl_builtin_vis(c, cls, name, 1, 0, NULL) : core_bit_of_vis(f.vis);
+        if (tail > 0) out->els = tail;
       }
     }
     return 1;

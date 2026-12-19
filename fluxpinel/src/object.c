@@ -3015,6 +3015,16 @@ static int fx_scope_vis(FxFrame *f) {
   return f ? fx_vis_frame(f)->vis : FX_VIS_PUBLIC;
 }
 
+/* Set the default visibility of the scope of frame f, which a Proc that
+   kept the frame (its heap copy, FxEnv) and the frame on the C stack
+   share: both are set. */
+static void fx_set_scope_vis(FxFrame *f, int vis) {
+  FxFrame *vf = fx_vis_frame(f);
+  vf->vis = vis;
+  if (vf->env) vf->env->frame.vis = vis;
+  else if (vf->heap && vf->depth < vf->fs->depth && vf->fs->serial[vf->depth] == vf->serial) ((FxEnv *)vf)->stack->vis = vis;
+}
+
 static void fx_define_vis(FxClass *k, FxMethod *m, int singleton, int vis) {
   m->vis = vis;
   fx_define_method(k, m, singleton);
@@ -3829,7 +3839,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     int vis = name[1] == 'u' ? FX_VIS_PUBLIC : name[2] == 'i' ? FX_VIS_PRIVATE : FX_VIS_PROTECTED;
     int cm = strchr(name, '_') != NULL;
     if (argc == 0 && !cm && f) {
-      fx_vis_frame(f)->vis = vis;
+      fx_set_scope_vis(f, vis);
       if (f->singleton_defs == 2) f->singleton_defs = 0;
     }
     fx_set_vis_args(k, cm || meta || (f && f->singleton_defs == 1), vis, argc, argv);

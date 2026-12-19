@@ -25633,6 +25633,21 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   return 1;
 }
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
+  /* A conditional visibility change creates a forwarding entry. Restoring
+     the original visibility leaves that entry in the local table. */
+  int base;
+  int cell = elab_forwarding_cell(c, cls, name, &base);
+  if (cell >= 0) {
+    if (out) {
+      memset(out, 0, sizeof *out);
+      out->n = 1;
+      out->val[0] = 1;
+      out->els = own ? 0 : core_bit_of_vis(base);
+      ver_cell_name(cell, out->cell[0]);
+      ver_vis_cell_name(cell, out->vis[0]);
+    }
+    return 1;
+  }
   return cplan_guarded_presence_side(c, -1, cls, 0, name, own, out);
 }
 CplanSendKind cplan_send_kind(Compiler *c, int id) {
@@ -29300,6 +29315,7 @@ static void ver_settle_hook(Compiler *c, struct VerGuard *g) {
   }
 }
 
+static void ver_forwarding_cells(Compiler *c, int keep);
 void ver_cells_settle(Compiler *c) {
   const NodeTable *nt = c->nt;
   free(c->ver_cell_dropped);
@@ -29307,6 +29323,7 @@ void ver_cells_settle(Compiler *c) {
   c->ver_cell_dropped = sp_xcalloc((size_t)c->ngvars + 1, 1);
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
+  if (any) ver_forwarding_cells(c, 1);
   if (any) ver_alias_cells(c, 1);
   if (any) ver_io_edit_cells(c, 1);
   if (any) ver_enum_edit_cells(c, 1);
@@ -29435,7 +29452,8 @@ int cplan_vis_cell_after(Compiler *c, int id, int k, const LocalVar **g, int *v,
     const struct VerVisAfter *a = &c->ver_vis_after[i];
     if (a->node != id || k--) continue;
     char cell[32];
-    ver_vis_cell_name(a->cell, cell);
+    if (a->entry) ver_cell_name(a->cell, cell);
+    else ver_vis_cell_name(a->cell, cell);
     *g = comp_gvar(c, cell + 1);
     if (*g && cplan_cell_dropped(c, *g)) *g = NULL;
     *v = a->v;
@@ -29545,6 +29563,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
 }
 static int ver_cells_put(Compiler *c);
 void ver_cells_write(Compiler *c) {
+  ver_forwarding_cells(c, 0);
   ver_io_edit_cells(c, 0);
   ver_enum_edit_cells(c, 0);
   ver_alias_cells(c, 0);
@@ -29557,12 +29576,33 @@ void ver_cells_write(Compiler *c) {
 }
 /* (a word inside an expression's write of visibility cell `cell`, once per
    word and cell: cplan_vis_cell_after) */
-static void ver_vis_after_add(Compiler *c, int node, int cell, int v, int elem, int cls) {
+static void ver_vis_after_add(Compiler *c, int node, int cell, int v, int elem, int cls, int entry) {
   int n = c->nver_vis_after;
   for (int i = 0; i < n; i++)
-    if (c->ver_vis_after[i].node == node && c->ver_vis_after[i].cell == cell) return;
+    if (c->ver_vis_after[i].node == node && c->ver_vis_after[i].cell == cell && c->ver_vis_after[i].entry == entry) return;
   if (!(n & (n - 1))) c->ver_vis_after = sp_xrealloc(c->ver_vis_after, sizeof *c->ver_vis_after * (size_t)(n ? 2 * n : 1));
-  c->ver_vis_after[c->nver_vis_after++] = (struct VerVisAfter){ node, cell, v, elem, cls };
+  c->ver_vis_after[c->nver_vis_after++] = (struct VerVisAfter){ node, cell, v, elem, cls, entry };
+}
+static void ver_forwarding_cells(Compiler *c, int keep) {
+  const LrDef *words;
+  int cell = -1, n, base;
+  while ((cell = elab_next_forwarding(c, cell, &words, &n, &base)) >= 0) {
+    char entry[32], vis[32];
+    ver_cell_name(cell, entry);
+    ver_vis_cell_name(cell, vis);
+    if (keep) {
+      ver_cell_keep(c, entry);
+      ver_cell_keep(c, vis);
+      continue;
+    }
+    ver_integer_cell(c, entry);
+    ver_integer_cell(c, vis);
+    for (int j = 0; j < n; j++) {
+      const LrDef *w = &words[j];
+      if (w->vis != base) ver_vis_after_add(c, w->node, cell, 1, -1, -1, 1);
+      ver_vis_after_add(c, w->node, cell, w->vis, -1, -1, 0);
+    }
+  }
 }
 /* (a String history's entry keeps its own mark, VER_VIS_STRING_HISTORY: its visibility cells are written already) */
 static int ver_entry_vis_mark(Compiler *c, int e) {
@@ -29799,11 +29839,11 @@ static void ver_word_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
       /* (a name the word changes only where the names ahead of it the run's cells decide are present is written as the word
          runs, at its element, between the tests: emit_vis_word_absent) */
       if (o == 2) {
-        ver_vis_after_add(c, wn, vs[j].cell, wv, we, only);
+        ver_vis_after_add(c, wn, vs[j].cell, wv, we, only, 0);
         continue;
       }
       if (nt_kind(nt, par[wn]) != NK_StatementsNode) {
-        ver_vis_after_add(c, wn, vs[j].cell, wv, -1, only);
+        ver_vis_after_add(c, wn, vs[j].cell, wv, -1, only, 0);
         if (!takes) continue;
       }
       /* (ahead of a word of literal names that is no last statement: a later name the class has none of raises

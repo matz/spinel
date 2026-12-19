@@ -1764,7 +1764,7 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
    low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
    come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
    an answer taken back leaves */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late, low; unsigned low_ask; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink; unsigned char open, late, low, forwarding; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst;
@@ -3645,6 +3645,7 @@ static int lr_chain_core_rooted(Compiler *c, int cls);
 static int lr_main_alias_vis(Compiler *c, const char *target, LoadPoint p);
 static int lr_original_vis(Compiler *c, int cls, const char *name, int node);
 static void lr_word_entry(Compiler *c, LrHist *h, int j);
+static void lr_forwarding_words(Compiler *c, LrHist *h);
 /* Is `name` on side sg an instance method CRuby makes private whatever word is around its def (initialize and its
    kin)? */
 static int lr_kin_name(const char *name, int sg) { return !sg && name && is_implicitly_private_name(name); }
@@ -11272,6 +11273,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
     int j = t->vis0;
     if (h && j < h->n && h->v[j].node == t->node) lr_word_entry(c, h, j);
   }
+  for (int i = 0; i < r->nhist; i++) lr_forwarding_words(c, &r->hist[i]);
   nt_work_step("elab_mixin_dups", mw);
   lr_settle_singleton_entries(c);
   lr_def_owners(c, r->check ? LR_OWNERS_WALK | LR_OWNERS_HELD : 0);
@@ -28909,6 +28911,8 @@ static int lr_bv_own(void *ud, int cls, int sg) {
     b->vis = d->vis;
     return LR_W_STOP;
   }
+  /* A word-only history is being classified against its ancestors. */
+  if (cls == b->origin) return 0;
   const LrHist *h = lr_hist(c->lrec, cls, sg, b->name, 0);
   int o = lr_own(c, h, cls >= 0 ? lr_table_twin(c, h) : NULL, b->p, b->p.region < 0,
                  b->origin >= 0 ? LR_ENTRY_VIS : 1, &d);
@@ -28972,24 +28976,73 @@ static int lr_bv_skip_mixin(void *ud, int cls, const LrMixin *mix) {
   if (before == ELAB_UNKNOWN) b->unsure = 1;
   return before != ELAB_YES;
 }
-/* Repeating an inherited visibility leaves no local forwarding entry.
-   Once a change creates one, changing back still leaves it local. */
+/* The inherited visibility, -1 for an existing local method, or -2 if
+   the load record cannot determine the method the word reaches. */
+static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node) {
+  /* Reopened core methods and record members start as own entries. */
+  if (lr_core_reopening(c, h->a) && core_method_vis(c->classes[h->a].name, h->name, 0, NULL) > 0) return -1;
+  int call = class_def_record(c->nt, c->classes[h->a].def_node);
+  if (call >= 0 && struct_member_accessor(c, call, h->name)) return -1;
+  LrBVis b = { c, h->name, elab_point_of(c, node), -1, -1, h->a, 0 };
+  LrWalker w = lr_bv_walker;
+  w.skip = lr_bv_skip_mixin;
+  return b.p.region < 0 || lr_walk(c, &w, &b, h->a, 0, 0) < 0 || b.unsure || b.vis < 0 ? -2 : b.vis;
+}
 static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   LrDef *v = &h->v[j];
   if (j && h->v[j - 1].inherited != ELAB_YES) {
-    v->inherited = h->v[j - 1].inherited;
+    const LrDef *prev = &h->v[j - 1];
+    v->inherited = prev->may ? ELAB_UNKNOWN : prev->inherited;
     return;
   }
-  /* Reopening a builtin also starts with its existing own methods. */
-  if (lr_core_reopening(c, h->a) && core_method_vis(c->classes[h->a].name, h->name, 0, NULL) > 0) return;
-  /* A member on the builder itself is an own entry even when public. */
-  int call = class_def_record(c->nt, c->classes[h->a].def_node);
-  if (call >= 0 && struct_member_accessor(c, call, h->name)) return;
-  LrBVis b = { c, h->name, elab_point_of(c, v->node), -1, -1, h->a, 0 };
-  LrWalker w = lr_bv_walker;
-  w.skip = lr_bv_skip_mixin;
-  v->inherited = b.p.region < 0 || lr_walk(c, &w, &b, h->a, 0, 0) < 0 || b.unsure || b.vis < 0
-               ? ELAB_UNKNOWN : b.vis == v->vis ? ELAB_YES : ELAB_NO;
+  int vis = lr_word_inherited_vis(c, h, v->node);
+  v->inherited = vis == -2 ? ELAB_UNKNOWN : vis == v->vis ? ELAB_YES : ELAB_NO;
+}
+
+/* A conditional change can leave a local forwarding entry even after
+   a later word restores the inherited visibility. Track that distinction
+   when a class has only visibility words and the inherited method is stable. */
+static void lr_forwarding_words(Compiler *c, LrHist *h) {
+  if (h->a < 0 || h->a >= c->nclasses || h->b || !h->n || h->v[0].kind != LR_VIS) return;
+  int conditional = 0;
+  for (int i = 0; i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (v->kind != LR_VIS || v->cut || v->absent || v->body || v->unplaced || v->gate) return;
+    conditional |= v->may;
+  }
+  if (!conditional || !lr_vis_cellable(c, h, NULL)) return;
+  int base = lr_word_inherited_vis(c, h, h->v[0].node);
+  if (base < 0) return;
+  for (int i = 1; i < h->n; i++)
+    if (lr_word_inherited_vis(c, h, h->v[i].node) != base) return;
+  int inherited = ELAB_YES;
+  for (int i = 0; i < h->n; i++) {
+    LrDef *v = &h->v[i];
+    if (v->vis != base && inherited != ELAB_NO) {
+      inherited = v->may ? ELAB_UNKNOWN : ELAB_NO;
+      h->forwarding = base + 1;
+    }
+    v->inherited = inherited;
+  }
+}
+int elab_forwarding_cell(Compiler *c, int cls, const char *name, int *vis) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  if (!h || !h->forwarding) return -1;
+  *vis = h->forwarding - 1;
+  return (int)(h - r->hist);
+}
+int elab_next_forwarding(Compiler *c, int after, const LrDef **words, int *n, int *vis) {
+  const LoadRecord *r = c->lrec;
+  for (int i = after + 1; r && r->recorded && i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (!h->forwarding) continue;
+    *words = h->v;
+    *n = h->n;
+    *vis = h->forwarding - 1;
+    return i;
+  }
+  return -1;
 }
 /* ---- class-body `unless method_defined?` folding during the scope walk ---- */
 static int lr_opaque_may_define_before(Compiler *c, int k, const char *name, LoadPoint p) {

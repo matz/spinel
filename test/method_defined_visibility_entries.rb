@@ -76,3 +76,36 @@ end
 p AfterRemoval.private_method_defined?(:puts, false)
 p AfterRemoval.private_method_defined?(p(:puts), false)
 p AfterRemoval.private_method_defined?(:puts, true)
+
+# A conditional change creates an own entry only if it runs. A later
+# public word restores visibility without removing an existing entry.
+class Source
+  def event = 1
+end
+class Skipped < Source
+  private :event unless ARGV.empty?
+  public :event
+end
+class Applied < Source
+  private :event if ARGV.empty?
+  public :event
+end
+class ChangedAfterRepeat < Source
+  public :event if ARGV.empty?
+  private :event
+end
+def query_event(klass, name, inherit)
+  p klass.public_method_defined?(name, inherit)
+end
+p Skipped.public_method_defined?(:event, false)
+p Applied.public_method_defined?(:event, false)
+p Skipped.method_defined?(p(:event), false)
+p Applied.method_defined?(p(:event), false)
+query_event(Skipped, "event", false)
+query_event(Applied, "event", false)
+query_event(Skipped, "event", true)
+query_event(Applied, "event", true)
+def private_event(klass, name)
+  p klass.private_method_defined?(name, false)
+end
+private_event(ChangedAfterRepeat, :event)

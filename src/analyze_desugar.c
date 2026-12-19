@@ -55770,7 +55770,11 @@ static int fsr_lower_stmt(Compiler *c, LowerCtx *lc, int id, int dry_run) {
   int owner = lc ? lc->owner : -1;
   if (owner < 0 || nt_kind(nt, owner) != NK_ClassNode) return 0;
   if (!fsr_def_matches(nt, id)) return 0;
-  if (!fsr_builtin_coll_super(c, lc, owner, nt_ref(nt, owner, "superclass"))) return 0;
+  /* ...and Object's own instance_exec or instance_eval, which a class with
+     no superclass reaches: it takes the arguments and the block as they come,
+     whatever their count at each call */
+  int obj_ie = nt_ref(nt, owner, "superclass") < 0 && is_instance_eval_family(nt_str(nt, id, "name"));
+  if (!obj_ie && !fsr_builtin_coll_super(c, lc, owner, nt_ref(nt, owner, "superclass"))) return 0;
   if (dry_run) return 1;
   int ps = nt_ref(nt, id, "parameters");
   int kwr = nt_ref(nt, ps, "keyword_rest");

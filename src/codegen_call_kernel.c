@@ -323,6 +323,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       /* with a base only a String converts, so a number is nil here */
       /* (an Integer that can be nil hands its nil on: Integer(nil, exception: false) is nil) */
       if (at0 == TY_INT && ac == 1) { oint_open(c, id, TY_INT, b); emit_oint_expr(c, av[0], TY_INT, b); oint_close(c, id, b); return 1; }
+      if (at0 == TY_BIGINT && ac == 1) { emit_kconv_call(c, id, av, ac, 0, b); return 1; }
       /* a user object, a boxed value that may hold one, a Float (NaN and
          Infinity are nil, CRuby's FloatDomainError swallowed), a Rational or
          a Complex converts through the runtime's Kernel#Integer path, nil for every
@@ -386,6 +387,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
                         : "; sp_poly_flo_domain_ck(_t%d); sp_float_fit_i(_t%d); })", tf, tf);
       }
       else if (at == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_raise_cls(\"TypeError\", \"can't convert nil into Integer\"), (sp_int)0)"); }  /* #2514 */
+      else if (at == TY_BIGINT) emit_kconv_call(c, id, av, ac, 1, b);
       /* (boxed, promote mode's: a String past sp_int is a Bignum) */
       else if (at == TY_POLY && repr_of(c, id).kind == RK_BOXED) emit_kconv_call(c, id, av, ac, 1, b);
       else if (at == TY_POLY) { buf_puts(b, "sp_poly_Integer("); emit_expr(c, av[0], b); buf_puts(b, ")"); }

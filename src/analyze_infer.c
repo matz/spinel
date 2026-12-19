@@ -4880,9 +4880,10 @@ static int kconv_noraise_kw(Compiler *c, int argc, const int *argv) {
    site that needs an Integer, a Range bound for one. The `exception: false`
    form of such a call is boxed already, so it carries the answer. The plan
    answers the conversions at the Integer call id. */
-static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int noraise) {
+static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int has_base, int noraise) {
   static const char *const names[] = { "to_int", "to_i" };
   TyKind at = infer_type(c, arg);
+  if (at == TY_BIGINT && !has_base) return noraise ? TY_POLY : TY_BIGINT;
   /* promote mode reads a String too wide for sp_int as a Bignum
      (sp_str_to_i_promote), a String a box holds too */
   if (g_promote_mode && (at == TY_STRING || at == TY_POLY)) return TY_POLY;
@@ -9436,7 +9437,7 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
         /* a Float argument converts to an Integer that promote mode lets be a
            Bignum, as Float#to_i does there (#4688) */
         if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
-        { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
+        { *out = kconv_integer_kind(c, id, argv[0], kw_argc == 2, kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
       }
       /* (typed as the bare call: a Bignum, a boxed or an exception: false
          operand, or an object whose conversion is a big Rational, is boxed) */
@@ -9485,7 +9486,7 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
   /* Kernel conversions */
   if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
     if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }   /* see above (#4688) */
-    { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
+    { *out = kconv_integer_kind(c, id, argv[0], kw_argc == 2, kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
   }
   if (sp_streq(name, "Float") && kw_argc == 1) { *out = bop_kernel_fn_named(name)->result; return 1; }
   if (sp_streq(name, "String") && argc == 1) { *out = TY_STRING; return 1; }

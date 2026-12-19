@@ -3075,3 +3075,108 @@ const char *sp_str_center(const char *s, sp_int width) { return sp_str_center2(s
 sp_oint sp_str_index_opt(const char *s, const char *sub)                         {SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(sub); sp_int n = sp_str_index(s, sub);              return n < 0 ? sp_oint_nil() : sp_oint_of(n); }
 sp_oint sp_str_index_from_opt(const char *s, const char *sub, sp_int start)     {SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(sub); sp_int n = sp_str_index_from(s, sub, start);  return n < 0 ? sp_oint_nil() : sp_oint_of(n); }
 sp_oint sp_str_rindex_opt(const char *s, const char *sub)                        {SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(sub); sp_int n = sp_str_rindex(s, sub);             return n < 0 ? sp_oint_nil() : sp_oint_of(n); }
+
+/* HTML-escape the five CRuby characters (&, ", <, >, ') in C (CGI.escapeHTML,
+   ERB::Util.html_escape). All five are ASCII, so a byte scan works on UTF-8
+   and binary strings alike without decoding, preserving embedded NULs and
+   invalid UTF-8 bytes as CRuby does. */
+static const unsigned char sp_html_esc_extra[256] = {
+  ['"']  = 5,  /* &quot; (+5) */
+  ['&']  = 4,  /* &amp;  (+4) */
+  ['\''] = 4,  /* &#39;  (+4) */
+  ['<']  = 3,  /* &lt;   (+3) */
+  ['>']  = 3,  /* &gt;   (+3) */
+};
+static inline const char *sp_html_plain_prefix(const char *p, const char *end) {
+  while (end - p >= 16) {
+    unsigned char hit = 0;
+    for (int i = 0; i < 16; i++) {
+      unsigned char c = (unsigned char)p[i];
+      hit |= (c == '&') | (c == '"') | (c == '<') | (c == '>') | (c == '\'');
+    }
+    if (hit) break;
+    p += 16;
+  }
+  return p;
+}
+const char *sp_str_html_escape(const char *s) {
+  SP_GC_ROOT_STR(s);
+  size_t blen = sp_str_byte_len(s);
+  int bin = sp_str_is_binary(s);
+  int a7 = sp_str_is_ascii7(s);
+  const char *src = s;
+  char small[256];
+  char *snap = NULL;
+#ifdef SP_THREADS
+  /* Another thread may rewrite s between the sizing and emit passes, so
+     the escape works on a private copy of blen bytes and takes its ASCII-7
+     flag from the copy's bytes. This keeps sizing and emission consistent;
+     concurrent in-place writers (such as sp_String_replace) modify bytes
+     before updating len without a reader lock, so a coherent snapshot
+     against unsynchronized mutation requires writer-side synchronization
+     outside this function. */
+  snap = blen > sizeof small ? (char *)malloc(blen) : small;
+  if (!snap) sp_oom_die();
+  if (blen) memcpy(snap, s, blen);
+  src = snap;
+  unsigned char hi = 0;
+  for (size_t i = 0; i < blen; i++) hi |= (unsigned char)snap[i];
+  a7 = !(hi & 0x80);
+#endif
+  const char *end = src + blen;
+  const char *p = sp_html_plain_prefix(src, end);
+  while (p < end && !sp_html_esc_extra[(unsigned char)*p]) p++;
+  if (p == end) {
+    char *r = sp_str_alloc(blen);
+    if (blen) memcpy(r, src, blen);
+    if (snap && snap != small) free(snap);
+    if (blen == 0 || a7) sp_str_mark_ascii7(r);
+    if (bin) sp_str_mark_binary(r);
+    return r;
+  }
+  const char *first = p;
+  uint64_t extra = 0;
+  for (const char *q = first; q < end; ) {
+    q = sp_html_plain_prefix(q, end);
+    const char *lim = (end - q >= 16) ? q + 16 : end;
+    for (; q < lim; q++) extra += sp_html_esc_extra[(unsigned char)*q];
+  }
+  uint64_t total = (uint64_t)blen + extra;
+  if (total > (uint64_t)SP_STR_SIZE_MASK - sizeof(sp_str_hdr) - 2) {
+    if (snap && snap != small) free(snap);
+    sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  }
+  char *r = sp_str_alloc((size_t)total);
+  char *out = r;
+  size_t pre = (size_t)(first - src);
+  if (pre) { memcpy(out, src, pre); out += pre; }
+  p = first;
+  const char *run = first;
+  while (p < end) {
+    const char *lim = (end - p >= 16) ? p + 16 : end;
+    for (; p < lim; p++) {
+      unsigned char c = (unsigned char)*p;
+      if (sp_html_esc_extra[c]) {
+        if (p > run) {
+          size_t rn = (size_t)(p - run);
+          memcpy(out, run, rn);
+          out += rn;
+        }
+        switch (c) {
+          case '&':  memcpy(out, "&amp;",  5); out += 5; break;
+          case '"':  memcpy(out, "&quot;", 6); out += 6; break;
+          case '<':  memcpy(out, "&lt;",   4); out += 4; break;
+          case '>':  memcpy(out, "&gt;",   4); out += 4; break;
+          default:   memcpy(out, "&#39;",  5); out += 5; break;
+        }
+        run = p + 1;
+      }
+    }
+    p = sp_html_plain_prefix(p, end);
+  }
+  if (end > run) memcpy(out, run, (size_t)(end - run));
+  if (snap && snap != small) free(snap);
+  if (a7) sp_str_mark_ascii7(r);
+  if (bin) sp_str_mark_binary(r);
+  return r;
+}

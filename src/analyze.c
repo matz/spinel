@@ -42864,6 +42864,19 @@ static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
    (dyn), which the split tests for where it runs: one that parameter's
    calls pass converts as any other. */
 static int psb_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
+/* The argument at pos of the call that opened the current guess (spec_call), when it is a call of sc's name. */
+static void psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  int call = s->spec_call;
+  if (call < 0 || call >= nt->count || nt_kind(nt, call) != NK_CallNode) return;
+  const char *cnm = nt_str(nt, call, "name");
+  if (!cnm || !(sp_streq(cnm, sc->name) || (sp_streq(sc->name, "initialize") && sp_streq(cnm, "new")))) return;
+  int ac = 0; const int *av = call_args(nt, call, &ac);
+  if (pos >= ac) return;
+  for (int k = 0; k <= pos; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return;
+  psb_collect(c, av[pos], elems, s, depth + 1);
+}
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int si = c->nscope[node];
@@ -42896,9 +42909,15 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
   int guess = s->spec > 0, seen = -1;
   for (int k = 0; k < s->npv && seen < 0; k++)
     if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess) seen = k;
-  if (seen >= 0 && s->pv[seen].depth <= depth) return;
+  /* Not keyed by the opener: another opener's walk took the parameter, and the loop below lets only the
+     opener's own call through, so it is collected here (`up ? r[:upcase] : r[:downcase]`), at no table slot */
+  if (seen >= 0 && s->pv[seen].depth <= depth) { if (guess) psb_opener_arg(c, sc, pos, elems, s, depth); return; }
   if (seen < 0) {
-    if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) { if (!guess) s->dyn = 1; return; }
+    if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) {
+      if (!guess) s->dyn = 1;
+      else psb_opener_arg(c, sc, pos, elems, s, depth);
+      return;
+    }
     seen = s->npv++;
     s->nguess += guess;
     s->pv[seen] = (PsbParam){ si, pos, elems, depth, guess };

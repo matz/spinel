@@ -26025,7 +26025,7 @@ int desugar_define_method_captures_at(Compiler *c, LowerCtx *lc, int id) {
    forwarder and materialized there, and its captures of the caller's locals
    were copied by value -- the writes were lost. Named, the param takes the
    same path a `&blk` does (mirrors __anon_kwrest for `**`). */
-/* `define_method(:m) { |a, k: 1, **kw| ... }` in a class body ->
+/* `define_method(:m) { |a, k: 1, **kw| ... }` in a class body or at the top level ->
    `def m(a, k: 1, **kw) ... end`, and `define_singleton_method` -> `def
    self.m`. A defined method takes its keywords, rest, post and block
    parameters as a method does, and the call sites and the method's own
@@ -26085,7 +26085,8 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
     int *nb = malloc(sizeof(int) * (size_t)bn);
     if (!nb) return 0;
     memcpy(nb, bv, sizeof(int) * (size_t)bn);
-    nb[i] = def;
+    /* (main's define_method defines a public method, where a top-level def is private) */
+    nb[i] = ck == NK_ProgramNode ? ast_call_args(nt, -1, "public", &def, 1) : def;
     nt_node_set_arr(nt, body, "body", nb, bn);
     free(nb);
   }

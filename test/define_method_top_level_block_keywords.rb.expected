@@ -1,0 +1,20 @@
+[1, nil, 2, 10]
+[{}, nil, 2, 10]
+[{}, nil, nil, 10]
+[{}, 1, nil, 10]
+true
+[1, [], 2, nil]
+[1, [2, 3], 4, :b]
+{a: 1}
+[1, 2]
+"missing keyword: :b"
+"unknown keyword: :d"
+-1
+[[:req, :a], [:keyreq, :b]]
+-3
+[3, 6, 11]
+[3, 1, 12]
+12
+2
+NoMethodError
+8

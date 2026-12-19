@@ -3794,17 +3794,17 @@ int desugar_top_public_object(Compiler *c) {
      top-level def on Object, even if its body never reads self. */
   const int *par = nt_parents(nt);
   NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
+    if (ei < 0) continue;
     int dr = nt_ref(nt, id, "receiver");
-    int sg = dr >= 0 && (nt_kind(nt, dr) == NK_SelfNode || nt_kind(nt, dr) == NK_ConstantReadNode);
-    if (!sg) {
-      int bs = par[id];
-      if (bs >= 0 && nt_kind(nt, bs) == NK_ArgumentsNode && par[bs] >= 0 &&
-          kr_worded_def(nt, par[bs]) == id) bs = par[par[bs]];
-      if (bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode) bs = par[bs];
-      sg = bs >= 0 && nt_kind(nt, bs) == NK_SingletonClassNode;
+    if (dr >= 0) {
+      NodeKind k = nt_kind(nt, nt_def_receiver(nt, dr));
+      if (k == NK_SelfNode || nt_is_const_ref_kind(k)) ents[ei].cmethod_named = 1;
+    } else {
+      int owner = par[id];
+      while (owner >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, owner))) owner = par[owner];
+      if (owner >= 0 && nt_kind(nt, owner) == NK_SingletonClassNode) ents[ei].cmethod_named = 1;
     }
-    int ei = sg ? tpo_find(ents, nent, nt_str(nt, id, "name")) : -1;
-    if (ei >= 0) ents[ei].cmethod_named = 1;
   }
   int need_ie_scan = 0;
   for (int i = 0; i < nent && !need_ie_scan; i++)

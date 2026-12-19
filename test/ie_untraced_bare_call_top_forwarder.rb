@@ -33,3 +33,8 @@ KEPT.each { |b| Group.new.instance_exec(&b) }
 def example(name) = Spec.example(name)
 keep { example("wrapped") }
 Group.new.instance_exec(&KEPT.last)
+
+def (::Spec).context(name) = puts name
+def context(name) = Spec.context(name)
+keep { context("qualified") }
+Group.new.instance_exec(&KEPT.last)

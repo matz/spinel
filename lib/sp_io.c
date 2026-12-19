@@ -16,6 +16,7 @@
 #endif
 #include "sp_io.h"
 #include "sp_net.h"
+#include "sp_str.h"  /* sp_const_name_p */
 #include "sp_exc.h"  /* byte-counted exception messages */
 #include "sp_gc.h"   /* sp_mark_string */
 #include "sp_string.h" /* sp_String, for readpartial into a buffer */
@@ -3845,15 +3846,6 @@ static const char *sp_sock_const_name(const char *prefix, sp_int v) {
    NameError, an empty one names the whole path, and the first segment it does
    not find answers false. The table holds single names, so the first segment
    is checked and the table answers the rest, as it did before. */
-static int sp_sock_bad_segment(const char *s, size_t len) {
-  if (len == 0) return 1;
-  if ((unsigned char)s[0] < 0x80 && !(s[0] >= 'A' && s[0] <= 'Z')) return 1;
-  for (size_t i = 1; i < len; i++) {
-    unsigned char ch = (unsigned char)s[i];
-    if (ch < 0x80 && !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return 1;
-  }
-  return 0;
-}
 static void sp_sock_wrong_name(const char *s, size_t len) {
   const char *msg = sp_exc_cat(2, SPL("wrong constant name "), sp_str_from_bytes(s, len));
   sp_raise_cls("NameError", sp_exc_msg_given(msg));
@@ -3868,7 +3860,7 @@ static sp_bool sp_sock_const_defined_bytes(const char *s, size_t size) {
   while (sep < end && !(end - sep >= 2 && sep[0] == ':' && sep[1] == ':')) sep++;
   size_t len = (size_t)(sep - seg);
   if (!len || end - sep == 2) sp_sock_wrong_name(s, size);
-  if (sp_sock_bad_segment(seg, len)) sp_sock_wrong_name(seg, len);
+  if (!sp_const_name_p(seg, len)) sp_sock_wrong_name(seg, len);
   /* A path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
      names the table's constant, as CRuby resolves the path. */
   if (len == 6 && memcmp(seg, "Socket", 6) == 0 && sep != end)

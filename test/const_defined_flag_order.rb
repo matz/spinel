@@ -52,17 +52,20 @@ class InvalidSocketName
 end
 
 begin
-  p Socket.const_defined?(InvalidSocketName.new, inherit)
+  Socket.const_defined?(InvalidSocketName.new, inherit)
+  raise "accepted a constant name containing NUL"
 rescue NameError => error
   p error.message == "wrong constant name SOL_SOCKET\0bad"
 end
 begin
-  p Socket.const_defined?("Socket::SOL_SOCKET\0bad")
+  Socket.const_defined?("Socket::SOL_SOCKET\0bad")
+  raise "accepted a constant name containing NUL"
 rescue NameError => error
   p error.message == "wrong constant name SOL_SOCKET\0bad"
 end
 begin
-  p Socket.const_defined?(:"SOL_SOCKET\0bad")
+  Socket.const_defined?(:"SOL_SOCKET\0bad")
+  raise "accepted a constant name containing NUL"
 rescue NameError => error
   p error.message == "wrong constant name SOL_SOCKET\0bad"
 end

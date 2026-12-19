@@ -8,3 +8,9 @@ true
 "wrong constant name A::"
 "wrong constant name Not-a-name"
 [false, false]
+false
+false
+false
+"wrong constant name éa"
+"wrong constant name 猫"
+false

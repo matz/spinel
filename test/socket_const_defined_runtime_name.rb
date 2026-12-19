@@ -12,3 +12,12 @@ p %i[SOL_SOCKET SO_KEEPALIVE].all? { |c| Socket.const_defined? c }
   end
 end
 p %w[SpinelMissing::Value ::TCP_NODELAY].map { |name| Socket.const_defined?(name) }
+
+# Initial uppercase and titlecase letters are valid even without an ASCII spelling.
+%w[Éa ǅa ℤa éa 猫 Aé].each do |name|
+  begin
+    p Socket.const_defined?(name)
+  rescue NameError => error
+    p error.message
+  end
+end

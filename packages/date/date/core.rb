@@ -1474,13 +1474,14 @@ class Date
   def marshal_dump
     # 6-element format: [nth, jd, df, sf, of, sg]
     # df = seconds into day (Integer), sf = sub-second fraction (Rational)
+    nth, jd = @jd.divmod(CM_PERIOD)
     if @day_fraction
       total_sec = @day_fraction * 86400
       df_int = total_sec.floor
       sf = total_sec - df_int
-      [0, @jd, df_int, sf, 0, @start]
+      [nth, jd, df_int, sf, 0, @start]
     else
-      [0, @jd, 0, 0, 0, @start]
+      [nth, jd, 0, 0, 0, @start]
     end
   end
 
@@ -1502,7 +1503,9 @@ class Date
       initialize(jd, sg, nil, nil, nil, df == 0 ? nil : df)
     when 6
       # Current format: [nth, jd, df, sf, of, sg]
-      _nth, jd, df, sf, _of, sg = array
+      nth, jd, df, sf, _of, sg = array
+      raise TypeError, "invalid nth (expected an Integer)" unless nth.is_a?(Integer)
+      jd += nth * CM_PERIOD
       sg = normalize_start(sg)
       if df != 0 || sf != 0
         initialize(jd, sg, nil, nil, nil, (Rational(df) + sf) / 86400)

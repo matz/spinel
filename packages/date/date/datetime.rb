@@ -422,7 +422,8 @@ class DateTime < Date
     jd_carry, df = (@hour * 3600 + @min * 60 + @sec - @of).divmod(86400)
     sf = @sec_fraction * 1_000_000_000
     sf = sf.numerator if sf.denominator == 1
-    [0, @jd + jd_carry, df, sf, @of, @start]
+    nth, jd = (@jd + jd_carry).divmod(CM_PERIOD)
+    [nth, jd, df, sf, @of, @start]
   end
 
   # :nodoc:
@@ -447,11 +448,12 @@ class DateTime < Date
       s_i, s_f = _split_second(s_r)
       _init_datetime(jd, h, m, s_i, s_f, of_sec, sg)
     when 6
-      _nth, jd, df, sf, of, sg = array
+      nth, jd, df, sf, of, sg = array
+      raise TypeError, "invalid nth (expected an Integer)" unless nth.is_a?(Integer)
       sg = normalize_start(sg)
       # jd/df hold the UTC instant; shift by the offset to recover local time.
       jd_carry, local_df = (df + of).divmod(86400)
-      jd += jd_carry
+      jd += nth * CM_PERIOD + jd_carry
       h  = local_df / 3600
       m  = (local_df % 3600) / 60
       s  = local_df % 60

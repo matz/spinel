@@ -758,6 +758,7 @@ int an_builtin_reading(int recv);
 int an_read_only_inference(void);
 unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is keyed by */
 int infer_memo_usable(void);                       /* ... and whether it is in use */
+void infer_memo_recursion_cut(void);
 unsigned an_infer_tree_gen(void);                  /* the open top-level inference tree's generation, 0 outside one */
 TyKind an_builtin_answer(Compiler *c, int id);
 void an_prepare_builtin_entries(Compiler *c);

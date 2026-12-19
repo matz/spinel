@@ -5649,9 +5649,16 @@ static void yvt_first_join(TyKind *result, int *fixed, TyKind t) {
   if (t != TY_UNKNOWN) *result = ty_unify(*result, t);
 }
 TyKind yield_value_type(Compiler *c, int mi) {
-  for (int i = 0; i < c->an.yvt_depth; i++)
-    if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
-  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
+  for (int i = 0; i < c->an.yvt_depth; i++) {
+    if (c->an.yvt_mi[i] == mi) {
+      infer_memo_recursion_cut();
+      return TY_UNKNOWN;
+    }
+  }
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) {
+    infer_memo_recursion_cut();
+    return TY_UNKNOWN;
+  }
   c->an.yvt_mi[c->an.yvt_depth++] = mi;
 
   const NodeTable *nt = c->nt;

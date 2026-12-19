@@ -5029,10 +5029,9 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, din);
     if (bp_slot_oint(c, block, vo, k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
     else { emit_storage_ctype(c, elem_t, g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", rename_local(vo), k, typed_elem_store_sfx(rt), ta, ti); }
-    /* the index into a slot that holds its nil (a promote-widened param) */
-    if (li && li->type == TY_POLY) { emit_indent(g_pre, din); buf_printf(g_pre, "sp_RbVal lv_%s = sp_box_int(_t%d);\n", rename_local(io), tidx); }
-    else if (bp_slot_oint(c, block, io, "Int")) { emit_indent(g_pre, din); buf_printf(g_pre, "sp_oint lv_%s = sp_oint_of(_t%d);\n", rename_local(io), tidx); }
-    else { emit_indent(g_pre, din); buf_printf(g_pre, "sp_int lv_%s = _t%d;\n", rename_local(io), tidx); }
+    emit_indent(g_pre, din);
+    emit_int_block_local(g_pre, li, rename_local(io), tidx);
+    buf_puts(g_pre, "\n");
   }
 
   int body = block >= 0 ? nt_ref(nt, block, "body") : -1;

@@ -5451,6 +5451,12 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
 }
 
 
+void emit_int_block_local(Buf *b, const LocalVar *slot, const char *local, int temp) {
+  if (slot && slot->type == TY_POLY) buf_printf(b, "sp_RbVal lv_%s = sp_box_int(_t%d);", local, temp);
+  else if (slot_is_oint(slot)) buf_printf(b, "sp_oint lv_%s = sp_oint_of(_t%d);", local, temp);
+  else buf_printf(b, "sp_int lv_%s = _t%d;", local, temp);
+}
+
 /* Bind one zip block param. A poly slot takes a boxed source; a concrete
    slot takes a typed array read as-is. The remaining case is a concrete
    slot fed by a poly operand (`ai.zip(tj)` where `ai` is Array[Float] and

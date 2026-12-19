@@ -43514,11 +43514,6 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     }
     return;
   }
-  /* a write answers what it writes: `def first_name(ns) = (x = ns.first)` */
-  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
-  case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
-    psb_collect(c, nt_ref(nt, node, "value"), elems, s, depth + 1);
-    return;
   case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode:
   case NK_RescueModifierNode: case NK_ElseNode: case NK_ParenthesesNode: case NK_StatementsNode:
   case NK_OrNode: case NK_AndNode: {

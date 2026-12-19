@@ -39732,9 +39732,22 @@ int local_sole_write(Compiler *c, int x) {
     wn = w;
   }
   if (wn < 0) return -1;
+  /* (the write may be the value of a statement's write, in parentheses: `y = (x = v)`, which runs with the
+     statement as surely as the statement itself does) */
+  int top = wn;
+  {
+    const int *par = comp_parent_map(c);
+    for (int p = par[top]; p >= 0 && p != s->body; top = p, p = par[p]) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_ParenthesesNode || (pk == NK_StatementsNode && nt_kind(nt, par[p]) == NK_ParenthesesNode)) continue;
+      if ((pk == NK_LocalVariableWriteNode || pk == NK_InstanceVariableWriteNode || pk == NK_GlobalVariableWriteNode ||
+           pk == NK_ClassVariableWriteNode || pk == NK_ConstantWriteNode) && nt_ref(nt, p, "value") == top) continue;
+      return -1;
+    }
+  }
   int bn = 0; const int *bs = nt_arr(nt, s->body, "body", &bn);
   for (int j = 0, wi = -1; j < bn; j++) {
-    if (bs[j] == wn) wi = j;
+    if (bs[j] == top) wi = j;
     else if (wi >= 0 && nt_subtree_contains(nt, bs[j], x)) return nt_ref(nt, wn, "value");
   }
   return -1;

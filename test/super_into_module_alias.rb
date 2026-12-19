@@ -67,3 +67,46 @@ class AliasOwn
   def on_b = "own+" + super
 end
 p AliasAlias.new.on_b, AliasAliasRev.new.on_b, OwnAlias.new.on_b, AliasOwn.new.on_b
+
+# a later module's reader or writer answers ahead of an earlier alias
+module ReaderLast
+  attr_reader :on_b
+end
+module WriterLast
+  attr_writer :on_b
+end
+module WriterAlias
+  def put(v) = (@put = v)
+  alias on_b= put
+end
+class AliasReader
+  include First
+  include ReaderLast
+  def initialize = @on_b = "reader"
+  def on_b = "own+" + super
+end
+class AliasWriter
+  include WriterAlias
+  include WriterLast
+  def on_b=(v)
+    super
+    @seen = v
+  end
+  def seen = [@on_b, @put, @seen]
+end
+w = AliasWriter.new
+w.on_b = 5
+p AliasReader.new.on_b, w.seen
+
+# of two aliases a module makes of the name, the later one
+module Twice
+  def f = "first"
+  def g = "last"
+  alias on_b f
+  alias on_b g
+end
+class AliasTwice
+  include Twice
+  def on_b = "own+" + super
+end
+p AliasTwice.new.on_b

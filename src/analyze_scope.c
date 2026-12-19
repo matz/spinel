@@ -11831,18 +11831,31 @@ static void prepend_cell_write(Compiler *c, int late, int list, int after, int c
    after a class that includes it (a module nested in its includer), so the
    walk repeats until no class gains a name. */
 /* The module class cls includes that answers name m first (the one included
-   last, as CRuby puts it first among the ancestors), by a method it has or by
-   an alias it makes (*by_alias); -1 for none */
+   last, as CRuby puts it first among the ancestors), by a method, reader or
+   writer it has, or else by an alias it makes (*by_alias); -1 for none */
 static int include_answers_last(Compiler *c, const ClassInfo *cls, const char *m, int *by_alias) {
+  size_t ml = strlen(m);
   for (int k = cls->nincluded_mods - 1; k >= 0; k--) {
     int md = cls->included_mods[k];
     if (md < 0 || md >= c->nclasses) continue;
     const ClassInfo *mod = &c->classes[md];
+    int own = comp_method_in_class(c, md, m) >= 0;
+    for (int r = 0; !own && r < mod->nreaders; r++) own = sp_streq(mod->readers[r], m);
+    for (int w = 0; !own && w < mod->nwriters; w++)
+      own = ml > 1 && m[ml - 1] == '=' && strlen(mod->writers[w]) == ml - 1 && !strncmp(mod->writers[w], m, ml - 1);
+    if (own) { *by_alias = 0; return md; }
     for (int a = 0; a < mod->naliases; a++)
       if (!(mod->alias_sg && mod->alias_sg[a]) && sp_streq(mod->alias_new[a], m)) { *by_alias = 1; return md; }
-    if (comp_method_in_class(c, md, m) >= 0) { *by_alias = 0; return md; }
   }
   return -1;
+}
+
+/* Is alias a of module mod the last one it makes of its name (a later alias of
+   the name replaces it)? */
+static int module_alias_is_last(const ClassInfo *mod, int a) {
+  for (int b = a + 1; b < mod->naliases; b++)
+    if (!(mod->alias_sg && mod->alias_sg[b]) && sp_streq(mod->alias_new[b], mod->alias_new[a])) return 0;
+  return 1;
 }
 
 void register_include_attrs(Compiler *c) {
@@ -11882,11 +11895,12 @@ void register_include_attrs(Compiler *c) {
              that name too, else the include's copy of it. Of the modules the
              class includes, the one included last answers first: the alias counts
              only where no later module answers the name, and it stands in front
-             of an earlier module's copy the chain already names */
+             of an earlier module's copy the chain already names; of two aliases a
+             module makes of the name, the later one */
           const char *nw = mod->alias_new[a];
           int own = comp_method_in_class(c, ci, nw), by_alias = 0;
           if (own < 0 || c->scopes[own].is_include_copy || !scope_calls_super(c, own) ||
-              include_answers_last(c, cls, nw, &by_alias) != mi || !by_alias)
+              include_answers_last(c, cls, nw, &by_alias) != mi || !by_alias || !module_alias_is_last(mod, a))
             continue;
           const char *have = comp_prep_chain_target(c, ci, nw);
           int hv = have ? comp_method_in_class(c, ci, have) : -1;

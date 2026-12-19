@@ -13,3 +13,6 @@ T
 "own+first"
 "own+last"
 "own+last own"
+"own+reader"
+[5, nil, 5]
+"own+last"

@@ -17005,6 +17005,29 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
   if (m >= 0 && f->memo[m].walked) return f->memo[m].set[k];
   return 1;
 }
+/* The classes a set's Class-object members are or descend from, by class: is_descendant(v, k) for some member v
+   is anc[k]. (Asked class by class for one receiver, the walk of the members' chains was the square of the class
+   count per call: a runtime-named `method` over seven hundred classes spent most of its emit there.) */
+static struct { const ClsSet *cs; unsigned gen; int nb, ncls, cap; unsigned char *anc; } g_cvr_anc;
+static const unsigned char *cls_set_member_ancestors(Compiler *c, const ClsSet *cs, int nb) {
+  if (g_cvr_anc.cs == cs && g_cvr_anc.gen == c->cls_pool_gen && g_cvr_anc.nb == nb && g_cvr_anc.ncls == c->nclasses)
+    return g_cvr_anc.anc;
+  if (g_cvr_anc.cap < c->nclasses) {
+    g_cvr_anc.cap = c->nclasses;
+    g_cvr_anc.anc = sp_xrealloc(g_cvr_anc.anc, (size_t)g_cvr_anc.cap);
+  }
+  memset(g_cvr_anc.anc, 0, (size_t)c->nclasses);
+  for (int m = cls_set_next(cs, nb - 1); m >= 0; m = cls_set_next(cs, m)) {
+    int v = m - nb;
+    if (v < 0 || v >= nb || v >= c->nclasses) continue;
+    g_cvr_anc.anc[v] = 1;
+    /* (is_descendant: an unreferenced class is no descendant of another) */
+    if (!c->classes[v].unreferenced)
+      for (int x = c->classes[v].parent; x >= 0; x = c->classes[x].parent) g_cvr_anc.anc[x] = 1;
+  }
+  g_cvr_anc.cs = cs; g_cvr_anc.gen = c->cls_pool_gen; g_cvr_anc.nb = nb; g_cvr_anc.ncls = c->nclasses;
+  return g_cvr_anc.anc;
+}
 /* A written call can further restrict the class facts by walking its
    receiver. A pattern supplies the class value directly (call < 0). */
 static int cls_value_reaches_at(Compiler *c, int recv, int call, int k) {
@@ -17031,14 +17054,7 @@ static int cls_value_reaches_at(Compiler *c, int recv, int call, int k) {
      every member read by the current count -- `@k = K` at the top level
      read as an instance of Toplevel, and `@k.each { }` dropped K's arm,
      #12861) */
-  if (cs && !cs->all && k < c->cls_fact_ncls) {
-    int any = 0, nb = c->cls_fact_ncls;
-    for (int m = cls_set_next(cs, nb - 1); m >= 0 && !any; m = cls_set_next(cs, m)) {
-      int v = m - nb;
-      if (v >= 0 && v < nb && (v == k || is_descendant(c, v, k))) any = 1;
-    }
-    if (!any) return 0;
-  }
+  if (cs && !cs->all && k < c->cls_fact_ncls && !cls_set_member_ancestors(c, cs, c->cls_fact_ncls)[k]) return 0;
   if (call < 0) return 1;
   const char *cvals = poly_recv_class_values(c, call);
   if (!cvals) return 1;

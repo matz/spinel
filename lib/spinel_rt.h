@@ -2175,6 +2175,7 @@ static SP_O0_INLINE sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int 
    one calls (_b). A name CRuby answers that spinel refuses or raises
    NoMethodError for answers false. */
 sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_console);
+int sp_core_method_vis(const char *cls, const char *name, int inherit, int *via_object);
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console);
 #ifdef SP_FEATURE_IO_CONSOLE
 static inline sp_bool sp_io_responds(sp_File *f, const char *m, int typed) { return sp_io_responds_core(f, m, typed, 1); }
@@ -10709,6 +10710,9 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n);
    when `user_ok`, which the compiler sets when some class of the program
    defines method_missing, which may answer it. */
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok);
+/* For a known class pass its name. Otherwise read the source's
+   runtime class only if the conversion failed. */
+sp_RbVal sp_check_to_hash(sp_RbVal answer, const char *name, sp_RbVal source);
 /* String#encode's options from a `**` operand (sp_kw_splat_conv's answer:
    nil or a Hash), bound over the ones before it as a later key binds:
    invalid:, undef: and replace: by Symbol key, as CRuby reads them. An

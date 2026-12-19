@@ -16508,7 +16508,9 @@ static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) return 0;
     if (k == NK_SingletonClassNode) {
-      if (sing || nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return 0;
+      /* This check runs before LW_PAREN_OPERANDS. */
+      int ex = nt_paren_single(nt, nt_ref(nt, p, "expression"));
+      if (sing || nt_kind(nt, ex) != NK_SelfNode) return 0;
       sing = 1;
       continue;
     }
@@ -48101,6 +48103,7 @@ int desugar_paren_block_arg_at(Compiler *c, LowerCtx *lc, int id) {
    NULL. */
 static const char *paren_operand_field(NodeKind k) {
   switch (k) {
+  case NK_SingletonClassNode: return "expression";
   case NK_CallNode: return "receiver";
   /* and the value a name is bound to: `h = (Hash.new(7))` hid the shape
      from the write-scanning resolvers the same way */

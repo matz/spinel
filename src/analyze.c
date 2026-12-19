@@ -38225,7 +38225,19 @@ static int mark_hash_nil_values(Compiler *c) {
       continue;
     }
     if (nm && is_hash_transform(nm)) {
-      unsigned char *f = hash_vnil_flag(c, infer_type(c, id));
+      TyKind tt = infer_type(c, id);
+      /* (a call whose block may break answers boxed, but the Hash it builds where none does is the kind its
+         keys and values make: a key transform's values are the receiver's, a value transform's keys) */
+      int tk = sp_streq(nm, "transform_keys");
+      if (tt == TY_POLY && (tk || sp_streq(nm, "transform_values")) && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
+          nt_ref(nt, id, "receiver") >= 0) {
+        int bd = nt_ref(nt, nt_ref(nt, id, "block"), "body"), bn = 0;
+        const int *bs = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &bn) : NULL;
+        TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
+        if (bn > 0 && ty_is_hash(rt))
+          tt = tk ? ty_hash_of(infer_type(c, bs[bn - 1]), ty_hash_val(rt)) : ty_hash_of(ty_hash_key(rt), infer_type(c, bs[bn - 1]));
+      }
+      unsigned char *f = hash_vnil_flag(c, tt);
       if (!f || *f) continue;
       int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
       if (recv < 0 || nt_kind(nt, block) != NK_BlockNode) continue;

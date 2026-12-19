@@ -1,0 +1,12 @@
+nil
+plain runs
+true
+[1]
+false
+spinel: a file whose methods and classes are compiled at its literal require (defs.rb) is loaded ahead of it through a require by a computed name
+["a"]
+["a", "defs b"]
+false
+fails once
+true
+"fails b"

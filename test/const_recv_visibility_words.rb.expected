@@ -1,0 +1,15 @@
+:private
+2
+false
+:private
+3
+true
+:protected
+true
+:private
+4
+:private
+private method 'cbrt' called for module Math
+2.0
+false
+true

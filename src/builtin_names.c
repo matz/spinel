@@ -710,6 +710,8 @@ ObjectSuperArm object_super_arm(const char *n) {
   if (sp_streq(n, "nil?")) return OSA_KERNEL_FALSE;
   if (sp_streq(n, "frozen?")) return OSA_FROZEN;
   if (is_itself_name(n)) return OSA_SELF;
+  if (sp_streq(n, "hash")) return OSA_HASH;
+  if (sp_streq(n, "dup")) return OSA_DUP;
   return OSA_NONE;
 }
 
@@ -3433,6 +3435,13 @@ static const LowerRow lower_rows[] = {
   /* e.backtrace_locations: Locations of the frames e.backtrace answers */
   { LR_BT_LOCATIONS, "backtrace_locations", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "__sp_backtrace_locations", "backtrace_locations" },
+  /* (more of an Enumerator's walks: uniq's, sort_by's and zip's blocks take each value as it is made) */
+  { LR_ENUM_WALK, "uniq", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_uniq", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sort_by", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sort_by", "builtins/enumerator" },
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_zip1", "builtins/enumerator" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 
@@ -4077,7 +4086,11 @@ int enum_call_runs_each_first(const NodeTable *nt, int id) {
     "find", "detect", "any?", "all?", "none?", "one?", NULL };
   const char *name = nt_str(nt, id, "name");
   int ar;
-  if (!name || !builtin_enumerable_arity(name, &ar)) return 0;
+  if (!name) return 0;
+  /* The Method wrapper table omits each_with_object. A direct call
+     with a block passes its one memo through without inspecting it. */
+  if (sp_streq(name, "each_with_object")) ar = 1;
+  else if (!builtin_enumerable_arity(name, &ar)) return 0;
   int blk = nt_ref(nt, id, "block"), in_lazy = 0, in_eager = 0, in_hands = 0;
   for (int i = 0; lazy[i]; i++) in_lazy |= sp_streq(name, lazy[i]);
   for (int i = 0; eager[i]; i++) in_eager |= sp_streq(name, eager[i]);

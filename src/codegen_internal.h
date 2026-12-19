@@ -1193,6 +1193,10 @@ static inline const char *sig_poll_stmt(void) {
 int poll_scope_on_cycle(Compiler *c, int si);
 int poll_is_method_name(Compiler *c, const char *nm);
 int poll_pure_method(Compiler *c, int si);
+/* Can method si, or call n with its operands, never run a collection: no
+   allocation and no safe point on the way (codegen.c)? */
+int scope_cannot_collect(Compiler *c, int si);
+int call_cannot_collect(Compiler *c, int n);
 int poll_pure_loop(Compiler *c, int id);
 int poll_chunk_loop(Compiler *c, int id);
 int poll_pred_quiet(Compiler *c, int pred);
@@ -1291,6 +1295,9 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b);
 void intern_super_respond_names(Compiler *c);
 /* a super's forwarded parameter pi, boxed (an oint slot through oint_box) */
 void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b);
+void emit_member_box(Compiler *c, ClassInfo *sc, int i, const char *fld, Buf *b);   /* codegen_call_recv.c: member i's field text, boxed */
+void emit_struct_member_by_key_text(Compiler *c, ClassInfo *sc, const char *rtxt, const char *ktxt, Buf *b);   /* codegen_call_recv.c */
+void emit_struct_store_by_key_text(Compiler *c, int cid, const char *rtxt, const char *ktxt, const char *vtxt, Buf *b);   /* codegen_call_recv.c */
 /* a super's block argument run for its effect: "(void)(x); " */
 void emit_super_blockarg_effect(Compiler *c, int id, Buf *b);
 /* What super id in s passes where its builtin arm gathers it (cplan_super_gathered), the arm reading its first nread
@@ -1414,6 +1421,7 @@ void emit_cond(Compiler *c, int id, Buf *b);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 int  needs_root(TyKind t);
 void emit_kw_flag(Compiler *c, int node, Buf *out);
+int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b);
 int  emit_vis_refusal(Compiler *c, int id, Buf *b);
 int  method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
 void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b);
@@ -1575,9 +1583,9 @@ int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);
 int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *idx, size_t cap,
                          int *npost_out);
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
-void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, int argc,
+void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
                              const ArgLayout *L, int tag, int saved_nren,
-                             int din, Buf *b);
+                             int din, Buf *b, const InlineBlockCtx *caller_bc);
 /* A splat operand whose static type is nil or a scalar: Ruby spreads nil to
    nothing and any of the others to itself. */
 int splat_operand_is_scalar(TyKind t);
@@ -1648,11 +1656,14 @@ const char *conv_wrong_cls_name(TyKind t);
 const char *conv_cls_name_of(Compiler *c, TyKind t);
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def);   /* the call plan answers it at the call op is passed to */
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
-void emit_conv_dflt_args(Compiler *c, int mi, Buf *b);
+void emit_conv_call(Compiler *c, int mi, const char *self, int root, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
+/* The test that boxed value _t<tv> has a freeze of its own ahead of a reopened Object#freeze: the runtime's
+   sp_poly_freeze_own_p, or an object of a program class under Module (codegen_poly_plan.c) */
+void emit_freeze_own_test(Compiler *c, int tv, Buf *b);
 /* Did the analysis mark `node`, a new Array of Integers, Floats or Strings
    of kind t, one its holder keeps as the general Array (box_lift_arr: a
    box, a Struct member's `super` argument, a general Array slot)? */
@@ -1921,6 +1932,8 @@ typedef struct {
 } CgNdState;
 extern CgNdState g_nd;
 void nd_stamp(int id, int kind);
+/* --warn-boxed-builtin: note call id if it reaches a builtin on a boxed receiver (codegen.c) */
+void bb_note_call(Compiler *c, int id);
 void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add);
 int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm);
 /* --plan-check: a user-method binding codegen made at node id (nd_callee
@@ -2588,6 +2601,9 @@ int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val);
 /* Value node for keyword `name` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
+/* named_captures(kwh) with String keys: a literal false/nil symbolize_names:
+   and no ** splat beside it (codegen_fold.c) */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
 const char *encode_opt_unread(const NodeTable *nt, const int *els, int en);   /* codegen_call_recv.c */
 int enc_const_path(const NodeTable *nt, int n);   /* Encoding::X (codegen_call_recv.c) */
 int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
@@ -2609,6 +2625,11 @@ int kwh_sources_overlap(const NodeTable *nt, int kwh);
    effect alone (emit_dropped_value). With a `**` or another kind of key the
    hash is built at run time, and a key keeps its first place. */
 int kwh_elem_dropped(const NodeTable *nt, int kwh, int e);
+/* A mutable key can change during evaluation of later pairs. Share
+   the literal's capture and insertion order with merged keyword hashes.
+   Flush before a double splat and after the last pair. */
+int emit_deferred_hash_pair(Compiler *c, int id, const int *els, int n, int j, Repr hr, int t, Buf *deferred);
+void emit_flush_hash_pairs(Buf *deferred);
 /* The value `v` of such a pair, evaluated into `b` for its effect. */
 void emit_dropped_value(Compiler *c, int v, Buf *b);
 /* kwh_sources_overlap, for a call into `m`, which declares keyword params. */
@@ -2623,6 +2644,7 @@ int kwh_merged(Compiler *c, Scope *m, int kwh);
    as a Data or Struct construction and a `**kwrest` of any key
    (kwrest_any_key) need (TY_POLY_POLY_HASH). */
 int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type);
+int emit_merged_keyword_hash(Compiler *c, int kwh);
 void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b);
 /* Shared Data#with emitters (codegen_call_recv.c): version-entry copy-update
    and plain-Data poly-hash copy-update; return the allocated result temp id. */
@@ -2689,6 +2711,8 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
    hoists them. A call whose keywords run ahead (kwh_runs_ahead) runs its
    arguments first already. */
 int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, Buf *b);
+/* Stage supplied arguments and an effectful nil block before defaults. */
+int emit_args_before_nil_block(Compiler *c, int id, Scope *m, const int *argv, int argc);
 /* Can the node `after` give a variable the value `x` reads another value?
    A local by assigning it, or, when a proc or block assigns its cell
    (LocalVar.proc_rebinds), by anything that may call that proc
@@ -2779,6 +2803,7 @@ const struct BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt);
 const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);   /* analyze_infer.c */
 TyKind reduce_empty_seed_kind(Compiler *c, int id);   /* analyze_infer_recv.c: an empty `[]` reduce seed's Array kind */
 int an_user_defines_method(Compiler *c, const char *name);
+int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt);
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
 int an_rational_operand_conv_free(Compiler *c, TyKind t);   /* a Kernel#Rational operand no number that no program #to_r or #to_int reaches (analyze_infer.c) */
@@ -2859,6 +2884,8 @@ int program_has_blank_slate(Compiler *c);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
 int program_has_strsub(Compiler *c);   /* a class of the program that subclasses String */
 void emit_obj_switch_key(Compiler *c, int tv, Buf *b);   /* codegen.c: a class switch's key, Array subclasses included */
+int user_init_copy_off_at(Compiler *c, int id, int k, int clone);   /* codegen.c: the copy hook the boxed dup runs for k is not the one call id has */
+int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *copy, const char *orig_box, const char *orig_ptr, Buf *b);   /* codegen.c: that one's call */
 void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, const char *vfmt, ...) __attribute__((format(printf, 5, 6)));   /* codegen.c: the test that the boxed value named by the printf-formatted C text is a String, a String subclass with its own `name` left to the class switch */
 /* a call Array answers on an Array subclass instance (#7449), as an
    expression or as a statement (codegen_call_array.c) */
@@ -3301,6 +3328,7 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_negative_int_power(Compiler *c, int id, int recv, int exp, const char *r, Buf *b);
 int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b);
@@ -3353,6 +3381,11 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_merge_sources(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b);
+/* Stage a fetch operand into g_pre, retaining a String key by its handle. */
+int fetch_hold_operand(Compiler *c, int node);
+int emit_hash_lookup_key_temp(Compiler *c, int key, TyKind kt, int tk, Buf *b);
+/* Open a delete expression, binding its key to tk. Return the held receiver. */
+int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk, int *boxed, Buf *b);
 int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_invert(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_flatten(Compiler *c, const BopCtx *x, Buf *b);
@@ -3976,6 +4009,8 @@ const char *oint_unbox(TyKind t);   /* "sp_unbox_oint" / "sp_unbox_ofloat" */
 int oint_kind(TyKind t);
 /* a local's / parameter's slot is an sp_oint / sp_ofloat */
 int slot_is_oint(const LocalVar *lv);
+/* Bind a yielded Integer temp in the block parameter's storage. */
+void emit_int_block_local(Buf *b, const LocalVar *slot, const char *local, int temp);
 /* one zip (or product) block param from an element read `src` of type src_ty */
 void emit_zip_block_param(Compiler *c, TyKind slot, TyKind src_ty, const char *src, Buf *b);
 /* the C type of a local's slot: the oint type, or emit_ctype's */

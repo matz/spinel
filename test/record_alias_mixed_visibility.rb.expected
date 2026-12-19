@@ -1,0 +1,16 @@
+1
+#<struct Row value=1>
+1
+[:saved, true, false]
+[:saved, true]
+1
+[:saved, false, true]
+#<struct Row value=2>
+1
+#<struct Row value=1>
+[:make, [3]]
+#<data Entry value=4>
+[:make, [3]]
+#<data Entry value=4>
+#<data Entry value=3>
+#<data Entry value=4>

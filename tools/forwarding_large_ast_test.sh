@@ -15,12 +15,12 @@ cat "$src" >> "$tmp/large.rb"
 
 # The fixture alone compiles under the small stack, so the flat prefix is
 # what the next compile adds.
-if ! (ulimit -s 512 && exec "$SPINEL" "$src" -c -o "$tmp/small.c") > "$tmp/small.log" 2>&1; then
+if ! (unset TESTS MAKEFLAGS MFLAGS; ulimit -s 512 && exec "$SPINEL" "$src" -c -o "$tmp/small.c") > "$tmp/small.log" 2>&1; then
   cat "$tmp/small.log"
   echo "forwarding-large-ast-test: FAIL (the fixture alone did not compile with a 512 KiB stack)"
   exit 1
 fi
-if ! (ulimit -s 512 && exec "$SPINEL" "$tmp/large.rb" -c -o "$tmp/large.c") > "$tmp/large.log" 2>&1; then
+if ! (unset TESTS MAKEFLAGS MFLAGS; ulimit -s 512 && exec "$SPINEL" "$tmp/large.rb" -c -o "$tmp/large.c") > "$tmp/large.log" 2>&1; then
   cat "$tmp/large.log"
   echo "forwarding-large-ast-test: FAIL (the large flat input did not compile with a 512 KiB stack)"
   exit 1

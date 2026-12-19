@@ -1,0 +1,7 @@
+:build
+Factory
+[]
+:arg
+:new
+Hash
+[:arg, "ABC", [1, 2]]

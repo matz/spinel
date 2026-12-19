@@ -11,22 +11,22 @@ module ObjectSpace
     include Enumerable
 
     def initialize
-      @map = {}.compare_by_identity
+      @__sp_map = {}.compare_by_identity
     end
 
-    def [](key) = @map[key]
+    def [](key) = @__sp_map[key]
 
     def []=(key, value)
-      @map[key] = value
+      @__sp_map[key] = value
     end
 
-    def key?(key) = @map.key?(key)
+    def key?(key) = @__sp_map.key?(key)
     alias include? key?
     alias member? key?
 
     def delete(key)
-      if @map.key?(key)
-        @map.delete(key)
+      if @__sp_map.key?(key)
+        @__sp_map.delete(key)
       elsif block_given?
         yield key
       end
@@ -34,26 +34,26 @@ module ObjectSpace
 
     def each(&block)
       raise LocalJumpError, "no block given" unless block
-      @map.each(&block)
+      @__sp_map.each(&block)
       self
     end
     alias each_pair each
 
     def each_key(&block)
       raise LocalJumpError, "no block given" unless block
-      @map.each_key(&block)
+      @__sp_map.each_key(&block)
       self
     end
 
     def each_value(&block)
       raise LocalJumpError, "no block given" unless block
-      @map.each_value(&block)
+      @__sp_map.each_value(&block)
       self
     end
 
-    def keys = @map.keys
-    def values = @map.values
-    def size = @map.size
+    def keys = @__sp_map.keys
+    def values = @__sp_map.values
+    def size = @__sp_map.size
     alias length size
 
     # CRuby's inspect writes an immediate entry as its inspect and any other
@@ -61,7 +61,7 @@ module ObjectSpace
     # own inspect: an entry holding the map itself (`m[k] = m`) is finite
     def inspect
       s = "#<ObjectSpace::WeakMap:0x#{__addr(self)}"
-      s << ": " << @map.map { |k, v| "#{__entry(k)} => #{__entry(v)}" }.join(", ") unless @map.empty?
+      s << ": " << @__sp_map.map { |k, v| "#{__entry(k)} => #{__entry(v)}" }.join(", ") unless @__sp_map.empty?
       s << ">"
     end
 

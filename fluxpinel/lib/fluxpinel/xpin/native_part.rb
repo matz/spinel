@@ -20,10 +20,14 @@ module Fluxpinel
     module NativePart
       INIT = "fx_kernel_init"
 
-      # the options of spinel for the C file of a library, after the
-      # source and `-c -o FILE`
-      def self.options(kit)
-        ["--force", "--int-overflow", kit.overflow, "-I", kit.kernel, "--ext-init", INIT, "--ext-class", "all"]
+      # the table of the methods of each class
+      ALL = "all"
+
+      # The options of spinel for the C file of a library, after the
+      # source and `-c -o FILE`. classes: the classes of the table of the
+      # methods that the interpreter calls, as spinel takes them.
+      def self.options(kit, classes = ALL)
+        ["--force", "--int-overflow", kit.overflow, "-I", kit.kernel, "--ext-init", INIT, "--ext-class", classes]
       end
 
       # the defines of the C file before its include of spinel_rt.h

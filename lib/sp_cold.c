@@ -7960,7 +7960,43 @@ static const sp_LoadCand *sp_require_cand(const char *base, const sp_LoadCand *c
     if (cands[i].path && strcmp(cands[i].path, base) == 0) return &cands[i];
   return NULL;
 }
-int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel,
+/* The loaded flags of files whose load began and raised (sp_load_file
+   clears the flag): a require by a computed name may run such a file again,
+   as CRuby retries a feature that failed (sp_require_search). Threads load
+   files in parallel in the threaded runtime, so the list is behind a lock.
+   It is kept here, not beside sp_load_file: sp_poly_cold.c may hold no
+   writable static (poly-cold-test). */
+#ifdef SP_THREADS
+#include <pthread.h>
+static pthread_mutex_t sp_failed_loads_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_FAILED_LOADS_LOCK()   pthread_mutex_lock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_UNLOCK() pthread_mutex_unlock(&sp_failed_loads_lock)
+#else
+#define SP_FAILED_LOADS_LOCK()   ((void)0)
+#define SP_FAILED_LOADS_UNLOCK() ((void)0)
+#endif
+static int **sp_failed_loads;
+static int sp_nfailed_loads;
+void sp_load_note_failed(int *loaded) {
+  SP_FAILED_LOADS_LOCK();
+  int i = 0;
+  while (i < sp_nfailed_loads && sp_failed_loads[i] != loaded) i++;
+  if (i == sp_nfailed_loads) {
+    int **n = realloc(sp_failed_loads, (size_t)(sp_nfailed_loads + 1) * sizeof *n);
+    if (!n) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    sp_failed_loads = n;
+    sp_failed_loads[sp_nfailed_loads++] = loaded;
+  }
+  SP_FAILED_LOADS_UNLOCK();
+}
+int sp_load_failed(const int *loaded) {
+  int found = 0;
+  SP_FAILED_LOADS_LOCK();
+  for (int i = 0; i < sp_nfailed_loads && !found; i++) found = sp_failed_loads[i] == loaded;
+  SP_FAILED_LOADS_UNLOCK();
+  return found;
+}
+int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel, int unplaced,
                       int (*require)(const char *, int *, void (*)(void))) {
   SP_GC_ROOT_STR(path);   /* (a temporary no frame roots, and the expansion allocates) */
   char p[4096];
@@ -7986,6 +8022,10 @@ int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const c
     }
   }
   if (!c) sp_raise_load_error(path);
+  if (c->top && unplaced && c->defines && c->loaded && !*c->loaded && !sp_load_failed(c->loaded)) {
+    const char *base = strrchr(c->path, '/');
+    sp_raise_cls("NotImplementedError", sp_sprintf("spinel: a file whose methods and classes are compiled at its literal require (%s.rb) is loaded ahead of it through a require by a computed name", base ? base + 1 : c->path));
+  }
   if (c->top) return require(NULL, c->loaded, c->top);
   if (c->loaded) return *c->loaded ? 0 : (*c->loaded = 1);
   return 0;

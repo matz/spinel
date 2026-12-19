@@ -977,6 +977,11 @@ const char *const_node_builtin_name(Compiler *c, int id) {
   return NULL;
 }
 
+const char *const_reopen_builtin_name(Compiler *c, int recv) {
+  const char *path = const_path_builtin_name(c, recv);
+  return path ? path : const_node_builtin_name(c, recv);
+}
+
 /* Is RECV the constant Socket::Option (or ::Socket::Option), the runtime's
    option value, where the program declares no Socket of its own? (A class
    or module the program names Socket could hold an Option of its own; an
@@ -1779,6 +1784,9 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   int par = nt_ref(nt, id, "parent");
   NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
   if (!nt_is_const_ref_kind(pk)) return 0;
+  /* A folded path still reads its qualifiers first. Report the first
+     private segment before considering the leaf or a call's operands. */
+  if (pk == NK_ConstantPathNode && const_path_private(c, par, msg, msg_n)) return 1;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
   return const_class_private(c, const_node_class_index(c, par), nm, msg, msg_n);
@@ -3350,19 +3358,17 @@ int anon_struct_ci_for_value(Compiler *c, int val) {
   return -1;
 }
 
-/* `Hash.new(d)` (or the desugared __hash_new_default) as a bare expression:
-   return the default-value argument node, or -1. Lets a literal receiver's
-   .default / [] / fetch fold to the default when the hash type never
-   narrows (no writes ever reach it). */
+/* Only a constructor at this very use can evaluate d here. Following
+   a local's write would replay its effects or read a reassigned value. */
+int hash_new_direct_default_arg(Compiler *c, int recv) {
+  return recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? hash_new_default_arg(c, recv) : -1;
+}
+
 static int hash_new_default_arg_compute(Compiler *c, int recv);
 
-/* hash_new_default_arg's result is a pure function of the (static) AST node
-   table plus scope assignments, which are fixed while the scope-index is
-   frozen. The local-variable branch scans every write node in the program, and
-   the function is called for every `x[k]` / `x.default` on an untyped receiver
-   during the inference fixpoint -- O(N) per call, O(N^2) overall. Memoize per
-   receiver node while frozen, discarding the cache when the scope epoch changes
-   (see comp_scope_index_gen); fall back to a direct compute while unfrozen. */
+/* For value-type inference we can also follow a local to its sole
+   constructor. Cache those walks while the scope index is frozen and
+   discard the cache when its epoch changes. */
 int hash_new_default_arg(Compiler *c, int recv) {
   if (recv < 0) return -1;
   if (!comp_scope_index_is_frozen() || recv >= c->node_cap)
@@ -3394,8 +3400,7 @@ int hash_new_default_arg(Compiler *c, int recv) {
 static int hash_new_default_arg_compute(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) == NK_NONE) return -1;
-  /* a local whose every same-scope write is the same Hash.new(d) shape
-     resolves like the literal (`a = Hash.new(7); a.default`) */
+  /* A single matching same-scope write supplies the default type. */
   if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, recv, "name");
     if (!vn) return -1;
@@ -3412,19 +3417,10 @@ static int hash_new_default_arg_compute(Compiler *c, int recv) {
     }
     return found;
   }
-  if (nt_kind(nt, recv) != NK_CallNode) return -1;
-  const char *nm = nt_str(nt, recv, "name");
-  if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "__hash_new_default"))) return -1;
-  int cr = nt_ref(nt, recv, "receiver");
-  if (cr < 0 || nt_kind(nt, cr) != NK_ConstantReadNode) return -1;
-  const char *cn = nt_str(nt, cr, "name");
-  if (!cn || !sp_streq(cn, "Hash")) return -1;
-  if (nt_ref(nt, recv, "block") >= 0) return -1;   /* block default: dproc path */
-  int ac; const int *av = nt_call_args(nt, recv, &ac);
-  if (ac != 1 || !av) return -1;
-  NodeKind ak = nt_kind(nt, av[0]);
-  if (ak == NK_KeywordHashNode) return -1;
-  return av[0];
+  if (!cplan_plain_hash_new(c, recv, 1)) return -1;
+  int ac;
+  const int *av = nt_call_args(nt, recv, &ac);
+  return ac == 1 ? av[0] : -1;
 }
 
 /* Ivar `nm` of class `cid`'s instances, for the element marking: the slot
@@ -5653,9 +5649,16 @@ static void yvt_first_join(TyKind *result, int *fixed, TyKind t) {
   if (t != TY_UNKNOWN) *result = ty_unify(*result, t);
 }
 TyKind yield_value_type(Compiler *c, int mi) {
-  for (int i = 0; i < c->an.yvt_depth; i++)
-    if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
-  if (c->an.yvt_depth >= MAX_YVT_DEPTH) return TY_UNKNOWN;
+  for (int i = 0; i < c->an.yvt_depth; i++) {
+    if (c->an.yvt_mi[i] == mi) {
+      infer_memo_recursion_cut();
+      return TY_UNKNOWN;
+    }
+  }
+  if (c->an.yvt_depth >= MAX_YVT_DEPTH) {
+    infer_memo_recursion_cut();
+    return TY_UNKNOWN;
+  }
   c->an.yvt_mi[c->an.yvt_depth++] = mi;
 
   const NodeTable *nt = c->nt;
@@ -6054,6 +6057,22 @@ int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc) {
      keep the program's definition in view too */
   return comp_name_answered(c, name, 0) || udm_aliased_name(c, name);
 }
+/* `recv.members` where recv is written `<expr>.class` and its type is a
+   Class value: a program with a Struct or Data class and no `members` method
+   of its own (analyze_infer types it, codegen switches on the class id). */
+int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (rt != TY_CLASS || !c->has_record || nt_kind(nt, recv) != NK_CallNode) return 0;
+  if (!sp_streq(nt_str(nt, recv, "name"), "class") || nt_ref(nt, recv, "arguments") >= 0) return 0;
+  int ncc = 0;
+  comp_cmethod_candidates(c, "members", &ncc);
+  if (ncc > 0 || an_user_defines_method(c, "members")) return 0;
+  /* (a `class << self; attr_reader :members; end` answers the call) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_is_sg_reader(&c->classes[k], "members")) return 0;
+  return 1;
+}
+
 int an_user_defines_method(Compiler *c, const char *name) {
   if (an_builtin_only_p()) return 0;   /* deriving the builtin-only answer (#3459) */
   /* Copied bodies are call-plan targets, not Ruby method names. */
@@ -6665,6 +6684,180 @@ int an_fwd_block_is_named_param(Compiler *c, int id) {
   const Scope *s = comp_scope_of(c, id);
   const char *xn = nt_str(nt, ex, "name");
   return s && s->blk_param && xn && sp_streq(s->blk_param, xn);
+}
+/* Does the program define or write a constant whose own name is `name`
+   anywhere: a class or module, a plain, path or multiple-assignment write,
+   or a path that ends in it (`M::Proc`, or the key `M__Proc` a nested
+   class is renamed to)? Any const_set call counts too,
+   since its name may be built at run time. Then a bare `Proc` may resolve
+   to the program's own constant under some namespace. */
+static int prog_names_const(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count; id++) {
+    const char *n = NULL;
+    switch (nt_kind(nt, id)) {
+    case NK_ClassNode: case NK_ModuleNode: n = class_def_name(nt, id); break;
+    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathNode:
+    case NK_ConstantPathTargetNode:
+      n = nt_str(nt, id, "name"); break;
+    case NK_CallNode:
+      if (is_const_set_name(nt_str(nt, id, "name"))) return 1;
+      break;
+    default: break;
+    }
+    if (!n) continue;
+    /* (a class nested in a namespace is keyed by its path, `M__Proc`) */
+    size_t ln = strlen(n), lm = strlen(name);
+    if (sp_streq(n, name) || (ln > lm + 2 && sp_streq(n + ln - lm, name) && n[ln - lm - 1] == '_' &&
+                              n[ln - lm - 2] == '_')) return 1;
+  }
+  return 0;
+}
+/* Does the program make or take away a method named `name` other than by
+   def: an `alias` / `alias_method` naming it as the new name, or an
+   `undef` / `undef_method` / `remove_method` naming it (a name that is not
+   a literal counts, as it may)? */
+static int prog_aliases_to(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    const char *nn = an_literal_name(nt, nt_ref(nt, id, "new_name"));
+    if (!nn || sp_streq(nn, name)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int n = 0;
+    const int *v = nt_arr(nt, id, "names", &n);
+    for (int i = 0; i < n; i++) {
+      const char *nn = an_literal_name(nt, v[i]);
+      if (!nn || sp_streq(nn, name)) return 1;
+    }
+  }
+  static const char *const callers[] = { "alias_method", "undef_method", "remove_method" };
+  for (int k = 0; k < 3; k++)
+    for (int id = an_calls_named_first(c, callers[k]); id >= 0; id = an_calls_named_next(id)) {
+      int n; const int *av = nt_call_args(nt, id, &n);
+      /* (alias_method's new name is its first argument; undef_method and
+         remove_method take any number) */
+      int upto = k == 0 ? (n >= 1 ? 1 : 0) : n;
+      if (k == 0 && n < 1) return 1;
+      for (int i = 0; i < upto; i++) {
+        const char *nn = an_literal_name(nt, av[i]);
+        if (!nn || sp_streq(nn, name)) return 1;
+      }
+    }
+  return 0;
+}
+/* Is node v among the program's top-level statements, outside any def,
+   class, module or block, so that self there is main? */
+static int at_main_top_level(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = v, depth = 0; depth < 4096; depth++) {
+    int p = par[cur];
+    if (p < 0) return 0;
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ProgramNode) return 1;
+    if (pk == NK_DefNode || pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode ||
+        pk == NK_BlockNode || pk == NK_LambdaNode) return 0;
+    cur = p;
+  }
+  return 0;
+}
+/* Does `method(:sym)` at call v certainly find sym on main, so the capture
+   cannot raise? Codegen captures the callable before it evaluates the
+   walk's receiver, where CRuby evaluates the receiver first: a capture
+   that raises NameError would skip the receiver's side effects. sym is a
+   Kernel function or a method every object answers (also when the
+   desugar retargeted the call at the builtin's `__bam_N` wrapper), or a
+   plain `def` of it written directly among the top-level statements,
+   earlier in the same file than v. An alias, undef or remove_method of
+   the name anywhere denies: the program may take it away first. */
+static int method_target_on_main(Compiler *c, int v, const char *sym) {
+  const NodeTable *nt = c->nt;
+  if (!sym || prog_aliases_to(c, sym)) return 0;
+  if (is_kernel_module_function(sym) || builtin_object_method_known(sym)) return 1;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  int vf = nt_int(nt, v, "node_file", 0), vl = nt_int(nt, v, "node_line", 0), vc = nt_int(nt, v, "node_col", 0);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, sym)) continue;
+    /* (a builtin's Method wrapper the desugar retargeted the call at,
+       `__bam_N`: the builtin it stands for, by the name stamped on it) */
+    const char *orig = nt_str(nt, d, "bam_sym");
+    if (orig) {
+      if (!prog_aliases_to(c, orig) && (is_kernel_module_function(orig) || builtin_object_method_known(orig))) return 1;
+      continue;
+    }
+    if (nt_ref(nt, d, "receiver") >= 0) continue;
+    int st = par[d], pg = st >= 0 ? par[st] : -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || pg < 0 || nt_kind(nt, pg) != NK_ProgramNode) continue;
+    int df = nt_int(nt, d, "node_file", 0), dl = nt_int(nt, d, "node_line", 0), dc = nt_int(nt, d, "node_col", 0);
+    if (df == vf && (dl < vl || (dl == vl && dc < vc))) return 1;
+  }
+  return 0;
+}
+/* Is node v a callable written in place? A lambda literal anywhere: it is
+   syntax, which no program redefines, and self plays no part. A call
+   naming one (`proc { }`, `lambda { }` or `Proc.new { }` with a literal
+   block, or a receiverless `method(:name)` whose name main certainly
+   answers, method_target_on_main) only among the top-level statements, where self is main and has Kernel: elsewhere self may lack
+   the method (a class method naming an instance method, a BasicObject
+   self), where CRuby raises and these calls still build a callable. Even
+   there, a program that defines a method of the name on either side, or
+   makes or removes one by alias or undef, denies, and so does one that
+   defines or writes a constant named Proc, for `Proc.new`. Read from the
+   tree, not from a type an early pass may still widen, so the type rule
+   and codegen ask the same question. */
+static int fwd_callable_literal(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return 0;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_LambdaNode) return 1;
+  if (k != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int recv = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block"), argc = 0;
+  nt_call_args(nt, v, &argc);
+  if (!nm || !at_main_top_level(c, v) || an_user_defines_method(c, nm) || comp_name_answered_any_side(c, nm) ||
+      prog_aliases_to(c, nm)) return 0;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  if (sp_streq(nm, "method")) {
+    if (recv >= 0 || argc != 1 || blk >= 0) return 0;
+    int a0 = nt_call_args(nt, v, &argc)[0];
+    return nt_kind(nt, a0) == NK_SymbolNode && method_target_on_main(c, v, nt_str(nt, a0, "value"));
+  }
+  int literal_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && argc == 0;
+  if (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) return recv < 0 && literal_blk;
+  if (sp_streq(nm, "new")) {
+    const char *cn = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+    return cn && sp_streq(cn, "Proc") && literal_blk && !prog_names_const(c, "Proc");
+  }
+  return 0;
+}
+/* See analyze.h. */
+int an_fwd_block_callable_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (ex < 0) return 0;
+  if (fwd_callable_literal(c, ex)) return 1;
+  if (nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
+  /* a local: every write of it anywhere in the program is a plain one of
+     a callable written in place (a write of the name in another method
+     denies too, which only errs to the raise master has) */
+  const char *xn = nt_str(nt, ex, "name");
+  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
+                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
+  int any = 0;
+  for (int i = 0; i < 5; i++)
+    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !xn || !sp_streq(wn, xn)) continue;
+      if (i != 0 || !fwd_callable_literal(c, nt_ref(nt, w, "value"))) return 0;
+      any = 1;
+    }
+  return any;
 }
 /* See analyze.h. */
 int an_fwd_block_never_nil(Compiler *c, int id) {
@@ -8169,6 +8362,16 @@ static int append_method_nodes(Compiler *c, int recv, int **out, int *n, int *ca
   return known && *n > start && !local_takes_unwritten_value(c, sc, vn);
 }
 
+/* The `x.method(:m)` (or public_method) lookup whose receiver a Method expression recv holds as its own receiver:
+   past each super_method, which keeps it; -1 where it comes from another (an unbind, a bind) or none is known. */
+int method_receiver_lookup(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int mn = method_recv_node(c, recv);
+  while (mn >= 0 && is_super_method_name(nt_str(nt, mn, "name"))) mn = method_recv_node(c, nt_ref(nt, mn, "receiver"));
+  if (mn < 0) return -1;
+  const char *nm = nt_str(nt, mn, "name");
+  return nm && (sp_streq(nm, "method") || sp_streq(nm, "public_method")) ? mn : -1;
+}
 /* Every `method(:sym)` node a Method-typed local may hold: one per write
    that names one, where method_recv_node declines a local written to more
    than one method. Each target is called with the call's arguments, so the

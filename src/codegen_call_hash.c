@@ -849,6 +849,35 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* Keep the original boxed key for a miss block. An Integer table's
+   optional lookup key alone cannot distinguish nil from another class. */
+int emit_hash_lookup_key_temp(Compiler *c, int key, TyKind kt, int tk, Buf *b) {
+  if (hash_okey_form(c, key, kt) && repr_of(c, key).kind == RK_BOXED) {
+    int tb = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, key, b);
+    buf_printf(b, "; sp_oint _t%d = sp_poly_okey(_t%d)", tk, tb);
+    return tb;
+  }
+  buf_printf(b, "%s _t%d = ", hash_key_ctype(c, key, kt), tk);
+  emit_hash_key_o(c, key, kt, b);
+  return -1;
+}
+
+/* Both delete forms evaluate the key before testing for a frozen
+   receiver. Keep its hoisted statements after the receiver too. */
+int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk, int *boxed, Buf *b) {
+  buf_puts(b, "({ ");
+  int th = hold_operand(c, recv, rt, 0, ++g_tmp, subtree_may_allocate(c, key), " ", b);
+  Buf value = {0}, *saved = g_pre;
+  g_pre = b;
+  int tb = emit_hash_lookup_key_temp(c, key, ty_hash_key(rt), tk, &value);
+  g_pre = saved;
+  if (boxed) *boxed = tb;
+  buf_drain_to(&value, b);
+  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s)", th, th, hash_box_cls(rt));
+  return th;
+}
+
 /* delete(key): the deleted value (or nil on a miss), then the key is
    removed. The block form, whose value stands in for a missing key, has a
    row of its own, left to the arm after the lookup. */
@@ -860,12 +889,9 @@ int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   TyKind vt = ty_hash_val(rt);
-  int th = ++g_tmp, tk = ++g_tmp, tv = ++g_tmp;
-  buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
-  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", th, th, hash_box_cls(rt));   /* (#3001) */
-  /* a key no entry matches (hash_okey_miss) goes through the _okey ops */
+  int tk = ++g_tmp, tv = ++g_tmp;
   const char *ks = hash_okey_sfx(c, argv[0], ty_hash_key(rt));
-  buf_printf(b, " %s _t%d = ", hash_key_ctype(c, argv[0], ty_hash_key(rt)), tk); emit_hash_key_o(c, argv[0], ty_hash_key(rt), b);
+  int th = emit_hash_delete_operands(c, recv, argv[0], rt, tk, NULL, b);
   if (rt == TY_STR_POLY_HASH) {
     buf_printf(b, "; sp_StrPolyHash_delete_value(_t%d, _t%d); })", th, tk);
     return 1;
@@ -1485,7 +1511,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         ((hvm == HVM_DEFAULT && argc <= 1) ||   /* default(key) too (#2409) */
          (hvm == HVM_VALUES_AT && argc >= 1) || /* all keys miss -> defaults (#2408) */
          (hvm == HVM_AREF && argc == 1))) {
-      int dn = hash_new_default_arg(c, recv);
+      int dn = hash_new_direct_default_arg(c, recv);
       if (dn >= 0) {
         Repr dtr = repr_of(c, dn);
         TyKind dt = dtr.as_ty;
@@ -1542,7 +1568,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (argc == 0 && hash_new_blockless(c, recv)) {
           /* the hash itself has no C value here (it never narrowed), so evaluate
              only a default argument the receiver may carry, for its effect */
-          int dn = hash_new_default_arg(c, recv);
+          int dn = hash_new_direct_default_arg(c, recv);
           buf_puts(b, "(");
           if (dn >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, dn, b); buf_puts(b, "), "); }
           buf_puts(b, "(sp_Proc *)NULL)");

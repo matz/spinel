@@ -1,0 +1,15 @@
+[:own, :root]
+[:own, :root]
+:root
+1
+[:own, :dep]
+[:own, :dep]
+:dep
+no superclass method
+[:own, :dep2]
+[:own, :root_q]
+[:own, :dep3]
+[:own, [:root_r, 2]]
+2
+3
+[:own, [:dep4, 2, 9]]

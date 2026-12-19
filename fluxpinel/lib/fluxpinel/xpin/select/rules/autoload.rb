@@ -24,6 +24,11 @@
 #
 # The rule leaves an autoload whose path is a string literal: spinel
 # resolves it, or the line fails with the interpreter too.
+#
+# The rule is for a constant with a value of a builtin class, such as a
+# Regexp. A class or a module of the file is one of the interpreter
+# alone, and the compiled part does not use it. A program that reads such
+# a class in a compiled file has no choice (loaded.rb).
 
 require_relative "../eval_with"
 

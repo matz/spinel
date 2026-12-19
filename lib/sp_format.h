@@ -84,6 +84,7 @@ sp_float sp_rational_to_f(sp_Rational a);
 sp_Rational sp_float_to_rational(sp_float f);          /* Float#to_r (exact) */
 sp_Rational sp_float_rationalize(sp_float f, sp_float eps);  /* Float#rationalize(eps) */
 sp_Rational sp_float_rationalize0(sp_float f);         /* Float#rationalize (no arg) */
+sp_Rational sp_rational_rationalize(sp_Rational r, sp_float eps, int exact_eps);  /* Rational#rationalize(eps) */
 /* ---- more Complex ops relocated from spinel_rt.h (sp_box_int/float in
    sp_alloc.h, sp_complex_abs/abs2 already declared above). ---- */
 sp_RbVal sp_complex_comp_v(sp_float v, int is_f);

@@ -1,0 +1,13 @@
+#<Method: SafeBuffer(String)#concat(*)>
+#<Method: SafeBuffer(String)#upcase(*)>
+#<Method: String#upcase(*)>
+"az"
+#<Method: SafeBuffer(String)#concat(*)>
+#<Method: Bag(Array)#push(*)>
+#<Method: Array#push(*)>
+#<Method: String#concat(*)>
+#<Method: Kernel#frozen?() <internal:kernel>:67>
+#<Method: Kernel#hash()>
+#<Method: SafeBuffer(Kernel)#tap() <internal:kernel>:89>
+#<Method: Kernel#then() <internal:kernel>:121>
+#<Method: Kernel#frozen?() <internal:kernel>:67>

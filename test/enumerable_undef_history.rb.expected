@@ -5,3 +5,6 @@ NoMethodError
 :reduce
 NoMethodError
 :reduce
+:each
+:reduce
+:reduce

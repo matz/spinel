@@ -22,11 +22,8 @@ p http.ssl_timeout
 http.ssl_timeout = 5
 p http.ssl_timeout
 
-# A NAMED proxy is refused rather than connected straight past. (CRuby
-# accepts it and connects through the proxy; this client has none.)
-begin
-  Net::HTTP.new("example.com", 443, "proxy.internal", 3128)
-  puts "WRONG: accepted a proxy"
-rescue NotImplementedError => e
-  puts e.message
-end
+# A named proxy is held, as CRuby's (net_http_proxy.rb connects through one).
+http = Net::HTTP.new("example.com", 443, "proxy.internal", 3128)
+p [http.proxy?, http.proxy_address, http.proxy_port, http.proxy_from_env?]
+http = Net::HTTP.new("example.com", 80, nil)
+p [http.proxy?, http.proxy_address, http.proxy_from_env?]

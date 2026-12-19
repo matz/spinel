@@ -1,0 +1,37 @@
+1
+2
+2
+2
+[50, 60]
+{a: 50, b: 60}
+true
+false
+false
+each
+50
+60
+true
+each
+each
+Enumerator
+[51, 61]
+[:a, 50]
+[:b, 60]
+[[:a, 50], [:b, 60]]
+K#<struct K a=50, b=60>
+NameError
+"no member 'zz' in struct"
+IndexError
+"offset 5 too large for struct(size:2)"
+NameError
+"no member 'zz' in struct"
+7
+7
+7
+#<struct V n=5>
+"offset 1 too large for struct(size:1)"
+#<struct A n="str", f=7, s="s", o=nil>
+"str"
+7
+#<struct Y n=:sym>
+#<struct M a=8, b=9>

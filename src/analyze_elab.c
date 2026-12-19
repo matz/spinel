@@ -669,13 +669,15 @@ static ElabPos elab_body_pos(const NodeTable *nt, int b, ElabPos q) {
 
 /* A written value on the statement's path: a call's (its block), a
    require's (its file), or the parts of `x rescue y` */
-/* Is n a call with a literal block the record proves runs at once (a
-   builtin iterator's: elab_block_when)? */
+/* Is n a call with a literal block a builtin iterator runs at once or is assumed to (elab_block_when), which
+   runs where its statement stands as a write's value does: a builtin iterator's on any receiver, whose block
+   then may run partly (the block's case, elab_child); a block run as a class body in a value is its own (lr_nested_body) */
 static int elab_block_call(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
   int b = nt_ref(nt, n, "block");
-  return b >= 0 && nt_kind(nt, b) == NK_BlockNode && elab_block_when(c, n, 0) == ELAB_BLK_NOW;
+  int runs = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? elab_block_when(c, n, 0) : ELAB_BLK_LATER;
+  return runs == ELAB_BLK_NOW || (runs == ELAB_BLK_ASSUMED && !elab_opens_frame(nt, n));
 }
 static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);

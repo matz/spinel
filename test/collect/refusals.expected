@@ -3360,6 +3360,30 @@ spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include o
 spinel: test/reject/runtime_condition_prepend_builtin_module.rb:5: prepend of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; prepend it unconditionally (see docs/limitations.md)
 == test/reject/runtime_condition_prepend_builtin_module.rb [promote] rc=1
 spinel: test/reject/runtime_condition_prepend_builtin_module.rb:5: prepend of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; prepend it unconditionally (see docs/limitations.md)
+== test/reject/sclass_body_call_module_method.rb [default] rc=1
+spinel: test/reject/sclass_body_call_module_method.rb:8: a call of `mod_macro` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_module_method.rb [promote] rc=1
+spinel: test/reject/sclass_body_call_module_method.rb:8: a call of `mod_macro` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_top_method.rb [default] rc=1
+spinel: test/reject/sclass_body_call_top_method.rb:6: a call of `top_helper` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_top_method.rb [promote] rc=1
+spinel: test/reject/sclass_body_call_top_method.rb:6: a call of `top_helper` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_unknown.rb [default] rc=1
+spinel: test/reject/sclass_body_call_unknown.rb:5: a call of `nosuch_thing` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_unknown.rb [promote] rc=1
+spinel: test/reject/sclass_body_call_unknown.rb:5: a call of `nosuch_thing` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_define_singleton_method.rb [default] rc=1
+spinel: test/reject/sclass_body_define_singleton_method.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_define_singleton_method.rb [promote] rc=1
+spinel: test/reject/sclass_body_define_singleton_method.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

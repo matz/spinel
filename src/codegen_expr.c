@@ -7351,6 +7351,18 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
       ran_first_bind_read(v, th);
       continue;
     }
+    /* a number that may be nil is held with its nil, as its oint: held as
+       the plain number, its nil raised TypeError before the store */
+    if (oint_kind(vt) && repr_of(c, v).kind == RK_OPT) {
+      Buf ob; memset(&ob, 0, sizeof ob);
+      emit_oint_expr(c, v, vt, &ob);
+      int t = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(vt), t, ob.p ? ob.p : oint_nil(vt));
+      free(ob.p);
+      view_bind_temp_o(v, t);
+      continue;
+    }
     /* a new Array its target holds as the general Array is held as one,
        which the target and the value both take (masgn_el_lift_from) */
     TyKind lift = i >= 0 ? masgn_el_lift_from(c, id, i) : TY_UNKNOWN;

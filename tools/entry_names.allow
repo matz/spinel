@@ -57,9 +57,6 @@ NUM	src/codegen_fold.c	emit_collect_expr	sp_%sArray_push	3	an Int or Float conta
 READ	src/codegen_fold.c	emit_cycle_bounded_expr	sp_%sArray_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 NUM	src/codegen_fold.c	emit_each_with_index_terminal	sp_%sArray_push	1	an Int or Float container: the entry named (_o, _nilable, _nil, oset, _on, _key, a cached-header store) has no String form
 NUM	src/codegen_fold.c	emit_each_with_index_terminal	sp_%sHash_set	1	an Int or Float container: the entry named (_o, _nilable, _nil, oset, _on, _key, a cached-header store) has no String form
-READ	src/codegen_fold.c	emit_hash_collect_expr	sp_%sHash_	2	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
-POLY	src/codegen_fold.c	emit_hash_collect_expr	sp_%sHash_set	1	the container holds boxed (Poly) values
-READ	src/codegen_fold.c	emit_hash_pair_at	sp_%sHash_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 READ	src/codegen_fold.c	emit_poly_uniq_block	sp_%sArray_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 NUM	src/codegen_fold.c	emit_poly_uniq_block	sp_%sArray_push	1	an Int or Float container: the entry named (_o, _nilable, _nil, oset, _on, _key, a cached-header store) has no String form
 READ	src/codegen_fold.c	emit_sortby_expr	sp_%sArray_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search

@@ -204,7 +204,11 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
      where the answer is: the typed arm above is the same rule with the tag
      known at compile time. A boxed Bignum is never a character (one that
      fits the word is boxed as an Integer), its RangeError as above. */
-  if (repr_as_ty(c, arg) == TY_POLY) {
+  /* ...and a yield with no value of its own (its blocks leave with a
+     break, `s << yield(1)` beside `g { break 5 }`): boxed, its filler nil */
+  int ya = nt_paren_single(c->nt, arg);
+  int yield_untyped = ya >= 0 && nt_kind(c->nt, ya) == NK_YieldNode && ty_is_nil_void_or_unknown(repr_as_ty(c, arg));
+  if (repr_as_ty(c, arg) == TY_POLY || yield_untyped) {
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
     if (rtext)
@@ -6404,15 +6408,15 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
-void emit_push_hash_key(TyKind kt, int dest, int th, int ti, Buf *b) {
-  if (kt == TY_SYMBOL)
-    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(_t%d->order[_t%d]));", dest, th, ti);
-  else if (kt == TY_STRING)
-    buf_printf(b, " sp_PolyArray_push(_t%d, SP_SEBOX(sp_String_key_handle(_t%d->order[_t%d])));", dest, th, ti);
-  else if (kt == TY_INT)
-    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int(_t%d->order[_t%d]));", dest, th, ti);
-  else
-    buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->keys[_t%d->order[_t%d]]);", dest, th, th, ti);
+void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b) {
+  if (kt == TY_STRING) buf_printf(b, "SP_SEBOX(sp_String_key_handle(%s))", key);
+  else emit_boxed_text(c, kt, key, b);
+}
+
+void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b) {
+  buf_printf(b, " sp_PolyArray_push(_t%d, ", dest);
+  emit_hash_key_boxed(c, ty_hash_key(rt), hash_order_key(rt, th, ti), b);
+  buf_puts(b, ");");
 }
 
 /* The value at key text `k` of the typed hash text `h` (receiver node
@@ -6441,15 +6445,19 @@ void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k
    what first / first(n) / take(n) read, without walking the rest. */
 void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn, const char *lim, Buf *b) {
   int th = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;
-  TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt);
+  TyKind vt = ty_hash_val(rt);
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d);", th);
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tr, "");
-  buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len", ti, ti, th);
-  if (lim) buf_printf(b, " && _t%d < %s", ti, lim);
-  buf_printf(b, "; _t%d++) {", ti);
+  int tc = 0;
+  if (lim) {
+    tc = ++g_tmp;
+    buf_printf(b, " for (sp_int _t%d = SP_HHEAD(_t%d), _t%d = 0; %s > 0 && _t%d < SP_HOLEN(_t%d); _t%d = SP_HNEXT(_t%d, _t%d + 1)) {",
+               ti, th, tc, lim, ti, th, ti, th, ti);
+  }
+  else buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tp, "");
-  emit_push_hash_key(kt, tp, th, ti, b);
+  emit_push_hash_key(c, rt, tp, th, ti, b);
   if (rt == TY_POLY_POLY_HASH)
     buf_printf(b, " sp_PolyArray_push(_t%d, _t%d->vals[_t%d->order[_t%d]]);", tp, th, th, ti);
   else if (vt == TY_POLY)
@@ -6463,6 +6471,7 @@ void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn,
     buf_printf(b, " sp_PolyArray_push(_t%d, ", tp); emit_held_boxed_text(c, typed_elem_held(rt), gx, b); buf_puts(b, ");");
   }
   buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));", tr, tp);
+  if (lim) buf_printf(b, " if (++_t%d >= %s) break;", tc, lim);
   buf_printf(b, " } _t%d; })", tr);
 }
 void emit_hash_pairs_expr(Compiler *c, int recv, TyKind rt, const char *hn, Buf *b) {
@@ -6991,7 +7000,7 @@ static int emit_merge_bang_boxed_block(Compiler *c, int id, int recv, const int 
 static void emit_typed_merge_loop(TyKind at, int blk, int to, int ti, int tk, Buf *b) {
   TyKind kt = ty_hash_key(at);
   if (blk < 0) {
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, to, ti);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, to, ti);
     if (at == TY_POLY_POLY_HASH)
       buf_printf(b, " sp_RbVal _t%d = _t%d->keys[_t%d->order[_t%d]];", tk, to, to, ti);
     else

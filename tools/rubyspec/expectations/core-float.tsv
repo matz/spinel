@@ -33,11 +33,11 @@ comparison_spec__003	PASS
 comparison_spec__004	PASS
 comparison_spec__005	PASS
 comparison_spec__006	PASS
-comparison_spec__007	FAIL
+comparison_spec__007	PASS
 comparison_spec__008	ERROR
-comparison_spec__009	ERROR
-comparison_spec__010	ERROR
-comparison_spec__011	ERROR
+comparison_spec__009	PASS
+comparison_spec__010	PASS
+comparison_spec__011	PASS
 comparison_spec__012	PASS
 comparison_spec__013	PASS
 comparison_spec__014	PASS

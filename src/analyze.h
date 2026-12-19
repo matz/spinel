@@ -114,6 +114,7 @@ extern SpBuildModes g_mode;
 int an_rat_boxed(int id);
 int an_rat_value(Compiler *c, int n);
 int an_step_rat_bound(Compiler *c, int id, int infer);
+int an_step_int_float_limit(Compiler *c, int id, int infer);
 int an_range_step_rat(Compiler *c, int id, int infer);
 /* is a def's value (the Symbol it names) used? par: an_parent_map */
 int an_def_value_used(const NodeTable *nt, const int *par, int v);

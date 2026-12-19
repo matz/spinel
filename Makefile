@@ -2180,6 +2180,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@all","type":"poly_array"' "$$tmp/ojbp.json" || { echo "infer-test: FAIL (a box pushed into the joined Array left it typed)"; ok=0; }; \
 	$(SPINEL) test/obj_join_unbuilt_base_call.rb --emit-types -o "$$tmp/ojub2.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_unbuilt_base_call)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Base"' "$$tmp/ojub2.json" || { echo "infer-test: FAIL (a call only subclasses define, on an element read whose class no code builds, denied the join)"; ok=0; }; \
+	$(SPINEL) test/obj_join_unrelated_subclass_call.rb --emit-types -o "$$tmp/ojus.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_unrelated_subclass_call)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Base"' "$$tmp/ojus.json" || { echo "infer-test: FAIL (a subclass that never reaches the slot, without the call, denied the join of an element read)"; ok=0; }; \
 	grep -q '"line":16,"col":4,.*"kind":"CallNode","name":"widen","dispatch":"direct","callee":"widen"' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a direct call names its callee)"; ok=0; }; \
 	grep -q '"line":13,"col":19,.*"kind":"CallNode","name":"dist2","dispatch":"switch","candidates":\["Point#dist2"\]' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a switch lists its candidate defs)"; ok=0; }; \
 	grep -q '"kind":"DefNode","name":"dist2",.*"owner":"Point","signature":"(untyped) -> Integer","widened":true' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a def carries its owner and signature)"; ok=0; }; \
@@ -4778,6 +4780,16 @@ mcu-defines-check: $(SPINEL) $(RE_OBJ) $(PLATFORM_OBJ) lib/spinel_rt_responds_ge
 	@tools/mcu_defines_check.sh "$(SPINEL)" "$(CC)" "$(COPT)" "$(NPROC)" "$(RE_OBJ)" "$(PLATFORM_OBJ)" \
 	  "$(PLATFORM_LIBS) $(if $(filter Linux,$(HOST_UNAME)),-lcrypt)" "$(RT_MEMBERS)"
 gate-mcu-defines: mcu-defines-check
+
+# A Float as a C float, SP_USE_FLOAT32 (lib/sp_types.h), for a target whose
+# FPU has single precision only. tools/float32_check.sh compiles every
+# RT_MEMBERS file with it and runs test/float32/*.rb against them, each
+# compared with its .expected (the single-precision answers). The result
+# cache does not cover it. Not a gate leg, as newlib-test is not.
+.PHONY: float32-check
+float32-check: $(SPINEL) $(RE_OBJ) $(PLATFORM_OBJ) lib/spinel_rt_responds_generated.h
+	@tools/float32_check.sh "$(SPINEL)" "$(CC)" "$(COPT)" "$(NPROC)" "$(RE_OBJ)" "$(PLATFORM_OBJ)" \
+	  "$(PLATFORM_LIBS) $(if $(filter Linux,$(HOST_UNAME)),-lcrypt)" "$(RT_MEMBERS)"
 
 # ---- Install ----
 

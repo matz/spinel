@@ -38,7 +38,7 @@ const char *sp_inspect_container(sp_RbVal v);
    nil, false and 0 all hash to 0 and a Struct holding itself must not hash like
    one holding nil. */
 #define SP_POLY_RECUR_HASH_VALUE ((sp_int)0x3f5b9d7e2c1a4d05LL)
-typedef struct { const void *a, *b; int kind; } sp_poly_recur_frame;
+typedef struct { const void *a, *b; int kind; sp_int hash_next; } sp_poly_recur_frame;
 /* How many times a #hash walk has met a container it was already inside
    (sp_rbval_hash_member compares it before and after a member). It only
    counts up, per worker. */
@@ -86,6 +86,7 @@ static inline int sp_poly_recur_push(int kind, const void *a, const void *b) {
   sp_poly_recur_stack[mark].a = a;
   sp_poly_recur_stack[mark].b = b;
   sp_poly_recur_stack[mark].kind = kind;
+  sp_poly_recur_stack[mark].hash_next = 0;
   sp_poly_recur_top = mark + 1;
   if (SP_UNLIKELY(mark >= SP_POLY_RECUR_SCAN)) sp_poly_recur_index();
   return mark;

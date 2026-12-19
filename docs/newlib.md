@@ -227,6 +227,11 @@ Past `SP_EXC_STACK_MAX`, a `begin` raises `SystemStackError`, and a
 `Integer` is the pointer width, 32 bits on a 32-bit board, as on wasm32
 ([int-overflow.md](int-overflow.md)). A value past it is a Bignum.
 
+`Float` is a C double, as in CRuby. A board whose FPU has single precision
+only (Cortex-M4F, M33, ESP32-S3) does every double in software; there
+`-DSP_USE_FLOAT32=1`, which `sp_newlib_config.h` does not set, makes it a C
+float ([float32.md](float32.md)).
+
 ## Tests
 
 `make newlib-test` builds every runtime source and `lib/newlib/sp_newlib.c`

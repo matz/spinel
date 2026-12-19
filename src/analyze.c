@@ -41240,6 +41240,50 @@ static int an_own_fwd_block_never_given(Compiler *c, int id) {
          !an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name"));
 }
 
+/* Does subtree n (a parameter list) name nm, as a parameter of one value (a rest's is an Array whatever binds
+   it)? */
+static int params_name(const NodeTable *nt, int n, const char *nm, int depth) {
+  if (n < 0 || depth > 32) return 0;
+  const char *pn = nt_str(nt, n, "name");
+  NodeKind k = nt_kind(nt, n);
+  if (pn && sp_streq(pn, nm)) return k == NK_RequiredParameterNode || k == NK_OptionalParameterNode;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (params_name(nt, ch, nm, depth + 1)) return 1;
+  return 0;
+}
+/* Is local read x a parameter of the block, lambda or method around it that its body also assigns (`|x| ...
+   x = nil if c`)? Its writes type it ahead of what the iteration or the caller binds, so its type while the
+   analysis runs is no view's to go by. */
+static int splat_param_around(Compiler *c, int x, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par[x], d = 0; p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) {
+      if (params_name(nt, nt_ref(nt, p, "parameters"), nm, 0)) return 1;
+      if (k == NK_DefNode) return 0;
+    }
+  }
+  return 0;
+}
+static int splat_local_written_param(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, x, "name");
+  if (!nm || x >= c->node_cap) return 0;
+  int sc = c->nscope[x], writes = 0, from_param = 0;
+  for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    writes++;
+    /* (a parameter a pass renamed, whose local the body starts from it: `x = P_x`) */
+    int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
+    const char *vn = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+    if (vn && splat_param_around(c, x, vn)) from_param = 1;
+  }
+  return writes && (from_param || splat_param_around(c, x, nm));
+}
+
 /* `recv.m(pre, *a, post)` where a's length is only known at run time and m
    is a builtin taking lo..hi arguments. Expanding to the required count
    dropped every optional argument (`h.fetch(*[:k, 0])` ran fetch(:k) and
@@ -41394,6 +41438,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
                  comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, ex, "name")) &&
                  !comp_lvw_any_sc(c, (int)(comp_scope_of(c, id) - c->scopes), nt_str(nt, ex, "name"));
   int ex_local = (!spec || own_rest) && nt_kind(nt, ex) == NK_LocalVariableReadNode;
+  /* (not a parameter the body also assigns: the temporary spreads what it holds at run time) */
+  if (ex_local && !own_rest && splat_local_written_param(c, ex)) ex_local = 0;
   const char *anm = ex_local ? nt_str(nt, ex, "name") : NULL;
   int aview = ex_local;   /* anm is the operand local itself (splat_operand_read) */
   if (ex_local && !anm) return 0;

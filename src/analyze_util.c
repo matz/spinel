@@ -8304,6 +8304,13 @@ int method_recv_node(Compiler *c, int recv) {
       method_recv_node(c, nt_ref(nt, recv, "receiver")) >= 0)
     return recv;
   NodeKind rk = nt_kind(nt, recv);
+  /* (parentheses, `(nil; o.method(:m))`, answer their last statement) */
+  if (rk == NK_ParenthesesNode || rk == NK_StatementsNode) {
+    int body = rk == NK_ParenthesesNode ? nt_ref(nt, recv, "body") : recv, n = 0;
+    if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return method_recv_node(c, body);
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    return n > 0 ? method_recv_node(c, st[n - 1]) : -1;
+  }
   static int depth;
   static const char *active_vn[32];
   static Scope *active_sc[32];

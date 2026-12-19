@@ -3327,7 +3327,10 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
   else if (as_expr && !rd_lbl && !nx_own && bn3 > 0 && !nx_tail_stmt &&
            (nt_kind(nt, bd3[bn3 - 1]) == NK_CallOrWriteNode || nt_kind(nt, bd3[bn3 - 1]) == NK_CallAndWriteNode ||
             nt_kind(nt, bd3[bn3 - 1]) == NK_IndexOrWriteNode || nt_kind(nt, bd3[bn3 - 1]) == NK_IndexAndWriteNode ||
-            nt_kind(nt, bd3[bn3 - 1]) == NK_IndexOperatorWriteNode)) {
+            nt_kind(nt, bd3[bn3 - 1]) == NK_IndexOperatorWriteNode ||
+            /* (and `m[0] = 1` on an Array subclass's instance, whose statement form is the in-place set's) */
+            (c->has_arysub && nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode && nt_str(nt, bd3[bn3 - 1], "name") &&
+             sp_streq(nt_str(nt, bd3[bn3 - 1], "name"), "[]=")))) {
     /* a conditional attribute write (`o.a ||= v`) as the tail: its statement
        form casts the write to void, the calls being its point there, which
        left the statement expression without a value where the yield's was

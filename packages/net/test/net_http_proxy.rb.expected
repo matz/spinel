@@ -1,0 +1,22 @@
+true
+true
+false
+true
+[false, true, true]
+["proxy-a.example", 3128, "alice", "secret"]
+["proxy-b.example", 80, nil, nil]
+[nil, nil]
+[true, "proxy-a.example", 3128, "alice", "secret", "proxy-a.example", 3128]
+[true, false]
+false
+true
+["200", "via proxy: http://10.255.255.1:8080/a?x=1"]
+"via proxy: http://10.255.255.1/b"
+[true, true, "127.0.0.1", true, "bob@home", "pa:ss"]
+"via proxy: http://10.255.255.1/c"
+false
+[Net::HTTPClientException, "407 \"Proxy Authentication Required\"", "407"]
+GET http://10.255.255.1:8080/a?x=1 HTTP/1.1 | Host: 10.255.255.1:8080 | Proxy-Authorization: Basic YWxpY2U6czNjcmV0
+GET http://10.255.255.1/b HTTP/1.1 | Connection: close | Host: 10.255.255.1
+GET http://10.255.255.1/c HTTP/1.1 | Host: 10.255.255.1 | Proxy-Authorization: Basic Ym9iQGhvbWU6cGE6c3M=
+CONNECT 10.255.255.1:443 HTTP/1.1 | Host: 10.255.255.1:443 | Proxy-Authorization: Basic Y2Fyb2w6cHc=

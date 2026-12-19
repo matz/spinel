@@ -430,10 +430,11 @@ int emit_handle_var_ref(Compiler *c, int a, Buf *b) {
    a splat spread at run time, a keyword hash by name, a rest and its posts
    packed, as the ordinary call paths bind them. The expansion's renames
    above saved_nren are hidden while argument code is emitted. */
-void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, int argc,
+void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
                              const ArgLayout *L, int tag, int saved_nren,
-                             int din, Buf *b) {
+                             int din, Buf *b, const InlineBlockCtx *caller_bc) {
   const NodeTable *nt = c->nt;
+  int args = nt_ref(nt, id, "arguments");
   /* `bar(...)` inside a `def foo(...)` forwarder: bind this (inlined) target's
      params from the enclosing forwarder's synth __fwd_* params, not from a
      literal ForwardingArgumentsNode (which has no value of its own). */
@@ -462,8 +463,19 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, i
   int kw_merged = kwh_merged(c, m, kwh);
   int argov_saved = g_argov.n;
   int ran_first = 1;
-  if (L->kw.args_first || kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv, argc);
-  else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
+  /* A super call has already entered the parent block context. Its
+     operands still see the caller's block, including a nested yield. */
+  InlineBlockCtx callee_bc;
+  if (caller_bc) {
+    inline_block_ctx_save(&callee_bc);
+    inline_block_ctx_restore(caller_bc);
+  }
+  int staged = emit_args_before_nil_block(c, id, m, argv, argc);
+  if (caller_bc) inline_block_ctx_restore(&callee_bc);
+  if (!staged) {
+    if (L->kw.args_first || kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv, argc);
+    else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
+  }
   if (frame_blk != -3 && !ran_first) emit_args_before(c, argv, argc, NULL, 0, g_pre);
   if (frame_blk != -3) emit_inline_match_frame(c, m, tag, b, din, frame_blk);
   TyKind ds_type = TY_UNKNOWN;
@@ -868,7 +880,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       }
     }
     /* a proc value drives the yields; the site's own block is not this one */
-    block = (fwd_yield_proc && !fwd_encl) ? -1 : g_cg.yield.block_id;
+    block = !fwd_encl && (fwd_yield_proc || block_arg_typed_nil(c, id)) ? -1 : g_cg.yield.block_id;
   }
   if (g_ren.n + m->nlocals >= MAX_RENAME) { free(yprocbuf.p); return 0; }
   /* Pre-check: every body local must have an emittable type. Bail BEFORE
@@ -1068,7 +1080,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
   InlDflt sv_dflt = inl_dflt_enter(m, g_ren.n, dflt_self, dflt_deref,
                                    recv_class >= 0 ? recv_class : cm_class);
-  emit_inline_bind_params(c, m, args, argv, argc, &L, tag, saved_nren, din, b);
+  emit_inline_bind_params(c, m, id, argv, argc, &L, tag, saved_nren, din, b, NULL);
   arg_layout_free(&L);
   inl_dflt_leave(sv_dflt);
   /* the call-site code is bound: the body runs under the callee's block context */
@@ -1708,6 +1720,20 @@ static void emit_block_default(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiR
   g_cg.loop.enum_item_empty_tmp = sv_es;
 }
 
+/* Keep setup for both positional and keyword defaults inside the
+   branch that binds a missing argument. */
+static void emit_block_default_arm(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiRen *bi, int indent, Buf *b) {
+  Buf pre = {0}, val = {0};
+  CgPre sv = cg_pre_enter(&pre, indent);
+  emit_block_default(c, pl, dv, pt, bi, &val);
+  cg_pre_leave(sv);
+  int wrapped = pre.len != 0;
+  if (wrapped) buf_puts(b, "({ ");
+  buf_drain_to(&pre, b);
+  buf_drain_to(&val, b);
+  if (wrapped) buf_puts(b, "; })");
+}
+
 /* Bind block `blk`'s keyword parameters and **kwrest from a call's trailing
    keyword hash `ykw` (-1: the call passes none), for a yield or block.call
    and for instance_exec. `bsc` holds the parameters' slots. */
@@ -1816,12 +1842,12 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
       else if (ko) buf_printf(b, "%s(_v)", oint_unbox(kt));
       else emit_unbox_repr(c, repr_rendered(c, kt, kh), "_v", b);
       buf_puts(b, " : ");
-      if (dv >= 0) emit_block_default(c, kl, dv, kt, bi, b);
+      if (dv >= 0) emit_block_default_arm(c, kl, dv, kt, bi, indent, b);
       else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
       buf_puts(b, "; })");
     }
     else if (vn >= 0) emit_block_arg_coerced_lv(c, vn, kl, kt, b);
-    else if (dv >= 0) emit_block_default(c, kl, dv, kt, bi, b);
+    else if (dv >= 0) emit_block_default_arm(c, kl, dv, kt, bi, indent, b);
     else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
     buf_puts(b, as_expr ? "; " : ";\n");
   }
@@ -2090,18 +2116,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else if (oint_kind(et) && slot_is_oint(ol)) buf_printf(b, "%s(%s)", oint_of(ot), eb.p ? eb.p : "0");
     else buf_puts(b, eb.p ? eb.p : "");
     buf_puts(b, " : ");
-    if (dv >= 0) {
-      /* Statements the default emits belong to the missing argument arm. */
-      Buf pre = {0}, val = {0};
-      CgPre sv = cg_pre_enter(&pre, indent);
-      emit_block_default(c, ol, dv, ot, bi, &val);
-      cg_pre_leave(sv);
-      int wrapped = pre.len != 0;
-      if (wrapped) buf_puts(b, "({ ");
-      buf_drain_to(&pre, b);
-      buf_drain_to(&val, b);
-      if (wrapped) buf_puts(b, "; })");
-    }
+    if (dv >= 0) emit_block_default_arm(c, ol, dv, ot, bi, indent, b);
     else buf_puts(b, odflt);
     buf_puts(b, ")");
     free(eb.p);
@@ -2716,7 +2731,13 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
 static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
   if (ty_is_nil_void_or_unknown(want_ty)) return 0;
   if (const_read_raises(c, tail)) return 1;
-  if (nt_kind(c->nt, tail) != NK_CallNode || repr_as_ty(c, tail) != TY_UNKNOWN) return 0;
+  if (nt_kind(c->nt, tail) != NK_CallNode) return 0;
+  /* a Method's call with no value into a boxed slot (`(1..2).method(:initialize).call(1, 3)`, which
+     raises FrozenError): it is called through its target's raw carrier, an sp_int, not a box */
+  int recv = nt_ref(c->nt, tail, "receiver");
+  if (want_ty == TY_POLY && ty_is_unknown_or_void(repr_as_ty(c, tail)) && recv >= 0 &&
+      repr_as_ty(c, recv) == TY_METHOD && is_call_or_yield(nt_str(c->nt, tail, "name"))) return 1;
+  if (repr_as_ty(c, tail) != TY_UNKNOWN) return 0;
   /* a boxed slot takes the gate's raise as it is, but not a call that
      answers no value (a `super` with no method above, `(const char *)0`
      after it), one that never returns, or one no class answers (`nil.at(0)`,
@@ -5438,6 +5459,12 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   return 1;
 }
 
+
+void emit_int_block_local(Buf *b, const LocalVar *slot, const char *local, int temp) {
+  if (slot && slot->type == TY_POLY) buf_printf(b, "sp_RbVal lv_%s = sp_box_int(_t%d);", local, temp);
+  else if (slot_is_oint(slot)) buf_printf(b, "sp_oint lv_%s = sp_oint_of(_t%d);", local, temp);
+  else buf_printf(b, "sp_int lv_%s = _t%d;", local, temp);
+}
 
 /* Bind one zip block param. A poly slot takes a boxed source; a concrete
    slot takes a typed array read as-is. The remaining case is a concrete
@@ -8252,7 +8279,10 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    block's tail an inlined yield reads (emit_block_invoke). */
 /* Does call id hand a callable it forwards to the driver from a typed
    Array, one the forward desugar did not reach because its slot was typed
-   after that pass (`@items = other.items` elsewhere)? Only where the
+   after that pass (`@items = other.items` elsewhere, or an empty `[]` no
+   element types, read as an Array only after it: `xs = []; xs.each(&pr)`)?
+   The callable is the method's block parameter or a Proc, Method or Curry
+   value (`&->(x) { }`, `&method(:puts)`). Only where the
    callable is never nil (an_fwd_block_never_nil, a guard such as `return
    to_enum unless block` included): with none the call answers as written
    blockless (an Enumerator, a count, a sum), which the driver does not
@@ -8260,7 +8290,8 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
 int fwd_typed_ary_to_driver(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
-  if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 || !an_fwd_block_is_named_param(c, id) || !ty_is_array(repr_as_ty(c, recv)) ||
+  if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 ||
+      !(an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) || !ty_is_array(repr_as_ty(c, recv)) ||
       !an_fwd_block_never_nil(c, id))
     return 0;
   return repr_of(c, recv).kind != RK_BOXED;

@@ -1,0 +1,5 @@
+:private_class_method
+"super: no superclass method 'private_class_method' for class S"
+[:saved, {tag: 3}]
+true
+1

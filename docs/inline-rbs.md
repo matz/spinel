@@ -192,6 +192,12 @@ Builtin runtime classes also work inside containers: `Array[Time]`,
 their annotations. Their elements use boxed storage; this does not add
 element-class checking or enable top-level pins for every builtin class.
 
+`Array[Foo]`, `Array[Array[Integer]]` and `Array[Array[Float]]` in a method
+signature are requests rather than pins (see
+[rbs-extract.md](rbs-extract.md#arrayarrayinteger-and-arrayarrayfloat-on-an-instance-variable)):
+the parameter or return keeps the type the compiler infers for it, and the
+signature's other types apply.
+
 ## Diagnostics and limitations
 
 An error stops compilation. Unsupported signatures never apply only some

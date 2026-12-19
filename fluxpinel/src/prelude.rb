@@ -254,17 +254,24 @@ class Array
     out
   end
 
-  def slice_before
+  def slice_before(*args)
+    use_block = block_given?
+    if use_block
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
+    else
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+    end
+    pat = args[0]
     out = []
     cur = nil
     self.each do |e|
-      if cur && yield(e)
+      hit = use_block ? yield(e) : pat === e
+      if cur && hit
         out << cur
         cur = [e]
       elsif cur
         cur << e
       else
-        yield(e)
         cur = [e]
       end
     end
@@ -272,13 +279,20 @@ class Array
     out
   end
 
-  def slice_after
+  def slice_after(*args)
+    use_block = block_given?
+    if use_block
+      raise ArgumentError, "both pattern and block are given" unless args.empty?
+    else
+      raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size == 1
+    end
+    pat = args[0]
     out = []
     cur = nil
     self.each do |e|
       cur ||= []
       cur << e
-      if yield(e)
+      if use_block ? yield(e) : pat === e
         out << cur
         cur = nil
       end

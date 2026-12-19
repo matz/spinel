@@ -403,6 +403,11 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
 #define IE_FWD_AMBIG (-2)
 static int ie_fwd_mark(int t, int rb) { int v = IE_FWD_POLY - t; return IE_FWD_POLY - (v | (rb ? 1 : 0)); }
 static int ie_fwd_resolve(Compiler *c, int call_id, int t, int blk, int *rb, int *cls_ie_out);
+/* A method supplied by the program can yield without rebinding self.
+   Its body, not the spelling of the call, determines the target. */
+static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml) {
+  return sci < 0 ? -1 : call_target(c, id, sci, nt_str(c->nt, id, "name"), CT_CMETHOD, ml);
+}
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
 
@@ -459,11 +464,18 @@ static int ie_join_class_fwd(int acc, int f) {
 }
 
 /* (*rb set when a hop hands the block to a receiver other than its own self) */
-static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, int depth, int *rb) {
+static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, int depth, int *rb, int *yielded) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 64) return -1;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_class_mod_def_kind(k)) return -1;
+  /* An ordinary yield invokes the same block with its lexical self.
+     A sibling instance_exec cannot supply self for both invocations. */
+  if (k == NK_YieldNode) {
+    if (!yielded) return IE_FWD_AMBIG;
+    *yielded = 1;
+    return -1;
+  }
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, node, "name");
     int barg = nt_ref(nt, node, "block");
@@ -511,7 +523,7 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
      ambiguous so neither branch silently overrides the other) */
   int obj = -1, cls_t = -1, poly = -1, nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) {
-    int f = ie_forward_find(c, nt_ref_at(nt, node, i), s, self_cls, depth + 1, rb);
+    int f = ie_forward_find(c, nt_ref_at(nt, node, i), s, self_cls, depth + 1, rb, yielded);
     if (f == IE_FWD_AMBIG) return IE_FWD_AMBIG;
     if (f >= 0) { if (cls_t != -1) return IE_FWD_AMBIG; if (obj < 0) obj = f; }
     else if (f <= IE_FWD_POLY) { if (poly == -1) poly = f; }
@@ -521,7 +533,7 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, node, i, &n);
     for (int j = 0; j < n; j++) {
-      int f = ie_forward_find(c, ids[j], s, self_cls, depth + 1, rb);
+      int f = ie_forward_find(c, ids[j], s, self_cls, depth + 1, rb, yielded);
       if (f == IE_FWD_AMBIG) return IE_FWD_AMBIG;
       if (f >= 0) { if (cls_t != -1) return IE_FWD_AMBIG; if (obj < 0) obj = f; }
       else if (f <= IE_FWD_POLY) { if (poly == -1) poly = f; }
@@ -531,11 +543,7 @@ static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, 
   return obj >= 0 ? obj : cls_t != -1 ? cls_t : poly;
 }
 
-/* A method on `cls` that hands its own block to `X.instance_eval/exec(&blk)`
-   runs a call site's literal block with self = X: the class of X, or -1.
-   `name` is what call `call` runs on `cls`. *rb is set when X is not the
-   method's own self, or a hop on the way hands the block to another. */
-static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
+static int ie_forward_method(Compiler *c, int call, int cls, int cm, const char *name, int receiverless) {
   if (!name) return -1;
   int mi = cls < 0 ? -1 : call_target(c, call, cls, name, cm ? CT_CMETHOD : 0, NULL);
   if (mi < 0 && cm && cls >= 0 && is_new_name(name)) mi = cplan_hook_target(c, call, cls, "initialize", NULL);
@@ -543,6 +551,15 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
     mi = call_target(c, call, -1, name, CT_TOP, NULL);
     if (mi >= 0 && c->scopes[mi].class_id >= 0) mi = -1;
   }
+  return mi;
+}
+
+/* A method on `cls` that hands its own block to `X.instance_eval/exec(&blk)`
+   runs a call site's literal block with self = X: the class of X, or -1.
+   `name` is what call `call` runs on `cls`. *rb is set when X is not the
+   method's own self, or a hop on the way hands the block to another. */
+static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
+  int mi = ie_forward_method(c, call, cls, cm, name, receiverless);
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
   if (!s->blk_param || s->body < 0) return -1;
@@ -553,7 +570,7 @@ static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char 
     return *memo < 0 ? *memo : *memo >> 1;
   }
   int other = 0;
-  int t = ie_forward_find(c, s->body, s, cls, 0, &other);
+  int t = ie_forward_find(c, s->body, s, cls, 0, &other, NULL);
   if (t == IE_FWD_AMBIG) t = -1;
   memo = ie_forward_memo_slot(mi, (cls + 1) * 16 + ie_forward_hops);
   if (memo) *memo = t < 0 ? t : 2 * t + other;
@@ -1357,7 +1374,7 @@ static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int b
     /* (`self.class` naming one class too: Rack::Builder's self.class.new) */
     int sci = class_recv_static_ci(c, recv);
     if (sci < 0) sci = self_class_static_ci(c, recv);
-    if (is_instance_eval_family(nm) && (sci < 0 || call_target(c, id, sci, nm, CT_CMETHOD, NULL) < 0)) {
+    if (is_instance_eval_family(nm) && ie_class_runner_target(c, id, sci, NULL) < 0) {
       if (arg) return -1;
       if (cls_ie_out) *cls_ie_out = sci;
       return -2 - id;
@@ -2907,6 +2924,88 @@ int ie_class_of(Compiler *c, int node) {
 /* The class a block body's own instance_eval/exec runs it on, or -1. */
 int ie_own_class_of(Compiler *c, int node) {
   return (c->ie_map.own && node >= 0 && node < c->ie_map.cap) ? c->ie_map.own[node] : -1;
+}
+
+/* Before build_ie_map has visited a literal block, use the same
+   forwarding analysis to find a class-side runner. A normal yield
+   leaves self unchanged, even for a method named instance_exec. */
+static int ie_class_block_caller(Compiler *c, int call, int blk) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call, "receiver");
+  int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+  int sci = own ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
+  const char *name = nt_str(nt, call, "name");
+  if (sci < 0) return own || is_eval_exec_family(name) ? -1 : -2;
+  if (is_instance_eval_family(name)) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = ie_class_runner_target(c, call, sci, &ml);
+    if (ml.unsure) return -1;
+    if (mi < 0) return sci;
+  }
+  int rb = 0, target = -1;
+  int t = ie_forward_target(c, call, sci, 1, name, recv < 0, &rb);
+  if (t == -1) return own ? sci : -2;
+  ie_fwd_resolve(c, call, t, blk, &rb, &target);
+  return target;
+}
+
+/* A literal can be invoked both by yield and on a known class. Keep
+   its lexical caller for yield and report the other binding separately.
+   Do not assign either one to the whole block in the instance_eval map. */
+int ie_mixed_class_target(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int at = id; at >= 0 && at < n; at = par[at]) {
+    NodeKind k = nt_kind(nt, at);
+    if (nt_is_class_mod_def_kind(k) || k == NK_LambdaNode) break;
+    if (k != NK_BlockNode) continue;
+    int call = par[at];
+    if (nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != at) break;
+    int recv = nt_ref(nt, call, "receiver");
+    int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    int cls = own ? ie_caller_class_value(c, call) : class_recv_static_ci(c, recv);
+    int mi = ie_forward_method(c, call, cls, 1, nt_str(nt, call, "name"), recv < 0);
+    if (mi < 0 || !c->scopes[mi].blk_param) break;
+    int rb = 0, yielded = 0;
+    const Scope *s = &c->scopes[mi];
+    int t = ie_forward_find(c, s->body, s, cls, 0, &rb, &yielded);
+    if (yielded && t <= IE_FWD_CLASS && t > IE_FWD_POLY) return ((IE_FWD_CLASS - t) >> 1) - 1;
+    break;
+  }
+  return -1;
+}
+
+/* Protected singleton access is relative to the effective self. A
+   resolved target, including an unknown class value, takes precedence. */
+int ie_caller_class_value(Compiler *c, int id) {
+  int target = ie_class_eval_target(c, id);
+  if (target >= -1) return target;
+  if (ie_class_of(c, id) != -1) return -1;
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (int at = id; at >= 0 && at < n; at = par[at]) {
+    if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
+    if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
+    int call = par[at];
+    /* Creating a Proc does not invoke its block. For a single-use &pr,
+       the rebound map below identifies the call that supplies self. */
+    if (nt_kind(c->nt, call) == NK_CallNode && nt_ref(c->nt, call, "block") == at && !is_proc_create(c, call)) {
+      target = ie_class_block_caller(c, call, at);
+      if (target >= -1) return target;
+    }
+    if (at >= c->ie_map.cap || !(c->ie_map.rb[at] & IE_RB_ROOT)) continue;
+    /* A proc passed by & has a different lexical parent. */
+    static const char *const names[] = { "instance_eval", "instance_exec" };
+    for (int f = 0; f < 2; f++)
+      for (int v = an_calls_named_first(c, names[f]); v >= 0; v = an_calls_named_next(v))
+        if (nt_kind(c->nt, v) == NK_CallNode && ie_own_recv_block(c, v) == at) {
+          target = ie_class_block_caller(c, v, at);
+          if (target >= -1) return target;
+        }
+  }
+  const Scope *cm;
+  return cplan_site_self_class(c, id, &cm);
 }
 
 int ie_class_eval_target(Compiler *c, int body) {

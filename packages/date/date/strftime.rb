@@ -127,7 +127,6 @@ class Date
 
       # Parse width
       width = sc.scan(/\d+/)&.to_i
-      raise Errno::ERANGE, "strftime" if width && width > STRFTIME_MAX_WIDTH
 
       # Flags must precede the width. A flag appearing after the width makes
       # the spec invalid, so emit what was scanned so far verbatim (as the C
@@ -152,6 +151,10 @@ class Date
       locale_mod = sc.scan(/[EO]/)&.ord
 
       spec = sc.getch&.ord
+      if width && width > STRFTIME_MAX_WIDTH
+        limit = 1024 << (fmt.bytesize - 1).bit_length
+        raise Errno::ERANGE, "strftime" unless (spec == 76 || spec == 78) && width < limit - result.bytesize
+      end
 
       # Colons are valid only for %z and at most three of them. Any other use
       # (a colon before the width, a colon with a non-z spec, or four or more
@@ -339,13 +342,9 @@ class Date
     when 83  # 'S'
       pad_num(internal_sec, width || 2, flags, zero: true)
     when 76  # 'L'
-      w = width || 3
-      ms = (sec_frac * (10**w)).floor
-      ms.to_s.rjust(w, '0')
+      strftime_fraction(width || 3)
     when 78  # 'N'
-      w = width || 9
-      ns = (sec_frac * (10**w)).floor
-      ns.to_s.rjust(w, '0')
+      strftime_fraction(width || 9)
     when 115 # 's'
       unix = (@jd - 2440588) * 86400 - of_seconds +
              internal_hour * 3600 + internal_min * 60 + internal_sec
@@ -534,6 +533,44 @@ class Date
     else
       format('-%04d-%02d-%02d', -y, m, d)
     end
+  end
+
+  def strftime_fraction(width)
+    fraction = sec_frac
+    numerator = fraction.numerator
+    denominator = fraction.denominator
+    if denominator.bit_length > 63
+      return (fraction * (10**width)).floor.to_s.rjust(width, '0')
+    end
+
+    digits = +''
+    left = width
+    while left > 0 && numerator != 0
+      count = [left, 9].min
+      scale = 10**count
+      if numerator.bit_length + scale.bit_length <= 31
+        value, numerator = (numerator * scale).divmod(denominator)
+        digits << value.to_s.rjust(count, '0')
+        left -= count
+      else
+        # Multiply the remainder by ten modulo the denominator without overflow.
+        value = 0
+        remainder = 0
+        gap = denominator - numerator
+        10.times do
+          if remainder >= gap
+            remainder -= gap
+            value += 1
+          else
+            remainder += numerator
+          end
+        end
+        digits << value.to_s
+        numerator = remainder
+        left -= 1
+      end
+    end
+    digits << '0' * left
   end
 
   # Helpers for DateTime override

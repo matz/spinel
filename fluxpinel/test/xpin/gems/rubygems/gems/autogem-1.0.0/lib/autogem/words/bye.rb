@@ -1,3 +1,5 @@
 module Autogem
-  BYE = "bye"
+  module Words
+    BYE = "bye"
+  end
 end

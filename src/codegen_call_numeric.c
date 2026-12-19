@@ -532,6 +532,21 @@ int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* Only the fixed Integer and Rational answers are emitted directly.
+   A large denominator or a dynamic base goes through the boxed power. */
+int emit_negative_int_power(Compiler *c, int id, int recv, int exp, const char *r, Buf *b) {
+  long long e, base;
+  if (repr_of(c, id).kind == RK_BOXED || !an_pow_literal(c->nt, exp, &e) || e >= 0 ||
+      !an_pow_literal(c->nt, recv, &base)) return 0;
+  if (base == 1 || base == -1) buf_printf(b, "(sp_int)%d", base < 0 && (e & 1) ? -1 : 1);
+  else {
+    buf_puts(b, "sp_rational_pow(sp_rational_new((sp_int)(");
+    if (r) buf_puts(b, r); else emit_expr(c, recv, b);
+    buf_printf(b, "), 1), %lldLL)", e);
+  }
+  return 1;
+}
+
 int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->rtext) return 0;
   const NodeTable *nt = c->nt;
@@ -565,13 +580,8 @@ int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (argc == 1) {
-    if (nt_kind(nt, argv[0]) == NK_IntegerNode &&
-        !nt_str(nt, argv[0], "bigval") && nt_int(nt, argv[0], "value", 0) < 0) {
-      long long ex = (long long)nt_int(nt, argv[0], "value", 0);
-      int ub = an_unit_int_literal(nt, x->recv);
-      if (ub) buf_printf(b, "(sp_int)%d", ub < 0 && (ex & 1) ? -1 : 1);
-      else buf_printf(b, "sp_rational_pow(sp_rational_new((sp_int)(%s), 1), %lldLL)", r, ex);
-    } else if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
+    if (emit_negative_int_power(c, id, x->recv, argv[0], r, b)) return 1;
+    if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
       /* (CRuby's fix_pow: a zero base raised to NaN is 0.0, sp_int_pow_float) */
       buf_printf(b, "sp_int_pow_float((sp_int)(%s), ", r); emit_float_expr(c, argv[0], b); buf_puts(b, ")");
     } else if (repr_as_ty(c, id) == TY_BIGINT) {
@@ -1134,6 +1144,13 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       break;
     }
     case BG_INTOP:
+      if (is_pow_name(name) && repr_of(c, id).kind == RK_BOXED) {
+        int tr = ++g_tmp;
+        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_poly_int_pow(sp_box_bigint(_t%d), ", tr, r, tr, tr);
+        emit_boxed(c, argv[0], b);
+        buf_puts(b, "); })");
+        break;
+      }
       emit_bigint_intop_call(c, b, r, arm->a, argv[0]);
       break;
     case BG_FDIV: {
@@ -1561,13 +1578,11 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   int arg = argv[0];
-  /* the receiver as a float: a Float, or a Rational's value (the Rational
-     row of the same name ends here too) */
+  /* the receiver: a Float, or a Rational (the Rational row of the same name
+     ends here too, and answers through sp_rational_rationalize) */
   Buf rf; memset(&rf, 0, sizeof rf);
-  if (x->rt == TY_RATIONAL) buf_puts(&rf, "sp_rational_to_f(");
   if (x->rtext) buf_puts(&rf, x->rtext);
   else emit_expr(c, x->recv, &rf);
-  if (x->rt == TY_RATIONAL) buf_puts(&rf, ")");
   const char *r = rf.p ? rf.p : "";
   TyKind et = repr_as_ty(c, arg);
   if (!rationalize_eps_is_number(et)) {
@@ -1575,10 +1590,20 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
     emit_rationalize_eps_raise(c, arg, b);
     buf_puts(b, " sp_float_rationalize0(SP_FLT(0.0)); })");
   }
-  else {
+  else if (x->rt != TY_RATIONAL) {
     buf_printf(b, "sp_float_rationalize(%s, ", r);
     emit_rationalize_eps_float(c, arg, et, b);
     buf_puts(b, ")");
+  }
+  else if (ty_is_untyped(et)) {
+    buf_printf(b, "sp_rational_rationalize_v(%s, ", r);
+    emit_boxed(c, arg, b);
+    buf_puts(b, ")");
+  }
+  else {
+    buf_printf(b, "sp_rational_rationalize(%s, ", r);
+    emit_rationalize_eps_float(c, arg, et, b);
+    buf_printf(b, ", %d)", et != TY_FLOAT && et != TY_COMPLEX);
   }
   free(rf.p);
   return 1;

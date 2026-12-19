@@ -3,6 +3,7 @@
 # do_finish, and the private conn_address redefined to answer an address of
 # its own while `address` stays the name for Host. The connection goes where
 # conn_address says, and Timeout comes with net/http, as it does in CRuby.
+# The proxy argument is nil, a direct connection whatever http_proxy says.
 require "net/http"
 
 module Net
@@ -50,12 +51,12 @@ t = Thread.new do
 end
 
 def run(port)
-  http = Net::HTTP.new("pinned.example", port)
+  http = Net::HTTP.new("pinned.example", port, nil)
   http.custom_conn_address = "127.0.0.1"
   p http.get("/").body
   p http.started?
 
-  http = Net::HTTP.new("127.0.0.1", port)
+  http = Net::HTTP.new("127.0.0.1", port, nil)
   http.address = "renamed.example"
   http.custom_conn_address = "127.0.0.1"
   res = Timeout.timeout(5) { http.request(Net::HTTP::Get.new("/")) }

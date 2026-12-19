@@ -1,0 +1,12 @@
+:kc
+1
+[1, 2, 3]
+[:ka, false]
+[:kb, false]
+NoMethodError
+NoMethodError
+true
+:private
+:private
+6
+[4, 5, 6]

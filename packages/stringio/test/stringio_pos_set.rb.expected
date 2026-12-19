@@ -11,3 +11,11 @@ true
 Errno::EINVAL
 "Invalid argument"
 10
+0
+"ca"
+"ca"
+4
+1
+"ca\u0000\u0000d"
+0
+0

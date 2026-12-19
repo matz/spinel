@@ -8216,7 +8216,10 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    block's tail an inlined yield reads (emit_block_invoke). */
 /* Does call id hand a callable it forwards to the driver from a typed
    Array, one the forward desugar did not reach because its slot was typed
-   after that pass (`@items = other.items` elsewhere)? Only where the
+   after that pass (`@items = other.items` elsewhere, or an empty `[]` no
+   element types, read as an Array only after it: `xs = []; xs.each(&pr)`)?
+   The callable is the method's block parameter or a Proc, Method or Curry
+   value (`&->(x) { }`, `&method(:puts)`). Only where the
    callable is never nil (an_fwd_block_never_nil, a guard such as `return
    to_enum unless block` included): with none the call answers as written
    blockless (an Enumerator, a count, a sum), which the driver does not
@@ -8224,7 +8227,8 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
 int fwd_typed_ary_to_driver(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
-  if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 || !an_fwd_block_is_named_param(c, id) || !ty_is_array(repr_as_ty(c, recv)) ||
+  if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 ||
+      !(an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) || !ty_is_array(repr_as_ty(c, recv)) ||
       !an_fwd_block_never_nil(c, id))
     return 0;
   return repr_of(c, recv).kind != RK_BOXED;

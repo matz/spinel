@@ -11078,10 +11078,16 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
      `a.reverse_each(&b)` returned a zero). Keep this structural rule here:
      builtin rows cannot distinguish a block argument from a literal block. */
   /* A typed Array's each the forward desugar did not reach (its slot typed
-     after that pass) also goes to the driver, where the callable is never
-     nil (fwd_typed_ary_to_driver), and answers its receiver: the type the
-     desugared call takes, so a call the desugar does reach later keeps it */
-  if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_name(name) && an_fwd_block_is_named_param(c, id) &&
+     after that pass, or an empty `[]` with no element typed only after it)
+     also goes to the driver, where the callable is never nil
+     (fwd_typed_ary_to_driver), and answers its receiver: the type the
+     desugared call takes, so a call the desugar does reach later keeps it.
+     So do the other walks that answer the Array they walk (`reverse_each`,
+     `each_entry`, `each_with_index`): typed as no answer, the value read
+     nil. Not every row that answers its receiver: `select!` and `reject!`
+     answer nil where they remove nothing */
+  if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_walk_or_with_index(name) &&
+      (an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) &&
       an_fwd_block_never_nil(c, id))
     { *out = rt; return 1; }
   /* (each kept with its splat, `s.length > 0 ? r.each(*s, &b) : r.each(&b)`

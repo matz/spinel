@@ -204,7 +204,7 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   else if (t == TY_STR_RANGE) {
     int tv = ++g_tmp;
     buf_printf(b, "{ sp_StrRange _t%d = ", tv); emit_expr(c, arg, b);
-    buf_printf(b, "; sp_puts_line(sp_srange_inspect(_t%d)); }\n", tv);
+    buf_printf(b, "; sp_puts_line(sp_srange_to_s(_t%d)); }\n", tv);
   }
   else if (t == TY_CLASS) {
     int _tc = ++g_tmp;

@@ -5341,6 +5341,7 @@ static void iter_norm_make(Compiler *c, void *ud, const char *fname, Buf *proto,
                   "  if (_t0.tag == SP_TAG_OBJ && _t0.cls_id >= 0) switch (_t0.cls_id) {%s }\n  return _t0;\n}\n",
              fname, (const char *)ud);
 }
+static int g_iter_norm_args;   /* (iter_norm_arms laid out a to_a's parameters, whose defaults run in the caller) */
 static void iter_norm_arms(Compiler *c, int site, int tv, Buf *arms);
 static int iter_norm_ident_at(const char *s, const char *p, size_t n) {
   int lead = p == s || !(isalnum((unsigned char)p[-1]) || p[-1] == '_');
@@ -5348,7 +5349,7 @@ static int iter_norm_ident_at(const char *s, const char *p, size_t n) {
 }
 /* Does arms text name the caller's own: self, a local, its GC frame or a block's captures? */
 static int iter_norm_reads_caller(const char *s) {
-  static const char *const own[] = { "self", "_gcf", "_cap", NULL };
+  static const char *const own[] = { "self", "_gcf", "_cap", "_sp_cls", "_sp_rself", NULL };
   for (int k = 0; own[k]; k++)
     for (const char *p = strstr(s, own[k]); p; p = strstr(p + 1, own[k]))
       if (iter_norm_ident_at(s, p, strlen(own[k]))) return 1;
@@ -5360,9 +5361,10 @@ static int iter_norm_reads_caller(const char *s) {
 }
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
   Buf arms; memset(&arms, 0, sizeof arms);
+  g_iter_norm_args = 0;
   iter_norm_arms(c, site, 0, &arms);
-  /* Not one function per program: a to_a whose defaulted parameters read the caller's self or locals keeps its arms inline */
-  if (arms.p && arms.p[0] && !iter_norm_reads_caller(arms.p)) {
+  /* Not one function per program: a to_a with parameters fills their defaults in the caller (its receiver's temp, an ivar), so its arms stay inline */
+  if (arms.p && arms.p[0] && !g_iter_norm_args && !iter_norm_reads_caller(arms.p)) {
     const char *fn = pd_helper(c, arms.p, iter_norm_make, arms.p);
     buf_printf(b, "_t%d = sp_pd_%s(_t%d);\n", tv, fn, tv);
     free(arms.p);
@@ -5387,7 +5389,7 @@ static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
     if (mi >= 0 && !scope_written(c, &c->scopes[mi])) mi = -1;   /* a #to_a nothing reaches is not called */
     Buf tail = {0}, tpre = {0};
     int ok = mi >= 0 && cplan_conv_zero_enters(c, mi);
-    if (ok) obj_to_a_call_args(c, mi, &tpre, &tail);
+    if (ok) { obj_to_a_call_args(c, mi, &tpre, &tail); if (c->scopes[mi].nparams > 0 || (tpre.p && tpre.p[0])) g_iter_norm_args = 1; }
     if (!ok) {
       /* No #to_a, but the class defines #each -- the ordinary way to write an
          enumerable, forwarding the block on. Drive it with a collector and walk

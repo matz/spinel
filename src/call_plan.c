@@ -14455,6 +14455,94 @@ int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
   if (framed) elab_plan_leave(c);
   return live;
 }
+/* `private :m` and its kin on class k: the visibility bit it gives m, or 0 */
+int refl_explicit_vis(const ClassInfo *k, const char *m) {
+  for (int i = 0; i < k->nvis; i++)
+    if (sp_streq(k->vis_names[i], m)) {
+      int bit = core_bit_of_vis(k->vis_kinds[i]);
+      return bit < 0 ? core_bit_of_vis(SP_VIS_PUBLIC) : bit;
+    }
+  return 0;
+}
+
+/* m's visibility from the builtin modules class or module k is or includes,
+   as core_method_vis answers. For what k's own super reaches (`above`), past
+   k's own builtin method, and with no visibility the program gives its own
+   methods, which emit_super's lookup answers for. */
+static int refl_builtin_vis_in(Compiler *c, int k, const char *m, int above, int own, const char **owner, unsigned char *seen) {
+  if (k < 0 || k >= c->nclasses || (seen && seen[k])) return 0;
+  if (seen && !above) seen[k] = 1;
+  const ClassInfo *ki = &c->classes[k];
+  int v = own ? refl_explicit_vis(ki, m) : 0;
+  if (v) return v;
+  if (ki->is_builtin_const && ki->enclosing_class < 0 && (v = core_method_vis(ki->name, m, above ? 2 : 1, owner)) != 0)
+    return v;
+  for (int j = 0; j < ki->nincluded_mods; j++)
+    if ((v = refl_builtin_vis_in(c, ki->included_mods[j], m, 0, own, owner, seen)) != 0) return v;
+  for (int j = 0; j < ki->nincluded_mod_names; j++)
+    if ((v = core_method_vis(ki->included_mod_names[j], m, 1, owner)) != 0) return v;
+  return 0;
+}
+
+/* refl_builtin_vis's walk of ci's chain, with the visibilities the program
+   gives its classes' methods (own) or without */
+static int refl_builtin_vis_walk(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner) {
+  int has_mods = 0;
+  for (int k = ci; k >= 0; k = c->classes[k].parent)
+    if (c->classes[k].nincluded_mods > 0) { has_mods = 1; break; }
+  unsigned char sbuf[256];
+  unsigned char *seen = !has_mods ? NULL :
+    c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
+  int v = 0;
+  for (int k = ci; k >= 0; k = c->classes[k].parent) {
+    v = refl_builtin_vis_in(c, k, m, inherit == 2 && k == ci, own, owner, seen);
+    if (v) break;
+  }
+  if (seen && seen != sbuf) free(seen);
+  if (v) return v;
+  const char *sup = refl_builtin_root(c, ci);
+  return !sup ? 0 : !*sup ? -1 : core_method_vis(sup, m, 1, owner);
+}
+
+/* See call_plan.h. */
+const char *refl_builtin_root(Compiler *c, int ci) {
+  int root = ci;
+  for (int k = ci; k >= 0; k = c->classes[k].parent) root = k;
+  const ClassInfo *ri = &c->classes[root];
+  if ((ri->is_builtin_const && ri->enclosing_class < 0) || comp_class_is_module(c, (ClassInfo *)ri)) return NULL;
+  if (ri->is_struct) return ri->is_data ? "Data" : "Struct";
+  int sc = class_def_super(c->nt, ri->def_node);
+  const char *exc = sc >= 0 ? superclass_builtin_exc_name(c, c->nt, sc) : NULL;
+  NodeKind sk = sc >= 0 ? nt_kind(c->nt, sc) : NK_NilNode;
+  if (exc) return exc;
+  if (nt_is_const_ref_kind(sk)) return nt_str(c->nt, sc, "name");
+  return sc >= 0 ? "" : "Object";
+}
+
+/* The visibility CRuby gives instance method m of class ci where the
+   program defines none: from a builtin class it reopens, the builtin modules
+   its chain includes, and the builtin class at the root of the chain (Object
+   unless it names another). With `inherit` 2, what a super in ci's own m
+   reaches there, past a reopened builtin's own method. 0 for none; -1 where
+   one of those is not in core_class_methods.inc. `owner`, when given, is
+   set to the builtin class or module that defines the method. `own` 0 asks
+   CRuby's rows alone: the visibilities the program's defs and words gave its
+   classes do not count. */
+int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner) {
+  const ClassInfo *ki = &c->classes[ci];
+  if (!inherit) {
+    int v = own ? refl_explicit_vis(ki, m) : 0;
+    return v ? v : ki->is_builtin_const && ki->enclosing_class < 0 ? core_method_vis(ki->name, m, 0, owner) : 0;
+  }
+  if (owner) *owner = NULL;
+  int v = refl_builtin_vis_walk(c, ci, m, inherit, own && inherit != 2, owner);
+  /* a visibility the program gives a builtin method it inherits (`public
+     :global_variables`) leaves the method the builtin's: its owner is the
+     one the walk past the program's visibilities finds */
+  if (v > 0 && owner && !*owner && inherit != 2) refl_builtin_vis_walk(c, ci, m, inherit, 0, owner);
+  return v;
+}
+
 /* The visibility (SP_VIS_*) of program method m of Object's reopening ci
    where reflection call node runs, when main's history of m and Object's
    are one entry (elab_main_object_one_entry): the later version of either

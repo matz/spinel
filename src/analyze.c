@@ -8891,8 +8891,6 @@ static int bsm_poly_recv(Compiler *c, int id, int x) {
     int mk = call_target(c, -1, k, sym, 0, NULL);
     const char *bo = mk >= 0 && c->scopes[mk].class_id >= 0 ? bsm_builtin_parent(c, id, mk) : NULL;
     if (!bo) continue;
-    /* (an Object, Kernel or BasicObject method's bind to a boxed receiver calls the program's own again) */
-    if (bsm_root_name(bo)) return 0;
     if (n == BSP_CAP) return 0;
     ks[n] = k; bos[n] = bo; n++;
   }
@@ -8908,8 +8906,39 @@ static int bsm_poly_recv(Compiler *c, int id, int x) {
   for (int i = n - 1; i >= 0; i--) {
     int s = ast_sym(nt, sym);
     nt_node_set_str(nt, s, "unescaped", sym);
-    int um = te_call(nt, te_const(nt, bos[i]), "instance_method", te_args1(nt, s), -1);
-    int bm = te_call(nt, um, "bind", te_args1(nt, ast_lvar_read(nt, rn)), -1);
+    int bm;
+    if (bsm_root_name(bos[i])) {
+      /* (Object's, Kernel's or BasicObject's: the capture desugar_builtin_method_obj makes the builtin's wrapper of,
+         whose call is the builtin's own whatever the receiver's class defines. Its receiver is the local narrowed
+         to K by an is_a? around it, as a split's arm is: a wrapper of a boxed receiver dispatches its call on the
+         receiver's class, the program's method again) */
+      int sub = 0;
+      for (int d = 0; d < c->nclasses && !sub; d++)
+        sub = d != ks[i] && !comp_class_is_module(c, &c->classes[d]) && is_descendant(c, d, ks[i]);
+      if (sub) {
+        /* (a class below K, which the is_a? leaves in: no one class to narrow to) */
+        int ra[2] = { te_const(nt, "NotImplementedError"),
+                      nt_new_str_like(nt, -1, "spinel: Method#super_method of a value whose class is known only at run "
+                                              "time, over an Object or Kernel method, of a class that has a subclass, is "
+                                              "not supported") };
+        int rargs = nt_new_node(nt, "ArgumentsNode");
+        nt_node_set_arr(nt, rargs, "arguments", ra, 2);
+        bm = te_call(nt, -1, "raise", rargs, -1);
+      }
+      else {
+        int cap = te_call(nt, ast_lvar_read(nt, rn), "method", te_args1(nt, s), -1);
+        nt_node_set_str(nt, cap, "bsm_owner", bos[i]);
+        nt_node_set_int(nt, cap, "bsm_cls", ks[i] + 1);
+        bm = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, bm, "predicate",
+                        te_call(nt, ast_lvar_read(nt, rn), "is_a?", te_args1(nt, te_const(nt, c->classes[ks[i]].name)), -1));
+        nt_node_set_ref(nt, bm, "statements", te_stmts1(nt, cap));
+      }
+    }
+    else {
+      int um = te_call(nt, te_const(nt, bos[i]), "instance_method", te_args1(nt, s), -1);
+      bm = te_call(nt, um, "bind", te_args1(nt, ast_lvar_read(nt, rn)), -1);
+    }
     int test = te_call(nt, ast_lvar_read(nt, rn), "instance_of?", te_args1(nt, te_const(nt, c->classes[ks[i]].name)), -1);
     int ifn = nt_new_node(nt, "IfNode");
     nt_node_set_ref(nt, ifn, "predicate", test);
@@ -9903,6 +9932,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
       sub_bcls = c->classes[k].name;
     }
     else rt = rt_of[q];
+    /* (bsm_poly_recv's capture of an Object, Kernel or BasicObject method on a receiver an is_a? around it
+       narrows to its class: that class's, as a typed receiver's capture) */
+    if (bsm && rt == TY_POLY && nt_int(nt, id, "bsm_cls", 0) > 0) rt = ty_object((int)nt_int(nt, id, "bsm_cls", 0) - 1);
     /* A capture of the name in the body of the name's own wrapper, of a
        receiver of its kind (a `method` wrapper's body asks for a name only the
        run time knows, and the capture arms that makes for each name include

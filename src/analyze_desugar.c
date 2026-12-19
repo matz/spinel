@@ -31961,6 +31961,8 @@ static int enum_is_a_named(Compiler *c, const char *rn, const char *cls) {
   nt_node_set_str(nt, cr, "name", cls);
   nt_node_set_arr(nt, iaa, "arguments", &cr, 1);
   nt_node_set_str(nt, ia, "name", "is_a?");
+  /* (the compiler's class test, as enum_is_a_chain's) */
+  nt_mark_builtin_call(nt, ia);
   nt_node_set_ref(nt, ia, "receiver", pr);
   nt_node_set_ref(nt, ia, "arguments", iaa);
   return ia;
@@ -32059,8 +32061,9 @@ static int enum_is_a_chain(Compiler *c, const char *rn, const int *defcls, const
     nt_node_set_int(nt, cr, "class_test", 1);
     nt_node_set_arr(nt, iaa, "arguments", &cr, 1);
     nt_node_set_str(nt, ia, "name", exact[k] ? "instance_of?" : "is_a?");
-    /* the class test itself, never a program's instance_of? of the name */
-    if (exact[k]) nt_mark_builtin_call(nt, ia);
+    /* the class test itself, never a program's instance_of? or is_a? of the name (nor a
+       BasicObject's NoMethodError for it: the test is the compiler's) */
+    nt_mark_builtin_call(nt, ia);
     nt_node_set_ref(nt, ia, "receiver", pr);
     nt_node_set_ref(nt, ia, "arguments", iaa);
     if (pred < 0) pred = ia;

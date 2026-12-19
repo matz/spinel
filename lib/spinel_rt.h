@@ -5549,9 +5549,10 @@ static sp_RbVal sp_poly_abs(sp_RbVal v) { if (v.tag == SP_TAG_INT) { if (v.v.i >
 /* Rational#rationalize(eps) with a boxed eps: exact unless a Float or a
    Complex (whose abs is a Float), as sp_rational_rationalize tells apart. */
 static inline sp_Rational sp_rational_rationalize_v(sp_Rational r, sp_RbVal eps) {
-  int cplx = eps.tag == SP_TAG_OBJ && eps.cls_id == SP_BUILTIN_COMPLEX;
-  sp_RbVal e = sp_poly_abs(eps);
-  return sp_rational_rationalize(r, sp_poly_to_f_with_rational(e), !cplx && e.tag != SP_TAG_FLT);
+  if (!sp_poly_tower_p(eps)) sp_raise_poly_nomethod0("abs", eps);
+  if (eps.tag == SP_TAG_OBJ && eps.cls_id == SP_BUILTIN_COMPLEX && eps.v.p)
+    return sp_rational_rationalize(r, sp_complex_abs(*(sp_Complex *)eps.v.p), 0);
+  return sp_rational_rationalize(r, sp_poly_to_f_with_rational(eps), eps.tag != SP_TAG_FLT);
 }
 /* Numeric#polar on a poly value: [abs, arg], as the typed arms answer it. */
 static sp_PolyArray *sp_poly_polar(sp_RbVal v) {

@@ -1003,6 +1003,8 @@ sp_Rational sp_float_to_rational(sp_float f) {
   /* (CRuby names the sign: -Infinity; Float#rationalize does not) */
   if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f < 0 ? "-Infinity" : "Infinity");
   if (f == 0.0) { sp_Rational z; z.num = 0; z.den = 1; return z; }
+  /* the one magnitude past sp_int whose negative fits */
+  if (f == (sp_float)INTPTR_MIN) { sp_Rational z; z.num = INTPTR_MIN; z.den = 1; return z; }
   int e;
   double m = frexp((double)f, &e);          /* f = m * 2^e, 0.5 <= |m| < 1 */
   for (int i = 0; i < 53 && m != floor(m); i++) { m *= 2.0; e--; }
@@ -1064,6 +1066,7 @@ sp_Rational sp_float_rationalize(sp_float f, sp_float eps) {
     if (a > (double)INTPTR_MAX) sp_raise_cls("RangeError", "Rational out of sp_int range");
     sp_simplest_pos(a, b, &n, &d);
   }
+  if (neg && n == (sp_rat_wide)INTPTR_MIN) sp_raise_cls("RangeError", "Rational out of sp_int range");
   return sp_rational_new_wide(neg ? -n : n, d);
 }
 /* Rational#rationalize(eps) on the Float path: CRuby answers self when the
@@ -1099,7 +1102,7 @@ sp_Rational sp_float_rationalize0(sp_float f) {
   for (int i = 0; i < 64 && !found; i++) {
     /* floor(v) out of sp_rat_wide range would make the cast below UB; any such
        convergent exceeds INTPTR_MAX anyway, so bail to the exact-ratio fallback. */
-    if (v > (double)INTPTR_MAX) break;
+    if (v >= -(double)INTPTR_MIN) break;
     sp_rat_wide a = (sp_rat_wide)floor(v);
     /* guard the convergent against sp_int overflow before forming it (all in
        integer arithmetic: a*h0 + h1 <= INTPTR_MAX). */

@@ -1,0 +1,6 @@
+[:title, :title]
+[ArgumentError, "wrong number of arguments (given 0, expected 2)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 2)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 2)"]
+"item"
+[:string, :boolean, "todo"]

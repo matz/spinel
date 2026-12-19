@@ -21673,6 +21673,7 @@ int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
     int k = di < 0 ? s->class_id : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
     int site_im = cplan_hook_target(c, id, k, "initialize", NULL);
+    if (reach && site_im >= 0) c->scopes[site_im].reach_called = 1;
     if (reach && site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; changed = 1; }
     /* (each initialize a construction of k may run takes them: the
        super's block and arguments reach whichever it binds) */
@@ -32666,10 +32667,24 @@ static int cr_call_argc(const NodeTable *nt, int id) {
   return an;
 }
 
+/* Does a call of argc positional arguments (-1: not known) raise ArgumentError
+   before the body of mi runs? Not said of a method with an anonymous `*`,
+   `**` or `...` (a parameter of no name, or a generated `__` one): a direct
+   call of it is not judged (rest_shortfall_required) and runs the body. */
+static int cr_miscalls(Compiler *c, int mi, int argc) {
+  const Scope *m = &c->scopes[mi];
+  if (argc < 0 || cplan_def_takes_argc(c, mi, argc)) return 0;
+  for (int i = 0; i < m->nparams; i++)
+    if (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_')) return 0;
+  return 1;
+}
+
 /* Reach, for the call `id`, each method the call plan lists as its target
    (cplan_emitted_targets), whatever its arity: its code is what the call
    runs, or what its dispatch arms name, and a call that passes the wrong
-   count raises ArgumentError there at run time. A replaced version or an
+   count raises ArgumentError there at run time. A target that cannot take
+   the count the call shows is marked "\x09<scope>": the call names it but
+   never runs its body (comp_scope_only_miscalled). A replaced version or an
    entry is reached by the calls bound to it (cr_collect_versions), but a
    super's entry (sup) by the super: the entry over a layer of versions the
    call plan binds it to (super_layer_entry). A named entry (ENTRY_NAMED:
@@ -32680,12 +32695,13 @@ static int cr_call_argc(const NodeTable *nt, int id) {
    list them. */
 static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int *cap) {
   int tg[CPT_MAX], ntg = cplan_emitted_targets(c, id, tg, CPT_MAX);
+  int argc = sup || ntg <= 0 ? -1 : cr_call_argc(c->nt, id);
   for (int i = 0; i < ntg; i++) {
     char m[24];
     int en = c->scopes[tg[i]].entry;
     if (c->scopes[tg[i]].replaced ||
         (en != ENTRY_NONE && en != ENTRY_NAMED && !(sup && en == ENTRY_DISPATCH))) continue;
-    snprintf(m, sizeof m, "\x01%d", tg[i]);
+    snprintf(m, sizeof m, "%c%d", cr_miscalls(c, tg[i], argc) ? '\x09' : '\x01', tg[i]);
     cr_add_name(out, n, cap, m);
   }
   return ntg;

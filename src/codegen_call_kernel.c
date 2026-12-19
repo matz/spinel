@@ -1677,6 +1677,10 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_proc_home *_cph%d = sp_proc_ret_head;\n", t);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "if (setjmp(sp_catch_stack[sp_catch_top-1]) == 0) {\n");
+    /* the entry is dropped on any way out of the block but the throw's
+       longjmp (sp_catch_scope_end): a `return` there leaves past the pop */
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "int SP_CLEANUP(sp_catch_scope_end) _ccg%d = sp_catch_top - 1; (void)_ccg%d;\n", t, t);
     /* a bare break in a catch body keeps today's C-break behavior */
     const char *sv_cser = g_cg.loop.brk_ser_var; g_cg.loop.brk_ser_var = NULL;
     int body = nt_ref(nt, blk, "body");

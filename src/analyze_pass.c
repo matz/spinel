@@ -24311,7 +24311,9 @@ static int runs_block_once_unlooped(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (sp_streq(nm, "catch")) return recv < 0 && !program_defines(c, "catch");
+  /* (Kernel#catch runs its block where the call stands, and a `break` there
+     leaves the catch with its value as it leaves the `then`: 2) */
+  if (sp_streq(nm, "catch")) return recv < 0 && !program_defines(c, "catch") ? 2 : 0;
   /* (on a class, an eval form's block that defines no method is spliced
      where the call stands, desugar_class_eval_value, and a `break` there
      leaves the `then` with its value as it leaves the call: 2. One that
@@ -24361,8 +24363,9 @@ static int once_new_call_like(NodeTable *nt, int like) {
    with a `break` or `redo` of its own stays as it is: either would bind to
    the `then`. So does every body of a program with a `then` of its own.
    Only where the call is on a class, whose block desugar_class_eval_value
-   splices in place of the call, is a `break` wrapped too (with or without
-   a `next`): it leaves the `then` with its value as it would leave the call.
+   splices in place of the call, or is Kernel#catch, whose block is emitted
+   where the call stands, is a `break` wrapped too (with or without a
+   `next`): it leaves the `then` with its value as it would leave the call.
 
    A Struct's to_h is unrolled into one store per member, the pair read off
    the block's last statement, so there the members go into a Hash first:

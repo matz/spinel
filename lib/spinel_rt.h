@@ -12493,6 +12493,14 @@ static inline void sp_catch_check_depth(void) {
   if (SP_UNLIKELY(sp_catch_top >= SP_CATCH_STACK_MAX)) sp_stack_too_deep();
   sp_catch_recur_mark[sp_catch_top] = sp_poly_recur_top;
 }
+/* A catch scope's guard (SP_CLEANUP), as sp_brk_scope_end is a break
+   scope's: a C `return` or a `goto` out of the block (a `return` in it,
+   through an ensure or an inline's exit) skips the arm's own pop, and the
+   entry left behind matched a later `throw`, which longjmped into the
+   finished frame. A throw or a raise trims the stack itself. */
+static inline void sp_catch_scope_end(int *entry) {
+  if (sp_catch_top > *entry) sp_catch_top = *entry;
+}
 /* shared counter (not SP_TLS) so `catch { |tag| }` autotags are globally
    unique; see sp_brk_seq for the same shape */
 static sp_int sp_catch_seq = 0;

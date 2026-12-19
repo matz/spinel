@@ -83,13 +83,31 @@ extern int sp_active_workers;        /* live worker count; sp_sched.c */
 #error "spinel: unsupported intptr_t width (need 32- or 64-bit)"
 #endif
 typedef intptr_t sp_int;
+/* What a Float is: double, as in CRuby, or with SP_USE_FLOAT32 float, as mruby's MRB_USE_FLOAT32
+   makes it, for a target whose FPU has single precision only. The runtime is written in sp_float,
+   and the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math
+   as below, so that this is the one place that decides. With double they are the literal itself
+   and the C constants of double, and the C is as it was. (The C constants are read where they are
+   used, after <float.h> and <math.h>.) */
+#if SP_USE_FLOAT32
+typedef float sp_float;
+#define SP_FLT(x) x##f
+#define SP_FLT_MAX FLT_MAX
+#define SP_FLT_MIN FLT_MIN
+#define SP_FLT_EPSILON FLT_EPSILON
+#define SP_FLT_INFINITY (1.0f/0.0f)
+#define SP_FLT_DIG FLT_DIG
+#define SP_FLT_MANT_DIG FLT_MANT_DIG
+#define SP_FLT_MAX_EXP FLT_MAX_EXP
+#define SP_FLT_MIN_EXP FLT_MIN_EXP
+#define SP_FLT_MAX_10_EXP FLT_MAX_10_EXP
+#define SP_FLT_MIN_10_EXP FLT_MIN_10_EXP
+#define SP_FLT_PI ((float)M_PI)
+#define SP_FLT_E ((float)M_E)
+/* a Float's bits in a uint64_t, for a hash: the float's 4 bytes, zero above them */
+#define SP_FLT_BITS(dst, f) do { (dst) = 0; memcpy(&(dst), &(f), sizeof(f)); } while (0)
+#else
 typedef double sp_float;
-/* How the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math,
-   so that the runtime, not the generated code, decides what a Float is. With sp_float as double
-   they are the literal itself and the C constants of double, and the C is as it was. A runtime
-   built with another sp_float defines them first. (The C constants are read where they are used,
-   after <float.h> and <math.h>.) */
-#ifndef SP_FLT
 #define SP_FLT(x) x
 #define SP_FLT_MAX DBL_MAX
 #define SP_FLT_MIN DBL_MIN
@@ -103,6 +121,7 @@ typedef double sp_float;
 #define SP_FLT_MIN_10_EXP DBL_MIN_10_EXP
 #define SP_FLT_PI M_PI
 #define SP_FLT_E M_E
+#define SP_FLT_BITS(dst, f) memcpy(&(dst), &(f), sizeof(dst))
 #endif
 typedef bool sp_bool;
 
@@ -444,10 +463,93 @@ typedef struct{sp_strelem*data;sp_int len;sp_int cap;int32_t frozen;int32_t head
    one is poly). A nil VALUE is a bit in `vnil`, one per slot (the
    open-addressing index), NULL until the first nil value is stored; the
    slot's vals word is 0 then (DESIGN.md D3b-ii). */
-typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;}sp_StrIntHash;
-typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;}sp_StrStrHash;
-typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;}sp_IntStrHash;
-typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;}sp_IntIntHash;
+/* A Hash's insertion order (`order`, `len` entries) keeps the place of an
+   entry a delete takes out as a tombstone, so the entries after it do not
+   move: the order runs over len + ndead places, odead has a bit up for each
+   tombstone (NULL while there is none), and ohead is the first live place.
+   opos is the place of each table slot's entry, for opos_cap slots; a delete
+   takes it only once it checks out (the place is live and holds the entry),
+   so a path that moves entries without telling opos costs a rebuild, never
+   a wrong answer. A walk over the order takes it without tombstones first
+   (SP_HDENSE, or SP_HLEN as the loop bound, which runs again after the body
+   when the body may delete); the head (first, shift) reads order[ohead]. */
+typedef struct{sp_int ndead;sp_int ohead;sp_int*opos;sp_int opos_cap;uint64_t*odead;}sp_HOrd;
+#ifdef SP_THREADS
+void sp_hord_shift_cursors(const void *owner, sp_int pos);
+/* Keep the order dense on deletion so concurrent readers never write to it. */
+#define SP_HDENSE(h) ((void)0)
+#define SP_HOLEN(h) ((h)->len)
+#define SP_HHEAD(h) ((sp_int)0)
+#define SP_HNEXT(h, i) (i)
+#define SP_HORD_APPEND(h, idx, ent) do { (h)->order[(h)->len] = (ent); (h)->len++; } while (0)
+#define SP_HORD_DROP(h, idx, ent, FIND) do { \
+    sp_int _op = 0; \
+    while (_op < (h)->len && (h)->order[_op] != (ent)) _op++; \
+    sp_hord_shift_cursors((h), _op); \
+    if ((h)->len - 1 - _op > 16) \
+      memmove((h)->order + _op, (h)->order + _op + 1, sizeof *(h)->order * (size_t)((h)->len - 1 - _op)); \
+    else for (; _op + 1 < (h)->len; _op++) (h)->order[_op] = (h)->order[_op + 1]; \
+  } while (0)
+#define SP_HORD_MOVED(h, i, j) ((void)0)
+#define SP_HORD_TRIM(h) ((void)0)
+#define sp_hord_free(owner, t, cap) ((void)0)
+#else
+void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap);
+void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap);
+void sp_hord_kill(void *owner, sp_HOrd *t, sp_int pos, sp_int olen, sp_int cap);
+sp_int sp_hord_next(const sp_HOrd *t, sp_int i, sp_int olen);
+void sp_hord_resize_opos(void *owner, sp_HOrd *t, sp_int cap);
+#define SP_HDENSE(h) ((void)(SP_UNLIKELY((h)->ho.ndead != 0) ? sp_hord_compact((h), (h)->order, sizeof *(h)->order, (h)->len, &(h)->ho, (h)->cap) : (void)0))
+#define SP_HOLEN(h) ((h)->len + (h)->ho.ndead)
+#define SP_HHEAD(h) ((h)->ho.ohead)
+#define SP_HNEXT(h, i) ((h)->ho.ndead ? sp_hord_next(&(h)->ho, (i), SP_HOLEN(h)) : (i))
+/* whether the slot's entry is at a live place p of the order, which holds
+   `ent` for it (the key, or the slot of a PolyPolyHash) */
+#define SP_HOPOS_OK(h, p, ent) ((p) >= 0 && (p) < SP_HOLEN(h) && \
+                                !((h)->ho.odead && sp_nilbit_get((h)->ho.odead, (p))) && (h)->order[p] == (ent))
+/* An entry of slot idx goes on at the end of h's order: `ent` is what the
+   order holds for it. An order out of places (its tombstones fill it) drops
+   them first. */
+#define SP_HORD_APPEND(h, idx, ent) do { \
+    sp_int _op = SP_HOLEN(h); \
+    if (SP_UNLIKELY(_op == (h)->cap)) { SP_HDENSE(h); _op = (h)->len; } \
+    (h)->order[_op] = (ent); \
+    if ((h)->ho.opos_cap == (h)->cap) (h)->ho.opos[idx] = _op; \
+    (h)->len++; \
+  } while (0)
+/* The entry of slot idx (`ent` in the order) leaves h's order: its place
+   becomes a tombstone, found through opos (built again, through FIND, when it
+   does not check out). The caller then takes len down. */
+#define SP_HORD_DROP(h, idx, ent, FIND) do { \
+    sp_int _op = (h)->ho.opos_cap == (h)->cap ? (h)->ho.opos[idx] : -1; \
+    if (!SP_HOPOS_OK(h, _op, ent)) { SP_HORD_BUILD(h, FIND); _op = (h)->ho.opos[idx]; } \
+    sp_hord_kill((h), &(h)->ho, _op, SP_HOLEN(h), (h)->cap); \
+  } while (0)
+/* opos built from the order: FIND(h, ent) is the slot of the entry the order
+   holds as ent (-1 for none). */
+#define SP_HORD_BUILD(h, FIND) do { \
+    if ((h)->ho.opos_cap != (h)->cap) sp_hord_resize_opos((h), &(h)->ho, (h)->cap); \
+    sp_int _ol = SP_HOLEN(h); \
+    for (sp_int _i = SP_HNEXT(h, 0); _i < _ol; _i = SP_HNEXT(h, _i + 1)) { \
+      sp_int _s = FIND(h, (h)->order[_i]); \
+      if (_s >= 0) (h)->ho.opos[_s] = _i; \
+    } \
+  } while (0)
+/* A backward shift moved slot j's entry to slot i. */
+#define SP_HORD_MOVED(h, i, j) do { if ((h)->ho.opos_cap == (h)->cap) (h)->ho.opos[i] = (h)->ho.opos[j]; } while (0)
+/* After a delete: the order drops its tombstones once they outnumber the
+   entries, so a walk or a dead key's memory waits on at most as many. */
+#define SP_HORD_TRIM(h) do { if (SP_UNLIKELY((h)->ho.ndead > (h)->len)) SP_HDENSE(h); } while (0)
+#endif
+#define SP_HLEN(h) (SP_HDENSE(h), (h)->len)
+/* The place of the i-th entry for a reader that takes the entries by their
+   index: the head for the first, else the order without tombstones. */
+#define SP_HPOS(h, i) ((i) == 0 ? SP_HHEAD(h) : (SP_HDENSE(h), (i)))
+
+typedef struct{const char**keys;sp_int*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_StrIntHash;
+typedef struct{const char**keys;sp_strelem*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_StrStrHash;
+typedef struct{sp_int*keys;sp_strelem*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_strelem default_v;sp_HOrd ho;}sp_IntStrHash;
+typedef struct{sp_int*keys;sp_int*vals;sp_int*order;sp_bool*used;sp_int len;sp_int cap;sp_int mask;sp_int default_v;sp_bool default_nil;uint64_t*vnil;sp_HOrd ho;}sp_IntIntHash;
 
 /* Signal table bound (0..64): shared by the trap state in the generated TU
    and the trap machinery in lib/sp_cold.c. */

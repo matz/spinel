@@ -7784,7 +7784,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
             emit_indent(b, body_indent);
             buf_printf(b, "{ sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);\n", hn, tr, hn, tr);
             emit_indent(b, body_indent + 1);
-            buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti2, ti2, arm_t, ti2);
+            buf_printf(b, "for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {\n", ti2, ti2, arm_t, ti2);
             emit_indent(b, body_indent + 2);
             emit_ctype(c, hkt, b);
             if (arm_pt == TY_POLY_POLY_HASH)
@@ -8391,6 +8391,17 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
           emit_bigint_rational_cmp_tail(pv, sref2, 1, "==", cr.may_nil, b);
         }
         buf_puts(b, " })");
+      }
+      /* a Rational against an Integer, a Float or a Rational (`case 1 when 0r`): == by value, through
+         the boxes (a C == between the struct and the number did not build) */
+      else if ((pt == TY_RATIONAL || ct == TY_RATIONAL) && cr.kind != RK_BOXED &&
+               (pt == TY_INT || pt == TY_FLOAT || pt == TY_RATIONAL) &&
+               (ct == TY_INT || ct == TY_FLOAT || ct == TY_RATIONAL)) {
+        buf_puts(b, "sp_poly_eq(");
+        emit_boxed(c, cond, b);
+        buf_puts(b, ", ");
+        emit_boxed_text(c, pt, sref2, b);
+        buf_puts(b, ")");
       }
       else if (ty_is_object(pt) || ty_is_object(ct)) {
         /* (a Range subclass instance covers, as a Range does) */
@@ -23468,7 +23479,8 @@ static int yield_block_value_void(Compiler *c) {
   int bb = nt_ref(c->nt, g_cg.yield.block_id, "body");
   int bn = 0; const int *bd = bb >= 0 ? nt_arr(c->nt, bb, "body", &bn) : NULL;
   return bn > 0 && nt_kind(c->nt, bd[bn - 1]) == NK_CallNode &&
-         (repr_of(c, bd[bn - 1]).as_ty == TY_VOID || repr_of(c, bd[bn - 1]).as_ty == TY_NIL) &&
+         /* (or a call no class answers, which raises before it hands one) */
+         ty_is_nil_void_or_unknown(repr_of(c, bd[bn - 1]).as_ty) &&
          block_next_value_ty(c, bb) == TY_UNKNOWN;
 }
 

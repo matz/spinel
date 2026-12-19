@@ -676,6 +676,12 @@ int ie_own_recv_block(Compiler *c, int call) {
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver"), blk = nt_ref(nt, call, "block");
   if (!nm || !is_instance_eval_family(nm) || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || blk < 0) return -1;
+  /* a receiver whose class writes its own instance_exec runs that method,
+     which yields as any method does: the block keeps its self */
+  if (an_user_defines_method(c, nm)) {
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt) && call_target(c, call, ty_object_class(rt), nm, 0, NULL) >= 0) return -1;
+  }
   if (nt_kind(nt, blk) != NK_BlockArgumentNode) return blk;
   int x = nt_ref(nt, blk, "expression");
   if (x < 0) return -1;
@@ -2787,7 +2793,9 @@ void build_ie_map(Compiler *c) {
         ie_rself_mark_literals(c);
       }
       if (cls == -1) continue;
-      if (ty_is_object(rt) && !is_instance_eval_family(nm)) {
+      /* (an instance_eval or instance_exec the receiver's class writes
+         itself is such a method too: its yield keeps the block's self) */
+      if (ty_is_object(rt) && (!is_instance_eval_family(nm) || call_target(c, id, cls, nm, 0, NULL) >= 0)) {
         /* not a direct instance_eval/exec: maybe a trampoline method on `cls`? */
         if (!comp_trampoline_kind(c, call_target(c, id, cls, nm, 0, NULL))) {
           cls = ie_fwd_resolve(c, id, ie_forward_target(c, id, cls, 0, nm, 0, &rb), blk, &rb, &cls_ie);

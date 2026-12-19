@@ -34,7 +34,7 @@ static const char *fx_kwarg_str(sp_RbVal kw, const char *key, sp_RbVal *v) {
 /* Each key of the keyword arguments is one of keys. */
 static int fx_kwargs_only(sp_RbVal kw, const char *const *keys) {
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kw);
-  for (sp_int i = 0; i < h->len; i++) {
+  for (sp_int i = 0; i < SP_HLEN(h); i++) {
     sp_RbVal k = h->keys[h->order[i]];
     int ok = 0;
     for (int j = 0; k.tag == SP_TAG_SYM && keys[j]; j++)

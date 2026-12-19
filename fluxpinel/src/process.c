@@ -1039,7 +1039,7 @@ static int fx_gc_start_opts(int argc, sp_RbVal *argv) {
   if (argc == 0) return 1;
   if (argc > 1 || !fx_is_hash(argv[0]) || argv[0].v.p != L.kwhash) return 0;
   sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[0]);
-  for (sp_int i = 0; i < kw->len; i++) {
+  for (sp_int i = 0; i < SP_HLEN(kw); i++) {
     sp_RbVal k = kw->keys[kw->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
     if (strcmp(kn, "full_mark") && strcmp(kn, "immediate_mark") && strcmp(kn, "immediate_sweep")) return 0;

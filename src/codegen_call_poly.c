@@ -306,10 +306,14 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         emit_expr(c, argv[0], b); buf_puts(b, ")");
         return 1;
       }
-      int tr = ++g_tmp;
+      /* (an Object.new has no inject: its NoMethodError comes before the
+         operator's TypeError) */
+      int tr = ++g_tmp, ta = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_inject_sym(_t%d, sp_poly_inject_op(", tr, tr);
-      emit_boxed(c, argv[0], b); buf_puts(b, ")); })");
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta);
+      emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_plain_obj_enum_chk(_t%d, \"%s\", 1, &_t%d);"
+                    " sp_poly_inject_sym(_t%d, sp_poly_inject_op(_t%d)); })", ta, tr, name, ta, tr, ta);
       return 1;
     }
   }
@@ -326,9 +330,16 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int tr = ++g_tmp, ti = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ti); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_inject_init_sym(_t%d, _t%d, ", ti, tr, ti);
-      if (repr_as_ty(c, argv[1]) == TY_SYMBOL) emit_expr(c, argv[1], b);
-      else { buf_puts(b, "sp_poly_inject_op("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ti);
+      if (repr_as_ty(c, argv[1]) == TY_SYMBOL) {
+        buf_printf(b, "sp_poly_inject_init_sym(_t%d, _t%d, ", tr, ti); emit_expr(c, argv[1], b);
+      } else {
+        /* (Object.new's NoMethodError before the operator's TypeError) */
+        int ta = ++g_tmp;
+        buf_printf(b, "sp_RbVal _t%d[2]; _t%d[0] = _t%d; _t%d[1] = ", ta, ta, ti, ta); emit_boxed(c, argv[1], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d[1]); sp_poly_plain_obj_enum_chk(_t%d, \"%s\", 2, _t%d);"
+                      " sp_poly_inject_init_sym(_t%d, _t%d, sp_poly_inject_op(_t%d[1])", ta, tr, name, ta, tr, ti, ta);
+      }
       buf_puts(b, "); })");
       return 1;
     }

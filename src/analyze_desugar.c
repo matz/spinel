@@ -46208,6 +46208,34 @@ static void mm_copy_facts(Compiler *c, int count) {
 }
 /* Does the split of call id decline it, leaving the call as written: an unbounded computed receiver, a call
    outside a statement, a held receiver outside a scope, or a missing class with no name? */
+/* Is call id in a block literal whose self is read at run time (ie_rself_literal marks its body)? A node an
+   earlier split made may be a parent past the map (pmax): the map is made again, as the climb below does */
+static int mm_in_rself_literal(const NodeTable *nt, int id, int **parentp, int *pmaxp) {
+  if (!*parentp || id >= *pmaxp) {
+    free(*parentp);
+    *parentp = an_parent_map(nt);
+    if (!*parentp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    *pmaxp = nt->count;
+  }
+  for (int d = (*parentp)[id], n = 0; d >= 0 && n < 100000; n++) {
+    if (d >= *pmaxp) {
+      free(*parentp);
+      *parentp = an_parent_map(nt);
+      if (!*parentp) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      *pmaxp = nt->count;
+      d = (*parentp)[id];
+      continue;
+    }
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_BlockNode || k == NK_LambdaNode) {
+      int body = nt_ref(nt, d, "body");
+      return body >= 0 && nt_int(nt, body, "ie_rself_lit", 0);
+    }
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+    d = (*parentp)[d];
+  }
+  return 0;
+}
 static int mm_split_declines(Compiler *c, int id, int r, int blk, int reread, int str_arm, int guard,
                              int typed_builtin, int top_only_nil,
                              const int *parent, const int *miss, int nmiss) {
@@ -47248,6 +47276,21 @@ int desugar_missing_method_calls(Compiler *c) {
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = k;
         }
+        /* (in a literal whose self is the one its runner binds at run time, ie_rself_literal, self may be an
+           instance of any class an instance_eval runs it on, not only the class it is written in: each built class
+           whose method_missing answers nm takes its arm -- with the written class's alone, a DSL proxy's hook was
+           never reached and the call raised NoMethodError on the proxy) */
+        if (mm_in_rself_literal(nt, id, &parent, &pmax))
+          for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
+            if (comp_class_is_module(c, &c->classes[k]) || !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
+            int dup = 0;
+            for (int i = 0; i < nmiss && !dup; i++) dup = miss[i] == k;
+            if (dup || mm_user_cached(c, id, k, mm_cls_cache) < 0) continue;
+            if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
+            if (nmiss >= 16) { nmiss = -1; break; }
+            miss[nmiss++] = k;
+            others = 1;
+          }
       }
     }
     else {

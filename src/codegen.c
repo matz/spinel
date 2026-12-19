@@ -16246,8 +16246,8 @@ static void emit_obj_to_json_root_call(Compiler *c, int root, Buf *b) {
 }
 /* The State the hook passes: a JSON::State made at the first call in the
    walk w and kept in the walk (sp_json_walk_state, packages/json/sp_json.c,
-   which roots it), at the depth of the value, max_nesting 0 and allow_nan
-   true in a JSON.dump walk, as json's dump options set them. */
+   which roots it), at the depth of the value, max_nesting the dump's limit (0 for none)
+   and allow_nan true in a JSON.dump walk, as json's dump options set them. */
 static void emit_obj_to_json_state(Compiler *c, Buf *b) {
   int sc = obj_to_json_state_cls(c);
   if (sc < 0) return;
@@ -16255,7 +16255,7 @@ static void emit_obj_to_json_state(Compiler *c, Buf *b) {
   int im = cplan_hook_target(c, -1, sc, "initialize", NULL);
   LocalVar *lv = scope_local(&c->scopes[im], c->scopes[im].pnames[0]);
   buf_puts(b, "extern void *sp_json_walk_state(void *);\nextern void sp_json_walk_keep(void *, void *);\n"
-              "extern int sp_json_walk_depth(void *);\nextern int sp_json_walk_dump(void *);\n");
+              "extern int sp_json_walk_depth(void *);\nextern int sp_json_walk_dump(void *);\nextern int sp_json_walk_limit(void *);\n");
   buf_printf(b, "SP_UNUSED static sp_%s *sp_json_hook_state(void *w) {\n", ci->c_name);
   buf_printf(b, "  sp_%s *st = (sp_%s *)sp_json_walk_state(w);\n", ci->c_name, ci->c_name);
   buf_puts(b, "  if (!st) {\n");
@@ -16267,7 +16267,7 @@ static void emit_obj_to_json_state(Compiler *c, Buf *b) {
   holder_ivar_named(c, sc, "@depth", IVS_INST | IVS_CLASS, &dh);
   TyKind mt = mh.r.as_ty, dt = dh.r.as_ty;
   if (mt == TY_INT || mt == TY_POLY)
-    buf_printf(b, "    if (sp_json_walk_dump(w)) st->iv_max_nesting = %s;\n", mt == TY_INT ? "0" : "sp_box_int(0)");
+    buf_printf(b, "    if (sp_json_walk_dump(w)) st->iv_max_nesting = %s;\n", mt == TY_INT ? "sp_json_walk_limit(w)" : "sp_box_int(sp_json_walk_limit(w))");
   /* (and allow_nan true, as json's dump options set it) */
   holder_ivar_named(c, sc, "@allow_nan", IVS_INST | IVS_CLASS, &ah);
   TyKind at = ah.r.as_ty;

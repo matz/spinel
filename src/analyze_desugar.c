@@ -46494,7 +46494,7 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
    (emit_object_call), as an object whose singleton class answers the name is no miss though instance_of?(K)
    holds for it */
 static void mm_iof_skip_mark(Compiler *c, NodeTable *nt, int q, int k, const int *sg, int n) {
-  char buf[16 * 12 + 1];
+  char buf[64 * 12 + 1];   /* (ansg holds up to 64: a rebound literal's split) */
   size_t len = 0;
   buf[0] = 0;
   for (int i = 0; i < n; i++)
@@ -47192,7 +47192,7 @@ int desugar_missing_method_calls(Compiler *c) {
     int vmiss[16], nvmiss = 0;
     /* (the singleton classes of an object the call may have whose own method answers the name: instance_of? holds
        for such an object too, and its test of a missing class leaves them out, iof_skip) */
-    int ansg[16], nansg = 0;
+    int ansg[64], nansg = 0;   /* (16 but for a rebound literal's split) */
     int vsite = vis_rt && r >= 0 && nt_kind(nt, r) != NK_SelfNode && !is_send_family(nm) && !dedit_call_vis_exempt(nt, id) &&
                 !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0);
     int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
@@ -47288,7 +47288,7 @@ int desugar_missing_method_calls(Compiler *c) {
           for (int k = 0; k < c->nclasses && !sg_full; k++) {
             if (c->classes[k].is_singleton_of) {
               if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
-                if (nansg >= 16) sg_full = 1;
+                if (nansg >= 64) sg_full = 1;
                 else ansg[nansg++] = k;
               }
               continue;

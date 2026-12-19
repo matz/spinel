@@ -977,10 +977,10 @@ class Date
   def <=>(other)
     case other
     when Date
-      d = @jd <=> other.jd
-      d != 0 ? d : day_fraction <=> other.day_fraction
+      utc_parts <=> other.__send__(:utc_parts)
     when Numeric
-      ajd <=> other
+      cmp = ajd <=> other
+      cmp <=> 0 unless cmp.nil?
     else
       nil
     end
@@ -990,11 +990,17 @@ class Date
   # and #=== are defined explicitly.
 
   def eql?(other)
-    other.is_a?(Date) && @jd == other.jd && day_fraction == other.day_fraction
+    other.is_a?(Date) && utc_parts == other.__send__(:utc_parts)
+  end
+
+  private def utc_parts
+    seconds = day_fraction * 86400
+    whole = seconds.floor
+    [@jd, whole, Rational(seconds - whole)]
   end
 
   def hash
-    [@jd, @start].hash
+    utc_parts.hash
   end
 
   # call-seq:

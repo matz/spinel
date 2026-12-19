@@ -23515,6 +23515,13 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     emit_stmt_inner(c, id, b, indent);
     return;
   }
+  /* a yield no block reaches raises LocalJumpError: no value either, and
+     its sentinel did not fit the slot of a rescue's value (`def m; yield;
+     rescue LocalJumpError; :lje; end`) */
+  if (k == NK_YieldNode && g_cg.yield.block_id < 0 && !g_cg.yield.proc_ref && !g_cg.fn.current_scope_is_lowered) {
+    emit_stmt_inner(c, id, b, indent);
+    return;
+  }
   /* A tail `case` whose every arm (and its else) DIVERGES has no value: the
      arms return or raise, and the case's own type is therefore unknown, which
      the value path widens to poly and then returns from a concretely typed

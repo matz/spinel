@@ -23461,6 +23461,9 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
     return seed;
   }
   if (sp_poly_no_enum(v)) sp_raise_nomethod(sp_nomethod_msg_args("sum", v, 1, &seed));
+  /* nor does a builtin with no #each (an Object, a Time): it answered the seed */
+  if (sp_poly_sizeless_builtin(v) && v.cls_id != SP_BUILTIN_DIR && v.cls_id != SP_BUILTIN_ARGF)
+    sp_raise_nomethod(sp_nomethod_msg_args("sum", v, 1, &seed));
   SP_GC_ROOT_RBVAL(v);
   SP_GC_ROOT_RBVAL(seed);
   sp_PolyArray *items = NULL;
@@ -23475,7 +23478,8 @@ sp_RbVal sp_poly_sum_seed_m(sp_RbVal v, sp_RbVal seed, const sp_PolyModeOps *ops
   }
   else if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) {
     items = sp_poly_user_elems(v);
-    if (!items) return seed;
+    /* an object of the program's with no each or to_a has no sum either */
+    if (!items) sp_raise_nomethod(sp_nomethod_msg_args("sum", v, 1, &seed));
     n = items->len;
   }
   else return seed;

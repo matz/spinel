@@ -1,0 +1,29 @@
+NoMethodError
+undefined method 'sum' for an instance of Object
+NoMethodError
+undefined method 'sum' for an instance of Object
+NoMethodError
+undefined method 'inject' for an instance of Object
+NoMethodError
+undefined method 'reduce' for an instance of Object
+NoMethodError
+undefined method 'inject' for an instance of Object
+NoMethodError
+undefined method 'inject' for an instance of Object
+NoMethodError
+undefined method 'sum' for an instance of Time
+NoMethodError
+undefined method 'inject' for an instance of Time
+6
+TypeError
+5 is not a symbol nor a string
+13
+3
+NoMethodError
+undefined method 'sum' for an instance of Plain
+NoMethodError
+undefined method 'inject' for an instance of Time
+1
+NoMethodError
+undefined method 'inject' for an instance of Time
+3

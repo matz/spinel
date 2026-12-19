@@ -333,8 +333,12 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     }
   }
-  const PolyBuiltinRow *row =
-      (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0) ? poly_builtin_lookup(name) : NULL;
+  const PolyBuiltinRow *row = recv >= 0 && rt == TY_POLY ? poly_builtin_lookup(name) : NULL;
+  /* The key-list reader evaluates an ignored block pass after its keys.
+     Preserve the block node until that staging point. */
+  int block = nt_ref(nt, id, "block");
+  int key_pass = row && row->kind == PBM_VALUES_AT && nt_kind(nt, block) == NK_BlockArgumentNode;
+  if (block >= 0 && !key_pass) row = NULL;
   /* sum(seed) on a container-read row: numeric-tower accumulation from the
      boxed seed (#3234) */
   if (row && row->kind == PBM_SUM && argc == 1) {
@@ -353,7 +357,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
      count or as non_block below */
   if (emit_poly_queue_timeout(c, id, b, nt, name, recv, argc, argv, rt)) return 1;
   if (rt == TY_POLY && emit_builtin_op(c, id, recv, BOP_BOXED_FALLBACK, name, b)) return 1;
-  if (recv < 0 || rt != TY_POLY || nt_ref(nt, id, "block") >= 0) return 0;
+  if (recv < 0 || rt != TY_POLY || (block >= 0 && !key_pass)) return 0;
   /* a boxed Thread's priority, stop?, wakeup, run and its writers
      name=, report_on_exception= and priority= (sp_poly_thread_*), the
      receiver read first, where no class of the program has the method,

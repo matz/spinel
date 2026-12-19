@@ -1,0 +1,7 @@
+[package]
+name = "rbconfig"
+sources = ["sp_rbconfig.c"]   # carried C is declared, not discovered (#4362)
+
+# Pre-installed spin package: ships with the compiler, versioned with it.
+# RbConfig::SIZEOF and RbConfig::LIMITS (rbconfig/sizeof), each the target C
+# compiler's value (sp_rbconfig.c). RbConfig::CONFIG itself is builtins/rbconfig.rb.

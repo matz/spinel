@@ -1,0 +1,5 @@
+:public_send
+"super: no superclass method 'public_send' for class S"
+[:private_class_method, :saved]
+true
+1

@@ -152,12 +152,12 @@ void sp_IntArray_fin(void *p);
    least, a count below that included): an array about to take a known
    number, as a literal or map's result does. Four 8-byte elements are the
    slab's smallest class; an empty `[]` (_new) still takes sixteen. */
-static sp_IntArray*sp_IntArray_new_cap(sp_int n){sp_IntArray*a=(sp_IntArray*)sp_gc_alloc(sizeof(sp_IntArray),sp_IntArray_fin,NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(sp_int))sp_oom_die();a->cap=n;a->data=(sp_int*)sp_pl_alloc(sizeof(sp_int)*a->cap);if(!a->data)sp_oom_die();a->start=0;a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_int)*a->cap;sp_gc_bytes_add(sizeof(sp_int)*a->cap);}return a;}
-static sp_IntArray*sp_IntArray_new(void){return sp_IntArray_new_cap(SP_ARRAY_INIT_CAP);}
+static SP_O0_INLINE sp_IntArray*sp_IntArray_new_cap(sp_int n){sp_IntArray*a=(sp_IntArray*)sp_gc_alloc(sizeof(sp_IntArray),sp_IntArray_fin,NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(sp_int))sp_oom_die();a->cap=n;a->data=(sp_int*)sp_pl_alloc(sizeof(sp_int)*a->cap);if(!a->data)sp_oom_die();a->start=0;a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_int)*a->cap;sp_gc_bytes_add(sizeof(sp_int)*a->cap);}return a;}
+static SP_O0_INLINE sp_IntArray*sp_IntArray_new(void){return sp_IntArray_new_cap(SP_ARRAY_INIT_CAP);}
 /* An Array set up inside a bigger object that starts with it -- an Array
    subclass instance, whose struct embeds its Array (#7449) -- as _new sets a
    fresh one up; the payload is counted to the enclosing object's header. */
-static void sp_IntArray_init_embedded(sp_IntArray*a){a->cap=SP_ARRAY_INIT_CAP;a->data=(sp_int*)sp_pl_alloc(sizeof(sp_int)*a->cap);if(!a->data)sp_oom_die();a->start=0;a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_int)*a->cap;sp_gc_bytes_add(sizeof(sp_int)*a->cap);}}
+static SP_O0_INLINE void sp_IntArray_init_embedded(sp_IntArray*a){a->cap=SP_ARRAY_INIT_CAP;a->data=(sp_int*)sp_pl_alloc(sizeof(sp_int)*a->cap);if(!a->data)sp_oom_die();a->start=0;a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_int)*a->cap;sp_gc_bytes_add(sizeof(sp_int)*a->cap);}}
 /* The one place `cap` changes: the data buffer is reallocated and
    re-counted, and the nil bitmap (when there is one) follows it. */
 SP_NOINLINE void sp_IntArray_set_cap(sp_IntArray *a, sp_int nc);
@@ -166,7 +166,7 @@ static inline void sp_IntArray_push(sp_IntArray*a,sp_int v){if(a->frozen){sp_rai
 /* Array.new(n, v): the buffer is allocated at its final size and filled in
    place, where n pushes grew it from 16 by doubling -- a realloc and a copy
    at every step, and a frozen and a capacity test per element. */
-static sp_IntArray*sp_IntArray_new_fill(sp_int n,sp_int v){if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();if((uintmax_t)n>SIZE_MAX/sizeof(sp_int))sp_oom_die();sp_IntArray*a=sp_IntArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
+static SP_O0_INLINE sp_IntArray*sp_IntArray_new_fill(sp_int n,sp_int v){if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();if((uintmax_t)n>SIZE_MAX/sizeof(sp_int))sp_oom_die();sp_IntArray*a=sp_IntArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
 /* An Integer or Float result an iterator fills by index (map, Array.new
    with a block): made at its full length, each value stored into its slot,
    one past the end (the receiver grew in the block) appended, and the
@@ -329,13 +329,13 @@ sp_oint sp_IntArray_cmp_o(sp_IntArray *a, sp_IntArray *b);   /* <=>: nil once a 
 /* =========================== sp_FloatArray =========================== */
 void sp_FloatArray_fin(void *p);
 /* see sp_IntArray_new_cap */
-static sp_FloatArray*sp_FloatArray_new_cap(sp_int n){sp_FloatArray*a=(sp_FloatArray*)sp_gc_alloc(sizeof(sp_FloatArray),sp_FloatArray_fin,NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(sp_float))sp_oom_die();a->cap=n;a->data=(sp_float*)sp_pl_alloc(sizeof(sp_float)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_float)*a->cap;sp_gc_bytes_add(sizeof(sp_float)*a->cap);}return a;}
-static sp_FloatArray*sp_FloatArray_new(void){return sp_FloatArray_new_cap(SP_ARRAY_INIT_CAP);}
-static void sp_FloatArray_init_embedded(sp_FloatArray*a){a->cap=SP_ARRAY_INIT_CAP;a->data=(sp_float*)sp_pl_alloc(sizeof(sp_float)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_float)*a->cap;sp_gc_bytes_add(sizeof(sp_float)*a->cap);}}  /* see sp_IntArray_init_embedded */
+static SP_O0_INLINE sp_FloatArray*sp_FloatArray_new_cap(sp_int n){sp_FloatArray*a=(sp_FloatArray*)sp_gc_alloc(sizeof(sp_FloatArray),sp_FloatArray_fin,NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(sp_float))sp_oom_die();a->cap=n;a->data=(sp_float*)sp_pl_alloc(sizeof(sp_float)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_float)*a->cap;sp_gc_bytes_add(sizeof(sp_float)*a->cap);}return a;}
+static SP_O0_INLINE sp_FloatArray*sp_FloatArray_new(void){return sp_FloatArray_new_cap(SP_ARRAY_INIT_CAP);}
+static SP_O0_INLINE void sp_FloatArray_init_embedded(sp_FloatArray*a){a->cap=SP_ARRAY_INIT_CAP;a->data=(sp_float*)sp_pl_alloc(sizeof(sp_float)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->nilbits=NULL;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(sp_float)*a->cap;sp_gc_bytes_add(sizeof(sp_float)*a->cap);}}  /* see sp_IntArray_init_embedded */
 SP_NOINLINE void sp_FloatArray_set_cap(sp_FloatArray *a, sp_int nc);
 static inline void sp_FloatArray_push(sp_FloatArray*a,sp_float v){if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);return;}sp_int l=SP_ARR_LEN_ONCE(a);if(l>=a->cap)sp_FloatArray_set_cap(a,sp_array_grown_cap(a->cap));a->data[l]=v;a->len=l+1;}
 /* Array.new(n, v): see sp_IntArray_new_fill */
-static sp_FloatArray*sp_FloatArray_new_fill(sp_int n,sp_float v){if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();if((uintmax_t)n>SIZE_MAX/sizeof(sp_float))sp_oom_die();sp_FloatArray*a=sp_FloatArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
+static SP_O0_INLINE sp_FloatArray*sp_FloatArray_new_fill(sp_int n,sp_float v){if(n>SP_ARY_MAX_SIZE)sp_ary_size_too_big();if((uintmax_t)n>SIZE_MAX/sizeof(sp_float))sp_oom_die();sp_FloatArray*a=sp_FloatArray_new_cap(n);for(sp_int i=0;i<n;i++)a->data[i]=v;a->len=n;return a;}
 /* (as sp_IntArray_new_fresh) */
 static inline sp_FloatArray*sp_FloatArray_new_fresh(sp_int n){sp_FloatArray*a=sp_FloatArray_new_cap(n);a->len=n;return a;}
 static inline void sp_FloatArray_put_fresh(sp_FloatArray*a,sp_int i,sp_float v){if(SP_LIKELY((unsigned long long)i<(unsigned long long)a->len))a->data[i]=v;else sp_FloatArray_push(a,v);}
@@ -493,15 +493,15 @@ void sp_PtrArray_fin(void *p);
 void sp_PtrArray_gc_scan(void *p);
 
 /* see sp_IntArray_new_cap */
-static sp_PtrArray*sp_PtrArray_new_scan_cap(void(*scan_elem)(void*),sp_int n){sp_PtrArray*a=(sp_PtrArray*)sp_gc_alloc(sizeof(sp_PtrArray),sp_PtrArray_fin,scan_elem?sp_PtrArray_gc_scan:NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(void*))sp_oom_die();a->cap=n;a->data=(void**)sp_pl_alloc(sizeof(void*)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->scan_elem=scan_elem;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(void*)*a->cap;sp_gc_bytes_add(sizeof(void*)*a->cap);}return a;}
-static sp_PtrArray*sp_PtrArray_new_scan(void(*scan_elem)(void*)){return sp_PtrArray_new_scan_cap(scan_elem,16);}
-static sp_PtrArray*sp_PtrArray_new(void){return sp_PtrArray_new_scan(sp_gc_mark);}
-static sp_PtrArray*sp_PtrArray_new_cap(sp_int n){return sp_PtrArray_new_scan_cap(sp_gc_mark,n);}
+static SP_O0_INLINE sp_PtrArray*sp_PtrArray_new_scan_cap(void(*scan_elem)(void*),sp_int n){sp_PtrArray*a=(sp_PtrArray*)sp_gc_alloc(sizeof(sp_PtrArray),sp_PtrArray_fin,scan_elem?sp_PtrArray_gc_scan:NULL);if(n<4)n=4;if((uintmax_t)n>SIZE_MAX/sizeof(void*))sp_oom_die();a->cap=n;a->data=(void**)sp_pl_alloc(sizeof(void*)*a->cap);if(!a->data)sp_oom_die();a->len=0;a->scan_elem=scan_elem;{sp_gc_hdr*h=(sp_gc_hdr*)((char*)a-sizeof(sp_gc_hdr));h->size+=sizeof(void*)*a->cap;sp_gc_bytes_add(sizeof(void*)*a->cap);}return a;}
+static SP_O0_INLINE sp_PtrArray*sp_PtrArray_new_scan(void(*scan_elem)(void*)){return sp_PtrArray_new_scan_cap(scan_elem,16);}
+static SP_O0_INLINE sp_PtrArray*sp_PtrArray_new(void){return sp_PtrArray_new_scan(sp_gc_mark);}
+static SP_O0_INLINE sp_PtrArray*sp_PtrArray_new_cap(sp_int n){return sp_PtrArray_new_scan_cap(sp_gc_mark,n);}
 /* PtrArray for raw external pointers (FFI `:ptr` returns, dlopen handles).
    These don't carry sp_gc_hdr -- the default sp_gc_mark element scan would
    read undefined bytes and crash at collection. Skip per-element scanning;
    the array header itself is still GC-tracked. */
-static sp_PtrArray*sp_PtrArray_new_noscan(void){return sp_PtrArray_new_scan(NULL);}
+static SP_O0_INLINE sp_PtrArray*sp_PtrArray_new_noscan(void){return sp_PtrArray_new_scan(NULL);}
 SP_NOINLINE void sp_PtrArray_push_grow(sp_PtrArray *a);
 static inline void sp_PtrArray_push(sp_PtrArray*a,void*v){sp_gc_wb((void*)a); if(!a)return;if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_PTR_ARRAY);return;}sp_int l=SP_ARR_LEN_ONCE(a);if(l>=a->cap)sp_PtrArray_push_grow(a);a->data[l]=v;a->len=l+1;}
 /* Array#pop on a `<X>_ptr_array`. Returns NULL when empty (matches CRuby's
@@ -640,8 +640,8 @@ void *sp_PtrArray_sample(sp_PtrArray *a);
    data == inline_data is the discriminator for "still on inline storage". */
 void sp_StrArray_fin(void *p);
 void sp_StrArray_scan(void *p);
-static sp_StrArray*sp_StrArray_new(void){sp_StrArray*a=(sp_StrArray*)sp_gc_alloc(sizeof(sp_StrArray),sp_StrArray_fin,sp_StrArray_scan);a->cap=SP_STRARR_INLINE;a->data=a->inline_data;a->len=0;return a;}
-static void sp_StrArray_init_embedded(sp_StrArray*a){a->cap=SP_STRARR_INLINE;a->data=a->inline_data;a->len=0;}  /* see sp_IntArray_init_embedded */
+static SP_O0_INLINE sp_StrArray*sp_StrArray_new(void){sp_StrArray*a=(sp_StrArray*)sp_gc_alloc(sizeof(sp_StrArray),sp_StrArray_fin,sp_StrArray_scan);a->cap=SP_STRARR_INLINE;a->data=a->inline_data;a->len=0;return a;}
+static SP_O0_INLINE void sp_StrArray_init_embedded(sp_StrArray*a){a->cap=SP_STRARR_INLINE;a->data=a->inline_data;a->len=0;}  /* see sp_IntArray_init_embedded */
 SP_NOINLINE void sp_StrArray_push_grow(sp_StrArray *a);
 static inline void sp_StrArray_push_e(sp_StrArray*a,sp_strelem v){sp_gc_wb((void*)a); if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_STR_ARRAY);return;}sp_int l=SP_ARR_LEN_ONCE(a);if(l>=a->cap)sp_StrArray_push_grow(a);a->data[l]=v;a->len=l+1;}
 static inline sp_int sp_StrArray_length(sp_StrArray*a){return a ? a->len : 0;}

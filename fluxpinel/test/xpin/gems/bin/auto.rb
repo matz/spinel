@@ -6,3 +6,4 @@ require "autogem"
 
 puts Autogem.greet(ARGV.first)
 puts Autogem.leave
+puts Autogem.mark

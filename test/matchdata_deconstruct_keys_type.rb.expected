@@ -1,5 +1,6 @@
 TypeError
 TypeError
+"wrong argument type Hash (expected Array)"
 {a: "a"}
 {a: "a"}
 {}

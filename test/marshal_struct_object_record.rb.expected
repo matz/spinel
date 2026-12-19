@@ -1,0 +1,6 @@
+#<struct P x=1, y=2>
+P
+#<data D m=1>
+true
+"\x04\bS:\x06P\a:\x06xi\x06:\x06yi\a"
+"\x04\bS:\x06D\x06:\x06mi\x06"

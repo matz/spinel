@@ -977,10 +977,10 @@ class Date
   def <=>(other)
     case other
     when Date
-      d = @jd <=> other.jd
-      d != 0 ? d : day_fraction <=> other.day_fraction
+      utc_parts <=> other.__send__(:utc_parts)
     when Numeric
-      ajd <=> other
+      cmp = ajd <=> other
+      cmp <=> 0 unless cmp.nil?
     else
       nil
     end
@@ -990,11 +990,17 @@ class Date
   # and #=== are defined explicitly.
 
   def eql?(other)
-    other.is_a?(Date) && @jd == other.jd && day_fraction == other.day_fraction
+    other.is_a?(Date) && utc_parts == other.__send__(:utc_parts)
+  end
+
+  private def utc_parts
+    seconds = day_fraction * 86400
+    whole = seconds.floor
+    [@jd, whole, Rational(seconds - whole)]
   end
 
   def hash
-    [@jd, @start].hash
+    utc_parts.hash
   end
 
   # call-seq:
@@ -1439,6 +1445,7 @@ class Date
     @year          = other.copied_year
     @month         = other.copied_month
     @day           = other.copied_day
+    internal_civil
   end
 
   protected
@@ -1630,7 +1637,7 @@ class Date
       "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} 00:00:00 +0000"
     else
       pad2 = Date.__send__(:sp_pad2)
-      "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} +0000"
+      "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} #{strftime_zoff}"
     end
   end
   alias_method :rfc822, :rfc2822
@@ -1644,16 +1651,18 @@ class Date
   #   Date.new(2001, 2, 3).httpdate # => "Sat, 03 Feb 2001 00:00:00 GMT"
   #
   def httpdate
+    return new_offset(0).__send__(:format_httpdate) if of_seconds != 0
+
+    format_httpdate
+  end
+
+  private def format_httpdate
     internal_civil unless @year
     w = (@jd + 1) % 7
     y = @year
     y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
     pad2 = Date.__send__(:sp_pad2)
-    if instance_of?(Date)
-      "#{ABBR_DAYNAMES[w]}, #{pad2[@day]} #{ABBR_MONTHNAMES[@month]} #{y_s} 00:00:00 GMT"
-    else
-      "#{ABBR_DAYNAMES[w]}, #{pad2[@day]} #{ABBR_MONTHNAMES[@month]} #{y_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} GMT"
-    end
+    "#{ABBR_DAYNAMES[w]}, #{pad2[@day]} #{ABBR_MONTHNAMES[@month]} #{y_s} #{strftime_hms} GMT"
   end
 
   # call-seq:
@@ -1672,7 +1681,7 @@ class Date
     pad2 = Date.__send__(:sp_pad2)
     md = "#{pad2[m]}.#{pad2[d]}"
     if jd >= 2458605       # Reiwa (2019-05-01)
-      "R#{pad2[@year - 2018]}.#{md}"
+      "R#{format('%02d', @year - 2018)}.#{md}"
     elsif jd >= 2447535    # Heisei (1989-01-08)
       "H#{pad2[@year - 1988]}.#{md}"
     elsif jd >= 2424875    # Showa (1926-12-25)

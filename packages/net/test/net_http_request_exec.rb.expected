@@ -1,0 +1,24 @@
+["GET /other HTTP/1.0", "Accept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3", "Accept: */*", "User-Agent: -", "", ""]
+["POST /a HTTP/1.1", "Content-Type: text/plain", "Accept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3", "Accept: */*", "User-Agent: -", "Content-Length: 12", "", "Some Content"]
+["POST /empty HTTP/1.1", "Accept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3", "Accept: */*", "User-Agent: -", "", ""]
+["POST /s HTTP/1.1", "Content-Length: 4", "Accept-Encoding: gzip;q=1.0,deflate;q=0.6,identity;q=0.3", "Accept: */*", "User-Agent: -", "", "aaaaaa"]
+["POST /c HTTP/1.1", "Transfer-Encoding: chunked", "A*56", "Accept: */*", "User-Agent: -", "", "4000", "x*16384", "e20", "x*3616", "0", "", ""]
+"Content-Length not given and Transfer-Encoding is not `chunked'"
+"body"
+"both of body argument and HTTPRequest#body set"
+"body"
+[false, true]
+[Net::HTTPUnknownResponse, true, Net::HTTPError, true, Net::HTTPError, Net::HTTPUnknownResponse]
+[Net::HTTPInformation, false, Net::HTTPError, false, Net::HTTPError, Net::HTTPInformation]
+[Net::HTTPContinue, false, Net::HTTPError, false, Net::HTTPError, Net::HTTPContinue]
+[Net::HTTPSuccess, true, Net::HTTPError, true, Net::HTTPError, Net::HTTPSuccess]
+[Net::HTTPOK, true, Net::HTTPError, true, Net::HTTPError, Net::HTTPOK]
+[Net::HTTPNoContent, false, Net::HTTPError, false, Net::HTTPError, Net::HTTPNoContent]
+[Net::HTTPResetContent, false, Net::HTTPError, false, Net::HTTPError, Net::HTTPResetContent]
+[Net::HTTPRedirection, true, Net::HTTPRetriableError, true, Net::HTTPRetriableError, Net::HTTPRedirection]
+[Net::HTTPNotModified, false, Net::HTTPRetriableError, false, Net::HTTPRetriableError, Net::HTTPNotModified]
+[Net::HTTPFound, true, Net::HTTPRetriableError, true, Net::HTTPRetriableError, Net::HTTPFound]
+[Net::HTTPClientError, true, Net::HTTPClientException, true, Net::HTTPClientException, Net::HTTPClientError]
+[Net::HTTPNotFound, true, Net::HTTPClientException, true, Net::HTTPClientException, Net::HTTPNotFound]
+[Net::HTTPServerError, true, Net::HTTPFatalError, true, Net::HTTPFatalError, Net::HTTPServerError]
+[Net::HTTPClientException, "404 \"Not Found\""]

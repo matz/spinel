@@ -1970,6 +1970,9 @@ sp_bool sp_MatchData_eq(sp_MatchData *a, sp_MatchData *b) {
   if (a == b) return TRUE;
   if (!a || !b || a->ncap != b->ncap) return FALSE;
   if (!sp_str_eq(a->source, b->source)) return FALSE;
+  /* the pattern too, as CRuby's match_equal: 'haystack'.match(/h.y/) and
+     'haystack'.match(/hay/) cover the same bytes but are not == */
+  if (!sp_re_eq((void *)a->pat, (void *)b->pat)) return FALSE;
   for (int i = 0; i < a->ncap * 2; i++) if (a->caps[i] != b->caps[i]) return FALSE;
   return TRUE;
 }
@@ -1982,6 +1985,7 @@ sp_int sp_MatchData_hash(sp_MatchData *m) {
     h ^= sp_str_hash(m->source);
     h *= 1099511628211ULL;
   }
+  h ^= (uint64_t)sp_re_hash((void *)m->pat); h *= 1099511628211ULL;   /* == reads the pattern */
   h ^= (uint64_t)m->ncap; h *= 1099511628211ULL;
   for (int i = 0; i < m->ncap * 2; i++) { h ^= (uint64_t)(uint32_t)m->caps[i]; h *= 1099511628211ULL; }
   return (sp_int)(h >> 1);   /* non-negative */

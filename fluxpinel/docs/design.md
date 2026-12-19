@@ -1653,6 +1653,33 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The rule leaves an `autoload` with a string literal as its path.
     spinel resolves such a path when it compiles.
   - The build does not look for such a line in a file of the user.
+  - An `autoload` that spinel resolves is no such line, whatever its
+    second argument is. `File.expand_path("words/list", __dir__)` is such
+    an argument. The load graph has a site for the line, and the file is
+    a file of the program.
+  - The rule is for a constant with a value of a builtin class, such as
+    a Regexp or a String. Such a value is the same on the two sides.
+  - A class or a module of the file is one of the interpreter alone. The
+    compiled part makes no object of it and calls no method of it.
+    spinel warns of some reads of such a class and not of the other
+    ones, such as a superclass.
+  - The build thus looks at the files that such an `autoload` can load
+    (`loaded.rb`). They are the Ruby files of the lib directories of the
+    gems that spinel does not compile. The build names the classes and
+    modules that those files define and that no compiled file defines.
+    A read of such a name in a compiled file ends the choice.
+  - Such a definition is a `class`, a `module`, or a constant with a
+    value of `Struct.new`, `Class.new`, `Module.new` or `Data.define`.
+    A compiled file defines the same class when it has the same path
+    from the top level, such as `Words::Base`.
+  - A module before the `::` of a path is no such read
+    (`Words` in `Words::LIST`). The read of the path goes to the
+    interpreter as a whole.
+  - The check compares last names. A class of another module with the
+    same name thus ends the choice too.
+  - A limit stays. The value of a constant of the file can be an object
+    of a class of the file. The compiled part reads the constant, and a
+    call of a method of the object fails there.
 - **A constant of the interpreter alone.** The code that the
   interpreter runs can define a constant: the file of a `load`, or the
   file of an `autoload`. The compiled part does not have such a
@@ -1674,6 +1701,12 @@ spinel refuses. spinel compiles the rest of the program. With no
     of its value. Such a refusal thus waits for the next run.
   - The operand of `defined?` stays as it is. So does the name of a
     class or of a module in its definition.
+  - spinel warns in the same way of a constant that the program
+    assigns, when it does not know the type of the value.
+    `LIST = Words::ALL.sort` is such an assignment, with `Words::ALL` a
+    constant of the interpreter alone. spinel then names `LIST`, and the
+    interpreter does not have it. A program with such an assignment has
+    no choice.
   - A call of `const_get` with the name of such a constant stays in the
     compiled part, and raises `NameError`.
 - **The constants.** spinel keeps a constant of the program in a C
@@ -1704,6 +1737,10 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The choice does not find the node of a place.
   - The line of a place has two nodes that the rule can take.
   - spinel refuses a place in a file that is not a file of the program.
+  - spinel does not keep a constant that the program assigns, as the
+    value comes from a constant of the interpreter alone.
+  - A compiled file reads a class or a module of a file that an
+    `autoload` of a path of the run can load.
   - spinel fails on the rewritten program.
   - A file of the program is not under the directory of the command,
     and is no file of a gem.
@@ -1792,6 +1829,35 @@ spinel refuses. spinel compiles the rest of the program. With no
     interpreter (section 3.5).
   - The limits of the boundary apply to the code that the interpreter
     runs (sections 3.6.3 and 3.6.6).
+- **`--ext-class A,B`.** The user names the classes of the table of the
+  methods that the interpreter calls (section 3.6.6).
+  - With no option, the table has all classes. Each public method is
+    then a root of the program for spinel. spinel also compiles a method
+    that the program does not call, and no rule takes a refusal in such
+    a method.
+  - With the option, the table has the named classes only. spinel
+    compiles a method of another class only when the program calls it.
+  - The code that the interpreter runs then calls no method of another
+    class of the native part. Such a call raises NoMethodError when the
+    binary runs, and `new` of such a class raises NotImplementedError.
+    `respond_to?` answers false for such a method. The name of the class
+    and the instance variables of its objects stay visible.
+  - The build does not choose the list itself. It does not know what
+    the code of the interpreter calls, and a wrong list is a failure at
+    the run. A program with no option gives the right answer in all
+    cases.
+  - When the choice ends at a refusal with no rule, the build runs
+    spinel once more with the classes and modules around the places for
+    the interpreter (`select/table.rb`). When spinel compiles the
+    program so, the command tells that list. The list is where the user
+    starts, and the user is the judge of it.
+  - The command tells no list when the refusal comes before the choice
+    has a place for the interpreter. The user can name classes all the
+    same.
+  - A name takes no `::` at its start, so a class of the top level has
+    no name here when a class in a module has the same last name.
+  - spinel fails for a name that is no class of the program, and the
+    command tells it as the reason for no choice.
 - **`--rewritten DIR`.** The stage is the new directory `DIR`, and the
   command leaves it there. The command fails when `DIR` exists.
 - **`--dry-run`.** The command stops after the choice and makes no
@@ -2254,7 +2320,8 @@ same program runs there for the answer of a test.
   from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
-  the classes in that case (`KERNEL_EXT_CLASS`).
+  the classes in that case (`KERNEL_EXT_CLASS` of `make host`,
+  `--ext-class` of `xpin compile --select`).
 - The kernel names only its own classes in `sp_class_to_s`.
   `kernel_prelude.h` works around this.
 - For a builtin class that the kernel reopens (`class Object`),

@@ -4009,9 +4009,44 @@ int fwd_yield_proc_form_block(Compiler *c) {
 }
 /* The static answer of one arm's predicate of a statement if: 1 or 0 for
    a guard the compiler decides, -1 for a run-time one. */
+/* May a decided guard be left out entirely: a test on a local, self, an instance variable or a constant, with arguments
+   of the same kinds or literals, or a defined?, nothing whose evaluation runs code */
+static int guard_discard_safe(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  switch (nt_kind(nt, n)) {
+    case NK_LocalVariableReadNode: case NK_SelfNode: case NK_InstanceVariableReadNode:
+    case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_DefinedNode:
+    case NK_SymbolNode: case NK_StringNode: case NK_IntegerNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+      return 1;
+    case NK_OrNode: case NK_AndNode:
+      return guard_discard_safe(c, nt_ref(nt, n, "left")) && guard_discard_safe(c, nt_ref(nt, n, "right"));
+    case NK_CallNode: {
+      int rv = nt_ref(nt, n, "receiver");
+      /* (a receiverless block_given? reads the frame and runs nothing) */
+      if (rv < 0 && nt_ref(nt, n, "block") < 0 && sp_streq(nt_str(nt, n, "name"), "block_given?")) return 1;
+      if (rv < 0 || !guard_discard_safe(c, rv) || nt_ref(nt, n, "block") >= 0) return 0;
+      int ac = 0; const int *av = call_args(nt, n, &ac);
+      for (int k = 0; k < ac; k++) if (!guard_discard_safe(c, av[k])) return 0;
+      return 1;
+    }
+    default: return 0;
+  }
+}
 static int if_arm_static_cond(Compiler *c, int pred) {
   if (pred >= 0 && nt_pass_flag(c->nt, pred, NT_PF_ENGINE_CHECK) > 0)
     return nt_kind(c->nt, pred) == NK_TrueNode ? 1 : 0;
+  /* Not left to run time where both sides are decided: `r.is_a?(Integer) || r.is_a?(Float)` of a Regexp `r` kept an
+     arm whose `r - d.value` answers an sp_RbVal into the method's Duration slot */
+  if (pred >= 0 && (nt_kind(c->nt, pred) == NK_OrNode || nt_kind(c->nt, pred) == NK_AndNode)) {
+    int l = if_arm_static_cond(c, nt_ref(c->nt, pred, "left")), r = if_arm_static_cond(c, nt_ref(c->nt, pred, "right"));
+    int left = nt_ref(c->nt, pred, "left"), right = nt_ref(c->nt, pred, "right");
+    /* Not where dropping the guard drops code it runs (`probe.respond_to?(:x) || …`): those stay a run-time guard */
+    if (nt_kind(c->nt, pred) == NK_OrNode ? (l == 0 && r == 0 && guard_discard_safe(c, left) && guard_discard_safe(c, right))
+                                          : ((l == 0 && guard_discard_safe(c, left)) ||
+                                             (r == 0 && l >= 0 && guard_discard_safe(c, left) && guard_discard_safe(c, right))))
+      return 0;
+  }
   int sc = static_isa_cond(c, pred);
   if (sc < 0) sc = cplan_static_respond_to_cond(c, pred);
   if (sc < 0) sc = static_nil_ivar_cond(c, pred);
@@ -4367,11 +4402,14 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
    Returns 1 if a condition was emitted (requires a runtime check),
    0 if the pattern always matches (no condition needed). */
 /* Emit `<value-node> === _t<scrut>`, for a value whose === is ==, as a C
-   boolean, dispatching on the scrutinee's static type (poly: sp_poly_eq with
+   boolean, dispatching on the scrutinee's static type (poly: rb_equal with
    the value boxed). The value is the receiver, so it is the left operand. */
 static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
+  /* Object#=== is rb_equal: a pin holding the very object the subject holds
+     matches before its == runs. A Float's === is its ==, so a NaN pin still
+     matches no NaN (the _nan_apart form) */
   if (pt == TY_POLY) {
-    buf_puts(b, "sp_poly_eq(");
+    buf_puts(b, "sp_poly_rb_equal_nan_apart(");
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
     else emit_expr(c, valnode, b);
     buf_printf(b, ", _t%d)", t);
@@ -14726,7 +14764,8 @@ void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_ret
        the slot's own name so the exits below read it unchanged */
     int hconv = has_retval && self->oret_ty == TY_STRING && self->retv_ty == TY_STRING &&
                 self->oret_h != self->retv_h;
-    int conv = hconv || (has_retval && self->oret_ty != self->retv_ty &&
+    /* Not into a funnel with no value slot: a statement-position inline's (its type unknown) or a void one's, where `void _rvo` does not build */
+    int conv = hconv || (has_retval && self->oret_ty != self->retv_ty && self->oret_ty != TY_UNKNOWN && !ty_is_nil_or_void(self->oret_ty) &&
                (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY));
     if (conv) {
       char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
@@ -15624,7 +15663,7 @@ static void emit_load_set(Compiler *c, int id, Buf *b) {
   buf_puts(b, ", ");
   if (rel) emit_str_literal(b, nt_str(nt, id, "dir"));
   else buf_puts(b, "NULL");
-  buf_printf(b, ", %d, sp_Kernel_%s)", rel, mc(nt_str(nt, id, "method")));
+  buf_printf(b, ", %d, 0, sp_Kernel_%s)", rel, mc(nt_str(nt, id, "method")));
 }
 /* The run-time $LOAD_PATH as CRuby's starts
    (sp_load_path_seed): the directories from -I, absolute, then the
@@ -15896,6 +15935,8 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   if (nt_kind(c->nt, id) == NK_ConstantWriteNode || nt_kind(c->nt, id) == NK_ConstantPathWriteNode)
     emit_class_presence_store(c, id, b, indent);
   g_cg.fn.setter_stmt_id = saved_setter;
+  /* (and never reached emit_call's note: --warn-boxed-builtin) */
+  if (g_opt_warn_boxed_builtin && nt_kind(c->nt, id) == NK_CallNode) bb_note_call(c, id);
   /* a call the statement emitters placed themselves (puts, an iterator with
      its block) never reached emit_call's stamp: the same default (#4522) */
   if (nt_kind(c->nt, id) == NK_CallNode && !(g_nd.decide_cap > id && g_nd.decide[id])) {
@@ -19705,6 +19746,18 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
   const char *failure = nt_str(c->nt, id, "alias_absent");
   if (!failure) return 0;
   emit_indent(b, indent);
+  int guarded = nt_str(c->nt, id, "alias_source") != NULL;
+  if (guarded) {
+    CplanAliasUndef plan = cplan_alias_undef(c, id);
+    if (!plan.n) return 0;
+    buf_puts(b, "if (");
+    for (int i = 0; i < plan.n; i++) {
+      if (i) buf_puts(b, " || ");
+      emit_cell_match(c, plan.cell, plan.values[i], b);
+    }
+    free(plan.values);
+    buf_puts(b, ") ");
+  }
   const char *cn = nt_str(c->nt, id, "alias_absent_class");
   if (cn) {
     int owner = nt_int(c->nt, id, "alias_absent_owner", -1);
@@ -19713,11 +19766,12 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "\", \"");
     emit_c_escaped(b, cn);
     buf_puts(b, "\");\n");
-    return 1;
+  } else {
+    buf_puts(b, "sp_raise_cls(\"NameError\", \"");
+    emit_c_escaped(b, failure);
+    buf_puts(b, "\");\n");
   }
-  buf_puts(b, "sp_raise_cls(\"NameError\", \"");
-  emit_c_escaped(b, failure);
-  buf_puts(b, "\");\n");
+  if (guarded) emit_dedit_alias_copy(c, id, b, indent);
   return 1;
 }
 
@@ -20054,9 +20108,12 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                 g_pre = sv_pre;
                 buf_printf(b, "sp_%s *_t%d = %s; ", c->classes[rc].c_name, tw, rv.p ? rv.p : "NULL");
                 free(rv.p);
-                if (!c->classes[rc].is_value_type &&
-                    (operand_may_allocate(c, argv[0]) || (rslot && (rslot->flags & OPF_ACROSS)) ||
-                     !op_order_visited(c, id))) {
+                int across = rslot && (rslot->flags & OPF_ACROSS);
+                int rhs_alloc = across ? subtree_may_allocate(c, argv[0]) : operand_may_allocate(c, argv[0]);
+                if (rhs_alloc && nt_kind(nt, argv[0]) == NK_CallNode && call_cannot_collect(c, argv[0]))
+                  rhs_alloc = 0;
+                if (ivt == TY_POLY && repr_box_allocates(c, repr_of(c, argv[0]))) rhs_alloc = 1;
+                if (!c->classes[rc].is_value_type && (!op_order_visited(c, id) || rhs_alloc)) {
                   emit_gc_root_tmp(c, rt, tw, b);
                   buf_puts(b, " ");
                 }
@@ -21374,45 +21431,11 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
   if (nt_is_hash_kind(vk)) {
     int hec = 0; nt_arr(nt, vlit, "elements", &hec); v_empty_hash = (hec == 0);
   }
-  /* a bare `Array.new` (no size, no block) is as empty as `[]`: built at the
-     slot's kind. Emitted as its own call it was a poly array, which a typed
-     Array slot could not take (`Reg::CONTEXT = Array.new`, the slot typed by
-     the pushes elsewhere). */
-  if (vk == NK_CallNode && ty_is_array(lv->type) && an_empty_container_kind(c, v) == 1) v_empty_arr = 1;
-  /* `$g = Hash.new` (no args/block): an empty hash whose typed slot needs a
-     fresh `sp_XHash_new()`, not the boxed sp_RbVal emit_expr would produce for
-     the untyped Hash.new call (#3205). */
-  int v_hash_dflt = -1;   /* `$g = Hash.new(default)`: the default's node */
-  int v_hash_cap = 0;     /* `$g = Hash.new(capacity: n)` */
-  if (vk == NK_CallNode && ty_is_hash(lv->type) && nt_name_is(nt, v, SYM_NEW) &&
-      nt_ref(nt, v, "block") < 0) {
-    int hr = nt_ref(nt, v, "receiver");
-    const char *hrn = hr >= 0 && nt_kind(nt, hr) == NK_ConstantReadNode
-                      ? nt_str(nt, hr, "name") : NULL;
-    if (is_hash_const_name(hrn) && cplan_plain_hash_new(c, v, 0)) {
-      /* the count lives on the ArgumentsNode; asking the CallNode for it
-         answered 0 for every form, which is why `$g = Hash.new(5)` on a
-         typed slot silently emitted the default-less constructor */
-      int ha = nt_ref(nt, v, "arguments"); int han = 0;
-      if (ha >= 0) nt_arr(nt, ha, "arguments", &han);
-      if (han == 0) v_empty_hash = 1;
-      /* `Hash.new(default)` on a typed slot: the same fresh variant, carrying
-         the default, as the local write emits (emit_assign). Before, only the
-         argument-less form took this arm and the default form fell to the
-         boxed poly emit, which the typed slot could not hold. */
-      else if (hash_new_default_arg(c, v) >= 0) {
-        v_empty_hash = 1;
-        v_hash_dflt = hash_new_default_arg(c, v);
-        if (nt_kind(nt, v_hash_dflt) == NK_NilNode) v_hash_dflt = -1;   /* Hash.new(nil) is Hash.new */
-      }
-      else v_hash_cap = han == 1;
-      /* a `capacity:` value left to run (desugar_hash_new_capacity) */
-      if (nt_ref(nt, v, "hash_capacity") >= 0) { v_hash_cap = 1; v_empty_hash = 0; }
-    }
-  }
-  if (vk == NK_CallNode && lv->type != TY_UNKNOWN &&
-      emit_guarded_builtin_new(c, v, lv->type, b)) { }
-  else if (v_empty_arr && lv->type == TY_POLY_ARRAY) {
+  /* A constructor takes the same destination layout and default
+     handling as a local or instance variable. Keep literal freezing here. */
+  if (vk == NK_CallNode && (ty_is_array(lv->type) || ty_is_obj_array(lv->type) || ty_is_hash(lv->type)) &&
+      emit_empty_container_for_slot(c, v, lv->type, b)) return 1;
+  if (v_empty_arr && lv->type == TY_POLY_ARRAY) {
     if (v_lit_frozen) { int _ft = ++g_tmp;
       buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); _t%d->frozen = 1; _t%d; })", _ft, _ft, _ft); }
     else buf_puts(b, "sp_PolyArray_new()");
@@ -21423,13 +21446,9 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
                  array_kind(lv->type), _ft, array_kind(lv->type), _ft, _ft); }
     else buf_printf(b, "sp_%sArray_new()", array_kind(lv->type));
   }
-  else if (v_hash_cap && emit_empty_container_for_slot(c, v, lv->type, b)) {
-    /* built at the slot's variant, the capacity evaluated */
-  }
   else if (v_empty_hash && ty_is_hash(lv->type)) {
     const char *hcn = ty_hash_cname(lv->type);
-    if (hcn && v_hash_dflt >= 0) emit_hash_new_with_default(c, lv->type, v_hash_dflt, b);
-    else if (hcn && v_lit_frozen) buf_printf(b, "sp_gc_freeze(sp_%sHash_new())", hcn);   /* `X = {}.freeze`: the freeze the strip took off (#4510) */
+    if (hcn && v_lit_frozen) buf_printf(b, "sp_gc_freeze(sp_%sHash_new())", hcn);   /* `X = {}.freeze`: the freeze the strip took off (#4510) */
     else if (hcn) buf_printf(b, "sp_%sHash_new()", hcn);
     else emit_expr(c, v, b);
   }
@@ -22832,6 +22851,18 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           if (snm && is_const_set_name(snm) && nt_ref(nt, stmts[k], "receiver") < 0) {
             emit_stmt_or_defer(c, stmts[k], b, indent);
             continue;
+          }
+          /* (a String class_eval, module_eval or instance_eval left as written is refused there too, where the
+             program has no method of the name the statement could call instead) */
+          if (snm && (sp_streq(snm, "class_eval") || sp_streq(snm, "module_eval") || sp_streq(snm, "instance_eval")) &&
+              nt_ref(nt, stmts[k], "receiver") < 0 && nt_ref(nt, stmts[k], "block") < 0 &&
+              nt_ref(nt, stmts[k], "arguments") >= 0) {
+            int own = 0;
+            NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && sp_streq(dn, snm)) own = 1; }
+            if (!own) {
+              emit_stmt_or_defer(c, stmts[k], b, indent);
+              continue;
+            }
           }
           int body_rm = body_edit_version(c, stmts[k]);
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&

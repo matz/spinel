@@ -1,0 +1,28 @@
+gen 1
+ewi 1 0
+gen 2
+ewi 2 1
+gen 3
+ewi 3 2
+Enumerator::Yielder
+gen 1
+zip [1, 4]
+gen 2
+zip [2, 5]
+gen 3
+zip [3, 6]
+nil
+gen 1
+uniq 1
+gen 2
+uniq 2
+gen 3
+uniq 3
+[1, 2]
+gen 1
+sb 1
+gen 2
+sb 2
+gen 3
+sb 3
+[3, 2, 1]

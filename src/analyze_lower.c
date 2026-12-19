@@ -123,8 +123,9 @@ static const Lowering lowerings[LW__COUNT] = {
   [LW_PAREN_BLOCK_ARG] = { "desugar_paren_block_arg", 0, { NK_BlockArgumentNode },
     desugar_paren_block_arg_at, desugar_paren_block_arg_left, "`&(e)`: a block argument in parentheses" },
   [LW_PAREN_OPERANDS] = { "desugar_paren_operands", 0,
-    { NK_CallNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_ClassVariableWriteNode, NK_ConstantWriteNode },
-    desugar_paren_operands_at, desugar_paren_operands_left, "`(e).m`, `x = (e)`: a receiver or value in parentheses",
+    { NK_CallNode, NK_SingletonClassNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode,
+      NK_ClassVariableWriteNode, NK_ConstantWriteNode },
+    desugar_paren_operands_at, desugar_paren_operands_left, "`(e).m`, `class << (e)`, `x = (e)`: a receiver or value in parentheses",
     NULL, 8 },
   [LW_SEND_CLASS_MAKERS] = { "desugar_send_class_makers", 0, { NK_CallNode },
     desugar_send_class_makers_at, desugar_send_class_makers_left, "`Struct.send(:new, ..)`, `Data.send(:define, ..)`" },
@@ -208,7 +209,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_singleton_class_define_method_at, desugar_singleton_class_define_method_left, "`singleton_class.define_method` in a body" },
   [LW_EMPTY_HASH_COMPARE_BY_IDENTITY] = { "desugar_empty_hash_compare_by_identity", 0, { NK_CallNode },
     desugar_empty_hash_compare_by_identity_at, desugar_empty_hash_compare_by_identity_left, "`{}.compare_by_identity`" },
-  [LW_DEFINE_METHOD_PROC_ARG] = { "desugar_define_method_proc_arg", LF_STMT | LF_FRAMES, { NK_SingletonClassNode },
+  [LW_DEFINE_METHOD_PROC_ARG] = { "desugar_define_method_proc_arg", LF_STMT | LF_FRAMES, { NK_SingletonClassNode, NK_ProgramNode },
     desugar_define_method_proc_arg_at, NULL, "`define_method(:m, proc)` in a body" },
   [LW_DEFINE_METHOD_PROC_ARG_EVAL] = { "desugar_define_method_proc_arg_eval", 0, { NK_CallNode },
     desugar_define_method_proc_arg_eval_at, NULL, "`define_method(:m, proc)` in a `K.class_eval` block" },
@@ -367,7 +368,8 @@ static int lower_site(Compiler *c, LowerCtx *lc, const Lowering *w, int id, int 
     return body >= 0 ? lower_scope(c, lc, w, id, id, &body, 1, ask, first) : 0;
   }
   if (w->flags & LF_STMT) {
-    int body = class_def_body(nt, id);
+    /* (the top level's statements, for a row that names the program among its kinds) */
+    int body = nt_kind(nt, id) == NK_ProgramNode ? nt_ref(nt, id, "statements") : class_def_body(nt, id);
     if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
     int sn = 0;
     const int *sv = nt_arr(nt, body, "body", &sn);

@@ -631,95 +631,6 @@ static int refl_md_literal_call(const NodeTable *nt, int recv, int arg) {
          (nt_is_const_ref_kind(rk));
 }
 
-
-/* `private :m` and its kin on class k: the visibility bit it gives m, or 0 */
-static int refl_explicit_vis(const ClassInfo *k, const char *m) {
-  for (int i = 0; i < k->nvis; i++)
-    if (sp_streq(k->vis_names[i], m)) {
-      int bit = core_bit_of_vis(k->vis_kinds[i]);
-      return bit < 0 ? core_bit_of_vis(SP_VIS_PUBLIC) : bit;
-    }
-  return 0;
-}
-
-/* m's visibility from the builtin modules class or module k is or includes,
-   as core_method_vis answers. For what k's own super reaches (`above`), past
-   k's own builtin method, and with no visibility the program gives its own
-   methods, which emit_super's lookup answers for. */
-static int refl_builtin_vis_in(Compiler *c, int k, const char *m, int above, int own, const char **owner, unsigned char *seen) {
-  if (k < 0 || k >= c->nclasses || (seen && seen[k])) return 0;
-  if (seen && !above) seen[k] = 1;
-  const ClassInfo *ki = &c->classes[k];
-  int v = own ? refl_explicit_vis(ki, m) : 0;
-  if (v) return v;
-  if (ki->is_builtin_const && ki->enclosing_class < 0 && (v = core_method_vis(ki->name, m, above ? 2 : 1, owner)) != 0)
-    return v;
-  for (int j = 0; j < ki->nincluded_mods; j++)
-    if ((v = refl_builtin_vis_in(c, ki->included_mods[j], m, 0, own, owner, seen)) != 0) return v;
-  for (int j = 0; j < ki->nincluded_mod_names; j++)
-    if ((v = core_method_vis(ki->included_mod_names[j], m, 1, owner)) != 0) return v;
-  return 0;
-}
-
-/* refl_builtin_vis's walk of ci's chain, with the visibilities the program
-   gives its classes' methods (own) or without */
-static int refl_builtin_vis_walk(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner) {
-  int has_mods = 0;
-  for (int k = ci; k >= 0; k = c->classes[k].parent)
-    if (c->classes[k].nincluded_mods > 0) { has_mods = 1; break; }
-  unsigned char sbuf[256];
-  unsigned char *seen = !has_mods ? NULL :
-    c->nclasses <= 256 ? (memset(sbuf, 0, (size_t)c->nclasses), sbuf) : sp_xcalloc((size_t)c->nclasses, 1);
-  int v = 0;
-  for (int k = ci; k >= 0; k = c->classes[k].parent) {
-    v = refl_builtin_vis_in(c, k, m, inherit == 2 && k == ci, own, owner, seen);
-    if (v) break;
-  }
-  if (seen && seen != sbuf) free(seen);
-  if (v) return v;
-  const char *sup = refl_builtin_root(c, ci);
-  return !sup ? 0 : !*sup ? -1 : core_method_vis(sup, m, 1, owner);
-}
-
-/* See codegen_call_arms.h. */
-const char *refl_builtin_root(Compiler *c, int ci) {
-  int root = ci;
-  for (int k = ci; k >= 0; k = c->classes[k].parent) root = k;
-  const ClassInfo *ri = &c->classes[root];
-  if ((ri->is_builtin_const && ri->enclosing_class < 0) || comp_class_is_module(c, (ClassInfo *)ri)) return NULL;
-  if (ri->is_struct) return ri->is_data ? "Data" : "Struct";
-  int sc = class_def_super(c->nt, ri->def_node);
-  const char *exc = sc >= 0 ? superclass_builtin_exc_name(c, c->nt, sc) : NULL;
-  NodeKind sk = sc >= 0 ? nt_kind(c->nt, sc) : NK_NilNode;
-  if (exc) return exc;
-  if (nt_is_const_ref_kind(sk)) return nt_str(c->nt, sc, "name");
-  return sc >= 0 ? "" : "Object";
-}
-
-/* The visibility CRuby gives instance method m of class ci where the
-   program defines none: from a builtin class it reopens, the builtin modules
-   its chain includes, and the builtin class at the root of the chain (Object
-   unless it names another). With `inherit` 2, what a super in ci's own m
-   reaches there, past a reopened builtin's own method. 0 for none; -1 where
-   one of those is not in core_class_methods.inc. `owner`, when given, is
-   set to the builtin class or module that defines the method. `own` 0 asks
-   CRuby's rows alone: the visibilities the program's defs and words gave its
-   classes do not count. */
-int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner) {
-  const ClassInfo *ki = &c->classes[ci];
-  if (!inherit) {
-    int v = own ? refl_explicit_vis(ki, m) : 0;
-    return v ? v : ki->is_builtin_const && ki->enclosing_class < 0 ? core_method_vis(ki->name, m, 0, owner) : 0;
-  }
-  if (owner) *owner = NULL;
-  int v = refl_builtin_vis_walk(c, ci, m, inherit, own && inherit != 2, owner);
-  /* a visibility the program gives a builtin method it inherits (`public
-     :global_variables`) leaves the method the builtin's: its owner is the
-     one the walk past the program's visibilities finds */
-  if (v > 0 && owner && !*owner && inherit != 2) refl_builtin_vis_walk(c, ci, m, inherit, 0, owner);
-  return v;
-}
-
 /* Whether RECV is an object of a class whose chain defines NAME itself: its
    const_get is that method, not Module's. */
 static int obj_defines_own(Compiler *c, int id, int recv, const char *name) {
@@ -1381,6 +1292,43 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
   else buf_puts(b, "}), ");
 }
 
+/* With a trailing splat the name is already supplied. No further
+   argument means inherit, one tests its value, more is an arity error. */
+static void emit_method_inherit(Compiler *c, int argc, const int *argv, Buf *b) {
+  if (argc == 2 && nt_kind(c->nt, argv[1]) != NK_SplatNode && nt_kind(c->nt, argv[1]) != NK_KeywordHashNode) {
+    emit_cond(c, argv[1], b);
+    return;
+  }
+  int t = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_gather_call_args(c, argv + 1, argc - 1, t, b);
+  buf_printf(b, " sp_arity_check(_t%d->len + 1, 1, 2, NULL);"
+                " !_t%d->len || sp_poly_truthy(_t%d->data[0]); })", t, t, t);
+}
+
+/* A computed flag runs exactly once, even when both lookups agree. */
+static int emit_literal_method_defined(Compiler *c, int id, Buf *b, int recv, const char *qm,
+                                       int inherit, int argc, const int *argv, int mask) {
+  CplanPresArm answer, own;
+  if (!cplan_method_defined(c, id, recv, qm, inherit != 0, mask, &answer)) return 0;
+  if (inherit < 0 && !cplan_method_defined(c, id, recv, qm, 0, mask, &own)) return 0;
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  if (inherit < 0) {
+    buf_puts(b, "(");
+    emit_method_inherit(c, argc, argv, b);
+    buf_puts(b, " ? ");
+  }
+  emit_presence_answer(c, &answer, b);
+  if (inherit < 0) {
+    buf_puts(b, " : ");
+    emit_presence_answer(c, &own, b);
+    buf_puts(b, ")");
+  }
+  if (boxed) buf_puts(b, ")");
+  return 1;
+}
+
 static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
@@ -1838,7 +1786,6 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      matches public+protected (not private); the prefixed forms match exactly
      one visibility. inherit=false restricts the lookup to own definitions. */
   int md_mask = method_defined_vis_mask(name), md_family = md_mask != 0;
-  int md_pub = md_mask & 1, md_prot = (md_mask & 2) != 0, md_priv = (md_mask & 4) != 0;
   /* an object whose class defines the name itself (an options object's
      accessor) answers through that method, as its const_get does */
   if (md_family && recv >= 0 && obj_defines_own(c, id, recv, name)) md_family = 0;
@@ -1852,131 +1799,16 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     buf_printf(b, "), %s)", raise_tail_value_node(c, id));
     return 1;
   }
-  /* a constant path receiver (`CGI::EscapeExt.method_defined?`, cgi/escape.rb)
-     names its class by the leaf, as constant paths resolve here */
-  if (md_family && recv >= 0 && argc >= 1 && nt_type(nt, recv) &&
-      (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
-    NodeKind ak = nt_kind(nt, argv[0]);
-    const char *qm = NULL;
-    if (ak == NK_SymbolNode) qm = nt_str(nt, argv[0], "value");
-    else if (ak == NK_StringNode) qm = nt_str(nt, argv[0], "content");
-    int ci = const_node_class_index(c, recv);
-    int inherit = 1;
-    if (argc >= 2) {
-      NodeKind ik = nt_kind(nt, argv[1]);
-      if (ik == NK_FalseNode || ik == NK_NilNode) inherit = 0;
-    }
-    /* a builtin class the program does not open: CRuby's own table */
-    int bv = qm && ci < 0 ? cplan_builtin_method_vis(c, id, -1, nt_str(nt, recv, "name"), qm, inherit, 1) : -1;
-    if (bv >= 0) {
-      buf_printf(b, "%d", ((bv & 1) && md_pub) || ((bv & 2) && md_prot) || ((bv & 4) && md_priv));
-      return 1;
-    }
-    if (qm && ci >= 0) {
-      CplanCells cs;
-      NodeKind ik = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
-      int own = ik == NK_FalseNode || ik == NK_NilNode;
-      if (argc <= 2 && ik != NK_SplatNode && cplan_guarded_presence(c, ci, qm, own, &cs)) {
-        buf_puts(b, "((");
-        if (own || ik == NK_TrueNode) {
-          emit_guarded_presence(c, &cs, b);
-        } else {
-          CplanCells own_cs;
-          cplan_guarded_presence(c, ci, qm, 1, &own_cs);
-          buf_puts(b, "(");
-          emit_cond(c, argv[1], b);
-          buf_puts(b, " ? ");
-          emit_guarded_presence(c, &cs, b);
-          buf_puts(b, " : ");
-          emit_guarded_presence(c, &own_cs, b);
-          buf_puts(b, ")");
-        }
-        buf_printf(b, " & %d) != 0)", md_mask);
-        return 1;
-      }
-      /* Ruby makes the initialize family private on every class, defined or
-         not: private_method_defined? is true for all of them and the public /
-         protected / plain queries are false (#3874), unless the program
-         explicitly changed the visibility or undefined the method. */
-      if (is_initialize_hook_name(qm)) {
-        CplanPresence pr;
-        PresenceKind pk = presence_at(c, id, ci, inherit ? CT_REACH : CT_OWN, qm, &pr);
-        if (pr.undef) { buf_puts(b, "FALSE"); return 1; }
-        if (pk != PR_ABSENT && pr.table) {
-          int v = cplan_program_method_vis(c, id, ci, qm, inherit);
-          int yes = (v == SP_VIS_PUBLIC && md_pub) || (v == SP_VIS_PROTECTED && md_prot) ||
-                    (v == SP_VIS_PRIVATE && md_priv);
-          buf_printf(b, "%d", yes);
-          return 1;
-        }
-        int ibv = inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
-        buf_printf(b, "%d", ibv >= 0 && (((ibv & 1) && md_pub) || ((ibv & 2) && md_prot) || ((ibv & 4) && md_priv)) ? 1 : 0);
-        return 1;
-      }
-      if (name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm)) { buf_puts(b, "FALSE"); return 1; }
-      /* the call plan's answer for the class: with inherit, the chain's (a generated Struct iterator is Struct's or
-         Enumerable's, never a Data class's); without, the class's own entries (a method copied in from an included
-         module is the module's) */
-      CplanPresence pr;
-      PresenceKind pk = presence_at(c, id, ci, inherit ? CT_REACH : CT_OWN, qm, &pr);
-      if (pr.undef) { buf_puts(b, "FALSE"); return 1; }
-      /* an includer's Enumerable or Comparable method, public, each or <=> defined or not */
-      if (inherit && !pr.table && cplan_mixin_name(c, ci, qm)) { buf_printf(b, "%d", md_pub); return 1; }
-      /* a native class's binding (`IO::Buffer#xor!`) with no def of the name is a public method of its own */
-      if (c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0 && !pr.table) {
-        int vb = refl_explicit_vis(&c->classes[ci], qm);
-        buf_printf(b, "%d", vb ? (vb & md_mask) != 0 : md_pub);
-        return 1;
-      }
-      /* a call there that takes the entry: its public versions' cells (the plan's list, cplan_presence_list) */
-      CplanPresList pl;
-      const CplanPresArm *pa = NULL;
-      int np = cplan_presence_list(c, id, rt, &pl) ? pl.n : 0;
-      for (int i = 0; i < np; i++) if (pl.arm[i].cls == ci) pa = &pl.arm[i];
-      if (pa) emit_presence_answer(c, pa, b);
-      cplan_presence_list_free(&pl);
-      if (pa) return 1;
-      int found = pk != PR_ABSENT && pr.table;
-      /* (a reopened Kernel's def, hoisted into Object's table, is no method of Object's own) */
-      if (found && !inherit && ci == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, qm)) {
-        buf_puts(b, "0");
-        return 1;
-      }
-      /* a name the program's defs leave open is answered by CRuby's own
-         methods of the builtin classes and modules above the class, Object
-         and Kernel among them (#2673); one the table does not hold is
-         refused below */
-      /* (where the record proves no def of the name live at the call, CRuby's rows alone answer) */
-      bv = found ? 0 : cplan_builtin_method_vis(c, id, ci, NULL, qm, inherit, !(pk == PR_ABSENT && pr.table));
-      if (bv >= 0) {
-        int yes = ((bv & 1) && md_pub) || ((bv & 2) && md_prot) || ((bv & 4) && md_priv);
-        if (found) {
-          int v = cplan_program_method_vis(c, id, ci, qm, inherit);
-          yes = (v == SP_VIS_PUBLIC && md_pub) || (v == SP_VIS_PROTECTED && md_prot) ||
-                (v == SP_VIS_PRIVATE && md_priv);
-        }
-        buf_printf(b, "%d", yes);
-        return 1;
-      }
-    }
-  }
-
-  /* The fully dynamic form (class held in a variable, or a non-literal method
-     name) cannot be answered ahead of time: there is no runtime reflection
-     table, and builtin classes have no enumerable method set. Emit a specific
-     diagnostic rather than a generic unsupported-call node dump. Covers both an
-     explicit receiver and an implicit-self call (recv < 0). */
-  /* A name or class only the run time knows: answered from the reflection
-     table emit_refl_method_defined writes (every class's methods and their
-     visibility, as the literal branch above computes them). The receiver is
-     a class value; without one, self in a class method is the receiving
-     class. Thor's method_added asks `public_method_defined?(meth)` this way. */
-  if (md_family && argc >= 1 && argc <= 2) {
-    int inherit_lit = 1;
+  if (md_family && argc >= 1 && (argc <= 2 || nt_argv_has_splat(nt, argv + 1, argc - 1) || nt_argv_kwh(nt, argv, argc) >= 0)) {
+    int inherit_lit = argc == 1 ? 1 : -1;
     if (argc == 2) {
       NodeKind ik = nt_kind(nt, argv[1]);
       if (ik == NK_FalseNode || ik == NK_NilNode) inherit_lit = 0;
-      else if (!(ik == NK_TrueNode)) inherit_lit = -1;
+      else if (ik == NK_TrueNode) inherit_lit = 1;
+    }
+    if (refl_md_literal_call(nt, recv, argv[0])) {
+      const char *qm = vis_arg_name(nt, argv[0]);
+      if (qm && emit_literal_method_defined(c, id, b, recv, qm, inherit_lit, argc, argv, md_mask)) return 1;
     }
     /* a receiver that is nil (an instance variable nothing assigns) has no such method: CRuby's NoMethodError, with the
        receiver run first */
@@ -2012,7 +1844,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        one, anything else is CRuby's TypeError */
     if (inherit_lit >= 0 && (recv >= 0 || self_cls) && (nty == TY_SYMBOL || nty == TY_STRING || nty == TY_POLY) &&
         !refl_md_literal_call(nt, recv, argv[0])) {
-      int mask = (md_pub ? 1 : 0) | (md_prot ? 2 : 0) | (md_priv ? 4 : 0), t = 0;
+      int mask = md_mask, t = 0;
       /* the answer is a C int; where the call's value is boxed (a program method
          of the name beside this one lets the dispatch answer anything), box it */
       int boxed = repr_of(c, id).kind == RK_BOXED;

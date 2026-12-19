@@ -29536,7 +29536,11 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       "    case SP_BUILTIN_THREAD: return ((sp_Class){-174});\n"
       "    case SP_BUILTIN_CONDVAR: return ((sp_Class){-178});\n"
       "    case SP_BUILTIN_FIBER: return ((sp_Class){-179});\n"
-      "    case SP_BUILTIN_REGEX: return ((sp_Class){-143});\n");
+      "    case SP_BUILTIN_REGEX: return ((sp_Class){-143});\n"
+      /* a MatchData read out of a poly slot (an ivar that also held other
+         kinds) answered Object here, so is_a?(MatchData) and MatchData ===
+         m were false on it while #class named MatchData */
+      "    case SP_BUILTIN_MATCHDATA: return ((sp_Class){-180});\n");
     {
       int umk = comp_builtin_class_named(c, "UnboundMethod");
       int mk = comp_builtin_class_named(c, "Method");
@@ -30610,7 +30614,7 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
        is fine there. */
     buf_puts(b, "static sp_int sp_builtin_id_of_name(const char *n){\n");
     buf_puts(b, "  if(!n||!n[0])return SP_CLASS_NIL_ID;\n");
-    buf_puts(b, "  for(sp_int i=-100;i>=-179;i--){const char*s=sp_class_to_s((sp_Class){i,NULL});"
+    buf_puts(b, "  for(sp_int i=-100;i>=-180;i--){const char*s=sp_class_to_s((sp_Class){i,NULL});"
                  "if(s&&s[0]&&!strcmp(s,n))return i;}\n");
     buf_puts(b, "  return SP_CLASS_NIL_ID;\n}\n\n");
   }

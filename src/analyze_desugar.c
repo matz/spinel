@@ -14039,6 +14039,8 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, char **use, 
     for (int si = an_scopes_named_first(c, use[k]); si >= 0; si = an_scopes_named_next(c, use[k], si)) {
       int k2 = c->scopes[si].class_id;
       if (comp_scope_is_prelude(c, si) || comp_scope_is_private_helper(c, si)) continue;
+      /* (nor a bound Method's wrapper, `__bam_<tag>`, a def of the compiler's no Ruby program names) */
+      if (k2 < 0 && c->scopes[si].def_node >= 0 && nt_str(nt, c->scopes[si].def_node, "bam_sym")) continue;
       if (k2 < 0 || k2 >= c->nclasses || is_builtin_reopen(c->classes[k2].name) || core_class_ancestors(c->classes[k2].name))
         return 0;
     }

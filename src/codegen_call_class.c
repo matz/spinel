@@ -2363,6 +2363,9 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
       class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
   const char *qm = vis_arg_name(nt, argv[0]);
   int socket = nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket");
+  /* Only a complete C string can use the literal name shortcut. */
+  if (socket && qm && !nt_str_is(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "unescaped", qm))
+    qm = NULL;
   if (!qm) {
     if (!socket || argc > 2) return 0;
     /* Hold the name across the flag. Validate it only after both arguments run. */
@@ -6568,17 +6571,14 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (a0k == NK_SymbolNode) cn0 = nt_str(nt, argv[0], "value");
       else if (a0k == NK_StringNode) cn0 = nt_str(nt, argv[0], "unescaped");
       if (cn0) {
+        const NodeKind rk0 = nt_kind(nt, recv);
+        if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket"))
+          return emit_const_defined_call(c, id, b, recv, argc, argv);
         if (const_name_is_wrong(cn0)) {
           buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
           buf_printf(b, "), sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", ");
           emit_str_literal(b, cn0);
           buf_printf(b, ")), 0)");
-          return 1;
-        }
-        const NodeKind rk0 = nt_kind(nt, recv);
-        if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) &&
-            sp_feature_required("socket")) {
-          buf_printf(b, "(sp_sock_const_defined(\"%s\"))", cn0);
           return 1;
         }
         int vci = view_class_is(c, recv, ELAB_GAIN_CONSTS);   /* a class-tag arm's: as its class's literal */

@@ -43,3 +43,26 @@ begin
 rescue TypeError => error
   p error.message
 end
+
+class InvalidSocketName
+  def to_str
+    p :convert
+    "SOL_SOCKET\0bad"
+  end
+end
+
+begin
+  p Socket.const_defined?(InvalidSocketName.new, inherit)
+rescue NameError => error
+  p error.message == "wrong constant name SOL_SOCKET\0bad"
+end
+begin
+  p Socket.const_defined?("Socket::SOL_SOCKET\0bad")
+rescue NameError => error
+  p error.message == "wrong constant name SOL_SOCKET\0bad"
+end
+begin
+  p Socket.const_defined?(:"SOL_SOCKET\0bad")
+rescue NameError => error
+  p error.message == "wrong constant name SOL_SOCKET\0bad"
+end

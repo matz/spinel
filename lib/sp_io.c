@@ -16,6 +16,7 @@
 #endif
 #include "sp_io.h"
 #include "sp_net.h"
+#include "sp_exc.h"  /* byte-counted exception messages */
 #include "sp_gc.h"   /* sp_mark_string */
 #include "sp_string.h" /* sp_String, for readpartial into a buffer */
 #include <stdlib.h>
@@ -3853,25 +3854,40 @@ static int sp_sock_bad_segment(const char *s, size_t len) {
   }
   return 0;
 }
+static void sp_sock_wrong_name(const char *s, size_t len) {
+  const char *msg = sp_exc_cat(2, SPL("wrong constant name "), sp_str_from_bytes(s, len));
+  sp_raise_cls("NameError", sp_exc_msg_given(msg));
+}
+
+/* Keep the Ruby byte length until the entire lookup key is validated.
+   An embedded NUL is invalid in a segment, not the end of the name. */
+static sp_bool sp_sock_const_defined_bytes(const char *s, size_t size) {
+  const char *end = s + size;
+  const char *seg = (size >= 2 && s[0] == ':' && s[1] == ':') ? s + 2 : s;
+  const char *sep = seg;
+  while (sep < end && !(end - sep >= 2 && sep[0] == ':' && sep[1] == ':')) sep++;
+  size_t len = (size_t)(sep - seg);
+  if (!len || end - sep == 2) sp_sock_wrong_name(s, size);
+  if (sp_sock_bad_segment(seg, len)) sp_sock_wrong_name(seg, len);
+  /* A path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
+     names the table's constant, as CRuby resolves the path. */
+  if (len == 6 && memcmp(seg, "Socket", 6) == 0 && sep != end)
+    return sp_sock_const_defined_bytes(sep + 2, (size_t)(end - sep - 2));
+  return sep == end && sp_sock_const_find(s) != NULL;
+}
+
 sp_bool sp_sock_const_defined(const char *n) {
-  const char *s = n ? n : "";
-  const char *seg = (s[0] == ':' && s[1] == ':') ? s + 2 : s;
-  const char *sep = strstr(seg, "::");
-  size_t len = sep ? (size_t)(sep - seg) : strlen(seg);
-  if (len == 0 || (sep && sep[2] == '\0')) sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", s));
-  if (sp_sock_bad_segment(seg, len)) sp_raise_cls("NameError", sp_sprintf("wrong constant name %.*s", (int)len, seg));
-  /* a path through Socket itself ("Socket::AF_INET", "::Socket::AF_INET")
-     names the table's constant, as CRuby resolves the path */
-  if (len == 6 && strncmp(seg, "Socket", 6) == 0 && sep && sep[2]) return sp_sock_const_defined(sep + 2);
-  return sp_sock_const_find(s) != NULL;
+  return sp_sock_const_defined_bytes(n ? n : "", n ? strlen(n) : 0);
 }
 
 /* Socket.const_defined? accepts a Symbol or an implicit String conversion.
    Conversion runs after the caller has evaluated the optional inherit flag. */
 const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
 sp_bool sp_sock_const_defined_val(sp_RbVal name) {
-  if (name.tag == SP_TAG_SYM && sp_sym_name_fn) return sp_sock_const_defined(sp_sym_name_fn((sp_sym)name.v.i));
-  return sp_sock_const_defined(sp_poly_arg_str_chk_slow(name));
+  const char *s = name.tag == SP_TAG_SYM && sp_sym_name_fn
+      ? sp_sym_name_fn((sp_sym)name.v.i) : sp_poly_arg_str_chk_slow(name);
+  SP_GC_ROOT_STR(s);
+  return sp_sock_const_defined_bytes(s ? s : "", sp_str_byte_len(s));
 }
 
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the

@@ -13,3 +13,8 @@ true
 :convert
 true
 "no implicit conversion of nil into String"
+:flag
+:convert
+true
+true
+true

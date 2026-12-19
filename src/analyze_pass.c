@@ -21673,6 +21673,7 @@ int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
     int k = di < 0 ? s->class_id : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
     int site_im = cplan_hook_target(c, id, k, "initialize", NULL);
+    if (reach && site_im >= 0) c->scopes[site_im].reach_called = 1;
     if (reach && site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; changed = 1; }
     /* (each initialize a construction of k may run takes them: the
        super's block and arguments reach whichever it binds) */
@@ -27134,6 +27135,22 @@ static int ivar_inherited_holder(Compiler *c, int a, int b) {
   if (ha.cls_slot || hb.cls_slot || ha.cid < 0 || hb.cid < 0 || ha.cid == hb.cid) return 0;
   return is_descendant(c, ha.cid, hb.cid) || is_descendant(c, hb.cid, ha.cid);
 }
+/* The value `x.tap { }` or `x.itself` answers is x itself (the builtins': a program's own tap or itself
+   answers what it answers), so a proc literal there is the one handed on */
+static int ple_self_answer(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < 16 && x >= 0 && nt_kind(nt, x) == NK_CallNode; k++) {
+    const char *nm = nt_str(nt, x, "name");
+    int r = nt_ref(nt, x, "receiver"), an = 0;
+    (void)nt_call_args(nt, x, &an);
+    if (r < 0 || an != 0 || !nm || an_user_defines_method(c, nm)) break;
+    int blk = nt_ref(nt, x, "block");
+    if (sp_streq(nm, "tap") ? (blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
+                            : (!sp_streq(nm, "itself") || blk >= 0)) break;
+    x = r;
+  }
+  return x;
+}
 typedef struct { Compiler *c; int self; } PleMark;
 static int ple_mark_leaf(const VpLeaf *leaf, void *ud) {
   PleMark *m = ud;
@@ -27145,6 +27162,8 @@ static void ple_mark_escaped(Compiler *c, int x) {
   int n = ple_ntc;
   if (x < 0 || x >= n || !ple_escaped) return;
   ple_escaped[x] = 1;
+  { int y = ple_self_answer(c, x);
+    if (y != x) { ple_mark_escaped(c, y); return; } }
   NodeKind xk = nt_kind(nt, x);
   if (xk == NK_NONE) return;
   /* a join (`run(f && lambda { })`, `[f ? pr : nil]`): each value it can be escapes */
@@ -27194,10 +27213,11 @@ static int ple_leaf(const VpLeaf *leaf, void *ud) {
   /* (an ivar read among a tail's values: ple_mark_tail_literals) */
   if (p->ivars && leaf->kind == VPK_EXPR && nt_kind(p->c->nt, leaf->node) == NK_InstanceVariableReadNode)
     ple_mark_escaped(p->c, leaf->node);
+  int lnode = leaf->kind == VPK_EXPR ? ple_self_answer(p->c, leaf->node) : -1;
   if (leaf->kind != VPK_EXPR ||
-      !(nt_kind(p->c->nt, leaf->node) == NK_LambdaNode || is_proc_create(p->c, leaf->node))) return 0;
+      !(nt_kind(p->c->nt, lnode) == NK_LambdaNode || is_proc_create(p->c, lnode))) return 0;
   SP_VEC_ENSURE(p->lit, p->cap, p->nlit + 1, 4);
-  p->lit[p->nlit++] = leaf->node;
+  p->lit[p->nlit++] = lnode;
   return 0;
 }
 /* The proc literals among the value positions of `tail` (the value a method,
@@ -28977,7 +28997,9 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       else if (s0_k == NK_ArrayNode && sn0 == 0) {
         TyKind sk = reduce_empty_seed_kind(c, id);
         if (sk == TY_UNKNOWN) acc_wait = 1;
-        else if (sk != TY_POLY_ARRAY) acc_t = sk;
+        /* (any other is the general Array, never the receiver's element: an accumulator the block
+           also reads into a local, `y = acc`, was typed as the Integer each element is) */
+        else acc_t = sk;
       }
       else if (s0_k == NK_HashNode &&
                (nt_arr(nt, rargv[0], "elements", &sn0), sn0 == 0))
@@ -29504,6 +29526,24 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
   if (leaf->kind != VPK_EXPR) return 0;
   if (is_proc_create(a->c, leaf->node)) {
     if (cs_type_params_site(a->c, leaf->node, a->argv, a->argc)) a->changed = 1;
+  }
+  /* a write whose value is the value (`pr = x = lambda { |s| }`): the
+     literal it writes */
+  else if (nt_kind(a->c->nt, leaf->node) == NK_LocalVariableWriteNode ||
+           nt_kind(a->c->nt, leaf->node) == NK_InstanceVariableWriteNode ||
+           nt_kind(a->c->nt, leaf->node) == NK_GlobalVariableWriteNode) {
+    int val = nt_ref(a->c->nt, leaf->node, "value");
+    if (val >= 0 && a->depth <= 4) for_each_value_position(a->c->nt, val, VPS_ALL, cs_proc_arm, a);
+  }
+  /* `lambda { |s| }.tap { }`: tap answers its receiver; a tap block with
+     no parameters cannot call it elsewhere */
+  else if (nt_kind(a->c->nt, leaf->node) == NK_CallNode && sp_streq(nt_str(a->c->nt, leaf->node, "name"), "tap") &&
+           nt_ref(a->c->nt, leaf->node, "receiver") >= 0 && nt_ref(a->c->nt, leaf->node, "arguments") < 0 &&
+           nt_ref(a->c->nt, leaf->node, "block") >= 0 &&
+           nt_kind(a->c->nt, nt_ref(a->c->nt, leaf->node, "block")) == NK_BlockNode &&
+           nt_ref(a->c->nt, nt_ref(a->c->nt, leaf->node, "block"), "parameters") < 0 &&
+           !an_user_defines_method(a->c, "tap") && a->depth <= 4) {
+    for_each_value_position(a->c->nt, nt_ref(a->c->nt, leaf->node, "receiver"), VPS_ALL, cs_proc_arm, a);
   }
   /* a write that copies another name's proc: the literal is that name's */
   else if (leaf->node != a->recv && cs_proc_followed(a->c->nt, leaf->node) &&
@@ -30203,6 +30243,8 @@ int infer_block_params(Compiler *c) {
     /* an Integer's Rational limit or step yields boxed Rational/Integer
        values, as a Rational receiver's walk does */
     else if (sp_streq(name, "step") && rt == TY_INT && an_step_rat_bound(c, id, 1)) pt = TY_POLY;
+    /* ...and an Integer's Float limit that may be infinite: Integers or Floats */
+    else if (sp_streq(name, "step") && rt == TY_INT && an_step_int_float_limit(c, id, 1)) pt = TY_POLY;
     else if (sp_streq(name, "step") && (ty_is_int_or_float(rt))) {
       /* a float receiver or float limit/step yields floats */
       int args = nt_ref(nt, id, "arguments");
@@ -32646,10 +32688,24 @@ static int cr_call_argc(const NodeTable *nt, int id) {
   return an;
 }
 
+/* Does a call of argc positional arguments (-1: not known) raise ArgumentError
+   before the body of mi runs? Not said of a method with an anonymous `*`,
+   `**` or `...` (a parameter of no name, or a generated `__` one): a direct
+   call of it is not judged (rest_shortfall_required) and runs the body. */
+static int cr_miscalls(Compiler *c, int mi, int argc) {
+  const Scope *m = &c->scopes[mi];
+  if (argc < 0 || cplan_def_takes_argc(c, mi, argc)) return 0;
+  for (int i = 0; i < m->nparams; i++)
+    if (!m->pnames[i] || (m->pnames[i][0] == '_' && m->pnames[i][1] == '_')) return 0;
+  return 1;
+}
+
 /* Reach, for the call `id`, each method the call plan lists as its target
    (cplan_emitted_targets), whatever its arity: its code is what the call
    runs, or what its dispatch arms name, and a call that passes the wrong
-   count raises ArgumentError there at run time. A replaced version or an
+   count raises ArgumentError there at run time. A target that cannot take
+   the count the call shows is marked "\x09<scope>": the call names it but
+   never runs its body (comp_scope_only_miscalled). A replaced version or an
    entry is reached by the calls bound to it (cr_collect_versions), but a
    super's entry (sup) by the super: the entry over a layer of versions the
    call plan binds it to (super_layer_entry). A named entry (ENTRY_NAMED:
@@ -32660,12 +32716,13 @@ static int cr_call_argc(const NodeTable *nt, int id) {
    list them. */
 static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int *cap) {
   int tg[CPT_MAX], ntg = cplan_emitted_targets(c, id, tg, CPT_MAX);
+  int argc = sup || ntg <= 0 ? -1 : cr_call_argc(c->nt, id);
   for (int i = 0; i < ntg; i++) {
     char m[24];
     int en = c->scopes[tg[i]].entry;
     if (c->scopes[tg[i]].replaced ||
         (en != ENTRY_NONE && en != ENTRY_NAMED && !(sup && en == ENTRY_DISPATCH))) continue;
-    snprintf(m, sizeof m, "\x01%d", tg[i]);
+    snprintf(m, sizeof m, "%c%d", cr_miscalls(c, tg[i], argc) ? '\x09' : '\x01', tg[i]);
     cr_add_name(out, n, cap, m);
   }
   return ntg;

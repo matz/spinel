@@ -1,0 +1,1 @@
+{time_type: [:enum, {default: :string, list: [:string, :unixtime, :x]}], localtime: [:bool, {default: true}]}

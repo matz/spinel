@@ -676,6 +676,7 @@ TyKind ffi_spec_to_ty(const char *spec);
 void register_ffi_decls(Compiler *c);
 void ffi_check_active_callbacks(Compiler *c);
 int ffi_find_func(Compiler *c, const char *mod, const char *name);
+int ffi_find_func_over_builtin(Compiler *c, const char *mod, const char *name);
 int ffi_find_buf(Compiler *c, const char *mod, const char *name);
 int ffi_find_reader(Compiler *c, const char *mod, const char *name);
 int ffi_find_writer(Compiler *c, const char *mod, const char *name);
@@ -870,6 +871,7 @@ int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 /* May an `allocate` make an object of class k with ivn unset (analyze.c)? */
 int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze.c */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname); /* codegen_fold.c */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);  /* codegen_fold.c */
 int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
 int proc_form_source(Compiler *c, int s);                        /* codegen_util.c */
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
@@ -1095,7 +1097,7 @@ int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
 /* First binding of a saved constructor name, including a prior def. */
 int an_record_alias_start(Compiler *c, int an);
-int an_lower_record_index_alias(Compiler *c, int id, int ci);
+int an_lower_record_index_alias(Compiler *c, int id, int ci, int an);
 /* Visibility predicate for a captured constructor, or -1. table_only
    means the caller already supplies the respond_to_missing? arm. */
 int an_record_alias_pred(Compiler *c, int id, int table_only);

@@ -7935,6 +7935,14 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       }
     }
     if (is_to_array_alias(name)) { *out = TY_INT_ARRAY; return 1; }  /* (#2414) */
+    /* a beginless literal's begin is nil, as an endless one's end is */
+    if (argc == 0 && sp_streq(name, "begin")) {
+      int rn = nt_paren_single(nt, recv);
+      if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+        int lo = nt_ref(nt, rn, "left");
+        if (lo < 0 || nt_kind(nt, lo) == NK_NilNode) { *out = TY_POLY; return 1; }
+      }
+    }
     if (sp_streq(name, "minmax")) { *out = TY_POLY_ARRAY; return 1; }   /* [nil, nil] when empty (#2412) */
     /* An explicit infinity and an absent bound both permit an unbounded
        walk. Only the absent bound answers nil to #end (#3670, #2413). */
@@ -11734,10 +11742,9 @@ static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const cha
     if (sp_streq(name, "[]") && argc == 1) { *out = TY_STRING; return 1; }
     if (sp_streq(name, "[]") && argc == 2) { *out = TY_POLY_ARRAY; return 1; }   /* md[start, length] (#2507) */
     if (sp_streq(name, "named_captures") && argc == 1) {
-      /* symbolize_names: false asks for the string keys (#3640) */
-      int kv = kwh_lookup(nt, argv[0], "symbolize_names");
-      NodeKind kvk = nt_kind(nt, kv);
-      if (kvk == NK_FalseNode) { *out = TY_STR_POLY_HASH; return 1; }
+      /* symbolize_names: false or nil asks for the string keys (#3640); the
+         codegen asks the same helper, so the emitted call matches this type */
+      if (kwh_named_captures_string_keys(nt, argv[0])) { *out = TY_STR_POLY_HASH; return 1; }
       { *out = TY_SYM_POLY_HASH; return 1; }   /* symbolize (#2530) */
     }
   }
@@ -12705,6 +12712,20 @@ static int infer_kernel_sleep(const NodeTable *nt, const char *name, int recv, i
 }
 
 
+/* A module's ffi_func of a name every module answers with a builtin method
+   (`LibC.dup(fd)`): the function's declared return, ahead of the builtin's
+   rules in infer_call_inner (emit_const_ffi_call). A module's
+   `def self.dup` keeps its own return. */
+static int infer_const_ffi_call(Compiler *c, int id, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (an_builtin_only || recv < 0 || !nt_type(nt, recv) || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 0;
+  int fi = ffi_find_func_over_builtin(c, const_key_at(c, recv), nt_str(nt, id, "name"));
+  if (fi < 0 || cplan_const_user(c, id, recv, 1).mi >= 0) return 0;
+  *out = ffi_ret_to_ty(c->ffi_funcs[fi].ret);
+  return 1;
+}
+
 /* Results that need an operand value or more than the ordinary
    receiver rules. Reusing the inferred operands avoids another walk
    down the receiver chain (#2707). TY_UNKNOWN falls through. */
@@ -12775,6 +12796,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     int source = nt_ref(nt, recv, "receiver");
     if (source >= 0 && infer_type(c, source) == TY_ENUMERATOR) return TY_POLY;
   }
+  { TyKind fr; if (infer_const_ffi_call(c, id, &fr)) return fr; }
   /* a dynamic send lowered to a name-dispatch (desugar_dynamic_send) yields one
      of several boxed method results -> poly. */
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn); if (dn > 0) return TY_POLY; }
@@ -13258,6 +13280,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       (rt == TY_BOOL || rt == TY_NIL)) return an_planned_call_ret(c, id, TY_POLY);
   /* __enum_chain(arr): the desugared Enumerable#chain / Enumerator#+ (#2545) */
   if (recv < 0 && sp_streq(name, "__enum_chain") && argc == 1) return TY_ENUMERATOR;
+  if (recv < 0 && argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) return TY_SYMBOL;
   { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
@@ -15382,6 +15405,10 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
     if (exc_super_reopen_initialize(c, s->class_id) >= 0) return TY_UNKNOWN;
+    /* (in a reopened builtin exception, `class LoadError`, self is the builtin's own value, an Exception:
+       the class has no struct of its own to type it by) */
+    if (is_builtin_reopen(c->classes[s->class_id].name) &&
+        builtin_value_kind(c->classes[s->class_id].name) == TY_EXCEPTION) return TY_EXCEPTION;
     return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   /* (Module's and Class's definition hooks answer nil: `super` in an `included` that also answers a Proc or an Array) */
   case BSUP_CORE_HOOK: return TY_NIL;
@@ -16695,6 +16722,22 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
      nil one there is an endless Enumerator, and it takes a boxed step) */
   if (!blk && poly && !rat && (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) == TY_POLY) return 0;
   return poly || (rat && !flt);
+}
+
+/* `i.step(limit, s) { |v| }` with an Integer i and s and a Float limit that
+   is not a finite literal: an infinite limit in the step's direction walks
+   Integers, as CRuby's int_step does, and any other one walks Floats, so
+   the block's value is boxed (emit at the Float walk). */
+int an_step_int_float_limit(Compiler *c, int id, int infer) {
+  const NodeTable *nt = c->nt;
+  int sc; const int *sv = nt_call_args(nt, id, &sc);
+  int bn = nt_ref(nt, id, "block");
+  if (sc < 1 || sc > 2 || bn < 0 || nt_kind(nt, bn) != NK_BlockNode) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || (infer ? infer_type(c, recv) : comp_ntype(c, recv)) != TY_INT) return 0;
+  if ((infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_FLOAT || nt_kind(nt, sv[0]) == NK_FloatNode) return 0;
+  if (sc == 2 && (infer ? infer_type(c, sv[1]) : comp_ntype(c, sv[1])) != TY_INT) return 0;
+  return 1;
 }
 
 /* An Integer Range's step(r) with a Rational r (a literal's bounds both

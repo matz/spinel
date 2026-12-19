@@ -145,6 +145,10 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
   if (mode != IC_ROWS && (nk == NK_CallNode || nk == NK_IndexAndWriteNode || nk == NK_IndexOrWriteNode || nk == NK_IndexOperatorWriteNode)) {
     const char *name = nk == NK_CallNode ? nt_str(nt, id, "name") : "[]=";
     if (!name) return s->n;
+    if (nk == NK_CallNode && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) {
+      if (s->roles & BCR_ARG) ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
+      return s->n;
+    }
     /* the count a copy of builtins/enumerable.rb converts (__enum_count_int,
        as min_by(n) and max_by(n) do): CRuby's rb_num2long asks it for to_int,
        as it asks a native count */
@@ -159,10 +163,12 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       int recv = nt_ref(nt, id, "receiver");
       int env = c->ic && c->ic->typed ? env_value_recv(c, recv, comp_ntype(c, recv))
                 : nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ENV);
-      if (env) {
-        if (s->roles & BCR_ARG) ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
-        return s->n;
-      }
+      /* A boxed receiver can still be ENV. Keep callbacks of the other
+         possible receivers too, including Array's index conversions. */
+      int mixed = c->env_value_flows && c->ic && c->ic->typed && recv >= 0 &&
+                  comp_ntype(c, recv) == TY_POLY && sp_streq(name, "values_at");
+      if ((env || mixed) && (s->roles & BCR_ARG)) ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
+      if (env) return s->n;
     }
     /* a method a C extension defines receives values the extension's C code
        calls CRuby's protocol methods on (rb_num2long asks for to_int, and so

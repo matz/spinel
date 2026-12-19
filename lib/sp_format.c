@@ -119,8 +119,8 @@ sp_Complex sp_complex_polar(sp_float m, sp_float a, int m_is_f) {
   sp_Complex c;
   int mf = m_is_f ? 1 : 0;
   if (a == 0)      { c.re = m;  c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
-  if (a == M_PI_2) { c.re = 0.0; c.im = m;  c.fl = (unsigned char)(SP_CPLX_RE_F | (mf ? SP_CPLX_IM_F : 0)); return c; }
-  if (a == M_PI)   { c.re = -m; c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
+  if (a == (sp_float)M_PI_2) { c.re = 0.0; c.im = m;  c.fl = (unsigned char)(SP_CPLX_RE_F | (mf ? SP_CPLX_IM_F : 0)); return c; }
+  if (a == (sp_float)M_PI)   { c.re = -m; c.im = 0.0; c.fl = (unsigned char)((mf ? SP_CPLX_RE_F : 0) | SP_CPLX_IM_F); return c; }
   c.re = m * cos(a); c.im = m * sin(a); c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
   return c;
 }
@@ -424,9 +424,9 @@ sp_Complex sp_complex_fdiv(sp_Complex a, sp_Complex b) {
 static sp_Complex sp_complex_polar_ff(sp_float x, sp_float y) {
   sp_Complex c; c.fl = SP_CPLX_RE_F | SP_CPLX_IM_F;
   if (x == 0.0 || y == 0.0) { c.re = x; c.im = 0.0; }
-  else if (y == M_PI) { c.re = -x; c.im = 0.0; }
-  else if (y == M_PI_2) { c.re = 0.0; c.im = x; }
-  else if (y == M_PI_2 + M_PI) { c.re = 0.0; c.im = -x; }
+  else if (y == (sp_float)M_PI) { c.re = -x; c.im = 0.0; }
+  else if (y == (sp_float)M_PI_2) { c.re = 0.0; c.im = x; }
+  else if (y == (sp_float)M_PI_2 + (sp_float)M_PI) {   /* (pi as Math::PI is, a float under SP_USE_FLOAT32) */ c.re = 0.0; c.im = -x; }
   else { c.re = x * cos(y); c.im = x * sin(y); }
   return c;
 }
@@ -979,7 +979,7 @@ sp_bool sp_rational_eq(sp_Rational a, sp_Rational b) {
   return a.num == b.num && a.den == b.den;
 }
 sp_float sp_rational_to_f(sp_Rational a) {
-  return (sp_float)a.num / (sp_float)a.den;
+  return (sp_float)((double)a.num / (double)a.den);   /* (a float's terms past 2**24 would round apart) */
 }
 /* 2^e as a wide integer, raising RangeError past the sp_int range. */
 static sp_rat_wide sp_rat_pow2(int e) {
@@ -1003,6 +1003,8 @@ sp_Rational sp_float_to_rational(sp_float f) {
   /* (CRuby names the sign: -Infinity; Float#rationalize does not) */
   if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f < 0 ? "-Infinity" : "Infinity");
   if (f == 0.0) { sp_Rational z; z.num = 0; z.den = 1; return z; }
+  /* the one magnitude past sp_int whose negative fits */
+  if (f == (sp_float)INTPTR_MIN) { sp_Rational z; z.num = INTPTR_MIN; z.den = 1; return z; }
   int e;
   double m = frexp((double)f, &e);          /* f = m * 2^e, 0.5 <= |m| < 1 */
   for (int i = 0; i < 53 && m != floor(m); i++) { m *= 2.0; e--; }
@@ -1037,23 +1039,47 @@ static void sp_simplest_pos(double lo, double hi, sp_rat_wide *np, sp_rat_wide *
   }
   *np = (sp_rat_wide)fl + 1; *dp = 1;                          /* fl+1 lies in [lo,hi] */
 }
-static sp_Rational sp_rationalize_interval(double lo, double hi) {
-  if (lo > hi) { double t = lo; lo = hi; hi = t; }
-  if (lo <= 0.0 && hi >= 0.0) { sp_Rational z; z.num = 0; z.den = 1; return z; }
-  int neg = 0;
-  if (hi < 0.0) { double t = -lo; lo = -hi; hi = t; neg = 1; } /* fold to positives */
-  /* Any p/q in [lo,hi] has p >= lo*q >= lo, so lo past sp_int can't fit and
-     floor(lo) would also overflow the (double->sp_rat_wide) cast below. */
-  if (lo > (double)INTPTR_MAX) sp_raise_cls("RangeError", "Rational out of sp_int range");
-  sp_rat_wide n, d;
-  sp_simplest_pos(lo, hi, &n, &d);
-  if (neg) n = -n;
-  return sp_rational_new_wide(n, d);
-}
+/* Float#rationalize(eps), as CRuby's float_rationalize and
+   rb_flt_rationalize_with_prec: on the magnitude x of f, the ends are
+   a = x - |eps| and b = x + |eps|. Equal ends answer x's exact value (to_r);
+   otherwise nurat_rationalize_internal starts from ceil(a), so an a that is
+   not finite raises FloatDomainError, and an a at or below 0 answers
+   ceil(a) itself (1.5.rationalize(10) is (-8/1), not 0). */
 sp_Rational sp_float_rationalize(sp_float f, sp_float eps) {
   if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : "Infinity");
+  int neg = f < 0.0;
+  double x = neg ? -(double)f : (double)f;
   double e = eps < 0 ? -eps : eps;
-  return sp_rationalize_interval((double)f - e, (double)f + e);
+  double a = x - e, b = x + e;
+  if (a == b) return sp_float_to_rational(f);
+  if (isnan(a) || isinf(a)) sp_raise_cls("FloatDomainError", isnan(a) ? "NaN" : "-Infinity");
+  sp_rat_wide n, d;
+  if (a <= 0.0) {
+    /* ceil(a) < b, as b > 0 */
+    double c = ceil(a);
+    if (c < (double)INTPTR_MIN) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    n = (sp_rat_wide)c; d = 1;
+  }
+  else {
+    /* Any p/q in [a,b] has p >= a*q >= a, so a past sp_int can't fit and
+       floor(a) would also overflow the (double->sp_rat_wide) cast. */
+    if (a > (double)INTPTR_MAX) sp_raise_cls("RangeError", "Rational out of sp_int range");
+    sp_simplest_pos(a, b, &n, &d);
+  }
+  if (neg && n == (sp_rat_wide)INTPTR_MIN) sp_raise_cls("RangeError", "Rational out of sp_int range");
+  return sp_rational_new_wide(neg ? -n : n, d);
+}
+/* Rational#rationalize(eps) on the Float path: CRuby answers self when the
+   ends are equal. A Float eps makes the ends Floats, equal when eps is too
+   small to move self's Float value. An exact eps (Integer, Rational) leaves
+   them equal only at 0; one too small for a Float interval answers the
+   simplest rational with self's Float value, not that Float's exact value. */
+sp_Rational sp_rational_rationalize(sp_Rational r, sp_float eps, int exact_eps) {
+  sp_float f = sp_rational_to_f(r);
+  double x = fabs(f), e = fabs((double)eps);
+  if (exact_eps && e == 0.0) return r;
+  if (x - e == x + e) return exact_eps ? sp_float_rationalize0(f) : r;
+  return sp_float_rationalize(f, eps);
 }
 /* No-arg rationalize: simplest rational that round-trips to this exact double,
    i.e. lying in the half-ulp interval around f. */
@@ -1068,15 +1094,15 @@ sp_Rational sp_float_rationalize0(sp_float f) {
   if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : "Infinity");
   if (f == 0.0) { sp_Rational z; z.num = 0; z.den = 1; return z; }
   int neg = f < 0.0;
-  double x = neg ? -(double)f : (double)f;
-  double v = x;
+  sp_float x = neg ? -(sp_float)f : (sp_float)f;
+  double v = x;   /* (the convergents of the float itself, worked out in double) */
   sp_rat_wide h0 = 1, h1 = 0, k0 = 0, k1 = 1;  /* convergent num/den recurrences */
   sp_rat_wide num = 0, den = 1;
   int found = 0;
   for (int i = 0; i < 64 && !found; i++) {
     /* floor(v) out of sp_rat_wide range would make the cast below UB; any such
        convergent exceeds INTPTR_MAX anyway, so bail to the exact-ratio fallback. */
-    if (v > (double)INTPTR_MAX) break;
+    if (v >= -(double)INTPTR_MIN) break;
     sp_rat_wide a = (sp_rat_wide)floor(v);
     /* guard the convergent against sp_int overflow before forming it (all in
        integer arithmetic: a*h0 + h1 <= INTPTR_MAX). */
@@ -1086,7 +1112,7 @@ sp_Rational sp_float_rationalize0(sp_float f) {
     sp_rat_wide h = a * h0 + h1;
     sp_rat_wide k = a * k0 + k1;
     num = h; den = k;
-    if (k != 0 && (double)h / (double)k == x) { found = 1; break; }
+    if (k != 0 && (sp_float)((double)h / (double)k) == x) { found = 1; break; }   /* (a float's h and k past 2**24 would round apart) */
     h1 = h0; h0 = h; k1 = k0; k0 = k;
     double frac = v - a;
     if (frac == 0.0) break;

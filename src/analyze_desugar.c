@@ -15225,6 +15225,43 @@ int desugar_defined_method_call(Compiler *c) {
       changed = 1;
     }
     changed |= defined_operand_guards(c, id, v);
+    /* `defined?(P.bad::B)`: the call that answers the scope runs, and an
+       exception it raises answers nil. It runs once, in a guard
+       `((__dcp_ID = P.bad; true) rescue false)`, and the path reads the
+       local. */
+    if (nt_kind(nt, v) == NK_ConstantPathNode && !nt_int(nt, id, "path_call_done", 0) &&
+        nt_kind(nt, nt_ref(nt, v, "parent")) == NK_CallNode) {
+      nt_node_set_int(nt, id, "path_call_done", 1);
+      int par = nt_ref(nt, v, "parent"), base = nt->count;
+      char tname[64]; snprintf(tname, sizeof tname, "__dcp_%s", comp_node_tag(c, id));
+      int tw = nt_new_node(nt, "LocalVariableWriteNode"), yes = nt_new_node(nt, "TrueNode");
+      int st = nt_new_node(nt, "StatementsNode"), pa = nt_new_node(nt, "ParenthesesNode");
+      int rm = nt_new_node(nt, "RescueModifierNode"), no = nt_new_node(nt, "FalseNode");
+      nt_node_set_str(nt, tw, "name", tname); nt_node_set_int(nt, tw, "depth", 0);
+      nt_node_set_ref(nt, tw, "value", par);
+      { int two[2] = { tw, yes }; nt_node_set_arr(nt, st, "body", two, 2); }
+      nt_node_set_ref(nt, pa, "body", st);
+      nt_node_set_ref(nt, rm, "expression", pa);
+      nt_node_set_ref(nt, rm, "rescue_expression", no);
+      int tr = ast_lvar_read(nt, tname); nt_node_set_int(nt, tr, "depth", 0);
+      nt_node_set_ref(nt, v, "parent", tr);
+      scope_local_intern(comp_scope_of(c, id), tname);
+      int og = 0; const int *ogs = nt_arr(nt, id, "operand_guards", &og);
+      int gs2[65], gn2 = 0;
+      for (int g = 0; g < og && gn2 < 63; g++) gs2[gn2++] = ogs[g];
+      /* (a constant receiver that may be missing, `Missing::M.m::B`: its
+         own defined? first, and the call is not run) */
+      int pr = nt_ref(nt, par, "receiver");
+      if (pr >= 0 && (nt_kind(nt, pr) == NK_ConstantReadNode || nt_kind(nt, pr) == NK_ConstantPathNode)) {
+        int dg = nt_new_node(nt, "DefinedNode");
+        nt_node_set_ref(nt, dg, "value", nt_clone_subtree(nt, pr));
+        gs2[gn2++] = dg;
+      }
+      gs2[gn2++] = rm;
+      nt_node_set_arr(nt, id, "operand_guards", gs2, gn2);
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+    }
     if (!defined_method_call(nt, v)) continue;
     int lv[64], k = 0;
     for (int cur = v; defined_method_call(nt, cur) && k < 64; cur = nt_ref(nt, cur, "receiver")) lv[k++] = cur;

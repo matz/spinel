@@ -1,0 +1,10 @@
+:converted
+:block
+{x: 2}
+3
+:invalid
+"can't convert Class to Hash (Class#to_hash gives NilClass)"
+:block
+{}
+3
+"no implicit conversion of Integer into Hash"

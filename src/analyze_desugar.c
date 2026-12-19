@@ -6301,6 +6301,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
       TyKind frt = infer_type(c, nt_ref(nt, id, "receiver"));
       if (!ty_is_hash(frt) && (conflict || !ty_is_array(frt))) continue;
     }
+    /* A merge over several sources accepts a Proc directly. */
+    if (conflict && an_hash_merge_source_list(nt, id)) continue;
     /* This rewrite serves the C fold emitters, which read the block's body.
        A receiver whose inject/reduce is the PROGRAM's own method -- a user
        class that defines the name -- keeps its `&b`: the block would otherwise be

@@ -608,7 +608,7 @@ int emit_op_hash_rehash(Compiler *c, const BopCtx *x, Buf *b) {
   }
   int t = ++g_tmp;
   buf_printf(b, "({ %s _t%d = ", c_type_name(rt), t); emit_expr(c, recv, b);
-  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); _t%d; })", t, t, hash_box_cls(rt), t);
+  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); sp_hash_iter_check_change(_t%d, \"rehash during iteration\"); _t%d; })", t, t, hash_box_cls(rt), t, t);
   return 1;
 }
 
@@ -625,9 +625,12 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
   const char *hn = ty_hash_cname(rt);
-  int keep_default = nt_str(c->nt, x->id, "bang_splice") != NULL;
+  const char *transform = nt_str(c->nt, x->id, "bang_splice");
+  int keep_default = transform != NULL;
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  int keys = keep_default && sp_streq(transform, "transform_keys");
+  const char *op = keep_default ? "sp_poly_hash_transform_splice" : "sp_poly_hash_replace";
   /* an empty `{}` has no variant of its own: it is read as the receiver's */
   Buf eb; memset(&eb, 0, sizeof eb);
   /* an object answering #to_hash converts through it, at the call's turn
@@ -653,7 +656,12 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     if (empty) buf_puts(b, eb.p); else if (cvk != TY_UNKNOWN) buf_puts(b, cv.p ? cv.p : "NULL"); else emit_expr(c, argv[0], b);
     free(eb.p); free(cv.p);
     buf_printf(b, "; SP_GC_ROOT(_t%d);", to);
-    if (!keep_default) buf_printf(b, " sp_hash_iter_check_replace(_t%d, _t%d);", trp, to);
+    if (keep_default) {
+      buf_printf(b, " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, _t%d, NULL))"
+                    " sp_poly_hash_transform_splice(sp_box_obj(_t%d, %s), sp_box_obj(_t%d, %s), %d); else ",
+                 trp, trp, hash_box_cls(rt), to, hash_box_cls(rt), keys);
+    }
+    else buf_printf(b, " sp_hash_iter_check_replace(_t%d, _t%d);", trp, to);
     buf_printf(b, " sp_%sHash_replace(_t%d, _t%d);", hn, trp, to);
     if (!keep_default) {
       buf_printf(b, " if (_t%d && _t%d) { sp_gc_wb((void *)_t%d); _t%d->default_v = _t%d->default_v;",
@@ -673,11 +681,11 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   if (rt == TY_POLY_POLY_HASH && (cvk != TY_UNKNOWN || dyn || ty_is_hash(ot) || ot == TY_POLY)) {
     int th = ++g_tmp;
     buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyPolyHash", recv, th, " ", b);
-    buf_printf(b, "(void)sp_poly_hash_replace(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", th);
+    buf_printf(b, "(void)%s(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", op, th);
     if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
     else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
     else emit_boxed(c, argv[0], b);
-    buf_printf(b, ", %d); _t%d; })", keep_default, th);
+    buf_printf(b, ", %d); _t%d; })", keys, th);
     free(cv.p);
     return 1;
   }
@@ -689,9 +697,9 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
       repr_as_ty(c, x->id) == rt) {
     int th = ++g_tmp;
     buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, %s), ", th, th, hash_box_cls(rt));
+    buf_printf(b, "; SP_GC_ROOT(_t%d); (void)%s(sp_box_obj(_t%d, %s), ", th, op, th, hash_box_cls(rt));
     emit_boxed(c, argv[0], b);
-    buf_printf(b, ", %d); _t%d; })", keep_default, th);
+    buf_printf(b, ", %d); _t%d; })", keys, th);
     free(cv.p);
     return 1;
   }

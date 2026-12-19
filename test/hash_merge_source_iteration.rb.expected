@@ -8,6 +8,12 @@
 42
 nil
 29
+["old", "new"]
+{2 => false, 3 => true}
+{}
+"can't replace hash during iteration"
+{first: 1, 2 => 2}
+{a: 6, b: 8}
 true
 41
 2

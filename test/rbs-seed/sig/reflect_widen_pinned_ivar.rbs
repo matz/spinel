@@ -1,0 +1,4 @@
+class RwpSelector
+  def initialize: (Array[String] values) -> void
+  def values: () -> Array[String]
+end

@@ -2650,6 +2650,13 @@ int cplan_level_answers(Compiler *c, int id, int k, const char *name);
    reached (emit_unresolved_call), as cplan_nil's answers are. Pure. */
 typedef enum { CU_NONE, CU_RAISES, CU_RAISES_NAME, CU_GAP } CplanUnrouted;
 CplanUnrouted cplan_unrouted(Compiler *c, int id, char *owner, size_t cap, int *nil_answers);
+int refl_explicit_vis(const ClassInfo *k, const char *m);
+int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner);
+/* The builtin class at the root of program class ci's chain, whose rows answer the methods the program defines none of
+   (refl_builtin_vis): Object unless the root names another, Struct or Data for theirs; NULL for a builtin or a module at
+   the root, "" for a superclass the rows cannot read */
+const char *refl_builtin_root(Compiler *c, int ci);
+
 /* The visibility bit (1 public, 2 protected, 4 private) CRuby gives
    instance method m of a builtin class where reflection call node runs,
    for a name the program's own methods of the class leave open: of class
@@ -3353,6 +3360,9 @@ enum { PRL_OBJECT, PRL_BOXED, PRL_CLASS, PRL_CLASS_VALUE, PRL_MAIN };
 typedef struct { int cls, ans; CplanCells cells; } CplanPresArm;
 typedef struct { int form, nil, n; CplanPresArm *arm; int other; } CplanPresList;
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out);
+/* A literal class's method_defined? answer for one value of inherit,
+   with the visibility bits in mask. Zero if no table covers the class. */
+int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out);
 /* What a class value answers to respond_to?(qm) at call id, of the
    visibilities it counts (public, or every one where a literal `true`
    follows the name), form PRL_CLASS_VALUE: an arm for each program class,

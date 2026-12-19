@@ -1133,7 +1133,7 @@ int is_boxed_self_class_name(const char *name) {
    weigh, where a chain of twenty-seven compares cost a Rails application
    ten seconds of its storage phase. */
 static const char *const builtin_reopen_names[] = {
-  "Toplevel", "String", "Integer", "Float", "Symbol", "TrueClass", "FalseClass",
+  "toplevel", "String", "Integer", "Float", "Symbol", "TrueClass", "FalseClass",
   "NilClass", "Array", "Object", "Numeric", "Dir",
   /* runtime value types with a typedef of their own (sp_Range, sp_Time,
      sp_File, sp_Class): a user struct under that name was a C-level

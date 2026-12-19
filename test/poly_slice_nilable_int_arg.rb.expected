@@ -1,0 +1,8 @@
+[NoMethodError, "undefined method 'slice' for nil"]
+[NoMethodError, "undefined method 'slice' for nil"]
+"l"
+[TypeError, "no implicit conversion from nil to integer"]
+3
+[TypeError, "no implicit conversion from nil to integer"]
+{2 => :a}
+{}

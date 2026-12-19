@@ -14270,6 +14270,20 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n) 
   sp_raise_kw_error("missing", n - npos, buf);
 }
 
+/* **nil is empty. A nil returned by #to_hash is a conversion error. */
+sp_RbVal sp_check_to_hash(sp_RbVal answer, const char *name, sp_RbVal source) {
+  if (answer.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(answer.cls_id)) return answer;
+  /* Either name lookup can allocate for an anonymous class. */
+  SP_GC_ROOT_RBVAL(source); SP_GC_ROOT_RBVAL(answer);
+  if (!name) name = sp_poly_class_name(source);
+  SP_GC_ROOT_STR(name);
+  const char *result = sp_poly_class_name(answer);
+  SP_GC_ROOT_STR(result);
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)",
+                                       name, name, result));
+  return answer;
+}
+
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
   if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))) return v;
   if (sp_poly_is_user_obj(v) || v.tag == SP_TAG_CLASS) {
@@ -14280,12 +14294,7 @@ sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
       if (sp_class_user_to_hash_fn) a = sp_class_user_to_hash_fn(sp_unbox_class(v), &found);
     }
     else if (sp_obj_conv_fn) found = sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a);
-    if (found) {
-      if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)) return a;
-      const char *cn = sp_poly_class_name(v);
-      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)",
-                                           cn, cn, sp_poly_class_name(a)));
-    }
+    if (found) return sp_check_to_hash(a, NULL, v);
     if (user_ok && sp_poly_is_user_obj(v)) return v;
   }
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(v)));
@@ -14299,11 +14308,8 @@ sp_RbVal sp_kernel_hash(sp_RbVal v) { v = sp_arr_res(v);
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
-    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a)) {
-      if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id)) return a;
-      const char *cn = sp_poly_class_name(v);
-      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)", cn, cn, sp_poly_class_name(a)));
-    }
+    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a))
+      return sp_check_to_hash(a, NULL, v);
   }
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Hash", sp_poly_class_name(v)));
   return v;
@@ -17766,6 +17772,12 @@ sp_StrStrHash *sp_StrIntHash_to_s_values(sp_StrIntHash *h) {
 sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *own) {
   sp_RbVal h = (a && a->len > 0) ? a->data[a->len - 1] : sp_box_nil();
   SP_GC_ROOT_RBVAL(h);
+  /* a named reference reads the one argument, which must be a Hash: any other
+     argument list is CRuby's ArgumentError, not a missing key */
+  if (!a || a->len != 1 || h.tag != SP_TAG_OBJ || !h.v.p || !sp_poly_is_hash_kind(h.cls_id)) {
+    free(own);
+    sp_raise_cls("ArgumentError", "one hash required");
+  }
   sp_sym name = sp_sym_intern(nm);
   sp_RbVal value;
   if (sp_fmt_hash_lookup(h, name, &value)) return value;

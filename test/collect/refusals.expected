@@ -396,6 +396,26 @@ spinel: 1 refusal, nothing written
 == test/reject/body_definer_object_frame_sclass_def.rb [promote] rc=1
 spinel: test/reject/body_definer_object_frame_sclass_def.rb:17: unsupported call: node N (CallNode `private_class_method`) recv=-/ty-1 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/body_definer_other_receiver_core_method.rb [default] rc=1
+spinel: test/reject/body_definer_other_receiver_core_method.rb:6: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_core_method.rb [promote] rc=1
+spinel: test/reject/body_definer_other_receiver_core_method.rb:6: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_proc_body.rb [default] rc=1
+spinel: test/reject/body_definer_other_receiver_proc_body.rb:7: Module#define_singleton_method on a class or module in a method body with a Proc or a Method for its body is not supported: the method is defined from the start, not when that method runs, and takes none of the body's parameters (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_proc_body.rb [promote] rc=1
+spinel: test/reject/body_definer_other_receiver_proc_body.rb:7: Module#define_singleton_method on a class or module in a method body with a Proc or a Method for its body is not supported: the method is defined from the start, not when that method runs, and takes none of the body's parameters (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_replaces.rb [default] rc=1
+spinel: test/reject/body_definer_other_receiver_replaces.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_replaces.rb [promote] rc=1
+spinel: test/reject/body_definer_other_receiver_replaces.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_twice.rb [default] rc=1
+spinel: test/reject/body_definer_other_receiver_twice.rb:5: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_twice.rb [promote] rc=1
+spinel: test/reject/body_definer_other_receiver_twice.rb:5: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_unrelated_definer.rb [default] rc=1
+spinel: test/reject/body_definer_other_receiver_unrelated_definer.rb:8: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_definer_other_receiver_unrelated_definer.rb [promote] rc=1
+spinel: test/reject/body_definer_other_receiver_unrelated_definer.rb:8: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/body_extend_removed_attr.rb [default] rc=1
 spinel: test/reject/body_extend_removed_attr.rb:11: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: test/reject/body_extend_removed_attr.rb:17: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
@@ -695,35 +715,25 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_a_file_load_in_a_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb [default] rc=1
-spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb [promote] rc=1
-spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_kept_block_of_a_program_instance_exec.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb [default] rc=1
-spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb [promote] rc=1
-spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_kept_computed_send_with_no_argument.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_a_symbol_block_makes.rb [default] rc=1
-spinel: test/reject/class_macro_after_a_method_a_symbol_block_makes.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_method_a_symbol_block_makes.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_a_symbol_block_makes.rb [promote] rc=1
-spinel: test/reject/class_macro_after_a_method_a_symbol_block_makes.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_method_a_symbol_block_makes.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_an_inject_makes.rb [default] rc=1
-spinel: test/reject/class_macro_after_a_method_an_inject_makes.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_method_an_inject_makes.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_an_inject_makes.rb [promote] rc=1
-spinel: test/reject/class_macro_after_a_method_an_inject_makes.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_method_an_inject_makes.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_of_to_proc_called.rb [default] rc=1
-spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_of_to_proc_called.rb [promote] rc=1
-spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_method_of_to_proc_called.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_method_redefines_it_in_class_eval.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_method_redefines_it_in_class_eval.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/class_macro_after_a_method_redefines_it_in_class_eval.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -739,11 +749,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_a_method_redefines_its_helper.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_program_require_that_defines.rb [default] rc=1
-spinel: test/reject/class_macro_after_a_program_require_that_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_program_require_that_defines.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_program_require_that_defines.rb [promote] rc=1
-spinel: test/reject/class_macro_after_a_program_require_that_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_program_require_that_defines.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -775,11 +783,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_alias_name_a_builtin_runs_a_stored_block.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_of_a_builtin_call.rb [default] rc=1
-spinel: test/reject/class_macro_after_alias_of_a_builtin_call.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_alias_of_a_builtin_call.rb:8: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_alias_of_a_builtin_call.rb [promote] rc=1
-spinel: test/reject/class_macro_after_alias_of_a_builtin_call.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_alias_of_a_builtin_call.rb:8: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_alias_of_a_conditional_def_of_a_core_name.rb [default] rc=1
 spinel: test/reject/class_macro_after_alias_of_a_conditional_def_of_a_core_name.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -805,11 +811,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_alias_of_a_core_name_before_its_def.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_of_a_defining_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_alias_of_a_defining_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_alias_of_a_defining_method.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_alias_of_a_defining_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_alias_of_a_defining_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_alias_of_a_defining_method.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_alias_of_a_load_effect_name_of_a_builtin.rb [default] rc=1
 spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_of_a_builtin.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -817,11 +821,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_of_a_builtin.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb [default] rc=1
-spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb [promote] rc=1
-spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb [default] rc=1
 spinel: test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -903,11 +905,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_block_parameter_written_then_passed_on.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_call_of_a_defining_def_further_down.rb [default] rc=1
-spinel: test/reject/class_macro_after_call_of_a_defining_def_further_down.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_call_of_a_defining_def_further_down.rb:18: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_call_of_a_defining_def_further_down.rb [promote] rc=1
-spinel: test/reject/class_macro_after_call_of_a_defining_def_further_down.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_call_of_a_defining_def_further_down.rb:18: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_class_body_call_passing_a_proc_to_a_yielding_method.rb [default] rc=1
 spinel: test/reject/class_macro_after_class_body_call_passing_a_proc_to_a_yielding_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -915,17 +915,13 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_class_body_call_passing_a_proc_to_a_yielding_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_computed_send_of_a_defining_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_computed_send_of_a_defining_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_computed_send_of_a_defining_method.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_computed_send_of_a_defining_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_computed_send_of_a_defining_method.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_computed_send_of_a_defining_method.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb [default] rc=1
-spinel: test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb [promote] rc=1
-spinel: test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_computed_send_of_a_defining_method_with_an_argument.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_cycle_read_under_guess.rb [default] rc=1
 spinel: test/reject/class_macro_after_cycle_read_under_guess.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -939,11 +935,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_dropped_def_name_a_builtin_runs_a_stored_block.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_inject_of_a_defining_name.rb [default] rc=1
-spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_inject_of_a_defining_name.rb [promote] rc=1
-spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb [default] rc=1
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:21: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1045,17 +1039,13 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_marshal_load_calling_back_underscore_load.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_marshal_load_of_another_marshal.rb [default] rc=1
-spinel: test/reject/class_macro_after_marshal_load_of_another_marshal.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_marshal_load_of_another_marshal.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_marshal_load_of_another_marshal.rb [promote] rc=1
-spinel: test/reject/class_macro_after_marshal_load_of_another_marshal.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_marshal_load_of_another_marshal.rb:7: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_marshal_load_the_program_defines.rb [default] rc=1
-spinel: test/reject/class_macro_after_marshal_load_the_program_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_marshal_load_the_program_defines.rb:6: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_marshal_load_the_program_defines.rb [promote] rc=1
-spinel: test/reject/class_macro_after_marshal_load_the_program_defines.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_marshal_load_the_program_defines.rb:6: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_marshal_load_through_const_missing.rb [default] rc=1
 spinel: test/reject/class_macro_after_marshal_load_through_const_missing.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -1071,17 +1061,13 @@ spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:8: undefined m
 spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_program_nested_send.rb [default] rc=1
-spinel: test/reject/class_macro_after_program_nested_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_program_nested_send.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_program_nested_send.rb [promote] rc=1
-spinel: test/reject/class_macro_after_program_nested_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_program_nested_send.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_program_send.rb [default] rc=1
-spinel: test/reject/class_macro_after_program_send.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_program_send.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_program_send.rb [promote] rc=1
-spinel: test/reject/class_macro_after_program_send.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_program_send.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_public_require_relative.rb [default] rc=1
 spinel: test/reject/class_macro_after_public_require_relative.rb:17: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
 spinel: test/reject/class_macro_after_public_require_relative.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1107,17 +1093,13 @@ spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_clas
 spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_sent_inject_of_a_defining_name.rb [default] rc=1
-spinel: test/reject/class_macro_after_sent_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_sent_inject_of_a_defining_name.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_sent_inject_of_a_defining_name.rb [promote] rc=1
-spinel: test/reject/class_macro_after_sent_inject_of_a_defining_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_sent_inject_of_a_defining_name.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_super_to_a_defining_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_super_to_a_defining_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_super_to_a_defining_method.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_yield_to_a_defining_block.rb [default] rc=1
 spinel: test/reject/class_macro_after_yield_to_a_defining_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -1383,6 +1365,42 @@ spinel: test/reject/class_macro_string_parameter_a_keyword_default_holds.rb:8: M
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_string_parameter_a_keyword_default_holds.rb [promote] rc=1
 spinel: test/reject/class_macro_string_parameter_a_keyword_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_read_twice.rb [default] rc=1
+spinel: test/reject/class_macro_text_block_read_twice.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_read_twice.rb [promote] rc=1
+spinel: test/reject/class_macro_text_block_read_twice.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_reads_body_local.rb [default] rc=1
+spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_reads_body_local.rb [promote] rc=1
+spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_explicit_call.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_explicit_call.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_hook.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_hook.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_hook.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_hook.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_own_local.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_own_local.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_own_local.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_own_local.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_same_text_def.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_same_text_def.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
@@ -3378,6 +3396,30 @@ spinel: test/reject/runtime_condition_include_kernel_blank_slate.rb:7: include o
 spinel: test/reject/runtime_condition_prepend_builtin_module.rb:5: prepend of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; prepend it unconditionally (see docs/limitations.md)
 == test/reject/runtime_condition_prepend_builtin_module.rb [promote] rc=1
 spinel: test/reject/runtime_condition_prepend_builtin_module.rb:5: prepend of the builtin module Comparable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had not run; prepend it unconditionally (see docs/limitations.md)
+== test/reject/sclass_body_call_module_method.rb [default] rc=1
+spinel: test/reject/sclass_body_call_module_method.rb:8: a call of `mod_macro` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_module_method.rb [promote] rc=1
+spinel: test/reject/sclass_body_call_module_method.rb:8: a call of `mod_macro` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_top_method.rb [default] rc=1
+spinel: test/reject/sclass_body_call_top_method.rb:6: a call of `top_helper` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_top_method.rb [promote] rc=1
+spinel: test/reject/sclass_body_call_top_method.rb:6: a call of `top_helper` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_unknown.rb [default] rc=1
+spinel: test/reject/sclass_body_call_unknown.rb:5: a call of `nosuch_thing` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_call_unknown.rb [promote] rc=1
+spinel: test/reject/sclass_body_call_unknown.rb:5: a call of `nosuch_thing` with no receiver in a `class << self` body is not supported: self there is the singleton class, which is not an object at run time
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_define_singleton_method.rb [default] rc=1
+spinel: test/reject/sclass_body_define_singleton_method.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/sclass_body_define_singleton_method.rb [promote] rc=1
+spinel: test/reject/sclass_body_define_singleton_method.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

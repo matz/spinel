@@ -143,6 +143,9 @@ int method_name_implicitly_invoked(const char *nm) {
     "initialize_copy", "initialize_dup", "initialize_clone",
     "succ",      /* Range#each over the program's objects steps by it, through
                     the generated dispatch behind sp_obj_succ_hook */
+    "infinite?", /* an infinite Float's <=> asks it of the object before
+                    #coerce (CRuby's flo_cmp), through the generated
+                    dispatch behind sp_obj_infinite_hook */
     /* the materializer synthesized for a class that includes Enumerable: the
        generated sp_obj_to_a dispatch calls it for an instance the poly
        machinery meets, and nothing in the program names it (#3761) */

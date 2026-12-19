@@ -183,7 +183,7 @@ static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (n == 2 && argv[1].tag != SP_TAG_NIL) fx_gap("Marshal.load with a proc");
     if (kw) {
       sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-      for (sp_int i = 0; i < h->len; i++)
+      for (sp_int i = 0; i < SP_HLEN(h); i++)
         if (sp_poly_truthy(h->vals[h->order[i]])) fx_gap("Marshal.load with freeze: true");
     }
     sp_RbVal src = argv[0];

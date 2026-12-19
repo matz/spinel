@@ -7387,7 +7387,7 @@ sp_StrStrHash *sp_env_clear(void) {
 sp_StrStrHash *sp_env_update_h(sp_StrStrHash *h, int replace) {
   if (h) {
     SP_GC_ROOT(h);
-    for (sp_int i = 0; i < h->len; i++) {
+    for (sp_int i = 0; i < SP_HLEN(h); i++) {
       const char *v = sp_StrStrHash_get(h, h->order[i]);
       sp_env_chk(h->order[i], 0);
       if (v) setenv(h->order[i], sp_env_chk(v, 1), 1); else unsetenv(h->order[i]);
@@ -7396,7 +7396,7 @@ sp_StrStrHash *sp_env_update_h(sp_StrStrHash *h, int replace) {
   sp_StrStrHash *env = sp_env_to_h();
   if (replace) {
     SP_GC_ROOT(env);
-    for (sp_int i = 0; i < env->len; i++)
+    for (sp_int i = 0; i < SP_HLEN(env); i++)
       if (!h || !sp_StrStrHash_has_key(h, env->order[i])) unsetenv(env->order[i]);
     env = sp_env_to_h();
   }

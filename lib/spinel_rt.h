@@ -8527,7 +8527,7 @@ sp_bool sp_poly_arr_include_eq(sp_RbVal recv, sp_RbVal v);
    params (codegen emits it). Called by _get on a miss. Issue #912. */
 typedef struct sp_StrPolyHash sp_StrPolyHash;
 typedef sp_RbVal (*sp_strpoly_dproc_t)(sp_StrPolyHash *, const char *, void *);
-struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;};
+struct sp_StrPolyHash{const char**keys;sp_RbVal*vals;const char**order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_strpoly_dproc_t dproc;void *dproc_self;sp_HOrd ho;};
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_STRPOLYHASH_SLOT (2*sizeof(const char*)+sizeof(sp_RbVal))
@@ -8617,7 +8617,7 @@ sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h);
 /* dproc holds a Hash.new{} default block (symbol-keyed), lowered to a C fn
    with a typed sp_sym key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_sympoly_dproc_t)(sp_SymPolyHash *, sp_sym, void *);
-typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;}sp_SymPolyHash;
+typedef struct sp_SymPolyHash{sp_sym*keys;sp_RbVal*vals;sp_sym*order;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_sympoly_dproc_t dproc;void *dproc_self;sp_bool ident;sp_HOrd ho;}sp_SymPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, order), counted to the
    header as the tables grow (sp_gc_payload_resize) */
 #define SP_SYMPOLYHASH_SLOT (2*sizeof(sp_sym)+sizeof(sp_RbVal))
@@ -8638,7 +8638,7 @@ SP_NOINLINE sp_RbVal sp_SymPolyHash_miss(sp_SymPolyHash*h,sp_sym k);
 static inline sp_int sp_SymPolyHash_find_slot(sp_SymPolyHash*h,sp_sym k){if(!h)return -1;sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k)return idx;idx=(idx+1)&h->mask;}return -1;}
 static SP_O0_INLINE sp_RbVal sp_SymPolyHash_get(sp_SymPolyHash*h,sp_sym k){if(!h)return sp_box_nil();sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k)return h->vals[idx];idx=(idx+1)&h->mask;}return sp_SymPolyHash_miss(h,k);}
 static SP_O0_INLINE sp_bool sp_SymPolyHash_try_get(sp_SymPolyHash*h,sp_sym k,sp_RbVal*out){if(SP_UNLIKELY(!h))sp_nil_recv("fetch");sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k){*out=h->vals[idx];return TRUE;}idx=(idx+1)&h->mask;}return FALSE;}
-static SP_O0_INLINE void sp_SymPolyHash_set(sp_SymPolyHash*h,sp_sym k,sp_RbVal v){sp_gc_wb((void*)h); if(h->len*2>=h->cap)sp_SymPolyHash_grow(h);sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k){h->vals[idx]=v;return;}idx=(idx+1)&h->mask;}sp_hash_iter_check_add(h);h->keys[idx]=k;h->vals[idx]=v;h->order[h->len]=k;h->len++;}
+static SP_O0_INLINE void sp_SymPolyHash_set(sp_SymPolyHash*h,sp_sym k,sp_RbVal v){sp_gc_wb((void*)h); if(h->len*2>=h->cap)sp_SymPolyHash_grow(h);sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k){h->vals[idx]=v;return;}idx=(idx+1)&h->mask;}sp_hash_iter_check_add(h);h->keys[idx]=k;h->vals[idx]=v;SP_HORD_APPEND(h,idx,k);}
 static inline void sp_SymPolyHash_slice_into(sp_SymPolyHash*dst,sp_SymPolyHash*src,sp_sym k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");sp_int idx=sp_SymPolyHash_find_slot(src,k);if(idx>=0)sp_SymPolyHash_set(dst,src->keys[idx],src->vals[idx]);}
 static SP_O0_INLINE sp_bool sp_SymPolyHash_has_key(sp_SymPolyHash*h,sp_sym k){sp_int idx=(sp_int)(((sp_int)k)&h->mask);while(h->keys[idx]>=0){if(h->keys[idx]==k)return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
 static SP_O0_INLINE sp_int sp_SymPolyHash_length(sp_SymPolyHash*h){return h->len;}
@@ -8886,7 +8886,7 @@ sp_bool sp_rbval_eql_key(sp_RbVal a, sp_RbVal b);
 /* dproc holds a Hash.new{} default block (arbitrary keys), lowered to a C fn
    with a boxed sp_RbVal key param. Called by _get on a miss. */
 typedef sp_RbVal (*sp_polypoly_dproc_t)(sp_PolyPolyHash *, sp_RbVal, void *);
-typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;}sp_PolyPolyHash;
+typedef struct sp_PolyPolyHash{sp_RbVal*keys;sp_RbVal*vals;sp_int*hs;sp_int*order;sp_bool*occ;sp_int len;sp_int cap;sp_int mask;sp_RbVal default_v;sp_polypoly_dproc_t dproc;void *dproc_self;sp_bool ident;uint32_t mod_gen;sp_HOrd ho;}sp_PolyPolyHash;
 /* the bytes a slot of the tables takes (keys, vals, hs, order, occ),
    counted to the header as the tables grow (sp_gc_payload_resize) */
 #define SP_POLYPOLYHASH_SLOT (2*sizeof(sp_RbVal)+2*sizeof(sp_int)+sizeof(sp_bool))
@@ -9913,7 +9913,7 @@ static SP_O0_INLINE sp_PolyArray *sp_bivar_list(sp_RbVal o) {
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
   SP_GC_ROOT(t);
-  for (sp_int i = 0; t && i < t->len; i++) if (!sp_bivar_marker_p(t->order[i])) sp_PolyArray_push(a, sp_box_sym(t->order[i]));
+  for (sp_int i = 0; t && i < SP_HLEN(t); i++) if (!sp_bivar_marker_p(t->order[i])) sp_PolyArray_push(a, sp_box_sym(t->order[i]));
   sp_ivtbl_tables_unlock();
   return a;
 }
@@ -9999,7 +9999,7 @@ static SP_O0_INLINE void sp_bivar_copy(sp_RbVal from, sp_RbVal to) {
   SP_GC_ROOT_RBVAL(to); SP_GC_ROOT(t);
   sp_SymPolyHash *d = sp_SymPolyHash_new(); SP_GC_ROOT(d);
   sp_ivtbl_tables_lock();
-  for (sp_int i = 0; i < t->len; i++) sp_SymPolyHash_set(d, t->order[i], sp_SymPolyHash_get(t, t->order[i]));
+  for (sp_int i = 0; i < SP_HLEN(t); i++) sp_SymPolyHash_set(d, t->order[i], sp_SymPolyHash_get(t, t->order[i]));
   sp_ivtbl_tables_unlock();
   sp_ivtbl_put(to.v.p, d);
 }
@@ -10010,7 +10010,7 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_copy_obj(const void *from, const voi
   SP_GC_ROOT(t);
   sp_SymPolyHash *d = sp_SymPolyHash_new(); SP_GC_ROOT(d);
   sp_ivtbl_tables_lock();
-  for (sp_int i = 0; i < t->len; i++) sp_SymPolyHash_set(d, t->order[i], sp_SymPolyHash_get(t, t->order[i]));
+  for (sp_int i = 0; i < SP_HLEN(t); i++) sp_SymPolyHash_set(d, t->order[i], sp_SymPolyHash_get(t, t->order[i]));
   sp_ivtbl_tables_unlock();
   sp_ivtbl_put(to, d);
 }
@@ -11328,16 +11328,6 @@ sp_PolyArray *sp_PolyPolyHash_values(sp_PolyPolyHash *h);
    runtime hash variant, returning a poly array of the (boxed) keys or values.
    A non-hash poly value raises NoMethodError, as CRuby does for keys/values.
    Each typed intermediate is rooted before the converter allocates. */
-/* A String-keyed Hash's keys, in order, as the boxed Array a poly `keys`
-   answers, boxed straight off the order list. Building the String Array
-   sp_*Hash_keys answers and then boxing it into a second Array cost an
-   Array per call, which a MessagePack packer paid on every map it wrote. */
-static SP_O0_INLINE sp_PolyArray *sp_poly_str_keys(void *h, const char **order, sp_int len) {
-  SP_GC_ROOT(h);
-  sp_PolyArray *a = sp_PolyArray_new_cap(len); SP_GC_ROOT(a);
-  for (sp_int i = 0; i < len; i++) sp_PolyArray_push(a, sp_box_str_new(order[i]));
-  return a;
-}
 sp_PolyArray *sp_poly_keys(sp_RbVal v);
 /* What a boxed `x.to_h { |k| }` maps over: a Hash's keys, the one value
    its block of one parameter binds (sp_poly_to_h_subject otherwise). */
@@ -11391,7 +11381,7 @@ void sp_kwrest_merge_poly(sp_SymPolyHash *dst, sp_RbVal h);
    false Struct keeps in its Hash. */
 void sp_kw_merge_any(sp_PolyPolyHash *dst, sp_RbVal h);
 sp_PolyArray *sp_poly_values(sp_RbVal v);
-static SP_O0_INLINE sp_PolyPolyHash*sp_PolyPolyHash_replace(sp_PolyPolyHash*h,sp_PolyPolyHash*o){if (SP_UNLIKELY(!h)) sp_nil_recv("replace"); if (h==o)return h;SP_GC_ROOT(h);SP_GC_ROOT(o);for(sp_int i=0;i<h->cap;i++)h->occ[i]=FALSE;h->len=0;h->mod_gen++;h->ident=o?o->ident:FALSE;if(o)for(sp_int i=0;i<o->len;i++)sp_PolyPolyHash_set(h,o->keys[o->order[i]],o->vals[o->order[i]]);return h;}
+static SP_O0_INLINE sp_PolyPolyHash*sp_PolyPolyHash_replace(sp_PolyPolyHash*h,sp_PolyPolyHash*o){if (SP_UNLIKELY(!h)) sp_nil_recv("replace"); if (h==o)return h;SP_GC_ROOT(h);SP_GC_ROOT(o);sp_PolyPolyHash_clear(h);h->ident=o?o->ident:FALSE;if(o)for(sp_int i=0;i<SP_HLEN(o);i++)sp_PolyPolyHash_set(h,o->keys[o->order[i]],o->vals[o->order[i]]);return h;}
 sp_PolyPolyHash*sp_PolyPolyHash_dup(sp_PolyPolyHash*h);
 /* Issue #738: poly_poly_hash inspect using sp_poly_inspect on each
    k,v. Output mirrors Ruby's `{k => v, ...}` for non-symbol keys and
@@ -13684,8 +13674,7 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
 void sp_poly_hash_writeback(sp_RbVal orig, sp_PolyPolyHash *work);
 /* Hash#shift through a boxed receiver: the first-inserted pair, removed
    from the original in place (no general copy to write back), nil when
-   empty. Every variant keeps its insertion order compacted, so order[0] is
-   the first key. */
+   empty. The first live entry is at SP_HHEAD(hash). */
 sp_RbVal sp_poly_hash_shift(sp_RbVal v);
 /* Hash#replace through a boxed receiver: the original takes the other
    hash's entries, in its own representation, through the write-back (which

@@ -2042,13 +2042,13 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from) {
   SP_GC_ROOT_RBVAL(to);
   SP_GC_ROOT_RBVAL(from);
   sp_PolyPolyHash *h = &((FxHashSub *)to.v.p)->h;
-  const sp_PolyPolyHash *o = (const sp_PolyPolyHash *)from.v.p;
+  sp_PolyPolyHash *o = (sp_PolyPolyHash *)from.v.p;
   sp_gc_wb(h);
   h->default_v = o->default_v;
   h->dproc = o->dproc;
   h->dproc_self = o->dproc_self;
   h->ident = o->ident;
-  for (sp_int i = 0; i < o->len; i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
+  for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
 }
 
 /* Hash#initialize on an instance: the default of Hash.new with the same
@@ -2779,7 +2779,7 @@ static sp_RbVal fx_clone_kwargs(sp_RbVal h) {
   if (unknown > 0) {
     const char *s = "";
     SP_GC_ROOT_STR(s);
-    for (sp_int i = 0; i < kw->len; i++) {
+    for (sp_int i = 0; i < SP_HLEN(kw); i++) {
       sp_RbVal key = kw->keys[kw->order[i]];
       if (!sp_poly_eq(key, fk)) s = sp_sprintf("%s%s%s", s, *s ? ", " : "", sp_poly_inspect(key));
     }

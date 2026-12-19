@@ -57,3 +57,19 @@ t("scan modify") { x = MyS.new("abc"); x.scan(/b/) { x << "z" } }
 t("gsub same") { x = MyS.new("abc"); x.gsub(/b/) { x.upcase; "y" } }
 t("gsub modify count") { n = 0; x = MyS.new("abab"); begin; x.gsub(/b/) { n += 1; x << "z"; "y" }; rescue RuntimeError; end; n }
 t("each_char modify") { x = MyS.new("ab"); r = []; x.each_char { |c| r << c }; r }
+
+# Kernel/BasicObject block methods keep the String subclass instance
+class SubTag < String
+  def tag = :subtag
+  def []=(i, v)
+    super(i, v.to_s)
+  end
+end
+t("tap keeps subclass") { x = SubTag.new("xy"); y = x.tap { |d| d[0] = 5 }; [y.equal?(x), y.class, y.tag, y.to_s] }
+t("then keeps subclass") { SubTag.new("q").then { |d| [d.class, d.tag] } }
+t("instance_eval keeps subclass") { x = SubTag.new("q"); y = x.instance_eval { self }; [y.equal?(x), y.class, y.tag] }
+t("instance_exec keeps subclass") { x = SubTag.new("q"); x.instance_exec(1) { |n| [self.class, tag, n] } }
+t("define_singleton_method keeps subclass") { x = SubTag.new("q"); x.define_singleton_method(:extra) { [self.class, tag] }; x.extra }
+t("chars blk ret") { x = SubTag.new("ab"); r = []; y = x.chars { |c| r << c }; [y.equal?(x), y.class, r] }
+t("bytes blk ret") { x = SubTag.new("ab"); r = []; y = x.bytes { |b| r << b }; [y.equal?(x), y.class, r] }
+t("split blk ret") { x = SubTag.new("a,b"); r = []; y = x.split(",") { |p| r << p }; [y.equal?(x), y.class, r] }

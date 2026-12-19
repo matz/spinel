@@ -7825,9 +7825,10 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
 sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = sp_arr_res(keys);
   if (keys.tag == SP_TAG_NIL) return sp_md_named_captures_sym(m);
   SP_GC_ROOT(m); SP_GC_ROOT_RBVAL(keys);   /* read after the hash's allocation */
-  /* only an Array of Symbols selects keys; anything else is a TypeError (#3643) */
+  /* only an Array of Symbols selects keys; anything else is a TypeError (#3643),
+     worded as CRuby's Check_Type (a Struct's or Time's says "Array or nil") */
   if (!(keys.tag == SP_TAG_OBJ && sp_poly_is_array_kind(keys.cls_id)))
-    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array or nil)",
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)",
                                          sp_poly_class_name(keys)));
   sp_SymPolyHash *h = sp_SymPolyHash_new();
   if (!m) return h;

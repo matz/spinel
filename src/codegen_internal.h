@@ -2603,6 +2603,9 @@ int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val);
 /* Value node for keyword `name` inside a KeywordHashNode, the last when the
    key is written twice, or -1. */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
+/* named_captures(kwh) with String keys: a literal false/nil symbolize_names:
+   and no ** splat beside it (codegen_fold.c) */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
 const char *encode_opt_unread(const NodeTable *nt, const int *els, int en);   /* codegen_call_recv.c */
 int enc_const_path(const NodeTable *nt, int n);   /* Encoding::X (codegen_call_recv.c) */
 int callee_has_kwarg(Compiler *c, Scope *m, const char *name);

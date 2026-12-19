@@ -1836,11 +1836,9 @@ static const BuiltinOp bop_rows[] = {
   { TY_THREAD, "priority=", 0, BOP_ARGC_ANY, BF_ANY, TY_POLY,   BOPE_NONE },
   { TY_THREAD, "equal?",    1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void *)($r) == (void *)($e0))", BOP_K(TY_THREAD) },
   { TY_THREAD, "equal?",    0, BOP_ARGC_ANY, BF_ANY, TY_BOOL,   BOPE_NONE },
-  /* thread-local storage: t[:key] / t[:key] = v / t.key?(:key) by a symbol
-     key directly, any other key through sp_thread_local_key.
-     thread_variable_get / _set / ? are the thread-local spellings of the
-     same store (`[]` is fiber-local in CRuby; this runtime keeps one table
-     per thread for both) -- activesupport's IsolatedExecutionState reads it */
+  /* fiber-local storage (t[:key] / t[:key] = v / t.key?(:key) / t.keys) and
+     thread-local variables (thread_variable_get / _set / ? / thread_variables)
+     use separate per-thread maps (t->tls vs t->tvars), matching CRuby. */
   { TY_THREAD, "[]",   1, 1, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_Thread_tls_get($r, $e0)", BOP_K(TY_SYMBOL) },
   { TY_THREAD, "[]",   1, 1, BF_ANY, TY_POLY, BOPE_THREAD_TLS },
   { TY_THREAD, "[]",   0, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_NONE },
@@ -1858,6 +1856,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_THREAD, "thread_variable?",    1, 1,            BF_ANY, TY_BOOL, BOPE_THREAD_TLS },
   { TY_THREAD, "thread_variable?",    0, BOP_ARGC_ANY, BF_ANY, TY_BOOL, BOPE_NONE },
   { TY_THREAD, "keys", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_Thread_tls_keys($r)" },
+  { TY_THREAD, "thread_variables", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_Thread_tvar_keys($r)" },
 
   /* Queue (a thread-safe FIFO on the scheduler). push and pop take a
      non_block flag and a timeout: keyword, so their arity counts the

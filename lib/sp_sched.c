@@ -3641,6 +3641,7 @@ static void sp_thread_scan(void *p) {
      not the object's own: a root until a join or value re-raises it */
   if (t->exc_msg) sp_mark_string(t->exc_msg);
   if (t->tls) sp_gc_mark(t->tls);
+  if (t->tvars) sp_gc_mark(t->tvars);
   for (int i = 0; i < t->nheld; i++) sp_gc_mark(t->held[i]);
 }
 
@@ -3991,17 +3992,18 @@ typedef struct { sp_sym *keys; sp_RbVal *vals; sp_int len, cap; } sp_tls_map;
 static void sp_tls_scan(void *p) { sp_tls_map *m = (sp_tls_map *)p; for (sp_int i = 0; i < m->len; i++) sp_mark_rbval(m->vals[i]); }
 static void sp_tls_fin(void *p)  { sp_tls_map *m = (sp_tls_map *)p; free(m->keys); free(m->vals); }
 
-sp_RbVal sp_Thread_tls_get(sp_thread *t, sp_sym k) {
-  sp_tls_map *m = (sp_tls_map *)t->tls;
+static sp_RbVal sp_tls_map_get(void *slot, sp_sym k) {
+  sp_tls_map *m = (sp_tls_map *)slot;
   if (m) for (sp_int i = 0; i < m->len; i++) if (m->keys[i] == k) return m->vals[i];
   return sp_box_nil();
 }
-sp_bool sp_Thread_tls_key(sp_thread *t, sp_sym k) {
+static sp_bool sp_tls_map_key(void *slot, sp_sym k, int non_nil_only) {
   /* A READ needs no barrier, and this one was pointed at the thread anyway --
      which for the main thread is a static struct, so the barrier read the byte
      in front of a global to decide whether it had a header. */
-  sp_tls_map *m = (sp_tls_map *)t->tls;
-  if (m) for (sp_int i = 0; i < m->len; i++) if (m->keys[i] == k) return 1;
+  sp_tls_map *m = (sp_tls_map *)slot;
+  if (m) for (sp_int i = 0; i < m->len; i++) if (m->keys[i] == k)
+    return non_nil_only ? (m->vals[i].tag != SP_TAG_NIL) : 1;
   return 0;
 }
 /* The barrier belongs on the MAP, which is the object that ends up holding the
@@ -4011,10 +4013,11 @@ sp_bool sp_Thread_tls_key(sp_thread *t, sp_sym k) {
    map was swept out from under it. `Thread.current[:slots] = {}` per request,
    on a main thread whose map has been alive since boot, is exactly that shape:
    the next read of the slot faulted in sp_PolyPolyHash_get (#4311). */
-sp_RbVal sp_Thread_tls_set(sp_thread *t, sp_sym k, sp_RbVal v) {
-  sp_tls_map *m = (sp_tls_map *)t->tls;
+static sp_RbVal sp_tls_map_set(sp_thread *t, void **slot, sp_sym k, sp_RbVal v, int delete_on_nil) {
+  if (sp_gc_is_frozen(t)) sp_raise_cls("FrozenError", "can't modify frozen thread locals");
+  sp_tls_map *m = (sp_tls_map *)*slot;
   if (m) for (sp_int i = 0; i < m->len; i++) if (m->keys[i] == k) {
-    if (v.tag == SP_TAG_NIL) {
+    if (delete_on_nil && v.tag == SP_TAG_NIL) {
       memmove(&m->keys[i], &m->keys[i + 1], sizeof(sp_sym) * (size_t)(m->len - i - 1));
       memmove(&m->vals[i], &m->vals[i + 1], sizeof(sp_RbVal) * (size_t)(m->len - i - 1));
       m->len--;
@@ -4022,7 +4025,7 @@ sp_RbVal sp_Thread_tls_set(sp_thread *t, sp_sym k, sp_RbVal v) {
     }
     m->vals[i] = v; sp_gc_wb((void *)m); return v;
   }
-  if (v.tag == SP_TAG_NIL) return v;
+  if (delete_on_nil && v.tag == SP_TAG_NIL) return v;
   if (!m) {
     SP_GC_ROOT(t); SP_GC_ROOT_RBVAL(v);
     m = (sp_tls_map *)sp_gc_alloc(sizeof(sp_tls_map), sp_tls_fin, sp_tls_scan);
@@ -4034,7 +4037,7 @@ sp_RbVal sp_Thread_tls_set(sp_thread *t, sp_sym k, sp_RbVal v) {
       m->keys = NULL; m->vals = NULL;
       sp_raise_cls("NoMemoryError", "failed to allocate thread storage");
     }
-    t->tls = m;
+    *slot = m;
     /* The map is a second reference store, into the THREAD, and the barrier
        below covers only the map. sp_gc_alloc above is what makes this needed:
        it can collect, which clears t's dirty bit, so a thread that was already
@@ -4055,14 +4058,24 @@ sp_RbVal sp_Thread_tls_set(sp_thread *t, sp_sym k, sp_RbVal v) {
   sp_gc_wb((void *)m);
   return v;
 }
-sp_PolyArray *sp_Thread_tls_keys(sp_thread *t) {
+static sp_PolyArray *sp_tls_map_keys(sp_thread *t, void *slot) {
   SP_GC_ROOT(t);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  sp_tls_map *m = (sp_tls_map *)t->tls;
+  sp_tls_map *m = (sp_tls_map *)slot;
   if (m) for (sp_int i = 0; i < m->len; i++) sp_PolyArray_push(a, sp_box_sym(m->keys[i]));
   return a;
 }
+
+sp_RbVal sp_Thread_tls_get(sp_thread *t, sp_sym k) { return sp_tls_map_get(t->tls, k); }
+sp_bool sp_Thread_tls_key(sp_thread *t, sp_sym k) { return sp_tls_map_key(t->tls, k, 0); }
+sp_RbVal sp_Thread_tls_set(sp_thread *t, sp_sym k, sp_RbVal v) { return sp_tls_map_set(t, &t->tls, k, v, 1); }
+sp_PolyArray *sp_Thread_tls_keys(sp_thread *t) { return sp_tls_map_keys(t, t->tls); }
+
+sp_RbVal sp_Thread_tvar_get(sp_thread *t, sp_sym k) { return sp_tls_map_get(t->tvars, k); }
+sp_bool sp_Thread_tvar_key(sp_thread *t, sp_sym k) { return sp_tls_map_key(t->tvars, k, 1); }
+sp_RbVal sp_Thread_tvar_set(sp_thread *t, sp_sym k, sp_RbVal v) { return sp_tls_map_set(t, &t->tvars, k, v, 0); }
+sp_PolyArray *sp_Thread_tvar_keys(sp_thread *t) { return sp_tls_map_keys(t, t->tvars); }
 
 #ifdef SP_THREADS
 /* ---- helper OS workers (design 3.2, Appendix B) ---- */
@@ -6529,6 +6542,7 @@ static void sp_sched_fork_heir(sp_thread *self) {
   self->held = NULL; self->nheld = 0; self->held_cap = 0;
   for (int i = 0; i < m->nheld; i++) m->held[i]->owner = m;
   m->tls = self->tls;
+  m->tvars = self->tvars;
   m->name = self->name;
   m->has_exc = 0; m->woken = 0; m->timer_expired = 0; m->in_trap = self->in_trap;
   SP_ATOMIC_STORE(&m->preempt_request, 0, __ATOMIC_RELAXED);

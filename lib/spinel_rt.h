@@ -13081,7 +13081,7 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
 sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
                                       sp_RbVal flags);
 /* Socket.const_defined?(name, inherit) of a run-time name (lib/sp_io.c) */
-sp_bool sp_sock_const_defined_val(sp_RbVal name);
+sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit);
 /* Socket.getservbyname / Socket.gethostbyname (lib/sp_io.c) */
 sp_int sp_sock_getservbyname(const char *service, const char *proto);
 sp_PolyArray *sp_sock_gethostbyname(const char *host);

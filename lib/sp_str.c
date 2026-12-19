@@ -492,6 +492,13 @@ uint32_t sp_uc_tolower(uint32_t cp){
   if(cp<0x80)return (uint32_t)tolower((int)cp);
   return sp_uc_range_map(sp_uc_lower_ranges, SP_UC_LOWER_NR, cp);
 }
+/* Unicode uppercase and titlecase, independent of regexp table options.
+   The simple lowercase map covers all but the generated extra ranges. */
+sp_bool sp_uc_upper_or_title(uint32_t cp) {
+  uint32_t ignored;
+  return sp_uc_range_find(sp_uc_lower_ranges, SP_UC_LOWER_NR, cp, &ignored) ||
+         sp_uc_range_find(sp_uc_upper_extra_ranges, SP_UC_UPPER_EXTRA_NR, cp, &ignored);
+}
 /* The codepoints a mapping of kind k (SP_UC_UPPER .. SP_UC_TITLE) gives cp
    when it gives more than one ("ß" upcases to "SS"), into to[]: their
    number, 0 when cp maps to one codepoint (sp_uc_toupper and the rest). */

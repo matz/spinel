@@ -6373,6 +6373,10 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
   }
   /* CRuby's NoMethodError, not Comparable's ArgumentError */
   else if (SP_UNLIKELY(sp_poly_lacks_cmp(v))) sp_raise_nomethod(sp_nomethod_msg(op, v));
+  /* a Hash's <, <=, > and >= are its subset tests: it has no between? or clamp */
+  else if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && !sp_cmp_builtin_open &&
+                       (strcmp(op, "between?") == 0 || strcmp(op, "clamp") == 0)))
+    sp_raise_nomethod(sp_nomethod_msg(op, v));
 }
 /* Module#< / <= / > / >= on a boxed class: ordered by the class graph, and a
    non-class operand raises as CRuby does. Two unrelated classes answer nil

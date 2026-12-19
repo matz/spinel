@@ -7520,11 +7520,14 @@ static SpSymId sp_au_sym(pm_constant_id_t id) {
   return nt_sym_intern(out_nt, (const char *)c->start, c->length);
 }
 static SpSymId sp_au_sym_s(const char *s) { return nt_sym_intern(out_nt, s, strlen(s)); }
-static void sp_au_body_add(SpAuBody *b, SpSymId s) {
-  b->any = 1;
+static void sp_au_body_call(SpAuBody *b, SpSymId s) {
   for (int i = 0; i < b->ncall; i++) if (b->call[i] == s) return;
   SP_VEC_ENSURE(b->call, b->ccall, b->ncall + 1, 8);
   b->call[b->ncall++] = s;
+}
+static void sp_au_body_add(SpAuBody *b, SpSymId s) {
+  b->any = 1;
+  sp_au_body_call(b, s);
 }
 static void sp_au_body_adds(SpAuBody *b, const char *const *names) {
   for (int i = 0; names[i]; i++) sp_au_body_add(b, sp_au_sym_s(names[i]));
@@ -7706,6 +7709,13 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
       /* (a builtin given only scalar literals calls no method of the program) */
       int plain = !n->block && (!n->receiver || sp_au_literal(n->receiver, 0));
       for (size_t i = 0; plain && i < argc; i++) plain = sp_au_literal(n->arguments->arguments.nodes[i], 0);
+      /* (an autoload's own registration runs Module#autoload, which no
+         hook stands in for: it counts only where the program defines a
+         method of the name) */
+      if (named && plain && !n->receiver && strcmp(name, "autoload") == 0) {
+        sp_au_body_call(b, sp_au_sym(n->name));
+        return true;
+      }
       sp_au_body_add(b, lit ? sp_au_lit_call(sp_au_sym(n->name)) : sp_au_sym(n->name));
       if (named && sp_au_name_in(name, makers) && n->block && PM_NODE_TYPE(n->block) == PM_BLOCK_NODE) {
         /* its block is the body of a method of that name */

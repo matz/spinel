@@ -8255,14 +8255,19 @@ static int cfj_fact_plain(const Compiler *c, const ClsSet *s) {
    not such a set (the facts cannot follow an Array's elements), every class
    at or below j that can have an object: one no code builds (j itself, when
    only its subclasses are made) is no receiver, and the call's dispatch
-   leaves its arm out too */
+   leaves its arm out too. A fact that has a builtin beside the classes
+   (an element read out of an Array) still bounds the classes: the node is
+   typed as j, so of the fact only its classes at or below j can be held
+   (one with no class of the program, only builtins or Class objects, rules
+   nothing out, as cls_fact_may_hold_builtin reads an empty one) */
 static int cfj_fact_answers(Compiler *c, int call, const ClsSet *s, const char *name, int j) {
   if (elab_method_vis_varies(c, name)) return 0;
   if (!cfj_fact_plain(c, s) && j >= 0) {
     /* (asked with no call: the call's own receiver fact would leave a class
        out. Before the census every class counts) */
     int census = comp_instantiated_gen != 0;
-    for (int k = 0; k < c->nclasses; k++)
+    int bounded = s && !s->all && cls_set_next(s, -1) >= 0 && cls_set_next(s, -1) < c->nclasses;
+    for (int k = bounded ? cls_set_next(s, -1) : 0; k >= 0 && k < c->nclasses; k = bounded ? cls_set_next(s, k) : k + 1)
       if (cfj_below(c, k, j) && (!census || an_class_live(c, k)) && !cfj_class_answers(c, -1, k, name)) return 0;
     return 1;
   }

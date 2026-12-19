@@ -31471,7 +31471,9 @@ static void emit_native_flag(void *ud, int load) {
    (sp_require_search): each file of the program with its flag and
    function, each native library with its flag, each feature loaded already
    (a core capability, a library CRuby has at boot). Declared once, where
-   the program has such a require. */
+   the program has such a require. A file says whether it defines
+   (prog_files_defining), which a require the load model does not place may
+   not run ahead of its literal load. */
 static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
   const NodeTable *nt = c->nt;
   int n = nt_nroots(nt), open = 0;
@@ -31481,13 +31483,15 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
   if (!open) return;
   Buf t; memset(&t, 0, sizeof t);
   int count = 0;
+  unsigned char *defines = prog_files_defining(c);
   for (int f = 1; f < n; f++) {
     if (!has[f]) continue;
     buf_puts(&t, "{");
     emit_file_feature(nt, f, &t);
-    buf_printf(&t, ", &sp_loaded_%d, sp_file_%d_top}, ", f, f);
+    buf_printf(&t, ", &sp_loaded_%d, sp_file_%d_top, %d}, ", f, f, defines[f]);
     count++;
   }
+  free(defines);
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     const char *how = nt_str(nt, id, "how"), *path = nt_str(nt, id, "path");
     if (!path || !(is_load_how_core(how) || is_load_how_native(how))) continue;

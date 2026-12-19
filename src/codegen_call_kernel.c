@@ -1842,7 +1842,9 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
    (BOPE_KERNEL_REQUIRE, stage 4): normal requires are lowered to LoadNodes
    by spinel_parse.c; a CallNode that still reaches here (for example a
    rewritten send or a non-path argument) searches sp_load_candidates through
-   sp_require_search when computed, or returns false (0). */
+   sp_require_search when computed, or returns false (0). The load model
+   places no file at such a call, so the search is unplaced: it does not run
+   a file that defines (prog_file_defines) ahead of the file's literal load. */
 int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int id = x->id;
@@ -1880,9 +1882,9 @@ int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
         free(dir);
       }
       else buf_puts(b, "NULL");
-      buf_puts(b, ", 1, sp_Kernel_require_relative)");
+      buf_puts(b, ", 1, 1, sp_Kernel_require_relative)");
     }
-    else buf_puts(b, "NULL, 0, sp_Kernel_require)");
+    else buf_puts(b, "NULL, 0, 1, sp_Kernel_require)");
     return 1;
   }
   buf_puts(b, "0");

@@ -352,6 +352,15 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     /* (a private builtin CRuby writes in Ruby: its location, builtin_private_method) */
     const BuiltinPrivMethod *pv = !builtin_method_params(bown, bsym, NULL) ? builtin_private_method(bown, bsym) : NULL;
     if (pv && pv->loc && sp_streq(pv->owner, bown)) buf_printf(&d, " %s", pv->loc);
+    /* (and a public Kernel method CRuby 4.0.10 writes in Ruby, kernel.rb: its location too) */
+    else if (sp_streq(bown, "Kernel")) {
+      static const struct { const char *name; int line; } KRB[] = {
+        { "class", 18 }, { "clone", 47 }, { "frozen?", 67 }, { "tap", 89 }, { "then", 121 }, { "yield_self", 121 },
+        { "loop", 161 }, { "Float", 194 }, { "Integer", 287 } };
+      const char *kn = sym ? sym : bsym;
+      for (size_t i = 0; i < sizeof KRB / sizeof KRB[0]; i++)
+        if (sp_streq(kn, KRB[i].name)) { buf_printf(&d, " <internal:kernel>:%d", KRB[i].line); break; }
+    }
     buf_puts(&d, ">");
     emit_str_literal(b, d.p);
     free(d.p);
@@ -1919,7 +1928,13 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      (`SB(String)#concat`), by the class its scan names; not super_method's bind (bsm_poly_recv), whose
      rendering is the owner's alone */
   int ddesc = 0;
-  if (tchk >= 0 && !ty_is_object(ot) && !nt_int(nt, x->id, "bsm_bind", 0)) {
+  /* (a module's method bound renders its owner alone, `Kernel#hash`, as CRuby's bind does; a class's names the
+     object's class ahead of it, `SB(String)#concat`) */
+  const char *bind_own = NULL;
+  bam_owner(c, t2, &bind_own);
+  int bind_mod = bind_own && is_builtin_module_name(bind_own);
+  int bind_from = !bind_mod && ty_is_object(ot) ? ty_object_class(ot) : -1;
+  if (tchk >= 0 && !bind_mod && !ty_is_object(ot) && !nt_int(nt, x->id, "bsm_bind", 0)) {
     Buf base; memset(&base, 0, sizeof base);
     emit_method_desc_literal(c, mn2, t2, -1, osym, 0, &base);
     Buf arms; memset(&arms, 0, sizeof arms);
@@ -1951,7 +1966,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   emit_str_literal(b, osym);
   emit_scope_arity_arg(c, t2, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, (MethodDescArgs){ .source = source, .desc = ddesc }, b);
+  emit_method_desc_args(c, mn2, t2, bind_from, osym, (MethodDescArgs){ .source = source, .desc = ddesc }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, t2, 1, _s, sizeof _s, &_fx, &_rs, &_rt);

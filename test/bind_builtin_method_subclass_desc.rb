@@ -25,3 +25,11 @@ p Array.instance_method(:push).bind([])
 w = SafeBuffer.new("w")
 w = 1 if ARGV.size > 99
 p w.method(:concat).super_method
+
+# a module's method bound renders its owner alone; one CRuby writes in Ruby
+# carries its location
+p Kernel.instance_method(:frozen?).bind(s)
+p Kernel.instance_method(:hash).bind(s)
+p s.method(:tap)
+p Kernel.instance_method(:then).bind(3)
+p Kernel.instance_method(:frozen?).bind(y)

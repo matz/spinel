@@ -25223,6 +25223,14 @@ static void oa_index_reads(Compiler *c, OaCtx *ctx) {
       if (dead && dead[id]) continue;
       oa_set_read_slot(ctx, id, oa_local_slot(c, ctx, id));
     }
+    /* a write answers the Array it stores: one whose value something reads
+       (`$g = (rows = [])`) hands the slot's Array on as a read would, to a
+       consumer no slot models */
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+      if ((dead && dead[id]) || oa_value_dropped(c, id)) continue;
+      int i = oa_local_slot(c, ctx, id);
+      if (i >= 0) ctx->sl[i].alive = 0;
+    }
   }
   if (ctx->has_const_slot) {
     const NodeKind cr_kinds[2] = { NK_ConstantReadNode, NK_ConstantPathNode };

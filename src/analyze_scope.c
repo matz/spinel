@@ -5788,8 +5788,19 @@ static int body_stmt_assigns_civ(Compiler *c, const NodeTable *nt, int n, const 
   NodeKind k = nt_kind(nt, n);
   if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableTargetNode ||
       k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
-      k == NK_InstanceVariableOperatorWriteNode)
-    return nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), ivname);
+      k == NK_InstanceVariableOperatorWriteNode) {
+    if (nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), ivname)) return 1;
+    return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  }
+  /* a write whose value is used, `y = (@x = 9)`, `(@x = 9).tap { }` or
+     `p(@x = 9)`: the write the value holds is the body's */
+  if (k == NK_LocalVariableWriteNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  if (k == NK_ParenthesesNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "body"), ivname);
+  if (k == NK_CallNode) {
+    if (body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "receiver"), ivname)) return 1;
+    int an = 0; const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; av && i < an; i++) if (body_stmt_assigns_civ(c, nt, av[i], ivname)) return 1;
+  }
   /* `@a, @b = 1, 2`: each target, nested ones too */
   if (k == NK_MultiWriteNode || k == NK_MultiTargetNode) {
     static const char *const parts[] = { "lefts", "rights", NULL };

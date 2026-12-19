@@ -1,0 +1,255 @@
+CSV::MalformedCSVError
+[["a", "b"]]
+CSV::MalformedCSVError
+[{"h1" => "a", "h2" => "b"}]
+[["a"]]
+[[]]
+[["h1", "h2"]]
+[["h1", "h2"], ["a", "b"]]
+[[], [], ["h1", "h2"], ["a", "b"]]
+[["a", "b"], ["1", "2"]]
+[["a", "b"], ["1", "2"]]
+["a", "x"]
+"a"
+[nil, nil]
+true
+false
+"a"
+["b", "2"]
+"new"
+["h1", "h2", "h3"]
+nil
+["new", nil]
+[["h1", "h2"], false, {"h1" => "x", "h2" => "y"}]
+["new", "other"]
+[["h1", "h2", "h3", "changed"], "value", nil]
+["value", ["value", nil]]
+[["renamed", "h2"], ["h1", "h2"], nil, "a", ["renamed", "h2"], "x", nil]
+[["h1", "h2"], ["h1", "h2"]]
+[true, true]
+[{"a" => "1", "b" => "2"}, {"z" => "3", "b" => "4"}]
+{"n" => "a", "v" => 1}
+{"n" => "b", "v" => 2}
+[["a:b", "c", ":d"]]
+[["a", "b:c", "d"]]
+[["a", "b", "c"]]
+[["a", "b", "c,d"]]
+[["a", "b", "c"]]
+[["a", "b;c"]]
+[nil, "h2"]
+"a"
+["a"]
+"\"x:y\"::plain::\":\"\n"
+"\"plain\"\n"
+"\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:\":::\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx:\"\n"
+[["a,b", "c"]]
+"§a§§b§,plain\n"
+"''a''''b'',''c'd''\n"
+[["a", "b"], ["c", "d"], ["e", "f"]]
+[["a\"b", "c"]]
+[["\"ab\"x", "c"]]
+[["a", "b"], ["c", "d"]]
+"a,\"b,c\"\n"
+[300, 302, 301]
+"ij\"x"
+"éab"
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+[ArgumentError, ":col_sep must be 1 or more characters: nil"]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+[["a", "\"b", "c\""]]
+"ab\n"
+"ab\n"
+"a\nb,c\n"
+"1"
+true
+false
+[nil, "1", ["a", "b"]]
+[nil, "1"]
+[nil, "a", false, {"h1" => "a", "h2" => "b"}]
+[nil, "b"]
+["added", nil]
+["h1", "h2", "h_new"]
+["a", true]
+[["a", "b,c"]]
+[["a", "b,c"]]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+"a,b\nc,d\n"
+"h1\na\n"
+"a,b\nc,d\n"
+"a,b\nc,d\n"
+"\"a\",b\n"
+nil
+nil
+nil
+""
+nil
+"a,b\nc,d\n"
+nil
+nil
+nil
+42
+"a,b"
+Errno::ENOENT
+[["a", "\"b", "c\""], ["d", "e"]]
+"a,\"b,c\"\nd,e\n"
+[["a", "b,c"], ["d", "e"]]
+42
+nil
+nil
+["\"a\"\"b\",c\n", nil]
+["\"a\nb\",c\n", nil]
+["\"\",c\n", "\"\",c\n"]
+["\"a\",c\n", "\"a\",c\n"]
+nil
+"a,b\n"
+[ArgumentError, ":col_sep must be 1 or more characters: nil"]
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+nil
+"a"
+[32768, 8192, 32768, true]
+[32769, 1, 32769, true]
+[32769, 2, 32769, true]
+[32769, 1, 32769, true]
+[32769, 1, nil, false]
+[32769, 8193, nil, false]
+[32772, 8193, nil, false]
+[65536, 16384, nil, false]
+[32769, 1, nil, false]
+[32769, true]
+[32769, 42]
+[32770, true]
+[32769, true]
+[32769, 42]
+[32770, true]
+[32771, 42]
+[32771, true]
+[32772, true]
+[32869, 42]
+[32770, nil]
+[32768, true]
+[32769, true]
+[32770, true]
+[32771, true]
+[32772, 42]
+42
+"x"
+false
+42
+nil
+nil
+[32772, nil]
+[32775, nil]
+[32779, nil]
+"Illegal quoting in line 8193."
+[["h1", nil], [["h1", "1"], [nil, "2"]]]
+[["h1", nil, nil, nil], [["h1", "3"], [nil, "4"], [nil, "5"], [nil, "6"]]]
+[32767]
+[1, 1]
+["y\nz", "c"]
+["end", "d"]
+["é", true, "b"]
+["y", true, "c"]
+NoMethodError
+NoMethodError
+";"
+"5"
+"'"
+nil
+[ArgumentError, ":col_sep must be 1 or more characters: nil"]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+[[nil, nil], [nil, nil], [[nil, nil], ["a", "b"], ["1", "2"]]]
+[["a", nil, nil], "2"]
+[[nil, nil], 1, [[nil, nil], ["1", "2"]]]
+["a", nil]
+[["h1", nil, nil], "2", "5"]
+[["h1", nil], [["h1", "4"], [nil, "5"]]]
+[["h1", nil, nil, nil], [["h1", "3"], [nil, "4"], [nil, "5"], [nil, "6"]]]
+[[["h1", "1"], [nil, "2"], ["h9", "x"]], [["h1", "3"], [nil, "4"], [nil, "5"], [nil, "6"], ["h9", "y"]]]
+["1", nil, nil]
+true
+true
+true
+FrozenError
+true
+false
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\">"
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:2 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" headers:[\"h1\"]>"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" headers:true>"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" headers:[\"a\"]>"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\">"
+"#<CSV io_type:StringIO encoding:UTF-8 lineno:0 col_sep:\",\" row_sep:\"\\n\" quote_char:\"\\\"\" skip_blanks:true liberal_parsing:true headers:true>"
+""
+""
+"\r\n"
+"\r"
+"\r\n"
+"\n"
+"\r\n"
+"\n"
+"foo"
+"1"
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+"\n"
+"\r\n"
+"a"
+"afoo"
+"a1"
+"a,b\n"
+"a,b\n1,2\n"
+"a,b"
+1
+2
+2
+1
+2
+1
+1
+0
+1
+"\nb\n"
+0
+3
+[0, {"h" => "a"}, 2]
+"b\n"
+["a,b\nc,d\n", 2]
+1
+2
+0
+"c,d\n"
+""
+"b\r\n"
+nil
+nil
+nil
+["\"a,b\",c\nd,e\n", nil, nil]
+["\"a\"\"b\",c\nd,e\n", nil, nil]
+["\"\",c\nd,e\n", "d,e\n", ""]
+nil
+"\"a,b\",c\n"
+nil
+nil
+nil
+nil
+nil
+"'a:b'::c\n"
+[[["a", "b"], ["c", "d"]], "a,b\nc,d\n", ""]
+[[{"h1" => "1", "h2" => "2"}, {"h1" => "3", "h2" => "4"}], "h1,h2\n1,2\n3,4\n", ""]
+["a"]
+["b"]
+nil
+["a"]
+[[["b"]], "b\n"]
+[["a"], ["b"]]
+nil
+[[], "", "a\nb\nc\n"]
+["a"]
+[["a"], ["b"], ["c"]]
+nil
+[["x", "y"]]
+[[["a", "b"], ["c", "d"]], "--"]
+[[["a,b", "c"], ["d,e", "f"]], "'"]
+[[["a"], ["b"]], "a\nb\n", ""]

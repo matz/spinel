@@ -5332,7 +5332,50 @@ void emit_poly_iter_recv_reject(Compiler *c, int call, const char *name, Buf *rb
   free(rj.p);
 }
 
+/* (the arms below written for a value _t0, which the shared function takes) */
+static void iter_norm_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)c;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_RbVal sp_pd_%s(sp_RbVal _t0);\n", fname);
+  buf_printf(def, "/* a boxed user object as the walk reads it: its to_a, or what its each yields */\n"
+                  "static sp_RbVal sp_pd_%s(sp_RbVal _t0) {\n  SP_GC_SAVE(); SP_GC_ROOT_RBVAL(_t0);\n"
+                  "  if (_t0.tag == SP_TAG_OBJ && _t0.cls_id >= 0) switch (_t0.cls_id) {%s }\n  return _t0;\n}\n",
+             fname, (const char *)ud);
+}
+static void iter_norm_arms(Compiler *c, int site, int tv, Buf *arms);
+static int iter_norm_ident_at(const char *s, const char *p, size_t n) {
+  int lead = p == s || !(isalnum((unsigned char)p[-1]) || p[-1] == '_');
+  return lead && !(isalnum((unsigned char)p[n]) || p[n] == '_');
+}
+/* Does arms text name the caller's own: self, a local, its GC frame or a block's captures? */
+static int iter_norm_reads_caller(const char *s) {
+  static const char *const own[] = { "self", "_gcf", "_cap", NULL };
+  for (int k = 0; own[k]; k++)
+    for (const char *p = strstr(s, own[k]); p; p = strstr(p + 1, own[k]))
+      if (iter_norm_ident_at(s, p, strlen(own[k]))) return 1;
+  for (const char *p = strstr(s, "lv_"); p; p = strstr(p + 1, "lv_"))
+    if (p == s || !(isalnum((unsigned char)p[-1]) || p[-1] == '_')) return 1;
+  for (const char *p = strstr(s, "_cell_"); p; p = strstr(p + 1, "_cell_"))
+    if (p == s || !(isalnum((unsigned char)p[-1]) || p[-1] == '_')) return 1;
+  return 0;
+}
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
+  Buf arms; memset(&arms, 0, sizeof arms);
+  iter_norm_arms(c, site, 0, &arms);
+  /* Not one function per program: a to_a whose defaulted parameters read the caller's self or locals keeps its arms inline */
+  if (arms.p && arms.p[0] && !iter_norm_reads_caller(arms.p)) {
+    const char *fn = pd_helper(c, arms.p, iter_norm_make, arms.p);
+    buf_printf(b, "_t%d = sp_pd_%s(_t%d);\n", tv, fn, tv);
+    free(arms.p);
+    return;
+  }
+  free(arms.p); memset(&arms, 0, sizeof arms);
+  iter_norm_arms(c, site, tv, &arms);
+  if (arms.p && arms.p[0])
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) switch (_t%d.cls_id) {%s }\n",
+               tv, tv, tv, arms.p);
+  free(arms.p);
+}
+static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
   Buf arms; memset(&arms, 0, sizeof arms);
   for (int k = 0; k < c->nclasses; k++) {
     /* a never-instantiated class can't be the runtime class (#1608) */
@@ -5379,9 +5422,7 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
     buf_printf(&arms, "%s)); break; }", tail.p ? tail.p : "");
     free(tail.p); free(tpre.p);
   }
-  if (arms.p && arms.p[0])
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) switch (_t%d.cls_id) {%s }\n",
-               tv, tv, tv, arms.p);
+  if (arms.p) buf_puts(b, arms.p);
   free(arms.p);
 }
 

@@ -57,13 +57,18 @@ SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void);
    a break that longjmps out of the loop drops it as the landing restores the
    path, and a return or a C break pops it by the cleanup. */
 SP_NORETURN SP_COLD void sp_raise_hash_iter_add(void);
+int sp_hash_iter_suspended(const void *h);
+void sp_hash_iter_forget(const void *h);
+static inline int sp_hash_iter_active(const void *h) {
+  return sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL) || sp_hash_iter_suspended(h);
+}
 static inline void sp_hash_iter_check_add(const void *h) {
-  if (SP_UNLIKELY(sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL))) sp_raise_hash_iter_add();
+  if (SP_UNLIKELY(sp_hash_iter_active(h))) sp_raise_hash_iter_add();
 }
 /* Reject structural operations before they clear entries or change how
    existing keys are found. Replacing a Hash with itself is a no-op. */
 static inline void sp_hash_iter_check_change(const void *h, const char *message) {
-  if (SP_UNLIKELY(sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL))) sp_raise_cls("RuntimeError", message);
+  if (SP_UNLIKELY(sp_hash_iter_active(h))) sp_raise_cls("RuntimeError", message);
 }
 static inline void sp_hash_iter_check_replace(const void *h, const void *other) {
   if (h != other) sp_hash_iter_check_change(h, "can't replace hash during iteration");

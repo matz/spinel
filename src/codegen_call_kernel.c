@@ -1463,7 +1463,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
                  bt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, bt));
       /* rooted like the while form's: a `break <v>` stores it here and then
          runs the ensure bodies it leaves, which may allocate */
-      if (ty_gc_holds_refs(c, bt) && bt != TY_STR_RANGE) {
+      if (ty_gc_holds_refs(c, bt)) {
         emit_indent(g_pre, g_indent);
         emit_gc_root_tmp_refs_h(c, bt, 1, t, g_pre);
         buf_puts(g_pre, "\n");

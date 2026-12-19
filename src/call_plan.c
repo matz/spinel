@@ -18914,7 +18914,7 @@ static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
     return "the hash is used other than as a receiver";
   const char *m = nt_str(nt, call, "name");
   static const char *const keyed[] = { "[]", "[]=", "store", "fetch", "key?", "has_key?", "include?",
-                                       "member?", "delete", "dig", NULL };
+                                       "member?", "delete", "dig", "slice", NULL };
   static const char *const plain[] = { "each", "each_pair", "each_key", "each_value", "keys", "values",
                                        "size", "length", "count", "empty?", "any?", "none?", "all?",
                                        "delete_if", "keep_if", "reject!", "select!", "filter!", "clear",

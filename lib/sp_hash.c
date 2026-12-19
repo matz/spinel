@@ -196,6 +196,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     if (zero_occ) SP_HK_##KK##_ZERO_OCC(h, cap); \
   } \
   void T##_fin(void *p) { \
+    sp_hash_iter_forget(p); \
     T *h = (T *)p; \
     sp_gc_payload_resize(h, (size_t)h->cap * T##_slot_bytes, 0); \
     sp_pl_free(h->keys); \
@@ -898,6 +899,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     if (zero_occ) SP_HK_##KK##_ZERO_OCC(h, cap); \
   } \
   void T##_fin(void *p) { \
+    sp_hash_iter_forget(p); \
     T *h = (T *)p; \
     sp_gc_payload_resize(h, (size_t)h->cap * T##_slot_bytes, 0); \
     sp_pl_free(h->keys); \

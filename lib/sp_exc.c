@@ -1551,9 +1551,64 @@ void *sp_exc_ctx_new(void) {
   if (!ctx) sp_oom_die();
   return ctx;
 }
+/* An iteration belongs to the Hash, even while its Fiber is stopped.
+   Index only saved contexts carrying iteration frames. This is a weak
+   list: a discarded Fiber unlinks on disposal and retains no GC roots.
+   Do not allocate, raise or enter a safepoint while holding the lock. */
+static sp_exc_ctx_t *hash_contexts;
+static int hash_context_lock, hash_context_count;
+
+static void hash_context_lock_take(void) {
+  while (SP_ATOMIC_EXCHANGE(&hash_context_lock, 1, __ATOMIC_ACQUIRE)) {}
+}
+static void hash_context_lock_drop(void) {
+  SP_ATOMIC_STORE(&hash_context_lock, 0, __ATOMIC_RELEASE);
+}
+static void hash_context_remove(sp_exc_ctx_t *x) {
+  if (!x->hash_linked) return;
+  hash_context_lock_take();
+  sp_exc_ctx_t **cursor = &hash_contexts;
+  while (*cursor != x) cursor = &(*cursor)->hash_next;
+  *cursor = x->hash_next;
+  x->hash_linked = 0;
+  x->hash_next = NULL;
+  SP_ATOMIC_ADD_FETCH(&hash_context_count, -1, __ATOMIC_RELEASE);
+  hash_context_lock_drop();
+}
+static void hash_context_add(sp_exc_ctx_t *x) {
+  hash_context_lock_take();
+  x->hash_next = hash_contexts;
+  hash_contexts = x;
+  x->hash_linked = 1;
+  SP_ATOMIC_ADD_FETCH(&hash_context_count, 1, __ATOMIC_RELEASE);
+  hash_context_lock_drop();
+}
+/* A dead Hash can be swept before the suspended Fiber referring to it.
+   Invalidate every such weak reference before the allocator reuses its
+   address. A live Fiber roots its receiver independently of this index. */
+static int hash_context_find(const void *h, int forget) {
+  if (!SP_ATOMIC_LOAD(&hash_context_count, __ATOMIC_ACQUIRE)) return 0;
+  hash_context_lock_take();
+  int found = 0;
+  for (sp_exc_ctx_t *x = hash_contexts; x; x = x->hash_next) {
+    for (int i = 0; i < x->rrn; i++) {
+      if (x->rrf[i].kind != SP_POLY_RECUR_HASH_ITER || x->rrf[i].a != h) continue;
+      found = 1;
+      if (!forget) goto done;
+      x->rrf[i].a = NULL;
+    }
+  }
+done:
+  hash_context_lock_drop();
+  return found;
+}
+int sp_hash_iter_suspended(const void *h) { return hash_context_find(h, 0); }
+void sp_hash_iter_forget(const void *h) { hash_context_find(h, 1); }
+
 void sp_exc_ctx_free(void *p) {
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
   if (!x) return;
+  hash_context_remove(x);
 #ifdef SP_CEXT
   sp_cext_arena_context_dispose(&x->cext_arena);
 #endif
@@ -1680,6 +1735,7 @@ static void *sp_exc_grow(void *buf, int *cap, int need, size_t elem) {
    context and out of the incoming one's. */
 void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
+  hash_context_remove(x);
   x->live = 0;
   int n = sp_exc_top;
   x->ef = (sp_exc_saved_frame *)sp_exc_grow(x->ef, &x->ecap, n, sizeof(*x->ef));
@@ -1739,9 +1795,12 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   x->rrf = (sp_poly_recur_frame *)sp_exc_grow(x->rrf, &x->rrcap, rrn, sizeof(*x->rrf));
   for (int i = 0; i < rrn; i++) x->rrf[i] = sp_poly_recur_stack[i];
   x->rrn = rrn;
+  for (int i = 0; i < rrn; i++)
+    if (x->rrf[i].kind == SP_POLY_RECUR_HASH_ITER) { hash_context_add(x); break; }
 }
 void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;
+  hash_context_remove(x);
   x->live = 1;
 #ifdef SP_CEXT
   sp_cext_arena_context_load(&x->cext_arena);

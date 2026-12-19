@@ -26,7 +26,6 @@ READ	src/codegen_call_array.c	emit_op_array_setop	sp_%sArray_	3	the operation is
 READ	src/codegen_call_hash.c	emit_op_hash_aref	sp_%sHash_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 READ	src/codegen_call_hash.c	emit_op_hash_assoc	sp_%sHash_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 POLY	src/codegen_call_hash.c	emit_op_hash_compact	sp_%sHash_set	1	the container holds boxed (Poly) values
-POLY	src/codegen_call_hash.c	emit_op_hash_compact_bang	sp_%sHash_set	2	the container holds boxed (Poly) values
 READ	src/codegen_call_hash.c	emit_op_hash_fetch	sp_%sHash_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 NUM	src/codegen_call_kernel.c	emit_op_kernel_conv	sp_%sArray_push	1	an Int or Float container: the entry named (_o, _nilable, _nil, oset, _on, _key, a cached-header store) has no String form
 ARM	src/codegen_call_method.c	emit_method_obj_target	sp_%sArray_push	2	a String kind takes the _e arm before this one; this arm is the other kinds

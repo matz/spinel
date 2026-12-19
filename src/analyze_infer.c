@@ -1980,9 +1980,6 @@ int call_breaks(Compiler *c, int id) {
       hit = call_target(c, id, pk[i], name, 0, NULL) >= 0;
     if (!hit) return 0;
   }
-  /* an inner step of a folded `h.merge(a, b) { break ... }` (analyze.c):
-     its break leaves the outer call, whose wrapper it runs inside */
-  if (nt_str(nt, id, "merge_fold_step")) return 0;
   return vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_BREAK) >= 0;
 }
 

@@ -16,6 +16,17 @@ p Foo.z
 p Foo.w
 p Foo.v
 
+# the write inside an Array, a keyword argument or a splat
+class Baz
+  def self.take(*a, **k) = [a, k]
+  class << self; attr_reader :a, :k, :s, :h; end
+  take([@a = 1])
+  take(k: (@k = 2))
+  take(*(@s = [3]))
+  take(**(@h = { z: 4 }))
+end
+p Baz.a, Baz.k, Baz.s, Baz.h
+
 class Bar
   def self.x = @x
   y = (@x = "s")

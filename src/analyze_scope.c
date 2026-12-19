@@ -5801,6 +5801,18 @@ static int body_stmt_assigns_civ(Compiler *c, const NodeTable *nt, int n, const 
     int an = 0; const int *av = nt_call_args(nt, n, &an);
     for (int i = 0; av && i < an; i++) if (body_stmt_assigns_civ(c, nt, av[i], ivname)) return 1;
   }
+  /* ... and the elements such an argument wraps: `foo([@x = 1])`,
+     `foo(k: (@x = 1))`, `foo(*(@x = [1]))` */
+  if (k == NK_ArrayNode || k == NK_KeywordHashNode || k == NK_HashNode) {
+    int m = 0; const int *el = nt_arr(nt, n, "elements", &m);
+    for (int i = 0; i < m; i++) if (body_stmt_assigns_civ(c, nt, el[i], ivname)) return 1;
+    return 0;
+  }
+  if (k == NK_AssocNode)
+    return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "key"), ivname) ||
+           body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
+  if (k == NK_SplatNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "expression"), ivname);
+  if (k == NK_AssocSplatNode) return body_stmt_assigns_civ(c, nt, nt_ref(nt, n, "value"), ivname);
   /* `@a, @b = 1, 2`: each target, nested ones too */
   if (k == NK_MultiWriteNode || k == NK_MultiTargetNode) {
     static const char *const parts[] = { "lefts", "rights", NULL };

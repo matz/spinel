@@ -12668,12 +12668,34 @@ static int dsend_name_same_shape(const NodeTable *nt, int a, int b) {
    written once in its scope (`msg = "plugin_#{name}_init"; send msg`), the
    value it was written; written more than once with values of one shape
    (dsend_name_same_shape), the first. */
+/* The names of the locals a String mutator is called on anywhere (`m.replace(x)`, `m << x`), by the node count they
+   were read at. (By name alone, not scope: one walk of the calls serves every send.) */
+static ANameHash g_dsm_names; static const NodeTable *g_dsm_nt; static int g_dsm_count = -1;
+static int dsend_name_mutated(Compiler *c, const char *vn) {
+  const NodeTable *nt = c->nt;
+  if (g_dsm_nt != nt || g_dsm_count != nt->count) {
+    anh_free(&g_dsm_names); memset(&g_dsm_names, 0, sizeof g_dsm_names);
+    g_dsm_nt = nt; g_dsm_count = nt->count;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      int r = nt_ref(nt, id, "receiver");
+      if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !an_str_mutator_name(nt_str(nt, id, "name"))) continue;
+      const char *rn = nt_str(nt, r, "name");
+      if (rn && !anh_has(&g_dsm_names, rn)) anh_add(&g_dsm_names, rn);
+    }
+  }
+  return anh_has(&g_dsm_names, vn);
+}
 static int dsend_name_source(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return arg;
   const char *vn = nt_str(nt, arg, "name");
   int scope = arg < nt->count ? c->nscope[arg] : -1, src = -1, nw = 0, same = 1;
   if (!vn) return arg;
+  /* Not a parameter's: a write in a branch that does not run leaves the caller's value, which no write spells */
+  Scope *sc = comp_scope_of(c, arg);
+  for (int i = 0; sc && i < sc->nparams; i++)
+    if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return arg;
+  if (dsend_name_mutated(c, vn)) return arg;
   /* the scope's writes of the name, from the (scope, name) index: the
      whole table was scanned for them per send asked about */
   for (int id = comp_lvw_first_sc(c, scope, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {

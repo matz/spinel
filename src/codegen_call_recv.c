@@ -16511,6 +16511,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "members",            P0_MEMBERS,      0, 0, NULL,                         0 },
     { "keys",               P0_KEYS_VALS,    0, 0, "sp_poly_keys",               0 },
     { "values",             P0_KEYS_VALS,    0, 0, "sp_poly_values",             0 },
+    { "thread_variables",   P0_KEYS_VALS,    0, 0, "sp_poly_thread_variables",   0 },
     { "count",              P0_COUNT,        0, 0, NULL,                         0 },
     { "length",             P0_LEN_EMPTY,    0, 0, NULL,                         0 },
     { "size",               P0_LEN_EMPTY,    0, 0, NULL,                         1 },
@@ -16678,8 +16679,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     break;
   case P0_KEYS_VALS:
-    /* Hash#keys / #values on a poly value (e.g. an evidence-free empty `{}` that
-       stayed poly). Skip when a user class defines keys/values. */
+    /* Hash keys or values, or Thread variable names. A user method takes precedence. */
     if (!boxed_own_or_cmethod(c, id, name, argc)) {
       if (box_cls_fb) buf_puts(b, "sp_box_poly_array(");
       buf_printf(b, "%s(", arm->fn); emit_expr(c, recv, b); buf_puts(b, ")");

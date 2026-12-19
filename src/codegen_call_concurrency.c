@@ -52,7 +52,8 @@ int emit_op_thread_tls(Compiler *c, const BopCtx *x, Buf *b) {
     if (argc == 2) {
       buf_puts(b, " "); emit_root_boxed_node(c, argv[1], tv, "", b);
     }
-    buf_printf(b, " sp_Thread_tls_%s(_t%d, sp_thread_local_key(_t%d)",
+    buf_printf(b, " sp_Thread_%s_%s(_t%d, sp_thread_local_key(_t%d)",
+               (tv_get || tv_set || tv_key) ? "tvar" : "tls",
                argc == 2 ? "set" : (sp_streq(name, "[]") || tv_get) ? "get" : "key", tt, tk);
     if (argc == 2) buf_printf(b, ", _t%d", tv);
     buf_puts(b, "); })"); return 1;

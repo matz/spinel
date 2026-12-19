@@ -9818,9 +9818,9 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_thread_tls(sp_RbVal v, const char
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(val);
   sp_thread *t = (sp_thread *)v.v.p;
   sp_sym k = sp_thread_local_key(key);
-  if (has_val) { sp_Thread_tls_set(t, k, val); return val; }
-  if (name[strlen(name) - 1] == '?') return sp_box_bool(sp_Thread_tls_key(t, k));
-  return sp_Thread_tls_get(t, k);
+  if (has_val) { sp_Thread_tvar_set(t, k, val); return val; }
+  if (name[strlen(name) - 1] == '?') return sp_box_bool(sp_Thread_tvar_key(t, k));
+  return sp_Thread_tvar_get(t, k);
 }
 /* Thread#fetch(key[, default]): the fiber-local, the default where the key
    is not set, else CRuby's KeyError */
@@ -9829,6 +9829,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVa
   sp_sym k = sp_thread_local_key(key);
   if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
   if (has_dflt) return dflt;
+  sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
   sp_raise_key_not_found(key);
   return sp_box_nil();
 }
@@ -10993,6 +10994,7 @@ sp_RbVal sp_poly_fiber_value(sp_RbVal v);
    the signatures must be visible here. */
 sp_thread *sp_Thread_join_timeout(sp_thread *t, double seconds);
 sp_PolyArray *sp_Thread_tls_keys(sp_thread *t);
+sp_PolyArray *sp_Thread_tvar_keys(sp_thread *t);
 
 static SP_O0_INLINE sp_sym sp_thread_local_key(sp_RbVal k) {
   SP_GC_ROOT_RBVAL(k);
@@ -11436,6 +11438,7 @@ sp_PolyArray *sp_PolyPolyHash_values(sp_PolyPolyHash *h);
    A non-hash poly value raises NoMethodError, as CRuby does for keys/values.
    Each typed intermediate is rooted before the converter allocates. */
 sp_PolyArray *sp_poly_keys(sp_RbVal v);
+sp_PolyArray *sp_poly_thread_variables(sp_RbVal v);
 /* What a boxed `x.to_h { |k| }` maps over: a Hash's keys, the one value
    its block of one parameter binds (sp_poly_to_h_subject otherwise). */
 static SP_O0_INLINE sp_RbVal sp_poly_to_h_key_subject(sp_RbVal v) {

@@ -1,14 +1,22 @@
 3
 0
 "key not found: :zz"
+:zz
+true
 3
 true
 [:w]
 3
 0
 "key not found: :zz"
+:zz
+true
 nil
 false
 9
 true
 false
+true
+[:v]
+["main", "thread"]
+true

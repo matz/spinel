@@ -2366,6 +2366,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	done; \
 	$(SPINEL) test/warn_widen_unreached_method_local.rb --warn-widen -c -o "$$tmp/wur.c" 2> "$$tmp/wur.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_unreached_method_local)"; cat "$$tmp/wur.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/wur.err" || ! grep -q 'sp_int sp_sq(sp_int lv_x)' "$$tmp/wur.c"; then echo "infer-test: FAIL (a call in a method no call reaches does not widen the method it names, and --warn-widen names no slot of a method the C does not hold)"; cat "$$tmp/wur.err"; ok=0; fi; \
+	$(SPINEL) test/poly_table_boxed_row_index.rb -c --no-line-map -o "$$tmp/ptb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile poly_table_boxed_row_index)"; ok=0; }; \
+	grep -A2 -E '^static .* sp_(Mem|Picked|Kept)_fetch\(sp_(Mem|Picked|Kept) \*self, sp_int lv_a\) \{$$' "$$tmp/ptb.c" | grep -c 'sp_poly_index_o\?int(' | grep -qx 3 || { echo "infer-test: FAIL (a table of Methods and Integer Arrays, an entry picked by a conditional among them too, is read as an Integer, through a local or a chained write too)"; ok=0; }; \
+	$(SPINEL) test/recursive_return_renarrow.rb -c --no-line-map -o "$$tmp/rrn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile recursive_return_renarrow)"; ok=0; }; \
+	grep -qE '^static inline sp_FloatArray \* sp_Grower_s_leaf_stats\(sp_Node \* lv_node\) \{$$' "$$tmp/rrn.c" && grep -qE '^static inline sp_FloatArray \* sp_Grower_s_leaf_pair\(' "$$tmp/rrn.c" && grep -qE '^static .*sp_float sp_Forest_draw_leaf_variance\(' "$$tmp/rrn.c" || { echo "infer-test: FAIL (a self-recursive method kept the boxed return its parameter's first, general binding gave it)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 3)"; else exit 1; fi
 infer-test-3: $(SPINEL) $(SP_RT_LIB)
@@ -3719,6 +3723,10 @@ EXPLICIT_MIXINS_LIMIT ?= 2.55
 # with each copy: 3.08x at 2x the classes; 2.49x walking the instance_eval
 # and instance_exec calls alone (ie_rb_scan). The limit sits between them.
 INCLUDE_COPIES_LIMIT ?= 2.8
+# test/scale/dispatch_table_local.sh: a local stored at each of N table sites
+# costs over the same stores without it 1.11x at N=1000 and 1.23x at 2000
+# (growth 1.10, as master); walking the local's writes per store grew it 1.85.
+DISPATCH_TABLE_LOCAL_LIMIT ?= 1.4
 # N methods that each test their own block parameter as an if's condition
 # (test/scale/block_conditions.sh), compiled to C at N=200 and N=400: the
 # work of that program less the work of the same methods testing an
@@ -4120,6 +4128,12 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	icb=$$(sw -c -o "$$tmp/ic4.c" "$$tmp/ic4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ipa=$$(sw -c -o "$$tmp/ip2.c" "$$tmp/ip2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ipb=$$(sw -c -o "$$tmp/ip4.c" "$$tmp/ip4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen dispatch_table_local 1000 dt1.rb; gen dispatch_table_local 2000 dt2.rb; \
+	gen dispatch_table_local "1000 plain" dp1.rb; gen dispatch_table_local "2000 plain" dp2.rb; \
+	dta=$$(sw -c -o "$$tmp/dt1.c" "$$tmp/dt1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	dtb=$$(sw -c -o "$$tmp/dt2.c" "$$tmp/dt2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	dpa=$$(sw -c -o "$$tmp/dp1.c" "$$tmp/dp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	dpb=$$(sw -c -o "$$tmp/dp2.c" "$$tmp/dp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen block_conditions 200 bc2.rb; gen block_conditions 400 bc4.rb; \
 	gen block_conditions "200 plain" bp2.rb; gen block_conditions "400 plain" bp4.rb; \
 	bca=$$(sw -c -o "$$tmp/bc2.c" "$$tmp/bc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4355,6 +4369,11 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  r = b / a; \
 	  printf "scale-test: include copy work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (the rebound marks walked every call of the program once per method an include copies: see ie_rb_scan)"; exit 1; }; \
+	awk -v na="$$dta" -v nb="$$dtb" -v ta="$$dpa" -v tb="$$dpb" -v lim="$(DISPATCH_TABLE_LOCAL_LIMIT)" 'BEGIN { \
+	  if (na == "" || nb == "" || ta <= 0 || tb <= 0) { print "scale-test: FAIL (no work measured for test/scale/dispatch_table_local.sh)"; exit 2 } \
+	  r = (nb / tb) / (na / ta); \
+	  printf "scale-test: dispatch-table local overhead at 2x the stores grows %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each store of a local into a dispatch table walked the local's every write: see table_local_int_returning)"; exit 1; }; \
 	awk -v na="$$bca" -v nb="$$bcb" -v ta="$$bpa" -v tb="$$bpb" -v lim="$(BLOCK_CONDITIONS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
 	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the block conditions cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/block_conditions.sh)\n", na, ta, nb, tb; exit 2 } \
 	  r = b / a; \

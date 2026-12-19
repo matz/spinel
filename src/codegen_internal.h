@@ -2624,6 +2624,11 @@ int kwh_sources_overlap(const NodeTable *nt, int kwh);
    effect alone (emit_dropped_value). With a `**` or another kind of key the
    hash is built at run time, and a key keeps its first place. */
 int kwh_elem_dropped(const NodeTable *nt, int kwh, int e);
+/* A mutable key can change during evaluation of later pairs. Share
+   the literal's capture and insertion order with merged keyword hashes.
+   Flush before a double splat and after the last pair. */
+int emit_deferred_hash_pair(Compiler *c, int id, const int *els, int n, int j, Repr hr, int t, Buf *deferred);
+void emit_flush_hash_pairs(Buf *deferred);
 /* The value `v` of such a pair, evaluated into `b` for its effect. */
 void emit_dropped_value(Compiler *c, int v, Buf *b);
 /* kwh_sources_overlap, for a call into `m`, which declares keyword params. */
@@ -2638,6 +2643,7 @@ int kwh_merged(Compiler *c, Scope *m, int kwh);
    as a Data or Struct construction and a `**kwrest` of any key
    (kwrest_any_key) need (TY_POLY_POLY_HASH). */
 int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type);
+int emit_merged_keyword_hash(Compiler *c, int kwh);
 void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b);
 /* Shared Data#with emitters (codegen_call_recv.c): version-entry copy-update
    and plain-Data poly-hash copy-update; return the allocated result temp id. */

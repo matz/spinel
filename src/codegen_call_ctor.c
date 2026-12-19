@@ -1292,7 +1292,6 @@ static int splat_literal_elements(const NodeTable *nt, int op, const int **els) 
    once the count is known (sp_data_new_check) -- beside positionals, or by
    name -- and, holding a key, the members in their order, as though
    written positionally. */
-int emit_struct_kw_hash(Compiler *c, int kwh);
 static void emit_data_spread_kw(ClassInfo *cls, int ta, int kt, Buf *ab) {
   buf_printf(ab, " if (sp_poly_length(_t%d) > 0) { sp_data_new_check(_t%d->len, _t%d, ", kt, ta, kt);
   emit_data_members(cls, ab);
@@ -1363,16 +1362,16 @@ static int emit_struct_mixed_splat_new(Compiler *c, ClassInfo *cls, const int *a
     }
     else if (nt_kind(nt, argv[a]) == NK_KeywordHashNode && cls->is_data) {
       /* keywords a Data is given beside a `*`, merged in source order into
-         one hash that takes any key (emit_struct_kw_hash), are judged as
+         one hash that takes any key (emit_merged_keyword_hash), are judged as
          CRuby judges them once the count is known: beside positionals, or
          by name */
-      emit_data_spread_kw(cls, ta, emit_struct_kw_hash(c, argv[a]), &ab);
+      emit_data_spread_kw(cls, ta, emit_merged_keyword_hash(c, argv[a]), &ab);
     }
     else if (nt_kind(nt, argv[a]) == NK_KeywordHashNode && cls->kw_init != -1) {
       /* keywords a Struct taking them is given beside a `*`, merged in
          source order into one hash that takes any key, bind by name when
          the `*` leaves no positional (emit_struct_spread_kw) */
-      emit_struct_spread_kw(cls, kw_init, ta, emit_struct_kw_hash(c, argv[a]), &ab);
+      emit_struct_spread_kw(cls, kw_init, ta, emit_merged_keyword_hash(c, argv[a]), &ab);
       kw_init = 0;   /* judged there */
     }
     else if (nt_kind(nt, argv[a]) == NK_KeywordHashNode && kwh_only_spreads(nt, argv[a])) {
@@ -3687,19 +3686,6 @@ static int struct_kw_binds_late(Compiler *c, ClassInfo *cls, int kwh) {
   }
   return 0;
 }
-/* The keywords of a Data or Struct construction, `kwh`, merged in source
-   order into one hash that takes any key (emit_ds_hash_merge), boxed into
-   a rooted temp: its id. */
-int emit_struct_kw_hash(Compiler *c, int kwh) {
-  TyKind mty; int mh = emit_ds_hash_merge(c, kwh, 1, &mty);
-  char mhn[32]; snprintf(mhn, sizeof mhn, "_t%d", mh);
-  int ht = ++g_tmp;
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = ", ht);
-  emit_boxed_text(c, mty, mhn, g_pre);
-  buf_printf(g_pre, "; SP_GC_ROOT_RBVAL(_t%d);\n", ht);
-  return ht;
-}
 /* The keyword hash in temp `ht` checked against the members of `cls` as
    CRuby checks it (sp_kw_splat_check), which leaves in `ht` the hash the
    members read. With `kwh`, a member one of its literal keys names is
@@ -4378,7 +4364,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
     if (splat_h >= 0 || merged) {
       lit_tmp = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers > 0 ? cls->nmembers : 1));
       for (int a = 0; a < cls->nmembers; a++) lit_tmp[a] = -1;
-      if (merged) splat_tmp = emit_struct_kw_hash(c, kwh);
+      if (merged) splat_tmp = emit_merged_keyword_hash(c, kwh);
       int nkp; const int *elsp = nt_arr(nt, kwh, "elements", &nkp);
       for (int i = 0; i < nkp && !merged; i++) {
         int vv = nt_ref(nt, elsp[i], "value");

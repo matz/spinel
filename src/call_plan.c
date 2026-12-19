@@ -29031,6 +29031,44 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, Cpla
   *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
   return own == ELAB_NO;
 }
+/* A definition and an undef write the same version cell. Test only
+   the undef versions, so a later definition restores the source. */
+CplanAliasUndef cplan_alias_undef(Compiler *c, int id) {
+  CplanAliasUndef plan = {0};
+  const char *name = nt_str(c->nt, id, "alias_source");
+  if (!name) return plan;
+  int cls = nt_int(c->nt, id, "alias_owner", -1);
+  ElabVersion *vs;
+  int n = elab_own_versions(c, cls, 1, name, &vs);
+  for (int i = 0; i < n; i++) {
+    if (vs[i].v->kind != LR_UNDEF) continue;
+    if (!plan.n) {
+      ver_cell_name(vs[i].cell, plan.cell);
+      plan.values = sp_xmalloc((size_t)n * sizeof *plan.values);
+    }
+    plan.values[plan.n++] = vs[i].n;
+  }
+  free(vs);
+  return plan;
+}
+
+static void ver_alias_cell(Compiler *c, int id, int keep) {
+  const char *name = nt_str(c->nt, id, "alias_source");
+  if (!name) return;
+  if (!keep) ver_need_history_guard(c, nt_int(c->nt, id, "alias_owner", -1), 1, name);
+  else {
+    CplanAliasUndef plan = cplan_alias_undef(c, id);
+    if (plan.n) ver_cell_keep(c, plan.cell);
+    free(plan.values);
+  }
+}
+
+static void ver_alias_cells(Compiler *c, int keep) {
+  NT_FOREACH_KIND(c->nt, NK_AliasMethodNode, id) ver_alias_cell(c, id, keep);
+  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id))
+    ver_alias_cell(c, id, keep);
+}
+
 /* The removal statement itself reads the cell to reject a repeat,
    even when no later call dispatches on the method. */
 static void ver_io_edit_cells(Compiler *c, int keep) {
@@ -29138,6 +29176,7 @@ void ver_cells_settle(Compiler *c) {
   c->ver_cell_dropped = sp_xcalloc((size_t)c->ngvars + 1, 1);
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
+  if (any) ver_alias_cells(c, 1);
   if (any) ver_io_edit_cells(c, 1);
   if (any) ver_enum_edit_cells(c, 1);
   /* (the entries a Method's maker captures, ver_maker_entries: their reads count as the C's though no call reaches
@@ -29350,6 +29389,10 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
     /* Publish a later undef immediately before its own callback. */
     if (anchored) x.stmt = hook, x.after = 0;
+    /* A deferred alias without a single copyable source checks for
+       undef at the statement itself. Publish both destination cells
+       only on the normal continuation of that check. */
+    if (v->v->kind == LR_ALIAS && nt_str(nt, node, "alias_source")) x.after = 1;
     if (cw) ver_write_add(wp, nwp, x);
     if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
     if (v->cell >= *nh) *nh = v->cell + 1;
@@ -29373,6 +29416,7 @@ static int ver_cells_put(Compiler *c);
 void ver_cells_write(Compiler *c) {
   ver_io_edit_cells(c, 0);
   ver_enum_edit_cells(c, 0);
+  ver_alias_cells(c, 0);
   /* (the Kernel cells the include calls write, as globals before the types are derived) */
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);

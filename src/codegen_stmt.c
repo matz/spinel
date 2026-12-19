@@ -19712,6 +19712,18 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
   const char *failure = nt_str(c->nt, id, "alias_absent");
   if (!failure) return 0;
   emit_indent(b, indent);
+  int guarded = nt_str(c->nt, id, "alias_source") != NULL;
+  if (guarded) {
+    CplanAliasUndef plan = cplan_alias_undef(c, id);
+    if (!plan.n) return 0;
+    buf_puts(b, "if (");
+    for (int i = 0; i < plan.n; i++) {
+      if (i) buf_puts(b, " || ");
+      emit_cell_match(c, plan.cell, plan.values[i], b);
+    }
+    free(plan.values);
+    buf_puts(b, ") ");
+  }
   const char *cn = nt_str(c->nt, id, "alias_absent_class");
   if (cn) {
     int owner = nt_int(c->nt, id, "alias_absent_owner", -1);
@@ -19720,11 +19732,12 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "\", \"");
     emit_c_escaped(b, cn);
     buf_puts(b, "\");\n");
-    return 1;
+  } else {
+    buf_puts(b, "sp_raise_cls(\"NameError\", \"");
+    emit_c_escaped(b, failure);
+    buf_puts(b, "\");\n");
   }
-  buf_puts(b, "sp_raise_cls(\"NameError\", \"");
-  emit_c_escaped(b, failure);
-  buf_puts(b, "\");\n");
+  if (guarded) emit_dedit_alias_copy(c, id, b, indent);
   return 1;
 }
 

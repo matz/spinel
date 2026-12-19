@@ -4658,6 +4658,12 @@ static int lr_body_frame(Compiler *c, const int *par, int n, int node, int e, in
     }
     if (k == NK_SingletonClassNode && nt_ref(nt, p, "body") == v) {
       int ex = nt_ref(nt, p, "expression");
+      /* The first scan of a deferred singleton body can precede
+         placement of its constant. Retry the owner at the body's point. */
+      if (e < 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) {
+        e = c->lrec->at[p];
+        if (e < 0) lr_bform_miss(c->lrec, p);
+      }
       *fs = LR_FS_SCLASS;
       return nt_kind(nt, ex) == NK_SelfNode ? lr_body_self(c, par, n, p, e) : lr_body_const(c, ex, e, 1);
     }
@@ -5410,7 +5416,7 @@ static int lr_in_body_run(Compiler *c, int node) {
     for (int p = par[a]; p >= 0 && p < n; a = p, p = par[p]) {
       NodeKind k = nt_kind(nt, p);
       if (k == NK_DefNode) return LR_RUN_METHOD;
-      if (nt_is_class_or_mod_kind(k)) return lr_body_around(nt, par, n, p) >= 0 ? LR_RUN_CLASS : 0;
+      if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return lr_body_around(nt, par, n, p) >= 0 ? LR_RUN_CLASS : 0;
       if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p) {
         int call = par[p], wr = call < n ? par[call] : -1;
         if ((wr >= 0 && wr < n && (class_def_builder(nt, wr) == call || class_def_record(nt, wr) == call)) ||
@@ -6656,7 +6662,9 @@ static int lr_bform_live(Compiler *c, const int *par, int n, struct LrBodyForm *
   LoadRecord *r = c->lrec;
   if (f->gone) return 0;
   if (f->via) return depth > 16 || !lr_body_name_free_at(c, par, n, f->via, -1, LR_UNKNOWN_CLASS, 0, depth + 1);
-  if (f->hdr < 0 || !r->bnames || elab_header_class(c, f->hdr, NULL, NULL) == LR_UNKNOWN_CLASS) return 1;
+  if (f->hdr < 0 || !r->bnames) return 1;
+  if (nt_kind(c->nt, f->hdr) == NK_SingletonClassNode ? r->at[f->hdr] < 0 :
+      elab_header_class(c, f->hdr, NULL, NULL) == LR_UNKNOWN_CLASS) return 1;
   r->bnames->par = par;   /* (the map the names were read with may have been replaced since: nt_parents frees it) */
   r->bform_pend = -1;
   int bars = lr_bform_bars(c, par, n, f->node, r->bnames);
@@ -10977,6 +10985,24 @@ static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v);
 static int lr_ext_around(const LoadRecord *r, const NodeTable *nt, const int *par, int n, int node);
 static void lr_run_points(Compiler *c);
 static int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
+/* A deferred alias can use the normal guarded copy when there is
+   only one method it can save. After a definite undef, earlier bodies
+   cannot reach it. Otherwise a Proc can undef the original at any time,
+   so include the definition already in force at block creation. */
+static const LrDef *lr_unique_alias_source(Compiler *c, const LrHist *src, const LoadPoint *after) {
+  const LrDef *source = NULL;
+  for (int q = 0; src && q < src->n; q++) {
+    const LrDef *v = &src->v[q];
+    if (v->unplaced) return NULL;
+    if (v->kind == LR_UNDEF) continue;
+    if (v->body) return NULL;
+    if (after && elab_cmp(elab_point_of(c, v->node), *after) == PROG_BEFORE) continue;
+    if (v->kind != LR_DEF || v->may || source) return NULL;
+    source = v;
+  }
+  return source;
+}
+
 /* A saved block starts behind an explicit singleton undef. If there
    is just one possible later definition, the alias can copy its body.
    The source's version cell decides whether it exists at invocation. */
@@ -10986,15 +11012,7 @@ static const LrDef *lr_kept_alias_source(Compiler *c, int cls, const LrDef *d) {
   LoadPoint p = elab_point_of(c, d->node);
   if (!elab_cmethod_stops_at(c, cls, d->target, p)) return NULL;
   const LrHist *src = lr_hist(c->lrec, cls, 1, d->target, 0);
-  const LrDef *source = NULL;
-  for (int q = 0; src && q < src->n; q++) {
-    const LrDef *v = &src->v[q];
-    if (v->unplaced || v->body) return NULL;
-    if (elab_cmp(elab_point_of(c, v->node), p) == PROG_BEFORE || v->kind == LR_UNDEF) continue;
-    if (v->kind != LR_DEF || v->may || source) return NULL;
-    source = v;
-  }
-  return source;
+  return lr_unique_alias_source(c, src, &p);
 }
 
 enum { LR_RECORD_NONE = -1, LR_RECORD_CONDITIONAL = -2 };
@@ -24510,16 +24528,20 @@ static int lr_event_repeats(const LoadRecord *r, int first, int i, int e) {
   return 0;
 }
 
+/* A singleton's own undef cannot hide a method in a prepend. */
+static int lr_prepend_presence(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
+  int unsure = 0;
+  int o = lr_search_one(c, cls, sg, name, -1, p, 0, 0, NULL, 0, &unsure, LR_PREPENDS_ONLY | LR_MIXIN_STOPS);
+  return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
+}
+
 /* Is the name present before this removal? Unlike a normal call through a
    copied method table, undef stops at a mixin's undef. A previous name
    in this list has cut off the owner's own table and everything behind
    it, but a prepended module can still answer. */
 static int lr_undef_presence(Compiler *c, int cls, int sg, const char *name, LoadPoint p, int repeat) {
+  if (repeat) return lr_prepend_presence(c, cls, sg, name, p);
   int unsure = 0;
-  if (repeat) {
-    int o = lr_search_one(c, cls, sg, name, -1, p, 0, 0, NULL, 0, &unsure, LR_PREPENDS_ONLY | LR_MIXIN_STOPS);
-    return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
-  }
   const LrDef *d = NULL;
   int o = lr_search_found(c, cls, sg, name, -1, p, 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
   if (unsure || o == ELAB_UNKNOWN) return ELAB_UNKNOWN;
@@ -26377,7 +26399,7 @@ const char *elab_alias_error_owner(Compiler *c, int cls, int *owner) {
 void elab_absent_aliases(Compiler *c) {
   LoadRecord *r = c->lrec;
   NodeTable *nt = (NodeTable *)c->nt;
-  int dropped = 0;
+  int changed = 0;
   for (int i = 0; r && r->recorded && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < LR_MAIN || h->a >= c->nclasses || !lr_class(r, h->a)) continue;
@@ -26390,7 +26412,28 @@ void elab_absent_aliases(Compiler *c) {
       /* An explicit undef stops singleton lookup even when a builtin
          would otherwise answer. Raise at the alias, before installing it. */
       int stopped = h->b && h->a >= 0 && lr_alias_source_stopped(c, h->a, v);
-      if (!stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
+      /* A deferred singleton alias can run on either side of a later
+         undef or definition. Keep the alias and check the live entry
+         where it runs, even if the source exists at the end of load. */
+      int guarded = 0;
+      if (!stopped && h->b && h->a >= 0 && elab_runs_later(c, v->node)) {
+        if (lr_prepend_presence(c, h->a, 1, v->target, elab_point_of(c, v->node)) == ELAB_YES) continue;
+        const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
+        for (int k = 0; src && k < src->n; k++)
+          if (src->v[k].kind == LR_UNDEF && lr_is_version(&src->v[k])) { guarded = 1; break; }
+        const LrDef *source = guarded ? lr_unique_alias_source(c, src, NULL) : NULL;
+        if (source) {
+          /* A failed capture leaves the destination as it was. Register
+             a conditional version, never an unconditional alias binding.
+             cplan_guard_kept_alias checks the source before publication. */
+          v->kept_source = source->node + 1;
+          v->vis = source->vis;
+          v->may = 1;
+          changed = 1;
+          continue;
+        }
+      }
+      if (!guarded && !stopped && (elab_call_method(c, v->node, h->a, v->target, h->b, 0) != ELAB_NO ||
                        cplan_other_answers(c, h->a, h->b, v->target, 0))) continue;
       if (h->a != LR_MAIN && comp_class_anonymous(c, h->a)) continue;
       int owner;
@@ -26409,11 +26452,16 @@ void elab_absent_aliases(Compiler *c) {
         else snprintf(msg, sizeof msg, "undefined method '%s' for %s '%s'", v->target, mod ? "module" : "class", cn);
         nt_node_set_str(nt, v->node, "alias_absent", msg);
       }
+      if (guarded) {
+        nt_node_set_int(nt, v->node, "alias_owner", h->a);
+        nt_node_set_str(nt, v->node, "alias_source", v->target);
+        continue;
+      }
       v->absent = 1;
-      dropped = 1;
+      changed = 1;
     }
   }
-  if (!dropped) return;
+  if (!changed) return;
   lr_entries_changed(r);
 }
 

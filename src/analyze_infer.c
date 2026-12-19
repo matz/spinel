@@ -6676,13 +6676,13 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
         { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
       }
       if (sp_streq(name, "to_f")) { *out = an_poly_concrete(c, id, name, TY_FLOAT); return 1; }
-      /* Hash#keys / #values on a poly hash -> a poly array (boxed elements).
+      /* Hash#keys, Hash#values and Thread#thread_variables return a poly array.
          to_a on a poly value follows the same rule: nil -> [], arrays and
          hashes materialize, anything else raises (sp_poly_to_a_arr). A user
          class owning the name is handled by the container-union rule at the
          user lookup below. */
       if ((sp_streq(name, "keys") || sp_streq(name, "values") ||
-           sp_streq(name, "to_a")) && argc == 0) {
+           sp_streq(name, "thread_variables") || sp_streq(name, "to_a")) && argc == 0) {
         if (!cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
       }
       if (sp_streq(name, "clamp")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }  /* boxed numeric clamp -> poly */

@@ -528,6 +528,15 @@ static sp_RbVal fx_synchronize(sp_mutex *m, const FxBlock *blk) {
   return v;
 }
 
+static sp_sym fx_thread_key(sp_RbVal v, const char *name) {
+  if (v.tag == SP_TAG_SYM) return (sp_sym)v.v.i;
+  if (fx_is_string(v)) {
+    const char *s = sp_poly_recv_s(v, name);
+    return sp_sym_intern_n(s, sp_str_byte_len(s));
+  }
+  return sp_thread_local_key(v);
+}
+
 static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) {
@@ -557,15 +566,45 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = sp_box_nil();
       return 1;
     }
-    /* the fiber-local slots, by a Symbol or a String */
-    if ((FX_IS("[]") || FX_IS("key?")) && argc == 1 && fx_is_string(argv[0])) {
-      sp_sym k = sp_sym_intern(sp_poly_recv_s(argv[0], name));
+    /* fiber-local slots (t->tls) and thread-local variables (t->tvars) */
+    if (FX_IS("[]") || FX_IS("key?")) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
       *out = name[0] == 'k' ? sp_box_bool(sp_Thread_tls_key(t, k)) : sp_Thread_tls_get(t, k);
       return 1;
     }
-    if (FX_IS("[]=") && argc == 2 && fx_is_string(argv[0])) {
-      *out = sp_Thread_tls_set(t, sp_sym_intern(sp_poly_recv_s(argv[0], name)), argv[1]);
+    if (FX_IS("[]=")) {
+      if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      *out = sp_Thread_tls_set(t, k, argv[1]);
       return 1;
+    }
+    if (FX_IS("thread_variable_get") || FX_IS("thread_variable?")) {
+      if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      int is_q = name[strlen(name) - 1] == '?';
+      *out = is_q ? sp_box_bool(sp_Thread_tvar_key(t, k)) : sp_Thread_tvar_get(t, k);
+      return 1;
+    }
+    if (FX_IS("thread_variable_set")) {
+      if (argc != 2) fx_arity_error(argc, 2, 0, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      *out = sp_Thread_tvar_set(t, k, argv[1]);
+      return 1;
+    }
+    if (FX_IS("thread_variables")) {
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      *out = sp_box_poly_array(sp_Thread_tvar_keys(t));
+      return 1;
+    }
+    if (FX_IS("fetch")) {
+      if (argc < 1 || argc > 2) fx_arity_error(argc, 1, 1, 0);
+      sp_sym k = fx_thread_key(argv[0], name);
+      if (sp_Thread_tls_key(t, k)) { *out = sp_Thread_tls_get(t, k); return 1; }
+      if (blk) { *out = fx_yield(blk, 1, &argv[0]); return 1; }
+      if (argc == 2) { *out = argv[1]; return 1; }
+      sp_exc_stage_recv(r);
+      sp_raise_key_not_found(argv[0]);
     }
     return 0;
   }

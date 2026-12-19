@@ -495,8 +495,8 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = sp_box_poly_array(a);
     return 1;
   }
-  /* slice with keys (the table has slice with none) and except */
-  if (FX_IS("except") || (argc >= 1 && FX_IS("slice"))) {
+  /* slice and except, with each count of keys */
+  if (FX_IS("except") || FX_IS("slice")) {
     sp_PolyPolyHash *o = FX_IS("slice") ? sp_PolyPolyHash_new() : fx_hash_dup(h);
     SP_GC_ROOT(o);
     for (int i = 0; i < argc; i++) {

@@ -14470,6 +14470,7 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   /* (an alias in Object of a builtin's name, with main's entries of it) */
   int ov = cplan_object_entry_vis(c, node, ci, m);
   if (ov >= 0) return core_bit_of_vis(ov);
+  if (own && (ov = elab_inherited_word_vis(c, ci, m, node)) >= 0) return core_bit_of_vis(ov);
   const char *bo = NULL;
   int bv = ki ? refl_builtin_vis(c, ci, m, inherit, own, &bo) : core_method_vis(cls, m, inherit, &bo);
   /* main's defs are Object's own methods, ahead of its and Kernel's rows */
@@ -14529,6 +14530,7 @@ static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m) {
 int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int inherit) {
   int v = cplan_object_entry_vis(c, node, ci, m);
   if (v >= 0) return v;
+  if ((v = elab_inherited_word_vis(c, ci, m, node)) >= 0) return v;
   if ((v = cplan_body_word_vis(c, node, ci, m)) >= 0) return v;
   mtab_enter(c);
   v = inherit ? comp_method_vis_in_chain(c, ci, m) : comp_method_vis(&c->classes[ci], m);

@@ -23697,6 +23697,27 @@ static int lr_feat_writes_after_supers(const NodeTable *nt, int hb, const char *
   lr_feat_param_span(nt, hb, param, &first_w, &last_s);
   return first_w != LLONG_MAX && last_s < first_w;
 }
+/* Is a statement of the hook's body a write of its parameter, alone or under a modifier's condition (`base = x`,
+   `base = x if c`), with a statement holding a super after it? */
+static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *param) {
+  int n = 0;
+  const int *st = nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
+  if (nt_kind(nt, hb) != NK_StatementsNode) n = 1;
+  int wrote = 0;
+  for (int i = 0; i < n; i++) {
+    int s = st[i];
+    NodeKind k = nt_kind(nt, s);
+    if (wrote && lr_node_has_super(nt, s)) return 1;
+    int w = s;
+    if (k == NK_IfNode || k == NK_UnlessNode) {
+      int b = nt_ref(nt, s, "statements"), bn = 0;
+      const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+      w = bn == 1 && nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause") < 0 ? bs[0] : -1;
+    }
+    if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), param)) wrote = 1;
+  }
+  return 0;
+}
 static int lr_feat_list_ok(Compiler *c, int list, const char *param);
 static int lr_feat_cond_ok(Compiler *c, int s, const char *param) {
   const NodeTable *nt = c->nt;
@@ -24465,6 +24486,10 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     r->feat.mod = v->mod; r->feat.cls = target_cls; r->feat.p = p; r->feat.hdr = hdr;
     r->feat.biv = NULL; r->feat.param = param; r->feat.note = node; r->feat.anc_dirty = 0; r->feat.const_dirty = 0;
     r->feat.param_writable = hb >= 0 && param && lr_feat_writes_after_supers(nt, hb, param);
+    /* (a super after a write of the parameter mixes the module into the value written, which may be no includer:
+       the hook left unspliced would not run its body at all) */
+    if (hb >= 0 && param && !r->feat.param_writable && lr_feat_stmt_write_then_super(nt, hb, param))
+      unsupported_feature(c, node, "a mixin hook that assigns to its parameter ahead of its super");
     if (mn0 != 1 || (!sole && elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES) ||
         (mxn && lr_defines(c->lrec, mxn)) || (mcn && lr_defines(c->lrec, mcn)) ||
         (ext_hook && v->cls == v->mod) ||

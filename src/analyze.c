@@ -47937,6 +47937,7 @@ int desugar_paren_block_arg_at(Compiler *c, LowerCtx *lc, int id) {
    NULL. */
 static const char *paren_operand_field(NodeKind k) {
   switch (k) {
+  case NK_SingletonClassNode: return "expression";
   case NK_CallNode: return "receiver";
   /* and the value a name is bound to: `h = (Hash.new(7))` hid the shape
      from the write-scanning resolvers the same way */

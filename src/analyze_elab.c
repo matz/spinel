@@ -15266,6 +15266,17 @@ int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name) {
   return 0;
 }
 
+/* A name whose entire local history consists of no-op visibility words
+   stays inherited even for a query that can run at more than one point. */
+int elab_only_inherited_words(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  if (!h || !h->n) return 0;
+  for (int j = 0; j < h->n; j++)
+    if (h->v[j].inherited != ELAB_YES) return 0;
+  return 1;
+}
+
 typedef struct {
   Compiler *c;
   int cls, sg, blank, want_own;
@@ -28889,6 +28900,10 @@ static int lr_bv_own(void *ud, int cls, int sg) {
   const LrHist *h = lr_hist(c->lrec, cls, sg, b->name, 0);
   int o = lr_own(c, h, cls >= 0 ? lr_table_twin(c, h) : NULL, b->p, b->p.region < 0,
                  b->origin >= 0 ? LR_ENTRY_VIS : 1, &d);
+  if (o == ELAB_NO && b->origin >= 0 && !sg && cls >= 0 && cls != b->origin) {
+    int call = class_def_record(c->nt, c->classes[cls].def_node);
+    if (call >= 0 && struct_member_accessor(c, call, b->name)) return lr_bv_answer(b, 1);
+  }
   if (o == ELAB_NO) return 0;
   if (o == ELAB_YES && d) b->vis = d->vis;
   return LR_W_STOP;
@@ -28908,6 +28923,10 @@ static int lr_bv_builtin(void *ud, int cls, int sg) {   /* a class whose chain g
   const char *core = cls >= 0 && lr_core_reopening(c, cls) ? c->classes[cls].name : NULL;
   if (module) return !sg && core && (v = core_method_vis(core, b->name, 0, NULL)) > 0 ? lr_bv_answer(b, v) : 0;
   const char *bsup = core ? NULL : lr_record_root(c, cls);
+  /* In class C < Struct.new(:x), x is public on the anonymous parent. */
+  if (bsup && b->origin >= 0 && !sg && !lr_record_class(c, cls) &&
+      struct_member_accessor(c, class_def_super(c->nt, c->classes[cls].def_node), b->name))
+    return lr_bv_answer(b, 1);
   if (!bsup && !core) bsup = lr_builtin_super(c, cls);
   if ((core || bsup) && !sg) return (v = core_method_vis(core ? core : bsup, b->name, 1, NULL)) > 0 ? lr_bv_answer(b, v) : LR_W_STOP;
   LrClass *k = lr_class(c->lrec, cls);
@@ -28947,9 +28966,11 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
     v->inherited = h->v[j - 1].inherited;
     return;
   }
-  /* Struct and Data install public member accessors before the block.
-     Their histories are incomplete until registration finishes. */
-  if (elab_record_class_of(c, h->a) >= 0) return;
+  /* Reopening a builtin also starts with its existing own methods. */
+  if (lr_core_reopening(c, h->a) && core_method_vis(c->classes[h->a].name, h->name, 0, NULL) > 0) return;
+  /* A member on the builder itself is an own entry even when public. */
+  int call = class_def_record(c->nt, c->classes[h->a].def_node);
+  if (call >= 0 && struct_member_accessor(c, call, h->name)) return;
   LrBVis b = { c, h->name, elab_point_of(c, v->node), -1, -1, h->a, 0 };
   LrWalker w = lr_bv_walker;
   w.skip = lr_bv_skip_mixin;
@@ -29566,7 +29587,8 @@ int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int
 /* Own-table-only query (`inherit == false`), matching CRuby: excludes included/
    prepended modules and superclasses, while honoring own ZSUPER visibility
    overrides (LR_VIS) and own reopened core methods. */
-static int lr_md_own_query(Compiler *c, int cls, const char *m, int mask, LoadPoint p) {
+int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p) {
+  if (p.region < 0 || !lr_ready(c, p)) return -1;
   if (lr_opaque_may_define_before(c, cls, m, p)) return -1;
   if (cls == lr_core(c->lrec, CORE_OBJECT) && lr_opaque_may_define_before(c, LR_MAIN, m, p)) return -1;
   const LrDef *d = NULL;
@@ -29585,24 +29607,30 @@ static int lr_md_own_query(Compiler *c, int cls, const char *m, int mask, LoadPo
     if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) {
       if (vd != d || !lr_md_def_sure(c, vd, p)) return -1;
     }
-    return lr_md_vis_match(vd->vis, mask);
+    return core_bit_of_vis(vd->vis);
   }
   const LrDef *vd = NULL;
   int vunsure = 0;
   int vo = lr_search_own(c, cls, 0, m, p, 0, LR_ENTRY_VIS, &vd, &vunsure, 0);
   if (vo == ELAB_UNKNOWN || vunsure) return -1;
+  /* A redundant word is proof of absence even on a record class. */
+  if (vo == ELAB_NO && vd && vd->inherited == ELAB_YES) return 0;
   if (vo == ELAB_YES && vd && vd->kind == LR_VIS) {
     if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) return -1;
-    return lr_md_vis_match(vd->vis, mask);
+    return core_bit_of_vis(vd->vis);
   }
   if (cls >= 0 && (c->classes[cls].is_native_class || c->classes[cls].nsub_root > 0 || lr_record_root(c, cls))) return -1;
   if (cls >= 0 && (lr_core_reopening(c, cls) || cls == comp_core_class(c, CORE_CLASS_REOPEN))) {
     const char *bn = cls == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[cls].name;
     if (!core_class_ancestors(bn)) return -1;
     if (core_method_undefined(bn, m)) return 0;
-    return lr_md_core_match(core_method_vis(bn, m, 0, NULL), mask);
+    return core_method_vis(bn, m, 0, NULL);
   }
   return 0;
+}
+static int lr_md_own_query(Compiler *c, int cls, const char *m, int mask, LoadPoint p) {
+  int bits = elab_own_method_bits_at(c, cls, m, p);
+  return bits < 0 ? -1 : (bits & mask) != 0;
 }
 /* Walk core class/module `bname`'s CRuby ancestor list in order, consulting any
    program reopenings (Object + LR_MAIN, Kernel, Enumerable, Comparable, etc.)

@@ -2690,6 +2690,9 @@ int cplan_object_include_method(Compiler *c, const char *name);
    the visibility (elab_method_body_word), the record's answer where node
    runs; else the class's table's. */
 int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int inherit);
+/* Whether an entry found on ci counts as local for method_defined?.
+   Excludes inherited-only words and copies hoisted from Kernel. */
+int cplan_method_query_local(Compiler *c, int ci, const char *m);
 /* A method_defined? answer where a visibility word at the call differs
    from the reflection table, or -1 to use the table. */
 int cplan_method_query_override(Compiler *c, int id, int ci, const char *m, int inherit, int mask, int once);

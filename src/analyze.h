@@ -505,6 +505,8 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* The method_defined? family at p, as for a class-body guard. -1 where
    the load record cannot decide the answer. */
 int elab_method_query_at(Compiler *c, int cls, const char *m, int mask, int inherit, LoadPoint p);
+/* Own method visibility bits at the query, 0 for absent, -1 if unknown. */
+int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -544,6 +546,7 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+int elab_only_inherited_words(Compiler *c, int cls, const char *name);
 /* Visibility of BasicObject#method_missing on cls's chain (side sg) before any
    open/body definition of method_missing runs: the nearest applied non-body
    visibility declaration on method_missing along the chain, defaulting to

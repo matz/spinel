@@ -9749,12 +9749,18 @@ void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void 
   if (mixed) cplan_chain_names(c, ci, fn, ud);
 }
 /* See call_plan.h. */
+int cplan_method_query_local(Compiler *c, int ci, const char *m) {
+  return !elab_only_inherited_words(c, ci, m) &&
+         !(ci == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, m));
+}
+/* See call_plan.h. */
 int cplan_method_query_override(Compiler *c, int id, int ci, const char *m, int inherit, int mask, int once) {
   if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, ci, m) ||
       cplan_guarded_presence(c, ci, m, 0, NULL)) return -1;
   /* A reopened Kernel's definitions were hoisted to main. Its rows
      consult the copies in Object and their runtime visibility cells. */
   if (ci == comp_core_class(c, CORE_KERNEL) && cplan_kernel_def(c, m)) return -1;
+  if (!inherit && !cplan_method_query_local(c, ci, m)) return -1;
   int ans = once ? elab_method_query_at(c, ci, m, mask, inherit, elab_point_of(c, id)) : -1;
   CplanPresence table;
   cplan_table_presence(c, ci, 0, m, &table);
@@ -14509,6 +14515,15 @@ static int cplan_object_entry_vis(Compiler *c, int node, int ci, const char *m) 
 /* See call_plan.h. */
 int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, const char *m, int inherit, int own) {
   const ClassInfo *ki = ci >= 0 ? &c->classes[ci] : NULL;
+  /* A class word can leave the inherited method alone or install a
+     forwarding entry. The final declaration cannot tell which was live. */
+  if (!inherit && own && ci >= 0) {
+    if (!cplan_method_query_local(c, ci, m)) return 0;
+    if (node >= 0 && elab_history_vis_word(c, ci, 0, m) && ct_runs_at_point_only(c, node)) {
+      int bits = elab_own_method_bits_at(c, ci, m, elab_point_of(c, node));
+      if (bits >= 0) return bits;
+    }
+  }
   /* (an alias in Object of a builtin's name, with main's entries of it) */
   int ov = cplan_object_entry_vis(c, node, ci, m);
   if (ov >= 0) return core_bit_of_vis(ov);

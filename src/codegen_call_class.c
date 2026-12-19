@@ -8580,7 +8580,7 @@ static int refl_md_kernel_rows(Compiler *c, int k, const ReflNames *asked, Buf *
     }
     buf_printf(rows, "      if (!strcmp(name, \"%s\")) return ", kn);
     if (undef) buf_puts(rows, "0;\n");
-    else buf_printf(rows, "(inherit || %d) && (%d & mask) != 0;\n", at == k, core_bit_of_vis(v));
+    else buf_printf(rows, "(inherit || %d) && (%d & mask) != 0;\n", at == k && cplan_method_query_local(c, k, kn), core_bit_of_vis(v));
   }
   if (asked) return n;
   buf_puts(rows, "      if (inherit && (mask & 4) && sp_nomethod_kernel_private(name)) return 1;\n");
@@ -8763,8 +8763,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       }
       if (!pr.table) continue;
       cplan_table_presence(c, k, CT_OWN, qm, &ow);
-      /* (a reopened Kernel's def, hoisted into Object's table, is no method of Object's own) */
-      int own = ow.table && !(k == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, qm));
+      int own = ow.table && cplan_method_query_local(c, k, qm);
       int vis = core_bit_of_vis(pr.vis);
       if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
       CplanCells chain_cs, own_cs;

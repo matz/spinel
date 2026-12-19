@@ -3243,7 +3243,8 @@ int desugar_kernel_reopen(Compiler *c) {
    top-level defs are in statement position and unaliased. */
 typedef struct {
   const char *name;
-  unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured;
+  unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
+                cmethod_named;
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -3636,6 +3637,7 @@ static int tpo_should_promote(const TpoEntry *e) {
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
   return (e->is_public && (e->reads_self || e->late_public)) ||
          (e->reads_self && (e->ie_called || e->captured)) ||
+         (e->cmethod_named && e->ie_called) ||
          e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
 }
 
@@ -3664,7 +3666,20 @@ static int tpo_stmts_has_main_sclass(const NodeTable *nt, int stmts) {
   for (int i = 0; i < bn; i++) {
     int st = bb[i];
     NodeKind k = nt_kind(nt, st);
-    if (k == NK_SingletonClassNode) return 1;
+    if (k == NK_SingletonClassNode) {
+      /* A class or module declared here is not the main object. Keep
+         the guard for `class << self` and a possible alias of main. */
+      int ex = nt_ref(nt, st, "expression");
+      const char *name = ex >= 0 && nt_kind(nt, ex) == NK_ConstantReadNode ? nt_str(nt, ex, "name") : NULL;
+      if (!name) return 1;
+      int j = i - 1;
+      for (; j >= 0; j--) {
+        const char *decl = class_def_bare_name(nt, bb[j]);
+        if (decl && sp_streq(decl, name)) break;
+        if (nt_kind(nt, bb[j]) == NK_ConstantWriteNode && sp_streq(nt_str(nt, bb[j], "name"), name)) return 1;
+      }
+      if (j < 0) return 1;
+    }
     if (k == NK_DefNode) {
       int r = nt_ref(nt, st, "receiver");
       if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) return 1;
@@ -3787,9 +3802,27 @@ int desugar_top_public_object(Compiler *c) {
     int ei = tpo_find(ents, nent, method_sym_arg(c, id));
     if (ei >= 0) ents[ei].captured = 1;
   }
+  /* Where a class method shares the name, ie_rself_cmethod_call gives a
+     bare call the block's self. An ordinary object must still find the
+     top-level def on Object, even if its body never reads self. */
+  const int *par = nt_parents(nt);
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
+    if (ei < 0) continue;
+    int dr = nt_ref(nt, id, "receiver");
+    if (dr >= 0) {
+      NodeKind k = nt_kind(nt, nt_def_receiver(nt, dr));
+      if (k == NK_SelfNode || nt_is_const_ref_kind(k)) ents[ei].cmethod_named = 1;
+    } else {
+      int owner = par[id];
+      while (owner >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, owner))) owner = par[owner];
+      if (owner >= 0 && nt_kind(nt, owner) == NK_SingletonClassNode) ents[ei].cmethod_named = 1;
+    }
+  }
   int need_ie_scan = 0;
   for (int i = 0; i < nent && !need_ie_scan; i++)
-    if (ents[i].has_def && !ents[i].blocked && ents[i].reads_self && !tpo_should_promote(&ents[i]))
+    if (ents[i].has_def && !ents[i].blocked && (ents[i].reads_self || ents[i].cmethod_named) &&
+        !tpo_should_promote(&ents[i]))
       need_ie_scan = 1;
   if (need_ie_scan) {
     int has_ie = 0, has_main_sg = 0;

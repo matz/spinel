@@ -20404,7 +20404,8 @@ static struct {
   FwdWrite *w; int nw, cw;
   int *pool; int np, cp;
   int *head, *next, nb;     /* by name: a chain of indices into w */
-  unsigned char *reached;   /* the nodes some path from the root meets */
+  unsigned char *reached;   /* the nodes some path from the root meets: 1; from a def no such path meets, 2 */
+  unsigned char mark;
 } fwi;
 
 static int fwd_write_kind(NodeKind k) {
@@ -20413,7 +20414,7 @@ static int fwd_write_kind(NodeKind k) {
 }
 static void fwi_walk(const NodeTable *nt, int e, int **path, int *np, int *cp) {
   if (e < 0 || e >= nt->count) return;
-  fwi.reached[e] = 1;
+  fwi.reached[e] = fwi.mark;
   NodeKind k = nt_kind(nt, e);
   const char *en = fwd_write_kind(k) ? nt_str(nt, e, "name") : NULL;
   if (en) {
@@ -20441,9 +20442,16 @@ static void fwi_fresh(const NodeTable *nt) {
   int *path = NULL, np = 0, cp = 0;
   /* (each file a program requires has a root of its own, as du_parent_map
      walks them) */
+  fwi.mark = 1;
   fwi_walk(nt, nt->root_id, &path, &np, &cp);
   for (int r = 0; r < nt->count; r++)
     if (!fwi.reached[r] && nt_kind(nt, r) == NK_ProgramNode) fwi_walk(nt, r, &path, &np, &cp);
+  /* (and a def the compiler made with no place in the program, a send's helper of a builtin class: its locals are
+     asked as often as any, and a walk of its whole body apiece grew with its square. The latest first, which holds
+     what it nests) */
+  fwi.mark = 2;
+  for (int r = nt->count - 1; r >= 0; r--)
+    if (!fwi.reached[r] && nt_kind(nt, r) == NK_DefNode) fwi_walk(nt, r, &path, &np, &cp);
   free(path);
   fwi.nb = 64;
   while (fwi.nb < 2 * fwi.nw) fwi.nb *= 2;
@@ -20490,7 +20498,7 @@ static int fwd_local_writes_nil(Compiler *c, int e, const char *name, int top, i
   const NodeTable *nt = c->nt;
   if (e < 0 || e >= nt->count) return 0;
   fwi_fresh(nt);
-  if (!top || !fwi.reached[e]) return fwd_local_writes_nil_walk(c, e, name, top, depth, other);
+  if (!top || fwi.reached[e] != 1) return fwd_local_writes_nil_walk(c, e, name, top, depth, other);
   int at = 0;
   for (int i = fwi_next(name, e, -1, &at); i >= 0; i = fwi_next(name, e, i, &at)) {
     const FwdWrite *w = &fwi.w[i];
@@ -20559,6 +20567,7 @@ static int fwd_local_closure_written(Compiler *c, int cx) {
      block or a lambda at or under root; a root no path meets is walked) */
   fwi_fresh(nt);
   if (root < 0 || root >= nt->count || !fwi.reached[root]) return fwd_subtree_writes(nt, root, cn, 1, 0);
+  if (fwi.reached[root] == 2) decl = -1;   /* (a made def's: any block below root, as its walk asked) */
   int at = 0;
   for (int i = fwi_next(cn, root, -1, &at); i >= 0; i = fwi_next(cn, root, i, &at)) {
     const FwdWrite *w = &fwi.w[i];

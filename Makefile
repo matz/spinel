@@ -1896,6 +1896,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -oE 'sp_cold_path\(\); \{ sp_Shape \*_t[0-9]+ = \(sp_Shape \*\)\([^)]*\); sp_int _t[0-9]+ = sp_pd_[0-9a-f_]+\(' "$$tmp/tdc.c" | wc -l | tr -d ' ')" = 4 ] && \
 	[ "$$(grep -oE 'sp_cold_path\(\); \{ sp_Shape \*_t[0-9]+ = \(sp_Shape \*\)\([^)]*\); sp_int _t[0-9]+ = sp_pd_[0-9a-f_]+\(' "$$tmp/tdc.c" | grep -oE 'sp_pd_[0-9a-f_]+' | sort -u | wc -l | tr -d ' ')" = 1 ] && \
 	! grep -q 'sp_cold_path(); switch' "$$tmp/tdc.c" || { echo "infer-test: FAIL (each call on a base-held object wrote its own cold switch over the other classes below the base, where the sites share one, written once as a function)"; ok=0; }; \
+	$(SPINEL) test/super_param_unrelated.rb -c --no-line-map -o "$$tmp/spu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (super_param_unrelated: -c)"; ok=0; }; \
+	for sig in 'sp_Bag_initialize(sp_Bag \*self, sp_PtrArray \* lv_xs)' 'sp_Other_via(sp_Other \*self, sp_PtrArray \* lv_xs)' 'sp_Calc_via(sp_Calc \*self, sp_PolyArray \* lv_xs)' 'sp_Keep_initialize(sp_Keep \*self, sp_PtrArray \* lv_xs)' 'sp_Root1_initialize(sp_Root1 \*self, sp_PtrArray \* lv_xs)' 'sp_Root3_initialize(sp_Root3 \*self, sp_PtrArray \* lv_xs)' 'sp_Root4_initialize(sp_Root4 \*self, sp_PtrArray \* lv_xs)' 'sp_Root5_initialize(sp_Root5 \*self, sp_PtrArray \* lv_xs)' 'sp_AlLeaf_initialize(sp_AlLeaf \*self, sp_PolyArray \* lv_xs)'; do \
+	  grep -q "$$sig" "$$tmp/spu.c" || { echo "infer-test: FAIL (a super kept boxed a parameter it cannot reach, or left one it reaches narrowed: $$sig)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (1 of 3)"; else exit 1; fi
 infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extractor)

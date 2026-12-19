@@ -16381,6 +16381,25 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
 static int obj_to_a_builtin_reopen(Compiler *c, int i) {
   return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
 }
+/* The program's method_missing that answers a to_a call on class cid with
+   no to_a of its own, in a shape the hook calls with the name alone
+   (cplan_to_a_method_missing); -1 for none. */
+static int obj_to_a_mm(Compiler *c, int cid) {
+  return cplan_to_a_method_missing(c, cid);
+}
+/* The boxed call of that method_missing (obj_to_a_mm) with :to_a on the
+   object `obj` (a pointer), into b */
+static void obj_to_a_mm_call(Compiler *c, int mm, const char *obj, Buf *b) {
+  Scope *m = &c->scopes[mm];
+  LocalVar *p0 = scope_local(m, m->pnames[0]);
+  int sym = comp_sym_intern(c, "to_a");
+  char callx[512], nm[64];
+  if (p0->type == TY_SYMBOL) snprintf(nm, sizeof nm, "((sp_sym)%d)", sym);
+  else snprintf(nm, sizeof nm, "sp_box_sym((sp_sym)%d)", sym);
+  snprintf(callx, sizeof callx, "%s((sp_%s *)%s, %s%s)", mc_method(c, m),
+           c->classes[m->class_id].c_name, obj, nm, m->rest_idx == 1 ? ", sp_PolyArray_new()" : "");
+  emit_boxed_ret_call(c, m, callx, b);
+}
 int obj_to_a_any(Compiler *c, int host, int op) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
@@ -16388,7 +16407,7 @@ int obj_to_a_any(Compiler *c, int host, int op) {
     if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
-    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0) return 1;
+    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0 || obj_to_a_mm(c, i) >= 0) return 1;
   }
   return 0;
 }
@@ -16422,6 +16441,18 @@ static void emit_hook_cls_switch(Compiler *c, Buf *b) {
 }
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
+    /* (the guarded bodies of the method_missing arms below) */
+    for (int i = 0; i < c->nclasses; i++) {
+      ClassInfo *ci = &c->classes[i];
+      if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci) || obj_to_a_builtin_reopen(c, i)) continue;
+      char msg[512];
+      CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
+      int mm = h.mi < 0 && obj_to_a_reader(c, i) < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
+      if (mm < 0) continue;
+      buf_printf(b, "static void sp_obj_to_a_mm_%d(void *ctx) {\n  sp_RbVal *r = (sp_RbVal *)ctx;\n  *r = ", i);
+      obj_to_a_mm_call(c, mm, "r->v.p", b);
+      buf_puts(b, ";\n}\n");
+    }
     buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v) {\n");
     emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
     emit_hook_cls_switch(c, b);
@@ -16434,6 +16465,18 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       int mi = h.mi, defc = h.def_class;
       if (mi < 0) {
         int j = obj_to_a_reader(c, i);
+        int mm = j < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
+        if (mm >= 0) {
+          /* no to_a of its own: the program's method_missing answers it,
+             and a NoMethodError out of it (its `super`) is no to_a at all,
+             as CRuby's rb_check_funcall swallows it: the value spreads as
+             itself */
+          buf_printf(b, "    case %d: {\n      sp_RbVal _r = v; SP_GC_ROOT_RBVAL(_r); sp_exc_guard_state _st;\n"
+                        "      if (sp_exc_call_guarded(sp_obj_to_a_mm_%d, &_r, &_st)) {\n"
+                        "        if (!_st.stack_overflow && _st.uw_kind == SP_UNWIND_NONE && _st.cls && sp_exc_cls_matches(_st.cls, \"NoMethodError\")) return sp_box_nil();\n"
+                        "        sp_exc_replay(&_st);\n      }\n      return _r;\n    }\n", i, i);
+          continue;
+        }
         if (j < 0) {
           /* a to_a that needs an argument: the call's ArgumentError, as CRuby's */
           if (msg[0])
@@ -22049,6 +22092,16 @@ static int class_takes_object_spaceship(Compiler *c, int k) {
    each operator it defines, called with the operand unboxed as its
    parameter takes it. bcase names the builtin a reopening is for, bself
    its receiver as the method takes it. */
+/* The operators a Rational, Complex or Regexp reopening's def moves onto Object's guarded method that a boxed
+   value of the builtin reaches through the operator table: == and the comparisons */
+static const char *const *guard_cmp_ops(void) {
+  static const char *const ops[] = { "==", "<", ">", "<=", ">=", "<=>", NULL };
+  return ops;
+}
+static int root_guard_any_op(Compiler *c) {
+  for (const char *const *op = guard_cmp_ops(); *op; op++) if (root_guard_marked(c, *op)) return 1;
+  return 0;
+}
 static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uops,
                                const char *bcase, const char *bself, int str_reopen, int prim) {
   for (int u = 0; uops[u]; u++) {
@@ -22235,14 +22288,18 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
   /* A Rational, Complex or Regexp reopening's == is Object's guarded method
      (desugar_builtin_reopen_methods), which takes self boxed: the boxed
      value of each guard class reaches it under the builtin's own id */
+  /* ...and so are its comparisons (`<`, `>=`, `<=>`), which a boxed value's compare asks (sp_poly_user_cmp) */
   { int oc = comp_core_class(c, CORE_OBJECT), ko = object_reopen_class(c);
-    static const char *const geq[] = { "==", NULL };
     static const char *const gcls[][2] = { { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
                                            { "Regexp", "SP_BUILTIN_REGEX" } };
-    for (int g = 0; derive_eq && oc >= 0 && ko >= 0 && g < 3 && root_guard_marked(c, "=="); g++) {
-      if (!root_guard_admits(c, oc, "==", gcls[g][0])) continue;
+    for (int g = 0; derive_eq && oc >= 0 && ko >= 0 && g < 3; g++) {
+      const char *gops[8]; int ng = 0;
+      for (const char *const *op = guard_cmp_ops(); *op; op++)
+        if (root_guard_marked(c, *op) && root_guard_admits(c, oc, *op, gcls[g][0])) gops[ng++] = *op;
+      gops[ng] = NULL;
+      if (!ng) continue;
       buf_printf(b, "    case %s: {\n", gcls[g][1]);
-      emit_class_op_arms(c, b, ko, geq, "SP_BUILTIN_OBJECT", "a", 0, 0);
+      emit_class_op_arms(c, b, ko, gops, "SP_BUILTIN_OBJECT", "a", 0, 0);
       buf_puts(b, "      break;\n    }\n");
     } }
   buf_puts(b, "    default: break;\n  }\n");
@@ -30759,7 +30816,7 @@ static int class_has_user_binop(Compiler *c, int k) {
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
-  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_marked(c, "==");
+  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_any_op(c);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;

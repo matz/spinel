@@ -1485,7 +1485,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         ((hvm == HVM_DEFAULT && argc <= 1) ||   /* default(key) too (#2409) */
          (hvm == HVM_VALUES_AT && argc >= 1) || /* all keys miss -> defaults (#2408) */
          (hvm == HVM_AREF && argc == 1))) {
-      int dn = hash_new_default_arg(c, recv);
+      int dn = hash_new_direct_default_arg(c, recv);
       if (dn >= 0) {
         Repr dtr = repr_of(c, dn);
         TyKind dt = dtr.as_ty;
@@ -1542,7 +1542,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (argc == 0 && hash_new_blockless(c, recv)) {
           /* the hash itself has no C value here (it never narrowed), so evaluate
              only a default argument the receiver may carry, for its effect */
-          int dn = hash_new_default_arg(c, recv);
+          int dn = hash_new_direct_default_arg(c, recv);
           buf_puts(b, "(");
           if (dn >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, dn, b); buf_puts(b, "), "); }
           buf_puts(b, "(sp_Proc *)NULL)");

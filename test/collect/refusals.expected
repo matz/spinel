@@ -560,10 +560,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_eval_on_class_in_method.rb:9: Class.class_eval is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
 == test/reject/class_eval_on_class_in_method.rb [promote] rc=1
 spinel: test/reject/class_eval_on_class_in_method.rb:9: Class.class_eval is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
-== test/reject/class_eval_on_class_with_params.rb [default] rc=1
-spinel: test/reject/class_eval_on_class_with_params.rb:4: Class.class_eval adds methods to Class only with a literal block and no block parameters or arguments
-== test/reject/class_eval_on_class_with_params.rb [promote] rc=1
-spinel: test/reject/class_eval_on_class_with_params.rb:4: Class.class_eval adds methods to Class only with a literal block and no block parameters or arguments
 == test/reject/class_eval_proc_block_arg.rb [default] rc=1
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
@@ -1709,6 +1705,12 @@ spinel: test/reject/computed_send_mixin_def_named_call.rb:8: Object#extend is no
 spinel: 1 refusal, nothing written
 == test/reject/computed_send_mixin_def_named_call.rb [promote] rc=1
 spinel: test/reject/computed_send_mixin_def_named_call.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/cond_builtin_reopen_block_def.rb [default] rc=1
+spinel: test/reject/cond_builtin_reopen_block_def.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/cond_builtin_reopen_block_def.rb [promote] rc=1
+spinel: test/reject/cond_builtin_reopen_block_def.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/cond_def_module_function_split.rb [default] rc=1
 spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0

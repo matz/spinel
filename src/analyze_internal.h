@@ -75,6 +75,7 @@ int sb_proc_only_literal(Compiler *c, int v, int depth);
 int *method_caps_boxed(Compiler *c, int *out_n);
 int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
 int method_recv_nodes(Compiler *c, int recv, int **out);
+int method_receiver_lookup(Compiler *c, int recv);   /* the lookup whose receiver a Method holds */
 int proc_method_targets_known(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
@@ -422,6 +423,7 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt);
 int exc_super_reopen_initialize(Compiler *c, int ci);   /* codegen.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
@@ -1144,9 +1146,13 @@ int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
 int lower_row_spliced(const NodeTable *nt, int family);
+int desugar_const_recv_vis_words(Compiler *c);
+int desugar_math_runtime_vis(Compiler *c);
+int desugar_eval_block_self_param(Compiler *c);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
+int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
@@ -1518,6 +1524,9 @@ int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
+/* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
+   method, its message as CRuby's (call_plan.c) */
+int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);

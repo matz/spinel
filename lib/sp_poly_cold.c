@@ -6561,9 +6561,17 @@ static sp_EnumDirect *sp_adjacent_run_fresh(sp_EnumDirect *direct) {
   sp_AdjacentRun *source = (sp_AdjacentRun *)direct;
   SP_GC_ROOT(source);
   sp_AdjacentRun *run = (sp_AdjacentRun *)sp_gc_alloc(sizeof *run, NULL, sp_adjacent_run_scan);
+  SP_GC_ROOT(run);   /* (the walker's allocation can collect it) */
   run->direct.fresh = direct->fresh;
   run->direct.pull = direct->pull;
   run->source = source->source;
+  /* a generator or endless Enumerator is read by its own walker, which
+     pulls an item only when the run asks for it */
+  if (!sp_enum_is_walker(run->source)) {
+    sp_RbVal walker = sp_enum_walker_of(run->source);
+    SP_GC_ROOT_RBVAL(walker);
+    if (walker.tag != SP_TAG_NIL) { sp_gc_wb(run); run->source = walker; }
+  }
   run->predicate = source->predicate;
   run->kind = source->kind;
   run->separator = source->separator;

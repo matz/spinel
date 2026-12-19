@@ -1527,6 +1527,11 @@ int core_class_value_name_any(const char *m) {
    a builtin class above it, answer m with a method of its own (with
    cmeth, a class method)? Every name the facts carry counts, the
    instance-count rows (Exception#message, ...) included */
+/* The name of the builtin class of cls_id id, NULL for none */
+const char *builtin_class_name_of_id(int id) {
+  const BuiltinClass *r = id ? builtin_class_by_id(id) : NULL;
+  return r ? r->name : NULL;
+}
 int builtin_class_id_answers(int id, const char *m, int cmeth) {
   for (int depth = 0; id && m && depth < 16; id = builtin_class_parent_id(id), depth++) {
     const BuiltinClass *r = builtin_class_by_id(id);
@@ -3428,6 +3433,13 @@ static const LowerRow lower_rows[] = {
   /* e.backtrace_locations: Locations of the frames e.backtrace answers */
   { LR_BT_LOCATIONS, "backtrace_locations", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "__sp_backtrace_locations", "backtrace_locations" },
+  /* (more of an Enumerator's walks: uniq's, sort_by's and zip's blocks take each value as it is made) */
+  { LR_ENUM_WALK, "uniq", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_uniq", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sort_by", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sort_by", "builtins/enumerator" },
+  { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_zip1", "builtins/enumerator" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

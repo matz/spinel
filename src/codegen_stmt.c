@@ -21374,45 +21374,11 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
   if (nt_is_hash_kind(vk)) {
     int hec = 0; nt_arr(nt, vlit, "elements", &hec); v_empty_hash = (hec == 0);
   }
-  /* a bare `Array.new` (no size, no block) is as empty as `[]`: built at the
-     slot's kind. Emitted as its own call it was a poly array, which a typed
-     Array slot could not take (`Reg::CONTEXT = Array.new`, the slot typed by
-     the pushes elsewhere). */
-  if (vk == NK_CallNode && ty_is_array(lv->type) && an_empty_container_kind(c, v) == 1) v_empty_arr = 1;
-  /* `$g = Hash.new` (no args/block): an empty hash whose typed slot needs a
-     fresh `sp_XHash_new()`, not the boxed sp_RbVal emit_expr would produce for
-     the untyped Hash.new call (#3205). */
-  int v_hash_dflt = -1;   /* `$g = Hash.new(default)`: the default's node */
-  int v_hash_cap = 0;     /* `$g = Hash.new(capacity: n)` */
-  if (vk == NK_CallNode && ty_is_hash(lv->type) && nt_name_is(nt, v, SYM_NEW) &&
-      nt_ref(nt, v, "block") < 0) {
-    int hr = nt_ref(nt, v, "receiver");
-    const char *hrn = hr >= 0 && nt_kind(nt, hr) == NK_ConstantReadNode
-                      ? nt_str(nt, hr, "name") : NULL;
-    if (is_hash_const_name(hrn) && cplan_plain_hash_new(c, v, 0)) {
-      /* the count lives on the ArgumentsNode; asking the CallNode for it
-         answered 0 for every form, which is why `$g = Hash.new(5)` on a
-         typed slot silently emitted the default-less constructor */
-      int ha = nt_ref(nt, v, "arguments"); int han = 0;
-      if (ha >= 0) nt_arr(nt, ha, "arguments", &han);
-      if (han == 0) v_empty_hash = 1;
-      /* `Hash.new(default)` on a typed slot: the same fresh variant, carrying
-         the default, as the local write emits (emit_assign). Before, only the
-         argument-less form took this arm and the default form fell to the
-         boxed poly emit, which the typed slot could not hold. */
-      else if (hash_new_default_arg(c, v) >= 0) {
-        v_empty_hash = 1;
-        v_hash_dflt = hash_new_default_arg(c, v);
-        if (nt_kind(nt, v_hash_dflt) == NK_NilNode) v_hash_dflt = -1;   /* Hash.new(nil) is Hash.new */
-      }
-      else v_hash_cap = han == 1;
-      /* a `capacity:` value left to run (desugar_hash_new_capacity) */
-      if (nt_ref(nt, v, "hash_capacity") >= 0) { v_hash_cap = 1; v_empty_hash = 0; }
-    }
-  }
-  if (vk == NK_CallNode && lv->type != TY_UNKNOWN &&
-      emit_guarded_builtin_new(c, v, lv->type, b)) { }
-  else if (v_empty_arr && lv->type == TY_POLY_ARRAY) {
+  /* A constructor takes the same destination layout and default
+     handling as a local or instance variable. Keep literal freezing here. */
+  if (vk == NK_CallNode && (ty_is_array(lv->type) || ty_is_obj_array(lv->type) || ty_is_hash(lv->type)) &&
+      emit_empty_container_for_slot(c, v, lv->type, b)) return 1;
+  if (v_empty_arr && lv->type == TY_POLY_ARRAY) {
     if (v_lit_frozen) { int _ft = ++g_tmp;
       buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); _t%d->frozen = 1; _t%d; })", _ft, _ft, _ft); }
     else buf_puts(b, "sp_PolyArray_new()");
@@ -21423,13 +21389,9 @@ static int emit_named_slot_container(Compiler *c, int v, LocalVar *lv, Buf *b) {
                  array_kind(lv->type), _ft, array_kind(lv->type), _ft, _ft); }
     else buf_printf(b, "sp_%sArray_new()", array_kind(lv->type));
   }
-  else if (v_hash_cap && emit_empty_container_for_slot(c, v, lv->type, b)) {
-    /* built at the slot's variant, the capacity evaluated */
-  }
   else if (v_empty_hash && ty_is_hash(lv->type)) {
     const char *hcn = ty_hash_cname(lv->type);
-    if (hcn && v_hash_dflt >= 0) emit_hash_new_with_default(c, lv->type, v_hash_dflt, b);
-    else if (hcn && v_lit_frozen) buf_printf(b, "sp_gc_freeze(sp_%sHash_new())", hcn);   /* `X = {}.freeze`: the freeze the strip took off (#4510) */
+    if (hcn && v_lit_frozen) buf_printf(b, "sp_gc_freeze(sp_%sHash_new())", hcn);   /* `X = {}.freeze`: the freeze the strip took off (#4510) */
     else if (hcn) buf_printf(b, "sp_%sHash_new()", hcn);
     else emit_expr(c, v, b);
   }

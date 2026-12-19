@@ -6956,6 +6956,19 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         TyKind want2 = kt2 == TY_SYMBOL ? TY_SYM_POLY_HASH
                      : kt2 == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH;
         if (dplv->type != want2) { lv_set_type(dplv, want2); *changed = 1; }
+        /* and a Hash literal the local is assigned is built as that Hash: the
+           write re-derives the local from it each round, and a String-keyed
+           literal of Integer values took the local back to its own variant */
+        if (c->hash_want) {
+          NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+            if (!sp_streq(nt_str(nt, w, "name"), dpnm) || comp_scope_of(c, w) != dpsc) continue;
+            int lit = nt_paren_single(nt, nt_ref(nt, w, "value"));
+            if (lit < 0 || lit >= c->node_cap || nt_kind(nt, lit) != NK_HashNode || c->hash_want[lit] == want2) continue;
+            if (ty_is_hash(c->hash_want[lit]) && c->hash_want[lit] != want2) want2 = TY_POLY_POLY_HASH;
+            comp_set_hash_want(c, lit, want2);
+            *changed = 1;
+          }
+        }
       }
       return 0;
     }
@@ -7005,7 +7018,15 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
             lv_set_type(rplv, TY_POLY_POLY_HASH);   /* a reset local: the sweep reports */
             wbas_touch();
           }
-          return 0;
+          /* (a local the compiler holds an operand in, `__splr` of a splat send's receiver: the Hash it holds is the
+             held value's, an ivar's or a getter's, widened below as a store into that value is) */
+          int held = (int)nt_int(nt, recv, "hold_of", 0) - 1;
+          NodeKind hk = held >= 0 ? nt_kind(nt, held) : NK_NONE;
+          if (!(hk == NK_InstanceVariableReadNode ||
+                (hk == NK_CallNode && nt_ref(nt, held, "block") < 0 && nt_ref(nt, held, "arguments") < 0 && ty_is_hash(ot))))
+            return 0;
+          recv = held;
+          rpk = hk;
         }
       }
       /* (or a getter that answers an ivar, `def store = (@store ||= {})`,
@@ -18472,8 +18493,7 @@ static int fresh_container_value_rec(Compiler *c, int node, int want_hash, int *
   const char *nm = nt_str(nt, node, "name");
   int recv = nt_ref(nt, node, "receiver");
   if (nm && recv >= 0) {
-    if (want_hash && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nm, "new") &&
-        nt_name_is(nt, recv, SYM_HASH_CLS) && cplan_const_user(c, node, recv, 1).mi < 0)
+    if (want_hash && cplan_plain_hash_new(c, node, 1))
       return 1;
     TyKind rt = infer_type(c, recv);
     if ((want_hash ? ty_is_hash(rt) : ty_is_array(rt)) &&
@@ -28917,8 +28937,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
   }
 
   /* Array.new(n) { |i| ... }: i is the integer index */
-  if (recv >= 0 && sp_streq(name, "new") &&
-      nt_kind(nt, recv) == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_ARRAY)) {
+  if (sp_streq(name, "new") && is_array_class_name(cplan_const_builtin(c, id, recv))) {
     const char *p0 = block_param_name(c, block, 0);
     if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
               if (l->type != TY_INT) { lv_set_type(l, TY_INT); changed = 1; } }
@@ -29733,6 +29752,9 @@ int infer_block_params(Compiler *c) {
     int inner = nt_ref(nt, pn, "parameters");
     int pnode = inner >= 0 ? inner : pn;
     int rnp = 0; const int *reqs = nt_arr(nt, pnode, "requireds", &rnp);
+    /* (a block of more than one parameter takes self apart, as a yield of one value to it does: `[1, 2].then
+       { |a, b| }` binds 1 and 2, not self each) */
+    if (yields_self && rnp >= 2) intern_only = 1;
     for (int k = 0; k < rnp; k++) {
       const char *p = nt_str(nt, reqs[k], "name");
       if (!p) continue;
@@ -29991,6 +30013,8 @@ int infer_block_params(Compiler *c) {
 
     /* then / yield_self: block param receives the receiver value */
     if ((is_then_alias(name)) && p0) {
+      /* (a block of two parameters or more takes the value apart, as the tap rule above leaves it) */
+      if (block_param_name(c, block, 1)) continue;
       /* (a program's method the plan binds yields it: its yield types it) */
       const CallPlan rp = cplan_user_fresh(c, id);
       if (user_tap_plan(c, id, &rp)) continue;

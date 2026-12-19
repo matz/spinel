@@ -1,0 +1,21 @@
+[:hook]
+true
+[:hook, :block]
+true
+3
+[:hook, :body]
+true
+8
+:opts
+[:hook]
+true
+5
+true
+true
+:e_body
+6
+[:late]
+7
+8
+9
+true

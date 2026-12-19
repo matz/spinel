@@ -43386,6 +43386,11 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
   case NK_SymbolNode:
     if (!elems) psb_add(s, nt_str(nt, node, "value"));
     return;
+  /* a write answers the value it writes: `def m(a) = (x = a.first)` */
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode:
+  case NK_GlobalVariableWriteNode: case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
+    psb_collect(c, nt_ref(nt, node, "value"), elems, s, depth + 1);
+    return;
   case NK_ArrayNode:
     if (elems) {
       int en = 0; const int *els = nt_arr(nt, node, "elements", &en);

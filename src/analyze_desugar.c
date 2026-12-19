@@ -3798,6 +3798,8 @@ int desugar_top_public_object(Compiler *c) {
     int sg = dr >= 0 && (nt_kind(nt, dr) == NK_SelfNode || nt_kind(nt, dr) == NK_ConstantReadNode);
     if (!sg) {
       int bs = par[id];
+      if (bs >= 0 && nt_kind(nt, bs) == NK_ArgumentsNode && par[bs] >= 0 &&
+          kr_worded_def(nt, par[bs]) == id) bs = par[par[bs]];
       if (bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode) bs = par[bs];
       sg = bs >= 0 && nt_kind(nt, bs) == NK_SingletonClassNode;
     }

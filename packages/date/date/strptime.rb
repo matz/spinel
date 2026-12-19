@@ -560,7 +560,7 @@ class Date
     # Convert a zone string to seconds offset from UTC.
     # Returns Integer (seconds) or Rational, or nil if unparseable.
     # Ported from the original C date_zone_to_diff().
-    def sp_zone_to_diff(zone_str)
+    def sp_zone_to_diff(zone_str, whole_seconds = false)
       # Fast path for common numeric zones
       len = zone_str.length
       c0 = zone_str[0]
@@ -639,6 +639,10 @@ class Date
                 r     = Rational(sec, denom) + h * 3600
                 r.denominator == 1 ? r.numerator : r
               end
+        return nil if whole_seconds && !os.is_a?(Integer)
+        if !whole_seconds || digits != 0
+          warn("decimal hour in a zone offset is deprecated and will be ignored in a future version", category: :deprecated, uplevel: 0)
+        end
         sign == -1 ? -os : os
       elsif t =~ /\A(\d+)\z/
         digits = $1
@@ -646,6 +650,7 @@ class Date
         h      = digits[0, 2 - dlen % 2].to_i
         mn     = dlen >= 3 ? digits[2 - dlen % 2, 2].to_i : 0
         sc     = dlen >= 5 ? digits[4 - dlen % 2, 2].to_i : 0
+        return nil if h > (dlen <= 2 ? 24 : 23) || mn > 59 || sc > 59
         sign * (h * 3600 + mn * 60 + sc)
       else
         nil

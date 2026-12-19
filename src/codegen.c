@@ -3837,7 +3837,14 @@ static int is_rescuing_yield_call(Compiler *c, int id) {
   int mi = call_user_yield_mi(c, id);
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
-  return !m->is_proc_form && !m->is_lowered_yield && scope_emits_setjmp(c, mi);
+  if (m->is_proc_form || m->is_lowered_yield) return 0;
+  if (scope_emits_setjmp(c, mi)) return 1;
+  /* (a conditional def's dispatcher passes the block on to its arms, `name#__condN`, inlined here as well) */
+  const NodeTable *nt = c->nt;
+  for (int a = m->def_node >= 0 ? (int)nt_int(nt, m->def_node, "cond_first_arm", 0) : 0; a > 0; a = (int)nt_int(nt, a, "cond_next_arm", 0))
+    for (int s = 1; s < c->nscopes; s++)
+      if (c->scopes[s].def_node == a && !c->scopes[s].is_proc_form && !c->scopes[s].is_lowered_yield && scope_emits_setjmp(c, s)) return 1;
+  return 0;
 }
 
 /* Does scope index `si` contain a begin/rescue, a rescue modifier, a

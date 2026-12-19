@@ -92,7 +92,10 @@ SP_COLD static SP_NOINLINE void jb_grow_heap(jbuf *b, size_t cap) {
 SP_COLD static SP_NOINLINE void jb_grow(jbuf *b, size_t n) {
   if (n > SIZE_MAX - b->len - 1) sp_oom_die();
   size_t need = b->len + n + 1;
-  size_t cap = need > SIZE_MAX / 2 ? need : need * 2;
+  size_t cap;
+  if (need < 1024) cap = 4096;
+  else if (need < 65536) cap = need * 4;
+  else cap = need > SIZE_MAX / 2 ? need : need * 2;
   if (b->heap) jb_grow_heap(b, cap);
   else if (b->stk) {
     char *q = (char *)malloc(cap);
@@ -230,54 +233,103 @@ static const char *jb_plain_prefix(const char *p, const char *end) {
    ASCII has to start a well-formed UTF-8 character, which is copied with its
    run; anything else raises (jb_bad_utf8). */
 static void jb_strn_esc(jbuf *b, const char *s, size_t n);
-static void jb_strn(jbuf *b, const char *s, size_t n) {
-  if (b->esc) { jb_strn_esc(b, s, n); return; }
-  jb_c(b, '"');
-  if (s) {
-    const char *run = s, *end = s + n;
-    const char *p = s, *next_scan = n >= JB_SCAN_BYTES ? s : end;
-    unsigned char c;
-    while (p < end) {
-      c = (unsigned char)*p;
-      char e = jb_esc[c];
-      if (!e) {
-        if (c < 0x80) {
-          if (p >= next_scan) {
-            p = jb_plain_prefix(p, end);
-            /* Read the mixed block one byte at a time before scanning again. */
-            next_scan = end - p >= JB_SCAN_BYTES ? p + JB_SCAN_BYTES : end;
-            continue;
-          }
-          p++;
+SP_COLD static SP_NOINLINE void jb_strn_slow(jbuf *b, const char *s, size_t n, const char *p) {
+  b->p[b->len++] = '"';
+  const char *run = s, *end = s + n;
+  const char *next_scan = end - p >= JB_SCAN_BYTES ? p + JB_SCAN_BYTES : end;
+  unsigned char c;
+  while (p < end) {
+    c = (unsigned char)*p;
+    char e = jb_esc[c];
+    if (!e) {
+      if (c < 0x80) {
+        if (p >= next_scan) {
+          p = jb_plain_prefix(p, end);
+          /* Read the mixed block one byte at a time before scanning again. */
+          next_scan = end - p >= JB_SCAN_BYTES ? p + JB_SCAN_BYTES : end;
           continue;
         }
-        /* a byte past ASCII: the characters from here to the next ASCII
-           byte stay in the run, each checked as UTF-8 */
-        const unsigned char *q = (const unsigned char *)p, *qe = (const unsigned char *)end;
-        do {
-          unsigned lead = *q;
-          /* the common three-byte lead first: E1..EC and EE..EF take any
-             continuation bytes */
-          if (lead - 0xE1u < 0x0Fu && lead != 0xEDu && qe - q >= 3 &&
-              ((q[1] & 0xC0u) | ((q[2] & 0xC0u) >> 2)) == 0xA0u) { q += 3; continue; }
-          size_t k = jb_utf8_len(q, qe);
-          if (!k) { if (!b->raw) jb_bad_utf8(b, s, n); k = 1; }
-          q += k;
-        } while (q < qe && *q >= 0x80);
-        p = (const char *)q;
+        p++;
         continue;
       }
-      if (p > run) jb_add(b, run, (size_t)(p - run));
-      if (e == 'u') {
-        char u[6] = { '\\', 'u', '0', '0', "0123456789abcdef"[c >> 4], "0123456789abcdef"[c & 15] };
-        jb_add(b, u, 6);
-      }
-      else { char t[2] = { '\\', e }; jb_add(b, t, 2); }
-      run = ++p;
+      /* a byte past ASCII: the characters from here to the next ASCII
+         byte stay in the run, each checked as UTF-8 */
+      const unsigned char *q = (const unsigned char *)p, *qe = (const unsigned char *)end;
+      do {
+        unsigned lead = *q;
+        /* the common three-byte lead first: E1..EC and EE..EF take any
+           continuation bytes */
+        if (lead - 0xE1u < 0x0Fu && lead != 0xEDu && qe - q >= 3 &&
+            ((q[1] & 0xC0u) | ((q[2] & 0xC0u) >> 2)) == 0xA0u) { q += 3; continue; }
+        size_t k = jb_utf8_len(q, qe);
+        if (!k) { if (!b->raw) jb_bad_utf8(b, s, n); k = 1; }
+        q += k;
+      } while (q < qe && *q >= 0x80);
+      p = (const char *)q;
+      continue;
     }
     if (p > run) jb_add(b, run, (size_t)(p - run));
+    if (e == 'u') {
+      char u[6] = { '\\', 'u', '0', '0', "0123456789abcdef"[c >> 4], "0123456789abcdef"[c & 15] };
+      jb_add(b, u, 6);
+    }
+    else { char t[2] = { '\\', e }; jb_add(b, t, 2); }
+    run = ++p;
   }
+  if (p > run) jb_add(b, run, (size_t)(p - run));
   jb_c(b, '"');
+}
+static inline void jb_strn(jbuf *b, const char *s, size_t n) {
+  if (SP_UNLIKELY(b->esc)) { jb_strn_esc(b, s, n); return; }
+  if (SP_UNLIKELY(n > SIZE_MAX - 2)) sp_oom_die();
+  if (SP_UNLIKELY(n + 2 >= b->cap - b->len)) jb_grow(b, n + 2);
+  if (SP_UNLIKELY(!s || n == 0)) {
+    char *out = b->p + b->len;
+    out[0] = '"'; out[1] = '"';
+    b->len += 2;
+    return;
+  }
+  const char *p = s, *end = s + n;
+  char *out = b->p + b->len;
+  out[0] = '"';
+  if (n < JB_SCAN_BYTES) {
+    for (size_t i = 0; i < n; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (SP_UNLIKELY((c < 0x20) | (c >= 0x80) | (c == '"') | (c == '\\'))) {
+        jb_strn_slow(b, s, n, s + i);
+        return;
+      }
+      out[1 + i] = (char)c;
+    }
+    out[1 + n] = '"';
+    b->len += n + 2;
+    return;
+  }
+  char *dst = out + 1;
+  while (end - p >= JB_SCAN_BYTES) {
+    unsigned char special = 0;
+    for (int i = 0; i < JB_SCAN_BYTES; i++) {
+      unsigned char c = (unsigned char)p[i];
+      special |= (c < 0x20) | (c >= 0x80) | (c == '"') | (c == '\\');
+      dst[i] = (char)c;
+    }
+    if (SP_UNLIKELY(special)) { jb_strn_slow(b, s, n, p); return; }
+    p += JB_SCAN_BYTES;
+    dst += JB_SCAN_BYTES;
+  }
+  if (p < end) {
+    const char *tail = end - JB_SCAN_BYTES;
+    char *tdst = out + 1 + n - JB_SCAN_BYTES;
+    unsigned char special = 0;
+    for (int i = 0; i < JB_SCAN_BYTES; i++) {
+      unsigned char c = (unsigned char)tail[i];
+      special |= (c < 0x20) | (c >= 0x80) | (c == '"') | (c == '\\');
+      tdst[i] = (char)c;
+    }
+    if (SP_UNLIKELY(special)) { jb_strn_slow(b, s, n, p); return; }
+  }
+  out[1 + n] = '"';
+  b->len += n + 2;
 }
 /* jb_strn under ascii_only or script_safe, out of the common path. A
    character past ASCII is checked as UTF-8 as there, then written as
@@ -401,11 +453,20 @@ static void jb_int(jbuf *b, sp_int n) {
    as before any user code. */
 static int sp_json_key_user_b(jbuf *b, sp_RbVal k);
 static void sp_json_key_b(jbuf *b, sp_RbVal k) {
+  if (SP_LIKELY(k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF && k.v.p && !sp_bsub_cls_fn)) {
+    const struct sp_String_s *st = (const struct sp_String_s *)k.v.p;
+    jb_strn(b, st->data, st->data ? (size_t)st->len : 0);
+    return;
+  }
   /* an object of the program's, or a String, Array or Hash subclass
      instance, is its class's #to_s, as json_object_i converts it */
   if (k.tag == SP_TAG_OBJ && k.v.p && sp_obj_to_s_fn && sp_json_key_user_b(b, k)) return;
   /* the usual keys straight into the buffer, without calling #to_s */
-  if (sp_rbval_is_string(k)) { jb_rstr(b, sp_rbval_string_bytes(k)); return; }
+  if (sp_rbval_is_string(k)) {
+    const struct sp_String_s *st = (const struct sp_String_s *)k.v.p;
+    jb_strn(b, st->data, st->data ? (size_t)st->len : 0);
+    return;
+  }
   switch (k.tag) {
     case SP_TAG_SYM: jb_sym(b, (sp_sym)k.v.i); return;
     case SP_TAG_INT: jb_c(b, '"'); jb_int(b, k.v.i); jb_c(b, '"'); return;
@@ -909,6 +970,12 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth);
    walk moves the buffer to the collector before it calls any of that code. */
 const char *sp_json_val(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS && !(v.tag == SP_TAG_SYM && sp_obj_to_json_fn)) return sp_json_scalar(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && v.v.p && SP_LIKELY(!sp_bsub_cls_fn)) {
+    const struct sp_String_s *st = (const struct sp_String_s *)v.v.p;
+    char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
+    jb_strn(&b, st->data, st->data ? (size_t)st->len : 0);
+    return jb_finish(&b);
+  }
   SP_GC_ROOT_RBVAL(v);   /* see sp_json_pretty below */
   char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
   SP_GC_ROOT_STR(b.heap);
@@ -975,6 +1042,15 @@ static void sp_json_leaf_b(jbuf *b, sp_RbVal v) {
 static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth) {
   b->hook_depth = depth;
   if (v.tag != SP_TAG_OBJ) { sp_json_leaf_b(b, v); return; }
+  if (v.cls_id == SP_BUILTIN_STRBUF && v.v.p) {
+    if (SP_UNLIKELY(sp_bsub_cls_fn != NULL)) {
+      const char *uj = sp_json_bsub_json(b, v);
+      if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return; }
+    }
+    const struct sp_String_s *st = (const struct sp_String_s *)v.v.p;
+    jb_strn(b, st->data, st->data ? (size_t)st->len : 0);
+    return;
+  }
   int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
   if (kind == 1 || kind == 2) {
     SP_GC_ROOT_RBVAL(v);
@@ -1111,6 +1187,15 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
     return;
   }
   if (v.tag == SP_TAG_OBJ) {
+    if (v.cls_id == SP_BUILTIN_STRBUF && v.v.p) {
+      if (SP_UNLIKELY(sp_bsub_cls_fn != NULL)) {
+        const char *uj = sp_json_bsub_json(b, v);
+        if (uj) { sp_json_pretty_user(b, uj, depth); return; }
+      }
+      const struct sp_String_s *st = (const struct sp_String_s *)v.v.p;
+      jb_strn(b, st->data, st->data ? (size_t)st->len : 0);
+      return;
+    }
     int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
     if (kind == 1 || kind == 2) {   /* (an Array or Hash subclass's own #to_json) */
       SP_GC_ROOT_RBVAL(v);

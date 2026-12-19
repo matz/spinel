@@ -1,0 +1,78 @@
+""
+["",{"":""}]
+[
+  ""
+]
+"a"
+["a",{"a":"a"}]
+[
+  "a"
+]
+"aaaaaaaaaaaaaaa"
+["aaaaaaaaaaaaaaa",{"aaaaaaaaaaaaaaa":"aaaaaaaaaaaaaaa"}]
+[
+  "aaaaaaaaaaaaaaa"
+]
+"aaaaaaaaaaaaaaaa"
+["aaaaaaaaaaaaaaaa",{"aaaaaaaaaaaaaaaa":"aaaaaaaaaaaaaaaa"}]
+[
+  "aaaaaaaaaaaaaaaa"
+]
+"aaaaaaaaaaaaaaaaa"
+["aaaaaaaaaaaaaaaaa",{"aaaaaaaaaaaaaaaaa":"aaaaaaaaaaaaaaaaa"}]
+[
+  "aaaaaaaaaaaaaaaaa"
+]
+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+[
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+]
+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+[
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+]
+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+[
+  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+]
+["\"abc"]
+["abc\""]
+["\\aaaaaaaaaaaaaaa"]
+["aaaaaaaaaaaaaaa\""]
+["aaaaaaaaaaaaaaa\n"]
+["aaaaaaaaaaaaaaaa\""]
+["aaaaaaaaaaaaaaaa\\"]
+["aaaaaaaaaaaaaaaa\u0001"]
+["aaaaaaaaaaaaaaa\"bbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaa\"bbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t"]
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r"]
+["aaaaaaaaaaaaaaébbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaa\u00e9bbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaébbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaa\u00e9bbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaaébbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaa\u00e9bbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaあbbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaa\u3042bbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaaあbbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaa\u3042bbbbbbbbbbbbbbbb"]
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀"]
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00"]
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀"]
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude00"]
+true
+["aaaaaaaaaaaaaaa\u00e9","aaaaaaaaaaaaaaaa\u00e9"]
+true
+JSON::GeneratorError
+JSON::GeneratorError
+JSON::GeneratorError
+JSON::GeneratorError
+JSON::GeneratorError
+true
+true
+true
+true

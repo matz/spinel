@@ -19814,6 +19814,19 @@ static int cplan_runtime_named_send_read(Compiler *c) {
     if (!cplan_named_callable(c, nt_ref(nt, id, "expression"))) return 1;
   return 0;
 }
+/* Is method mi's value read, if at all, only by calls that name it: no
+   name CRuby calls by itself, no send of a name the run builds, and no
+   override of the name calling super into it? */
+int cplan_method_value_named_only(Compiler *c, int mi) {
+  if (mi < 0 || mi >= c->nscopes) return 0;
+  const Scope *m = &c->scopes[mi];
+  const char *name = m->name;
+  if (!name || m->def_node < 0 || ic_core_callback(name, m->is_cmethod ? 1 : 0) || cplan_runtime_named_send_read(c))
+    return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (s != mi && c->scopes[s].name && sp_streq(c->scopes[s].name, name) && scope_calls_super(c, s)) return 0;
+  return 1;
+}
 int cplan_method_value_read(Compiler *c, int mi) {
   if (mi < 0 || mi >= c->nscopes) return 1;
   const Scope *m = &c->scopes[mi];

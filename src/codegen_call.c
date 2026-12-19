@@ -4509,12 +4509,15 @@ static int emit_str_encoding_eq(Compiler *c, int recv, int arg, int eq, Buf *b) 
              t, test, t);
   return 1;
 }
-static void emit_poly_eq_ordered(Compiler *c, int recv, int arg, int eq, Buf *b) {
+static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq, Buf *b) {
   if (emit_str_encoding_eq(c, recv, arg, eq, b)) return;
+  /* (not a call that binds the builtin's own ==, a dispatch's test of its version cell among them: the program's
+     == of a primitive may be the method that dispatch runs, cplan_builtin_call) */
+  int user = prim_reopened_eq(c, TY_POLY, -1) && !cplan_builtin_call(c, id);
   /* (a != of a boxed receiver whose class the program gives a primitive == asks it: sp_poly_ne_value) */
-  if (!eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
+  if (!eq && user) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
-  if (eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
+  if (eq && user) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
   buf_puts(b, eq ? "" : "(!");
   emit_poly_cmp_ordered(c, "sp_poly_eq", recv, arg, b);
   buf_puts(b, eq ? "" : ")");
@@ -13742,7 +13745,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         int own = 0;
         for (int q = 0; q < 2; q++)
           if (ty_is_object(ts[q]) && cplan_implied_target(c, id, q ? argv[0] : recv, ty_object_class(ts[q]), "==", 0, NULL) >= 0) own = 1;
-        if (!own) { emit_poly_eq_ordered(c, recv, argv[0], eq, b); return 1; }
+        if (!own) { emit_poly_eq_ordered(c, id, recv, argv[0], eq, b); return 1; }
       }
     }
     /* a user object or Struct against a typed Array, or an empty `[]` literal.
@@ -13800,14 +13803,14 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
            Ruby has one Hash, and a StrPolyHash built at runtime (JSON.parse)
            equals the same pairs written as a StrIntHash literal. Box both
            and let sp_poly_eq's cross-variant arm walk the pairs. */
-        emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+        emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
         return 1;
       }
       if ((ty_is_hash(rt) || ty_is_hash(a0)) && rt != TY_POLY && a0 != TY_POLY &&
           !(ty_is_object(rt) && eq_class_has_own_eq(c, ty_object_class(rt)))) {
         if (ty_is_hash(rt) && ty_is_object(a0) && call_answers(c, -1, ty_object_class(a0), "to_hash", 0, &ml) &&
             cplan_method_vis(c, -1, ty_object_class(a0), "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
-          emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+          emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
           return 1;
         }
         /* hash vs a concrete non-hash: never equal, except an object whose
@@ -13901,7 +13904,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; sp_poly_eq_value(_t%d, _t%d, %d); })", ta, tb, eq ? 0 : 1);
         return 1;
       }
-      emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+      emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
       return 1;
     }
     {

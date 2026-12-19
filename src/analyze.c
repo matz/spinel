@@ -18191,6 +18191,7 @@ typedef struct {
   ANameHash ivnames;
 } OaCtx;
 static int oa_ignores_block_value(Compiler *c, int call);
+static int oa_value_dropped(Compiler *c, int id);
 static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc);
 static inline void oa_set_read_slot(OaCtx *ctx, int nid, int si) {
   if (si < 0 || nid < 0 || nid >= ctx->nc) return;
@@ -22999,12 +23000,51 @@ static int oa_default_modeled(Compiler *c, int v) {
     return 0;
   }
 }
+/* An Array value a handed whole to slot T, whose elements become T's: a
+   parameter's argument (oa_call_edges) or a concat operand (oa_recv_use).
+   A slot read joins T's component; an Array built right there
+   (`m([])`, `m(Array.new(n) { W.new })`) or a literal of objects, or with
+   `rows` of Integer or Float rows, is classified as the same value written
+   to a local is, and built at T's kind where that narrows; another call's
+   value (`same(same(a))`, `t.concat(made(3))`) answers the slot step 4b
+   settles, as step 4 may not have seen it yet. 0 for any other value: T
+   does not model it. */
+static int oa_array_operand(Compiler *c, OaCtx *ctx, int T, int a, int rows) {
+  OAS *sl = ctx->sl;
+  if (a >= 0 && a < ctx->nc && ctx->read_slot[a] >= 0) {
+    ctx->claimed[a] = 1;
+    oa_uf_union(sl, ctx->read_slot[a], T);
+  }
+  else if (oa_built_array_arg(c, a)) {
+    oa_classify_value(c, sl, ctx->n, ctx->read_slot, ctx->call_ret, ctx->claimed, T, a);
+    /* (an empty `[]` is built at the slot's kind by the call
+       itself, emit_arg_or_default_fill: a stamp would read as a row's) */
+    if (nt_kind(c->nt, a) != NK_ArrayNode) oa_note_src(T, a);
+  }
+  else if (a >= 0 && a < ctx->nc && nt_kind(c->nt, a) == NK_CallNode) {
+    ctx->claimed[a] = 1;
+    oa_note_call_arg(T, a);
+  }
+  else if (oa_vetted_literal(c, a, rows)) {
+    oa_classify_value(c, sl, ctx->n, ctx->read_slot, ctx->call_ret, ctx->claimed, T, a);
+    oa_note_src(T, a);
+  }
+  else return 0;
+  return 1;
+}
+/* A concat operand that is a call other than an Array built right there:
+   its value is one user method's (cplan_targets answers exactly one), so
+   the slot that method's return answers is the operand's own. */
+static int oa_concat_call_operand_ok(Compiler *c, int a) {
+  if (a < 0 || nt_kind(c->nt, a) != NK_CallNode || oa_built_array_arg(c, a)) return 1;
+  int t[CPT_MAX];
+  return cplan_targets(c, a, t, CPT_MAX) == 1;
+}
 static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int *argv, int argc) {
   OAS *sl = ctx->sl;
   int n = ctx->n, nc = ctx->nc;
   const int *read_slot = ctx->read_slot;
   char *claimed = ctx->claimed;
-  const int *call_ret = ctx->call_ret;
   const char *name = nt_str(c->nt, id, "name");
   ArgLayout L;
   memset(&L, 0, sizeof L);
@@ -23018,32 +23058,10 @@ static void oa_call_edges(Compiler *c, OaCtx *ctx, int id, int oa_tmi, const int
       int T = plv ? oa_find(sl, n, oa_tmi, plv) : -1;
       if (T < 0) continue;
       int a = layout_plain_arg(c, M, argv, &L, k);
-      if (a >= 0 && read_slot[a] >= 0) {
-        claimed[a] = 1;
-        oa_uf_union(sl, read_slot[a], T);
-      }
-      /* an Array built right at the call (`m([])`, `m(Array.new(n) { W.new })`):
-         a value written into the parameter, classified as the same value
-         written to a local is, and built at the parameter's kind where that
-         narrows */
-      else if (oa_built_array_arg(c, a)) {
-        oa_classify_value(c, sl, n, read_slot, call_ret, claimed, T, a);
-        /* (an empty `[]` is built at the parameter's kind by the call
-           itself, emit_arg_or_default_fill: a stamp would read as a row's) */
-        if (nt_kind(c->nt, a) != NK_ArrayNode) oa_note_src(T, a);
-      }
-      /* another call's value (`same(same(a))`): the slot it answers,
-         which step 4 may not have seen yet -- step 4b settles it */
-      else if (a >= 0 && a < nc && nt_kind(c->nt, a) == NK_CallNode) {
-        claimed[a] = 1;
-        oa_note_call_arg(T, a);
-      }
       /* (not the rows for an Enumerable copy's receiver: the round start
          puts a table there back on the poly array, and narrowed again
          from its literal it traded the parameter every round) */
-      else if (oa_vetted_literal(c, a, !(M->name && strncmp(M->name, "__enum_", 7) == 0))) {
-        oa_classify_value(c, sl, n, read_slot, call_ret, claimed, T, a);
-        oa_note_src(T, a);
+      if (oa_array_operand(c, ctx, T, a, !(M->name && strncmp(M->name, "__enum_", 7) == 0))) {
       }
       /* no argument reaches it (`m("d")`): its default does, which
          oa_param_defaults classifies as it does every default. Only where
@@ -23288,11 +23306,19 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
     /* concat(a, ...): each operand is an array whose elements join the
        slot's, as a value written into it is (a literal of rows built as the
        table, a slot read the same component); one that is neither, or a
-       splat, keeps the slot boxed. It answers the array, as an append does. */
+       splat, keeps the slot boxed. It answers the array, as an append does.
+       A concat whose value is thrown away (`out.concat(made(n))` as a
+       statement) takes its operands as an argument bound to an Array
+       parameter is (oa_array_operand: a method's returned Array, a literal
+       of objects). Where its value is read, those keep the slot boxed:
+       the value can leave where no slot sees it. So does a method's last
+       statement, whose value is the method's (oa_value_dropped: nothing
+       there throws it away), even where no caller reads it. */
     else if (name && sp_streq(name, "concat")) {
+      int splat = nt_argv_has_splat(nt, argv, argc);
+      int dropped = !splat && oa_value_dropped(c, id);
       for (int a = 0; a < argc && sl[S].alive; a++) {
-        NodeKind ak = nt_kind(nt, argv[a]);
-        if (ak == NK_ArrayNode && !nt_argv_has_splat(nt, argv, argc) && oa_rows_literal(nt, argv[a])) {
+        if (!splat && oa_rows_literal(nt, argv[a])) {
           oa_classify_value(c, sl, ctx->n, read_slot, ctx->call_ret, claimed, S, argv[a]);
           oa_note_src(S, argv[a]);
         }
@@ -23300,7 +23326,14 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
           claimed[argv[a]] = 1;
           oa_uf_union(sl, S, read_slot[argv[a]]);
         }
-        else sl[S].alive = 0;
+        /* (an empty `[]` is built at its kind only as a call's argument,
+           emit_arg_or_default_fill: as an operand it has none; and a call
+           is taken only where its value is the one method's the call plan
+           names: one that may reach two overrides stays a boxed operand,
+           which the narrowed concat has no form for) */
+        else if (!dropped || is_empty_array_literal(nt, argv[a], c->node_cap) ||
+                 !oa_concat_call_operand_ok(c, argv[a]) ||
+                 !oa_array_operand(c, ctx, S, argv[a], 1)) sl[S].alive = 0;
       }
       if (!oa_is_value_ok(c, ctx, id)) sl[S].alive = 0;
     }

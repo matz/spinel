@@ -10233,7 +10233,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbV
 /* A merge block can change the source. Keep its original keys in order
    and read each surviving entry at the time the walk reaches it. */
 sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h);
-/* The caller roots hashes before beginning a walk and across yields. */
+/* The caller roots hashes before beginning a walk and across yields.
+   An empty walk returns NULL. Read the bound with sp_PolyArray_length. */
 typedef struct {
   sp_IntArray *hashes;
   sp_int pos;

@@ -7719,7 +7719,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
                       " sp_PolyArray *_keys%d = _t%d ? sp_hash_snapshot_begin(_t%d, &_cur%d) : NULL;"
                       " SP_GC_ROOT(_keys%d);\n", ti, ti, ti, thash, ta, ti, ti);
         emit_indent(b, indent);
-        buf_printf(b, "for (sp_int _t%d = 0; _t%d < (_t%d ? _keys%d->len : sp_poly_arr_len_ex(_t%d)); _t%d++) {\n",
+        buf_printf(b, "for (sp_int _t%d = 0; _t%d < (_t%d ? sp_PolyArray_length(_keys%d) : sp_poly_arr_len_ex(_t%d)); _t%d++) {\n",
                    ti, ti, thash, ti, ta, ti);
       }
       else

@@ -8059,6 +8059,9 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
         if (slot_is_oint(pv0) && oint_kind(pv0->type)) buf_printf(b, "%s(%s)", oint_unbox(pv0->type), src0);
         else { Repr r0 = repr_of_slot(c, pv0); emit_unbox_repr(c, r0, src0, b); }
       }
+      /* (a typed key into a parameter that holds its nil beside it, one the block writes nil: lifted) */
+      else if (pv0 && slot_is_oint(pv0) && oint_kind(want0) && pv0->type == want0)
+        buf_printf(b, "%s(%s)", oint_of(want0), src0);
       else emit_strbuf_param_bind(c, pv0, want0, src0, b);
       buf_puts(b, ";\n");
     }

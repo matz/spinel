@@ -369,6 +369,9 @@ static void emit_hash_p0_rhs(Compiler *c, Repr hr, const char *hn,
   else if (is_key) {
     if (repr_hash_is(hr, TY_POLY, TY_POLY))
       buf_printf(g_pre, "_t%d->keys[_t%d->order[_t%d]];\n", trecv, trecv, ti);
+    /* (a key parameter that holds its nil beside the value, one the block writes nil: the key lifted) */
+    else if (slot_o && oint_kind(kt))
+      buf_printf(g_pre, "%s(_t%d->order[_t%d]);\n", oint_of(kt), trecv, ti);
     else
       buf_printf(g_pre, "_t%d->order[_t%d];\n", trecv, ti);
   }

@@ -19030,6 +19030,28 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
   if (nt_name_is(nt, id, SYM_STEP) &&
       emit_num_step_bad_step(c, id, b))
     return 1;
+  /* Rational's division family given a value that is a String, an Array or a Hash for sure, not written as a
+     literal there (`x = "x"; 1r.div(x)`): its coerce's TypeError, as the literal's below */
+  {
+    int nr = nt_ref(nt, id, "receiver");
+    const char *nn = nt_str(nt, id, "name");
+    int nc; const int *nv = nt_call_args(nt, id, &nc);
+    if (nr >= 0 && nn && nc == 1 && nv && nv[0] >= 0 && repr_as_ty(c, nr) == TY_RATIONAL &&
+        repr_of(c, nv[0]).kind != RK_BOXED && !nt_is_nonpos_arg_kind(nt_kind(nt, nv[0])) &&
+        (sp_streq(nn, "div") || sp_streq(nn, "modulo") || sp_streq(nn, "divmod") || sp_streq(nn, "fdiv") ||
+         sp_streq(nn, "remainder")) && !user_defines_or_reads(c, nn)) {
+      TyKind at = repr_as_ty(c, nv[0]);
+      const char *acn = empty_container_class(c, nv[0]);
+      if (!acn) acn = ty_is_string(at) ? "String" : (ty_is_array(at) || ty_is_obj_array(at)) ? "Array" : ty_is_hash(at) ? "Hash" : NULL;
+      if (acn && !node_may_be_nil(c, nv[0])) {
+        const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, nr, b); buf_puts(b, "); (void)(");
+        emit_expr_for_effect(c, nv[0], b);
+        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"%s can't be coerced into Rational\"); %s; })", acn, dv ? dv : "0");
+        return 1;
+      }
+    }
+  }
   /* A literal `nil` where a number is wanted: CRuby raises rather than
      treating it as zero, which is what every one of these answered (#3883). */
   {

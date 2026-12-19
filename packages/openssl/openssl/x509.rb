@@ -6,9 +6,9 @@
 # no argument, the setters (version, serial, subject, issuer, not_before,
 # not_after, public_key), then #sign with an EC or RSA key; and its fields
 # are read back with the same names, from the DER, so a certificate that was
-# loaded and one that was built answer alike. Extensions are not here, to
-# add or to read; neither is the rest of X509 this package does not define,
-# which is CRuby's NoMethodError.
+# loaded and one that was built answer alike. Extensions are read
+# (#extensions) and not added; the rest of X509 this package does not define
+# is CRuby's NoMethodError.
 #
 # The PEM is parsed once, in C, where it crosses the boundary, and nothing on
 # the C side outlives the call: there is no X509 * to free and no handle to
@@ -26,6 +26,51 @@ module OpenSSL
     end
 
     class NameError < OpenSSLError
+    end
+
+    class ExtensionError < OpenSSLError
+    end
+
+    # An extension is its DER, as a certificate is, and its readers ask
+    # libcrypto for the name and the printed value, as CRuby's do. One is read
+    # from a certificate or made from a DER; the setters and the form of new
+    # that takes a name and a value are not here.
+    class Extension
+      # The DER kept is the extension encoded again, as CRuby's to_der gives
+      # it, so bytes after the extension are not in it.
+      def initialize(der)
+        der = der.__send__(:to_der) if der.respond_to?(:to_der)
+        @der = String.new(OpenSSL.send(:comparison_string, der)).b
+        @der = read("e")
+      end
+
+      def oid = read("o")
+      def value = read("v")
+      def value_der = read("d")
+      def critical? = read("c") == "1"
+      def to_der = @der.dup
+
+      def to_a = [oid, value, critical?]
+      def to_h = { "oid" => oid, "value" => value, "critical" => critical? }
+
+      def to_s
+        str = oid + " = "
+        str << "critical, " if critical?
+        str << value.gsub("\n", ", ")
+      end
+
+      def ==(other)
+        return false unless other.is_a?(Extension)
+        to_der == other.to_der
+      end
+
+      private
+
+      def read(code)
+        out = Native.x509_ext_field(@der, code.ord)
+        raise ExtensionError, Native.last_error if out.empty?
+        out.byteslice(1, out.bytesize - 1)
+      end
     end
 
     # A distinguished name, which is its DER, as a certificate is: each entry
@@ -236,6 +281,22 @@ module OpenSSL
       def public_key=(key)
         change("k", spki(key))
         key
+      end
+
+      # The certificate's extensions, in its order, each a new Extension. A
+      # certificate that has not been signed has none.
+      def extensions
+        return [] unless @der
+        blob = Native.x509_extensions(@der)
+        raise CertificateError, Native.last_error if blob.empty?
+        exts = []
+        at = 4
+        while at < blob.bytesize
+          len = blob.byteslice(at, 4).unpack1("N")
+          exts << Extension.new(blob.byteslice(at + 4, len))
+          at += 4 + len
+        end
+        exts
       end
 
       # The certificate's signature algorithm as OpenSSL names it

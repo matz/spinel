@@ -1,0 +1,44 @@
+== ca_file with a newline stays one name
+"OpenSSL::SSL::SSLError"
+"OpenSSL::SSL::SSLError"
+"OpenSSL::SSL::SSLError"
+"connected"
+"OpenSSL::SSL::SSLError: SSL_CTX_set_cipher_list: invalid command"
+"connected"
+== a NUL
+true
+"ArgumentError: string contains null byte"
+"ArgumentError: string contains null byte"
+"TypeError: no implicit conversion of Integer into String"
+== a cert_store beside a ca_file
+"connected"
+"connected"
+== options=
+"TypeError: no implicit conversion of String into Integer"
+"TypeError: no implicit conversion of Symbol into Integer"
+1
+18446744073709551615
+"RangeError: bignum too big to convert into 'unsigned long'"
+9223372036854775808
+== session_cache_mode=
+"TypeError: no implicit conversion of String into Integer"
+"TypeError: no implicit conversion from nil to integer"
+1
+4294967295
+== ciphers=
+"OpenSSL::SSL::SSLError: SSL_CTX_set_cipher_list: no cipher match"
+"OpenSSL::SSL::SSLError: SSL_CTX_set_cipher_list: no cipher match"
+"OpenSSL::SSL::SSLError: SSL_CTX_set_cipher_list: no cipher match"
+true
+"ArgumentError: string contains null byte"
+"ArgumentError: string contains null byte"
+"ArgumentError: string contains null byte"
+== timeout=
+1.5
+"connected"
+"TypeError: no implicit conversion of String into Integer"
+["TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384"]
+== session_id_context
+"TypeError: no implicit conversion of Integer into String"
+"server: OpenSSL::SSL::SSLError: SSL_CTX_set_session_id_context: ssl session id context too long"
+["TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384"]

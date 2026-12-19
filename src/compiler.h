@@ -147,6 +147,7 @@ static inline int an_nt_in_probe(void) { return g_nt_probe_depth > 0; }
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
 void imemo_dep_struct(void);   /* the method tables' and classes' shape, as the candidate memos stamp it */
 #define IMEMO_DEP_STRUCT() do { if (imemo_dep_on) imemo_dep_struct(); } while (0)
+void imemo_dep_edits(void);    /* any real node-table edit, for an answer that reads every call site */
 void imemo_dep_scopes(void);   /* the scopes' names and shapes, as the by-name scope memos stamp them */
 #define IMEMO_DEP_SCOPES() do { if (imemo_dep_on) imemo_dep_scopes(); } while (0)
 int imemo_group_key(const void *ent);
@@ -575,6 +576,10 @@ typedef struct {
                        from entry to return (sp_upl_enter); 2 + the index of its name among the
                        needing names, which a call's site carries, 1 for another name, 0 for none */
   int reachable;    /* method name is referenced somewhere (else dead code) */
+  /* how compute_reachable reached it: by a call that passes a count of
+     arguments it cannot take (miscalled, the "\x09<scope>" mark), or by
+     anything else (called); see comp_scope_only_miscalled */
+  unsigned char reach_miscalled, reach_called;
   /* a method's versions (#9898), from the load record once it is made:
      versioned, the record holds more than one version of the name (in any
      class), so call_target binds a call of it to the version it runs;
@@ -2329,7 +2334,7 @@ typedef struct {
   /* a mixin pass's cell writes, recorded together at its end, and the 0
      seeds it puts ahead of a file's first statement, placed there together,
      one rebuild of each statement list (analyze_scope.c, cell_writes_flush) */
-  struct CellWrites { int *w, n, cap, defer; struct CellSeed { int list, g; } *seed; int nseed, cseed; } cell_writes;
+  struct CellWrites { int *w, n, cap, defer; struct CellSeed { int list, g; } *seed; int nseed, cseed; int *at, nat; } cell_writes;
   unsigned scope_edit_gen;   /* (bumped by comp_touch_scope_shape: a scope's shape moved) */
   unsigned scope_ie_gen;     /* (...and this one only where the scope is then named instance_eval or instance_exec:
                                 cplan_ie_own_cands' stamp, which a block's or another method's move leaves alone) */
@@ -2898,6 +2903,8 @@ int        comp_class_mangled_name_exists(Compiler *c, const char *mangled); /* 
 /* The first-created class for a CORE_* slot, -1 if no class has been made
    or the slot is negative. */
 int        comp_core_class(const Compiler *c, int k);   /* CORE_* or a negative slot; -1 if none */
+/* Core slot of the class-object method this definition replaces, or -1. */
+int        comp_replaced_class_core(Compiler *c, const Scope *s, const char *name);
 int        comp_builtin_class_named(Compiler *c, const char *name);   /* by core slot, else by name */
 /* The classes whose def_node is node, lowest index first: a builder write
    makes several. -1 if none (or node < 0). */
@@ -3109,6 +3116,13 @@ int        comp_cvar_intern(ClassInfo *ci, const char *name); /* find or add; re
 int        comp_cvar_owner(const Compiler *c, int cid, const char *name); /* the class whose slot holds @@name */
 int        cvar_name_ok(const char *n);   /* `@@` and an identifier: a reflection call's literal name that is not one raises NameError */
 int        ivar_name_ok(const char *n);   /* `@` and an identifier: a reflection call's literal name that is not one raises NameError */
+/* An ivar of the compiler's own namespace, `@__sp_...`, which a class builtins/ defines keeps its state in: no
+   reflection of the program's sees it, as CRuby's builtin keeps that state out of any ivar. Before any pass reads
+   them, every ivar node of such a name is renamed to `@<mark>__sp_...` (an_private_ivar_names), a name no Symbol of
+   the program's spells as an ivar's (ivar_name_ok refuses it), so instance_variable_get/set/defined? never find it;
+   the lists (instance_variables, the default inspect, Marshal) leave it out by this test. */
+#define SP_IVAR_PRIVATE_MARK 0x7f
+int        ivar_compiler_private(const char *n);
 /* Find the instance-method scope index for class_id + method name, or -1. */
 int        comp_method_in_class(Compiler *c, int class_id, const char *name);
 int        comp_method_overridden(Compiler *c, int cid, const char *name, int cmeth);
@@ -3246,6 +3260,7 @@ int        comp_ty_arysub_array(Compiler *c, TyKind t);
    explicit call reaches the public ones, an implicit conversion (to_ary) any */
 typedef enum { STROWN_PUBLIC, STROWN_ANY } StrOwnVis;
 const int *comp_strsub_own_classes(Compiler *c, const char *name, StrOwnVis vis, int *n);
+const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n);   /* the Array, Hash or String subclasses whose instances answer name with their own method or reader */
 TyKind     comp_ary_kind(Compiler *c, int cid);
 /* Whether Array answers a call named n on an instance of Array subclass
    cid: no method, reader or writer of the class chain takes the name, it
@@ -3564,6 +3579,7 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
 int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize (codegen.c) */
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);
+int comp_scope_only_miscalled(const Compiler *c, int s);
 int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_scope_def_name(Compiler *c, const Scope *s);
@@ -3579,7 +3595,7 @@ int comp_super_parent(Compiler *c, int class_id, int is_cmethod); /* super in `s
 const char *comp_super_builtin_root(Compiler *c, int cid, int *self);   /* the builtin at the top of class cid's chain ("Array", "Struct", "Object"); *self: cid is that reopening */
 const char *comp_super_bowner(Compiler *c, const Scope *s, const char *uname);   /* the builtin a super in instance method scope s reaches when no program method answers: the call plan's bowner */
 const Scope *comp_super_site(Compiler *c, const Scope *s);   /* the method scope a super in s resolves as: its class starts the parent chain, its def names the method asked for; a copy of an alias (Scope.super_of) is the owner's, a version entry its farthest version's */
-enum { SUPER_OBJ_SAME = 1, SUPER_OBJ_FALSE, SUPER_OBJ_FROZEN, SUPER_OBJ_SELF, SUPER_OBJ_ROW };
+enum { SUPER_OBJ_SAME = 1, SUPER_OBJ_FALSE, SUPER_OBJ_FROZEN, SUPER_OBJ_SELF, SUPER_OBJ_ROW, SUPER_OBJ_HASH, SUPER_OBJ_DUP };
 /* a super (node id) no program ancestor answers that reaches BasicObject's
    or Kernel's ==, equal?, eql?, !, nil?, frozen?, itself or
    respond_to_missing?: SUPER_OBJ_*,

@@ -710,6 +710,8 @@ ObjectSuperArm object_super_arm(const char *n) {
   if (sp_streq(n, "nil?")) return OSA_KERNEL_FALSE;
   if (sp_streq(n, "frozen?")) return OSA_FROZEN;
   if (is_itself_name(n)) return OSA_SELF;
+  if (sp_streq(n, "hash")) return OSA_HASH;
+  if (sp_streq(n, "dup")) return OSA_DUP;
   return OSA_NONE;
 }
 
@@ -4084,7 +4086,11 @@ int enum_call_runs_each_first(const NodeTable *nt, int id) {
     "find", "detect", "any?", "all?", "none?", "one?", NULL };
   const char *name = nt_str(nt, id, "name");
   int ar;
-  if (!name || !builtin_enumerable_arity(name, &ar)) return 0;
+  if (!name) return 0;
+  /* The Method wrapper table omits each_with_object. A direct call
+     with a block passes its one memo through without inspecting it. */
+  if (sp_streq(name, "each_with_object")) ar = 1;
+  else if (!builtin_enumerable_arity(name, &ar)) return 0;
   int blk = nt_ref(nt, id, "block"), in_lazy = 0, in_eager = 0, in_hands = 0;
   for (int i = 0; lazy[i]; i++) in_lazy |= sp_streq(name, lazy[i]);
   for (int i = 0; eager[i]; i++) in_eager |= sp_streq(name, eager[i]);

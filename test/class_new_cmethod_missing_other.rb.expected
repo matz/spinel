@@ -1,0 +1,6 @@
+[:fwd, [1]]
+[:base, :socks_proxy, ["localhost", 1080, {username: nil}]]
+NoMethodError
+:socks_proxy
+:socks_proxy
+[:base, :other, [2]]

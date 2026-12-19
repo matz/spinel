@@ -525,7 +525,11 @@ static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv) {
       sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected binding)", sp_poly_class_name(argv[1])));
     return fx_binding_eval(argv[1], src, path, line);
   }
-  return fx_eval_in(f, f, src, path ? path : fx_eval_source_name(f), line, NULL);
+  /* a change of the default visibility inside the code stays in it, and the code starts with the caller's */
+  FxFrame ctx = *f;
+  ctx.vis = fx_scope_vis(f);
+  ctx.vis_scope = 1;
+  return fx_eval_in(f, &ctx, src, path ? path : fx_eval_source_name(f), line, NULL);
 }
 
 /* The BEGIN blocks of a top level run first, in their order, in the scope
@@ -1122,6 +1126,8 @@ static sp_RbVal fx_require_lib(const char *name) {
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
     if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
+    /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
+    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/json.rb"), NULL);
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }

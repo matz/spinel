@@ -1,0 +1,31 @@
+#<struct Sub a=1, b=2>
+"memo x"
+#<struct Sub a=3, b=4>
+Opts
+[Sub, Opts, Struct]
+[:a, :b]
+[:a, :b]
+[1, 2]
+1
+2
+1
+#<struct Sub a=10, b=20>
+30
+"Opts(#<struct Sub a=10, b=20>)"
+10
+20
+true
+false
+true
+true
+Opts
+#<struct Pair l=5, r=0>
+5
+#<struct Pair l=0, r=0>
+[:l, :r]
+"memo 1"
+#<struct Kw x=4>
+8
+"struct size differs"
+inherited Hooked nil
+#<struct H u=1, v=2>

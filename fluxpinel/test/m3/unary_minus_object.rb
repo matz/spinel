@@ -19,4 +19,6 @@ rescue NoMethodError => e
 rescue => e
   puts "unary: #{e.class}: #{e.message}"
 end
-p(-3, -2.5, -(2**70), -Rational(1, 2), -Complex(1, 2))
+# The Bignum is a literal: a host build raises for a power that overflows.
+big = 1180591620717411303424
+p(-3, -2.5, -big, -Rational(1, 2), -Complex(1, 2))

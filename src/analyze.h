@@ -213,6 +213,8 @@ int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
 int prog_root_stmts(const Compiler *c, int i);
 int prog_defines_only(const Compiler *c, int i);
+/* Per file: does it, or a file it loads, define a method, class or module (sp_require_search's `defines`)? The caller frees it. */
+unsigned char *prog_files_defining(const Compiler *c);
 void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud);
 int prog_load_sets_flag(Compiler *c, int id);
 int prog_load_deferred(const Compiler *c, int f);
@@ -482,6 +484,9 @@ int elab_main_singleton_at(Compiler *c, const char *name, LoadPoint p, const LrD
    of the name runs under a condition or from a body that may not have run). */
 enum { EMC_NONE, EMC_STOP, EMC_MAIN, EMC_CORE, EMC_EXTEND, EMC_PREPEND, EMC_OWN, EMC_INCLUDE, EMC_KERNEL, EMC_UNSURE };
 int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_object, const LrDef **out, int *step);
+/* The undef that stops instance lookup at p, including in a mixin.
+   NULL if no stop is proven. The copied method table omits mixin undefs. */
+const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* the version of cls's method `name` (singleton when sg) live at p, through
    its ancestors as they stood at p; *out (when asked) the version found. A
    hook (`inherited`, `included`, `method_added`, ...) is asked as the
@@ -510,10 +515,16 @@ int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
 /* The visibility cell for a constructor with no singleton definition.
    Returns -1 if this history cannot be tracked by visibility writes alone. */
 int elab_builtin_new_vis_cell(Compiler *c, int cls);
-/* Does at first capture the record constructor after at most one prior
-   def (*prior, or -1), with only repeats and at most one closing
-   visibility declaration (*close, or -1) later? */
-int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close, int *stop);
+/* A first capture of the record constructor, optionally replacing one
+   prior scope. An optional terminal undef is recorded in stop.
+   Through last_word the history holds only repeats of the
+   capture and certain visibility words. vis_mask holds one bit
+   (1 << SP_VIS_*) per visibility the alias takes. */
+typedef struct {
+  int prior, vis_mask;
+  const LrDef *capture, *last_word, *stop;
+} ElabRecordAlias;
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecordAlias *out);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -1637,8 +1648,8 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
 int an_prog_meta_by_value(void);
-/* 1 or -1 when `id` is that Integer literal, parenthesized or not; 0 otherwise */
-int an_unit_int_literal(const NodeTable *nt, int id);
+/* A single word-sized Integer literal, including nested parentheses. */
+int an_pow_literal(const NodeTable *nt, int id, long long *value);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise
    (analyze_infer.c) */
 int an_queue_timeout_arg(const NodeTable *nt, int id);
@@ -2003,6 +2014,10 @@ int an_fwd_block_never_nil(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
+/* Call id's `&` operand is a callable value of its own (a Proc, a Method
+   or a Curry: `&->(x) { }`, `&pr`, `&method(:puts)`), not the method's
+   block parameter and not a Symbol, which the forward desugar takes. */
+int an_fwd_block_callable_value(Compiler *c, int id);
 /* Does call id's `&` operand hold nil at each call of its method: a block parameter no call of the method
    fills, or a local only nil is written to? It then hands on no block, wherever the call goes. */
 int an_fwd_block_always_nil(Compiler *c, int id);
@@ -2075,6 +2090,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);
+int ie_caller_class_value(Compiler *c, int id);
+int ie_mixed_class_target(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;

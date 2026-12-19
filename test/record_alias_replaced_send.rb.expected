@@ -1,0 +1,5 @@
+:send
+"super: no superclass method 'send' for class S"
+[:private_class_method, :saved]
+true
+1

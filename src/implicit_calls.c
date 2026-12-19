@@ -145,6 +145,10 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
   if (mode != IC_ROWS && (nk == NK_CallNode || nk == NK_IndexAndWriteNode || nk == NK_IndexOrWriteNode || nk == NK_IndexOperatorWriteNode)) {
     const char *name = nk == NK_CallNode ? nt_str(nt, id, "name") : "[]=";
     if (!name) return s->n;
+    if (nk == NK_CallNode && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) {
+      if (s->roles & BCR_ARG) ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
+      return s->n;
+    }
     /* the count a copy of builtins/enumerable.rb converts (__enum_count_int,
        as min_by(n) and max_by(n) do): CRuby's rb_num2long asks it for to_int,
        as it asks a native count */

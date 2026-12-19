@@ -533,7 +533,7 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     int b = caps[0], e = caps[1];
     fx_re_subst_piece(&st, acc, s + pos, (size_t)(b - pos), sbin);
     sp_re_set_last_match(pat, s, caps, n);
-    m = fx_new_string((const uint8_t *)s + b, (size_t)(e - b));
+    m = fx_new_string_like(s, (const uint8_t *)s + b, (size_t)(e - b));
     if (blk) v = fx_y1(blk, m);
     else v = fx_send(hash, "[]", 1, &m);
     FX_STOP();
@@ -596,13 +596,13 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
     sp_re_set_last_match(pat, s, caps, n);
     int pairs = (n > 64 ? 64 : n) / 2;
     if (pairs <= 1) {
-      v = fx_new_string((const uint8_t *)s + caps[0], (size_t)(caps[1] - caps[0]));
+      v = fx_new_string_like(s, (const uint8_t *)s + caps[0], (size_t)(caps[1] - caps[0]));
     } else {
       sp_PolyArray *row = sp_PolyArray_new();
       v = sp_box_poly_array(row);
       for (int g = 1; g < pairs; g++)
         sp_PolyArray_push(row, caps[g * 2] < 0 ? sp_box_nil()
-                                               : fx_new_string((const uint8_t *)s + caps[g * 2],
+                                               : fx_new_string_like(s, (const uint8_t *)s + caps[g * 2],
                                                                  (size_t)(caps[g * 2 + 1] - caps[g * 2])));
     }
     last = pos;

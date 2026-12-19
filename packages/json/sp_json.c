@@ -493,11 +493,12 @@ static int sp_json_key_user_b(jbuf *b, sp_RbVal k) {
 
 /* The generated hook's view of the walk w (a jbuf *): its State, the
    value's depth, and whether it is a JSON.dump walk, whose State has
-   max_nesting 0. */
+   max_nesting of the dump's limit (0 for none). */
 void *sp_json_walk_state(void *w) { return ((jbuf *)w)->hook_state; }
 void sp_json_walk_keep(void *w, void *st) { ((jbuf *)w)->hook_state = st; }
 int sp_json_walk_depth(void *w) { return ((jbuf *)w)->hook_depth; }
 int sp_json_walk_dump(void *w) { return ((jbuf *)w)->dump; }
+int sp_json_walk_limit(void *w) { return ((jbuf *)w)->dump_limit; }
 int sp_json_walk_esc(void *w) { return ((jbuf *)w)->esc; }
 
 static sp_RbVal sp_json_user_hook(sp_RbVal v, sp_RbVal st, sp_int depth) {

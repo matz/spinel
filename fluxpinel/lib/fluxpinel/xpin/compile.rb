@@ -1,6 +1,6 @@
 # compile.rb -- xpin compile: one binary from a Ruby file.
 #
-#   xpin compile [--select [--dry-run] [--rewritten DIR]] [--with-irb] FILE [-o OUT]
+#   xpin compile [--select [--dry-run] [--rewritten DIR] [--ext-class A,B]] [--with-irb] FILE [-o OUT]
 #
 # spinel compiles FILE first. A program that spinel compiles is a binary
 # of spinel alone, and the command adds nothing to it. When spinel refuses
@@ -47,6 +47,16 @@
 # part of the gem reads its own place as a path of this machine, and the
 # command tells it: the binary needs the gem at that path when it runs.
 #
+# The interpreter calls the methods of the native part through a table of
+# the classes, and the table has all classes of the program. spinel then
+# also compiles the methods that the program does not call, and it can
+# refuse a place of one. --ext-class A,B gives the table those classes
+# only (select/table.rb). The interpreter then calls no method of another
+# class of the native part: such a call fails when the binary runs. When
+# the choice ends at a refusal with no rule, and spinel compiles the
+# program with the table of the classes around the places for the
+# interpreter, the command tells that list.
+#
 # The steps of the binary with the interpreter:
 #
 #   1. spinel names each file that the program requires
@@ -70,8 +80,9 @@ require "tmpdir"
 module Fluxpinel
   module Xpin
     class Compile
-      USAGE = "compile [--select [--dry-run] [--rewritten DIR]] [--with-irb] FILE [-o OUT]"
+      USAGE = "compile [--select [--dry-run] [--rewritten DIR] [--ext-class A,B]] [--with-irb] FILE [-o OUT]"
       WITH_IRB = "--with-irb"
+      EXT_CLASS = "--ext-class"
       SELECT = "--select"
       REWRITTEN = "--rewritten"
       DRY_RUN = "--dry-run"
@@ -89,7 +100,7 @@ module Fluxpinel
       end
 
       def run(args)
-        file, out, irb, select, rewritten, dry = arguments(args)
+        file, out, irb, select, rewritten, dry, @classes = arguments(args)
         @dry = dry
         @to = dry ? $stdout : $stderr
         raise Failure, "#{file} is not a file" unless File.file?(at(file))
@@ -153,6 +164,7 @@ module Fluxpinel
             count = selection.parts.size
             places = count == 1 ? "that place" : "those #{count} places"
             machine_note
+            say "the interpreter calls the methods of these classes only: #{@classes.join(', ')}" if @classes
             if dry
               say "spinel compiles the rest of the program, and the binary has the interpreter for #{places}"
             else
@@ -161,6 +173,11 @@ module Fluxpinel
           else
             notice(said) if said
             say "the interpreter runs all of the program: #{selection.reason}" if selection
+            if selection&.classes
+              list = selection.classes.join(",")
+              say "spinel compiles the program when the interpreter calls the methods of some classes only: " \
+                  "#{EXT_CLASS} #{list} names the classes around the places for the interpreter"
+            end
             return 0 if dry
             with_interpreter(file, out, libs)
             say "built #{out} with the interpreter#{' and IRB' if libs} in #{format('%.1f s', now - start)}"
@@ -194,6 +211,12 @@ module Fluxpinel
           raise Failure, "#{REWRITTEN} needs the name of a directory (#{@prog} #{USAGE})" if rewritten.nil?
           rest.slice!(i, 2)
         end
+        classes = nil
+        if (i = rest.index(EXT_CLASS))
+          classes = Select::Table.names(rest[i + 1].to_s)
+          raise Failure, "#{EXT_CLASS} needs the names of classes, as A,B::C (#{@prog} #{USAGE})" if classes.nil?
+          rest.slice!(i, 2)
+        end
         irb = !rest.delete(WITH_IRB).nil?
         select = !rest.delete(SELECT).nil?
         dry = !rest.delete(DRY_RUN).nil?
@@ -202,10 +225,11 @@ module Fluxpinel
         raise Failure, "compile takes one file (#{@prog} #{USAGE})" unless rest.size == 1
         raise Failure, "#{REWRITTEN} goes with #{SELECT} (#{@prog} #{USAGE})" if rewritten && !select
         raise Failure, "#{DRY_RUN} goes with #{SELECT} (#{@prog} #{USAGE})" if dry && !select
+        raise Failure, "#{EXT_CLASS} goes with #{SELECT} (#{@prog} #{USAGE})" if classes && !select
         raise Failure, "#{DRY_RUN} makes no binary, and takes no -o (#{@prog} #{USAGE})" if dry && out
         # a binary with IRB has the program as files for the interpreter
         raise Failure, "compile takes #{SELECT} or #{WITH_IRB}, and not the two (#{@prog} #{USAGE})" if select && irb
-        [rest.first, out, irb, select, rewritten, dry]
+        [rest.first, out, irb, select, rewritten, dry, classes]
       end
 
       # --select with a gem that needs its files at the run (Gems#deferred).
@@ -214,10 +238,16 @@ module Fluxpinel
       # compiled part reads the place of a file as a path of this machine,
       # and the command tells it for a binary with such a part
       # (machine_note). A file of a gem that the program does not require
-      # has no such place.
+      # has no such place. Nor has a line whose autoload spinel resolves
+      # when it compiles.
       def needs(file, places)
         loaded = program_of(file).gem_files
-        mine = places.select { |place| loaded.include?(place.file) }
+        # spinel resolves an autoload of a path that it knows, and the
+        # line then needs no file at the run: the graph has a site for it
+        resolved = Select::Stage.resolved(File.read(File.join(@work, "load.graph")))
+        mine = places.select do |place|
+          loaded.include?(place.file) && !resolved.fetch(place.file, []).include?(place.line)
+        end
         @own = mine.reject(&:autoload)
         mine.select(&:autoload).map { |place| [place.file, place.line] }
       end
@@ -340,7 +370,14 @@ module Fluxpinel
         end
         stage.build
         kernel_c = File.join(@work, "kernel.c")
-        selection = Select.run(stage, autoloads) { |at| trial(at, file, kernel_c, stage.options) }
+        # an autoload of a path of the run can load each file of the gems
+        # that spinel does not compile
+        others = autoloads.empty? ? [] : @gems.ruby_files - program.gem_files
+        # with no list of the user, the choice tries a smaller table at a
+        # refusal with no rule, to tell the user of it (select/table.rb)
+        selection = Select.run(stage, autoloads, others, try: @classes.nil?) do |at, classes|
+          trial(at, file, kernel_c, stage.options, classes || @classes)
+        end
         return selection unless selection.native?
         # the places go to the user before the link, which takes the time
         selection.parts.each do |part|
@@ -361,10 +398,13 @@ module Fluxpinel
       end
 
       # One run of spinel on the program in a directory of the choice: the
-      # C file of a library. Its output goes in the log.
-      def trial(dir, file, kernel_c, gems)
+      # C file of a library. Its output goes in the log. classes: the
+      # classes of the table of the methods that the interpreter calls,
+      # or nil for all classes.
+      def trial(dir, file, kernel_c, gems, classes = nil)
         text = File.join(@work, "spinel.out")
-        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit), *gems].shelljoin
+        table = classes ? classes.join(",") : NativePart::ALL
+        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit, table), *gems].shelljoin
         ok = system("cd #{dir.shellescape} && #{line} > #{text.shellescape} 2>&1")
         File.write(@log, "$ #{line}\n#{File.read(text)}", mode: "a")
         Select::Refusals.new(ok, File.readlines(text, chomp: true))

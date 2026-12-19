@@ -5,3 +5,9 @@ p mk.x
 Object.const_set(:Dyn, Class.new { def y = 2 })
 def dyn = Dyn.new
 p dyn.y
+
+Record = Struct.new(:a) do
+  puts :record
+  def x = 3
+end
+p Record.new(0).x

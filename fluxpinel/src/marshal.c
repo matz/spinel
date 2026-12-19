@@ -41,14 +41,27 @@ static void fx_marshal_ivars(sp_mar_buf *b, const FxClass *c, const FxObject *o,
 
 /* An object of the program: `o`, the class and the ivars; an instance of
    a subclass of Array, Hash or String: `C`, the class and its elements or
-   bytes, under `I` with the ivars when it has any (sp_mar_w_bsub). A native object and a record (Struct,
-   Data) are not written: the runtime raises TypeError. An exception of a
+   bytes, under `I` with the ivars when it has any (sp_mar_w_bsub). A record (Struct, Data) is `S`, as CRuby writes it. A native object is not written: the runtime raises TypeError. An exception of a
    class of the program is an sp_Exception, which the runtime writes. */
 static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   if (cls_id < FX_CLS_BASE) return fx_marshal_kernel.obj_dump ? fx_marshal_kernel.obj_dump(b, cls_id, p) : 0;
   FxClass *c = fx_class_by_id(cls_id);
-  if (!c || c->native || fx_record_of(c)) return 0;
+  if (!c || c->native) return 0;
   if (c->anon) sp_raise_cls("TypeError", sp_sprintf("can't dump anonymous class %s", c->name));
+  const FxClass *rk = fx_record_of(c);
+  if (rk) {
+    /* a Struct or Data: `S`, the class, and the name and value of each member */
+    sp_RbVal v = sp_box_obj(p, cls_id);
+    SP_GC_ROOT_RBVAL(v);
+    sp_mar_b(b, 'S');
+    sp_mar_sym(b, c->name);
+    sp_mar_long(b, rk->nmembers);
+    for (int i = 0; i < rk->nmembers; i++) {
+      sp_mar_sym(b, sp_sym_to_s(rk->members[i]));
+      sp_mar_w(b, fx_rec_get(v, rk, i));
+    }
+    return 1;
+  }
   if (fx_is_bsub_class(c)) {
     sp_RbVal v = sp_box_obj(p, fx_is_array_class(c) ? SP_BUILTIN_POLY_ARRAY
                                : fx_is_hash_class(c) ? SP_BUILTIN_POLY_POLY_HASH : SP_BUILTIN_STRBUF);
@@ -83,7 +96,7 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
       *ok = 0;
       return sp_box_nil();
     }
-    if (k->is_module || k->native || fx_record_of(k) || fx_is_exc_class(k)) {
+    if (k->is_module || k->native || fx_is_exc_class(k)) {
       *ok = 0;
       return sp_box_nil();
     }
@@ -97,6 +110,21 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
     return into;
   }
   const sp_PolyArray *a = (const sp_PolyArray *)iv.v.p;
+  const FxClass *rk = fx_is_fx_object(into) ? fx_record_of(fx_class_of(into)) : NULL;
+  if (rk) {
+    /* the members of a Struct or Data, in order and by name */
+    if (a->len / 2 != rk->nmembers)
+      sp_raise_cls("TypeError", sp_sprintf("struct %s not compatible (struct size differs)", fx_class_of(into)->name));
+    for (int i = 0; i < rk->nmembers; i++) {
+      sp_sym got = (sp_sym)a->data[2 * i].v.i;
+      if (got != rk->members[i])
+        sp_raise_cls("TypeError", sp_sprintf("struct %s not compatible (:%s for :%s)", fx_class_of(into)->name,
+                                             sp_sym_to_s(got), sp_sym_to_s(rk->members[i])));
+      fx_rec_set(into, rk, i, a->data[2 * i + 1]);
+    }
+    if (rk->record == FX_REC_DATA) sp_gc_freeze(into.v.p);
+    return into;
+  }
   for (sp_int i = 0; i + 1 < a->len; i += 2)
     FX_HOOKED(fx_ivar_set(into, (sp_sym)a->data[i].v.i, a->data[i + 1]));
   return into;
@@ -118,6 +146,7 @@ static void fx_marshal_init(void) {
   if (!sp_marshal_v.box_complex) sp_marshal_v.box_complex = sp_marv_box_complex;
   if (!sp_marshal_v.box_rational) sp_marshal_v.box_rational = sp_marv_box_rational;
   if (!sp_marshal_v.raise) sp_marshal_v.raise = sp_marv_raise;
+  sp_marshal_v.records = 1;
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;
   sp_marshal_v.obj_load = fx_marshal_obj_load;
 }

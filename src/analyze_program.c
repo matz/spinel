@@ -459,6 +459,72 @@ int prog_defines_only(const Compiler *c, int i) {
   return prog_defines_only_stmts(c, prog_root_stmts(c, i));
 }
 
+/* Does a node of file f's own tree (not the files it loads) define: a def,
+   a class, module or singleton class body, an alias or undef, or a
+   definition call on self (receiverless or `self.`: attr_*, define_method,
+   alias_method, include, extend, prepend, visibility words, refine, using,
+   const_set, ...), or a define_method, define_singleton_method or extend on
+   another receiver (`Todo.define_singleton_method(:d) { }`)? Such
+   definitions are placed at the file's literal load. Other calls on another
+   receiver (`Todo.include(M)`, `Todo.attr_reader(:z)`), a call of stored code
+   and an eval run where they stand. A load of an open set may name any
+   file, so it defines. seen holds the last file each node was taken for: a
+   lowering may share a node between two parents (a computed send's
+   arguments, among its arms), and each is taken once. */
+static int prog_file_defines_own(const NodeTable *nt, int f, int *stack, int *seen) {
+  int top = 0;
+  stack[top++] = nt_root(nt, f);
+  while (top > 0) {
+    int n = stack[--top];
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode ||
+        k == NK_AliasMethodNode || k == NK_UndefNode)
+      return 1;
+    if (k == NK_CallNode) {
+      const char *nm = nt_str(nt, n, "name");
+      int rv = nt_ref(nt, n, "receiver");
+      int own = rv < 0 || nt_kind(nt, rv) == NK_SelfNode;
+      if (nm && own &&
+          (visibility_of_name(nm) || class_method_vis_of_name(nm) || is_method_naming_call(nm) || is_mixin_call(nm) ||
+           is_refine_name(nm) || is_using_name(nm) || is_const_set_name(nm) || is_remove_const_name(nm) ||
+           is_const_visibility_name(nm) || is_cvar_write_name(nm) || is_ivar_remove_name(nm)))
+        return 1;
+      if (nm && !own && ((is_method_naming_call(nm) && !is_attr_name(nm)) || sp_streq(nm, "extend")))
+        return 1;
+    }
+    if (k == NK_LoadNode && prog_load_open(nt, n)) return 1;
+    int ch;
+    for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+      if (ch >= 0 && seen[ch] != f) seen[ch] = f, stack[top++] = ch;
+  }
+  return 0;
+}
+/* Which files define (prog_file_defines_own), in themselves or in a file
+   they load, one byte per file (sp_require_search's `defines`: a require
+   the load model does not place, sp_require_search's unplaced, cannot run
+   such a file ahead of its literal load). The caller frees it. */
+unsigned char *prog_files_defining(const Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n = nt_nroots(nt);
+  unsigned char *d = sp_xcalloc((size_t)n + 1, 1);
+  int *stack = sp_xmalloc(((size_t)nt->count + 1) * sizeof *stack);
+  int *seen = sp_xcalloc((size_t)nt->count + 1, sizeof *seen);   /* (files are numbered from 1) */
+  for (int f = 1; f < n; f++) d[f] = (unsigned char)prog_file_defines_own(nt, f, stack, seen);
+  free(stack); free(seen);
+  for (int changed = 1; changed; ) {
+    changed = 0;
+    NT_FOREACH_KIND(nt, NK_LoadNode, id) {
+      int g = prog_file_of(nt, id);
+      if (g <= 0 || g >= n || d[g]) continue;
+      for (int j = -1, nc = prog_load_ncand(nt, id); j < nc && !d[g]; j++) {
+        int t = j < 0 ? (int)nt_int(nt, id, "target_file", -1) : prog_load_cand(nt, id, j);
+        if (t > 0 && t < n && d[t]) d[g] = 1, changed = 1;
+      }
+    }
+  }
+  return d;
+}
+
 /* The root whose tree holds node id (a file's ProgramNode), or -1. */
 static int prog_root_of(const Compiler *c, const int *parent, int id) {
   while (id >= 0 && parent[id] >= 0) id = parent[id];

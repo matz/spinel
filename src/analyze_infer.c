@@ -16683,17 +16683,28 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
   int blk = bn >= 0 && nt_kind(nt, bn) == NK_BlockNode;
   if (nt_kind(nt, sv[0]) == NK_NilNode &&
       !(blk && sc == 2 && (infer ? infer_type(c, sv[1]) : comp_ntype(c, sv[1])) == TY_POLY)) return 0;
+  TyKind limit = TY_UNKNOWN, stride = sc == 1 ? TY_INT : TY_UNKNOWN;
   int rat = 0, flt = 0, poly = 0;
   for (int k = 0; k < sc; k++) {
     if (nt_kind(nt, sv[k]) == NK_NilNode) continue;
     TyKind t = infer ? infer_type(c, sv[k]) : comp_ntype(c, sv[k]);
+    if (k == 0) limit = t;
+    else stride = t;
     if (t == TY_FLOAT) flt = 1;
     else if (an_rat_operand(c, sv[k], infer)) rat = 1;
     else if (t == TY_POLY) poly = 1;
   }
+  /* With an Integer stride and a block, an infinite Float limit yields
+     Integers and a finite one yields Floats. Let the boxed walk decide
+     at run time unless the literal is finite (1e400 parses as INFINITY). */
+  if (blk && limit == TY_FLOAT && stride == TY_INT) {
+    if (nt_kind(nt, sv[0]) != NK_FloatNode) return 1;
+    const char *v = nt_content(nt, sv[0]);
+    if (v && (sp_streq(v, "INFINITY") || sp_streq(v, "-INFINITY"))) return 1;
+  }
   /* (without a block, a boxed limit stays with emit_step_boxed_limit: a
      nil one there is an endless Enumerator, and it takes a boxed step) */
-  if (!blk && poly && !rat && (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) == TY_POLY) return 0;
+  if (!blk && poly && !rat && limit == TY_POLY) return 0;
   return poly || (rat && !flt);
 }
 

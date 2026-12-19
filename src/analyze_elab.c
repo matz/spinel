@@ -12127,6 +12127,8 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
           !sp_streq(x->name, "singleton_class") && !class_is_blank_slate(c, h->a)) {
         for (int j = 0; j < h->n; j++)
           if (h->v[j].body || h->v[j].may || h->v[j].unplaced) return 1;
+        /* (and a plain def a call may run ahead of: the builtin's answers there, ver_named_kind) */
+        return 1;
       }
       return 0;
     }

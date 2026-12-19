@@ -20024,9 +20024,12 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                 g_pre = sv_pre;
                 buf_printf(b, "sp_%s *_t%d = %s; ", c->classes[rc].c_name, tw, rv.p ? rv.p : "NULL");
                 free(rv.p);
-                if (!c->classes[rc].is_value_type &&
-                    (operand_may_allocate(c, argv[0]) || (rslot && (rslot->flags & OPF_ACROSS)) ||
-                     !op_order_visited(c, id))) {
+                int across = rslot && (rslot->flags & OPF_ACROSS);
+                int rhs_alloc = across ? subtree_may_allocate(c, argv[0]) : operand_may_allocate(c, argv[0]);
+                if (rhs_alloc && nt_kind(nt, argv[0]) == NK_CallNode && call_cannot_collect(c, argv[0]))
+                  rhs_alloc = 0;
+                if (ivt == TY_POLY && repr_box_allocates(c, repr_of(c, argv[0]))) rhs_alloc = 1;
+                if (!c->classes[rc].is_value_type && (!op_order_visited(c, id) || rhs_alloc)) {
                   emit_gc_root_tmp(c, rt, tw, b);
                   buf_puts(b, " ");
                 }

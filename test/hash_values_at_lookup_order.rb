@@ -21,3 +21,7 @@ p d.values_at(2, (puts "key"; 1), :two, nil)
 # to an Array. Its use alone does not determine the parameter's type.
 p h.fetch_values(2, 3) { |k| k << 1 }
 p h.fetch_values([], [:x]) { |k| k << 1 }
+
+# Even with no keys, the ignored block pass must be evaluated.
+p h.values_at(1, &(puts "one"; nil))
+p h.values_at(&(puts "empty"; nil))

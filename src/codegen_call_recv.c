@@ -1022,6 +1022,24 @@ static void emit_ignored_key_block(Compiler *c, int id, Buf *b) {
   }
 }
 
+/* ENV, Array, Struct and Hash all take the receiver before the first
+   key. A key can reassign the variable from which the receiver came. */
+int emit_boxed_key_list_call(Compiler *c, int id, int recv, int argc, const int *argv, const char *op, Buf *b) {
+  if (argc < 0) return 0;
+  buf_puts(b, "({ ");
+  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  int keys = emit_splat_keys(c, argc, argv, b);
+  emit_ignored_key_block(c, id, b);
+  char call[96];
+  snprintf(call, sizeof call, "%s(_t%d, _t%d)", op, tr, keys);
+  Repr result = repr_of(c, id);
+  if (oint_kind(result.as_ty) && repr_opt_producer(c, id))
+    buf_printf(b, "%s(%s)", oint_unbox(result.as_ty), call);
+  else emit_unbox_nilable_repr(c, result, call, b);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
@@ -1069,6 +1087,8 @@ static void emit_dig_keys(Compiler *c, int recv, int argc, const int *argv, Buf 
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  if (nt_kind(c->nt, nt_ref(c->nt, x->id, "block")) == NK_BlockArgumentNode)
+    return emit_boxed_key_list_call(c, x->id, x->recv, argc, argv, "sp_poly_dig_list", b);
   if (nt_argv_has_splat(c->nt, argv, argc))
     return emit_dig_splat(c, x->recv, argc, argv, b);
   emit_dig_keys(c, x->recv, argc, argv, b);
@@ -1214,28 +1234,9 @@ void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b) {
   buf_printf(b, "sp_%sHash_%s%s(_t%d, _t%d, sp_%sHash_%s%s(_t%d, _t%d));",
              hn, vn ? "oset" : "set", cs, to, tk, hn, vn ? "vget" : "get", cs, from, tk);
 }
-/* fetch's key on an Integer-keyed table, as the _okey lookup takes it
-   (hash_okey_form): a boxed key, or an Integer that can be nil, becomes an
-   sp_oint `_t<tk>` that is nil where it matches no entry. A boxed key is
-   also held as it was given, in the temp answered (else -1), for the block's
-   parameter. Any other key is the table's own kind. */
-static int emit_fetch_blk_key(Compiler *c, int key, TyKind kt, int tk, Buf *b) {
-  if (!hash_okey_form(c, key, kt)) {
-    buf_printf(b, "; %s _t%d = ", c_bytes_type_name(kt), tk); emit_hash_key(c, key, kt, b);
-    return -1;
-  }
-  if (repr_of(c, key).kind != RK_BOXED) {
-    buf_printf(b, "; sp_oint _t%d = ", tk); emit_hash_key_o(c, key, kt, b);
-    return -1;
-  }
-  int tb = ++g_tmp;
-  buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, key, b);
-  buf_printf(b, "; sp_oint _t%d = sp_poly_okey(_t%d)", tk, tb);
-  return tb;
-}
-/* ... and the block's parameter, handed that key: the boxed key as given
+/* A fetch or delete block receives the original key: the boxed key as given
    (tb), else the Integer-or-nil key, each in the parameter's form */
-static void emit_fetch_blk_okey_param(Compiler *c, int blk, int tb, int tk, Buf *b) {
+static void emit_hash_blk_okey_param(Compiler *c, int blk, int tb, int tk, Buf *b) {
   const char *fp0 = block_param_name(c, blk, 0);
   if (!fp0) return;
   Scope *fbs = comp_scope_of(c, blk);
@@ -7428,6 +7429,7 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
   keys = emit_hash_key_list(c, argv, argc, n, b);
   int tp = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? emit_held_block_proc(c, blk, b) : -1;
+  if (!fetch) emit_ignored_key_block(c, x->id, b);
   int tr = ++g_tmp, i = ++g_tmp, key = ++g_tmp, val = ++g_tmp;
   buf_printf(b, "if (_t%d.tag == SP_TAG_NIL) sp_nil_recv(\"%s\"); "
                 "sp_PolyArray *_t%d = sp_PolyArray_new_cap(_t%d); SP_GC_ROOT(_t%d); "
@@ -7590,6 +7592,19 @@ static int hash_block_key_supported(Compiler *c, int id, int key, TyKind rt, con
   return 0;
 }
 
+/* A literal block supersedes a default's value, not its effects. Hold
+   the key while the default runs, inside any safe navigation guard. */
+static void emit_fetch_ignored_default(Compiler *c, int key, int dflt, Buf *b) {
+  if (fetch_operand_is_inert(c, dflt) || arg_ran_first(dflt, 0)) return;
+  Buf *saved = g_pre;
+  buf_puts(b, "; ");
+  g_pre = b;
+  if (!arg_ran_first(key, 0)) fetch_hold_operand(c, key);
+  int body = nt_kind(c->nt, dflt) == NK_ParenthesesNode ? nt_ref(c->nt, dflt, "body") : dflt;
+  if (body >= 0) emit_stmts(c, body, b, g_indent);
+  g_pre = saved;
+}
+
 static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const int *argv,
                                  TyKind rt, const char *hn, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -7603,9 +7618,12 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
   int th = ++g_tmp, tk = ++g_tmp;
   buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d)", th);   /* rooted across the key, as the array arms are */
+  int saved = g_argov.n;
+  if (argc == 2) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   int okf = hash_okey_form(c, argv[0], ty_hash_key(rt));
   const char *ks = okf ? "_okey" : "";
-  int tb = emit_fetch_blk_key(c, argv[0], ty_hash_key(rt), tk, b);
+  buf_puts(b, "; ");
+  int tb = emit_hash_lookup_key_temp(c, argv[0], ty_hash_key(rt), tk, b);
   int bbody = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn) : NULL;
   int bval = bn > 0 ? bb[bn - 1] : -1;
@@ -7630,10 +7648,11 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
   }
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d) : ", hn, ks, th, tk);
   Buf fbind; memset(&fbind, 0, sizeof fbind);
-  if (okf) emit_fetch_blk_okey_param(c, blk, tb, tk, &fbind);
+  if (okf) emit_hash_blk_okey_param(c, blk, tb, tk, &fbind);
   else emit_fetch_blk_param(c, id, blk, ty_hash_key(rt), tk, &fbind);  /* fetch yields the key */
   emit_fallback_block_value(c, blk, fbind.p, (vt == TY_POLY || mismatch) && bvt != TY_POLY,
                             (vt == TY_POLY || mismatch) ? TY_POLY : vt, b);
+  view_unbind(saved);
   free(fbind.p);
   buf_puts(b, fvo ? "); })" : "; })");
   return 1;
@@ -7680,12 +7699,18 @@ static int emit_hash_sum_seed(Compiler *c, int recv, int seed, TyKind rt, const 
     emit_poly_sum_seed(c, recv, seed, b);
     return 1;
   }
-  /* An Integer seed can only be returned unchanged for an empty hash. */
-  int t = ++g_tmp;
-  buf_printf(b, "({ %s _t%d = ", c_type_name(rt), t); emit_expr(c, recv, b);
-  buf_printf(b, "; sp_%sHash_length(_t%d) == 0 ? (sp_int)(", hn, t);
-  emit_int_expr(c, seed, b);
-  buf_puts(b, ") : (sp_raise_cls(\"TypeError\", \"Array can't be coerced into Integer\"), (sp_int)0); })");
+  /* A seed can add or remove entries. Evaluate it before checking
+     emptiness, including when adding the first pair will raise. */
+  buf_puts(b, "({ ");
+  int th = hold_operand(c, recv, rt, 0, ++g_tmp, subtree_may_allocate(c, seed), " ", b);
+  int ts = ++g_tmp;
+  Buf pre = {0}, value = {0};
+  emit_split_pre(c, seed, emit_int_expr, &pre, &value);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "sp_int _t%d = (sp_int)(", ts);
+  buf_drain_to(&value, b);
+  buf_printf(b, "); sp_%sHash_length(_t%d) == 0 ? _t%d"
+                " : (sp_raise_cls(\"TypeError\", \"Array can't be coerced into Integer\"), (sp_int)0); })", hn, th, ts);
   return 1;
 }
 
@@ -7730,24 +7755,24 @@ static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int bl
                                   TyKind rt, const char *hn, Buf *b) {
   if (!hash_block_key_supported(c, id, key, rt,
         "Hash#delete with a block and a key of another class than the hash's keys")) return 0;
-  int th = ++g_tmp, tk = ++g_tmp;
-  buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
-  buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", th, th, hash_box_cls(rt));   /* (#3001) */
-  buf_printf(b, " %s _t%d = ", c_bytes_type_name(ty_hash_key(rt)), tk); emit_hash_key(c, key, ty_hash_key(rt), b);
+  int tk = ++g_tmp, tb;
+  const char *suffix = hash_okey_sfx(c, key, ty_hash_key(rt));
+  int th = emit_hash_delete_operands(c, recv, key, rt, tk, &tb, b);
   const char *param = block_param_name(c, block, 0);
   int tvv = ++g_tmp;
-  buf_printf(b, "; sp_RbVal _t%d; if (sp_%sHash_has_key(_t%d, _t%d)) { _t%d = ",
-             tvv, hn, th, tk, tvv);
+  buf_printf(b, "; sp_RbVal _t%d; if (sp_%sHash_has_key%s(_t%d, _t%d)) { _t%d = ",
+             tvv, hn, suffix, th, tk, tvv);
   if (ty_hash_val(rt) == TY_POLY) buf_printf(b, "sp_%sHash_get(_t%d, _t%d)", hn, th, tk);
   else {
     char hs[24], ks[24];
     snprintf(hs, sizeof hs, "_t%d", th);
-    snprintf(ks, sizeof ks, "_t%d", tk);
+    snprintf(ks, sizeof ks, "_t%d%s", tk, *suffix ? ".v" : "");
     emit_hash_val_boxed(c, recv, rt, hs, ks, b);
   }
-  buf_printf(b, "; sp_%sHash_delete(_t%d, _t%d); }\nelse {", hn, th, tk);
+  buf_printf(b, "; sp_%sHash_delete%s(_t%d, _t%d); }\nelse {", hn, suffix, th, tk);
   Buf dbind; memset(&dbind, 0, sizeof dbind);
-  if (param) {
+  if (*suffix) emit_hash_blk_okey_param(c, block, tb, tk, &dbind);
+  else if (param) {
     char keytmp[32]; snprintf(keytmp, sizeof keytmp, "_t%d", tk);
     buf_printf(&dbind, "lv_%s = ", rename_local(param));
     if (ty_hash_key(rt) == TY_POLY) buf_puts(&dbind, keytmp);

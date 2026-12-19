@@ -3362,7 +3362,7 @@ int emit_op_str_affix_any(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default_proc(Compiler *c, const BopCtx *x, Buf *b);
-void ensure_hash_dproc_set_tramp(TyKind hrt);
+const char *hash_proc_callback(TyKind rt);
 int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_has_key(Compiler *c, const BopCtx *x, Buf *b);
@@ -3370,6 +3370,7 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_keys(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_dig(Compiler *c, const BopCtx *x, Buf *b);
+int emit_boxed_key_list_call(Compiler *c, int id, int recv, int argc, const int *argv, const char *op, Buf *b);
 int emit_op_env_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b);
@@ -3381,6 +3382,11 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b);
+/* Stage a fetch operand into g_pre, retaining a String key by its handle. */
+int fetch_hold_operand(Compiler *c, int node);
+int emit_hash_lookup_key_temp(Compiler *c, int key, TyKind kt, int tk, Buf *b);
+/* Open a delete expression, binding its key to tk. Return the held receiver. */
+int emit_hash_delete_operands(Compiler *c, int recv, int key, TyKind rt, int tk, int *boxed, Buf *b);
 int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_invert(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_flatten(Compiler *c, const BopCtx *x, Buf *b);

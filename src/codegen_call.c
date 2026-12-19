@@ -24964,7 +24964,7 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
 /* Operand `node` run into a temp at g_pre's end and bound to it (the
    emitters read the temp), or for its effect alone when it is nil; 0 for
    one whose type is unknown */
-static int fetch_hold_operand(Compiler *c, int node) {
+int fetch_hold_operand(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (t == TY_UNKNOWN) return 0;
   Buf pre = {0}, vb = {0}, *sv = g_pre;

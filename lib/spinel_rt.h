@@ -8930,9 +8930,11 @@ sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx);
 static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
-static SP_O0_INLINE sp_bool sp_hash_default_is_proc(void *env) {
-  return env && ((sp_gc_hdr *)((char *)env - sizeof(sp_gc_hdr)))->scan == sp_Proc_scan;
-}
+/* The setter and copies between layouts share these callbacks. Their
+   addresses identify a Ruby Proc without inspecting a capture's memory. */
+sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self);
+sp_RbVal sp_dyn_sym_hash_dproc(sp_SymPolyHash *h, sp_sym key, void *self);
+sp_RbVal sp_dyn_str_hash_dproc(sp_StrPolyHash *h, const char *key, void *self);
 /* A foreign key misses the typed table. A Ruby Proc receives the original
    key, while the compiled callback takes the table's key representation. */
 sp_RbVal sp_poly_hash_foreign_miss(sp_RbVal recv, sp_RbVal key);
@@ -8944,9 +8946,22 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
    yields its values; anything else is walked as it is. */
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
-/* Hash#slice's one-key copy, as sp_StrPolyHash_slice_into: one probe, and
-   the matched entry's stored key goes in with its value. */
-static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash*dst,sp_PolyPolyHash*src,sp_RbVal k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT(dst);SP_GC_ROOT(src);SP_GC_ROOT_RBVAL(k);if(k.tag==SP_TAG_OBJ&&k.cls_id==SP_BUILTIN_STRBUF&&k.v.p&&!((sp_gc_hdr*)((char*)k.v.p-sizeof(sp_gc_hdr)))->scan&&!sp_str_is_frozen_val(sp_String_cstr((sp_String*)k.v.p)))k=sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String*)k.v.p)));sp_int idx=sp_PolyPolyHash_find_slot(src,k);if(idx<0)return;sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);sp_PolyPolyHash_set(dst,k,v);}
+/* Hash#slice probes with the supplied key. Only an ordinary Hash can
+   snapshot a mutable String before the probe. An identity Hash must
+   look up and insert the original object. */
+static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash *dst, sp_PolyPolyHash *src, sp_RbVal k) {
+  if (SP_UNLIKELY(!src)) sp_nil_recv("slice");
+  SP_GC_ROOT(dst); SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(k);
+  if (!src->ident && k.tag == SP_TAG_OBJ && k.cls_id == SP_BUILTIN_STRBUF && k.v.p &&
+      !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan &&
+      !sp_str_is_frozen_val(sp_String_cstr((sp_String *)k.v.p)))
+    k = sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String *)k.v.p)));
+  sp_int idx = sp_PolyPolyHash_find_slot(src, k);
+  if (idx < 0) return;
+  sp_RbVal v = src->vals[idx];
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyPolyHash_set(dst, k, v);
+}
 /* Marshal.dump/load hash vtable slots (sp_marshal_v.hash_new/hash_set):
    kept here (not moved to lib/sp_cold.c with the rest of the sp_marv_*
    vtable fns) since they'd otherwise force sp_PolyPolyHash_new/set --
@@ -13539,10 +13554,6 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v);
 /* Hash#merge on a poly hash (a hash read out of a container, any variant):
    fold both operands' pairs into a general PolyPoly hash, the receiver first
    then the argument overriding (#3162). */
-typedef struct sp_poly_hash_dproc_ctx { sp_RbVal source; } sp_poly_hash_dproc_ctx;
-static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
-void sp_poly_hash_dproc_ctx_scan(void *p);
-sp_RbVal sp_poly_hash_dproc_bridge(sp_PolyPolyHash *h, sp_RbVal key, void *self);
 sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b);
 /* `recv.merge(other)` on a boxed receiver: only a Hash has merge, so nil or
    any other value is CRuby's NoMethodError, with the argument staged as its
@@ -15358,9 +15369,6 @@ static inline sp_RbVal sp_poly_sum_init_proc(sp_RbVal recv, sp_RbVal init, sp_Pr
 /* `new` on a Class value that turns out at run time to be String, Array,
    Hash or Object (`kind` 'S', 'A', 'H', 'O'), with the call's arguments
    boxed: what the constant spelling constructs, boxed. */
-static SP_O0_INLINE sp_RbVal sp_dyn_hash_dproc(sp_PolyPolyHash *h, sp_RbVal key, void *self) {
-  return sp_penum_call2((sp_Proc *)self, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH), key);
-}
 static SP_O0_INLINE void sp_dyn_new_arity(sp_int given, sp_int max) {
   sp_arity_check(given, 0, max, NULL);
 }

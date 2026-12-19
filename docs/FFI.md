@@ -99,6 +99,12 @@ generated program's function bodies. Use `ffi_cflags` and `ffi_lib` for any
 headers and libraries it needs. Because this is native C, it has the same trust
 and portability implications as a package-carried `.c` file.
 
+Under `SP_USE_FLOAT32` (a Float as a C float, `lib/sp_types.h`), a `<math.h>`
+function the fragment calls with a float is its float version, as `<tgmath.h>`
+has it (`lib/sp_float32_math.h`); with a double it is the double one. The specs
+keep their C types: `:double` is a double, `:float_array` a `const double *`
+(there a double copy of the Array, made for the call).
+
 An `ffi_func` does not declare its function for the fragment: its `extern` is
 under a private name (see below). A fragment that calls a C function, an
 `ffi_func`'s included, declares it itself or includes the header that does,

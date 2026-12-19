@@ -4012,6 +4012,12 @@ int fwd_yield_proc_form_block(Compiler *c) {
 static int if_arm_static_cond(Compiler *c, int pred) {
   if (pred >= 0 && nt_pass_flag(c->nt, pred, NT_PF_ENGINE_CHECK) > 0)
     return nt_kind(c->nt, pred) == NK_TrueNode ? 1 : 0;
+  /* Not left to run time where both sides are decided: `r.is_a?(Integer) || r.is_a?(Float)` of a Regexp `r` kept an
+     arm whose `r - d.value` answers an sp_RbVal into the method's Duration slot */
+  if (pred >= 0 && (nt_kind(c->nt, pred) == NK_OrNode || nt_kind(c->nt, pred) == NK_AndNode)) {
+    int l = if_arm_static_cond(c, nt_ref(c->nt, pred, "left")), r = if_arm_static_cond(c, nt_ref(c->nt, pred, "right"));
+    if (nt_kind(c->nt, pred) == NK_OrNode ? (l == 0 && r == 0) : (l == 0 || (r == 0 && l >= 0))) return 0;
+  }
   int sc = static_isa_cond(c, pred);
   if (sc < 0) sc = cplan_static_respond_to_cond(c, pred);
   if (sc < 0) sc = static_nil_ivar_cond(c, pred);

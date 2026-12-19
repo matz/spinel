@@ -15365,6 +15365,18 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
 static void disp_uniform_default(Compiler *c, int cid, int miss_id, const char *name, Scope *m, int defcls,
                                  const char *selfptr, int rtmp, int np, const int *atmp,
                                  Repr slot, Buf *b) {
+  /* (a base method copied into each class below, a Struct subclass's into
+     each member layout, has no function of its own: the base's own
+     instance raises) */
+  if (m && comp_scope_copied_away(c, (int)(m - c->scopes))) {
+    buf_puts(b, " default: sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    emit_c_escaped(b, c->classes[defcls].name);
+    buf_puts(b, "#");
+    emit_c_escaped(b, name);
+    buf_puts(b, " on an instance of the class itself, whose method is compiled for its subclasses, is not supported\"); ");
+    emit_dispatch_miss_default(c, cid, -1, name, selfptr, -1, atmp, np, rtmp, slot, b);
+    return;
+  }
   if (!m) {
     buf_puts(b, " default: ");
     emit_dispatch_miss_default(c, cid, miss_id, name, selfptr, -1, atmp, np, rtmp, slot, b);

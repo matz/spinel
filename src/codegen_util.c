@@ -3703,6 +3703,13 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
     int recv = nt_ref(c->nt, id, "receiver");
     int args = nt_ref(c->nt, id, "arguments");
     int ac = 0; const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &ac) : NULL;
+    /* a class_eval of a String the graft did not take (analyze_desugar_sce.c) */
+    if (is_class_eval_text_name(mname) && ac >= 1 && ac <= 3 && nt_ref(c->nt, id, "block") < 0 &&
+        (nt_kind(c->nt, av[0]) == NK_StringNode || nt_kind(c->nt, av[0]) == NK_InterpolatedStringNode)) {
+      snprintf(msg, cap, "%s of a String is supported only where the text and the body it runs in are known at "
+                         "compile time (see docs/limitations.md)", mname);
+      return CR_FEATURE;
+    }
     /* A bare unresolved identifier (Prism variable-call: no receiver, no
        parens, no args) is CRuby's NameError -- an undefined local that fell
        through to method lookup. Name the enclosing class the way CRuby does. */

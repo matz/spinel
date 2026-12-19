@@ -3845,13 +3845,32 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
       int pn = blk >= 0 ? nt_ref(nt, blk, "parameters") : -1;
       int inner = pn >= 0 ? nt_ref(nt, pn, "parameters") : -1;
       int rn = 0; const int *reqs = inner >= 0 ? nt_arr(nt, inner, "requireds", &rn) : NULL;
-      const char *var = rn == 1 && reqs ? nt_str(nt, reqs[0], "name") : NULL;
+      const char *var = rn == 1 && reqs && nt_kind(nt, reqs[0]) == NK_RequiredParameterNode ? nt_str(nt, reqs[0], "name") : NULL;
+      /* (one required parameter and no other: an optional one's default runs with the block, which the graft
+         drops) */
+      static const char *const MORE[] = { "optionals", "posts", "keywords", NULL };
+      for (int m = 0; var && MORE[m]; m++) { int on = 0; (void)nt_arr(nt, inner, MORE[m], &on); if (on) var = NULL; }
+      if (var && (nt_ref(nt, inner, "rest") >= 0 || nt_ref(nt, inner, "keyword_rest") >= 0 || nt_ref(nt, inner, "block") >= 0)) var = NULL;
+      /* (the each that runs the block is the builtin Array's) */
+      if (var && ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "each")) var = NULL;
       int sn = 0; const int *ss = bbody >= 0 && nt_kind(nt, bbody) == NK_StatementsNode ? nt_arr(nt, bbody, "body", &sn) : NULL;
       int estr = sn == 1 ? sce_eval_string(nt, ss[0]) : -1;
       /* CONST.each, or the same over a literal list (`%w(a b).each`) */
       const char **elems = NULL;
       int ne = cname ? sce_const_elems(nt, &f->consts, body, i, cname, 0, &elems)
              : recv >= 0 ? sce_array_elems(nt, recv, &elems) : -1;
+      /* (a constant another body or file gave its value, dmu_wide_const: a frozen list of names, or one the program
+         only reads) */
+      if (ne < 0 && cname && var && estr >= 0) {
+        DmuWide wx = { 0 };
+        int w = dmu_wide_const(c, &wx, recv), frozen = 0;
+        dmu_wide_free(&wx);
+        int tv = w >= 0 && !sce_write_aliased(nt, w) ? dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen) : -1;
+        if (tv >= 0 && nt_kind(nt, tv) == NK_ArrayNode &&
+            (frozen ? !ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "freeze")
+                    : sce_const_unmutated(nt, &f->consts, cname, 0, 0)))
+          ne = sce_array_elems(nt, tv, &elems);
+      }
       if (var && estr >= 0 && ne >= 0) {
         /* the block's locals, which the graft outside it leaves */
         SceScope bs[2] = { scope, { 0 } };
@@ -3898,6 +3917,17 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
   return n;
 }
 
+/* Is frame a `class << self` that is a statement of a class or module body, whose texts define the class's
+   singleton methods? One in a method's body or in another `class << self` opens the singleton class of an object
+   the source does not say. */
+static int sce_self_sclass(Compiler *c, int frame) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, frame) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, frame, "expression")) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  int p = par[frame], g = p >= 0 ? par[p] : -1;
+  return g >= 0 && nt_kind(nt, p) == NK_StatementsNode && nt_is_class_or_mod_kind(nt_kind(nt, g)) &&
+         class_def_body(nt, g) == p;
+}
 /* The graft over the body of class header frame, as the registration's walk
    reaches it: statement by statement, the statements a text becomes lowered
    with the steps run so far (host_lower_now). Every text written in the
@@ -3906,7 +3936,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
 int sce_walk_frame(Compiler *c, HostStep *h, int frame) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, frame);
-  if (!h || (!nt_is_class_or_mod_kind(k))) return 0;
+  if (!h || (!nt_is_class_or_mod_kind(k) && !sce_self_sclass(c, frame))) return 0;
   int body = nt_ref(nt, frame, "body"), changed = 0;
   if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
   const char *ls = nt_str(nt, frame, "locals");
@@ -3945,7 +3975,7 @@ int declare_class_eval_texts(Compiler *c, HostStep *h) {
   sce_where = SCE_STEP;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
-    if (!nt_is_class_or_mod_kind(k)) continue;
+    if (!nt_is_class_or_mod_kind(k) && !sce_self_sclass(c, id)) continue;
     int body = nt_ref(nt, id, "body");
     if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
     int bn = 0; nt_arr(nt, body, "body", &bn);

@@ -9438,6 +9438,11 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
      or `def __bam_N(*__bam_r) = puts(*__bam_r)` when they disagree; one
      parameter when there are none */
   int knf = bam_call_argc(c, id, NULL);
+  /* a Kernel function's Method no site is counted for
+     (`[method(:Integer)][0].call("ff", 16)`, held where the sites are not
+     traced) is called through its thunk with whatever count the call
+     gives: the wrapper takes any */
+  if (knf < 0 && !ctor && kcls < 0 && !kern) knf = BAM_VARIADIC;
   if (knf > 8) knf = BAM_VARIADIC;
   if (knf != BAM_VARIADIC && knf < 1) knf = 1;
   /* puts, print, p and pp take any number of arguments of any kind, so

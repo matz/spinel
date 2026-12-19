@@ -25277,8 +25277,12 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
   if (sp_streq(cn, "synchronize") && nt_ref(nt, call, "receiver") >= 0 &&
       infer_type(c, nt_ref(nt, call, "receiver")) == TY_MUTEX && !cplan_builtin_overridden(c, "Mutex", cn))
     return oa_call_value_dropped(c, par, named, call, depth + 1);
-  /* a Thread's block answers what Thread#value reads, and only that */
-  if (sp_streq(cn, "new") && infer_type(c, call) == TY_THREAD) return oa_no_thread_value_read(c);
+  /* a Thread's block answers what Thread#value reads, and only that: the
+     builtin Thread.new (not a program's `new` that answers a Thread) */
+  if (sp_streq(cn, "new") && infer_type(c, call) == TY_THREAD) {
+    const char *bn = const_recv_builtin_name(c, nt_ref(nt, call, "receiver"));
+    return bn && sp_streq(bn, "Thread") && oa_no_thread_value_read(c);
+  }
   /* a builtin iterator moved onto its copy (`__enum_each_with_index__0(recv) { }`,
      desugar_builtin_enum_calls): the copy's yields are the walk's */
   int ecopy = (int)nt_int(nt, call, "enum_copy", -1);

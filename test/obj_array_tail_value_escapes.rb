@@ -50,3 +50,15 @@ end
 e9 = [W.new(1)]
 [1].tap { e9.push(W.new(9)) }
 p e9.map(&:v)
+
+# A program's `new` that answers a Thread reads its block's value
+class Factory
+  def new
+    r = yield
+    r << Z.new if r.is_a?(Array)
+    Thread.current
+  end
+end
+e10 = [W.new(1)]
+Factory.new.new { e10.push(W.new(10)) }
+p e10.map(&:v)

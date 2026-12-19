@@ -30235,7 +30235,11 @@ static int a_block_lifted_by_callee_name(Compiler *c, int id, const char *keeps)
   NodeKind rk = nt_kind(nt, recv);
   if (nt_is_const_ref_kind(rk)) return 0;
   if (infer_type(c, recv) != TY_UNKNOWN) return 0;
-  return a_name_keeps_block(c, nt_str(nt, id, "name"), keeps, NULL) >= 0;
+  /* (a `.call { }` on one is a Proc's or a Method's, which lifts its block, a_call_lifts_block, once
+     the receiver is typed: `cb.call(self) { after(&blk) }`, cb a parameter) */
+  const char *nm = nt_str(nt, id, "name");
+  if (nm && is_call_alias(nm)) return 1;
+  return a_name_keeps_block(c, nm, keeps, NULL) >= 0;
 }
 
 /* A Thread.new / Fiber.new block in this method whose body yields. Such a body

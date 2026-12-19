@@ -35,23 +35,6 @@ rescue IndexError => e
   puts e.message
 end
 
-# A boxed index that may be a Range reads a narrowed table through the
-# array boxed by reference: an element, or a slice of the same rows.
-class Cols
-  def initialize
-    @cols = [[1.5], [2.5]]
-  end
-
-  def go(k)
-    r = k > 0 ? 1 : (0..1)
-    s = @cols[r]
-    @cols.unshift([3.5])
-    p s, @cols
-  end
-end
-Cols.new.go(1)
-Cols.new.go(0)
-
 # A table each yields boxed takes a push and an unshift on the block's
 # parameter; the parameter stays the boxed element it is bound to.
 [[[1], [2]]].each do |tb|

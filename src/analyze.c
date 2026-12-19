@@ -23326,14 +23326,22 @@ static int oa_elem_recv_slot(Compiler *c, int recv, const int *read_slot, const 
 }
 
 /* May index node idx of element read `call` take a slice: a Range or an
-   ArithmeticSequence? A boxed index may be one too: the emitter reads it
-   through the array boxed by reference when the read answers a boxed value
-   and its operands are plain (emit_array_call_arms), so only a computed one
-   the class facts leave open keeps the slot boxed. */
+   ArithmeticSequence? A boxed index may be one too. The emitter reads it
+   through the array boxed by reference only where the read answers a boxed
+   value and its operands are plain (emit_array_call_arms); a read the slot's
+   class types answers an element (infer_enum_chain_call) and takes the index
+   as an Integer. So a boxed index the class facts leave a slice open for keeps
+   the slot boxed where the operands compute, or where the facts name the
+   classes it holds: a Range among them reaches the read. An index the facts
+   leave at any builtin (`v, d = queue.shift` off a boxed queue, a breadth-first
+   walk's) keeps the slot narrowed, as it did before. */
 static int oa_index_may_slice(Compiler *c, int call, int idx) {
   TyKind t = infer_type(c, idx);
   if (an_range_index(c, idx) || t == TY_ENUMERATOR) return 1;
-  return t == TY_POLY && !oa_args_plain(c->nt, call) &&
+  if (t != TY_POLY) return 0;
+  const ClsSet *s = cls_fact_node(c, idx);
+  int named = s && !s->all && !s->os && !cls_bk_has(s, CLS_BK_OTHER) && (cls_bk_any(s) || s->n > 0);
+  return (!oa_args_plain(c->nt, call) || named) &&
          (cls_fact_may_hold_builtin(c, idx, CORE_RANGE) || cls_fact_may_hold_builtin(c, idx, CORE_ENUMERATOR));
 }
 

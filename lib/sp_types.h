@@ -83,13 +83,31 @@ extern int sp_active_workers;        /* live worker count; sp_sched.c */
 #error "spinel: unsupported intptr_t width (need 32- or 64-bit)"
 #endif
 typedef intptr_t sp_int;
+/* What a Float is: double, as in CRuby, or with SP_USE_FLOAT32 float, as mruby's MRB_USE_FLOAT32
+   makes it, for a target whose FPU has single precision only. The runtime is written in sp_float,
+   and the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math
+   as below, so that this is the one place that decides. With double they are the literal itself
+   and the C constants of double, and the C is as it was. (The C constants are read where they are
+   used, after <float.h> and <math.h>.) */
+#if SP_USE_FLOAT32
+typedef float sp_float;
+#define SP_FLT(x) x##f
+#define SP_FLT_MAX FLT_MAX
+#define SP_FLT_MIN FLT_MIN
+#define SP_FLT_EPSILON FLT_EPSILON
+#define SP_FLT_INFINITY (1.0f/0.0f)
+#define SP_FLT_DIG FLT_DIG
+#define SP_FLT_MANT_DIG FLT_MANT_DIG
+#define SP_FLT_MAX_EXP FLT_MAX_EXP
+#define SP_FLT_MIN_EXP FLT_MIN_EXP
+#define SP_FLT_MAX_10_EXP FLT_MAX_10_EXP
+#define SP_FLT_MIN_10_EXP FLT_MIN_10_EXP
+#define SP_FLT_PI ((float)M_PI)
+#define SP_FLT_E ((float)M_E)
+/* a Float's bits in a uint64_t, for a hash: the float's 4 bytes, zero above them */
+#define SP_FLT_BITS(dst, f) do { (dst) = 0; memcpy(&(dst), &(f), sizeof(f)); } while (0)
+#else
 typedef double sp_float;
-/* How the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math,
-   so that the runtime, not the generated code, decides what a Float is. With sp_float as double
-   they are the literal itself and the C constants of double, and the C is as it was. A runtime
-   built with another sp_float defines them first. (The C constants are read where they are used,
-   after <float.h> and <math.h>.) */
-#ifndef SP_FLT
 #define SP_FLT(x) x
 #define SP_FLT_MAX DBL_MAX
 #define SP_FLT_MIN DBL_MIN
@@ -103,6 +121,7 @@ typedef double sp_float;
 #define SP_FLT_MIN_10_EXP DBL_MIN_10_EXP
 #define SP_FLT_PI M_PI
 #define SP_FLT_E M_E
+#define SP_FLT_BITS(dst, f) memcpy(&(dst), &(f), sizeof(dst))
 #endif
 typedef bool sp_bool;
 

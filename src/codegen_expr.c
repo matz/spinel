@@ -4877,6 +4877,12 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       buf_puts(b, " ? "); emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
     }
+    else if (nt_kind_is_constant(vk) && effect.mixin_guard && !effect.presence) {
+      /* (a constant only an include that may not run brings: found where it ran) */
+      buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? ", effect.mixin_guard - 1, effect.mixin_mod);
+      emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
+      return 1;
+    }
     else if (vk == NK_ConstantReadNode) {
       const char *cn = const_key_at(c, v);
       HolderRef ch;

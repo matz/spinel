@@ -463,7 +463,7 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
    k that may not run whose constants hold nm, where k's ancestry as it
    stands for sure holds no such constant: the one whose run decides
    whether `K::NM` finds it. -1 for none, or for more than one. */
-int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
+static int class_const_by_may_mixin_at(Compiler *c, int k, const char *nm, int depth) {
   if (k < 0 || k >= c->nclasses || !nm || c->classes[k].is_builtin_const || c->classes[k].is_native_class) return -1;
   int sub = -1;
   g_cmhc_sure = 1;
@@ -479,7 +479,17 @@ int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
     if (mod >= 0) return -1;
     mod = m;
   }
+  /* (a module that holds the name only through its own include that may not run: that include's module decides) */
+  if (mod >= 0 && depth < 8) {
+    g_cmhc_sure = 1;
+    int msure = class_may_have_const(c, mod, nm, &sub, 1);
+    g_cmhc_sure = 0;
+    if (!msure) return class_const_by_may_mixin_at(c, mod, nm, depth + 1);
+  }
   return mod;
+}
+int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
+  return class_const_by_may_mixin_at(c, k, nm, 0);
 }
 /* See compiler.h. */
 int class_lacks_const(Compiler *c, int k, const char *nm) {

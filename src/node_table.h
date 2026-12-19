@@ -143,6 +143,7 @@ _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 1
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
 
+#define NT_EDITED_MAX 4096
 typedef struct {
   LoadCands *load_cands; int nload_cands, cload_cands;
   SpNode *nodes;
@@ -234,6 +235,13 @@ typedef struct {
      decides (the tree's shape and names) keeps its answer across them, as
      a re-entry that sets a flag on its call and puts it back makes. */
   unsigned long int_edits;
+  /* The nodes edited since nt_edited_reset, NT_EDITED_MAX at most; past
+     that, or an edit no one node of the table names (a version moved from
+     outside, nt_version_bump_unnoted, or a string swapped in for a re-entry
+     and put back, nt_node_swap_str), edited_over. Nodes appended since are
+     in the list too: the reader leaves out what was not there before. */
+  int edited[NT_EDITED_MAX];
+  int nedited, edited_over;
   /* Per node (node_table.c): where a node appended from orig_lo on came
      from and the pass that appended it (nt_origin), and the scratch
      nt_clone_subtree marks its subtree with (a node is in the clone being
@@ -802,6 +810,9 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held);
 void nt_node_set_int(NodeTable *nt, int id, const char *key, long long val);
 void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child);
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n);
+/* see NodeTable.edited */
+static inline void nt_edited_reset(NodeTable *nt) { nt->nedited = 0; nt->edited_over = 0; }
+void nt_version_bump_unnoted(NodeTable *nt);
 /* Point parent's references to child old, in its ref fields and its array
    fields, at with instead. */
 void nt_replace_child(NodeTable *nt, int parent, int old, int with);

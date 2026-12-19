@@ -56585,7 +56585,7 @@ static int upl_builtin_iterator(Compiler *c, int call) {
    body, with *def its node; 2 the main program's top level; 3 a frame the
    count cannot follow (another block, a lambda, a class body, BEGIN/END,
    with *def its node; a required file's top level, *def -1) */
-static int upl_frame_of(Compiler *c, const int *par, int id, int *def, int *blk, int *nblk) {
+static int upl_frame_of(Compiler *c, const int *par, const int *body_def, int id, int *def, int *blk, int *nblk) {
   const NodeTable *nt = c->nt;
   *def = -1; *nblk = 0;
   for (int p = par[id], ch = id; p >= 0; ch = p, p = par[p]) {
@@ -56609,7 +56609,11 @@ static int upl_frame_of(Compiler *c, const int *par, int id, int *def, int *blk,
     if (k == NK_LambdaNode || k == NK_PostExecutionNode || k == NK_PreExecutionNode ||
         nt_is_module_body_kind(k)) { *def = p; return 3; }
     (void)ch;
+    /* a method body cloned into an includer (scope_clone_method) has no
+       def above it: its frame is the def it was cloned from */
+    if (par[p] < 0 && body_def[p] >= 0) { *def = body_def[p]; return 1; }
   }
+  if (body_def[id] >= 0) { *def = body_def[id]; return 1; }
   const char *fp = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
   return fp && nt->source_file && sp_streq(fp, nt->source_file) ? 2 : 3;
 }
@@ -56639,13 +56643,16 @@ static size_t upl_text_cap(Compiler *c, int n) {
   (void)nt;
   return (size_t)(n > 0 ? n : 1) * (longest + 64) + 1;
 }
-/* The method name call id runs: its own, or a super's def's */
-static const char *upl_call_name(const NodeTable *nt, const int *par, int id) {
+/* The method name call id runs: its own, or a super's def's (through
+   body_def past a cloned body, as upl_frame_of) */
+static const char *upl_call_name(const NodeTable *nt, const int *par, const int *body_def, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_CallNode) return nt_str(nt, id, "name");
   if (!nt_is_super_kind(k)) return NULL;
-  for (int p = par[id]; p >= 0; p = par[p])
+  for (int p = par[id]; p >= 0; p = par[p]) {
     if (nt_kind(nt, p) == NK_DefNode) return nt_str(nt, p, "name");
+    if (par[p] < 0 && body_def[p] >= 0) return nt_str(nt, body_def[p], "name");
+  }
   return NULL;
 }
 static int upl_name_index(const char **names, int nnames, const char *nm) {
@@ -56664,6 +56671,15 @@ static void mark_warn_uplevel(Compiler *c) {
   int nn = nt->count, nblk, def;
   int *blk = malloc(sizeof *blk * (size_t)(nn > 0 ? nn : 1));
   int *need = calloc((size_t)nn, sizeof *need);   /* by def node; -1 a yielding def */
+  /* by node: the def node of the scope whose body it is (a clone's body
+     has no parent to walk up to its def) */
+  int *body_def = malloc(sizeof *body_def * (size_t)(nn > 0 ? nn : 1));
+  for (int i = 0; i < nn; i++) body_def[i] = -1;
+  for (int i = 0; i < c->nscopes; i++) {
+    int bd = c->scopes[i].body, dn = c->scopes[i].def_node;
+    if (dn < 0 || dn >= nn || nt_kind(nt, dn) != NK_DefNode) continue;
+    if (bd >= 0 && bd < nn) body_def[bd] = dn;
+  }
   for (int i = 0; i < c->nscopes; i++) {
     int dn = c->scopes[i].def_node;
     if (dn >= 0 && dn < nn && c->scopes[i].yields) need[dn] = -1;
@@ -56671,7 +56687,7 @@ static void mark_warn_uplevel(Compiler *c) {
   for (int id = an_calls_named_first(c, "warn"); id >= 0; id = an_calls_named_next(id)) {
     int lv = nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "warn_line", 0) > 0 ? upl_uplevel_of(nt, id) : 0;
     if (!lv) continue;
-    int fr = upl_frame_of(c, par, id, &def, blk, &nblk);
+    int fr = upl_frame_of(c, par, body_def, id, &def, blk, &nblk);
     if (fr == 3 || (fr == 1 && (def >= nn || need[def] < 0))) continue;
     if (lv <= 2 * nblk) {
       size_t tcap = upl_text_cap(c, 1);
@@ -56691,7 +56707,8 @@ static void mark_warn_uplevel(Compiler *c) {
     }
   }
   /* the levels a name needs, the most of the defs it may run; the callers
-     of a name pass on what their call's frames do not cover */
+     of a name pass on what their call's frames do not cover (a hidden copy
+     a super reaches goes by the name the program wrote, as the super does) */
   const char **names = NULL; int *nneed = NULL, nnames = 0;
   for (int changed = 1; changed; ) {
     changed = 0;
@@ -56700,19 +56717,19 @@ static void mark_warn_uplevel(Compiler *c) {
       Scope *s = &c->scopes[i];
       int dn = s->def_node;
       if (dn < 0 || dn >= nn || need[dn] <= 0 || !s->name) continue;
-      int k = upl_name_index(names, nnames, s->name);
+      int k = upl_name_index(names, nnames, comp_scope_user_name(s));
       if (k < 0) {
         names = realloc(names, (size_t)(nnames + 1) * sizeof *names);
         nneed = realloc(nneed, (size_t)(nnames + 1) * sizeof *nneed);
         k = nnames++;
-        names[k] = s->name; nneed[k] = 0;
+        names[k] = comp_scope_user_name(s); nneed[k] = 0;
       }
       if (need[dn] > nneed[k]) nneed[k] = need[dn];
     }
     for (int id = 0; id < nn; id++) {
-      int k = upl_name_index(names, nnames, upl_call_name(nt, par, id));
+      int k = upl_name_index(names, nnames, upl_call_name(nt, par, body_def, id));
       if (k < 0) continue;
-      int fr = upl_frame_of(c, par, id, &def, blk, &nblk);
+      int fr = upl_frame_of(c, par, body_def, id, &def, blk, &nblk);
       int more = nneed[k] - 1 - 2 * nblk;
       if (fr == 1 && def < nn && need[def] >= 0 && more > need[def]) { need[def] = more; changed = 1; }
     }
@@ -56725,20 +56742,20 @@ static void mark_warn_uplevel(Compiler *c) {
     Scope *s = &c->scopes[i];
     int dn = s->def_node;
     if (dn < 0 || dn >= nn || need[dn] < 0) continue;
-    if (need[dn] > 0 || upl_name_index(names, nnames, s->name) >= 0) marked[dn] = 1;
+    if (need[dn] > 0 || upl_name_index(names, nnames, comp_scope_user_name(s)) >= 0) marked[dn] = 1;
   }
   for (int i = 0; i < c->nscopes; i++) {
     Scope *s = &c->scopes[i];
     int dn = s->def_node;
-    if (dn >= 0 && dn < nn && marked[dn]) s->upl_id = upl_name_index(names, nnames, s->name) + 2;
+    if (dn >= 0 && dn < nn && marked[dn]) s->upl_id = upl_name_index(names, nnames, comp_scope_user_name(s)) + 2;
     /* (the levels it reads past its caller: none lets a call it is the one
        target of go uncounted, upl_call_site) */
     if (dn >= 0 && dn < nn && need[dn] > 0) nt_node_set_int(nt, dn, "upl_need", need[dn]);
   }
   for (int id = 0; id < nn; id++) {
-    int k = upl_name_index(names, nnames, upl_call_name(nt, par, id));
+    int k = upl_name_index(names, nnames, upl_call_name(nt, par, body_def, id));
     if (k < 0) continue;
-    int fr = upl_frame_of(c, par, id, &def, blk, &nblk);
+    int fr = upl_frame_of(c, par, body_def, id, &def, blk, &nblk);
     int tail = fr == 2 ? 2 : fr == 1 && def < nn && marked[def] ? 1 : 0;
     /* the frames' lines, each after a \x01: the call's, then each block's
        iterator call twice (the block's frame and the iterator's) */
@@ -56759,7 +56776,7 @@ static void mark_warn_uplevel(Compiler *c) {
     }
     free(t);
   }
-  free(marked); free(names); free(nneed); free(need); free(blk);
+  free(marked); free(names); free(nneed); free(need); free(blk); free(body_def);
 }
 
 typedef struct { int def_node, body, idx; } AnTxSrc;

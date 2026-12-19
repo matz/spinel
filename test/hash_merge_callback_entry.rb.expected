@@ -1,0 +1,10 @@
+{a: 1}
+:frozen
+[3]
+:convert
+{a: 3}
+:convert
+{a: 3}
+{a: 3}
+:other
+1

@@ -8520,6 +8520,7 @@ const char *comp_class_base_display_fn(Compiler *c) {
    site, the class constant a puts prints; -1 for the table behind the run-time
    dispatcher, which no call stands behind. */
 static int cls_display_mi_ok(Compiler *c, int mi, const char *nm) {
+  if (sp_streq(nm, "to_hash")) mi = cplan_arm_fn(c, mi);
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
   if (!s->reachable || s->yields) return -1;

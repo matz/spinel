@@ -8583,8 +8583,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
     }
     if (!masgn_tuple_rhs(nt, value)) {
       /* scalar RHS (`a, b = 1`): the first target gets the scalar, the rest
-         their slot default. Type every target as the scalar's kind. Array /
-         hash RHS would splat and is handled elsewhere, so skip those. */
+         nil. Array / hash RHS would splat and is handled elsewhere, so skip
+         those. */
       int multi_src = nt_is_multi_src_kind(vk);
       if (vty && value >= 0 && !multi_src) {
         TyKind st = infer_type(c, value);
@@ -8600,7 +8600,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
           for (int i = 0; i < ln; i++) {
             NodeKind lk = nt_kind(nt, lefts[i]);
             if (lk == NK_GlobalVariableTargetNode || lk == NK_ClassVariableTargetNode)
-              changed |= masgn_unify_elem(c, comp_scope_of(c, id), &lefts[i], 1, st);
+              changed |= masgn_unify_elem(c, comp_scope_of(c, id), &lefts[i], 1, i == 0 ? st : TY_NIL);
             /* a constant has no slot until a write types it: the first takes
                the scalar, the rest nil */
             if (nt_is_const_target_kind(lk))
@@ -8608,7 +8608,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
             if (lk != NK_LocalVariableTargetNode) continue;
             const char *lnm = nt_str(nt, lefts[i], "name");
             LocalVar *lv = lnm ? scope_local(comp_scope_of(c, id), lnm) : NULL;
-            changed |= masgn_local_take(c, lv, st, value);
+            changed |= masgn_local_take(c, lv, i == 0 ? st : TY_NIL, value);
           }
           /* a target after the splat takes the scalar when no target before
              it did (`*r, C = 1`), else nil */

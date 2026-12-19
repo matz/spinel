@@ -37,6 +37,9 @@ static int emit_blk_value_in_frame(Compiler *c, int blk, TyKind vt, int want_h, 
    through the slot emit_blk_value_in_frame keeps, the whole body run:
    spliced here, that `next` would be a C `continue`, which is not a
    loop's. */
+/* (set while a fetch whose answer is an Integer or Float with its nil emits its block's tail: the value with its
+   nil, as the hit keeps it, emit_hash_fetch_block) */
+static int g_fallback_oint;
 static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, int boxed, TyKind vt, Buf *b) {
   int body = nt_ref(c->nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
@@ -57,7 +60,7 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
   }
   Buf pre, val;
   memset(&pre, 0, sizeof pre); memset(&val, 0, sizeof val);
-  if (bn > 0) emit_split_pre(c, bb[bn - 1], boxed ? emit_boxed : emit_expr, &pre, &val);
+  if (bn > 0) emit_split_pre(c, bb[bn - 1], boxed ? emit_boxed : g_fallback_oint ? emit_expr_oint : emit_expr, &pre, &val);
   buf_puts(b, pre.p ? pre.p : "");
   buf_puts(b, bn > 0 ? (val.p ? val.p : "0") : empty);
   buf_puts(b, "; })");
@@ -1225,6 +1228,9 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
     Repr or = repr_of_slot(c, own);
     buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
   }
+  /* (an Integer or Float key into a parameter that holds its nil beside it, one the block writes nil: lifted) */
+  else if (flv && slot_is_oint(flv) && oint_kind(kt) && flv->type == kt)
+    buf_printf(b, "lv_%s = %s(_t%d); ", rename_local(fp0), oint_of(kt), tk);
   else buf_printf(b, "lv_%s = _t%d; ", rename_local(fp0), tk);
   free(kref.p);
 }
@@ -7684,6 +7690,7 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
   int mismatch = vt != TY_POLY && (bvt != vt || repr_of(c, id).kind == RK_BOXED);
   /* a hash whose values may be nil answers an oint (the node's form) */
   int fvo = !mismatch && oint_kind(vt) && repr_opt_producer(c, id);
+  int fvo_tail = fvo && bval >= 0 && repr_of(c, bval).kind == RK_OPT && !iter_step_needs_frame(c, blk);
   buf_printf(b, "; sp_%sHash_has_key%s(_t%d, _t%d) ? ", hn, ks, th, tk);
   if (mismatch) {
     char getexpr[128]; snprintf(getexpr, sizeof getexpr, "sp_%sHash_get%s(_t%d, _t%d)", hn, ks, th, tk);
@@ -7691,16 +7698,20 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
     buf_puts(b, " : ");
   }
   else if (fvo) {
-    /* The hit keeps its nil (D3b-ii). Lift the fallback into the same representation. */
-    if (okf) buf_printf(b, "sp_oint_of(sp_%sHash_get%s(_t%d, _t%d)) : sp_oint_of(", hn, ks, th, tk);
-    else buf_printf(b, "sp_%sHash_vget(_t%d, _t%d) : sp_oint_of(", hn, th, tk);
+    /* The hit keeps its nil (D3b-ii). Lift the fallback into the same representation: a tail that may be nil (the
+       block's parameter it wrote nil to) is read with its nil, where a lift of its plain read raised TypeError. */
+    const char *lift = fvo_tail ? "(" : "sp_oint_of(";
+    if (okf) buf_printf(b, "sp_oint_of(sp_%sHash_get%s(_t%d, _t%d)) : %s", hn, ks, th, tk, lift);
+    else buf_printf(b, "sp_%sHash_vget(_t%d, _t%d) : %s", hn, th, tk, lift);
   }
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d) : ", hn, ks, th, tk);
   Buf fbind; memset(&fbind, 0, sizeof fbind);
   if (okf) emit_hash_blk_okey_param(c, blk, tb, tk, &fbind);
   else emit_fetch_blk_param(c, id, blk, ty_hash_key(rt), tk, &fbind);  /* fetch yields the key */
+  g_fallback_oint = fvo_tail;
   emit_fallback_block_value(c, blk, fbind.p, (vt == TY_POLY || mismatch) && bvt != TY_POLY,
                             (vt == TY_POLY || mismatch) ? TY_POLY : vt, b);
+  g_fallback_oint = 0;
   view_unbind(saved);
   free(fbind.p);
   buf_puts(b, fvo ? "); })" : "; })");

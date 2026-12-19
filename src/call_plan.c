@@ -2152,10 +2152,14 @@ int cplan_super_chain_mi(Compiler *c, int id, const Scope *s, int par, const cha
       if (is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) continue;
       if (builtin_owns_instance_method(core_class_name(owners[i]), name)) break;
       int k = comp_core_class(c, owners[i]);
-      if (k >= 0) mi = call_target(c, id, k, name, CT_REACH | CT_OWN, ml);
+      /* (Class's or Module's: the reopening's class-side copy, which takes the class it runs on; a reopened builtin's
+         singleton, Object's, has no copy of its own, register_extends) */
+      int cm = k >= 0 ? reopen_copy_cmethod(c, id, k, name, 1) : -1;
+      if (cm >= 0) mi = call_target(c, id, k, name, CT_REACH | CT_OWN | CT_CMETHOD, ml);
+      else if (k >= 0) mi = call_target(c, id, k, name, CT_REACH | CT_OWN, ml);
       /* (a def the reopening writes: not a module's copy an include there makes, which may run later, nor a copy of
          the method the super is in) */
-      if (mi >= 0 && (c->scopes[mi].origin_module_ci > 0 || (s->def_node >= 0 && c->scopes[mi].def_node == s->def_node))) {
+      if (mi >= 0 && ((cm < 0 && c->scopes[mi].origin_module_ci > 0) || (s->def_node >= 0 && c->scopes[mi].def_node == s->def_node))) {
         mi = -1;
         *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
       }

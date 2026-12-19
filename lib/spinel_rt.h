@@ -4552,6 +4552,13 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_poly_recv_i(const char *m, sp_RbVal v) {
    nil year is the conversion TypeError. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_poly_time_field(sp_RbVal v, int i) {
   if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) { if (i == 0) sp_raise_nil_to_int(1); return (i == 1 || i == 2) ? 1 : 0; }
+  /* a String read as the typed String field is: the month by its English
+     name too, any other field in base 10, Integer()'s ArgumentError for
+     anything else */
+  if (sp_rbval_is_string(v)) {
+    const char *s = sp_rbval_string_bytes(v);
+    return i == 1 ? sp_time_month_arg(s ? s : "") : sp_time_str_field(s ? s : "");
+  }
   return sp_poly_to_i(v);
 }
 /* A seconds field split as CRuby splits it: the whole seconds are the

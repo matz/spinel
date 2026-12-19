@@ -2801,7 +2801,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     }
     else if (cid2 < 0 && c->toplevel_class >= 0) {
       cls_slot = 1;
-      snprintf(ref2e, sizeof ref2e, "civ_Toplevel_%s", iv_c(nm + 1));
+      snprintf(ref2e, sizeof ref2e, "civ_toplevel_%s", iv_c(nm + 1));
     }
     else if (ivar_class_body_slot(c, id, cws, ref2e, sizeof ref2e)) {
       cls_slot = 1;
@@ -2960,7 +2960,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     }
     else if (tl3 && cid3 >= 0) {
       cls_slot3 = 1;
-      snprintf(ref3, sizeof ref3, "civ_Toplevel_%s", iv_c(nm + 1));
+      snprintf(ref3, sizeof ref3, "civ_toplevel_%s", iv_c(nm + 1));
     }
     else
       snprintf(ref3, sizeof ref3, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
@@ -8172,7 +8172,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     else if (ivar_class_body_slot(c, id, cs, ref, sizeof ref)) { cls_slot = 1; sc = g_cg.self.class_body_id; }
     else if (tl >= 0) {
       cls_slot = 1;
-      snprintf(ref, sizeof ref, "civ_Toplevel_%s", iv_c(nm + 1));
+      snprintf(ref, sizeof ref, "civ_toplevel_%s", iv_c(nm + 1));
       sc = tl;
     }
     else

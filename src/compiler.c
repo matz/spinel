@@ -2274,9 +2274,11 @@ void comp_class_rename(Compiler *c, int i, const char *name) {
   comp_node_class_invalidate(c);
 }
 
-/* The compiler's top-level pseudo-class is made only when first needed. */
+/* The compiler's top-level pseudo-class is made only when first needed.
+   Its name is lowercase, which no Ruby constant is, so a program's own
+   class Toplevel stays a class of its own. */
 int comp_toplevel_class_make(Compiler *c) {
-  if (c->toplevel_class < 0) c->toplevel_class = comp_class_new(c, "Toplevel", -1)->idx;
+  if (c->toplevel_class < 0) c->toplevel_class = comp_class_new(c, "toplevel", -1)->idx;
   return c->toplevel_class;
 }
 

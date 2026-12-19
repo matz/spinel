@@ -20503,7 +20503,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
              c->toplevel_class >= 0) {
       cls_slot = 1;
       emit_indent(b, indent);
-      buf_printf(b, "civ_Toplevel_%s = ", iv_c(nm + 1));
+      buf_printf(b, "civ_toplevel_%s = ", iv_c(nm + 1));
     }
     /* True top-level or no-class scope: skip. */
     else if (!cws || (cws->class_id < 0 && !cws->is_cmethod)) { return 1; }
@@ -20826,7 +20826,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     else if (cs && cs->class_id < 0 && !cs->is_cmethod && g_cg.self.ie_class_id < 0 &&
              c->toplevel_class >= 0) {
       cls_slot = 1;
-      snprintf(ref, sizeof ref, "civ_Toplevel_%s", iv_c(nm + 1));
+      snprintf(ref, sizeof ref, "civ_toplevel_%s", iv_c(nm + 1));
     }
     else
       snprintf(ref, sizeof ref, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
@@ -22642,7 +22642,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_cg.self.class_body_id >= 0)
       snprintf(ref2, sizeof ref2, "civ_%s_%s", c->classes[g_cg.self.class_body_id].name, iv_c(nm + 1));
     else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && sc2 >= 0)
-      snprintf(ref2, sizeof ref2, "civ_Toplevel_%s", iv_c(nm + 1));
+      snprintf(ref2, sizeof ref2, "civ_toplevel_%s", iv_c(nm + 1));
     else
       snprintf(ref2, sizeof ref2, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
     if (ivt2_h || ivt2 == TY_POLY) {

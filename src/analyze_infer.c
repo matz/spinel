@@ -2491,14 +2491,16 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
 
 /* Does code in scope s reach the ivars of an instance of class cid: a
    method of cid, of an ancestor, of a descendant (an instance of which the
-   read may hold), or of a module, which any of them may include. A sibling
-   class's store writes another object's ivar. */
+   read may hold), or of a module, which any of them may include or an
+   instance may extend. A sibling class's store writes another object's
+   ivar, and so does a module's own singleton method, the module's. */
 static int ivar_scope_reaches(Compiler *c, int cid, const Scope *s) {
   if (!s) return 0;
   int w = s->class_id;
   if (w == cid) return 1;
   if (w < 0 || w >= c->nclasses) return 0;
-  return comp_class_is_module(c, &c->classes[w]) || is_descendant(c, w, cid) || is_descendant(c, cid, w);
+  if (comp_class_is_module(c, &c->classes[w])) return !s->is_cmethod || s->is_module_function;
+  return is_descendant(c, w, cid) || is_descendant(c, cid, w);
 }
 
 static int ivar_array_elems_int_returning_impl(Compiler *c, int cid, const char *ivname) {

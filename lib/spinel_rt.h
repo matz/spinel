@@ -6119,6 +6119,18 @@ extern sp_obj_succ_fn sp_obj_succ_hook_lib;
 static sp_obj_succ_fn sp_obj_succ_hook = NULL;
 extern sp_obj_succ_fn sp_obj_succ_hook_lib;
 #endif
+/* `infinite?` of a program's class, for an infinite Float's <=>: CRuby's
+   flo_cmp asks the operand before #coerce (rb_check_funcall), so an object
+   that says it is infinite compares equal to the infinity of its sign. The
+   generated TU installs the cls_id switch; *ok is false where none answers. */
+typedef sp_RbVal (*sp_obj_infinite_fn)(sp_RbVal v, sp_bool *ok);
+#ifdef SPINEL_EXT_HOST
+extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
+#define sp_obj_infinite_hook sp_obj_infinite_hook_lib
+#else
+static sp_obj_infinite_fn sp_obj_infinite_hook = NULL;
+extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
+#endif
 #define SP_IS_BUILTIN_ARRAY(id) ((id) == SP_BUILTIN_INT_ARRAY || (id) == SP_BUILTIN_STR_ARRAY || \
                                  (id) == SP_BUILTIN_FLT_ARRAY || (id) == SP_BUILTIN_POLY_ARRAY)
 /* A String compared with a user object that answers #to_str: CRuby's
@@ -6222,6 +6234,13 @@ static SP_O0_INLINE int sp_poly_coerce_binop(const char *op, sp_RbVal a, sp_RbVa
   *out = r;
   return 1;
 }
+/* the comparisons the protocol routes: CRuby asks their #coerce without
+   error (rb_num_coerce_cmp, rb_num_coerce_relop), so a nil answer declines
+   rather than raising, as it does for the arithmetic of rb_num_coerce_bin */
+static inline int sp_coerce_cmp_op_p(const char *op) {
+  return strcmp(op, "<=>") == 0 || strcmp(op, "<") == 0 || strcmp(op, ">") == 0 ||
+         strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0;
+}
 #define SP_POLY_COERCE_CMP(OP) do { sp_RbVal _u; if (sp_poly_coerce_binop(OP, a, b, &_u)) return sp_poly_truthy(_u); } while (0)
 /* the same guard for a method whose answer is the boxed value itself */
 #define SP_POLY_COERCE_NUM(OP) do { sp_RbVal _u; if (sp_poly_coerce_binop(OP, a, b, &_u)) return _u; } while (0)
@@ -6241,9 +6260,49 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD sp_oint sp_spaceship_answer(sp_RbVal u) 
 /* The body, inlined where a hot loop compares (a sort's comparator); the
    function below is the one every other caller shares */
 static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b);
+static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b);   /* below: the boxed relational operators */
+static SP_INLINE sp_bool sp_poly_gt(sp_RbVal a, sp_RbVal b);
+/* An infinite Float's <=> against a program object: flo_cmp asks the object
+   #infinite? before #coerce. A truthy answer is read by its sign, as
+   rb_cmpint reads it: a number by its own sign, anything else by what its
+   `> 0` and `< 0` answer through the boxed relational operators (so `true`
+   is CRuby's NoMethodError and "1" its ArgumentError, not a 1). The
+   Float's own sign makes the pair equal, the other puts the object on its
+   side; a false or nil answer puts the object below +Infinity and above
+   -Infinity. *asked stays FALSE where no class of the program answers, and
+   the comparison goes on to the coerce protocol. */
+static SP_O0_INLINE SP_NOINLINE SP_COLD sp_oint sp_poly_spaceship_infinite(sp_RbVal a, sp_RbVal b, sp_bool *asked) {
+  *asked = FALSE;
+  if (!sp_obj_infinite_hook) return sp_oint_nil();
+  sp_bool ok = FALSE;
+  sp_RbVal r = sp_obj_infinite_hook(b, &ok);
+  if (!ok) return sp_oint_nil();
+  *asked = TRUE;
+  int pos = a.v.f > 0.0;
+  if (!sp_poly_truthy(r)) return sp_oint_of(pos ? 1 : -1);
+  sp_int s;
+  if (r.tag == SP_TAG_INT || r.tag == SP_TAG_BIGINT || r.tag == SP_TAG_FLT ||
+      sp_poly_is_rational(r) || sp_poly_is_brat(r)) {
+    sp_oint j = sp_spaceship_answer(r);
+    s = j.nil ? 0 : j.v;
+  }
+  else {
+    SP_GC_ROOT_RBVAL(r);
+    if (sp_poly_gt(r, sp_box_int(0))) s = 1;
+    else if (sp_poly_lt(r, sp_box_int(0))) s = -1;
+    else s = 0;
+  }
+  return sp_oint_of(pos ? (s > 0 ? 0 : 1) : (s < 0 ? 0 : -1));
+}
+#define SP_POLY_INFINITE_CMP_P(a, b) \
+  SP_UNLIKELY(sp_poly_is_user_obj(b) && (a).tag == SP_TAG_FLT && isinf((a).v.f))
 static SP_INLINE sp_oint sp_poly_spaceship_body(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (sp_poly_user_cmp("<=>", a, b, &_u))
       return sp_spaceship_answer(_u); }
+  if (SP_POLY_INFINITE_CMP_P(a, b)) {
+    sp_bool _asked; sp_oint _r = sp_poly_spaceship_infinite(a, b, &_asked);
+    if (_asked) return _r;
+  }
   { sp_RbVal _u; if (sp_poly_coerce_binop("<=>", a, b, &_u))
       return sp_spaceship_answer(_u); }
   return sp_poly_spaceship_rest(a, b);
@@ -6286,7 +6345,12 @@ static SP_O0_INLINE sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b) { return s
    cannot carry */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_spaceship_v(sp_RbVal a, sp_RbVal b) {
   sp_RbVal u;
-  if (sp_poly_user_cmp("<=>", a, b, &u) || sp_poly_coerce_binop("<=>", a, b, &u))
+  if (sp_poly_user_cmp("<=>", a, b, &u)) return u;
+  if (SP_POLY_INFINITE_CMP_P(a, b)) {
+    sp_bool asked; sp_oint r = sp_poly_spaceship_infinite(a, b, &asked);
+    if (asked) return sp_box_oint(r);
+  }
+  if (sp_poly_coerce_binop("<=>", a, b, &u))
     return u;
   /* neither answered: the rest, without asking #coerce a second time */
   return sp_box_oint(sp_poly_spaceship_rest(a, b));

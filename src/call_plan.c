@@ -1932,6 +1932,9 @@ static int cplan_call_raises_for_literal(Compiler *c, int site) {
   }
   if (site < 0 || nt_kind(nt, site) != NK_CallNode) return 0;
   if (nt_ref(nt, site, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, site, "receiver")) != NK_SelfNode) return 0;
+  /* (a block, literal or `&b`, is no proof: the method may yield to it before its raise, and a `break v` there leaves
+     the call with v, `check(false) { break nil }`) */
+  if (nt_ref(nt, site, "block") >= 0) return 0;
   /* A call that passes no such literal is answered before the lookups below: they read every define_method and attr_*
      of the program, and this is asked of the last statement of each body and branch. */
   int sn = 0, lit = 0; const int *sa = nt_call_args(nt, site, &sn);

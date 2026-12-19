@@ -4159,6 +4159,8 @@ const char *vis_word_literal(const NodeTable *nt, int id, int *arg) {
   return word;
 }
 const char *call_node_own_name(const NodeTable *nt, int id) {
+  const char *thread = nt_name_is(nt, id, SYM_NEW) ? nt_str(nt, id, "thread_ctor") : NULL;
+  if (thread) return thread;
   return nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
 }
 int call_node_names(Compiler *c, int id, const char *out[2]) {
@@ -9949,7 +9951,7 @@ static int ct_cmethod_made_at(Compiler *c, int id, int ci, const char *nm, int t
 static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
   /* Thread.start and Thread.fork build a thread even when Thread.new
      is overridden. Only their spelling changed in desugar_thread_start. */
-  if (nt_int(c->nt, id, "thread_ctor", 0)) return -1;
+  if (nt_str(c->nt, id, "thread_ctor")) return -1;
   /* (`S[x]`, which desugar_struct_index_ctor gives new's name, is the
      class's own `[]`: a program's `new` is not what it calls) */
   const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
@@ -19762,7 +19764,7 @@ static int ct_builtin_new_form(Compiler *c, int id, NewFills *f) {
   if (id < 0 || id >= c->node_cap || nt_kind(c->nt, id) != NK_CallNode || !nt_name_is(c->nt, id, SYM_NEW) ||
       cplan_builtin_call(c, id) || nt_int(c->nt, id, "bcv_kept", 0)) return BNF_NONE;
   /* Thread.start and Thread.fork do not run Thread#initialize. */
-  if (nt_int(c->nt, id, "thread_ctor", 0)) return BNF_NONE;
+  if (nt_str(c->nt, id, "thread_ctor")) return BNF_NONE;
   ci = cplan_new_class(c, id, &own);
   /* (a builtin exception's `new` runs the program's initialize itself: its emitter calls it; a program's `self.new` the call runs
      answers it, and calls initialize only where it says so) */

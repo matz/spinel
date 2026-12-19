@@ -16557,11 +16557,12 @@ static const char *thread_start_def_name(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode) return nt_str(nt, id, "name");
   if (k == NK_AliasMethodNode) return vis_arg_name(nt, nt_ref(nt, id, "new_name"));
-  if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") &&
-      is_alias_method_name(nt_str(nt, id, "name"))) {
+  if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!is_alias_method_name(nm) && !is_define_method_name(nm))) return NULL;
     int n = 0;
     const int *args = nt_call_args(nt, id, &n);
-    if (n == 2) return vis_arg_name(nt, args[0]);
+    if (n > 0) return vis_arg_name(nt, args[0]);
   }
   return NULL;
 }
@@ -16594,9 +16595,8 @@ int desugar_thread_start_left(Compiler *c, LowerCtx *lc, int id) {
 }
 int desugar_thread_start_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_thread_start_left(c, lc, id)) return 0;
-  /* Only the spelling is new. Its visibility does not apply to start or fork. */
-  nt_set_ignore_visibility((NodeTable *)c->nt, id, 1);
-  nt_node_set_int((NodeTable *)c->nt, id, "thread_ctor", 1);
+  /* Visibility still belongs to the name the program called. */
+  nt_node_set_str((NodeTable *)c->nt, id, "thread_ctor", nt_str(c->nt, id, "name"));
   nt_node_set_str((NodeTable *)c->nt, id, "name", "new");
   return 1;
 }

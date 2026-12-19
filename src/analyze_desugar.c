@@ -3406,12 +3406,23 @@ static void tpo_scan_expr(const NodeTable *nt, int id, int in_def, TpoEntry **en
   }
 }
 
+/* The compound statement a top-level write holds as its value (`x = begin ... end`, `x = y = if c ... end`), whose
+   statements are top-level statements as they are where it stands alone; st itself otherwise */
+static int tpo_stmt_of(const NodeTable *nt, int st) {
+  for (int v = st; nt_kind_traits(nt_kind(nt, v)) & NTK_PLAIN_W; ) {
+    v = nt_ref(nt, v, "value");
+    NodeKind k = nt_kind(nt, v);
+    if (k == NK_BeginNode || k == NK_CaseNode || nt_is_cond_kind(k) || nt_is_while_or_until_kind(k)) return v;
+  }
+  return st;
+}
+
 static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top_body,
                            TpoEntry **ents, int *nent, int *cap) {
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return;
   int bn = 0; const int *bb = nt_arr(nt, stmts, "body", &bn);
   for (int i = 0; i < bn; i++) {
-    int st = bb[i];
+    int st = tpo_stmt_of(nt, bb[i]);
     NodeKind k = nt_kind(nt, st);
     if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) {
       tpo_scan_class_body(nt, nt_ref(nt, st, "body"), ents, nent, cap);
@@ -3534,7 +3545,7 @@ static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body,
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return;
   int bn = 0; const int *bb = nt_arr(nt, stmts, "body", &bn);
   for (int i = 0; i < bn; i++) {
-    int st = bb[i];
+    int st = tpo_stmt_of(nt, bb[i]);
     NodeKind k = nt_kind(nt, st);
     if (k == NK_LoadNode) {
       int tf = (int)nt_int(nt, st, "target_file", -1);
@@ -3697,17 +3708,18 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return 0;
   int bn = 0; const int *bb0 = nt_arr(nt, stmts, "body", &bn);
   if (!bb0 || bn == 0) return 0;
-  int *bb = sp_xmalloc(sizeof(int) * (size_t)bn);
+  int *bb = sp_xmalloc(sizeof(int) * (size_t)bn + sizeof(int));
   memcpy(bb, bb0, sizeof(int) * (size_t)bn);
-  int changed = 0;
+  int changed = 0, last = -1;
   for (int i = 0; i < bn; i++) {
-    int st = bb[i];
+    int st = tpo_stmt_of(nt, bb[i]);
     NodeKind k = nt_kind(nt, st);
     if (k == NK_DefNode && nt_ref(nt, st, "receiver") < 0 && !nt_int(nt, st, "kernel_def", 0)) {
       int ei = tpo_find(ents, nent, nt_str(nt, st, "name"));
       if (ei >= 0 && tpo_should_promote(&ents[ei])) {
         bb[i] = tpo_wrap_in_object(nt, st, 1, *sect);
         changed = 1;
+        if (i == bn - 1) last = st;
       }
       continue;
     }
@@ -3717,6 +3729,7 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
       if (ei >= 0 && tpo_should_promote(&ents[ei])) {
         bb[i] = tpo_wrap_in_object(nt, st, 0, *sect);
         changed = 1;
+        if (i == bn - 1) last = wd;
       }
       continue;
     }
@@ -3774,6 +3787,13 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
       if (ec >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(nt, nt_ref(nt, ec, "statements"), &s2, 0, ents, nent); }
       *sect = saved;
     }
+  }
+  /* (a list's value is its last statement's, the def's name, which the reopening of Object around it does not answer
+     where a compound statement's value is written) */
+  if (last >= 0 && !in_top_body) {
+    int sym = fwd_new_node_like(nt, last, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", nt_str(nt, last, "name"));
+    bb[bn++] = sym;
   }
   if (changed) nt_node_set_arr(nt, stmts, "body", bb, bn);
   free(bb);

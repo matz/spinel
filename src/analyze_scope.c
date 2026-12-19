@@ -10997,6 +10997,20 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
     }
     v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body };
     for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body };
+    /* (...and one the module prepends under a condition its body decides (`prepend P if c`): brought as a
+       conditional include of P whose cell is set where the module's prepend runs, in the list it runs in) */
+    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && mx[i].applied && mod >= 0 &&
+        comp_class_is_module(c, &c->classes[mod])) {
+      int cnm = 0;
+      const LrMixin *cm = elab_class_mixins(c, mod, &cnm);
+      for (int q = 0; q < cnm; q++) {
+        if (cm[q].kind != LR_PREPEND || cm[q].applied || cm[q].body > 0) continue;
+        int pm = elab_mixin_module(c, &cm[q]), cl = pm >= 0 && pm != mod ? elab_conditional_mixin_list(c, &cm[q]) : -1;
+        if (cl < 0) continue;
+        if (k + 1 > cap) { cap = (k + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)cap); }
+        v[k++] = (BodyMix){ cm[q].node, -1, pm, mx[i].kind, cl, 1, 0 };
+      }
+    }
   }
   *n = k;
   return v;

@@ -1,0 +1,4 @@
+undefined method 'format' for an instance of BasicObject
+undefined method 'puts' for an instance of BasicObject
+private method 'format' called for an instance of Object
+undefined method 'format' for an instance of B

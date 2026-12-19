@@ -5317,7 +5317,9 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
      CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
   if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
-  if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
+  /* (a BasicObject has no Kernel: its names are undefined there) */
+  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
 /* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */

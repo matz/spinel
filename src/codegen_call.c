@@ -25493,7 +25493,9 @@ static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
    its receiver's through about eleven C frames, 4 KiB a link: 2000 links
    overflowed an 8 MiB stack. A chain longer than CHAIN_HOLD_MIN links
    holds every CHAIN_HOLD_STEP-th receiver in a temp, innermost first
-   (hold_and_bind_pre), so no emission recurses more than that many links;
+   (hold_and_bind_pre), so no emission recurses more than that many links:
+   the walk of a chain ends at a receiver already held, so a chain is held
+   once, and a long one in an argument of another is held on its own;
    a shorter one, as any program writes, is emitted as it was.
    The temps and what the chain hoists sit in a statement expression where
    the chain stands: each receiver still runs before its link's arguments,
@@ -25509,7 +25511,6 @@ static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
    `1.step(t).each_slice(2).first(2)`). */
 #define CHAIN_HOLD_MIN 256
 #define CHAIN_HOLD_STEP 64
-static int g_chain_holding;
 static int chain_link_holdable(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_safe_nav(nt, id)) return 0;
@@ -25534,12 +25535,12 @@ static int chain_value_holdable(Compiler *c, int id) {
 }
 static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_chain_holding || !g_pre || b == g_pre || !chain_link_holdable(c, id)) return 0;
+  if (!g_pre || b == g_pre || !chain_link_holdable(c, id)) return 0;
   int n = 0, cap = 0, *link = NULL;
   for (int cur = id;;) {
     int rv = nt_ref(nt, cur, "receiver");
     rv = rv >= 0 ? nt_paren_single(nt, rv) : -1;
-    if (rv < 0 || nt_kind(nt, rv) != NK_CallNode) break;
+    if (rv < 0 || nt_kind(nt, rv) != NK_CallNode || view_ran_first(rv)) break;
     if (!chain_link_holdable(c, rv)) { free(link); return 0; }
     if (n == cap) { cap = cap ? 2 * cap : 256; link = sp_xrealloc(link, sizeof *link * (size_t)cap); }
     link[n++] = rv;
@@ -25552,10 +25553,8 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
   Buf pre = {0}, cb = {0};
   Buf *sv_pre = cg_pre_capture(&pre);
   int sv_argov = g_argov.n;
-  g_chain_holding = 1;
   for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP) hold_and_bind_pre(c, link[i], 1);
   emit_call(c, id, &cb);
-  g_chain_holding = 0;
   view_unbind(sv_argov);
   cg_pre_restore(sv_pre);
   buf_printf(b, "({\n%s", pre.p ? pre.p : "");

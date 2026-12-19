@@ -3584,7 +3584,7 @@ static int range_each_is_external(Compiler *c, int id) {
               /* the forms that answer the RECEIVER: materializing the each
                  would answer the elements instead (#3857). each_entry is
                  renamed to each, so the recorded self-result marks it. */
-              sp_streq(m, "each_entry") ||
+              sp_streq(m, "each_entry") || (sp_streq(m, "each") && nt_ref(nt, n, "block") >= 0) ||
               /* (a blockless window too: its Enumerator's each answers
                  the each it regroups, as an Array's or n.times's does) */
               is_each_window(m) ||

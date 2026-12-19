@@ -30,3 +30,40 @@ d = D.new
 p d.on_a(1), d.on_b(2), d.on_x(3)
 p E.new.on_b(1), E.new.on_x(2)
 p C.instance_method(:on_b).super_method&.owner
+
+# the module included last answers first, by an alias or by a method of its own
+module First
+  def f = "first"
+  alias on_b f
+end
+module Last
+  def l = "last"
+  alias on_b l
+end
+module OwnFirst
+  def on_b = "first own"
+end
+module OwnLast
+  def on_b = "last own"
+end
+class AliasAlias
+  include First
+  include Last
+  def on_b = "own+" + super
+end
+class AliasAliasRev
+  include Last
+  include First
+  def on_b = "own+" + super
+end
+class OwnAlias
+  include OwnFirst
+  include Last
+  def on_b = "own+" + super
+end
+class AliasOwn
+  include First
+  include OwnLast
+  def on_b = "own+" + super
+end
+p AliasAlias.new.on_b, AliasAliasRev.new.on_b, OwnAlias.new.on_b, AliasOwn.new.on_b

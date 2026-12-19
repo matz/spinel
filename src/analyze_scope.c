@@ -11830,6 +11830,21 @@ static void prepend_cell_write(Compiler *c, int late, int list, int after, int c
    A module takes its own includes' surface in the same walk, and one can come
    after a class that includes it (a module nested in its includer), so the
    walk repeats until no class gains a name. */
+/* The module class cls includes that answers name m first (the one included
+   last, as CRuby puts it first among the ancestors), by a method it has or by
+   an alias it makes (*by_alias); -1 for none */
+static int include_answers_last(Compiler *c, const ClassInfo *cls, const char *m, int *by_alias) {
+  for (int k = cls->nincluded_mods - 1; k >= 0; k--) {
+    int md = cls->included_mods[k];
+    if (md < 0 || md >= c->nclasses) continue;
+    const ClassInfo *mod = &c->classes[md];
+    for (int a = 0; a < mod->naliases; a++)
+      if (!(mod->alias_sg && mod->alias_sg[a]) && sp_streq(mod->alias_new[a], m)) { *by_alias = 1; return md; }
+    if (comp_method_in_class(c, md, m) >= 0) { *by_alias = 0; return md; }
+  }
+  return -1;
+}
+
 void register_include_attrs(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   /* a class's own def of a name answers before an alias of it a module
@@ -11864,17 +11879,29 @@ void register_include_attrs(Compiler *c) {
         if (elab_defines(c, ci, mod->alias_new[a])) {
           /* ...but the def's super reaches it: the module's body of the name the
              alias names, its copy under a shadow name where the class overrides
-             that name too, else the include's copy of it */
+             that name too, else the include's copy of it. Of the modules the
+             class includes, the one included last answers first: the alias counts
+             only where no later module answers the name, and it stands in front
+             of an earlier module's copy the chain already names */
           const char *nw = mod->alias_new[a];
-          int own = comp_method_in_class(c, ci, nw);
-          if (own < 0 || c->scopes[own].is_include_copy || !scope_calls_super(c, own) || comp_prep_chain_target(c, ci, nw))
+          int own = comp_method_in_class(c, ci, nw), by_alias = 0;
+          if (own < 0 || c->scopes[own].is_include_copy || !scope_calls_super(c, own) ||
+              include_answers_last(c, cls, nw, &by_alias) != mi || !by_alias)
+            continue;
+          const char *have = comp_prep_chain_target(c, ci, nw);
+          int hv = have ? comp_method_in_class(c, ci, have) : -1;
+          if (have && (hv < 0 || !c->scopes[hv].is_include_copy || c->scopes[hv].shadow != SHADOW_INC ||
+                       c->scopes[hv].origin_module_ci == mi + 1))
             continue;
           const char *old_nm = module_alias_root(mod, mod->alias_old[a]);
           int at = comp_method_in_class(c, ci, old_nm);
           const char *body = at < 0 ? NULL
                              : c->scopes[at].is_include_copy && c->scopes[at].origin_module_ci == mi + 1 ? old_nm
                              : include_shadow_copy(c, ci, mi, old_nm);
-          if (body) comp_prep_chain_add(cls, nw, body);
+          if (!body) continue;
+          if (!have) { comp_prep_chain_add(cls, nw, body); continue; }
+          for (int q = 0; q < cls->nprep_chain; q++)
+            if (sp_streq(cls->prep_from[q], nw)) { free(cls->prep_to[q]); cls->prep_to[q] = sp_xstrdup(body); break; }
           continue;
         }
         /* the module's body of the name, where the class has one of its own;

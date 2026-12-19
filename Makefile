@@ -954,6 +954,7 @@ $(SP_BIGINT_NONE_OBJ): lib/nobigint/sp_bigint_none.c
 
 # Generate compile + archive rules for a runtime archive variant:
 # $(1)=archive, $(2)=objdir, $(3)=copt, $(4)=defs, $(5)=extra_members, $(6)=platform_objs
+# $(7)=optional shared regexp objects
 # Specific regexp pattern rule precedes generic lib rule for GNU Make 3.81 (macOS).
 RT_DEP_DIRS := build
 define RT_VARIANT_RULES
@@ -964,7 +965,7 @@ $(2)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
 $(2)/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 	@mkdir -p $$(@D)
 	$$(CC) -c $(3) $$(SPINEL_DEPFLAGS) -Wno-all $$(SEC_FLAGS) $(4) $$(RT_WERROR) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
-$(1): $$(patsubst lib/regexp/%.c,$(2)/regexp/%.o,$$(RE_SRC)) $$(addprefix $(2)/,$$(addsuffix .o,$$(RT_MEMBERS) $(5))) $(6)
+$(1): $(if $(7),$(7),$$(patsubst lib/regexp/%.c,$(2)/regexp/%.o,$$(RE_SRC))) $$(addprefix $(2)/,$$(addsuffix .o,$$(RT_MEMBERS) $(5))) $(6)
 	$$(AR_DET) ar rcs $$@ $$^
 endef
 
@@ -982,10 +983,11 @@ $(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_LIB),build/mt,$$(COPT),$$(MT_DEF),,$$(
 # lib/sp_gc_none.c, in these archives only, defines the markers as nothing for
 # an object built with the collector that links them (a package's native object) (#10699).
 NOGC_DEF = -DSP_GC_NONE
+NOGC_EXTRA_FLAGS := $(filter-out -DSP_GC_NONE,$(NOGC_DEF))
 SP_RT_NOGC_LIB = lib/libspinel_rt_nogc.a
 SP_RT_MT_NOGC_LIB = lib/libspinel_rt_mt_nogc.a
-$(eval $(call RT_VARIANT_RULES,$(SP_RT_NOGC_LIB),build/nogc,$$(COPT),$$(NOGC_DEF),sp_gc_none,$$(PLATFORM_OBJ)))
-$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_NOGC_LIB),build/mt-nogc,$$(COPT),$$(MT_DEF) $$(NOGC_DEF),sp_gc_none,$$(PLATFORM_MT_OBJ)))
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_NOGC_LIB),build/nogc,$$(COPT),$$(NOGC_DEF),sp_gc_none,$$(PLATFORM_OBJ),$(if $(NOGC_EXTRA_FLAGS),,$$(RE_OBJ))))
+$(eval $(call RT_VARIANT_RULES,$(SP_RT_MT_NOGC_LIB),build/mt-nogc,$$(COPT),$$(MT_DEF) $$(NOGC_DEF),sp_gc_none,$$(PLATFORM_MT_OBJ),$(if $(NOGC_EXTRA_FLAGS),,$$(RE_MT_OBJ))))
 
 # ---- --exceptions=abort runtime (-DSP_EXC_ABORT) ----
 # A host program built with --exceptions=abort: no setjmp/longjmp, a raise

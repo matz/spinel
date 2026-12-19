@@ -14016,6 +14016,23 @@ int an_empty_container_disagrees(int kind, TyKind other) {
   if (kind == 1) return !ty_is_array(other) && !ty_is_obj_array(other);
   return !ty_is_hash(other);
 }
+/* The join of a settled type other with the value of node v. An empty
+   `[]` / `{}` reads UNKNOWN, and ty_unify took other for it: `y = "s";
+   y &&= []` held the Array in the String slot. Of another kind than other,
+   the join is boxed. */
+TyKind an_unify_value(Compiler *c, TyKind other, int v) {
+  TyKind vt = v >= 0 ? infer_type(c, v) : TY_NIL;
+  if (vt == TY_UNKNOWN && an_empty_container_disagrees(an_empty_container_kind(c, v), other)) return TY_POLY;
+  return ty_unify(other, vt);
+}
+/* The type of the value a break, a throw or a return carries out of
+   node v. An empty `[]` / `{}` reads UNKNOWN, and the join of the jumps
+   dropped it: `loop do break [] end` answered nil. It carries a value of
+   no settled kind, boxed. */
+TyKind an_jump_value_ty(Compiler *c, int v) {
+  TyKind t = infer_type(c, v);
+  return t == TY_UNKNOWN && an_empty_container_kind(c, v) ? TY_POLY : t;
+}
 /* An empty `[]` / `Array.new` (kind 1) beside an arm typed as an Integer,
    Float or String Array has no element type of its own, so it is that
    Array: the arm emitters build an empty literal at the result's kind.
@@ -15776,7 +15793,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     LocalVar *lv = nm ? scope_local(s, nm) : NULL;
     /* (a handle slot is the String face, as for the plain write) */
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
-    return ty_unify(ct, infer_type(c, nt_ref(nt, id, "value")));
+    return an_unify_value(c, ct, nt_ref(nt, id, "value"));
   }
 
   if (nk == NK_LocalVariableReadNode) {
@@ -16464,7 +16481,7 @@ TyKind infer_uncached(Compiler *c, int id) {
       if (an_empty_container_kind(c, e)) return TY_POLY;
       return (ty_is_unknown_or_void(rt)) ? rt : TY_POLY;
     }
-    return ty_unify(et, rt);
+    return an_unify_value(c, et, r);
   }
 
   /* MultiWriteNode as expression: value is the RHS array. */

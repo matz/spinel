@@ -2732,6 +2732,12 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
        the one write that reaches this expression twin with a bigint target:
        raw, the literal was reinterpreted as an sp_Bigint* and a boxed chain
        value did not compile at all. */
+    /* nil into a TY_BIGINT slot is its NULL, as the statement form writes
+       it (promoted, it read as the Bignum 0) */
+    else if (lv && lv->type == TY_BIGINT && repr_of(c, v).kind != RK_BOXED && repr_as_ty(c, v) == TY_NIL) {
+      if (nt_kind(nt, nt_paren_single(nt, v)) == NK_NilNode) buf_puts(b, "(sp_Bigint *)NULL");
+      else { buf_puts(b, "({ (void)("); emit_expr(c, v, b); buf_puts(b, "); (sp_Bigint *)NULL; })"); }
+    }
     else if (lv && lv->type == TY_BIGINT && !repr_of(c, v).big) {
       if (repr_of(c, v).kind == RK_BOXED) {
         buf_puts(b, "sp_poly_as_bigint("); emit_expr(c, v, b); buf_puts(b, ")");

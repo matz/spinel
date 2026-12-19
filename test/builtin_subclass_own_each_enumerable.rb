@@ -48,3 +48,16 @@ class Plain
   def each; yield 1; end
 end
 p((Plain.new.map { |x| x } rescue $!.class))
+
+# minmax's block runs as the elements are yielded: it can end the walk, and
+# two values yielded are one element
+class Ends < Hash
+  def each
+    yield :b, 2
+    yield :a, 1
+    raise "tail"
+  end
+end
+p Ends.new.minmax { break :done }
+p((Ends.new.minmax { |a, b| a <=> b } rescue $!.message))
+p((Ends.new.minmax { nil } rescue $!.message))

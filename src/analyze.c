@@ -5629,13 +5629,14 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
    first. Each is a helper synthesized on the class (synth_enum_stream),
    which the call is renamed onto (desugar_enum_method_recv). */
 enum { ES_SELECT, ES_REJECT, ES_MAP, ES_EACH_SLICE, ES_EACH_CONS, ES_INJECT, ES_SUM, ES_SUM_INIT,
-       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_N };
+       ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_MINMAX, ES_N };
 static const char *const enum_stream_helper_names[ES_N] = {
   "__enum_s_select", "__enum_s_reject", "__enum_s_map", "__enum_s_each_slice", "__enum_s_each_cons",
   "__enum_s_inject", "__enum_s_sum", "__enum_s_sum_init", "__enum_s_sort_by", "__enum_s_each_entry",
-  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max" };
+  "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max",
+  "__enum_s_minmax" };
 /* The arguments the helper of each kind takes */
-static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0 };
+static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0 };
 /* The names served, with their kinds; a name may serve two kinds by its
    argument count (sum, sum(init)). inject and reduce with no argument, and
    the methods builtins/enumerable.rb defines, walk #each there
@@ -5646,7 +5647,8 @@ static const struct { const char *name; int kind; } enum_stream_rows[] = {
   { "each_slice", ES_EACH_SLICE }, { "each_cons", ES_EACH_CONS },
   { "inject", ES_INJECT }, { "reduce", ES_INJECT }, { "sum", ES_SUM }, { "sum", ES_SUM_INIT },
   { "sort_by", ES_SORT_BY }, { "each_entry", ES_EACH_ENTRY }, { "to_h", ES_TO_H },
-  { "uniq", ES_UNIQ }, { "zip", ES_ZIP }, { "min", ES_MIN }, { "max", ES_MAX }, { NULL, 0 } };
+  { "uniq", ES_UNIQ }, { "zip", ES_ZIP }, { "min", ES_MIN }, { "max", ES_MAX }, { "minmax", ES_MINMAX },
+  { NULL, 0 } };
 /* The helper serving a call named nm given argc arguments (ES_*), -1 for
    none */
 static int enum_stream_kind(const char *nm, int argc) {
@@ -5795,6 +5797,8 @@ static int es_size_check(NodeTable *nt, const char *msg) {
      min, max    f = false; acc = nil
                  each { if f then acc = v if yield(v, acc) < 0 (max: > 0)
                         else acc = v; f = true end }; acc
+     minmax      as min, with k the greatest beside acc; [acc, k] (for an #each
+                 that yields one value, builtins/enumerable.rb's own walk)
 
    sum adds what the block answered as Array#sum does, and to_h pairs them
    as Array#to_h does, past the walk. map, to_h and uniq hand their block
@@ -5815,6 +5819,29 @@ static int es_block1(NodeTable *nt, const char *pname, int body) {
 static int es_push(NodeTable *nt, const char *acc, int v) {
   return te_call(nt, te_lvread(nt, acc), "<<", te_args1(nt, v), -1);
 }
+/* `acc = __enum_v if yield(__enum_v, acc) <op> 0`, into out; 1, the number
+   of statements. Checked, the answer is held first, and a nil one raises as
+   the Array's comparison of the two does:
+     __enum_c = yield(__enum_v, acc)
+     [__enum_v, acc].min { nil } if __enum_c.nil?
+     acc = __enum_v if __enum_c <op> 0                  (3 statements) */
+static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int checked, int *out) {
+  int n = 0, ya[2] = { te_lvread(nt, "__enum_v"), te_lvread(nt, acc) };
+  int ans = es_yield(nt, ast_args(nt, ya, 2));
+  if (checked) {
+    out[n++] = te_lvwrite(nt, "__enum_c", ans);
+    int pair[2] = { te_lvread(nt, "__enum_v"), te_lvread(nt, acc) };
+    int blk = nt_new_node(nt, "BlockNode");
+    nt_node_set_ref(nt, blk, "body", te_stmts1(nt, nt_new_node(nt, "NilNode")));
+    int fail = te_call(nt, ast_array(nt, pair, 2), "min", -1, blk);
+    out[n++] = es_if(nt, te_call(nt, te_lvread(nt, "__enum_c"), "nil?", -1, -1), &fail, 1);
+    ans = te_lvread(nt, "__enum_c");
+  }
+  int cmp = te_call(nt, ans, op, te_args1(nt, nt_new_int(nt, 0)), -1);
+  int take = te_lvwrite(nt, acc, te_lvread(nt, "__enum_v"));
+  out[n++] = es_if(nt, cmp, &take, 1);
+  return n;
+}
 static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (c->classes[ci].is_struct) return;   /* a Struct's own select and map, not Enumerable's */
@@ -5829,9 +5856,10 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     if (kind == ES_EACH_SLICE || kind == ES_EACH_CONS)
       st[nst++] = es_size_check(nt, kind == ES_EACH_SLICE ? "invalid slice size" : "invalid size");
     if (kind == ES_INJECT) st[nst++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_n"));
-    else if (kind == ES_MIN || kind == ES_MAX) {
+    else if (kind == ES_MIN || kind == ES_MAX || kind == ES_MINMAX) {
       st[nst++] = te_lvwrite(nt, "__enum_f", nt_new_node(nt, "FalseNode"));
       st[nst++] = te_lvwrite(nt, "__enum_acc", nt_new_node(nt, "NilNode"));
+      if (kind == ES_MINMAX) st[nst++] = te_lvwrite(nt, "__enum_k", nt_new_node(nt, "NilNode"));
     }
     else if (kind == ES_ZIP) {
       st[nst++] = te_lvwrite(nt, "__enum_z", te_call(nt, te_lvread(nt, "__enum_n"), "to_a", -1, -1));
@@ -5895,17 +5923,17 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       bst[nbst++] = es_yield(nt, te_args1(nt, ast_array(nt, pair, 2)));
       bst[nbst++] = te_lvwrite(nt, "__enum_i", te_call(nt, te_lvread(nt, "__enum_i"), "+", te_args1(nt, nt_new_int(nt, 1)), -1));
     }
-    else {   /* ES_MIN, ES_MAX */
+    else {   /* ES_MIN, ES_MAX, ES_MINMAX */
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
-      int ya[2] = { te_lvread(nt, "__enum_v"), te_lvread(nt, "__enum_acc") };
-      int cmp = te_call(nt, es_yield(nt, ast_args(nt, ya, 2)), kind == ES_MIN ? "<" : ">", te_args1(nt, nt_new_int(nt, 0)), -1);
-      int take = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_v"));
-      int inner = es_if(nt, cmp, &take, 1);
-      int first[2] = { te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_v")),
-                       te_lvwrite(nt, "__enum_f", nt_new_node(nt, "TrueNode")) };
-      int n = es_if(nt, te_lvread(nt, "__enum_f"), &inner, 1);
+      int keep[6], first[3], nk = 0, nf = 0;
+      if (kind != ES_MAX) nk += es_keep_if(nt, "__enum_acc", "<", kind == ES_MINMAX, keep);
+      if (kind != ES_MIN) nk += es_keep_if(nt, kind == ES_MAX ? "__enum_acc" : "__enum_k", ">", kind == ES_MINMAX, keep + nk);
+      first[nf++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_v"));
+      if (kind == ES_MINMAX) first[nf++] = te_lvwrite(nt, "__enum_k", te_lvread(nt, "__enum_v"));
+      first[nf++] = te_lvwrite(nt, "__enum_f", nt_new_node(nt, "TrueNode"));
+      int n = es_if(nt, te_lvread(nt, "__enum_f"), keep, nk);
       int els = nt_new_node(nt, "ElseNode");
-      nt_node_set_ref(nt, els, "statements", ast_stmts(nt, first, 2));
+      nt_node_set_ref(nt, els, "statements", ast_stmts(nt, first, nf));
       nt_node_set_ref(nt, n, "subsequent", els);
       bst[nbst++] = n;
     }
@@ -5922,6 +5950,10 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     else if (kind == ES_SUM_INIT) st[nst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "sum", te_args1(nt, te_lvread(nt, "__enum_n")), -1);
     else if (kind == ES_TO_H) st[nst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "to_h", -1, -1);
     else if (kind == ES_ZIP) st[nst++] = nt_new_node(nt, "NilNode");
+    else if (kind == ES_MINMAX) {
+      int pair[2] = { te_lvread(nt, "__enum_acc"), te_lvread(nt, "__enum_k") };
+      st[nst++] = ast_array(nt, pair, 2);
+    }
     else if (kind == ES_SORT_BY) {
       int rng = nt_new_node(nt, "RangeNode");
       nt_node_set_ref(nt, rng, "left", nt_new_int(nt, 0));
@@ -15375,6 +15407,14 @@ static int enum_stream_serves(Compiler *c, int id, int cid, const char *hname) {
   return call_target(c, id, cid, hname, CT_METHODS, NULL) >= 0 &&
          call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0;
 }
+/* Does the #each call id runs on an object of class cid yield one value at
+   every yield? The class whose #each it is says (synth_enum_to_a) */
+static int enum_each_yields_one(Compiler *c, int id, int cid) {
+  int es = call_target(c, id, cid, "each", CT_METHODS, NULL);
+  int owner = es >= 0 ? c->scopes[es].class_id : -1;
+  return owner >= 0 && owner < c->nclasses && c->classes[owner].enum_yield_arity == 1 &&
+         !c->classes[owner].enum_yield_packed;
+}
 /* A block form of select, map and their kin (enum_stream_kind) called on an
    object of class cid takes the class's streaming helper (synth_enum_stream):
    the call is renamed onto it, receiver, arguments and block as written.
@@ -15393,6 +15433,7 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
   const char *hname = enum_stream_helper_names[kind];
   if (!enum_stream_serves(c, id, cid, hname)) return 0;
+  if (kind == ES_MINMAX && enum_each_yields_one(c, id, cid)) return 0;   /* (enum_stream_builtin_walk) */
   nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));
   nt_node_set_str(nt, id, "name", hname);
   nt_set_ignore_visibility(nt, id, 1);
@@ -15420,8 +15461,8 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   const char *nm = nt_str(nt, id, "name");
   int kind = enum_stream_kind(nm, an);
   /* (a boxed zip's block takes pairs of another type than the helper's,
-     and the arms share its parameter) */
-  if (kind < 0 || kind == ES_ZIP) return 0;
+     and the arms share its parameter; minmax has the builtin copy's walk) */
+  if (kind < 0 || kind == ES_ZIP || kind == ES_MINMAX) return 0;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   if (nt_int(nt, id, "enum_super", 0) || nt_argv_has_splat(nt, av, an)) return 0;
@@ -15560,11 +15601,7 @@ static int enum_stream_builtin_walk(Compiler *c, int id, int cid) {
   for (int i = 0; i < an; i++)
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
   if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_struct) return 0;
-  /* (the class whose #each it is says what it yields, synth_enum_to_a) */
-  int es = call_target(c, id, cid, "each", CT_METHODS, NULL);
-  int owner = es >= 0 ? c->scopes[es].class_id : -1;
-  if (owner < 0 || owner >= c->nclasses || c->classes[owner].enum_yield_arity != 1 ||
-      c->classes[owner].enum_yield_packed) return 0;
+  if (!enum_each_yields_one(c, id, cid)) return 0;
   nt_node_set_int(nt, id, "enum_stream_walk", 1);   /* (desugar_builtin_enum_calls) */
   return 1;
 }

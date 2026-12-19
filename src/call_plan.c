@@ -25584,6 +25584,35 @@ static int forwarding_versions(Compiler *c, const ElabForwarding *f, ElabVersion
   if (n == 1 && vs[0].v->kind == LR_DEF && elab_physical_version_vis(c, vs) >= 0) return 0;
   return n;
 }
+static void guarded_selector(Compiler *c, CplanCells *out, int scope, const char *sel, int value) {
+  int k = out->n++;
+  memcpy(out->cell[k], sel, sizeof out->cell[k]);
+  out->val[k] = value;
+  /* (a visibility only the run tells is read from its visibility cell, which the entry writes: guard_entry_make) */
+  int cell = -1, v = guard_version_vis(c, scope, &cell);
+  if (v < 0) ver_vis_cell_name(cell, out->vis[k]);
+  else out->ans[k] = (unsigned char)core_bit_of_vis(v);
+}
+/* Prepends precede a forwarding entry for inherited queries only.
+   An unconditional prepend ends the search. */
+static int forwarding_prepends(Compiler *c, int cls, const char *name, CplanCells *out) {
+  int mi = call_target(c, -1, cls, name, CT_METHODS, NULL);
+  if (mi < 0) return 0;
+  int to[VER_MAX_ARMS + 1];
+  DispArm arms[VER_MAX_ARMS];
+  char sel[VER_MAX_ARMS][32];
+  int n = guard_chain(c, mi, to, arms, sel);
+  for (int i = 0; i < n; i++) {
+    const Scope *s = &c->scopes[to[i]];
+    if (!s->is_prepend_copy || s->class_id != cls) break;
+    if (i == n - 1) {
+      out->els = core_bit_of_vis(guard_visibility(c, to[i]));
+      return 1;
+    }
+    guarded_selector(c, out, to[i], sel[i], arms[i].val);
+  }
+  return out->n == VER_MAX_ARMS;
+}
 /* Reflection uses the call's selectors, but a method_missing arm does
    not supply a physical method. */
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out) {
@@ -25600,13 +25629,7 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   for (int i = 0; i < n - 1; i++) {
     const Scope *s = &c->scopes[to[i]];
     if (own && (s->is_include_copy || s->is_prepend_copy || s->is_extend_copy || s->class_id != cls)) continue;
-    int k = out->n++;
-    memcpy(out->cell[k], sel[i], sizeof out->cell[k]);
-    out->val[k] = arms[i].val;
-    /* (a visibility only the run tells is read from its visibility cell, which the entry writes: guard_entry_make) */
-    int cell = -1, v = guard_version_vis(c, to[i], &cell);
-    if (v < 0) ver_vis_cell_name(cell, out->vis[k]);
-    else out->ans[k] = (unsigned char)core_bit_of_vis(v);
+    guarded_selector(c, out, to[i], sel[i], arms[i].val);
   }
   int last = to[n - 1];
   const struct VerEntry *history = guard_history_of(c, last);
@@ -25652,16 +25675,17 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
   if (cell >= 0) {
     if (out) {
       memset(out, 0, sizeof *out);
-      out->n = 1;
-      out->val[0] = 1;
+      if (!own && forwarding_prepends(c, cls, name, out)) return 1;
+      int k = out->n++;
+      out->val[k] = 1;
+      ver_cell_name(cell, out->cell[k]);
+      ver_vis_cell_name(cell, out->vis[k]);
       if (!own) {
         ElabVersion vs[VER_MAX_ARMS];
         int n = forwarding_versions(c, &f, vs);
         guarded_versions(c, vs, n, out);
         if (n <= 0) out->els = core_bit_of_vis(f.vis);
       }
-      ver_cell_name(cell, out->cell[0]);
-      ver_vis_cell_name(cell, out->vis[0]);
     }
     return 1;
   }

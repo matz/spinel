@@ -24,3 +24,19 @@ class Source
   remove_method :event
 end
 query_event(:event)
+
+module Feature
+  protected def work = 3
+end
+class Worker
+  def work = 4
+end
+class Wrapped < Worker
+  prepend Feature if ARGV.empty?
+  private :work if ARGV.length < 2
+end
+name = :work
+p Wrapped.protected_method_defined?(name, true)
+p Wrapped.private_method_defined?(name, true)
+p Wrapped.private_method_defined?(name, false)
+p Wrapped.protected_method_defined?(:work, true)

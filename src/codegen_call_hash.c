@@ -689,7 +689,9 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " SP_GC_ROOT(_t%d); %s _t%d = ", trp, c_type_name(rt), to);
     if (empty) buf_puts(b, eb.p); else if (cvk != TY_UNKNOWN) buf_puts(b, cv.p ? cv.p : "NULL"); else emit_expr(c, argv[0], b);
     free(eb.p); free(cv.p);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%sHash_replace(_t%d, _t%d);", to, hn, trp, to);
+    buf_printf(b, "; SP_GC_ROOT(_t%d);", to);
+    if (!keep_default) buf_printf(b, " sp_hash_iter_check_replace(_t%d, _t%d);", trp, to);
+    buf_printf(b, " sp_%sHash_replace(_t%d, _t%d);", hn, trp, to);
     if (!keep_default) {
       buf_printf(b, " if (_t%d && _t%d) { sp_gc_wb((void *)_t%d); _t%d->default_v = _t%d->default_v;",
                  trp, to, trp, trp, to);
@@ -836,34 +838,6 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   else if (ohold && !repr_opt_producer(c, x->id)) buf_printf(b, "%s(%s)", at == TY_FLOAT ? "sp_ofloat_arg" : "sp_oint_arg", av);
   else if (held || is_nil) buf_puts(b, av); else emit_expr(c, argv[0], b);
   buf_puts(b, "; })"); return 1;
-}
-
-/* merge!/update with several hash arguments: fold each one in, in
-   order (#2431). Blockless, same-variant arguments only; a PolyPoly
-   receiver, which folds any variant in, is left to the arms after the
-   lookup. */
-int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
-  int recv = x->recv;
-  TyKind rt = x->rt;
-  int argc;
-  const int *argv = call_args(c->nt, x->id, &argc);
-  if (rt == TY_POLY_POLY_HASH) return 0;
-  TyKind kt = ty_hash_key(rt);
-  for (int ai = 0; ai < argc; ai++)
-    if (!repr_hash_is(repr_of(c, argv[ai]), ty_hash_key(rt), ty_hash_val(rt))) return 0;
-  int tr = ++g_tmp;
-  buf_printf(b, "({ %s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b); buf_puts(b, ";");
-  buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));   /* (#3001) */
-  for (int ai = 0; ai < argc; ai++) {
-    int to = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
-    buf_printf(b, " %s _t%d = ", c_type_name(rt), to); emit_expr(c, argv[ai], b); buf_puts(b, ";");
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, to, ti);
-    buf_printf(b, " %s _t%d = _t%d->order[_t%d];", c_bytes_type_name(kt), tk, to, ti);
-    int mvn = ty_hash_val(rt) == TY_INT && hash_vals_nullable(c, recv);   /* with its nil (D3b-ii) */
-    buf_puts(b, " "); emit_hash_entry_copy(rt, mvn, tr, to, tk, b); buf_puts(b, " }");
-  }
-  buf_printf(b, " _t%d; })", tr);
-  return 1;
 }
 
 /* Hash#shift: remove and return the first-inserted [key, value] pair, or
@@ -1540,7 +1514,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         ((hvm == HVM_DEFAULT && argc <= 1) ||   /* default(key) too (#2409) */
          (hvm == HVM_VALUES_AT && argc >= 1) || /* all keys miss -> defaults (#2408) */
          (hvm == HVM_AREF && argc == 1))) {
-      int dn = hash_new_default_arg(c, recv);
+      int dn = hash_new_direct_default_arg(c, recv);
       if (dn >= 0) {
         Repr dtr = repr_of(c, dn);
         TyKind dt = dtr.as_ty;
@@ -1597,7 +1571,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (argc == 0 && hash_new_blockless(c, recv)) {
           /* the hash itself has no C value here (it never narrowed), so evaluate
              only a default argument the receiver may carry, for its effect */
-          int dn = hash_new_default_arg(c, recv);
+          int dn = hash_new_direct_default_arg(c, recv);
           buf_puts(b, "(");
           if (dn >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, dn, b); buf_puts(b, "), "); }
           buf_puts(b, "(sp_Proc *)NULL)");

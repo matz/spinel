@@ -542,6 +542,18 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   return 0;
 }
 
+/* fx_record_core for a call on self, bare or by super, in a method of a
+   class below a Struct or a Data: the names of Struct and Data themselves.
+   The names of Enumerable go through the program's own each when the
+   class has one, as CRuby's Enumerable does (select and filter are
+   Struct's own). */
+static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_record_enum(name) && strcmp(name, "select") && strcmp(name, "filter") &&
+      fx_find_method(fx_lookup_class(r), sp_sym_intern("each")))
+    return 0;
+  return fx_record_core(r, name, argc, argv, blk, out);
+}
+
 /* Whether a record or a class answers name through this file or the class
    methods of object.c, for respond_to?. */
 static int fx_record_responds(sp_RbVal r, const char *name) {

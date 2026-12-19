@@ -31,6 +31,7 @@
 #   consts.rb     the statements that give the constants of the program
 #                 to the interpreter
 #   undefined.rb  the reads of a constant that the interpreter alone has
+#   loaded.rb     the classes that the interpreter alone has
 #   stage.rb      the directory where spinel reads the rewritten files
 #   run (here)    the rounds: spinel runs again on the rewritten program,
 #                 until it refuses no place
@@ -44,6 +45,7 @@ require_relative "select/locate"
 require_relative "select/rules"
 require_relative "select/consts"
 require_relative "select/undefined"
+require_relative "select/loaded"
 require_relative "select/stage"
 
 module Fluxpinel
@@ -78,11 +80,19 @@ module Fluxpinel
       # stage: the directory of the program, made (Stage#build).
       # autoloads: the lines with an autoload of a path of the run, as
       # pairs of a file of the program and a line. spinel does not refuse
-      # such a line, so the choice starts with them.
-      def self.run(stage, autoloads = [])
+      # such a line, so the choice starts with them. others: the Ruby
+      # files that such an autoload can load (loaded.rb).
+      def self.run(stage, autoloads = [], others = [])
         parts = []
         first = true
         unless autoloads.empty?
+          # a class of a file that an autoload can load is one of the
+          # interpreter alone, and the compiled part does not use it
+          file, line, name = Loaded.read(stage.files, others)
+          if file
+            return none("#{file}:#{line}: #{name} is a class or a module of a file that the interpreter loads, " \
+                        "and the compiled part does not use it")
+          end
           wants = autoloads.uniq.map do |file, line|
             Want.new(Rules::AUTOLOAD, file, line, "#{file}:#{line}", *Rules::Autoload::TARGET)
           end
@@ -116,10 +126,16 @@ module Fluxpinel
       def self.reads(stage, names)
         return [[], nil] if names.empty?
         words = names.map { |name| name.split("::").last }
+        # a file with no such word stays a link
+        files = stage.files.select { |file| words.any? { |word| File.binread(stage.path(file)).include?(word) } }
+        files.each do |file|
+          plain = Locate.new(File.binread(stage.path(file)))
+          name, line = plain.ok? ? Undefined.assigned(plain.root, names) : nil
+          next unless name
+          return [nil, "#{file}:#{line}: spinel does not keep the constant #{name}, as it does not know the type of its value"]
+        end
         parts = []
-        stage.files.each do |file|
-          # a file with no such word stays a link
-          next unless words.any? { |word| File.binread(stage.path(file)).include?(word) }
+        files.each do |file|
           text = stage.text(file)
           path = stage.main?(file) ? "__FILE__" : file.inspect
           locate = Locate.new(text)

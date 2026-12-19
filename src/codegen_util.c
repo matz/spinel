@@ -829,7 +829,8 @@ int  g_indent = 0;
    a GC): any call, container literal, lambda, string, symbol or regexp
    interpolation, or a read of the last match qualifies -- `$~` builds its
    MatchData, $` and $' their String; $& and $+ are reads, counted with
-   them. */
+   them. Operand ordering also uses this walk: even a call that cannot
+   collect can raise before the next operand runs. */
 static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
   Compiler *c = ud;
@@ -1036,11 +1037,12 @@ static int node_has_side_effect(Compiler *c, int id) {
   if (nt_is_super_kind(k) ||
       k == NK_YieldNode || nt_is_write_kind(k))
     return 1;
-  /* a bare Array.new / Hash.new is as empty and as unobservable as the
-     literal `[]` / `{}`, which is no effect; a builtin operator over
+  /* A bare constructor is unobservable only when lookup cannot
+     raise for visibility. A builtin operator over
      scalars is none where its operand's implicit call (to_int, coerce)
      reaches no method of the program's (scalar_op_runs_no_code) */
-  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) && !node_is_empty_container(c, id)) return 1;
+  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) &&
+      (!node_is_empty_container(c, id) || !cplan_builtin_new_fast(c, id, nt_ref(c->nt, id, "receiver")))) return 1;
   if (k == NK_CaseNode && case_tests_regexp(c, id)) return 1;
   return -1;
 }
@@ -1218,6 +1220,36 @@ void unit_begin_in(Buf *dst, const char *tag, const char *group) {
 void unit_pragma_reset(Buf *dst) {
   if (g_incremental) buf_puts(dst, "#pragma spinel unit prog prog\n");
 }
+/* --file-prefix-map OLD=NEW (any number of times, as the C compiler's
+   -ffile-prefix-map): every source path the C holds -- a raise frame, a
+   Proc's or a Method's location, __FILE__, __dir__, a #line, the backtrace's
+   file table -- goes through codegen_out_path, which replaces a leading OLD
+   with NEW; the last OLD given that matches is the one taken. With none
+   given the path is written as it is. */
+typedef struct { char *old_p; char *new_p; } FilePrefixMap;
+static FilePrefixMap *g_fpm = NULL;
+static int g_fpm_n = 0;
+int codegen_file_prefix_map(const char *spec) {
+  const char *eq = spec ? strchr(spec, '=') : NULL;
+  if (!eq || eq == spec) return 0;
+  g_fpm = sp_xrealloc(g_fpm, sizeof(*g_fpm) * (size_t)(g_fpm_n + 1));
+  g_fpm[g_fpm_n].old_p = sp_xstrdup(spec);
+  g_fpm[g_fpm_n].old_p[eq - spec] = '\0';
+  g_fpm[g_fpm_n].new_p = sp_xstrdup(eq + 1);
+  g_fpm_n++;
+  return 1;
+}
+const char *codegen_out_path(const char *path, char *buf, size_t sz) {
+  if (!path || !g_fpm_n) return path;
+  for (int i = g_fpm_n - 1; i >= 0; i--) {
+    size_t ol = strlen(g_fpm[i].old_p);
+    if (strncmp(path, g_fpm[i].old_p, ol) != 0) continue;
+    snprintf(buf, sz, "%s%s", g_fpm[i].new_p, path + ol);
+    return buf;
+  }
+  return path;
+}
+
 /* A required file is spelled as the main file's directory joined with the
    require path (`main.rb`, `sub/helper.rb`; or `/abs/main.rb`,
    `/abs/sub/helper.rb`), so the path past that directory is the same
@@ -2718,7 +2750,7 @@ static void emit_fresh_cell(Compiler *c, LocalVar *lv, const char *cellv, Buf *b
     buf_printf(b, "%s = (%s *)sp_gc_alloc(sizeof(%s), NULL, NULL); *%s = %s;\n", cellv, ot, ot, cellv, oint_nil(lv->type));
   }
   else if (lv->type == TY_FLOAT) {
-    buf_printf(b, "%s = (sp_float *)sp_gc_alloc(sizeof(sp_float), NULL, NULL); *%s = 0.0;\n", cellv, cellv);
+    buf_printf(b, "%s = (sp_float *)sp_gc_alloc(sizeof(sp_float), NULL, NULL); *%s = SP_FLT(0.0);\n", cellv, cellv);
   }
   else if (lv->type == TY_POLY) {
     buf_printf(b, "%s = (sp_RbVal *)sp_gc_alloc(sizeof(sp_RbVal), NULL, sp_cell_scan_rbval); *%s = sp_box_nil();\n", cellv, cellv);
@@ -3133,10 +3165,8 @@ const int *codegen_node_parents(Compiler *c, int node) {
 /* An empty `[]` / `{}` assigned into a typed slot has to be built at the SLOT's
    representation, not at the literal's own default: the literal carries no
    element or key type, so emit_expr answers an IntArray / StrPolyHash and the
-   store lands on a slot of a different C type. The global and constant writes
-   spell this out inline; class variables share the rule (#4054). Returns 1
-   when it emitted. */
-int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
+   store lands on a slot of a different C type (#4054). */
+int emit_empty_container_at_slot(Compiler *c, int v, TyKind slot, Buf *b) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   NodeKind vk = nt_kind(nt, v);
@@ -3162,20 +3192,24 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
      than the boxed value the untyped call would emit (the global write says
      this too). */
   if (vk == NK_CallNode && nt_ref(nt, v, "block") < 0) {
-    const char *cn = nt_str(nt, v, "name");
+    if (!nt_name_is(nt, v, SYM_NEW)) return 0;
     int r = nt_ref(nt, v, "receiver");
-    const char *rn = (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode) ? nt_str(nt, r, "name") : NULL;
-    if (!cn || !rn || !sp_streq(cn, "new")) return 0;
-    int a = nt_ref(nt, v, "arguments");
-    int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (sp_streq(rn, "Array") && an == 0) {
+    if (r < 0 || !nt_kind_is_constant(nt_kind(nt, r))) return 0;
+    int an;
+    const int *av = nt_call_args(nt, v, &an);
+    if (!an && const_recv_core_class(c, r) == CORE_ARRAY &&
+        !cplan_builtin_new_closed(c, v, r) && cplan_const_user(c, v, r, 0).mi < 0) {
       if (slot == TY_POLY_ARRAY) { buf_puts(b, "sp_PolyArray_new()"); return 1; }
       if (ty_is_ptr_array(slot)) { buf_puts(b, ptr_array_new_c(slot)); return 1; }
       if (array_kind(slot)) { buf_printf(b, "sp_%sArray_new()", array_kind(slot)); return 1; }
       return 0;
     }
     const char *hcn = ty_is_hash(slot) ? ty_hash_cname(slot) : NULL;
-    if (!hcn || !sp_streq(rn, "Hash") || an > 1) return 0;
+    if (!hcn) return 0;
+    if (!cplan_hash_new(c, v, 0))
+      return const_recv_core_class(c, r) == CORE_HASH && emit_constructor_refusal(c, v, slot, b);
+    if (an > 1) return 0;
+    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_FORWARDING)) return 0;
     /* a `capacity:` value with something to run runs after the Hash is
        built (emit_hash_new_capacity_wrap) */
     int cap = nt_ref(nt, v, "hash_capacity");
@@ -3183,7 +3217,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
       int save = g_cg.fn.hash_cap_inner;
       g_cg.fn.hash_cap_inner = v;
       Buf in; memset(&in, 0, sizeof in);
-      int ok = emit_empty_container_for_slot(c, v, slot, &in);
+      int ok = emit_empty_container_at_slot(c, v, slot, &in);
       g_cg.fn.hash_cap_inner = save;
       if (!ok) { free(in.p); return 0; }
       int t = ++g_tmp;
@@ -3219,6 +3253,40 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
     return 1;
   }
   return 0;
+}
+
+static int emit_empty_container_value(Compiler *c, int v, TyKind slot, Buf *b) {
+  if (slot != TY_UNKNOWN && emit_guarded_builtin_new(c, v, slot, b)) return 1;
+  return emit_empty_container_at_slot(c, v, slot, b);
+}
+
+/* A typed store folds away the constructor's receiver. Keep a fallible
+   alias lookup ahead of the default or capacity, including their setup. */
+int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b) {
+  int r = v >= 0 && nt_kind(c->nt, v) == NK_CallNode ? nt_ref(c->nt, v, "receiver") : -1;
+  if (r < 0 || !nt_kind_is_constant(nt_kind(c->nt, r)) || view_const_read_done(c, r) ||
+      !an_const_read_may_raise(c, r))
+    return emit_empty_container_value(c, v, slot, b);
+  Buf pre = {0}, val = {0};
+  CgPre saved = cg_pre_enter(&pre, 0);
+  int ok = emit_empty_container_value(c, v, slot, &val);
+  cg_pre_leave(saved);
+  if (ok) {
+    buf_puts(b, "({ ");
+    /* A private path needs the ordinary read's NameError as well
+       as any presence check on its parent. */
+    if (const_path_is_private(c, r)) {
+      buf_puts(b, "(void)(");
+      emit_expr_for_effect(c, r, b);
+      buf_puts(b, "); ");
+    } else emit_const_read_stmt(c, r, b, 0);
+    buf_drain_to(&pre, b);
+    buf_puts(b, val.p);
+    buf_puts(b, "; })");
+  }
+  free(pre.p);
+  free(val.p);
+  return ok;
 }
 /* `Hash.new(d)` built as typed Hash kind ht, by the kind's own
    new_with_default entry: the default d held as the Hash holds a value --
@@ -4308,7 +4376,7 @@ const char *local_init_value(Compiler *c, LocalVar *lv) {
      run before any write, its zero otherwise */
   if (slot_is_oint(lv)) {
     int unset = (lv->or_written || lv->maybe_unset) && !lv->is_param && !lv->is_block_param;
-    return unset ? oint_nil(lv->type) : lv->type == TY_FLOAT ? "sp_ofloat_of(0.0)" : "sp_oint_of(0)";
+    return unset ? oint_nil(lv->type) : lv->type == TY_FLOAT ? "sp_ofloat_of(SP_FLT(0.0))" : "sp_oint_of(0)";
   }
   if ((lv->or_written || lv->maybe_unset) && !lv->is_param && !lv->is_block_param) {
     const char *nv = nil_value(lv->type);
@@ -8680,7 +8748,7 @@ int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap
 /* set while a value is emitted only for its effects (`p` of a nil-typed
    call): a nil read there is no unwrap */
 void emit_slot_nil_read(Compiler *c, TyKind t, Buf *b) {
-  if (oint_kind(t) && g_cg.fn.value_discarded) { buf_puts(b, t == TY_FLOAT ? "0.0" : "0"); return; }
+  if (oint_kind(t) && g_cg.fn.value_discarded) { buf_puts(b, t == TY_FLOAT ? "SP_FLT(0.0)" : "0"); return; }
   if (oint_kind(t)) { buf_printf(b, "%s(%s)", oint_arg(t), oint_nil(t)); return; }
   const char *nv = nil_value(t);
   buf_puts(b, nv ? nv : default_value_from_compiler(c, t));
@@ -8879,7 +8947,7 @@ int poly_int_key_boxed(Compiler *c, int key) {
 
 void emit_scalar_operand_op(Compiler *c, int node, const char *op, Buf *b) {
   if (emit_scalar_recv_maybe_nil(c, node, op, b)) return;
-  emit_scalar_operand(c, node, repr_as_ty(c, node) == TY_FLOAT ? "0.0" : "0", b);
+  emit_scalar_operand(c, node, repr_as_ty(c, node) == TY_FLOAT ? "SP_FLT(0.0)" : "0", b);
 }
 
 /* See codegen_internal.h. */

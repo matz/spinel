@@ -279,15 +279,34 @@ static int g_cmp_reopen_id = -1;
    against a Float through sp_int_flt_cmp, exact for every value; a boxed
    operand through sp_poly_eq. Any other operand kind is left to the
    general arm. Answers 1 when it emitted. */
-static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (recv < 0 || argc != 1 || !is_eq_or_ne(name)) return 0;
   if (!oint_kind(rt)) return 0;
+  /* (a `!=` whose receiver's class the program gives an == is that ==, negated: emit_case_eq_call's arm) */
+  if (name[0] == '!' && prim_reopened_eq(c, rt, id)) return 0;
   Repr ar = repr_of(c, argv[0]);
   TyKind at = ar.as_ty;
   int a_num = oint_kind(at), a_poly = ar.kind == RK_BOXED || at == TY_UNKNOWN;
   if (!a_num && !a_poly) return 0;
   if (!repr_has_opt(c, recv) && !(a_num && repr_has_opt(c, argv[0]))) return 0;
   int ne = name[0] == '!';
+  /* (a reopened Integer#== or Float#== answers `!=` too, where the class has no != of its own: the call as
+     `==`, negated, whose nil receiver answers nil's ==) */
+  int rci = comp_core_class(c, rt == TY_INT ? CORE_INTEGER : CORE_FLOAT);
+  int emi = rci >= 0 ? call_target(c, id, rci, "==", CT_OWN, NULL) : -1;
+  if (emi >= 0) {
+    if (!ne || call_target(c, id, rci, "!=", CT_OWN, NULL) >= 0) return 0;
+    TyKind mr = c->scopes[emi].ret;
+    if ((mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[emi])) return 0;
+    Buf eqb; memset(&eqb, 0, sizeof eqb);
+    char *sv_nm = nt_node_swap_str((NodeTable *)c->nt, id, "name", "==");
+    emit_expr(c, id, &eqb);
+    nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_printf(b, "%s(!%s(%s))%s", boxed ? "sp_box_bool" : "", mr == TY_POLY ? "sp_poly_truthy" : "", eqb.p ? eqb.p : "0", "");
+    free(eqb.p);
+    return 1;
+  }
   int tl = ++g_tmp, tr = ++g_tmp;
   /* against a number literal of the same kind: the flag and the value,
      with no oint built for the literal */
@@ -351,7 +370,7 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
    NULL, a call's shared String answer) */
 static int emit_compare_lead_arms(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (emit_delegate_undef_arm(c, id, recv, argc, argv, b)) return 1;
-  if (emit_nil_aware_num_eq(c, name, recv, argc, argv, rt, b)) return 1;
+  if (emit_nil_aware_num_eq(c, id, name, recv, argc, argv, rt, b)) return 1;
   /* A nullable String's NULL is nil, whether held as text or a handle.
      The ordinary String arms assume a String even against nil or a box. */
   if (recv >= 0 && argc == 1 && is_identity_query(name) && is_equality_name(name) &&
@@ -431,7 +450,7 @@ static int emit_cmp_two_elem_reads(Compiler *c, int id, int recv, int arg, TyKin
     snprintf(lb_t, sizeof lb_t, "_a%d->data[_i%d]", tb, tb);
   }
   if (lrt == TY_FLOAT)
-    buf_printf(b, "({ sp_float _x%d = %s, _y%d = %s; (isnan((double)_x%d) || isnan((double)_y%d)) ? sp_oint_nil()"
+    buf_printf(b, "({ sp_float _x%d = %s, _y%d = %s; (isnan((sp_float)_x%d) || isnan((sp_float)_y%d)) ? sp_oint_nil()"
                   " : sp_oint_of((sp_int)((_x%d > _y%d) - (_x%d < _y%d))); })",
                ta, la_t, ta, lb_t, ta, ta, ta, ta, ta, ta);
   else
@@ -445,7 +464,7 @@ static int emit_cmp_two_elem_reads(Compiler *c, int id, int recv, int arg, TyKin
   buf_printf(b, " (_o%d.nil || _o%d.nil) ? ((_o%d.nil && _o%d.nil) ? sp_oint_of(0) : sp_oint_nil()) : ",
              ta, tb, ta, tb);
   if (lrt == TY_FLOAT)
-    buf_printf(b, "(isnan((double)_o%d.v) || isnan((double)_o%d.v)) ? sp_oint_nil()"
+    buf_printf(b, "(isnan((sp_float)_o%d.v) || isnan((sp_float)_o%d.v)) ? sp_oint_nil()"
                   " : sp_oint_of((sp_int)((_o%d.v > _o%d.v) - (_o%d.v < _o%d.v))); }); })",
                ta, tb, ta, tb, ta, tb);
   else
@@ -897,7 +916,7 @@ static int emit_nil_recv_arms(Compiler *c, const NodeTable *nt, const char *name
     { "to_s",        0, NIL_CONST0,  "sp_str_frozen_empty" },
     { "nil?",        0, NIL_CONST0,  "1" },
     { "to_i",        0, NIL_CONST0,  "(sp_int)0" },
-    { "to_f",        0, NIL_CONST0,  "0.0" },
+    { "to_f",        0, NIL_CONST0,  "SP_FLT(0.0)" },
     { "to_r",        0, NIL_CONST0,  "sp_rational_new(0, 1)" },
     { "rationalize", 0, NIL_CONST0,  "sp_rational_new(0, 1)" },
     /* nil.rationalize takes an epsilon of any kind and ignores it; evaluated after recv. */
@@ -1044,8 +1063,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (lrt == TY_FLOAT && lat == TY_RATIONAL) {
       int ta = ++g_tmp, tb = ++g_tmp;
       oint_unwrap_open(c, id, TY_INT, b);
-      buf_printf(b, "({ double _t%d = ", ta); emit_expr(c, recv, b);
-      buf_printf(b, "; double _t%d = sp_rational_to_f(", tb); emit_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_float _t%d = ", ta); emit_expr(c, recv, b);
+      buf_printf(b, "; sp_float _t%d = sp_rational_to_f(", tb); emit_expr(c, argv[0], b);
       buf_printf(b, "); isnan(_t%d) ? sp_oint_nil() : sp_oint_of((sp_int)((_t%d > _t%d) - (_t%d < _t%d))); })",
                  ta, ta, tb, ta, tb);
       oint_unwrap_close(c, id, b);
@@ -1132,7 +1151,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       }
       /* a NaN operand makes <=> nil, not 0 (#2315); only floats can be NaN */
       else if (lrt == TY_FLOAT || lat == TY_FLOAT)
-        buf_printf(b, "(isnan((double)_t%d) || isnan((double)_t%d)) ? sp_oint_nil()"
+        buf_printf(b, "(isnan((sp_float)_t%d) || isnan((sp_float)_t%d)) ? sp_oint_nil()"
                       " : sp_oint_of((sp_int)((_t%d > _t%d) - (_t%d < _t%d))); })", ta, tb, ta, tb, ta, tb);
       else
         buf_printf(b, "sp_oint_of((_t%d > _t%d) - (_t%d < _t%d)); })", ta, tb, ta, tb);

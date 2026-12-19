@@ -214,10 +214,16 @@ module Fluxpinel
       # compiled part reads the place of a file as a path of this machine,
       # and the command tells it for a binary with such a part
       # (machine_note). A file of a gem that the program does not require
-      # has no such place.
+      # has no such place. Nor has a line whose autoload spinel resolves
+      # when it compiles.
       def needs(file, places)
         loaded = program_of(file).gem_files
-        mine = places.select { |place| loaded.include?(place.file) }
+        # spinel resolves an autoload of a path that it knows, and the
+        # line then needs no file at the run: the graph has a site for it
+        resolved = Select::Stage.resolved(File.read(File.join(@work, "load.graph")))
+        mine = places.select do |place|
+          loaded.include?(place.file) && !resolved.fetch(place.file, []).include?(place.line)
+        end
         @own = mine.reject(&:autoload)
         mine.select(&:autoload).map { |place| [place.file, place.line] }
       end
@@ -340,7 +346,10 @@ module Fluxpinel
         end
         stage.build
         kernel_c = File.join(@work, "kernel.c")
-        selection = Select.run(stage, autoloads) { |at| trial(at, file, kernel_c, stage.options) }
+        # an autoload of a path of the run can load each file of the gems
+        # that spinel does not compile
+        others = autoloads.empty? ? [] : @gems.ruby_files - program.gem_files
+        selection = Select.run(stage, autoloads, others) { |at| trial(at, file, kernel_c, stage.options) }
         return selection unless selection.native?
         # the places go to the user before the link, which takes the time
         selection.parts.each do |part|

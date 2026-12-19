@@ -1,0 +1,9 @@
+:own
+:own
+NoMethodError
+NoMethodError
+:reduce
+[:+]
+true
+:inject
+[]

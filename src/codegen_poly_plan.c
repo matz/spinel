@@ -216,7 +216,7 @@ static void pa_arm_text(Compiler *c, const PolyArm *a, char *out, size_t n) {
                                      "str-partition", "str-setop", "store", "str-encode", "str-split",
                                      "int-bitref", "str-aset", "index-cases", "io-read_nonblock", "io-readpartial", "io-readpartial(buf)",
                                      "io-setsockopt", "io-write",
-                                     "io-syswrite", "io-print", "io-putc", "io-seek/read", "unshift", "push",
+                                     "io-syswrite", "io-print", "io-putc", "io-printf", "io-seek/read", "unshift", "push",
                                      "pack", "join(sep)", "include?-cases", "array-index", "intersect?",
                                      "strftime", "aref-str", "aref-sym", "aref-poly", "predicate(arg)",
                                      "default generic", "default replace", "default round(n)",
@@ -1352,6 +1352,27 @@ static void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *n
              tv, file, ln, name);
 }
 
+/* See codegen_internal.h. */
+void emit_freeze_own_test(Compiler *c, int tv, Buf *b) {
+  buf_printf(b, "(sp_poly_freeze_own_p(_t%d)", tv);
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *root = c->classes[k].instantiated ? comp_super_builtin_root(c, k, NULL) : NULL;
+    if (root && (sp_streq(root, "Module") || sp_streq(root, "Class")))
+      buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, k);
+  }
+  buf_puts(b, ")");
+}
+
+/* A String, an Array, a Hash or a Module that reaches the default arm of `freeze` has a freeze of its own, ahead of
+   a reopened Object#freeze: the builtin's. Written ahead of the arm's statement. */
+static void emit_poly_obj_default_own_guard(Compiler *c, const char *name, int argc, TyKind ret, int tv, int tr, Buf *b) {
+  if (argc != 0 || !sp_streq(name, "freeze")) return;
+  buf_puts(b, "if ("); emit_freeze_own_test(c, tv, b); buf_puts(b, ") { ");
+  if (ret == TY_POLY) buf_printf(b, "_t%d = sp_poly_freeze(_t%d); ", tr, tv);
+  else buf_printf(b, "(void)sp_poly_freeze(_t%d); ", tv);
+  buf_puts(b, "break; } ");
+}
+
 /* The Object reopening's method of the name, as a zero-argument poly
    dispatch's `default:` arm (any receiver no class arm took): through its
    proc form with the call's block, plainly, or an arity refusal. 1 when the
@@ -1391,7 +1412,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         else buf_printf(&oc, "(_t%d)", (*blk_tmp0));
         TyKind pr = repr_method_ret_ty(&c->scopes[obj_pf]);
         buf_puts(b, " default: ");
-        emit_poly_obj_default_class_guard(c, id, name, tv, b);
+        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
         int pconv = PC_SAME;
         if (method_is_void(&c->scopes[obj_pf])) { buf_puts(b, oc.p); pconv = PC_VOID; }
         else {
@@ -1459,7 +1480,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
         buf_puts(&ob, ")");
         const char *ocall = ob.p;
         buf_puts(b, " default: ");
-        emit_poly_obj_default_class_guard(c, id, name, tv, b);
+        emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
         if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
         int pconv = PC_SAME;
         if (method_is_void(&c->scopes[obj_mi])) { buf_puts(b, ocall); pconv = PC_VOID; }
@@ -1489,7 +1510,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
       /* ... and one that needs arguments refuses them for any receiver */
       else { char oexp[600];
         if (poly_arm_refuses_none(c, obj_mi, oexp, sizeof oexp)) {
-          buf_puts(b, " default: "); emit_poly_obj_default_class_guard(c, id, name, tv, b);
+          buf_puts(b, " default: "); emit_poly_obj_default_class_guard(c, id, name, tv, b); emit_poly_obj_default_own_guard(c, name, argc, ret, tv, tr, b);
           emit_poly_arity_raise(b, oexp); buf_puts(b, " break;");
           done = 1;
           if (g_plan_check) pa_observe(PA_ARITY, PA_KEY_DEFAULT, obj_mi, TY_UNKNOWN, PC_VOID);
@@ -3808,7 +3829,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   int is_intersect = ps->intersect, is_strftime = ps->strftime, is_pred = ps->pred;
   enum {
     CN_NONE = 0, CN_TIMEOUT_SET, CN_MAX_SET, CN_READ_NB, CN_READPARTIAL,
-    CN_SETSOCKOPT, CN_WRITE, CN_SYSWRITE, CN_PUTS_PRINT, CN_PUTC, CN_SEEK_READ,
+    CN_SETSOCKOPT, CN_WRITE, CN_SYSWRITE, CN_PUTS_PRINT, CN_PUTC, CN_PRINTF, CN_SEEK_READ,
     CN_PUSH, CN_SHL, CN_INCLUDE_P, CN_KEY_P, CN_RINDEX, CN_FIND_INDEX
   };
   static const PolyNameArm k_cases_n[] = {
@@ -3816,6 +3837,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     {"readpartial", CN_READPARTIAL, NULL, 0}, {"sysread", CN_READPARTIAL, NULL, 1},
     {"setsockopt", CN_SETSOCKOPT, NULL, 0}, {"write", CN_WRITE, NULL, 0}, {"syswrite", CN_SYSWRITE, NULL, 0},
     {"puts", CN_PUTS_PRINT, NULL, 1}, {"print", CN_PUTS_PRINT, NULL, 0}, {"putc", CN_PUTC, NULL, 0},
+    {"printf", CN_PRINTF, NULL, 0},
     {"seek", CN_SEEK_READ, NULL, 1}, {"read", CN_SEEK_READ, NULL, 0}, {"push", CN_PUSH, NULL, 0},
     {"<<", CN_SHL, NULL, 0}, {"include?", CN_INCLUDE_P, NULL, 0}, {"key?", CN_KEY_P, NULL, 0},
     {"rindex", CN_RINDEX, NULL, 0}, {"find_index", CN_FIND_INDEX, NULL, 0},
@@ -4108,6 +4130,25 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (atmp_ty[0] == TY_POLY) buf_puts(b, an);
       else emit_poly_temp_boxed(c, T, 0, an, b);
       buf_puts(b, "); break;");
+    }
+    break;
+  case CN_PRINTF:
+    /* printf(*args), printf(fmt, *rest): the gathered list's first value
+       the format, the rest its arguments, as Kernel#format takes them; an
+       empty list has no format */
+    if (kwh < 0 && splat_a >= 0) {
+      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_PRINTF, -1, TY_UNKNOWN, PC_SAME);
+      int tf = ++g_tmp;
+      buf_printf(b, " case SP_BUILTIN_IO: { sp_File *_t%d = (sp_File *)_t%d.v.p; ", tf, tv);
+      emit_stat_handle_nomethod(tf, tv, name, b);   /* (a File::Stat's handle: no printf) */
+      int tl = poly_case_own_value_list(c, T, kw, b);
+      buf_printf(b, "if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"too few arguments\"); "
+                    "sp_RbVal _v%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_v%d); "
+                    "const char *_s%d = sp_poly_arg_str_chk(_v%d); SP_GC_ROOT_STR(_s%d); "
+                    "sp_File_write_bin(_t%d, %s(_s%d, _t%d)); ",
+                 tl, tf, tl, tf, tf, tf, tf, tf, str_format_fn_lit(NULL), tf, tl);
+      if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_nil(); ", tr);
+      buf_puts(b, "break; }");
     }
     break;
   case CN_SEEK_READ: {

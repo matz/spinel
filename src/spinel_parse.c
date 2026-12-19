@@ -7106,6 +7106,20 @@ static void sp_graph_addon_load(SpLoadGraph *g, const SpBootLib *b) {
     if (sp_edge_native_require(&g->edge[i], b->rides)) { g->edge[i].how = SP_LOAD_FILE; g->edge[i].to = to; }
 }
 
+/* Do two String or Symbol literals of the program spell name when joined (a head and a tail, each one literal)? */
+static int sp_names_split_spelled(SpNames *facts, const char *name) {
+  size_t n = strlen(name);
+  char k[300];
+  if (n < 2 || n + 3 > sizeof k) return 0;
+  for (size_t i = 1; i < n; i++) {
+    snprintf(k, sizeof k, "s:%.*s", (int)i, name);
+    if (!sp_names_has(facts, k)) continue;
+    snprintf(k, sizeof k, "s:%s", name + i);
+    if (sp_names_has(facts, k)) return 1;
+  }
+  return 0;
+}
+
 /* Does the program name what library `b` defines? `facts` are the names of
    every file read so far; `dyn` says its literals count as names too. */
 static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
@@ -7119,6 +7133,8 @@ static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
       snprintf(k, sizeof k, "s:%s", e + 2);
       if (sp_names_has(facts, k)) return 1;
       if (e[0] == 'c') { snprintf(k, sizeof k, "m:%s", e + 2); if (sp_names_has(facts, k)) return 1; }
+      /* (or two literals that spell it joined, `("group" + by).to_sym` with by "_by") */
+      if (sp_names_split_spelled(facts, e + 2)) return 1;
     }
   }
   return 0;
@@ -8303,7 +8319,7 @@ SpCliOpts g_opt;
    into a node table (the caller frees it with nt_free), or NULL on error.
    `argv0` locates the stdlib for plain requires. */
 NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
-  g_emit_end = (g_opt_emit_types || g_opt_warn_widen) ? 1 : 0;
+  g_emit_end = (g_opt_emit_types || g_opt_warn_widen || g_opt_warn_boxed_builtin) ? 1 : 0;
   /* `--strict-require` is the flag spelling of SPINEL_STRICT_REQUIRE. An env
      assignment cannot ride inside a flag string, and `spin flags` has to hand
      a caller's Makefile the same gate `spin build` compiles under. */

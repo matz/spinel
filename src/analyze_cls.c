@@ -3420,8 +3420,11 @@ static int cf_user_target(CF *f, int v, int mi, const int *argv, int argc, int b
     Scope *ps = &f->c->scopes[mi];
     int k = ps->class_id;
     /* (a class supplied whole keeps state of its own, ThreadGroup's
-       @threads; a reopening of a runtime class or module declares none) */
-    int whole = k >= 0 && k < f->c->nclasses && !f->mod[k] && (!cf_open_self(f, k) || f->c->classes[k].nivars > 0);
+       @threads; a reopening of a runtime class or module declares none. A
+       class method the compiler gives a runtime class, Socket.getifaddrs,
+       runs for that class alone: its body's value is the call's) */
+    int whole = k >= 0 && k < f->c->nclasses && !f->mod[k] &&
+                (!cf_open_self(f, k) || f->c->classes[k].nivars > 0 || ps->is_cmethod);
     if (whole) {
       if (v >= 0) cf_flow(f, f->ret_el[mi], v);
       cf_bind_args(f, mi, argv, argc);
@@ -6279,6 +6282,14 @@ static void cf_node(CF *f, int v) {
     }
     if (!anc_user && !(s->is_cmethod && sp_streq(s->name, "new"))) {
       int ik = s->is_cmethod ? -1 : cf_inst_class(f, mi);
+      /* Object#freeze and #itself answer self, which a reopened Array, Hash or String does not hold as an object of
+         the program: the value was typed as one (no sp_Array to cast to, a String that prints as nil) */
+      if (ik >= 0 && (sp_streq(c->classes[ik].name, "Array") || sp_streq(c->classes[ik].name, "Hash") ||
+                      sp_streq(c->classes[ik].name, "String")) &&
+          (sp_streq(s->name, "freeze") || (sp_streq(s->name, "itself") && sp_streq(c->classes[ik].name, "String"))))
+        unsupported_feature(c, v, sp_streq(s->name, "freeze")
+                                      ? "`super` in a `freeze` method of a reopened Array, Hash or String is unsupported"
+                                      : "`super` in an `itself` method of a reopened String is unsupported");
       int recv_el = ik >= 0 && !cf_selfless_fn(s->name) ? f->self_el[ik] : -1;
       int nk = ik >= 0 ? comp_native_answer_class(c, ik, s->name) : -1;
       if (nk >= 0 && nk != ik) cf_native_answer(f, v, recv_el, nk, s->name, argc2);

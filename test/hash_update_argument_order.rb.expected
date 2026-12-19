@@ -1,0 +1,13 @@
+one
+frozen
+left
+right
+frozen
+{"x" => 1}
+{"x" => 2, "y" => 3}
+block
+{1 => 3, k: "s"}
+block
+{1 => 3, k: "s"}
+arity
+{1 => 3, k: "s"}

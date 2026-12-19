@@ -1,0 +1,53 @@
+Float#== 1.5 2.5
+true
+Float#== 1.5 2.5
+false
+Float#== 1.5 nil
+true
+Float#== 1.5 nil
+false
+Integer#== 3 4
+false
+Integer#== 3 4
+true
+Integer#== 3 nil
+:none
+Integer#== 3 nil
+false
+Float#== 2.5 1.0
+false
+false
+true
+true
+false
+false
+true
+true
+false
+true
+Float#== 1.5 2.5
+false
+Float#== 1.5 2.5
+true
+Float#== 1.5 2.5
+false
+Float#== 1.5 nil
+true
+Float#== 1.5 nil
+false
+Integer#== 3 4
+false
+Integer#== 3 4
+true
+Integer#== 3 nil
+:none
+Integer#== 3 nil
+false
+false
+true
+true
+false
+false
+true
+true
+false

@@ -1,0 +1,26 @@
+2
+4
+0
+0
+2
+0
+1
+[0, 1]
+7
+2
+:new
+"private method 'new' called for class Hash"
+:new
+:new
+"protected method 'new' called for class Array"
+:new
+9
+2
+4
+0
+0
+2
+0
+1
+[0, 1]
+7

@@ -51,6 +51,36 @@ def __enumw_sum1(recv, init)
   acc
 end
 
+# (uniq's and sort_by's block take each value as it is made, ahead of the next)
+def __enumw_uniq(recv)
+  seen = {}
+  acc = []
+  recv.each do |x|
+    k = yield(x)
+    unless seen.key?(k)
+      seen[k] = true
+      acc << x
+    end
+  end
+  acc
+end
+
+def __enumw_sort_by(recv)
+  pairs = []
+  recv.each { |x| pairs << [yield(x), x] }
+  pairs.sort_by { |pr| pr[0] }.map { |pr| pr[1] }
+end
+
+# (zip's block takes each tuple as the receiver makes its value; the other side is read by index)
+def __enumw_zip1(recv, other)
+  i = 0
+  recv.each do |x|
+    yield([x, other[i]])
+    i += 1
+  end
+  nil
+end
+
 def __enumw_each_with_object(recv, memo)
   recv.each { |x| yield x, memo }
   memo

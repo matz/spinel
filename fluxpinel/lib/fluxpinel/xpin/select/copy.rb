@@ -19,7 +19,8 @@
 # of those requires (stage.rb). A line that also has a require of a path
 # that the program makes when it runs is no such line: the graph does
 # not tell the two requires apart, and the argument of the second one
-# runs.
+# runs. An `autoload` of a path that spinel knows when it compiles is such
+# a require: the graph has a site for it.
 #
 # The copy of the main file starts with `require "fluxpinel"`, which
 # gives the program the calls of the interpreter (kernel/fluxpinel.rb of
@@ -35,7 +36,8 @@ module Fluxpinel
       module Copy
         API = 'require "fluxpinel"; '
 
-        REQUIRES = %i[require require_relative].freeze
+        # spinel resolves an autoload of a path that it knows as a require
+        REQUIRES = %i[require require_relative autoload].freeze
 
         # source: the text of the file. file: its real path. main: it is
         # the main file. resolved: the lines of the file with a require

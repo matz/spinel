@@ -430,6 +430,7 @@ int is_identifier_method_name(const char *n); /* a method name written as an ide
 static inline int is_binary_operator(const char *n) { return bn_has(n, BN_BINARY_OPERATOR); } /* == != eql? equal? === =~ <=> < <= > >= + - * / % ** << >> & | ^ */
 static inline int is_object_receiver_handoff(const char *n) { return bn_has(n, BN_OBJECT_RECEIVER_HANDOFF); } /* to_enum enum_for instance_eval instance_exec method public_method */
 static inline int is_div_or_mod(const char *n) { return n && (sp_streq(n, "/") || sp_streq(n, "%")); } /* % / */
+static inline int is_fdiv_name(const char *n) { return n && sp_streq(n, "fdiv"); } /* floating quotient */
 static inline int is_div_name(const char *n) { return n && sp_streq(n, "div"); } /* div: the named floored quotient */
 static inline int is_divmod_name(const char *n) { return n && sp_streq(n, "divmod"); } /* divmod: the [quotient, modulo] pair */
 static inline int is_modulo_name(const char *n) { return n && sp_streq(n, "modulo"); } /* modulo: the named method, not the % operator */
@@ -444,7 +445,6 @@ const char *typed_array_adapter_op(const char *n); /* [] get, []= set, push: a t
 static inline int is_fill_name(const char *n) { return n && sp_streq(n, "fill"); }        /* fill */
 
 static inline int is_current_method(const char *n) { return n && (sp_streq(n, "__method__") || sp_streq(n, "__callee__")); } /* __callee__ __method__ */
-static inline int is_hash_constructor(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "__hash_new_default")); } /* __hash_new_default new */
 static inline int is_struct_constructor(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "[]")); } /* new [] */
 static inline int is_attr_reader_family(const char *n) { return n && (sp_streq(n, "attr_accessor") || sp_streq(n, "attr_reader")); } /* attr_accessor attr_reader */
 static inline int is_range_bound_reader(const char *n) { return n && (sp_streq(n, "begin") || sp_streq(n, "end")); } /* begin end */
@@ -636,6 +636,9 @@ int builtin_private_object_method(const char *n);
 static inline int is_require_relative_name(const char *n) { return n && sp_streq(n, "require_relative"); }
 static inline int is_extend_name(const char *n) { return n && sp_streq(n, "extend"); }
 static inline int is_stdlib_const_name(const char *n) { return bn_has(n, BN_STDLIB_CONST_NAME); }       /* a standard library's top-level constant */
+static inline int is_loaded_stdlib_class(const char *n) {
+  return n && is_stdlib_const_name(n) && builtin_table_known(n);
+}
 int is_toplevel_const_name(const char *n);     /* a constant CRuby, or a library spinel provides, answers at the top level */
 int is_constless_builtin_name(const char *n);  /* a builtin class or module with no constants of its own */
 static inline int is_autoload_name(const char *n) { return n && sp_streq(n, "autoload"); }
@@ -751,7 +754,7 @@ int object_self_call_unanswered(const char *n);
    (frozen?), the object (itself). OSA_NONE for any other name. */
 typedef enum {
   OSA_NONE, OSA_TEXT, OSA_RESPOND_TO, OSA_FREEZE, OSA_IS_A, OSA_INSTANCE_OF, OSA_SAME, OSA_KERNEL_SAME, OSA_FALSE,
-  OSA_KERNEL_FALSE, OSA_FROZEN, OSA_SELF
+  OSA_KERNEL_FALSE, OSA_FROZEN, OSA_SELF, OSA_HASH, OSA_DUP
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
 /* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,
@@ -800,6 +803,7 @@ extern const char PUBLIC_METHOD_NAME[];   /* "public_method", the name a lookup 
 extern const char METHOD_NAME[];   /* "method", the name a lookup of the captures goes by, a public_method's too once desugared (public_capture) */
 int is_singleton_method_list(const char *n); /* singleton_methods */
 int builtin_every_object_answers(const char *m, int cmeth); /* Object's own, Kernel's, Object's; with cmeth Module's too */
+const char *builtin_class_name_of_id(int id);   /* the builtin class of cls_id id, NULL for none */
 int builtin_class_id_answers(int id, const char *m, int cmeth); /* the builtin class of cls_id id, or one above it, has m (cmeth: a class method) */
 int core_class_value_answers(const char *cls, const char *m); /* CRuby's core class or module cls (or "Class#"/"Module#": every one) answers m as a value */
 int core_class_value_name_any(const char *m); /* some core class or module answers m as a value */
@@ -964,7 +968,8 @@ enum {
   LR_STR_STOP,         /* a String's each_char walk an early answer may leave (desugar_str_stop_calls) */
   LR_STR_CHAIN,        /* each_char's Enumerator handed on to an early answer (desugar_str_chain_call) */
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
-  LR_BT_LOCATIONS      /* desugar_backtrace_locations */
+  LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
+  LR_GETIFADDRS        /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call
    named recv_name (on the constant recv_const when that is not NULL) */

@@ -12,6 +12,11 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Resolve a literal Struct dig to its final member, or -1 for a runtime
+   step. On success owner names the leaf's class. path, if supplied, takes
+   the member index for each of the count keys. */
+int struct_dig_member(Compiler *c, ClassInfo **owner, const int *keys, int count, int *path);
+
 /* The item projection in the compiler's Enumerable definition. */
 int an_builtin_enum_item_call(const NodeTable *nt, int id);
 
@@ -367,6 +372,7 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
                            Earlier hooks run before this name's version is written. */
+  int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
@@ -472,6 +478,9 @@ int elab_main_singleton_at(Compiler *c, const char *name, LoadPoint p, const LrD
    of the name runs under a condition or from a body that may not have run). */
 enum { EMC_NONE, EMC_STOP, EMC_MAIN, EMC_CORE, EMC_EXTEND, EMC_PREPEND, EMC_OWN, EMC_INCLUDE, EMC_KERNEL, EMC_UNSURE };
 int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_object, const LrDef **out, int *step);
+/* The undef that stops instance lookup at p, including in a mixin.
+   NULL if no stop is proven. The copied method table omits mixin undefs. */
+const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* the version of cls's method `name` (singleton when sg) live at p, through
    its ancestors as they stood at p; *out (when asked) the version found. A
    hook (`inherited`, `included`, `method_added`, ...) is asked as the
@@ -493,10 +502,23 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Does at first capture the record constructor after at most one prior
-   def (*prior, or -1), with only repeats and at most one closing
-   visibility declaration (*close, or -1) later? */
-int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close);
+/* Visibility of the original public constructor at p, or -1 if unresolved or replaced. */
+int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p);
+/* The extension that supplies the initial constructor visibility, or -1. */
+int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
+/* The visibility cell for a constructor with no singleton definition.
+   Returns -1 if this history cannot be tracked by visibility writes alone. */
+int elab_builtin_new_vis_cell(Compiler *c, int cls);
+/* A first capture of the record constructor, optionally replacing one
+   prior scope. An optional terminal undef is recorded in stop.
+   Through last_word the history holds only repeats of the
+   capture and certain visibility words. hidden is the one nonpublic
+   visibility, or SP_VIS_PUBLIC when the alias stays public. */
+typedef struct {
+  int prior, hidden;
+  const LrDef *capture, *last_word, *stop;
+} ElabRecordAlias;
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecordAlias *out);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -809,6 +831,8 @@ int elab_body_mixin_guarded(Compiler *c, int call);
 int elab_body_extend_guarded(Compiler *c, int call);
 /* The scope filed for body alias `call` (NK_AliasMethodNode or alias_method), 0 for none. */
 int elab_body_alias_scope(Compiler *c, int call);
+/* Ruby name and receiver id for an alias lookup failure. */
+const char *elab_alias_error_owner(Compiler *c, int cls, int *owner);
 int elab_body_call_owner(Compiler *c, int call);   /* does every run of the body's definer call define on one class and side */
 int elab_body_call_per_class(Compiler *c, int call);   /* ...or a define_method/define_singleton_method in a class method on the class each run is on, its environment kept per class */
 int cplan_dsm_memo(Compiler *c, int id);   /* a define_singleton_method replacing the module method it stands in, run per class (call_plan.c) */
@@ -1104,6 +1128,9 @@ int elab_versions_late(Compiler *c, const char *name, const ElabVersion *vs, int
 /* ...and the versions of cls's own history of `name` alone, numbered as
    there */
 int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* All versions of one history, for a cell reader with no dispatch arms.
+   The caller frees *out. */
+int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion **out);
 /* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
    alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
    the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
@@ -1383,6 +1410,7 @@ const char *class_def_bare_key(const Compiler *c, int def_node);
 void class_def_set_body(NodeTable *nt, int def_node, int body);   /* its body statements, as a pass rebuilds them */
 int class_def_body(const NodeTable *nt, int def_node);   /* its body statements, -1 for none */
 int class_def_super(const NodeTable *nt, int def_node);   /* its superclass reference, -1 for none */
+int an_class_parent(Compiler *c, int k);   /* also before resolve_parents */
 int class_super_index(Compiler *c, int i, int *wr);   /* the class class i's definition names as superclass: -1 none, -2 run-time pick */
 int class_def_is_module(const NodeTable *nt, int def_node);
 int class_def_is_class(const NodeTable *nt, int def_node);   /* written as `class` */
@@ -1505,6 +1533,8 @@ void elab_absent_aliases(Compiler *c);
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
    program method and whose scope is not yet linked; *n of them, caller frees the array. */
+/* Also returns aliases in kept blocks with one possible source. For
+   these entries body is zero and scope identifies the source to copy. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose
@@ -1612,8 +1642,8 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
 int an_prog_meta_by_value(void);
-/* 1 or -1 when `id` is that Integer literal, parenthesized or not; 0 otherwise */
-int an_unit_int_literal(const NodeTable *nt, int id);
+/* A single word-sized Integer literal, including nested parentheses. */
+int an_pow_literal(const NodeTable *nt, int id, long long *value);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise
    (analyze_infer.c) */
 int an_queue_timeout_arg(const NodeTable *nt, int id);
@@ -1648,6 +1678,17 @@ int an_value_top(Compiler *c, int n);
    nested arrays for capturing patterns, which the str_array path can't model. */
 int an_re_has_captures(const char *src);
 int an_send_name_is_computed(Compiler *c, int arg);
+/* Runtime method edits on self. dedit_shape classifies a call with its
+   written name. dedit_edit_call also checks possible argument values. */
+enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };
+int dedit_edit_call(Compiler *c, int id);
+int dedit_edit_used(Compiler *c);
+int dedit_shape(Compiler *c, int id, const char *name);
+int dedit_vis_any(Compiler *c);
+int an_recv_reads_self(const NodeTable *nt, int recv);
+int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
+int dedit_call_vis_exempt(const NodeTable *nt, int id);
+
 /* Is `arg` a read of the name parameter of the method_missing it stands in
    (its first required parameter, which nothing in the method binds again)?
    A send of it forwards the names the method_missing is handed. */
@@ -1718,6 +1759,7 @@ int enum_pair_spread_iter_name(const char *name);   /* a call whose block a step
 /* map and the selecting Enumerables, which a boxed Array answers a blockless
    call of with an Enumerator, as it does each (analyze_infer_recv.c) */
 int poly_blockless_enum_name(const char *name);
+int poly_blockless_walk_enum_name(const char *name);
 
 /* True when node `id`'s value, held in an unboxed scalar slot, can be the
    nil it carries beside the value (an sp_oint / sp_ofloat). The slot type alone
@@ -1966,6 +2008,10 @@ int an_fwd_block_never_nil(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
+/* Call id's `&` operand is a callable value of its own (a Proc, a Method
+   or a Curry: `&->(x) { }`, `&pr`, `&method(:puts)`), not the method's
+   block parameter and not a Symbol, which the forward desugar takes. */
+int an_fwd_block_callable_value(Compiler *c, int id);
 /* Does call id's `&` operand hold nil at each call of its method: a block parameter no call of the method
    fills, or a local only nil is written to? It then hands on no block, wherever the call goes. */
 int an_fwd_block_always_nil(Compiler *c, int id);
@@ -2025,6 +2071,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);
+int ie_caller_class_value(Compiler *c, int id);
+int ie_mixed_class_target(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;
@@ -2089,6 +2137,7 @@ int an_unbound_method_captures(Compiler *c, int **out);
 int an_unbound_alternatives(Compiler *c, int site, int **out);
 int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node behind a Method expr */
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
+int method_receiver_lookup(Compiler *c, int recv);   /* the lookup whose receiver a Method holds */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */
 int method_recv_owner_unknown(Compiler *c, int recv);     /* may a Method expr hold a builtin's whose owner no fact names */
 int bam_owner(Compiler *c, int mi, const char **name);     /* the owner a builtin's or accessor's wrapper stands for */

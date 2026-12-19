@@ -75,6 +75,7 @@ int sb_proc_only_literal(Compiler *c, int v, int depth);
 int *method_caps_boxed(Compiler *c, int *out_n);
 int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
 int method_recv_nodes(Compiler *c, int recv, int **out);
+int method_receiver_lookup(Compiler *c, int recv);   /* the lookup whose receiver a Method holds */
 int proc_method_targets_known(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
@@ -92,7 +93,7 @@ int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d);
    (a hook's own `base.class_eval` block, hook_base_eval_block)?
    analyze_scope.c */
 int scope_is_detached(const Scope *s);
-int an_record_index_alias(Compiler *c, int ci, int i, int *prior, int *close);
+int an_record_index_alias(Compiler *c, int ci, int i, ElabRecordAlias *out);
 /* lr_fire_mixin's choice to copy a hook's body, shared with the scope
    walk (analyze_elab.c): the mixin site's half, the hook's half, and
    whether the hook's body holds a super */
@@ -119,6 +120,7 @@ int local_all_writes_empty_hash(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name);
 int method_call_param_shift(Compiler *c, int mn, int mi);
 void mark_path_builders(Compiler *c);   /* analyze_desugar.c */
+void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
 
 /* The local whose write's value infer_write_types is typing, or NULL: a read
    of it there is the write reading itself (`t = t.alias(n)`). analyze.c */
@@ -182,6 +184,7 @@ int is_handler_proc_block(Compiler *c, int id);
 int builtin_class_id(const char *name);
 int md_interp_can_be(const NodeTable *nt, int node, const char *cand);   /* analyze_util.c: can an interpolated String or Symbol spell cand */
 int class_is_prim_reopen(Compiler *c, int k);
+const char *elab_const_sole_key(Compiler *c, const char *leaf);
 int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
 int desugar_builtin_reopen_named_superclass(Compiler *c);
@@ -211,6 +214,7 @@ int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
+int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
 int class_inherits_builtin_exception(Compiler *c, int ci);
@@ -417,6 +421,7 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt);
 int exc_super_reopen_initialize(Compiler *c, int ci);   /* codegen.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
@@ -753,6 +758,7 @@ int an_builtin_reading(int recv);
 int an_read_only_inference(void);
 unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is keyed by */
 int infer_memo_usable(void);                       /* ... and whether it is in use */
+void infer_memo_recursion_cut(void);
 unsigned an_infer_tree_gen(void);                  /* the open top-level inference tree's generation, 0 outside one */
 TyKind an_builtin_answer(Compiler *c, int id);
 void an_prepare_builtin_entries(Compiler *c);
@@ -795,6 +801,8 @@ int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i); /* codegen
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread); /* codegen_fold.c */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* codegen_fold.c */
 int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided); /* codegen_fold.c */
+int ivar_fill_reads_safe(Compiler *c, int cid, const char *ivname);              /* codegen_fold.c */
+void fill_check_kind(TyKind k);   /* codegen_fold.c: the kind the fill under check gives */
 int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a value runs no program code */
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
@@ -1112,6 +1120,9 @@ int desugar_io_nonblock_block(Compiler *c);
 int desugar_reader_index_write(Compiler *c);
 int class_eval_on_body_self(Compiler *c, int call);   /* the block runs as the statements of the body the call stands in, self its class */
 int incl_give_self(Compiler *c, NodeTable *nt, int node, int cls);
+void incl_give_sclass_self(NodeTable *nt, int node, const char *cls);
+void incl_sclass_blk_base(NodeTable *nt, int node, const char *param, int cls, int in_blk);
+int incl_writes_param(NodeTable *nt, int node, const char *param);
 int cb_walk_give_self(Compiler *c, int frame);
 int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -1137,9 +1148,13 @@ int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
 int lower_row_spliced(const NodeTable *nt, int family);
+int desugar_const_recv_vis_words(Compiler *c);
+int desugar_math_runtime_vis(Compiler *c);
+int desugar_eval_block_self_param(Compiler *c);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
+int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
@@ -1505,10 +1520,14 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
    `&` of a leaf stays on the call */
 enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
+void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
+/* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
+   method, its message as CRuby's (call_plan.c) */
+int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);
@@ -1536,10 +1555,6 @@ int disp_super_call(NodeTable *nt, int ar, int blk);
    lib/sp_exc_ctx.h): a call that found no method, a variable-like call's (NameError), a super's. The faces' raise
    kinds are the same (call_plan.c, ver_face_raise) */
 enum { MM_WHY_NONE, MM_WHY_VCALL, MM_WHY_SUPER };
-/* Has the program a visibility edit by a name the run gives (codegen_call_class.c's dedit_edit_call), and is call id
-   one CRuby lets reach a private or protected method (self's, a send's: codegen_call.c)? */
-int dedit_vis_any(Compiler *c);
-int dedit_call_vis_exempt(const NodeTable *nt, int id);
 /* `method_missing(:name, <the forward's arguments>, &blk)`, marked with why (desugar_method_missing_why) */
 int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why);
 /* BasicObject#method_missing's fallback raise for a version entry of method_missing (VK_BASIC_MM):
@@ -1836,6 +1851,7 @@ int exc_um_reentered(int id);
 int an_exc_um_reentry(int id);
 /* Defined in codegen_fold.c; 1 if class `k` is `anc` or a descendant of it. */
 int is_descendant(Compiler *c, int k, int anc);
+int class_includes_module(Compiler *c, int cid, int mod);
 /* Defined in codegen_fold.c; distinct implementations of call `call`'s
    `name` across cid's subtree. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
@@ -1860,6 +1876,7 @@ int poly_ivar_set_class(Compiler *c, int k);
 int is_builtin_reopen(const char *name);
 char **dsend_candidates(Compiler *c, int *out_n);
 int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
+int dsend_env_mode(void);   /* SPINEL_DSEND at compile time: 1 table, 2 switch, 0 unset (codegen_dsend.c) */
 int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);   /* codegen_call.c */
 
 int infer_cext_builtin_constant(Compiler *c, int node);

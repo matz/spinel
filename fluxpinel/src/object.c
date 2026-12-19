@@ -1799,12 +1799,16 @@ static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is
    is in a body of Object (`class ::Object` in a module) or in a String
    of an eval on it, and its constants then come before those of the
    scopes around, as in CRuby. A builtin class is a constant of Object
-   that no table keeps (fx_const_in). */
+   that no table keeps (fx_const_in). A class of the kernel nested in
+   another one is in no table too: the kernel names it by its full
+   name. */
 static int fx_const_lookup_load(const FxNest *nest, const FxClass *cref, sp_sym name, sp_RbVal *out, int load) {
   for (const FxNest *n = nest; n; n = n->outer) {
     FxConst *c = fx_const_find(n->klass, name, load);
     if (c) { *out = c->value; return 1; }
-    FxClass *b = n->klass == L.object ? fx_builtin(sp_sym_to_s(name)) : NULL;
+    FxClass *b = NULL;
+    if (n->klass == L.object) b = fx_builtin(sp_sym_to_s(name));
+    else if (fx_kernel_cls(n->klass->cls_id)) b = fx_builtin(sp_sprintf("%s::%s", n->klass->name, sp_sym_to_s(name)));
     if (b) { *out = fx_class_box(b); return 1; }
   }
   if (fx_const_in(cref, name, out, 1, load)) return 1;
@@ -1919,6 +1923,18 @@ static FxSubTail *fx_bsub_tail(sp_RbVal v) {
   if (h) return &h->t;
   FxStrSub *s = fx_strsub_of(v);
   return s ? &s->t : NULL;
+}
+
+/* The runtime hands a hook an instance of a class under Array, Hash or String
+   boxed under its class (sp_poly_bsub_obj); the value of the program is the
+   box of its handle. Any other value comes back as it was. */
+static sp_RbVal fx_bsub_unview(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE || !v.v.p) return v;
+  const sp_gc_hdr *h = (const sp_gc_hdr *)v.v.p - 1;
+  if (h->scan == fx_arysub_scan) v.cls_id = SP_BUILTIN_POLY_ARRAY;
+  else if (h->scan == fx_hashsub_scan) v.cls_id = SP_BUILTIN_POLY_POLY_HASH;
+  else if (h->scan == fx_strsub_scan) v.cls_id = SP_BUILTIN_STRBUF;
+  return v;
 }
 
 /* The class of an instance, for the runtime; -1 for a plain value. */
@@ -2518,12 +2534,17 @@ static sp_RbVal fx_hook_obj_inspect(int cls_id, void *p, int *found) {
 /* The runtime asks a user object for an operator (==, <=>, + ...) through
    this hook, for example inside Array#include? or Array#sort. */
 static __attribute__((noreturn)) void fx_cmp_failed(sp_RbVal a, sp_RbVal b) {
+  /* (rb_cmperr names a special constant -- nil, true, false, a Symbol, a small
+     Integer, a Float -- by its inspect, any other value by its class) */
+  int special = b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL || b.tag == SP_TAG_INT || b.tag == SP_TAG_FLT ||
+                b.tag == SP_TAG_SYM;
   sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(a),
-                                           b.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(b)));
+                                           special ? sp_poly_inspect(b) : sp_poly_class_name(b)));
 }
 
 /* Comparable on a Fluxpinel object: an operator that the class does not define
-   answers from its <=>. Answers 0 when it does not apply. */
+   answers from its <=>. Answers 0 when it does not apply: a class with a <=>
+   that does not include Comparable has no such operator. */
 static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) {
   int lt = !strcmp(op, "<"), le = !strcmp(op, "<="), gt = !strcmp(op, ">"), ge = !strcmp(op, ">=");
   int eq = !strcmp(op, "==");
@@ -2533,14 +2554,22 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
      == by its bytes, whatever <=> the program wrote */
   if (eq && (!fx_is_a(a, comparable) || fx_is_string_class(fx_lookup_class(a)))) return 0;
   FxMethod *cmp = fx_find_method(fx_lookup_class(a), sp_sym_intern("<=>"));
-  if (!cmp && !fx_is_a(a, comparable)) return 0;
+  if (!fx_is_a(a, comparable)) return 0;
   /* no <=> in the program: Object#<=>, 0 for the same object or for an
      == of the program that answers true (Comparable#== would come back
      here), else nil */
   int same = a.tag == b.tag && a.v.p == b.v.p;
   FxMethod *eqm = cmp || same ? NULL : fx_find_method(fx_lookup_class(a), sp_sym_intern("=="));
   if (eqm && sp_poly_truthy(fx_invoke(eqm, a, 1, &b))) same = 1;
-  sp_RbVal c = cmp ? fx_invoke(cmp, a, 1, &b) : same ? sp_box_int(0) : sp_box_nil();
+  /* a subclass of String compares as String#<=> does */
+  int strcmpm = !cmp && fx_is_string_class(fx_lookup_class(a));
+  /* (the hook gets the instance under its class id, over the same String handle) */
+  sp_RbVal as = a;
+  as.cls_id = SP_BUILTIN_STRBUF;
+  const char *sa = strcmpm ? sp_rbval_string_bytes(as) : NULL, *sb = strcmpm && sp_rbval_is_string(b) ? sp_rbval_string_bytes(b) : NULL;
+  int strok = sa && sb;
+  sp_int strc = strok ? sp_str_cmp_bytes(sa, sb) : 0;
+  sp_RbVal c = cmp ? fx_invoke(cmp, a, 1, &b) : strok ? sp_box_int(strc) : same ? sp_box_int(0) : sp_box_nil();
   if (c.tag != SP_TAG_INT) {
     if (eq) { *out = sp_box_bool(0); return 1; }
     fx_cmp_failed(a, b);
@@ -2561,6 +2590,10 @@ static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool 
     return fx_send(a, op, 1, &b);
   }
   if (!m) {
+    /* an Array has no <, <=, > or >= (a Hash has, as subset tests) */
+    if ((!strcmp(op, "<") || !strcmp(op, "<=") || !strcmp(op, ">") || !strcmp(op, ">=")) &&
+        fx_is_array_class(fx_lookup_class(a)) && !fx_is_a(a, fx_builtin("Comparable")))
+      fx_no_method(a, op, FX_MISS_METHOD);
     if (!fx_comparable(op, a, b, &out)) return sp_box_nil();
     *handled = TRUE;
     return out;
@@ -2935,7 +2968,8 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   }
   /* Comparable#between? and #clamp from the operators, which answer from
      <=> (fx_comparable) */
-  if (argc == 2 && fx_is_fx_object(r) && (!strcmp(name, "between?") || !strcmp(name, "clamp"))) {
+  if (argc == 2 && fx_is_fx_object(r) && (!strcmp(name, "between?") || !strcmp(name, "clamp")) &&
+      fx_is_a(r, fx_builtin("Comparable"))) {
     sp_RbVal lo = argv[0], hi = argv[1];
     int below = sp_poly_truthy(fx_send(r, "<", 1, &lo));
     int above = sp_poly_truthy(fx_send(r, ">", 1, &hi));

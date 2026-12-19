@@ -1653,6 +1653,33 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The rule leaves an `autoload` with a string literal as its path.
     spinel resolves such a path when it compiles.
   - The build does not look for such a line in a file of the user.
+  - An `autoload` that spinel resolves is no such line, whatever its
+    second argument is. `File.expand_path("words/list", __dir__)` is such
+    an argument. The load graph has a site for the line, and the file is
+    a file of the program.
+  - The rule is for a constant with a value of a builtin class, such as
+    a Regexp or a String. Such a value is the same on the two sides.
+  - A class or a module of the file is one of the interpreter alone. The
+    compiled part makes no object of it and calls no method of it.
+    spinel warns of some reads of such a class and not of the other
+    ones, such as a superclass.
+  - The build thus looks at the files that such an `autoload` can load
+    (`loaded.rb`). They are the Ruby files of the lib directories of the
+    gems that spinel does not compile. The build names the classes and
+    modules that those files define and that no compiled file defines.
+    A read of such a name in a compiled file ends the choice.
+  - Such a definition is a `class`, a `module`, or a constant with a
+    value of `Struct.new`, `Class.new`, `Module.new` or `Data.define`.
+    A compiled file defines the same class when it has the same path
+    from the top level, such as `Words::Base`.
+  - A module before the `::` of a path is no such read
+    (`Words` in `Words::LIST`). The read of the path goes to the
+    interpreter as a whole.
+  - The check compares last names. A class of another module with the
+    same name thus ends the choice too.
+  - A limit stays. The value of a constant of the file can be an object
+    of a class of the file. The compiled part reads the constant, and a
+    call of a method of the object fails there.
 - **A constant of the interpreter alone.** The code that the
   interpreter runs can define a constant: the file of a `load`, or the
   file of an `autoload`. The compiled part does not have such a
@@ -1674,6 +1701,12 @@ spinel refuses. spinel compiles the rest of the program. With no
     of its value. Such a refusal thus waits for the next run.
   - The operand of `defined?` stays as it is. So does the name of a
     class or of a module in its definition.
+  - spinel warns in the same way of a constant that the program
+    assigns, when it does not know the type of the value.
+    `LIST = Words::ALL.sort` is such an assignment, with `Words::ALL` a
+    constant of the interpreter alone. spinel then names `LIST`, and the
+    interpreter does not have it. A program with such an assignment has
+    no choice.
   - A call of `const_get` with the name of such a constant stays in the
     compiled part, and raises `NameError`.
 - **The constants.** spinel keeps a constant of the program in a C
@@ -1704,6 +1737,10 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The choice does not find the node of a place.
   - The line of a place has two nodes that the rule can take.
   - spinel refuses a place in a file that is not a file of the program.
+  - spinel does not keep a constant that the program assigns, as the
+    value comes from a constant of the interpreter alone.
+  - A compiled file reads a class or a module of a file that an
+    `autoload` of a path of the run can load.
   - spinel fails on the rewritten program.
   - A file of the program is not under the directory of the command,
     and is no file of a gem.

@@ -87,6 +87,7 @@ int emit_call_range_literal_arms(Compiler *c, Buf *b, const NodeTable *nt, const
 int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_symbol_misc_arms(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt);
+void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vis, Buf *b);
 int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, TyKind rt);
 int emit_call_handle_op_arms(Compiler *c, int id, Buf *b, const char *name, int recv);
 int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv);
@@ -241,13 +242,6 @@ const char *const *object_private_method_names(void); /* NULL-terminated */
    chain) defines `name`, as call_target answers call id (-1: no call asks) */
 int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
 int refl_md_dynamic_used(Compiler *c);
-/* An undef_method or remove_method a class method runs on self with a name the run gives (codegen_call_class.c):
-   the call (1 an undef, 2 a remove), whether the program has one, the run's side (the edit log and the
-   method_defined? table's reader of it, written after sp_class_ancestors), and the call's code (0 where it is none
-   of them) */
-enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };
-int dedit_edit_call(Compiler *c, int id);
-int dedit_edit_used(Compiler *c);
 /* is call id the `singleton_class` a define_method by a run-time name is called on (DEDIT_SDEF)? */
 int dedit_sdef_receiver(Compiler *c, int id);
 /* the call cplan_feature_why asks as master did, ignoring the log's edit (dedit_refuse_unsupported) */
@@ -270,7 +264,6 @@ int emit_dedit_site(Compiler *c, int id, Buf *b);
    target is the method itself, which the lookup answers without its visibility, not the plan's entry that tests
    the declared one */
 extern int g_dedit_open;
-int dedit_call_vis_exempt(const NodeTable *nt, int id);
 /* may a call of name nm be refused for its visibility on some class (a private or protected declaration, an undef,
    an alias of it)? */
 int dedit_vis_name_closed(Compiler *c, const char *nm);
@@ -386,9 +379,8 @@ void emit_ctor_arm_param(Compiler *c, Scope *is, int j, const ArgLayout *L, cons
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b);
 int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid, Buf *b);
 void emit_exc_msg_arg(Compiler *c, int arg, Buf *b);
-int emit_exc_sub_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b);
-/* ...and a String subclass with no initialize of its own: String's new, then a blank instance takes it */
-int emit_strsub_new_arm(Compiler *c, int id, int ci, int argc, const char *pre, const char *argv_txt, int kw, int rt2, Buf *b);
+void emit_cv_container_result(Compiler *c, int id, int ci, int rt2, Buf *b);
+int emit_inherited_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b);
 /* A program's reopening of a builtin exception above SystemCallError (StandardError#initialize
    and up): CRuby's syserr_initialize builds the errno message and then calls super with it, so
    the reopening runs on the BUILT message whatever arguments the call gave. syserr_reinit_initialize

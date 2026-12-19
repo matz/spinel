@@ -1,0 +1,5 @@
+:foo
+"undefined method 'foo' for class '#<Class:Class>'"
+true
+nil
+:new

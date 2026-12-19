@@ -3,7 +3,8 @@
 # frozen String opened for writing ("w", "a", "r+") is Errno::EACCES; one
 # opened on a String of its own, or opened for reading, works as before. A
 # String frozen after it was opened takes none either ("not modifiable
-# string"). Typed and boxed.
+# string"), but an empty write or print(nil) still answers as it writes
+# nothing. Typed and boxed.
 require "stringio"
 def try(tag)
   p [tag, yield]
@@ -36,3 +37,5 @@ s = +"x"
 later = StringIO.new(s)
 s.freeze
 try(:frozen_since) { later.write("y") }
+try(:frozen_since_empty) { later.write("") }
+try(:frozen_since_print_nil) { later.print(nil) }

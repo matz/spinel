@@ -1,0 +1,37 @@
+false
+true
+[[1], [1, 2, 3]]
+[1]
+[1, 2, 3]
+6
+1
+[2, 4, 6]
+true
+false
+["z", "abc"]
+"abc"
+"ABC"
+"abcabc"
+true
+["a", "b"]
+-1
+-1
+true
+[[1], [2]]
+true
+[:a]
+1
+[:x, :y]
+[1, 2]
+[1, 2]
+{x: 1, y: 2}
+2
+true
+[:a, :b]
+{a: 1, b: 2}
+#<data Dt2 a=9, b=2>
+{a: 1, b: 2}
+"#<data Dt2 a=1, b=2>"
+true
+[[1, 2], [2, 0]]
+true

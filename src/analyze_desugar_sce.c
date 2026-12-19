@@ -1255,8 +1255,40 @@ static void dmu_consts_free(DmuConsts *x) { free(x->head); free(x->next); free(x
 /* Does the program reach constant cn by reflection, where a read of it by
    name does not show (`C.const_get(:TABLE).clear`, a const_set or a
    remove_const of the name, or of a path ending in it, or of a name
-   computed at run time)? */
-static int dmu_const_reflected(const NodeTable *nt, const char *cn) {
+   computed at run time)? A receiverless const_set or remove_const of a
+   computed name changes a constant of its own self alone: when the table is
+   one its body writes and reads first (own, the body's class or module's
+   last name), such a call in a class or module body of another name, reached
+   through a builtin iterator's blocks only (an iterator of the name the
+   program does not define), or a const_set in the loop's own
+   block (blk), whose names the unroll folds to literals and checks
+   (dmu_unroll_one), is not asked. */
+static const char *dmu_frame_name(const NodeTable *nt, int frame) {
+  int cp = frame >= 0 ? nt_ref(nt, frame, "constant_path") : -1;
+  if (cp < 0) return NULL;
+  NodeKind k = nt_kind(nt, cp);
+  return k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, cp, "name") : NULL;
+}
+static int dmu_self_elsewhere(const NodeTable *nt, const int *par, int id, int blk, const char *own) {
+  static const char *const IT[] = { "each", "each_pair", "each_with_index", "map", "times", NULL };
+  for (int from = id, q = par[id]; q >= 0; from = q, q = par[q]) {
+    if (q == blk) return 1;
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      const char *fn = from == nt_ref(nt, q, "body") ? dmu_frame_name(nt, q) : NULL;
+      return fn && !sp_streq(fn, own);
+    }
+    if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_LambdaNode) return 0;
+    if (k == NK_BlockNode) {
+      int call = par[q];
+      const char *cm = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == q ? nt_str(nt, call, "name") : NULL;
+      /* (an iterator the program defines may run the block with another self) */
+      if (!cm || !str_in(cm, IT) || nt_ref(nt, call, "receiver") < 0 || attr_name_defined(nt, cm)) return 0;
+    }
+  }
+  return 0;
+}
+static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *par, int blk, const char *own) {
   static const char *const R[] = { "const_get", "const_set", "remove_const", "const_source_location", NULL };
   size_t cl = strlen(cn);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -1266,6 +1298,8 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn) {
     if (an < 1) continue;
     NodeKind k = nt_kind(nt, av[0]);
     const char *an0 = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (!an0 && own && (sp_streq(nm, "const_set") || sp_streq(nm, "remove_const")) && nt_ref(nt, id, "receiver") < 0 &&
+        dmu_self_elsewhere(nt, par, id, sp_streq(nm, "const_set") ? blk : -2, own)) continue;
     if (!an0) return 1;
     size_t al = strlen(an0);
     if (sp_streq(an0, cn) || (al > cl + 2 && sp_streq(an0 + al - cl, cn) && an0[al - cl - 1] == ':' && an0[al - cl - 2] == ':')) return 1;
@@ -1273,9 +1307,9 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn) {
   return 0;
 }
 static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_of, int n0, int body, const char *cn, int w,
-                             int skip, int frozen) {
+                             int skip, int frozen, const int *par, int blk, const char *own) {
   if (!x->head) dmu_consts_build(nt, n0, x);
-  if (dmu_const_reflected(nt, cn)) return 0;
+  if (dmu_const_reflected(nt, cn, par, blk, own)) return 0;
   unsigned h = sp_strhash(cn);
   for (int id = x->head[h & (unsigned)(x->nb - 1)]; id >= 0; id = x->next[id]) {
     if (x->hv[id] != h) continue;
@@ -1298,6 +1332,19 @@ static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_
 }
 static int dmu_is_name(const char *nm, const char *const *names, int nn) {
   for (int i = 0; nm && i < nn; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+/* Does node write a local of the loop's block itself (Prism's depth: the
+   scopes out from the write's own, nest the blocks between)? Each run of the
+   block has its own, nil until written and captured apart by a block inside;
+   the unrolled copies would share one local of the class body. */
+static int dmu_own_local_write(const NodeTable *nt, int node, int nest) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) return 0;
+  if (nt_is_lvar_write_kind(k) && nt_int(nt, node, "depth", 0) == nest) return 1;
+  int d = nest + (nt_is_block_kind(k));
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (dmu_own_local_write(nt, _ch, d)) return 1; }
   return 0;
 }
 /* Does node hold a `next`, `break`, `redo` or `retry` of the loop's own
@@ -1392,6 +1439,22 @@ static int dmu_params_name(const NodeTable *nt, int node, const char *nm) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (dmu_params_name(nt, _ch, nm)) return 1; }
   return 0;
 }
+/* `defined?(v)` (or `defined?((v))`) of a loop variable live here: a copy
+   binds it, so CRuby's answer is "local-variable", not the literal's
+   "expression" */
+static int dmu_defined_live(const NodeTable *nt, int ch, const char *const *names, int nn, const int *lv) {
+  if (ch < 0 || nt_kind(nt, ch) != NK_DefinedNode) return 0;
+  int v = nt_paren_single((NodeTable *)nt, nt_ref(nt, ch, "value"));
+  const char *rn = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+  for (int i = 0; rn && i < nn; i++) if (lv[i] && sp_streq(rn, names[i])) return 1;
+  return 0;
+}
+static int dmu_local_var_str(NodeTable *nt) {
+  int s = nt_new_node(nt, "StringNode");
+  nt_node_set_str(nt, s, "content", "local-variable");
+  nt_node_set_int(nt, s, "fzl", 1);
+  return s;
+}
 /* Put a copy of lits[i] where node's subtree reads names[i] (live[i]: the
    name is not shadowed here) */
 static void dmu_subst(NodeTable *nt, int node, const char *const *names, const int *lits, int nn,
@@ -1409,6 +1472,7 @@ static void dmu_subst(NodeTable *nt, int node, const char *const *names, const i
   for (int j = 0; j < nr; j++) {
     int ch = nt_ref_at(nt, node, j);
     if (ch < 0) continue;
+    if (dmu_defined_live(nt, ch, names, nn, lv)) { nt_replace_child(nt, node, ch, dmu_local_var_str(nt)); continue; }
     if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
       const char *nm = nt_str(nt, ch, "name");
       for (int i = 0; nm && i < nn; i++)
@@ -1425,6 +1489,7 @@ static void dmu_subst(NodeTable *nt, int node, const char *const *names, const i
     for (int m = 0; m < an; m++) {
       int ch = ids[m];
       if (ch < 0) continue;
+      if (dmu_defined_live(nt, ch, names, nn, lv)) { nt_replace_child(nt, node, ch, dmu_local_var_str(nt)); continue; }
       if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
         const char *nm = nt_str(nt, ch, "name");
         for (int i = 0; nm && i < nn; i++)
@@ -1461,7 +1526,7 @@ static void dmu_inline_kwsplats(NodeTable *nt, int node) {
       for (int i = 0; i < en; i++) {
         int hv = nt_kind(nt, el[i]) == NK_AssocSplatNode ? nt_ref(nt, el[i], "value") : -1;
         int hn = 0; const int *he = hv >= 0 && nt_kind(nt, hv) == NK_HashNode ? nt_arr(nt, hv, "elements", &hn) : NULL;
-        int ok = he != NULL;
+        int ok = hv >= 0 && nt_kind(nt, hv) == NK_HashNode;   /* (an empty Hash's splat: no pairs) */
         for (int m = 0; ok && m < hn; m++) {
           int kk = nt_kind(nt, he[m]) == NK_AssocNode ? nt_ref(nt, he[m], "key") : -1;
           ok = kk >= 0 && nt_kind(nt, kk) == NK_SymbolNode;
@@ -2067,6 +2132,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   int blk = nt_ref(nt, st, "block"), r = nt_ref(nt, st, "receiver");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || r < 0) return 0;
   int frozen = 0, tv = -1, run_shape = 0, tuple = 0, tbox[DMU_MAXV];
+  const char *tcn = NULL;   /* (the table's constant, when a constant holds it) */
   if (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode) {
     const char *cn = nt_str(nt, r, "name");
     int wi = cn && nt_kind(nt, r) == NK_ConstantReadNode ? anh_find(wn, cn) : -1;   /* (the last write of the name ahead of st) */
@@ -2089,7 +2155,9 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
       if (tv >= 0 && !dmu_const_read_only_at(nt, cn, r)) return 0;
       frozen = tv >= 0 && tv != fv;
     }
-    if (tv < 0 || !dmu_const_settled(nt, dc, recv_of, n0, wbody, cn, w, r, frozen)) return 0;
+    if (tv < 0 || !dmu_const_settled(nt, dc, recv_of, n0, wbody, cn, w, r, frozen, comp_parent_map(c), blk,
+                                          wi >= 0 ? dmu_frame_name(nt, comp_parent_map(c)[body]) : NULL)) return 0;
+    tcn = cn;
     if (wi < 0 && !frozen)   /* (a path's read of the table may change it) */
       NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) { const char *pn = nt_str(nt, id, "name"); if (id != r && pn && sp_streq(pn, cn)) return 0; }
   }
@@ -2122,7 +2190,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   { int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
     if (!hash && !windex && !tuple && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
         nt_name_is(nt, ss[0], SYM_DEFINE_METHOD)) return 0; }
-  if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
+  if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0) || dmu_own_local_write(nt, bbody, 0)) return 0;
   /* a tuple's Array or Hash, copied to each read, is handed on only as a
      splat, a copy of its own, as CRuby's read would be */
   /* (a splat of a Hash calls its to_a, of a keyword splat its to_hash: one
@@ -2163,6 +2231,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
       if (dmu_entry_lits(nt, tuple ? -1 : hash, el, en, e, lits)) ok = dmu_const_set_names(c, bbody, names, lits, rn, live, &cn, &ncn);
     }
     if (ok) ok = !ct_loop_consts_given_elsewhere(nt, comp_parent_map(c), nt->count, st, (const char *const *)cn, ncn);
+    for (int i = 0; ok && tcn && i < ncn; i++) if (sp_streq(cn[i], tcn)) ok = 0;   /* (the table's own name) */
     for (int i = 0; i < ncn; i++) free(cn[i]);
     free(cn);
     if (!ok) { free(el); return 0; }

@@ -1451,7 +1451,7 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           if (sr.as_ty == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
           else if (sr.kind == RK_BOXED || sr.as_ty == TY_UNKNOWN) { buf_puts(b, "sp_time_at_float(sp_poly_to_f("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
           else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
-          buf_printf(b, "; %s _t%d = ", num_f ? "double" : "int64_t", tn);
+          buf_printf(b, "; %s _t%d = ", num_f ? "sp_float" : "int64_t", tn);
           if (ur.as_ty == TY_FLOAT && ur.kind != RK_BOXED) emit_expr(c, argv[1], b);
           else if (ur.as_ty == TY_RATIONAL && ur.kind != RK_BOXED) { buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[1], b); buf_puts(b, ")"); }
           else if (num_f) { buf_puts(b, "sp_poly_to_f("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }
@@ -1459,7 +1459,7 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, "; int64_t _t%d = sp_time_unit_nsec(", tm);
           emit_boxed(c, argv[2], b);
           buf_printf(b, "); _t%d = sp_time_add_nsec(_t%d, (int64_t)(_t%d * %s_t%d)); _t%d; })",
-                     ts, ts, tn, num_f ? "(double)" : "", tm, ts);
+                     ts, ts, tn, num_f ? "(sp_float)" : "", tm, ts);
           return 1;
         }
         /* Time.at(sec, usec): the second positional argument is microseconds
@@ -1618,7 +1618,7 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
     }
     buf_puts(b, ", ");
     if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode) emit_float_expr(c, argv[3], b);
-    else buf_puts(b, "-1.0");
+    else buf_puts(b, "-SP_FLT(1.0)");
     buf_puts(b, ")");
     return 1;
   }
@@ -1631,17 +1631,17 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", vals[k]);
   }
   int timeout = ++g_tmp;
-  buf_printf(b, "double _t%d = ", timeout);
-  if (argc < 4) buf_puts(b, "-1.0");
+  buf_printf(b, "sp_float _t%d = ", timeout);
+  if (argc < 4) buf_puts(b, "-SP_FLT(1.0)");
   else if (io_select_timeout_numeric(c, argv[3])) emit_float_expr(c, argv[3], b);
   else if (repr_as_ty(c, argv[3]) == TY_NIL) {
-    buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[3], b); buf_puts(b, "), -1.0)");
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[3], b); buf_puts(b, "), -SP_FLT(1.0))");
   }
   else {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, argv[3], b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? -1.0 : sp_poly_time_interval(_t%d); })", tv, tv);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_poly_time_interval(_t%d); })", tv, tv);
   }
   buf_puts(b, "; ");
   for (int k = 0; k < 3; k++) {
@@ -1926,7 +1926,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       return 1;
     }
     if (repr_as_ty(c, argv[0]) == TY_FLOAT && !nt_argv_has_splat(nt, argv, argc)) {
-      buf_puts(b, "sp_float_isqrt("); emit_scalar_operand(c, argv[0], "0.0", b); buf_puts(b, ")");
+      buf_puts(b, "sp_float_isqrt("); emit_scalar_operand(c, argv[0], "SP_FLT(0.0)", b); buf_puts(b, ")");
       return 1;
     }
     buf_puts(b, "sp_int_sqrt("); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
@@ -2072,10 +2072,10 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            the middle of it (#2453). */
         Buf a0; memset(&a0, 0, sizeof a0); emit_math_arg(c, argv[0], &a0);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "double _t%d = %s;\n", t0, a0.p ? a0.p : "0"); free(a0.p);
+        buf_printf(g_pre, "sp_float _t%d = %s;\n", t0, a0.p ? a0.p : "0"); free(a0.p);
         Buf a1; memset(&a1, 0, sizeof a1); emit_math_arg(c, argv[1], &a1);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "double _t%d = %s;\n", t1, a1.p ? a1.p : "0"); free(a1.p);
+        buf_printf(g_pre, "sp_float _t%d = %s;\n", t1, a1.p ? a1.p : "0"); free(a1.p);
         /* computed as CRuby computes it (sp_math_log_base) */
         buf_printf(b, "%s(_t%d, _t%d)", bop_math_c_fn(BMATH_LOG_BASE), t0, t1);
         return 1;
@@ -2122,7 +2122,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   /* `x.to_json` -- CRuby's json defines it on every core class, so the idiom
      `{...}.to_json` inside a user #to_json is ordinary. A user class that
      defines its own to_json keeps the dispatch (this arm declines then). */
-  if (recv >= 0 && sp_streq(name, "to_json") && nt_ref(nt, id, "block") < 0 &&
+  if (recv >= 0 && sp_streq(name, "to_json") && (nt_ref(nt, id, "block") < 0 || json_to_json_drops_block(c, id)) &&
       sp_feature_required("json") && json_to_json_is_builtin(c, id, recv)) {
     /* every builtin's #to_json takes an optional state and nothing more
        (a boxed one, whose class the arity guard cannot name, included) */
@@ -2240,7 +2240,7 @@ int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b) {
   buf_puts(b, "({ "); emit_root_str_node(c, argv[0], 0, th, " ", b);
   buf_printf(b, "sp_int _t%d = ", tp); emit_int_expr(c, argv[1], b);
   buf_printf(b, "; sp_RbVal _t%d = ", tt); emit_boxed(c, tv, b);
-  buf_printf(b, "; sp_sock_tcp_connect_timeout(_t%d, _t%d, _t%d.tag == SP_TAG_NIL ? -1.0 : sp_io_wait_interval(_t%d)); })",
+  buf_printf(b, "; sp_sock_tcp_connect_timeout(_t%d, _t%d, _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
              th, tp, tt, tt);
   return 1;
 }
@@ -2507,6 +2507,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
         {"gethostbyname", MOD_STR1, 1, 1, "sp_sock_gethostbyname", 0},
         {"getservbyname", SOCKOP_GETSERV, 1, 2, NULL, 0},
         {"ip_address_list", MOD_LIT0, 0, 0, "sp_sock_ip_address_list()", 0},
+        /* (builtins/socket_ifaddr.rb's rows for Socket.getifaddrs) */
+        {"__sp_ifaddr_rows", MOD_LIT0, 0, 0, "sp_sock_ifaddr_rows()", 0},
         {"getnameinfo", SOCKOP_GETNAMEINFO, 1, 2, NULL, 0},
       };
       const ModArm *arm = MOD_ARM_FIND(k_socket_arms, name, argc);

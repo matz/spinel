@@ -15,3 +15,5 @@
 [:boxed_write, IOError, "not opened for writing"]
 "lit"
 [:frozen_since, IOError, "not modifiable string"]
+[:frozen_since_empty, 0]
+[:frozen_since_print_nil, nil]

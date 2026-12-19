@@ -513,6 +513,9 @@ static void usage(void) {
     "              for constant-branch pruning before require resolution and inference\n"
     "  --embed-file=PATH  Compile a library's whole-file reads of an absolute path into the\n"
     "              binary (may be given more than once)\n"
+    "  --file-prefix-map OLD=NEW  Write a source path that begins with OLD into the C\n"
+    "              as NEW instead (raise frames, Proc and Method locations, __FILE__,\n"
+    "              __dir__, #line); may be given more than once, the last match wins\n"
     "  --strict-require  Refuse an unresolvable require instead of warning\n"
     "  --emit-rbs  Dump inferred type signatures as RBS (-> app.rbs), no binary\n"
     "  --emit-types Dump per-position inferred types + diagnostics as JSON\n"
@@ -1284,7 +1287,7 @@ typedef struct {
   int write_pch;     /* --write-pch: precompile the runtime header for this build's flags (make) */
   int cc_jobs;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
   int emit_rbs, emit_types, emit_symbol_map;
-  int debug, line_map, want_g, profile, warn_widen, check_stores;
+  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, check_stores;
   /* Accumulated -e source and the program ARGV after the -E boundary. */
   Str eval_src;
   int eval_used;
@@ -1401,6 +1404,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--no-line-map")) { o->line_map = 0; i++; }
     else if (sp_streq(a, "--defer-refusals")) { g_opt_defer_refusals = 1; i++; }
     else if (sp_streq(a, "--warn-widen"))  { o->warn_widen = 1; i++; }
+    else if (sp_streq(a, "--warn-boxed-builtin")) { o->warn_boxed_builtin = 1; i++; }
     else if (sp_streq(a, "-w"))            { g_opt_warn_verbose = 1; i++; }
     else if (sp_streq(a, "--check-stores")) { o->check_stores = 1; i++; }
     /* keep every GC root, so a suspected miscompile can be bisected against
@@ -1435,6 +1439,14 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--ext-entry")) { g_ext_entries = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext-class")) { g_ext_classes = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext") && i + 1 < argc) { g_ext_target = argv[i + 1]; i += 2; }
+    else if (!strncmp(a, "--file-prefix-map=", 18) || (sp_streq(a, "--file-prefix-map") && i + 1 < argc)) {
+      const char *spec = a[17] == '=' ? a + 18 : argv[i + 1];
+      if (!codegen_file_prefix_map(spec)) {
+        fprintf(stderr, "spinel: --file-prefix-map %s: needs OLD=NEW\n", spec);
+        *exit_code = 1; return 1;
+      }
+      i += a[17] == '=' ? 1 : 2;
+    }
     else if (!strncmp(a, "--embed-file=", 13)) {
       if (!codegen_embed_file(a + 13)) {
         fprintf(stderr, "spinel: --embed-file=%s: needs a readable regular file (absolute path, at most 1 MiB)\n", a + 13);
@@ -1603,6 +1615,8 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   /* --warn-widen places each warning at its slot, which needs the parser's
      positions: forced past --no-line-map, as --emit-types forces them. */
   if (o->warn_widen) { g_opt_line_map = 1; g_opt_warn_widen = 1; }
+  /* --warn-boxed-builtin places each warning at its call, the same way */
+  if (o->warn_boxed_builtin) { g_opt_line_map = 1; g_opt_warn_boxed_builtin = 1; }
   /* --check-stores reports each store at its Ruby line, so it needs them too */
   if (o->check_stores) { g_opt_line_map = 1; g_opt_check_stores = 1; }
   /* A decision key names its site by position: forced the same way. */

@@ -933,7 +933,7 @@ void comp_free(Compiler *c) {
   free(c->scall.head); free(c->scall.next);
   free(c->bcall.head); free(c->bcall.next);
   free(c->ret_ix.head); free(c->ret_ix.next);
-  free(c->cell_writes.w); free(c->cell_writes.seed);
+  free(c->cell_writes.w); free(c->cell_writes.seed); free(c->cell_writes.at);
   analyze_caches_free(c);
   an_rat_rw_free(c);
   analyze_infer_caches_free(c);
@@ -1475,6 +1475,47 @@ static int local_range_held(Compiler *c, int node) {
   return local_slot_range_held(c, comp_scope_of(c, node), nt_str(c->nt, node, "name"));
 }
 
+/* The InstanceVariableWriteNodes of one name, in the table's order: an index by name, built again whenever a
+   node is added, a name rewritten or a kind changed (the table's version and kind_retype_ver), so a walk that
+   follows many reads of instance variables reads only each one's writes, not every write of the program */
+typedef struct { const char *name; int id; } IvwEntry;
+static int ivw_entry_cmp(const void *a, const void *b) {
+  const IvwEntry *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : (x->id > y->id) - (x->id < y->id);
+}
+static const IvwEntry *ivar_writes_named(const NodeTable *nt, const char *iv, int *n_out) {
+  static struct { const NodeTable *nt; unsigned ver, kver; int count; IvwEntry *e; int n, cap; } ix;
+  if (ix.nt != nt || ix.ver != nt->version || ix.kver != nt->kind_retype_ver || ix.count != nt->count) {
+    int nw = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    ix.n = 0;
+    for (int i = 0; i < nw; i++) {
+      const char *wn = nt_str(nt, ws[i], "name");
+      if (!wn) continue;
+      SP_VEC_ENSURE(ix.e, ix.cap, ix.n + 1, 64);
+      ix.e[ix.n].name = wn; ix.e[ix.n].id = ws[i]; ix.n++;
+    }
+    if (ix.n > 1) qsort(ix.e, (size_t)ix.n, sizeof *ix.e, ivw_entry_cmp);
+    ix.nt = nt; ix.ver = nt->version; ix.kver = nt->kind_retype_ver; ix.count = nt->count;
+  }
+  int lo = 0, hi = ix.n;
+  while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(ix.e[mid].name, iv) < 0) lo = mid + 1; else hi = mid; }
+  int end = lo;
+  while (end < ix.n && sp_streq(ix.e[end].name, iv)) end++;
+  *n_out = end - lo;
+  return ix.e + lo;
+}
+/* ...their ids, copied (the walk over them may build the index again): free the result */
+static int *ivar_write_ids(const NodeTable *nt, const char *iv, int *n_out) {
+  int n = 0;
+  const IvwEntry *e = ivar_writes_named(nt, iv, &n);
+  int *ids = n ? sp_xmalloc(sizeof(int) * (size_t)n) : NULL;
+  for (int i = 0; i < n; i++) ids[i] = e[i].id;
+  *n_out = n;
+  return ids;
+}
+
 /* Can the Array (or the Hash) `recv` names hold a Range, by its own sources: a literal
    with an element (a pair's value) that may be one, a local written such a literal in its
    scope, or a rest parameter a call passed one (range_held) -- a builtin's
@@ -1517,11 +1558,9 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
     if (pr != VOR_EXPLORE) return (int)pr;
     int nw = 0, r = 0;
-    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
-    for (int i = 0; i < nw && !r; i++) {
-      const char *wn = nt_str(nt, ws[i], "name");
-      if (wn && sp_streq(wn, iv)) r = array_src_holds_range(w, c, nt_ref(nt, ws[i], "value"), depth + 1);
-    }
+    int *ws = ivar_write_ids(nt, iv, &nw);
+    for (int i = 0; i < nw && !r; i++) r = array_src_holds_range(w, c, nt_ref(nt, ws[i], "value"), depth + 1);
+    free(ws);
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
   /* (a call of a program method with no argument: the values it answers,
@@ -1613,11 +1652,10 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
     int nw = 0, res = 0;
-    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
-    for (int i = 0; i < nw && !res; i++) {
-      const char *wn = nt_str(nt, ws[i], "name");
-      if (wn && sp_streq(wn, iv) && vo_walk_node(w, nt_ref(nt, ws[i], "value"), depth + 1)) res = 1;
-    }
+    int *ws = ivar_write_ids(nt, iv, &nw);
+    for (int i = 0; i < nw && !res; i++)
+      if (vo_walk_node(w, nt_ref(nt, ws[i], "value"), depth + 1)) res = 1;
+    free(ws);
     return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
   case NK_CallNode: {
@@ -2210,6 +2248,23 @@ int comp_builtin_class_named(Compiler *c, const char *name) {
   return k >= 0 ? comp_core_class(c, k) : comp_class_at_ruby_path(c, name);
 }
 
+/* A class method specialized from a core reopening still supers from
+   the source table. Kernel's definitions are filed on Object and main. */
+int comp_replaced_class_core(Compiler *c, const Scope *s, const char *name) {
+  if (!name || s->def_node < 0 || (s->is_cmethod && !s->is_cmethod_copy)) return -1;
+  if (s->is_cmethod_copy) {
+    int src = comp_def_oldest(c, s->def_node);
+    if (src < 0 || c->scopes[src].is_cmethod) return -1;
+    s = &c->scopes[src];
+  }
+  const char *owner = NULL;
+  core_method_vis("Class", name, 1, &owner);
+  int slot = owner ? builtin_core_class_slot(owner) : -1;
+  if (slot < 0) return -1;
+  if (nt_int(c->nt, s->def_node, "kernel_def", 0)) return slot == CORE_KERNEL ? slot : -1;
+  return s->class_id >= 0 && s->class_id == comp_core_class(c, slot) ? slot : -1;
+}
+
 static unsigned name_idx_hash(const char *s) { return sp_strhash(s); }
 
 /* The probe alone, over the entries already in the table */
@@ -2366,6 +2421,9 @@ int ivar_name_ok(const char *n) {
   if (!(*p == '_' || isalpha(*p) || *p >= 0x80)) return 0;
   for (p++; *p; p++) if (!(*p == '_' || isalnum(*p) || *p >= 0x80)) return 0;
   return 1;
+}
+int ivar_compiler_private(const char *n) {
+  return n && n[0] == '@' && (unsigned char)n[1] == SP_IVAR_PRIVATE_MARK;
 }
 int comp_cvar_owner(const Compiler *c, int cid, const char *name) {
   int owner = cid;
@@ -3792,6 +3850,25 @@ const int *comp_strsub_own_classes(Compiler *c, const char *name, StrOwnVis vis,
     if (!((comp_method_in_chain(c, k, name, &dc) >= 0 && (ro < 0 || dc != ro)) ||
           comp_reader_in_chain(c, k, name, NULL))) continue;
     if (vis == STROWN_PUBLIC && comp_method_vis_in_chain(c, k, name) != SP_VIS_PUBLIC) continue;
+    SP_VEC_ENSURE(ks, cap, cnt + 1, 8);
+    ks[cnt++] = k;
+  }
+  mtab_leave(c);
+  *n = cnt;
+  return ks;
+}
+/* The builtin subclasses (Array, Hash, String and the rest boxed as their builtin) whose instances answer `name`
+   with a method or reader of their own chain, not the builtin reopen's: a boxed one passes its builtin's tag
+   test, which a Method's arms by class put ahead of the class's own. Ascending; kept until the next ask. */
+const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n) {
+  static int *ks; static int cap;
+  int cnt = 0;
+  mtab_enter(c);
+  for (int k = 0; name && k < c->nclasses; k++) {
+    if (c->classes[k].ary_root <= 0) continue;
+    int dc = -1, ro = comp_arysub_reopen(c, k);
+    if (!((comp_method_in_chain(c, k, name, &dc) >= 0 && (ro < 0 || dc != ro)) ||
+          comp_reader_in_chain(c, k, name, NULL))) continue;
     SP_VEC_ENSURE(ks, cap, cnt + 1, 8);
     ks[cnt++] = k;
   }
@@ -7650,16 +7727,35 @@ int comp_super_object_builtin(Compiler *c, const Scope *s, const char *uname, in
   case OSA_KERNEL_FALSE: kind = SUPER_OBJ_FALSE; kernel = 1; break;
   case OSA_FROZEN: kind = SUPER_OBJ_FROZEN; kernel = 1; break;
   case OSA_SELF: kind = SUPER_OBJ_SELF; kernel = 1; break;
+  case OSA_HASH: kind = SUPER_OBJ_HASH; kernel = 1; break;
+  case OSA_DUP: kind = SUPER_OBJ_DUP; kernel = 1; break;
   default:
     if (any_core) { kind = SUPER_OBJ_ROW; nargs = comp_super_plain_argc(c, id, s); kernel = 1; }
     break;
   }
-  if (!kind || comp_super_plain_argc(c, id, s) != nargs) return 0;
+  int pargc = comp_super_plain_argc(c, id, s);
+  /* (`def hash(...) = super` hands on the call's arguments, none for the ones a call of the program makes) */
+  if ((kind == SUPER_OBJ_HASH || kind == SUPER_OBJ_DUP) && pargc < 0 && nt_kind(c->nt, id) == NK_ForwardingSuperNode &&
+      s->def_node >= 0) {
+    int pn = nt_ref(c->nt, s->def_node, "parameters"), kr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+    if (kr >= 0 && nt_kind(c->nt, kr) == NK_ForwardingParameterNode && s->nparams == 0) pargc = 0;
+  }
+  if (!kind || pargc != nargs) return 0;
+  /* (Kernel#hash and #dup of the reopened Object: a reopened plain class's reach them as a call on self, BSP_OBJECT) */
+  if (kind == SUPER_OBJ_HASH || kind == SUPER_OBJ_DUP) {
+    /* (a block argument that is not nil is converted to a Proc, a TypeError for a value with no to_proc: left to
+       the lookup, which finds no method) */
+    int bk = nt_ref(c->nt, id, "block"), be = bk >= 0 && nt_kind(c->nt, bk) == NK_BlockArgumentNode ? nt_ref(c->nt, bk, "expression") : -1;
+    if (be >= 0 && nt_kind(c->nt, be) != NK_NilNode) return 0;
+    int self = 0;
+    const char *root = comp_super_builtin_root(c, s->class_id, &self);
+    if (!self || !root || builtin_core_class_slot(root) != CORE_OBJECT) return 0;
+  }
   /* (Comparable reached through Object's own include answers == too) */
-  if (!any_core && (!comp_plain_class(c, s->class_id) || class_is_comparable(c, s->class_id))) return 0;
+  if (!any_core && kind != SUPER_OBJ_HASH && kind != SUPER_OBJ_DUP && (!comp_plain_class(c, s->class_id) || class_is_comparable(c, s->class_id))) return 0;
   /* the method runs for a subclass's instance too, and a subclass that
      includes Comparable answers == by <=> */
-  for (int k = 0; k < c->nclasses && !any_core; k++)
+  for (int k = 0; k < c->nclasses && !any_core && kind != SUPER_OBJ_HASH && kind != SUPER_OBJ_DUP; k++)
     if (k != s->class_id && is_descendant(c, k, s->class_id) &&
         (!comp_plain_class(c, k) || class_is_comparable(c, k))) return 0;
   int root = s->class_id;

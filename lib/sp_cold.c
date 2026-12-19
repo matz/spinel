@@ -5407,6 +5407,7 @@ sp_Enumerator *sp_Enumerator_new_from_items(sp_PolyArray *items);
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
+int sp_srange_each_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -5430,11 +5431,22 @@ sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e) {SP_GC_ROOT(e);
   *d = *e;
   return d;
 }
-/* Public dup clears frozen state; clone and internal walkers keep raw copies. */
+/* A public copy of a generator walk that #next has started would share its
+   fiber, so it raises as CRuby's does (until #rewind); one of a walk that has
+   ended starts over */
+sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
+  if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
+  sp_Enumerator *d = sp_Enumerator_dup(e);
+  d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
+  d->feed = sp_box_nil(); d->has_feed = FALSE;
+  return d;
+}
+/* Public dup clears frozen state; internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an arithmetic sequence has no allocator in CRuby: its dup raises */
   if (e && e->is_aseq) sp_raise_cls("TypeError", "allocator undefined for Enumerator::ArithmeticSequence");
-  sp_Enumerator *d = sp_Enumerator_dup(e);
+  sp_Enumerator *d = sp_Enumerator_clone(e);
   if (d) d->frozen = FALSE;
   return d;
 }
@@ -5903,6 +5915,7 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
+  if (sp_srange_each_p(e)) sp_enum_set_insp(r, r->source, m, 0, sp_box_nil());
   return r;
 }
 
@@ -5923,6 +5936,9 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   if (e && (e->gen || e->endless)) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
+    /* (one on a String Range's walk inspects nested in it, as before that
+       walk was a generator) */
+    if (sp_srange_each_p(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
     return r;
   }
   sp_PolyArray *src = e ? e->items : NULL;
@@ -9972,6 +9988,7 @@ void sp_addrinfo_scan(void *p) {
   if (a->ip) sp_mark_string((void *)a->ip);
   if (a->afname) sp_mark_string((void *)a->afname);
   if (a->canon) sp_mark_string((void *)a->canon);
+  if (a->raw) sp_mark_string((void *)a->raw);
 }
 sp_RbVal sp_box_addrinfo(sp_Addrinfo *v) { return sp_box_obj(v, SP_BUILTIN_ADDRINFO); }
 sp_RbVal sp_box_sockopt(sp_SockOpt *v) { return sp_box_obj(v, SP_BUILTIN_SOCKOPT); }
@@ -9992,7 +10009,7 @@ sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const ch
    #remote_address. `stype` is SOCK_STREAM / SOCK_DGRAM, 0 for a bare address. */
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix) {SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = (sp_Addrinfo *)sp_gc_alloc(sizeof(sp_Addrinfo), NULL, sp_addrinfo_scan);
-  a->ip = NULL; a->afname = NULL; a->canon = NULL;
+  a->ip = NULL; a->afname = NULL; a->canon = NULL; a->raw = NULL;
   SP_GC_ROOT(a);
   /* each sprintf can collect and promote the rooted object, so each store
      takes the barrier after the allocation it stores: one barrier after
@@ -10029,6 +10046,7 @@ sp_Addrinfo *sp_addrinfo_empty(sp_int stype) {
 const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a) {SP_GC_ROOT(a);
   if (!a) return sp_sprintf("nil");
   if (a->afamily == AF_UNSPEC) return sp_sprintf("empty-sockaddr");
+  if (a->raw) return sp_sprintf("%s", a->ip);
   if (strcmp(a->afname, "AF_UNIX") == 0) {
     const char *p = a->ip ? a->ip : "";
     size_t n = (size_t)sp_str_byte_len(p);
@@ -10061,7 +10079,7 @@ const char *sp_addrinfo_inspect(sp_Addrinfo *a) {SP_GC_ROOT(a);
                   : "";
   const char *sa = sp_addrinfo_inspect_sockaddr(a);
   SP_GC_ROOT_STR(sa);
-  if (a->afamily == AF_UNSPEC || strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", sa, ust);
+  if (a->afamily == AF_UNSPEC || a->raw || strcmp(a->afname, "AF_UNIX") == 0) return sp_sprintf("#<Addrinfo: %s%s>", sa, ust);
   const char *st = a->socktype == SOCK_DGRAM ? " UDP"
                  : a->socktype == SOCK_STREAM ? " TCP" : "";
   /* the host name it was resolved from follows in parentheses, as CRuby's */

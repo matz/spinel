@@ -674,18 +674,43 @@ def section_compile_gems(checks, root, _prefix, _sources)
   out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
   checks << ["gems: --select tells a read of the place of a file in a gem that spinel compiles",
              st.success? && out == words && err.empty?, out + err]
+  # a constant of the program with a value from a constant of the
+  # autoload: spinel does not keep it, and the choice ends
+  kept = "xpin: the interpreter runs all of the program: #{gems}/chaingem-1.0.0/lib/chaingem.rb:9: " \
+         "spinel does not keep the constant GREETING, as it does not know the type of its value\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/chain.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a constant with a value from a constant of an autoload",
+             st.success? && out == kept && err.empty?, out + err]
+  # a class of an autoload is one of the interpreter alone: a read of it
+  # in a compiled file ends the choice. spinel warns of neither read.
+  alone = "Base is a class or a module of a file that the interpreter loads, and the compiled part does not use it\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/sup.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a class under a class of an autoload",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/sup.rb')}:5: #{alone}",
+             out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/made.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a new of a class of an autoload",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/made.rb')}:12: #{alone}",
+             out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/point.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a class that a file of an autoload makes with Struct.new",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/point.rb')}:5: #{alone.sub('Base', 'Point')}",
+             out + err]
   # the binary of such a choice reads the files of the autoload from the
   # directory of the gem
   auto, = Open3.capture2("ruby", "-I", File.join(home, "gems", "autogem-1.0.0", "lib"), "bin/auto.rb", "you", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/auto.rb", "-o", "auto", chdir: dir)
   checks << ["gems: --select makes the binary with the interpreter for an autoload and the reads of its constants",
-             st.success? && err.include?("autogem.rb:8: the interpreter runs the autoload\n") &&
-             err.include?("autogem.rb:10: the interpreter runs the read of HELLO\n") &&
+             st.success? && err.include?("autogem.rb:10: the interpreter runs the autoload\n") &&
+             err.include?("autogem.rb:13: the interpreter runs the read of Words::HELLO\n") &&
              err.lines.last.start_with?("xpin: built auto with the interpreter for those 3 places in "),
              err]
   out, err, st = run(File.join(dir, "auto"), "you", dir: dir)
   checks << ["gems: that binary reads a constant of an autoload, with the output of CRuby",
-             st.success? && out == auto && auto == "hello, you\nBYE\n" && err.empty?, out + err]
+             st.success? && out == auto && auto == "hello, you\nBYE\n!\n" && err.empty?, out + err]
   plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
   checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]

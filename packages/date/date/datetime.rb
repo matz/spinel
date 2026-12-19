@@ -207,11 +207,11 @@ class DateTime < Date
     of_sec = self.class.__send__(:_parse_of, of)
     # Keep the same absolute instant, re-expressed in the new offset: shift the
     # locally stored wall-clock fields by the change in offset.
-    total = @jd * 86400 + @hour * 3600 + @min * 60 + @sec + (of_sec - @of)
-    jd2, rem = total.divmod(86400)
+    total = @hour * 3600 + @min * 60 + @sec + (of_sec - @of)
+    days, rem = total.divmod(86400)
     h, rem = rem.divmod(3600)
     m, s = rem.divmod(60)
-    self.class.__send__(:_new_dt_from_jd_time, jd2, h, m, s, @sec_fraction, of_sec, @start)
+    self.class.__send__(:_new_dt_from_jd_time, @jd + days, h, m, s, @sec_fraction, of_sec, @start)
   end
 
   # ---------------------------------------------------------------------------

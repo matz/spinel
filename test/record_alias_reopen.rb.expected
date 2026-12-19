@@ -1,0 +1,13 @@
+[:saved, true]
+#<struct Row value=2>
+#<struct Row value=1>
+[:saved, true]
+#<struct Row value=1>
+13
+[:saved, [4]]
+#<data Entry value=5>
+#<data Entry value=4>
+#<data Entry value=5>
+#<struct Point x=6>
+Point
+#<struct Point x=7>

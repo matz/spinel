@@ -1,0 +1,5 @@
+Net::HTTP
+Net::HTTP
+RuntimeError
+"SOCKS proxy support requires the socksify gem ~> 1.8"
+true

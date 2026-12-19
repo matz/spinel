@@ -42,6 +42,14 @@
 #include <ifaddrs.h>  /* getifaddrs: Socket.ip_address_list */
 #define SP_NET_HAVE_IFADDRS 1
 #endif
+#if defined(SP_NET_HAVE_IFADDRS) && defined(__linux__) && (!defined(__has_include) || __has_include(<linux/if_packet.h>))
+#include <linux/if_packet.h>  /* sockaddr_ll: Socket.getifaddrs's AF_PACKET entries */
+#define SP_NET_HAVE_PACKET 1
+#endif
+#if defined(SP_NET_HAVE_IFADDRS) && defined(AF_LINK) && (!defined(__has_include) || __has_include(<net/if_dl.h>))
+#include <net/if_dl.h>  /* sockaddr_dl: the BSDs' and macOS's AF_LINK entries */
+#define SP_NET_HAVE_LINK 1
+#endif
 #include <stddef.h>   /* offsetof (sockaddr_un packed length) */
 #include <stdint.h>   /* SIZE_MAX */
 #include <limits.h>   /* INT_MAX */
@@ -428,6 +436,247 @@ int sp_net_ip_address_list(char *rows, int width, int cap) {
     return n;
 #else
     (void)rows; (void)width; (void)cap;
+    errno = ENOSYS;
+    return -1;
+#endif
+}
+
+#ifdef SP_NET_HAVE_IFADDRS
+/* the length of the sockaddr sa as CRuby counts it for an interface's
+   address (ext/socket/socket.c sockaddr_len) */
+static int sp_net_ifa_len(const struct sockaddr *sa) {
+#ifdef SP_NET_HAVE_LINK
+    if (sa->sa_len != 0) return sa->sa_len;
+#endif
+    switch (sa->sa_family) {
+    case AF_INET: return (int)sizeof(struct sockaddr_in);
+    case AF_INET6: return (int)sizeof(struct sockaddr_in6);
+#ifdef SP_NET_HAVE_PACKET
+    case AF_PACKET: return (int)offsetof(struct sockaddr_ll, sll_addr) + ((const struct sockaddr_ll *)sa)->sll_halen;
+#endif
+    }
+    return (int)(offsetof(struct sockaddr, sa_family) + sizeof sa->sa_family);
+}
+/* the text and bytes of one of an interface's addresses (sp_net_ifaddr),
+   the text as ext/socket/raddrinfo.c's rsock_inspect_sockaddr writes it */
+static void sp_net_ifa_addr(const struct sockaddr *sa, sp_net_ifaddr_addr *o) {
+    o->family = 0; o->rawlen = 0; o->text[0] = '\0';
+    if (!sa) return;
+    int fam = sa->sa_family;
+    if (fam == AF_INET || fam == AF_INET6) {
+        if (sp_net_sa_ip(sa, o->text, (int)sizeof o->text, NULL) >= 0) o->family = fam;
+        return;
+    }
+    int socklen = sp_net_ifa_len(sa);
+    int len = socklen < (int)sizeof o->raw ? socklen : (int)sizeof o->raw;
+    memcpy(o->raw, sa, (size_t)len);
+    o->rawlen = len;
+    o->family = fam;
+    size_t cap = sizeof o->text, n = 0;
+    char *t = o->text;
+#define SP_IFA_CAT(...) do { if (n < cap) { int w_ = snprintf(t + n, cap - n, __VA_ARGS__); if (w_ > 0) n += (size_t)w_; } } while (0)
+#define SP_IFA_SEP() do { SP_IFA_CAT("%s", sep); sep = " "; } while (0)
+    const char *sep = "[";
+#ifdef SP_NET_HAVE_PACKET
+    if (fam == AF_PACKET) {
+        const struct sockaddr_ll *l = (const struct sockaddr_ll *)o->raw;
+        size_t sl = (size_t)len;
+        SP_IFA_CAT("PACKET");
+        if (offsetof(struct sockaddr_ll, sll_protocol) + sizeof l->sll_protocol <= sl) {
+            SP_IFA_SEP(); SP_IFA_CAT("protocol=%d", ntohs(l->sll_protocol));
+        }
+        if (offsetof(struct sockaddr_ll, sll_ifindex) + sizeof l->sll_ifindex <= sl) {
+            char ifn[IF_NAMESIZE];
+            SP_IFA_SEP();
+            if (if_indextoname((unsigned)l->sll_ifindex, ifn) == NULL) SP_IFA_CAT("ifindex=%d", l->sll_ifindex);
+            else SP_IFA_CAT("%s", ifn);
+        }
+        if (offsetof(struct sockaddr_ll, sll_hatype) + sizeof l->sll_hatype <= sl) {
+            SP_IFA_SEP(); SP_IFA_CAT("hatype=%d", l->sll_hatype);
+        }
+        if (offsetof(struct sockaddr_ll, sll_pkttype) + sizeof l->sll_pkttype <= sl) {
+            SP_IFA_SEP();
+            if (l->sll_pkttype == PACKET_HOST) SP_IFA_CAT("HOST");
+            else if (l->sll_pkttype == PACKET_BROADCAST) SP_IFA_CAT("BROADCAST");
+            else if (l->sll_pkttype == PACKET_MULTICAST) SP_IFA_CAT("MULTICAST");
+            else if (l->sll_pkttype == PACKET_OTHERHOST) SP_IFA_CAT("OTHERHOST");
+            else if (l->sll_pkttype == PACKET_OUTGOING) SP_IFA_CAT("OUTGOING");
+            else SP_IFA_CAT("pkttype=%d", l->sll_pkttype);
+        }
+        if (socklen != (int)offsetof(struct sockaddr_ll, sll_addr) + l->sll_halen) {
+            SP_IFA_SEP();
+            if (offsetof(struct sockaddr_ll, sll_halen) + sizeof l->sll_halen <= sl) SP_IFA_CAT("halen=%d", l->sll_halen);
+        }
+        if (offsetof(struct sockaddr_ll, sll_addr) < sl) {
+            const unsigned char *hw = o->raw + offsetof(struct sockaddr_ll, sll_addr);
+            size_t hl = l->sll_halen;
+            if (sl < offsetof(struct sockaddr_ll, sll_addr) + hl) hl = sl - offsetof(struct sockaddr_ll, sll_addr);
+            SP_IFA_SEP(); SP_IFA_CAT("hwaddr");
+            for (size_t i = 0; i < hl; i++) SP_IFA_CAT("%s%02x", i == 0 ? "=" : ":", hw[i]);
+        }
+        if (sl < offsetof(struct sockaddr_ll, sll_halen) + sizeof l->sll_halen ||
+            socklen != (int)offsetof(struct sockaddr_ll, sll_addr) + l->sll_halen) {
+            SP_IFA_SEP(); SP_IFA_CAT("(%d bytes for %d bytes sockaddr_ll)", socklen, (int)sizeof(struct sockaddr_ll));
+        }
+        SP_IFA_CAT("]");
+        return;
+    }
+#endif
+#ifdef SP_NET_HAVE_LINK
+    if (fam == AF_LINK) {
+        /* the name, then the link-level address, as CRuby's (raddrinfo.c, AF_LINK) */
+        const struct sockaddr_dl *d = (const struct sockaddr_dl *)sa;
+        const char *endp = (const char *)d + socklen, *np = NULL, *ap = NULL;
+        int nlen = 0, alen = 0, off;
+        SP_IFA_CAT("LINK");
+        if (offsetof(struct sockaddr_dl, sdl_data) < (size_t)socklen) {
+            np = d->sdl_data;
+            nlen = d->sdl_nlen;
+            if (endp - np < nlen) nlen = (int)(endp - np);
+        }
+        off = d->sdl_nlen;
+        if (offsetof(struct sockaddr_dl, sdl_data) + (size_t)off < (size_t)socklen) {
+            ap = d->sdl_data + off;
+            alen = d->sdl_alen;
+            if (endp - ap < alen) alen = (int)(endp - ap);
+        }
+        SP_IFA_SEP();
+        if (np) SP_IFA_CAT("%.*s", nlen, np);
+        else SP_IFA_CAT("?");
+        if (ap && 0 < alen) {
+            SP_IFA_SEP();
+            for (int i = 0; i < alen; i++) SP_IFA_CAT("%s%02x", i == 0 ? "" : ":", (unsigned char)ap[i]);
+        }
+        if ((size_t)socklen < offsetof(struct sockaddr_dl, sdl_nlen) + sizeof d->sdl_nlen ||
+            (size_t)socklen < offsetof(struct sockaddr_dl, sdl_alen) + sizeof d->sdl_alen ||
+            (size_t)socklen < offsetof(struct sockaddr_dl, sdl_slen) + sizeof d->sdl_slen ||
+            (size_t)socklen < offsetof(struct sockaddr_dl, sdl_data) + (size_t)d->sdl_nlen + d->sdl_alen + d->sdl_slen) {
+            SP_IFA_SEP(); SP_IFA_CAT("(%d bytes for %d bytes sockaddr_dl)", socklen, (int)sizeof(struct sockaddr_dl));
+        }
+        SP_IFA_CAT("]");
+        return;
+    }
+#endif
+    /* (a family with no text of its own: CRuby names the family it knows, which
+       the families getifaddrs reports beside these are not) */
+    if (fam == AF_UNSPEC) SP_IFA_CAT("UNSPEC");
+    else SP_IFA_CAT("unknown address family %d", fam);
+    (void)sep;
+#undef SP_IFA_SEP
+#undef SP_IFA_CAT
+}
+
+/* the flags as CRuby's Socket::Ifaddr#inspect writes them (ext/socket/ifaddr.c,
+   ifaddr_inspect_flags): each IFF_* name in its list the system has, then
+   the bits left in hex */
+static void sp_net_ifa_flag_text(unsigned flags, char *t, size_t cap) {
+    static const struct { unsigned flag; const char *name; } names[] = {
+#ifdef IFF_UP
+        { IFF_UP, "UP" },
+#endif
+#ifdef IFF_BROADCAST
+        { IFF_BROADCAST, "BROADCAST" },
+#endif
+#ifdef IFF_DEBUG
+        { IFF_DEBUG, "DEBUG" },
+#endif
+#ifdef IFF_LOOPBACK
+        { IFF_LOOPBACK, "LOOPBACK" },
+#endif
+#ifdef IFF_POINTOPOINT
+        { IFF_POINTOPOINT, "POINTOPOINT" },
+#endif
+#ifdef IFF_RUNNING
+        { IFF_RUNNING, "RUNNING" },
+#endif
+#ifdef IFF_NOARP
+        { IFF_NOARP, "NOARP" },
+#endif
+#ifdef IFF_PROMISC
+        { IFF_PROMISC, "PROMISC" },
+#endif
+#ifdef IFF_NOTRAILERS
+        { IFF_NOTRAILERS, "NOTRAILERS" },
+#endif
+#ifdef IFF_ALLMULTI
+        { IFF_ALLMULTI, "ALLMULTI" },
+#endif
+#ifdef IFF_SIMPLEX
+        { IFF_SIMPLEX, "SIMPLEX" },
+#endif
+#ifdef IFF_MASTER
+        { IFF_MASTER, "MASTER" },
+#endif
+#ifdef IFF_SLAVE
+        { IFF_SLAVE, "SLAVE" },
+#endif
+#ifdef IFF_MULTICAST
+        { IFF_MULTICAST, "MULTICAST" },
+#endif
+#ifdef IFF_PORTSEL
+        { IFF_PORTSEL, "PORTSEL" },
+#endif
+#ifdef IFF_AUTOMEDIA
+        { IFF_AUTOMEDIA, "AUTOMEDIA" },
+#endif
+#ifdef IFF_DYNAMIC
+        { IFF_DYNAMIC, "DYNAMIC" },
+#endif
+#ifdef IFF_LOWER_UP
+        { IFF_LOWER_UP, "LOWER_UP" },
+#endif
+#ifdef IFF_DORMANT
+        { IFF_DORMANT, "DORMANT" },
+#endif
+#ifdef IFF_ECHO
+        { IFF_ECHO, "ECHO" },
+#endif
+    };
+    size_t n = 0;
+    const char *sep = " ";
+    t[0] = '\0';
+    for (size_t k = 0; k < sizeof names / sizeof *names; k++) {
+        if (!(flags & names[k].flag)) continue;
+        int w = snprintf(t + n, n < cap ? cap - n : 0, "%s%s", sep, names[k].name);
+        if (w > 0 && n + (size_t)w < cap) n += (size_t)w;
+        flags &= ~names[k].flag;
+        sep = ",";
+    }
+    if (flags && n < cap) snprintf(t + n, cap - n, "%s%#x", sep, flags);
+}
+#endif
+
+/* Socket.getifaddrs's entries (sp_net_ifaddr), in getifaddrs(3)'s order,
+   into *out (malloc'ed; the caller frees it). Answers the count, or -1
+   (errno set) where the system has no getifaddrs. An address of a family
+   with no text here is no address (nil). */
+int sp_net_ifaddrs(sp_net_ifaddr **out) {
+    *out = NULL;
+#ifdef SP_NET_HAVE_IFADDRS
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all) != 0) return -1;
+    int cnt = 0;
+    for (struct ifaddrs *p = all; p; p = p->ifa_next) cnt++;
+    sp_net_ifaddr *rows = (sp_net_ifaddr *)calloc((size_t)(cnt ? cnt : 1), sizeof *rows);
+    if (!rows) { freeifaddrs(all); errno = ENOMEM; return -1; }
+    int n = 0;
+    for (struct ifaddrs *p = all; p; p = p->ifa_next, n++) {
+        sp_net_ifaddr *r = &rows[n];
+        snprintf(r->name, sizeof r->name, "%s", p->ifa_name ? p->ifa_name : "");
+        r->ifindex = p->ifa_name ? if_nametoindex(p->ifa_name) : 0;
+        r->flags = (unsigned)p->ifa_flags;
+        sp_net_ifa_flag_text(r->flags, r->flag_text, sizeof r->flag_text);
+        sp_net_ifa_addr(p->ifa_addr, &r->a[0]);
+        sp_net_ifa_addr(p->ifa_netmask, &r->a[1]);
+        sp_net_ifa_addr((p->ifa_flags & IFF_BROADCAST) ? p->ifa_broadaddr : NULL, &r->a[2]);
+#ifdef IFF_POINTOPOINT
+        sp_net_ifa_addr((p->ifa_flags & IFF_POINTOPOINT) ? p->ifa_dstaddr : NULL, &r->a[3]);
+#endif
+    }
+    freeifaddrs(all);
+    *out = rows;
+    return n;
+#else
     errno = ENOSYS;
     return -1;
 #endif

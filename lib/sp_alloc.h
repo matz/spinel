@@ -965,7 +965,7 @@ SP_NORETURN void sp_raise_frozen_str(const char *s);              /* lib/sp_str.
 /* The message carries the rodata marker byte: an in-flight exception's msg is
    marked by the GC (sp_mark_string reads s[-1]), so a bare literal -- whose
    [-1] is out of bounds -- would be UB when it lands at a section edge. */
-static SP_NOINLINE SP_COLD void sp_raise_frozen_array(void) { sp_raise_cls("FrozenError", (&("\xff" "can't modify frozen Array")[1])); }
+static SP_O0_INLINE SP_NOINLINE SP_COLD void sp_raise_frozen_array(void) { sp_raise_cls("FrozenError", (&("\xff" "can't modify frozen Array")[1])); }
 /* An ENV name or value (value != 0) with an embedded NUL cannot reach the
    C environment: CRuby raises ArgumentError rather than cut it short. */
 static inline const char *sp_env_chk(const char *s, int value) {
@@ -1258,6 +1258,10 @@ typedef struct {
   sp_int protocol;
   const char *canon;     /* the host name it was resolved from, which #inspect
                             shows in parentheses; NULL for a numeric address */
+  const char *raw;       /* a family with no IP or path (an interface's
+                            AF_PACKET or AF_LINK address): its sockaddr's
+                            bytes, with ip the text #inspect_sockaddr shows;
+                            NULL for any other */
 } sp_Addrinfo;
 /* Socket::Option: what #getsockopt answers. Spinel carries the integer-valued
    options only, so the payload is the int itself rather than a byte string. */

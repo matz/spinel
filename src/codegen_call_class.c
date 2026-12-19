@@ -367,6 +367,60 @@ static void rtr_undef_universal(Compiler *c, int k, Buf *out) {
       buf_puts(out, "\""); emit_c_escaped(out, respond_universal[u]); buf_puts(out, "\", ");
     }
 }
+/* The arms of respond_to? with a name read at run time, by the value's class (_k): each class's names as one list,
+   by a switch over the class (an || chain of every name nests as deep as it is long, which overflows clang's stack
+   at a few thousand). Sets _r, and _h for a name a class hides; tv numbers the variables. */
+static void emit_rtr_switch(Compiler *c, int tv, Buf *b) {
+  buf_printf(b, "switch (_k%d) {", tv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (comp_class_is_module(c, &c->classes[k])) continue;
+    const CplanRtrLists *rl = rtr_lists(c, k);
+    const char *pub = rl->pub, *priv = rl->priv;
+    Buf und; memset(&und, 0, sizeof und);
+    rtr_undef_universal(c, k, &und);
+    /* a class with no names answers none (its undef took them): the
+       default arm below is a builtin value's */
+    if (!pub && !priv) {
+      buf_printf(b, " case %d:", k);
+      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
+      buf_puts(b, " break;");
+    }
+    if (pub || priv) {
+      buf_printf(b, " case %d:", k);
+      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
+      buf_printf(b, " _r%d = ", tv);
+      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
+      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
+      buf_puts(b, "0;");
+      if (priv && und.len) buf_printf(b, " _h%d = _h%d || (!_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL}));", tv, tv, tv, tv, priv);
+      else if (priv) buf_printf(b, " _h%d = !_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, tv, priv);
+      buf_puts(b, " break;");
+    }
+    free(und.p);
+  }
+  /* a builtin value, or an object of a class with no names of its own,
+     answers the Object reopening's methods */
+  {
+    const CplanRtrLists *rl = rtr_lists(c, -1);
+    const char *pub = rl->pub, *priv = rl->priv;
+    if (pub || priv) {
+      buf_printf(b, " default: _r%d = ", tv);
+      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
+      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
+      buf_puts(b, "0; break;");
+    }
+  }
+  buf_puts(b, " }");
+}
+/* ...made once (pd_helper) as a function of the key, the name and include_all: inline at each call it was a
+   switch over every class, a large program's largest functions and their frames */
+static void rtr_switch_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_bool sp_pd_%s(sp_int _k0, const char *_n0, sp_bool _a0, sp_bool *_hp0);\n", fname);
+  buf_printf(def, "/* respond_to? of a name read at run time, by class */\nstatic sp_bool sp_pd_%s(sp_int _k0, const char *_n0, sp_bool _a0, sp_bool *_hp0) {\n  sp_bool _r0 = 0, _h0 = *_hp0; (void)_a0; (void)_n0;\n  ", fname);
+  emit_rtr_switch(c, 0, def);
+  buf_puts(def, "\n  *_hp0 = _h0;\n  return _r0;\n}\n");
+}
 static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv,
                                          const char *literal) {
   const NodeTable *nt = c->nt;
@@ -449,49 +503,11 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     buf_puts(b, guarded.p);
     free(guarded.p);
   }
-  /* each class's names as one list, by a switch over the class: an ||
-     chain of every name nests as deep as it is long, which overflows
-     clang's stack at a few thousand */
-  buf_printf(b, "((({ sp_bool _r%d = 0; switch (_k%d) {", tv, tv);
-  for (int k = 0; k < c->nclasses; k++) {
-    if (comp_class_is_module(c, &c->classes[k])) continue;
-    const CplanRtrLists *rl = rtr_lists(c, k);
-    const char *pub = rl->pub, *priv = rl->priv;
-    Buf und; memset(&und, 0, sizeof und);
-    rtr_undef_universal(c, k, &und);
-    /* a class with no names answers none (its undef took them): the
-       default arm below is a builtin value's */
-    if (!pub && !priv) {
-      buf_printf(b, " case %d:", k);
-      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
-      buf_puts(b, " break;");
-    }
-    if (pub || priv) {
-      buf_printf(b, " case %d:", k);
-      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
-      buf_printf(b, " _r%d = ", tv);
-      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
-      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
-      buf_puts(b, "0;");
-      if (priv && und.len) buf_printf(b, " _h%d = _h%d || (!_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL}));", tv, tv, tv, tv, priv);
-      else if (priv) buf_printf(b, " _h%d = !_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, tv, priv);
-      buf_puts(b, " break;");
-    }
-    free(und.p);
-  }
-  /* a builtin value, or an object of a class with no names of its own,
-     answers the Object reopening's methods */
   {
-    const CplanRtrLists *rl = rtr_lists(c, -1);
-    const char *pub = rl->pub, *priv = rl->priv;
-    if (pub || priv) {
-      buf_printf(b, " default: _r%d = ", tv);
-      if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
-      if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
-      buf_puts(b, "0; break;");
-    }
+    const char *fn = pd_helper(c, "rtrsw", rtr_switch_make, NULL);
+    if (hides) buf_printf(b, "(((sp_pd_%s(_k%d, _n%d, _a%d, &_h%d)) || ", fn, tv, tv, tv, tv);
+    else buf_printf(b, "(((sp_pd_%s(_k%d, _n%d, _a%d, &(sp_bool){0})) || ", fn, tv, tv, tv);
   }
-  buf_printf(b, " } _r%d; }) || ", tv);
   /* a value of a guard class (Rational, Date, ...) answers the names its reopenings gave Object, which the
      default arm leaves out (root_guard_admits): tested by the value's class name */
   {

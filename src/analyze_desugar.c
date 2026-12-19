@@ -55898,7 +55898,7 @@ static int bce_target(const NodeTable *nt, int recv, int *is_mod) {
   const char *leaf = nt_str(nt, recv, "name");
   if (!leaf) return 0;
   if (builtin_mixin_module_id(leaf)) { *is_mod = 1; return 1; }
-  if (is_builtin_reopen_name(leaf) && !is_builtin_module_name(leaf) && !sp_streq(leaf, "Toplevel") && !sp_streq(leaf, "Class") &&
+  if (is_builtin_reopen_name(leaf) && !is_builtin_module_name(leaf) && !sp_streq(leaf, "Class") &&
       !sp_streq(leaf, "Module") && !sp_streq(leaf, "BasicObject")) { *is_mod = 0; return 1; }
   return 0;
 }

@@ -9064,9 +9064,17 @@ static int emit_when_rat_imag_test(Compiler *c, int cond, int t, Buf *b) {
     return 1;
   }
   if (cnk == NK_ImaginaryNode) {
+    /* the imaginary part is zero: 0i, 0.0i, 0ri (only an IntegerNode
+       carries its number in "value") */
     int numnode = nt_ref(nt, cond, "numeric");
-    long long imval = numnode >= 0 ? (long long)nt_int(nt, numnode, "value", 0) : -1;
-    if (imval == 0) buf_printf(b, "(_t%d == 0LL)", t);
+    NodeKind numk = numnode >= 0 ? nt_kind(nt, numnode) : NK_NilNode;
+    const char *fv = numk == NK_FloatNode ? nt_content(nt, numnode) : NULL;
+    const char *rv = numk == NK_RationalNode ? nt_str(nt, numnode, "rat_num") : NULL;
+    int zero = numk == NK_IntegerNode ? nt_int(nt, numnode, "value", 0) == 0
+             : numk == NK_FloatNode ? fv && strtod(fv, NULL) == 0.0
+             : numk == NK_RationalNode ? rv && !nt_int(nt, numnode, "rat_big", 0) && atoll(rv) == 0
+             : 0;
+    if (zero) buf_printf(b, "(_t%d == 0LL)", t);
     else buf_puts(b, "0");
     return 1;
   }

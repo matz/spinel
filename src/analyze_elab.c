@@ -1265,6 +1265,18 @@ static void elab_points_walk(Compiler *c, int reg) {
   }
   for (int id = 0; id < n; id++)
     if (!live[id] || par[id] < 0 || live[par[id]]) up[id] = par[id];
+  /* A Struct-subclass header (`class X < K.new(:a)` or `X = K.new(:a)`) rewrote
+     its receiver to `Struct` and kept the detached parent constant reference in
+     `struct_parent_node`: link that reference (and its path parents) to the
+     header so the point-map climb places it at the header's point, preserving
+     it across post-walk rebuilds and multi-region settlement. */
+  for (int id = 0; id < n; id++) {
+    int spn = (int)nt_int(nt, id, "struct_parent_node", -1);
+    if (spn < 0 || spn >= n) continue;
+    for (int cur = spn, parent = id; cur >= 0 && cur < n;
+         parent = cur, cur = nt_kind(nt, cur) == NK_ConstantPathNode ? nt_ref(nt, cur, "parent") : -1)
+      if (up[cur] < 0) up[cur] = parent;
+  }
   /* Reuse the reachability scratch for the part's kind and defer bit,
      so the climb asks the same placement rule as the walk. */
   for (int id = 0; id < n; id++) live[id] = (unsigned char)((r->at[id] >= 0 ? EP_SPINE : EP_NODE) << 1);
@@ -9336,6 +9348,10 @@ static void lr_record_stmt(ElabRec *x, int e) {
       lr_write(r, ELAB_CONST, owner, lr_written_name(nt, cp), node, 0, may);
     }
     int sc = class_def_super(nt, node);
+    /* (`class X < K.new(:a)` of a Struct subclass K, written as Struct.new by then: X's superclass is the Struct
+       class below K, whose class methods are K's; the reference K stands at the header's point) */
+    int spn = (int)nt_int(nt, node, "struct_parent_node", -1);
+    if (kc && spn >= 0 && !kc->has_sup) { lr_fit(r, nt->count); lr_place_ref(r, nt, spn, e, 0); sc = spn; }
     if (kc && sc >= 0 && !kc->has_sup) { kc->sup = lr_class_ref_at(x->c, sc, NULL); kc->sup_ref = sc; kc->has_sup = 1; lr_chain_invalidate(x->r, x->fc[e], 0); lr_chain_invalidate(x->r, x->fc[e], 1); }
     if (kc) { kc->open = lr_grow(kc->open, &kc->copen, kc->nopen, sizeof *kc->open); kc->open[kc->nopen++] = (LrOpen){ node, body }; }
   }

@@ -5465,9 +5465,13 @@ static int ibx_ivar_never_nil(VoWalk *w, Compiler *c, int at, const char *name, 
   return vo_pred_leave(vo_walk_memo(w), &fr, ok && seen);
 }
 
+static int ibx_return_never_nil(VoWalk *w, Compiler *c, int r, int depth);
 static int ibx_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0; /* VPK_NIL (missing else / empty branch) or VPK_GAVE_UP -> may be nil */
+  Compiler *c = ud;
+  /* a `return` in value position (a method's last statement): what it returns */
+  if (leaf->kind == VPK_JUMP && leaf->node >= 0 && nt_kind(c->nt, leaf->node) == NK_ReturnNode)
+    return ibx_return_never_nil(w, c, leaf->node, depth);
+  return 0; /* VPK_NIL (missing else / empty branch), another jump or VPK_GAVE_UP -> may be nil */
 }
 
 /* Does `return` node r answer a value never nil: one such argument, or

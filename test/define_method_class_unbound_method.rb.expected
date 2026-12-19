@@ -1,0 +1,9 @@
+[:A, 1, C]
+:C
+8
+[:A, 1, C]
+10
+[TypeError, "bind argument must be a subclass of A"]
+#<TypeError: bind argument must be a subclass of A>
+false
+false

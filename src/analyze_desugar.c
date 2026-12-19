@@ -25155,13 +25155,13 @@ static int dmo_body_defs(const NodeTable *nt, const int *bv, int bn, const char 
   }
   return 1;
 }
-static int dmo_module_def(const NodeTable *nt, const char *mod, const char *x) {
+static int dmo_module_def(const NodeTable *nt, const char *mod, const char *x, int cls) {
   int found = -1, mods = 0;
   for (int id = 0; id < nt->count; id++) {
     if (!class_def_is_module(nt, id) && !class_def_is_class(nt, id)) continue;
     const char *mn = class_def_name(nt, id);
     if (!mn || !sp_streq(mn, mod)) continue;
-    if (!class_def_is_module(nt, id)) return -1;
+    if (!(cls ? class_def_is_class(nt, id) : class_def_is_module(nt, id))) return -1;
     mods++;
     int body = class_def_body(nt, id), bn = 0;
     const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -25216,8 +25216,81 @@ static int dmo_copy_module_def(NodeTable *nt, int call, const char *cn, int src,
   int an; const int *av = nt_call_args(nt, call, &an);
   if (!mod || sn != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode || an != 2) return -1;
   const char *m = sym_or_str_literal(nt, av[0]);
-  int d = m ? dmo_module_def(nt, mod, nt_str(nt, sv[0], "value")) : -1;
+  int d = m ? dmo_module_def(nt, mod, nt_str(nt, sv[0], "value"), 0) : -1;
   if (d < 0 || dmo_body_unmovable(nt, d, mod)) return -1;
+  char name[256];
+  snprintf(name, sizeof name, "%s", m);
+  int copy = nt_clone_subtree(nt, d);
+  if (copy < 0) return -1;
+  nt_node_set_str(nt, copy, "name", name);
+  return copy;
+}
+
+/* Is the class named cls the class named anc or one under it, by the superclass constants the program's class
+   bodies write: 1, 0 (a class of the program's whose chain leaves the program's classes without meeting anc, or a
+   builtin), -1 where the bodies do not tell (a superclass written as an expression, two that disagree) */
+static int dmo_class_descends(const NodeTable *nt, const char *cls, const char *anc, int depth) {
+  if (sp_streq(cls, anc)) return 1;
+  if (depth > 64) return -1;
+  const char *sup = NULL;
+  int known = 0;
+  for (int id = 0; id < nt->count; id++) {
+    if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
+    const char *cn = class_def_name(nt, id);
+    if (!cn || !sp_streq(cn, cls)) continue;
+    if (!class_def_is_class(nt, id)) return -1;
+    known = 1;
+    int sc = class_def_super(nt, id);
+    if (sc < 0) continue;
+    const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+    if (!sn || (sup && !sp_streq(sup, sn))) return -1;
+    sup = sn;
+  }
+  if (!known) return 0;
+  return sup ? dmo_class_descends(nt, sup, anc, depth + 1) : 0;
+}
+
+/* `define_method(:m, A.instance_method(:x))` in the body of class owner, A a class of the program: CRuby binds A's x
+   to owner's instances only where owner is A or a class under it (1), and raises TypeError "bind argument must be a
+   subclass of A" out of them (0); -1 for another shape, or where the bodies do not tell. The call was left for the
+   run time, which has no UnboundMethod to give it, and m was never defined. */
+static int dmo_class_bind(const NodeTable *nt, int owner, const char *cn, int src, int blk) {
+  if (!sp_streq(cn, "define_method") || blk >= 0 || nt_kind(nt, src) != NK_CallNode || !class_def_is_class(nt, owner)) return -1;
+  const char *sm = nt_str(nt, src, "name");
+  int recv = nt_ref(nt, src, "receiver");
+  if (!sm || !sp_streq(sm, "instance_method") || nt_ref(nt, src, "block") >= 0 || recv < 0 ||
+      nt_kind(nt, recv) != NK_ConstantReadNode) return -1;
+  const char *anc = nt_str(nt, recv, "name"), *own = class_def_name(nt, owner);
+  int sn; nt_call_args(nt, src, &sn);
+  if (!anc || !own || sn != 1) return -1;
+  /* (a class of the program's: a builtin's or a module's UnboundMethod is another row's) */
+  int anc_class = 0;
+  for (int id = 0; id < nt->count && !anc_class; id++) {
+    const char *dn = class_def_is_class(nt, id) ? class_def_name(nt, id) : NULL;
+    anc_class = dn && sp_streq(dn, anc);
+  }
+  return anc_class ? dmo_class_descends(nt, own, anc, 0) : -1;
+}
+/* ...out of A's subclasses: call id -> `(raise(TypeError, "bind argument must be a subclass of A"))` */
+static int dmo_bind_type_error(NodeTable *nt, int id, int src) {
+  char msg[320];
+  snprintf(msg, sizeof msg, "bind argument must be a subclass of %s", nt_str(nt, nt_ref(nt, src, "receiver"), "name"));
+  int ea[2] = { ast_const_read(nt, "TypeError"), ast_str(nt, msg) };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  if (rz < 0) return 0;
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, &rz, 1));
+  return 1;
+}
+/* ...under A: a copy of A's `def x` named m, as dmo_copy_module_def makes for a module; -1 where there is no one def
+   to copy */
+static int dmo_copy_class_def(NodeTable *nt, int call, int src) {
+  const char *anc = nt_str(nt, nt_ref(nt, src, "receiver"), "name");
+  int sn; const int *sv = nt_call_args(nt, src, &sn);
+  int an; const int *av = nt_call_args(nt, call, &an);
+  const char *m = an == 2 ? sym_or_str_literal(nt, av[0]) : NULL;
+  int d = m && nt_kind(nt, sv[0]) == NK_SymbolNode ? dmo_module_def(nt, anc, nt_str(nt, sv[0], "value"), 1) : -1;
+  if (d < 0 || dmo_body_unmovable(nt, d, anc)) return -1;
   char name[256];
   snprintf(name, sizeof name, "%s", m);
   int copy = nt_clone_subtree(nt, d);
@@ -25733,6 +25806,15 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     in.body = eb;
     return desugar_define_method_proc_arg_at(c, &in, es[0]);
   }
+  /* (`define_method(:m, A.instance_method(:x)) rescue ...`: its TypeError, dmo_class_bind) */
+  if (nt_kind(nt, stmt) == NK_RescueModifierNode && nt_kind(nt, lc->owner) != NK_DefNode) {
+    int rc = nt_ref(nt, stmt, "expression"), ra = 0;
+    const int *rv = rc >= 0 && nt_kind(nt, rc) == NK_CallNode ? nt_call_args(nt, rc, &ra) : NULL;
+    const char *rn = rv ? nt_str(nt, rc, "name") : NULL;
+    if (!rn || ra != 2 || nt_ref(nt, rc, "receiver") >= 0 || nt_ref(nt, rc, "block") >= 0 ||
+        dmo_class_bind(nt, lc->owner, rn, rv[1], -1) != 0) return 0;
+    return dmo_bind_type_error(nt, rc, rv[1]);
+  }
   /* the statements of a branch of the body (`if c; define_method(:m, pr); end`) */
   { NodeKind sk = nt_kind(nt, stmt);
     if (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode) {
@@ -25814,8 +25896,11 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
         an_user_defines_method(c, "proc") || an_user_defines_method(c, "lambda")) return 0;
   }
   int in_def = nt_kind(nt, lc->owner) == NK_DefNode;
+  int bind = in_def ? -1 : dmo_class_bind(nt, lc->owner, cn, src, blk);
+  if (bind == 0) return dmo_bind_type_error(nt, id, src);
   if (bv[i] == id && !in_def) {
-    int copy = dmo_copy_module_def(nt, id, cn, src, blk), bound = 0;
+    int copy = bind == 1 ? dmo_copy_class_def(nt, id, src) : -1, bound = 0;
+    if (copy < 0) copy = dmo_copy_module_def(nt, id, cn, src, blk);
     if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, id, cn, src, blk)) >= 0;
     if (copy >= 0) {
       int *nb = malloc(sizeof(int) * (size_t)bn);

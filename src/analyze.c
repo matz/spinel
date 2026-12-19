@@ -16553,17 +16553,28 @@ static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
   }
   return 0;
 }
+static const char *thread_start_def_name(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return nt_str(nt, id, "name");
+  if (k == NK_AliasMethodNode) return vis_arg_name(nt, nt_ref(nt, id, "new_name"));
+  if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") &&
+      is_alias_method_name(nt_str(nt, id, "name"))) {
+    int n = 0;
+    const int *args = nt_call_args(nt, id, &n);
+    if (n == 2) return vis_arg_name(nt, args[0]);
+  }
+  return NULL;
+}
 int desugar_thread_start_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
   int own = -1;
   for (int id = 0; id < lc->n0; id++) {
-    if (nt_kind(nt, id) != NK_DefNode) continue;
-    const char *dn = nt_str(nt, id, "name");
+    const char *dn = thread_start_def_name(nt, id);
     if (!dn || (!sp_streq(dn, "start") && !sp_streq(dn, "fork"))) continue;
     if (!par) par = comp_parent_map(c);
     if (!thread_start_def_on_thread(c, par, id)) continue;
-    if (own >= 0 && !sp_streq(nt_str(nt, own, "name"), dn)) return 0;
+    if (own >= 0 && !sp_streq(thread_start_def_name(nt, own), dn)) return 0;
     own = id;
   }
   /* With just one override, the other name still means Thread.new. */
@@ -16577,7 +16588,7 @@ int desugar_thread_start_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "start") && !sp_streq(nm, "fork"))) return 0;
-  if (lc->nids && sp_streq(nt_str(nt, lc->ids[0], "name"), nm)) return 0;
+  if (lc->nids && sp_streq(thread_start_def_name(nt, lc->ids[0]), nm)) return 0;
   const char *rn = top_level_const_name(nt, nt_ref(nt, id, "receiver"));
   return rn && sp_streq(rn, "Thread");
 }

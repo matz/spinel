@@ -9044,6 +9044,42 @@ void emit_poly_unboxed(Compiler *c, int node, TyKind t, const char *conv, Buf *b
    on the way out, as emit_case_expr does: temps are numbered again from the
    start in the next method, so a flag left set would claim that method's
    `_tN` has an `_oN` beside it. */
+/* `when 0r` / `when 0i` on a numeric subject held in _t<t>: a Rational
+   literal matches the number iff its denominator is 1 and the numerators
+   agree, an imaginary one iff it is 0i. Answers 0 for any other node. */
+static int emit_when_rat_imag_test(Compiler *c, int cond, int t, Buf *b) {
+  const NodeTable *nt = c->nt;
+  NodeKind cnk = nt_kind(nt, cond);
+  if (cnk == NK_RationalNode) {
+    const char *rnum = nt_str(nt, cond, "rat_num");
+    const char *rden = nt_str(nt, cond, "rat_den");
+    /* a part past sp_int is no sp_int's value, and atoll would
+       saturate it. (Such a literal is boxed, so the boxed test
+       takes it first, comparing the values.) */
+    int big = (int)nt_int(nt, cond, "rat_big", 0);
+    long long den = big ? 0 : rden ? atoll(rden) : 1;
+    long long num = big ? 0 : rnum ? atoll(rnum) : 0;
+    if (den == 1) buf_printf(b, "(_t%d == %lldLL)", t, num);
+    else buf_puts(b, "0");
+    return 1;
+  }
+  if (cnk == NK_ImaginaryNode) {
+    /* the imaginary part is zero: 0i, 0.0i, 0ri (only an IntegerNode
+       carries its number in "value") */
+    int numnode = nt_ref(nt, cond, "numeric");
+    NodeKind numk = numnode >= 0 ? nt_kind(nt, numnode) : NK_NilNode;
+    const char *fv = numk == NK_FloatNode ? nt_content(nt, numnode) : NULL;
+    const char *rv = numk == NK_RationalNode ? nt_str(nt, numnode, "rat_num") : NULL;
+    int zero = numk == NK_IntegerNode ? nt_int(nt, numnode, "value", 0) == 0
+             : numk == NK_FloatNode ? fv && strtod(fv, NULL) == 0.0
+             : numk == NK_RationalNode ? rv && !nt_int(nt, numnode, "rat_big", 0) && atoll(rv) == 0
+             : 0;
+    if (zero) buf_printf(b, "(_t%d == 0LL)", t);
+    else buf_puts(b, "0");
+    return 1;
+  }
+  return 0;
+}
 static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail);
 static void case_arm_stmts(Compiler *c, int stmts, Buf *b, int indent, int tail) {
   if (tail) emit_stmts_tail(c, stmts, b, indent); else emit_stmts(c, stmts, b, indent);
@@ -9267,27 +9303,8 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
              matching the scrutinee selects this branch (value equality;
              a Class/Regexp element inside a splat is not #===-dispatched). */
           else if (cnk == NK_SplatNode) emit_when_splat_test(c, conds[j], t, pt, b);
-          /* RationalNode: `when 0r` -- matches integer iff denominator==1 */
-          else
-          if (cnk == NK_RationalNode) {
-            const char *rnum = nt_str(nt, conds[j], "rat_num");
-            const char *rden = nt_str(nt, conds[j], "rat_den");
-            /* a part past sp_int is no sp_int's value, and atoll would
-               saturate it. (Such a literal is boxed, so the boxed test above
-               takes it first, comparing the values.) */
-            int big = (int)nt_int(nt, conds[j], "rat_big", 0);
-            long long den = big ? 0 : rden ? atoll(rden) : 1;
-            long long num = big ? 0 : rnum ? atoll(rnum) : 0;
-            if (den == 1) buf_printf(b, "(_t%d == %lldLL)", t, num);
-            else buf_puts(b, "0");
-          }
-          /* ImaginaryNode: `when 0i` -- Complex(0,imag); integer matches only if imag==0 */
-          else if (cnk == NK_ImaginaryNode) {
-            int numnode = nt_ref(nt, conds[j], "numeric");
-            long long imval = numnode >= 0 ? (long long)nt_int(nt, numnode, "value", 0) : -1;
-            if (imval == 0) buf_printf(b, "(_t%d == 0LL)", t);
-            else buf_puts(b, "0");
-          }
+          /* `when 0r`, `when 0i` */
+          else if (emit_when_rat_imag_test(c, conds[j], t, b)) { }
           else {
           /* when ClassName / when Mod::Klass: Module#=== via is_a? semantics */
           NodeKind cty2_k = nt_kind(nt, conds[j]);
@@ -9785,6 +9802,8 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         else if (emit_case_container_eq(c, conds[j], t, pt, b)) { }
         else if (emit_when_user_eq(c, conds[j], typed_t, typed_pt, TY_UNKNOWN, b)) { }
         else if (pt == TY_POLY) { buf_puts(b, "sp_poly_eq("); emit_boxed(c, conds[j], b); buf_printf(b, ", _t%d)", t); }
+        /* `when 0r`, `when 0i` on an Integer, as the statement form tests them */
+        else if (pt == TY_INT && emit_when_rat_imag_test(c, conds[j], t, b)) { }
         else emit_case_obj_eq(c, conds[j], t, pt, b);
         } /* close non-ConstantReadNode else */
         if (effect) buf_puts(b, ")");

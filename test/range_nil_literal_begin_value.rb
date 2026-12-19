@@ -15,6 +15,9 @@ p f
 def g = (nil...3).begin
 p g
 
+v = ((nil)..5).begin
+p v
+
 # the other bound, and a literal with both ends, keep their Integer
 p((nil..5).end)
 z = (nil..5).end

@@ -35731,6 +35731,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         int lit = nt_paren_single(nt, br);
         int lo = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "left") : -1;
         int hi = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "right") : -1;
+        if (lo >= 0) lo = nt_paren_single(nt, lo);   /* ((nil)..5) */
+        if (hi >= 0) hi = nt_paren_single(nt, hi);
         int both = lo >= 0 && nt_kind(nt, lo) != NK_NilNode && hi >= 0 && nt_kind(nt, hi) != NK_NilNode;
         if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
       }

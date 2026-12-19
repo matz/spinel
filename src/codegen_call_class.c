@@ -358,9 +358,21 @@ static void emit_respond_cells(Compiler *c, int id, const char *name, int cls, v
   CplanCells pub, all;
   if ((g->ia != 1 && (!cplan_respond_runtime_cells(c, id, cls, name, 0, &pub) || !emit_cells_answer(c, &pub, NULL))) ||
       (g->ia != 0 && (!cplan_respond_runtime_cells(c, id, cls, name, 1, &all) || !emit_cells_answer(c, &all, NULL)))) return;
-  buf_printf(g->b, "(_k%d == %d && !strcmp(_q%d, \"", g->tmp, cls, g->tmp);
-  emit_c_escaped(g->b, name);
-  buf_puts(g->b, "\")) ? ");
+  /* (Object's method: every value's whose class has none of the name ahead of Object's, a builtin's below Object
+     none, a program class's none of its own) */
+  if (cls == comp_core_class(c, CORE_OBJECT) && !builtin_name_below_object(name)) {
+    buf_printf(g->b, "(!strcmp(_q%d, \"", g->tmp);
+    emit_c_escaped(g->b, name);
+    buf_puts(g->b, "\")");
+    for (int k = 0; k < c->nclasses; k++)
+      if (k != cls && cplan_class_answers_ahead_of_object(c, id, k, name)) buf_printf(g->b, " && _k%d != %d", g->tmp, k);
+    buf_puts(g->b, ") ? ");
+  }
+  else {
+    buf_printf(g->b, "(_k%d == %d && !strcmp(_q%d, \"", g->tmp, cls, g->tmp);
+    emit_c_escaped(g->b, name);
+    buf_puts(g->b, "\")) ? ");
+  }
   if (g->ia == 2) buf_printf(g->b, "(_a%d ? ", g->tmp);
   if (g->ia != 0) emit_cells_answer(c, &all, g->b);
   if (g->ia == 2) buf_puts(g->b, " : ");
@@ -436,6 +448,9 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   buf_printf(b, "; sp_int _k%d = ", tv);
   emit_poly_dispatch_key(c, tv, 1, 1, 0, b);
   buf_puts(b, "; ");
+  /* ...and an Object.new, boxed under SP_BUILTIN_OBJECT, by the reopened Object's class, whose names it answers */
+  { int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0) buf_printf(b, "if (_k%d == SP_BUILTIN_OBJECT) _k%d = %d; ", tv, tv, oc); }
   /* ...and a rescued exception, boxed under SP_BUILTIN_EXCEPTION, is keyed by
      its class of the program (sp_user_exc_class), whose names it answers */
   { int nxs = 0;
@@ -577,6 +592,18 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   snprintf(all, sizeof all, "_a%d", tv);
   if (hides) snprintf(fallback, sizeof fallback, "!_h%d && sp_poly_responds_builtin(_t%d, _n%d)", tv, tv, tv);
   else snprintf(fallback, sizeof fallback, "sp_poly_responds_builtin(_t%d, _n%d)", tv, tv);
+  /* a reopened builtin's class method the program made private or protected (`private_class_method :cbrt` in
+     a `module Math`): the builtin's own answer for the class value is the include_all one */
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->is_builtin_const) continue;
+    for (int v = 0; v < ki->ncm_vis; v++) {
+      if (ki->cm_vis_kinds[v] == SP_VIS_PUBLIC) continue;
+      buf_printf(b, "(!_a%d && _t%d.tag == SP_TAG_CLASS && _t%d.cls_id == %d && !strcmp(_n%d, \"", tv, tv, tv, k, tv);
+      emit_c_escaped(b, ki->cm_vis_names[v]);
+      buf_puts(b, "\")) ? 0 : ");
+    }
+  }
   /* Ask the same selector as a literal query when the name matches. */
   SpNameList names = {0};
   cplan_io_names(c, &names);
@@ -1244,6 +1271,43 @@ static int emit_exc_respond_to(Compiler *c, int recv, const char *qm, Buf *b) {
 
 /* A literal query on a typed or boxed receiver. User visibility can
    hide the builtin fallback, and IO can replace it by handle kind. */
+/* `x.respond_to?(:m)` with x typed (an Integer, a String, an object of a program class, not nil) where m is
+   Object's own def whose visibility only the run tells (`private :m if c` in Object's body, a reopened Kernel's
+   word in a block: cplan_table_vis_cells), and no class the value may be an instance of answers m ahead of
+   Object: the cells' answer, private where include_all is true. */
+static int emit_respond_to_object_cells(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+                                        const int *argv, Buf *b) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  const LocalVar *gv = NULL, *gw = NULL;
+  if (oc < 0 || recv < 0 || argc > 2 || ty_is_untyped(rt) || rt == TY_CLASS || builtin_name_below_object(qm)) return 0;
+  if (repr_of(c, recv).may_nil || repr_has_opt(c, recv) || !cplan_table_vis_cells(c, oc, qm, &gv, &gw)) return 0;
+  if (ty_is_object(rt)) {
+    int k = ty_object_class(rt), nd = 0;
+    if (k < 0 || k == oc || cplan_class_answers_ahead_of_object(c, id, k, qm)) return 0;
+    const int *ds = comp_descendants(c, k, &nd);
+    for (int i = 0; i < nd; i++) if (cplan_class_answers_ahead_of_object(c, id, ds[i], qm)) return 0;
+  }
+  else {
+    const char *bn = builtin_class_of_type(rt);
+    int bk = bn ? comp_builtin_class_named(c, bn) : -1;
+    if (!bn || (bk >= 0 && bk != oc && cplan_class_answers_ahead_of_object(c, id, bk, qm))) return 0;
+  }
+  int t = ++g_tmp;
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  buf_puts(b, "({ (void)(");
+  emit_expr_for_effect(c, recv, b);
+  buf_printf(b, "); int _ia%d = ", t);
+  if (argc >= 2) emit_cond(c, argv[1], b); else buf_puts(b, "0");
+  buf_puts(b, "; (");
+  emit_vis_cell_eq(c, gv, 1, b);
+  buf_puts(b, ") ? (_ia");
+  buf_printf(b, "%d || !(", t);
+  emit_vis_cell_eq(c, gw, SP_VIS_PRIVATE, b);
+  buf_puts(b, ")) : 0; })");
+  if (boxed) buf_puts(b, ")");
+  return 1;
+}
 static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt, const char *name,
                                            int include_all, int ia_once, const int *hide, int nhide, int root_hid, Buf *b) {
   Buf fallback = {0};
@@ -1394,6 +1458,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (boxed) buf_puts(b, ")");
       return 1;
     }
+    if (qm && emit_respond_to_object_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
     if (qm) {
       CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
       int ans = rto.ans;
@@ -1599,7 +1664,19 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           if (listed) {
             char key[24];
             snprintf(key, sizeof key, "_k%d == ", tv);
-            emit_presence_arms(c, &pl, key, b);
+            /* (Object's arm answers every value whose class has no method of the name ahead of Object's) */
+            int oc = comp_core_class(c, CORE_OBJECT);
+            for (int i = 0; i < pl.n; i++) {
+              if (pl.arm[i].cls == oc && oc >= 0 && !builtin_name_below_object(qm)) {
+                buf_puts(b, "(1");
+                for (int k = 0; k < c->nclasses; k++)
+                  if (k != oc && cplan_class_answers_ahead_of_object(c, id, k, qm)) buf_printf(b, " && _k%d != %d", tv, k);
+                buf_puts(b, ") ? ");
+              }
+              else buf_printf(b, "%s%d ? ", key, pl.arm[i].cls);
+              emit_presence_answer(c, &pl.arm[i], b);
+              buf_puts(b, " : ");
+            }
           }
           buf_puts(b, "(");
           int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0, hide[64], nhide = 0, uni_hid = 0, root_hid = 0;
@@ -1622,7 +1699,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             /* a universal name the class makes private or protected with no def: its values answer by the
                include_all alone, as a method of its own would */
             int kroot = c->classes[k].name && is_object_root(c->classes[k].name);
-            int hid = uni_hid && (c->classes[k].instantiated || kroot) && !pr.table && !pr.implied && pr.vis != SP_VIS_PUBLIC;
+            int hid = (uni_hid || (c->classes[k].instantiated && class_builtin_ancestor_public(c, k, qm))) &&
+                      (c->classes[k].instantiated || kroot) && !pr.table && !pr.implied && pr.vis != SP_VIS_PUBLIC;
             if (hid && kroot) root_hid = 1;
             else if (hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
             int nk = comp_native_binding_class(c, k, qm);
@@ -3764,8 +3842,8 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* (a class body's self is its class, as the constant would be) */
     int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
     const char *rname = bci >= 0 ? c->classes[bci].name : key_name(c, recv);
-    /* (a path naming a builtin whole: `Errno::ENOENT`) */
-    if (bci < 0 && const_path_builtin_name(c, recv)) rname = const_path_builtin_name(c, recv);
+    const char *builtin = bci < 0 ? const_reopen_builtin_name(c, recv) : NULL;
+    if (builtin) rname = builtin;
     if (nt_is_const_ref_kind(rk) || bci >= 0) {
       int ci = bci >= 0 ? bci : const_node_class_index(c, recv);
       int defcls = -1, mi = -1, named = 0;
@@ -3788,7 +3866,7 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            time: its value is the receiving class) */
         Buf rv; memset(&rv, 0, sizeof rv);
         /* (a builtin with no id of its own, on a method the program adds to Class or Module: its named value) */
-        if (named && rname && (builtin_class_known(rname) || const_path_builtin_name(c, recv))) {
+        if (named && rname && (builtin || builtin_class_known(rname))) {
           emit_builtin_class_value(c, rname, &rv);
           ci = -2;
         }
@@ -8564,6 +8642,19 @@ static int refl_md_kernel_rows(Compiler *c, int k, const ReflNames *asked, Buf *
    functions. Both are Kernel's own methods, with inherit or without. Only
    the names the callers ask (asked; NULL where one asks by a value). The
    count of rows. */
+/* The visibility bits (core_bit_of_vis) a reflection row answers for cls's instance method qm: bits, or where the
+   run tells its visibility (cplan_table_vis_cells), its cells', bits while no version is live */
+static void refl_vis_bits(Compiler *c, int cls, const char *qm, int bits, Buf *rows) {
+  const LocalVar *gv = NULL, *gw = NULL;
+  if (!cplan_table_vis_cells(c, cls, qm, &gv, &gw)) { buf_printf(rows, "%d", bits); return; }
+  buf_puts(rows, "((");
+  emit_vis_cell_eq(c, gv, 1, rows);
+  buf_puts(rows, ") ? ((");
+  emit_vis_cell_eq(c, gw, SP_VIS_PRIVATE, rows);
+  buf_puts(rows, ") ? 4 : (");
+  emit_vis_cell_eq(c, gw, SP_VIS_PROTECTED, rows);
+  buf_printf(rows, ") ? 2 : 1) : %d)", bits);
+}
 static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn, const ReflNames *asked, Buf *rows) {
   int oc = comp_core_class(c, CORE_OBJECT), n = 0;
   for (int i = 0; i < nn && oc >= 0; i++) {
@@ -8573,7 +8664,9 @@ static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn
     if (vis < 0) continue;
     buf_puts(rows, "      if (!strcmp(name, \"");
     emit_c_escaped(rows, qm);
-    buf_printf(rows, "\")) return (%d & mask) != 0;\n", vis);
+    buf_puts(rows, "\")) return (");
+    refl_vis_bits(c, oc, qm, vis, rows);
+    buf_puts(rows, " & mask) != 0;\n");
     n++;
   }
   /* (a function an undef takes away answers false; asked by a value, the run time's list answers the others) */
@@ -8638,7 +8731,7 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
 }
 /* ...their rows: where yes, each inherited at its visibility (the tail every class below Object reaches); else
    each false (a module's case, a blank slate's). The count of rows. */
-static int refl_md_top_def_rows(const ReflNames *td, int yes, Buf *rows) {
+static int refl_md_top_def_rows(Compiler *c, const ReflNames *td, int yes, Buf *rows) {
   int n = 0;
   for (int i = 0; i < td->n; i++) {
     if (!td->show[i]) continue;
@@ -8651,7 +8744,11 @@ static int refl_md_top_def_rows(const ReflNames *td, int yes, Buf *rows) {
     else
       buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
     emit_c_escaped(rows, td->v[i]);
-    if (yes) buf_printf(rows, "\")) return (%d & mask) != 0;\n", td->show[i]);
+    if (yes) {
+      buf_puts(rows, "\")) return (");
+      refl_vis_bits(c, comp_core_class(c, CORE_OBJECT), td->v[i], td->show[i], rows);
+      buf_puts(rows, " & mask) != 0;\n");
+    }
     else buf_puts(rows, "\")) return 0;\n");
   }
   return n;
@@ -8730,7 +8827,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         buf_puts(&rows, " : ");
         emit_guarded_presence(c, &own_cs, &rows);
         buf_puts(&rows, ") & mask) != 0;\n");
-      } else buf_printf(&rows, "\")) return (inherit || %d) && (%d & mask) != 0;\n", own, vis);
+      } else {
+        /* (a visibility the run tells: its cell's, while the version is live) */
+        const LocalVar *gv = NULL, *gw = NULL;
+        if (cplan_table_vis_cells(c, k, qm, &gv, &gw)) {
+          buf_printf(&rows, "\")) return (inherit || %d) && ((", own);
+          refl_vis_bits(c, k, qm, vis, &rows);
+          buf_puts(&rows, " & mask) != 0);\n");
+        }
+        else buf_printf(&rows, "\")) return (inherit || %d) && (%d & mask) != 0;\n", own, vis);
+      }
       nrows++;
       if (hidx >= 0) init_emitted |= (1u << hidx);
     }
@@ -8754,9 +8860,9 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     /* (main's defs answer in the tail, as Object's own methods every class below it inherits: none of a module's,
        nor of a class with no Object above it) */
     if (k == comp_core_class(c, CORE_BASIC_OBJECT) || comp_class_is_module(c, &c->classes[k]) || class_is_blank_slate(c, k)) {
-      nrows += refl_md_top_def_rows(&td, 0, &rows);
+      nrows += refl_md_top_def_rows(c, &td, 0, &rows);
       /* (...and a reopened Kernel's, but in Kernel's own case, whose rows answer them) */
-      if (k != kci) nrows += refl_md_top_def_rows(&kd, 0, &rows);
+      if (k != kci) nrows += refl_md_top_def_rows(c, &kd, 0, &rows);
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
@@ -8869,14 +8975,14 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         kn++;
       }
     }
-    kn += refl_md_top_def_rows(&td, 0, &rows);
+    kn += refl_md_top_def_rows(c, &td, 0, &rows);
     if (kn)
       buf_printf(b, "    case %d:\n%s      break;\n", builtin_class_id("Kernel"), rows.p);
     free(rows.p);
   }
   buf_puts(b, "  }\n");
-  refl_md_top_def_rows(&td, 2, b);
-  refl_md_top_def_rows(&kd, 1, b);
+  refl_md_top_def_rows(c, &td, 2, b);
+  refl_md_top_def_rows(c, &kd, 1, b);
   refl_free(&td);
   refl_free(&kd);
   buf_puts(b, "  if (inherit && (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"

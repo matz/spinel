@@ -243,7 +243,7 @@ static void emit_struct_float_offset(Buf *b, int tk, int tk0) {
    or Float member with a nil bit boxes as nil where the bit is set
    (emit_member_boxed_text, which takes the receiver prefix: the field text
    up to its last `iv_`). */
-static void emit_member_box(Compiler *c, ClassInfo *sc, int i, const char *fld, Buf *b) {
+void emit_member_box(Compiler *c, ClassInfo *sc, int i, const char *fld, Buf *b) {
   const char *iv = NULL;
   for (const char *q = strstr(fld, "iv_"); q; q = strstr(q + 1, "iv_")) iv = q;
   if (!iv) { emit_member_box(c, sc, i, fld, b); return; }
@@ -283,11 +283,21 @@ void emit_struct_conv(Compiler *c, ClassInfo *sc, const char *name, const char *
    matches, so the miss is IndexError / NameError rather than nil, and a key
    that is no name and no Integer is the TypeError, for #dig as well.
    `rtxt` names a temp already holding the receiver. */
+static void emit_struct_member_by_key_box(Compiler *c, ClassInfo *sc, const char *rtxt,
+                                          int key, const char *ktxt, int nil_on_miss, Buf *b);
 static void emit_struct_member_by_key(Compiler *c, ClassInfo *sc, const char *rtxt,
                                       int key, int nil_on_miss, Buf *b) {
+  emit_struct_member_by_key_box(c, sc, rtxt, key, NULL, nil_on_miss, b);
+}
+/* ... for a key given as the C text of a boxed value (a super's argument) */
+void emit_struct_member_by_key_text(Compiler *c, ClassInfo *sc, const char *rtxt, const char *ktxt, Buf *b) {
+  emit_struct_member_by_key_box(c, sc, rtxt, -1, ktxt, 0, b);
+}
+static void emit_struct_member_by_key_box(Compiler *c, ClassInfo *sc, const char *rtxt,
+                                          int key, const char *ktxt, int nil_on_miss, Buf *b) {
   int tk = ++g_tmp, tk0 = ++g_tmp, tr = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", tk);
-  emit_boxed(c, key, b);
+  if (ktxt) buf_puts(b, ktxt); else emit_boxed(c, key, b);
   buf_printf(b, "; sp_RbVal _t%d = _t%d;", tk0, tk);
   emit_struct_float_offset(b, tk, tk0);
   buf_printf(b, " if (_t%d.tag == SP_TAG_INT && _t%d.v.i < 0) _t%d = sp_box_int(_t%d.v.i + %d);",
@@ -10303,6 +10313,51 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
                 " (the member was not widened for this store)\", sp_poly_class_name(%s))), %s))",
              kind, vtxt, rval ? default_value_from_compiler(c, mt) : u.p);
   free(u.p);
+}
+/* Struct#[]= on the object of class cid that `rtxt` holds, for a key and a
+   value given as the C text of boxed values (a super's arguments): the
+   member the key resolves to takes the value, which is the answer; a miss
+   raises as #[]= does */
+void emit_struct_store_by_key_text(Compiler *c, int cid, const char *rtxt, const char *ktxt, const char *vtxt, Buf *b) {
+  ClassInfo *sc = &c->classes[cid];
+  int tk = ++g_tmp, tk0 = ++g_tmp, tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = _t%d; sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);",
+             tk, ktxt, tk, tk0, tk, tv, vtxt, tv);
+  emit_struct_float_offset(b, tk, tk0);
+  buf_printf(b, " if (_t%d.tag == SP_TAG_INT && _t%d.v.i < 0) _t%d = sp_box_int(_t%d.v.i + %d);",
+             tk, tk, tk, tk, sc->nmembers);
+  emit_frozen_obj_guard(c, cid, rtxt, b);
+  char vt[32]; snprintf(vt, sizeof vt, "_t%d", tv);
+  for (int i = 0; i < sc->nmembers; i++) {
+    buf_printf(b, " if(sp_rbval_eql_key(_t%d,sp_box_sym((sp_sym)%d))||sp_rbval_eql_key(_t%d,sp_box_int(%lldLL))"
+                  "||sp_str_eq_cstr(sp_rbval_string_bytes(_t%d),\"%s\")){ %s->iv_%s = ",
+               tk, comp_sym_intern(c, sc->ivars[i] + 1), tk, (long long)i,
+               tk, sc->ivars[i] + 1, rtxt, iv_c(sc->ivars[i] + 1));
+    if (oint_kind(sc->ivar_types[i]) && ivar_has_nilbit(c, cid, i)) {
+      char ot[64], pfx[48];
+      /* (a value of another kind is refused, as emit_struct_member_value refuses it) */
+      int flt = sc->ivar_types[i] == TY_FLOAT;
+      buf_printf(b, "%s->iv_%s; if (!(_t%d.tag == SP_TAG_%s || _t%d.tag == SP_TAG_NIL%s)) "
+                    "sp_raise_cls(\"TypeError\", sp_sprintf(\"cannot store %%s into a Struct member Spinel typed as %s "
+                    "(the member was not widened for this store)\", sp_poly_class_name(_t%d))); %s->iv_%s = ",
+                 rtxt, iv_c(sc->ivars[i] + 1), tv, flt ? "FLT" : "INT", tv, "", flt ? "Float" : "Integer", tv, rtxt, iv_c(sc->ivars[i] + 1));
+      snprintf(ot, sizeof ot, "%s(_t%d)", oint_unbox(sc->ivar_types[i]), tv);
+      snprintf(pfx, sizeof pfx, "%s->", rtxt);
+      emit_ivar_text_nilbit(c, cid, i, pfx, ot, b);
+    }
+    else if (sc->ivar_types[i] == TY_FLOAT) {
+      /* (an Integer stays one in CRuby: one that reaches a Float member the
+         stores did not widen is refused, not converted) */
+      buf_printf(b, "%s->iv_%s; if (_t%d.tag != SP_TAG_FLT && _t%d.tag != SP_TAG_NIL) "
+                    "sp_raise_cls(\"TypeError\", sp_sprintf(\"cannot store %%s into a Struct member Spinel typed as Float "
+                    "(the member was not widened for this store)\", sp_poly_class_name(_t%d))); %s->iv_%s = ",
+                 rtxt, iv_c(sc->ivars[i] + 1), tv, tv, tv, rtxt, iv_c(sc->ivars[i] + 1));
+      emit_struct_member_value(c, sc->ivar_types[i], TY_POLY, vt, b);
+    }
+    else emit_struct_member_value(c, sc->ivar_types[i], TY_POLY, vt, b);
+    buf_puts(b, ";}\nelse");
+  }
+  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0); } _t%d; })", tk0, sc->nmembers, tv);
 }
 
 /* Data#with keywords a Hash the run builds carries (sp_poly_with_m, as a

@@ -506,10 +506,16 @@ int elab_builtin_new_vis_mixin(Compiler *c, int cell, int *vis);
 /* The visibility cell for a constructor with no singleton definition.
    Returns -1 if this history cannot be tracked by visibility writes alone. */
 int elab_builtin_new_vis_cell(Compiler *c, int cls);
-/* Does at first capture the record constructor after at most one prior
-   def (*prior, or -1), with only repeats and at most one closing
-   visibility declaration (*close, or -1) later? */
-int elab_record_alias(Compiler *c, int cls, const char *name, int at, int *prior, int *close, int *stop);
+/* A first capture of the record constructor, optionally replacing one
+   prior scope. An optional terminal undef is recorded in stop.
+   Through last_word the history holds only repeats of the
+   capture and certain visibility words. hidden is the one nonpublic
+   visibility, or SP_VIS_PUBLIC when the alias stays public. */
+typedef struct {
+  int prior, hidden;
+  const LrDef *capture, *last_word, *stop;
+} ElabRecordAlias;
+int elab_record_alias(Compiler *c, int cls, const char *name, int at, ElabRecordAlias *out);
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after);
 /* ...and whether cls's instance side reaches a method `name` at p from its own part of the lookup: its prepends, its own entries (a visibility change of the name too) and its includes, not its superclass; ELAB_YES also for one removed */
@@ -1401,6 +1407,7 @@ const char *class_def_bare_key(const Compiler *c, int def_node);
 void class_def_set_body(NodeTable *nt, int def_node, int body);   /* its body statements, as a pass rebuilds them */
 int class_def_body(const NodeTable *nt, int def_node);   /* its body statements, -1 for none */
 int class_def_super(const NodeTable *nt, int def_node);   /* its superclass reference, -1 for none */
+int an_class_parent(Compiler *c, int k);   /* also before resolve_parents */
 int class_super_index(Compiler *c, int i, int *wr);   /* the class class i's definition names as superclass: -1 none, -2 run-time pick */
 int class_def_is_module(const NodeTable *nt, int def_node);
 int class_def_is_class(const NodeTable *nt, int def_node);   /* written as `class` */
@@ -1998,6 +2005,10 @@ int an_fwd_block_never_nil(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
+/* Call id's `&` operand is a callable value of its own (a Proc, a Method
+   or a Curry: `&->(x) { }`, `&pr`, `&method(:puts)`), not the method's
+   block parameter and not a Symbol, which the forward desugar takes. */
+int an_fwd_block_callable_value(Compiler *c, int id);
 /* Does call id's `&` operand hold nil at each call of its method: a block parameter no call of the method
    fills, or a local only nil is written to? It then hands on no block, wherever the call goes. */
 int an_fwd_block_always_nil(Compiler *c, int id);
@@ -2057,6 +2068,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);
+int ie_caller_class_value(Compiler *c, int id);
+int ie_mixed_class_target(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;
@@ -2121,6 +2134,7 @@ int an_unbound_method_captures(Compiler *c, int **out);
 int an_unbound_alternatives(Compiler *c, int site, int **out);
 int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node behind a Method expr */
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */
+int method_receiver_lookup(Compiler *c, int recv);   /* the lookup whose receiver a Method holds */
 int method_recv_stamped(Compiler *c, int recv);           /* ...each from a bind site that stamps its position */
 int method_recv_owner_unknown(Compiler *c, int recv);     /* may a Method expr hold a builtin's whose owner no fact names */
 int bam_owner(Compiler *c, int mi, const char **name);     /* the owner a builtin's or accessor's wrapper stands for */

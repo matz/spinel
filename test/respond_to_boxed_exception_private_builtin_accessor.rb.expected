@@ -1,0 +1,12 @@
+false
+false
+true
+true
+false
+true
+false
+[PKE, false, false]
+[KeyError, true, false]
+[PNE, false, false]
+[Integer, false, false]
+false

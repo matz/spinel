@@ -1358,6 +1358,49 @@ static int emit_closed_instance_lookup(Compiler *c, int id, int recv, Buf *b) {
   return 0;
 }
 
+/* super_method of a local that may hold more than one Method (`sm = sm.super_method` in a loop): the methods its
+   lookups name and, step by step, their parents, where each step is one plain parent; an arm per method, keyed by
+   the function the Method holds, gives the Method of its parent (nil past the top), and another Method raises as
+   before. 1 when emitted. */
+static int emit_super_method_of_held(Compiler *c, int recv, const int *mns, int nm, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int ts[64], sup[64], nt_ = 0;
+  for (int i = 0; i < nm; i++) {
+    const char *n = nt_str(nt, mns[i], "name");
+    if (n && is_super_method_name(n)) continue;
+    if (!n || !(sp_streq(n, "method") || sp_streq(n, "public_method"))) return 0;
+    int mi = method_obj_target_mi(c, mns[i]);
+    if (mi < 0 || method_expr_kind(c, mns[i]) == MK_UNBOUND) return 0;
+    int dup = 0;
+    for (int j = 0; j < nt_; j++) dup |= ts[j] == mi;
+    if (!dup) { if (nt_ == 64) return 0; ts[nt_++] = mi; }
+  }
+  if (!nt_) return 0;
+  for (int i = 0; i < nt_; i++) {
+    int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], after_own = 0;
+    int n = cplan_super_method_arms(c, ts[i], to, tests, &after_own);
+    if (c->scopes[ts[i]].entry != ENTRY_NONE || n > 1 || after_own || (n == 1 && (tests[0] >= 0 || tests[1] >= 0))) return 0;
+    sup[i] = n == 0 ? CPLAN_ARM_NONE : to[0];
+    if (sup[i] == CPLAN_ARM_NONE) continue;
+    int dup = 0;
+    for (int j = 0; j < nt_; j++) dup |= ts[j] == sup[i];
+    if (!dup) { if (nt_ == 64) return 0; ts[nt_++] = sup[i]; }
+  }
+  int tvp = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_BoundMethod", recv, tvp, " ", b);
+  emit_held_method_nil_test(tvp, "super_method", b);
+  for (int i = 0; i < nt_; i++) {
+    const int pf = scope_proc_form_of(c, ts[i]), fm = pf >= 0 ? pf : ts[i];
+    buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvp, mc_method(c, &c->scopes[fm]));
+    if (sup[i] == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
+    else emit_super_method_of(c, recv, tvp, sup[i], b);
+    buf_puts(b, " : ");
+  }
+  /* (a Method of none of them, which a caller may have passed: no parent known, as before) */
+  buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: Method#super_method of a local that may hold more than one method is not supported\"), (sp_BoundMethod *)NULL); })");
+  return 1;
+}
+
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
   if (emit_closed_instance_lookup(c, x->id, x->recv, b)) return 1;
   int recv = x->recv;
@@ -1454,6 +1497,7 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
          nt_ref(nt, src, "receiver") >= 0; )
       src = nt_ref(nt, src, "receiver");
     int held = mnp < 0 ? method_recv_nodes(c, src, &mns) : 0;
+    if (held > 0 && emit_super_method_of_held(c, recv, mns, held, b)) { free(mns); return 1; }
     if (mnp < 0) free(mns);
     buf_puts(b, held > 0 ? "(sp_raise_cls(\"NotImplementedError\", ({ (void)(" : "((void)(");
     emit_expr_for_effect(c, recv, b);
@@ -1526,7 +1570,35 @@ static int boxed_method_held(Compiler *c, int node, int *mk, int *mis, int cap, 
     }
     return n < 0 ? -1 : m;
   }
-  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return -1;
+  /* (a conditional's value: either branch's, a nil holding none) */
+  NodeKind nk = nt_kind(nt, node);
+  if (nk == NK_IfNode || nk == NK_UnlessNode || nk == NK_ElseNode || nk == NK_StatementsNode || nk == NK_ParenthesesNode) {
+    int parts[2] = { -1, -1 };
+    if (nk == NK_StatementsNode || nk == NK_ParenthesesNode) {
+      int bn = 0, sb = nk == NK_ParenthesesNode ? nt_ref(nt, node, "body") : node;
+      if (nk == NK_ParenthesesNode) return boxed_method_held(c, sb, mk, mis, cap, depth + 1);
+      const int *bs = nt_arr(nt, sb, "body", &bn);
+      if (bn != 1) return -1;
+      parts[0] = bs[0];
+    }
+    else if (nk == NK_ElseNode) parts[0] = nt_ref(nt, node, "statements");
+    else {
+      parts[0] = nt_ref(nt, node, "statements");
+      parts[1] = nt_ref(nt, node, nk == NK_IfNode ? "subsequent" : "else_clause");
+      if (parts[0] < 0 || parts[1] < 0) return -1;
+    }
+    int n = 0;
+    for (int p = 0; p < 2; p++) {
+      if (parts[p] < 0) continue;
+      if (nt_kind(nt, parts[p]) == NK_NilNode) continue;
+      int got = boxed_method_held(c, parts[p], mk + n, mis + n, cap - n, depth + 1);
+      if (got < 0) return -1;
+      n += got;
+    }
+    return n;
+  }
+  if (nk == NK_NilNode) return 0;
+  if (nk != NK_LocalVariableReadNode) return -1;
   const char *vn = nt_str(nt, node, "name");
   Scope *sc = comp_scope_of(c, node);
   if (!vn || !sc || !c->lvws.built) return -1;
@@ -1582,6 +1654,18 @@ static int emit_boxed_super_method(Compiler *c, int recv, Buf *b) {
     int ok = boxed_super_step(c, mis[i], &st);
     if (!ok) return 0;
     if (ok < 0) continue;
+    mk[n] = mk[i]; fns[n] = fm; sup[n] = st;
+    n++;
+  }
+  /* ...and each parent's, which a super_method made earlier may hold (`x = m.super_method; x.super_method`) */
+  for (int i = 0; i < n && !held; i++) {
+    if (sup[i] == CPLAN_ARM_NONE) continue;
+    const int pf = scope_proc_form_of(c, sup[i]), fm = pf >= 0 ? pf : sup[i];
+    int st, dup = 0;
+    for (int q = 0; q < n && !dup; q++) dup = fns[q] == fm;
+    if (dup || n == MK_CAP) continue;
+    int ok = boxed_super_step(c, sup[i], &st);
+    if (ok <= 0) continue;
     mk[n] = mk[i]; fns[n] = fm; sup[n] = st;
     n++;
   }
@@ -2411,12 +2495,20 @@ static int method_keeps_receiver(Compiler *c, int mrecv) {
 int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = x->recv;
-  int mn = method_recv_node(c, recv);
+  int mn = method_receiver_lookup(c, recv);
+  int sup = mn >= 0 && mn != method_recv_node(c, recv);   /* (through a super_method, which may be nil) */
   int mrecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
+  /* (a Method whose lookup the program does not tell: the receiver it holds, boxed) */
+  if (mrecv < 0 && repr_of(c, x->id).kind == RK_BOXED) {
+    buf_puts(b, "sp_bm_receiver(");
+    emit_expr(c, recv, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (mrecv < 0) return 0;
   /* (a bound lookup's: a bind's receiver is its argument, and an unbound
      Method has none) */
-  if (method_keeps_receiver(c, mrecv) && nt_name_is(nt, mn, SYM_METHOD) &&
+  if (method_keeps_receiver(c, mrecv) &&
       method_expr_kind(c, recv) != MK_UNBOUND) {
     int tm = ++g_tmp;
     char rv[48]; snprintf(rv, sizeof rv, "sp_bm_receiver(_t%d)", tm);
@@ -2438,7 +2530,8 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
                       mrk == NK_ArrayNode || mrk == NK_SelfNode ||
                       mrk == NK_NilNode || mrk == NK_TrueNode || mrk == NK_FalseNode ||
                       mrk == NK_InstanceVariableReadNode);
-  if (pure) {
+  /* (a super_method's Method may be nil: its own self is read, as below) */
+  if (pure && !sup) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
     emit_expr(c, mrecv, b); buf_puts(b, ")");
     return 1;

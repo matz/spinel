@@ -4125,16 +4125,20 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
   /* A member argument with a side effect is held too, and so is every
      argument with one ahead of it: they run in their source order, ahead of
      the construction, as CRuby runs them (`D.new(a: f(0), b: g)`) */
+  /* (so is a plain read ahead of a held member argument that may change
+     what it reads: `S.new(v, la.call)` with a lambda assigning v) */
+  int matters = sn > 1 && args_order_matters(c, sv, sn, NULL, 0);
   int last_eff = -1;
   for (int i = 0; i < sn; i++)
     for (int m = 0; m < cls->nmembers && m < 64; m++)
-      if (mval[m] == sv[i] && subtree_has_side_effect(c, sv[i])) last_eff = i;
+      if (mval[m] == sv[i] && (matters || subtree_has_side_effect(c, sv[i]))) last_eff = i;
   for (int i = 0; i < sn; i++) {
     int v = sv[i], m = -1;
     for (int q = 0; q < cls->nmembers && q < 64; q++) if (mval[q] == v) m = q;
     if (m < 0) {
-      /* a plain argument with a side effect ahead of a held member one */
-      if (i > last_eff || !subtree_has_side_effect(c, v)) continue;
+      /* a plain argument with a side effect (or one the order matters to)
+         ahead of a held member one */
+      if (i > last_eff || (!matters && !subtree_has_side_effect(c, v))) continue;
       Repr vr = repr_of(c, v);
       TyKind vt = vr.as_ty;
       int t = ++g_tmp;
@@ -6403,7 +6407,7 @@ static void emit_missing_constructor(Compiler *c, int id, int recv, const char *
 }
 
 static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int *out) {
-  if (recv < 0 || !is_hash_constructor(name)) return 0;
+  if (recv < 0 || !is_new_name(name)) return 0;
   NodeKind rk = nt_kind(nt, recv);
   int ci;
   if (rk == NK_LocalVariableReadNode) {
@@ -6556,6 +6560,26 @@ int emit_class_new_call(Compiler *c, int id, Buf *b) {
       buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", rm, "");
       for (int i = 0; i < mcl->nmembers; i++)
         buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", rm, comp_sym_intern(c, mcl->ivars[i] + 1));
+      buf_printf(b, " _t%d; })", rm);
+      return 1;
+    }
+    /* `self.class.members` in a Struct subclass's method: the members of
+       the Struct or Data class it holds at run time; another class raises
+       CRuby's NoMethodError */
+    if (mci < 0 && an_struct_members_of_class_value(c, recv, repr_as_ty(c, recv))) {
+      int tk = ++g_tmp, rm = ++g_tmp;
+      buf_printf(b, "({ sp_Class _t%d = ", tk);
+      emit_expr(c, recv, b);
+      buf_printf(b, "; sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d); switch (_t%d.cls_id) {", rm, rm, tk);
+      for (int k = 0; k < c->nclasses; k++) {
+        ClassInfo *kc = &c->classes[k];
+        if (!kc->is_struct) continue;
+        buf_printf(b, " case %d: _t%d = sp_PolyArray_new();", k, rm);
+        for (int i = 0; i < kc->nmembers; i++)
+          buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", rm, comp_sym_intern(c, kc->ivars[i] + 1));
+        buf_puts(b, " break;");
+      }
+      buf_printf(b, " default: sp_raise_nomethod(sp_stage_recv_msg(sp_sprintf(\"undefined method 'members' for class %%s\", sp_class_to_s(_t%d)), sp_box_class(_t%d))); }", tk, tk);
       buf_printf(b, " _t%d; })", rm);
       return 1;
     }

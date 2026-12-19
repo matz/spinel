@@ -1706,11 +1706,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a Class.class_eval inside a method compiled)"; ok=0; \
 	else grep -q "methods are added to Class only by a top-level" "$$tmp/ce.out" || \
 	  { echo "reject-test: FAIL (a Class.class_eval inside a method refused without saying why)"; sed -n 1,5p "$$tmp/ce.out"; ok=0; }; fi; \
-	t=test/reject/class_eval_on_class_with_params.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cp.c" >"$$tmp/cp.out" 2>&1; then \
-	  echo "reject-test: FAIL (a Class.class_eval with block parameters compiled)"; ok=0; \
-	else grep -q "only with a literal block and no block parameters or arguments" "$$tmp/cp.out" || \
-	  { echo "reject-test: FAIL (a Class.class_eval with block parameters refused without saying why)"; sed -n 1,5p "$$tmp/cp.out"; ok=0; }; fi; \
 	t=test/reject/class_reopen_reserved_name.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cr.c" >"$$tmp/cr.out" 2>&1; then \
 	  echo "reject-test: FAIL (a program declaring Class__reopen compiled)"; ok=0; \

@@ -8762,7 +8762,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
      a Hash parameter, and parentheses around any of them do not change it
      (emit_empty_literal_as sees through them). One the call ran ahead of the
      binding is its temp, below. */
-  if (provided >= 0 && (ty_is_array(pt) || ty_is_hash(pt)) &&
+  if (provided >= 0 && (ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) &&
       !arg_ran_first(provided, 0) && emit_empty_literal_as(c, provided, pt, out))
     return;
   /* A String parameter takes the argument's object. The caller must
@@ -9250,7 +9250,13 @@ else if (dk == NK_NilNode) {
   /* a number slot that holds its nil beside the value takes the default's
      oint form (a plain default is wrapped as never nil) */
   else if (oint_kind(pt) && slot_is_oint(p)) emit_oint_expr(c, dv, pt, out);
+  else if (ty_is_hash(pt) && cplan_plain_hash_new(c, dv, 0) &&
+           emit_empty_container_for_slot(c, dv, pt, out)) { /* build at the parameter layout */ }
   else if (pt != TY_UNKNOWN && emit_guarded_builtin_new(c, dv, pt, out)) { }
+  /* an empty `[]` / `{}` default is built at the parameter's kind, as the
+     same literal passed is (#3359, above): a table parameter's took the
+     IntArray its own inference gives the literal */
+  else if ((ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) && emit_empty_literal_as(c, dv, pt, out)) {}
   else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
   default_self_leave(sv_sb_dv);
 }
@@ -13069,6 +13075,27 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
      any value that is not a caller's variable gets */
   int handle = repr_of_slot(c, sp).handle && set == TY_STRING;
   Buf eb; memset(&eb, 0, sizeof eb);
+  /* an element of a kind the typed parameter cannot hold at all (an Integer
+     of a send's splat into a String parameter of a method only some name
+     the run computes reaches): CRuby's class-naming TypeError, as an
+     argument of such a kind is given (emit_nilbool_conv_raise_w). The C
+     did not compile before, so nothing working is lost */
+  if (sp && !gathered && !ty_is_untyped(set) && set != TY_POLY && !ty_is_untyped(sp->type) &&
+      sp->type != TY_POLY && sp->type != TY_BOOL &&
+      ((set == TY_STRING && !ty_is_string(sp->type)) || (ty_is_int_or_float(set) && !ty_is_numeric(sp->type)))) {
+    const char *cn = conv_wrong_cls_name(set);
+    const char *into = ty_is_string(sp->type) ? "String" : ty_is_numeric(sp->type) ? "Integer" : NULL;
+    int oc = ty_is_object(sp->type) ? ty_object_class(sp->type) : -1;
+    if (!into && oc >= 0 && oc < c->nclasses) into = c->classes[oc].name;
+    if (cn && into) {
+      Buf raw; memset(&raw, 0, sizeof raw);
+      emit_array_elem_at(at, tmp, off, &raw);
+      buf_printf(out, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into %s\"); %s; })",
+                 raw.p ? raw.p : "0", cn, into, default_value_from_compiler(c, sp->type));
+      free(raw.p);
+      return;
+    }
+  }
   if (sp && sp->type == TY_POLY && !ty_is_untyped(set)) {
     /* a scalar splat element into a poly-widened param: box it */
     Buf raw; memset(&raw, 0, sizeof raw);

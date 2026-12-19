@@ -131,6 +131,9 @@ typedef enum {
   BSUP_INSTANCE_OF,   /* Object#instance_of? */
   BSUP_DATA_WITH,     /* Data#with */
   BSUP_STRUCT_CONV,   /* Struct's and Data's to_h, members, deconstruct; Struct's to_a and values: from the members */
+  BSUP_STRUCT_AREF,   /* Struct#[]: the member the key resolves to */
+  BSUP_STRUCT_ASET,   /* Struct#[]=: the member the key resolves to takes the value */
+  BSUP_STRUCT_EQ,     /* Struct#== and Data#==: an object of the same class whose members are == */
   BSUP_COMP_CLAMP,    /* Comparable#clamp */
   BSUP_COMP_BETWEEN,  /* Comparable#between? */
   BSUP_SAME,          /* BasicObject#== / #equal?, Kernel#eql?: the same object */
@@ -496,6 +499,9 @@ const char *call_sent_name(const NodeTable *nt, int id, int *used);
    arguments the send took ahead of the names. NULL for none: one a receiver other than self cannot call
    (`K.private :m`), or a send of a send. */
 const char *vis_word_call(const NodeTable *nt, int id, int *skip);
+/* A visibility word taking exactly one literal Symbol or String.
+   When requested, *arg receives the argument node past any send. */
+const char *vis_word_literal(const NodeTable *nt, int id, int *arg);
 /* What call_target answers besides the scope. kind: ML_METHOD, a method the
    record proves (a placed version, or a name with one version that no call
    runs ahead of); ML_ENTRY, the scope of an entry (or the copies' entry)
@@ -631,6 +637,10 @@ int cplan_super_reads_self(Compiler *c, int id);
    defined?'s operand (never called)? The message, built when it is read, asks the class its name, then its inspect,
    so none of those methods of its class's ancestors and descendants may itself super into Module's with no arm. */
 int cplan_super_names_class(Compiler *c, int id);
+/* For a bare or parameter-preserving super replacing a builtin, how
+   to report the missing call with the forwarded arguments. */
+enum { FSE_NONE, FSE_MISSING, FSE_SUPER };
+int cplan_forwarded_super_error(Compiler *c, int id);
 /* Is super node id, in a class method, the call of a definition hook (`inherited`, `method_added`) that only a builtin's no-op answers? */
 int cplan_core_hook(Compiler *c, int id);
 int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name's top-level history is a program Kernel def */
@@ -1056,6 +1066,9 @@ int cplan_poly_root_override(Compiler *c, int id, const char *name);
 int cplan_core_method(Compiler *c, int id, int core, const char *name);
 /* Does class_id or Object answer, including generated readers? */
 int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name);
+/* For argument and block rewrites: the builtin a constant resolves to,
+   including aliases, unless the call binds a program class method. */
+const char *cplan_const_builtin(Compiler *c, int id, int recv);
 /* A call on a constant receiver recv: the program's singleton method it
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,
    a plan of no method (mi -1). */
@@ -1066,8 +1079,10 @@ int cplan_builtin_new_closed(Compiler *c, int call, int recv);
    retain the guard instead of constructing the destination directly. */
 const LocalVar *cplan_builtin_new_guard(Compiler *c, int id, int *cls);
 int cplan_builtin_new_fast(Compiler *c, int call, int recv);
-/* A blockless call written Hash.new, resolved to the builtin. Use a
-   fresh lookup during rewrites, the settled plan during emission. */
+/* A constant receiver (including aliases) resolved to the accessible
+   builtin Hash.new. Use a fresh lookup during rewrites. */
+int cplan_hash_new(Compiler *c, int call, int fresh);
+/* The direct allocation paths accept only a single optional default. */
 int cplan_plain_hash_new(Compiler *c, int call, int fresh);
 /* The user methods whose return is call node id's value, into out (at
    most cap): its plan's method and, for a switch, each member. A reader of
@@ -1586,8 +1601,11 @@ CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name,
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
-/* Would this call have access to the saved constructor once live? */
-int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name);
+/* Once the alias is live, -1 for no access, SP_VIS_PUBLIC for access,
+   or the visibility to enforce in the closed arm of a runtime test.
+   *bound_open is -1 for a single decision. Otherwise it gives the
+   protected access decision for instance_exec, opposite to yield. */
+int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an, int *bound_open);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);
@@ -2153,6 +2171,10 @@ int cplan_super_needs_method_missing(Compiler *c, int id);
 int cplan_cmethod_protected_open(Compiler *c, int id, int owner);
 int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name);
 int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, int mi, const MethodLookup *ml);
+/* An inherited Class#new on a constant receiver: SP_VIS_PUBLIC when
+   admitted, the refusing visibility otherwise, -1 for any other target.
+   Ask fresh during rewriting, as for cplan_const_user. */
+int cplan_inherited_new_access(Compiler *c, int id, int recv, int cid, int fresh);
 /* The visibility of the method call id binds on class ci's chain (its class
    method's with CPV_CMETHOD), at the call's point: the plan's one answer of
    it, which every visibility refusal reads. Per version, as the record has
@@ -3264,6 +3286,10 @@ int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *nam
    cplan_presence's, CT_OWN for cls's own versions): 0 for any other answer,
    and in a program that defines respond_to_missing? */
 int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out);
+/* The version cell and the visibility cell of cls's one version of instance method `name` whose visibility only
+   the run tells (elab_version_vis -1: `private :m if c` in the class body), where both are kept: a reader with
+   no call (the reflection table) reads the visibility the run gave it. 0 for any other. */
+int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar **ver, const LocalVar **vis);
 /* Does every version of cs answer as none live does (els), each known now: the answer reads no cell */
 int cplan_cells_fixed(const CplanCells *cs);
 /* Do the cells hold Integer slots the run-time test reads (repr_slot_kind), each visibility cell kept? */
@@ -3624,7 +3650,7 @@ int cplan_object_reopen_class_value_owns(Compiler *c, int id, int oci, const cha
 typedef enum {
   CVR_NONE = 0,
   CVR_INSTANCE, /* refuse instance or top-level main call: vis, vcid, at_main */
-  CVR_CMETHOD,  /* refuse class-method call: vis, vcid */
+  CVR_CMETHOD,  /* refuse class-method call: vis, vcid, optional receiver cname */
   CVR_ROOT      /* refuse root/Object-reopening call: vis, mi, vcid, boxed, named, any_class, cname */
 } CplanVisRefusalKind;
 
@@ -3725,6 +3751,9 @@ typedef struct { int owner; const char *name; } CplanConvReader;
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
+/* The program's method_missing a class with no to_a answers a to_a call by,
+   callable with the name alone (`(name)` or `(name, *args)`, no block); -1 for none. */
+int cplan_to_a_method_missing(Compiler *c, int cid);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only);

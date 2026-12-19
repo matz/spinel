@@ -1510,6 +1510,12 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/object_array_element_receiver.rb -c --no-line-map -o "$$tmp/oer.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (object_array_element_receiver: -c)"; ok=0; }; \
 	grep -q 'sp_Body_step(sp_Body \*self, sp_PtrArray \* lv_bodies, sp_float lv_dt)' "$$tmp/oer.c" || { echo "infer-test: FAIL (a table handed to a method of its own element stayed boxed)"; ok=0; }; \
 	grep -q 'sp_Rod_advance(sp_Rod \*self, sp_PolyArray \* lv_rods)' "$$tmp/oer.c" || { echo "infer-test: FAIL (a call on a reassigned block parameter narrowed the table it was handed)"; ok=0; }; \
+	$(SPINEL) test/typed_seed_call_arg.rb -c --no-line-map -o "$$tmp/tsa.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (typed_seed_call_arg: -c)"; ok=0; }; \
+	grep -q 'sp_M_s_node(sp_String \* lv_name, sp_PtrArray \* lv_attrs)' "$$tmp/tsa.c" && grep -q 'sp_M_s_grow(sp_PtrArray \* lv_attrs, sp_int lv_k)' "$$tmp/tsa.c" && grep -q 'sp_M_s_total(sp_PtrArray \* lv_attrs)' "$$tmp/tsa.c" || { echo "infer-test: FAIL (an empty \`[]\` or an \`Array.new(n) { W.new }\` passed as an argument boxed its parameter)"; ok=0; }; \
+	grep -q 'sp_M_s_mixed(sp_PolyArray \* lv_xs)' "$$tmp/tsa.c" || { echo "infer-test: FAIL (an argument of another class or a subclass narrowed a parameter to one class's Array)"; ok=0; }; \
+	$(SPINEL) test/default_seed_param.rb -c --no-line-map -o "$$tmp/dsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (default_seed_param: -c)"; ok=0; }; \
+	grep -q 'sp_M_s_node(sp_String \* lv_name, sp_PtrArray \* lv_attrs)' "$$tmp/dsp.c" && grep -q 'sp_M_s_lit(sp_PtrArray \* lv_attrs)' "$$tmp/dsp.c" && grep -q 'sp_M_s_grow(sp_int lv_k, sp_PtrArray \* lv_attrs)' "$$tmp/dsp.c" && grep -q 'sp_M_s_rows(sp_PtrArray \* lv_rs)' "$$tmp/dsp.c" && grep -q 'sp_Holder_pick(sp_Holder \*self, sp_PtrArray \* lv_attrs)' "$$tmp/dsp.c" || { echo "infer-test: FAIL (a call that leaves an Array parameter to its default boxed the parameter)"; ok=0; }; \
+	grep -q 'sp_M_s_mixed(sp_PolyArray \* lv_xs)' "$$tmp/dsp.c" || { echo "infer-test: FAIL (a default of one class narrowed a parameter another class is passed to)"; ok=0; }; \
 	$(SPINEL) test/ivar_table_dynamic_call_held_classes.rb -c --no-line-map -o "$$tmp/idc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ivar_table_dynamic_call_held_classes: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Reader|Ledger|Board)_s \{/,/^\}/' "$$tmp/idc.c" | grep -cE 'sp_PtrArray \* iv_(items|rows);')" = 3 ] && grep -q 'sp_Ranker_pick(sp_Ranker \*self, sp_PtrArray \* lv_t)' "$$tmp/idc.c" || { echo "infer-test: FAIL (a call on a boxed value boxed a table of a class the value never holds)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Scan|Shelf)_s \{/,/^\}/' "$$tmp/idc.c" | grep -c 'sp_PolyArray \* iv_items;')" = 2 ] && grep -q 'sp_Sorter_pick(sp_Sorter \*self, sp_PolyArray \* lv_t)' "$$tmp/idc.c" && grep -q 'sp_Press_s_pick(sp_PolyArray \* lv_rows)' "$$tmp/idc.c" || { echo "infer-test: FAIL (a table a call on a boxed value reaches narrowed)"; ok=0; }; \
@@ -1896,6 +1902,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -oE 'sp_cold_path\(\); \{ sp_Shape \*_t[0-9]+ = \(sp_Shape \*\)\([^)]*\); sp_int _t[0-9]+ = sp_pd_[0-9a-f_]+\(' "$$tmp/tdc.c" | wc -l | tr -d ' ')" = 4 ] && \
 	[ "$$(grep -oE 'sp_cold_path\(\); \{ sp_Shape \*_t[0-9]+ = \(sp_Shape \*\)\([^)]*\); sp_int _t[0-9]+ = sp_pd_[0-9a-f_]+\(' "$$tmp/tdc.c" | grep -oE 'sp_pd_[0-9a-f_]+' | sort -u | wc -l | tr -d ' ')" = 1 ] && \
 	! grep -q 'sp_cold_path(); switch' "$$tmp/tdc.c" || { echo "infer-test: FAIL (each call on a base-held object wrote its own cold switch over the other classes below the base, where the sites share one, written once as a function)"; ok=0; }; \
+	$(SPINEL) test/super_param_unrelated.rb -c --no-line-map -o "$$tmp/spu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (super_param_unrelated: -c)"; ok=0; }; \
+	for sig in 'sp_Bag_initialize(sp_Bag \*self, sp_PtrArray \* lv_xs)' 'sp_Other_via(sp_Other \*self, sp_PtrArray \* lv_xs)' 'sp_Calc_via(sp_Calc \*self, sp_PolyArray \* lv_xs)' 'sp_Keep_initialize(sp_Keep \*self, sp_PtrArray \* lv_xs)' 'sp_Root1_initialize(sp_Root1 \*self, sp_PtrArray \* lv_xs)' 'sp_Root3_initialize(sp_Root3 \*self, sp_PtrArray \* lv_xs)' 'sp_Root4_initialize(sp_Root4 \*self, sp_PtrArray \* lv_xs)' 'sp_Root5_initialize(sp_Root5 \*self, sp_PtrArray \* lv_xs)' 'sp_AlLeaf_initialize(sp_AlLeaf \*self, sp_PolyArray \* lv_xs)'; do \
+	  grep -q "$$sig" "$$tmp/spu.c" || { echo "infer-test: FAIL (a super kept boxed a parameter it cannot reach, or left one it reaches narrowed: $$sig)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (1 of 3)"; else exit 1; fi
 infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extractor)

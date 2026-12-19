@@ -1,0 +1,15 @@
+[:oa, :private, true, false, false, false]
+[:ob, 2, false, true, true, true]
+[:oc, :private, true, false, false, false]
+[:od, 4, false, true, true, true]
+:private
+2
+:private
+4
+:private
+4
+[1, 2, 3, 4]
+[1, 2, 3, 4]
+false
+[false, true, false, true, true]
+[true, false, true]

@@ -905,6 +905,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
                                     "on a value with no instance variable layout (nil, a builtin value, Object.new): "
                                     "the value has no slot to hold it at run time"); }
       int tself = ++g_tmp;
+      /* The result belongs to the caller. A forwarded block's view can
+         change the inferred representation while its body is in scope. */
+      Repr call_result = repr_of(c, id);
       int is_cls_ie = (nrt == TY_CLASS);
       {
         Buf rb; memset(&rb, 0, sizeof rb);
@@ -1003,10 +1006,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int fmi = fsc ? (int)(fsc - c->scopes) : -1;
         cls_fwd_tail = fmi >= 0 && node_is_scope_tail(c, fmi, id);
       }
-      int nbox = (cls_fwd_tail ? g_cg.fn.res.poly : repr_of(c, id).kind == RK_BOXED) && nbtr.kind != RK_BOXED;
+      int nbox = (cls_fwd_tail ? g_cg.fn.res.poly : call_result.kind == RK_BOXED) && nbtr.kind != RK_BOXED;
       /* an Integer or Float tail the consumer takes with its nil (a
          receiver without the ivar reads it nil): held as the oint */
-      if (nscalar && oint_kind(nbt) && (repr_opt_producer(c, id) || (cls_fwd_tail && g_cg.fn.res.oint) || nbox)) {
+      if (nscalar && oint_kind(nbt) && (call_result.opt_producer || (cls_fwd_tail && g_cg.fn.res.oint) || nbox)) {
         int tr = ++g_tmp;
         Buf vb; memset(&vb, 0, sizeof vb);
         emit_oint_expr(c, nbb[nbn - 1], nbt, &vb);
@@ -3524,6 +3527,10 @@ static void ivar_list_fill_impl(Compiler *c, int k, const char *obj, const char 
   /* Data/Struct members are NOT @-instance variables in CRuby (#2849) */
   for (int jj = ivc->is_struct ? ivc->nmembers : 0; jj < nord; jj++) {
     int ji = ord[jj];
+    if (ivar_compiler_private(ivc->ivars[ji])) {   /* (the compiler's own, which no list shows) */
+      if (ranked) buf_printf(b, "case %d: break; ", jj);
+      continue;
+    }
     char ex[200], tb[300];
     snprintf(ex, sizeof ex, "%s->iv_%s", obj, iv_c(ivc->ivars[ji] + 1));
     const char *set = ranked ? NULL : ivar_set_test(c, k, ivc->ivars[ji], ex, tb, sizeof tb);
@@ -3649,6 +3656,10 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   /* Data/Struct members are NOT @-instance variables in CRuby (#2849) */
   for (int jj = ivc->is_struct ? ivc->nmembers : 0; jj < nord; jj++) {
     int ji = ord[jj];
+    if (ivar_compiler_private(ivc->ivars[ji])) {   /* (the compiler's own, which no list shows) */
+      if (ranked) buf_printf(b, "case %d: break; ", jj);
+      continue;
+    }
     char ex[160], tb[256];
     snprintf(ex, sizeof ex, "_t%d->iv_%s", tro, iv_c(ivc->ivars[ji] + 1));
     const char *set = any1 && !ranked ? ivar_set_test(c, ivcid, ivc->ivars[ji], ex, tb, sizeof tb) : NULL;

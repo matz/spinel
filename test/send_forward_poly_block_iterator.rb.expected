@@ -1,0 +1,7 @@
+[:b, 3]
+[:a, 1]
+[3, 2, 1]
+{true => [3, 1], false => [2]}
+1
+[[[:b, 3], [:c, 2]], [[:a, 1]]]
+"undefined method 'max_by' for an instance of String"

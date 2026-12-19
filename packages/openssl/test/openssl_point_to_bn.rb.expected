@@ -1,0 +1,20 @@
+65
+33
+65
+OpenSSL::BN
+true
+true
+true
+"04"
+32
+32
+"046B17D1F2"
+"036B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296"
+"076B17"
+0
+0
+true
+bad symbol: ArgumentError: unsupported point conversion form :x (expected :compressed, :uncompressed, or :hybrid)
+nil: ArgumentError: unsupported point conversion form nil (expected :compressed, :uncompressed, or :hybrid)
+string: ArgumentError: unsupported point conversion form "compressed" (expected :compressed, :uncompressed, or :hybrid)
+two args: ArgumentError: wrong number of arguments (given 2, expected 0..1)

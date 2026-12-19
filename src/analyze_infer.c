@@ -1310,50 +1310,46 @@ int an_live_user_defines_or_reads(Compiler *c, const char *name) {
 
 void sp_narrow_memo_bump(void) { g_narrow_gen++; }
 
-/* Is node `id` the receiver of some call? Asked while typing every
-   `Hash.new` (#3823), it walked every call in the program per ask, per round
-   (rubys/roundhouse#72). A bit per node, rebuilt per fixpoint iteration like
-   the narrow memo above, and when the table grows. */
-static unsigned char *g_recv_used;
-static unsigned g_recv_gen;
-static const NodeTable *g_recv_nt;
-static int g_recv_cnt = -1;
-static int node_is_call_receiver(Compiler *c, int id) {
+/* A Hash used directly as a receiver, argument, optional default or
+   literal element has no local writes to pick a layout (#3823, #3878).
+   Index those uses once per inference round without renaming calls. */
+enum { HASH_VALUE = 1, HASH_ARGUMENT = 2 };
+static unsigned char *g_box_hash_used;
+static unsigned g_box_hash_gen;
+static const NodeTable *g_box_hash_nt;
+static int g_box_hash_cnt = -1;
+static int hash_needs_boxed_layout(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (g_recv_gen != g_narrow_gen || g_recv_nt != nt || g_recv_cnt != nt->count) {
-    free(g_recv_used);
-    g_recv_used = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
+  if (g_box_hash_gen != g_narrow_gen || g_box_hash_nt != nt || g_box_hash_cnt != nt->count) {
+    free(g_box_hash_used);
+    g_box_hash_used = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
     NT_FOREACH_KIND(nt, NK_CallNode, use) {
       int r = nt_ref(nt, use, "receiver");
-      if (r >= 0 && r < nt->count) g_recv_used[r] = 1;
+      if (r >= 0 && r < nt->count) g_box_hash_used[r] |= HASH_VALUE;
+      int n;
+      const int *av = nt_call_args(nt, use, &n);
+      for (int j = 0; j < n; j++)
+        if (av[j] >= 0 && av[j] < nt->count) g_box_hash_used[av[j]] |= HASH_ARGUMENT;
     }
-    g_recv_gen = g_narrow_gen; g_recv_nt = nt; g_recv_cnt = nt->count;
-  }
-  return id >= 0 && id < g_recv_cnt && g_recv_used[id];
-}
-
-/* Whether node `id` is an element of an array literal or a value of a hash
-   literal: a value placed straight into a container, with no local of its
-   own whose uses could narrow it. Cached per node table like the receiver
-   set above. */
-static unsigned char *g_elem_used; static int g_elem_cnt = -1, g_elem_gen = -1;
-static const NodeTable *g_elem_nt;
-static int node_is_container_elem(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (g_elem_gen != g_narrow_gen || g_elem_nt != nt || g_elem_cnt != nt->count) {
-    free(g_elem_used);
-    g_elem_used = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
+    NT_FOREACH_KIND(nt, NK_OptionalParameterNode, a) {
+      int v = nt_ref(nt, a, "value");
+      if (v >= 0 && v < nt->count) g_box_hash_used[v] |= HASH_ARGUMENT;
+    }
     NT_FOREACH_KIND(nt, NK_ArrayNode, a) {
       int en = 0; const int *el = nt_arr(nt, a, "elements", &en);
-      for (int k = 0; k < en; k++) if (el[k] >= 0 && el[k] < nt->count) g_elem_used[el[k]] = 1;
+      for (int k = 0; k < en; k++) if (el[k] >= 0 && el[k] < nt->count) g_box_hash_used[el[k]] |= HASH_VALUE;
     }
     NT_FOREACH_KIND(nt, NK_AssocNode, a) {
       int v = nt_ref(nt, a, "value");
-      if (v >= 0 && v < nt->count) g_elem_used[v] = 1;
+      if (v >= 0 && v < nt->count) g_box_hash_used[v] |= HASH_VALUE;
     }
-    g_elem_gen = g_narrow_gen; g_elem_nt = nt; g_elem_cnt = nt->count;
+    g_box_hash_gen = g_narrow_gen; g_box_hash_nt = nt; g_box_hash_cnt = nt->count;
   }
-  return id >= 0 && id < g_elem_cnt && g_elem_used[id];
+  if (id < 0 || id >= g_box_hash_cnt) return 0;
+  /* An argument can force allocation at the receiving parameter's
+     layout only when this call reaches the builtin constructor. */
+  unsigned use = g_box_hash_used[id];
+  return (use & HASH_VALUE) || ((use & HASH_ARGUMENT) && cplan_hash_new(c, id, 1));
 }
 
 /* ---- A hash whose values are all one class (#4846) ----
@@ -3239,6 +3235,12 @@ int range_enum_redispatch(Compiler *c, int id) {
   int rn = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
   if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
     int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
+    /* an endless integer Range: the run groupings with a block read it as
+       the consumer asks (sp_adjacent_enumerator), and list no member */
+    if (lo >= 0 && hi < 0 && block >= 0 && argc == 0 && is_run_grouping(name)) {
+      TyKind lt = infer_type(c, lo);
+      return lt == TY_INT || lt == TY_POLY;
+    }
     if (lo < 0 || hi < 0) return 0;
     /* A BOXED bound is fine: the range literal's own emission coerces it to the
        sp_int sp_Range holds, exactly as it does for `(1...m).sum`. Demanding a
@@ -3249,6 +3251,9 @@ int range_enum_redispatch(Compiler *c, int id) {
       if (bt != TY_INT && bt != TY_POLY) return 0;
     }
   }
+  /* a Range held in a variable or returned by a call: an integer one, which
+     the run groupings with a block read as the consumer asks */
+  if (!(rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) && block >= 0 && argc == 0 && is_run_grouping(name)) return 1;
   /* Non-collecting Enumerable methods: their result does not depend on the
      block-produced element type, so materializing the range to an int array is
      transparent. The array-building collectors (chunk_while) are not typed
@@ -6572,6 +6577,13 @@ static TyKind infer_array_new_fill(Compiler *c, int fill) {
   TyKind ft = infer_type(c, fill);
   return ty_array_of(ft);
 }
+/* The object Array the oa pass settled a built Array at `id` as (a
+   literal, or Array.new's block form), when its elements, of type e, are
+   all of that class; TY_UNKNOWN otherwise. */
+static TyKind arr_want_obj_array(const Compiler *c, int id, TyKind e) {
+  if (!c->arr_want || id < 0 || id >= c->node_cap || !ty_is_obj_array(c->arr_want[id])) return TY_UNKNOWN;
+  return e == ty_array_elem(c->arr_want[id]) ? c->arr_want[id] : TY_UNKNOWN;
+}
 /* ...unless a store of another kind into a row of a table it builds asked
    for the general Array (widen_nested_literals) */
 static TyKind infer_array_new_fill_at(Compiler *c, int id, int fill) {
@@ -6589,10 +6601,26 @@ static int infer_builder_new(Compiler *c, int id, const char *cn, int argc, TyKi
   *out = TY_CLASS;
   return 1;
 }
+/* A returned Hash can still be narrowed by the caller (#4291, #4304).
+   Wait for that evidence before supplying a fallback for a method tail. */
+static TyKind infer_hash_new(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "block") >= 0 ||
+      (c->hash_want && id < c->node_cap && c->hash_want[id] == TY_POLY_POLY_HASH) ||
+      hash_needs_boxed_layout(c, id))
+    return TY_POLY_POLY_HASH;
+  if (g_infer_optimistic) return TY_UNKNOWN;
+  Scope *m = comp_scope_of(c, id);
+  if (!m || m->body < 0 || (ty_is_hash(m->ret) && m->ret != TY_POLY_POLY_HASH)) return TY_UNKNOWN;
+  int n = 0;
+  const int *body = nt_arr(nt, m->body, "body", &n);
+  return n && body[n - 1] == id ? TY_POLY_POLY_HASH : TY_UNKNOWN;
+}
+
 /* A constructor call: a class's .new, and the builtin constructors (infer_call_inner's rules, in their order) */
 static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* Class.new(...) -> an instance of that class; built-in .new constructors */
-  if (recv >= 0 && (is_hash_constructor(name))) {
+  if (recv >= 0 && is_new_name(name)) {
     NodeKind rk = nt_kind(nt, recv);
     if (const_recv_is_value(c, recv)) return 0;
     /* a namespaced class (M::Sub) or root-qualified builtin (::Array etc) */
@@ -6626,8 +6654,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; }
       if (cn && (is_object_base_name(cn))) { *out = TY_POLY; return 1; }
       if (cn && sp_streq(cn, "String")) { *out = TY_STRING; return 1; }
-      if (cn && sp_streq(cn, "Hash"))
-        { *out = sp_streq(name, "__hash_new_default") ? TY_POLY_POLY_HASH : TY_UNKNOWN; return 1; }
+      if (cn && sp_streq(cn, "Hash")) { *out = infer_hash_new(c, id); return 1; }
       if (cn && sp_streq(cn, "Regexp")) { *out = TY_REGEX; return 1; }
       if (cn && sp_streq(cn, "Fiber")) { *out = TY_FIBER; return 1; }
       if (cn && sp_streq(cn, "File")) { *out = TY_IO; return 1; }   /* File.new is File.open (#2779) */
@@ -6697,6 +6724,9 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
             TyKind et = infer_type(c, bb[bn - 1]);
             if (vp_first_jump(nt, bbody, VJ_NEXT) >= 0)
               et = block_value_join_ty(c, bbody, et);
+            /* ...or the object Array the oa pass settled it as */
+            TyKind want = arr_want_obj_array(c, id, et);
+            if (want != TY_UNKNOWN) { *out = want; return 1; }
             if (et != TY_UNKNOWN) { *out = ty_array_of(et); return 1; }
             /* Element type unsettled: stay UNKNOWN rather than latch
                POLY_ARRAY. "I do not know what this holds yet" is not "it holds
@@ -6740,57 +6770,7 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
       if (cn && sp_streq(cn, "Array")) { *out = TY_POLY_ARRAY; return 1; } /* Array.new / Array.new(n) */
       if (cn && (is_object_base_name(cn))) { *out = TY_POLY; return 1; }  /* identity sentinel */
       if (cn && sp_streq(cn, "String")) { *out = TY_STRING; return 1; }
-      /* Hash.new { |hash, key| default } : a poly-keyed poly hash with a
-         default-proc (the block computes the missing-key value). A default-block
-         hash is polymorphic by nature (keys are populated dynamically), so the
-         faithful PolyPoly variant boxes each key by value -- inspect then renders
-         symbol keys as `a:`, string keys as `"a"=>`, etc., all correctly. */
-      if (cn && sp_streq(cn, "Hash") && nt_ref(nt, id, "block") >= 0) { *out = TY_POLY_POLY_HASH; return 1; }
-      if (cn && sp_streq(cn, "Hash")) {
-        /* argument-position Hash.new was renamed: PolyPoly; else key usage decides */
-        if (sp_streq(name, "__hash_new_default")) { *out = TY_POLY_POLY_HASH; return 1; }
-        /* keys of more than one class are written into it (#3927) */
-        if (c->hash_want && id < c->node_cap && c->hash_want[id] == TY_POLY_POLY_HASH)
-          { *out = TY_POLY_POLY_HASH; return 1; }
-        /* A Hash.new called on DIRECTLY has no key usage to decide it, and
-           staying unknown made every method on it an unresolved call
-           ("undefined method 'fetch' for unknown", #3823). The faithful
-           variant is the one the argument position already uses. */
-        if (node_is_call_receiver(c, id)) { *out = TY_POLY_POLY_HASH; return 1; }
-        /* ...and so does one placed straight into an array or hash literal
-           (`[Hash.new(4), 0]`): left unknown, the array took an Integer
-           element and the build failed */
-        if (node_is_container_elem(c, id)) { *out = TY_POLY_POLY_HASH; return 1; }
-        /* ...and a Hash.new that is a method's VALUE has no receiver use of
-           its own either, so it stayed unknown and the method emitted as
-           void: `def mk = Hash.new(0)` answered nothing, and every call on
-           the result reported Hash.new itself as undefined (#4291). The
-           value position is the same "nothing narrows it" case the receiver
-           scan above covers. */
-        {
-          Scope *hs = comp_scope_of(c, id);
-          if (hs && hs->body >= 0) {
-            int hbn = 0; const int *hbb = nt_arr(nt, hs->body, "body", &hbn);
-            /* ...but only when nothing else settles the method. The CALLERS
-               narrow a returned Hash.new -- `h = str_hash; h["k"] = "v"`
-               gives Hash[String, String] -- and answering the widest variant
-               here overrode that narrowing rather than filling in an unknown,
-               re-emitting every such helper as a poly hash (#4304).
-
-               Both halves below are load-bearing, and neither alone fixes it.
-               The wait: the callers' narrowing happens during the optimistic
-               rounds, so answering there latches the widest variant before
-               there is anything to stand aside for. The concrete test: once
-               the rounds have settled, a return that reached a real variant
-               is not the "nothing narrows it" case, and without this test the
-               final round widens it straight back. */
-            int narrowed = g_infer_optimistic ||
-                           (ty_is_hash(hs->ret) && hs->ret != TY_POLY_POLY_HASH);
-            if (hbb && hbn > 0 && hbb[hbn - 1] == id && !narrowed) { *out = TY_POLY_POLY_HASH; return 1; }
-          }
-        }
-        { *out = TY_UNKNOWN; return 1; }
-      }
+      if (cn && sp_streq(cn, "Hash")) { *out = infer_hash_new(c, id); return 1; }
       if (cn && sp_streq(cn, "Regexp")) { *out = TY_REGEX; return 1; }
       /* Builtin object types */
       if (cn && sp_streq(cn, "Fiber")) { *out = TY_FIBER; return 1; }
@@ -9809,9 +9789,11 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
       method_obj_target_mi(c, id) >= 0) { *out = TY_METHOD; return 1; }
   /* Method#receiver is the bound receiver (#2701) */
   if (recv >= 0 && rt == TY_METHOD && argc == 0 && sp_streq(name, "receiver")) {
-    int mn = method_recv_node(c, recv);
+    int mn = method_receiver_lookup(c, recv);
     int mrecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
     if (mrecv >= 0) { *out = infer_type(c, mrecv); return 1; }
+    /* (one whose lookup the program does not tell, a loop's `sm = sm.super_method`: the Method's own, boxed) */
+    *out = TY_POLY; return 1;
   }
   /* <poly>.call(args): a boxed Proc publishes its result through the boxed
      return slot, so the value is genuinely dynamic -- type it poly and let
@@ -10769,7 +10751,7 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
        yet: its runs are an Array's, as a typed Array's are) */
     int empty_lit = nt_kind(nt, recv) == NK_ArrayNode && crt != TY_POLY;
     if (crt == TY_POLY_ARRAY || crt == TY_INT_ARRAY || crt == TY_FLOAT_ARRAY || crt == TY_STR_ARRAY || empty_lit ||
-        (crt == TY_RANGE && range_enum_redispatch(c, id))) {
+        (crt == TY_RANGE && range_enum_redispatch(c, id)) || crt == TY_ENUMERATOR) {
       *out = an_chunk_family_to_a(c, id) ? TY_POLY_ARRAY : TY_ENUMERATOR;
       return 1;
     }
@@ -11096,10 +11078,16 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
      `a.reverse_each(&b)` returned a zero). Keep this structural rule here:
      builtin rows cannot distinguish a block argument from a literal block. */
   /* A typed Array's each the forward desugar did not reach (its slot typed
-     after that pass) also goes to the driver, where the callable is never
-     nil (fwd_typed_ary_to_driver), and answers its receiver: the type the
-     desugared call takes, so a call the desugar does reach later keeps it */
-  if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_name(name) && an_fwd_block_is_named_param(c, id) &&
+     after that pass, or an empty `[]` with no element typed only after it)
+     also goes to the driver, where the callable is never nil
+     (fwd_typed_ary_to_driver), and answers its receiver: the type the
+     desugared call takes, so a call the desugar does reach later keeps it.
+     So do the other walks that answer the Array they walk (`reverse_each`,
+     `each_entry`, `each_with_index`): typed as no answer, the value read
+     nil. Not every row that answers its receiver: `select!` and `reject!`
+     answer nil where they remove nothing */
+  if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_walk_or_with_index(name) &&
+      (an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) &&
       an_fwd_block_never_nil(c, id))
     { *out = rt; return 1; }
   /* (each kept with its splat, `s.length > 0 ? r.each(*s, &b) : r.each(&b)`
@@ -11389,6 +11377,8 @@ static int infer_constant_query_call(Compiler *c, int id, const NodeTable *nt, c
   if (recv >= 0 && sp_streq(name, "members") && argc == 0) {
     int mci = record_recv_class(c, recv);
     if (mci >= 0 && call_target(c, id, mci, name, CT_CMETHOD, NULL) < 0) { *out = TY_POLY_ARRAY; return 1; }
+    /* `self.class.members`: codegen switches on the Struct class it holds */
+    if (mci < 0 && an_struct_members_of_class_value(c, recv, infer_type(c, recv))) { *out = TY_POLY_ARRAY; return 1; }
   }
   if (recv >= 0 && sp_streq(name, "keyword_init?") && argc == 0) {
     int kci = record_recv_class(c, recv);
@@ -13254,18 +13244,18 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   /* hash receiver methods */
   { TyKind r; if (infer_literal_hash_default(c, id, nt, name, recv, argc, &r)) return r; }
-  /* a literal (or single-assignment variable) Hash.new(d) receiver that
+  /* a direct Hash.new(d) receiver that
      never narrowed: .default and [] both yield the default (no write can
-     have reached it). The variable form widens to poly, hence both gates. */
+     have reached it). A stored hash carries its own default. */
   if (recv >= 0 && (ty_is_untyped(rt)) &&
       ((sp_streq(name, "default") && argc <= 1) ||
        (sp_streq(name, "[]") && argc == 1))) {
-    int dn = hash_new_default_arg(c, recv);
+    int dn = hash_new_direct_default_arg(c, recv);
     if (dn >= 0) return infer_type(c, dn);
   }
   if (recv >= 0 && (ty_is_untyped(rt)) &&
       sp_streq(name, "values_at") && argc >= 1 &&
-      hash_new_default_arg(c, recv) >= 0) return TY_POLY_ARRAY;  /* (#2408) */
+      hash_new_direct_default_arg(c, recv) >= 0) return TY_POLY_ARRAY;  /* (#2408) */
   /* h.default = v as a value: the assigned value. A Hash receiver's row states
      it (BOPR_ARG0); an untyped {} literal has no Hash kind for a row to
      cover, so it answers here. */
@@ -13521,13 +13511,13 @@ static int an_empty_container_new(Compiler *c, int b) {
   const NodeTable *nt = c->nt;
   if (!nt_name_is(nt, b, SYM_NEW)) return 0;
   int r = nt_ref(nt, b, "receiver");
-  if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
   int n;
   nt_call_args(nt, b, &n);
-  int k = 0;
-  if (!n && nt_ref(nt, b, "block") < 0 && const_recv_core_class(c, r) == CORE_ARRAY) k = 1;
-  else if (n <= 1 && nt_name_is(nt, r, SYM_HASH_CLS)) k = 2;
-  return k && !cplan_builtin_new_closed(c, b, r) && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0) ? k : 0;
+  if (n > 1) return 0;
+  if (cplan_hash_new(c, b, 1)) return 2;
+  return !n && nt_ref(nt, b, "block") < 0 && r >= 0 &&
+         nt_kind(nt, r) == NK_ConstantReadNode && const_recv_core_class(c, r) == CORE_ARRAY &&
+         !cplan_builtin_new_closed(c, b, r) && (an_builtin_only || cplan_const_user(c, b, r, 1).mi < 0);
 }
 
 /* An empty `[]` / `{}` carries no element type of its own, so it caches
@@ -14938,9 +14928,8 @@ static TyKind infer_array_literal(Compiler *c, int id) {
     }
     /* ...unless the local that holds it wants an object Array whose class
        its elements all are: the literal is that Array */
-    if (c->arr_want && id < c->node_cap && ty_is_obj_array(c->arr_want[id]) &&
-        e == ty_array_elem(c->arr_want[id]))
-      return c->arr_want[id];
+    TyKind want = arr_want_obj_array(c, id, e);
+    if (want != TY_UNKNOWN) return want;
     /* ty_array_of holds an all-unknown element type at bottom while the
        fixpoint runs; see its TY_UNKNOWN case. */
     return ty_array_of(e);
@@ -14990,6 +14979,8 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_COMP_CLAMP: return TY_POLY;
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: return TY_POLY_ARRAY;
   case BSUP_STRUCT_CONV: return sp_streq(uname, "to_h") ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
+  case BSUP_STRUCT_AREF: case BSUP_STRUCT_ASET: return TY_POLY;
+  case BSUP_STRUCT_EQ: return TY_BOOL;
   case BSUP_SUPERCLASS: return TY_CLASS;
   /* (a count Class's superclass, subclasses or ancestors does not take raises: typed as the count it takes answers,
      which a caller's other value joins) */
@@ -15765,6 +15756,18 @@ TyKind infer_uncached(Compiler *c, int id) {
       if (eh_arg) return TY_POLY_POLY_HASH;
       if (c->hash_want && id < c->node_cap && ty_is_hash(c->hash_want[id]))
         return c->hash_want[id];
+      /* an argument of a call whose receiver is boxed (`[l, 1][0].call({}, 2)`)
+         goes to code the run time picks, which no use here describes: the
+         general Hash, which every callee may read and fill. Not a write
+         (`obj.map = {}`): each class's store builds the empty container at
+         its own attribute's kind, and the write answers the one stored */
+      const int *par = nt_parents((NodeTable *)nt);
+      int pa = par ? par[id] : -1, pc = pa >= 0 && nt_kind(nt, pa) == NK_ArgumentsNode ? par[pa] : -1;
+      if (pc >= 0 && nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "arguments") == pa &&
+          !is_writer_name(nt_str(nt, pc, "name"))) {
+        int rv = nt_ref(nt, pc, "receiver");
+        if (rv >= 0 && infer_type(c, rv) == TY_POLY) return TY_POLY_POLY_HASH;
+      }
       return TY_UNKNOWN;
     }
     /* A literal whose local is later given a key of another type has to hold
@@ -16962,11 +16965,8 @@ void analyze_infer_caches_free(const Compiler *c) {
   udr_n = udr_cap = 0; udr_gen = (unsigned)-1; udr_nscopes = udr_nclasses = -1;
   free(udc_head); free(udc_next); udc_head = udc_next = NULL; udc_buckets = 0;
   free(udn_key); udn_key = NULL; udn_cap = 0;
-  if (g_recv_nt == c->nt) {
-    free(g_recv_used); g_recv_used = NULL; g_recv_nt = NULL; g_recv_cnt = -1; g_recv_gen = 0;
-  }
-  if (g_elem_nt == c->nt) {
-    free(g_elem_used); g_elem_used = NULL; g_elem_nt = NULL; g_elem_cnt = -1; g_elem_gen = -1;
+  if (g_box_hash_nt == c->nt) {
+    free(g_box_hash_used); g_box_hash_used = NULL; g_box_hash_nt = NULL; g_box_hash_cnt = -1; g_box_hash_gen = 0;
   }
   if (g_hv_nt == c->nt) {
     for (int i = 0; i < g_hv_n; i++) free(g_hv[i].name);

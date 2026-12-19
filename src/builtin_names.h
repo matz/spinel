@@ -444,7 +444,6 @@ const char *typed_array_adapter_op(const char *n); /* [] get, []= set, push: a t
 static inline int is_fill_name(const char *n) { return n && sp_streq(n, "fill"); }        /* fill */
 
 static inline int is_current_method(const char *n) { return n && (sp_streq(n, "__method__") || sp_streq(n, "__callee__")); } /* __callee__ __method__ */
-static inline int is_hash_constructor(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "__hash_new_default")); } /* __hash_new_default new */
 static inline int is_struct_constructor(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "[]")); } /* new [] */
 static inline int is_attr_reader_family(const char *n) { return n && (sp_streq(n, "attr_accessor") || sp_streq(n, "attr_reader")); } /* attr_accessor attr_reader */
 static inline int is_range_bound_reader(const char *n) { return n && (sp_streq(n, "begin") || sp_streq(n, "end")); } /* begin end */
@@ -803,6 +802,7 @@ extern const char PUBLIC_METHOD_NAME[];   /* "public_method", the name a lookup 
 extern const char METHOD_NAME[];   /* "method", the name a lookup of the captures goes by, a public_method's too once desugared (public_capture) */
 int is_singleton_method_list(const char *n); /* singleton_methods */
 int builtin_every_object_answers(const char *m, int cmeth); /* Object's own, Kernel's, Object's; with cmeth Module's too */
+const char *builtin_class_name_of_id(int id);   /* the builtin class of cls_id id, NULL for none */
 int builtin_class_id_answers(int id, const char *m, int cmeth); /* the builtin class of cls_id id, or one above it, has m (cmeth: a class method) */
 int core_class_value_answers(const char *cls, const char *m); /* CRuby's core class or module cls (or "Class#"/"Module#": every one) answers m as a value */
 int core_class_value_name_any(const char *m); /* some core class or module answers m as a value */

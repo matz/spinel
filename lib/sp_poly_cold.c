@@ -11920,6 +11920,7 @@ int sp_load_file(const char *feature, int *loaded, void (*top)(void)) {
   sp_exc_top--;
   sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
   *loaded = 0;
+  sp_load_note_failed(loaded);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
   emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top];
   /* the exception passes on: it keeps the frames of the raise in the file */

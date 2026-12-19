@@ -1,0 +1,15 @@
+:receiver
+:array
+:hash
+Receiver
+:unknown
+[1, 2, {key: 3}]
+:receiver
+:array
+[1, 2]
+:receiver
+4
+[{"a\"b": 4, "a\x00b": 5}]
+:receiver
+:array
+"stop"

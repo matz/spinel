@@ -1752,7 +1752,6 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
                                         const char *pick_name, Buf *b);
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                        const char *pick_name, Buf *b);
-static void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
 /* The nearest defining class for this handle, or the runtime's miss. */
 static void emit_io_pick_of(Compiler *c, const char *handle, const CplanIOArms *io, Buf *b) {
   buf_printf(b, "sp_io_pick_class(%s, (const char *const[]){", handle);
@@ -16049,7 +16048,7 @@ static LocalVar *cells_test_cell(Compiler *c, const char *cell) {
   }
   return g;
 }
-static void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b) {
+void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b) {
   buf_printf(b, repr_slot_kind(c, cells_test_cell(c, cell)) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %d",
              cell + 1, value);
 }
@@ -20582,14 +20581,38 @@ static void emit_hold_receiver(Compiler *c, int recv, int hold, Buf *rb, Buf *b)
   free(rb->p); memset(rb, 0, sizeof *rb);
   buf_printf(rb, "_t%d", t);
 }
+/* Stage a list whose final count depends on a splat or keywords. The
+   receiver and arguments must survive a conversion of the block argument. */
+static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, const char *text, int tr,
+                                       int argc, const int *argv, Buf *b) {
+  int ta = ++g_tmp;
+  emit_gather_call_args(c, argv, argc, ta, b);
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
+    CgPre sv = cg_pre_enter(b, 0);
+    emit_block_arg_check_staged(c, id, b);
+    cg_pre_leave(sv);
+  }
+  if (text) buf_printf(b, " sp_stage_recv_args_msg(%s, _t%d, _t%d->len, _t%d->data)", text, tr, ta, ta);
+  else buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data)", c_lit_text(nm), tr, ta, ta);
+}
+
 /* `sp_nomethod_msg[_args]("nm", recv[, N, (sp_RbVal[]){...}])`, the message of
    a call no class answers, with the staged arguments of emit_staged_args: their
    rooted temporaries ahead of it, in a statement expression. The receiver runs
    before the arguments: where it is one of the staged operands, it goes into
    a temporary first (emit_hold_receiver), as it runs code or an argument may
    assign it. */
-static void emit_gate_msg(Compiler *c, const char *name, const char *text, int recv, int temp,
+static void emit_gate_msg(Compiler *c, int id, const char *name, const char *text, int recv, int temp,
                           int plain, int argc, const int *argv, Buf *b) {
+  if (!plain && !nt_argv_has(c->nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
+    if (!temp) temp = ++g_tmp;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, recv, temp, " ", b);
+    emit_gathered_missing_args(c, id, name, text, temp, argc, argv, b);
+    buf_puts(b, "; })");
+    return;
+  }
   Buf rb = {0}, pre = {0}, list = {0};
   if (temp) {
     buf_puts(b, "({ ");
@@ -22040,29 +22063,6 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   free(apre.p); free(ab.p);
 }
 
-/* Stage a list whose final count depends on a splat or keywords. The
-   receiver and arguments must survive a conversion of the block argument. */
-static void emit_gathered_missing_args(Compiler *c, int id, const char *nm, int tr,
-                                       int argc, const int *argv, Buf *b) {
-  int ta = ++g_tmp;
-  emit_gather_call_args(c, argv, argc, ta, b);
-  int blk = nt_ref(c->nt, id, "block");
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
-    CgPre sv = cg_pre_enter(b, 0);
-    emit_block_arg_check_staged(c, id, b);
-    cg_pre_leave(sv);
-  }
-  buf_printf(b, " sp_nomethod_msg_args(\"%s\", _t%d, _t%d->len, _t%d->data)", c_lit_text(nm), tr, ta, ta);
-}
-
-static void emit_gathered_missing_message(Compiler *c, int id, const char *nm, int recv,
-                                          int argc, const int *argv, Buf *b) {
-  int tr = ++g_tmp;
-  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
-  emit_gathered_missing_args(c, id, nm, tr, argc, argv, b);
-  buf_puts(b, "; })");
-}
-
 /* Runtime class names come from the boxed receiver. Size the result slot
    for the call, including an unresolved call flowing to a scalar slot. */
 static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const char *name,
@@ -22097,9 +22097,8 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   PolyKindArms psa = {0};
   if (boxed && plain && rt == TY_POLY && rr.kind == RK_BOXED) poly_kind_arms_open(c, id, &psa, b);
   buf_puts(b, boxed ? "sp_raise_nomethod(" : "(sp_raise_cls(\"NoMethodError\", ");
-  if (rt == TY_METHOD && (!plain || nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode))
-    emit_gathered_missing_message(c, id, nm, recv, argc, argv, b);
-  else emit_gate_msg(c, nm, NULL, recv, 0, plain, argc, argv, b);
+  if (rt == TY_METHOD && nt_call_block_arg(nt, id) >= 0) plain = 0;
+  emit_gate_msg(c, id, nm, NULL, recv, 0, plain, argc, argv, b);
   if (boxed) {
     buf_puts(b, ")");
     poly_kind_arms_close(&psa, b);
@@ -22256,7 +22255,7 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
   int boxed = sp_streq(dflt, "sp_box_nil()");
   /* The coercion sites recognize the leading sp_raise_nomethod token. */
   buf_puts(b, boxed ? "sp_raise_nomethod(" : "(sp_raise_cls(\"NoMethodError\", ");
-  if (dynamic) emit_gate_msg(c, name, NULL, recv, 0, plain, argc, argv, b);
+  if (dynamic) emit_gate_msg(c, id, name, NULL, recv, 0, plain, argc, argv, b);
   else {
     Buf text = {0};
     int nullable = grt == TY_STRING || (ty_is_int_or_float(grt) && nullable_int_value(c, recv));
@@ -22270,7 +22269,7 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
     }
     static_missing_text(c, recv, grt, name, anon, &text);
     if (nullable) buf_puts(&text, ")");
-    emit_gate_msg(c, name, text.p, recv, temp, plain, argc, argv, b);
+    emit_gate_msg(c, id, name, text.p, recv, temp, plain, argc, argv, b);
     free(text.p);
   }
   if (boxed) buf_puts(b, ")");
@@ -25078,7 +25077,7 @@ void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send
   int staged = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
   if (!staged && !send_sym && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK | NT_ARG_FORWARDING)) {
     buf_puts(b, "sp_raise_nomethod(({ ");
-    emit_gathered_missing_args(c, id, name, tr, argc, argv, b);
+    emit_gathered_missing_args(c, id, name, NULL, tr, argc, argv, b);
     buf_puts(b, "; }));");
     return;
   }
@@ -25535,7 +25534,7 @@ static int chain_value_holdable(Compiler *c, int id) {
 }
 static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (!g_pre || b == g_pre || !chain_link_holdable(c, id)) return 0;
+  if (!g_pre || !chain_link_holdable(c, id)) return 0;
   int n = 0, cap = 0, *link = NULL;
   for (int cur = id;;) {
     int rv = nt_ref(nt, cur, "receiver");
@@ -25553,7 +25552,13 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
   Buf pre = {0}, cb = {0};
   Buf *sv_pre = cg_pre_capture(&pre);
   int sv_argov = g_argov.n;
-  for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP) hold_and_bind_pre(c, link[i], 1);
+  for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP) {
+    /* only the last link held is read from here on: the binding below it goes, so a chain of any length takes one
+       of the MAX_ARG_OVERRIDE an emitter counts (chain_value_holdable: no value is RK_OPT) */
+    int t = hold_and_bind_pre(c, link[i], 1);
+    view_unbind(sv_argov);
+    view_bind_temp(link[i], t);
+  }
   emit_call(c, id, &cb);
   view_unbind(sv_argov);
   cg_pre_restore(sv_pre);

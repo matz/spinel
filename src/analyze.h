@@ -209,6 +209,8 @@ int prog_is_root(const Compiler *c, int id);
 int prog_is_root_stmts(const Compiler *c, int st);
 int prog_root_stmts(const Compiler *c, int i);
 int prog_defines_only(const Compiler *c, int i);
+/* Per file: does it, or a file it loads, define a method, class or module (sp_require_search's `defines`)? The caller frees it. */
+unsigned char *prog_files_defining(const Compiler *c);
 void prog_file_tops(Compiler *c, unsigned char *has, void (*native)(void *ud, int load), void *ud);
 int prog_load_sets_flag(Compiler *c, int id);
 int prog_load_deferred(const Compiler *c, int f);

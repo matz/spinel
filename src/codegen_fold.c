@@ -10842,6 +10842,15 @@ static int kw_key_computed(const NodeTable *nt, int key) {
   return nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode;
 }
 
+/* A quoted keyword can contain a NUL. Compare the same bytes the
+   symbol emitter interns, including those after the first NUL. */
+static int kw_same_literal(const NodeTable *nt, int a, int b, const char *field) {
+  if (!field || nt_kind(nt, a) != nt_kind(nt, b)) return 0;
+  const char *x = nt_str(nt, a, field), *y = nt_str(nt, b, field);
+  size_t len = nt_str_len(nt, a, field);
+  return x && y && nt_str_len(nt, b, field) == len && !memcmp(x, y, len);
+}
+
 /* See codegen_internal.h. */
 int kwh_sources_overlap(const NodeTable *nt, int kwh) {
   if (kwh < 0) return 0;
@@ -10867,13 +10876,8 @@ int kwh_sources_overlap(const NodeTable *nt, int kwh) {
        text to compare */
     const char *field = nt_kind(nt, key) == NK_SymbolNode ? "value" :
                         nt_kind(nt, key) == NK_StringNode ? "content" : NULL;
-    const char *kt = field ? nt_str(nt, key, field) : NULL;
-    for (int e2 = 0; e2 < e && !merge && kt; e2++) {
-      int k2 = nt_ref(nt, el[e2], "key");
-      const char *t2 = nt_kind(nt, el[e2]) == NK_AssocNode && nt_kind(nt, k2) == nt_kind(nt, key)
-                       ? nt_str(nt, k2, field) : NULL;
-      if (t2 && sp_streq(t2, kt)) merge = 1;
-    }
+    for (int e2 = 0; e2 < e && !merge && field; e2++)
+      if (nt_kind(nt, el[e2]) == NK_AssocNode && kw_same_literal(nt, key, nt_ref(nt, el[e2], "key"), field)) merge = 1;
   }
   return merge;
 }
@@ -10884,9 +10888,9 @@ int kwh_elem_dropped(const NodeTable *nt, int kwh, int e) {
   int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
   for (int i = 0; i < en; i++)
     if (nt_kind(nt, el[i]) != NK_AssocNode || nt_kind(nt, nt_ref(nt, el[i], "key")) != NK_SymbolNode) return 0;
-  const char *kn = nt_str(nt, nt_ref(nt, el[e], "key"), "value");
+  int key = nt_ref(nt, el[e], "key");
   for (int i = e + 1; i < en; i++)
-    if (sp_streq(nt_str(nt, nt_ref(nt, el[i], "key"), "value"), kn)) return 1;
+    if (kw_same_literal(nt, key, nt_ref(nt, el[i], "key"), "value")) return 1;
   return 0;
 }
 
@@ -11536,6 +11540,18 @@ void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b) {
   free(vals); free(ds);
 }
 
+/* Box the merged keyword arguments into a rooted temporary. */
+int emit_merged_keyword_hash(Compiler *c, int kwh) {
+  TyKind mty; int mh = emit_ds_hash_merge(c, kwh, 1, &mty);
+  char mhn[32]; snprintf(mhn, sizeof mhn, "_t%d", mh);
+  int ht = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_RbVal _t%d = ", ht);
+  emit_boxed_text(c, mty, mhn, g_pre);
+  buf_printf(g_pre, "; SP_GC_ROOT_RBVAL(_t%d);\n", ht);
+  return ht;
+}
+
 /* See codegen_internal.h. */
 int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
   const NodeTable *nt = c->nt;
@@ -11545,7 +11561,10 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
   emit_indent(g_pre, g_indent);
   emit_root_new_kind(g_pre, hk, "Hash", mh, "\n");
   int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
+  Buf deferred = {0};
   for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, el[e]) == NK_AssocSplatNode) emit_flush_hash_pairs(&deferred);
+    else if (any_key && emit_deferred_hash_pair(c, kwh, el, en, e, repr_storage(c, *out_type), mh, &deferred)) continue;
     int v = nt_ref(nt, el[e], "value");
     /* each source renders into a side buffer first: a literal drains its
        own construction into g_pre, which must land before the line using it */
@@ -11574,9 +11593,10 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
     else if (nt_kind(nt, el[e]) != NK_AssocSplatNode) {
       emit_boxed(c, v, &vb);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, any_key ? "sp_PolyPolyHash_set(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), %s);\n"
-                                : "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"%s\"), %s);\n", mh,
-                 nt_str(nt, key, "value"), vb.p ? vb.p : "sp_box_nil()");
+      buf_printf(g_pre, any_key ? "sp_PolyPolyHash_set(_t%d, sp_box_sym(" : "sp_SymPolyHash_set(_t%d, ", mh);
+      if (nt_kind(nt, key) == NK_SymbolNode) emit_expr(c, key, g_pre);
+      else buf_printf(g_pre, "sp_sym_intern(\"%s\")", c_lit_text(nt_str(nt, key, "value")));
+      buf_printf(g_pre, "%s, %s);\n", any_key ? ")" : "", vb.p ? vb.p : "sp_box_nil()");
     }
     else if (v < 0) {
       const char *akw = anon_kwrest_name(c, el[e]);
@@ -11622,6 +11642,7 @@ int emit_ds_hash_merge(Compiler *c, int kwh, int any_key, TyKind *out_type) {
     }
     free(vb.p);
   }
+  emit_flush_hash_pairs(&deferred);
   return mh;
 }
 

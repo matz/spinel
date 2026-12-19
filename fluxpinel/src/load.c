@@ -525,7 +525,11 @@ static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv) {
       sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected binding)", sp_poly_class_name(argv[1])));
     return fx_binding_eval(argv[1], src, path, line);
   }
-  return fx_eval_in(f, f, src, path ? path : fx_eval_source_name(f), line, NULL);
+  /* a change of the default visibility inside the code stays in it, and the code starts with the caller's */
+  FxFrame ctx = *f;
+  ctx.vis = fx_scope_vis(f);
+  ctx.vis_scope = 1;
+  return fx_eval_in(f, &ctx, src, path ? path : fx_eval_source_name(f), line, NULL);
 }
 
 /* The BEGIN blocks of a top level run first, in their order, in the scope

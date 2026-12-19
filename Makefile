@@ -167,7 +167,7 @@ export SPINEL_OPENSSL_LIBDIR := $(OPENSSL_PREFIX)/lib
 endif
 endif
 endif
-BUNDLED_NATIVE_OBJS = packages/json/sp_json.o packages/stringio/sp_stringio.o packages/strscan/sp_strscan.o packages/base64/sp_base64.o packages/tmpdir/sp_tmpdir.o packages/etc/sp_etc.o packages/syslog/sp_syslog.o packages/fcntl/sp_fcntl.o packages/zlib/sp_zlib.o packages/pty/sp_pty.o
+BUNDLED_NATIVE_OBJS = packages/json/sp_json.o packages/stringio/sp_stringio.o packages/strscan/sp_strscan.o packages/base64/sp_base64.o packages/tmpdir/sp_tmpdir.o packages/etc/sp_etc.o packages/syslog/sp_syslog.o packages/fcntl/sp_fcntl.o packages/rbconfig/sp_rbconfig.o packages/zlib/sp_zlib.o packages/pty/sp_pty.o
 ifeq ($(OPENSSL_AVAILABLE),yes)
 BUNDLED_NATIVE_OBJS += packages/openssl/sp_openssl.o
 endif
@@ -839,7 +839,7 @@ build/%.o: lib/%.c | lib/spinel_rt_responds_generated.h
 PKG_NATIVE_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_compat.h lib/sp_setjmp.h
 PKG_CPPFLAGS_openssl = $(OPENSSL_CPPFLAGS)
 PKG_CPPFLAGS_ffi = $(LIBFFI_CPPFLAGS)
-PKG_NATIVE_PKGS = json openssl ffi stringio strscan base64 tmpdir etc syslog fcntl pty zlib
+PKG_NATIVE_PKGS = json openssl ffi stringio strscan base64 tmpdir etc syslog fcntl rbconfig pty zlib
 define PKG_OBJ_RULES
 packages/$(1)/sp_$(1).o: packages/$(1)/sp_$(1).c $$(wildcard packages/$(1)/*.h) $$(PKG_NATIVE_HDRS)
 	$$(CC) -c $$(COPT) -Wno-all $$(SEC_FLAGS) $$(RT_WERROR) $$(PKG_CPPFLAGS_$(1)) -Ilib -Ipackages/$(1) $$< -o $$@
@@ -2245,7 +2245,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	grep -q '^  def run: (bool) -> Integer?$$' "$$tmp/emc.rbs" && grep -q '^  def name_of: (Integer) -> untyped$$' "$$tmp/emc.rbs" || { echo "infer-test: FAIL (--emit-rbs declared a module's method with its own body's type, not what its includers' copies run)"; cat "$$tmp/emc.rbs"; ok=0; }; \
 	mkdir -p "$$tmp/emcsig" && cp "$$tmp/emc.rbs" "$$tmp/emcsig/" && $(SPINEL) test/infer/emit_rbs_module_copies.rb --rbs "$$tmp/emcsig" -o "$$tmp/emc" >/dev/null 2>&1 && "$$tmp/emc" | cmp -s - test/infer/emit_rbs_module_copies.rb.expected || { echo "infer-test: FAIL (--rbs read back emit_rbs_module_copies's own --emit-rbs to another answer)"; ok=0; }; \
 	rm -rf "$$tmp/eacsig" && mkdir -p "$$tmp/eacsig" && $(SPINEL) test/infer/emit_rbs_anon_class.rb --emit-rbs -o "$$tmp/eacsig/eac.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_anon_class)"; ok=0; }; \
-	grep -qx 'class Dyn' "$$tmp/eacsig/eac.rbs" && grep -q '^  def mk: () -> untyped' "$$tmp/eacsig/eac.rbs" && ! grep -q 'SpinelAnonClass' "$$tmp/eacsig/eac.rbs" || { echo "infer-test: FAIL (--emit-rbs declared a Class.new class by the compiler's SpinelAnonClass name, not the constant that names it)"; cat "$$tmp/eacsig/eac.rbs"; ok=0; }; \
+	grep -qx 'class Dyn' "$$tmp/eacsig/eac.rbs" && grep -q '^class Record < Struct\[untyped\]$$' "$$tmp/eacsig/eac.rbs" && grep -q '^  def mk: () -> untyped' "$$tmp/eacsig/eac.rbs" && ! grep -q 'SpinelAnonClass' "$$tmp/eacsig/eac.rbs" || { echo "infer-test: FAIL (--emit-rbs declared a Class.new class by the compiler's SpinelAnonClass name, not the constant that names it)"; cat "$$tmp/eacsig/eac.rbs"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_anon_class.rb --rbs "$$tmp/eacsig" -o "$$tmp/eac" >/dev/null 2>&1 && "$$tmp/eac" > "$$tmp/eac.out" 2>&1 && cmp -s "$$tmp/eac.out" test/infer/emit_rbs_anon_class.rb.expected || { echo "infer-test: FAIL (--rbs with emit_rbs_anon_class's own --emit-rbs did not run as the program)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_attrs.rb --emit-rbs -o "$$tmp/eat.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_attrs)"; ok=0; }; \
 	grep -q '^  attr_accessor x: Integer$$' "$$tmp/eat.rbs" && grep -q '^  attr_reader y: Float$$' "$$tmp/eat.rbs" && grep -q '^  attr_writer tag: String$$' "$$tmp/eat.rbs" && ! grep -q 'attr_reader size' "$$tmp/eat.rbs" || { echo "infer-test: FAIL (--emit-rbs left out an attr, or wrote one the class also defs)"; cat "$$tmp/eat.rbs"; ok=0; }; \
@@ -2391,6 +2391,10 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'lv_values' || { echo "infer-test: FAIL ($$t: write_values not found in the C)"; ok=0; }; \
 	! awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_proc_call(' || { echo "infer-test: FAIL ($$t: a typed Array's each in File.open's block lifted the block to a Proc because some class has a yielding each)"; ok=0; }; \
 	done; \
+	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
+	$(SPINEL) test/inline_rbs_nested_table_signature.rb -c --no-line-map -o "$$tmp/nts.c" 2> "$$tmp/nts.err" >/dev/null || { echo "infer-test: FAIL (compile inline_rbs_nested_table_signature)"; cat "$$tmp/nts.err"; ok=0; }; \
+	! grep -q 'not applied' "$$tmp/nts.err" && grep -q '^static inline sp_float sp_total(' "$$tmp/nts.c" || { echo "infer-test: FAIL (an inline signature naming Array[Array[Float]] was dropped, its other types with it)"; cat "$$tmp/nts.err"; ok=0; }; \
+	else echo "infer-test: inline_rbs_nested_table_signature skipped (no rbs parser)"; fi; \
 	$(SPINEL) test/warn_widen_include_in_reopening.rb --emit-types -o "$$tmp/wwi.json" >/dev/null 2>&1 && \
 	  [ "$$(grep -c '"kind":"RequiredParameterNode","name":"byte"' "$$tmp/wwi.json")" = 1 ] && grep -q '"kind":"RequiredParameterNode","name":"byte","type":"int"' "$$tmp/wwi.json" || { echo "infer-test: FAIL (--emit-types gave a record of the hidden method behind an include's copy at the module method's parameter)"; ok=0; }; \
 	$(SPINEL) test/warn_widen_find_ifnone_spliced.rb --warn-widen -c -o "$$tmp/wwf.c" 2> "$$tmp/wwf.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_find_ifnone_spliced)"; cat "$$tmp/wwf.err"; ok=0; }; \

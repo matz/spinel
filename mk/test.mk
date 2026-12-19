@@ -1291,9 +1291,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  else grep -qF "unknown option '$$f'" "$$tmp/o.out" || \
 	    { echo "cli-opts-test: FAIL ($$f refused without naming it)"; sed -n 1,3p "$$tmp/o.out"; ok=0; }; fi; \
 	done; \
-	printf '#!/bin/sh\necho "$$@" >> "$$0.args"\nexec cc "$$@"\n' > "$$tmp/ccwrap"; \
+	printf '#!/bin/sh\nprintf "%%s\\n" "$$*" >> "$$0.args"\nexec cc "$$@"\n' > "$$tmp/ccwrap"; \
 	chmod +x "$$tmp/ccwrap"; \
-	printf '#!/bin/sh\necho "$$@" >> "$$0.args"\necho "#define __unix__ 1"\n' > "$$tmp/hostcc"; \
+	printf '#!/bin/sh\nprintf "%%s\\n" "$$*" >> "$$0.args"\necho "#define __unix__ 1"\n' > "$$tmp/hostcc"; \
 	chmod +x "$$tmp/hostcc"; \
 	$(SPINEL) --cc="$$tmp/hostcc" "$$tmp/p.rb" --print-build >"$$tmp/probe.out" 2>&1 && \
 	  [ "$$(wc -l < "$$tmp/hostcc.args")" -eq 1 ] && \

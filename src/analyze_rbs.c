@@ -124,6 +124,7 @@ static TyKind seed_builtin_kind(const char *name) {
    #3493).
    Recorded here because the '?' is gone by the time the type is returned. */
 static int seed_obj_array_class(Compiler *c, const char *tok);
+static int seed_nested_array_req(const char *tok);
 int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
 
 static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, int *unpinned_out) {
@@ -171,6 +172,10 @@ static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, in
   if (sp_streq(buf, "sym_poly_hash"))  return TY_SYM_POLY_HASH;
   if (sp_streq(buf, "str_poly_hash"))  return TY_STR_POLY_HASH;
   if (sp_streq(buf, "poly_poly_hash")) return TY_POLY_POLY_HASH;
+  /* Nor is a nested table (`Array[Array[Float]]`): see seed_nested_array_req.
+     The slot keeps its inferred type, and the signature's other types still
+     pin. */
+  if (seed_nested_array_req(buf)) { if (unpinned_out) *unpinned_out = 1; return TY_UNKNOWN; }
   if (!strncmp(buf, "obj_", 4)) {
     /* the full seed matcher, not a bare table lookup: an obj_ token names a
        class the same way a `class` seed line does (module-nested leaf,

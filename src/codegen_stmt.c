@@ -15629,7 +15629,7 @@ static void emit_load_set(Compiler *c, int id, Buf *b) {
   buf_puts(b, ", ");
   if (rel) emit_str_literal(b, nt_str(nt, id, "dir"));
   else buf_puts(b, "NULL");
-  buf_printf(b, ", %d, sp_Kernel_%s)", rel, mc(nt_str(nt, id, "method")));
+  buf_printf(b, ", %d, 0, sp_Kernel_%s)", rel, mc(nt_str(nt, id, "method")));
 }
 /* The run-time $LOAD_PATH as CRuby's starts
    (sp_load_path_seed): the directories from -I, absolute, then the
@@ -19712,6 +19712,18 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
   const char *failure = nt_str(c->nt, id, "alias_absent");
   if (!failure) return 0;
   emit_indent(b, indent);
+  int guarded = nt_str(c->nt, id, "alias_source") != NULL;
+  if (guarded) {
+    CplanAliasUndef plan = cplan_alias_undef(c, id);
+    if (!plan.n) return 0;
+    buf_puts(b, "if (");
+    for (int i = 0; i < plan.n; i++) {
+      if (i) buf_puts(b, " || ");
+      emit_cell_match(c, plan.cell, plan.values[i], b);
+    }
+    free(plan.values);
+    buf_puts(b, ") ");
+  }
   const char *cn = nt_str(c->nt, id, "alias_absent_class");
   if (cn) {
     int owner = nt_int(c->nt, id, "alias_absent_owner", -1);
@@ -19720,11 +19732,12 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "\", \"");
     emit_c_escaped(b, cn);
     buf_puts(b, "\");\n");
-    return 1;
+  } else {
+    buf_puts(b, "sp_raise_cls(\"NameError\", \"");
+    emit_c_escaped(b, failure);
+    buf_puts(b, "\");\n");
   }
-  buf_puts(b, "sp_raise_cls(\"NameError\", \"");
-  emit_c_escaped(b, failure);
-  buf_puts(b, "\");\n");
+  if (guarded) emit_dedit_alias_copy(c, id, b, indent);
   return 1;
 }
 
@@ -22804,6 +22817,18 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           if (snm && is_const_set_name(snm) && nt_ref(nt, stmts[k], "receiver") < 0) {
             emit_stmt_or_defer(c, stmts[k], b, indent);
             continue;
+          }
+          /* (a String class_eval, module_eval or instance_eval left as written is refused there too, where the
+             program has no method of the name the statement could call instead) */
+          if (snm && (sp_streq(snm, "class_eval") || sp_streq(snm, "module_eval") || sp_streq(snm, "instance_eval")) &&
+              nt_ref(nt, stmts[k], "receiver") < 0 && nt_ref(nt, stmts[k], "block") < 0 &&
+              nt_ref(nt, stmts[k], "arguments") >= 0) {
+            int own = 0;
+            NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && sp_streq(dn, snm)) own = 1; }
+            if (!own) {
+              emit_stmt_or_defer(c, stmts[k], b, indent);
+              continue;
+            }
           }
           int body_rm = body_edit_version(c, stmts[k]);
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&

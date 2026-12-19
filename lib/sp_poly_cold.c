@@ -14226,9 +14226,14 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n) 
 /* **nil is empty. A nil returned by #to_hash is a conversion error. */
 sp_RbVal sp_check_to_hash(sp_RbVal answer, const char *name, sp_RbVal source) {
   if (answer.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(answer.cls_id)) return answer;
+  /* Either name lookup can allocate for an anonymous class. */
+  SP_GC_ROOT_RBVAL(source); SP_GC_ROOT_RBVAL(answer);
   if (!name) name = sp_poly_class_name(source);
+  SP_GC_ROOT_STR(name);
+  const char *result = sp_poly_class_name(answer);
+  SP_GC_ROOT_STR(result);
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)",
-                                       name, name, sp_poly_class_name(answer)));
+                                       name, name, result));
   return answer;
 }
 

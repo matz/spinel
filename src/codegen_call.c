@@ -18477,7 +18477,11 @@ static int emit_splat_to_hash_check_wrap(Compiler *c, int id, Buf *b) {
   Buf pre = {0}, call = {0};
   Buf *saved = cg_pre_capture(&pre);
   int mark = g_argov.n;
-  int held = rr.kind == RK_BOXED || rr.dyn_cls ? hold_and_bind_pre(c, recv, 1) : -1;
+  /* Boxing resolves inherited exceptions by name and lets the runtime
+     format anonymous classes without exposing their compiler names. */
+  int runtime_name = rr.kind == RK_BOXED || rr.dyn_cls || rr.exc ||
+                     c->classes[cid].is_anon_struct || comp_class_anonymous(c, cid);
+  int held = runtime_name ? hold_and_bind_pre(c, recv, 1) : -1;
   emit_call_unwrapped(c, id, &call);
   view_unbind(mark);
   cg_pre_restore(saved);
@@ -18499,7 +18503,9 @@ static int emit_splat_to_hash_check_wrap(Compiler *c, int id, Buf *b) {
     emit_boxed_text(c, rr.kind == RK_BOXED ? TY_POLY : rr.as_ty, source, b);
   } else {
     const char *cn = class_ruby_name(c, cid);
-    buf_printf(b, ", \"%s\", sp_box_nil()", c_lit_text(cn ? cn : c->classes[cid].name));
+    buf_puts(b, ", ");
+    emit_str_literal(b, cn ? cn : c->classes[cid].name);
+    buf_puts(b, ", sp_box_nil()");
   }
   buf_printf(b, "); %s; })", value);
   return 1;

@@ -77,3 +77,29 @@ end
 
 Parent.new.run
 Child.new.run
+
+class ParentError < StandardError
+  def to_hash = ["invalid"]
+
+  def run
+    consume(**self, &later)
+  rescue TypeError => error
+    p error.message
+  end
+end
+
+class ChildError < ParentError
+end
+ChildError.new.run
+
+# Both runtime class names can allocate while building the diagnostic.
+source = Struct.new(:key) do
+  def to_hash
+    Struct.new(:n).new(1)
+  end
+end.new(0)
+begin
+  consume(**source)
+rescue TypeError => error
+  p error.message.gsub(/0x[0-9a-f]+/, '...')
+end

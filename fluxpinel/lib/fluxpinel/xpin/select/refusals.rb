@@ -69,6 +69,10 @@ module Fluxpinel
         # error, or a failure of the C compiler. A syntax error is a
         # failure with the interpreter too, so one such place is enough.
         def failure? = !@ok && (@list.empty? || @syntax)
+
+        # what spinel says of a class of the table that the program does
+        # not have (--ext-class), or nil
+        def table = @lines.find { |l| l.start_with?("spinel: --ext-class ") }&.delete_prefix("spinel: ")
       end
     end
   end

@@ -1829,6 +1829,35 @@ spinel refuses. spinel compiles the rest of the program. With no
     interpreter (section 3.5).
   - The limits of the boundary apply to the code that the interpreter
     runs (sections 3.6.3 and 3.6.6).
+- **`--ext-class A,B`.** The user names the classes of the table of the
+  methods that the interpreter calls (section 3.6.6).
+  - With no option, the table has all classes. Each public method is
+    then a root of the program for spinel. spinel also compiles a method
+    that the program does not call, and no rule takes a refusal in such
+    a method.
+  - With the option, the table has the named classes only. spinel
+    compiles a method of another class only when the program calls it.
+  - The code that the interpreter runs then calls no method of another
+    class of the native part. Such a call raises NoMethodError when the
+    binary runs, and `new` of such a class raises NotImplementedError.
+    `respond_to?` answers false for such a method. The name of the class
+    and the instance variables of its objects stay visible.
+  - The build does not choose the list itself. It does not know what
+    the code of the interpreter calls, and a wrong list is a failure at
+    the run. A program with no option gives the right answer in all
+    cases.
+  - When the choice ends at a refusal with no rule, the build runs
+    spinel once more with the classes and modules around the places for
+    the interpreter (`select/table.rb`). When spinel compiles the
+    program so, the command tells that list. The list is where the user
+    starts, and the user is the judge of it.
+  - The command tells no list when the refusal comes before the choice
+    has a place for the interpreter. The user can name classes all the
+    same.
+  - A name takes no `::` at its start, so a class of the top level has
+    no name here when a class in a module has the same last name.
+  - spinel fails for a name that is no class of the program, and the
+    command tells it as the reason for no choice.
 - **`--rewritten DIR`.** The stage is the new directory `DIR`, and the
   command leaves it there. The command fails when `DIR` exists.
 - **`--dry-run`.** The command stops after the choice and makes no
@@ -2291,7 +2320,8 @@ same program runs there for the answer of a test.
   from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
-  the classes in that case (`KERNEL_EXT_CLASS`).
+  the classes in that case (`KERNEL_EXT_CLASS` of `make host`,
+  `--ext-class` of `xpin compile --select`).
 - The kernel names only its own classes in `sp_class_to_s`.
   `kernel_prelude.h` works around this.
 - For a builtin class that the kernel reopens (`class Object`),

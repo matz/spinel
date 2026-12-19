@@ -1586,7 +1586,7 @@ static void hash_context_add(sp_exc_ctx_t *x) {
 /* A dead Hash can be swept before the suspended Fiber referring to it.
    Invalidate every such weak reference before the allocator reuses its
    address. A live Fiber roots its receiver independently of this index. */
-static int hash_context_find(const void *h, int forget) {
+static int hash_context_visit(const void *h, int forget, sp_int (*next)(sp_int, const void *), const void *arg) {
   if (!SP_ATOMIC_LOAD(&hash_context_count, __ATOMIC_ACQUIRE)) return 0;
   hash_context_lock_take();
   int found = 0;
@@ -1594,16 +1594,24 @@ static int hash_context_find(const void *h, int forget) {
     for (int i = 0; i < x->rrn; i++) {
       if (x->rrf[i].kind != SP_POLY_RECUR_HASH_ITER || x->rrf[i].a != h) continue;
       found = 1;
-      if (!forget) goto done;
-      x->rrf[i].a = NULL;
+      if (next) x->rrf[i].hash_next = next(x->rrf[i].hash_next, arg);
+      else if (forget) x->rrf[i].a = NULL;
+      else goto done;
     }
   }
 done:
   hash_context_lock_drop();
   return found;
 }
-int sp_hash_iter_suspended(const void *h) { return hash_context_find(h, 0); }
-void sp_hash_iter_forget(const void *h) { hash_context_find(h, 1); }
+int sp_hash_iter_suspended(const void *h) { return hash_context_visit(h, 0, NULL, NULL); }
+void sp_hash_iter_forget(const void *h) { hash_context_visit(h, 1, NULL, NULL); }
+void sp_hash_iter_relocate(const void *h, sp_int (*next)(sp_int, const void *), const void *arg) {
+  for (int i = sp_poly_recur_top; i-- > 0;) {
+    sp_poly_recur_frame *f = &sp_poly_recur_stack[i];
+    if (f->kind == SP_POLY_RECUR_HASH_ITER && f->a == h) f->hash_next = next(f->hash_next, arg);
+  }
+  hash_context_visit(h, 0, next, arg);
+}
 
 void sp_exc_ctx_free(void *p) {
   sp_exc_ctx_t *x = (sp_exc_ctx_t *)p;

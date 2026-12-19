@@ -39,6 +39,9 @@ SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void);
 SP_NORETURN SP_COLD void sp_raise_hash_iter_add(void);
 int sp_hash_iter_suspended(const void *h);
 void sp_hash_iter_forget(const void *h);
+/* Relocate each live or suspended cursor as order entries move. The
+   callback runs under the context lock and may only read its argument. */
+void sp_hash_iter_relocate(const void *h, sp_int (*next)(sp_int, const void *), const void *arg);
 static inline int sp_hash_iter_active(const void *h) {
   return sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL) || sp_hash_iter_suspended(h);
 }

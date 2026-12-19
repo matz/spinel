@@ -21919,7 +21919,10 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
     if (rt == TY_CLASS || rt == TY_POLY) *changed |= bind_dynamic_new_initializers(c, id);
   }
   if (aref && !splat) bind_boxed_record_aref(c, id, changed);
-  if (infer_type(c, recv) == TY_CLASS) {
+  TyKind crt = infer_type(c, recv);
+  /* (a boxed receiver may hold a class too: its `new` switch calls the
+     class's own self.new as a typed one does, dnew_share) */
+  if (crt == TY_CLASS || (crt == TY_POLY && is_new_name(name))) {
     int bound_any = 0;
     for (int k = 0; k < c->nclasses; k++) {
       /* (a class the call cannot reach binds nothing) */
@@ -21927,7 +21930,7 @@ static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *na
               : cplan_cmethod_target(c, id, k, name, CT_OWN);
       if (cmi >= 0) { *changed |= bind_call_params(c, id, cmi); bound_any = 1; }
     }
-    if (bound_any) return 1;
+    if (bound_any && crt == TY_CLASS) return 1;
   }
   return splat && !aref;
 }

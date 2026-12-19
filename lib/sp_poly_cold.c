@@ -14224,16 +14224,12 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n) 
 }
 
 /* **nil is empty. A nil returned by #to_hash is a conversion error. */
-static sp_RbVal checked_hash_result(sp_RbVal answer, const char *name, sp_RbVal source) {
+sp_RbVal sp_check_to_hash(sp_RbVal answer, const char *name, sp_RbVal source) {
   if (answer.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(answer.cls_id)) return answer;
   if (!name) name = sp_poly_class_name(source);
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)",
                                        name, name, sp_poly_class_name(answer)));
   return answer;
-}
-
-sp_RbVal sp_check_to_hash(const char *source, sp_RbVal answer) {
-  return checked_hash_result(answer, source, sp_box_nil());
 }
 
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
@@ -14242,7 +14238,7 @@ sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
     if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a))
-      return checked_hash_result(a, NULL, v);
+      return sp_check_to_hash(a, NULL, v);
     if (user_ok) return v;
   }
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(v)));
@@ -14257,7 +14253,7 @@ sp_RbVal sp_kernel_hash(sp_RbVal v) { v = sp_arr_res(v);
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
     if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a))
-      return checked_hash_result(a, NULL, v);
+      return sp_check_to_hash(a, NULL, v);
   }
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Hash", sp_poly_class_name(v)));
   return v;

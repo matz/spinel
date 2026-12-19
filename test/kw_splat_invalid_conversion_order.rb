@@ -52,3 +52,28 @@ end
 # Explicit invocation keeps its ordinary result.
 consume(**Empty.new.to_hash)
 p Target::Wrong.new.to_hash
+
+# An inherited method sees its receiver through the parent's type.
+class Parent
+  def operand
+    p :operand
+    self
+  end
+
+  def to_hash
+    p :convert
+    42
+  end
+
+  def run
+    consume(**operand, &later)
+  rescue TypeError => error
+    p error.message
+  end
+end
+
+class Child < Parent
+end
+
+Parent.new.run
+Child.new.run

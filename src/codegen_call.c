@@ -18469,15 +18469,38 @@ static int emit_splat_to_hash_check_wrap(Compiler *c, int id, Buf *b) {
   if (cid < 0) return 0;
   TyKind t = repr_as_ty(c, id);
   if (ty_is_hash(t) && recv_never_nil(c, id)) return 0;
-  const char *cn = class_ruby_name(c, cid);
+  /* An inherited method can splat a subclass instance through self or
+     a local typed as its parent. Hold that operand once for both the
+     call and its diagnostic, within the same evaluation guard. */
+  int recv = nt_ref(c->nt, id, "receiver");
+  Repr rr = repr_of(c, recv);
+  Buf pre = {0}, call = {0};
+  Buf *saved = cg_pre_capture(&pre);
+  int mark = g_argov.n;
+  int held = rr.kind == RK_BOXED || rr.dyn_cls ? hold_and_bind_pre(c, recv, 1) : -1;
+  emit_call_unwrapped(c, id, &call);
+  view_unbind(mark);
+  cg_pre_restore(saved);
+
   char value[32];
   snprintf(value, sizeof value, "_t%d", ++g_tmp);
-  buf_printf(b, "({ __auto_type %s = (", value);
-  emit_call_unwrapped(c, id, b);
+  buf_puts(b, "({ ");
+  buf_drain_to(&pre, b);
+  buf_printf(b, "__auto_type %s = (", value);
+  buf_drain_to(&call, b);
   if (ty_is_nil_void_or_unknown(t)) buf_puts(b, ", (const char *)0");
-  buf_printf(b, "); sp_check_to_hash(\"%s\", ", c_lit_text(cn ? cn : c->classes[cid].name));
+  buf_puts(b, "); sp_check_to_hash(");
   if (repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_box(t), value);
   else emit_boxed_repr(c, repr_rendered(c, t, t == TY_STRING && repr_native_call_handle(c, id)), value, b);
+  if (held >= 0) {
+    char source[32];
+    snprintf(source, sizeof source, "_t%d", held);
+    buf_puts(b, ", NULL, ");
+    emit_boxed_text(c, rr.kind == RK_BOXED ? TY_POLY : rr.as_ty, source, b);
+  } else {
+    const char *cn = class_ruby_name(c, cid);
+    buf_printf(b, ", \"%s\", sp_box_nil()", c_lit_text(cn ? cn : c->classes[cid].name));
+  }
   buf_printf(b, "); %s; })", value);
   return 1;
 }

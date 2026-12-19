@@ -8,3 +8,9 @@
 {}
 :convert
 42
+:operand
+:convert
+"can't convert Parent to Hash (Parent#to_hash gives Integer)"
+:operand
+:convert
+"can't convert Child to Hash (Child#to_hash gives Integer)"

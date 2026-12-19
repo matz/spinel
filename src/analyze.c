@@ -11192,6 +11192,7 @@ static int desugar_missing_method_obj(Compiler *c) {
     nt_node_set_str(nt, preq, "name", "__rtm_p");
     nt_node_set_arr(nt, qp, "requireds", &preq, 1);
     nt_node_set_ref(nt, qdef, "parameters", qp);
+    nt_node_set_int(nt, qdef, "runs_from", id + 1);   /* (its body runs at the capture) */
     int qs = synth_def_scope(c, k, qname, qdef, run);
     LocalVar *plv = scope_local(&c->scopes[qs], "__rtm_p");
     if (plv) { lv_set_type(plv, TY_BOOL); plv->rbs_seeded = 1; }   /* (no call of the program passes it) */

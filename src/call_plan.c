@@ -14630,6 +14630,20 @@ static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *co
   }
   return 1;
 }
+/* (respond_to_missing?, which the capture's test asks where the capture runs (`__rtm a`, runs_from): a def surely
+   live there, or every version the capture may meet a def, or none yet where the name's entry answers Kernel's false
+   until a def has run, elab_method_late) */
+static int ct_rtm_asked_live(Compiler *c, int id, int k) {
+  if (elab_method_late(c, RESPOND_TO_MISSING_NAME)) return 1;
+  const LrDef *ds[8];
+  ElabMeet m;
+  elab_call_meet(c, id, k, RESPOND_TO_MISSING_NAME, 0, ct_meet_how(c, id), &m, ds, 8);
+  if (m.at == ELAB_YES) return ct_def_sure(c, m.d);
+  if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES || m.n < 1 || m.n > 8) return 0;
+  for (int i = 0; i < m.n; i++)
+    if (!ds[i] || ds[i]->kind != LR_DEF || ds[i]->unplaced) return 0;
+  return 1;
+}
 /* See call_plan.h. */
 int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
   static const char *const hooks[] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
@@ -14639,14 +14653,15 @@ int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
     for (int i = 0; i < n; i++) undef |= versions[i].v->kind == LR_UNDEF;
     if (!undef) return 0;
   } else if (!ct_capture_hooked(c, k, sym, hooks)) return 0;
-  /* both hooks a def surely live where the capture runs (a singleton's stand-in class, def obj.m, has no history of
-     its own in the record: its parent's, where neither hook is its own) */
+  /* method_missing a def surely live where the capture runs, and respond_to_missing? as the capture asks it (a
+     singleton's stand-in class, def obj.m, has no history of its own in the record: its parent's, where neither hook is
+     its own) */
   int hk = k;
   if (c->classes[k].is_singleton_of && call_target(c, -1, k, hooks[0], CT_OWN, NULL) < 0 &&
       call_target(c, -1, k, hooks[1], CT_OWN, NULL) < 0)
     hk = singleton_visible_ci(c, k);
-  int framed = elab_plan_enter(c, id), live = 1, none;
-  for (int i = 0; i < 2 && live; i++) live = ct_def_sure(c, ct_met_version(c, id, hk, hooks[i], 0, &none));
+  int framed = elab_plan_enter(c, id), none;
+  int live = ct_def_sure(c, ct_met_version(c, id, hk, METHOD_MISSING_NAME, 0, &none)) && ct_rtm_asked_live(c, id, hk);
   if (framed) elab_plan_leave(c);
   return live;
 }

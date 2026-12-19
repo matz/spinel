@@ -27894,6 +27894,23 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     int pb = nt_ref(nt, id, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
     if (x.here && x.st >= 0 && pn == 1 && cdef_vis_def(nt, ps[0]) >= 0) cdef_q(q, CDEF_WALK, ps[0], x);
+    /* (and `(def m = 1) if c`, a modifier's def in parentheses: the branch's own def, as `if c then def m = 1 end`'s
+       is, which an alias chain around it reads (cdef_may_bind); the def takes the parentheses' place in the branch,
+       whose value it is; in a class of the program, not a builtin's reopening, whose bare branch def the walk
+       does not follow as well) */
+    else if (x.here && x.st >= 0 && pn == 1 && nt_kind(nt, ps[0]) == NK_DefNode && x.cls >= 0 && !cdef_builtin_class(c, x.cls)) {
+      int sn = 0; const int *ss = nt_arr(nt, x.st, "body", &sn);
+      for (int i = 0; i < sn; i++)
+        if (ss[i] == id) {
+          int *nb = sp_xmalloc(sizeof(int) * (size_t)sn);
+          memcpy(nb, ss, sizeof(int) * (size_t)sn);
+          nb[i] = ps[0];
+          nt_node_set_arr(nt, x.st, "body", nb, sn);
+          free(nb);
+          cdef_q(q, CDEF_WALK, ps[0], x);
+          break;
+        }
+    }
     /* (an if or unless whose value is used, `x = (if c ... end)`: its reopenings are conditional as the
        statement's are) */
     else cdef_value_classes(nt, cdef_paren_branch(nt, id), x, q);

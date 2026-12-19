@@ -2903,14 +2903,21 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
 /* The class header h makes, where every write of `name` in the program is a header of that class or module: -1 where
    another write of the name (a value's, another class's header) is in the program */
 static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
-static int lr_one_header_class(Compiler *c, const char *name, int h) {
+/* at: the read's anchor, whose lookup no header of another class made surely after it, outside any repeating code,
+   can answer (`class H < B` in `module Outer` ahead of `module Outer; class B`), -1 for none */
+static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
   int one = elab_header_class(c, h, NULL, NULL);
   if (!name || one < 0 || one >= c->nclasses) return -1;
+  int ae = at >= 0 && at < r->n ? r->at[at] : -1;
+  LoadPoint pa = ae >= 0 && r->st[ae].rep < 0 ? elab_point_of(c, at) : (LoadPoint){ -1, -1, -1 };
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node;
-    if (!nt_is_class_or_mod_kind(nt_kind(nt, w)) || elab_header_class(c, w, NULL, NULL) != one) return -1;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
+    if (elab_header_class(c, w, NULL, NULL) == one) continue;
+    int we = w < r->n ? r->at[w] : -1;
+    if (pa.region < 0 || we < 0 || r->st[we].rep >= 0 || elab_cmp(elab_point_of(c, w), pa) != PROG_AFTER) return -1;
   }
   return one;
 }
@@ -2993,7 +3000,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
      lookup does not reach it, no other write of the name answers, and the read raises NameError) */
   if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
       nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && (elab_point_may(c, d->node) || !is_toplevel_const_name(nm))) {
-    int one = lr_one_header_class(c, nm, d->node);
+    int one = lr_one_header_class(c, nm, d->node, at);
     if (one >= 0) return one;
   }
   /* (...and so where it is an alias's write, `Base = BasicObject if c` or one in an iterator's block,

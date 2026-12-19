@@ -52391,10 +52391,11 @@ int desugar_index_assign_user_recv(Compiler *c) {
      (__ixr_N = r; __ixk_N_0 = k; (__ixv_N = v; __ixr_N[__ixk_N_0] = __ixv_N; __ixv_N))
    so each part runs once, in Ruby's order, and the expression answers the
    held value (ix_held_store). self, a constant and a literal key stay
-   where they are. An immediate value is passed and answered as itself.
+   where they are; a splat key `*a` is held as `[*a]` and spread from the
+   hold. An immediate value is passed and answered as itself.
    The receiver is typed as such a class, or is a box that can hold one,
    or names a class whose own `self.[]=` the call reaches. A key list with
-   a splat, a block or keywords is left alone, and so is a reopened
+   a block or keywords is left alone, and so is a reopened
    builtin's `[]=`. */
 static int ixa_literal(const NodeTable *nt, int n) {
   switch (nt_kind(nt, n)) {
@@ -52464,7 +52465,7 @@ int desugar_index_assign_value(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int an; const int *av = nt_call_args(nt, id, &an);
     if (!av || an < 2) continue;
-    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
+    if (nt_argv_has(nt, av, an, NT_ARG_BLOCK | NT_ARG_KEYWORDS)) continue;
     int user = 0;
     if (recv < 0) {
       /* `self[k] = v` in a class method (the receiver left as self's
@@ -52537,8 +52538,15 @@ int desugar_index_assign_value(Compiler *c) {
     for (int i = 0; i < nkeys && ok; i++) {
       if (ixa_literal(nt, keys[i])) continue;
       snprintf(kname, sizeof kname, "__ixk_%s_%d", tag, i);
-      int kw = ixa_hold(nt, kname, keys[i]);
+      /* a splat key holds its Array, `[*a]`, and spreads the hold */
+      int spl = nt_kind(nt, keys[i]) == NK_SplatNode;
+      int kw = ixa_hold(nt, kname, spl ? ast_array(nt, &keys[i], 1) : keys[i]);
       if (kw < 0 || (keys[i] = ixw_read(nt, kname)) < 0) { ok = 0; break; }
+      if (spl) {
+        int sn = nt_new_node(nt, "SplatNode");
+        nt_node_set_ref(nt, sn, "expression", keys[i]);
+        keys[i] = sn;
+      }
       body[nb++] = kw;
       scope_local_intern(sc, kname);
     }

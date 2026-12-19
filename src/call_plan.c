@@ -25614,9 +25614,9 @@ static void guarded_versions(Compiler *c, const ElabVersion *vs, int nv, CplanCe
 }
 /* A skipped word leaves lookup with the inherited method. Its visibility
    may change after the word, even if the method is never called. */
-static int forwarding_versions(Compiler *c, const ElabForwarding *f, ElabVersion *vs) {
-  if (f->owner < 0) return 0;
-  int n = elab_chain_versions(c, f->owner, 0, f->name, vs, VER_MAX_ARMS - 1);
+static int forwarding_versions(Compiler *c, int cls, const char *name, ElabVersion *vs) {
+  if (cls < 0) return 0;
+  int n = elab_chain_versions(c, cls, 0, name, vs, VER_MAX_ARMS - 1);
   if (n == 1 && vs[0].v->kind == LR_DEF && elab_physical_version_vis(c, vs) >= 0) return 0;
   return n;
 }
@@ -25642,6 +25642,10 @@ static int forwarding_prepends(Compiler *c, int cls, const char *name, CplanCell
     const Scope *s = &c->scopes[to[i]];
     if (!s->is_prepend_copy || s->class_id != cls) break;
     if (i == n - 1) {
+      const Scope *body = guard_body(c, to[i]);
+      ElabVersion vs[VER_MAX_ARMS];
+      int nv = forwarding_versions(c, body->origin_module_ci - 1, name, vs);
+      guarded_versions(c, vs, nv, out);
       out->els = core_bit_of_vis(guard_visibility(c, to[i]));
       return 1;
     }
@@ -25718,7 +25722,7 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
       ver_vis_cell_name(cell, out->vis[k]);
       if (!own) {
         ElabVersion vs[VER_MAX_ARMS];
-        int n = forwarding_versions(c, &f, vs);
+        int n = forwarding_versions(c, f.owner, f.name, vs);
         guarded_versions(c, vs, n, out);
         /* A removal resumes lookup in the builtin tail. An active undef
            already stops lookup with a zero answer in guarded_versions. */
@@ -29669,8 +29673,10 @@ static void ver_forwarding_cells(Compiler *c, int keep) {
   while ((cell = elab_next_forwarding(c, cell, &f)) >= 0) {
     char entry[32], vis[32];
     ElabVersion vs[VER_MAX_ARMS];
-    int nv = forwarding_versions(c, &f, vs);
-    if (!keep && nv > 0) ver_need_history_vis(c, f.owner, 0, f.name);
+    /* Readers can select a prepend before reaching the forwarding
+       entry. Place and keep the visibility writes along the full chain. */
+    int nv = forwarding_versions(c, f.cls, f.name, vs);
+    if (!keep && nv > 0) ver_need_history_vis(c, f.cls, 0, f.name);
     for (int i = 0; keep && i < nv; i++) {
       ver_cell_name(vs[i].cell, entry);
       ver_vis_cell_name(vs[i].cell, vis);

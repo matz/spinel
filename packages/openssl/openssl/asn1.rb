@@ -7,7 +7,6 @@ module OpenSSL
     native_obj "packages/openssl/sp_openssl.o"
     native_func :asn1_der, [:int, :string, :int], :cbinstr, "sp_openssl_asn1_der"
     native_func :asn1_integer, [:any], :cbinstr, "sp_openssl_asn1_integer"
-    native_func :asn1_unused_bits, [:any], :any, "sp_openssl_asn1_unused_bits"
     native_func :asn1_name, [:string, :int], :cbinstr, "sp_openssl_asn1_name"
     native_func :asn1_decode_info, [:string, :int, :int, :int], :int, "sp_openssl_asn1_decode_info"
     native_func :asn1_decode_integer, [:string], :any, "sp_openssl_asn1_decode_integer"
@@ -198,13 +197,13 @@ module OpenSSL
         self
       end
       def to_der
-        bits = Native.asn1_unused_bits(@unused_bits)
+        bits = Native.int_arg(@unused_bits)
         if bits.nil?
           input = @unused_bits
           raise TypeError, "no implicit conversion into Integer" unless input.respond_to?(:to_int, true)
           converted = input.__send__(:to_int)
           raise TypeError, "no implicit conversion into Integer" unless converted.is_a?(::Integer)
-          bits = Native.asn1_unused_bits(converted)
+          bits = Native.int_arg(converted)
         end
         raise ASN1Error, "unused_bits for a bitstring value must be in the range 0 to 7" if bits < 0 || bits > 7
         Native.asn1_der(3, OpenSSL.send(:comparison_string, @value), bits)

@@ -9812,7 +9812,10 @@ void emit_dedit_runtime(Compiler *c, Buf *b) {
      uncovered answers, or the visibility the nearest entry gave */
   buf_puts(b, "static int sp_dedit_says(sp_Class k, const char *name, int mask, int inherit) {\n"
               "  if (!sp_dedit_n || sp_class_sclass_p(k)) return -1;\n"
-              "  sp_sym s = sp_sym_intern(name);\n"
+              "  sp_int j = sp_dedit_n;\n"
+              "  while (j > 0 && !sp_str_eq_cstr(sp_sym_to_s(sp_dedit_log[j-1].sym), name)) j--;\n"
+              "  if (!j) return -1;\n"
+              "  sp_sym s = sp_dedit_log[j-1].sym;\n"
               "  if (!inherit) {\n"
               "    sp_int e = sp_dedit_last(k, s);\n"
               "    return e < 0 ? -1 : sp_dedit_log[e].rm < 2 ? 0 : (sp_dedit_log[e].vis & mask) != 0;\n"

@@ -8986,11 +8986,21 @@ static void emit_when_proc_test(Compiler *c, int cond, int typed_t, TyKind typed
   buf_puts(b, "}), _sp_proc_poly_ret)); })");
 }
 
-/* A subjectless `when` condition that `emit_cond` does not test: a splat
-   (`when *list`) and a value of no known type (`when []`) are emitted as
-   they were. */
-static int subjless_cond_raw(Compiler *c, int cond) {
-  return nt_kind(c->nt, cond) == NK_SplatNode || repr_of(c, cond).as_ty == TY_UNKNOWN;
+/* A subjectless `when` condition, tested for Ruby truthiness as `if` tests
+   it (a class, 0 and "" are true). A splat (`when *list`) holds when any of
+   its elements is true; a value of no known type (`when []`) is emitted as
+   it was. */
+static void emit_subjless_cond(Compiler *c, int cond, Buf *b) {
+  buf_puts(b, "(");
+  if (nt_kind(c->nt, cond) == NK_SplatNode) {
+    int sp_in = nt_ref(c->nt, cond, "expression");
+    buf_puts(b, "sp_case_splat_any(");
+    if (sp_in >= 0) emit_boxed(c, sp_in, b); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ")");
+  }
+  else if (repr_of(c, cond).as_ty == TY_UNKNOWN) emit_expr(c, cond, b);
+  else emit_cond(c, cond, b);
+  buf_puts(b, ")");
 }
 
 /* An Integer `when` label as a C constant. INT64_MIN has no literal of its
@@ -9404,15 +9414,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           } /* close else { int reidx... } */
         }
       }
-      /* no subject: the arm is a condition, tested for Ruby truthiness as
-         `if` tests it (a class, 0 and "" are true); a splat, and a value
-         of no known type, keep the raw value */
-      else {
-        buf_puts(b, "(");
-        if (subjless_cond_raw(c, conds[j])) emit_expr(c, conds[j], b);
-        else emit_cond(c, conds[j], b);
-        buf_puts(b, ")");
-      }
+      else emit_subjless_cond(c, conds[j], b);
     }
     when_pre_close(&wp, b);
     buf_puts(b, ") {\n");
@@ -9790,12 +9792,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         if (effect) buf_puts(b, ")");
         } /* close the class-method `===` else */
       }
-      else {
-        buf_puts(b, "(");
-        if (subjless_cond_raw(c, conds[j])) emit_expr(c, conds[j], b);
-        else emit_cond(c, conds[j], b);
-        buf_puts(b, ")");
-      }
+      else emit_subjless_cond(c, conds[j], b);
     }
     when_pre_close(&wp, b);
     buf_puts(b, ") { ");

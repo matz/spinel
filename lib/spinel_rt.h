@@ -7555,6 +7555,15 @@ static SP_O0_INLINE sp_bool sp_case_splat_match(sp_RbVal scrut, sp_RbVal arr) { 
     if (sp_poly_case_eq_match(sp_poly_arr_get(arr, i), scrut)) return TRUE;
   return FALSE;
 }
+/* A subjectless `when *x`: any element of x's splat is true. */
+static SP_O0_INLINE SP_UNUSED sp_bool sp_case_splat_any(sp_RbVal arr) { arr = sp_arr_res(arr);
+  SP_GC_ROOT_RBVAL(arr);
+  if (!(arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id))) arr = sp_splat_to_array(arr);
+  sp_int n = sp_poly_length(arr);
+  for (sp_int i = 0; i < n; i++)
+    if (sp_poly_truthy(sp_poly_arr_get(arr, i))) return TRUE;
+  return FALSE;
+}
 /* `break *x` / `next *x`: Ruby's splat-to-array -- nil becomes [], an array
    stays itself, a hash spreads its pairs, an Integer or String Range its
    members and an Enumerator the items it yields; any other value wraps in a

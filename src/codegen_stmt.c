@@ -23486,7 +23486,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
 
   /* Parentheses keep their last statement in tail position. In a mixed
      String return its conditional leaves must publish or clear too. */
-  if (k == NK_ParenthesesNode && (g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle)) {
+  if (k == NK_ParenthesesNode &&
+      ((g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle) || stmts_diverge(c, nt_ref(nt, id, "body")))) {
     emit_stmts_tail(c, nt_ref(nt, id, "body"), b, indent);
     return;
   }

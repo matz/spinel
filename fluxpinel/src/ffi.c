@@ -130,6 +130,7 @@ typedef struct FxFfi {
   int kind;
   int native;             /* declared by native_func, native_new or native_method */
   int rest;               /* a native binding with a trailing :rest */
+  int offload;            /* ffi_func offload: true */
   /* FX_FFI_NATIVE: the bindings of one name of a native class, of which
      a call takes the one that fits its arguments */
   struct FxFfi **overloads;
@@ -644,9 +645,17 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
   if ((native || FX_IS("ffi_func")) && argc >= 3 && argv[0].tag == SP_TAG_SYM && fx_is_array(argv[1])) {
     if (native ? argc != 4 || !fx_is_string(argv[3]) : argc == 4 && !fx_is_kwhash(argv[3]))
       return 0;   /* the blocking: of ffi_func has no effect on one worker */
+    int offload = 0;
+    if (!native && argc == 4) {
+      sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[3]);
+      sp_RbVal ok = sp_box_sym(sp_sym_intern("offload"));
+      offload = sp_PolyPolyHash_has_key(kw, ok) && sp_PolyPolyHash_get(kw, ok).tag == SP_TAG_BOOL &&
+                sp_PolyPolyHash_get(kw, ok).v.b;
+    }
     FxFfiType (*type)(sp_RbVal) = native ? fx_native_type : fx_ffi_type;
     FxFfi *x = fx_ffi_new(FX_FFI_FUNC);
     x->native = native;
+    x->offload = offload;
     x->name = native ? strdup(sp_poly_recv_s(argv[3], name)) : sp_sym_to_s((sp_sym)argv[0].v.i);
     x->nargs = (int)sp_poly_length(argv[1]);
     x->args = calloc((size_t)x->nargs + 1, sizeof *x->args);
@@ -952,6 +961,22 @@ static void *fx_ffi_closure(const FxFfiCallback *cb, sp_RbVal v) {
   return code;
 }
 
+typedef struct FxFfiOffload {
+  FxFfi *x;
+  void *ret;
+  void **values;
+  int bin_len;   /* sp_ffi_bin_len of the offload thread (thread-local) */
+  int err;       /* its errno */
+} FxFfiOffload;
+
+static void fx_ffi_offload_run(void *arg) {
+  FxFfiOffload *j = arg;
+  sp_ffi_bin_len = 0;
+  ffi_call(&j->x->cif, FFI_FN(j->x->fn), j->ret, j->values);
+  j->bin_len = sp_ffi_bin_len;
+  j->err = errno;
+}
+
 static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
   /* AOT code passes the declared arguments of a native_func and drops the
      rest. The options of JSON.parse are no case here: the package reads
@@ -976,7 +1001,19 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
   sp_ffi_bin_len = 0;
   /* a C function can wait (a connect, a read of a socket): the walker lock
      is given up for the call */
-  FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+  int callback = 0;
+  for (int i = 0; i < x->nargs; i++) callback |= x->args[i] == FX_FT_CALLBACK;
+  if (x->offload && !callback) {
+    /* offload: true: the call runs on an offload OS thread and this green
+       thread waits as for I/O, so the one worker serves the other threads.
+       A callback cannot run Ruby there, so such a call stays in place. */
+    FxFfiOffload job = { x, &r, values, 0, 0 };
+    FX_UNLOCKED(sp_offload_call(fx_ffi_offload_run, &job));
+    sp_ffi_bin_len = job.bin_len;   /* the callee set the offload thread's copies */
+    errno = job.err;
+  } else {
+    FX_UNLOCKED(ffi_call(&x->cif, FFI_FN(x->fn), &r, values));
+  }
   for (int i = 0; i < x->nargs; i++) free(heap[i]);
   return fx_ffi_ret(x->ret, &r);
 }

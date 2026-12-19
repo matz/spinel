@@ -1,0 +1,8 @@
+:probe
+0
+[:gauge, :size]
+3
+:probe
+[:gauge, :x]
+0
+2

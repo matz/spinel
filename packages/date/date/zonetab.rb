@@ -342,7 +342,7 @@ class Date
         pos = nl + 1
       end
       h.freeze
-      @sp_zone_table = h unless frozen?
+      @sp_zone_table = h if sp_cache_tables?
       h
     end
   end

@@ -72,7 +72,7 @@ captures_spec__002	PASS
 deconstruct_keys_spec__001	PASS
 deconstruct_keys_spec__002	PASS
 deconstruct_keys_spec__003	PASS
-deconstruct_keys_spec__004	FAIL
+deconstruct_keys_spec__004	PASS
 deconstruct_keys_spec__005	PASS
 deconstruct_keys_spec__006	PASS
 deconstruct_keys_spec__007	PASS
@@ -116,7 +116,7 @@ end_spec__015	PASS
 eql_spec__001	ERROR-BYDESIGN
 equal_value_spec__001	PASS
 equal_value_spec__002	PASS
-equal_value_spec__003	FAIL
+equal_value_spec__003	PASS
 equal_value_spec__004	PASS
 inspect_spec__001	PASS
 inspect_spec__002	PASS
@@ -134,7 +134,7 @@ named_captures_spec__001	PASS
 named_captures_spec__002	PASS
 named_captures_spec__003	PASS
 named_captures_spec__004	PASS
-named_captures_spec__005	FAIL
+named_captures_spec__005	PASS
 names_spec__001	PASS
 names_spec__002	PASS
 names_spec__003	PASS
@@ -169,7 +169,7 @@ size_spec__001	PASS
 string_spec__001	PASS
 string_spec__002	PASS
 string_spec__003	PASS
-string_spec__004	FAIL
+string_spec__004	PASS
 to_a_spec__001	PASS
 to_a_spec__002	PASS
 to_s_spec__001	PASS

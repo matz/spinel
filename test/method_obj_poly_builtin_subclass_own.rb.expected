@@ -1,0 +1,12 @@
+#<Method: SafeBuffer#concat(value) test/method_obj_poly_builtin_subclass_own.rb:5>
+SafeBuffer
+1
+[[:req, :value]]
+"aB"
+#<Method: SafeBuffer#concat(value) test/method_obj_poly_builtin_subclass_own.rb:5>
+#<Method: Bag#push(x, y=...) test/method_obj_poly_builtin_subclass_own.rb:9>
+Bag
+-2
+[3]
+String
+-1

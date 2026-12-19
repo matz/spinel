@@ -439,7 +439,7 @@ def section_commands(checks, root, _prefix, _sources)
 end
 
 # the usage of `xpin compile`, as a failure of the command shows it
-COMPILE_USAGE = "(xpin compile [--select [--dry-run] [--rewritten DIR]] [--with-irb] FILE [-o OUT])"
+COMPILE_USAGE = "(xpin compile [--select [--dry-run] [--rewritten DIR] [--ext-class A,B]] [--with-irb] FILE [-o OUT])"
 
 # Builds bin/NAME.rb of the project in dir with `xpin compile`, then moves
 # the binary to a directory of its own. It answers the path of the binary,
@@ -674,18 +674,81 @@ def section_compile_gems(checks, root, _prefix, _sources)
   out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/words.rb", chdir: dir)
   checks << ["gems: --select tells a read of the place of a file in a gem that spinel compiles",
              st.success? && out == words && err.empty?, out + err]
+  # a constant of the program with a value from a constant of the
+  # autoload: spinel does not keep it, and the choice ends
+  kept = "xpin: the interpreter runs all of the program: #{gems}/chaingem-1.0.0/lib/chaingem.rb:9: " \
+         "spinel does not keep the constant GREETING, as it does not know the type of its value\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/chain.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a constant with a value from a constant of an autoload",
+             st.success? && out == kept && err.empty?, out + err]
+  # a class of an autoload is one of the interpreter alone: a read of it
+  # in a compiled file ends the choice. spinel warns of neither read.
+  alone = "Base is a class or a module of a file that the interpreter loads, and the compiled part does not use it\n"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/sup.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a class under a class of an autoload",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/sup.rb')}:5: #{alone}",
+             out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/made.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a new of a class of an autoload",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/made.rb')}:12: #{alone}",
+             out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/point.rb", chdir: dir)
+  checks << ["gems: --select has no choice for a class that a file of an autoload makes with Struct.new",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: #{File.join(dir, 'bin/point.rb')}:5: #{alone.sub('Base', 'Point')}",
+             out + err]
   # the binary of such a choice reads the files of the autoload from the
   # directory of the gem
   auto, = Open3.capture2("ruby", "-I", File.join(home, "gems", "autogem-1.0.0", "lib"), "bin/auto.rb", "you", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "bin/auto.rb", "-o", "auto", chdir: dir)
   checks << ["gems: --select makes the binary with the interpreter for an autoload and the reads of its constants",
-             st.success? && err.include?("autogem.rb:8: the interpreter runs the autoload\n") &&
-             err.include?("autogem.rb:10: the interpreter runs the read of HELLO\n") &&
+             st.success? && err.include?("autogem.rb:10: the interpreter runs the autoload\n") &&
+             err.include?("autogem.rb:13: the interpreter runs the read of Words::HELLO\n") &&
              err.lines.last.start_with?("xpin: built auto with the interpreter for those 3 places in "),
              err]
   out, err, st = run(File.join(dir, "auto"), "you", dir: dir)
   checks << ["gems: that binary reads a constant of an autoload, with the output of CRuby",
-             st.success? && out == auto && auto == "hello, you\nBYE\n" && err.empty?, out + err]
+             st.success? && out == auto && auto == "hello, you\nBYE\n!\n" && err.empty?, out + err]
+  # The table of the methods has all classes, so spinel also compiles a
+  # public method that the program does not call. With no rule for its
+  # refusal, the choice ends, and the command tells the classes around
+  # the places for the interpreter: spinel compiles the program with the
+  # table of those.
+  names = "Tablegem,Tablegem::Words"
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "bin/table.rb", chdir: dir)
+  checks << ["gems: --select tells the classes of a table with which spinel compiles the program",
+             st.success? && err.empty? && out.lines.size == 2 &&
+             out.lines[0].start_with?("xpin: the interpreter runs all of the program: no rule for ") &&
+             out.lines[0].include?("tablegem.rb:23: ") &&
+             out.lines[1] == "xpin: spinel compiles the program when the interpreter calls the methods of some classes " \
+                             "only: --ext-class #{names} names the classes around the places for the interpreter\n",
+             out + err]
+  table, = Open3.capture2("ruby", "-I", File.join(home, "gems", "tablegem-1.0.0", "lib"), "bin/table.rb", "you", chdir: dir)
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--ext-class", names, "bin/table.rb", "-o", "table",
+                              chdir: dir)
+  checks << ["gems: --select --ext-class makes the binary with a table of those classes only",
+             st.success? && err.include?("xpin: the interpreter calls the methods of these classes only: " \
+                                         "Tablegem, Tablegem::Words\n") &&
+             err.lines.last.start_with?("xpin: built table with the interpreter for those 2 places in "),
+             err]
+  out, err, st = run(File.join(dir, "table"), "you", dir: dir)
+  checks << ["gems: that binary gives the output of CRuby",
+             st.success? && out == table && table == "hello, you\n***\n" && err.empty?, out + err]
+  out, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", "--ext-class", "Tablegem::Nope",
+                                "bin/table.rb", chdir: dir)
+  checks << ["gems: --select --ext-class has no choice for a class that the program does not have",
+             st.success? && err.empty? &&
+             out == "xpin: the interpreter runs all of the program: --ext-class `Tablegem::Nope` does not name a class " \
+                    "of the program\n",
+             out + err]
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--ext-class", "Tablegem", "bin/table.rb", chdir: dir)
+  checks << ["gems: --ext-class goes with --select",
+             !st.success? && err.start_with?("xpin: --ext-class goes with --select "), err]
+  _, err, st = Open3.capture3(env, XPIN, "compile", "--select", "--ext-class", "tablegem", "bin/table.rb", chdir: dir)
+  checks << ["gems: --ext-class takes the names of classes",
+             !st.success? && err.start_with?("xpin: --ext-class needs the names of classes, as A,B::C "), err]
   plain, = Open3.capture2("ruby", *libs, "bin/plain.rb", "21", chdir: dir)
   _, err, st = Open3.capture3(env, XPIN, "compile", "bin/plain.rb", "-o", "plain", chdir: dir)
   checks << ["gems: spinel alone compiles a program whose gem it compiles", st.success? && !err.include?("interpreter"), err]

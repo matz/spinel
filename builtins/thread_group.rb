@@ -11,13 +11,13 @@ class ThreadGroup
   def self.__groups = @groups
 
   def initialize
-    @threads = []
+    @__sp_threads = []
     ThreadGroup.__groups << self
   end
 
   def add(thread)
     ThreadGroup.__groups.each { |g| g.__remove(thread) }
-    @threads << thread unless equal?(Default)
+    @__sp_threads << thread unless equal?(Default)
     self
   end
 
@@ -25,17 +25,17 @@ class ThreadGroup
     if equal?(Default)
       Thread.list.reject { |t| ThreadGroup.__groups.any? { |g| g.__member?(t) } }
     else
-      @threads.select(&:alive?)
+      @__sp_threads.select(&:alive?)
     end
   end
 
   def enclosed? = false
 
   def __remove(thread)
-    @threads.reject! { |t| t.equal?(thread) }
+    @__sp_threads.reject! { |t| t.equal?(thread) }
   end
 
-  def __member?(thread) = @threads.any? { |t| t.equal?(thread) }
+  def __member?(thread) = @__sp_threads.any? { |t| t.equal?(thread) }
 
   Default = new
 end

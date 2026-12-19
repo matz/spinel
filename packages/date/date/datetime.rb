@@ -4,7 +4,7 @@ class DateTime < Date
 
   # Sentinel marking an hour/minute/second argument that was not passed, so a
   # trailing fraction can be rejected only when a smaller unit was actually given.
-  UNSET = Object.new
+  UNSET = Object.new.freeze
   private_constant :UNSET
 
   # ---------------------------------------------------------------------------
@@ -154,6 +154,11 @@ class DateTime < Date
     Rational(@jd) + day_fraction - offset - 0.5r
   end
 
+  private def utc_parts
+    days, seconds = (@hour * 3600 + @min * 60 + @sec - @of).divmod(86400)
+    [@jd + days, seconds, @sec_fraction]
+  end
+
   # ---------------------------------------------------------------------------
   # Arithmetic (override for fractional day support)
   # ---------------------------------------------------------------------------
@@ -207,11 +212,11 @@ class DateTime < Date
     of_sec = self.class.__send__(:_parse_of, of)
     # Keep the same absolute instant, re-expressed in the new offset: shift the
     # locally stored wall-clock fields by the change in offset.
-    total = @jd * 86400 + @hour * 3600 + @min * 60 + @sec + (of_sec - @of)
-    jd2, rem = total.divmod(86400)
+    total = @hour * 3600 + @min * 60 + @sec + (of_sec - @of)
+    days, rem = total.divmod(86400)
     h, rem = rem.divmod(3600)
     m, s = rem.divmod(60)
-    self.class.__send__(:_new_dt_from_jd_time, jd2, h, m, s, @sec_fraction, of_sec, @start)
+    self.class.__send__(:_new_dt_from_jd_time, @jd + days, h, m, s, @sec_fraction, of_sec, @start)
   end
 
   # ---------------------------------------------------------------------------
@@ -403,14 +408,6 @@ class DateTime < Date
     nano_s = nano.denominator == 1 ? nano.numerator.to_s : "(#{nano.numerator}/#{nano.denominator})"
     of_s = @of < 0 ? "-#{-@of}" : "+#{@of}"
     "#<DateTime: #{to_s} ((#{utc_jd}j,#{utc_sec}s,#{nano_s}n),#{of_s}s,#{inspect_sg}j)>"
-  end
-
-  def hash
-    if @hour == 0 && @min == 0 && @sec == 0
-      [@jd, @start].hash
-    else
-      [@jd, @hour, @min, @sec, @start].hash
-    end
   end
 
   # ---------------------------------------------------------------------------

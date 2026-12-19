@@ -59,8 +59,11 @@ static void sio_own(sp_StringIO *sio) {SP_GC_ROOT(sio);
 /* sp_StringIO.enc */
 #define SIO_ENC_BINARY 1
 #define SIO_ENC_UTF8   2
-static void sio_check_write(sp_StringIO *sio) {
+static void sio_check_writable(sp_StringIO *sio) {
   if ((sio->closed & SIO_NO_WRITE) || sio->ro) sp_raise_cls("IOError", "not opened for writing");
+}
+static void sio_check_write(sp_StringIO *sio) {
+  sio_check_writable(sio);
   if (sio->str ? sp_String_is_frozen(sio->str) : sio->borrowed && sp_str_is_frozen_val(sio->buf))
     sp_raise_cls("IOError", "not modifiable string");
 }
@@ -131,6 +134,10 @@ static int sio_has_high(const char *d, int64_t n) {
   return 0;
 }
 static int64_t sio_write_ln(sp_StringIO *sio, const char *d, int64_t dl, int line) {SP_GC_ROOT(sio);
+  /* an empty write is 0 once the stream takes writes, as CRuby's strio_write
+     answers before it asks for a modifiable String: no "\0" up to a position
+     past the end, no move to the end in append mode */
+  if (dl == 0 && !line) { sio_check_writable(sio); return 0; }
   sio_check_write(sio);
   /* CRuby transcodes what it writes into a UTF-16/32 StringIO (one
      #set_encoding_by_bom found the mark of); spinel's Strings are UTF-8 or
@@ -898,16 +905,15 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
   }
   /* terminated unless THIS value's bytes already end with a newline */
   if (!t) { t = ""; n = 0; }
-  if (n == 0 && !is_puts) return 0;
   return sio_write_ln(s, t, (int64_t)n, is_puts);
 }
 
 /* print asks for the write side before its values, which may write
    nothing (print(nil)), as CRuby's does; puts does not ask for an empty one */
-void sp_StringIO_print_v1(sp_StringIO *s, sp_RbVal a) { sio_check_write(s); sio_write_val(s, a, 0); }
+void sp_StringIO_print_v1(sp_StringIO *s, sp_RbVal a) { sio_check_writable(s); sio_write_val(s, a, 0); }
 /* the later values stay rooted while an earlier one's write waits */
-void sp_StringIO_print_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b) {SP_GC_ROOT_RBVAL(b); sio_check_write(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); }
-void sp_StringIO_print_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2) {SP_GC_ROOT_RBVAL(b);SP_GC_ROOT_RBVAL(c2); sio_check_write(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); sio_write_val(s, c2, 0); }
+void sp_StringIO_print_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b) {SP_GC_ROOT_RBVAL(b); sio_check_writable(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); }
+void sp_StringIO_print_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2) {SP_GC_ROOT_RBVAL(b);SP_GC_ROOT_RBVAL(c2); sio_check_writable(s); sio_write_val(s, a, 0); sio_write_val(s, b, 0); sio_write_val(s, c2, 0); }
 void sp_StringIO_puts_v1(sp_StringIO *s, sp_RbVal a) { sio_write_val(s, a, 1); }
 void sp_StringIO_puts_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b) {SP_GC_ROOT_RBVAL(b); sio_write_val(s, a, 1); sio_write_val(s, b, 1); }
 void sp_StringIO_puts_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2) {SP_GC_ROOT_RBVAL(b);SP_GC_ROOT_RBVAL(c2); sio_write_val(s, a, 1); sio_write_val(s, b, 1); sio_write_val(s, c2, 1); }
@@ -920,9 +926,9 @@ static int64_t sio_write_vals(sp_StringIO *s, sp_int n, sp_RbVal *v, int is_puts
   for (sp_int i = 0; i < n; i++) w += sio_write_val(s, v[i], is_puts);
   return w;
 }
-void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { sio_check_write(s); sio_write_vals(s, n, v, 0); }
+void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { sio_check_writable(s); sio_write_vals(s, n, v, 0); }
 void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { sio_write_vals(s, n, v, 1); }
-sp_int sp_StringIO_write_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { if (n > 0) sio_check_write(s); return sio_write_vals(s, n, v, 0); }  /* write(nil) writes nothing, but asks first */
+sp_int sp_StringIO_write_va(sp_StringIO *s, sp_int n, sp_RbVal *v) { if (n > 0) sio_check_writable(s); return sio_write_vals(s, n, v, 0); }  /* write(nil) writes nothing, but asks first */
 /* read(len, buffer) and argument lists use the same read operation. */
 const char *sp_StringIO_read_va(sp_StringIO *s, sp_int n, sp_RbVal *v) {
   SP_GC_ROOT(s);

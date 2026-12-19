@@ -1,0 +1,3 @@
+{true => [3, 1], false => [2]}
+Enumerator
+"undefined method 'group_by' for an instance of String"

@@ -155,7 +155,11 @@ module Fluxpinel
         # source. A line with a site of each kind is thus no such line:
         # the argument of its computed require runs with the paths of
         # the file of the user.
-        def resolved_of(graph)
+        def resolved_of(graph) = self.class.resolved(graph)
+
+        # the same, for a caller with no stage: an autoload that spinel
+        # resolves is such a site too
+        def self.resolved(graph)
           paths = {}
           lines = Hash.new { |h, k| h[k] = [] }
           computed = Hash.new { |h, k| h[k] = [] }

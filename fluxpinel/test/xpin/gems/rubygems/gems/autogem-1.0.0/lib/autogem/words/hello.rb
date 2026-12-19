@@ -1,3 +1,5 @@
 module Autogem
-  HELLO = "hello"
+  module Words
+    HELLO = "hello"
+  end
 end

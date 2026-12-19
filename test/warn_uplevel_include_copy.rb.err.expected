@@ -1,0 +1,5 @@
+test/warn_uplevel_include_copy.rb:16: warning: old_api is deprecated
+test/warn_uplevel_include_copy.rb:17: warning: old_api is deprecated
+test/warn_uplevel_include_copy.rb:19: warning: old_api is deprecated
+test/warn_uplevel_include_copy.rb:23: warning: old_api is deprecated
+test/warn_uplevel_include_copy.rb:34: warning: api is deprecated

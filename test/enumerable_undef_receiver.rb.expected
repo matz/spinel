@@ -1,0 +1,55 @@
+"wrong number of arguments (given 0, expected 1..2)"
+:converted
+:each
+0
+false
+true
+:recv
+:argument
+:each
+[]
+true
+Enumerator::Lazy
+[]
+:each
+[]
+:reduce
+[]
+true
+"wrong number of arguments (given 0, expected 1..2)"
+:inject
+1
+true
+true
+:recv
+:argument
+:count
+["x4"]
+true
+:recv
+:argument
+1
+:lazy
+[]
+true
+:each_with_object
+[1]
+nil
+[]
+:to_a
+:recv
+:reduce
+[20, :+]
+true
+:recv
+:reduce
+[20, :+]
+true
+:tick
+1
+[1]
+:tick
+:a
+[:a]
+ArgumentError
+NoMethodError

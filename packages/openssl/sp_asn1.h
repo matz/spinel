@@ -127,35 +127,6 @@ const char *sp_openssl_asn1_integer(sp_RbVal value) {
   return sp_openssl_asn1_der(V_ASN1_INTEGER, decimal, 0);
 }
 
-/* NUM2INT semantics for numeric values; Ruby handles other objects' to_int. */
-sp_RbVal sp_openssl_asn1_unused_bits(sp_RbVal value) {
-  SP_GC_ROOT_RBVAL(value);
-  long number;
-  char message[128];
-  if (value.tag == SP_TAG_FLT) {
-    double f = value.v.f;
-    if (!isfinite(f)) sp_raise_cls("RangeError", isnan(f) ? "float NaN out of range of integer" :
-      f > 0 ? "float Inf out of range of integer" : "float -Inf out of range of integer");
-    if (f < (double)LONG_MIN || f >= -(double)LONG_MIN) {
-      snprintf(message, sizeof message, "float %.10g out of range of integer", f);
-      sp_raise_cls("RangeError", message);
-    }
-    number = (long)f;
-  } else if (value.tag == SP_TAG_INT) number = (long)value.v.i;
-  else if (value.tag == SP_TAG_BIGINT) {
-    const char *decimal = sp_openssl_integer_decimal(value);
-    errno = 0;
-    number = strtol(decimal, NULL, 10);
-    if (errno == ERANGE) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  } else return sp_box_nil();
-  if (number < INT_MIN || number > INT_MAX) {
-    snprintf(message, sizeof message, "integer %ld too %s to convert to 'int'", number,
-             number < 0 ? "small" : "big");
-    sp_raise_cls("RangeError", message);
-  }
-  return sp_box_int((sp_int)number);
-}
-
 static void sp_asn1_decode_error(const char *prefix) {
   const char *reason = ERR_reason_error_string(ERR_peek_last_error());
   char message[256];
@@ -259,5 +230,215 @@ const char *sp_openssl_asn1_decode_value(const char *der, sp_int tag) {
   }
   if (!ok) sp_raise_cls("OpenSSL::ASN1::ASN1Error", "ASN.1 decoding failed");
   sp_ffi_bin_len = length;
+  return sp_asn1_out.p;
+}
+
+/* ASN1.traverse: every header of `der` in the order CRuby's decoder meets
+   them, as records of depth, offset, header length, length (four big-endian
+   32-bit words), the constructed bit, the tag class (0 to 3) and the tag (one
+   more word), behind a count; then one byte that is 1 where the decoder
+   stopped, and its message. A primitive of a universal type CRuby decodes is
+   decoded here too, so the same input stops at the same header. */
+typedef struct { size_t at; uint32_t count; char err[256]; int failed; } sp_asn1_walk;
+
+static void sp_asn1_walk_fail(sp_asn1_walk *w, const char *what) {
+  unsigned long e = ERR_peek_last_error();
+  const char *reason = e ? ERR_reason_error_string(e) : NULL;
+  if (what && reason) snprintf(w->err, sizeof w->err, "%s: %s", what, reason);
+  else snprintf(w->err, sizeof w->err, "%s", what ? what : reason ? reason : "");
+  ERR_clear_error();
+  w->failed = 1;
+}
+
+static void sp_asn1_walk_prim(sp_asn1_walk *w, const unsigned char *der, long size, int tag) {
+  const unsigned char *p = der;
+  switch (tag) {
+  case V_ASN1_EOC:
+    if (size != 2 || der[0] || der[1]) sp_asn1_walk_fail(w, NULL);
+    break;
+  case V_ASN1_BOOLEAN:
+    if (size != 3) { ERR_clear_error(); sp_asn1_walk_fail(w, "invalid length for BOOLEAN"); }
+    else if (der[0] != 1 || der[1] != 1) { ERR_clear_error(); sp_asn1_walk_fail(w, "invalid BOOLEAN"); }
+    break;
+  case V_ASN1_INTEGER: {
+    ASN1_INTEGER *v = d2i_ASN1_INTEGER(NULL, &p, size);
+    if (!v) sp_asn1_walk_fail(w, NULL);
+    ASN1_INTEGER_free(v);
+    break;
+  }
+  case V_ASN1_ENUMERATED: {
+    ASN1_ENUMERATED *v = d2i_ASN1_ENUMERATED(NULL, &p, size);
+    if (!v) sp_asn1_walk_fail(w, NULL);
+    ASN1_ENUMERATED_free(v);
+    break;
+  }
+  case V_ASN1_BIT_STRING: {
+    ASN1_BIT_STRING *v = d2i_ASN1_BIT_STRING(NULL, &p, size);
+    if (!v) sp_asn1_walk_fail(w, "d2i_ASN1_BIT_STRING");
+    ASN1_BIT_STRING_free(v);
+    break;
+  }
+  case V_ASN1_NULL: {
+    ASN1_NULL *v = d2i_ASN1_NULL(NULL, &p, size);
+    if (!v) sp_asn1_walk_fail(w, NULL);
+    ASN1_NULL_free(v);
+    break;
+  }
+  case V_ASN1_OBJECT: {
+    ASN1_OBJECT *v = d2i_ASN1_OBJECT(NULL, &p, size);
+    if (!v) sp_asn1_walk_fail(w, "d2i_ASN1_OBJECT");
+    ASN1_OBJECT_free(v);
+    break;
+  }
+  case V_ASN1_UTCTIME:
+  case V_ASN1_GENERALIZEDTIME: {
+    ASN1_TIME *v = d2i_ASN1_TIME(NULL, &p, size);
+    int64_t epoch;
+    if (!v) sp_asn1_walk_fail(w, NULL);
+    /* (sp_x509_time_epoch: ASN1_TIME_to_tm, or what a libcrypto without it has) */
+    else if (!sp_x509_time_epoch(v, &epoch)) sp_asn1_walk_fail(w, "ASN1_TIME_to_tm");
+    ASN1_TIME_free(v);
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+/* A constructed value the walk is inside: its lengths, the bytes read of it
+   and the bytes its contents still have. */
+typedef struct { long len, hlen, read, available; int indefinite, eoc; } sp_asn1_open;
+
+/* One value at *pp, as ossl_asn1_decode0 reads it: the bytes it read, or -1
+   where it stopped. The values a constructed one holds are walked from a
+   list on the heap, so the nesting of the input does not grow the C stack. */
+static long sp_asn1_walk_value(sp_asn1_walk *w, const unsigned char **pp, long length, long *offset) {
+  sp_asn1_open *open = NULL;
+  int nopen = 0, copen = 0;
+  long off = *offset, result = -1;
+  for (;;) {
+    const unsigned char *start = *pp, *p = start;
+    long len = 0, hlen, read = 0;
+    int tag, klass, j, eoc = 0, done = 0;
+    j = ASN1_get_object(&p, &len, &tag, &klass, length);
+    if (j & 0x80) { sp_asn1_walk_fail(w, NULL); break; }
+    if (len > length) { sp_asn1_walk_fail(w, "value is too short"); break; }
+    hlen = p - start;
+    /* Keep the full blob (records, status byte, and any error text) within
+       sp_ffi_bin_len's int range before allocating or appending another record. */
+    if (w->at > (size_t)INT_MAX - 22 - 1 - sizeof w->err) {
+      snprintf(w->err, sizeof w->err, "ASN.1 traversal output too large");
+      w->failed = 1;
+      break;
+    }
+    if (!sp_x509_room(&sp_asn1_out, w->at + 22 + 1 + sizeof w->err)) {
+      snprintf(w->err, sizeof w->err, "out of memory");
+      w->failed = 1;
+      break;
+    }
+    unsigned char *o = (unsigned char *)sp_asn1_out.p + w->at;
+    int cls = (klass & V_ASN1_PRIVATE) == V_ASN1_PRIVATE ? 3 : (klass & V_ASN1_CONTEXT_SPECIFIC) ? 2 :
+              (klass & V_ASN1_APPLICATION) ? 1 : 0;
+    sp_put_be32(o, (uint32_t)nopen);
+    sp_put_be32(o + 4, (uint32_t)off);
+    sp_put_be32(o + 8, (uint32_t)hlen);
+    sp_put_be32(o + 12, (uint32_t)len);
+    o[16] = (j & V_ASN1_CONSTRUCTED) ? 1 : 0;
+    o[17] = (unsigned char)cls;
+    sp_put_be32(o + 18, (uint32_t)tag);
+    w->at += 22;
+    w->count++;
+    if (j & V_ASN1_CONSTRUCTED) {
+      if (nopen == copen) {
+        int nc = copen ? copen * 2 : 16;
+        sp_asn1_open *grown = (sp_asn1_open *)realloc(open, sizeof *open * (size_t)nc);
+        if (!grown) {
+          snprintf(w->err, sizeof w->err, "out of memory");
+          w->failed = 1;
+          break;
+        }
+        open = grown; copen = nc;
+      }
+      int indefinite = j == 0x21;
+      open[nopen++] = (sp_asn1_open){ len, hlen, 0, indefinite ? length - hlen : len, indefinite,
+                                       cls == 0 && tag == V_ASN1_EOC };
+      *pp += hlen;
+      off += hlen;
+    } else {
+      if ((j & 1) && len == 0) {
+        ERR_clear_error();
+        sp_asn1_walk_fail(w, "indefinite length for primitive value");
+        break;
+      }
+      ERR_clear_error();
+      if (cls == 0 && tag <= 30) {
+        sp_asn1_walk_prim(w, start, hlen + len, tag);
+        if (w->failed) break;
+        eoc = tag == V_ASN1_EOC;
+      }
+      *pp += hlen + len;
+      read = hlen + len;
+      off += hlen + len;
+      done = 1;
+    }
+    /* a value read is its parent's; a parent with no contents left is read too */
+    int more = 0;
+    while (!w->failed && !more) {
+      sp_asn1_open *f = nopen ? &open[nopen - 1] : NULL;
+      int closed = 0;
+      if (done) {
+        if (!f) { result = read; break; }
+        f->read += read;
+        f->available -= read;
+        if (f->indefinite) {
+          if (eoc) closed = 1;
+          else if (f->available == 0) {
+            ERR_clear_error();
+            sp_asn1_walk_fail(w, "EOC missing in indefinite length encoding");
+            break;
+          }
+        }
+      }
+      if (!closed && f->available > 0) { length = f->available; more = 1; break; }
+      read = f->read + f->hlen;
+      if (f->len != 0 && read != f->hlen + f->len) {
+        snprintf(w->err, sizeof w->err, "Type mismatch. Bytes read: %ld Bytes available: %ld", read, f->hlen + f->len);
+        w->failed = 1;
+        break;
+      }
+      /* (a constructed universal tag 0 ends an indefinite parent too, as in the gem) */
+      eoc = f->eoc;
+      nopen--;
+      done = 1;
+    }
+    if (!more) break;
+  }
+  free(open);
+  if (w->failed) return -1;
+  *offset = off;
+  return result;
+}
+
+const char *sp_openssl_asn1_traverse(const char *der) {
+  size_t size = der ? sp_str_byte_len(der) : 0;
+  if (size > (size_t)INT_MAX / 2) sp_raise_cls("OpenSSL::ASN1::ASN1Error", "ASN.1 data too large");
+  sp_asn1_walk w;
+  memset(&w, 0, sizeof w);
+  w.at = 4;
+  const unsigned char *p = (const unsigned char *)der;
+  long offset = 0;
+  ERR_clear_error();
+  if (!sp_x509_room(&sp_asn1_out, 4 + 1 + sizeof w.err)) sp_raise_cls("OpenSSL::ASN1::ASN1Error", "out of memory");
+  long read = sp_asn1_walk_value(&w, &p, (long)size, &offset);
+  if (!w.failed && size != 0 && (read != (long)size || offset != (long)size)) {
+    snprintf(w.err, sizeof w.err, "Type mismatch. Total bytes read: %ld Bytes available: %ld Offset: %ld",
+             read, (long)size, offset);
+    w.failed = 1;
+  }
+  size_t n = w.failed ? strlen(w.err) : 0;
+  sp_put_be32((unsigned char *)sp_asn1_out.p, w.count);
+  sp_asn1_out.p[w.at] = (char)w.failed;
+  if (n) memcpy(sp_asn1_out.p + w.at + 1, w.err, n);
+  sp_ffi_bin_len = (int)(w.at + 1 + n);
   return sp_asn1_out.p;
 }

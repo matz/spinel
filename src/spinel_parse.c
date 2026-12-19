@@ -7111,7 +7111,9 @@ static int sp_names_split_spelled(SpNames *facts, const char *name) {
   size_t n = strlen(name);
   char k[300];
   if (n < 2 || n + 3 > sizeof k) return 0;
-  for (size_t i = 1; i < n; i++) {
+  /* Not a piece of one or two characters: a large program holds most of those as literals, and "G" with "em" loaded
+     builtins/gem, whose Gem::Specification.include? then took every class value's include? */
+  for (size_t i = 3; i + 3 <= n; i++) {
     snprintf(k, sizeof k, "s:%.*s", (int)i, name);
     if (!sp_names_has(facts, k)) continue;
     snprintf(k, sizeof k, "s:%s", name + i);

@@ -19208,7 +19208,8 @@ static void emit_super_block_value(Compiler *c, int id, Scope *s, Buf *b) {
 static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int lead_comma, Buf *b) {
   if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
   if (lead_comma) buf_puts(b, ", ");
-  emit_super_block_value(c, id, s, b);
+  if (block_arg_typed_nil(c, id)) buf_puts(b, "NULL");
+  else emit_super_block_value(c, id, s, b);
 }
 
 /* Both the constructor and a separately allocated initialize take the
@@ -19241,6 +19242,20 @@ void emit_super_new_args(Compiler *c, int id, int initm, int by_pf, const char *
   }
 }
 
+/* Bind within the selected arm. Explicit arguments precede the block
+   operand and defaults, while a forwarding super reuses the caller's slots. */
+static void emit_super_args(Compiler *c, int id, Scope *s, int mi, const char *lead, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, m, lead, b);
+  else {
+    int argc, saved = g_argov.n;
+    const int *argv = nt_call_args(c->nt, id, &argc);
+    emit_args_before_nil_block(c, id, m, argv, argc);
+    emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+    view_unbind(saved);
+  }
+}
+
 /* One target of an exception reopening, selected by emit_exc_reopen_pick_head.
    A default, splat gather or arity check belongs to this arm alone. Keep
    its roots live through the call and evaluate defaults on the receiver.
@@ -19251,8 +19266,7 @@ void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *s
   CgPre saved = cg_pre_enter(&pre, 0);
   ArmDflt arm = arm_dflt_enter(self, m);
   buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, m), self);
-  if (super_from && nt_kind(c->nt, id) == NK_ForwardingSuperNode)
-    emit_zsuper_args(c, super_from, m, ", ", &call);
+  if (super_from) emit_super_args(c, id, super_from, mi, ", ", &call);
   else emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), ", ", &call);
   arm_dflt_leave(arm);
   if (super_from) emit_super_block_arg(c, id, super_from, m, 1, &call);
@@ -19338,7 +19352,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   else if (nt_kind(c->nt, block) == NK_BlockArgumentNode) {
     block = resolve_forwarded_block(c, block);
     if (block >= 0 && nt_kind(c->nt, block) == NK_BlockArgumentNode) {
-      emit_forwarded_proc_arg(c, block, &fwd_pb);
+      if (!block_arg_typed_nil(c, id)) emit_forwarded_proc_arg(c, block, &fwd_pb);
       if (fwd_pb.p && !sp_streq(fwd_pb.p, "NULL")) fwd_yield_proc = fwd_pb.p;
       explicit_block_arg = 1;
       block = -1;
@@ -19361,6 +19375,8 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
   int saved_nren = g_ren.n;
+  InlineBlockCtx caller_bc;
+  inline_block_ctx_save(&caller_bc);
   CgYieldState sv_yield = g_cg.yield;
   CgLoopState sv_loop = g_cg.loop;
 
@@ -19447,7 +19463,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     ArgLayout L;
     arg_layout(c, m, argv, pargc, pargc < argc ? argv[pargc] : -1, 1, &L);
     if (args_match) g_bind_frame_blk = fwd_yield_proc ? -2 : block;
-    emit_inline_bind_params(c, m, args, argv, argc, &L, tag, saved_nren, din, b);
+    emit_inline_bind_params(c, m, id, argv, argc, &L, tag, saved_nren, din, b, &caller_bc);
     arg_layout_free(&L);
   }
   ZSuper z;
@@ -20704,8 +20720,7 @@ static void emit_super_call_tail(Compiler *c, int id, Scope *s, int mi, int has_
      argument list still has no instance receiver (elems_want_hold). */
   if (m->is_cmethod && has_recv && m->nparams) buf_puts(b, ", ");
   const char *lead = has_recv && !m->is_cmethod ? ", " : "";
-  if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_zsuper_args(c, s, m, lead, b);
-  else emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+  emit_super_args(c, id, s, mi, lead, b);
   emit_super_block_arg(c, id, s, m, has_recv || m->nparams > 0, b);
   buf_puts(b, ")");
 }

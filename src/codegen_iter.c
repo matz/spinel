@@ -430,10 +430,11 @@ int emit_handle_var_ref(Compiler *c, int a, Buf *b) {
    a splat spread at run time, a keyword hash by name, a rest and its posts
    packed, as the ordinary call paths bind them. The expansion's renames
    above saved_nren are hidden while argument code is emitted. */
-void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, int argc,
+void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
                              const ArgLayout *L, int tag, int saved_nren,
-                             int din, Buf *b) {
+                             int din, Buf *b, const InlineBlockCtx *caller_bc) {
   const NodeTable *nt = c->nt;
+  int args = nt_ref(nt, id, "arguments");
   /* `bar(...)` inside a `def foo(...)` forwarder: bind this (inlined) target's
      params from the enclosing forwarder's synth __fwd_* params, not from a
      literal ForwardingArgumentsNode (which has no value of its own). */
@@ -462,8 +463,19 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, i
   int kw_merged = kwh_merged(c, m, kwh);
   int argov_saved = g_argov.n;
   int ran_first = 1;
-  if (L->kw.args_first || kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv, argc);
-  else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
+  /* A super call has already entered the parent block context. Its
+     operands still see the caller's block, including a nested yield. */
+  InlineBlockCtx callee_bc;
+  if (caller_bc) {
+    inline_block_ctx_save(&callee_bc);
+    inline_block_ctx_restore(caller_bc);
+  }
+  int staged = emit_args_before_nil_block(c, id, m, argv, argc);
+  if (caller_bc) inline_block_ctx_restore(&callee_bc);
+  if (!staged) {
+    if (L->kw.args_first || kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv, argc);
+    else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
+  }
   if (frame_blk != -3 && !ran_first) emit_args_before(c, argv, argc, NULL, 0, g_pre);
   if (frame_blk != -3) emit_inline_match_frame(c, m, tag, b, din, frame_blk);
   TyKind ds_type = TY_UNKNOWN;
@@ -868,7 +880,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       }
     }
     /* a proc value drives the yields; the site's own block is not this one */
-    block = (fwd_yield_proc && !fwd_encl) ? -1 : g_cg.yield.block_id;
+    block = !fwd_encl && (fwd_yield_proc || block_arg_typed_nil(c, id)) ? -1 : g_cg.yield.block_id;
   }
   if (g_ren.n + m->nlocals >= MAX_RENAME) { free(yprocbuf.p); return 0; }
   /* Pre-check: every body local must have an emittable type. Bail BEFORE
@@ -1068,7 +1080,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
   InlDflt sv_dflt = inl_dflt_enter(m, g_ren.n, dflt_self, dflt_deref,
                                    recv_class >= 0 ? recv_class : cm_class);
-  emit_inline_bind_params(c, m, args, argv, argc, &L, tag, saved_nren, din, b);
+  emit_inline_bind_params(c, m, id, argv, argc, &L, tag, saved_nren, din, b, NULL);
   arg_layout_free(&L);
   inl_dflt_leave(sv_dflt);
   /* the call-site code is bound: the body runs under the callee's block context */

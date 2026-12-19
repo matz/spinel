@@ -167,6 +167,13 @@ int resolve_forwarded_block(Compiler *c, int block) {
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b) {
   Repr fr = repr_of(c, fe);
   TyKind t = fr.as_ty;
+  /* A nil result means no block. The expression producing it still runs. */
+  if (t == TY_NIL && nt_kind(c->nt, fe) != NK_NilNode) {
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, fe, b);
+    buf_puts(b, "), (sp_Proc *)NULL)");
+    return 1;
+  }
   if (t == TY_PROC) { emit_expr(c, fe, b); return 1; }
   if (fr.kind == RK_BOXED) {
     buf_puts(b, "sp_poly_to_block("); emit_boxed(c, fe, b); buf_puts(b, ")");
@@ -10665,7 +10672,10 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
        three, not the four. Held as the Array itself, the spread read it
        after the push; a splat a later argument may change is held as a
        copy (#11506). */
+    /* A boxed source may run to_a. Hold its converted elements at the
+       splat position, before a later operand can observe or mutate them. */
     const char *dup = nt_kind(nt, v) != NK_SplatNode || !rebound ? NULL :
+                      at == TY_POLY ? "sp_splat_snapshot" :
                       at == TY_INT_ARRAY ? "sp_IntArray_dup" : at == TY_FLOAT_ARRAY ? "sp_FloatArray_dup" :
                       at == TY_STR_ARRAY ? "sp_StrArray_dup" : at == TY_POLY_ARRAY ? "sp_PolyArray_dup" : NULL;
     int t = dup && g_argov.n > na && g_argov.node[g_argov.n - 1] == x ? ran_first_temp_of(x) : -1;
@@ -10744,7 +10754,10 @@ static int value_rebound(Compiler *c, const int *vals, const char *ds, int nv, i
     }
     for (int j = i + 1; nspl > 1 && kw && j < nv; j++) if (subtree_has_side_effect(c, vals[j])) return 1;
   }
-  for (int j = 0; j < nafter; j++) if (read_rebound_by(c, x, after[j])) return 1;
+  /* The argument list is complete before a block operand or a default
+     runs. Either can mutate a spread in place without rebinding its name. */
+  for (int j = 0; j < nafter; j++)
+    if (read_rebound_by(c, x, after[j]) || (spl && subtree_has_side_effect(c, after[j]))) return 1;
   return 0;
 }
 
@@ -10762,7 +10775,8 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
 
 /* The defaults a call into `m` may fill at its site, where the binding
    renders them in their parameters' slots: each optional's, and each
-   keyword's no literal key of `kwh` names. The caller frees them. */
+   keyword's no literal key of `kwh` names. Leave one extra slot for a
+   block operand. The caller frees the array. */
 static int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
   int *d = sp_xmalloc(sizeof(int) * (size_t)((m ? m->nparams : 0) + 1)), nd = 0;
   for (int i = 0; m && m->pdefault && i < m->nparams; i++) {
@@ -10773,6 +10787,26 @@ static int *call_site_defaults(Compiler *c, Scope *m, int kwh, int *n) {
   }
   *n = nd;
   return d;
+}
+
+/* A nil &expression runs after supplied arguments and before parameter
+   binding. Reads may be changed by either the block operand or a default.
+   Keep the same keyword snapshots as the constructor and inline binders. */
+int emit_args_before_nil_block(Compiler *c, int id, Scope *m, const int *argv, int argc) {
+  if (!block_arg_typed_nil(c, id)) return 0;
+  int block = nt_ref(c->nt, id, "block");
+  int fe = nt_ref(c->nt, block, "expression");
+  if (order_operand_inert(c, id, fe, 0)) return 0;
+  if (nt_argv_kwh(c->nt, argv, argc) >= 0) emit_args_run_before(c, argv, argc, block);
+  else {
+    int nd;
+    int *after = call_site_defaults(c, m, -1, &nd);
+    after[nd++] = fe;
+    emit_args_before(c, argv, argc, after, nd, g_pre);
+    free(after);
+  }
+  emit_block_arg_check_staged(c, id, g_pre);
+  return 1;
 }
 
 /* Can the argument `after` change what the default `d`, filled at the call

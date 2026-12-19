@@ -1579,9 +1579,9 @@ int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);
 int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *idx, size_t cap,
                          int *npost_out);
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
-void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, int argc,
+void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
                              const ArgLayout *L, int tag, int saved_nren,
-                             int din, Buf *b);
+                             int din, Buf *b, const InlineBlockCtx *caller_bc);
 /* A splat operand whose static type is nil or a scalar: Ruby spreads nil to
    nothing and any of the others to itself. */
 int splat_operand_is_scalar(TyKind t);
@@ -2695,6 +2695,8 @@ int args_order_matters(Compiler *c, const int *argv, int argc, const int *after,
    hoists them. A call whose keywords run ahead (kwh_runs_ahead) runs its
    arguments first already. */
 int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, Buf *b);
+/* Stage supplied arguments and an effectful nil block before defaults. */
+int emit_args_before_nil_block(Compiler *c, int id, Scope *m, const int *argv, int argc);
 /* Can the node `after` give a variable the value `x` reads another value?
    A local by assigning it, or, when a proc or block assigns its cell
    (LocalVar.proc_rebinds), by anything that may call that proc

@@ -11734,10 +11734,9 @@ static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const cha
     if (sp_streq(name, "[]") && argc == 1) { *out = TY_STRING; return 1; }
     if (sp_streq(name, "[]") && argc == 2) { *out = TY_POLY_ARRAY; return 1; }   /* md[start, length] (#2507) */
     if (sp_streq(name, "named_captures") && argc == 1) {
-      /* symbolize_names: false asks for the string keys (#3640) */
-      int kv = kwh_lookup(nt, argv[0], "symbolize_names");
-      NodeKind kvk = nt_kind(nt, kv);
-      if (kvk == NK_FalseNode) { *out = TY_STR_POLY_HASH; return 1; }
+      /* symbolize_names: false or nil asks for the string keys (#3640); the
+         codegen asks the same helper, so the emitted call matches this type */
+      if (kwh_named_captures_string_keys(nt, argv[0])) { *out = TY_STR_POLY_HASH; return 1; }
       { *out = TY_SYM_POLY_HASH; return 1; }   /* symbolize (#2530) */
     }
   }

@@ -9932,6 +9932,31 @@ int kwh_lookup(const NodeTable *nt, int kwh, const char *kname) {
   return v;
 }
 
+/* Does MatchData#named_captures(kwh) ask for String keys? Only when the
+   last symbolize_names: written is a literal false or nil (CRuby tests the
+   value with RTEST) and no `**` splat follows it in the hash, since a later
+   value binds the key again and wins: `(**opts, symbolize_names: false)`
+   is String keys, `(symbolize_names: false, **opts)` is read as Symbol keys
+   because opts may say true. A non-literal value is read as true, as it was
+   before the literal false arm (#3640): the key type is fixed at compile
+   time, so the analyzer (infer) and the codegen must agree, and both ask
+   here. */
+int kwh_named_captures_string_keys(const NodeTable *nt, int kwh) {
+  if (kwh < 0) return 0;
+  int en = 0, last = -1, splat_after = 0;
+  const int *elems = nt_arr(nt, kwh, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    if (nt_kind(nt, elems[e]) == NK_AssocSplatNode) { if (last >= 0) splat_after = 1; continue; }
+    int key = nt_ref(nt, elems[e], "key");
+    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
+    const char *kn = nt_str(nt, key, "value");
+    if (kn && sp_streq(kn, "symbolize_names")) { last = nt_ref(nt, elems[e], "value"); splat_after = 0; }
+  }
+  if (last < 0 || splat_after) return 0;
+  NodeKind kvk = nt_kind(nt, last);
+  return kvk == NK_FalseNode || kvk == NK_NilNode;
+}
+
 /* Emit a PolyArray expression that collects call args[from..pos_argc-1].
    SplatNode arguments are expanded element-by-element into the array. */
 /* An anonymous `*` at a forwarding call site (`f(a, *)`) is a SplatNode with no

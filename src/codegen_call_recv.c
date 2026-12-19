@@ -13805,12 +13805,11 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     }
     /* named_captures(symbolize_names: true): symbol keys (#2530) */
     else if (sp_streq(name, "named_captures") && argc == 1) {
-      /* symbolize_names: FALSE asks for the string keys the no-argument form
-         gives; the argument was ignored and the keys came back symbols (#3640) */
-      int sym_on = 1;
-      { int kv = kwh_lookup(nt, argv[0], "symbolize_names");
-        NodeKind kvk = nt_kind(nt, kv);
-        if (kvk == NK_FalseNode) sym_on = 0; }
+      /* symbolize_names: FALSE (or nil) asks for the string keys the
+         no-argument form gives; the argument was ignored and the keys came
+         back symbols (#3640). The analyzer typed the result by the same
+         question (kwh_named_captures_string_keys), so the two agree. */
+      int sym_on = !kwh_named_captures_string_keys(nt, argv[0]);
       buf_printf(b, sym_on ? "sp_md_named_captures_sym(%s)" : "sp_md_named_captures(%s)", r);
     }
     /* #deconstruct is the captures array; #deconstruct_keys the named captures

@@ -35,3 +35,14 @@ p Float(Tf.new)
 p Float([Tf.new, 1][0])
 a, b, c = Tr.new
 p [a, b, c]
+
+# a proc made inside a default proc keeps the $~ of its own frame
+class Tp
+  def to_int(pr = -> { /a/ =~ "a"; -> { $~[0] } })
+    $saved = pr.call
+    1
+  end
+end
+p Integer([Tp.new, 1][0])
+"b" =~ /b/
+p $saved.call

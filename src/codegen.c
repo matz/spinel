@@ -13246,10 +13246,14 @@ typedef struct {
   SavedHandlers handlers;
   CgPre pre;
   RenPark ren;
+  int bridge_dflt;
 } ProcFrame;
 
 static void enter_proc_frame(ProcFrame *frame) {
   frame->outer = g_cg;
+  /* a proc nested in a bridge default has a prelude of its own body */
+  frame->bridge_dflt = g_bridge_dflt;
+  g_bridge_dflt = 0;
   frame->pre = cg_pre_enter(NULL, 0);
   frame->handlers = enter_function_handlers();
   frame->ren = ren_park(0);
@@ -13267,6 +13271,7 @@ static void leave_proc_frame(ProcFrame *frame) {
   ren_unpark(&frame->ren);
   cg_pre_leave(frame->pre);
   g_cg = frame->outer;
+  g_bridge_dflt = frame->bridge_dflt;
   restore_function_handlers(frame->handlers);
 }
 

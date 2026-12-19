@@ -1,0 +1,26 @@
+false
+setup1: true
+true
+setup2: nil
+verify_mode=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+verify_hostname=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+cert_store=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+cert=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+key=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+extra_chain_cert=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+alpn_protocols=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+alpn_select_cb=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+servername_cb=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+min_version=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+max_version=: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+min_version= bad: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+set_params: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+set_params h: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+add_certificate: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+after SSLSocket.new: true same=true
+default ctx frozen: true
+socket ctx setter: FrozenError: can't modify frozen OpenSSL::SSL::SSLContext
+second socket same ctx: true
+SSLServer.new: [false, OpenSSL::SSL::SSLServer]
+hand-frozen setup: nil
+hand-frozen socket: OpenSSL::SSL::SSLSocket

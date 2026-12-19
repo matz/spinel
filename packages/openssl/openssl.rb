@@ -81,6 +81,7 @@ module OpenSSL
     native_func :close,        [:int],                :int,    "sp_ssl_close"
     native_func :discard,      [:int],                :int,    "sp_ssl_discard"
     native_func :last_error,   [],                    :string, "sp_ssl_last_error"
+    native_func :library_version, [],                 :string, "sp_openssl_library_version"
     native_func :peer_subject, [:int],                :string, "sp_ssl_peer_subject"
     # The peer's leaf as its DER, "" for none; and the RFC 5705 exporter,
     # 0x01 || the bytes, or "" with the reason in last_error.
@@ -101,10 +102,13 @@ module OpenSSL
     # A context's own certificates as x509_load lays them out, the leaf
     # first, and its key as its curve and scalar: a server's, and a client's
     # for a server that asks. See SSLContext below.
-    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_accept_nb"
+    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int, :int, :string], :int, "sp_ssl_accept_nb"
     native_func :alpn_offered, [:int],                :cbinstr, "sp_ssl_alpn_offered"
     native_func :alpn_select,  [:int, :string],       :int,     "sp_ssl_alpn_select"
     native_func :alpn_protocol, [:int],               :cbinstr, "sp_ssl_alpn_protocol"
+    native_func :sni_name,     [:int],                :cbinstr, "sp_ssl_sni_name"
+    native_func :sni_keep,     [:int],                :int,     "sp_ssl_sni_keep"
+    native_func :sni_switch,   [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_sni_switch"
     native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
     native_func :proto_check,  [:int, :int],                      :int, "sp_ssl_proto_check"
     # The last argument of connect_nb and accept_nb is the context's
@@ -211,10 +215,15 @@ module OpenSSL
     ffi_source <<~C
       #include <stdint.h>
       void sp_ssl_set_alpn_dispatcher(void (*)(int64_t, int64_t));
+      void sp_ssl_set_sni_dispatcher(void (*)(int64_t, int64_t));
     C
     ffi_callback :alpn_dispatch_fn, [:int64, :int64], :void
     ffi_func :sp_ssl_set_alpn_dispatcher, [:alpn_dispatch_fn], :void
+    ffi_func :sp_ssl_set_sni_dispatcher, [:alpn_dispatch_fn], :void
   end
+
+  # CRuby's: the version text of the library the program runs with.
+  OPENSSL_LIBRARY_VERSION = Native.library_version.b.freeze
 
   module SSL
     VERIFY_NONE = 0
@@ -287,6 +296,7 @@ module OpenSSL
       attr_accessor :extra_chain_cert
       attr_accessor :alpn_protocols
       attr_reader :alpn_select_cb
+      attr_reader :servername_cb
       attr_accessor :ca_file
       attr_accessor :ca_path
       attr_accessor :timeout
@@ -310,6 +320,7 @@ module OpenSSL
         @extra_chain_cert = nil
         @alpn_protocols = nil
         @alpn_select_cb = nil
+        @servername_cb = nil
         @added_chain = ""
         @added_key = nil
         @verify_mode_set = false
@@ -331,6 +342,7 @@ module OpenSSL
       # that matches no cipher raises as CRuby's does, when it is set. The
       # TLS 1.3 suites are not part of it.
       def ciphers=(list)
+        check_frozen
         return list if list.nil?
         spec = SSLContext.cipher_spec(list)
         if spec.empty?
@@ -376,6 +388,7 @@ module OpenSSL
       end
 
       def options=(value)
+        check_frozen
         if value.nil?
           @options = SSL::OP_ALL
         else
@@ -458,9 +471,24 @@ module OpenSSL
         t
       end
 
+      # CRuby's: SSLSocket.new calls it. The context is frozen from the first
+      # call on, which returns true; a later call returns nil.
+      def setup
+        return nil if frozen?
+        freeze
+        true
+      end
+
       def alpn_select_cb=(cb)
+        check_frozen
         AlpnCallback.sp_ssl_set_alpn_dispatcher(SSL.method(:alpn_dispatch)) if cb
         @alpn_select_cb = cb
+      end
+
+      def servername_cb=(cb)
+        check_frozen
+        AlpnCallback.sp_ssl_set_sni_dispatcher(SSL.method(:sni_dispatch)) if cb
+        @servername_cb = cb
       end
 
       def verify_mode=(mode)
@@ -481,6 +509,7 @@ module OpenSSL
       # not have, and are not read. The answer is CRuby's: the defaults merged with
       # params, without :options.
       def set_params(params = nil)
+        check_frozen
         mode = VERIFY_PEER
         hostname = true
         merged = {}
@@ -509,6 +538,8 @@ module OpenSSL
               self.extra_chain_cert = params[:extra_chain_cert]
             elsif name == :alpn_protocols
               self.alpn_protocols = params[:alpn_protocols]
+            elsif name == :servername_cb
+              self.servername_cb = params[:servername_cb]
             end
           end
         end
@@ -522,12 +553,14 @@ module OpenSSL
       # leaves the one before it. Without a minimum the floor is TLS 1.2, as
       # for a context that never set one; a program can set a lower one.
       def min_version=(version)
+        check_frozen
         v = SSLContext.proto_version(version)
         SSLContext.check_proto(v, @max_proto)
         @min_proto = v
       end
 
       def max_version=(version)
+        check_frozen
         v = SSLContext.proto_version(version)
         SSLContext.check_proto(@min_proto, v)
         @max_proto = v
@@ -568,6 +601,11 @@ module OpenSSL
         nil
       end
 
+      # A frozen context raises before a writer reads its argument, as CRuby's.
+      def check_frozen
+        raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+      end
+
       # Not CRuby's: the verify_mode SSLSocket#accept hands to the C, which is
       # VERIFY_NONE until the program sets one.
       def accept_verify_mode
@@ -581,6 +619,7 @@ module OpenSSL
       # a PKey::RSA. A second call replaces the first, where CRuby keeps one
       # certificate per kind of key, an EC one and an RSA one side by side.
       def add_certificate(certificate, pkey, extra_certs = nil)
+        check_frozen
         raise ArgumentError, "private key is needed" unless pkey.private?
         chain = SSLContext.chain_bytes(certificate, extra_certs)
         if Native.server_check(chain, SSLContext.key_curve(pkey), SSLContext.key_bytes(pkey)) != 1
@@ -693,6 +732,19 @@ module OpenSSL
       nil
     end
 
+    def self.sni_dispatch(token, slot)
+      sock = nil
+      begin
+        sock = ALPN_LOCK.synchronize { ALPN_SOCKETS[token] }
+        return nil unless sock
+        name = Native.sni_name(slot)
+        sock.__sni_select(slot, name)
+      rescue Exception => e
+        sock.__alpn_record_error(e) if sock
+      end
+      nil
+    end
+
     class SSLSocket
       # Not an IO: an ordinary object with the buffered surface mixed in and
       # the handle behind #to_io, exactly as CRuby has it.
@@ -709,6 +761,7 @@ module OpenSSL
         super()
         @io = io
         @context = context.nil? ? SSLContext.new : context
+        @context.setup
         @handle = -1
         @hostname = nil
         @hostname_bytes = ""
@@ -1081,6 +1134,45 @@ module OpenSSL
         nil
       end
 
+      def __sni_select(slot, name)
+        @alpn_slot = slot
+        begin
+          cb = @context.servername_cb
+          unless cb
+            Native.sni_keep(slot)
+            return
+          end
+          chosen = cb.call([self, name])
+          return if @alpn_slot < 0
+          if chosen.nil? || chosen.equal?(@context)
+            Native.sni_keep(slot)
+          elsif chosen.is_a?(SSLContext)
+            chosen.setup
+            key = chosen.own_key
+            raise ArgumentError, "private key is needed" if key && !key.private?
+            chain = chosen.own_chain
+            curve = key ? SSLContext.key_curve(key) : ""
+            key_bytes = key ? SSLContext.key_bytes(key) : ""
+            alpn_tok = chosen.alpn_select_cb ? @alpn_token : 0
+            if Native.sni_switch(slot, chain, curve, key_bytes,
+                                 chosen.accept_verify_mode, chosen.cert_store,
+                                 chosen.proto_min, chosen.proto_max, alpn_tok,
+                                 chosen.tuning) == 1
+              @context = chosen
+            else
+              raise SSLError, "SSL_accept returned an error: #{Native.last_error}"
+            end
+          else
+            raise ArgumentError, "servername_cb must return an OpenSSL::SSL::SSLContext object or nil"
+          end
+        rescue Exception => e
+          @alpn_error = e
+        ensure
+          @alpn_slot = -1
+        end
+        nil
+      end
+
       private
 
       # The client's certificate and key go with every connect, and OpenSSL
@@ -1124,12 +1216,16 @@ module OpenSSL
         key_bytes = key ? SSLContext.key_bytes(key) : ""
         @alpn_error = nil
         clear_alpn_token
-        @alpn_token = @context.alpn_select_cb ? SSL.alpn_register(self) : 0
+        need_alpn = !@context.alpn_select_cb.nil?
+        need_sni = !@context.servername_cb.nil?
+        @alpn_token = (need_alpn || need_sni) ? SSL.alpn_register(self) : 0
+        alpn_tok = need_alpn ? @alpn_token : 0
+        sni_tok = need_sni ? @alpn_token : 0
         h = -1
         begin
           h = Native.accept_nb(fd, chain, curve, key_bytes,
                                @context.accept_verify_mode, @context.cert_store,
-                               @context.proto_min, @context.proto_max, @alpn_token,
+                               @context.proto_min, @context.proto_max, alpn_tok, sni_tok,
                                @context.tuning)
         ensure
           clear_alpn_token if h < 0

@@ -451,6 +451,8 @@ typedef struct {
   unsigned char        alpn_selected[256];
   unsigned int         alpn_selected_len;
   int                  alpn_status;   /* 0 selected, 1 fatal alert */
+  const char          *sni_name;      /* client SNI hostname, live only inside callback */
+  int                  sni_status;    /* 0 ok/switched, 1 fatal alert */
   int                  in_handshake;  /* > 0 while SSL_do_handshake is active on this slot */
   int                  close_deferred;/* 1 when close/discard was called during in_handshake */
   sp_exc_guard_state   alpn_exit;     /* non-local exit captured across OpenSSL frames */
@@ -477,6 +479,12 @@ static void sp_ssl_note(const char *what) {
 else {
     snprintf(sp_ssl_errbuf, sizeof sp_ssl_errbuf, "%s", what);
   }
+}
+
+/* OpenSSL::OPENSSL_LIBRARY_VERSION: the library's own text ("OpenSSL 3.5.0
+   8 Apr 2025", "LibreSSL 4.1.0"). */
+const char *sp_openssl_library_version(void) {
+  return sp_str_dup_external(OpenSSL_version(OPENSSL_VERSION));
 }
 
 const char *sp_ssl_last_error(void) {
@@ -517,6 +525,8 @@ static void sp_ssl_vacate(sp_ssl_conn *c) {
   c->alpn_in_len = 0;
   c->alpn_selected_len = 0;
   c->alpn_status = 1;
+  c->sni_name = NULL;
+  c->sni_status = 1;
   c->in_handshake = 0;
   c->close_deferred = 0;
   memset(&c->alpn_exit, 0, sizeof c->alpn_exit);
@@ -1293,6 +1303,8 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
   sp_ssl_tab[i].alpn_in_len = 0;
   sp_ssl_tab[i].alpn_selected_len = 0;
   sp_ssl_tab[i].alpn_status = 1;
+  sp_ssl_tab[i].sni_name = NULL;
+  sp_ssl_tab[i].sni_status = 1;
   sp_ssl_tab[i].in_handshake = 0;
   sp_ssl_tab[i].close_deferred = 0;
   memset(&sp_ssl_tab[i].alpn_exit, 0, sizeof sp_ssl_tab[i].alpn_exit);
@@ -4049,28 +4061,112 @@ const char *sp_ssl_alpn_protocol(sp_int h) {
   return (const char *)data;
 }
 
+/* ---- SNI ---- */
+
+/* Single Ruby entry point installed lazily when SSLContext#servername_cb= is
+   set. Called during SSL_do_handshake with (token, slot); Ruby reads the
+   client's requested hostname via sp_ssl_sni_name(slot) and either keeps the
+   current context via sp_ssl_sni_keep(slot) or swaps to a replacement context
+   via sp_ssl_sni_switch(slot, ...). Exceptions and non-local exits are
+   captured just like ALPN so longjmp never unwinds OpenSSL frames. */
+static void (*sp_ssl_sni_dispatcher)(int64_t, int64_t);
+
+void sp_ssl_set_sni_dispatcher(void (*f)(int64_t, int64_t)) {
+  SP_ATOMIC_STORE(&sp_ssl_sni_dispatcher, f, __ATOMIC_RELEASE);
+}
+
+static int sp_ssl_sni_cb(SSL *ssl, int *ad, void *arg) {
+  (void)ad;
+  const char *name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+  if (!name) return SSL_TLSEXT_ERR_OK;
+  sp_ssl_conn *c = (sp_ssl_conn *)SSL_get_app_data(ssl);
+  int64_t token = (int64_t)(intptr_t)arg;
+  void (*dispatcher)(int64_t, int64_t) = SP_ATOMIC_LOAD(&sp_ssl_sni_dispatcher, __ATOMIC_ACQUIRE);
+  if (!c || !dispatcher) return SSL_TLSEXT_ERR_ALERT_FATAL;
+  c->sni_name = name;
+  c->sni_status = 1;
+  sp_ssl_alpn_call_arg call = { dispatcher, token, (int64_t)(c - sp_ssl_tab) };
+  int exited = sp_exc_call_guarded(sp_ssl_alpn_call_trampoline, &call, &c->alpn_exit);
+  c->sni_name = NULL;
+  if (exited || c->close_deferred) return SSL_TLSEXT_ERR_ALERT_FATAL;
+  return c->sni_status == 0 ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
+const char *sp_ssl_sni_name(sp_int h) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  if (!c || !c->sni_name) {
+    sp_ffi_bin_len = 0;
+    return "";
+  }
+  size_t n = strlen(c->sni_name);
+  if (n > (size_t)INT_MAX) {
+    sp_ffi_bin_len = 0;
+    return "";
+  }
+  sp_ffi_bin_len = (int)n;
+  return c->sni_name;
+}
+
+sp_int sp_ssl_sni_keep(sp_int h) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  if (!c || c->close_deferred) return 0;
+  c->sni_status = 0;
+  return 1;
+}
+
+static SSL_CTX *sp_ssl_build_server_ctx(const char *chain, const char *curve, const char *priv,
+                                        sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max,
+                                        sp_int alpn_token, sp_int sni_token, const char *tuning) {
+  SSL_CTX *ctx = sp_ssl_server_ctx(chain, curve, priv);
+  if (!ctx) return NULL;
+  if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return NULL; }
+  char *ca_file = NULL, *ca_path = NULL;
+  if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return NULL; }
+  SSL_CTX_set_verify(ctx, (int)verify, NULL);
+  if (cert_store.tag != SP_TAG_NIL) {
+    sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
+    if (store && store->store) SSL_CTX_set1_cert_store(ctx, store->store);
+  }
+  if (!sp_ssl_load_locations(ctx, ca_file, ca_path)) { SSL_CTX_free(ctx); return NULL; }
+  if (alpn_token > 0) {
+    SSL_CTX_set_alpn_select_cb(ctx, sp_ssl_alpn_select_cb, (void *)(intptr_t)alpn_token);
+  }
+  if (sni_token > 0) {
+    SSL_CTX_set_tlsext_servername_callback(ctx, sp_ssl_sni_cb);
+    SSL_CTX_set_tlsext_servername_arg(ctx, (void *)(intptr_t)sni_token);
+  }
+  return ctx;
+}
+
+sp_int sp_ssl_sni_switch(sp_int h, const char *chain, const char *curve, const char *priv,
+                         sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max, sp_int alpn_token,
+                         const char *tuning) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  if (!c || c->close_deferred) return 0;
+  sp_ssl_errbuf[0] = 0;
+  SSL_CTX *ctx = sp_ssl_build_server_ctx(chain, curve, priv, verify, cert_store, min, max, alpn_token, 0, tuning);
+  if (!ctx) return 0;
+  if (!SSL_set_SSL_CTX(c->ssl, ctx)) {
+    sp_ssl_note("SSL_set_SSL_CTX");
+    SSL_CTX_free(ctx);
+    return 0;
+  }
+  SSL_CTX_free(c->ctx);
+  c->ctx = ctx;
+  c->sni_status = 0;
+  return 1;
+}
+
 sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const char *priv,
-                        sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max, sp_int alpn_token,
-                        const char *tuning) {
+                        sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max,
+                        sp_int alpn_token, sp_int sni_token, const char *tuning) {
   SSL_CTX *ctx;
   SSL *ssl;
   int i;
 
   sp_ssl_want_state = 4;
   sp_ssl_errbuf[0] = 0;
-  if (!(ctx = sp_ssl_server_ctx(chain, curve, priv))) return -1;
-  if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return -1; }
-  char *ca_file = NULL, *ca_path = NULL;
-  if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return -1; }
-  SSL_CTX_set_verify(ctx, (int)verify, NULL);
-  if (cert_store.tag != SP_TAG_NIL) {
-    sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
-    if (store && store->store) SSL_CTX_set1_cert_store(ctx, store->store);
-  }
-  if (!sp_ssl_load_locations(ctx, ca_file, ca_path)) { SSL_CTX_free(ctx); return -1; }
-  if (alpn_token > 0) {
-    SSL_CTX_set_alpn_select_cb(ctx, sp_ssl_alpn_select_cb, (void *)(intptr_t)alpn_token);
-  }
+  if (!(ctx = sp_ssl_build_server_ctx(chain, curve, priv, verify, cert_store, min, max, alpn_token, sni_token, tuning))) return -1;
   if (!(ssl = SSL_new(ctx))) { sp_ssl_note("SSL_new"); SSL_CTX_free(ctx); return -1; }
   SSL_set_accept_state(ssl);
   if (!SSL_set_fd(ssl, (int)fd)) {
@@ -4093,6 +4189,8 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   c->alpn_in_len = 0;
   c->alpn_selected_len = 0;
   c->alpn_status = 1;
+  c->sni_name = NULL;
+  c->sni_status = 1;
   c->in_handshake = 0;
   c->close_deferred = 0;
   memset(&c->alpn_exit, 0, sizeof c->alpn_exit);

@@ -19422,17 +19422,25 @@ static void emit_poly_clamp2(Compiler *c, int recv, int lo, int hi, Buf *b) {
 
 /* Slice evaluates both operands before binding either of them. Preserve
    the owner of a boxed key when it is passed on to the Hash arm. */
-typedef struct { int tmp, handle, rooted; } SliceOperand;
+typedef struct { int tmp, handle, rooted, oint; } SliceOperand;
 
 static SliceOperand hold_slice_operand(Compiler *c, int node, Buf *b) {
   int fresh = ++g_tmp;
   TyKind type = repr_as_ty(c, node);
+  /* an Integer or Float that may be nil is held with its nil: converting it
+     here raised TypeError before the receiver was asked (`nil.slice(nil)`) */
+  if (oint_kind(type) && repr_of(c, node).kind == RK_OPT) {
+    buf_printf(b, "%s _t%d = ", oint_ctype(type), fresh);
+    emit_oint_expr(c, node, type, b);
+    buf_puts(b, "; ");
+    return (SliceOperand){ fresh, 0, 0, 1 };
+  }
   int t = hold_operand(c, node, type, 0, fresh, 1, " ", b);
   int handle = type == TY_STRING && (one_face_is(t, node) || view_held_handle(node));
   /* hold_operand roots a fresh boxed slot. A reused slot keeps its
      original binding's ownership. */
   int rooted = type == TY_POLY && (t == fresh || view_held(node));
-  return (SliceOperand){ t, handle, rooted };
+  return (SliceOperand){ t, handle, rooted, 0 };
 }
 
 /* Pre-face boxed receiver arms: reflection, Hash/String/Array slice, Integer
@@ -19565,7 +19573,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
         SliceOperand args[2];
         for (int i = 0; held && i < argc; i++) args[i] = hold_slice_operand(c, argv[i], b);
         for (int i = 0; held && i < argc; i++) {
-          int slot = view_bind_temp(argv[i], args[i].tmp);
+          int slot = args[i].oint ? view_bind_temp_o(argv[i], args[i].tmp) : view_bind_temp(argv[i], args[i].tmp);
           if (args[i].rooted) view_hold(slot);
         }
         int tkeys = -1;
@@ -19646,7 +19654,8 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           for (int i = 0; i < argc; i++) {
             char tn[24]; snprintf(tn, sizeof tn, "_t%d", args[i].tmp);
             if (i) buf_puts(b, ", ");
-            emit_boxed_repr(c, repr_rendered(c, repr_of(c, argv[i]).as_ty, args[i].handle), tn, b);
+            if (args[i].oint) buf_printf(b, "%s(%s)", oint_box(repr_of(c, argv[i]).as_ty), tn);
+            else emit_boxed_repr(c, repr_rendered(c, repr_of(c, argv[i]).as_ty, args[i].handle), tn, b);
           }
           buf_puts(b, "})), sp_box_nil())");
         }

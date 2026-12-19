@@ -8392,6 +8392,17 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         }
         buf_puts(b, " })");
       }
+      /* a Rational against an Integer, a Float or a Rational (`case 1 when 0r`): == by value, through
+         the boxes (a C == between the struct and the number did not build) */
+      else if ((pt == TY_RATIONAL || ct == TY_RATIONAL) && cr.kind != RK_BOXED &&
+               (pt == TY_INT || pt == TY_FLOAT || pt == TY_RATIONAL) &&
+               (ct == TY_INT || ct == TY_FLOAT || ct == TY_RATIONAL)) {
+        buf_puts(b, "sp_poly_eq(");
+        emit_boxed(c, cond, b);
+        buf_puts(b, ", ");
+        emit_boxed_text(c, pt, sref2, b);
+        buf_puts(b, ")");
+      }
       else if (ty_is_object(pt) || ty_is_object(ct)) {
         /* (a Range subclass instance covers, as a Range does) */
         buf_puts(b, comp_ty_is_rangesub(c, ct) ? "sp_poly_case_eq(" : "sp_poly_eq(");

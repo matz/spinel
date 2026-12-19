@@ -31543,13 +31543,12 @@ static int conv_dflt_reads_local(Compiler *c, int node) {
 int conv_takes_no_args(Compiler *c, int mi) {
   Scope *s = &c->scopes[mi];
   if (s->nparams == 0) return 1;
-  if (s->nrequired || s->kwrest_idx >= 0 || !s->pdefault || s->def_node < 0) return 0;
-  int pn = nt_ref(c->nt, s->def_node, "parameters"), kn = 0;
-  if (pn >= 0) (void)nt_arr(c->nt, pn, "keywords", &kn);
-  if (kn) return 0;
-  /* (an omitted `*rest` is an empty Array, emit_arg_or_default) */
+  if (s->nrequired || !s->pdefault || s->def_node < 0) return 0;
+  /* (an omitted `*rest` is an empty Array and an omitted `**rest` an empty
+     Hash, emit_arg_or_default; an optional keyword takes its default as an
+     optional positional does, and a required one has none) */
   for (int i = 0; i < s->nparams; i++)
-    if (i != s->rest_idx &&
+    if (i != s->rest_idx && i != s->kwrest_idx &&
         (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s->pdefault[i]))) return 0;
   return 1;
 }

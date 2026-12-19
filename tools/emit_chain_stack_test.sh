@@ -30,5 +30,22 @@ for k in arr iplus splus meth nest; do
     fail=1
   fi
 done
+
+# However long the chain, its last link is emitted as after a short one: the
+# holds of a 4500-link chain filled the table of bound operands an emitter
+# counts, and Array#at took a Range for [] there instead of raising.
+awk 'BEGIN {
+  print "idx = [1, 0..1]\na = []"
+  l = "a"; for (i = 0; i < 4500; i++) l = l " << " i
+  print "begin\n  p((" l ").at(idx[1]))\nrescue TypeError => e\n  puts e.message\nend"
+}' > "$tmp/at.rb"
+if ! "$SPINEL" "$tmp/at.rb" -o "$tmp/at" > "$tmp/at.log" 2>&1; then
+  tail -5 "$tmp/at.log"
+  echo "emit-chain-stack-test: FAIL (at: did not compile)"
+  fail=1
+elif [ "$("$tmp/at" 2>&1)" != "no implicit conversion of Range into Integer" ]; then
+  echo "emit-chain-stack-test: FAIL (at: a Range index after a 4500-link chain did not raise TypeError)"
+  fail=1
+fi
 [ "$fail" = 0 ] || exit 1
 echo "emit-chain-stack-test: pass"

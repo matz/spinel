@@ -25535,7 +25535,7 @@ static int chain_value_holdable(Compiler *c, int id) {
 }
 static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (!g_pre || b == g_pre || !chain_link_holdable(c, id)) return 0;
+  if (!g_pre || !chain_link_holdable(c, id)) return 0;
   int n = 0, cap = 0, *link = NULL;
   for (int cur = id;;) {
     int rv = nt_ref(nt, cur, "receiver");
@@ -25553,7 +25553,13 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
   Buf pre = {0}, cb = {0};
   Buf *sv_pre = cg_pre_capture(&pre);
   int sv_argov = g_argov.n;
-  for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP) hold_and_bind_pre(c, link[i], 1);
+  for (int i = n - CHAIN_HOLD_STEP; i >= 0; i -= CHAIN_HOLD_STEP) {
+    /* only the last link held is read from here on: the binding below it goes, so a chain of any length takes one
+       of the MAX_ARG_OVERRIDE an emitter counts (chain_value_holdable: no value is RK_OPT) */
+    int t = hold_and_bind_pre(c, link[i], 1);
+    view_unbind(sv_argov);
+    view_bind_temp(link[i], t);
+  }
   emit_call(c, id, &cb);
   view_unbind(sv_argov);
   cg_pre_restore(sv_pre);

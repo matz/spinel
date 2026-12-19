@@ -56807,10 +56807,14 @@ static int desugar_env_call_recv_hold(Compiler *c) {
   }
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver"), pre[1], np = 0, at = nt->count;
+    /* (the call's parent as it was: the map follows the edits, and once the
+       new statements hold the call, it names them) */
+    int host = par[id];
     Scope *sc = comp_scope_of(c, id);
     int rd = sd_hold(c, nt, sc, id, "envr", -1, r, pre, &np);
     nt_node_set_ref(nt, id, "receiver", rd);
-    nt_replace_child(nt, par[id], id, disp_ahead(nt, pre, np, id));
+    int ahead = disp_ahead(nt, pre, np, id);
+    nt_replace_child(nt, host, id, ahead);
     /* (the new nodes are the call's: its scope and its class body) */
     comp_stamp_nodes_from(c, at, id);
   }

@@ -21534,6 +21534,23 @@ static void emit_super_class_relation(Compiler *c, int id, Scope *s, BsuperArm a
   }
 }
 
+/* Module#name, #to_s or #inspect at the end of a class method's chain: the builtin's text of the class the method
+   runs on, which a subclass's call passes */
+static void emit_super_class_text(Compiler *c, int id, Scope *s, const char *uname, Buf *b) {
+  Buf rb = {0};
+  buf_puts(&rb, "({ ");
+  if (emit_super_gathered_args(c, id, s, 0, &rb) == -1) emit_super_blockarg_effect(c, id, &rb);
+  int tc = ++g_tmp;
+  buf_printf(&rb, "sp_Class _t%d = ", tc);
+  if (cmethod_takes_self_cls(c, s)) buf_puts(&rb, cmethod_cls_token(c, s));
+  else buf_printf(&rb, "((sp_Class){%d, NULL})", s->class_id);
+  if (is_class_name_name(uname)) buf_printf(&rb, "; sp_str_frozen_name(sp_class_name_or_nil(_t%d)); })", tc);
+  else buf_printf(&rb, "; %s(_t%d); })", comp_class_reader_fn(c, uname, 1), tc);
+  if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_STRING, rb.p, b);
+  else buf_puts(b, rb.p);
+  free(rb.p);
+}
+
 static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *st,
                                     int p, const char *uname, BsuperArm barm, Buf *b) {
   if (barm == BSUP_CLASS_NEW) { emit_super_class_new(c, id, b); return; }
@@ -21553,6 +21570,7 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
     return;
   }
   if (barm == BSUP_CORE_HOOK) { emit_super_core_hook(c, id, b); return; }
+  if (barm == BSUP_CLASS_TEXT) { emit_super_class_text(c, id, s, uname, b); return; }
   if (barm == BSUP_SUBCLASSES || barm == BSUP_SUPERCLASS || barm == BSUP_ANCESTORS) {
     emit_super_class_relation(c, id, s, barm, b);
     return;

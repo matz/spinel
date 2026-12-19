@@ -111,6 +111,7 @@ typedef enum {
   BSUP_SUBCLASSES,    /* Class#subclasses */
   BSUP_ANCESTORS,     /* Module#ancestors */
   BSUP_SUPERCLASS,    /* Class#superclass */
+  BSUP_CLASS_TEXT,    /* Module#name, #to_s, #inspect */
   BSUP_INCLUDE_P,     /* Module#include? */
   BSUP_IVAR_GET,      /* Object#instance_variable_get on a class/module */
   BSUP_IVAR_SET,      /* Object#instance_variable_set on a class/module */

@@ -2472,6 +2472,7 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   case CSA_SUBCLASSES: return BSUP_SUBCLASSES;
   case CSA_ANCESTORS: return BSUP_ANCESTORS;
   case CSA_SUPERCLASS: return BSUP_SUPERCLASS;
+  case CSA_TEXT: return BSUP_CLASS_TEXT;
   case CSA_INCLUDE_P: return BSUP_INCLUDE_P;
   case CSA_IVAR_GET: return BSUP_IVAR_GET;
   case CSA_IVAR_SET: return BSUP_IVAR_SET;

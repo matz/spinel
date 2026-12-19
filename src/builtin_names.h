@@ -758,11 +758,12 @@ typedef enum {
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
 /* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,
-   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?.
+   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?, and Module#name,
+   #to_s and #inspect (CSA_TEXT).
    CSA_NONE for any other name. */
 typedef enum {
   CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P,
-  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P
+  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P, CSA_TEXT
 } ClassSuperArm;
 ClassSuperArm class_super_arm(const char *n);
 static inline int is_backtick_name(const char *n) { return n && sp_streq(n, "`"); }   /* ` (Kernel#`) */

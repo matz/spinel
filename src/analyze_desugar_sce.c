@@ -702,7 +702,9 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
       int cn = 0; const int *cs = nt_arr(nt, id, "conditions", &cn);
       for (int j = 0; j < cn; j++) {
         int e = nt_kind(nt, cs[j]) == NK_SplatNode ? nt_ref(nt, cs[j], "expression") : -1;
-        if (e >= 0 && nt_kind(nt, e) == NK_ConstantReadNode && nt_str(nt, e, "name")) x->ro[sce_consts_slot(x, nt_str(nt, e, "name"))]++;
+        if (e < 0 || nt_kind(nt, e) != NK_ConstantReadNode || !nt_str(nt, e, "name")) continue;
+        int i = sce_consts_slot(x, nt_str(nt, e, "name"));   /* first: it may move the columns */
+        x->ro[i]++;
       }
       continue;
     }

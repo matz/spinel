@@ -4491,8 +4491,19 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
         if (kn && sp_streq(kn, "keyword_init")) {
           int kv = nt_ref(nt, elems[e], "value");
           NodeKind kvk = nt_kind(nt, kv);
-          if (kvk == NK_TrueNode) cls->kw_init = 1;
+          /* any truthy value makes a keyword_init Struct, not only `true`
+             (`keyword_init: 1`): keyword_init? answers true and `new` takes
+             keywords alone; nil is unspecified and false explicit, as CRuby
+             reads them, and a later pair of the name replaces an earlier one.
+             A truthy literal of any kind: a number, a String, a Symbol, a
+             Regexp, an Array or Hash, a Range, a lambda. A value only the run
+             time knows leaves it unspecified. */
+          if (kvk == NK_NilNode) cls->kw_init = 0;
           else if (kvk == NK_FalseNode) cls->kw_init = -1;  /* explicit false */
+          else if ((nt_kind_traits(kvk) & (NTK_LITERAL | NTK_CONTAINER)) || kvk == NK_InterpolatedStringNode ||
+                   kvk == NK_InterpolatedSymbolNode || kvk == NK_InterpolatedRegularExpressionNode ||
+                   kvk == NK_RangeNode || kvk == NK_LambdaNode) cls->kw_init = 1;
+          else cls->kw_init = 0;   /* a value only the run time knows: unspecified, whatever an earlier pair said */
         }
       }
       continue;

@@ -24946,8 +24946,15 @@ static int cdef_arity(const NodeTable *nt, int def);
    parameter keep their block (and their answers) as they were. The row
    runs ahead of body-local-scopes, which gives the local a name private
    to the body. The parameter node of the write's block, or -1. */
+/* ...and the block of `S = Struct.new(:a) do |s| ... end` or `k =
+   Data.define(:a) do |d| ... end` (class_def_record), whose one parameter
+   is the class made, as a builder's is. */
+static int builder_or_record_call(const NodeTable *nt, int id) {
+  int call = class_def_builder(nt, id);
+  return call >= 0 ? call : class_def_record(nt, id);
+}
 static int builder_block_param(const NodeTable *nt, int id) {
-  int call = class_def_builder(nt, id), blk = call >= 0 ? nt_ref(nt, call, "block") : -1;
+  int call = builder_or_record_call(nt, id), blk = call >= 0 ? nt_ref(nt, call, "block") : -1;
   int bp = blk >= 0 ? nt_ref(nt, blk, "parameters") : -1;
   if (bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode) return -1;
   int ps = nt_ref(nt, bp, "parameters"), rn = 0;
@@ -24964,7 +24971,7 @@ int desugar_builder_block_param_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int rq = builder_block_param(nt, id);
   if (rq < 0) return 0;
-  int blk = nt_ref(nt, class_def_builder(nt, id), "block"), body = class_def_body(nt, id);
+  int blk = nt_ref(nt, builder_or_record_call(nt, id), "block"), body = class_def_body(nt, id);
   if (body >= 0) {
     const char *k = nt_str(nt, rq, "name");
     int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);

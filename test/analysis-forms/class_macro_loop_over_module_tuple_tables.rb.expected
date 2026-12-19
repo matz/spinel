@@ -1,0 +1,5 @@
+[:localtime, :localtime=, :time_format, :time_format=, :time_type, :time_type=, :utc, :utc=]
+[:localtime, :localtime=, :time_format, :time_format=, :time_type, :time_type=, :utc, :utc=]
+{time_type: [:enum, {default: :string, list: [:string, :unixtime, :float, :mixed]}], time_format: [:string, {default: nil}], localtime: [:bool, {default: true}], utc: [:bool, {default: false}]}
+{time_type: [:enum, {list: [:float, :unixtime, :string], default: :float}], time_format: [:string, {default: nil}], localtime: [:bool, {default: true}], utc: [:bool, {default: false}]}
+true

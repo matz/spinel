@@ -1,0 +1,1 @@
+{time_type: [:enum, {list: [:"a\x00b", :"c\nd"]}]}

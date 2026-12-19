@@ -231,6 +231,26 @@ static int ctor_init_forwards_to_cycle(Compiler *c, int init) {
   return 0;
 }
 
+/* A splat supplies a list of sources at run time. The conflict
+   block is passed to the runtime as a Proc for the whole call. */
+int an_hash_merge_splat(const NodeTable *nt, int id) {
+  const char *name = nt_str(nt, id, "name");
+  return name && (is_hash_merge_bang(name) || sp_streq(name, "merge")) &&
+         nt_args_has_splat(nt, nt_ref(nt, id, "arguments"));
+}
+
+/* A boxed update or a splatted source list hands the conflict block
+   to the runtime. Its outer locals need capture cells. */
+static int a_hash_lifts_conflict(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int splat = an_hash_merge_splat(nt, id);
+  if (!splat && !is_hash_merge_bang(nt_str(nt, id, "name"))) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
+  TyKind rt = infer_type(c, recv);
+  return rt == TY_POLY || (splat && ty_is_hash(rt));
+}
+
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block
    -- one lowered out of yield-inlining because it recurses (or yields from
    inside a lifted body)? Such a target cannot have the block spliced into it,
@@ -253,6 +273,8 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
       if (!a_call_forwards_blk_param(nt, nid, m)) continue;
       const char *tn = nt_str(nt, nid, "name");
       if (!tn) continue;
+      /* The forwarder's caller owns the conflict Proc's captures and return. */
+      if (a_hash_lifts_conflict(c, nid)) { lifted = 1; break; }
       if (ctor_new_forwards_to_cycle(c, nid, tn)) { lifted = 1; break; }
       int recv = nt_ref(nt, nid, "receiver");
       int tmi = -1;
@@ -502,10 +524,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   }
   /* ...as does an UnboundMethod's bind_call, bind(obj).call with the block */
   if (recv >= 0 && sp_streq(name, "bind_call") && infer_type(c, recv) == TY_METHOD) return 1;
-  /* so is merge!'s and update's on a boxed receiver: the dispatch's
-     default arm hands the block to sp_poly_hash_merge_blk as a proc
-     (emit_poly_default_blk_arm), where merge's is spliced into its loop */
-  if (recv >= 0 && is_hash_merge_bang(name) && infer_type(c, recv) == TY_POLY) return 1;
+  if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */
   if (recv >= 0 && sp_streq(name, "delete") && infer_type(c, recv) == TY_POLY) {

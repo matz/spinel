@@ -2024,6 +2024,7 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s);
 /* A `Hash.new { }` default block lowered to a real proc (analyze_util.c);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);
+int an_hash_merge_splat(const NodeTable *nt, int id);
 
 /* Element type an `each_with_object([])` accumulator is filled with, inferred
    from how the memo param is pushed to (following a forwarded callable's body).

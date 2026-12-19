@@ -1,0 +1,15 @@
+1
+[1, :missing]
+[1, "missing"]
+true
+nil
+[2, "missing"]
+[2, :missing]
+true
+99
+true
+true
+[0, "k"]
+{a: 1}
+[1, :missing]
+true

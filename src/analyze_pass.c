@@ -6603,7 +6603,7 @@ static int note_replace_boxed_param(Compiler *c, int id, int recv, int other, Ty
   LocalVar *lv = merge_param_recv(c, recv);
   if (!lv || lv->type != TY_POLY || lv->is_block_param) return 0;
   TyKind kt = TY_UNKNOWN, vt = TY_UNKNOWN;
-  const char *inm = nt_str(nt, id, "bang_splice") && nt_kind(nt, other) == NK_CallNode ? nt_str(nt, other, "name") : NULL;
+  const char *inm = nt_kind(nt, other) == NK_CallNode ? nt_str(nt, id, "bang_splice") : NULL;
   int tk = inm && sp_streq(inm, "transform_keys"), tv = inm && sp_streq(inm, "transform_values");
   if (tk || tv) {
     int blk = nt_ref(nt, other, "block");
@@ -7195,9 +7195,13 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          is left to the store, so the typed arguments beside it are still
          evidence. Into any other receiver, or with an argument of any
          other kind, the call brings none. */
+      int conflict = nt_ref(nt, id, "block") >= 0;
       int boxed = 0, other = 0;
       for (int ai = 0; ai < an && !other; ai++) {
         TyKind mai = infer_type(c, argv[ai]);
+        /* Conversion and splat expansion can supply any key/value layout,
+           including on a single source with a forwarded conflict Proc. */
+        if (mai == TY_CLASS || (conflict && !ty_is_hash(mai))) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }
@@ -26731,6 +26735,32 @@ int desugar_cmp_block_rest_left(Compiler *c, LowerCtx *lc, int id) {
   return cbr_block(c, id, &pn) >= 0;
 }
 
+/* A single yielded item bound to a parameter list is destructured
+   like an explicit pattern. Both forms use the recursive converter. */
+int an_block_param_targets(NodeTable *nt, int pn, int mw) {
+  if (nt_kind(nt, pn) == NK_MultiTargetNode) return bdp_fill_targets(nt, pn, mw);
+  int rest = nt_ref(nt, pn, "rest");
+  /* the parameters as targets: the requireds, the rest and the posts */
+  int src = nt_new_node(nt, "MultiTargetNode");
+  if (src < 0) return 0;
+  { int n = 0; const int *r = nt_arr(nt, pn, "requireds", &n);
+    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
+             nt_node_set_arr(nt, src, "lefts", cp, n); free(cp); } }
+  { int n = 0; const int *r = nt_arr(nt, pn, "posts", &n);
+    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
+             nt_node_set_arr(nt, src, "rights", cp, n); free(cp); } }
+  if (rest < 0) return bdp_fill_targets(nt, src, mw);
+  int splat = nt_new_node(nt, "SplatNode");
+  if (splat < 0) return 0;
+  if (nt_str(nt, rest, "name")) {
+    int t = nt_new_local_of(nt, "LocalVariableTargetNode", rest);
+    if (t < 0) return 0;
+    nt_node_set_ref(nt, splat, "expression", t);
+  }
+  nt_node_set_ref(nt, src, "rest", splat);
+  return bdp_fill_targets(nt, src, mw);
+}
+
 /* `a.sort { |*b| b[0] <=> b[1] }` -> `a.sort { |__cmpa, __cmpb| *b =
    [__cmpa, __cmpb]; b[0] <=> b[1] }`: the comparator is handed the two
    values it compares, which the parameters as written take as a
@@ -26742,30 +26772,9 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
   int pn = -1;
   int blk = cbr_block(c, id, &pn);
   if (blk < 0) return 0;
-  int rest = nt_ref(nt, pn, "rest");
-  int nreq = 0, npost = 0;
-  nt_arr(nt, pn, "requireds", &nreq);
-  nt_arr(nt, pn, "posts", &npost);
   int mw = nt_new_node(nt, "MultiWriteNode");
   if (mw < 0) return 0;
-  /* the parameters as targets: the requireds, the rest and the posts */
-  int src = nt_new_node(nt, "MultiTargetNode");
-  if (src < 0) return 0;
-  { int n = 0; const int *r = nt_arr(nt, pn, "requireds", &n);
-    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
-             nt_node_set_arr(nt, src, "lefts", cp, n); free(cp); } }
-  { int n = 0; const int *r = nt_arr(nt, pn, "posts", &n);
-    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
-             nt_node_set_arr(nt, src, "rights", cp, n); free(cp); } }
-  int splat = nt_new_node(nt, "SplatNode");
-  if (splat < 0) return 0;
-  if (nt_str(nt, rest, "name")) {
-    int t = nt_new_local_of(nt, "LocalVariableTargetNode", rest);
-    if (t < 0) return 0;
-    nt_node_set_ref(nt, splat, "expression", t);
-  }
-  nt_node_set_ref(nt, src, "rest", splat);
-  if (!bdp_fill_targets(nt, src, mw)) return 0;
+  if (!an_block_param_targets(nt, pn, mw)) return 0;
   int reqs[2], reads[2];
   for (int k = 0; k < 2; k++) {
     char an[64]; snprintf(an, sizeof an, "__cmp%c_%s", 'a' + k, comp_node_tag(c, blk));
@@ -26798,7 +26807,6 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_ref(nt, blk, "body", st);
   }
   free(bb);
-  (void)nreq; (void)npost;
   nt_node_set_arr(nt, pn, "requireds", reqs, 2);
   nt_node_set_arr(nt, pn, "posts", NULL, 0);
   nt_node_set_ref(nt, pn, "rest", -1);
@@ -28210,6 +28218,7 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
   /* hash.merge/merge!/update(other) { |k, v1, v2| } binds key + both values */
   if ((sp_streq(name, "merge") || sp_streq(name, "merge!") || sp_streq(name, "update")) &&
       ty_is_hash(rt)) {
+    if (an_hash_merge_splat(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
     Scope *ms = comp_scope_of(c, block);
     if (bp_widen(ms, p0, ty_hash_key(rt))) changed = 1;
     const char *mp1 = block_param_name(c, block, 1);

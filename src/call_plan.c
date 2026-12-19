@@ -2764,6 +2764,14 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   }
   if (ci->is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT && cplan_struct_conv_super(c, id, s, uname, ci->is_data))
     return BSUP_STRUCT_CONV;
+  /* Struct#[], #[]= and #==, with the arguments a call spells and the count each takes */
+  if (ci->is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT &&
+      !(cplan_super_args_shape(c, id, s) & (SAS_SPLAT | SAS_KW | SAS_FWD | SAS_UNSPELLED))) {
+    int sac = cplan_super_argc(c, id, s);
+    if (!ci->is_data && sp_streq(uname, "[]") && sac == 1) return BSUP_STRUCT_AREF;
+    if (!ci->is_data && sp_streq(uname, "[]=") && sac == 2) return BSUP_STRUCT_ASET;
+    if (sp_streq(uname, "==") && sac == 1) return BSUP_STRUCT_EQ;
+  }
   int bt_arg;
   if (is_backtick_name(uname) && an_super_backtick_shape(c, id, s, &bt_arg) >= 0) return BSUP_BACKTICK;
   switch (comp_super_object_builtin(c, s, uname, id)) {

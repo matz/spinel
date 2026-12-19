@@ -1291,6 +1291,9 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b);
 void intern_super_respond_names(Compiler *c);
 /* a super's forwarded parameter pi, boxed (an oint slot through oint_box) */
 void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b);
+void emit_member_box(Compiler *c, ClassInfo *sc, int i, const char *fld, Buf *b);   /* codegen_call_recv.c: member i's field text, boxed */
+void emit_struct_member_by_key_text(Compiler *c, ClassInfo *sc, const char *rtxt, const char *ktxt, Buf *b);   /* codegen_call_recv.c */
+void emit_struct_store_by_key_text(Compiler *c, int cid, const char *rtxt, const char *ktxt, const char *vtxt, Buf *b);   /* codegen_call_recv.c */
 /* a super's block argument run for its effect: "(void)(x); " */
 void emit_super_blockarg_effect(Compiler *c, int id, Buf *b);
 /* What super id in s passes where its builtin arm gathers it (cplan_super_gathered), the arm reading its first nread

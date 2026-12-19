@@ -21204,6 +21204,46 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     emit_struct_conv(c, &c->classes[cid], comp_scope_def_name(c, s), obj, b);
     return;
   }
+  /* Struct#[], #[]= and #==: the arguments boxed, then the builtin's answer
+     on self's members */
+  if (barm == BSUP_STRUCT_AREF || barm == BSUP_STRUCT_ASET || barm == BSUP_STRUCT_EQ) {
+    int cid = s->class_id, na = barm == BSUP_STRUCT_ASET ? 2 : 1;
+    ClassInfo *sc = &c->classes[cid];
+    int an = 0; const int *av = nt_kind(c->nt, id) == NK_SuperNode ? call_args(c->nt, id, &an) : NULL;
+    int ta = ++g_tmp, tself = ++g_tmp;
+    buf_printf(b, "({ sp_%s *_t%d = %s; SP_GC_ROOT(_t%d);", sc->c_name, tself, g_cg.self.self, tself);
+    for (int k = 0; k < na; k++) {
+      buf_printf(b, " sp_RbVal _a%d_%d = ", ta, k);
+      if (av) emit_boxed(c, av[k], b); else emit_boxed_fwd_param(c, s, k, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_a%d_%d);", ta, k);
+    }
+    emit_super_blockarg_effect(c, id, b);
+    char rt[32], k0[32], k1[32];
+    snprintf(rt, sizeof rt, "_t%d", tself);
+    snprintf(k0, sizeof k0, "_a%d_0", ta);
+    snprintf(k1, sizeof k1, "_a%d_1", ta);
+    buf_puts(b, " ");
+    if (barm == BSUP_STRUCT_AREF) emit_struct_member_by_key_text(c, sc, rt, k0, b);
+    else if (barm == BSUP_STRUCT_ASET) emit_struct_store_by_key_text(c, cid, rt, k0, k1, b);
+    else {
+      /* (CRuby's: an object of self's own class, each member == the other's) */
+      int to = ++g_tmp;
+      buf_printf(b, "({ sp_bool _t%d = %s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s->cls_id;", to, k0, k0, k0, rt);
+      for (int i = 0; i < sc->nmembers; i++) {
+        char fa[300], fb[300];
+        snprintf(fa, sizeof fa, "%s->iv_%s", rt, iv_c(sc->ivars[i] + 1));
+        snprintf(fb, sizeof fb, "((sp_%s *)%s.v.p)->iv_%s", sc->c_name, k0, iv_c(sc->ivars[i] + 1));
+        buf_printf(b, " if (_t%d) _t%d = sp_poly_eq(", to, to);
+        emit_member_box(c, sc, i, fa, b);
+        buf_puts(b, ", ");
+        emit_member_box(c, sc, i, fb, b);
+        buf_puts(b, ");");
+      }
+      buf_printf(b, " _t%d; })", to);
+    }
+    buf_puts(b, "; })");
+    return;
+  }
   NodeKind ty_k = nt_kind(c->nt, id);
   /* Prepend chain: super goes to the next shadow in the same class (a class
      method's chain is taken below, in the class-method form). */

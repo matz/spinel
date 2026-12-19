@@ -5310,6 +5310,55 @@ static void synth_state_dumps(Compiler *c) {
   }
 }
 
+/* A bare `super` (or `super()`) with no block of its own, in Struct class
+   ci's own each or each_pair, written as Struct's method: the members
+   yielded (each_pair the [name, value] pairs) and self, or without a block
+   to_enum of the method, which CRuby's Struct#each answers and which calls
+   the receiver's method again */
+static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  ClassInfo *cls = &c->classes[ci];
+  int mi = call_target(c, -1, ci, name, CT_OWN, NULL);
+  if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0 || c->scopes[mi].body < 0) return;
+  int pair = sp_streq(name, "each_pair");
+  int nids = 0, root = c->scopes[mi].body;
+  int *ids = nt_subtree_ids(nt, &root, 1, &nids);
+  for (int q = 0; q < nids; q++) {
+    int id = ids[q];
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_SuperNode && k != NK_ForwardingSuperNode) continue;
+    if (nt_ref(nt, id, "block") >= 0) continue;
+    if (k == NK_SuperNode) { int an = 0; nt_call_args(nt, id, &an); if (an) continue; }
+    if (comp_scope_of(c, id) != &c->scopes[mi]) continue;
+    int st[66]; int n = 0;
+    for (int j = 0; j < cls->nmembers && n < 64; j++) {
+      int v = ast_ivar_read(nt, cls->ivars[j]);
+      if (pair) { int ya[2] = { ast_sym(nt, cls->ivars[j] + 1), v }; v = ast_array(nt, ya, 2); }
+      int yn = nt_new_node(nt, "YieldNode");
+      nt_node_set_ref(nt, yn, "arguments", ast_args(nt, &v, 1));
+      st[n++] = yn;
+    }
+    st[n++] = nt_new_node(nt, "SelfNode");
+    int ys = ast_stmts(nt, st, n);
+    int nm = ast_sym(nt, name);
+    int en = ast_call(nt, -1, "to_enum", ast_args(nt, &nm, 1));
+    int ns = ast_stmts(nt, &en, 1);
+    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, el, "statements", ns);
+    nt_node_set_ref(nt, ifn, "predicate", ast_call(nt, -1, "block_given?", -1));
+    nt_node_set_ref(nt, ifn, "statements", ys);
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    nt_put_kind(nt, id, NK_ParenthesesNode);
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, &ifn, 1));
+    nt_node_set_ref(nt, id, "arguments", -1);
+    comp_grow_node_arrays(c);
+    c->scopes[mi].yields = 1;
+    comp_touch_scope(mi);
+    walk_scope(c, ifn, mi, ci);
+  }
+  free(ids);
+}
+
 static void synth_struct_each(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ncls0 = c->nclasses;
@@ -5317,6 +5366,8 @@ static void synth_struct_each(Compiler *c) {
     ClassInfo *cls = &c->classes[ci];
     /* Data is not Enumerable: each/each_pair/each_with_index are Struct's */
     if (!cls->is_struct || cls->is_data || cls->nmembers == 0) continue;
+    struct_iter_super_rewrite(c, ci, "each");
+    struct_iter_super_rewrite(c, ci, "each_pair");
     if (call_target(c, -1, ci, "each", CT_OWN | CT_SHARED, NULL) >= 0) continue;
     /* a member of an iterator's name is read by its accessor, which the
        struct defines over the one it inherits (#8203) */
@@ -14326,18 +14377,19 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       return 1;
     }
     /* struct[member_literal] = v rewrites to the generated writer, so the
-       member's type unifies with the value like any accessor write */
+       member's type unifies with the value like any accessor write; a class
+       with a `[]=` of its own takes the call */
     if (sp_streq(nm, "[]=")) {
       if (ctx->has_struct && rty->recv >= 0) {
         int wac; const int *wav = nt_call_args(nt, id, &wac);
         if (wac == 2 && wav) {
           TyKind wrt = demr_recv_ty(c, rty);
-          if (ty_is_object(wrt) && c->classes[ty_object_class(wrt)].is_struct) {
+          if (ty_is_object(wrt) && c->classes[ty_object_class(wrt)].is_struct &&
+              call_target(c, id, ty_object_class(wrt), "[]=", CT_METHODS, NULL) < 0) {
             ClassInfo *wsc = &c->classes[ty_object_class(wrt)];
             int wmi = struct_member_idx(c, wsc, wav[0]);
-            /* a Float literal offset, unless the class has a `[]=` of its own */
-            if (wmi < 0 && call_target(c, id, ty_object_class(wrt), "[]=", CT_METHODS, NULL) < 0)
-              wmi = struct_member_idx_float(c, wsc, wav[0]);
+            /* a Float literal offset */
+            if (wmi < 0) wmi = struct_member_idx_float(c, wsc, wav[0]);
             if (wmi >= 0) {
               char wn[300]; snprintf(wn, sizeof wn, "%s=", wsc->ivars[wmi] + 1);
               int one = nt_new_node(nt, "ArgumentsNode");

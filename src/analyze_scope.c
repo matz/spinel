@@ -17502,10 +17502,47 @@ int struct_aset_receiver(Compiler *c, int id, int *cls) {
 }
 /* Is class k's `[]=` the Struct's own: a Struct, not a Data, with no `[]=`
    of the program's (cplan_struct_aset's)? */
+/* Does class k's own `[]=` hand its key and value, unchanged, to a super
+   (`super` or `super(k, v)`), which stores them as the Struct's does? */
+static int struct_aset_forwards_super(Compiler *c, int k) {
+  const NodeTable *nt = c->nt;
+  int mi = call_target(c, -1, k, "[]=", CT_METHODS, NULL);
+  if (mi < 0 || mi >= c->nscopes || c->scopes[mi].class_id != k) return 0;
+  Scope *ms = &c->scopes[mi];
+  if (ms->body < 0 || ms->nparams != 2 || ms->rest_idx >= 0 || !ms->pnames[0] || !ms->pnames[1]) return 0;
+  int n = 0, root = ms->body, sup = 0, ok = 1;
+  int *ids = nt_subtree_ids((NodeTable *)nt, &root, 1, &n);
+  for (int q = 0; q < n && ok; q++) {
+    int id = ids[q];
+    NodeKind kk = nt_kind(nt, id);
+    if (kk == NK_LocalVariableWriteNode || kk == NK_LocalVariableOperatorWriteNode ||
+        kk == NK_LocalVariableOrWriteNode || kk == NK_LocalVariableAndWriteNode || kk == NK_LocalVariableTargetNode) {
+      const char *ln = nt_str(nt, id, "name");
+      if (ln && (sp_streq(ln, ms->pnames[0]) || sp_streq(ln, ms->pnames[1]))) ok = 0;
+    }
+    else if (kk == NK_ForwardingSuperNode) sup = nt_ref(nt, id, "block") < 0 ? 1 : (ok = 0);
+    else if (kk == NK_SuperNode) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      if (nt_ref(nt, id, "block") >= 0 || an != 2) { ok = 0; continue; }
+      for (int j = 0; j < 2 && ok; j++)
+        if (nt_kind(nt, av[j]) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, av[j], "name"), ms->pnames[j])) ok = 0;
+      sup = 1;
+    }
+  }
+  free(ids);
+  return ok && sup;
+}
 static int struct_aset_class(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
   return ci->is_struct && !ci->is_data && !ci->is_native_class && ci->nmembers > 0 &&
          !call_answers(c, -1, k, "[]=", 0, NULL);
+}
+/* ... or one whose own `[]=` forwards to it: the members such a store
+   types (the call itself runs the class's method) */
+static int struct_aset_types_class(Compiler *c, int k) {
+  ClassInfo *ci = &c->classes[k];
+  return struct_aset_class(c, k) ||
+         (ci->is_struct && !ci->is_data && !ci->is_native_class && ci->nmembers > 0 && struct_aset_forwards_super(c, k));
 }
 /* See analyze_internal.h. */
 int struct_aset_may_reach(Compiler *c, int id) {
@@ -17523,7 +17560,7 @@ int struct_aset_may_reach(Compiler *c, int id) {
 int struct_aset_members(Compiler *c, int id, int k, int *lo, int *hi) {
   const NodeTable *nt = c->nt;
   ClassInfo *ci = &c->classes[k];
-  if (!struct_aset_class(c, k)) return 0;
+  if (!struct_aset_types_class(c, k)) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   NodeKind kk = nt_kind(nt, av[0]);
   if (kk == NK_SymbolNode || kk == NK_StringNode || kk == NK_IntegerNode) {

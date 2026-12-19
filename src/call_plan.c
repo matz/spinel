@@ -9042,6 +9042,12 @@ static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int
               finds == VER_FINDS_PRIVATE ? core_bit_of_vis(SP_VIS_PRIVATE) : 0) & mask ? 1 : 0;
   return 1;
 }
+static void mask_presence_cells(CplanCells *out, int mask) {
+  for (int k = 0; k < out->n; k++)   /* (a visibility cell counts for a mask short of all three: presence_cells_of) */
+    if (out->vis[k][0] && mask == 7) out->vis[k][0] = 0, out->ans[k] = 1;
+    else out->ans[k] = (out->ans[k] & mask) != 0;
+  out->els = (out->els & mask) != 0, out->mask = mask;
+}
 /* ...those of entry e: with none live, what the call runs is the entry's
    else arm, the visibility of the method it finds; a visibility only the
    run knows is read from its cell, which the entry writes for a reader
@@ -9051,10 +9057,7 @@ static int presence_cells(Compiler *c, int id, int e, int cls, int sg, const cha
   for (int i = 0; e >= 0 && i < c->nver_entries; i++)
     if (c->ver_entries[i].scope == e && c->ver_entries[i].guard == VER_ENTRY_GUARD) {
       if (!cplan_guarded_presence_side(c, id, cls, sg, name, own, out)) return 0;
-      for (int k = 0; k < out->n; k++)   /* (a visibility cell counts for a mask short of all three: presence_cells_of) */
-        if (out->vis[k][0] && mask == 7) out->vis[k][0] = 0, out->ans[k] = 1;
-        else out->ans[k] = (out->ans[k] & mask) != 0;
-      out->els = (out->els & mask) != 0, out->mask = mask;
+      mask_presence_cells(out, mask);
       return 1;
     }
   int own_bmm = own && e >= 0 && nt_int(c->nt, c->scopes[e].def_node, "vk_basic_mm", 0);
@@ -9691,30 +9694,29 @@ typedef struct {
   int mask;
   CplanPresList *out;
 } PresListClassCtx;
+/* The answer specific to the call site, or -1 to consult the ordinary
+   method table. Both constant receivers and class values use this lookup. */
+static int class_presence_answer(Compiler *c, int id, int k, const char *qm, unsigned side, int mask,
+                                 PresenceKind pk, const CplanPresence *pr, CplanCells *cs) {
+  if (pk == PR_CELLS && cplan_list_cells(c, id, k, side, qm, mask, cs))
+    return cplan_cells_fixed(cs) ? cs->els : cplan_cells_testable(c, cs) ? PRA_CELLS : -1;
+  /* A later definition in the table cannot answer here. An unlistable
+     mixin can also prove absence when the call runs at this point alone.
+     Either way, first rule out an inherited builtin. */
+  if (pr->table && is_method_defined_query(nt_str(c->nt, id, "name")) &&
+      (pk == PR_ABSENT || (pk == PR_CELLS && !(side & CT_CMETHOD) && ct_runs_at_point_only(c, id) &&
+                          elab_method_at(c, k, qm, 0, elab_point_of(c, id), NULL) == ELAB_NO)) &&
+      cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0) return PRA_NO;
+  return -1;
+}
 static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsigned flags, void *arg) {
   PresListClassCtx *ctx = arg;
   CplanPresence pr;
   CplanCells cs;
   (void)flags;
   PresenceKind pk = presence_at(c, id, k, ctx->side, qm, &pr);
-  if (pk == PR_CELLS && cplan_list_cells(c, id, k, ctx->side, qm, ctx->mask, &cs))
-    presence_arm(c, ctx->out, k, &cs, -1);
-  /* (where the record proves none of the program's live at the call, a method_defined? there answers no, as the
-     literal branch folds it: the table holds the class's last definition, which the run has not made yet. Not where
-     a builtin of the class's chain answers the name, Kernel#to_s, or the rows cannot tell: the program's absence
-     proves nothing of it) */
-  else if (pk == PR_ABSENT && pr.table && is_method_defined_query(nt_str(c->nt, id, "name")) &&
-           cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
-    presence_arm(c, ctx->out, k, NULL, PRA_NO);
-  /* (...and where the call takes an entry whose cells the reader cannot list, the chain holding a mixin of a module
-     the record cannot resolve (elab_chain_versions -1): an included hook's `base.class_eval` block, which the load
-     copies into the includer's body, with `include(*mods) if ...` after its guarded def. Where the call runs at its
-     point alone, the record's answer there is the answer: none live, no) */
-  else if (pk == PR_CELLS && pr.table && !(ctx->side & CT_CMETHOD) && is_method_defined_query(nt_str(c->nt, id, "name")) &&
-           ct_runs_at_point_only(c, id) &&
-           elab_method_at(c, k, qm, 0, elab_point_of(c, id), NULL) == ELAB_NO &&
-           cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
-    presence_arm(c, ctx->out, k, NULL, PRA_NO);
+  int ans = class_presence_answer(c, id, k, qm, ctx->side, ctx->mask, pk, &pr, &cs);
+  if (ans >= 0) presence_arm(c, ctx->out, k, ans == PRA_CELLS ? &cs : NULL, ans);
 }
 /* ...main's: the cells of the history of qm whose versions call id may or may not find live, main_unsure_hist,
    which ver_vis_guard_hists keeps written for the reader; each live version answers for the visibilities mask counts */
@@ -14541,6 +14543,47 @@ int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, c
      one the walk past the program's visibilities finds */
   if (v > 0 && owner && !*owner && inherit != 2) refl_builtin_vis_walk(c, ci, m, inherit, 0, owner);
   return v;
+}
+
+/* See call_plan.h. */
+int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out) {
+  int ci = out->cls = const_node_class_index(c, recv);
+  unsigned side = inherit ? CT_REACH : CT_OWN;
+  int bits;
+  if (ci < 0) {
+    bits = cplan_builtin_method_vis(c, id, -1, nt_str(c->nt, recv, "name"), qm, inherit, 1);
+  } else if (cplan_guarded_presence(c, ci, qm, !inherit, &out->cells)) {
+    mask_presence_cells(&out->cells, mask);
+    out->ans = PRA_CELLS;
+    return 1;
+  } else {
+    CplanPresence pr;
+    PresenceKind pk = presence_at(c, id, ci, side, qm, &pr);
+    int found = pk != PR_ABSENT && pr.table;
+    if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm)) bits = 0;
+    else if (is_initialize_hook_name(qm)) {
+      /* A class inherits private initialization hooks, but need not define its own. */
+      bits = found ? core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit))
+                   : inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
+      if (bits < 0) bits = 0;
+    } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) bits = 1;
+    else if (!pr.table && c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0) {
+      bits = refl_explicit_vis(&c->classes[ci], qm);
+      if (!bits) bits = 1;
+    } else {
+      out->ans = class_presence_answer(c, id, ci, qm, side, mask, pk, &pr, &out->cells);
+      if (out->ans >= 0) return 1;
+      /* Kernel definitions hoisted into Object are never Object's own. */
+      if (found && !inherit && ci == comp_core_class(c, CORE_OBJECT) && cplan_kernel_def(c, qm)) bits = 0;
+      else if (found) {
+        bits = core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit));
+        if (bits < 0) bits = 0;
+      } else bits = cplan_builtin_method_vis(c, id, ci, NULL, qm, inherit, !pr.table);
+    }
+  }
+  if (bits < 0) return 0;
+  out->ans = (bits & mask) != 0;
+  return 1;
 }
 
 /* The visibility (SP_VIS_*) of program method m of Object's reopening ci

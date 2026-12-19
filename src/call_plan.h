@@ -3360,6 +3360,9 @@ enum { PRL_OBJECT, PRL_BOXED, PRL_CLASS, PRL_CLASS_VALUE, PRL_MAIN };
 typedef struct { int cls, ans; CplanCells cells; } CplanPresArm;
 typedef struct { int form, nil, n; CplanPresArm *arm; int other; } CplanPresList;
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out);
+/* A literal class's method_defined? answer for one value of inherit,
+   with the visibility bits in mask. Zero if no table covers the class. */
+int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out);
 /* What a class value answers to respond_to?(qm) at call id, of the
    visibilities it counts (public, or every one where a literal `true`
    follows the name), form PRL_CLASS_VALUE: an arm for each program class,

@@ -49281,12 +49281,11 @@ static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm) {
   }
   return 0;
 }
-/* The statements of a plain `begin ... end` (no rescue, else or ensure) that stands as a statement of the body:
+/* The statements of a plain `begin ... end` (no rescue or else; an ensure runs after them) that stands as a statement of the body:
    the body's own, as one written there is (NULL for any other node) */
 static const int *body_send_decl_begin(const NodeTable *nt, int id, int *n) {
   *n = 0;
-  if (nt_kind(nt, id) != NK_BeginNode || nt_ref(nt, id, "rescue_clause") >= 0 || nt_ref(nt, id, "else_clause") >= 0 ||
-      nt_ref(nt, id, "ensure_clause") >= 0)
+  if (nt_kind(nt, id) != NK_BeginNode || nt_ref(nt, id, "rescue_clause") >= 0 || nt_ref(nt, id, "else_clause") >= 0)
     return NULL;
   int b = nt_ref(nt, id, "statements");
   return b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", n) : NULL;

@@ -2997,8 +2997,12 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
          site, the boxed slot reads the splice as it is, and the carrier is
          the splice's value) */
       int string_result = ty_is_string(nx_bt);
+      /* (an Array or a Hash too, beside a tail that raises: `{ next [1] if c; P::A }` at a yield boxed for another
+         site's block) */
       g_cg.loop.res_poly = nx_bt == TY_POLY || (want_poly && (string_result || ty_is_object(nx_bt) ||
-                                                       oint_kind(nx_bt) || stmts_diverge(c, bbody)));
+                                                       oint_kind(nx_bt) || stmts_diverge(c, bbody) ||
+                                                       ((ty_is_array(nx_bt) || ty_is_hash(nx_bt)) && bn3 > 0 &&
+                                                        const_read_raises(c, nt_paren_single(nt, bd3[bn3 - 1])))));
       /* a `next nil` into an Integer or Float slot is the slot's nil, and
          a `next` into the handle carrier adopts its value */
       g_cg.loop.next_ty = (nx_bt == TY_INT || nx_bt == TY_FLOAT || nx_bt == TY_STRING || nx_h ||
@@ -3090,6 +3094,9 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     /* nor does a raise: it never returns, and stored, its void went into
        the carrier (`{ next "n" if c; raise "b" }` did not build) */
     if (nt_kind(nt, nt_paren_single(nt, tl3)) == NK_CallNode && stmts_diverge(c, bbody)) void_tail = 1;
+    /* nor does a read of a constant that raises (one defined nowhere, a private one read through its scope): its
+       Class placeholder went into the carrier (`{ next [1] if c; P::A }` did not build) */
+    if (const_read_raises(c, nt_paren_single(nt, tl3))) void_tail = 1;
     { Buf tb; memset(&tb, 0, sizeof tb);
       CgPre svp3 = cg_pre_enter(b, 0);
       if (void_tail) emit_expr(c, tl3, &tb);

@@ -31379,6 +31379,16 @@ CplanClassHook cplan_succ_hook(Compiler *c, int k) {
   return h;
 }
 
+/* The zero-parameter #infinite? of class k, which an infinite Float's <=>
+   asks of its operand before #coerce (CRuby's flo_cmp). */
+CplanClassHook cplan_infinite_hook(Compiler *c, int k) {
+  CplanClassHook h = hook_target_raw(c, -1, -1, k, "infinite?", 0);
+  if (h.mi < 0) return h;
+  Scope *m = &c->scopes[h.mi];
+  if (m->nparams != 0 || m->rest_idx >= 0) return (CplanClassHook){ -1, -1 };
+  return h;
+}
+
 int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out) {
   if (out) *out = (CplanClassHook){ -1, -1 };
   if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return 0;

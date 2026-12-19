@@ -16444,7 +16444,9 @@ static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) return 0;
     if (k == NK_SingletonClassNode) {
-      if (sing || nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return 0;
+      /* This check runs before LW_PAREN_OPERANDS. */
+      int ex = nt_paren_single(nt, nt_ref(nt, p, "expression"));
+      if (sing || nt_kind(nt, ex) != NK_SelfNode) return 0;
       sing = 1;
       continue;
     }

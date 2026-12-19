@@ -1608,6 +1608,12 @@ static int ie_rself_cmethod_call(Compiler *c, int n) {
   if (!nm || is_kernel_module_function(nm) || nt_int(nt, n, "rself_maker", 0)) return 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0 && c->scopes[s].is_cmethod && sp_streq(c->scopes[s].name, nm)) return 1;
+  /* (and a class-side alias's new name: `class << self; alias saved orig; end`) */
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int a = 0; a < ci->naliases; a++)
+      if (ci->alias_sg && ci->alias_sg[a] && ci->alias_new[a] && sp_streq(ci->alias_new[a], nm)) return 1;
+  }
   return 0;
 }
 

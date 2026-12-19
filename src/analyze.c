@@ -9467,7 +9467,12 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
     knf = BAM_VARIADIC;
   /* (a class's `new` hands initialize whatever a call gives: any count, keywords and a block) */
   if (ctor) knf = BAM_VARIADIC;
-  int ckw = ctor;
+  /* (the conversion functions take an `exception:` keyword: their wrapper
+     hands keywords on, `Integer(*__bam_r, **__bam_k)`, and they call no block) */
+  int kconv = !ctor && kcls < 0 && !kern &&
+              (sp_streq(ksym, "Integer") || sp_streq(ksym, "Float") || sp_streq(ksym, "Rational") || sp_streq(ksym, "Complex"));
+  if (kconv) { knf = BAM_VARIADIC; kout = 1; }
+  int ckw = ctor || kconv;
   int kparams, kargs;
   /* `&__bam_b` always, as the Method's own wrapper takes it: a call
      lane the sites do not name (a boxed read) carries a block too */

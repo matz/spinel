@@ -9731,6 +9731,48 @@ static int pres_main_hooked(Compiler *c, int id, int dm, int at) {
   return respond_to_missing_answers(c, id, oc) || (!dm && oc >= 0 && call_target(c, at, oc, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0);
 }
 /* See call_plan.h. */
+void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void *ud) {
+  LoadPoint p = elab_point_of(c, id);
+  if (!elab_class_live_at(c, ci, 1, p)) return;
+  int mixed = 0;
+  for (int k = ci; k >= 0; k = c->classes[k].parent) {
+    int n;
+    elab_class_mixins(c, k, &n);
+    if (n) mixed = 1;
+    const ElabSurface *v = elab_class_surface(c, k, 0, &n);
+    for (int i = 0; i < n; i++) {
+      if (v[i].first != v[i].node || v[i].undef || elab_method_vis_varies(c, v[i].name) ||
+          elab_cmp(elab_point_of(c, v[i].node), p) != PROG_BEFORE)
+        fn(ud, v[i].name);
+    }
+  }
+  if (mixed) cplan_chain_names(c, ci, fn, ud);
+}
+/* See call_plan.h. */
+int cplan_method_query_override(Compiler *c, int id, int ci, const char *m, int inherit, int mask, int once) {
+  if (name_is_synth_method(c, m) || comp_method_is_private_helper(c, ci, m) ||
+      cplan_guarded_presence(c, ci, m, 0, NULL)) return -1;
+  /* A reopened Kernel's definitions were hoisted to main. Its rows
+     consult the copies in Object and their runtime visibility cells. */
+  if (ci == comp_core_class(c, CORE_KERNEL) && cplan_kernel_def(c, m)) return -1;
+  int ans = once ? elab_method_query_at(c, ci, m, mask, inherit, elab_point_of(c, id)) : -1;
+  CplanPresence table;
+  cplan_table_presence(c, ci, 0, m, &table);
+  /* Without a program row the fallback can still find a core method. */
+  if (!table.table || table.undef) return ans;
+  /* The row uses the chain's visibility in both modes and an own bit. */
+  int vis = core_bit_of_vis(table.vis);
+  if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
+  if (!inherit) cplan_table_presence(c, ci, CT_OWN, m, &table);
+  int was = table.table && !table.undef && (vis & mask);
+  if (ans < 0 && table.table && !table.undef) {
+    int v = cplan_program_method_vis(c, id, ci, m, inherit);
+    if (v >= 0) ans = (core_bit_of_vis(v) & mask) != 0;
+  }
+  return ans == was ? -1 : ans;
+}
+
+/* See call_plan.h. */
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   const NodeTable *nt = c->nt;
   *out = (CplanPresList){ PRL_OBJECT, -1, 0, NULL };

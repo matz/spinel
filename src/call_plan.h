@@ -2690,6 +2690,9 @@ int cplan_object_include_method(Compiler *c, const char *name);
    the visibility (elab_method_body_word), the record's answer where node
    runs; else the class's table's. */
 int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int inherit);
+/* A method_defined? answer where a visibility word at the call differs
+   from the reflection table, or -1 to use the table. */
+int cplan_method_query_override(Compiler *c, int id, int ci, const char *m, int inherit, int mask, int once);
 /* The raise of call id's dispatch on self from class cid when cid's chain
    holds no method of its name and only descendants do: the switch's arms
    are theirs, and self of any other class (cid's own instance, a
@@ -3515,6 +3518,9 @@ int cplan_list_omits(Compiler *c, int id, int cls, unsigned side, const char *na
    (a class method's alias left out). A name may be noted more than once. */
 typedef void (*CplanNameFn)(void *ud, const char *name);
 void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud);
+/* The names a reflection site may find on the chain, including ones a
+   later statement takes away. */
+void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void *ud);
 /* The instance methods class cls itself holds (a def of its own, an accessor no def of its own shadows), as the final
    tables hold them: its defs in order, then its readers, then its writers (`x=`). The set is the one Object's, Kernel's
    and BasicObject's reopenings contribute to the run-time lists, which is not cplan_list_candidates': that one lists

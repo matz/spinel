@@ -3255,6 +3255,7 @@ int        comp_ty_arysub_array(Compiler *c, TyKind t);
    explicit call reaches the public ones, an implicit conversion (to_ary) any */
 typedef enum { STROWN_PUBLIC, STROWN_ANY } StrOwnVis;
 const int *comp_strsub_own_classes(Compiler *c, const char *name, StrOwnVis vis, int *n);
+const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n);   /* the Array, Hash or String subclasses whose instances answer name with their own method or reader */
 TyKind     comp_ary_kind(Compiler *c, int cid);
 /* Whether Array answers a call named n on an instance of Array subclass
    cid: no method, reader or writer of the class chain takes the name, it

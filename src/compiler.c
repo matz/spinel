@@ -3857,6 +3857,25 @@ const int *comp_strsub_own_classes(Compiler *c, const char *name, StrOwnVis vis,
   *n = cnt;
   return ks;
 }
+/* The builtin subclasses (Array, Hash, String and the rest boxed as their builtin) whose instances answer `name`
+   with a method or reader of their own chain, not the builtin reopen's: a boxed one passes its builtin's tag
+   test, which a Method's arms by class put ahead of the class's own. Ascending; kept until the next ask. */
+const int *comp_bsub_own_classes(Compiler *c, const char *name, int *n) {
+  static int *ks; static int cap;
+  int cnt = 0;
+  mtab_enter(c);
+  for (int k = 0; name && k < c->nclasses; k++) {
+    if (c->classes[k].ary_root <= 0) continue;
+    int dc = -1, ro = comp_arysub_reopen(c, k);
+    if (!((comp_method_in_chain(c, k, name, &dc) >= 0 && (ro < 0 || dc != ro)) ||
+          comp_reader_in_chain(c, k, name, NULL))) continue;
+    SP_VEC_ENSURE(ks, cap, cnt + 1, 8);
+    ks[cnt++] = k;
+  }
+  mtab_leave(c);
+  *n = cnt;
+  return ks;
+}
 /* Whether a call named n on an instance of Array subclass cid is Array's:
    no method, reader or writer of the class chain takes the name (as
    call_target and call_attr_target answer call id, an accessor where an

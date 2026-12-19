@@ -1326,7 +1326,7 @@ static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt
 /* A folded constant needs no lookup, but the call still evaluates its
    receiver and optional inheritance flag, in that order. The dynamic
    guard evaluates the receiver itself. The name here is a literal. */
-static int emit_const_get_effects(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+static int emit_const_lookup_effects(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   int run = !order_operand_inert(c, id, recv, 0);
   int flag = argc == 2 && !order_operand_inert(c, id, argv[1], 0);
   if (!run && !flag) return 0;
@@ -1382,15 +1382,10 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
 }
 
 static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out);
-int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
-  if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
-    NodeKind ak = nt_kind(nt, argv[0]);
-    const char *qm = NULL;
-    if (ak == NK_SymbolNode) qm = nt_str(nt, argv[0], "value");
-    else if (ak == NK_StringNode) {
-      qm = nt_str(nt, argv[0], "content");
-      if (!qm) qm = nt_str(nt, argv[0], "unescaped");
-    }
+static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
+    const char *qm = vis_arg_name(nt, argv[0]);
     /* main's singleton method, `def self.m` at the top level, made for sure
        by this point: main answers it (a public method) */
     if (qm && argc <= 2 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cplan_runs_on_main(c, id)) {
@@ -1831,7 +1826,12 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       return 1;
     }
   }
+  return 0;
+}
 
+static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *name, int recv,
+                                     int argc, const int *argv, TyKind rt) {
+  const NodeTable *nt = c->nt;
   /* Class.{,public_,private_,protected_}method_defined?(:m[, inherit]):
      compile-time decided from the class's recorded method table (instance
      methods + attr readers/writers) filtered by visibility. `method_defined?`
@@ -1841,7 +1841,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   int md_pub = md_mask & 1, md_prot = (md_mask & 2) != 0, md_priv = (md_mask & 4) != 0;
   /* an object whose class defines the name itself (an options object's
      accessor) answers through that method, as its const_get does */
-  if (md_family && recv >= 0 && obj_defines_own(c, id, recv, name)) md_family = 0;
+  if (!md_family || (recv >= 0 && obj_defines_own(c, id, recv, name))) return 0;
   /* bare or `self.` method_defined? in a class body: respect any singleton override */
   int md_body = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? self_class_body(c, id) : -1;
   if (md_family && md_body >= 0 && elab_method_at(c, md_body, name, 1, elab_point_of(c, id), NULL) != ELAB_NO)
@@ -2081,19 +2081,12 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     unsupported(c, id, "method_defined? (needs a compile-time-known class and literal method name)");
     return 1;
   }
+  return 0;
+}
 
-  /* Class.const_set(:K, v) with a literal name: a constant is a C global
-     (cst_<name>) assigned at its definition site, so re-assigning an EXISTING
-     one is just that store. The constant must already be defined -- a name the
-     program never writes has no global to store into, and its type is what the
-     definition inferred, so a value of another type has nowhere to go; both
-     fall through to the diagnostic. CRuby returns the value (and warns about
-     the reinitialization; spinel does not). #2675 */
-  if (is_const_set_name(name) && recv >= 0 && argc == 2) {
-    NodeKind cs_ak = nt_kind(nt, argv[0]);
-    const char *cs_qm = NULL;
-    if (cs_ak == NK_SymbolNode) cs_qm = nt_str(nt, argv[0], "value");
-    else if (cs_ak == NK_StringNode) cs_qm = nt_str(nt, argv[0], "content");
+static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
+  if (recv >= 0 && argc == 2) {
+    const char *cs_qm = vis_arg_name(c->nt, argv[0]);
     if (cs_qm) {
       /* The load stage made the call on a constant naming a class or module
          of the program a constant write (desugar_const_set_write); the call
@@ -2130,17 +2123,13 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       unsupported_feature(c, id, csbuf);
     }
   }
-  /* Class.const_get(:K) with a literal name: constants live in a flat namespace
-     (cst_<name>), so resolve it like a ConstantRead. A literal name that does not
-     resolve raises NameError at runtime, matching CRuby: "uninitialized constant
-     <Name>" for a valid constant name, "wrong constant name <name>" for one that
-     is not (no leading uppercase). A dynamic name can't be resolved ahead of time
-     and is diagnosed. */
-  if (sp_streq(name, "const_get") && recv >= 0 && argc >= 1 && !obj_defines_own(c, id, recv, name)) {
-    NodeKind cg_ak = nt_kind(nt, argv[0]);
-    const char *cg_qm = NULL;
-    if (cg_ak == NK_SymbolNode) cg_qm = nt_str(nt, argv[0], "value");
-    else if (cg_ak == NK_StringNode) cg_qm = nt_str(nt, argv[0], "content");
+  return 0;
+}
+
+static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  if (recv >= 0 && argc >= 1 && !obj_defines_own(c, id, recv, "const_get")) {
+    const char *cg_qm = vis_arg_name(nt, argv[0]);
     /* const_get(name, false) searches only the receiver's own constants */
     int cg_own = 0;
     int cg_rk = cg_qm ? const_get_recv_class_for(c, id, recv, cg_qm) : CG_NONE;
@@ -2156,7 +2145,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_puts(b, "({ if (!("); emit_cond(c, argv[1], b); buf_puts(b, ")) (void)");
       emit_const_get_own_miss(c, recv, cg_qm, b);
       buf_puts(b, "; ");
-      emit_call_reflection_arms(c, id, b, nt, name, recv, 1, argv, rt);
+      emit_const_get_call(c, id, b, recv, 1, argv);
       buf_puts(b, "; })");
       return 1;
     }
@@ -2237,7 +2226,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int library = cgv && const_get_library_choice(c, cg_rk, cg_qm, cg_inherit);
         int cg_guard = library || const_get_value_guard(c, recv, cg_rk, cg_qm, cg_key, cg_inherit);
         if (cg_guard) emit_const_get_guard(c, recv, cg_qm, cg_key, library ? cgv : NULL, b);
-        else cg_guard = emit_const_get_effects(c, id, recv, argc, argv, b);
+        else cg_guard = emit_const_lookup_effects(c, id, recv, argc, argv, b);
         if (library) {
           Buf ref = {0};
           buf_printf(&ref, "cst_%s", cg_key);
@@ -2275,7 +2264,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          above knows only VALUE constants, so `Object.const_get(:Foo)` on a
          class the program defines fell through to the NameError below (#3969). */
       if (cg_cls >= 0) {
-        int effects = emit_const_get_effects(c, id, recv, argc, argv, b);
+        int effects = emit_const_lookup_effects(c, id, recv, argc, argv, b);
         if (repr_as_ty(c, id) == TY_CLASS) buf_printf(b, "((sp_Class){%d})", cg_cls);
         else buf_printf(b, "sp_box_class((sp_Class){%d})", cg_cls);
         if (effects) buf_puts(b, ")");
@@ -2291,7 +2280,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int guard = cg_rk == CG_NONE && !strstr(cg_qm, "::") && is_loaded_stdlib_class(cg_builtin) &&
                     (repr_as_ty(c, recv) == TY_CLASS || repr_as_ty(c, recv) == TY_POLY);
         if (guard) emit_const_get_guard(c, recv, cg_qm, NULL, NULL, b);
-        else guard = emit_const_get_effects(c, id, recv, argc, argv, b);
+        else guard = emit_const_lookup_effects(c, id, recv, argc, argv, b);
         Buf vb = {0};
         emit_builtin_class_value(c, cg_builtin, &vb);
         emit_boxed_text(c, TY_CLASS, vb.p, b);
@@ -2365,74 +2354,61 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     unsupported(c, id, "const_get (needs a compile-time-known constant name)");
     return 1;
   }
-
-  /* Class.const_defined?(:K): compile-time presence check. Constants are
-     recorded in a flat namespace, so this consults the global const and class
-     tables rather than the receiver's own constants. */
-  if (sp_streq(name, "const_defined?") && recv >= 0 && argc >= 1 && class_recv_user_cmethod(c, id, recv, name) < 0 &&
-      nt_kind(nt, recv) == NK_ConstantReadNode) {
-    NodeKind ak = nt_kind(nt, argv[0]);
-    const char *qm = NULL;
-    if (ak == NK_SymbolNode) qm = nt_str(nt, argv[0], "value");
-    else if (ak == NK_StringNode) qm = nt_str(nt, argv[0], "content");
-    /* a run-time name asks Socket's table as a literal one does: the program
-       declares none of the system's constants for desugar's arms to list */
-    if (!qm && argc == 1 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
-      TyKind st = repr_as_ty(c, argv[0]);
-      buf_puts(b, "sp_sock_const_defined(");
-      if (st == TY_STRING) emit_expr(c, argv[0], b);
-      else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-      else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
-      buf_puts(b, ")");
-      return 1;
-    }
-    /* (name, inherit): the name read first, then the flag (which Socket's
-       table has no ancestors for), and a name that is neither a String nor
-       a Symbol a TypeError, as CRuby's */
-    if (!qm && argc == 2 && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
-      int tn = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], tn, " ", b);
-      emit_expr_for_effect(c, argv[1], b);
-      buf_printf(b, "; sp_sock_const_defined_val(_t%d); })", tn);
-      return 1;
-    }
-    if (qm) {
-      if (const_name_is_wrong(qm)) {
-        buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
-        buf_printf(b, "), sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", ");
-        emit_str_literal(b, qm);
-        buf_printf(b, ")), 0)");
-        return 1;
-      }
-      const char *cd_rnm = nt_str(nt, recv, "name");
-      /* Socket's constants are the system's: the run time asks its table */
-      if (cd_rnm && sp_streq(cd_rnm, "Socket") && sp_feature_required("socket")) {
-        /* (through the helper that reads a path through Socket itself) */
-        buf_puts(b, "sp_sock_const_defined(");
-        emit_str_literal(b, qm);
-        buf_puts(b, ")");
-        return 1;
-      }
-      int cd_rk = const_get_recv_class(c, id, recv);
-      /* const_defined?(name, false) restricts the search to the receiver's own
-         constants, so an inherited one does not count (#3762). A flag only
-         the run time knows (a local or a parameter holding false) picks
-         between the two answers by its truth. */
-      NodeKind fk = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
-      int cd_own = fk == NK_FalseNode || fk == NK_NilNode;
-      if (!const_flag_literal(fk)) {
-        buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
-        emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
-        buf_puts(b, " : ");
-        emit_const_defined_answer(c, recv, cd_rk, qm, 1, b);
-        buf_puts(b, ")");
-        return 1;
-      }
-      emit_const_defined_answer(c, recv, cd_rk, qm, cd_own, b);
-      return 1;
-    }
-  }
   return 0;
+}
+
+static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || argc < 1 || nt_kind(nt, recv) != NK_ConstantReadNode ||
+      class_recv_user_cmethod(c, id, recv, "const_defined?") >= 0) return 0;
+  if (nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket")) {
+    if (argc > 2) return 0;
+    /* Hold the name across the flag. The runtime validates both literal
+       and converted names after evaluation, preserving their byte length. */
+    int tn = ++g_tmp;
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], tn, " ", b);
+    buf_printf(b, "sp_sock_const_defined_val(_t%d, ", tn);
+    if (argc == 2) emit_cond(c, argv[1], b);
+    else buf_puts(b, "1");
+    buf_puts(b, "); })");
+    return 1;
+  }
+  const char *qm = vis_arg_name(nt, argv[0]);
+  if (!qm) return 0;
+  if (const_name_is_wrong(qm)) {
+    int effects = emit_const_lookup_effects(c, id, recv, argc, argv, b);
+    buf_puts(b, "(sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %s\", ");
+    emit_str_literal(b, qm);
+    buf_puts(b, ")), 0)");
+    if (effects) buf_puts(b, ")");
+    return 1;
+  }
+  int cd_rk = const_get_recv_class(c, id, recv);
+  /* const_defined?(name, false) restricts the search to the receiver's own
+     constants, so an inherited one does not count (#3762). A flag only
+     the run time knows (a local or a parameter holding false) picks
+     between the two answers by its truth. */
+  NodeKind fk = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
+  int cd_own = fk == NK_FalseNode || fk == NK_NilNode;
+  if (!const_flag_literal(fk)) {
+    buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
+    emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
+    buf_puts(b, " : ");
+    emit_const_defined_answer(c, recv, cd_rk, qm, 1, b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  emit_const_defined_answer(c, recv, cd_rk, qm, cd_own, b);
+  return 1;
+}
+
+int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt) {
+  if (is_respond_to_name(name)) return emit_respond_to_query(c, id, b, recv, argc, argv, rt);
+  if (is_const_set_name(name)) return emit_const_set_call(c, id, b, recv, argc, argv);
+  if (sp_streq(name, "const_get")) return emit_const_get_call(c, id, b, recv, argc, argv);
+  if (is_const_defined_name(name)) return emit_const_defined_call(c, id, b, recv, argc, argv);
+  return emit_method_defined_query(c, id, b, name, recv, argc, argv, rt);
 }
 
 /* Can the String an FFI argument node hands C be collected? A String
@@ -6592,17 +6568,14 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if (a0k == NK_SymbolNode) cn0 = nt_str(nt, argv[0], "value");
       else if (a0k == NK_StringNode) cn0 = nt_str(nt, argv[0], "unescaped");
       if (cn0) {
+        const NodeKind rk0 = nt_kind(nt, recv);
+        if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) && sp_feature_required("socket"))
+          return emit_const_defined_call(c, id, b, recv, argc, argv);
         if (const_name_is_wrong(cn0)) {
           buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
           buf_printf(b, "), sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", ");
           emit_str_literal(b, cn0);
           buf_printf(b, ")), 0)");
-          return 1;
-        }
-        const NodeKind rk0 = nt_kind(nt, recv);
-        if (rk0 == NK_ConstantReadNode && nt_name_is(nt, recv, SYM_SOCKET) &&
-            sp_feature_required("socket")) {
-          buf_printf(b, "(sp_sock_const_defined(\"%s\"))", cn0);
           return 1;
         }
         int vci = view_class_is(c, recv, ELAB_GAIN_CONSTS);   /* a class-tag arm's: as its class's literal */

@@ -1,0 +1,20 @@
+:flag
+"wrong constant name bad"
+"flag failed"
+:flag
+true
+:flag
+true
+:flag
+false
+:convert
+true
+:flag
+:convert
+true
+"no implicit conversion of nil into String"
+:flag
+:convert
+true
+true
+true

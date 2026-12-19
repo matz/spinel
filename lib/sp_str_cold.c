@@ -19,6 +19,7 @@ extern SP_TLS int sp_re_sub_matched;   /* sp_re.h: the bang forms' "a substituti
 /* sp_re.h: what gsub / sub / scan with a String pattern leave in `$~`, when
    the program reads it (sp_re_track_last) */
 extern int sp_re_track_last;
+int sp_re_char_upper(uint32_t cp);
 int sp_re_char_alnum(uint32_t cp);   /* lib/regexp/re_spinel.c */
 void sp_re_clear_last_match(void);
 void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
@@ -342,6 +343,29 @@ static const char *sp_str_inspect_x(const char *s, int xctl) {
 const char*sp_str_inspect(const char*s){return sp_str_inspect_x(s,s&&sp_str_is_binary(s));}
 /* A Symbol with an ASCII name is US-ASCII in CRuby: :"a\x00" */
 static const char*sp_sym_name_quote(const char*n){return sp_str_inspect_x(n,n&&(sp_str_is_binary(n)||sp_str_ascii_only(n)));}
+static int sp_ident_continue(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+}
+
+/* One constant identifier, possibly a slice of a qualified name. The first
+   character must be uppercase or titlecase. Titlecase characters have a
+   lowercase mapping but need not have the Unicode Uppercase property. */
+sp_bool sp_const_name_p(const char *s, size_t len) {
+  if (!len) return FALSE;
+  size_t i = 1;
+  if ((unsigned char)s[0] < 0x80) {
+    if (s[0] < 'A' || s[0] > 'Z') return FALSE;
+  } else {
+    if (!sp_utf8_valid_len((const unsigned char *)s, len)) return FALSE;
+    uint32_t cp;
+    i = sp_utf8_decode(s, &cp);
+    if (!sp_re_char_upper(cp) && sp_uc_tolower(cp) == cp) return FALSE;
+  }
+  for (; i < len; i++) if (!sp_ident_continue((unsigned char)s[i])) return FALSE;
+  return TRUE;
+}
+
 /* A symbol prints without quotes when its name is a plain identifier (an
    @ivar / @@cvar / $gvar, or a bare name optionally ending in ? ! =) or a
    known operator method name; otherwise it is quoted like a string: :"a b". */
@@ -353,8 +377,7 @@ sp_bool sp_sym_plain_name_p(const char *p, sp_bool allow_suffix) {
   unsigned char c = (unsigned char)*p;
   if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80)) return FALSE;
   for (p++; (c = (unsigned char)*p) != '\0'; p++)
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9') || c == '_' || c >= 0x80)) break;
+    if (!sp_ident_continue(c)) break;
   if (allow_suffix && (*p == '?' || *p == '!' || *p == '=')) p++;
   return *p == '\0';
 }

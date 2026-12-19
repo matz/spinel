@@ -2742,6 +2742,12 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       if (repr_of(c, v).kind == RK_BOXED) {
         buf_puts(b, "sp_poly_as_bigint("); emit_expr(c, v, b); buf_puts(b, ")");
       }
+      /* a nil is the slot's NULL, as the statement form writes it: made a
+         Bignum of 0, `x = (if c then v = nil ... end)` answered 0 */
+      else if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
+      else if (ty_is_nil_or_void(repr_as_ty(c, v))) { buf_puts(b, "((void)("); emit_expr(c, v, b); buf_puts(b, "), (sp_Bigint *)NULL)"); }
+      /* ...and an Integer that can be nil carries it through (emit_bigint_operand) */
+      else if (repr_as_ty(c, v) == TY_INT && repr_has_opt(c, v)) emit_bigint_operand(c, v, b);
       else if (!emit_bigint_lit(c, v, b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, v, b); buf_puts(b, ")"); }
     }
     /* poly RHS into a scalar/string slot: the same unbox the statement form

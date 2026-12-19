@@ -4781,6 +4781,16 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
    method_missing, as it did for every such name. Not for a name the
    run-time method table answers (dt), whose entry counts itself, nor one
    that has a case already (seen, or the send family's). */
+/* ...the tests of those cases, by the name's symbol (_t0) and the receiver's class (_ck0, an object's; _ck1, a class
+   value's), made once (pd_helper) for each set of tests: written at each send, a send over many names of many classes
+   was a large program's longest lines */
+static void dsend_arity_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)c;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1);\n", fname);
+  buf_printf(def, "/* the ArgumentError of a send by a run-time name no definition takes the count of */\n"
+                  "static const char *sp_pd_%s(sp_int _t0, int _ck0, int _ck1) {\n  const char *_err0 = NULL; (void)_ck0; (void)_ck1;\n  %s\n  return _err0;\n}\n",
+             fname, (const char *)ud);
+}
 static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendArity *plan, int rnode,
                                           int t, const int *seen, int nseen, int dt, Buf *b) {
   if (!plan->names.n || rnode < 0) return;
@@ -4801,7 +4811,7 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
             (plan->keywords || !scope_missing_kw_message(c, m, msg, sizeof msg))) continue;
       }
       else arity_message(msg, sizeof msg, plan->given, a.expected, a.expected, "");
-      buf_printf(&arms, "if (_ck%d == %d) _err%d = \"", a.singleton, a.cls, t);
+      buf_printf(&arms, "if (_ck%d == %d) _err0 = \"", a.singleton, a.cls);
       emit_c_escaped(&arms, msg);
       buf_puts(&arms, "\"; ");
     }
@@ -4811,7 +4821,7 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
     for (int q = 0; q < nseen && sid >= 0; q++) if (seen[q] == sid) sid = -1;
     if (sid >= 0) {
       buf_printf(&cases, "case %d: ", sid);
-      buf_printf(&tests, "if (_t%d == %d) { %s} ", t, sid, arms.p);
+      buf_printf(&tests, "if (_t0 == %d) { %s} ", sid, arms.p);
     }
     free(arms.p);
   }
@@ -4831,8 +4841,8 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
                tk, rb.p ? rb.p : "sp_box_nil()", tk, tk, tk, tk);
     /* Evaluate the supplied arguments once, only on the selected
        rejection. A miss below evaluates its own operands. */
-    buf_printf(b, "const char *_err%d = NULL; ", t);
-    buf_puts(b, tests.p);
+    const char *fn = pd_helper(c, tests.p, dsend_arity_make, tests.p);
+    buf_printf(b, "const char *_err%d = sp_pd_%s(_t%d, _ck0, _ck1); ", t, fn, t);
     buf_printf(b, "if (_err%d) { ", t);
     int argc;
     const int *argv = nt_call_args(c->nt, id, &argc);

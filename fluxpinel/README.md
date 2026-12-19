@@ -572,8 +572,9 @@ This section is for work on Fluxpinel itself. Fluxpinel is the directory
 `fluxpinel` of the repository of spinel. Run the commands of this section
 in that directory. A build from a checkout needs git, a C compiler, libffi
 and Ruby for the build tools. `make deps` builds the spinel of the
-repository in place. On macOS, install libffi and OpenSSL with Homebrew
-(`brew install libffi openssl`); the Makefile finds them there.
+repository in place. On macOS, the SDK provides libffi and OpenSSL comes
+from Homebrew (`brew install openssl`); the Makefile finds Homebrew kegs
+(including libffi, if installed) there.
 
 `make deps` then runs `make libs`. `make libs` fetches the libraries of
 `--irb` into `deps/libs`:

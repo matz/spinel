@@ -12466,6 +12466,11 @@ void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int 
 }
 
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b);
+/* Set while a default of a conversion bridge -- a function of its own,
+   with no frame of the method's -- is spelled (bridge_call_text). A proc
+   literal there that reads $~ takes no capture, as with no prelude at all,
+   and runs in its caller's registers. */
+static int g_bridge_dflt;
 
 /* The block an inline spliced in (g_block_id) is caller code: it runs under the
    self, emitting class and rename depth its definition site had, which the
@@ -13876,7 +13881,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      shape source, read where the proc is built (sp_proc_shape_from) */
   int fsh = tblk >= 0 ? nt_ref(nt, tblk, "fwd_shape") : -1;
   if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
-  if (!has_env && (!re_lex || !g_pre)) {
+  if (!has_env && (!re_lex || !g_pre || g_bridge_dflt)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
                tid, meta.arity, is_lambda ? "TRUE" : "FALSE", meta.count, meta.args);
   }
@@ -17539,7 +17544,19 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
     if (root) emit_repr_ctype(c, repr_rendered(c, pr.as_ty, pr.handle), &d);
     else buf_puts(&d, "__auto_type");
     buf_printf(&d, " _bd%d_%d = ", t, i);
-    emit_arg_or_default(c, m, i, -1, &d);
+    /* what the default hoists (an Array literal's temporaries) runs with
+       it, in its place: a bridge function has no statement to hoist to */
+    Buf pre, val;
+    memset(&pre, 0, sizeof pre); memset(&val, 0, sizeof val);
+    int sv_bd = g_bridge_dflt;
+    if (!g_pre) g_bridge_dflt = 1;
+    CgPre sv_pre = cg_pre_enter(&pre, 0);
+    emit_arg_or_default(c, m, i, -1, &val);
+    cg_pre_leave(sv_pre);
+    g_bridge_dflt = sv_bd;
+    if (pre.len) buf_printf(&d, "({\n%s%s; })", pre.p, val.p ? val.p : "");
+    else buf_puts(&d, val.p ? val.p : "");
+    free(pre.p); free(val.p);
     buf_puts(&d, "; ");
     if (root) {
       char vn[48];

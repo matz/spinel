@@ -2865,10 +2865,9 @@ int cplan_raise_names_self(Compiler *c, int id);
    the emitter makes of mi there runs where the owner says the call misses (an arm of a switch over the
    runtime self that names another class runs on none of them)? */
 int cplan_bare_self_runs(Compiler *c, int id, int mi);
-/* ...and no core class
-   of CRuby's has a method of its name, so the miss is no builtin the
-   compiler lacks, nor a call the compiler made
-   (is_compiler_call_name)? */
+/* Does the bare call miss without a possible core answer, or raise
+   because every self undefines the Kernel or Enumerable method?
+   Excludes compiler-generated names (is_compiler_call_name). */
 int cplan_bare_raises(Compiler *c, int id);
 /* Does bare call id raise where it runs, so it gives no value: a
    public_send's privacy raise on the self the code runs with
@@ -3022,6 +3021,9 @@ int cplan_program_missing(Compiler *c);
 int cplan_enum_missing_each(Compiler *c, int id, int ci);
 /* Only valid behind an exact-class guard. A subclass may provide each. */
 int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
+/* An exact receiver can use the builtin or its undef history even
+   when a subclass supplies the iterator. Exclude custom missing hooks. */
+int cplan_enum_builtin_lookup(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);

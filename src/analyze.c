@@ -16519,14 +16519,14 @@ int desugar_marshal_restore_at(Compiler *c, LowerCtx *lc, int id) {
    names (the arguments go to the block; neither runs the subclass's
    initialize, which a program's Thread subclass is refused for anyway).
    Done first, so every pass that recognizes a thread's block reads one
-   spelling. A program defining a class method of either name on Thread
-   itself keeps its call: `def self.start` in a Thread body (or in its
-   `class << self`) or `def Thread.start`. Another class's `def self.start`
-   (a server's) beside a Thread reopening that defines other methods (the
-   Process.detach builtin's #pid) is no such definition. */
+   spelling. Keep a call whose name Thread overrides, whether by
+   `def Thread.start`, a def in `class << Thread`, or a class method in
+   a Thread reopening. Another class's `def self.start` beside a Thread
+   reopening that defines other methods is no such override. */
 static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
   const NodeTable *nt = c->nt;
   int dr = nt_ref(nt, def, "receiver");
+  if (dr >= 0) dr = nt_def_receiver(nt, dr);
   if (dr >= 0 && nt_kind(nt, dr) != NK_SelfNode) {
     const char *rn = top_level_const_name(nt, dr);
     return rn && sp_streq(rn, "Thread");
@@ -16538,7 +16538,11 @@ static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
     if (k == NK_SingletonClassNode) {
       /* This check runs before LW_PAREN_OPERANDS. */
       int ex = nt_paren_single(nt, nt_ref(nt, p, "expression"));
-      if (sing || nt_kind(nt, ex) != NK_SelfNode) return 0;
+      if (sing) return 0;
+      if (nt_kind(nt, ex) != NK_SelfNode) {
+        const char *rn = top_level_const_name(nt, ex);
+        return rn && sp_streq(rn, "Thread");
+      }
       sing = 1;
       continue;
     }
@@ -16552,20 +16556,28 @@ static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
 int desugar_thread_start_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
   const int *par = NULL;
-  int own = 0;
-  for (int id = 0; id < lc->n0 && !own; id++) {
+  int own = -1;
+  for (int id = 0; id < lc->n0; id++) {
     if (nt_kind(nt, id) != NK_DefNode) continue;
     const char *dn = nt_str(nt, id, "name");
     if (!dn || (!sp_streq(dn, "start") && !sp_streq(dn, "fork"))) continue;
     if (!par) par = comp_parent_map(c);
-    own = thread_start_def_on_thread(c, par, id);
+    if (!thread_start_def_on_thread(c, par, id)) continue;
+    if (own >= 0 && !sp_streq(nt_str(nt, own, "name"), dn)) return 0;
+    own = id;
   }
-  return !own;
+  /* With just one override, the other name still means Thread.new. */
+  if (own >= 0) {
+    lc->ids = sp_xmalloc(sizeof *lc->ids);
+    lc->ids[lc->nids++] = own;
+  }
+  return 1;
 }
 int desugar_thread_start_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "start") && !sp_streq(nm, "fork"))) return 0;
+  if (lc->nids && sp_streq(nt_str(nt, lc->ids[0], "name"), nm)) return 0;
   const char *rn = top_level_const_name(nt, nt_ref(nt, id, "receiver"));
   return rn && sp_streq(rn, "Thread");
 }

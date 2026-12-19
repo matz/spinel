@@ -3395,16 +3395,16 @@ void register_module_functions(Compiler *c) {
   }
 }
 
-/* Method name carried by a `private`/`public`/`protected` symbol/string arg. */
+/* Only complete names can be looked up in C-string method tables.
+   A literal with an embedded NUL must retain its Ruby byte length. */
 const char *vis_arg_name(const NodeTable *nt, int arg) {
   NodeKind ak = nt_kind(nt, arg);
-  if (ak == NK_NONE) return NULL;
-  if (ak == NK_SymbolNode) return nt_str(nt, arg, "value");
-  if (ak == NK_StringNode) {
-    const char *s = nt_str(nt, arg, "content");
-    return s ? s : nt_str(nt, arg, "unescaped");
-  }
-  return NULL;
+  const char *key;
+  if (ak == NK_SymbolNode) key = "value";
+  else if (ak == NK_StringNode) key = nt_str(nt, arg, "content") ? "content" : "unescaped";
+  else return NULL;
+  const char *s = nt_str(nt, arg, key);
+  return s && nt_str_len(nt, arg, key) == strlen(s) ? s : NULL;
 }
 
 static int vis_order_cmp(const void *a, const void *b) {

@@ -49,3 +49,10 @@ true
 :flag
 NoMethodError
 [:own, false]
+:receiver
+:flag
+false
+:flag
+false
+false
+:absent

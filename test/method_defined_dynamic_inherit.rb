@@ -106,3 +106,16 @@ begin
 rescue NoMethodError => error
   p error.class, error.args
 end
+
+# A complete Ruby name can contain a NUL after an existing method name.
+class BinaryName
+  def to_str = "own\0suffix"
+end
+p receiver.method_defined?(BinaryName.new, inherit(false))
+p Child.public_method_defined?(:"own\0suffix", inherit(false))
+p Child.method_defined?(*["own\0", false])
+if Child.method_defined?("own\0suffix", false)
+  p :prefix
+else
+  p :absent
+end

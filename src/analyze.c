@@ -8294,6 +8294,77 @@ static void bam_tab_build(Compiler *c) {
     }
   }
 }
+/* May the value `held` names be UnboundMethod capture id: a node traced to it, or one traced to none that is
+   typed a method object or not typed at all. A value of any other type is no: a Delegator's `__send__(m, *args)`
+   to its target, of a computed name, held every capture before. With `boxed_ok`, a boxed value is no too: none
+   of bind, bind_call or their sends binds a boxed UnboundMethod (each raises NoMethodError). */
+static int bam_unbound_held(Compiler *c, int held, int id, int boxed_ok) {
+  if (held < 0) return 0;
+  int *mns, nmn = method_recv_nodes(c, held, &mns), hit = 0;
+  for (int j = 0; j < nmn && !hit; j++) if (mns[j] == id) hit = 1;
+  free(mns);
+  if (nmn == 0) {
+    TyKind t = infer_type(c, held);
+    hit = t == TY_METHOD || t == TY_UNKNOWN || (!boxed_ok && t == TY_POLY);
+  }
+  return hit;
+}
+/* Can anything run the wrapper of `instance_method` capture id? An UnboundMethod runs only once bound (bind,
+   bind_call) or made a method (define_method, define_singleton_method), written or sent (a run-time name may be
+   any of them) or captured as a Method, so a wrapper no such site holds is reached by no call, and its body need
+   not call the method. `KERNEL_METHOD = Kernel.instance_method(:method)` beside no bind still built Kernel#method
+   of any name: an arm, and a wrapper of its own, per method the program defines (a Rails program kept 133 MB of
+   C in that one wrapper). */
+static int bam_unbound_unreached(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  static const char *const users[] = { "bind", "bind_call", "define_method", "define_singleton_method", NULL };
+  static const char *const senders[] = { "send", "__send__", "public_send", "method", "public_method", NULL };
+  for (int u = 0; users[u]; u++)
+    for (int bc = an_calls_named_first(c, users[u]); bc >= 0; bc = an_calls_named_next(bc)) {
+      if (nt_kind(nt, bc) != NK_CallNode) continue;
+      int an = 0; const int *av = nt_call_args(nt, bc, &an);
+      /* (define_method's Method is its second argument; one of a name alone, or a block, has none) */
+      if (u < 2 ? bam_unbound_held(c, nt_ref(nt, bc, "receiver"), id, 1) : an >= 2 && bam_unbound_held(c, av[1], id, 0))
+        return 0;
+    }
+  for (int u = 0; senders[u]; u++)
+    for (int sc = an_calls_named_first(c, senders[u]); sc >= 0; sc = an_calls_named_next(sc)) {
+      if (nt_kind(nt, sc) != NK_CallNode) continue;
+      int an = 0; const int *av = nt_call_args(nt, sc, &an);
+      if (an < 1) continue;
+      const char *sn = method_sym_arg(c, sc);
+      /* (a sent send passes its own name on: `um.send(:send, :bind_call, x)` binds as a run-time name may) */
+      for (int q = 0; sn && senders[q]; q++) if (sp_streq(sn, senders[q])) sn = NULL;
+      int k = -1;
+      for (int q = 0; sn && users[q]; q++) if (sp_streq(sn, users[q])) k = q;
+      if (sn && k < 0) continue;   /* (a name that binds nothing) */
+      int recv = nt_ref(nt, sc, "receiver");
+      if ((!sn || k < 2) && bam_unbound_held(c, recv, id, 1)) return 0;
+      /* (a sent define_method's Method: the argument after the name and the method's) */
+      if ((!sn || k >= 2) && u < 3 && an >= 3 && bam_unbound_held(c, av[2], id, 0)) return 0;
+    }
+  return 1;
+}
+
+/* The wrappers bam_unbound_unreached could not clear while a value it asked of was still untyped (a Delegator's
+   `__send__(m, *args)` to its target, of a computed name, before the target's type is known), asked again on the
+   settled types: one no site may bind runs no call, and its body becomes nil before any C is written for it. */
+static void bam_unbound_settle(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    int def = c->scopes[mi].def_node;
+    if (def < 0 || nt_kind(nt, def) != NK_DefNode || !nt_int(nt, def, "bam_unb_late", 0)) continue;
+    int site = (int)nt_int(nt, def, "bam_site", 0) - 1;
+    if (site < 0 || !bam_unbound_unreached(c, site)) continue;
+    int nl = nt_new_node(nt, "NilNode"), body = ast_stmts(nt, &nl, 1);
+    comp_grow_node_arrays(c);
+    c->nscope[nl] = c->nscope[body] = mi;
+    nt_node_set_ref(nt, def, "body", body);
+    c->scopes[mi].body = body;
+    comp_touch_scope(mi);
+    nt_node_set_int(nt, def, "bam_unb_late", 0);
+  }
+}
 /* Set by bam_call_argc: some site passes keywords (a trailing `k: v` or
    `**h`), which the wrapper takes as keywords and hands on as such */
 static int bam_sites_kw;
@@ -10321,6 +10392,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
        or when they disagree def __bam_<id>(__bam_r, *__bam_a) = __bam_r.<sym>(*__bam_a) */
     int passed = 0;
     int sites = bam_call_argc(c, id, &passed);
+    /* (an UnboundMethod nothing binds or defines a method of: its wrapper keeps the value its name and arity but
+       calls nothing, bam_unbound_unreached) */
+    /* (a value this round has not typed yet may be one: such a wrapper is asked again on the settled types,
+       bam_unbound_settle) */
+    int unb_cand = imcap && sites == -1 && !passed && nt_int(nt, id, "dyn_of", -1) < 0;
+    int unreached = unb_cand && bam_unbound_unreached(c, id);
     /* (a site passing keywords: the wrapper takes any count and the keywords, and hands both on) */
     int sites_kw = bam_sites_kw && !binop;
     if (passed == 2 && !reopen_def) passed = 0;
@@ -10500,6 +10577,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        `__bam_b ? __bam_r.m(..., &__bam_b) : __bam_r.m(...)`, so the
        no-block lane stays the plain call it always was. A Kernel
        function's body above (kfn_else) keeps its own shape. */
+    if (unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
     int bcall = body < 0 ? nt_clone_subtree(nt, call) : -1;
     if (bcall >= 0) {
       nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
@@ -10555,6 +10633,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        (cplan_bam_reopen_target) */
     if (bclasses) nt_node_set_str(nt, def, "bam_classes", bclasses);
     nt_node_set_int(nt, def, "bam_site", id + 1);
+    if (unb_cand && !unreached) nt_node_set_int(nt, def, "bam_unb_late", 1);
     /* its Method#arity is Comparable's, which a boxed self reads off the
        Method at run time (method_scope_arity) */
     if (cmp_only) nt_node_set_int(nt, def, "bam_cmp", 1);
@@ -57697,6 +57776,7 @@ void analyze_program(Compiler *c) {
   }
   an_pass_report();
   an_shadow_report();
+  AN_STEP_V("bam_unbound_settle", bam_unbound_settle(c));
   AN_PHASE("post_fixpoint", an_phase_post_fixpoint(c));
   AN_PHASE("enum_late", an_phase_enum_late(c));
   AN_PHASE("procs", an_phase_procs(c));

@@ -47186,7 +47186,7 @@ int desugar_missing_method_calls(Compiler *c) {
     mm_copy_start(mark);
     /* (a dynamic send's arm: the split keeps the mark, which the dispatch finds its arms by) */
     int dyn = nt_int(nt, id, "dyn_arm", 0);
-    int miss[16], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;
+    int miss[64], nmiss = 0, others = 0, reread = 0, str_mi = -1, bk_only = 0;   /* (16 but for a rebound literal's arms) */
     /* (the classes with a method_missing whose method of the name a run-time visibility edit may close: an arm each,
        taken where the receiver no longer answers the name publicly) */
     int vmiss[16], nvmiss = 0;
@@ -47280,17 +47280,31 @@ int desugar_missing_method_calls(Compiler *c) {
            instance of any class an instance_eval runs it on, not only the class it is written in: each built class
            whose method_missing answers nm takes its arm -- with the written class's alone, a DSL proxy's hook was
            never reached and the call raised NoMethodError on the proxy) */
-        if (mm_in_rself_literal(nt, id, &parent, &pmax))
-          for (int k = 0; k < c->nclasses && nmiss >= 0; k++) {
+        if (nmiss >= 0 && mm_in_rself_literal(nt, id, &parent, &pmax)) {
+          /* (a singleton class that answers the name keeps its object off the hook's arm, as mm_rself_misses records;
+             past the cap of those the added arms are taken back; this loop's arms run to 64, the rest left out with the
+             earlier ones kept) */
+          int keep = nmiss, keep_sg = nansg, sg_full = 0, added = 0;
+          for (int k = 0; k < c->nclasses && !sg_full; k++) {
+            if (c->classes[k].is_singleton_of) {
+              if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) {
+                if (nansg >= 16) sg_full = 1;
+                else ansg[nansg++] = k;
+              }
+              continue;
+            }
+            if (nmiss >= 64) continue;
             if (comp_class_is_module(c, &c->classes[k]) || !(c->classes[k].instantiated || c->classes[k].ctor_reachable)) continue;
             int dup = 0;
             for (int i = 0; i < nmiss && !dup; i++) dup = miss[i] == k;
             if (dup || mm_user_cached(c, id, k, mm_cls_cache) < 0) continue;
             if (mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm)) continue;
-            if (nmiss >= 16) { nmiss = -1; break; }
             miss[nmiss++] = k;
-            others = 1;
+            added = 1;
           }
+          if (sg_full) { nmiss = keep; nansg = keep_sg; }
+          else if (added) others = 1;
+        }
       }
     }
     else {
@@ -47591,7 +47605,7 @@ int desugar_missing_method_calls(Compiler *c) {
     }
     if (!parent) parent = an_parent_map(nt);
     int guard = str_arm && (str_guard >= 0 || hook_guard >= 0);
-    { int all[32], nall = 0;
+    { int all[80], nall = 0;
       for (int i = 0; i < nmiss; i++) all[nall++] = miss[i];
       for (int i = 0; i < nvmiss; i++) all[nall++] = vmiss[i];
       if (mm_split_declines(c, id, r, blk, reread, str_arm, guard, typed_builtin, top_only_nil, parent, all, nall)) continue; }

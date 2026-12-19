@@ -544,11 +544,6 @@ int bind_user_owner(Compiler *c, int target);   /* the class of the program an i
 int builtin_method_arity(const char *cls, const char *m, int *out);
 const char *builtin_method_params(const char *owner, const char *m, int *in_c);
 int builtin_method_known(const char *cls, const char *m);
-int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner);   /* codegen_call_class.c */
-/* The builtin class at the root of program class ci's chain, whose rows answer the methods the program defines none of
-   (refl_builtin_vis): Object unless the root names another, Struct or Data for theirs; NULL for a builtin or a module at
-   the root, "" for a superclass the rows cannot read (codegen_call_class.c) */
-const char *refl_builtin_root(Compiler *c, int ci);
 int emit_value_methods_reflection(Compiler *c, int id, Buf *b);   /* codegen_call_refl.c */
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
                                 Buf *defs);   /* codegen_call_refl.c */

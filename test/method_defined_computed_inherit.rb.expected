@@ -1,0 +1,24 @@
+false
+false
+false
+false
+true
+true
+true
+true
+:flag
+false
+:flag
+true
+:flag
+true
+:flag
+false
+:flag
+false
+:flag
+true
+true
+false
+false
+"wrong number of arguments (given 3, expected 1..2)"

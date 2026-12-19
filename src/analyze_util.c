@@ -9401,7 +9401,7 @@ const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_scl
   if (sg) {
     if (!is_builtin_module_mixin_name(leaf)) return NULL;
   } else {
-    int ok = (is_builtin_reopen_name(leaf) && !sp_streq(leaf, "Toplevel") && !sp_streq(leaf, "Class")) ||
+    int ok = (is_builtin_reopen_name(leaf) && !sp_streq(leaf, "Class")) ||
              sp_streq(leaf, "Fiber") || sp_streq(leaf, "Thread");
     if (!ok) return NULL;
   }

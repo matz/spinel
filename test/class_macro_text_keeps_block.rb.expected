@@ -1,0 +1,12 @@
+"http-user"
+"http-secret"
+"proxy.example"
+8080
+"given"
+[:user, :password, :host]
+Proc
+false
+[:host, :password, :port, :user]
+14
+:verbose
+:quiet

@@ -5372,6 +5372,10 @@ static int cmp_tail_answers_nothing(Compiler *c, int tail, TyKind cmp_ty, int cm
   const NodeTable *nt = c->nt;
   if (cmp_boxed || (!ty_is_unknown_or_void(cmp_ty))) return 0;
   if (tail < 0) return 0;
+  /* `x.tap { }` answers x: the call it is on decides (`a.nope(b).tap { }`) */
+  for (int n = 0; n < 8 && nt_kind(nt, tail) == NK_CallNode && nt_ref(nt, tail, "receiver") >= 0 &&
+                  sp_streq(nt_str(nt, tail, "name"), "tap"); n++)
+    tail = nt_ref(nt, tail, "receiver");
   NodeKind tk = nt_kind(nt, tail);
   return (tk == NK_CallNode && nt_ref(nt, tail, "block") < 0) || tk == NK_BreakNode || tk == NK_ReturnNode;
 }

@@ -553,7 +553,7 @@ int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
 typedef struct {
   const LrDef *words;
   const char *name;
-  int n, vis, cls, owner;   /* owner < 0 for an implicit entry */
+  int n, vis, cls, owner;   /* cls for a generated member, < 0 for a builtin */
 } ElabForwarding;
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);

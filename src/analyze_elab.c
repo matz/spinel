@@ -28926,6 +28926,7 @@ static int lr_bv_own(void *ud, int cls, int sg) {
     }
     if (!d) return 0;
     if (d->kind == LR_UNDEF || d->kind == LR_REMOVE) return LR_W_STOP;
+    b->owner = oc;  /* Object and main share one physical table. */
     b->vis = d->vis;
     return LR_W_STOP;
   }
@@ -28938,7 +28939,10 @@ static int lr_bv_own(void *ud, int cls, int sg) {
      A removal leaves lookup to the next owner. */
   if (o == ELAB_NO && !d && b->origin >= 0 && !sg && cls >= 0 && cls != b->origin) {
     int call = class_def_record(c->nt, c->classes[cls].def_node);
-    if (call >= 0 && struct_member_accessor(c, call, b->name)) return lr_bv_answer(b, 1);
+    if (call >= 0 && struct_member_accessor(c, call, b->name)) {
+      b->owner = cls;
+      return lr_bv_answer(b, 1);
+    }
   }
   if (o == ELAB_NO) return 0;
   if (o == ELAB_YES && d) {
@@ -29033,7 +29037,16 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     if (v->kind != LR_VIS || v->cut || v->absent || v->body || v->unplaced || v->gate) return;
     conditional |= v->may;
   }
-  if (!conditional || !lr_vis_cellable(c, h, NULL)) return;
+  /* A generated member is present and public before its first word.
+     Its history has no def to carry the visibility cell. */
+  int call = class_def_record(c->nt, c->classes[h->a].def_node);
+  int member = call >= 0 && struct_member_accessor(c, call, h->name);
+  if ((!conditional && !member) || !lr_vis_cellable(c, h, NULL)) return;
+  if (member) {
+    h->forward_owner = h->a;
+    h->forwarding = SP_VIS_PUBLIC + 1;
+    return;
+  }
   int owner;
   int base = lr_word_inherited_vis(c, h, h->v[0].node, &owner);
   if (base < 0) return;
@@ -29054,7 +29067,7 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
 }
 static int lr_forwarding_cell(const LoadRecord *r, const LrHist *h, ElabForwarding *out) {
   if (!h || !h->forwarding) return -1;
-  *out = (ElabForwarding){ h->v, h->name, h->n, h->forwarding - 1, h->a, h->forward_owner };
+  if (out) *out = (ElabForwarding){ h->v, h->name, h->n, h->forwarding - 1, h->a, h->forward_owner };
   return (int)(h - r->hist);
 }
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {

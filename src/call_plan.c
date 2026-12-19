@@ -11528,6 +11528,10 @@ void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
   mtab_leave(c);
   for (int q = 0; q < nown; q++) fn(ud, c->scopes[own[q]].name);
   free(own);
+  /* A forwarded name need not have an instance scope on this chain. */
+  const ClassInfo *self = &c->classes[cls];
+  for (int j = 0; j < self->nvis; j++)
+    if (elab_forwarding_cell(c, cls, self->vis_names[j], NULL) >= 0) fn(ud, self->vis_names[j]);
   for (int p = cls; p >= 0; p = c->classes[p].parent)
     for (int m = 0; m < c->n_native_methods; m++)
       if (c->native_methods[m].class_id == p && !c->native_methods[m].kind) fn(ud, c->native_methods[m].name);
@@ -13731,6 +13735,9 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
                         (builtin && class_builtin_has_method(c, vcid, mn)) ||
                         /* (a reopened Kernel's def, which desugar_kernel_reopen hoists out of Kernel's body) */
                         (vcid >= 0 && vcid == comp_core_class(c, CORE_KERNEL) && cplan_kernel_def(c, mn)));
+  /* A forwarding word can reach a top-level def without a method
+     scope on the receiving class. The load walk proved that lookup. */
+  if (!found && !cm && !mfw && elab_forwarding_cell(c, vcid, mn, NULL) >= 0) found = 1;
   /* A captured constructor has no method scope for call_target. */
   if (cm && !found && c->has_cm_builtin_alias) {
     int an = cplan_record_index_alias_node(c, vcid, mn);
@@ -25707,6 +25714,12 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   }
   return 1;
 }
+static void guarded_word(CplanCells *out, int cell) {
+  int k = out->n++;
+  out->val[k] = 1;
+  ver_cell_name(cell, out->cell[k]);
+  ver_vis_cell_name(cell, out->vis[k]);
+}
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
   /* A conditional visibility change creates a forwarding entry. Restoring
      the original visibility leaves that entry in the local table. */
@@ -25716,11 +25729,17 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
     if (out) {
       memset(out, 0, sizeof *out);
       if (!own && forwarding_prepends(c, cls, name, out)) return 1;
-      int k = out->n++;
-      out->val[k] = 1;
-      ver_cell_name(cell, out->cell[k]);
-      ver_vis_cell_name(cell, out->vis[k]);
-      if (!own) {
+      guarded_word(out, cell);
+      if (f.owner == cls) {
+        out->els = core_bit_of_vis(f.vis);
+      } else if (!own) {
+        ElabForwarding source;
+        int parent = f.owner >= 0 ? elab_forwarding_cell(c, f.owner, name, &source) : -1;
+        if (parent >= 0 && source.owner == f.owner) {
+          guarded_word(out, parent);
+          out->els = core_bit_of_vis(source.vis);
+          return 1;
+        }
         ElabVersion vs[VER_MAX_ARMS];
         int n = forwarding_versions(c, f.owner, f.name, vs);
         guarded_versions(c, vs, n, out);

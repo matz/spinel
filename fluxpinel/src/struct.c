@@ -417,6 +417,12 @@ static int fx_record_enum(const char *name) {
   return 0;
 }
 
+/* The size of the Enumerator that each and each_pair answer: the members. */
+static sp_RbVal fx_record_size_step(void *ctx, int argc, sp_RbVal *argv) {
+  (void)argc; (void)argv;
+  return sp_box_int((sp_int)(intptr_t)ctx);
+}
+
 static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (!fx_is_fx_object(r)) return 0;
@@ -527,6 +533,12 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   if (argc == 0 && (FX_IS("size") || FX_IS("length"))) { *out = sp_box_int(rk->nmembers); return 1; }
+  if (argc == 0 && !blk && (FX_IS("each") || FX_IS("each_pair"))) {
+    sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
+    FxBlock size = { .cfn = fx_record_size_step, .ctx = (void *)(intptr_t)rk->nmembers };
+    *out = fx_to_enum_b(r, 1, &meth, &size);
+    return 1;
+  }
   if (argc == 0 && blk && (FX_IS("each") || FX_IS("each_pair"))) {
     for (int i = 0; i < rk->nmembers; i++) {
       v = fx_rec_get(r, rk, i);

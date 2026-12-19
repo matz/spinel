@@ -1601,6 +1601,14 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
     if (wk == NK_MultiWriteNode ||
         ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_COMPOUND_W)) ||
         ((wt & NTK_LOCAL) && (wt & NTK_LOGICAL_W)))
+      return 1;
+    /* a plain write of an Integer or a Float: the statement form ends in
+       the write to the variable, which may hold the oint (`$g = q` where
+       $g starts nil), while the block answers the value; the expression
+       form answers it in the form the write's value has */
+    if ((wk == NK_LocalVariableWriteNode || wk == NK_InstanceVariableWriteNode ||
+         wk == NK_GlobalVariableWriteNode || wk == NK_ClassVariableWriteNode) &&
+        oint_kind(repr_as_ty(c, id)))
       return 1; }
   /* a global's plain write: the statement form's value is the slot's, an
      oint where the global can hold nil (`{ $g = 5 }` read as an Integer),

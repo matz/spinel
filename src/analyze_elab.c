@@ -14088,24 +14088,25 @@ static const char *lr_unreopened_builtin_mixin_ref(Compiler *c, int ref) {
    which the record holds as a mixin, defines no method of the name. Nor does, for a call on a class whose own
    history holds the name (behind: lr_own_holds_from), an `include` of a builtin module that has it: the module
    stands behind the class's own method (`def ==` in a class that includes Comparable). */
+/* ...the one entry of it at node */
+static int lr_opaque_node_defines(Compiler *c, int node, const char *name, int behind) {
+  const char *nm = node >= 0 && nt_kind(c->nt, node) == NK_CallNode ? nt_str(c->nt, node, "name") : NULL;
+  if (nm && is_mixin_call(nm)) {
+    int ac;
+    const int *av = nt_call_args(c->nt, node, &ac);
+    int ok = ac > 0;
+    for (int q = 0; q < ac && ok; q++) {
+      const char *bn = lr_unreopened_builtin_mixin_ref(c, av[q]);
+      ok = bn ? lr_builtin_mixin_lacks(bn, name) || (behind && sp_streq(nm, "include")) : lr_class_ref_at(c, av[q], NULL) >= 0;
+    }
+    if (ok) return 0;
+  }
+  return 1;
+}
 static int lr_opaque_defines_name(Compiler *c, int k, const char *name, int behind) {
   const LrHist *op = lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
-  for (int j = 0; op && j < op->n; j++) {
-    if (op->v[j].vis != LR_OPAQUE_DEFINES) continue;
-    int node = op->v[j].node;
-    const char *nm = node >= 0 && nt_kind(c->nt, node) == NK_CallNode ? nt_str(c->nt, node, "name") : NULL;
-    if (nm && is_mixin_call(nm)) {
-      int ac;
-      const int *av = nt_call_args(c->nt, node, &ac);
-      int ok = ac > 0;
-      for (int q = 0; q < ac && ok; q++) {
-        const char *bn = lr_unreopened_builtin_mixin_ref(c, av[q]);
-        ok = bn ? lr_builtin_mixin_lacks(bn, name) || (behind && sp_streq(nm, "include")) : lr_class_ref_at(c, av[q], NULL) >= 0;
-      }
-      if (ok) continue;
-    }
-    return 1;
-  }
+  for (int j = 0; op && j < op->n; j++)
+    if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_opaque_node_defines(c, op->v[j].node, name, behind)) return 1;
   return 0;
 }
 static int lr_mixin_class(Compiler *c, LrMixin *m);
@@ -16105,11 +16106,15 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
+      /* (an unreopened builtin module that lacks the name moves nothing for it, as elab_chain_settled reads it) */
+      if (lr_mixin_lacks(c, m, name)) continue;
       if (lr_inside(c, m->node, p0, p1) &&
           (lr_mixin_class(c, m) < 0 || lr_search(c, m->mod, 0, name, -1, p1, 1, 0, NULL, 0) != ELAB_NO)) return 1;
     }
+    /* (an opaque mixin of builtin modules lacking the name defines none of it, lr_opaque_node_defines) */
     for (int j = 0; op && j < op->n; j++)
-      if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_inside(c, op->v[j].node, p0, p1)) return 1;
+      if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_inside(c, op->v[j].node, p0, p1) &&
+          lr_opaque_node_defines(c, op->v[j].node, name, held && !sg)) return 1;
   }
   return 0;
 }

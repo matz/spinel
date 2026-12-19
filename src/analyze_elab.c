@@ -13725,6 +13725,19 @@ static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late,
   if (!late && lr_runs_again(c, m->node, p)) return ELAB_UNKNOWN;
   /* (a search that asks what the answer is where one mixin that may not have run has run, or has not) */
   if (m == lr_forced_mix && o == PROG_BEFORE) return lr_forced_ans;
+  /* (one that may not run, asked at a point its own run reaches: later in its statement list, or in a body a later
+     statement of that list holds, as an alias that follows an include in a class opened under a condition) */
+  /* (or past the class body it runs whole in: a later statement of the list the class's header is in, as a later
+     reopening in the same branch) */
+  if (o == PROG_BEFORE && may && !late && !m->may && !m->unplaced) {
+    const LrStmt *sv = lr_stmt_of(r, m->node);
+    for (int node = m->node, hops = 0; node >= 0 && hops < 64; hops++) {
+      if (lr_stmt_dominates(r, node, p)) return ELAB_YES;
+      if (!sv || sv->fmay || sv->fpartial || sv->frame < 0 || sv->frame >= r->nst) break;
+      sv = &r->st[sv->frame];
+      node = sv->node;
+    }
+  }
   return o == PROG_UNKNOWN ? ELAB_UNKNOWN : o != PROG_BEFORE ? ELAB_NO : may ? ELAB_UNKNOWN : ELAB_YES;
 }
 

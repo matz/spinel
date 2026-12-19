@@ -7935,6 +7935,14 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       }
     }
     if (is_to_array_alias(name)) { *out = TY_INT_ARRAY; return 1; }  /* (#2414) */
+    /* a beginless literal's begin is nil, as an endless one's end is */
+    if (argc == 0 && sp_streq(name, "begin")) {
+      int rn = nt_paren_single(nt, recv);
+      if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+        int lo = nt_ref(nt, rn, "left");
+        if (lo < 0 || nt_kind(nt, lo) == NK_NilNode) { *out = TY_POLY; return 1; }
+      }
+    }
     if (sp_streq(name, "minmax")) { *out = TY_POLY_ARRAY; return 1; }   /* [nil, nil] when empty (#2412) */
     /* An explicit infinity and an absent bound both permit an unbounded
        walk. Only the absent bound answers nil to #end (#3670, #2413). */

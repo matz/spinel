@@ -14772,7 +14772,9 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
             (void)tf; (void)ti; (void)tc;
           } else {
             /* #begin: nil for a beginless range, with its nil where the
-               consumer takes the oint (node_is_oint) */
+               consumer takes the oint (node_is_oint), boxed where the
+               call is (a beginless literal's begin, typed so) */
+            if (repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_box_oint(sp_range_begin_o(_t%d))", t); break; }
             oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_begin_o(_t%d)", t); oint_close(c, id, b);
           }
           break;

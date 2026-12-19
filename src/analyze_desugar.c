@@ -35577,7 +35577,13 @@ int desugar_builtin_scalar_calls(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int bx = (int)nt_int(nt, id, "bx_container", -1);
     if (recv < 0) {
-      changed |= bx_revert_widened(c, id);
+      int back = bx_revert_widened(c, id);
+      changed |= back;
+      /* (a call of a method the program adds to Comparable whose receiver has widened to a boxed value since:
+         split by the value's class, as a call first met on a boxed receiver is) */
+      int nr = back ? nt_ref(nt, id, "receiver") : -1;
+      if (nr >= 0 && bx == SP_BX_COMPARABLE && infer_type(c, nr) == TY_POLY && !nt_safe_nav(nt, id))
+        bx_cmp_boxed_split(c, id, copy, nr, nt_str(nt, id, "name"));
       continue;
     }
     /* the version of the method that has run at the call: a later def of

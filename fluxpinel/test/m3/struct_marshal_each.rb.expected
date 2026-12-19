@@ -1,0 +1,31 @@
+Enumerator
+[1, 2]
+2
+[[:a, 1], [:b, 2]]
+Enumerator
+[[1, 0], [2, 1]]
+[[1], [2]]
+true
+"\x04\bS:\x06S\a:\x06ai\x06:\x06bi\a"
+#<struct S a=1, b=2>
+true
+S
+1
+2
+"\x04\bS:\x06D\a:\x06qi\b:\x06rI\"\x06x\x06:\x06ET"
+#<data D q=3, r="x">
+true
+true
+#<struct K a=1>
+true
+true
+true
+#<struct S a=1.5, b=:sym>
+TypeError
+"struct S not compatible (:x for :a)"
+"struct S not compatible (struct size differs)"
+ArgumentError
+[9, 2]
+2
+[[:a, 9], [:b, 8]]
+9

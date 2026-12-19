@@ -549,6 +549,13 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = r;
     return 1;
   }
+  if (argc == 0 && !blk && (FX_IS("each") || FX_IS("each_pair"))) {
+    /* an Enumerator that reads the members when it runs, sized by them */
+    sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
+    FxBlock size = { .cfn = fx_record_size_step, .ctx = (void *)(intptr_t)rk->nmembers };
+    *out = fx_to_enum_b(r, 1, &meth, &size);
+    return 1;
+  }
   if (FX_IS("values_at")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

@@ -26909,6 +26909,16 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     x.cm = 1; x.top = -1;
     cdef_q(q, CDEF_WALK, nt_ref(nt, id, "body"), x);
   }
+  /* (a top-level `class << R`, for the conditional aliases alone (cdef_cond_alias_copies): the class methods of
+     the class at R's path, in a body of their own, cls the singleton class node) */
+  else if (k == NK_SingletonClassNode && !mark_reopen && x.cls == -1 &&
+           nt_kind(nt, nt_ref(nt, id, "expression")) == NK_ConstantReadNode) {
+    char *p = own = sp_xmalloc(1024);
+    snprintf(p, 1024, "%s", x.path);
+    cdef_path(c, nt, nt_ref(nt, id, "expression"), p, 1024);
+    x.path = p; x.cls = id; x.cm = 1; x.top = -1; x.here = 0;
+    cdef_q(q, CDEF_WALK, nt_ref(nt, id, "body"), x);
+  }
   else if (cdef_vis_def(nt, id) >= 0) {
     x.vis = nt_str(nt, id, "name");
     cdef_q(q, CDEF_WALK, cdef_vis_def(nt, id), x);
@@ -28411,8 +28421,10 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     const char *on = od >= 0 ? cdef_lit(nt, od) : NULL, *nn = nw >= 0 ? cdef_lit(nt, nw) : NULL;
     if (!on || !nn || sp_streq(on, nn)) continue;
     int d = -1;
+    /* (an alias in a top-level `class << R` copies a class method of R's from any body of R before it) */
+    int sgc = v[i].cls >= 0 && nt_kind(nt, v[i].cls) == NK_SingletonClassNode;
     for (int j = 0; j < i; j++) {
-      if (v[j].cm != v[i].cm || v[j].cls != v[i].cls || strcmp(v[j].path, v[i].path)) continue;
+      if (v[j].cm != v[i].cm || (v[j].cls != v[i].cls && !sgc) || strcmp(v[j].path, v[i].path)) continue;
       int jd = v[j].def >= 0 ? v[j].def : -1;
       int ja = v[j].al;
       int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
@@ -28430,6 +28442,8 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     if (at < 0) continue;
     int cp = nt_clone_subtree(nt, d);
     nt_node_set_str(nt, cp, "name", nn);
+    /* (`def self.m` copied into a `class << R` body is a def of the body's own) */
+    if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
     static const char *const pos[] = { "node_line", "node_file", "node_col" };
     for (int k = 0; k < 3; k++) nt_node_set_int(nt, cp, pos[k], nt_int(nt, a, pos[k], 0));
     int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);

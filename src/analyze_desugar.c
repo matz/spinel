@@ -57245,3 +57245,90 @@ int desugar_body_word_value(Compiler *c) {
   if (grown) comp_grow_node_arrays(c);
   return changed;
 }
+
+/* A visibility word, a statement of a class or module body, whose argument is no literal: CRuby applies it to the
+   name the argument evaluates to. A parenthesized sequence (`private (nil; :hi)`, `private (nil; attr_writer :w)`)
+   is its last statement, the statements before it running first as statements of their own just ahead (the
+   word's first argument: nothing of the call runs before it); a local's read (`name = :hi; private name`) is the
+   Symbol or String literal of the one write of the local in the body, a statement ahead of the word, where no
+   other node ahead of the word writes it. */
+static int vwa_writes_local(const NodeTable *nt, int n, const char *nm) {
+  if (n < 0) return 0;
+  if (nt_is_lvar_write_kind(nt_kind(nt, n)) && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), nm)) return 1;
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    if (vwa_writes_local(nt, nt_ref_at(nt, n, j), nm)) return 1;
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++)
+      if (vwa_writes_local(nt, ids[q], nm)) return 1;
+  }
+  return 0;
+}
+static int vwa_local_literal(const NodeTable *nt, const int *bb, int i, int rd) {
+  const char *nm = nt_str(nt, rd, "name");
+  int lit = -1;
+  if (!nm || nt_int(nt, rd, "depth", 0)) return -1;
+  for (int j = 0; j < i; j++) {
+    int st = bb[j], v = nt_kind(nt, st) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, st, "name"), nm) ? nt_ref(nt, st, "value") : -1;
+    if (v >= 0 && lit < 0 && (nt_kind(nt, v) == NK_SymbolNode || nt_kind(nt, v) == NK_StringNode) && !vwa_writes_local(nt, v, nm)) { lit = v; continue; }
+    if (vwa_writes_local(nt, st, nm)) return -1;
+  }
+  return lit;
+}
+int desugar_vis_word_args(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int d = 0; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode && dk != NK_SingletonClassNode) continue;
+    int body = dk == NK_SingletonClassNode ? nt_ref(nt, d, "body") : class_def_body(nt, d), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i], a = -1, an = 0;
+      if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0 ||
+          !visibility_of_name(nt_str(nt, st, "name")) || (a = nt_ref(nt, st, "arguments")) < 0) continue;
+      const int *av = nt_arr(nt, a, "arguments", &an);
+      for (int k = 0; k < an; k++) {
+        int x = av[k];
+        if (nt_kind(nt, x) == NK_LocalVariableReadNode) {
+          int lit = vwa_local_literal(nt, bb, i, x);
+          if (lit < 0) continue;
+          int cp = nt_clone_subtree(nt, lit);
+          if (cp < 0) continue;
+          nt_replace_child(nt, a, x, cp);
+          changed = 1;
+        }
+        else if (nt_kind(nt, x) == NK_ParenthesesNode) {
+          int pb = nt_ref(nt, x, "body"), pn = 0;
+          const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+          if (pn < 1) continue;
+          int inert = 1;
+          for (int q = 0; q + 1 < pn && inert; q++) {
+            NodeKind qk = nt_kind(nt, ps[q]);
+            inert = nt_is_simple_literal_kind(qk) || qk == NK_SelfNode || qk == NK_LocalVariableReadNode;
+          }
+          if (!inert && k > 0) continue;
+          int last = ps[pn - 1], nlead = inert ? 0 : pn - 1;
+          int *lead = nlead ? sp_xmalloc(sizeof(int) * (size_t)nlead) : NULL;
+          if (nlead) memcpy(lead, ps, sizeof(int) * (size_t)nlead);
+          nt_replace_child(nt, a, x, last);
+          if (nlead) {
+            int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + nlead));
+            memcpy(nb, bb, sizeof(int) * (size_t)i);
+            memcpy(nb + i, lead, sizeof(int) * (size_t)nlead);
+            memcpy(nb + i + nlead, bb + i, sizeof(int) * (size_t)(bn - i));
+            nt_node_set_arr(nt, body, "body", nb, bn + nlead);
+            free(nb);
+            bb = nt_arr(nt, body, "body", &bn);
+            i += nlead;
+          }
+          free(lead);
+          changed = 1;
+        }
+        av = nt_arr(nt, a, "arguments", &an);
+      }
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}

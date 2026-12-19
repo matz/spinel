@@ -14787,6 +14787,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             decline = 1;                                             /* the class owns the name */
           /* (an Enumerable with no each: its each's NoMethodError, desugar_enum_no_each_call) */
           else if (ty_is_object(rt) && enum_no_each_call_class(c, id) >= 0) decline = 1;
+          /* (and an object with no Enumerable behind it has no to_set: its
+             NoMethodError, where Set.new said "value must be enumerable") */
+          else if (ty_is_object(rt) && ty_object_class(rt) >= 0 && !comp_enum_behind(c, ty_object_class(rt))) decline = 1;
+          int poly_recv = rt == TY_POLY;
           if (!decline) {
             int cst = nt_new_node(nt, "ConstantReadNode");
             int one = nt_new_node(nt, "ArgumentsNode");
@@ -14809,7 +14813,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                  not what the class's own #to_a has to answer) */
               int arg = ty_is_array(rt) || ty_is_object(rt) || rt == TY_POLY ? recv : toa;
               nt_node_set_arr(nt, one, "arguments", &arg, 1);
-              nt_node_set_str(nt, id, "name", "new");
+              /* (a value of several types goes through __sp_to_set, which raises
+                 for one with no Enumerable behind it) */
+              nt_node_set_str(nt, id, "name", poly_recv && sp_streq(tsr->target, "Set") ? "__sp_to_set" : "new");
               nt_node_set_ref(nt, id, "receiver", cst);
               nt_node_set_ref(nt, id, "arguments", one);
               /* a block maps each element on the way in: Set.new's own block

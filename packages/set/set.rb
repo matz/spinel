@@ -565,6 +565,17 @@ class Set
     self
   end
 
+  # Enumerable#to_set of a value of several types (the compiler's rewrite of
+  # `x.to_set`): one with no Enumerable behind it has no to_set at all, the
+  # NoMethodError CRuby raises, where Set.new said "value must be enumerable".
+  def self.__sp_to_set(x, &blk)
+    unless x.is_a?(Enumerable)
+      d = x.nil? ? "nil" : x == true ? "true" : x == false ? "false" : "an instance of #{x.class}"
+      raise NoMethodError.new("undefined method 'to_set' for #{d}", :to_set, receiver: x)
+    end
+    new(x, &blk)
+  end
+
   # The combining ops reject a non-enumerable operand with ArgumentError rather
   # than letting the #each/#include? call fail as NoMethodError, matching CRuby.
   def self.check_enum(x)

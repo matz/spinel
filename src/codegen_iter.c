@@ -1583,11 +1583,14 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
   /* a variable's `||=`, `&&=` or `op=` (a local's, an instance, global or
      class variable's, a constant's) or a multiple write: the statement form is
      an if over the write, whose value is void, and the block answers the
-     variable */
+     variable. A plain write to an instance, global or class variable is the
+     same: its statement form's value is the slot's, which may be the
+     nullable or boxed form of the value the block answers (`{ @g = 5 }`
+     into an Integer) */
   { NodeKind wk = nt_kind(nt, id);
     uint32_t wt = nt_kind_traits(wk);
     if (wk == NK_MultiWriteNode ||
-        ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_COMPOUND_W)) ||
+        ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_ASSIGN_W)) ||
         ((wt & NTK_LOCAL) && (wt & NTK_LOGICAL_W)))
       return 1; }
   if (nt_kind(nt, id) != NK_CallNode) return 0;

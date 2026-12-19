@@ -41834,7 +41834,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       else splats = 1;
     }
     const char *taken;
-    if (!ok || !kwsplat_gated(nt, &al, id, args, n, &taken) || (pairs && !taken)) continue;
+    if (!kwsplat_gated(nt, &al, id, args, n, &taken) || (pairs && !taken)) continue;
     /* (a taken keyword's hash of pairs alone is the plan's to count, unless
        a key is computed: `z => 1` is the run time's) */
     if (!splats && cplan_hash_holds_key_past(c, kh, taken) >= 0) continue;
@@ -41859,6 +41859,8 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       kwsplat_drop_rows(nt, id);
       continue;
     }
+    /* (only now: `**nil` and `**{}` beside a splat go as they do alone) */
+    if (!ok) continue;
     /* (a taken keyword's hash of pairs and literals whose keys the plan
        reads: it counts the hash; a computed key, `**{k => v}`, is the run
        time's) */

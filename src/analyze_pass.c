@@ -28762,6 +28762,9 @@ static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
   if (seed == TY_POLY) return seed;
   int tail = ic_block_value(c->nt, block);
   TyKind value = tail >= 0 ? infer_type(c, tail) : TY_UNKNOWN;
+  /* (with every value a `next` hands back) */
+  int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
+  if (body >= 0 && value != TY_UNKNOWN && !ty_is_array(seed) && !ty_is_hash(seed)) value = block_value_join_ty(c, body, value);
   return fold_accumulator_type(seed, value);
 }
 

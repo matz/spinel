@@ -1071,7 +1071,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rbody = rblk >= 0 ? nt_ref(nt, rblk, "body") : -1;
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
-          TyKind bt = infer_type(c, rbb[rbn - 1]);
+          /* (with every value a `next` hands back: `next "s" if c; a + 1`) */
+          TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
           /* A block can change the accumulator's class even when the
              array itself has a single concrete element type. */
           if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||

@@ -2498,7 +2498,10 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
-  if (target >= 0 && (!is_bam || cplan_bam_reopen_target(c, target) >= 0 || bam_owner(c, target, &bown) >= 0 || bown)) {
+  /* (a private builtin's on a boxed receiver, which the class the receiver has at run time owns: below) */
+  int priv_poly = is_bam && bam_poly_wrapper(c, target) && !unbound && builtin_private_method("Object", bam_builtin_sym(c, target, NULL)) &&
+                  mrecv >= 0 && repr_of(c, mrecv).kind == RK_BOXED;
+  if (target >= 0 && !priv_poly && (!is_bam || cplan_bam_reopen_target(c, target) >= 0 || bam_owner(c, target, &bown) >= 0 || bown)) {
     /* a method a module provides is owned by that module, however many
        classes include it (#3662); a class method by its class's singleton;
        an alias by the class it was made in; an accessor's or a builtin's
@@ -2551,7 +2554,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
   }
   /* (a private builtin's on a boxed receiver: the owner its bind site stamped by the receiver's class,
      emit_priv_recv_arms) */
-  if (is_bam && bam_poly_wrapper(c, target) && !unbound && builtin_private_method("Object", bam_builtin_sym(c, target, NULL))) {
+  if (priv_poly) {
     int to = ++g_tmp;
     buf_printf(b, "({ sp_Class _o%d = sp_bm_owner(", to);
     emit_expr(c, recv, b);

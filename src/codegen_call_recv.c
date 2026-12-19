@@ -204,7 +204,11 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
      where the answer is: the typed arm above is the same rule with the tag
      known at compile time. A boxed Bignum is never a character (one that
      fits the word is boxed as an Integer), its RangeError as above. */
-  if (repr_as_ty(c, arg) == TY_POLY) {
+  /* ...and a yield with no value of its own (its blocks leave with a
+     break, `s << yield(1)` beside `g { break 5 }`): boxed, its filler nil */
+  int ya = nt_paren_single(c->nt, arg);
+  int yield_untyped = ya >= 0 && nt_kind(c->nt, ya) == NK_YieldNode && ty_is_nil_void_or_unknown(repr_as_ty(c, arg));
+  if (repr_as_ty(c, arg) == TY_POLY || yield_untyped) {
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
     if (rtext)

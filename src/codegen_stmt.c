@@ -22818,6 +22818,18 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
             emit_stmt_or_defer(c, stmts[k], b, indent);
             continue;
           }
+          /* (a String class_eval, module_eval or instance_eval left as written is refused there too, where the
+             program has no method of the name the statement could call instead) */
+          if (snm && (sp_streq(snm, "class_eval") || sp_streq(snm, "module_eval") || sp_streq(snm, "instance_eval")) &&
+              nt_ref(nt, stmts[k], "receiver") < 0 && nt_ref(nt, stmts[k], "block") < 0 &&
+              nt_ref(nt, stmts[k], "arguments") >= 0) {
+            int own = 0;
+            NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *dn = nt_str(nt, d, "name"); if (dn && sp_streq(dn, snm)) own = 1; }
+            if (!own) {
+              emit_stmt_or_defer(c, stmts[k], b, indent);
+              continue;
+            }
+          }
           int body_rm = body_edit_version(c, stmts[k]);
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&

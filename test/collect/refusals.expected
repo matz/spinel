@@ -632,6 +632,26 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_singleton_hook.rb [promote] rc=1
 spinel: test/reject/class_eval_static_singleton_hook.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_string_sclass_class_method.rb [default] rc=1
+spinel: test/reject/class_eval_string_sclass_class_method.rb:6: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_eval_string_sclass_class_method.rb:12: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 2 refusals, nothing written
+== test/reject/class_eval_string_sclass_class_method.rb [promote] rc=1
+spinel: test/reject/class_eval_string_sclass_class_method.rb:6: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_eval_string_sclass_class_method.rb:12: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 2 refusals, nothing written
+== test/reject/class_eval_string_sclass_in_method.rb [default] rc=1
+spinel: test/reject/class_eval_string_sclass_in_method.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_string_sclass_in_method.rb [promote] rc=1
+spinel: test/reject/class_eval_string_sclass_in_method.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_string_sclass_nested.rb [default] rc=1
+spinel: test/reject/class_eval_string_sclass_nested.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_string_sclass_nested.rb [promote] rc=1
+spinel: test/reject/class_eval_string_sclass_nested.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/class_eval_text_hook_param.rb [default] rc=1
 spinel: test/reject/class_eval_text_hook_param.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written

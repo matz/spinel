@@ -2248,6 +2248,23 @@ int comp_builtin_class_named(Compiler *c, const char *name) {
   return k >= 0 ? comp_core_class(c, k) : comp_class_at_ruby_path(c, name);
 }
 
+/* A class method specialized from a core reopening still supers from
+   the source table. Kernel's definitions are filed on Object and main. */
+int comp_replaced_class_core(Compiler *c, const Scope *s, const char *name) {
+  if (!name || s->def_node < 0 || (s->is_cmethod && !s->is_cmethod_copy)) return -1;
+  if (s->is_cmethod_copy) {
+    int src = comp_def_oldest(c, s->def_node);
+    if (src < 0 || c->scopes[src].is_cmethod) return -1;
+    s = &c->scopes[src];
+  }
+  const char *owner = NULL;
+  core_method_vis("Class", name, 1, &owner);
+  int slot = owner ? builtin_core_class_slot(owner) : -1;
+  if (slot < 0) return -1;
+  if (nt_int(c->nt, s->def_node, "kernel_def", 0)) return slot == CORE_KERNEL ? slot : -1;
+  return s->class_id >= 0 && s->class_id == comp_core_class(c, slot) ? slot : -1;
+}
+
 static unsigned name_idx_hash(const char *s) { return sp_strhash(s); }
 
 /* The probe alone, over the entries already in the table */

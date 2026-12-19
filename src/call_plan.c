@@ -2021,6 +2021,13 @@ static int cplan_call_raises_for_literal(Compiler *c, int site) {
 
 /* See call_plan.h. */
 int cplan_diverges(Compiler *c, int id, int iec, int emc) {
+  /* The closed side of an alias guard only raises unless a hook
+     answers the call. Its placeholder is never an arm's value. */
+  if (c->has_cm_builtin_alias && id >= 0 && nt_int(c->nt, id, "record_alias_denied", 0)) {
+    CplanVisRefusal vr;
+    cplan_call_vis(c, id, 0, &vr);
+    if (vr.kind == CVR_CMETHOD) return 1;
+  }
   if (cplan_kernel_diverges(c, id, iec, emc)) return 1;
   if (cplan_call_raises_for_literal(c, kernel_value_call(c->nt, id))) return 1;
   int v = kernel_value_call(c->nt, id);
@@ -3073,12 +3080,32 @@ static int cplan_display_super_unarmed(Compiler *c, int cls) {
 }
 
 /* See call_plan.h. */
+int cplan_forwarded_super_error(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || !s->is_cmethod_copy) return FSE_NONE;
+  /* A bare super forwards the original slots even when destructuring
+     has inserted assignments before it. Only explicit arguments need
+     the proof that the wrapper passes its parameters through. */
+  if (nt_kind(c->nt, id) != NK_ForwardingSuperNode &&
+      !send_def_just_supers(c, (int)(s - c->scopes))) return FSE_NONE;
+  int core = comp_replaced_class_core(c, s, comp_scope_def_name(c, s));
+  if (core < 0) return FSE_NONE;
+  /* Only a forwarding-only (...) has the ordinary missing-call text.
+     With a leading parameter the call is reported as super. */
+  if (core == CORE_BASIC_OBJECT || cplan_def_forwards_only(c, s) ||
+      nt_int(c->nt, s->def_node, "fwd_only_super", 0)) return FSE_MISSING;
+  return FSE_SUPER;
+}
+
+/* See call_plan.h. */
 int cplan_super_names_class(Compiler *c, int id) {
-  /* (a name Class's or Module's rows define CRuby answers, where this one has no arm; and the class's name read
-     through such a super: master's text for now) */
+  /* A row normally answers super unless the method replaced the row
+     itself. Avoid recursively building the error through name or inspect. */
   const char *row, *nm = cplan_super_unarmed_name(c, id, &row);
-  return nm && !is_method_missing_method(nm) && !cplan_row_defines(row, nm) &&
-         !cplan_display_super_unarmed(c, comp_scope_of(c, id)->class_id);
+  const Scope *s = comp_scope_of(c, id);
+  return nm && !is_method_missing_method(nm) &&
+         (!cplan_row_defines(row, nm) || cplan_forwarded_super_error(c, id) != FSE_NONE) &&
+         !cplan_display_super_unarmed(c, s->class_id);
 }
 
 /* See call_plan.h. */
@@ -3836,12 +3863,6 @@ int cplan_record_index_alias_node(Compiler *c, int cls, const char *name) {
   return name ? record_index_alias_node(c, cls, name) : -1;
 }
 
-/* Renaming to [] loses the alias name. Decide access before building
-   a constructor arm so refusals keep the ordinary method_missing path. */
-int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name) {
-  return !cplan_call_enforces_vis(c, id) || cplan_cmethod_visible(c, id, ci, name);
-}
-
 /* An undef on an intervening singleton blocks inheritance. An alias
    owner's own terminal undef is already covered by its activation flag. */
 static int record_alias_blocked(Compiler *c, int cls, const char *name) {
@@ -4089,10 +4110,19 @@ const char *vis_word_call(const NodeTable *nt, int id, int *skip) {
   /* (a word is private on Module but the class-method ones: public_send of another raises, and so does a direct
      call on a receiver other than self; a send the lowering retargeted keeps which it was, send_blind or
      vis_enforce) */
-  if (!w || used > 1 || !(cm || visibility_of_name(w)) ||
+  if (!w || used > 1 || !(cm || visibility_of_name(w)) || nt_int(nt, id, "vis_word_shadow", 0) ||
       (!cm && (used ? is_public_send(nm) : pub || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !blind))))
     return NULL;
   return w;
+}
+const char *vis_word_literal(const NodeTable *nt, int id, int *arg) {
+  int argc, skip;
+  const char *word = vis_word_call(nt, id, &skip);
+  if (!word) return NULL;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc != skip + 1 || !nt_is_str_or_sym_kind(nt_kind(nt, av[skip]))) return NULL;
+  if (arg) *arg = av[skip];
+  return word;
 }
 const char *call_node_own_name(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
@@ -4477,6 +4507,12 @@ static void ver_kern_sites(Compiler *c) {
   c->ver_kern_has = sp_xcalloc((size_t)c->nclasses + 1, 1);
   for (int i = 0; i < c->nver_kern_after; i++) c->ver_kern_has[c->ver_kern_after[i].cls] = 1;
 }
+/* The superclass step of a chain the parents are not resolved for yet
+   (resolve_parents runs after the aliases are registered): the record's */
+static int other_super(Compiler *c, int k) {
+  int p = c->classes[k].parent;
+  return p >= 0 ? p : elab_class_super(c, k);
+}
 /* ...the classes on cls's chain (its superclasses, and the modules they and it include, prepend or include in turn)
    that an include of the list writes the cell of: the cells the class's Kernel is read from */
 static void ver_kern_walk(Compiler *c, int k, VerIds *seen, VerIds *out, int depth) {
@@ -4487,8 +4523,7 @@ static void ver_kern_walk(Compiler *c, int k, VerIds *seen, VerIds *out, int dep
   for (int j = 0; j < nm; j++)
     if ((mx[j].kind == LR_INCLUDE || mx[j].kind == LR_PREPEND) && !elab_mixin_may_not_run(&mx[j]))   /* (an include that may not run brings Kernel only where it is a site of its own: ver_kern_sites) */
       ver_kern_walk(c, elab_mixin_module(c, &mx[j]), seen, out, depth + 1);
-  int p = c->classes[k].parent;
-  ver_kern_walk(c, p >= 0 ? p : elab_class_super(c, k), seen, out, depth + 1);
+  ver_kern_walk(c, other_super(c, k), seen, out, depth + 1);
 }
 /* The classes whose Kernel cell class cls reads, in *out (the caller frees ids->v); how many */
 static int ver_kern_cells(Compiler *c, int cls, VerIds *out) {
@@ -13514,6 +13549,11 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
                         (builtin && class_builtin_has_method(c, vcid, mn)) ||
                         /* (a reopened Kernel's def, which desugar_kernel_reopen hoists out of Kernel's body) */
                         (vcid >= 0 && vcid == comp_core_class(c, CORE_KERNEL) && cplan_kernel_def(c, mn)));
+  /* A captured constructor has no method scope for call_target. */
+  if (cm && !found && c->has_cm_builtin_alias) {
+    int an = cplan_record_index_alias_node(c, vcid, mn);
+    found = an >= 0 && elab_def_before_call(c, id, an);
+  }
   memset(out, 0, sizeof *out);
   out->cls = vcid;
   out->ans = found ? PRA_YES : PRA_NO;
@@ -22324,9 +22364,14 @@ int cplan_module_call_on_class(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, int *at) {
   int sg = (flags & CPV_CMETHOD) != 0, root = (flags & CPV_ROOT) != 0, here = -1, asked = 0;
-  /* The pinned arm calls the definition just before the alias. Its
-     visibility is the one at that point, even when [] is later hidden. */
+  /* Each fallback keeps its own visibility. The closed interval may
+     precede a reopening, and the pinned definition precedes capture. */
   if (sg && c->has_cm_builtin_alias && name && id >= 0 && nt_int(c->nt, id, "cm_alias_early", 0)) {
+    int denied = nt_int(c->nt, id, "record_alias_denied", 0);
+    if (denied && sp_streq(name, call_node_own_name(c->nt, id))) {
+      if (at) *at = ci;
+      return denied;
+    }
     int mi = ct_pin_for(c, id, name);
     int an = mi >= 0 ? cplan_record_index_alias_node(c, ci, name) : -1;
     if (an >= 0 && nt_int(c->nt, an, "record_alias_prior", 0) == mi + 1) {
@@ -22386,17 +22431,27 @@ int cplan_cmethod_list_vis(Compiler *c, int id, int cls, const char *name, int v
   return own ? cplan_method_vis(c, id, cls, name, CPV_CMETHOD, NULL) : vis;
 }
 
+static int protected_class_caller(Compiler *c, int caller, int owner) {
+  /* Splat lowering can ask before resolve_parents has linked the chain. */
+  for (int d = 0; owner >= 0 && caller >= 0 && d < c->nclasses; d++, caller = an_class_parent(c, caller))
+    if (caller == owner) return 1;
+  return 0;
+}
+
 int cplan_cmethod_protected_open(Compiler *c, int id, int owner) {
+  if (c->has_cm_builtin_alias && nt_int(c->nt, id, "record_alias_denied", 0)) return 0;
   if (nt_str(c->nt, id, "vis_enforce")) return 0;
   if (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode ||
       nt_int(c->nt, id, "self_call", 0)) return 1;
-  const Scope *cm;
-  int caller = cplan_site_self_class(c, id, &cm);
-  if (owner < 0) return 0;
-  /* Splat lowering can ask before resolve_parents has linked the chain. */
-  for (int n = 0; caller >= 0 && n < c->nclasses; n++, caller = an_class_parent(c, caller))
-    if (caller == owner) return 1;
-  return 0;
+  return protected_class_caller(c, ie_caller_class_value(c, id), owner);
+}
+
+static int cmethod_visible_as(Compiler *c, int id, int ci, int owner, int vis) {
+  if (vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, owner)) return 1;
+  if (vis != SP_VIS_PUBLIC && !nt_str(c->nt, id, "vis_enforce") &&
+      (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode || nt_int(c->nt, id, "self_call", 0)) &&
+      cplan_has_method_missing(c, id, ci, 1)) return 1;
+  return vis == SP_VIS_PUBLIC;
 }
 
 /* Whether the boxed class arm calls the method rather than raising for
@@ -22410,11 +22465,33 @@ int cplan_cmethod_visible(Compiler *c, int id, int ci, const char *name) {
   int vis = cplan_method_vis(c, id, ci, name, CPV_CMETHOD, &owner);
   /* A missing entry cannot take the visibility of a future alias. */
   if (vis != SP_VIS_PUBLIC && name && cls_guarded_miss(c, id, ci, name)) return 1;
-  if (vis == SP_VIS_PROTECTED && cplan_cmethod_protected_open(c, id, owner)) return 1;
-  if (vis != SP_VIS_PUBLIC && !nt_str(c->nt, id, "vis_enforce") &&
-      (nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode || nt_int(c->nt, id, "self_call", 0)) &&
-      cplan_has_method_missing(c, id, ci, 1)) return 1;
-  return vis == SP_VIS_PUBLIC;
+  return cmethod_visible_as(c, id, ci, owner, vis);
+}
+
+/* One call may run on either side of a visibility change. The same
+   access rule applies throughout, including protected access from a
+   descendant. A literal send reaches the constructor in either state. */
+int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an, int *bound_open) {
+  *bound_open = -1;
+  if (!cplan_call_enforces_vis(c, id)) return SP_VIS_PUBLIC;
+  int word = an >= 0 ? nt_int(c->nt, an, "record_alias_word", 0) - 1 : -1;
+  int settled = word < 0 || elab_def_before_call(c, id, word);
+  /* Only the protected arm can differ between a lexical yield and a
+     rebind. public_send must still enforce public visibility on both. */
+  int prot = settled ? cplan_method_vis(c, id, ci, name, CPV_CMETHOD, NULL) == SP_VIS_PROTECTED
+                     : nt_int(c->nt, an, "record_alias_hidden", 0) == SP_VIS_PROTECTED;
+  if (prot && !nt_str(c->nt, id, "vis_enforce") && !is_public_send(nt_str(c->nt, id, "name"))) {
+    int target = ie_mixed_class_target(c, id);
+    if (target >= 0) {
+      int open = protected_class_caller(c, target, ci);
+      if (open != cplan_cmethod_protected_open(c, id, ci)) *bound_open = open;
+    }
+  }
+  if (settled && *bound_open < 0)
+    return cplan_cmethod_visible(c, id, ci, name) ? SP_VIS_PUBLIC : -1;
+  if (*bound_open >= 0) return SP_VIS_PROTECTED;
+  int hidden = nt_int(c->nt, an, "record_alias_hidden", 0);
+  return cmethod_visible_as(c, id, ci, ci, hidden) ? SP_VIS_PUBLIC : hidden;
 }
 
 /* (the face of the entry whose scope is e: VF_NONE for none) */
@@ -22432,6 +22509,7 @@ int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, 
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) return 0;
   if (!nt_str(nt, id, "vis_enforce") && (nt_kind(nt, recv) == NK_SelfNode || nt_int(nt, id, "self_call", 0))) return 0;
+  if (nt_int(nt, id, "record_alias_denied", 0) && sp_streq(nm, call_node_own_name(nt, id))) return 1;
   /* A guard pinned the prior definition. Its visibility comes from
      that definition, even when the call can run after the alias. */
   if (nt_int(nt, id, "cm_alias_early", 0) && mi >= 0 && ct_pin_for(c, id, nm) == mi)
@@ -26098,12 +26176,6 @@ static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int
   if (seen != sbuf) free(seen);
   if (work != wbuf) free(work);
   return found;
-}
-/* The superclass step of a chain the parents are not resolved for yet
-   (resolve_parents runs after the aliases are registered): the record's */
-static int other_super(Compiler *c, int k) {
-  int p = c->classes[k].parent;
-  return p >= 0 ? p : elab_class_super(c, k);
 }
 /* The builtin class the chain of cls ends in, by its row's name in CRuby's
    tables (Object for one with no row); *root is the last class of the

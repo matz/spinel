@@ -496,6 +496,9 @@ const char *call_sent_name(const NodeTable *nt, int id, int *used);
    arguments the send took ahead of the names. NULL for none: one a receiver other than self cannot call
    (`K.private :m`), or a send of a send. */
 const char *vis_word_call(const NodeTable *nt, int id, int *skip);
+/* A visibility word taking exactly one literal Symbol or String.
+   When requested, *arg receives the argument node past any send. */
+const char *vis_word_literal(const NodeTable *nt, int id, int *arg);
 /* What call_target answers besides the scope. kind: ML_METHOD, a method the
    record proves (a placed version, or a name with one version that no call
    runs ahead of); ML_ENTRY, the scope of an entry (or the copies' entry)
@@ -631,6 +634,10 @@ int cplan_super_reads_self(Compiler *c, int id);
    defined?'s operand (never called)? The message, built when it is read, asks the class its name, then its inspect,
    so none of those methods of its class's ancestors and descendants may itself super into Module's with no arm. */
 int cplan_super_names_class(Compiler *c, int id);
+/* For a bare or parameter-preserving super replacing a builtin, how
+   to report the missing call with the forwarded arguments. */
+enum { FSE_NONE, FSE_MISSING, FSE_SUPER };
+int cplan_forwarded_super_error(Compiler *c, int id);
 /* Is super node id, in a class method, the call of a definition hook (`inherited`, `method_added`) that only a builtin's no-op answers? */
 int cplan_core_hook(Compiler *c, int id);
 int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name's top-level history is a program Kernel def */
@@ -1591,8 +1598,11 @@ CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name,
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
-/* Would this call have access to the saved constructor once live? */
-int cplan_record_alias_callable(Compiler *c, int id, int ci, const char *name);
+/* Once the alias is live, -1 for no access, SP_VIS_PUBLIC for access,
+   or the visibility to enforce in the closed arm of a runtime test.
+   *bound_open is -1 for a single decision. Otherwise it gives the
+   protected access decision for instance_exec, opposite to yield. */
+int cplan_record_alias_access(Compiler *c, int id, int ci, const char *name, int an, int *bound_open);
 /* Is this the fallback of a guarded record constructor call whose alias
    cannot yet be live on cls? */
 int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name);

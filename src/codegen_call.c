@@ -6077,21 +6077,26 @@ static int emit_complex_bool_reject(Compiler *c, int argc, const int *argv, Buf 
    temp then -- when an argument after the first allocates, or the first
    does beside a receiver that makes a new curry (a variable, or a temp the
    operand order ran, is held already). Each accumulated arg is stored
-   boxed so a non-int arg keeps its type. */
-static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int argc, int realize,
+   boxed so a non-int arg keeps its type. The realization hands the base
+   the block of the call `id` that completes its arguments. */
+static void emit_curry_apply_chain(Compiler *c, int id, int recv, const int *argv, int argc, int realize,
                                    TyKind cret, Buf *b) {
+  int tb = realize && nt_ref(c->nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
+  char rend[40] = ")";
+  if (tb >= 0) snprintf(rend, sizeof rend, ", _t%d)%s", tb, cret == TY_INT ? ")" : "");
   int held = 0;
   for (int k = 0; k < argc && !held; k++)
     held = !arg_ran_first(argv[k], 0) &&
            (operand_allocates_beside(c, argv[k]) || range_boxes_new(repr_as_ty(c, argv[k]))) &&
            (k > 0 || (!arg_ran_first(recv, 0) && subtree_may_allocate(c, recv)));
-  const char *rfn = cret == TY_INT ? "sp_curry_to_int(" : "sp_curry_realize_poly(";
+  const char *rfn = tb >= 0 ? (cret == TY_INT ? "sp_poly_to_i(sp_curry_call_target(" : "sp_curry_call_target(")
+                   : cret == TY_INT ? "sp_curry_to_int(" : "sp_curry_realize_poly(";
   if (!held) {
     if (realize) buf_puts(b, rfn);
     for (int k = 0; k < argc; k++) buf_puts(b, "sp_curry_apply(");
     emit_expr(c, recv, b);
     for (int k = 0; k < argc; k++) { buf_puts(b, ", "); emit_boxed(c, argv[k], b); buf_puts(b, ")"); }
-    if (realize) buf_puts(b, ")");
+    if (realize) buf_puts(b, rend);
     return;
   }
   int t = ++g_tmp;
@@ -6101,7 +6106,7 @@ static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int a
     emit_boxed(c, argv[k], b);
     buf_puts(b, ");");
   }
-  if (realize) buf_printf(b, " %s_t%d); })", rfn, t);
+  if (realize) buf_printf(b, " %s_t%d%s; })", rfn, t, rend);
   else buf_printf(b, " _t%d; })", t);
 }
 /* A Kernel#Rational operand of known type that is no number Rational takes
@@ -6932,13 +6937,14 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       int complete0 = 0; TyKind cret0 = TY_UNKNOWN;
       int traced0 = curry_apply_info(c, id, &complete0, &cret0);
       if (!traced0) {   /* run-time saturation, as above */
-        buf_puts(b, "sp_curry_call_poly("); emit_expr(c, recv, b);
-        buf_puts(b, ", 0, (sp_RbVal[]){sp_box_nil()})");
+        int tb = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
+        buf_puts(b, tb >= 0 ? "sp_curry_call_poly_blk(" : "sp_curry_call_poly("); emit_expr(c, recv, b);
+        buf_puts(b, ", 0, (sp_RbVal[]){sp_box_nil()}");
+        if (tb >= 0) buf_printf(b, ", _t%d", tb);
+        buf_puts(b, ")");
         return 1;
       }
-      if (complete0) buf_puts(b, cret0 == TY_INT ? "sp_curry_to_int(" : "sp_curry_realize_poly(");
-      emit_expr(c, recv, b);
-      if (complete0) buf_puts(b, ")");
+      emit_curry_apply_chain(c, id, recv, NULL, 0, complete0, cret0, b);
       return 1;
     }
     if (crt == TY_CURRY && is_proc_invoke(name) && argc >= 1) {
@@ -6952,13 +6958,16 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
          run-time property. Deciding it statically as "not yet" answered a Proc
          where CRuby answers the value (#4068). */
       if (!traced) {
-        buf_puts(b, "sp_curry_call_poly("); emit_expr(c, recv, b);
+        int tb = nt_ref(nt, id, "block") >= 0 ? poly_call_blk_proc(c, id, -1) : -1;
+        buf_puts(b, tb >= 0 ? "sp_curry_call_poly_blk(" : "sp_curry_call_poly("); emit_expr(c, recv, b);
         buf_printf(b, ", %d, (sp_RbVal[]){", argc);
         for (int k = 0; k < argc; k++) { if (k) buf_puts(b, ", "); emit_boxed(c, argv[k], b); }
-        buf_puts(b, "})");
+        buf_puts(b, "}");
+        if (tb >= 0) buf_printf(b, ", _t%d", tb);
+        buf_puts(b, ")");
         return 1;
       }
-      emit_curry_apply_chain(c, recv, argv, argc, complete, cret, b);
+      emit_curry_apply_chain(c, id, recv, argv, argc, complete, cret, b);
       return 1;
     }
     if (crt == TY_INT && sp_streq(name, "quo") && argc == 1) {

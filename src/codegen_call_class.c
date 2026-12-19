@@ -6349,7 +6349,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       for (int q = 0; q < boxed; q++) buf_puts(b, ")");
       return 1;
     }
-    if (sp_streq(name, "nil?")) {
+    if (sp_streq(name, "nil?") && class_recv_user_cmethod(c, id, recv, name) < 0) {
       /* a class value is nil only when it is the nil-class sentinel
          (BasicObject#superclass); every real class is non-nil (#2654) */
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
@@ -6378,13 +6378,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     /* Class/Module#freeze flips the per-class runtime flag (a class value is
        an unboxed {cls_id, name}, so the flag lives in a global map); frozen?
        reads it back (#3101). */
-    if (sp_streq(name, "freeze") && argc == 0) {
+    if (sp_streq(name, "freeze") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) {
       int _cft = ++g_tmp;
       buf_printf(b, "({ sp_Class _cl%d = ", _cft); emit_expr(c, recv, b);
       buf_printf(b, "; sp_class_freeze_id(_cl%d.cls_id); _cl%d; })", _cft, _cft);
       return 1;
     }
-    if (sp_streq(name, "frozen?") && argc == 0) {
+    if (sp_streq(name, "frozen?") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) {
       int _cft = ++g_tmp;
       buf_printf(b, "({ sp_Class _cl%d = ", _cft); emit_expr(c, recv, b);
       buf_printf(b, "; sp_class_frozen_id(_cl%d.cls_id); })", _cft);
@@ -6658,7 +6658,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       }
     }
     /* a singleton class is one of the ids sp_sclass_id makes */
-    if (sp_streq(name, "singleton_class?") && argc == 0) {
+    if (sp_streq(name, "singleton_class?") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) {
       buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
       buf_printf(b, "; sp_class_sclass_p(_cl%d); })", _clt);
       return 1;

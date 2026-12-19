@@ -42816,7 +42816,7 @@ typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
 /* mv: the containers psb_mutations followed in this query, each with the
    shallowest depth it was followed at, apart on a guess (spec) or not */
 typedef struct { int kind; const char *vn; int key, by_class, spec, depth; } PsbSymMut;
-typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int spec_call; int nvguess; int hash;
+typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int spec_call; int nodone; int odone[PSB_PARAMS]; int nvguess; int hash;
                  PsbSymMut mv[PSB_PARAMS]; int nmv; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
@@ -42967,6 +42967,22 @@ static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
    (dyn), which the split tests for where it runs: one that parameter's
    calls pass converts as any other. */
 static int psb_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
+/* The argument at pos of the call that opened the current guess (spec_call), when it is a call of sc's name. */
+static void psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  int call = s->spec_call;
+  if (call < 0 || call >= nt->count || nt_kind(nt, call) != NK_CallNode) return;
+  const char *cnm = nt_str(nt, call, "name");
+  if (!cnm || !(sp_streq(cnm, sc->name) || (sp_streq(sc->name, "initialize") && sp_streq(cnm, "new")))) return;
+  int ac = 0; const int *av = call_args(nt, call, &ac);
+  if (pos >= ac) return;
+  for (int k = 0; k <= pos; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return;
+  /* once per opener, marked before the walk: the argument's own reads of the parameter come back here */
+  for (int k = 0; k < s->nodone; k++) if (s->odone[k] == call) return;
+  if (s->nodone < PSB_PARAMS) s->odone[s->nodone++] = call;
+  psb_collect(c, av[pos], elems, s, depth + 1);
+}
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int si = c->nscope[node];
@@ -42999,9 +43015,15 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
   int guess = s->spec > 0, seen = -1;
   for (int k = 0; k < s->npv && seen < 0; k++)
     if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess) seen = k;
-  if (seen >= 0 && s->pv[seen].depth <= depth) return;
+  /* Not keyed by the opener: another opener's walk took the parameter, and the loop below lets only the
+     opener's own call through, so it is collected here (`up ? r[:upcase] : r[:downcase]`), at no table slot */
+  if (seen >= 0 && s->pv[seen].depth <= depth) { if (guess) psb_opener_arg(c, sc, pos, elems, s, depth); return; }
   if (seen < 0) {
-    if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) { if (!guess) s->dyn = 1; return; }
+    if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) {
+      if (!guess) s->dyn = 1;
+      else psb_opener_arg(c, sc, pos, elems, s, depth);
+      return;
+    }
     seen = s->npv++;
     s->nguess += guess;
     s->pv[seen] = (PsbParam){ si, pos, elems, depth, guess };
@@ -43308,13 +43330,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
    where only literals were found (no Symbol made at run time), 1 where one
    may be made at run time, 0 where none can be one. */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.hash;
 }
@@ -43423,7 +43445,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */

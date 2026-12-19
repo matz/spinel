@@ -30297,7 +30297,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
     if (value >= 0) { emit_expr(c, value, b); return 1; }
     int argc = 0, recv = nt_ref(c->nt, id, "receiver");
     const int *argv = call_args(c->nt, id, &argc);
-    return emit_call_reflection_arms(c, id, b, c->nt, "const_get", recv, argc, argv, repr_as_ty(c, recv));
+    return emit_call_reflection_arms(c, id, b, "const_get", recv, argc, argv, repr_as_ty(c, recv));
   }
   if (c->n_cext_extensions && nt_int(c->nt, id, "cext_synthetic", 0)) {
     const char *cn = nt_str(c->nt, id, "name");
@@ -30977,7 +30977,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   if (emit_call_regexp_arms(c, id, b, nt, name, recv, argc, argv, rt, a0)) return;
 
-  if (emit_call_reflection_arms(c, id, b, nt, name, recv, argc, argv, rt)) return;
+  if (emit_call_reflection_arms(c, id, b, name, recv, argc, argv, rt)) return;
 
   if (emit_call_operator_arms(c, id, b, nt, name, recv, argc, argv, rt, a0)) return;
 

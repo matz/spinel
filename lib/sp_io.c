@@ -3866,14 +3866,12 @@ sp_bool sp_sock_const_defined(const char *n) {
   return sp_sock_const_find(s) != NULL;
 }
 
-/* Socket.const_defined?(name, inherit) of a run-time name: a String or a
-   Symbol, else TypeError as CRuby raises */
+/* Socket.const_defined? accepts a Symbol or an implicit String conversion.
+   Conversion runs after the caller has evaluated the optional inherit flag. */
+const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
 sp_bool sp_sock_const_defined_val(sp_RbVal name) {
-  if (sp_rbval_is_string(name)) return sp_sock_const_defined(sp_rbval_string_bytes(name));
   if (name.tag == SP_TAG_SYM && sp_sym_name_fn) return sp_sock_const_defined(sp_sym_name_fn((sp_sym)name.v.i));
-  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                       name.tag == SP_TAG_NIL ? "nil" : "that value"));
-  return 0;
+  return sp_sock_const_defined(sp_poly_arg_str_chk_slow(name));
 }
 
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the

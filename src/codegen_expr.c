@@ -4667,7 +4667,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   emit_class_value_key(c, par, tkn, b); buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
     if (k == obj_k) continue;
-    int ci2 = const_path_value_const(c, k, nm, cands, ncands);
+    int ci2 = const_path_value_const(c, k, nm, cands, ncands), vc = -1;
     if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) {
       buf_printf(b, " case %d: if (cst_%s__set) _t%d_r = ", k, c->consts[ci2].name, tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
@@ -4676,7 +4676,12 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
       buf_printf(b, " case %d: if (cst_%s) _t%d_r = ", k, c->consts[ci2].name, tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
-    else if (ci2 >= 0 || const_path_value_class(c, k, nm) >= 0) {
+    else if (ci2 < 0 && (vc = const_path_value_class(c, k, nm)) >= 0 && an_class_presence_is_read(c, vc)) {
+      /* (a class opened where the run decides: its presence flag) */
+      buf_printf(b, " case %d: if (sp_class_present_%d) _t%d_r = ", k, vc, tk);
+      emit_defined_label(b, "constant"); buf_puts(b, "; break;");
+    }
+    else if (ci2 >= 0 || vc >= 0) {
       buf_printf(b, " case %d: _t%d_r = ", k, tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
@@ -4868,6 +4873,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
     else if (nt_kind_is_constant(vk) &&
              effect.class_presence) {
       int reads[16], n = comp_defined_reads(c, id, reads, 16);
+      /* (a path through a value, `M.m::B`: the value's class picks the answer) */
+      if (n < 1 && vk == NK_ConstantPathNode && defined_value_path(c, v, b)) return 1;
       buf_puts(b, "(");
       for (int k = 0; k < n; k++) {
         if (k) buf_puts(b, " && ");

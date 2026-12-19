@@ -6577,6 +6577,13 @@ static TyKind infer_array_new_fill(Compiler *c, int fill) {
   TyKind ft = infer_type(c, fill);
   return ty_array_of(ft);
 }
+/* The object Array the oa pass settled a built Array at `id` as (a
+   literal, or Array.new's block form), when its elements, of type e, are
+   all of that class; TY_UNKNOWN otherwise. */
+static TyKind arr_want_obj_array(const Compiler *c, int id, TyKind e) {
+  if (!c->arr_want || id < 0 || id >= c->node_cap || !ty_is_obj_array(c->arr_want[id])) return TY_UNKNOWN;
+  return e == ty_array_elem(c->arr_want[id]) ? c->arr_want[id] : TY_UNKNOWN;
+}
 /* ...unless a store of another kind into a row of a table it builds asked
    for the general Array (widen_nested_literals) */
 static TyKind infer_array_new_fill_at(Compiler *c, int id, int fill) {
@@ -6717,6 +6724,9 @@ static int infer_new_call(Compiler *c, int id, const NodeTable *nt, const char *
             TyKind et = infer_type(c, bb[bn - 1]);
             if (vp_first_jump(nt, bbody, VJ_NEXT) >= 0)
               et = block_value_join_ty(c, bbody, et);
+            /* ...or the object Array the oa pass settled it as */
+            TyKind want = arr_want_obj_array(c, id, et);
+            if (want != TY_UNKNOWN) { *out = want; return 1; }
             if (et != TY_UNKNOWN) { *out = ty_array_of(et); return 1; }
             /* Element type unsettled: stay UNKNOWN rather than latch
                POLY_ARRAY. "I do not know what this holds yet" is not "it holds
@@ -14912,9 +14922,8 @@ static TyKind infer_array_literal(Compiler *c, int id) {
     }
     /* ...unless the local that holds it wants an object Array whose class
        its elements all are: the literal is that Array */
-    if (c->arr_want && id < c->node_cap && ty_is_obj_array(c->arr_want[id]) &&
-        e == ty_array_elem(c->arr_want[id]))
-      return c->arr_want[id];
+    TyKind want = arr_want_obj_array(c, id, e);
+    if (want != TY_UNKNOWN) return want;
     /* ty_array_of holds an all-unknown element type at bottom while the
        fixpoint runs; see its TY_UNKNOWN case. */
     return ty_array_of(e);

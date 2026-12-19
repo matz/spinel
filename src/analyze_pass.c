@@ -28977,7 +28977,9 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       else if (s0_k == NK_ArrayNode && sn0 == 0) {
         TyKind sk = reduce_empty_seed_kind(c, id);
         if (sk == TY_UNKNOWN) acc_wait = 1;
-        else if (sk != TY_POLY_ARRAY) acc_t = sk;
+        /* (any other is the general Array, never the receiver's element: an accumulator the block
+           also reads into a local, `y = acc`, was typed as the Integer each element is) */
+        else acc_t = sk;
       }
       else if (s0_k == NK_HashNode &&
                (nt_arr(nt, rargv[0], "elements", &sn0), sn0 == 0))

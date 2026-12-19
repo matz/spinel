@@ -12431,19 +12431,39 @@ void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int bl
    the frame snapshot must follow: emit_inline_match_frame runs after they
    are evaluated) */
 int g_bind_frame_blk = -3;
+static int *g_blk_rf;
+static int g_blk_rf_n;
+int inline_block_re_frame(int blk) { return blk >= 0 && blk < g_blk_rf_n ? g_blk_rf[blk] : 0; }
+static void inline_block_re_frame_set(int blk, int v) {
+  if (blk < 0) return;
+  if (blk >= g_blk_rf_n) {
+    int n = blk + 64;
+    g_blk_rf = sp_xrealloc(g_blk_rf, sizeof(int) * (size_t)n);
+    memset(g_blk_rf + g_blk_rf_n, 0, sizeof(int) * (size_t)(n - g_blk_rf_n));
+    g_blk_rf_n = n;
+  }
+  g_blk_rf[blk] = v;
+}
 void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk) {
   int si = (int)(m - c->scopes);
-  /* A method that matches, spliced in, saves the caller's registers as its
-     function would (emit_scope_decls_ends): a call in its block to another
-     that matches, itself spliced, left that call's $1 in this body. Only
-     where the block writes none itself: a block's match is the caller's,
-     and the frame would put it back at the end of the method. */
-  if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0 &&
-      scope_performs_match(c, si) &&
-      (blk < 0 || (nt_kind(c->nt, blk) == NK_BlockNode && !subtree_performs_match(c, nt_ref(c->nt, blk, "body"))))) {
-    emit_indent(b, din);
-    buf_printf(b, "sp_re_frame _sp_rf_y%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf_y%d);\n", tag, tag);
+  inline_block_re_frame_set(blk, 0);
+  /* A method that matches or reads the registers, spliced in, has a frame of
+     its own as its function would (emit_scope_decls_ends): a call in its
+     block to another that matches, itself spliced, left that call's $1 in
+     this body. Its block is its caller's, and runs in the caller's registers
+     where it is spliced (emit_block_invoke_h). */
+  if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0) {
+    int reads = subtree_reads_match_regs(c, nt_ref(c->nt, m->def_node, "body"));
+    if (reads || scope_performs_match(c, si)) {
+      emit_indent(b, din);
+      buf_printf(b, "sp_re_frame _sp_rf_y%d SP_CLEANUP(sp_re_frame_pop); %s(&_sp_rf_y%d);\n",
+                 tag, reads ? "sp_re_frame_push_fresh" : "sp_re_frame_push", tag);
+      inline_block_re_frame_set(blk, tag + 1);
+    }
   }
+}
+int subtree_touches_match_regs(Compiler *c, int id) {
+  return subtree_reads_match_regs(c, id) || subtree_performs_match(c, id);
 }
 void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame) {
   int si = (int)(m - c->scopes);

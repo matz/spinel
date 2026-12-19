@@ -2784,8 +2784,8 @@ static int block_site_tail_untyped(Compiler *c) {
    body emitted in place, as statements at `indent`, or with as_expr as a
    statement expression whose value is the block's, read into a slot of
    type want_ty. */
-void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
-                         TyKind want_ty, int want_h, int want_oint) {
+static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent, int as_expr,
+                                      TyKind want_ty, int want_h, int want_oint) {
   /* want_ty: the consumer's slot type for the block's value (the YieldNode's
      unified type). A poly slot must receive sp_RbVal even when THIS block's
      tail is concrete (a yield-result union of an rbs-seeded Hash and a class
@@ -3429,6 +3429,27 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
   ren_copy_free(&bi.k);
   #undef BI_BLOCK_SIDE
   #undef BI_METHOD_SIDE
+}
+
+/* A literal block that reads or writes `$~` and its derived registers runs
+   in its caller's, where the method yielding to it has a frame of its own
+   (inline_block_re_frame) */
+void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
+                         TyKind want_ty, int want_h, int want_oint) {
+  int blk = g_cg.yield.block_id;
+  int rf = inline_block_re_frame(blk);
+  if (!rf || !subtree_touches_match_regs(c, nt_ref(c->nt, blk, "body"))) {
+    emit_block_invoke_spliced(c, site, b, indent, as_expr, want_ty, want_h, want_oint);
+    return;
+  }
+  int t = ++g_tmp;
+  if (as_expr) buf_puts(b, "({ ");
+  else { emit_indent(b, indent); buf_puts(b, "{\n"); emit_indent(b, indent + 1); }
+  buf_printf(b, "sp_re_frame _sp_ry%d SP_CLEANUP(sp_re_frame_pop); sp_re_yield_enter(&_sp_ry%d, &_sp_rf_y%d);", t, t, rf - 1);
+  buf_puts(b, as_expr ? " " : "\n");
+  emit_block_invoke_spliced(c, site, b, as_expr ? indent : indent + 1, as_expr, want_ty, want_h, want_oint);
+  if (as_expr) buf_puts(b, "; })");
+  else { emit_indent(b, indent); buf_puts(b, "}\n"); }
 }
 
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,

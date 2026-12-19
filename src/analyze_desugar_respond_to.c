@@ -380,6 +380,8 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) {
+      /* (none made yet: the late entry's else arm is Kernel's false, elab_method_late) */
+      if (elab_method_late(c, RESPOND_TO_MISSING_NAME)) continue;
       /* A call can straddle the installation of one placed definition.
          The version cell distinguishes it from the absent arm. */
       if (cid < 0 || m.n != 2 || !out[1 - i] || out[1 - i]->node != sc->def_node) return 0;

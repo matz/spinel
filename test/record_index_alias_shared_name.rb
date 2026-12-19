@@ -21,8 +21,7 @@ class Switch
     @receiver = self
   end
   def equal?(other)
-    @receiver = Switch.new(2)
-    false
+    raise "guard dispatched equal?"
   end
   def build(n) = @n
   def run = @receiver.build(4)

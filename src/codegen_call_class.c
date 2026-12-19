@@ -461,7 +461,7 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   if (nom) {
     buf_printf(b, guarded.p ? "sp_str_in_list(_q%d, (const char *const[]){" : "); sp_str_in_list(_q%d, (const char *const[]){", tv);
     for (int i = 0; i < nom; i++) { buf_puts(b, "\""); emit_c_escaped(b, om[i]); buf_puts(b, "\", "); }
-    buf_printf(b, guarded.p ? "NULL}) ? \"\" : _q%d" : "NULL}) ? \"\" : _q%d; })", tv);
+    buf_printf(b, guarded.p ? "NULL}) ? sp_str_empty : _q%d" : "NULL}) ? sp_str_empty : _q%d; })", tv);
   }
   else if (guarded.p) buf_printf(b, "_q%d", tv);
   else buf_puts(b, ")");
@@ -499,6 +499,9 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       free(uh.p);
     }
   if (hides) buf_printf(b, "sp_bool _h%d = 0; ", tv);
+  /* The static table stores C names. An embedded NUL must not match
+     a prefix here. The hook still receives the complete Symbol. */
+  if (!literal) buf_printf(b, "!memchr(_n%d, 0, sp_str_byte_len(_n%d)) && (", tv, tv);
   if (guarded.p) {
     buf_puts(b, guarded.p);
     free(guarded.p);
@@ -613,6 +616,7 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   sp_namelist_free(&names);
   buf_printf(b, "%s)", fallback);
   class_value_responds_runtime(tv, b);
+  if (!literal) buf_puts(b, ")");
   buf_puts(b, "; })");
   if (boxed) buf_puts(b, ")");
 }

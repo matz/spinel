@@ -4469,7 +4469,10 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     /* (a Range, a Complex or a Rational is a value, not a pointer the self slot takes, nor a Float a private builtin binds: one bound here
        has no wrapper, so the bind raises; its receiver runs for its effects -- as a statement ahead of the constructor, whose
        other argument holds the raise, as C does not order a call's arguments) */
-    else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || (priv && repr_as_ty(c, recv) == TY_FLOAT)) &&
+    /* (nor is a receiver with no value, one that raises first (`a.method(:m)` with `a` undefined): it runs as a
+       statement too, and the self slot is never read) */
+    else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || (priv && repr_as_ty(c, recv) == TY_FLOAT) ||
+                           ty_is_nil_void_or_unknown(repr_as_ty(c, recv))) &&
              repr_of(c, recv).kind != RK_BOXED) {
       Buf rv; memset(&rv, 0, sizeof rv);
       emit_expr(c, recv, &rv);

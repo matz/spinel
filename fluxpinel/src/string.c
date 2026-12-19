@@ -128,7 +128,7 @@ static sp_RbVal fx_str_encode(sp_RbVal r, const char *name, int argc, sp_RbVal *
   if (argc > 0 && fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash) {
     sp_PolyPolyHash *kw = sp_poly_as_poly_poly_hash(argv[--argc]);
     SP_GC_ROOT(kw);
-    for (sp_int i = 0; i < kw->len; i++) {
+    for (sp_int i = 0; i < SP_HLEN(kw); i++) {
       sp_RbVal k = kw->keys[kw->order[i]];
       const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : "";
       sp_RbVal v = sp_PolyPolyHash_get(kw, k);

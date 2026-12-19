@@ -58,6 +58,14 @@ class Date
   class << self
     private
 
+    def sp_cache_tables?
+      return false if frozen?
+      return true unless defined?(Ractor)
+
+      ractor = Object.const_get(:Ractor)
+      ractor.current == ractor.main
+    end
+
     # 3-byte integer key lookup tables for O(1) abbreviated name matching,
     # lazily initialized on first lookup.
     # Key = (byte0_lower << 16) | (byte1_lower << 8) | byte2_lower
@@ -67,7 +75,7 @@ class Date
       tbl = ABBR_DAYNAMES.each_with_index.to_h { |n, i|
         [compute_3key(n), [i, DAYNAMES[i].length].freeze]
       }.freeze
-      @sp_abbr_day_3key = tbl unless frozen?
+      @sp_abbr_day_3key = tbl if sp_cache_tables?
       tbl
     end
 
@@ -77,7 +85,7 @@ class Date
         next if n.nil?
         h[compute_3key(n)] = [i, MONTHNAMES[i].length].freeze
       }.freeze
-      @sp_abbr_month_3key = tbl unless frozen?
+      @sp_abbr_month_3key = tbl if sp_cache_tables?
       tbl
     end
 
@@ -88,7 +96,7 @@ class Date
         next if n.nil?
         h[n.downcase] = i
       }.freeze
-      @sp_abbr_month_num = tbl unless frozen?
+      @sp_abbr_month_num = tbl if sp_cache_tables?
       tbl
     end
 
@@ -96,7 +104,7 @@ class Date
     def sp_abbr_day_num
       return @sp_abbr_day_num if @sp_abbr_day_num
       tbl = ABBR_DAYNAMES.each_with_index.to_h { |n, i| [n.downcase, i] }.freeze
-      @sp_abbr_day_num = tbl unless frozen?
+      @sp_abbr_day_num = tbl if sp_cache_tables?
       tbl
     end
 
@@ -104,14 +112,14 @@ class Date
     def sp_day_lower_strs
       return @sp_day_lower_strs if @sp_day_lower_strs
       tbl = DAYNAMES.map { |n| n.downcase.freeze }.freeze
-      @sp_day_lower_strs = tbl unless frozen?
+      @sp_day_lower_strs = tbl if sp_cache_tables?
       tbl
     end
 
     def sp_month_lower_strs
       return @sp_month_lower_strs if @sp_month_lower_strs
       tbl = MONTHNAMES.map { |n| n&.downcase&.freeze }.freeze
-      @sp_month_lower_strs = tbl unless frozen?
+      @sp_month_lower_strs = tbl if sp_cache_tables?
       tbl
     end
 
@@ -119,7 +127,7 @@ class Date
     def sp_httpdate_full_wday
       return @sp_httpdate_full_wday if @sp_httpdate_full_wday
       tbl = DAYNAMES.each_with_index.to_h { |n, i| [n.downcase, i] }.freeze
-      @sp_httpdate_full_wday = tbl unless frozen?
+      @sp_httpdate_full_wday = tbl if sp_cache_tables?
       tbl
     end
 
@@ -127,7 +135,7 @@ class Date
     def sp_pad2
       return @sp_pad2 if @sp_pad2
       tbl = (0..99).map { |n| format('%02d', n).freeze }.freeze
-      @sp_pad2 = tbl unless frozen?
+      @sp_pad2 = tbl if sp_cache_tables?
       tbl
     end
 
@@ -158,8 +166,14 @@ class Date
         [nil,         [:cwyear, :cweek, :wday, :hour, :min, :sec]],
         [nil,         [:year, :wnum0, :cwday, :hour, :min, :sec]],
         [nil,         [:year, :wnum1, :cwday, :hour, :min, :sec]],
-      ].freeze
-      @sp_complete_frags_tab = tbl unless frozen?
+      ]
+      tbl.each do |entry|
+        entry[1].freeze
+        entry.freeze
+        nil
+      end
+      tbl.freeze
+      @sp_complete_frags_tab = tbl if sp_cache_tables?
       tbl
     end
   end

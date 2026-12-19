@@ -44408,9 +44408,8 @@ static void rewrite_ivar_reflection_supers(Compiler *c) {
    constant would not */
 static int cm_alias_has_subclass(Compiler *c, int ci) {
   for (int k = 0; k < c->nclasses; k++) {
-    int sc = k != ci ? class_def_super(c->nt, c->classes[k].def_node) : -1;
-    const char *sn = sc >= 0 ? nt_str(c->nt, sc, "name") : NULL;
-    if (sn && sp_streq(sn, c->classes[ci].name)) return 1;
+    int wr = -1;
+    if (k != ci && class_super_index(c, k, &wr) == ci) return 1;
   }
   return 0;
 }
@@ -44482,9 +44481,14 @@ static int cm_alias_class_ref(Compiler *c, int ci) {
   return owner;
 }
 
-/* A staged class-value arm can use the owner's ordinary class dispatch. */
-static void cm_alias_on_class(Compiler *c, int copy, int ci) {
-  nt_node_set_ref((NodeTable *)c->nt, copy, "receiver", cm_alias_class_ref(c, ci));
+/* Keep a constant receiver's load point. A staged value or a
+   public_send on self needs the owner for ordinary class-side hooks. */
+static int cm_alias_owner_call(Compiler *c, int id, int ci, int live) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int copy = cm_alias_copy(nt, id, live);
+  if (!nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, copy, "receiver"))))
+    nt_node_set_ref(nt, copy, "receiver", cm_alias_class_ref(c, ci));
+  return copy;
 }
 
 /* The guard is nil before either statement and true during capture.
@@ -44494,8 +44498,7 @@ static int cm_alias_inactive_arm(Compiler *c, int id, int ci, int an, const char
   NodeTable *nt = (NodeTable *)c->nt;
   int mi = an < 0 ? -1 : nt_int(nt, an, "record_alias_prior", 0) - 1;
   if (mi < 0 && (an < 0 || !nt_int(nt, an, "record_alias_stop", 0))) return other;
-  int call = cm_alias_copy(nt, id, 0);
-  if (!nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, call, "receiver")))) cm_alias_on_class(c, call, ci);
+  int call = cm_alias_owner_call(c, id, ci, 0);
   if (mi >= 0) cplan_ver_pin(c, call, mi);
   else {
     nt_node_set_int(nt, call, "record_alias_else", id + 1);
@@ -44552,7 +44555,7 @@ static void cm_alias_guard(Compiler *c, int id, int base, int *pre, int np, int 
    `($flag ? Time.stamp(a) : Time.stamp(a))`: the first is renamed to the
    builtin's call, the second stays as written and raises the NoMethodError
    CRuby raises for a method that is not there. */
-static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, int an, int sent) {
+static int cm_alias_wrap_checked(Compiler *c, int id, int ci, int receiver, int an, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   char flag[400];
   cm_alias_flag_name(c, an, flag, sizeof flag);
@@ -44574,13 +44577,15 @@ static int cm_alias_wrap_checked(Compiler *c, int id, int ci, const char *nm, in
   }
   int live = cm_alias_live_call(nt, id), early = cm_alias_copy(nt, id, 0);
   if (c->classes[ci].is_struct) nt_node_set_int(nt, early, "record_alias_else", id + 1);
-  int prior = cm_alias_inactive_arm(c, id, ci, an, flag, -1, early);
+  /* The alias node supplies the prior binding. The method still
+     executes on the receiver of this specialized call. */
+  int prior = cm_alias_inactive_arm(c, id, receiver, an, flag, -1, early);
   int ifn = sd_if(nt, ast_gvar_read(nt, flag), live, prior);
   cm_alias_guard(c, id, base, pre, np, ifn);
   /* A class-side method_missing needs the class receiver. Otherwise
      preserve the send's ordinary fallback on self (including Kernel). */
-  if (!sent || prior != early || call_target(c, early, ci, "method_missing", CT_CMETHOD, NULL) >= 0)
-    cm_alias_set_receiver(c, early, ci);
+  if (!sent || prior != early || call_target(c, early, receiver, "method_missing", CT_CMETHOD, NULL) >= 0)
+    cm_alias_set_receiver(c, early, receiver);
   if (sent) return live;
   /* (the copies' own calls, and those in their arguments) */
   int end = nt->count;
@@ -44602,7 +44607,7 @@ static int cm_alias_access_arm(Compiler *c, int id, int ci, const char *name) {
   cm_alias_flag_name(c, an, flag, sizeof flag);
   int base = nt->count, *pre = NULL, np = sd_hold_call_operands(c, id, &pre, 0);
   if (np < 0) { free(pre); return -1; }
-  int live = cm_alias_live_call(nt, id), denied = cm_alias_copy(nt, id, 0);
+  int live = cm_alias_live_call(nt, id), denied = cm_alias_owner_call(c, id, ci, 0);
   nt_node_set_int(nt, denied, "record_alias_denied", vis);
   int open = nt_new_node(nt, "TrueNode");
   int pred = sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &open, 1);
@@ -44621,14 +44626,24 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   const char *nm = call_node_own_name(nt, id);
   if (!nm || cplan_builtin_call(c, id) || nt_int(nt, id, "cm_alias_early", 0)) return;
   int recv = nt_ref(nt, id, "receiver"), ci = cm_alias_owner(c, id, recv);
-  if (ci < 0 || !c->classes[ci].name || c->classes[ci].naliases == 0) return;
+  int receiver = ci, owner = nt_int(nt, id, "record_self_owner", 0) - 1;
+  if (ci < 0) return;
+  if (owner >= 0 && cplan_record_self_alias(c, id, ci, owner, nm)) ci = owner;
+  if (!c->classes[ci].name || c->classes[ci].naliases == 0) return;
   int an = batch ? cm_alias_flag_node(ci, nm) : -1;
   int index = an >= 0 && c->classes[ci].is_struct;
   int bi = 0;
   const char *rn = index ? "[]" : comp_resolve_cm_alias_ex(c, ci, nm, &bi);
   if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
   if (index && nt_ref(nt, id, "block") >= 0) return;
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci)) return;
+  int dynamic_self = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cm_alias_has_subclass(c, ci);
+  if (dynamic_self && !index) return;
+  /* Specialize while the original self call still names the alias.
+     A subclass can shadow it or supply its own method_missing. */
+  if (dynamic_self && owner < 0) {
+    nt_node_set_int(nt, id, "record_self_owner", ci + 1);
+    return;
+  }
   /* A known class receiver cannot be nil. Its missing arm must still
      be eligible for the ordinary class-side hook rewrite. */
   if (index && nt_safe_nav(nt, id)) nt_set_safe_nav(nt, id, 0);
@@ -44658,7 +44673,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
       unsure = nt_int(nt, an, "record_alias_stop", 0) || (order != PROG_BEFORE && !elab_def_before_call(c, id, an));
     }
     if (unsure || (!index && def >= 0)) {
-      cm_alias_wrap_checked(c, id, ci, nm, an, 0);
+      cm_alias_wrap_checked(c, id, ci, receiver, an, 0);
       return;
     }
   }
@@ -44669,19 +44684,30 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
              "supported; see docs/limitations.md", c->classes[ci].name, nm);
     unsupported_feature(c, id, msg);
   }
-  if (index) {
-    id = cm_alias_access_arm(c, id, ci, nm);
-    if (id < 0) return;
-  }
+  /* Check the visibility of the alias before replacing its name with
+     the public builtin, including non-constructor aliases. */
+  id = cm_alias_access_arm(c, id, ci, nm);
+  if (id < 0) return;
   /* A saved constructor either follows its first capture or has a
      runtime guard. The last spelling of the alias has no bearing on it. */
   if (!index && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
-  char *target = sp_xstrdup(rn);
-  cm_alias_set_receiver(c, id, ci);
-  if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
-  nt_node_set_str(nt, id, "name", target);
+  /* An inherited constructor builds the receiving subclass. Preserve
+     self and use the same builtin constructor marker as Record.[] calls. */
+  if (dynamic_self && recv < 0) {
+    int sn = nt_new_node(nt, "SelfNode");
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    nt_set_self_receiver(nt, id, sn);
+  }
+  if (dynamic_self) mark_record_index_ctor(nt, id, ci);
+  else {
+    char *target = sp_xstrdup(rn);
+    cm_alias_set_receiver(c, id, ci);
+    if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
+    nt_node_set_str(nt, id, "name", target);
+    free(target);
+  }
   nt_mark_builtin_call(nt, id);
-  free(target);
 }
 /* Can the program's order not prove that call id runs after the singleton
    alias statement an? A call written in a block, lambda or proc ahead of the
@@ -44733,43 +44759,22 @@ static int cm_alias_same_class(Compiler *c, int id, int ci, int record) {
   return record ? sd_bcall(nt, "equal?", cls, &value, 1) : sd_bcall(nt, "equal?", value, &cls, 1);
 }
 
-/* Keep class-side hooks and overridden sends on the ordinary constant
-   dispatch path. Only expand a closed set of named program classes,
-   within the same arm budget as method versions. */
-static const ClsSet *cm_alias_classes(Compiler *c, int recv, const char *name) {
-  const ClsSet *rc = cls_fact_node(c, recv);
-  if (!rc || rc->all || rc->bc || rc->n > VER_MAX_ARMS) return NULL;
-  for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
-    int ci = m - c->cls_fact_ncls;
-    if (ci < 0 || ci >= c->nclasses || !c->classes[ci].name || c->classes[ci].core_slot >= 0) return NULL;
-    /* Dispatch on a subclass can inherit the alias with a different self. */
-    for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent)
-      if (cplan_record_index_alias_node(c, k, name) >= 0) return NULL;
-  }
-  return rc;
-}
-
+/* A closed set can use its last class as the default. Otherwise
+   retain the original dispatch for values outside the hook arms. */
 static int cm_alias_fallback(Compiler *c, int id, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int original = nt_int(nt, recv, "send_receiver", 0) - 1;
-  const ClsSet *rc = comp_ntype(c, recv) == TY_CLASS ?
-      cm_alias_classes(c, original >= 0 ? original : recv, call_node_own_name(nt, id)) : NULL;
-  int hook = 0;
-  for (int m = rc ? cls_set_next(rc, -1) : -1; m >= 0; m = cls_set_next(rc, m))
-    if (cplan_has_method_missing(c, id, m - c->cls_fact_ncls, 1)) { hook = 1; break; }
-  int body = -1;
-  if (hook) {
-    for (int m = cls_set_next(rc, -1); m >= 0; m = cls_set_next(rc, m)) {
-      int ci = m - c->cls_fact_ncls;
-      int call = cm_alias_copy(nt, id, 0);
-      cm_alias_on_class(c, call, ci);
-      nt_node_set_int(nt, call, "record_alias_else", id + 1);
-      body = body < 0 ? call : sd_if(nt, cm_alias_same_class(c, id, ci, 1), call, body);
-    }
-    return body;
+  int classes[VER_MAX_ARMS], closed = 0, body = -1;
+  int n = cplan_record_hook_classes(c, id, recv, classes, &closed);
+  if (!closed || n <= 0) {
+    body = cm_alias_copy(nt, id, 0);
+    nt_node_set_int(nt, body, "record_alias_else", id + 1);
+    if (n >= 0) nt_node_set_int(nt, body, "record_hooks_covered", 1);
   }
-  body = cm_alias_copy(nt, id, 0);
-  nt_node_set_int(nt, body, "record_alias_else", id + 1);
+  for (int i = 0; i < n; i++) {
+    int call = cm_alias_owner_call(c, id, classes[i], 0);
+    nt_node_set_int(nt, call, "record_alias_else", id + 1);
+    body = body < 0 ? call : sd_if(nt, cm_alias_same_class(c, id, classes[i], 1), call, body);
+  }
   return body;
 }
 
@@ -44779,8 +44784,7 @@ static int cm_alias_fallback(Compiler *c, int id, int recv) {
 static int cm_alias_value_arm(Compiler *c, int id, int ci, const char *nm, int other) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count;
-  int live = cm_alias_copy(nt, id, 1);
-  cm_alias_on_class(c, live, ci);
+  int live = cm_alias_owner_call(c, id, ci, 1);
   int same = cm_alias_same_class(c, id, ci, c->classes[ci].is_struct);
   char flag[400];
   int an = cm_alias_flag_node(ci, nm);
@@ -44871,10 +44875,20 @@ static int cm_alias_record_send(Compiler *c, int id, int recv) {
   if (nt_int(nt, id, "cm_alias_early", 0) || nt_int(nt, id, "cm_alias_checked", 0) || cplan_builtin_call(c, id)) return 0;
   const char *nm = call_node_own_name(nt, id);
   int ci, an = an_record_send_alias(c, id, recv, nm, &ci);
-  if (an < 0) return 0;
+  if (an < 0) {
+    /* A subclass may have aliased a different builtin under this
+       name. Its specialized copy was made after direct alias lowering. */
+    Scope *sc = comp_scope_of(c, id);
+    if (sc && sc->is_cmethod_copy && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+        ie_class_of(c, id) == -1 && ie_class_eval_target(c, id) == -2) {
+      rewrite_builtin_cm_alias_call_in(c, id, 1);
+      return cplan_builtin_call(c, id);
+    }
+    return 0;
+  }
   int guarded = nt_int(nt, an, "record_alias_stop", 0) || !elab_def_before_call(c, id, an);
   if (guarded) {
-    id = cm_alias_wrap_checked(c, id, ci, nm, an, 1);
+    id = cm_alias_wrap_checked(c, id, ci, ci, an, 1);
     if (id < 0) return 0;
   }
   return an_lower_record_index_alias(c, id, ci) || guarded;
@@ -44965,6 +44979,33 @@ static void cm_alias_apply_marks(NodeTable *nt, int n0, const int *after) {
   }
 }
 
+/* A builtin class visibility word returns the class. Resolve it at
+   the word's load point, before later extensions can change lookup.
+   A conditional extension runs the original call only on its live arm. */
+static void cm_alias_class_word(Compiler *c, int id, int ci, const char *flag, int vis) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, mod = nt_int(nt, id, "vis_word_extend", 0) - 1;
+  /* Only literal method names reach this rewrite, but a block pass
+     still evaluates and converts before either visibility arm runs. */
+  int *pre = NULL, np = 0;
+  if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode) {
+    np = sd_hold_call_operands(c, id, &pre, 0);
+    if (np < 0) { free(pre); unsupported_feature(c, id, "forwarded visibility operands"); return; }
+  }
+  int ops[] = { ast_gvar_write(nt, flag, vis == CMA_CLOSED ? ast_int(nt, 1) : nt_new_node(nt, "TrueNode")), cm_alias_class_ref(c, ci) };
+  int arm = ast_paren(nt, ast_stmts(nt, ops, 2));
+  if (mod >= 0) {
+    int ref = cm_alias_class_ref(c, mod);
+    int test = ast_call_args(nt, cm_alias_class_ref(c, ci), "is_a?", &ref, 1);
+    nt_mark_builtin_call(nt, test);
+    int user = nt_clone_subtree(nt, id);
+    nt_node_set_int(nt, user, "vis_word_shadow", 1);
+    if (nt_ref(nt, user, "receiver") < 0) nt_node_set_ref(nt, user, "receiver", cm_alias_class_ref(c, ci));
+    arm = disp_choose(nt, test, user, arm);
+  }
+  cm_alias_guard(c, id, base, pre, np, arm);
+}
+
 /* Validate the whole run before inserting any writes. A word with
    several names may raise between them and needs a different guard. */
 static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const ElabRecordAlias *a, const char *flag, const CmAlias *alias) {
@@ -44980,7 +45021,8 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
     for (const LrDef *v = a->capture + 1; v <= a->last_word; v++) {
       if (v->kind != LR_VIS) continue;
       int stmt = cm_alias_statement(nt, par, v->node);
-      if (!vis_word_literal(nt, v->node, NULL) || nt_kind(nt, par[stmt]) != NK_StatementsNode) return 0;
+      const char *word = vis_word_literal(nt, v->node, NULL);
+      if (!word || (nt_kind(nt, par[stmt]) != NK_StatementsNode && !class_method_vis_of_name(word))) return 0;
     }
   }
   if (a->prior >= 0) {
@@ -44994,13 +45036,52 @@ static int cm_alias_mark_record(Compiler *c, int *after, const int *par, const E
       if (v->kind != LR_VIS) continue;
       int stmt = cm_alias_statement(nt, par, v->node);
       CmAliasState state = v->vis == SP_VIS_PUBLIC ? CMA_PUBLIC : CMA_CLOSED;
-      cm_alias_mark(c, after, par[stmt], stmt, flag, state, alias);
+      if (class_method_vis_of_name(vis_word_literal(nt, v->node, NULL)))
+        cm_alias_class_word(c, v->node, alias->ci, flag, state);
+      else cm_alias_mark(c, after, par[stmt], stmt, flag, state, alias);
     }
+    if (a->last_word->may) nt_node_set_int(nt, an, "record_alias_cond", 1);
     nt_node_set_int(nt, an, "record_alias_word", a->last_word->node + 1);
     nt_node_set_int(nt, an, "record_alias_hidden", a->hidden);
   }
   cm_alias_mark(c, after, par[an], an, flag, a->capture->vis == SP_VIS_PUBLIC ? CMA_PUBLIC : CMA_CLOSED, alias);
   return 1;
+}
+
+/* A literal visibility probe of a captured constructor reads the same
+   flag as the guarded call. Preserve user reflection hooks. */
+int an_record_alias_pred(Compiler *c, int id, int table_only) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = call_node_own_name(nt, id);
+  if (!name || !sp_streq(name, RESPOND_TO_NAME) || nt_ref(nt, id, "block") >= 0) return -1;
+  int argc, recv = nt_ref(nt, id, "receiver");
+  const int *args = nt_call_args(nt, id, &argc);
+  if (argc != 1 || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return -1;
+  const char *nm = vis_arg_name(nt, args[0]);
+  int ci = const_node_class_index(c, recv);
+  int an = cplan_record_alias_presence(c, id, recv, ci, nm, table_only);
+  if (an < 0) return -1;
+  char flag[400];
+  cm_alias_flag_name(c, an, flag, sizeof flag);
+  int open = nt_new_node(nt, "TrueNode");
+  return sd_bcall(nt, "equal?", ast_gvar_read(nt, flag), &open, 1);
+}
+static int cm_alias_presence(Compiler *c, int id) {
+  int base = c->nt->count;
+  int pred = an_record_alias_pred(c, id, 0);
+  if (pred < 0) return 0;
+  cm_alias_guard(c, id, base, NULL, 0, pred);
+  return 1;
+}
+
+/* Each inherited copy now has its own receiving class. A rewrite can
+   append calls, so stop at the original end of the node table. */
+static void rewrite_record_self_calls(Compiler *c) {
+  if (!c->has_cm_builtin_alias) return;
+  int end = c->nt->count;
+  for (int id = 0; id < end; id++)
+    if (nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "record_self_owner", 0))
+      rewrite_builtin_cm_alias_call_in(c, id, 1);
 }
 
 static void rewrite_builtin_cm_alias_calls(Compiler *c) {
@@ -45072,7 +45153,7 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
   free(after);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (cm_alias_value_call(c, id, 0)) continue;
+    if (cm_alias_presence(c, id) || cm_alias_value_call(c, id, 0)) continue;
     rewrite_builtin_cm_alias_call_in(c, id, 1);
   }
 }
@@ -49431,6 +49512,7 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("rewrite_attr_supers", rewrite_attr_supers(c));
   rewrite_self_attr_empty_writes(c);
   AN_STEP_V("specialize_inherited_cls_new", specialize_inherited_cls_new(c));
+  AN_STEP_V("rewrite_record_self_calls", rewrite_record_self_calls(c));
 
   /* the modules main includes or extends at a file's top level, in the
      order the load phase runs them (the load record's), so bare method

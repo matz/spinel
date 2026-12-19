@@ -1685,9 +1685,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/computed_ivar_set_poly_user_method.rb:13: Object#instance_variable_set with a non-literal name on a receiver that may be an instance of a class defining its own instance_variable_set is not supported (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/computed_require_send_before_require.rb [default] rc=1
-spinel: packages/date/date/datetime.rb:819: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+spinel: packages/date/date/datetime.rb:816: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/computed_require_send_before_require.rb [promote] rc=1
-spinel: packages/date/date/datetime.rb:819: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+spinel: packages/date/date/datetime.rb:816: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/computed_send_mixin_def_literal_send.rb [default] rc=1
 spinel: test/reject/computed_send_mixin_def_literal_send.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2997,6 +2997,12 @@ spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object
 spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [promote] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
+spinel: 1 refusal, nothing written
+== test/reject/record_alias_visibility_super.rb [default] rc=1
+spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
+spinel: 1 refusal, nothing written
+== test/reject/record_alias_visibility_super.rb [promote] rc=1
+spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
 spinel: 1 refusal, nothing written
 == test/reject/recursive_default_reads_block.rb [default] rc=1
 spinel: test/reject/recursive_default_reads_block.rb:5: unsupported default of `m`'s parameter `y` that calls `m` again with that argument omitted (one reading the caller's block or `super` cannot be moved into a method of its own): node N (ParenthesesNode)

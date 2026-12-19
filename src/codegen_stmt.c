@@ -4009,9 +4009,44 @@ int fwd_yield_proc_form_block(Compiler *c) {
 }
 /* The static answer of one arm's predicate of a statement if: 1 or 0 for
    a guard the compiler decides, -1 for a run-time one. */
+/* May a decided guard be left out entirely: a test on a local, self, an instance variable or a constant, with arguments
+   of the same kinds or literals, or a defined?, nothing whose evaluation runs code */
+static int guard_discard_safe(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 1;
+  switch (nt_kind(nt, n)) {
+    case NK_LocalVariableReadNode: case NK_SelfNode: case NK_InstanceVariableReadNode:
+    case NK_ConstantReadNode: case NK_ConstantPathNode: case NK_DefinedNode:
+    case NK_SymbolNode: case NK_StringNode: case NK_IntegerNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+      return 1;
+    case NK_OrNode: case NK_AndNode:
+      return guard_discard_safe(c, nt_ref(nt, n, "left")) && guard_discard_safe(c, nt_ref(nt, n, "right"));
+    case NK_CallNode: {
+      int rv = nt_ref(nt, n, "receiver");
+      /* (a receiverless block_given? reads the frame and runs nothing) */
+      if (rv < 0 && nt_ref(nt, n, "block") < 0 && sp_streq(nt_str(nt, n, "name"), "block_given?")) return 1;
+      if (rv < 0 || !guard_discard_safe(c, rv) || nt_ref(nt, n, "block") >= 0) return 0;
+      int ac = 0; const int *av = call_args(nt, n, &ac);
+      for (int k = 0; k < ac; k++) if (!guard_discard_safe(c, av[k])) return 0;
+      return 1;
+    }
+    default: return 0;
+  }
+}
 static int if_arm_static_cond(Compiler *c, int pred) {
   if (pred >= 0 && nt_pass_flag(c->nt, pred, NT_PF_ENGINE_CHECK) > 0)
     return nt_kind(c->nt, pred) == NK_TrueNode ? 1 : 0;
+  /* Not left to run time where both sides are decided: `r.is_a?(Integer) || r.is_a?(Float)` of a Regexp `r` kept an
+     arm whose `r - d.value` answers an sp_RbVal into the method's Duration slot */
+  if (pred >= 0 && (nt_kind(c->nt, pred) == NK_OrNode || nt_kind(c->nt, pred) == NK_AndNode)) {
+    int l = if_arm_static_cond(c, nt_ref(c->nt, pred, "left")), r = if_arm_static_cond(c, nt_ref(c->nt, pred, "right"));
+    int left = nt_ref(c->nt, pred, "left"), right = nt_ref(c->nt, pred, "right");
+    /* Not where dropping the guard drops code it runs (`probe.respond_to?(:x) || …`): those stay a run-time guard */
+    if (nt_kind(c->nt, pred) == NK_OrNode ? (l == 0 && r == 0 && guard_discard_safe(c, left) && guard_discard_safe(c, right))
+                                          : ((l == 0 && guard_discard_safe(c, left)) ||
+                                             (r == 0 && l >= 0 && guard_discard_safe(c, left) && guard_discard_safe(c, right))))
+      return 0;
+  }
   int sc = static_isa_cond(c, pred);
   if (sc < 0) sc = cplan_static_respond_to_cond(c, pred);
   if (sc < 0) sc = static_nil_ivar_cond(c, pred);

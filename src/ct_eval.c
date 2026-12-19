@@ -180,10 +180,11 @@ static const char *ct_class_of(Mv v) {
   }
 }
 
-/* a plain value (not a constant or a class) */
+/* a plain value (not a constant or a class), one the run may look at:
+   not an MV_REF, whose value is not known */
 static int ct_value(const NodeTable *nt, CtEnv *e, int node, Mv *out) {
   CtVal v;
-  if (!ct_eval(nt, e, node, &v) || v.k != CT_VALUE) return 0;
+  if (!ct_eval(nt, e, node, &v) || v.k != CT_VALUE || v.mv.k == MV_REF) return 0;
   *out = v.mv;
   return 1;
 }
@@ -354,7 +355,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
       memset(out, 0, sizeof *out);
       if (!strcmp(name, "[]") || !strcmp(name, "fetch")) {
         if (!found) { if (!strcmp(name, "fetch")) return 0; out->mv = mv_nil(); }
-        else if (val.k == MV_ARR || val.k == MV_HASH || val.k == MV_UNDEF || (val.k == MV_STR && !val.frozen)) return 0;
+        else if (val.k == MV_ARR || val.k == MV_HASH || val.k == MV_UNDEF || val.k == MV_REF || (val.k == MV_STR && !val.frozen)) return 0;
         else out->mv = val;
       }
       else { memset(&out->mv, 0, sizeof out->mv); out->mv.k = found ? MV_TRUE : MV_FALSE; }
@@ -385,6 +386,9 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
 int ct_eval(const NodeTable *nt, CtEnv *e, int node, CtVal *out) {
   memset(out, 0, sizeof *out);
   if (node < 0) { out->mv = mv_nil(); return 1; }
+  /* (a read its maker marks as answering one object wherever the class
+     body reads it: that object, its value not known) */
+  if (nt_int(nt, node, "ct_ref", 0)) { out->mv.k = MV_REF; out->mv.i = node; return 1; }
   switch (nt_kind(nt, node)) {
   case NK_NilNode: out->mv = mv_nil(); return 1;
   case NK_TrueNode: out->mv = mv_nil(); out->mv.k = MV_TRUE; return 1;
@@ -1065,7 +1069,8 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   if (!self_recv && argc == 2 && is_index_assign(name) &&
       (nt_is_const_ref_kind(nt_kind(nt, rv)))) {
     CtVal k, v;
-    if (!ct_eval(nt, e, av[0], &k) || !ct_eval(nt, e, av[1], &v)) return 0;
+    /* (a key whose value is not known: the Hash's own tests look at it) */
+    if (!ct_eval(nt, e, av[0], &k) || !ct_eval(nt, e, av[1], &v) || mv_holds_ref(k.mv)) return 0;
     CtFx *f = ct_fx(e, CT_FX_INDEX_SET, call);
     f->recv.k = CT_CONST; f->recv.node = rv; f->key = k; f->val = v;
     return 1;

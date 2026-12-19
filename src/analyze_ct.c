@@ -950,6 +950,7 @@ static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
   if (v.k == CT_CLASS) return ct_const_read(nt, e->cls[v.cls].name);
   int id;
   switch (v.mv.k) {
+  case MV_REF: return nt_clone_subtree(nt, (int)v.mv.i);   /* (the read that answers its object) */
   case MV_NIL: return ct_node(nt, "NilNode");
   case MV_TRUE: return ct_node(nt, "TrueNode");
   case MV_FALSE: return ct_node(nt, "FalseNode");
@@ -1591,7 +1592,7 @@ static int ct_macro_const(void *host, int node, Mv *out) {
   e.self_const = ct_macro_const; e.host = m;
   m->cdepth++;
   CtVal v;
-  int ok = ct_eval(nt, &e, nt_ref(nt, w, "value"), &v) && v.k == CT_VALUE && v.mv.k != MV_UNDEF;
+  int ok = ct_eval(nt, &e, nt_ref(nt, w, "value"), &v) && v.k == CT_VALUE && v.mv.k != MV_UNDEF && !mv_holds_ref(v.mv);
   m->cdepth--;
   /* (a core method the value's computation ran that the program redefines,
      `class Hash; def keys`, would answer otherwise at run time) */
@@ -2283,9 +2284,11 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     return 1;
   }
   /* an Array whose bytes alone are read (interpolated): a new Array of its
-     elements spells them */
+     elements spells them (not an MV_REF's read, which answers its object
+     only where the call stands, and the code may run later) */
   int arr = mv.k == MV_ARR && nt_kind(nt, par) == NK_StatementsNode && gk == NK_EmbeddedStatementsNode &&
-            ct_spellable(b->e, NULL, v->v);
+            ct_spellable(b->e, NULL, v->v) &&
+            !mv_holds_ref(mv);
   if (mv.k != MV_NIL && mv.k != MV_TRUE && mv.k != MV_FALSE && mv.k != MV_INT && mv.k != MV_SYM && mv.k != MV_STR && !arr) return 0;
   if (!b->apply) return 1;
   long long line = nt_int(nt, id, "node_line", -1), file = nt_int(nt, id, "node_file", -1), col = nt_int(nt, id, "node_col", -1);
@@ -2915,7 +2918,9 @@ static void ct_ivs_put(CtIvs *s, const char *nm, Mv v, int known) {
     x = &s->iv[s->n++];
     x->name = sp_xstrdup(nm);
   }
-  x->v = v; x->known = (unsigned char)known;
+  /* (an MV_REF names its object by a read of the class body that wrote
+     it, which a later body, maybe another lexical scope, would not read so) */
+  x->v = v; x->known = (unsigned char)(known && !mv_holds_ref(v));
 }
 /* code that may write any of them ran: none is known, until a write after */
 static void ct_ivs_open(CtIvs *s) {

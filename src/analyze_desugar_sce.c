@@ -1132,26 +1132,36 @@ static int dmu_table_literal(const NodeTable *nt, int v, int *frozen) {
 }
 /* The most variables a loop over a table of tuples takes (dmu_tuple_table) */
 #define DMU_MAXV 8
-/* a literal a tuple's place may hold: a leaf literal, or an Array or a Hash
-   of leaf literals (*box set), which the copies may hand on only as a splat
-   (dmu_splat_only) */
+/* An Array or Hash literal a tuple's Hash holds (not one a fold wrote,
+   dmu_to_sym_list): one object, which every copy reads where the table
+   holds it (dmu_place_hash) */
+static int dmu_nested_lit(const NodeTable *nt, int v) {
+  NodeKind k = nt_kind(nt, v);
+  return (k == NK_ArrayNode || k == NK_HashNode) && !nt_int(nt, v, "dmu_folded", 0);
+}
+/* a literal a tuple's place may hold: a leaf literal, or an Array of leaf
+   literals or a Hash of leaf keys (*box bit 1), which the copies may hand
+   on only as a splat (dmu_splat_only); a Hash's values leaf literals, or
+   Array or Hash literals (dmu_nested_lit, *box bit 2) */
 static int dmu_tuple_place(const NodeTable *nt, int v, int *box) {
   if (dmu_leaf_literal(nt, v)) return 1;
-  int en = 0; const int *el;
+  int en = 0, deep = 0; const int *el;
   switch (nt_kind(nt, v)) {
     case NK_ArrayNode:
       el = nt_arr(nt, v, "elements", &en);
       for (int i = 0; i < en; i++) if (!dmu_leaf_literal(nt, el[i])) return 0;
-      *box = 1;
+      *box |= 1;
       return 1;
     case NK_HashNode:
       el = nt_arr(nt, v, "elements", &en);
       for (int i = 0; i < en; i++) {
         if (nt_kind(nt, el[i]) != NK_AssocNode) return 0;
         int kk = nt_ref(nt, el[i], "key"), vv = nt_ref(nt, el[i], "value");
-        if (kk < 0 || vv < 0 || !dmu_leaf_literal(nt, kk) || !dmu_leaf_literal(nt, vv)) return 0;
+        if (kk < 0 || vv < 0 || !dmu_leaf_literal(nt, kk)) return 0;
+        if (dmu_nested_lit(nt, vv)) deep = 1;
+        else if (!dmu_leaf_literal(nt, vv)) return 0;
       }
-      *box = 1;
+      *box |= deep ? 3 : 1;
       return 1;
     default:
       return 0;
@@ -1179,6 +1189,9 @@ static int dmu_tuple_table(const NodeTable *nt, int v, int *n, int *box) {
     *n = tn;
     for (int p = 0; p < tn; p++) if (!dmu_tuple_place(nt, tp[p], &box[p])) return -1;
   }
+  /* (a nested Array or Hash is read where a constant's table holds it: a
+     literal's, a new table each time it runs, holds it nowhere to read) */
+  for (int p = 0; p < *n; p++) if (box[p] & 2) return -1;
   return v;
 }
 /* Is every read of variable nm under node a splat's (`*nm`, `**nm`), which
@@ -2297,6 +2310,7 @@ static int dmu_to_sym_list(Compiler *c, DmuConsts *dc, DmuWide *wx, const int *r
   int a = nt_new_node(nt, "ArrayNode");
   nt_node_set_arr(nt, a, "elements", ids, en);
   nt_node_set_int(nt, a, "node_line", line);
+  nt_node_set_int(nt, a, "dmu_folded", 1);   /* (a copy's own: dmu_nested_lit) */
   free(ids);
   return a;
 }
@@ -2360,16 +2374,18 @@ static int dmu_tuple_expr(Compiler *c, DmuConsts *dc, DmuWide *wx, const int *re
       int *he = sp_xmalloc(sizeof(int) * (size_t)(hn > 0 ? hn : 1));
       if (hn > 0) memcpy(he, he0, sizeof(int) * (size_t)hn);
       int *sub = sp_xmalloc(sizeof(int) * (size_t)(hn > 0 ? hn : 1));
+      int deep = 0;
       for (int j = 0; j < hn && ok; j++) {
         sub[j] = -1;
         int kk = nt_kind(nt, he[j]) == NK_AssocNode ? nt_ref(nt, he[j], "key") : -1;
         int vv = kk >= 0 ? nt_ref(nt, he[j], "value") : -1;
         if (kk < 0 || vv < 0 || !dmu_leaf_literal(nt, kk)) { ok = 0; break; }
         if (dmu_leaf_literal(nt, vv)) continue;
+        if (dmu_nested_lit(nt, vv)) { deep = 1; continue; }
         if ((sub[j] = dmu_to_sym_list(c, dc, wx, recv_of, n0, vv, fold != 2)) < 0) ok = 0;
       }
-      if (ok && fold == 2) box[p] = 1;   /* (asked only: nothing built) */
-      else if (ok) {
+      if (ok) box[p] |= deep ? 3 : 1;
+      if (ok && fold != 2) {   /* (2: asked only, nothing built) */
         /* the tuple, copied with the Symbols in place of the map */
         if (tuple == el[i]) tuple = nt_clone_subtree(nt, el[i]);
         int cn2 = 0; const int *ctp = nt_arr(nt, tuple, "elements", &cn2);
@@ -2380,7 +2396,6 @@ static int dmu_tuple_expr(Compiler *c, DmuConsts *dc, DmuWide *wx, const int *re
         for (int j = 0; j < hn && j < chn; j++)
           if (sub[j] >= 0) nt_replace_child(nt, che[j], nt_ref(nt, che[j], "value"), sub[j]);
         free(che);
-        box[p] = 1;
       }
       free(he); free(sub);
     }
@@ -2436,6 +2451,9 @@ static int dmu_tuple_read_ok(Compiler *c, DmuConsts *dc, DmuWide *wx, const int 
   NodeTable *nt = (NodeTable *)c->nt;
   const int *par = comp_parent_map(c);
   int p = par[id];
+  /* (a read an unroll wrote of the object a tuple's Hash holds, dmu_place_hash:
+     it hands on no tuple, and no String a copy holds apart) */
+  if (nt_int(nt, id, "dmu_path", 0)) return 1;
   if (nstr || p < 0 || depth > 4) return 0;
   /* (the value an unrolled loop leaves, the table: 1 where it is thrown
      away, as the loop's was when unrolled) */
@@ -2530,6 +2548,61 @@ static int dmu_tuple_const_ok(Compiler *c, DmuConsts *dc, DmuWide *wx, const int
         return 0;
     }
   return 1;
+}
+/* `recv[arg]` */
+static int dmu_aref(NodeTable *nt, int recv, int arg, int line) {
+  int call = nt_new_node(nt, "CallNode"), args = nt_new_node(nt, "ArgumentsNode");
+  nt_node_set_arr(nt, args, "arguments", &arg, 1);
+  nt_node_set_str(nt, call, "name", "[]");
+  nt_node_set_ref(nt, call, "receiver", recv);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_ref(nt, call, "block", -1);
+  nt_node_set_int(nt, call, "node_line", line);
+  return call;
+}
+static int dmu_int_node(NodeTable *nt, int v, int line) {
+  int id = nt_new_node(nt, "IntegerNode");
+  nt_node_set_int(nt, id, "value", v);
+  nt_node_set_int(nt, id, "node_line", line);
+  return id;
+}
+/* Hash literal h, place p of entry e of the table the loop's receiver r
+   reads, for the copies to read: each nested Array or Hash literal it holds
+   (dmu_nested_lit) written as a read of that object where the table holds
+   it, `{default: T[e][p][:default]}` for `{default: []}` -- the one Array
+   CRuby's tuple hands every reader, which a literal in each copy would
+   make anew. The read is marked as answering that object wherever the
+   body reads it (ct_ref: the table is written once and changed by no read
+   of it, dmu_tuple_const_ok), and as a read of the table that hands on no
+   tuple (dmu_path, which a later unroll's dmu_tuple_read_ok takes). */
+static int dmu_place_hash(Compiler *c, int r, int e, int p, int h) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int line = (int)nt_int(nt, r, "node_line", 0);
+  int hn = 0; const int *he0 = nt_arr(nt, h, "elements", &hn);
+  int *he = sp_xmalloc(sizeof(int) * (size_t)(hn > 0 ? hn : 1));
+  if (hn > 0) memcpy(he, he0, sizeof(int) * (size_t)hn);
+  int *el = sp_xmalloc(sizeof(int) * (size_t)(hn > 0 ? hn : 1));
+  for (int j = 0; j < hn; j++) {
+    int kk = nt_ref(nt, he[j], "key"), vv = nt_ref(nt, he[j], "value"), v;
+    if (dmu_nested_lit(nt, vv)) {
+      int head = nt_clone_subtree(nt, r);
+      nt_node_set_int(nt, head, "dmu_path", 1);
+      v = dmu_aref(nt, head, dmu_int_node(nt, e, line), line);
+      v = dmu_aref(nt, v, dmu_int_node(nt, p, line), line);
+      v = dmu_aref(nt, v, nt_clone_subtree(nt, kk), line);
+      nt_node_set_int(nt, v, "ct_ref", 1);
+    }
+    else v = nt_clone_subtree(nt, vv);
+    el[j] = nt_new_node(nt, "AssocNode");
+    nt_node_set_ref(nt, el[j], "key", nt_clone_subtree(nt, kk));
+    nt_node_set_ref(nt, el[j], "value", v);
+  }
+  int out = nt_new_node(nt, "HashNode");
+  nt_node_set_arr(nt, out, "elements", el, hn);
+  nt_node_set_int(nt, out, "node_line", line);
+  free(he); free(el);
+  comp_grow_node_arrays(c);
+  return out;
 }
 static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
@@ -2654,6 +2727,23 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     each_changed[ci] = windex ? dmu_each_with_index_changed(nt) || ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "each")
                               : ct_table_each_changed(nt, comp_parent_map(c), nt->count, hash ? "Hash" : "Array", nm);
   if (each_changed[ci]) return 0;
+  /* (a nested Array or Hash a tuple's Hash holds is read where the
+     table is: a constant's, dmu_tuple_table) */
+  int deep = 0;
+  for (int p = 0; tuple > 0 && p < tuple; p++) deep |= tbox[p] & 2;
+  if (deep && nt_kind(nt, r) != NK_ConstantReadNode && nt_kind(nt, r) != NK_ConstantPathNode) return 0;
+  /* (through the builtin Array#[] and Hash#[], which the loop's `each`
+     never calls: one the program defines again may answer otherwise) */
+  if (deep && (core_method_redefined(nt, "Array", "[]") || core_method_redefined(nt, "Hash", "[]"))) return 0;
+  /* ...where the loop ran, the body's own statements reading it: not a
+     block, def or loop of its own, which may run later, when the name may
+     reach another constant (a `TP` the class defines after the loop) */
+  if (deep) {
+    const char *dn[DMU_MAXV]; int nd = 0;
+    for (int p = 0; p < rn; p++) if (tbox[p] & 2) dn[nd++] = names[p];
+    int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
+    for (int i = 0; i < sn; i++) if (dmu_names_nested(nt, ss[i], dn, nd, 0)) return 0;
+  }
   int en = 0; const int *el0 = nt_arr(nt, tv, "elements", &en);
   int *el = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
   if (en > 0) memcpy(el, el0, sizeof(int) * (size_t)en);
@@ -2684,10 +2774,15 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     int lits[DMU_MAXV];
     if (!dmu_entry_lits(nt, tuple ? -1 : hash, el, en, e, lits)) continue;
     if (windex && (lits[1] = dmu_index_lit(c, st, e)) < 0) continue;
+    int made[DMU_MAXV], nmade = 0;
+    for (int p = 0; deep && p < rn; p++)
+      if ((tbox[p] & 2) && nt_kind(nt, lits[p]) == NK_HashNode) lits[p] = made[nmade++] = dmu_place_hash(c, r, e, p, lits[p]);
     int copy = nt_clone_subtree(nt, bbody);
     comp_grow_node_arrays(c);
     dmu_subst(nt, copy, names, lits, rn, live);
     comp_grow_node_arrays(c);
+    /* (the Hashes the copy read: no root reaches them, nor should a walk by id) */
+    for (int m = 0; m < nmade; m++) nt_subtree_blank(nt, made[m]);
     if (tuple) dmu_inline_kwsplats(nt, copy);
     dmu_fold_names(c, copy);
     int cn = 0; const int *cs = nt_arr(nt, copy, "body", &cn);

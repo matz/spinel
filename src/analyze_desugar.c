@@ -18193,7 +18193,10 @@ int desugar_to_hash_splat(Compiler *c) {
       nt_mark_builtin_call(nt, call);
       nt_node_set_int(nt, call, "hashsub_splat", 1);
     }
-    else nt_node_set_int(nt, call, "implied_conv", 1);   /* (the row's implied call: with no to_hash yet, TypeError, ct_call_face) */
+    else {
+      nt_node_set_int(nt, call, "implied_conv", 1);
+      nt_node_set_int(nt, call, "splat_to_hash", cid + 1);
+    }
     nt_node_set_ref(nt, id, "value", call);
     comp_stamp_scope_from(c, base, id);
     changed = 1;

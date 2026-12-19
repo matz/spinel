@@ -5541,6 +5541,17 @@ static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, B
     }
     return;
   }
+  /* a boxed pin (a Regexp or nil, `r = nil if c`) matches by its own ===,
+     which the value it holds answers at run time */
+  if (repr_of(c, ex).kind == RK_BOXED && t != g_pm_sentinel_t) {
+    char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
+    buf_puts(b, "sp_poly_case_eq_match(");
+    emit_boxed(c, ex, b);
+    buf_puts(b, ", ");
+    emit_boxed_text(c, pt, sv, b);
+    buf_puts(b, ")");
+    return;
+  }
   emit_pm_eq(c, t, pt, ex, b);
 }
 static int emit_pm_cond_subj(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b);

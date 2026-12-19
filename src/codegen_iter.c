@@ -1557,6 +1557,18 @@ static int block_tail_writes_string_var(Compiler *c, int id) {
     return 0;
   return repr_as_ty(c, id) == TY_STRING;
 }
+/* Is the tail `id` a plain write to a variable held as an oint (an Integer
+   or Float local, instance, global or class variable that can be nil)?
+   The statement form's value is the variable's sp_oint, while a yield whose
+   value is not wanted as an oint takes the written number. */
+static int block_tail_writes_oint_var(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k != NK_LocalVariableWriteNode && k != NK_InstanceVariableWriteNode && k != NK_GlobalVariableWriteNode &&
+      k != NK_ClassVariableWriteNode)
+    return 0;
+  HolderRef h;
+  return holder_of_node(c, id, &h) && h.r.kind == RK_OPT;
+}
 static int block_tail_needs_value_form(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* a tail `yield`: the splice is read for the block's value, and that is
@@ -3135,6 +3147,9 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
             /* a String written to a variable, read as the String's text:
                the statement form's value is the variable's shared handle */
             (want_ty == TY_STRING && !want_h && block_tail_writes_string_var(c, bd3[bn3 - 1])) ||
+            /* a number written to a variable that can be nil: the statement
+               form's value is the variable's oint */
+            (!ywo && block_tail_writes_oint_var(c, bd3[bn3 - 1])) ||
             block_tail_needs_value_form(c, bd3[bn3 - 1]))) {
     /* A GNU statement-expression's value is its last statement only when that
        statement is an EXPRESSION; a trailing if/case/begin STATEMENT yields

@@ -1,0 +1,2 @@
+["Base::Opts", "z=a", :a]
+#<struct Base::Opts z=:a>

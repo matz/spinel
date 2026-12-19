@@ -1,0 +1,5 @@
+[:late_new, [:a]]
+[:late_singleton_new, [:a]]
+[:after_tag, [:a]]
+:reopened
+3

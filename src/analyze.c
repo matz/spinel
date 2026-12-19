@@ -47746,7 +47746,34 @@ static void refuse_reinit_mismatch(Compiler *c) {
    constants, through the program's own classes, reaches the builtin Struct,
    none of them defining a `new` of its own (#9292)? Its `new(:a, :b)` makes
    a Struct class below it, as Struct.new does below Struct. */
-static int struct_subclass_maker(const NodeTable *nt, const char *k, int depth) {
+/* Does the body of class definition id define `new` of its own: `def self.new`
+   or one in a `class << self`? */
+static int struct_def_defines_new(const NodeTable *nt, int id) {
+  int body = class_def_body(nt, id), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int j = 0; j < bn; j++) {
+    int st = bb[j];
+    if (nt_kind(nt, st) == NK_DefNode && nt_name_is(nt, st, SYM_NEW) && nt_ref(nt, st, "receiver") >= 0) return 1;
+    if (nt_kind(nt, st) == NK_SingletonClassNode) {
+      int sb = nt_ref(nt, st, "body"), sn2 = 0;
+      const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn2) : NULL;
+      for (int q = 0; q < sn2; q++)
+        if (nt_kind(nt, ss[q]) == NK_DefNode && nt_name_is(nt, ss[q], SYM_NEW)) return 1;
+    }
+  }
+  return 0;
+}
+/* `def K.new` written anywhere, for a constant K */
+static int struct_new_defined_on(const NodeTable *nt, const char *k) {
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rv, "name"), k) &&
+        nt_name_is(nt, id, SYM_NEW)) return 1;
+  }
+  return 0;
+}
+
+static int struct_subclass_maker(const NodeTable *nt, const char *k, int depth, int strict) {
   if (!k || depth > 16 || sp_streq(k, "Struct")) return 0;
   int found = 0, ndk = 0;
   const NodeKind *dk = class_def_kinds(&ndk);
@@ -47756,9 +47783,12 @@ static int struct_subclass_maker(const NodeTable *nt, const char *k, int depth) 
     int sc = class_def_super(nt, id);
     if (sc >= 0) {
       NodeKind sk = nt_kind(nt, sc);
+      /* (a same-named class below a class maker's call, such as
+         Faraday::Retry::Options < Faraday::Options.new(..), is another class) */
+      if (sk == NK_CallNode && !strict) continue;
       if (!nt_is_const_ref_kind(sk)) return 0;
       const char *sn = nt_str(nt, sc, "name");
-      if (!sn || !(sp_streq(sn, "Struct") || struct_subclass_maker(nt, sn, depth + 1))) return 0;
+      if (!sn || !(sp_streq(sn, "Struct") || struct_subclass_maker(nt, sn, depth + 1, strict))) return 0;
       found = 1;
     }
     /* `def self.new` / `class << self; def new` in a body of k */
@@ -48725,24 +48755,161 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(ntc, id, "superclass", cr);
   return 1;
 }
+/* The class or module headers that enclose node at, nearest first, as the
+   qualified paths they write (`module Faraday; module Retry`: "Faraday::Retry",
+   then "Faraday"), and the header nodes in encl when it is not NULL. The
+   superclass expression of a class is outside that class. Returns the
+   count, at most cap, or -1 for a header it cannot read. */
+static int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap) {
+  int n = 0, prev = at;
+  for (int a = par[at]; a >= 0 && n < cap; prev = a, a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    if (k == NK_ClassNode && nt_ref(nt, a, "superclass") == prev) continue;
+    int cp = nt_ref(nt, a, "constant_path");
+    char hdr[256] = "";
+    if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
+    if (!hdr[0]) return -1;
+    snprintf(out[n], 256, "%s", hdr);
+    if (encl) encl[n] = a;
+    n++;
+  }
+  /* each entry is qualified by the ones after it */
+  for (int i = n - 2; i >= 0; i--) {
+    char q[256];
+    if (snprintf(q, sizeof q, "%s::%s", out[i + 1], out[i]) >= (int)sizeof q) return -1;
+    snprintf(out[i], 256, "%s", q);
+  }
+  return n;
+}
+
+/* The qualified path class definition id writes, in q; 0 if unreadable */
+static int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap) {
+  int cp = class_def_path(nt, id);
+  char hdr[256] = "", ep[16][256];
+  if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
+  if (!hdr[0]) return 0;
+  int ne = lexical_prefixes(nt, par, id, ep, NULL, 16);
+  if (ne < 0) return 0;
+  return snprintf(q, cap, ne > 0 ? "%s::%s" : "%.0s%s", ne > 0 ? ep[0] : "", hdr) < (int)cap;
+}
+
+static int def_with_qualified(const NodeTable *nt, const int *par, const char *want) {
+  int ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+    char q[600];
+    if (class_def_is_class(nt, id) && def_qualified(nt, par, id, q, sizeof q) && sp_streq(q, want)) return id;
+  }
+  return -1;
+}
+
+/* The class definition a constant written as `path` at node at names, by
+   lexical lookup (the innermost enclosing namespace that holds it, then the
+   superclasses of the enclosing classes), or -1 when no definition of the
+   program is found that way. */
+static int lexical_class_def_depth(const NodeTable *nt, const int *par, int at, const char *path, int depth) {
+  char pre[16][256];
+  int encl[16];
+  int np = lexical_prefixes(nt, par, at, pre, encl, 16);
+  if (np < 0 || depth > 8) return -1;
+  for (int i = 0; i < np; i++) {
+    char want[600];
+    snprintf(want, sizeof want, "%s::%s", pre[i], path);
+    int d = def_with_qualified(nt, par, want);
+    if (d >= 0) return d;
+  }
+  /* the top level */
+  int d = def_with_qualified(nt, par, path[0] == ':' ? path + 2 : path);
+  if (d >= 0) return d;
+  /* a constant an enclosing class inherits: Base::Opts for `Opts` in `class Sub < Base` */
+  for (int i = 0; i < np; i++) {
+    if (nt_kind(nt, encl[i]) != NK_ClassNode) continue;
+    int sup = encl[i];
+    for (int hop = 0; hop < 8; hop++) {
+      int sc = class_def_super(nt, sup);
+      if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) break;
+      char sp[512] = "";
+      const_path_written(nt, sc, sp, sizeof sp);
+      sup = sp[0] ? lexical_class_def_depth(nt, par, sup, sp, depth + 1) : -1;
+      if (sup < 0) break;
+      char q[600], want[1200];
+      if (!def_qualified(nt, par, sup, q, sizeof q)) break;
+      snprintf(want, sizeof want, "%s::%s", q, path);
+      d = def_with_qualified(nt, par, want);
+      if (d >= 0) return d;
+    }
+  }
+  return -1;
+}
+static int lexical_class_def(const NodeTable *nt, const int *par, int at, const char *path) {
+  return lexical_class_def_depth(nt, par, at, path, 0);
+}
+
+/* Does any definition of the class that `def` is one of (a reopening
+   included) write a `new` of its own? */
+static int struct_class_defines_new(const NodeTable *nt, const int *par, int def) {
+  char q[600];
+  if (!def_qualified(nt, par, def, q, sizeof q)) return struct_def_defines_new(nt, def);
+  int ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+    char q2[600];
+    if (class_def_is_class(nt, id) && def_qualified(nt, par, id, q2, sizeof q2) && sp_streq(q, q2) &&
+        struct_def_defines_new(nt, id)) return 1;
+  }
+  return 0;
+}
+
+/* Does the constant node rv, resolved lexically where it stands (not by its
+   last name), name a program class whose chain of superclass constants
+   reaches Struct? A name no definition of the program answers lexically is
+   left to struct_subclass_maker's by-name answer, as before. */
+static int struct_maker_const(Compiler *c, int rv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, rv, "name");
+  if (!name) return 0;
+  const int *par = nt_parents(nt);
+  char path[512] = "";
+  const_path_written(nt, rv, path, sizeof path);
+  int def = path[0] ? lexical_class_def(nt, par, rv, path) : -1;
+  if (def < 0) return struct_subclass_maker(nt, name, 0, 1);
+  /* the class and its superclass constants, each by its own definition: a
+     class of the same last name elsewhere in the program does not count */
+  for (int depth = 0; depth < 16; depth++) {
+    if (struct_class_defines_new(nt, par, def)) return 0;
+    const char *dn = class_def_name(nt, def);
+    if (dn && struct_new_defined_on(nt, dn)) return 0;
+    int sc = class_def_super(nt, def);
+    if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) return 0;
+    char sp[512] = "";
+    const_path_written(nt, sc, sp, sizeof sp);
+    int nd = sp[0] ? lexical_class_def(nt, par, def, sp) : -1;
+    if (nd < 0) return sp_streq(sp, "Struct") || sp_streq(sp, "::Struct");
+    if (nd == def) return 0;
+    def = nd;
+  }
+  return 0;
+}
 /* `RetryOptions = Options.new(:max, :interval)` where Options < Struct:
    the Struct.new class below Options, as in superclass position below */
 /* the Struct subclass K a `X = K.new(..)` write at id makes a class below, or
    NULL; a class builder's write (`X = Class.new do ... end`) defines its
    class itself */
-static const char *struct_new_write_class(const NodeTable *ntc, int id) {
+static const char *struct_new_write_class(Compiler *c, int id) {
+  const NodeTable *ntc = c->nt;
   int v = nt_ref(ntc, id, "value");
   if (v < 0 || class_def_builder(ntc, id) >= 0 || nt_kind(ntc, v) != NK_CallNode || !nt_name_is(ntc, v, SYM_NEW)) return NULL;
   int rv = nt_ref(ntc, v, "receiver");
   if (rv < 0 || (!nt_is_const_ref_kind(nt_kind(ntc, rv)))) return NULL;
-  return struct_subclass_maker(ntc, nt_str(ntc, rv, "name"), 0) ? nt_str(ntc, rv, "name") : NULL;
+  return struct_maker_const(c, rv) ? nt_str(ntc, rv, "name") : NULL;
 }
 int desugar_struct_subclass_new_write_left(Compiler *c, LowerCtx *lc, int id) {
-  return struct_new_write_class(c->nt, id) != NULL;
+  return struct_new_write_class(c, id) != NULL;
 }
 int desugar_struct_subclass_new_write_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *ntc = (NodeTable *)c->nt;
-  if (!struct_new_write_class(ntc, id)) return 0;
+  if (!struct_new_write_class(c, id)) return 0;
   int v = nt_ref(ntc, id, "value");
   int rv = nt_ref(ntc, v, "receiver");
   int st = nt_new_node(ntc, "ConstantReadNode");
@@ -48777,7 +48944,7 @@ int refuse_superclass_exprs_at(Compiler *c, LowerCtx *lc, int id) {
        Struct: the Struct.new class below Options, which becomes its
        parent (#9292) */
     if (rv >= 0 && (nt_is_const_ref_kind(nt_kind(ntc, rv))) &&
-        mn && sp_streq(mn, "new") && struct_subclass_maker(ntc, nt_str(ntc, rv, "name"), 0)) {
+        mn && sp_streq(mn, "new") && struct_maker_const(c, rv)) {
       int st = nt_new_node(ntc, "ConstantReadNode");
       if (st >= 0) {
         nt_node_set_str(ntc, st, "name", "Struct");

@@ -15194,6 +15194,41 @@ static int defined_operand_guards(Compiler *c, int id, int v) {
   return 1;
 }
 
+/* A fresh read of a level's receiver: its local, or a copy of the pure receiver */
+static int defined_recv_read(NodeTable *nt, const char *tname, int recv) {
+  if (!tname) return nt_clone_subtree(nt, recv);
+  int r = ast_lvar_read(nt, tname);
+  nt_node_set_int(nt, r, "depth", 0);
+  return r;
+}
+
+/* ask || (::Kernel === r && r.protected_methods.include?(:m) && is_a?(r.method(:m).owner)):
+   defined? also answers "method" for a protected m whose owner self is a
+   kind of, which respond_to? does not (an object without Kernel has no
+   protected_methods to ask) */
+static int defined_protected_ask(Compiler *c, int ask, const char *tname, int recv, const char *m, long long line) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int s1 = ast_sym(nt, m), s2 = ast_sym(nt, m);
+  int kernel = nt_new_node(nt, "ConstantPathNode"), r0 = defined_recv_read(nt, tname, recv);
+  nt_node_set_str(nt, kernel, "name", "Kernel");
+  int has = ast_call_args(nt, kernel, "===", &r0, 1);
+  int pm = ast_call(nt, defined_recv_read(nt, tname, recv), "protected_methods", -1);
+  int inc = ast_call_args(nt, pm, "include?", &s1, 1);
+  int meth = ast_call_args(nt, defined_recv_read(nt, tname, recv), "method", &s2, 1);
+  int owner = ast_call(nt, meth, "owner", -1);
+  int isa = ast_call_args(nt, -1, "is_a?", &owner, 1);
+  int found = nt_new_node(nt, "AndNode"), both = nt_new_node(nt, "AndNode"), either = nt_new_node(nt, "OrNode");
+  int calls[6] = { has, pm, inc, meth, owner, isa };
+  for (int j = 0; j < 6; j++) nt_node_set_int(nt, calls[j], "node_line", line);
+  nt_node_set_ref(nt, found, "left", has);
+  nt_node_set_ref(nt, found, "right", inc);
+  nt_node_set_ref(nt, both, "left", found);
+  nt_node_set_ref(nt, both, "right", isa);
+  nt_node_set_ref(nt, either, "left", ask);
+  nt_node_set_ref(nt, either, "right", both);
+  return either;
+}
+
 /* `defined?(r.m(a))`: CRuby checks that r and a are defined, evaluates r,
    and answers "method" when its value has a public m. Each level of a chain
    `r.m1.m2` asks `respond_to?` of the value the level below produced, which a
@@ -15266,10 +15301,10 @@ int desugar_defined_method_call(Compiler *c) {
       nt_node_set_int(nt, rto, "defined_ask", lv[i] + 1);
       comp_sym_intern(c, m);
       int ask = rto, next = -1;
+      char tname[64]; snprintf(tname, sizeof tname, "__dfm_%s_%d", comp_node_tag(c, id), i);
       if (pure && i == k - 1) nt_node_set_ref(nt, rto, "receiver", recv);
       else {
         /* (__dfm_ID_i = recv; __dfm_ID_i.respond_to?(:m)) */
-        char tname[64]; snprintf(tname, sizeof tname, "__dfm_%s_%d", comp_node_tag(c, id), i);
         int tw = nt_new_node(nt, "LocalVariableWriteNode"), tr = nt_new_node(nt, "LocalVariableReadNode");
         int st = nt_new_node(nt, "StatementsNode");
         ask = nt_new_node(nt, "ParenthesesNode");
@@ -15285,6 +15320,14 @@ int desugar_defined_method_call(Compiler *c) {
           next = tr2;
         }
       }
+      /* (not on a constant, a class whose protected_methods Spinel does not
+         answer, nor on a literal: the program's protected methods are its
+         classes' own) */
+      NodeKind vk = nt_kind(nt, recv);
+      int lit = vk == NK_NilNode || vk == NK_TrueNode || vk == NK_FalseNode || vk == NK_IntegerNode ||
+                vk == NK_FloatNode || nt_is_str_or_sym_kind(vk);
+      if (!nt_is_const_ref_kind(vk) && !lit && elab_method_may_be_protected(c, m))
+        ask = defined_protected_ask(c, ask, pure && i == k - 1 ? NULL : tname, recv, m, line);
       if (i > 0) {
         /* the next level's receiver: this level's call on the value just asked */
         int call = ast_call(nt, next >= 0 ? next : recv, m, args);

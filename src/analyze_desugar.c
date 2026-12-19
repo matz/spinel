@@ -7636,7 +7636,12 @@ static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
   if (par >= 0 && cvb_called_block(nt, n, &lam) >= 0) { *call_par = par; return n; }
   switch (nt_kind(nt, n)) {
     case NK_CallNode:
-      if (nt_ref(nt, n, "block") >= 0) return -1;
+      /* (a call with a block runs its receiver and arguments first, once, in order: `(-> { private }.call).tap { }`;
+         its block is no operand) */
+      if (nt_ref(nt, n, "block") >= 0) {
+        int f = cvb_find_nested(nt, nt_ref(nt, n, "receiver"), n, call_par);
+        return f >= 0 ? f : cvb_find_nested(nt, nt_ref(nt, n, "arguments"), n, call_par);
+      }
       /* fallthrough */
     case NK_ArrayNode: case NK_HashNode: case NK_AssocNode: case NK_KeywordHashNode: case NK_ArgumentsNode:
     case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:

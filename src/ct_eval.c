@@ -779,7 +779,7 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   for (int i = 0; i < np; i++) pv[i].shared |= ct_held(e, pv[i].mv, NULL) || ct_val_str_held(e, pv[i]);
   for (int i = 0; i < nk; i++) kv[i].shared |= ct_held(e, kv[i].mv, NULL) || ct_val_str_held(e, kv[i]);
   CtLocal *saved = sp_xmalloc(sizeof *saved * (size_t)(e->nloc + 1));
-  int nsaved = e->nloc, caller = e->frame;
+  int nsaved = e->nloc, caller = e->frame, nstale0 = e->nstale;
   memcpy(saved, e->loc, sizeof *saved * (size_t)nsaved);
   e->nloc = 0;
   e->frames = ct_grow(e->frames, &e->cframes, e->nframes + 1, sizeof *e->frames);
@@ -814,10 +814,14 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
   free(saved);
   /* (an Array or Hash the caller passed, which a statement of the callee's
      left as written may have changed: the caller's locals holding it are
-     stale as the callee's were) */
-  for (int i = 0; i < e->nloc; i++)
-    for (int j = 0; j < e->nstale && !e->loc[i].v.stale; j++)
+     stale as the callee's were; a local whose contents alone are stale, its
+     entries still read, is asked of the objects the callee made stale) */
+  for (int i = 0; i < e->nloc; i++) {
+    int inner = e->loc[i].v.stale && e->loc[i].v.inner;
+    if (e->loc[i].v.stale && !inner) continue;
+    for (int j = inner ? nstale0 : 0; j < e->nstale && (inner ? e->loc[i].v.inner : !e->loc[i].v.stale); j++)
       if (e->loc[i].v.k == CT_VALUE && mv_shares(e->loc[i].v.mv, e->stale[j])) { e->loc[i].v.stale = 1; e->loc[i].v.inner = 0; }
+  }
   return ok;
 }
 

@@ -7367,6 +7367,18 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
        which the target and the value both take (masgn_el_lift_from) */
     TyKind lift = i >= 0 ? masgn_el_lift_from(c, id, i) : TY_UNKNOWN;
     Buf vb; memset(&vb, 0, sizeof vb);
+    /* an Integer or Float that can be nil is held with its nil (its
+       oint), which its reads take as they take the value itself: read
+       plain, a nil raised TypeError where the statement form stores it */
+    if (lift == TY_UNKNOWN && oint_kind(vt) && repr_has_opt(c, v)) {
+      emit_oint_expr(c, v, vt, &vb);
+      int t = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(vt), t, vb.p ? vb.p : "");
+      view_bind_temp_o(v, t);
+      free(vb.p);
+      continue;
+    }
     if (lift != TY_UNKNOWN) emit_array_lifted(c, v, lift, &vb);
     else emit_expr_face(c, v, vt, &vb);   /* (one representation: in the temp's face) */
     if (lift != TY_UNKNOWN) vt = TY_POLY_ARRAY;

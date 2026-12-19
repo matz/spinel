@@ -1,0 +1,8 @@
+[RuntimeError, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."]
+[RuntimeError, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."]
+:base_k
+[RuntimeError, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."]
+nil
+[RuntimeError, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."]
+[NoMethodError]
+[RuntimeError, "implicit argument passing of super from method defined by define_method() is not supported. Specify all arguments explicitly."]

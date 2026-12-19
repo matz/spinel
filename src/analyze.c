@@ -8938,6 +8938,7 @@ static int bsm_poly_recv(Compiler *c, int id, int x) {
     else {
       int um = te_call(nt, te_const(nt, bos[i]), "instance_method", te_args1(nt, s), -1);
       bm = te_call(nt, um, "bind", te_args1(nt, ast_lvar_read(nt, rn)), -1);
+      nt_node_set_int(nt, bm, "bsm_bind", 1);   /* (a super_method's: the owner alone, `String#concat`) */
     }
     int test = te_call(nt, ast_lvar_read(nt, rn), "instance_of?", te_args1(nt, te_const(nt, c->classes[ks[i]].name)), -1);
     int ifn = nt_new_node(nt, "IfNode");

@@ -1,0 +1,8 @@
+#<Method: SafeBuffer(String)#concat(*)>
+#<Method: SafeBuffer(String)#upcase(*)>
+#<Method: String#upcase(*)>
+"az"
+#<Method: SafeBuffer(String)#concat(*)>
+#<Method: Bag(Array)#push(*)>
+#<Method: Array#push(*)>
+#<Method: String#concat(*)>

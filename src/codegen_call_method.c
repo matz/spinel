@@ -328,7 +328,10 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     int sr = site >= 0 ? nt_ref(c->nt, site, "receiver") : -1;
     TyKind srt = sr >= 0 ? repr_as_ty(c, sr) : TY_UNKNOWN;
     char first[64] = "";
-    if (ty_is_object(srt) && ty_object_class(srt) >= 0) rcn = method_desc_class_name(c, ty_object_class(srt));
+    /* (a bind's: the class of the object it binds, `SB(String)#concat`) */
+    if (from >= 0 && from < c->nclasses && !unbound && !comp_class_is_module(c, &c->classes[from]))
+      rcn = method_desc_class_name(c, from);
+    else if (ty_is_object(srt) && ty_object_class(srt) >= 0) rcn = method_desc_class_name(c, ty_object_class(srt));
     else {
       const char *bc = nt_str(c->nt, m->def_node, "bam_classes");
       if (bc) { size_t k = strcspn(bc, " "); if (k < sizeof first) { memcpy(first, bc, k); first[k] = 0; rcn = first; } }
@@ -1912,6 +1915,31 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      subclass's own id, a builtin's tag), not a guessed one */
   int set_cls = (self_rooted && self_box_ty != TY_UNKNOWN) ||
                 (tchk >= 0 && !bam_poly);
+  /* a boxed obj a builtin subclass's instance may be: its rendering names that class ahead of the owner
+     (`SB(String)#concat`), by the class its scan names; not super_method's bind (bsm_poly_recv), whose
+     rendering is the owner's alone */
+  int ddesc = 0;
+  if (tchk >= 0 && !ty_is_object(ot) && !nt_int(nt, x->id, "bsm_bind", 0)) {
+    Buf base; memset(&base, 0, sizeof base);
+    emit_method_desc_literal(c, mn2, t2, -1, osym, 0, &base);
+    Buf arms; memset(&arms, 0, sizeof arms);
+    for (int k = 0; k < c->nclasses; k++) {
+      if (c->classes[k].ary_root <= 0 || comp_class_is_module(c, &c->classes[k])) continue;
+      Buf lit; memset(&lit, 0, sizeof lit);
+      emit_method_desc_literal(c, mn2, t2, k, osym, 0, &lit);
+      if (lit.p && base.p && strcmp(lit.p, base.p) != 0) {
+        buf_printf(&arms, "sp_bsub_cls_of(_t%d) == %d ? ", tchk, k);
+        buf_puts(&arms, lit.p);
+        buf_puts(&arms, " : ");
+      }
+      free(lit.p);
+    }
+    if (arms.p) {
+      ddesc = ++g_tmp;
+      buf_printf(b, "const char *_t%d = %s%s; ", ddesc, arms.p, base.p);
+    }
+    free(arms.p); free(base.p);
+  }
   if (set_cls) buf_puts(b, "sp_bm_set_self_cls(");
   if (ident) buf_puts(b, "sp_bm_set_group(");
   if (held) buf_puts(b, "sp_bm_set_held(");
@@ -1923,7 +1951,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   emit_str_literal(b, osym);
   emit_scope_arity_arg(c, t2, b);
   buf_puts(b, ", ");
-  emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, (MethodDescArgs){ .source = source }, b);
+  emit_method_desc_args(c, mn2, t2, ty_is_object(ot) ? ty_object_class(ot) : -1, osym, (MethodDescArgs){ .source = source, .desc = ddesc }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
     int _ab = method_legacy_int_abi(c, t2, 1, _s, sizeof _s, &_fx, &_rs, &_rt);

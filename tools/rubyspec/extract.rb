@@ -41,6 +41,10 @@ LITE     = File.read(File.join(__dir__, "mspec_lite.rb"))
 require "prism"
 
 SPINEL_VERSION = [4, 0]   # the CRuby level spinel targets, for version guards
+# `guard -> { expr } do` / `guard_not -> { expr } do` whose expr the compiled
+# example can read itself: not one naming a guard helper mspec_lite lacks
+# (platform_is, uses_*), whose block stays unguarded as before.
+GUARD_LINE = /^(guard|guard_not)\s+->\s*\{(?!.*\b(?:platform_is|uses_)\w*\b)(.*)\}\s*do\s*$/
 
 require "fileutils"
 FileUtils.mkdir_p(OUT_DIR)
@@ -398,17 +402,20 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
           out = +""
           out << LITE << "\n"
           out << "scratch_pad = nil\n"
+          conds = stack.filter_map { |b| b[:cond] }
           unless fxs.empty?
-            text = pre.join + stack.map { |b| b[:befores].join + b[:afters].join }.join + example[:body].join
+            text = pre.join + conds.join("\n") + stack.map { |b| b[:befores].join + b[:afters].join }.join + example[:body].join
             fxs.each do |fx|
               prune = fx_pruners[fx] ||= fixture_pruner(File.read(fx))
               out << prune.(text) << "\n"
             end
           end
           out << pre.join
+          conds.each { |c| out << c << "\n" }
           stack.each { |b| out << b[:befores].join }
           out << example[:body].join
           stack.reverse_each { |b| out << b[:afters].join }
+          out << "end\n" * conds.size
           out << "\nputs \"MSPEC-DONE pass=\#{$spec_pass} fail=\#{$spec_fail}\"\n"
           name = in_shared ? format("%s__sh%03d", base, n_shared += 1) : format("%s__%03d", base, n_in_file += 1)
           desc = (stack.map { |b| b[:desc] } + [example[:desc]]).compact.join(" ")
@@ -435,6 +442,16 @@ Dir.glob(GLOB, base: SPEC_DIR).sort.each do |rel|
                  template: s.match?(/\bshared:\s*true\b/) }
     when /^(ruby_version_is|ruby_bug)\b(.*?)do\s*$/
       stack << { kind: $1, desc: nil, befores: [], afters: [], skip: skip || !version_guard_active?($1, $2) }
+    when GUARD_LINE
+      # mspec runs a guarded block where the lambda answers true (guard) or
+      # false (guard_not) in the Ruby under test: the condition goes around
+      # each example's code, read by the compiled program.
+      cond = "#{$1 == "guard" ? "if" : "unless"} (#{$2.strip})"
+      stack << { kind: "guard", desc: nil, befores: [], afters: [], skip: skip, cond: cond }
+    when ->(l) { l.match?(/^guard(_not)?\b.*\bdo\s*$/) && stack.any? { |b| b[:cond] } }
+      # a guard left unread inside one that is read: its own frame, so its
+      # `end` does not close the outer guard and drop that condition
+      stack << { kind: "guard", desc: nil, befores: [], afters: [], skip: skip }
     when /^platform_is_not\b.*do\s*$/
       stack << { kind: "platform", desc: nil, befores: [], afters: [], skip: skip }  # linux: not-guards usually about windows; keep body
     when /^platform_is\b.*do\s*$/

@@ -38,3 +38,10 @@ def (::Spec).context(name) = puts name
 def context(name) = Spec.context(name)
 keep { context("qualified") }
 Group.new.instance_exec(&KEPT.last)
+
+class << Spec
+  def section(name) = puts name
+end
+def section(name) = Spec.section(name)
+keep { section("singleton") }
+Group.new.instance_exec(&KEPT.last)

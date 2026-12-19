@@ -3666,7 +3666,20 @@ static int tpo_stmts_has_main_sclass(const NodeTable *nt, int stmts) {
   for (int i = 0; i < bn; i++) {
     int st = bb[i];
     NodeKind k = nt_kind(nt, st);
-    if (k == NK_SingletonClassNode) return 1;
+    if (k == NK_SingletonClassNode) {
+      /* A class or module declared here is not the main object. Keep
+         the guard for `class << self` and a possible alias of main. */
+      int ex = nt_ref(nt, st, "expression");
+      const char *name = ex >= 0 && nt_kind(nt, ex) == NK_ConstantReadNode ? nt_str(nt, ex, "name") : NULL;
+      if (!name) return 1;
+      int j = i - 1;
+      for (; j >= 0; j--) {
+        const char *decl = class_def_bare_name(nt, bb[j]);
+        if (decl && sp_streq(decl, name)) break;
+        if (nt_kind(nt, bb[j]) == NK_ConstantWriteNode && sp_streq(nt_str(nt, bb[j], "name"), name)) return 1;
+      }
+      if (j < 0) return 1;
+    }
     if (k == NK_DefNode) {
       int r = nt_ref(nt, st, "receiver");
       if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) return 1;

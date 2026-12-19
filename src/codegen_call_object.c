@@ -1953,7 +1953,18 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         for (int k = 0; k < c->nclasses; k++)
           if (user_init_copy_off_at(c, id, k, fdm == FDM_CLONE)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
         buf_printf(b, ")) sp_user_init_copy_hook_lib = NULL; sp_RbVal _t%d_r = sp_poly_dup(_t%d, %d); "
-                      "sp_user_init_copy_hook_lib = _t%d; _t%d_r; })", tv, tv, fdm == FDM_CLONE ? 1 : 0, th, tv);
+                      "SP_GC_ROOT_RBVAL(_t%d_r); sp_user_init_copy_hook_lib = _t%d; ", tv, tv, fdm == FDM_CLONE ? 1 : 0, tv, th);
+        /* (and the hook the call has in its place: the entry over the versions, which reads the cells) */
+        char cp[32], ob[24], op[32];
+        snprintf(cp, sizeof cp, "_t%d_r.v.p", tv); snprintf(ob, sizeof ob, "_t%d", tv); snprintf(op, sizeof op, "_t%d.v.p", tv);
+        for (int k = 0; k < c->nclasses; k++) {
+          if (!user_init_copy_off_at(c, id, k, fdm == FDM_CLONE)) continue;
+          Buf call; memset(&call, 0, sizeof call);
+          if (emit_user_init_copy_at(c, id, k, fdm == FDM_CLONE, cp, ob, op, &call))
+            buf_printf(b, "if (_t%d_r.tag == SP_TAG_OBJ && _t%d_r.cls_id == %d) { %s } ", tv, tv, k, call.p);
+          free(call.p);
+        }
+        buf_printf(b, "_t%d_r; })", tv);
       }
       else {
         buf_printf(b, "sp_poly_dup(");

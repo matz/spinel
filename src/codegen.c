@@ -22186,12 +22186,25 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
     if (i != pi && i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
   return mi;
 }
-/* Does the boxed copy's hook (sp_user_init_copy_dispatch) run a hook for a class k instance that the copy at call
-   id has none of: an initialize_copy a reopening further down defines, which has not run at the call? */
+/* Does the boxed copy's hook (sp_user_init_copy_dispatch) run another hook for a class k instance than the copy at
+   call id has: none, for an initialize_copy a reopening further down defines, which has not run at the call; or the
+   entry over its versions, where the call may run before or after it (cplan_copy_hook_fn), which
+   emit_user_init_copy_at runs */
 int user_init_copy_off_at(Compiler *c, int id, int k, int clone) {
-  int defcls = -1;
-  if (user_init_copy_scope(c, k, clone, &defcls) < 0) return 0;
-  return cplan_copy_hook_fn(c, id, k, clone ? "initialize_clone" : "initialize_dup", &defcls) < 0;
+  int defcls = -1, g = user_init_copy_scope(c, k, clone, &defcls);
+  if (g < 0) return 0;
+  return cplan_copy_hook_fn(c, id, k, clone ? "initialize_clone" : "initialize_dup", &defcls) != g;
+}
+static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char *clone, const char *copy,
+                                     const char *orig_box, const char *orig_ptr, Buf *b);
+/* ...and the call, as a statement, of the hook the copy at call id runs for a class k instance in its place: 0
+   where it has none */
+int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *copy, const char *orig_box,
+                           const char *orig_ptr, Buf *b) {
+  int defcls = -1, mi = cplan_copy_hook_fn(c, id, k, clone ? "initialize_clone" : "initialize_dup", &defcls);
+  if (mi < 0 || defcls < 0 || !arm_arg_local(c, &c->scopes[mi], NULL)) return 0;
+  emit_user_init_copy_call(c, mi, defcls, clone ? "1" : "0", copy, orig_box, orig_ptr, b);
+  return 1;
 }
 
 /* The call of copy hook mi (defined at defcls, user_init_copy_scope) on the

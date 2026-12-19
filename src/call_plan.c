@@ -6399,7 +6399,10 @@ static int ver_entry_spliced_only(Compiler *c, int id, int es) {
   return nt_kind(c->nt, id) != NK_CallNode || !nt_name_is(c->nt, id, SYM_NEW);
 }
 /* (the window's part: may construction id of class ci run where no initialize of the program's is made yet) */
-static int new_init_meets_none(Compiler *c, int id, int ci) {
+static int new_hook_meets_none(Compiler *c, int id, int ci, const char *name);
+static int new_init_meets_none(Compiler *c, int id, int ci) { return new_hook_meets_none(c, id, ci, "initialize"); }
+/* (...of the hook `name` its copy runs, initialize_copy, for a copy of an instance of ci) */
+static int new_hook_meets_none(Compiler *c, int id, int ci, const char *name) {
   const LrDef *ds[VER_MAX_ARMS];
   int framed = elab_plan_enter(c, id), none = 0;
   int live = elab_class_live_at(c, ci, 1, elab_point_of(c, id));
@@ -6409,15 +6412,15 @@ static int new_init_meets_none(Compiler *c, int id, int ci) {
     live = w.from.region != w.to.region || elab_class_live_at(c, ci, 1, (LoadPoint){ w.to.region, w.to.seq - 1, -1 });
   }
   if (live) {
-    int at = elab_call_method(c, id, ci, "initialize", 0, 0);
+    int at = elab_call_method(c, id, ci, name, 0, 0);
     none = at == ELAB_NO;
     if (at == ELAB_UNKNOWN) {
-      int n = elab_call_span(c, id, ci, "initialize", 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
+      int n = elab_call_span(c, id, ci, name, 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
       none = n == ELAB_SPAN_ANY;
       for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= !ds[k];
       if (!none && n == ELAB_SPAN_NO_WINDOW) {
         ElabVersion vs[VER_MAX_ARMS];
-        int nv = elab_chain_versions(c, ci, 0, "initialize", vs, VER_MAX_ARMS), sure = 0, removed = 0;
+        int nv = elab_chain_versions(c, ci, 0, name, vs, VER_MAX_ARMS), sure = 0, removed = 0;
         for (int k = 0; k < nv; k++) {
           if (vs[k].v->kind == LR_UNDEF || vs[k].v->kind == LR_REMOVE) removed = 1;
           else if (!vs[k].v->body && !vs[k].v->may && !vs[k].v->unplaced && vs[k].v->early) sure = 1;
@@ -6578,7 +6581,21 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
 int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls) {
   MethodLookup ml = { .def_class = -1 };
   int mi = specific ? cplan_hook_target(c, id, cls, specific, &ml) : -1;
-  if (mi < 0) mi = cplan_hook_target(c, id, cls, "initialize_copy", &ml);
+  if (mi < 0) {
+    mi = cplan_hook_target(c, id, cls, "initialize_copy", &ml);
+    /* (a copy that may run where the program's initialize_copy is not made yet, a reopening further down that a
+       method's copy runs both before and after: the entry over its versions, whose cell the run reads, its else
+       arm the copy with none, as ver_absent_note demands it of the entries) */
+    if (mi >= 0 && id >= 0 && cls >= 0 && c->scopes[mi].entry == ENTRY_NONE && new_hook_meets_none(c, id, cls, "initialize_copy")) {
+      int ar = c->scopes[mi].nparams;
+      int ix = c->nver_entries ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, "initialize_copy", ar, VF_NONE) : -1;
+      if (ix >= 0 && c->ver_entries[ix].scope >= 0) {
+        mi = c->ver_entries[ix].scope;
+        ml.def_class = cls;
+      }
+      else ver_absent_note(c, cls, 0, "initialize_copy", mi, ar, 0, 0, VF_NONE);
+    }
+  }
   *defcls = ml.def_class;
   return scope_unspliced_fn(c, mi);
 }
@@ -24483,7 +24500,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      answer ver_named_kind gives: ver_init_else_kind, and for a class's `new`, whose else arm is the class's own
      constructor, a core class's under it too) */
   if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
-      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
+      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name))) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
        (!sg && (vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1])) && !builtin_object_method_known(name) &&
@@ -26395,6 +26412,8 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
      core's hook raises nothing). (Not super: an entry of a subclass, whose
      history is its superclass's, would reach that history's version.) */
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
+  /* (the copy hook, initialize_copy, with no version run: Kernel's, which does nothing a copy shows) */
+  if (!sg && cls >= 0 && ar == 1 && !blk && is_initialize_copy_name(name)) return last < nc - 1 ? VK_KEEP : VK_NOOP;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, last < nc - 1);
   for (int i = 0; q && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = ver_behind_target(c, cls, sg, name, to[nv - 1])) >= 0) {

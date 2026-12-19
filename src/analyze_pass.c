@@ -32140,6 +32140,24 @@ static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char *
 static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
   const char *names[2];
   CrMarks m = { out, n, cap };
+  /* a copy of an object: the initialize_copy entry it runs where it may meet none (cplan_copy_hook_fn), which no call
+     names */
+  if (ct_version_marked(c, "initialize_copy") && nt_kind(nt, id) == NK_CallNode && is_object_copy(key_name(c, id)) &&
+      nt_ref(nt, id, "receiver") >= 0) {
+    TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
+    const char *hook = nt_name_is(nt, id, SYM_CLONE) ? "initialize_clone" : "initialize_dup";
+    /* (a boxed receiver's: each class's) */
+    for (int k = ty_is_object(rt) ? ty_object_class(rt) : rt == TY_POLY ? 0 : c->nclasses;
+         k < c->nclasses && (k == 0 || !ty_is_object(rt) || k == ty_object_class(rt)); k++) {
+      int dc = -1, mi = cplan_copy_hook_fn(c, id, k, hook, &dc);
+      if (mi >= 0 && c->scopes[mi].entry != ENTRY_NONE) {
+        char mark[24];
+        snprintf(mark, sizeof mark, "\x01%d", mi);
+        cr_add_name(out, n, cap, mark);
+      }
+      if (ty_is_object(rt)) break;
+    }
+  }
   /* a builtin `new`: the initialize methods the plan says it enters; a
      `raise K`: the one K.new runs there */
   if (ct_version_marked(c, "initialize")) {

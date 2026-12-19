@@ -49,3 +49,19 @@ w = begin
   K.new.k
 end
 p w
+
+def jj = 1
+r = if n == 0
+  def jj = 2
+end
+s = begin
+  if n == 0
+    def kk = 3
+  else
+    private def kk = 4
+  end
+end
+t = if n > 5
+  def jj = 5
+end
+p r, s, t, jj, kk

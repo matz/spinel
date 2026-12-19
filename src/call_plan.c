@@ -10575,14 +10575,23 @@ static int cplan_main_chain_unsure(Compiler *c, int id) {
 }
 /* Does the main-chain fact put a mixin's method ahead of main's and Object's own at call id (an extend, an Object
    prepend), so that the top-level def of the name does not answer where the ask goes to the mixin (CT_TOP | CT_INCLUDED;
-   CT_TOP alone keeps the top-level def)? Not an extend over a top-level def of the name: the emitters ask CT_TOP alone
-   and bind that def, so inference answers it too, where both would otherwise type the call differently (a bare call
-   of an extend's method over a top-level def of the name is the follow-up's, with the emitters' ask). */
+   CT_TOP alone keeps the top-level def)? Not an extend over a top-level def of the name that CT_TOP alone binds (an
+   explicit `self.m`, whose emitters bind that def), so inference answers it too; a bare call's CT_TOP ask finds
+   none there (ct_main_extend_ahead), so the mixin answers both. */
 static int ct_main_mixin_ahead(Compiler *c, int id, const char *name) {
   int step;
   const LrDef *d;
   if (ct_main_chain(c, id, name, 0, &step, &d) != ELAB_YES || (step != EMC_EXTEND && step != EMC_PREPEND)) return 0;
   return step == EMC_PREPEND || call_target(c, id, -1, name, CT_TOP, NULL) < 0;
+}
+/* Does a module main extends answer `name` at call id, ahead of main's own chain (Object's, where a top-level def
+   lands)? CRuby puts the extended module in main's singleton class, so its method is the one a bare call finds */
+static int ct_main_extend_ahead(Compiler *c, int id, const char *name) {
+  int step;
+  const LrDef *d;
+  /* (a bare call: `self.m` takes the emitters' explicit-self route, which binds the top-level def as before) */
+  if (id < 0 || nt_kind(c->nt, id) != NK_CallNode || nt_ref(c->nt, id, "receiver") >= 0) return 0;
+  return ct_main_chain(c, id, name, 0, &step, &d) == ELAB_YES && step == EMC_EXTEND;
 }
 static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *flags, MethodLookup *ml) {
   /* (CT_TOP | CT_INCLUDED asks main's whole chain at the call: a module main extends or Object prepends answers ahead of
@@ -10625,6 +10634,8 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
     if (ml) ml->kind = ML_NONE;
     return -1;
   }
+  /* (a module main extends answers ahead of the top-level def: the mixin's arm binds it) */
+  if ((*flags & CT_TOP) && !(*flags & CT_INCLUDED) && id >= 0 && ct_main_extend_ahead(c, id, name)) return -1;
   int sg = 0;
   if ((*flags & CT_TOP) && id >= 0 && main_singleton_method(name) && ct_runs_on_main(c, id)) {
     int framed = elab_plan_enter(c, id);
@@ -13412,7 +13423,8 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
   if ((!cm && !top) || (cm && (call_target(c, id, ci, name, CT_CMETHOD, &cl) >= 0 || cl.kind == ML_BUILTIN)) ||
-      (top && (call_target(c, id, -1, name, CT_TOP, &tl) >= 0 || tl.kind == ML_OBJECT || tl.kind == ML_BUILTIN)))
+      (top && (call_target(c, id, -1, name, CT_TOP, &tl) >= 0 || tl.kind == ML_OBJECT || tl.kind == ML_BUILTIN ||
+               ct_main_extend_ahead(c, id, name))))
     return CM_NONE;
   /* (a call on main that main's own method does not answer where it runs,
      removed or not yet defined, reaches Object's chain: ct_lookup) */

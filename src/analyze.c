@@ -16595,7 +16595,9 @@ int desugar_thread_start_left(Compiler *c, LowerCtx *lc, int id) {
 }
 int desugar_thread_start_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_thread_start_left(c, lc, id)) return 0;
-  /* Visibility still belongs to the name the program called. */
+  /* Only the builtin constructor answers here. Visibility still belongs
+     to the name the program called. */
+  nt_mark_builtin_call((NodeTable *)c->nt, id);
   nt_node_set_str((NodeTable *)c->nt, id, "thread_ctor", nt_str(c->nt, id, "name"));
   nt_node_set_str((NodeTable *)c->nt, id, "name", "new");
   return 1;

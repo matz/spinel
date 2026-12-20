@@ -534,6 +534,9 @@ TyKind infer_map_block_ty(Compiler *c, int id, int block) {
 TyKind hash_merge_block_value_ty(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
+  /* A forwarded Proc can change the value's kind before the next conflict. */
+  if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode && an_hash_merge_source_list(nt, id))
+    return TY_POLY;
   if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return TY_UNKNOWN;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -669,8 +672,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       { *out = rt; return 1; }
     }
     /* merge(*hashes) folds through the universal boxed merge (#3561) */
-    if (sp_streq(name, "merge") && argc == 1 && nt_ref(nt, id, "block") < 0 &&
-        nt_kind(nt, argv[0]) == NK_SplatNode)
+    if (sp_streq(name, "merge") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
       { *out = TY_POLY_POLY_HASH; return 1; }
     if (sp_streq(name, "merge") && argc == 1) {
       TyKind at = argc >= 1 ? infer_type(c, argv[0]) : TY_UNKNOWN;
@@ -698,7 +700,7 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (ty_is_hash(at) && at != rt) { *out = TY_POLY_POLY_HASH; return 1; }
       /* a BOXED argument holds whichever variant the value really is, which the
          receiver's layout cannot be assumed to match: the same fold (#3975) */
-      if (at == TY_POLY) { *out = TY_POLY_POLY_HASH; return 1; }
+      if (at == TY_POLY || at == TY_CLASS) { *out = TY_POLY_POLY_HASH; return 1; }
       { *out = rt; return 1; }
     }
     /* merge(h1, h2, ...) with no block (a send's arm for that count): the
@@ -745,6 +747,12 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     fv = bn > 0 ? infer_type(c, bs[bn - 1]) : TY_NIL;
     TyKind nx = block_next_value_ty(c, body);
     if (nx != TY_UNKNOWN) fv = fv == TY_UNKNOWN ? nx : ty_unify(fv, nx);
+    /* (a join of kinds, `next :s if c; i.to_s` or `c ? :s : i.to_s`, is the first value of them
+       the slots cannot hold, as the store evidence reads it) */
+    if (fv == TY_POLY && fe != TY_POLY) {
+      unsigned fnum = 0;
+      fv = block_store_value_ty(c, body, bn > 0 ? bs[bn - 1] : -1, fv, fe, &fnum);
+    }
   }
   else {
     int an; const int *av = nt_call_args(nt, call, &an);
@@ -1069,7 +1077,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rbody = rblk >= 0 ? nt_ref(nt, rblk, "body") : -1;
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
-          TyKind bt = infer_type(c, rbb[rbn - 1]);
+          /* (with every value a `next` hands back: `next "s" if c; a + 1`) */
+          TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
           /* A block can change the accumulator's class even when the
              array itself has a single concrete element type. */
           if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||
@@ -1776,6 +1785,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          read is boxed (#8219) */
       if (sp_streq(name, "instance_variable_get") && argc == 1) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "instance_variable_set") && argc == 2) { *out = TY_POLY; return 1; }
+      if (sp_streq(name, "remove_instance_variable") && argc == 1 && a0k != NK_SplatNode) { *out = TY_POLY; return 1; }
     }
     /* attr reader (resolve alias so `alias v access_token` returns @access_token type) */
     if (attr_reader_ty(c, cid, name, out)) {
@@ -2399,8 +2409,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      blockless one does; without a type it stayed unresolved. */
   /* a user class's merge can only be the target of a boxed receiver: a
      typed Hash takes this whatever the program defines */
-  if (recv >= 0 && (rt == TY_POLY || ty_is_hash(rt)) && sp_streq(name, "merge") && argc == 1 &&
-      nt_ref(nt, id, "block") >= 0 && (rt != TY_POLY || !an_user_defines_or_reads(c, "merge")))
+  if (recv >= 0 && sp_streq(name, "merge") && nt_ref(nt, id, "block") >= 0 &&
+      ((rt == TY_POLY && argc >= 1 && !an_user_defines_or_reads(c, "merge")) ||
+       (ty_is_hash(rt) && argc == 1)))
     { *out = TY_POLY_POLY_HASH; return 1; }   /* the conflict block decides each value */
   /* `x.to_json` -- CRuby's json defines it on every core class. A user class
      that defines its own wins (the dispatch below sees it); everything else

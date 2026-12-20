@@ -7558,7 +7558,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     c->cls_fact = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
     for (int v = 0; v < nt->count; v++) c->cls_fact[v] = cf_set_of(&f, v);
     c->cls_fact_n = nt->count;
-    c->cls_pool = f.pool; c->ncls_pool = f.npool;
+    c->cls_pool = f.pool; c->ncls_pool = f.npool; c->cls_pool_gen++;
     c->cls_fact_ncls = c->nclasses;
 #ifdef SP_EMIT_TRACE
     emit_trace_sets(c, f.closed ? "closed" : f.directed ? "open" : "unified");
@@ -7769,7 +7769,7 @@ static void cf_meet_into(Compiler *c, int *df, ClsSet *dp, int dn, int dnp) {
   int *mf, mn, mnp; ClsSet *mp;
   cf_meet(c, df, dp, dn, &mf, &mp, &mn, &mnp);
   free(df); cls_pool_free(dp, dnp); free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool);
-  c->cls_fact = mf; c->cls_fact_n = mn; c->cls_pool = mp; c->ncls_pool = mnp;
+  c->cls_fact = mf; c->cls_fact_n = mn; c->cls_pool = mp; c->ncls_pool = mnp; c->cls_pool_gen++;
 }
 void an_cls_facts(Compiler *c) {
   const char *flow = getenv("SPINEL_CLS_FLOW");
@@ -7790,7 +7790,7 @@ void an_cls_facts(Compiler *c) {
      meet (cls-flow: lines) */
   cf_solve(c, 1, 0, &sh);
   int *df = c->cls_fact, dn = c->cls_fact_n, dnp = c->ncls_pool; ClsSet *dp = c->cls_pool;
-  c->cls_fact = NULL; c->cls_pool = NULL; c->cls_fact_n = 0; c->ncls_pool = 0;
+  c->cls_fact = NULL; c->cls_pool = NULL; c->cls_fact_n = 0; c->ncls_pool = 0; c->cls_pool_gen++;
   int *cf_keep = NULL, cn_keep = 0, cnp_keep = 0; ClsSet *cp_keep = NULL;
   if (flow) {   /* (a copy of the closed walk's, for the comparison) */
     cf_keep = sp_xmalloc(sizeof(int) * ((size_t)dn + 1));
@@ -7802,7 +7802,7 @@ void an_cls_facts(Compiler *c) {
   cf_solve(c, 3, 0, &sh);
   cf_meet_into(c, df, dp, dn, dnp);
   df = c->cls_fact; dn = c->cls_fact_n; dnp = c->ncls_pool; dp = c->cls_pool;
-  c->cls_fact = NULL; c->cls_pool = NULL; c->cls_fact_n = 0; c->ncls_pool = 0;
+  c->cls_fact = NULL; c->cls_pool = NULL; c->cls_fact_n = 0; c->ncls_pool = 0; c->cls_pool_gen++;
   cf_solve(c, 0, 0, &sh);
   cf_meet_into(c, df, dp, dn, dnp);
   cf_shared_free(&sh);

@@ -3800,7 +3800,14 @@ static int is_rescuing_yield_call(Compiler *c, int id) {
   int mi = call_user_yield_mi(c, id);
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
-  return !m->is_proc_form && !m->is_lowered_yield && scope_emits_setjmp(c, mi);
+  if (m->is_proc_form || m->is_lowered_yield) return 0;
+  if (scope_emits_setjmp(c, mi)) return 1;
+  /* (a conditional def's dispatcher passes the block on to its arms, `name#__condN`, inlined here as well) */
+  const NodeTable *nt = c->nt;
+  for (int a = m->def_node >= 0 ? (int)nt_int(nt, m->def_node, "cond_first_arm", 0) : 0; a > 0; a = (int)nt_int(nt, a, "cond_next_arm", 0))
+    for (int s = 1; s < c->nscopes; s++)
+      if (c->scopes[s].def_node == a && !c->scopes[s].is_proc_form && !c->scopes[s].is_lowered_yield && scope_emits_setjmp(c, s)) return 1;
+  return 0;
 }
 
 /* Does scope index `si` contain a begin/rescue, a rescue modifier, a
@@ -11333,16 +11340,18 @@ void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
   int isrc = im ? nt_ref(c->nt, id, "ene_insp_src") : -1;
   if (isrc < 0) { emit_fiber_new_here(c, id, b, as_gen, size_node); return; }
   int iarg = nt_ref(c->nt, id, "ene_insp_arg");
+  /* Boxing the source (a Range, for example) or an argument can
+     allocate. Root the metadata before allocating the generator. */
+  int src = ++g_tmp, arg = iarg >= 0 ? ++g_tmp : -1;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, isrc, src, " ", b);
+  if (iarg >= 0) emit_root_boxed_node(c, iarg, arg, " ", b);
   buf_puts(b, "sp_enum_set_insp(");
   emit_fiber_new_here(c, id, b, as_gen, size_node);
-  buf_puts(b, ", ");
-  emit_boxed(c, isrc, b);
-  buf_puts(b, ", ");
+  buf_printf(b, ", _t%d, ", src);
   emit_str_literal(b, im);
-  buf_printf(b, ", %d, ", iarg >= 0 ? 1 : 0);
-  if (iarg >= 0) emit_boxed(c, iarg, b);
-  else buf_puts(b, "sp_box_nil()");
-  buf_puts(b, ")");
+  if (iarg >= 0) buf_printf(b, ", 1, _t%d); })", arg);
+  else buf_puts(b, ", 0, sp_box_nil()); })");
 }
 /* A Thread block's parameter typed from Thread.new's argument, an Integer or
    a Float (infer_block_params): the runtime hands the value over boxed, and
@@ -16868,14 +16877,14 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
 }
 
 /* The C text of class cid's #each as a fiber-backed Enumerator, boxed: the
-   __to_enum_each synthesized for a class whose #each yields
+   __to_enum#each synthesized for a class whose #each yields
    (synth_to_enum_generators), taking no argument. V is the boxed receiver.
    0 when the class has none to call. */
 static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
   ClassInfo *ci = &c->classes[cid];
   if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
   if (!comp_enum_reaches(c, cid)) return 0;
-  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum_each");
+  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
   if (h.mi < 0) return 0;
   int mi = h.mi, defc = h.def_class;
   TyKind mret = (TyKind)c->scopes[mi].ret;
@@ -20245,6 +20254,12 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
    so route super to the same per-member ivar assignment. Without this the
    members set only via super (e.g. doom's Visplane `super(..., Array.new,
    Array.new, ...)`) stayed nil and later comparisons hit NilClass. */
+/* The value of that super, Struct's initialize's nil: a boxed one where the
+   node has no type of its own (`super.tap { }` takes it as its receiver) */
+static const char *struct_super_value(Compiler *c, int id) {
+  TyKind t = repr_as_ty(c, id);
+  return t == TY_UNKNOWN || t == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, t);
+}
 static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
   NodeKind ty_k = nt_kind(c->nt, id);
   ClassInfo *cls = &c->classes[s->class_id];
@@ -20265,7 +20280,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
   if (!is_fwd && struct_super_spreads(c, args_id)) {
     Buf sb; memset(&sb, 0, sizeof sb);
     emit_struct_super_spread(c, cls, sargv, an, &sb);
-    buf_printf(b, "((void)%s, %s)", sb.p, default_value_from_compiler(c, repr_as_ty(c, id)));
+    buf_printf(b, "((void)%s, %s)", sb.p, struct_super_value(c, id));
     free(sb.p);
     return;
   }
@@ -20358,7 +20373,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
     else emit_super_member_arg(c, cls, a, v, b);
     buf_puts(b, "; ");
   }
-  buf_printf(b, "%s; })", default_value_from_compiler(c, repr_as_ty(c, id)));
+  buf_printf(b, "%s; })", struct_super_value(c, id));
 }
 
 /* A super's forwarded parameter pi, boxed: an Integer or Float parameter
@@ -23288,8 +23303,15 @@ static int class_has_obj_hashkey_arm(Compiler *c, int k) {
 /* Field-wise Struct/Data hash, eql?, and == bodies shared between pure
    value classes and classes whose user override is guarded by version cells. */
 static void emit_struct_hash_body(Compiler *c, ClassInfo *ci, Buf *b) {
-  buf_printf(b, "sp_%s *o = (sp_%s *)p; uint64_t _h = 1469598103934665603ULL;\n",
-             ci->c_name, ci->c_name);
+  /* the class is part of the hash, as CRuby's rb_struct_hash starts from
+     rb_hash(rb_obj_class(s)): Struct.new(:x).new(1) and Struct.new(:y).new(1)
+     are unequal and must not share a hash. The class Ruby sees: an instance
+     with a singleton method is of a synthesized subclass here, and hashes as
+     its Struct class, as CRuby's rb_obj_class answers. The typed inline hash
+     (emit_struct_recv_call) salts with sp_struct_hash_salt of the object's
+     runtime class, which answers the same for this class, so the two agree. */
+  buf_printf(b, "sp_%s *o = (sp_%s *)p; uint64_t _h = (1469598103934665603ULL ^ (uint64_t)%d) * 1099511628211ULL;\n",
+             ci->c_name, ci->c_name, singleton_visible_ci(c, ci->idx));
   for (int i = 0; i < ci->nmembers; i++) {
     char fe[128]; snprintf(fe, sizeof fe, "o->iv_%s", iv_c(ci->ivars[i] + 1));
     Buf bx; memset(&bx, 0, sizeof bx); emit_member_boxed_text(c, ci, i, "o->", fe, &bx);
@@ -23688,6 +23710,20 @@ static void emit_regex_section(Compiler *c, Buf *b) {
                 "static sp_bool sp_gen_obj_eql(int cls_id, void *a, void *b_);\n");
   if (g_cgp.gen_obj_valeq)
     buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
+  /* the class a Struct's or Data's hash is salted with, from the object's
+     runtime class id: the class Ruby sees, so a synthesized singleton
+     subclass hashes as its parent (singleton_visible_ci). The typed inline
+     hash reads it off the object, which an inherited method typed for the
+     parent needs; the boxed hash body of each class (emit_struct_hash_body)
+     uses the same answer for its class. */
+  buf_puts(b, "static inline SP_UNUSED sp_int sp_struct_hash_salt(sp_int cid) {\n  switch (cid) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (!(ci->is_struct || ci->is_data)) continue;
+    int vis = singleton_visible_ci(c, k);
+    if (vis != k) buf_printf(b, "  case %d: return %d;\n", k, vis);
+  }
+  buf_puts(b, "  default: return cid;\n  }\n}\n");
   /* sp_tu_init (once sp_re_init, from the days it only compiled the regex
      literals): the generated TU's startup, installing into the runtime the
      hooks this program needs and compiling its regex literals. Emitted, and
@@ -23767,6 +23803,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (prog_has_cls_user_display(c, "to_s")) buf_puts(b, "  sp_class_user_to_s_fn = sp_class_user_to_s;\n");
   if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "  sp_class_user_inspect_fn = sp_class_user_inspect;\n");
   if (prog_has_cls_user_display(c, "to_str")) buf_puts(b, "  sp_class_user_to_str_fn = sp_class_user_to_str;\n");
+  if (prog_has_cls_user_display(c, "to_hash")) buf_puts(b, "  sp_class_user_to_hash_fn = sp_class_user_to_hash;\n");
   if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
   if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
   if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
@@ -24477,7 +24514,7 @@ static int rbs_name_writable(const char *name) {
 }
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
-   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), one whose name or a
+   `__noarg to_s`, `__to_enum#each`, `kind#__cond1`), one whose name or a
    keyword's is not UTF-8, which an RBS file cannot hold, one whose name RBS
    cannot write, and a Struct's iterator (scope_is_struct_synth), which the
    class inherits from Struct. */
@@ -30625,6 +30662,7 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
     if (prog_has_cls_user_display(c, "to_s")) buf_puts(b, "static sp_RbVal sp_class_user_to_s(sp_Class c, int *found);\n");
     if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "static sp_RbVal sp_class_user_inspect(sp_Class c, int *found);\n");
     if (prog_has_cls_user_display(c, "to_str")) buf_puts(b, "static sp_RbVal sp_class_user_to_str(sp_Class c, int *found);\n");
+    if (prog_has_cls_user_display(c, "to_hash")) buf_puts(b, "static sp_RbVal sp_class_user_to_hash(sp_Class c, int *found);\n");
     if (cls_user_name_hook(c)) buf_puts(b, "static sp_RbVal sp_class_user_name(sp_Class c, int *found);\n");
     if (prog_has_cls_user_display(c, "to_s"))
       buf_puts(b, "static const char *sp_class_to_s_disp(sp_Class c){return sp_class_val_user(sp_box_class(c),sp_class_user_to_s_fn);}\n\n");
@@ -30826,6 +30864,26 @@ static void emit_builtin_display_hook(Compiler *c, Buf *b) {
   buf_puts(b, "  *found = 0; return sp_box_nil();\n}\n");
 }
 
+/* Dispatch a class hook to its zero-argument specialization. Conversion
+   hooks are also needed when an extension supplies its own display hooks. */
+static void emit_class_user_dispatch(Compiler *c, const char *name, const char *suffix, Buf *b) {
+  buf_printf(b, "static sp_RbVal sp_class_user_%s%s(sp_Class c, int *found){*found=1;switch(", name, suffix);
+  emit_class_value_key(c, -1, "c", b); buf_puts(b, "){");
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = cls_user_display_mi(c, -1, k, name);
+    if (mi < 0) continue;
+    Buf self = {0};
+    emit_cmethod_self_cls_arg(c, mi, k, "c", &self);
+    buf_printf(b, "case %d:return ", k);
+    emit_zero_arg_boxed_call(c, mi, self.p, b);
+    buf_puts(b, ";");
+    free(self.p);
+  }
+  buf_puts(b, "default:");
+  emit_builtin_cls_reopen_display(c, name, b);
+  buf_puts(b, "*found=0;return sp_box_nil();}}\n");
+}
+
 /* sp_class_user_to_s / sp_class_user_inspect: a class's own class method
    to_s or inspect (cls_user_display_mi) for the class printed, NULL for any
    other, which prints by its name; sp_class_user_name, its name, for the
@@ -30854,21 +30912,7 @@ static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
   static const char *const nms[] = { "to_s", "inspect", "to_str", "name" };
   for (int q = 0; q < 4; q++) {
     if (q < 3 ? !prog_has_cls_user_display(c, nms[q]) : !cls_user_name_hook(c)) continue;
-    buf_printf(b, "static sp_RbVal sp_class_user_%s%s(sp_Class c, int *found){*found=1;switch(", nms[q], q < 3 ? "" : "_run");
-    emit_class_value_key(c, -1, "c", b); buf_puts(b, "){");
-    for (int k = 0; k < c->nclasses; k++) {
-      int mi = cls_user_display_mi(c, -1, k, nms[q]);
-      if (mi < 0) continue;
-      Buf self = {0};
-      emit_cmethod_self_cls_arg(c, mi, k, "c", &self);
-      buf_printf(b, "case %d:return ", k);
-      emit_zero_arg_boxed_call(c, mi, self.p, b);
-      buf_puts(b, ";");
-      free(self.p);
-    }
-    buf_puts(b, "default:");
-    emit_builtin_cls_reopen_display(c, nms[q], b);
-    buf_puts(b, "*found=0;return sp_box_nil();}}\n");
+    emit_class_user_dispatch(c, nms[q], q < 3 ? "" : "_run", b);
   }
   /* a raise out of the program's name is caught, as CRuby's rb_protect does: nil, so the inspect answers */
   if (cls_user_name_hook(c))
@@ -32637,6 +32681,7 @@ char *codegen_program(const NodeTable *nt) {
     emit_obj_to_str_bridge(c, &hooks);
     emit_display_overrides(c, &hooks);
   }
+  if (prog_has_cls_user_display(c, "to_hash")) emit_class_user_dispatch(c, "to_hash", "", &hooks);
   if (!g_ext_init_name) emit_cls_user_display_hooks(c, &hooks);
   emit_bivar_nstatic(c, &hooks);
   if (!g_ext_init_name) emit_builtin_display_hook(c, &hooks);

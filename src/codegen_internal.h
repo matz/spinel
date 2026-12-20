@@ -2423,8 +2423,6 @@ int  bsub_op_call(Compiler *c, int id, const char *name);
 /* pf, an op-assign's sp_poly_<op> for `op`, or its sp_poly_bsub_<op> where a
    subclass of String, Array or Hash defines op (bsub_op_call) */
 const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
-int  proc_form_source(Compiler *c, int s);
-int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);
 /* codegen_call.c: a Struct's yielding initialize given a proc it splices (see there) */
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
@@ -2759,10 +2757,8 @@ void emit_kw_splat_conv_check(Compiler *c, TyKind t, const char *val);
    stands, the temp then holding what binds: nil, a Hash, or the Hash a user
    object's #to_hash answered; anything else raises the TypeError. */
 void emit_kw_splat_conv_temp(Compiler *c, const char *tmp);
-/* Can a boxed `**` operand be a user object whose #to_hash converts it:
-   some class of the program defines one? Its answer is a new Hash, which
-   the temp holding the operand roots. */
-int kw_splat_user_may_convert(Compiler *c);   /* a class defines method_missing: a boxed object with no #to_hash may answer one anyway */
+/* Can method_missing handle a boxed object with no #to_hash? */
+int kw_splat_user_may_convert(Compiler *c);
 /* A `**` operand of a kind that is no Hash but can still be nil at run time
    -- a nilable Integer or Float slot's nil, a pointer-backed kind's
    NULL -- or that is true or false, which CRuby's TypeError names by value:
@@ -3318,6 +3314,7 @@ int emit_op_fiber_transfer(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
 /* Numeric row emitters (codegen_call_numeric.c) */
 int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b);
+void emit_round_precision_read(int how, int temp, Buf *b);
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_round(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_int_chr(Compiler *c, const BopCtx *x, Buf *b);
@@ -3382,6 +3379,7 @@ int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_rehash(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_hash_merge_sources(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b);
 /* Stage a fetch operand into g_pre, retaining a String key by its handle. */
@@ -3555,6 +3553,9 @@ int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);
 void emit_str_insert_text(Compiler *c, int arg, Buf *b);
+/* Shared source list for Hash#merge, merge! and update. A negative
+   receiver refers to the boxed self of a method on Hash. */
+int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b);
 int emit_hash_call(Compiler *c, int id, Buf *b);
 int emit_scalar_call(Compiler *c, int id, Buf *b);
 int emit_object_call(Compiler *c, int id, Buf *b);
@@ -3610,6 +3611,7 @@ void emit_dsend_table(Compiler *c, Buf *b);
 void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
 int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
 int  emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b);
+int  emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int arg, int value, Buf *b);
 int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
                           int cid, int argc, const int *argv, Buf *b);

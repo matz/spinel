@@ -1366,6 +1366,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_string_parameter_a_keyword_default_holds.rb [promote] rc=1
 spinel: test/reject/class_macro_string_parameter_a_keyword_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_in_loop.rb [default] rc=1
+spinel: test/reject/class_macro_text_block_in_loop.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_block_in_loop.rb [promote] rc=1
+spinel: test/reject/class_macro_text_block_in_loop.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_block_read_twice.rb [default] rc=1
 spinel: test/reject/class_macro_text_block_read_twice.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
@@ -1390,6 +1396,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_hook.rb [promote] rc=1
 spinel: test/reject/class_macro_text_remove_hook.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_mutated_string.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_mutated_string.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_mutated_string.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_mutated_string.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_own_local.rb [default] rc=1
 spinel: test/reject/class_macro_text_remove_own_local.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
 spinel: 1 refusal, nothing written
@@ -1401,6 +1413,12 @@ spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_same_text_def.rb [promote] rc=1
 spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_sibling_def.rb [default] rc=1
+spinel: test/reject/class_macro_text_remove_sibling_def.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_text_remove_sibling_def.rb [promote] rc=1
+spinel: test/reject/class_macro_text_remove_sibling_def.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
@@ -1544,6 +1562,10 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/class_paren_superclass_rescue.rb:8: unsupported superclass expression (RescueModifierNode): write the superclass as a constant
 == test/reject/class_paren_superclass_rescue.rb [promote] rc=1
 spinel: test/reject/class_paren_superclass_rescue.rb:8: unsupported superclass expression (RescueModifierNode): write the superclass as a constant
+== test/reject/class_reopen_in_block.rb [default] rc=1
+spinel: test/reject/class_reopen_in_block.rb:7: `class Class` is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
+== test/reject/class_reopen_in_block.rb [promote] rc=1
+spinel: test/reject/class_reopen_in_block.rb:7: `class Class` is not supported here: methods are added to Class only by a top-level `class Class` or `Class.class_eval { ... }`
 == test/reject/class_reopen_reserved_name.rb [default] rc=1
 spinel: test/reject/class_reopen_reserved_name.rb:4: the constant name Class__reopen is reserved by the compiler
 == test/reject/class_reopen_reserved_name.rb [promote] rc=1
@@ -1784,6 +1806,10 @@ spinel: 1 refusal, nothing written
 == test/reject/cond_def_module_function_split.rb [promote] rc=1
 spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/cond_include_module_brings_math.rb [default] rc=1
+spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/cond_include_module_brings_math.rb [promote] rc=1
+spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/const_get_runtime_name.rb [default] rc=1
 spinel: test/reject/const_get_runtime_name.rb:7: unsupported const_get with a name known only at run time and no class or module receiver (an instance has no const_get; constants are resolved at compile time): node N (CallNode `const_get`) recv=-/ty-1 argc=1 arg0ty6
 == test/reject/const_get_runtime_name.rb [promote] rc=1
@@ -2856,6 +2882,10 @@ spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/mixin_feature_hook_assigns_param_before_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_before_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_hook_sclass_assigns_param.rb [default] rc=1
 spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
 == test/reject/mixin_hook_sclass_assigns_param.rb [promote] rc=1

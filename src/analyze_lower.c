@@ -156,7 +156,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_bind_member_helpers_at, desugar_bind_member_helpers_left, "a Struct.new member an `instance_method(:x)` names", desugar_bind_attr_helpers_gate },
   [LW_MARK_SYM_PROC_BLOCKS] = { "mark_sym_proc_blocks", LF_MARKS, { NK_BlockNode },
     mark_sym_proc_blocks_at, NULL, NULL },
-  [LW_BUILDER_BLOCK_PARAM] = { "desugar_builder_block_param", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode },
+  [LW_BUILDER_BLOCK_PARAM] = { "desugar_builder_block_param", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_LocalVariableWriteNode },
     desugar_builder_block_param_at, desugar_builder_block_param_left, "a class builder's block parameter `|k|`" },
   [LW_BODY_LOCAL_SCOPES] = { "desugar_body_local_scopes", LF_SCOPE | LF_FRAMES, { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_body_local_scopes_at, NULL, "a local of a class body" },

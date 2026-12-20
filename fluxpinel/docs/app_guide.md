@@ -1,0 +1,196 @@
+# A guide for the author of an app
+
+This guide tells how to write an app that has native speed and dynamic
+Ruby in one binary. Each rule comes from a limit that a real gem or a
+test program showed. `docs/design.md` has the mechanism (section
+3.3.22).
+
+## 1. The idea
+
+- Run the app on the interpreter while you write it (`spinel run`).
+  Build a binary when you distribute it. The two give the result of
+  CRuby.
+- In the binary, spinel compiles the app to native code. The
+  interpreter runs only the places that spinel does not compile.
+- A place of the interpreter has the speed of the interpreter. Put the
+  heavy work in the code that spinel compiles.
+- The build is correct with no setting. The rules of this guide make
+  the part of the interpreter smaller.
+
+## 2. Read what the build tells
+
+Use this command to build the binary:
+
+```
+xpin compile --select app.rb -o app
+```
+
+Add `--dry-run` to see the same lines with no binary.
+
+The build tells one of these results:
+
+- `spinel compiles app.rb, and the binary has no interpreter`: all of
+  the app is native code.
+- `FILE:LINE: the interpreter runs the ...`, then
+  `built app with the interpreter for those N places`: the interpreter
+  runs the named places only.
+- `the interpreter runs all of the program: REASON`: the build found a
+  place that it cannot give to the interpreter alone. The reason has
+  the file and the line. The binary is correct and has the speed of
+  the interpreter.
+
+Look at the reason. Find the rule of section 3 that applies. Change the
+line, and build again.
+
+## 3. The rules
+
+### 3.1 Keep the dynamic code in a thin layer
+
+- **Rule.** Put `eval`, `define_method` and `load` in a small part of
+  the app. Keep them out of the classes that do the heavy work.
+- **Reason.** A class with no dynamic code compiles to native code.
+  The interpreter then runs only the thin layer.
+- **Example.** `examples/logq` has this form, in the build where the
+  author names the native part (`README.md`, "An example of step 3").
+  The interpreter runs `dsl.rb` and the files of the user. spinel
+  compiles `lib/logq.rb`, which reads the log.
+
+### 3.2 Write a `load` on one line, with one argument
+
+- **Rule.** Write a `load` of a path of run time as `load(path)`.
+- **Reason.** The build gives this form to the interpreter. It leaves
+  these forms, and the interpreter then runs all of the app:
+  - a `load` with a second argument
+  - a `load` with a splat or a block
+  - a `load` on more than one line
+
+### 3.3 Keep a `define_method` apart from the locals around it
+
+A `define_method` with a name of run time goes to the interpreter:
+
+```ruby
+names.each do |name|
+  define_method("#{name}_at") { name }
+end
+```
+
+- **Rule.** Do not write a local of the place in the block of the
+  `define_method`. Do not write that local after the call.
+- **Reason.** The interpreter gets the value of each local at the call.
+  A write does not go back to the compiled part, so the build leaves
+  such a place.
+- **Rule.** Give the `define_method` a block of its own. The build
+  leaves a call with `&blk`.
+- **Rule.** Call such a method only from code that the interpreter
+  runs.
+- **Reason.** The interpreter alone has the method. In compiled code, a
+  call raises `NoMethodError`, and `respond_to?` answers false. The
+  build tells this limit on the line of the place.
+
+### 3.4 Write the path of an `autoload` as a string literal
+
+- **Rule.** Write `autoload :Name, "lib/name"` with a literal path.
+- **Reason.** spinel resolves a literal path when it compiles. The file
+  is then native code.
+- **Rule.** In your own files, do not make the path at run time. The
+  build looks for such a line in the files of the gems only.
+
+Some gems make the path at run time, and you cannot change them. The
+unicode-emoji gem does so (`lib/unicode/emoji.rb`, line 61). The
+interpreter loads such a file.
+
+- **Rule.** For a gem of your own, put only constants with a plain
+  value in such a file. A Regexp and a String are plain values.
+- **Reason.** Compiled code reads such a constant from the interpreter.
+  It does not use a class or a module that the interpreter loads. When
+  compiled code reads such a class, the interpreter runs all of the
+  app.
+
+### 3.5 Write one refused place on a line
+
+- **Rule.** Do not write two calls of the same name on a line that has
+  a refused place. Two calls of `load` on one line are an example.
+- **Reason.** spinel tells the line of a refused place, and not the
+  column. The build changes a line that has one such node only. For
+  the other lines it tells `FILE:LINE has 2 calls of load, and spinel
+  does not tell which one it refuses`.
+
+### 3.6 Do not use `eval` in an app that needs speed
+
+- **Rule.** Write the app with no call of `eval`, when the speed of
+  the whole app is important.
+- **Reason.** The build has no rule that gives an `eval` alone to the
+  interpreter. The interpreter runs all of an app that has one, and the
+  build tells `no rule for FILE:LINE: unsupported eval of a runtime
+  string`.
+- A file that the app reads with `load` can use `eval`. The
+  interpreter runs such a file in each case.
+
+### 3.7 Keep a public method free of code that spinel refuses
+
+The interpreter can call each public method of the compiled classes.
+spinel thus compiles each public method, also a method that the app
+does not call. One refused method then puts all of the app in the
+interpreter.
+
+The terminal-table gem shows the case. The app does not call
+`Style.defaults=` (`lib/terminal-table/style.rb`, line 276), and spinel
+refuses its body.
+
+- **Rule.** In your own classes, keep refused code out of a public
+  method.
+- **Rule.** For a gem, name the classes that the interpreter calls:
+
+  ```
+  xpin compile --select --ext-class Unicode::Emoji app.rb -o app
+  ```
+
+- **Reason.** spinel then compiles the public methods of the named
+  classes, and only the called methods of the other classes.
+- The build tells the candidate classes when the option helps:
+  `--ext-class LIST names the classes around the places for the
+  interpreter`.
+- The option is not mandatory. With no option, the binary is correct.
+
+### 3.8 Do not call a class out of the list from the interpreter
+
+This rule applies only when you give `--ext-class`.
+
+- **Rule.** In a place of the interpreter, call only the methods of the
+  named classes.
+- **Reason.** The interpreter does not see the methods of the other
+  compiled classes. For such a class:
+  - a call of a method raises `NoMethodError`
+  - `Other.new` raises `NotImplementedError`
+  - `respond_to?` answers false
+
+### 3.9 Install the gems where the binary runs
+
+- **Rule.** Install the gems on the machine that runs the binary, at
+  the same path as on the build machine.
+- **Reason.** The binary does not contain a file that a gem reads from
+  its own directory (`__dir__`). It also does not contain a file of an
+  `autoload` with a path of run time. The compiled part reads the two
+  from the gem directory of the build machine.
+- The build tells such a place:
+  `the compiled part reads such a path as a path of this machine`.
+- The unicode-display_width gem and the unicode-emoji gem read their
+  data so.
+
+### 3.10 Set a limit for the garbage when the app holds much data
+
+- **Rule.** Set the environment variable `SPINEL_GC_HEADROOM_KB` when
+  the app holds much data and then makes many short-lived objects.
+- **Reason.** After a collection, the next collection starts when the
+  app has allocated as many bytes again as the bytes that stay in use.
+  An app that holds 300 MB of data can hold 300 MB of garbage before
+  the next collection.
+- The value is the limit of such garbage, in KB. A small value gives
+  a small memory size and more collections, thus a longer run time.
+- The limit applies to the compiled part and to the interpreter part.
+- Example: the `logq` example reads one million rows into an Array.
+  A query with a block then makes one Hash for each row. With the
+  interpreter, the peak memory is 912 MB with no limit, and 392 MB
+  with `SPINEL_GC_HEADROOM_KB=32768`. The run time is 6.2 seconds and
+  6.9 seconds.
+- A second way is to make fewer objects in the loop over the data.

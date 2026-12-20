@@ -8005,14 +8005,17 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   if ((sp_streq(name, "to_s") || sp_streq(name, "inspect")) && argc == 1) {
     int tv = ++g_tmp, tb = ++g_tmp;
     char bv[48];
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
-    if (base_arg_may_gc(c, argv[0])) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tv);
-    emit_base_arg(c, argv[0], tb, bv, sizeof bv, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_to_s_base(_t%d.v.i, %s)"
-                  " : _t%d.tag == SP_TAG_BIGINT ? sp_bigint_to_s_base(sp_poly_as_bigint(_t%d), %s)"
-                  " : (const char *)(sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given 1, expected 0)\"), (void *)0); })",
+    /* (boxed where the call's value is: a class of the program whose to_s answers another kind widens it) */
+    Buf sb = {0}, *ob = repr_of(c, id).kind == RK_BOXED ? &sb : b;
+    buf_printf(ob, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, ob);
+    if (base_arg_may_gc(c, argv[0])) buf_printf(ob, "; SP_GC_ROOT_RBVAL(_t%d)", tv);
+    emit_base_arg(c, argv[0], tb, bv, sizeof bv, ob);
+    buf_printf(ob, "; _t%d.tag == SP_TAG_INT ? sp_int_to_s_base(_t%d.v.i, %s)"
+                   " : _t%d.tag == SP_TAG_BIGINT ? sp_bigint_to_s_base(sp_poly_as_bigint(_t%d), %s)"
+                   " : (const char *)(sp_raise_cls(\"ArgumentError\","
+                   " \"wrong number of arguments (given 1, expected 0)\"), (void *)0); })",
                tv, tv, bv, tv, tv, bv);
+    if (ob == &sb) { emit_boxed_text(c, TY_STRING, sb.p ? sb.p : "NULL", b); free(sb.p); }
     return 1;
   }
   /* Hash#merge(other): fold both hashes into a general PolyPoly hash; a
@@ -15624,6 +15627,8 @@ int brk_wrapper_light(Compiler *c, int id) {
     return m->body >= 0 && brk_block_direct_only(c, nt, m->body, 0);
   }
   if (recv < 0) return 0;
+  /* A conflict Proc throws to the whole call, even on a typed Hash. */
+  if (an_hash_merge_source_list(nt, id)) return 0;
   if (is_enum_stream_walk(c, id)) return 0;
   TyKind rt = repr_as_ty(c, recv);
   return ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
@@ -15810,6 +15815,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   else if (foreach_nil)
     buf_puts(&boxed, "sp_box_nil()");
   /* a call answering its oint (node_is_oint) boxes with its nil */
+  /* (one that raises, an arm of a computed name the receiver has no method
+     for, is its raise and a plain dummy: the nil after it is never reached) */
+  else if (inner.p && inner.p[0] && !stmt_form && !enum_walk && oint_kind(normal_ty) && repr_opt_producer(c, id) &&
+           strncmp(inner.p, "(sp_raise_cls(", 14) == 0)
+    buf_printf(&boxed, "({ (void)%s; sp_box_nil(); })", inner.p);
   else if (inner.p && inner.p[0] && !stmt_form && !enum_walk && oint_kind(normal_ty) && repr_opt_producer(c, id))
     buf_printf(&boxed, "%s(%s)", oint_box(normal_ty), inner.p);
   else if (inner.p && inner.p[0]) emit_boxed_repr(c, repr_rendered(c, normal_ty, inner_h), inner.p, &boxed);
@@ -16195,6 +16205,8 @@ static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int m
                                     const char *cw, const char *cs, const char *ct, int van, const int *vav,
                                     int decl, Buf *b) {
   const NodeTable *nt = c->nt;
+  int word = !cm && dedit_on(c) ? visibility_of_name(vis_word_call(nt, id, NULL)) : 0;
+  int vis = word == BVIS_PUBLIC ? 1 : word == BVIS_PROTECTED ? 2 : word == BVIS_PRIVATE ? 4 : 0;
   Buf seq; memset(&seq, 0, sizeof seq);   /* (what the word runs name by name where a cell decides a name or a write waits for its place) */
   for (int vi = 0; vi < van; vi++) {
     const char *mn = vis_arg_name(nt, vav[vi]);
@@ -16223,6 +16235,13 @@ static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int m
       buf_puts(&seq, " ? (void)0 : (void)");
       emit_word_missing(c, mn, cm, mod, vcid, &seq);
       buf_puts(&seq, ")");
+    }
+    /* Commit a literal word in the same order as its presence checks.
+       An earlier name stays changed if checking a later one raises. */
+    if (vis && (nt_kind(nt, vav[vi]) == NK_SymbolNode || nt_kind(nt, vav[vi]) == NK_StringNode)) {
+      buf_printf(&seq, "%ssp_dedit_word(((sp_Class){%d}), \"", seq.len ? ", " : "", vcid);
+      emit_c_escaped(&seq, mn);
+      buf_printf(&seq, "\", %d)", vis);
     }
     Buf ew; memset(&ew, 0, sizeof ew);
     if (emit_vis_cell_writes(c, id, vi, &ew)) buf_printf(&seq, "%s%s", seq.len ? ", " : "", ew.p);
@@ -19019,6 +19038,28 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
   if (nt_name_is(nt, id, SYM_STEP) &&
       emit_num_step_bad_step(c, id, b))
     return 1;
+  /* Rational's division family given a value that is a String, an Array or a Hash for sure, not written as a
+     literal there (`x = "x"; 1r.div(x)`): its coerce's TypeError, as the literal's below */
+  {
+    int nr = nt_ref(nt, id, "receiver");
+    const char *nn = nt_str(nt, id, "name");
+    int nc; const int *nv = nt_call_args(nt, id, &nc);
+    if (nr >= 0 && nn && nc == 1 && nv && nv[0] >= 0 && repr_as_ty(c, nr) == TY_RATIONAL &&
+        repr_of(c, nv[0]).kind != RK_BOXED && !nt_is_nonpos_arg_kind(nt_kind(nt, nv[0])) &&
+        (sp_streq(nn, "div") || sp_streq(nn, "modulo") || sp_streq(nn, "divmod") || sp_streq(nn, "fdiv") ||
+         sp_streq(nn, "remainder")) && !user_defines_or_reads(c, nn)) {
+      TyKind at = repr_as_ty(c, nv[0]);
+      const char *acn = empty_container_class(c, nv[0]);
+      if (!acn) acn = ty_is_string(at) ? "String" : (ty_is_array(at) || ty_is_obj_array(at)) ? "Array" : ty_is_hash(at) ? "Hash" : NULL;
+      if (acn && !node_may_be_nil(c, nv[0])) {
+        const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, nr, b); buf_puts(b, "); (void)(");
+        emit_expr_for_effect(c, nv[0], b);
+        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"%s can't be coerced into Rational\"); %s; })", acn, dv ? dv : "0");
+        return 1;
+      }
+    }
+  }
   /* A literal `nil` where a number is wanted: CRuby raises rather than
      treating it as zero, which is what every one of these answered (#3883). */
   {
@@ -21508,31 +21549,10 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
 static int emit_merge_bang_blk_boxed(Compiler *c, int id, int recv, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  int argc; const int *argv = call_args(nt, id, &argc);
-  if (!name || !is_hash_merge_bang(name) || argc < 1 || nt_argv_has_splat(nt, argv, argc) ||
-      nt_ref(nt, id, "block") < 0) return 0;
-  int mblk = poly_call_blk_proc(c, id, -1);
-  if (mblk < 0) return 0;
-  int tm = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tm);
-  if (recv >= 0) emit_boxed(c, recv, b);
-  else emit_call_self_boxed(c, id, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tm);
-  /* each argument's own temp: an argument's emission may take temps of its
-     own (a nested call) */
-  int *tas = sp_xmalloc(sizeof(int) * (size_t)argc);
-  for (int a = 0; a < argc; a++) {
-    int ta = ++g_tmp;
-    tas[a] = ta;
-    buf_puts(b, " "); emit_root_boxed_node(c, argv[a], ta, "", b);
-  }
-  buf_puts(b, " ");
-  for (int a = 0; a < argc; a++) buf_puts(b, "sp_poly_hash_merge_blk(");
-  buf_printf(b, "_t%d", tm);
-  for (int a = 0; a < argc; a++) buf_printf(b, ", _t%d, _t%d, \"%s\")", tas[a], mblk, name);
-  free(tas);
-  buf_puts(b, "; })");
-  return 1;
+  if (!is_hash_merge_bang(name) || nt_ref(nt, id, "block") < 0) return 0;
+  int argc; call_args(nt, id, &argc);
+  if (!argc) return 0;
+  return emit_hash_merge_sources(c, id, recv, TY_POLY, b);
 }
 /* Is call id's self the boxed self of a method of a reopened Hash (the
    reopening's own method, or one a module it includes gives it)? */
@@ -24431,9 +24451,16 @@ static int format_arg_calls_own(Compiler *c, int a) {
    interpolation whose other parts are all empty (`"#{s}#{""}"`), so one
    counts only where a literal part that is not empty stands among its
    parts, by the part's text as the table holds it, or where its one part
-   is embedded (`"#{s}"`). */
+   is embedded (`"#{s}"`). A parenthesized sequence is its last statement's
+   (`(nil; "%#{w}d")`). */
 static int format_is_own_made(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
+  while (nt_kind(nt, v) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, v, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n < 1) return 0;
+    v = st[n - 1];
+  }
   NodeKind k = nt_kind(nt, v);
   if (k == NK_InterpolatedStringNode) {
     int n = 0;
@@ -24714,11 +24741,11 @@ static void refuse_call_limits(Compiler *c, int id) {
 void emit_poly_enum_for(Compiler *c, const char *val, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _e%d = %s; (_e%d.tag == SP_TAG_OBJ && (0", t, val, t);
-  /* (the arm for every class a boxed value may be, and the compiler's own `__to_enum_each`: no call's question) */
+  /* (the arm for every class a boxed value may be, and the compiler's own `__to_enum#each`: no call's question) */
   mtab_enter(c);
   for (int k = 0; k < c->nclasses; k++)
     if (c->classes[k].instantiated && call_target(c, -1, k, "each", CT_METHODS | CT_SHARED, NULL) >= 0 &&
-        call_target(c, -1, k, "__to_enum_each", CT_METHODS | CT_SHARED, NULL) < 0)
+        call_target(c, -1, k, "__to_enum#each", CT_METHODS | CT_SHARED, NULL) < 0)
       buf_printf(b, " || _e%d.cls_id == %d", t, k);
   mtab_leave(c);
   buf_printf(b, ")) ? sp_Enumerator_new_from(_e%d) : sp_poly_enum_for_each(_e%d); })", t, t);

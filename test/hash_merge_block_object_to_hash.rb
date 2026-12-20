@@ -26,3 +26,14 @@ p via(Kid.new)
 y = F.new
 y = nil if ARGV.size == 0
 p(({7 => 1, "a" => :b}.merge(y) { |k, o, n| [o, n] } rescue $!.message))
+
+# Same key and value layout after conversion. Keep the conflict block.
+class SameLayout
+  def to_hash
+    p :converted
+    {1 => 2}
+  end
+end
+typed = {1 => 1}
+p typed.merge(SameLayout.new) { |k, old, val| p k; old + val }
+p typed

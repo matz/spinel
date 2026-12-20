@@ -1918,6 +1918,7 @@ static inline const char *sp_class_val_display(sp_RbVal v) {
 extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+extern sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 /* the generated inspect table of class values (`K(keyword_init: true)` for a
    keyword_init Struct class), installed where the program has such a class */
 extern const char *(*sp_class_inspect_name_fn)(sp_Class);
@@ -5312,8 +5313,13 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);
+  /* NoMethodError#args: a helper's call with no argument list of its own staged raises with the empty list, as
+     CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
+  if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
-  if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
+  /* (a BasicObject has no Kernel: its names are undefined there) */
+  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
 /* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */
@@ -6789,6 +6795,7 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD SP_NORETURN void sp_sort_cmp_failed(sp_R
   for (;;) {}
 }
 void sp_sort_idx_merge_ck(sp_int *idx, const sp_RbVal *keys, sp_int n, sp_int *tmp);
+void sp_sort_idx_by_poly_run(sp_int *idx, const sp_RbVal *keys, sp_int n, int ck);
 static SP_O0_INLINE void sp_sort_idx_by_poly_ck(sp_int *idx, const sp_RbVal *keys, sp_int n) {
   if (n < 2) return;
   sp_int *tmp = (sp_int *)sp_gc_alloc((size_t)n * sizeof(sp_int), NULL, NULL); SP_GC_ROOT(tmp);   /* GC-owned, as in sp_sort_idx_by_poly */
@@ -7680,6 +7687,15 @@ static SP_O0_INLINE sp_bool sp_case_splat_match(sp_RbVal scrut, sp_RbVal arr) { 
   sp_int n = sp_poly_length(arr);
   for (sp_int i = 0; i < n; i++)
     if (sp_poly_case_eq_match(sp_poly_arr_get(arr, i), scrut)) return TRUE;
+  return FALSE;
+}
+/* A subjectless `when *x`: any element of x's splat is true. */
+static SP_O0_INLINE SP_UNUSED sp_bool sp_case_splat_any(sp_RbVal arr) { arr = sp_arr_res(arr);
+  SP_GC_ROOT_RBVAL(arr);
+  if (!(arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id))) arr = sp_splat_to_array(arr);
+  sp_int n = sp_poly_length(arr);
+  for (sp_int i = 0; i < n; i++)
+    if (sp_poly_truthy(sp_poly_arr_get(arr, i))) return TRUE;
   return FALSE;
 }
 /* `break *x` / `next *x`: Ruby's splat-to-array -- nil becomes [], an array
@@ -10352,7 +10368,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbV
 /* A merge block can change the source. Keep its original keys in order
    and read each surviving entry at the time the walk reaches it. */
 sp_PolyArray *sp_poly_hash_snapshot_keys(sp_RbVal h);
-/* The caller roots hashes before beginning a walk and across yields. */
+/* The caller roots hashes before beginning a walk and across yields.
+   An empty walk returns NULL. Read the bound with sp_PolyArray_length. */
 typedef struct {
   sp_IntArray *hashes;
   sp_int pos;
@@ -10617,17 +10634,16 @@ static SP_O0_INLINE const char *sp_kw_key_name(sp_RbVal k) {
   return NULL;
 }
 static SP_O0_INLINE const char *sp_poly_to_name(sp_RbVal k) {
-  const char *n = sp_kw_key_name(k);
-  /* an object of the program with #to_str is converted through it, as
-     rb_check_id does; its answer is checked as an argument's is */
-  if (!n && k.tag == SP_TAG_OBJ && k.cls_id >= 0 && k.v.p && sp_obj_to_str_fn) {
-    int found = 0;
-    SP_GC_ROOT_RBVAL(k);
-    sp_RbVal r = sp_obj_to_str_fn((int)k.cls_id, k.v.p, &found);
-    if (found) return sp_obj_to_str_answer(r, sp_poly_class_name(k));
+  if (k.tag == SP_TAG_SYM) return sp_sym_to_s_frozen((sp_sym)k.v.i);
+  SP_GC_ROOT_RBVAL(k);
+  sp_RbVal str = sp_poly_check_str_box(k);
+  if (!sp_poly_nil_p(str)) {
+    SP_GC_ROOT_RBVAL(str);
+    const char *bytes = sp_strface_b_box(str);
+    return bytes ? bytes : sp_obj_to_str_answer(str, sp_poly_class_name(k));
   }
-  if (!n) sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
-  return n;
+  sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
+  return sp_str_empty;
 }
 /* The order an object's ivars were first assigned in. A class whose
    assignment order can differ between its objects keeps, beside each ivar,
@@ -10852,6 +10868,27 @@ static SP_O0_INLINE void sp_sum_step(sp_SumState *s, sp_RbVal e) {
 static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static SP_O0_INLINE sp_RbVal sp_sum_result(sp_SumState *s) {
   return s->phase == 1 ? sp_box_float(s->f + s->c) : s->acc;
+}
+/* A synthesized Enumerable helper can enter its block through a Proc.
+   Keep the same sum state as an inline fold, with a lifetime shared by
+   its captures. Only compiler-internal operations see this object. */
+static void sp_enum_sum_scan(void *p) { sp_mark_rbval(((sp_SumState *)p)->acc); }
+static inline sp_RbVal sp_enum_sum_start(sp_RbVal seed) {
+  SP_GC_ROOT_RBVAL(seed);
+  sp_SumState *s = sp_gc_alloc(sizeof *s, NULL, sp_enum_sum_scan);
+  sp_sum_init(s, seed);
+  return sp_box_obj(s, SP_BUILTIN_OBJECT);
+}
+static inline sp_RbVal sp_enum_sum_step(sp_RbVal state, sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(state);
+  SP_GC_ROOT_RBVAL(value);
+  sp_sum_step((sp_SumState *)state.v.p, value);
+  /* The captured state can outlive a newly allocated accumulator. */
+  sp_gc_wb(state.v.p);
+  return sp_box_nil();
+}
+static inline sp_RbVal sp_enum_sum_result(sp_RbVal state) {
+  return sp_sum_result((sp_SumState *)state.v.p);
 }
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);  /* defined below, after sp_enum.h */
 /* The count-taking reads of Array's surface, for a receiver carried in a poly
@@ -13807,6 +13844,7 @@ sp_RbVal sp_poly_replace_any(sp_RbVal recv, sp_RbVal src);
    the receiver; any other value is a `break` out of the block and is the
    answer, with the receiver untouched. */
 sp_RbVal sp_poly_hash_splice(sp_RbVal recv, sp_RbVal v);
+sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys);
 /* OpenStruct.new(hash) where hash is a runtime value (not a literal): seed the
    member table from the hash's entries, keys coerced to symbols. Copies, so
    mutating the OpenStruct does not alter the source hash (#3194). */
@@ -15436,6 +15474,8 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val);
 typedef struct { sp_int slot, hash; sp_RbVal key; } sp_hash_match;
 int sp_hash_merge_entry(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v, sp_hash_match *match, sp_RbVal *old);
 void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal value);
+void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int hash);
+sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name);
 sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name);
 /* A blockless collector's Enumerator (`[1, 2, 3].map`, `a.index`) answers
    what the collector answers when `each` is given a block
@@ -15450,6 +15490,7 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
 #define SP_ENUM_EWO_OP (-3)    /* an each_with_object Enumerator: the block takes each
                                   item and the memo, and each answers the memo */
 int sp_enum_collector_op(sp_RbVal v);
+sp_RbVal sp_enum_resume_collect(sp_RbVal source, const char *method);
 /* A gsub or gsub! Enumerator's each with a block (sp_enum_collector_op's
    SP_ENUM_GSUB_OP): the substitution, each match replaced by what the block
    answers for it. gsub answers the new String; gsub! changes the receiver

@@ -1648,6 +1648,21 @@ static void class_reopen_stmt(Compiler *c, int s, int depth) {
   nt_node_set_str(nt, recv, "name", CLASS_REOPEN_NAME);
 }
 
+/* A `class Class` the top level holds elsewhere than as a statement (in a block, a lambda, a value), which names
+   the builtin Class there too: left a class of the program's named Class, its methods and mixins were given to
+   modules as well, so it is refused as Class.class_eval there is. One in a class or module body names a constant
+   of that body's. */
+static void class_reopen_misplaced(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 4096) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ClassNode && is_class_const(nt, nt_ref(nt, n, "constant_path")))
+    unsupported_feature(c, n, "`class Class` is not supported here: methods are added to Class only by a top-level "
+                              "`class Class` or `Class.class_eval { ... }`");
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode) return;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) class_reopen_misplaced(c, ch, depth + 1);
+}
 void desugar_class_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* The reopening is carried under a name of its own, which the extension
@@ -1662,6 +1677,7 @@ void desugar_class_reopen(Compiler *c) {
       unsupported_feature(c, id, "the constant name Class__reopen is reserved by the compiler");
   }
   for (int i = 0; i < nt_nroots(nt); i++) class_reopen_stmts(c, prog_root_stmts(c, i), 0);
+  for (int i = 0; i < nt_nroots(nt); i++) class_reopen_misplaced(c, prog_root_stmts(c, i), 0);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!is_class_eval_name(nm) || !is_class_const(nt, nt_ref(nt, id, "receiver"))) continue;
@@ -3395,16 +3411,16 @@ void register_module_functions(Compiler *c) {
   }
 }
 
-/* Method name carried by a `private`/`public`/`protected` symbol/string arg. */
+/* Only complete names can be looked up in C-string method tables.
+   A literal with an embedded NUL must retain its Ruby byte length. */
 const char *vis_arg_name(const NodeTable *nt, int arg) {
   NodeKind ak = nt_kind(nt, arg);
-  if (ak == NK_NONE) return NULL;
-  if (ak == NK_SymbolNode) return nt_str(nt, arg, "value");
-  if (ak == NK_StringNode) {
-    const char *s = nt_str(nt, arg, "content");
-    return s ? s : nt_str(nt, arg, "unescaped");
-  }
-  return NULL;
+  const char *key;
+  if (ak == NK_SymbolNode) key = "value";
+  else if (ak == NK_StringNode) key = nt_str(nt, arg, "content") ? "content" : "unescaped";
+  else return NULL;
+  const char *s = nt_str(nt, arg, key);
+  return s && nt_str_len(nt, arg, key) == strlen(s) ? s : NULL;
 }
 
 static int vis_order_cmp(const void *a, const void *b) {
@@ -4443,31 +4459,51 @@ static void refuse_struct_string_name(Compiler *c, int val) {
   exit(1);
 }
 
-/* The member names of record call `val` as register_struct_members reads
-   them (a Symbol, a String after the first argument, a name the compiler
-   computes, a splat of a list it reads), without "@": into out (at most
-   cap), their count. A name it cannot read is left out; the registration
-   refuses it. */
-int struct_member_names(Compiler *c, int val, const char **out, int cap) {
+/* The member names contributed by one record argument, as registration
+   reads it. A leading String names a Struct, not its first member. */
+static int struct_arg_members(Compiler *c, int arg, int first_struct, const char **names) {
   const NodeTable *nt = c->nt;
-  int an; const int *argv = nt_call_args(nt, val, &an);
-  int data = class_def_record_is_data(nt, val), n = 0;
+  NodeKind k = nt_kind(nt, arg);
+  if (k == NK_KeywordHashNode || (first_struct && k == NK_NilNode)) return 0;
+  if (k == NK_SplatNode) {
+    int se = nt_ref(nt, arg, "expression");
+    return se >= 0 ? resolve_symbol_list(c, se, names, 128, 0) : -1;
+  }
+  int str = 0;
+  names[0] = resolve_member_symbol(c, arg, &str);
+  return names[0] && !(first_struct && str);
+}
+
+/* Names registration cannot read are left for it to refuse. */
+int struct_member_names(Compiler *c, int val, const char **out, int cap) {
+  int an; const int *argv = nt_call_args(c->nt, val, &an);
+  int data = class_def_record_is_data(c->nt, val), n = 0;
   for (int a = 0; a < an && n < cap; a++) {
-    NodeKind k = nt_kind(nt, argv[a]);
-    if (k == NK_KeywordHashNode) continue;
-    if (k == NK_SplatNode) {
-      int se = nt_ref(nt, argv[a], "expression");
-      const char *syms[128];
-      int en = se >= 0 ? resolve_symbol_list(c, se, syms, 128, 0) : -1;
-      for (int e = 0; e < en && n < cap; e++) if (syms[e]) out[n++] = syms[e];
-      continue;
-    }
-    if (a == 0 && !data && k == NK_NilNode) continue;
-    int str = 0;
-    const char *m = resolve_member_symbol(c, argv[a], &str);
-    if (m && !(str && a == 0 && !data)) out[n++] = m;
+    const char *names[128];
+    int count = struct_arg_members(c, argv[a], !a && !data, names);
+    for (int i = 0; i < count && n < cap; i++) if (names[i]) out[n++] = names[i];
   }
   return n;
+}
+
+/* The builder installs its accessors before running the block. The load
+   record can ask before register_struct_members has filled the class. */
+int struct_member_accessor(Compiler *c, int val, const char *name) {
+  int an; const int *argv = nt_call_args(c->nt, val, &an);
+  int data = class_def_record_is_data(c->nt, val);
+  size_t len = strlen(name);
+  int writer = !data && is_writer_name(name);
+  for (int a = 0; a < an; a++) {
+    const char *names[128];
+    int count = struct_arg_members(c, argv[a], !a && !data, names);
+    for (int i = 0; i < count; i++) {
+      if (!names[i]) continue;
+      /* A reader can itself end in '=', as with Struct.new(:[]=). */
+      if (sp_streq(names[i], name)) return 1;
+      if (writer && strlen(names[i]) == len - 1 && !memcmp(name, names[i], len - 1)) return 1;
+    }
+  }
+  return 0;
 }
 
 void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
@@ -4491,8 +4527,19 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val) {
         if (kn && sp_streq(kn, "keyword_init")) {
           int kv = nt_ref(nt, elems[e], "value");
           NodeKind kvk = nt_kind(nt, kv);
-          if (kvk == NK_TrueNode) cls->kw_init = 1;
+          /* any truthy value makes a keyword_init Struct, not only `true`
+             (`keyword_init: 1`): keyword_init? answers true and `new` takes
+             keywords alone; nil is unspecified and false explicit, as CRuby
+             reads them, and a later pair of the name replaces an earlier one.
+             A truthy literal of any kind: a number, a String, a Symbol, a
+             Regexp, an Array or Hash, a Range, a lambda. A value only the run
+             time knows leaves it unspecified. */
+          if (kvk == NK_NilNode) cls->kw_init = 0;
           else if (kvk == NK_FalseNode) cls->kw_init = -1;  /* explicit false */
+          else if ((nt_kind_traits(kvk) & (NTK_LITERAL | NTK_CONTAINER)) || kvk == NK_InterpolatedStringNode ||
+                   kvk == NK_InterpolatedSymbolNode || kvk == NK_InterpolatedRegularExpressionNode ||
+                   kvk == NK_RangeNode || kvk == NK_LambdaNode) cls->kw_init = 1;
+          else cls->kw_init = 0;   /* a value only the run time knows: unspecified, whatever an earlier pair said */
         }
       }
       continue;
@@ -10997,6 +11044,20 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
     }
     v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body };
     for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body };
+    /* (...and one the module prepends under a condition its body decides (`prepend P if c`): brought as a
+       conditional include of P whose cell is set where the module's prepend runs, in the list it runs in) */
+    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && mx[i].applied && mod >= 0 &&
+        comp_class_is_module(c, &c->classes[mod])) {
+      int cnm = 0;
+      const LrMixin *cm = elab_class_mixins(c, mod, &cnm);
+      for (int q = 0; q < cnm; q++) {
+        if (cm[q].kind != LR_PREPEND || cm[q].applied || cm[q].body > 0) continue;
+        int pm = elab_mixin_module(c, &cm[q]), cl = pm >= 0 && pm != mod ? elab_conditional_mixin_list(c, &cm[q]) : -1;
+        if (cl < 0) continue;
+        if (k + 1 > cap) { cap = (k + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)cap); }
+        v[k++] = (BodyMix){ cm[q].node, -1, pm, mx[i].kind, cl, 1, 0 };
+      }
+    }
   }
   *n = k;
   return v;
@@ -11851,6 +11912,34 @@ static void prepend_cell_write(Compiler *c, int late, int list, int after, int c
    A module takes its own includes' surface in the same walk, and one can come
    after a class that includes it (a module nested in its includer), so the
    walk repeats until no class gains a name. */
+/* The module class cls includes that answers name m first (the one included
+   last, as CRuby puts it first among the ancestors), by a method, reader or
+   writer it has, or else by an alias it makes (*by_alias); -1 for none */
+static int include_answers_last(Compiler *c, const ClassInfo *cls, const char *m, int *by_alias) {
+  size_t ml = strlen(m);
+  for (int k = cls->nincluded_mods - 1; k >= 0; k--) {
+    int md = cls->included_mods[k];
+    if (md < 0 || md >= c->nclasses) continue;
+    const ClassInfo *mod = &c->classes[md];
+    int own = comp_method_in_class(c, md, m) >= 0;
+    for (int r = 0; !own && r < mod->nreaders; r++) own = sp_streq(mod->readers[r], m);
+    for (int w = 0; !own && w < mod->nwriters; w++)
+      own = ml > 1 && m[ml - 1] == '=' && strlen(mod->writers[w]) == ml - 1 && !strncmp(mod->writers[w], m, ml - 1);
+    if (own) { *by_alias = 0; return md; }
+    for (int a = 0; a < mod->naliases; a++)
+      if (!(mod->alias_sg && mod->alias_sg[a]) && sp_streq(mod->alias_new[a], m)) { *by_alias = 1; return md; }
+  }
+  return -1;
+}
+
+/* Is alias a of module mod the last one it makes of its name (a later alias of
+   the name replaces it)? */
+static int module_alias_is_last(const ClassInfo *mod, int a) {
+  for (int b = a + 1; b < mod->naliases; b++)
+    if (!(mod->alias_sg && mod->alias_sg[b]) && sp_streq(mod->alias_new[b], mod->alias_new[a])) return 0;
+  return 1;
+}
+
 void register_include_attrs(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   /* a class's own def of a name answers before an alias of it a module
@@ -11882,7 +11971,35 @@ void register_include_attrs(Compiler *c) {
         /* a singleton alias names a class method of the module, which an
            include does not bring (#9177) */
         if (mod->alias_sg && mod->alias_sg[a]) continue;
-        if (elab_defines(c, ci, mod->alias_new[a])) continue;
+        if (elab_defines(c, ci, mod->alias_new[a])) {
+          /* ...but the def's super reaches it: the module's body of the name the
+             alias names, its copy under a shadow name where the class overrides
+             that name too, else the include's copy of it. Of the modules the
+             class includes, the one included last answers first: the alias counts
+             only where no later module answers the name, and it stands in front
+             of an earlier module's copy the chain already names; of two aliases a
+             module makes of the name, the later one */
+          const char *nw = mod->alias_new[a];
+          int own = comp_method_in_class(c, ci, nw), by_alias = 0;
+          if (own < 0 || c->scopes[own].is_include_copy || !scope_calls_super(c, own) ||
+              include_answers_last(c, cls, nw, &by_alias) != mi || !by_alias || !module_alias_is_last(mod, a))
+            continue;
+          const char *have = comp_prep_chain_target(c, ci, nw);
+          int hv = have ? comp_method_in_class(c, ci, have) : -1;
+          if (have && (hv < 0 || !c->scopes[hv].is_include_copy || c->scopes[hv].shadow != SHADOW_INC ||
+                       c->scopes[hv].origin_module_ci == mi + 1))
+            continue;
+          const char *old_nm = module_alias_root(mod, mod->alias_old[a]);
+          int at = comp_method_in_class(c, ci, old_nm);
+          const char *body = at < 0 ? NULL
+                             : c->scopes[at].is_include_copy && c->scopes[at].origin_module_ci == mi + 1 ? old_nm
+                             : include_shadow_copy(c, ci, mi, old_nm);
+          if (!body) continue;
+          if (!have) { comp_prep_chain_add(cls, nw, body); continue; }
+          for (int q = 0; q < cls->nprep_chain; q++)
+            if (sp_streq(cls->prep_from[q], nw)) { free(cls->prep_to[q]); cls->prep_to[q] = sp_xstrdup(body); break; }
+          continue;
+        }
         /* the module's body of the name, where the class has one of its own;
            an alias of an alias names the module's method below both */
         const char *old_nm = module_alias_root(mod, mod->alias_old[a]);
@@ -13667,9 +13784,12 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
       if (sub_mi < 0 || sub_def == ci) continue;   /* unresolved, or ci-native */
       /* The nearest one may be a copy just made for an intermediate class (Test
          between Runnable and AddTest): copied from it, ci's version would call
-         that class's own copies, with that class as self. Copy the original. */
+         that class's own copies, with that class as self. Copy the original: one of an
+         ancestor of ci's (the copies an extend makes on every class, of a `class Class` reopening's method, are
+         another class's each: copied from an unrelated one, the arm never read ci's own class ivar). */
       for (int o = 1; o < sub_mi; o++)
-        if (c->scopes[o].def_node == c->scopes[sub_mi].def_node && c->scopes[o].is_cmethod) {
+        if (c->scopes[o].def_node == c->scopes[sub_mi].def_node && c->scopes[o].is_cmethod &&
+            is_descendant(c, ci, c->scopes[o].class_id)) {
           sub_mi = o; sub_def = c->scopes[o].class_id; break;
         }
       if (sub_def == ci) continue;
@@ -17026,6 +17146,29 @@ int poly_ivar_set_reaches(Compiler *c, int call, int k) {
   if (m >= 0 && f->memo[m].walked) return f->memo[m].set[k];
   return 1;
 }
+/* The classes a set's Class-object members are or descend from, by class: is_descendant(v, k) for some member v
+   is anc[k]. (Asked class by class for one receiver, the walk of the members' chains was the square of the class
+   count per call: a runtime-named `method` over seven hundred classes spent most of its emit there.) */
+static struct { const ClsSet *cs; unsigned gen; int nb, ncls, cap; unsigned char *anc; } g_cvr_anc;
+static const unsigned char *cls_set_member_ancestors(Compiler *c, const ClsSet *cs, int nb) {
+  if (g_cvr_anc.cs == cs && g_cvr_anc.gen == c->cls_pool_gen && g_cvr_anc.nb == nb && g_cvr_anc.ncls == c->nclasses)
+    return g_cvr_anc.anc;
+  if (g_cvr_anc.cap < c->nclasses) {
+    g_cvr_anc.cap = c->nclasses;
+    g_cvr_anc.anc = sp_xrealloc(g_cvr_anc.anc, (size_t)g_cvr_anc.cap);
+  }
+  memset(g_cvr_anc.anc, 0, (size_t)c->nclasses);
+  for (int m = cls_set_next(cs, nb - 1); m >= 0; m = cls_set_next(cs, m)) {
+    int v = m - nb;
+    if (v < 0 || v >= nb || v >= c->nclasses) continue;
+    g_cvr_anc.anc[v] = 1;
+    /* (is_descendant: an unreferenced class is no descendant of another) */
+    if (!c->classes[v].unreferenced)
+      for (int x = c->classes[v].parent; x >= 0; x = c->classes[x].parent) g_cvr_anc.anc[x] = 1;
+  }
+  g_cvr_anc.cs = cs; g_cvr_anc.gen = c->cls_pool_gen; g_cvr_anc.nb = nb; g_cvr_anc.ncls = c->nclasses;
+  return g_cvr_anc.anc;
+}
 /* A written call can further restrict the class facts by walking its
    receiver. A pattern supplies the class value directly (call < 0). */
 static int cls_value_reaches_at(Compiler *c, int recv, int call, int k) {
@@ -17052,14 +17195,7 @@ static int cls_value_reaches_at(Compiler *c, int recv, int call, int k) {
      every member read by the current count -- `@k = K` at the top level
      read as an instance of Toplevel, and `@k.each { }` dropped K's arm,
      #12861) */
-  if (cs && !cs->all && k < c->cls_fact_ncls) {
-    int any = 0, nb = c->cls_fact_ncls;
-    for (int m = cls_set_next(cs, nb - 1); m >= 0 && !any; m = cls_set_next(cs, m)) {
-      int v = m - nb;
-      if (v >= 0 && v < nb && (v == k || is_descendant(c, v, k))) any = 1;
-    }
-    if (!any) return 0;
-  }
+  if (cs && !cs->all && k < c->cls_fact_ncls && !cls_set_member_ancestors(c, cs, c->cls_fact_ncls)[k]) return 0;
   if (call < 0) return 1;
   const char *cvals = poly_recv_class_values(c, call);
   if (!cvals) return 1;

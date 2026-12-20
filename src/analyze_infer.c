@@ -1980,9 +1980,6 @@ int call_breaks(Compiler *c, int id) {
       hit = call_target(c, id, pk[i], name, 0, NULL) >= 0;
     if (!hit) return 0;
   }
-  /* an inner step of a folded `h.merge(a, b) { break ... }` (analyze.c):
-     its break leaves the outer call, whose wrapper it runs inside */
-  if (nt_str(nt, id, "merge_fold_step")) return 0;
   return vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_BREAK) >= 0;
 }
 
@@ -3611,8 +3608,10 @@ int range_enum_redispatch(Compiler *c, int id) {
   if (!name) return 0;
   /* a Range reopen's own method of the name is the call's target, as the
      inference arm for a Range receiver takes it (`class Range; def sum = 0;
-     end`) */
+     end`), and Enumerable methods on Range dispatch through Range#each when
+     Range#each is overridden. */
   if (an_reopen_owner(c, id, CORE_RANGE) >= 0) return 0;
+  if (!sp_streq(name, "each") && !sp_streq(name, "reverse_each") && cplan_range_each(c, id) != RANGE_EACH_NATIVE) return 0;
   int block = nt_ref(nt, id, "block");
   int args = nt_ref(nt, id, "arguments"); int argc = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &argc);
@@ -14048,6 +14047,23 @@ int an_empty_container_disagrees(int kind, TyKind other) {
   if (kind == 1) return !ty_is_array(other) && !ty_is_obj_array(other);
   return !ty_is_hash(other);
 }
+/* The join of a settled type other with the value of node v. An empty
+   `[]` / `{}` reads UNKNOWN, and ty_unify took other for it: `y = "s";
+   y &&= []` held the Array in the String slot. Of another kind than other,
+   the join is boxed. */
+TyKind an_unify_value(Compiler *c, TyKind other, int v) {
+  TyKind vt = v >= 0 ? infer_type(c, v) : TY_NIL;
+  if (vt == TY_UNKNOWN && an_empty_container_disagrees(an_empty_container_kind(c, v), other)) return TY_POLY;
+  return ty_unify(other, vt);
+}
+/* The type of the value a break, a throw or a return carries out of
+   node v. An empty `[]` / `{}` reads UNKNOWN, and the join of the jumps
+   dropped it: `loop do break [] end` answered nil. It carries a value of
+   no settled kind, boxed. */
+TyKind an_jump_value_ty(Compiler *c, int v) {
+  TyKind t = infer_type(c, v);
+  return t == TY_UNKNOWN && an_empty_container_kind(c, v) ? TY_POLY : t;
+}
 /* An empty `[]` / `Array.new` (kind 1) beside an arm typed as an Integer,
    Float or String Array has no element type of its own, so it is that
    Array: the arm emitters build an empty literal at the result's kind.
@@ -15812,7 +15828,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     LocalVar *lv = nm ? scope_local(s, nm) : NULL;
     /* (a handle slot is the String face, as for the plain write) */
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
-    return ty_unify(ct, infer_type(c, nt_ref(nt, id, "value")));
+    return an_unify_value(c, ct, nt_ref(nt, id, "value"));
   }
 
   if (nk == NK_LocalVariableReadNode) {
@@ -16500,7 +16516,7 @@ TyKind infer_uncached(Compiler *c, int id) {
       if (an_empty_container_kind(c, e)) return TY_POLY;
       return (ty_is_unknown_or_void(rt)) ? rt : TY_POLY;
     }
-    return ty_unify(et, rt);
+    return an_unify_value(c, et, r);
   }
 
   /* MultiWriteNode as expression: value is the RHS array. */

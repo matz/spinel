@@ -4883,7 +4883,7 @@ static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void 
       int vargc = 0; const int *vargs = nt_arr(nt, v, "arguments", &vargc);
       /* `break a, b` and `break *x` leave with the Array they build */
       if (vargc > 1 || (vargc == 1 && nt_kind(nt, vargs[0]) == NK_SplatNode)) t = TY_POLY_ARRAY;
-      else if (vargc > 0) t = infer_type(u->c, vargs[0]);
+      else if (vargc > 0) t = an_jump_value_ty(u->c, vargs[0]);
     }
     if (t != TY_UNKNOWN) u->result = ty_unify(u->result, t);
     return NT_WALK_SKIP;
@@ -4916,7 +4916,7 @@ TyKind scan_throw_type(Compiler *c, const char *tag) {
     if (tk == NK_SymbolNode) tnm = nt_str(nt, vargs[0], "value");
     else if (tk == NK_StringNode) tnm = nt_str(nt, vargs[0], "unescaped");
     if (tag && tnm && !sp_streq(tnm, tag)) continue;
-    TyKind t = vargc >= 2 ? infer_type(c, vargs[1]) : TY_NIL;
+    TyKind t = vargc >= 2 ? an_jump_value_ty(c, vargs[1]) : TY_NIL;
     if (t != TY_UNKNOWN) result = ty_unify(result, t);
   }
   return result;
@@ -7374,7 +7374,12 @@ static TyKind proc_interior_return_ty(Compiler *c, int node, int lam) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, node);
   if (ty_k == NK_NONE) return TY_UNKNOWN;
-  if (ty_k == NK_ReturnNode) return return_node_type(c, node);
+  if (ty_k == NK_ReturnNode) {
+    TyKind t = return_node_type(c, node);
+    int n = 0, args = nt_ref(nt, node, "arguments");
+    const int *a = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+    return t == TY_UNKNOWN && n == 1 ? an_jump_value_ty(c, a[0]) : t;
+  }
   /* A nested def/class/module/lambda owns its own returns; stop there. A plain
      block is return-transparent -- a `return` lexically inside a `do..end`
      block returns non-locally from the enclosing proc/lambda, so its type must
@@ -7657,19 +7662,6 @@ int name_is_synth_method(Compiler *c, const char *m) {
     for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
       if (dm_names_scope(c, si, m)) return 0;
     return 1;
-  }
-  /* `__to_enum_<m>`, the Enumerator generator for `to_enum(:m)`
-     (synth_to_enum_generators): it shares the DefNode of the method it
-     wraps, which a user method of that name never does */
-  if (strncmp(m, "__to_enum_", 10) == 0) {
-    for (int si = 0; si < c->nscopes; si++) {
-      Scope *s = &c->scopes[si];
-      if (!s->name || !sp_streq(s->name, m) || s->def_node < 0) continue;
-      for (int sj = 0; sj < c->nscopes; sj++)
-        if (c->scopes[sj].name && sp_streq(c->scopes[sj].name, m + 10) &&
-            c->scopes[sj].def_node == s->def_node) return 1;
-    }
-    return 0;
   }
   /* `__bam_<id>`: synthesized wrapper for a builtin/accessor Method object
      (desugar_builtin_method_obj), known by the bam_sym mark on its DefNode */
@@ -8312,6 +8304,13 @@ int method_recv_node(Compiler *c, int recv) {
       method_recv_node(c, nt_ref(nt, recv, "receiver")) >= 0)
     return recv;
   NodeKind rk = nt_kind(nt, recv);
+  /* (parentheses, `(nil; o.method(:m))`, answer their last statement) */
+  if (rk == NK_ParenthesesNode || rk == NK_StatementsNode) {
+    int body = rk == NK_ParenthesesNode ? nt_ref(nt, recv, "body") : recv, n = 0;
+    if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return method_recv_node(c, body);
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    return n > 0 ? method_recv_node(c, st[n - 1]) : -1;
+  }
   static int depth;
   static const char *active_vn[32];
   static Scope *active_sc[32];
@@ -10969,9 +10968,7 @@ int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
   int an = 0;
   const int *av = nt_call_args(nt, p, &an);
   if ((an != 1 && an != 2) || !av) return 0;
-  NodeKind ak = nt_kind(nt, av[0]);
-  const char *m = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
-                : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  const char *m = vis_arg_name(nt, av[0]);
   if (!m) return 0;
   int inherit = 1;
   if (an == 2) {

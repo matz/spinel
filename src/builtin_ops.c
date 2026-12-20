@@ -384,6 +384,20 @@ const BuiltinZeroOp *bop_zero_find(TyKind recv, const char *name) {
    lookups go through the sorted index below. */
 static const BuiltinOp bop_rows[] = {
   /* receiverless builtins (BOP_KERNEL): a call with no receiver that cplan_kernel_row hands to its row; the result is the row's, the text is over the arguments. BOPF_INTERNAL: the compiler's own calls, which the program neither writes nor shadows. */
+  { BOP_KERNEL, "__enum_resume_collect", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "sp_enum_resume_collect($b0, $s1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__enum_sum_start", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "sp_enum_sum_start($b0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__enum_sum_step", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "sp_enum_sum_step($b0, $b1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__enum_sum_result", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "sp_enum_sum_result($b0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__range_sum_walk", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE,
+    "sp_range_sum_walk($e0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__range_min_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
+    "({ sp_range_min_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__range_first_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
+    "({ sp_range_first_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__singleton_alias_missing", 3, 3, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_raise_singleton_alias_absent($i0, $s1, $s2)", 0, 0, BOPF_INTERNAL | BOPF_DIVERGES },
   { BOP_KERNEL, "__undef_missing", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
@@ -2901,6 +2915,9 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, "shift",            0,   0, BF_NONE,     TY_POLY,        BOPE_HASH_SHIFT, NULL, 0, 0, BOPF_MAY_NIL | BOPF_PAIR },  /* the first pair, or nil */
   { BOP_ANY_HASH, "replace",          1,   1, BF_ANY,      BOPR_HASH_REPLACE, BOPE_HASH_REPLACE, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN },
   { BOP_ANY_HASH, "default=",         1,   1, BF_ANY,      BOPR_ARG0,      BOPE_HASH_SET_DEFAULT },  /* the assigned value */
+  { BOP_ANY_HASH, "merge",            2, 127, BF_REQUIRED, TY_POLY_POLY_HASH, BOPE_HASH_MERGE_SOURCES, NULL, 0, 0, BOPF_COPY_CLASS | BOPF_ARGS_BUILTIN | BOPF_ARGV },
+  { BOP_ANY_HASH, "merge!",           2, 127, BF_REQUIRED, BOPR_SELF,      BOPE_HASH_MERGE_SOURCES, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN | BOPF_ARGV },
+  { BOP_ANY_HASH, "update",           2, 127, BF_REQUIRED, BOPR_SELF,      BOPE_HASH_MERGE_SOURCES, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN | BOPF_ARGV },
   { BOP_ANY_HASH, "merge!",           2, 127, BF_NONE,     BOPR_SELF,      BOPE_HASH_MERGE_BANG_MANY, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN },  /* #2431 */
   { BOP_ANY_HASH, "update",           2, 127, BF_NONE,     BOPR_SELF,      BOPE_HASH_MERGE_BANG_MANY, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN },
   /* the conversions */

@@ -1,0 +1,8 @@
+"private method 'hi' called for an instance of K"
+"private method 'hi' called for an instance of L"
+"protected method 'ho' called for an instance of L"
+true
+false
+5
+[:ran]
+"private method 'a' called for an instance of V"

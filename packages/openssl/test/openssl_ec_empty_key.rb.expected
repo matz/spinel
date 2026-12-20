@@ -14,12 +14,15 @@ private_to_der: OpenSSL::PKey::PKeyError: i2d_PKCS8PrivateKey_bio: error convert
 private_to_pem: OpenSSL::PKey::PKeyError: PEM_write_bio_PKCS8PrivateKey: error converting private key
 sign: ArgumentError: private key is needed
 dsa_verify_asn1: PKeyError
+dsa_sign_asn1: PKeyError (not public-only: true)
 generate_key!: OpenSSL::PKey::PKeyError: pkeys are immutable on OpenSSL 3.0
 private_key=: OpenSSL::PKey::PKeyError: pkeys are immutable on OpenSSL 3.0
 public_key=: OpenSSL::PKey::PKeyError: pkeys are immutable on OpenSSL 3.0
 group=: OpenSSL::PKey::PKeyError: pkeys are immutable on OpenSSL 3.0
 still empty: [false, false]
 from group: ["secp384r1", false, false]
+wide curve: ["sect571r1", false, false]
+wide group: "sect571r1"
 bad name: OpenSSL::PKey::PKeyError: invalid curve name
 empty name: OpenSSL::PKey::PKeyError: invalid curve name
 nil: ArgumentError: OpenSSL::PKey::EC.new cannot be called without arguments; pkeys are immutable with OpenSSL 3.0

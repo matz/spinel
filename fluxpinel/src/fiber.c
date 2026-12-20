@@ -566,14 +566,16 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = sp_box_nil();
       return 1;
     }
-    /* fiber-local slots (t->tls) and thread-local variables (t->tvars) */
-    if (FX_IS("[]") || FX_IS("key?")) {
+    /* fiber-local slots (t->tls) and thread-local variables (t->tvars). The generated wrapper answers a slot
+       with a Symbol as its key. */
+    int sym_key = argc >= 1 && argv[0].tag == SP_TAG_SYM;
+    if ((FX_IS("[]") || FX_IS("key?")) && !(argc == 1 && sym_key)) {
       if (argc != 1) fx_arity_error(argc, 1, 0, 0);
       sp_sym k = fx_thread_key(argv[0], name);
       *out = name[0] == 'k' ? sp_box_bool(sp_Thread_tls_key(t, k)) : sp_Thread_tls_get(t, k);
       return 1;
     }
-    if (FX_IS("[]=")) {
+    if (FX_IS("[]=") && !(argc == 2 && sym_key)) {
       if (argc != 2) fx_arity_error(argc, 2, 0, 0);
       sp_sym k = fx_thread_key(argv[0], name);
       *out = sp_Thread_tls_set(t, k, argv[1]);

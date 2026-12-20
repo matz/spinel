@@ -12,6 +12,10 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Block forwarding and emission use the same constructor cycle marks. */
+int proc_form_source(Compiler *c, int s);
+int ctor_site_on_cycle(Compiler *c, int id, int initm);
+
 /* Resolve a literal Struct dig to its final member, or -1 for a runtime
    step. On success owner names the leaf's class. path, if supplied, takes
    the member index for each of the count keys. */
@@ -373,6 +377,7 @@ typedef struct {
                            reach: the word changes the names from that one on only where the names ahead of it are present, so it writes the
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
+  unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
@@ -502,6 +507,15 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may st
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_class_remove_builtin(Compiler *c, int node, int cls);
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Does this side have an entry that remove_method can take at p? */
+int elab_removable_at(Compiler *c, int cls, int sg, const char *name, LoadPoint p);
+/* The method_defined? family at p, as for a class-body guard. -1 where
+   the load record cannot decide the answer. */
+int elab_method_query_at(Compiler *c, int cls, const char *m, int mask, int inherit, LoadPoint p);
+/* Object's entry behind hoisted Kernel copies, at p or in the final table. */
+int elab_object_local_bits(Compiler *c, const char *name, LoadPoint p);
+/* Own method visibility bits at the query, 0 for absent, -1 if unknown. */
+int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p);
 int elab_original_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is the class's original singleton entry still unshadowed at p? */
 int elab_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -541,6 +555,16 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+/* A conditional forwarding entry and the inherited method its words
+   see. Iterate from after = -1 to place the writes of each history. */
+typedef struct {
+  const LrDef *words;
+  const char *name;
+  int n, vis, cls, owner;   /* cls for a generated member, < 0 for a builtin */
+} ElabForwarding;
+int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
+int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
+int elab_only_inherited_words(Compiler *c, int cls, const char *name);
 /* Visibility of BasicObject#method_missing on cls's chain (side sg) before any
    open/body definition of method_missing runs: the nearest applied non-body
    visibility declaration on method_missing along the chain, defaulting to
@@ -1185,7 +1209,8 @@ int elab_main_history_marked(Compiler *c, const char *name, const char *mark);
    before node that follows the def, else the word the def was made under
    (kernel_vis); -1 for none, for more versions than the record's buffer
    holds, or where the record cannot place a word against node or one
-   after node may run before it again. */
+   after node may run before it again. With node < 0, only a single
+   stable Kernel definition can supply the table's visibility. */
 int elab_kernel_def_vis_at(Compiler *c, int node, const char *name);
 /* The state of the record and the node table an answer of elab_chain_versions
    was read from: a kept answer holds while the stamp does (the table's
@@ -2025,6 +2050,7 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s);
 /* A `Hash.new { }` default block lowered to a real proc (analyze_util.c);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);
+int an_hash_merge_source_list(const NodeTable *nt, int id);
 
 /* Element type an `each_with_object([])` accumulator is filled with, inferred
    from how the memo param is pushed to (following a forwarded callable's body).

@@ -319,7 +319,7 @@ export FX_KIT_CFLAGS = $(subst -Isrc ,-I$(KIT)/src ,$(subst -I$(BUILD) ,-I$(KIT_
 export FX_KIT_LIBS = $(subst $(PRISM_LIB),$(KIT_GEN)/libprism.a,$(call to_kit,$(LIBS)))
 $(BUILD)/kit.conf: FORCE
 	@mkdir -p $(BUILD)
-	@{ printf 'stamp=%s\n' '$(FX_VERSION) $(FX_SPINEL_REV)'; \
+	@t=$@.$$$$.tmp; { printf 'stamp=%s\n' '$(FX_VERSION) $(FX_SPINEL_REV)'; \
 	   printf 'cc=%s\n' '$(CC)'; \
 	   printf 'cflags=%s\n' "$$FX_KIT_CFLAGS"; \
 	   printf 'libs=%s\n' "$$FX_KIT_LIBS"; \
@@ -336,8 +336,15 @@ $(BUILD)/kit.conf: FORCE
 	   printf 'irb_libs=%s\n' '$(KIT_IRB_LIBS)'; \
 	   printf 'overflow=%s\n' '$(KIT_OVERFLOW)'; \
 	   printf 'cpath=%s\n' '$(KIT_CPATH)'; \
-	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $@.tmp
-	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $$t \
+	  && { cmp -s $$t $@ && rm -f $$t || mv -f $$t $@; } \
+	  || { rm -f $$t; exit 1; }
+
+# Create kit.conf only when missing so test/oracle targets run after
+# `make CC=...` preserve the existing build's compiler settings.
+.PHONY: ensure-kit
+ensure-kit:
+	@if [ ! -f $(BUILD)/kit.conf ]; then $(MAKE) --no-print-directory $(BUILD)/kit.conf; fi
 
 $(NAMES): $(BUILD)/fluxpinel
 	ln -sf fluxpinel $@
@@ -508,7 +515,7 @@ $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(
 # object that is still referenced.
 TEST_DIRS = test/m2 test/m3
 
-test: $(BUILD)/fluxpinel $(NAMES) park-audit
+test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 	ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(BUILD)/fluxpinel $(TEST_DIRS)
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
@@ -620,7 +627,7 @@ host: $(HOST)/$(HOST_NAME)
 
 HOST_REQUIRES = --require kernel/fluxpinel_cruby.rb --require $(KERNEL)
 
-test-host: $(HOST)/fluxpinel
+test-host: $(HOST)/fluxpinel ensure-kit
 	ruby test/run.rb $(HOST_REQUIRES) $(HOST)/fluxpinel $(TEST_DIRS) test/host
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/run.rb $(HOST_REQUIRES) $(HOST)/fluxpinel $(TEST_DIRS) test/host
 	# a kernel with no entry
@@ -666,7 +673,7 @@ test-valgrind: $(BUILD)/fluxpinel
 # that never ends, and the GC tests of spinel that measure a collector
 # (gc_locality_build, gc_str_major_interval) take 5 to 7 seconds alone.
 ORACLE_TIMEOUT = 30
-oracle: $(BUILD)/fluxpinel
+oracle: $(BUILD)/fluxpinel ensure-kit
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/oracle
 
@@ -675,7 +682,7 @@ oracle: $(BUILD)/fluxpinel
 # (.expected). Spinel compiles nothing here, so the run takes about a
 # minute. make regress runs last, on the new list: the census reads the
 # tests that the list gained.
-agree: $(BUILD)/fluxpinel
+agree: $(BUILD)/fluxpinel ensure-kit
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/agree --agree tools/oracle_agree.txt
 	ruby tools/reject.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
@@ -687,7 +694,7 @@ agree: $(BUILD)/fluxpinel
 # (test/reject of spinel) have a list of their own, tools/reject_agree.txt:
 # the refusals that the interpreter covers. CRuby gives their answer in the
 # run (tools/reject.rb).
-regress: $(BUILD)/fluxpinel
+regress: $(BUILD)/fluxpinel ensure-kit
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/regress --regress tools/oracle_agree.txt
 	ruby tools/reject.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
@@ -711,9 +718,10 @@ select-agree: all
 # the answer beside CRuby, the time and the memory of a run, and the
 # seconds of the build. Each program runs under the interpreter alone, as
 # `spinel run` does, and gets the build that sorts the places of the
-# interpreter (xpin compile --select), and the build with a declared native
-# part when its spin.toml has one. The builds take minutes, so the run is
-# no part of make test.
+# interpreter (xpin compile --select), the same build with the classes of
+# its line (--ext-class), and the build with a declared native part when
+# its spin.toml has one. The builds take minutes, so the run is no part of
+# make test.
 measure: all
 	ruby tools/measure.rb --xpin $(BUILD)/xpin --fluxpinel $(BUILD)/fluxpinel \
 	  --programs tools/measure_programs.tsv --out $(BUILD)/measure
@@ -739,7 +747,7 @@ why: $(BUILD)/off.flags
 # the libraries of --irb (reline, irb, prism, rdoc, from IRB_LIBS_DIR),
 # loaded under Fluxpinel. The report lists the first failure of each and
 # groups them by reason: the next things to make work.
-gem-oracle: $(BUILD)/fluxpinel
+gem-oracle: $(BUILD)/fluxpinel ensure-kit
 	ruby tools/gem_oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --libs $(IRB_LIBS_DIR) \
 	  --out $(BUILD)/gem_oracle
 

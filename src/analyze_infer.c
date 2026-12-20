@@ -3581,7 +3581,7 @@ static int range_each_is_external(Compiler *c, int id) {
               /* the forms that answer the RECEIVER: materializing the each
                  would answer the elements instead (#3857). each_entry is
                  renamed to each, so the recorded self-result marks it. */
-              sp_streq(m, "each_entry") ||
+              sp_streq(m, "each_entry") || (sp_streq(m, "each") && nt_ref(nt, n, "block") >= 0) ||
               /* (a blockless window too: its Enumerator's each answers
                  the each it regroups, as an Array's or n.times's does) */
               is_each_window(m) ||
@@ -3663,6 +3663,10 @@ int range_enum_redispatch(Compiler *c, int id) {
      (.to_a / .map chains) both materialize transparently -- the slices carry
      the range's own ints. */
   if ((is_each_window(name)) && argc >= 1)
+    return 1;
+  /* so does each_with_object's blockless Enumerator: its each { } is the
+     block form, which answers the memo */
+  if (sp_streq(name, "each_with_object") && argc == 1 && block < 0)
     return 1;
   /* block-taking Enumerable forms the array emitters serve: partition,
      each_with_index, sort_by, chunk_while, sum { }, and the block forms of
@@ -10200,7 +10204,13 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   /* Klass.instance_method(:m) -> an (unbound) method object; #bind re-binds
      (#2676); bare in a class method, the class's own (method_obj_lookup) */
   if (sp_streq(name, "instance_method") && method_sym_arg(c, id) != NULL &&
-      method_obj_target_mi(c, id) >= 0) { *out = TY_METHOD; return 1; }
+      (method_obj_target_mi(c, id) >= 0 ||
+       (recv >= 0 && cplan_instance_bind_call(c, id) && cplan_boxed_instance_name(c, id, name, rt, argc)))) {
+    /* The immediate receiver is an UnboundMethod even when the class
+       switch picks its body. An unrelated bind_call cannot own it. */
+    *out = TY_METHOD;
+    return 1;
+  }
   /* Method#receiver is the bound receiver (#2701) */
   if (recv >= 0 && rt == TY_METHOD && argc == 0 && sp_streq(name, "receiver")) {
     int mn = method_receiver_lookup(c, recv);
@@ -10360,6 +10370,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt) &&
       !(rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))) { *out = TY_INT; return 1; }
   if (sp_streq(name, "between?") && argc == 2 && (rt == TY_STRING || ty_is_numeric(rt))) { *out = TY_BOOL; return 1; }
+  if ((sp_streq(name, "between?") || sp_streq(name, "clamp")) && argc == 2 && ty_is_hash(rt) && cplan_hash_comparable(c))
+    { *out = name[0] == 'b' ? TY_BOOL : TY_POLY; return 1; }
   /* int & | ^ a Bignum operand promotes (#2422). `&` too: a negative receiver
      is sign-extended forever, so `-1 & 0xFFFFFFFFFFFFFFFF` IS that mask. */
   if (recv >= 0 && argc == 1 &&
@@ -11204,7 +11216,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
     if (blk >= 0) {
       int body = nt_ref(nt, blk, "body");
       if (body >= 0) {
-        TyKind bt = scan_break_type(c, body, 0);
+        TyKind bt = scan_break_type(c, body);
         /* (beside a break's value, the result of a StopIteration, below) */
         if (bt != TY_UNKNOWN) { *out = an_subtree_calls_enum_next(c, body) ? TY_POLY : bt; return 1; }
       }
@@ -13256,6 +13268,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
         const_node_class_index(c, recv) >= 0 &&
         call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0))
     return infer_type(c, recv);
+  /* Object#initialize_copy and its kin on a boxed receiver no class of the program answers for: the receiver
+     (an object of the program's), or the miss (emit_unresolved_call) */
+  if (recv >= 0 && argc == 1 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "initialize_copy") || sp_streq(name, "initialize_dup") || sp_streq(name, "initialize_clone")) &&
+      !an_user_defines_or_reads(c, "initialize_copy") && !an_user_defines_or_reads(c, name))
+    return TY_POLY;
 
   if (recv >= 0 && argc == 1) {
     TyKind special = infer_binary_result(c, id, name, recv, rt, argv[0], a0);
@@ -14377,7 +14395,16 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
     }
   }
   LocalVar *lv = nm ? comp_const(c, nm) : NULL;
+  int keyed = lv != NULL;
   if (lv && !const_path_reaches_leaf_const(c, id)) lv = NULL;
+  /* (a parent of the program's that owns the leaf under its whole path, which the key missed: as the emitter reads
+     it, codegen_expr.c) */
+  if (!keyed && nm && !nt_subtree_has_kind(nt, id, NK_SelfNode)) {
+    int opar = nt_ref(nt, id, "parent");
+    int pk = opar >= 0 && nt_is_const_ref_kind(nt_kind(nt, opar)) ? const_node_class_index(c, opar) : -1;
+    int oc = pk >= 0 && pk < c->nclasses ? comp_class_owned_const(c, pk, nt_str(nt, id, "name"), NULL, 0) : -1;
+    if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) lv = &c->consts[oc];
+  }
   /* Same guard the bare ConstantReadNode carries: a registered constant
      whose type never settled (Block = Struct.new(:kind), which registers
      the name before the anonymous class exists) must not shadow the

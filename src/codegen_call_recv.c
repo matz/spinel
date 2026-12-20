@@ -13,6 +13,7 @@
 #include "value_pos.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
+static void emit_poly_clamp2(Compiler *c, int recv, int lo, int hi, Buf *b);
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
    leaves it bare when the node is one (node_is_oint: the dispatcher's
@@ -8549,8 +8550,28 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
   }
   else if ((is_slice_alias(name)) && argc == 2) {
     /* s[start, len] */
-    buf_printf(b, "sp_str_sub_range(%s, ", r);
-    emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+    /* (an operand's statements its emission puts ahead, `@c += 1` on a nilable ivar, run in its place: after
+       the receiver, held first, and the operand before it -- the receiver no operand ordering binds, a
+       parenthesized String's) */
+    Buf hp[2] = {{0}, {0}}, ab[2] = {{0}, {0}};
+    for (int i = 0; i < 2; i++) {
+      Buf *sv = g_pre; g_pre = &hp[i];
+      emit_int_expr(c, argv[i], &ab[i]);
+      g_pre = sv;
+    }
+    if (hp[0].len || hp[1].len) {
+      int tr = ++g_tmp;
+      buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, r, tr);
+      int ta[2];
+      for (int i = 0; i < 2; i++) {
+        buf_drain_to(&hp[i], b);
+        ta[i] = ++g_tmp;
+        buf_printf(b, " sp_int _t%d = %s; ", ta[i], ab[i].p ? ab[i].p : "0");
+      }
+      buf_printf(b, "sp_str_sub_range(_t%d, _t%d, _t%d); })", tr, ta[0], ta[1]);
+    }
+    else buf_printf(b, "sp_str_sub_range(%s, %s, %s)", r, ab[0].p ? ab[0].p : "0", ab[1].p ? ab[1].p : "0");
+    for (int i = 0; i < 2; i++) { free(hp[i].p); free(ab[i].p); }
   }
   else if (ty_is_string(index)) {
     /* s["sub"] -> the substring if present, else nil */
@@ -12719,6 +12740,15 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     }
   }
 
+  if (recv >= 0 && ty_is_hash(rt) && sp_streq(name, "clamp") && argc == 2 && cplan_hash_comparable(c) &&
+      !user_defines_or_reads(c, name)) {
+    Buf cb = {0};
+    emit_poly_clamp2(c, recv, argv[0], argv[1], &cb);
+    if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
+    else emit_unbox_text(c, repr_as_ty(c, id), cb.p, b);
+    free(cb.p);
+    return 1;
+  }
   /* Comparable#clamp shortcuts on a user object: only when the receiver class
      includes Comparable, does not answer or undef `clamp` itself, and no
      strict subclass answers `clamp` (so subclass overrides dispatch via
@@ -17418,7 +17448,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
                                !call_is_setter_assign(nt, id), 0, -1, 0, empty_lit, b);
       /* A builtin's setter of the name (Hash#default=) on any other
          receiver: the call without the program's writers, on the receiver
-         and value taken, as the statement's switch does (emit_call_stmt) */
+         and value taken, as the statement's switch does (emit_call_stmt_fast_path) */
       /* (a nil literal is written again, with nothing to run; a number
          that may be nil, held boxed, is read as the oint it holds) */
       Repr avr = repr_of(c, argv[0]);

@@ -68,6 +68,12 @@ int sp_builtin_class_id_of(const char *n) {
     if (!strcmp(n, SP_BCLS_NAME(sp_bcls_slot[h] - 1))) return sp_bcls_rows[sp_bcls_slot[h] - 1].id;
   return -1;
 }
+/* The table's own copy of builtin name n, one with no class id included (File::Constants), NULL for none */
+const char *sp_builtin_class_name_of(const char *n) {
+  for (int i = 0; i < SP_BCLS_NROWS; i++)
+    if (!strcmp(n, SP_BCLS_NAME(i))) return SP_BCLS_NAME(i);
+  return NULL;
+}
 
 /* Check if exception class name `raised` is the same as or a subclass of
    `target`, using both the built-in hierarchy and the user hierarchy callback. */
@@ -1507,7 +1513,14 @@ const char *sp_exc_inspect(void *p) {
   SP_GC_ROOT(cn);
   cn = sp_exc_cls_display(cn);
   SP_GC_ROOT(cn);
-  return !sp_str_byte_len(msg) ? cn : sp_exc_cat(5, SPL("#<"), cn, SPL(": "), msg, SPL(">"));
+  size_t ml = sp_str_byte_len(msg);
+  if (!ml) return cn;
+  if (memchr(msg, '\n', ml)) {
+    const char *q = sp_str_inspect(msg);
+    SP_GC_ROOT(q);
+    return sp_exc_cat(5, SPL("#<"), cn, SPL(":"), q, SPL(">"));
+  }
+  return sp_exc_cat(5, SPL("#<"), cn, SPL(": "), msg, SPL(">"));
 }
 
 const char *(*sp_user_exc_to_s_fn)(sp_Exception *) = NULL;
@@ -2062,21 +2075,22 @@ static void sp_handler_stacks_unwind(void) {
 /* Build the carried NameError/NoMethodError with #name recovered from the
    message's first quoted token (see sp_raise_cls, #2758). */
 static void *sp_exc_recover_named(const char *cls, const char *msg) {
-  char nb[128];
+  /* the name as a span of the message, of whatever length it has: a name
+     past a fixed buffer's size is still the name #name answers */
+  const char *np = NULL;
+  size_t n = 0;
   const char *q1 = strchr(msg, '\'');
   const char *q2 = q1 ? strchr(q1 + 1, '\'') : NULL;
-  if (q2 && q2 > q1 + 1 && (size_t)(q2 - q1) <= 128) {
-    size_t n = (size_t)(q2 - q1 - 1);
-    memcpy(nb, q1 + 1, n); nb[n] = 0;
+  if (q2 && q2 > q1 + 1) {
+    np = q1 + 1;
+    n = (size_t)(q2 - q1 - 1);
   }
   else if (strncmp(msg, "instance variable ", 18) == 0) {
     /* "instance variable @v not defined": the name is the unquoted token
        after the prefix, the ivar remove_instance_variable could not find */
-    const char *p = msg + 18;
-    size_t n = 0;
-    while (p[n] && p[n] != ' ' && n < 127) n++;
+    np = msg + 18;
+    while (np[n] && np[n] != ' ') n++;
     if (n == 0) return NULL;
-    memcpy(nb, p, n); nb[n] = 0;
   }
   else {
     /* "uninitialized constant NAME": the name is the unquoted trailing token,
@@ -2087,20 +2101,28 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
     if (strncmp(msg, pfx, 23) == 0) p = msg + 23;
     else if (strncmp(msg, "private constant ", 17) == 0) p = msg + 17;
     else return NULL;
-    size_t n = 0;
     while (p[n] && (isalnum((unsigned char)p[n]) || p[n] == '_' || p[n] == ':')) n++;
     /* (of `Q::NAME` the last segment: the message names the scope too) */
     for (size_t i = n; i > 0; i--)
       if (p[i - 1] == ':') { p += i; n -= i; break; }
-    if (n > 127) n = 127;
     if (n == 0) return NULL;
-    memcpy(nb, p, n); nb[n] = 0;
+    np = p;
   }
   sp_Exception *e = sp_exc_new_impl(cls, msg, NULL, 1);   /* msg already heapified by sp_raise_cls */
   SP_GC_ROOT(e);
   /* (the program's interner, which its TU installs; one with no Symbol has
      none, and nothing there reads the name) */
-  if (sp_json_sym_intern_fn) e->xname = sp_box_sym(sp_json_sym_intern_fn(nb));
+  if (sp_json_sym_intern_fn) {
+    char stack_nb[128];
+    char *nb = stack_nb;
+    if (n >= sizeof stack_nb) {
+      nb = (char *)malloc(n + 1);
+      if (!nb) return e;
+    }
+    memcpy(nb, np, n); nb[n] = 0;
+    e->xname = sp_box_sym(sp_json_sym_intern_fn(nb));
+    if (nb != stack_nb) free(nb);
+  }
   return e;
 }
 /* CRuby's tail format "<message> (<ClassName>)", prefixed by the raising frame

@@ -1,0 +1,16 @@
+:right
+8
+:array
+FrozenError
+[1]
+:divide
+ZeroDivisionError
+:string
+FrozenError
+8
+"a"
+:@@n
+nil
+:right
+ZeroDivisionError
+nil

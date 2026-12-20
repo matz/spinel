@@ -1,0 +1,10 @@
+[0, 1, 2, [3, 4]]
+:who
+"s"
+5
+:defined
+[:k, :k]
+:inspect_me
+:inspect_me
+"<1.5>"
+[3]

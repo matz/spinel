@@ -245,7 +245,7 @@ static const char *method_def_name(Compiler *c, int mi) {
   int dn = c->scopes[mi].def_node;
   if (dn >= 0 && nt_kind(nt, dn) != NK_DefNode && c->scopes[mi].alias_of) return comp_scope_def_name(c, &c->scopes[mi]);
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || bam_builtin_sym(c, mi, NULL)) return NULL;
-  return nt_str(nt, dn, "name");
+  return comp_def_ruby_name(c, dn);
 }
 
 /* A class's name as a Method's rendering writes it */
@@ -1401,15 +1401,13 @@ static int emit_poly_capture_super_method(Compiler *c, int recv, Buf *b) {
 static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to);
 static void emit_held_method_nil_test(int tr, const char *reader, Buf *b);
 /* Direct readers can skip building a Method, including a copy or a
-   super_method. A failed public lookup must still raise before the
+   super_method. A failed lookup must still raise before the
    reader's arguments. Stop at a variable: its capture has already run. */
 static int emit_closed_instance_lookup(Compiler *c, int id, int recv, Buf *b) {
   const NodeTable *nt = c->nt;
   while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode) {
     const char *name = nt_str(nt, recv, "name");
-    if (is_instance_method_name(name) && nt_int(nt, recv, "public_capture", 0)) {
-      int closed = cplan_method_call(c, recv).closed;
-      if (!closed || closed == CP_CLOSED_RUN) return 0;
+    if (is_instance_method_name(name) && cplan_instance_lookup_closed(c, recv)) {
       buf_puts(b, "({ (void)(");
       emit_expr_for_effect(c, recv, b);
       buf_puts(b, "); ");
@@ -4223,7 +4221,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
             buf_puts(b, " && ");
             a = &arms[++j];
           }
-          emit_cell_match(c, a->cell, a->version, b);
+          emit_instance_arm_match(c, a, b);
           buf_puts(b, ") { ");
         }
         if (a->kind == CP_IM_BUILTIN) emit_unmodeled_builtin_capture(c, id, &reported, b);
@@ -4363,11 +4361,11 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
      statically-known instance-method target, call it directly with obj as
      self (#3246), the arguments after obj bound as bind(obj).call binds
      them (emit_bind_call). */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD && argc >= 1 &&
-      mop == MOBJ_OP_BIND_CALL) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD && mop == MOBJ_OP_BIND_CALL) {
+    if (emit_closed_instance_lookup(c, id, recv, b)) return 1;
+    if (argc < 1) return 0;
     CallPlan plan = cplan_method_call(c, id);
     int t2 = plan.mi;
-    if (emit_closed_instance_lookup(c, id, recv, b)) return 1;
     if (plan.dispatch != CP_SWITCH && emit_bind_call_target(c, id, recv, t2, argv, argc, b)) return 1;
     /* ...and where no direct call fits (a boxed receiver's wrapper, whose
        obj rides a holder; an obj the record cannot prove an instance of the
@@ -4419,11 +4417,42 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        (the emitted fn was 0), so this only moves the failure from the C
        compiler to a clean runtime error. */
     int boxed_wrapper = bam_poly_wrapper(c, mi);
+    /* A wrapper whose self is one class's instance, the receiver boxed by a write the bind did not see
+       (`o = [o].map { |v| v }[0]`): an instance of that class binds through the wrapper, unboxed; any other
+       value is the NameError below. */
+    int wk = -1;
+    TyKind wpt = TY_UNKNOWN;
+    /* (the NameError names the method asked for, not the wrapper standing for it) */
+    const char *usym = mi >= 0 && c->scopes[mi].def_node >= 0 ? nt_str(nt, c->scopes[mi].def_node, "bam_sym") : NULL;
+    if (!usym) usym = sym;
+    if (recv >= 0 && !captured_name && !boxed_wrapper && mi >= 0 && bam_recv_wrapper(c, mi) &&
+        c->scopes[mi].nparams > 0 && repr_of(c, recv).kind == RK_BOXED) {
+      LocalVar *pl = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+      wpt = pl ? repr_of_slot(c, pl).as_ty : TY_UNKNOWN;
+      wk = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
+      if (wk >= 0 && (c->classes[wk].is_value_type || repr_of_slot(c, pl).kind == RK_BOXED)) wk = -1;
+    }
+    if (wk >= 0) {
+      int t = ++g_tmp, n0 = g_argov.n;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t);
+      emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", t, t, t, wk);
+      view_bind(recv, "((sp_%s *)_t%d.v.p)", c->classes[wk].c_name, t);
+      int vw = view_push(c, recv, wpt);
+      int ok = emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, capture, captured_name);
+      view_pop(c, vw);
+      view_unbind(n0);
+      if (!ok) buf_puts(b, "(sp_BoundMethod *)0");
+      buf_printf(b, " : ({ sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+      emit_str_literal(b, usym);
+      buf_printf(b, ", _t%d)); (sp_BoundMethod *)0; }); })", t);
+      return 1;
+    }
     if (recv >= 0 && !captured_name && !boxed_wrapper && repr_of(c, recv).kind == RK_BOXED) {
       buf_puts(b, "({ sp_RbVal _rpm = ");
       emit_expr(c, recv, b);
       buf_puts(b, "; SP_GC_ROOT_RBVAL(_rpm); sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
-      emit_str_literal(b, sym);
+      emit_str_literal(b, usym);
       buf_puts(b, ", _rpm)); (sp_BoundMethod *)0; })");
       return 1;
     }
@@ -5919,23 +5948,19 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         int _fwd = nt_ref(nt, _blk, "expression");
         /* forwarding the enclosing (inlined) method's block param
            (`Proc.new(&b)` inside `def make(&b)`): the real block is the
-           literal active at the inline splice, so materialize THAT --
-           the param's own name does not exist in the spliced context. */
-        const char *_fnm = (_fwd >= 0 &&
-                            nt_kind(nt, _fwd) == NK_LocalVariableReadNode)
-                           ? nt_str(nt, _fwd, "name") : NULL;
-        if (_fnm && g_cg.yield.block_id >= 0 && g_cg.yield.block_param_name &&
-            sp_streq(_fnm, g_cg.yield.block_param_name)) {
-          emit_proc_literal(c, g_cg.yield.block_id, b);
-          return 1;
-        }
-        /* the same param at a splice with no block (`as_proc()` of `def
-           as_proc(&b) = proc(&b)`): the param is nil there, and `proc` of
-           none is CRuby's ArgumentError; the name itself exists in no
-           spliced context */
-        if (_fnm && g_cg.yield.block_id < 0 && g_cg.yield.block_param_name &&
-            sp_streq(_fnm, g_cg.yield.block_param_name)) {
-          buf_puts(b, "((sp_Proc *)(sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"), NULL))");
+           one handed to the inline splice -- the literal, materialized
+           there, or the proc the caller passed (forwarded_real_proc) --
+           as the param's own name does not exist in the spliced context.
+           None is CRuby's ArgumentError (`as_proc()` of
+           `def as_proc(&b) = proc(&b)`) */
+        int _fb = _fwd >= 0 ? resolve_forwarded_block(c, _blk) : _blk;
+        if (_fb != _blk) {
+          if (_fb >= 0) { emit_proc_literal(c, _fb, b); return 1; }
+          const char *_rp = forwarded_real_proc(_blk, _fb);
+          int tp = ++g_tmp;
+          buf_printf(b, "({ sp_Proc *_t%d = %s; if (!_t%d)"
+                        " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
+                        " _t%d; })", tp, _rp ? _rp : "NULL", tp, tp);
           return 1;
         }
         if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }

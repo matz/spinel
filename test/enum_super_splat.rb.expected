@@ -1,0 +1,36 @@
+first: 3
+first(2): [3, 1]
+first(1, 2): ArgumentError: wrong number of arguments (given 2, expected 0..1)
+take: ArgumentError: wrong number of arguments (given 0, expected 1)
+take(1): [3]
+drop(1): [1, 2]
+drop(1, 2): ArgumentError: wrong number of arguments (given 2, expected 1)
+inject block: 312
+inject(0) block: 312
+inject(:+): 6
+inject(10, :+): 16
+reduce(1) block: 6
+count: 3
+count(1): 1
+count block: 2
+min_by: 1
+min_by(2): [3, 2]
+map: [6, 2, 4]
+map(1): ArgumentError: wrong number of arguments (given 1, expected 0)
+min: 1
+min(2): [1, 2]
+sum: 6
+sum(0.5): 6.5
+sum block: 12
+include?: [true, false]
+each_slice: [[3, 1], [2]]
+each_with_object: [3, 1, 2]
+sort_by: [1, 2, 3]
+any?: true
+any?(pattern): true
+group_by: {true => [3, 1], false => [2]}
+partition: [[3, 2], [1]]
+twice: [[3], [3]]
+module: [[:loud, 1], [:loud, [1]]]
+subclass: [[:sub, 5], [:sub, [5]]]
+boxed: [3, 1]

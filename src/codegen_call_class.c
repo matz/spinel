@@ -2896,6 +2896,84 @@ static void emit_accessor_call(Compiler *c, int id, int recv, const CplanAccesso
   else buf_printf(b, "_t%d_r; })", tcid);
 }
 
+/* The receiver and any operand that had to run before a frozen check
+   are live throughout the store, including the assignment's result. */
+void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, int receiver,
+                           const char *self, int argc, const int *argv, Buf *b) {
+  int iv = h->idx;
+  const char *field = h->name, *base = field + 1;
+  TyKind slot = h->r.as_ty;
+  int handle = h->r.handle;
+  /* the slot's assigned mark, after each store below */
+  char mark_buf[300];
+  const char *mark = ivar_set_mark(c, owner, field, self, "->", mark_buf, sizeof mark_buf);
+  char after[304]; snprintf(after, sizeof after, "%s%s", mark ? mark : "", mark ? " " : "");
+  if (argc >= 1 && emit_attr_writer_nilbit(c, id, owner, iv, receiver, base, argv[0], mark, b))
+    return;
+  /* a typed slot (an --rbs seed pins one) given a boxed value: the
+     slot takes it unboxed, and the assignment's value is still the
+     right-hand side, boxed as it came. Stored raw, an sp_RbVal went
+     into an sp_int and the C did not compile (#4856). */
+  if (argc >= 1 && !ty_is_untyped(slot) &&
+      repr_of(c, argv[0]).kind == RK_BOXED) {
+    int temp = ++g_tmp;
+    char value[32]; snprintf(value, sizeof value, "_t%d", temp);
+    buf_printf(b, "sp_RbVal %s = ", value); emit_one_arg(c, argv[0], 0, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); _t%d->iv_%s = ", value, receiver, iv_c(base));
+    emit_unbox_repr(c, h->r, value, b);
+    Repr nr = repr_of(c, id);
+    TyKind ntype = nr.as_ty;
+    if (nr.kind == RK_BOXED || ntype == TY_UNKNOWN) buf_printf(b, "; %s%s; })", after, value);
+    else buf_printf(b, "; %s_t%d->iv_%s; })", after, receiver, iv_c(base));
+    return;
+  }
+  /* A direct store answers the slot after its assigned mark. A
+     String read must keep the original handle for a boxed result. */
+  char ref[300]; snprintf(ref, sizeof ref, "_t%d->iv_%s", receiver, iv_c(base));
+  int direct = argc >= 1 && (handle || slot == TY_POLY) &&
+               emit_static_slot_store(c, h->r, ref, argv[0], b);
+  if (direct || (argc >= 1 && handle && repr_of(c, argv[0]).kind != RK_BOXED)) {
+    if (!direct) {
+      buf_printf(b, "%s = ", ref);
+      emit_strbuf_ivar_store(c, argv[0], b);
+    }
+    buf_printf(b, "; %s", after);
+    if (!handle) buf_puts(b, ref);
+    else if (repr_as_ty(c, id) == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", ref);
+    else emit_strbuf_node_read(c, id, ref, b);
+    buf_puts(b, "; })");
+    return;
+  }
+  /* a value of another C type than the slot (an Integer into a slot
+     widened to Bignum) converts into it, through a temp: the
+     assignment's value is still the right-hand side as it came */
+  /* ...and so does an object of a class below the slot's, which the
+     store casts up (the assignment's value keeps its own class) */
+  if (argc >= 1 && !ty_is_untyped(slot) &&
+      !repr_of(c, argv[0]).untyped &&
+      (!repr_values_fit(c, repr_rendered(c, store_value_kind(c, argv[0]), 0), h->r) ||
+       slot_takes_subclass(c, slot, store_value_kind(c, argv[0])))) {
+    emit_attr_writer_converted(c, argv[0], slot, handle, receiver, base, mark, b);
+    return;
+  }
+  buf_printf(b, "%s = ", ref);
+  if (argc >= 1) {
+    if (slot == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) emit_one_arg(c, argv[0], 1, b);
+    /* an empty `[]` / `{}` or a bare Array.new / Hash.new is built
+       at the slot's kind, as the statement form builds it: the
+       assignment's value is the slot's container */
+    else if ((ty_is_array(slot) || ty_is_hash(slot)) && emit_empty_literal_as(c, argv[0], slot, b)) { }
+    /* the other way: a typed slot (an --rbs seed pins it) given a
+       boxed value, which the statement form already unboxes; stored
+       raw, an sp_RbVal went into an sp_int (#4856) */
+    else emit_one_arg(c, argv[0], 0, b);
+  }
+  else buf_puts(b, "0");
+  /* the value is the slot's after its mark, as the store's is */
+  if (mark) buf_printf(b, "; %s _t%d->iv_%s; })", mark, receiver, iv_c(base));
+  else buf_puts(b, "; })");
+}
+
 /* a call on a module or a class: native and FFI functions, singleton accessors, a writer in an instance_eval block, class methods */
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* native binding dispatch (Path B): Module.func(...) where Module declared
@@ -3541,83 +3619,15 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         if (base != local) free(base);
         if (_aiv >= 0) {
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
-          const char *_aivn = _ah.name, *_abase = _aivn + 1;
-          TyKind _aivt = _ah.r.as_ty;
-          int _aiv_h = _ah.r.handle;
           /* materialize the receiver so a frozen instance raises FrozenError
              before the store, even in value position (#3078) */
           int _atmp = ++g_tmp;
           char _aself[32]; snprintf(_aself, sizeof _aself, "_t%d", _atmp);
-          /* the slot's assigned mark, after each store below */
-          char _amk[300];
-          const char *_am = ivar_set_mark(c, owner, _aivn, _aself, "->", _amk, sizeof _amk);
-          char _amsp[304]; snprintf(_amsp, sizeof _amsp, "%s%s", _am ? _am : "", _am ? " " : "");
           buf_printf(b, "({ sp_%s *_t%d = ", c->classes[_arc].c_name, _atmp); emit_expr(c, recv, b); buf_puts(b, "; ");
-          emit_frozen_obj_guard(c, _arc, _aself, b);
-          if (argc >= 1 && emit_attr_writer_nilbit(c, id, owner, _aiv, _atmp, _abase, argv[0], _am, b))
-            return 1;
-          /* a typed slot (an --rbs seed pins one) given a boxed value: the
-             slot takes it unboxed, and the assignment's value is still the
-             right-hand side, boxed as it came. Stored raw, an sp_RbVal went
-             into an sp_int and the C did not compile (#4856). */
-          if (argc >= 1 && !ty_is_untyped(_aivt) &&
-              repr_of(c, argv[0]).kind == RK_BOXED) {
-            int _tvv = ++g_tmp;
-            char _tvn[32]; snprintf(_tvn, sizeof _tvn, "_t%d", _tvv);
-            buf_printf(b, "sp_RbVal %s = ", _tvn); emit_one_arg(c, argv[0], 0, b);
-            buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); _t%d->iv_%s = ", _tvn, _atmp, iv_c(_abase));
-            emit_unbox_text(c, _aivt, _tvn, b);
-            Repr nr = repr_of(c, id);
-            TyKind ntype = nr.as_ty;
-            if (nr.kind == RK_BOXED || ntype == TY_UNKNOWN) buf_printf(b, "; %s%s; })", _amsp, _tvn);
-            else buf_printf(b, "; %s_t%d->iv_%s; })", _amsp, _atmp, iv_c(_abase));
-            return 1;
-          }
-          /* A direct store answers the slot after its assigned mark. A
-             String read must keep the original handle for a boxed result. */
-          char _asr[300]; snprintf(_asr, sizeof _asr, "_t%d->iv_%s", _atmp, iv_c(_abase));
-          int direct = argc >= 1 && (_aiv_h || _aivt == TY_POLY) &&
-                       emit_static_slot_store(c, _ah.r, _asr, argv[0], b);
-          if (direct || (argc >= 1 && _aiv_h && repr_of(c, argv[0]).kind != RK_BOXED)) {
-            if (!direct) {
-              buf_printf(b, "%s = ", _asr);
-              emit_strbuf_ivar_store(c, argv[0], b);
-            }
-            buf_printf(b, "; %s", _amsp);
-            if (!_aiv_h) buf_puts(b, _asr);
-            else if (repr_as_ty(c, id) == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", _asr);
-            else emit_strbuf_node_read(c, id, _asr, b);
-            buf_puts(b, "; })");
-            return 1;
-          }
-          /* a value of another C type than the slot (an Integer into a slot
-             widened to Bignum) converts into it, through a temp: the
-             assignment's value is still the right-hand side as it came */
-          /* ...and so does an object of a class below the slot's, which the
-             store casts up (the assignment's value keeps its own class) */
-          if (argc >= 1 && !ty_is_untyped(_aivt) &&
-              !repr_of(c, argv[0]).untyped &&
-              (!repr_values_fit(c, repr_rendered(c, store_value_kind(c, argv[0]), 0), _ah.r) ||
-               slot_takes_subclass(c, _aivt, store_value_kind(c, argv[0])))) {
-            emit_attr_writer_converted(c, argv[0], _aivt, _aiv_h, _atmp, _abase, _am, b);
-            return 1;
-          }
-          buf_printf(b, "%s = ", _asr);
-          if (argc >= 1) {
-            if (_aivt == TY_POLY && repr_of(c, argv[0]).kind != RK_BOXED) emit_one_arg(c, argv[0], 1, b);
-            /* an empty `[]` / `{}` or a bare Array.new / Hash.new is built
-               at the slot's kind, as the statement form builds it: the
-               assignment's value is the slot's container */
-            else if ((ty_is_array(_aivt) || ty_is_hash(_aivt)) && emit_empty_literal_as(c, argv[0], _aivt, b)) { }
-            /* the other way: a typed slot (an --rbs seed pins it) given a
-               boxed value, which the statement form already unboxes; stored
-               raw, an sp_RbVal went into an sp_int (#4856) */
-            else emit_one_arg(c, argv[0], 0, b);
-          }
-          else buf_puts(b, "0");
-          /* the value is the slot's after its mark, as the store's is */
-          if (_am) buf_printf(b, "; %s _t%d->iv_%s; })", _am, _atmp, iv_c(_abase));
-          else buf_puts(b, "; })");
+          ViewMark mark = view_mark();
+          emit_attr_store_pre(c, _arc, _aself, argc ? argv[0] : -1, _ah.r.as_ty, 1, b);
+          emit_attr_store_value(c, id, &_ah, owner, _atmp, _aself, argc, argv, b);
+          view_unwind(mark);
           return 1;
         }
         /* its value is the argument (emit_setter_assign_value) */
@@ -6301,6 +6311,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (crt == TY_CLASS) {
       int oci = class_recv_static_ci(c, recv);
       own_op = oci >= 0 && cplan_cmethod_target(c, id, oci, name, 0) >= 0;
+      /* (a class value no constant names, a call's or a parenthesized expression's: any class of the program
+         that defines the operator may be it) */
+      for (int k = 0; oci < 0 && !own_op && !subtree_has_side_effect(c, argv[0]) && k < c->nclasses; k++)
+        own_op = cplan_cmethod_target(c, id, k, name, 0) >= 0;
     }
     if (!own_op && ((crt == TY_CLASS && cat != TY_CLASS) || (crr.kind == RK_BOXED && cat == TY_CLASS))) {
       int op = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 :
@@ -7161,6 +7175,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             }
             buf_puts(b, "; break;");
             view_unbind(sv_vr);
+          }
+          /* (Module#< and its kin for a class that defines none of its own, as sp_class_op_rv answers where no class
+             does: the operand runs nothing, so it is read again) */
+          else if (!rdef9 && argc == 1 && slot9 == TY_POLY && (is_cmp_op(name) || sp_streq(name, "<=>")) &&
+                   !subtree_has_side_effect(c, argv[0])) {
+            int op = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 : sp_streq(name, ">") ? 2 : sp_streq(name, ">=") ? 3 : 4;
+            buf_printf(b, " default: _t%d = sp_class_op_rv(sp_box_class(_t%d), ", tr9, tk9);
+            emit_boxed(c, argv[0], b);
+            buf_printf(b, ", %d); break;", op);
           }
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
           if (slot9_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && !repr_native_call_handle(c, id))

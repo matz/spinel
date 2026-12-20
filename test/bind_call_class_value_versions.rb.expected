@@ -1,0 +1,14 @@
+argument
+[:a, 42]
+argument
+[:b, 42]
+argument
+[:a, 42]
+:m
+B
+argument
+[:a, 42]
+7
+10
+7
+42

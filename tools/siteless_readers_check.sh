@@ -40,7 +40,11 @@ cd "$ROOT" || exit 2
 # dispatch, a survey of the program's Object asked once per program with no call behind it.
 # pf_implied_version_wanted: a yielding deconstruct can also run through the program-wide array dispatcher
 # (user_deconstruct_scope). Hash patterns call deconstruct_keys at their own site with the requested keys.
+# cr_live_reach_as: the liveness survey's reach of the parent method a singleton class's method delegates to, the
+# same no-site ask sg_delegate_scope makes (the singleton-override readers above), so that the delegate it names is
+# emitted.
 FUNCS="
+src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
 src/codegen.c:emit_class_user_dispatch
@@ -109,6 +113,7 @@ src/analyze.c:oa_copy_name
 src/codegen.c:builtin_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
+src/call_plan.c:cplan_bind_attr_helper
 src/call_plan.c:cplan_to_ary_entries
 src/call_plan.c:cplan_value_to_ary
 src/codegen.c:emit_kconv_bridge

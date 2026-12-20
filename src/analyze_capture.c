@@ -237,7 +237,13 @@ static int a_hash_lifts_conflict(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   TyKind rt = infer_type(c, recv);
-  return rt == TY_POLY || (many && ty_is_hash(rt));
+  if (rt == TY_POLY) return 1;
+  if (!many && sp_streq(name, "merge")) return 0;
+  if (!ty_is_hash(rt)) return 0;
+  if (many || (rt == TY_POLY_POLY_HASH && nt_call_has_block_arg(nt, id))) return 1;
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  return argc == 1 && hash_update_layout(rt, infer_type(c, argv[0])) == HASH_UPDATE_RUNTIME;
 }
 
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block
@@ -948,16 +954,15 @@ int an_blockless_bang_enum_name(const char *nm) {
     if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
-/* Is blockless call id (map!, select!, ...: an_blockless_bang_enum_name) the
-   receiver of a `.with_index { }`, `.with_index(n) { }`, `.each { }` or
-   `.size` written on it? On a boxed receiver only these make the
-   Enumerator (sp_enum_bang_new); another use raises NoMethodError. A
-   boxed Hash's transform_values and transform_keys have a form of their
-   own (sp_poly_as_pp_hash) and are left out. */
-int an_bang_enum_consumed(Compiler *c, int id) {
+/* A destructive Hash transform can return a stored Enumerator. The
+   runtime checks the boxed receiver when it builds that Enumerator.
+   Non-destructive transforms have their own route. Other methods need
+   a direct consumer such as each, with_index or size. */
+int an_boxed_bang_enum(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || strncmp(nm, "transform_", 10) == 0) return 0;
+  if (is_hash_transform_bang(nm)) return !an_user_defines_or_reads(c, nm);
+  if (!nm || is_hash_transform(nm)) return 0;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
   const char *pn = nt_str(nt, p, "name");

@@ -2341,7 +2341,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        /* `v&.select` keeps the boxed answer, which holds the nil a nil
           receiver gives: an Enumerator slot reads it back as one */
        ((poly_blockless_enum_name(name) || poly_blockless_walk_enum_name(name) ||
-         (an_blockless_bang_enum_name(name) && an_bang_enum_consumed(c, id))) &&
+         (an_blockless_bang_enum_name(name) && an_boxed_bang_enum(c, id))) &&
         !nt_safe_nav(nt, id))) &&
       !an_user_defines_or_reads(c, name))
     { *out = TY_ENUMERATOR; return 1; }

@@ -4110,13 +4110,19 @@ static int scope_performs_match(Compiler *c, int si) {
 
 /* Whether code under `id` writes the registers itself, a nested block's
    included (a method it calls keeps its own) */
-int subtree_performs_match(Compiler *c, int id) {
+static int subtree_performs_match(Compiler *c, int id) {
   if (id < 0) return 0;
   if (nt_is_scope_owner_kind(nt_kind(c->nt, id))) return 0;
   if (node_performs_match(c, id)) return 1;
   int ch;
   for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )
     if (subtree_performs_match(c, ch)) return 1;
+  return 0;
+}
+
+int args_perform_match(Compiler *c, const int *argv, int argc) {
+  for (int i = 0; i < argc; i++)
+    if (subtree_performs_match(c, argv[i])) return 1;
   return 0;
 }
 
@@ -12491,16 +12497,6 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
    one) reaching the C. g_spliced_known says emission has run. */
 static unsigned char *g_spliced;
 static int g_spliced_n, g_spliced_known;
-/* Declare inlined method `m`'s locals under renamed names. */
-/* (blk: the block the splice's yields run, -1 for none, -2 for one only
-   the run time knows, a proc) */
-void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk) {
-  emit_inlined_locals_x(c, m, tag, b, din, blk, 0);
-}
-/* (defer_frame: the call's arguments write the registers themselves, which
-   the frame snapshot must follow: emit_inline_match_frame runs after they
-   are evaluated) */
-int g_bind_frame_blk = -3;
 static int *g_blk_rf;
 static int g_blk_rf_n;
 int inline_block_re_frame(int blk) { return blk >= 0 && blk < g_blk_rf_n ? g_blk_rf[blk] : 0; }
@@ -12514,7 +12510,8 @@ static void inline_block_re_frame_set(int blk, int v) {
   }
   g_blk_rf[blk] = v;
 }
-void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk) {
+void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din) {
+  int tag = frame.tag, blk = frame.block;
   int si = (int)(m - c->scopes);
   inline_block_re_frame_set(blk, 0);
   /* A method that matches or reads the registers, spliced in, has a frame of
@@ -12535,7 +12532,11 @@ void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, in
 int subtree_touches_match_regs(Compiler *c, int id) {
   return subtree_reads_match_regs(c, id) || subtree_performs_match(c, id);
 }
-void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame) {
+/* Declare the renamed locals. blk is the literal block, -1 for no
+   block, or -2 for a proc known only at run time. */
+InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
+                                     int blk, const int *argv, int argc) {
+  InlineMatchFrame frame = { tag, blk, args_perform_match(c, argv, argc) };
   int si = (int)(m - c->scopes);
   if (si >= 0 && si < c->nscopes) {
     if (si >= g_spliced_n) {
@@ -12545,7 +12546,7 @@ void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int 
       g_spliced_n = n;
     }
     g_spliced[si] = 1;
-    if (!defer_frame) emit_inline_match_frame(c, m, tag, b, din, blk);
+    if (!frame.deferred) emit_inline_match_frame(c, m, frame, b, din);
   }
   for (int i = 0; i < m->nlocals; i++) {
     LocalVar *lv = &m->locals[i];
@@ -12553,6 +12554,7 @@ void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int 
     const char *rn = ren_push(lv->name, "_y%d_%s", tag, lv->name);
     emit_inlined_local_decl(c, lv, rn, b, din);
   }
+  return frame;
 }
 
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b);
@@ -13667,7 +13669,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      whichever method calls it: it records that frame (sp_re_home) and
      switches to it on entry (sp_re_lex_enter), in a program that reads the
      registers at all */
-  int re_lex = g_cgp.reads_match_regs && (subtree_reads_match_regs(c, body) || subtree_performs_match(c, body));
+  int re_lex = g_cgp.reads_match_regs && subtree_touches_match_regs(c, body);
 
   const char *pid = uid_new();
   int ncap = caps.n;
@@ -20153,10 +20155,8 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   int args = nt_ref(c->nt, id, "arguments");
   int argc = 0;
   const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
-  /* arguments that match write the caller's registers, which the frame follows */
-  int args_match = 0;
-  for (int i = 0; i < argc && !args_match; i++) args_match = !is_forwarding && subtree_performs_match(c, argv[i]);
-  emit_inlined_locals_x(c, m, tag, b, din, fwd_yield_proc ? -2 : block, args_match);
+  InlineMatchFrame frame = emit_inlined_locals(c, m, tag, b, din, fwd_yield_proc ? -2 : block,
+                                                argv, is_forwarding ? 0 : argc);
   /* Explicit arguments bind as an inlined call's do: binding them slot by
      slot put `super(*r)`'s whole Array into the first parameter, and a rest,
      post or keyword parameter took a positional. */
@@ -20180,8 +20180,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     if (nt_argv_kwh(c->nt, argv, argc) >= 0) pargc = argc - 1;
     ArgLayout L;
     arg_layout(c, m, argv, pargc, pargc < argc ? argv[pargc] : -1, 1, &L);
-    if (args_match) g_bind_frame_blk = fwd_yield_proc ? -2 : block;
-    emit_inline_bind_params(c, m, id, argv, argc, &L, tag, saved_nren, din, b, &caller_bc);
+    emit_inline_bind_params(c, m, id, argv, argc, &L, frame, saved_nren, din, b, &caller_bc);
     arg_layout_free(&L);
   }
   ZSuper z;

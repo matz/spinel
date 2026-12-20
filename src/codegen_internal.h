@@ -1591,8 +1591,11 @@ int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);
 int gathered_param_index(Compiler *c, Scope *m, int i, const char *len, char *idx, size_t cap,
                          int *npost_out);
 int emit_handle_var_ref(Compiler *c, int a, Buf *b);
+/* An inlined call owns its match frame. If an argument can write the
+   caller's match registers, push the frame after the arguments run. */
+typedef struct { int tag, block, deferred; } InlineMatchFrame;
 void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int argc,
-                             const ArgLayout *L, int tag, int saved_nren,
+                             const ArgLayout *L, InlineMatchFrame frame, int saved_nren,
                              int din, Buf *b, const InlineBlockCtx *caller_bc);
 /* A splat operand whose static type is nil or a scalar: Ruby spreads nil to
    nothing and any of the others to itself. */
@@ -1784,17 +1787,15 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
 /* A parameter a closure captures is a heap cell: the `lv_<uniq>` a call
    binds an argument to, for a later default to read, gets that cell too. */
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
-void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
-void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame);
-void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
+InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
+                                     int blk, const int *argv, int argc);
+void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din);
 /* The `$~` frame of the spliced method literal block `blk` was passed to, as
    its tag + 1 (0: the method has none, so the block already runs in its
    caller's registers) */
 int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
-/* a deferred frame emit_inline_bind_params pushes once the arguments have run (-3 for none) */
-extern int g_bind_frame_blk;
-int subtree_performs_match(Compiler *c, int id);
+int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
 void emit_main_exit(Buf *b);

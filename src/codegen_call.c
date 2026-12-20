@@ -400,9 +400,9 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   g_indent++;
   int ran_first = emit_args_before_binding(c, m, cargv, cargc, b);
   /* arguments that match write the caller's registers: they run ahead of the frame */
-  if (!ran_first) {
-    for (int i = 0; i < cargc && !ran_first; i++) ran_first = subtree_performs_match(c, cargv[i]);
-    if (ran_first) emit_args_before(c, cargv, cargc, NULL, 0, b);
+  if (!ran_first && args_perform_match(c, cargv, cargc)) {
+    emit_args_before(c, cargv, cargc, NULL, 0, b);
+    ran_first = 1;
   }
   g_indent--;
   emit_indent(b, g_indent + 1);
@@ -447,7 +447,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   int din = g_indent + 1;
 
   /* declare the initialize body's locals under renamed names */
-  emit_inlined_locals(c, &c->scopes[mi], tag, b, din, proc_blk >= 0 ? -2 : block);
+  emit_inlined_locals(c, &c->scopes[mi], tag, b, din, proc_blk >= 0 ? -2 : block, NULL, 0);
 
   /* bind params to the call args (call-site scope: renames off) */
   int args = nt_ref(nt, id, "arguments");

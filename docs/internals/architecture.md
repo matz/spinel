@@ -301,6 +301,12 @@ selects the builtin display path. Calls that may reach another method
 produce the usual result. A multi-argument append stages its argument
 values before the first write.
 
+An inlined call carries its own `InlineMatchFrame` between local
+declarations and parameter binding. An argument that matches a regular
+expression writes the caller's match registers. The callee saves them
+after the arguments run and before its defaults run. Explicit `super`
+uses the same rule.
+
 Process spawning and the JSON, StringIO and PTY packages read boxed base
 Strings through
 `sp_rbval_is_string` and `sp_rbval_string_bytes`. The byte accessor borrows

@@ -2215,6 +2215,10 @@ int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side
 int an_program_makes_open_range(Compiler *c);   /* the program may build an endless or beginless Integer Range */
 int an_poly_size_may_be_inf(Compiler *c, int recv);   /* a boxed receiver's size or count may be Infinity */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
+/* Does a def's parameter list (its ParametersNode pn, -1 for none) take no
+   argument it must be given: no required or post-splat positional, no
+   required keyword? */
+int def_params_all_optional(const NodeTable *nt, int pn);
 int an_user_recv_defines_method(Compiler *c, const char *name);
 /* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
    program has a `binding` of its own: the fused read answers a Proc's

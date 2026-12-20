@@ -50669,9 +50669,8 @@ static void reject_exc_abort_constructs(Compiler *c) {
   }
 }
 
-/* Does a def's parameter list take no argument it must be given: no
-   required or post-splat positional, no required keyword? */
-static int def_params_all_optional(const NodeTable *nt, int pn) {
+/* See analyze.h. */
+int def_params_all_optional(const NodeTable *nt, int pn) {
   if (pn < 0) return 1;
   int n = 0;
   nt_arr(nt, pn, "requireds", &n);

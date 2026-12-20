@@ -28774,6 +28774,10 @@ void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
   NodeKind vk = nt_kind(c->nt, val);
   if (t == TY_POLY && vk == NK_ArrayNode) t = TY_POLY_ARRAY;
   else if (t == TY_POLY && vk == NK_HashNode) t = TY_POLY_POLY_HASH;
+  /* A Boolean literal reaches only its own class's block conversion. */
+  if (t == TY_BOOL && sp_streq(hook, "to_proc") &&
+      ((vk == NK_TrueNode && !conv_hook_owner("TrueClass", hook)) ||
+       (vk == NK_FalseNode && !conv_hook_owner("FalseClass", hook)))) return;
   refuse_conv_hook_ty(c, site, t, hook, NULL);
 }
 /* is cls one of the space-separated class names in also (NULL for none) */
@@ -28792,6 +28796,10 @@ static int chk_named_in(const char *cls, const char *also) {
    site converts right besides */
 static void refuse_conv_hook_ty(Compiler *c, int site, TyKind t, const char *hook, const char *also) {
   const char *cls = chk_class_of(t);
+  /* A Boolean block argument may reach either class's conversion.
+     The ordinary hook check already covers TrueClass. */
+  if (t == TY_BOOL && sp_streq(hook, "to_proc") && !conv_hook_owner(cls, hook))
+    cls = "FalseClass";
   if (chk_named_in(cls, also)) return;
   char msg[512];
   /* a value of a kind only the run time knows (boxed): where a reopening
@@ -28877,6 +28885,20 @@ static int chk_temp_value(Compiler *c, int v) {
   }
   return v;
 }
+/* Use the same operands as the implicit-conversion check below. A
+   side-effecting sequence or a safe navigation temporary can still give
+   the plan an unambiguous Boolean literal. */
+NodeKind block_arg_bool_literal(Compiler *c, int e) {
+  int leaves[8];
+  int n = chk_value_leaves(c->nt, chk_temp_value(c, e), leaves, 0, 8);
+  if (n <= 0) return NK_NONE;
+  NodeKind k = nt_kind(c->nt, leaves[0]);
+  if (k != NK_TrueNode && k != NK_FalseNode) return NK_NONE;
+  for (int i = 1; i < n; i++)
+    if (nt_kind(c->nt, leaves[i]) != k) return NK_NONE;
+  return k;
+}
+
 /* A `&` operand: each value it can be, seen through the compiler's temps
    (a boxed operand is converted at run time, by __blk_conv, which takes a
    Proc, a Method, a Symbol or nil, and a builtin's value through no
@@ -28994,7 +29016,8 @@ void refuse_conv_hook_sites(Compiler *c) {
   ids = nt_nodes_of_kind(nt, NK_BlockArgumentNode, &cnt);
   for (int i = 0; i < cnt; i++) {
     int e = nt_ref(nt, ids[i], "expression");
-    if (e >= 0) refuse_conv_hook_block_arg(c, ids[i], e, 0);
+    if (e >= 0 && !nt_int(nt, ids[i], "block_conv_skipped", 0))
+      refuse_conv_hook_block_arg(c, ids[i], e, 0);
   }
   ids = nt_nodes_of_kind(nt, NK_AssocSplatNode, &cnt);
   for (int i = 0; i < cnt; i++) {

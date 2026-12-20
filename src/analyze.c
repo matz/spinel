@@ -43609,6 +43609,11 @@ static void desugar_block_arg_order(Compiler *c) {
     if (!is_super && nt_kind(nt, id) != NK_CallNode) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    /* A literal nil skips block conversion. Record this before ordering
+       can turn &. into an explicit guard around an ordinary call. */
+    if (!is_super && nt_safe_nav(nt, id) &&
+        nt_kind(nt, nt_paren_single(nt, nt_ref(nt, id, "receiver"))) == NK_NilNode)
+      nt_node_set_int(nt, blk, "block_conv_skipped", 1);
     /* (a builtin `new` that builds its empty value holds every operand in CRuby's order itself: desugar_builtin_new_init_args) */
     int bnf = is_super ? BNF_NONE : cplan_builtin_new_form(c, id);
     if (bnf == BNF_EMPTY || bnf == BNF_RAISE) continue;

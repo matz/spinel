@@ -14609,9 +14609,14 @@ int cplan_capture_misses(Compiler *c, int id, int k, const char *sym) {
     for (int i = 0; i < n; i++) undef |= versions[i].v->kind == LR_UNDEF;
     if (!undef) return 0;
   } else if (!ct_capture_hooked(c, k, sym, hooks)) return 0;
-  /* both hooks a def surely live where the capture runs */
+  /* both hooks a def surely live where the capture runs (a singleton's stand-in class, def obj.m, has no history of
+     its own in the record: its parent's, where neither hook is its own) */
+  int hk = k;
+  if (c->classes[k].is_singleton_of && call_target(c, -1, k, hooks[0], CT_OWN, NULL) < 0 &&
+      call_target(c, -1, k, hooks[1], CT_OWN, NULL) < 0)
+    hk = singleton_visible_ci(c, k);
   int framed = elab_plan_enter(c, id), live = 1, none;
-  for (int i = 0; i < 2 && live; i++) live = ct_def_sure(c, ct_met_version(c, id, k, hooks[i], 0, &none));
+  for (int i = 0; i < 2 && live; i++) live = ct_def_sure(c, ct_met_version(c, id, hk, hooks[i], 0, &none));
   if (framed) elab_plan_leave(c);
   return live;
 }

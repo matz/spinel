@@ -1,0 +1,9 @@
+"dyn:get_y[]"
+"dyn:get_z[1, 2]"
+"dyn:get_w[]"
+"dyn:get_v[1]"
+:special
+NameError
+[:get_q, -1]
+"dyn:get_b[]"
+"dyn:get_q[]"

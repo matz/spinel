@@ -1818,6 +1818,7 @@ static void cr_live_end(CrLive *lv) {
                 (lv->all || !lv->held_i[k] ? 2 : 0) | (lv->all || !lv->held_v[k] ? 4 : 0);
     if (c->classes[k].unreferenced != u || c->classes[k].no_instance != ni ||
         c->classes[k].no_class_value != nv || c->classes[k].live_sides != sides) {
+      if (c->classes[k].unreferenced != u) c->cls_pool_gen++;   /* (cls_set_member_ancestors reads it) */
       c->classes[k].unreferenced = u; c->classes[k].no_instance = ni;
       c->classes[k].no_class_value = nv; c->classes[k].live_sides = sides;
       comp_touch_class(c->classes[k].idx);

@@ -32550,6 +32550,8 @@ static int nn_call_unboxes_nil(Compiler *c, int v) {
     return 0;
   }
   if (is_proc_invoke(nm) && infer_type(c, rcv) == TY_PROC) return 1;
+  /* (...and a Method's, whose answer arrives boxed too: `0.method(:nonzero?).call` is nil) */
+  if (is_proc_invoke(nm) && infer_type(c, rcv) == TY_METHOD) return 1;
   /* Reflection reads the same slot, and its nil byte, as an ivar reader.
      A boxed receiver can also lack the slot altogether. Keep that nil
      through boxing, scalar operations and assignments to other locals.

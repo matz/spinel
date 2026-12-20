@@ -11312,6 +11312,42 @@ static const int *paren_def_stmts(const NodeTable *nt, int d, int *n) {
   const int *pd = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", n) : NULL;
   return *n < 2 ? NULL : pd;
 }
+/* The define_method or define_singleton_method call whose block, or lambda given as the block or the body, holds
+   bare super id with no def, class or module between them; -1 for none, for one under defined?, and for a definer
+   of the program's own. CRuby raises RuntimeError where such a super runs: a method a block defines has no
+   arguments of its own to pass on implicitly. */
+static int dm_zsuper_definer(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = lower_parents(c, lc);
+  if (par[id] >= 0 && nt_kind(nt, par[id]) == NK_DefinedNode) return -1;
+  for (int ch = id, gc = -1, q = par[id]; q >= 0; gc = ch, ch = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_ProgramNode) return -1;
+    if (k != NK_CallNode) continue;
+    const char *cn = nt_str(nt, q, "name");
+    if (!is_define_method_name(cn) && !is_define_singleton_method_name(cn)) continue;
+    int as_block = ch == nt_ref(nt, q, "block") && (nt_kind(nt, ch) == NK_BlockNode || nt_kind(nt, gc) == NK_LambdaNode);
+    int as_body = ch == nt_ref(nt, q, "arguments") && gc >= 0 && nt_kind(nt, gc) == NK_LambdaNode;
+    if ((as_block || as_body) && !an_user_defines_method(c, cn)) return q;
+  }
+  return -1;
+}
+int desugar_define_method_zsuper_left(Compiler *c, LowerCtx *lc, int id) {
+  return dm_zsuper_definer(c, lc, id) >= 0;
+}
+/* ... -> `(raise(RuntimeError, "implicit argument passing of super ..."))` */
+int desugar_define_method_zsuper_at(Compiler *c, LowerCtx *lc, int id) {
+  if (dm_zsuper_definer(c, lc, id) < 0) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ea[2] = { ast_const_read(nt, "RuntimeError"),
+                ast_str(nt, "implicit argument passing of super from method defined by define_method() is not supported. "
+                            "Specify all arguments explicitly.") };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  if (rz < 0) return 0;
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, &rz, 1));
+  return 1;
+}
 int desugar_paren_def_body_left(Compiler *c, LowerCtx *lc, int id) {
   int n = 0;
   return paren_def_stmts(c->nt, id, &n) != NULL;

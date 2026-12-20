@@ -75,6 +75,8 @@ typedef struct {
    one row. Where a row must come before another, the order is in the
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
+  [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode },
+    desugar_define_method_zsuper_at, desugar_define_method_zsuper_left, "a bare `super` in a `define_method` block" },
   [LW_CONST_PICKED_VALUE] = { "desugar_const_picked_value", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode },
     desugar_const_picked_value_at, desugar_const_picked_value_left,
     "`X = [v, 1][0]`, `X = (1; v)`: a constant written an element picked by a literal" },

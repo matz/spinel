@@ -13109,42 +13109,71 @@ static int dsend_name_same_shape(const NodeTable *nt, int a, int b) {
    written once in its scope (`msg = "plugin_#{name}_init"; send msg`), the
    value it was written; written more than once with values of one shape
    (dsend_name_same_shape), the first. */
+/* Follow local copies back from a mutation. Walk each local's writes
+   once, including when a chain of copies closes a cycle. */
+static void dsend_note_mutation(Compiler *c, int scope, const char *name, ANameHash *seen) {
+  if (anh_has(seen, name)) return;
+  int i = seen->n;
+  anh_add(seen, name);
+  for (; i < seen->n; i++) {
+    const char *nm = seen->key[i];
+    for (int w = comp_lvw_first_valued(c, scope, nm); w >= 0; w = comp_lvw_next_valued(c, w, scope, nm)) {
+      if (nt_kind(c->nt, w) != NK_LocalVariableWriteNode) continue;
+      int v = nt_value_unwrap(c->nt, nt_ref(c->nt, w, "value"));
+      if (nt_kind(c->nt, v) != NK_LocalVariableReadNode) continue;
+      const char *src = nt_str(c->nt, v, "name");
+      if (src && !anh_has(seen, src)) anh_add(seen, src);
+    }
+  }
+}
 /* The names of the locals a String mutator is called on anywhere (`m.replace(x)`, `m << x`), by the node count they
    were read at. (By name alone, not scope: one walk of the calls serves every send.) */
 static ANameHash g_dsm_names; static const NodeTable *g_dsm_nt; static int g_dsm_count = -1;
-static int dsend_name_mutated(Compiler *c, const char *vn) {
+static int dsend_name_mutated(Compiler *c, const char *vn, int scope) {
   const NodeTable *nt = c->nt;
-  /* (the table only grows: a new call is read once, not the whole program again per send) */
+  /* Only a copy actually used as the receiver of a mutator can change
+     the original String. Track such copies in the scope that made them. */
+  static ANameHash *aliases;
+  static int cap;
   if (g_dsm_nt != nt || g_dsm_count > nt->count) {
     anh_free(&g_dsm_names); memset(&g_dsm_names, 0, sizeof g_dsm_names);
+    for (int i = 0; i < cap; i++) anh_free(&aliases[i]);
+    free(aliases); aliases = NULL; cap = 0;
     g_dsm_nt = nt; g_dsm_count = 0;
   }
-  if (g_dsm_count < nt->count) {
-    int from = g_dsm_count;
-    g_dsm_count = nt->count;
-    for (int id = from; id < nt->count; id++) {
-      if (nt_kind(nt, id) != NK_CallNode) continue;
-      int r = nt_ref(nt, id, "receiver");
-      if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !an_str_mutator_name(nt_str(nt, id, "name"))) continue;
-      const char *rn = nt_str(nt, r, "name");
-      if (rn && !anh_has(&g_dsm_names, rn)) anh_add(&g_dsm_names, rn);
+  /* (the table only grows: a new call is read once, not the whole program again per send) */
+  for (int id = g_dsm_count; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !an_str_mutator_name(nt_str(nt, id, "name"))) continue;
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn) continue;
+    if (!anh_has(&g_dsm_names, rn)) anh_add(&g_dsm_names, rn);
+    int sc = comp_scope_of(c, r)->idx;
+    if (sc >= cap) {
+      int old = cap;
+      SP_VEC_ENSURE(aliases, cap, sc + 1, 16);
+      memset(aliases + old, 0, (size_t)(cap - old) * sizeof *aliases);
     }
+    dsend_note_mutation(c, sc, rn, &aliases[sc]);
   }
-  return anh_has(&g_dsm_names, vn);
+  g_dsm_count = nt->count;
+  return anh_has(&g_dsm_names, vn) || (scope >= 0 && scope < cap && anh_has(&aliases[scope], vn));
 }
 static int dsend_name_source(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return arg;
   const char *vn = nt_str(nt, arg, "name");
-  int scope = arg < nt->count ? c->nscope[arg] : -1, src = -1, nw = 0, same = 1;
+  int src = -1, nw = 0, same = 1;
   if (!vn) return arg;
   /* Not a parameter's: a write in a branch that does not run leaves the caller's value, which no write spells */
   Scope *sc = comp_scope_of(c, arg);
+  int scope = sc->idx;
   for (int i = 0; sc && i < sc->nparams; i++)
     if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return arg;
   LocalVar *blv = sc ? scope_local(sc, vn) : NULL;
   if (blv && blv->is_block_param) return arg;
-  if (dsend_name_mutated(c, vn)) return arg;
+  if (dsend_name_mutated(c, vn, scope)) return arg;
   /* Not a program's own local written twice: it can be changed through another name or by a method it is passed to,
      which no write spells; the name local desugar_user_send_others writes (us_name, not its spelling) is read by the send alone */
   int own_name = 1;
@@ -13162,6 +13191,69 @@ static int dsend_name_source(Compiler *c, int arg) {
     else if (!dsend_name_same_shape(nt, src, v)) same = 0;
   }
   return src >= 0 && (nw == 1 || (same && own_name)) ? src : arg;
+}
+
+/* Which names can the literal ends of a computed name spell? A
+   conversion to a Symbol preserves the spelling. A concatenation or
+   interpolation can fix either end without fixing the whole name. */
+static int dsend_name_fits(const char *name, const char *pre, const char *suf) {
+  size_t len = strlen(name), pl = pre ? strlen(pre) : 0, sl = suf ? strlen(suf) : 0;
+  return len >= pl + sl && (!pl || !strncmp(name, pre, pl)) && (!sl || !strcmp(name + len - sl, suf));
+}
+static int dsend_may_spell(Compiler *c, int node, const char *name) {
+  const NodeTable *nt = c->nt;
+  node = nt_value_unwrap(nt, node);
+  while (nt_kind(nt, node) == NK_CallNode) {
+    int r = nt_value_unwrap(nt, nt_ref(nt, node, "receiver")), n = 0;
+    const char *op = nt_str(nt, node, "name");
+    if (r < 0 || !op) return 1;
+    if (nt_kind(nt, r) == NK_ArrayNode) {
+      if (an_reopen_owner(c, node, CORE_ARRAY) >= 0) return 1;
+      const int *el = nt_arr(nt, r, "elements", &n);
+      if (sp_streq(op, "first") && n) { node = nt_value_unwrap(nt, el[0]); continue; }
+      if (!sp_streq(op, "join")) return 1;
+      node = r;
+      break;
+    }
+    if (an_reopen_owner(c, node, CORE_STRING) >= 0 || an_reopen_owner(c, node, CORE_SYMBOL) >= 0) return 1;
+    if (sp_streq(op, "to_sym") || sp_streq(op, "intern") || sp_streq(op, "to_s") ||
+        sp_streq(op, "dup") || sp_streq(op, "+@")) { node = r; continue; }
+    if (nt_kind(nt, r) == NK_StringNode && (sp_streq(op, "downcase") || sp_streq(op, "upcase"))) {
+      const char *lit = sym_or_str_literal(nt, r);
+      for (const unsigned char *p = (const unsigned char *)lit; *p; p++) if (*p >= 128) return 1;
+      /* Match the result of the operation. In particular, upcase
+         cannot yield a lowercase method name. */
+      int up = sp_streq(op, "upcase");
+      for (; *lit; lit++, name++) {
+        char ch = *lit;
+        if (up && ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+        if (!up && ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (ch != *name) return 0;
+      }
+      return !*name;
+    }
+    if (!sp_streq(op, "+") && !sp_streq(op, "concat")) return 1;
+    const int *av = nt_call_args(nt, node, &n);
+    const char *suf = n && nt_kind(nt, av[n - 1]) == NK_StringNode ? sym_or_str_literal(nt, av[n - 1]) : NULL;
+    if (nt_kind(nt, r) == NK_StringNode) return dsend_name_fits(name, sym_or_str_literal(nt, r), suf);
+    /* A user-defined + can return an unrelated name. */
+    return !suf || comp_ntype(c, r) != TY_STRING || dsend_name_fits(name, NULL, suf);
+  }
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_str_or_sym_kind(k)) return sp_streq(name, sym_or_str_literal(nt, node));
+  if (k != NK_ArrayNode && k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 1;
+  int n = 0;
+  const int *parts = nt_arr(nt, node, k == NK_ArrayNode ? "elements" : "parts", &n);
+  const char *pre = n && nt_kind(nt, parts[0]) == NK_StringNode ? sym_or_str_literal(nt, parts[0]) : NULL;
+  const char *suf = n > 1 && nt_kind(nt, parts[n - 1]) == NK_StringNode ? sym_or_str_literal(nt, parts[n - 1]) : NULL;
+  return dsend_name_fits(name, pre, suf);
+}
+
+/* Add a builtin only where the class did not supply its own arm. */
+static void dsend_add_missing(char ***own, int *n, int *cap, const char *name) {
+  for (int j = 0; j < *n; j++) if (sp_streq((*own)[j], name)) return;
+  SP_VEC_ENSURE(*own, *cap, *n + 1, 32);
+  (*own)[(*n)++] = sp_xstrdup(name);
 }
 
 /* The local whose writes a send's name is narrowed by: the name's own, or
@@ -14843,16 +14935,20 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          in a table the program builds), so those the program spells as literals are arms too, as a literal name's are:
          on an object of the program's (not a blank slate, unless it includes Kernel), a receiver of no settled type
          and a builtin's value. public_send raises for a private function. */
+      int source = dsend_name_source(c, argv[0]);
       { const char *sn0 = nt_str(nt, id, "name");
         int kern = obj_recv >= 0 ? (!class_is_blank_slate(c, obj_recv) || elab_class_includes_kernel(c, obj_recv))
                                  : (ty_is_untyped(rt) || rt == TY_VOID || builtin_recv);
+        int cap = nown;
+        /* An ordinary zero-argument clone on a typed instance goes through
+           the same copy hooks as a literal call. Keep Class sends separate. */
+        if (kern && obj_recv >= 0 && !nrest && splat_src < 0 && dsend_may_spell(c, source, "clone") &&
+            !cplan_undef_before(c, id, obj_recv, "clone"))
+          dsend_add_missing(&own, &nown, &cap, "clone");
         if (kern && sn0 && (sp_streq(sn0, "send") || sp_streq(sn0, "__send__"))) {
-          int cap = nown;
           for (int k = 0; k < ncand; k++) {
             if (!anh_has(&c->dsn.lits, cand[k]) || !object_private_method_name(cand[k])) continue;
-            int dup = 0;
-            for (int j = 0; j < nown && !dup; j++) dup = sp_streq(own[j], cand[k]);
-            if (!dup) { SP_VEC_ENSURE(own, cap, nown + 1, 32); own[nown++] = sp_xstrdup(cand[k]); }
+            dsend_add_missing(&own, &nown, &cap, cand[k]);
           }
         } }
       /* An interpolated name fixes part of itself -- `"#{name}="` ends in
@@ -14861,28 +14957,21 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          which in a program as large as activesupport passed the cap below
          and the send was refused (Deprecators#set_option). */
       int shaped = 0;   /* the shape kept some of the program's methods */
-      { int an = dsend_name_source(c, argv[0]);
+      { int an = source;
         NodeKind ak = nt_kind(nt, an);
         int pn = 0; const int *ps = (ak == NK_InterpolatedStringNode || ak == NK_InterpolatedSymbolNode)
                                     ? nt_arr(nt, an, "parts", &pn) : NULL;
         const char *pre = pn > 1 && nt_kind(nt, ps[0]) == NK_StringNode ? nt_str(nt, ps[0], "content") : NULL;
         const char *suf = pn > 1 && nt_kind(nt, ps[pn - 1]) == NK_StringNode ? nt_str(nt, ps[pn - 1], "content") : NULL;
         if ((pre && *pre) || (suf && *suf)) {
-          size_t pl = pre ? strlen(pre) : 0, sl = suf ? strlen(suf) : 0;
           int kept = 0;
-          for (int k = 0; k < nown; k++) {
-            size_t ol = strlen(own[k]);
-            if (ol >= pl + sl && (!pl || strncmp(own[k], pre, pl) == 0) &&
-                (!sl || strcmp(own[k] + ol - sl, suf) == 0)) kept++;
-          }
+          for (int k = 0; k < nown && !kept; k++) kept = dsend_name_fits(own[k], pre, suf);
           /* none of that shape: the dispatch keeps its arms and raises
              NoMethodError for the name, as CRuby does */
           if (kept > 0) {
             int w = 0, wprog = 0;
             for (int k = 0; k < nown; k++) {
-              size_t ol = strlen(own[k]);
-              if (ol >= pl + sl && (!pl || strncmp(own[k], pre, pl) == 0) &&
-                  (!sl || strcmp(own[k] + ol - sl, suf) == 0)) { own[w++] = own[k]; if (k < nprog) wprog++; }
+              if (dsend_name_fits(own[k], pre, suf)) { own[w++] = own[k]; if (k < nprog) wprog++; }
               else free(own[k]);
             }
             nown = w;
@@ -14898,10 +14987,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
             for (int k = 0; object_methods[k]; k++) bn[nb++] = object_methods[k];
             for (int k = 0; object_ivar_reflections[k]; k++) bn[nb++] = object_ivar_reflections[k];
             for (int k = 0; k < nb && shaped; k++) {
-              const char *v = bn[k];
-              size_t ol = strlen(v);
-              if (ol >= pl + sl && (!pl || strncmp(v, pre, pl) == 0) &&
-                  (!sl || strcmp(v + ol - sl, suf) == 0)) shaped = 0;
+              if (dsend_name_fits(bn[k], pre, suf)) shaped = 0;
             }
           }
         } }

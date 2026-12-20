@@ -6580,8 +6580,12 @@ static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
   /* an Enumerator's each_with_index or with_index: what that Enumerator's
      each answers */
   if (e->meth && (!strcmp(e->meth, "each_with_index") || !strncmp(e->meth, "with_index", 10)) &&
-      e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p)
-    return sp_enum_each_value((sp_Enumerator *)e->source.v.p);
+      e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p) {
+    sp_Enumerator *src = (sp_Enumerator *)e->source.v.p;
+    /* (over an Array, the elements its #next run paired) */
+    if (SP_UNLIKELY(e->str_tail)) src = sp_enum_ary_run_source(e, src);
+    return sp_enum_each_value(src);
+  }
   return e->source;
 }
 sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);

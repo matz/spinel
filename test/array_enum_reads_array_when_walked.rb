@@ -57,3 +57,36 @@ xr = x.reverse_each
 xs = x.each_slice(2)
 x << 3
 p xe.to_a, xr.to_a, xe.size, xs.to_a
+
+# a walk while a #next run is under way leaves that run as it was
+y = [1, 2, 3]
+ys = y.each_slice(1)
+p ys.peek
+y[0] = 9
+p ys.to_a, ys.next
+
+# #next over slices, windows and pairs reads the Array a step at a time,
+# and StopIteration#result is what the walk answers over what it yielded
+z = [1, 2, 3, 4, 5]
+zs = z.each_slice(2)
+p zs.next
+z.pop(4)
+p((zs.next rescue $!.class))
+c = [1, 2, 3]
+zc = c.each_cons(2)
+p zc.next
+c[0] = 9
+c << 4
+p zc.next, zc.next
+p((zc.next rescue $!.result))
+zm = [1, 2, 3]
+mm = zm.map
+p mm.next
+zm.clear
+p((mm.next rescue $!.result))
+zw = [1, 2]
+mw = zw.map.with_index
+p mw.next
+zw << 3
+p mw.next, mw.next
+p((mw.next rescue $!.result))

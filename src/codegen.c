@@ -31508,16 +31508,6 @@ static void emit_exc_subclass_table(Compiler *c, Buf *b) {
   }
 }
 
-/* An ext-init is where the library's life starts, not where the program
-   ends: as a required file's do in CRuby, its at_exit hooks -- and any an
-   entry registers later -- run when the host exits, from a C exit handler
-   the init arms as it arms the END blocks. That runs on the thread that
-   calls exit, and the host's status stands: an exit handler cannot exit
-   again. */
-static void emit_ext_at_exit_arming(Buf *body) {
-  buf_puts(&g_pbuf.procs, "static void _sp_ext_at_exit(void) { sp_at_exit_run(0); }\n");
-  buf_puts(body, "  atexit(_sp_ext_at_exit);\n");
-}
 static void prepare_obj_cmp_dispatch(Compiler *c) {
   /* An instantiated class that can reach a `<=>` (its own or an ancestor's)
      needs the cmp-hook so the runtime comparator can order its instances
@@ -31703,17 +31693,43 @@ static void emit_file_top_decls(Compiler *c, Buf *b) {
   emit_required_table(c, b, has);
   free(has);
 }
+/* A required file, main and an extension all run BEGIN blocks in source
+   order before the file's ordinary statements. Each has its own recovery. */
+static void emit_begin_blocks(Compiler *c, const int *stmts, int count, Buf *body) {
+  for (int i = 0; i < count; i++) {
+    if (nt_kind(c->nt, stmts[i]) != NK_PreExecutionNode) continue;
+    int block = nt_ref(c->nt, stmts[i], "statements");
+    EMIT_COLLECT_UNIT(emit_stmts(c, block, body, 1));
+  }
+}
+
+/* A return from a required file or an extension ends the load. Only
+   main returns through the process exit path (emit_main_exit). */
+typedef struct { int c_void, handle, file_top; TyKind type; } TopReturn;
+
+static TopReturn enter_top_return(int file_top) {
+  TopReturn saved = { g_cg.fn.c_ret_void, g_cg.fn.ret_handle, g_cg.fn.in_file_top, g_cg.fn.ret_type };
+  g_cg.fn.c_ret_void = 1;
+  g_cg.fn.in_file_top = file_top;
+  g_cg.fn.ret_type = file_top ? TY_VOID : TY_UNKNOWN;
+  g_cg.fn.ret_handle = 0;
+  return saved;
+}
+
+static void leave_top_return(TopReturn saved) {
+  g_cg.fn.c_ret_void = saved.c_void;
+  g_cg.fn.in_file_top = saved.file_top;
+  g_cg.fn.ret_type = saved.type;
+  g_cg.fn.ret_handle = saved.handle;
+}
+
 static void emit_file_tops(Compiler *c, Buf *body) {
   int n = nt_nroots(c->nt);
   if (n < 2) return;
   const char *stor = file_top_storage();
   unsigned char *has = sp_xcalloc((size_t)n, 1);
   prog_file_tops(c, has, NULL, NULL);
-  /* a void function: a top-level `return` ends the file's load, as a void
-     method's return ends the method, not the program's main body */
-  int sv_cv = g_cg.fn.c_ret_void, sv_ft = g_cg.fn.in_file_top;
-  TyKind sv_rt = g_cg.fn.ret_type; int sv_rh = g_cg.fn.ret_handle;
-  g_cg.fn.c_ret_void = 1; g_cg.fn.ret_type = TY_VOID; g_cg.fn.ret_handle = 0; g_cg.fn.in_file_top = 1;
+  TopReturn saved = enter_top_return(1);
   for (int f = 1; f < n; f++) {
     if (!has[f]) continue;
     Scope *s = &c->scopes[c->file_scope[f]];
@@ -31735,13 +31751,12 @@ static void emit_file_tops(Compiler *c, Buf *body) {
     emit_scope_decls(c, s, body);
     int sn = 0;
     const int *sv = s->body >= 0 && nt_kind(c->nt, s->body) == NK_StatementsNode ? nt_arr(c->nt, s->body, "body", &sn) : NULL;
-    for (int k = 0; k < sn; k++)
-      if (nt_kind(c->nt, sv[k]) == NK_PreExecutionNode) EMIT_COLLECT_UNIT(emit_stmts(c, nt_ref(c->nt, sv[k], "statements"), body, 1));
+    emit_begin_blocks(c, sv, sn, body);
     EMIT_COLLECT_UNIT(emit_stmts(c, s->body, body, 1));
     buf_puts(body, "}\n");
     if (!g_no_root_frame) gc_frame_build(c, body, frame_ins, tag);
   }
-  g_cg.fn.c_ret_void = sv_cv; g_cg.fn.ret_type = sv_rt; g_cg.fn.ret_handle = sv_rh; g_cg.fn.in_file_top = sv_ft;
+  leave_top_return(saved);
   free(has);
 }
 
@@ -32169,6 +32184,196 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   emit_toplevel_fns(c, body);
 }
 
+static void emit_ext_open(Compiler *c, Buf *body) {
+  /* Layer-1 extension emission (ext-design.md): the toplevel body brackets
+     into the host-callable init function instead of main, and a tiny
+     try-frame helper wraps the exception protocol so a hand-written shim
+     never reaches into runtime statics (M0 finding 1). */
+  buf_printf(body,
+    "int %s_try(void (*fn)(void *), void *ctx, const char **cls, const char **msg) {\n"
+    "  sp_exc_check_depth();\n"
+    "  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n"
+    "  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n"
+    "  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) { fn(ctx); sp_exc_top--; return 0; }\n"
+    "  sp_exc_top--;\n"
+    "  sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n"
+    "  if (cls) *cls = (const char *)sp_last_exc_cls;\n"
+    "  if (msg) *msg = sp_exc_msg[sp_exc_top] ? %s : \"\";\n"
+    "  return 1;\n}\n", g_ext_init_name,
+    /* (a message built when it is read: sp_super_nomethod_text) */
+    prog_super_names_class(c) ? "sp_exc_msg_resolve(sp_exc_msg[sp_exc_top], sp_exc_obj[sp_exc_top])" : "sp_exc_msg[sp_exc_top]");
+  buf_printf(body, "static void _sp_ext_body_%s(void){\n", g_ext_init_name);
+}
+
+/* A top-level return, including one through ensure, ends the Ruby body.
+   Register the host exit handler after that body has installed any finalizer
+   handler, so Ruby's hooks run first. The host keeps its own exit status. */
+static void emit_ext_init(Buf *body) {
+  buf_printf(body, "void %s(void){\n  _sp_ext_body_%s();\n", g_ext_init_name, g_ext_init_name);
+  if (g_cgp.needs_at_exit) {
+    buf_puts(&g_pbuf.procs, "static void _sp_ext_at_exit(void) { sp_at_exit_run(0); }\n");
+    buf_puts(body, "  atexit(_sp_ext_at_exit);\n");
+  }
+  buf_puts(body, "}\n");
+}
+
+static size_t emit_main_open(Buf *body) {
+  /* The body runs on a stack this compiler chose, not the one the loader
+     gave the process (sp_main_stack_run). It is emitted as its own function
+     so the context switch has something to enter, and `main` shrinks to the
+     trampoline that hands it over and returns what it left behind. argc/argv
+     move to file scope with it: they belong to the frame main keeps.
+
+     The names carry a leading underscore because a Ruby method compiles to
+     `sp_<name>`: `def main_body` would otherwise collide with the body
+     itself. The backtrace demangler knows _sp_main_body as `<main>` -- it is
+     where the top level runs now, and the frame the walk used to find as
+     `main`. */
+  buf_puts(body, "static int _sp_main_argc; static char **_sp_main_argv;"
+                 " static int _sp_main_rc;\n");
+  /* NOT static: on ELF, backtrace_symbols names a frame through the dynamic
+     symbol table (--debug links with -rdynamic), where a static function does
+     not appear -- so the demangler never saw the name it knows as `<main>`
+     and the rescued backtrace lost its outermost frame. macOS symbolises from
+     the full table, which is why only the Linux lanes showed it. The `_sp_`
+     spelling is already reserved, so nothing can collide with it as an
+     external. */
+  size_t main_open = body->len;
+  buf_puts(body, "void _sp_main_body(void){\n");
+  return main_open;
+}
+
+static void emit_main_args(Compiler *c, Buf *body) {
+  /* ARGV / ARGF / $*: the copy loop, and ARGV built from it here, so a read beside an allocating operand allocates nothing (`ARGV << s`) */
+  if (g_cgp.uses_argv)
+    /* (one String representation: the runtime keeps ARGV's and $0's Strings,
+       so a slot that takes one copies it, sp_str_retained) */
+    buf_printf(body, "    { int argc = _sp_main_argc; char **argv = _sp_main_argv; sp_argv.len = argc - 1; sp_argv.data = (const char**)malloc(sizeof(const char*) * (size_t)(argc > 1 ? argc - 1 : 1)); for (int _ai = 0; _ai < argc - 1; _ai++) sp_argv.data[_ai] = sp_str_retained(sp_str_dup_external(argv[_ai + 1])); }\n    %s();\n", c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly" : "sp_get_ARGV");
+  if (g_cgp.uses_program_name)
+    /* argv[0] lives in the process's argument block, not the string heap, so it
+     carries no marker byte -- and `$0` is an ordinary Ruby String the caller
+     roots. Copy it in. */
+    buf_puts(body, "    sp_program_name = _sp_main_argc > 0 ? sp_str_retained(sp_str_dup_external(_sp_main_argv[0])) : sp_str_empty;\n");
+}
+
+static void emit_main_debug(Compiler *c, Buf *body) {
+  buf_puts(body, "    sp_bt_enabled = 1;\n");
+  buf_puts(body, "    sp_bt_srcfile = ");
+  { char mapped[SP_OUT_PATH_MAX];
+    emit_str_literal(body, c->nt->source_file ? codegen_out_path(c->nt->source_file, mapped, sizeof mapped) : "source.rb"); }
+  buf_puts(body, ";\n");
+  if (g_bt_files_n) {
+    /* symbol, file pairs of the methods written in a required file */
+    buf_puts(body, "    { static const char *const _bt_files[] = {");
+    for (int i = 0; i < g_bt_files_n; i++) {
+      if (i) buf_puts(body, ", ");
+      emit_str_literal(body, g_bt_files[i]);
+    }
+    buf_puts(body, ", 0}; sp_bt_files = _bt_files; }\n");
+  }
+  /* the lines of block code, by function (bt_block_table, at the end) */
+  buf_puts(body, "    { extern const sp_bt_block _sp_bt_block_tab[]; extern const int _sp_bt_block_n;\n"
+                 "      sp_bt_blocks = _sp_bt_block_tab; sp_bt_nblocks = _sp_bt_block_n; }\n");
+}
+
+/* Install the program's roots before the scheduler chains its own hook.
+   Signal handlers, argv and debug frames belong to the executable. */
+static void emit_entry_startup(Compiler *c, Buf *body) {
+  if (g_cgp.re_init_needed) buf_puts(body, "    sp_tu_init();\n");
+  emit_load_path_seed(c, body);
+  int threads = g_cgp.uses_threads || g_cgp.uses_thread_current;
+  if (threads) buf_puts(body, "    sp_sched_init();\n");
+  if (g_ext_init_name) {
+    if (g_cgp.uses_program_name) buf_puts(body, "    sp_program_name = sp_str_empty;\n");
+  } else {
+    buf_puts(body, threads ? "    sp_sig_install_thread_defaults();\n" : "    sp_sig_install_defaults();\n");
+  }
+  if (g_cgp.reads_match_regs) buf_puts(body, "    sp_re_track_last = 1;\n");
+  if (!g_ext_init_name) {
+    emit_main_args(c, body);
+    if (g_opt_debug) emit_main_debug(c, body);
+  }
+}
+
+/* Inference uses the extension's test driver for entry argument types.
+   Loading the library skips the guard folded from if __FILE__ == $0. */
+static void emit_ext_statements(Compiler *c, const int *stmts, int count, Buf *body) {
+  for (int i = 0; i < count; i++) {
+    int st = stmts[i];
+    if (nt_kind(c->nt, st) == NK_IfNode) {
+      int pred = nt_ref(c->nt, st, "predicate");
+      if (pred >= 0 && nt_int(c->nt, pred, "program_guard", 0)) continue;
+    }
+    EMIT_COLLECT_UNIT(emit_stmt(c, st, body, 1));
+  }
+}
+
+static void emit_main_close(Buf *body) {
+  /* Let runnable threads finish before exit. A hook can change the exit
+     status or spawn new threads, so shut down the scheduler after it. */
+  if (g_cgp.uses_threads) buf_puts(body, g_cgp.needs_at_exit ? "    sp_sched_drain_runnable();\n" : "    sp_sched_drain();\n");
+  if (g_cgp.needs_at_exit) {
+    buf_puts(body, "  _sp_main_rc = sp_at_exit_run(0);\n");
+    if (g_cgp.uses_threads) buf_puts(body, "  sp_sched_drain();\n");
+    buf_puts(body, "}\n");
+  }
+  /* without hooks, the finalizers still registered run here, where the
+     program ends in Ruby terms -- before the C exit handlers, a library's
+     own teardown among them (sp_at_exit_run does the same with hooks) */
+  else buf_puts(body, "  _sp_main_rc = 0;\n  sp_fin_run_exit();\n}\n");
+  unit_pragma_reset(body);   /* int main is independent of the main body */
+  buf_puts(body, "int main(int argc,char**argv){\n"
+                 "  _sp_main_argc = argc; _sp_main_argv = argv;\n"
+                 "  sp_proctitle_init(argc, argv);\n");
+  /* an unoptimised build's frames are several times an -O2 one's, so the
+     same Ruby depth costs several times the bytes; SPINEL_MAIN_STACK in the
+     environment still wins over this */
+  if (g_opt_level < 2)
+    buf_puts(body, "  sp_main_stack_hint((size_t)1024 << 20);\n");
+  buf_puts(body, "  sp_main_stack_run(_sp_main_body);\n"
+                 "  return _sp_main_rc;\n}\n");
+}
+
+static void emit_program_entry(Compiler *c, Buf *body) {
+  unit_begin_in(body, "main", "main");
+  size_t main_open = 0;
+  if (g_ext_init_name) emit_ext_open(c, body);
+  else main_open = emit_main_open(body);
+
+  /* Both entry points return void. In particular an ensure epilogue
+     (emit_retf_return) must not return a value in the host's init. */
+  TopReturn saved = enter_top_return(g_ext_init_name != NULL);
+  buf_puts(body, "    SP_GC_SAVE();\n");
+  size_t frame = body->len;
+  emit_entry_startup(c, body);
+  Scope *top = &c->scopes[0];
+  size_t decl_start = body->len;
+  int nlocals = top->nlocals;
+  size_t *ends = g_ext_init_name ? NULL : sp_xcalloc((size_t)nlocals + 1, sizeof *ends);
+  emit_scope_decls_ends(c, top, body, ends);
+  buf_puts(body, "\n");
+
+  int tb = c->scopes[0].body, count = 0;
+  const int *stmts = tb >= 0 && nt_kind(c->nt, tb) == NK_StatementsNode ? nt_arr(c->nt, tb, "body", &count) : NULL;
+  emit_begin_blocks(c, stmts, count, body);
+  if (g_ext_init_name) {
+    emit_ext_statements(c, stmts, count, body);
+    buf_puts(body, "}\n");
+  } else {
+    size_t *cuts = sp_xcalloc((size_t)count + 1, sizeof *cuts);
+    size_t start = body->len;
+    volatile int ncuts = 0;
+    EMIT_COLLECT_UNIT(ncuts = emit_top_stmts(c, tb, body, 1, cuts));
+    main_body_split(c, body, main_open, &frame, decl_start, ends, nlocals, start, cuts, ncuts);
+    free(cuts);
+    emit_main_close(body);
+  }
+  free(ends);
+  leave_top_return(saved);
+  if (!g_no_root_frame) gc_frame_build(c, body, frame, "main");
+  if (g_ext_init_name) emit_ext_init(body);
+}
+
 char *codegen_program(const NodeTable *nt) {
   char *isa_ext = NULL;  /* sp_poly_is_a's class-value arms, and where they go */
   size_t isa_ext_at = 0;
@@ -32415,206 +32620,7 @@ char *codegen_program(const NodeTable *nt) {
   tcg = emit_program_methods(c, body, tcg);
   emit_program_dispatch(c, body);
   tcg = cg_phase(tcg, "cg_dispatch");
-  unit_begin_in(body, "main", "main");
-  size_t main_frame_ins = 0, main_open = 0;
-  int sv_main_cv = g_cg.fn.c_ret_void;
-  if (g_ext_init_name) {
-    /* Layer-1 extension emission (ext-design.md): the toplevel body brackets
-       into the host-callable init function instead of main, and a tiny
-       try-frame helper wraps the exception protocol so a hand-written shim
-       never reaches into runtime statics (M0 finding 1). */
-    buf_printf(body,
-      "int %s_try(void (*fn)(void *), void *ctx, const char **cls, const char **msg) {\n"
-      "  sp_exc_check_depth();\n"
-      "  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n"
-      "  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n"
-      "  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) { fn(ctx); sp_exc_top--; return 0; }\n"
-      "  sp_exc_top--;\n"
-      "  sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n"
-      "  if (cls) *cls = (const char *)sp_last_exc_cls;\n"
-      "  if (msg) *msg = sp_exc_msg[sp_exc_top] ? %s : \"\";\n"
-      "  return 1;\n}\n", g_ext_init_name,
-      /* (a message built when it is read: sp_super_nomethod_text) */
-      prog_super_names_class(c) ? "sp_exc_msg_resolve(sp_exc_msg[sp_exc_top], sp_exc_obj[sp_exc_top])" : "sp_exc_msg[sp_exc_top]");
-    buf_printf(body, "void %s(void){\n", g_ext_init_name);
-    buf_puts(body, "    SP_GC_SAVE();\n");
-    main_frame_ins = body->len;
-    if (g_cgp.re_init_needed) buf_puts(body, "    sp_tu_init();\n");
-    /* the library's top level searches $LOAD_PATH as the program's would */
-    emit_load_path_seed(c, body);
-    if (g_cgp.uses_threads || g_cgp.uses_thread_current) buf_puts(body, "    sp_sched_init();\n");
-    if (g_cgp.uses_program_name) buf_puts(body, "    sp_program_name = sp_str_empty;\n");
-    if (g_cgp.reads_match_regs) buf_puts(body, "    sp_re_track_last = 1;\n");
-  }
-  else {
-  /* The body runs on a stack this compiler chose, not the one the loader
-     gave the process (sp_main_stack_run). It is emitted as its own function
-     so the context switch has something to enter, and `main` shrinks to the
-     trampoline that hands it over and returns what it left behind. argc/argv
-     move to file scope with it: they belong to the frame main keeps.
-
-     The names carry a leading underscore because a Ruby method compiles to
-     `sp_<name>`: `def main_body` would otherwise collide with the body
-     itself. The backtrace demangler knows _sp_main_body as `<main>` -- it is
-     where the top level runs now, and the frame the walk used to find as
-     `main`. */
-  buf_puts(body, "static int _sp_main_argc; static char **_sp_main_argv;"
-                 " static int _sp_main_rc;\n");
-  /* NOT static: on ELF, backtrace_symbols names a frame through the dynamic
-     symbol table (--debug links with -rdynamic), where a static function does
-     not appear -- so the demangler never saw the name it knows as `<main>`
-     and the rescued backtrace lost its outermost frame. macOS symbolises from
-     the full table, which is why only the Linux lanes showed it. The `_sp_`
-     spelling is already reserved, so nothing can collide with it as an
-     external. */
-  main_open = body->len;
-  buf_puts(body, "void _sp_main_body(void){\n");
-  /* The main body is a `void` C function: an `ensure` epilogue at top level
-     (emit_retf_return) must return bare, as it does in a fiber body. */
-  g_cg.fn.c_ret_void = 1;
-  buf_puts(body, "    SP_GC_SAVE();\n");
-  main_frame_ins = body->len;
-  if (g_cgp.re_init_needed) buf_puts(body, "    sp_tu_init();\n");
-  emit_load_path_seed(c, body);
-  /* Adopt the main thread and chain the scheduler's GC root hook. Placed after
-     sp_tu_init so it chains whatever globals hook that installed. */
-  /* SIGINT and SIGTERM raise Interrupt / SignalException in the main thread, as CRuby's do
-     (#7202); in a program with threads the signal may arrive on any OS thread of the
-     scheduler, and is taken as a trap is */
-  if (g_cgp.uses_threads || g_cgp.uses_thread_current) buf_puts(body, "    sp_sched_init();\n    sp_sig_install_thread_defaults();\n");
-  else buf_puts(body, "    sp_sig_install_defaults();\n");
-  /* gsub / sub / scan record their last match only for a program that reads
-     it (g_reads_match_regs) */
-  if (g_cgp.reads_match_regs) buf_puts(body, "    sp_re_track_last = 1;\n");
-  /* ARGV / ARGF / $*: the copy loop, and ARGV built from it here, so a read beside an allocating operand allocates nothing (`ARGV << s`) */
-  if (g_cgp.uses_argv)
-    /* (one String representation: the runtime keeps ARGV's and $0's Strings,
-       so a slot that takes one copies it, sp_str_retained) */
-    buf_printf(body, "    { int argc = _sp_main_argc; char **argv = _sp_main_argv; sp_argv.len = argc - 1; sp_argv.data = (const char**)malloc(sizeof(const char*) * (size_t)(argc > 1 ? argc - 1 : 1)); for (int _ai = 0; _ai < argc - 1; _ai++) sp_argv.data[_ai] = sp_str_retained(sp_str_dup_external(argv[_ai + 1])); }\n    %s();\n", c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly" : "sp_get_ARGV");
-  if (g_cgp.uses_program_name)
-    /* argv[0] lives in the process's argument block, not the string heap, so it
-     carries no marker byte -- and `$0` is an ordinary Ruby String the caller
-     roots. Copy it in. */
-    buf_puts(body, "    sp_program_name = _sp_main_argc > 0 ? sp_str_retained(sp_str_dup_external(_sp_main_argv[0])) : sp_str_empty;\n");
-  /* Enable the backtrace substrate (Exception#backtrace, Kernel#caller) in
-     debug builds only: --debug compiles at -O0 with non-inlined methods, so
-     the captured frames demangle to Class#method. Optimized/release builds
-     leave sp_bt_enabled = 0 (frames inline away), keeping the empty-array
-     behavior. */
-  if (g_opt_debug) {
-    buf_puts(body, "    sp_bt_enabled = 1;\n");
-    buf_puts(body, "    sp_bt_srcfile = ");
-    { char mapped[SP_OUT_PATH_MAX];
-      emit_str_literal(body, c->nt->source_file ? codegen_out_path(c->nt->source_file, mapped, sizeof mapped) : "source.rb"); }
-    buf_puts(body, ";\n");
-    if (g_bt_files_n) {
-      /* symbol, file pairs of the methods written in a required file */
-      buf_puts(body, "    { static const char *const _bt_files[] = {");
-      for (int i = 0; i < g_bt_files_n; i++) {
-        if (i) buf_puts(body, ", ");
-        emit_str_literal(body, g_bt_files[i]);
-      }
-      buf_puts(body, ", 0}; sp_bt_files = _bt_files; }\n");
-    }
-    /* the lines of block code, by function (bt_block_table, at the end) */
-    buf_puts(body, "    { extern const sp_bt_block _sp_bt_block_tab[]; extern const int _sp_bt_block_n;\n"
-                   "      sp_bt_blocks = _sp_bt_block_tab; sp_bt_nblocks = _sp_bt_block_n; }\n");
-  }
-  }
-  /* No PRNG seeding here: the shared Kernel stream (lib/sp_random.c)
-     self-seeds lazily on its first draw, so a program that consumes no
-     randomness pays nothing and one that does still varies per run. */
-  /* END blocks are at_exit hooks, registered where they run (the parser
-     reads `END { }` as an end_once at_exit) */
-  size_t main_dbeg = body->len;
-  int main_ndecl = c->scopes[0].nlocals;
-  size_t *main_dends = (size_t *)sp_xcalloc((size_t)(main_ndecl + 1), sizeof(size_t));
-  emit_scope_decls_ends(c, &c->scopes[0], body, main_dends);
-  buf_puts(body, "\n");
-  /* Hoist BEGIN blocks to run first */
-  {
-    int top_body = c->scopes[0].body;
-    if (top_body >= 0) {
-      NodeKind tk = nt_kind(c->nt, top_body);
-      int tn = 0;
-      const int *tbody = (tk == NK_StatementsNode)
-                         ? nt_arr(c->nt, top_body, "body", &tn) : NULL;
-      for (int k = 0; k < tn; k++) {
-        NodeKind sk = nt_kind(c->nt, tbody[k]);
-        if (sk != NK_PreExecutionNode) continue;
-        int stmts = nt_ref(c->nt, tbody[k], "statements");
-        EMIT_COLLECT_UNIT(emit_stmts(c, stmts, body, 1));
-   /* (before main_body_split) */
-      }
-    }
-  }
-  if (g_ext_init_name) {
-    /* `if __FILE__ == $0` is the kernel's manual test driver AND the entry
-       methods' call-site type source (ext-design.md): inference consumed it,
-       the emitted init drops it. Everything else in the toplevel runs. The
-       parser folded the predicate to a boolean marked program_guard. */
-    int tb9 = c->scopes[0].body;
-    NodeKind tt9_k = nt_kind(c->nt, tb9);
-    int tn9 = 0;
-    const int *tv9 = (tt9_k == NK_StatementsNode)
-                     ? nt_arr(c->nt, tb9, "body", &tn9) : NULL;
-    for (int k9 = 0; k9 < tn9; k9++) {
-      int st9 = tv9[k9];
-      if (nt_kind(c->nt, st9) == NK_IfNode) {
-        int pr9 = nt_ref(c->nt, st9, "predicate");
-        if (pr9 >= 0 && nt_int(c->nt, pr9, "program_guard", 0)) continue;
-      }
-      EMIT_COLLECT_UNIT(emit_stmt(c, st9, body, 1));
-    }
-  }
-  else {
-    /* each statement's end is noted, where main_body_split may cut */
-    int tb = c->scopes[0].body, tn = 0;
-    if (tb >= 0 && nt_kind(c->nt, tb) == NK_StatementsNode) nt_arr(c->nt, tb, "body", &tn);
-    size_t *cuts = (size_t *)sp_xcalloc((size_t)(tn + 1), sizeof(size_t));
-    size_t sbeg = body->len;
-    volatile int ncuts = 0;   /* set under the collect unit's setjmp */
-    EMIT_COLLECT_UNIT(ncuts = emit_top_stmts(c, tb, body, 1, cuts));
-    main_body_split(c, body, main_open, &main_frame_ins, main_dbeg, main_dends, main_ndecl, sbeg, cuts, ncuts);
-    free(cuts);
-  }
-  free(main_dends);
-  /* Run any fire-and-forget threads that never got a turn before the program
-     exits, so their side effects happen. Not at the end of an ext-init: the
-     drain shuts the scheduler down for good, and the library's life starts
-     there -- an entry that spawns a Thread then found no worker to run it,
-     and its join waited forever. Threads the init spawned run on the
-     helpers, or at the next entry that blocks, as after a require. */
-  if (g_cgp.uses_threads && !g_ext_init_name) buf_puts(body, g_cgp.needs_at_exit ? "    sp_sched_drain_runnable();\n" : "    sp_sched_drain();\n");
-  /* main's exit status is the hooks' to change: a hook that calls `exit`, or
-     that raises, decides what the program exits with (sp_at_exit_run); an
-     ext-init arms them to run when the host exits (emit_ext_at_exit_arming) */
-  if (g_cgp.needs_at_exit && g_ext_init_name) emit_ext_at_exit_arming(body);
-  if (g_ext_init_name) buf_puts(body, "}\n");
-  else {
-    if (g_cgp.needs_at_exit) {
-      buf_puts(body, "  _sp_main_rc = sp_at_exit_run(0);\n");
-      if (g_cgp.uses_threads) buf_puts(body, "  sp_sched_drain();\n");
-      buf_puts(body, "}\n");
-    }
-    /* without hooks, the finalizers still registered run here, where the
-       program ends in Ruby terms -- before the C exit handlers, a library's
-       own teardown among them (sp_at_exit_run does the same with hooks) */
-    else buf_puts(body, "  _sp_main_rc = 0;\n  sp_fin_run_exit();\n}\n");
-    g_cg.fn.c_ret_void = sv_main_cv;
-    unit_pragma_reset(body);   /* int main is independent of the main body */
-    buf_puts(body, "int main(int argc,char**argv){\n"
-                   "  _sp_main_argc = argc; _sp_main_argv = argv;\n"
-                   "  sp_proctitle_init(argc, argv);\n");
-    /* an unoptimised build's frames are several times an -O2 one's, so the
-       same Ruby depth costs several times the bytes; SPINEL_MAIN_STACK in the
-       environment still wins over this */
-    if (g_opt_level < 2)
-      buf_puts(body, "  sp_main_stack_hint((size_t)1024 << 20);\n");
-    buf_puts(body, "  sp_main_stack_run(_sp_main_body);\n"
-                   "  return _sp_main_rc;\n}\n");
-  }
-  if (!g_no_root_frame) gc_frame_build(c, body, main_frame_ins, "main");
+  emit_program_entry(c, body);
   tcg = cg_phase(tcg, "cg_main");
 
   /* Defaults in a conversion or exception hook can emit Procs and request

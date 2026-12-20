@@ -791,6 +791,15 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (at_exit host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  printf '#include <stdio.h>\n#include "ret.h"\nint main(void) { Init_return(); fprintf(stderr, "host\\n"); return 0; }\n' > "$$tmp/return_host.c"; \
+	  if $(SPINEL) test/ext/at_exit_return.rb -c --no-line-map --ext-init Init_return -o "$$tmp/ret.c" >"$$tmp/ret.err" 2>&1 && \
+	     $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" "$$tmp/return_host.c" "$$tmp/ret.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/ret" 2>>"$$tmp/ret.err"; then \
+	    "$$tmp/ret" > "$$tmp/out" 2>&1; rc=$$?; \
+	    printf 'init ensured\nhost\nexit hook\nfinal\n' | cmp -s - "$$tmp/out" && [ $$rc -eq 0 ] || \
+	      { echo "ext-test: FAIL (early return from init)"; cat "$$tmp/out"; ok=0; }; \
+	  else echo "ext-test: FAIL (init with ensure did not compile)"; sed -n 1,6p "$$tmp/ret.err"; ok=0; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/marshal.rb -c --no-line-map --ext-init Init_ext_marshal \
 	      --ext-entry ExtMarshal.round_trip -o "$$tmp/s.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (marshal emission)"; ok=0; \

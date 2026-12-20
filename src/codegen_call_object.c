@@ -2928,6 +2928,14 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (eqr >= 0 && eqn && is_equal_name(eqn) && eqc == 1 && eqv &&
         repr_as_ty(c, eqr) == TY_FLOAT && repr_as_ty(c, eqv[0]) == TY_FLOAT) {
       int t1 = ++g_tmp, t2 = ++g_tmp;
+      /* (a Float that may be nil, `q = nil` before a later `q ||= 1.5`: nil is the same object only as nil) */
+      if (repr_of(c, eqr).kind == RK_OPT || repr_of(c, eqv[0]).kind == RK_OPT) {
+        buf_printf(b, "({ sp_ofloat _t%d = ", t1); emit_oint_expr(c, eqr, TY_FLOAT, b);
+        buf_printf(b, "; sp_ofloat _t%d = ", t2); emit_oint_expr(c, eqv[0], TY_FLOAT, b);
+        buf_printf(b, "; (sp_bool)((_t%d.nil || _t%d.nil) ? (_t%d.nil && _t%d.nil) : memcmp(&_t%d.v, &_t%d.v, sizeof _t%d.v) == 0); })",
+                   t1, t2, t1, t2, t1, t2, t1);
+        return 1;
+      }
       buf_printf(b, "({ sp_float _t%d = ", t1); emit_expr(c, eqr, b);
       buf_printf(b, "; sp_float _t%d = ", t2); emit_expr(c, eqv[0], b);
       buf_printf(b, "; (sp_bool)(memcmp(&_t%d, &_t%d, sizeof _t%d) == 0); })", t1, t2, t1);

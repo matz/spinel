@@ -652,6 +652,7 @@ const char *(*sp_class_name_fn)(sp_Class);
 const char *(*sp_class_display_fn)(sp_Class);
 sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
+sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 const char *(*sp_class_inspect_name_fn)(sp_Class);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
@@ -1908,6 +1909,8 @@ static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbV
    delete any number of successors, or mutate a key that already occurs
    twice. No callback or rebuild is needed to look up a survivor. */
 sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor) {
+  /* No entries means no snapshot, including the parallel stored hashes. */
+  if (!sp_poly_length(h)) return NULL;
   SP_GC_ROOT_RBVAL(h);
   if (h.tag == SP_TAG_OBJ && h.cls_id == SP_BUILTIN_POLY_POLY_HASH && h.v.p) {
     sp_PolyPolyHash *x = h.v.p;
@@ -2472,7 +2475,7 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
    kind. Its own switch tested only the byte tag, so a String value read from
    a String-valued source as its handle was refused as no String
    (`h.merge!(*[{"c" => "d"}, {"e" => "f"}])`). */
-void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src)
+static void sp_poly_hash_copy_pairs(sp_RbVal dst, sp_RbVal src, int existing_only)
 {
   if (dst.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(dst.cls_id)) return;
   if (src.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(src.cls_id)) return;
@@ -2484,10 +2487,15 @@ void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src)
   SP_GC_ROOT(ks);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
-  for (sp_int i = 0; i < ks->len; i++) {
+  for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
     if (!sp_hash_snapshot_value(src, &cursor, ks->data[i], &v)) continue;
+    if (existing_only && !sp_poly_has_key(dst, ks->data[i])) continue;
     sp_poly_set_poly(dst, ks->data[i], v);
   }
+}
+
+void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src) {
+  sp_poly_hash_copy_pairs(dst, src, 0);
 }
 
 /* A Data's keyword key: a Symbol, a String, or an object whose to_str returns the name (rb_check_id) */
@@ -2974,7 +2982,7 @@ sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b)
     SP_GC_ROOT(cursor.hashes);
     sp_PolyArray *ks = sp_hash_snapshot_begin(hs[h], &cursor);
     SP_GC_ROOT(ks);
-    for (sp_int i = 0; i < ks->len; i++) {
+    for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
       if (!sp_hash_snapshot_value(hs[h], &cursor, ks->data[i], &v)) continue;
       sp_PolyPolyHash_set(r, ks->data[i], v);
     }
@@ -3098,8 +3106,12 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
      callback needs the table layout it was compiled against. */
   if (with_default) {
     int typed_proc = orig.cls_id == SP_BUILTIN_SYM_POLY_HASH || orig.cls_id == SP_BUILTIN_STR_POLY_HASH;
-    if (work->dproc && !(typed_proc && (work->dproc == sp_dyn_hash_dproc ||
-                                        work->dproc == sp_poly_hash_detached_dproc_bridge)))
+    int compatible = work->dproc == sp_dyn_hash_dproc;
+    if (work->dproc == sp_poly_hash_detached_dproc_bridge) {
+      sp_poly_hash_detached_dproc_ctx *ctx = work->dproc_self;
+      compatible = ctx->source.cls_id == orig.cls_id;
+    }
+    if (work->dproc && !(typed_proc && compatible))
       sp_raise_cls("TypeError", sp_sprintf("can't store a default proc in a %s through a boxed receiver",
                                            sp_poly_class_name(orig)));
     switch (orig.cls_id) {
@@ -3155,7 +3167,12 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
-        if (work->dproc != sp_poly_hash_detached_dproc_bridge) {
+        if (work->dproc == sp_poly_hash_detached_dproc_bridge) {
+          sp_poly_hash_detached_dproc_ctx *ctx = work->dproc_self;
+          h->dproc = ctx->fn.str_fn;
+          h->dproc_self = ctx->env;
+        }
+        else {
           h->dproc = work->dproc ? sp_dyn_str_hash_dproc : NULL;
           h->dproc_self = work->dproc_self;
         }
@@ -3172,7 +3189,12 @@ void sp_poly_hash_writeback_ex(sp_RbVal orig, sp_PolyPolyHash *work, int with_de
       if (with_default) {
         sp_gc_wb(h);
         h->default_v = work->default_v;
-        if (work->dproc != sp_poly_hash_detached_dproc_bridge) {
+        if (work->dproc == sp_poly_hash_detached_dproc_bridge) {
+          sp_poly_hash_detached_dproc_ctx *ctx = work->dproc_self;
+          h->dproc = ctx->fn.sym_fn;
+          h->dproc_self = ctx->env;
+        }
+        else {
           h->dproc = work->dproc ? sp_dyn_sym_hash_dproc : NULL;
           h->dproc_self = work->dproc_self;
         }
@@ -9262,6 +9284,7 @@ sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise) {
   return sp_box_nil();
 }
 
+
 static sp_RbVal sp_hash_merge_yield(sp_RbVal recv, sp_Proc *blk, sp_RbVal k, sp_RbVal old, sp_RbVal v) {
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL);
   sp_int a[16] = {0};
@@ -9375,18 +9398,27 @@ void sp_hash_merge_commit(sp_PolyPolyHash *h, sp_hash_match match, sp_RbVal valu
   h->vals[slot] = value;
 }
 
-sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name) {
+/* A value transform commits to the yielded entry even when earlier
+   deletions have changed its order position. */
+void sp_hash_transform_store(sp_RbVal h, sp_RbVal key, sp_RbVal value, sp_int hash) {
+  if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH) {
+    sp_PolyPolyHash *x = h.v.p;
+    sp_hash_merge_commit(x, (sp_hash_match){ x->cap, hash, key }, value);
+    return;
+  }
+  if (sp_gc_is_frozen(h.v.p)) sp_raise_frozen_hash_at(h.v.p, h.cls_id);
+  if (sp_poly_has_key(h, key)) sp_poly_set_poly(h, key, value);
+}
+
+sp_RbVal sp_poly_hash_merge_source(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(other); SP_GC_ROOT(blk);
   if (recv.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(recv.cls_id)) {
     sp_raise_nomethod(sp_nomethod_msg(name, recv));
     return sp_box_nil();
   }
-  /* a user object converts through its #to_hash, when the program has one
-     (the bridge's row 5), as a typed merge! converts it */
-  if (sp_obj_conv_fn && sp_poly_is_user_obj(other)) other = sp_kw_splat_conv(other, 0);
-  if (other.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(other.cls_id))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(other)));
-  if (sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
+  other = sp_poly_hash_merge_arg(other);
+  /* The caller checked the receiver before conversion. If to_hash
+     froze it, the conflict block still runs before the first write. */
   int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, other.v.p, NULL);
   sp_hash_cursor cursor = {0};
   SP_GC_ROOT(cursor.hashes);
@@ -9394,7 +9426,7 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
   SP_GC_ROOT(ks);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil(), old = sp_box_nil();
   SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(old);
-  for (sp_int i = 0; i < ks->len; i++) {
+  for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
     k = ks->data[i];
     if (!sp_hash_snapshot_value(other, &cursor, k, &v)) continue;
     if (blk && recv.cls_id == SP_BUILTIN_POLY_POLY_HASH && recv.v.p) {
@@ -9420,6 +9452,11 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
     sp_poly_set_poly(recv, k, v);
   }
   return recv;
+}
+
+sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, const char *name) {
+  sp_poly_hash_check_mutable(recv);
+  return sp_poly_hash_merge_source(recv, other, blk, name);
 }
 
 sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
@@ -14262,12 +14299,16 @@ sp_RbVal sp_check_to_hash(sp_RbVal answer, const char *name, sp_RbVal source) {
 
 sp_RbVal sp_kw_splat_conv(sp_RbVal v, int user_ok) {
   if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))) return v;
-  if (sp_poly_is_user_obj(v)) {
+  if (sp_poly_is_user_obj(v) || v.tag == SP_TAG_CLASS) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
-    if (sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a))
-      return sp_check_to_hash(a, NULL, v);
-    if (user_ok) return v;
+    int found = 0;
+    if (v.tag == SP_TAG_CLASS) {
+      if (sp_class_user_to_hash_fn) a = sp_class_user_to_hash_fn(sp_unbox_class(v), &found);
+    }
+    else if (sp_obj_conv_fn) found = sp_obj_conv_fn((int)v.cls_id, v.v.p, 5, &a);
+    if (found) return sp_check_to_hash(a, NULL, v);
+    if (user_ok && sp_poly_is_user_obj(v)) return v;
   }
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(v)));
   return v;
@@ -17039,7 +17080,7 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
   SP_GC_ROOT(raw_idx.hashes);
   sp_PolyArray *ks = sp_hash_snapshot_begin(a, &raw_idx);
   SP_GC_ROOT(ks);
-  for (sp_int i = 0; i < ks->len; i++) {
+  for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
     k = ks->data[i];
     if (!sp_hash_snapshot_value(a, &raw_idx, k, &va)) continue;
     sp_bool found = FALSE;
@@ -20143,10 +20184,23 @@ void sp_hash_wb_want_string(sp_RbVal v, int nil_ok, const char *what, const char
   if (sp_rbval_is_string(v) || (nil_ok && v.tag == SP_TAG_NIL)) return;
   sp_raise_hash_writeback_kind(v, what, into);
 }
-sp_RbVal sp_poly_hash_splice(sp_RbVal recv, sp_RbVal v) {
+sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_hash_kind(v.cls_id)) return v;
-  if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)) return sp_poly_hash_replace(recv, v, 1);
+  if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)) {
+    /* The callback can freeze the receiver or delete an earlier entry.
+       Updating the surviving values must never reinsert a deleted key. */
+    sp_poly_hash_check_mutable(recv);
+    if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL)) {
+      if (keys && sp_poly_length(recv)) sp_raise_hash_iter_add();
+      sp_poly_hash_copy_pairs(recv, v, 1);
+      return recv;
+    }
+    return sp_poly_hash_replace(recv, v, 1);
+  }
   return sp_poly_replace(recv, v);
+}
+sp_RbVal sp_poly_hash_splice(sp_RbVal recv, sp_RbVal v) {
+  return sp_poly_hash_transform_splice(recv, v, 0);
 }
 sp_PolyArray *sp_poly_sort(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))
@@ -21729,6 +21783,41 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
     }
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
     if (bang && sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
+    if (keys && bang) {
+      /* Snapshot the original pairs, but publish each completed step
+         immediately. A collision must not delete an earlier result. */
+      sp_PolyArray *pairs = sp_PolyArray_new(); SP_GC_ROOT(pairs);
+      for (sp_int i = 0; i < sp_poly_length(recv); i++) {
+        sp_RbVal k, v;
+        sp_poly_hash_pair(recv, i, &k, &v);
+        SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+        sp_PolyArray_push(pairs, k);
+        sp_PolyArray_push(pairs, v);
+      }
+      sp_PolyPolyHash *written = sp_PolyPolyHash_new(); SP_GC_ROOT(written);
+      for (sp_int i = 0; i < pairs->len; i += 2) {
+        sp_RbVal old = pairs->data[i];
+        sp_RbVal key = sp_penum_call1(blk, old); SP_GC_ROOT_RBVAL(key);
+        if (!sp_PolyPolyHash_has_key(written, old)) sp_poly_delete_key(recv, old);
+        sp_poly_set_poly(recv, key, pairs->data[i + 1]);
+        sp_PolyPolyHash_set(written, key, sp_box_bool(1));
+      }
+      return recv;
+    }
+    if (bang) {
+      /* Walk the original keys, reading the value only when reached.
+         A deletion in the callback must not reinsert the key. */
+      int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL);
+      sp_hash_cursor cur = {0}; SP_GC_ROOT(cur.hashes);
+      sp_PolyArray *ks = sp_hash_snapshot_begin(recv, &cur); SP_GC_ROOT(ks);
+      for (sp_int i = 0; i < sp_PolyArray_length(ks); i++) {
+        sp_RbVal k = ks->data[i], v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
+        if (!sp_hash_snapshot_value(recv, &cur, k, &v)) continue;
+        v = sp_penum_call1(blk, v);
+        sp_hash_transform_store(recv, k, v, cur.hashes ? cur.hashes->data[i] : 0);
+      }
+      return recv;
+    }
     sp_PolyPolyHash *out = sp_PolyPolyHash_new(); SP_GC_ROOT(out);
     for (sp_int i = 0; i < sp_poly_length(recv); i++) {   /* the block may change it */
       sp_RbVal k, v;
@@ -21737,8 +21826,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       if (keys) sp_PolyPolyHash_set(out, sp_penum_call1(blk, k), v);
       else sp_PolyPolyHash_set(out, k, sp_penum_call1(blk, v));
     }
-    sp_RbVal r = sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
-    return bang ? sp_poly_hash_replace(recv, r, 1) : r;
+    return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
   }
   if (op == SP_PENUM_TO_H) {
     /* Hash#to_h yields the key and the value as two values, where map

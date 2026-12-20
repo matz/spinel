@@ -1464,14 +1464,16 @@ class Date
   # :nodoc:
   def marshal_dump
     # 6-element format: [nth, jd, df, sf, of, sg]
-    # df = seconds into day (Integer), sf = sub-second fraction (Rational)
+    # df = seconds into day (Integer), sf = sub-second fraction in nanoseconds
+    nth, jd = @jd.divmod(CM_PERIOD)
     if @day_fraction
       total_sec = @day_fraction * 86400
       df_int = total_sec.floor
-      sf = total_sec - df_int
-      [0, @jd, df_int, sf, 0, @start]
+      sf = (total_sec - df_int) * 1_000_000_000
+      sf = sf.numerator if sf.denominator == 1
+      [nth, jd, df_int, sf, 0, @start]
     else
-      [0, @jd, 0, 0, 0, @start]
+      [nth, jd, 0, 0, 0, @start]
     end
   end
 
@@ -1493,10 +1495,16 @@ class Date
       initialize(jd, sg, nil, nil, nil, df == 0 ? nil : df)
     when 6
       # Current format: [nth, jd, df, sf, of, sg]
-      _nth, jd, df, sf, _of, sg = array
+      nth, jd, df, sf, _of, sg = array
+      jd = if nth < 0
+             (nth + 1) * CM_PERIOD + (jd - CM_PERIOD)
+           else
+             nth * CM_PERIOD + jd
+           end
       sg = normalize_start(sg)
       if df != 0 || sf != 0
-        initialize(jd, sg, nil, nil, nil, (Rational(df) + sf) / 86400)
+        sf_r = sf.is_a?(Rational) ? (sf / 1_000_000_000) : Rational(sf.to_i, 1_000_000_000)
+        initialize(jd, sg, nil, nil, nil, (Rational(df) + sf_r) / 86400)
       else
         initialize(jd, sg)
       end

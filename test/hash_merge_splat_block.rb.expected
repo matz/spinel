@@ -1,0 +1,14 @@
+{1 => 9, tag: "mixed"}
+{1 => 4, tag: "mixed"}
+{1 => 2, tag: "mixed"}
+true
+{1 => 9, tag: "mixed"}
+[[1, 2, 3], [1, 5, 4]]
+:stop
+{"x" => 5}
+{x: 9}
+{x: 9}
+12
+{1 => [[9, 3], 4], tag: "mixed"}
+[1, 1]
+{1 => :second}

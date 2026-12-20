@@ -20,10 +20,19 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__APPLE__) && __has_include(<ffi/ffi.h>)
-#include <ffi/ffi.h>
+/* Prefer <ffi.h> when present (e.g. Linux or a Homebrew/custom prefix) so
+   the header matches a non-system -lffi, and fall back to the macOS SDK's
+   <ffi/ffi.h> when none is on the include path. */
+#if defined(__has_include)
+#  if __has_include(<ffi.h>)
+#    include <ffi.h>
+#  elif defined(__APPLE__) && __has_include(<ffi/ffi.h>)
+#    include <ffi/ffi.h>
+#  else
+#    include <ffi.h>
+#  endif
 #else
-#include <ffi.h>
+#  include <ffi.h>
 #endif
 
 /* The last errno a foreign call left, read by FFI.errno / FFI::LastError. */

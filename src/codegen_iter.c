@@ -5607,24 +5607,40 @@ static void emit_poly_auto_splat(Compiler *c, int block, int telem, Buf *b, int 
   emit_indent(b, indent + 1); buf_puts(b, "}\n");
 }
 
+/* Save the entry hash alongside the synthetic key binding. Use the
+   local's actual storage, including a capture cell for a lifted block. */
+static void emit_transform_entry(Compiler *c, int block, const char *table, int boxed, int index, Buf *b, int indent) {
+  int hash = nt_ref(c->nt, block, "tf_entry");
+  if (hash < 0) return;
+  emit_indent(b, indent);
+  emit_local_ref(c, hash, nt_str(c->nt, hash, "name"), b);
+  int poly = repr_as_ty(c, hash) == TY_POLY;
+  buf_puts(b, poly ? " = sp_box_int(" : " = ");
+  if (boxed) buf_printf(b, "(_cur%d.hashes ? _cur%d.hashes->data[_t%d] : 0)", index, index, index);
+  else buf_printf(b, "%s->hs[%s->order[_t%d]]", table, table, index);
+  buf_puts(b, poly ? ");\n" : ";\n");
+}
+
 /* `each { |k, v| }` (each_pair) over the boxed receiver _t<ta>, at index
    _t<ti>: a builtin Hash binds its entry's key and value straight from the
-   table (sp_poly_hash_pair), the values sp_poly_each_elem would put in a
+   snapshot, the values sp_poly_each_elem would put in a
    [k, v] Array for emit_poly_auto_splat to take apart again -- an Array per
    entry, which a MessagePack packer paid on every map it wrote. Any other
    receiver takes that path. _t<th> is whether the receiver is a builtin
    Hash, read once before the loop so the other receivers' walk tests only
    it. Parameters past the second bind nil, as a splat of the pair does. */
-static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti, int th, Buf *b, int indent) {
+static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti, int th, int tk, Buf *b, int indent) {
   Scope *bs = comp_scope_of(c, block);
   int npp = 0; while (block_param_name(c, block, npp)) npp++;
-  int tk = ++g_tmp, tv = ++g_tmp;
+  int tv = ++g_tmp;
   emit_indent(b, indent + 1);
   buf_printf(b, "if (_t%d) {\n", th);
   emit_indent(b, indent + 2);
-  buf_printf(b, "sp_RbVal _t%d, _t%d;\n", tk, tv);
+  buf_printf(b, "sp_RbVal _t%d;\n", tv);
   emit_indent(b, indent + 2);
-  buf_printf(b, "sp_poly_hash_pair(_t%d, _t%d, &_t%d, &_t%d);\n", ta, ti, tk, tv);
+  buf_printf(b, "_t%d = _keys%d->data[_t%d];"
+                " if (!sp_hash_snapshot_value(_t%d, &_cur%d, _t%d, &_t%d)) continue;\n",
+             tk, ti, ti, ta, ti, tk, tv);
   for (int pj = 0; pj < npp; pj++) {
     const char *pnj = block_param_name(c, block, pj);
     if (!pnj) break;
@@ -7738,7 +7754,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       buf_printf(b, "_t%d = sp_poly_iter_walk(_t%d);\n", ta, ta);
     emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
     int npp_poly = 0; while (block_param_name(c, block, npp_poly)) npp_poly++;
-    int thash = 0, titer = 0;
+    int thash = 0, titer = 0, walk_key = 0;
     if (!is_ewi && npp_poly >= 2 && !gather && (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR)) {
       thash = ++g_tmp;
       emit_indent(b, indent);
@@ -7760,8 +7776,13 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       /* a Hash that grows past its starting size raises at the step, as
          the typed loops' check does, where reading the length again
          walked on through each new key without end */
-      int th = ++g_tmp;
-      buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", th, ta, ta);
+      int th = thash ? thash : ++g_tmp;
+      if (thash) {
+        walk_key = ++g_tmp;
+        emit_root_rbval(b, walk_key, NULL, "\n");
+      }
+      else
+        buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", th, ta, ta);
       /* (in a buffer that grows: a fixed one cut the text short once the two temp numbers passed some 10
          digits, `_t1102682 = ... : sp_poly_recur_sav;` in a large method) */
       Buf hp = {0};
@@ -7769,9 +7790,21 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       titer = emit_hash_iter_push(hp.p, b, indent);
       free(hp.p);
       emit_indent(b, indent);
-      buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); ({ if (_t%d && sp_poly_arr_len_ex(_t%d) > _t%d)"
-                    " sp_raise_cls(\"RuntimeError\", \"can't add a new key into hash during iteration\"); _t%d++; })) {\n",
-                 ti, ti, ta, th, ta, tn, ti);
+      /* A callback may delete the current entry and any number of
+         earlier ones. Walk original keys, reading only surviving values.
+         The Array arm still follows its live length. */
+      if (thash) {
+        buf_printf(b, "sp_hash_cursor _cur%d = {0}; SP_GC_ROOT(_cur%d.hashes);"
+                      " sp_PolyArray *_keys%d = _t%d ? sp_hash_snapshot_begin(_t%d, &_cur%d) : NULL;"
+                      " SP_GC_ROOT(_keys%d);\n", ti, ti, ti, thash, ta, ti, ti);
+        emit_indent(b, indent);
+        buf_printf(b, "for (sp_int _t%d = 0; _t%d < (_t%d ? sp_PolyArray_length(_keys%d) : sp_poly_arr_len_ex(_t%d)); _t%d++) {\n",
+                   ti, ti, thash, ti, ta, ti);
+      }
+      else
+        buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); ({ if (_t%d && sp_poly_arr_len_ex(_t%d) > _t%d)"
+                      " sp_raise_cls(\"RuntimeError\", \"can't add a new key into hash during iteration\"); _t%d++; })) {\n",
+                   ti, ti, ta, th, ta, tn, ti);
     }
     /* multi-param: auto-splat each poly element into params. Ruby splats only
        when the element is itself an Array (sp_poly_each_elem already renders a
@@ -7818,8 +7851,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         buf_puts(b, ";\n");
       }
     }
-    else if (thash)
-      emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, b, indent);
+    else if (thash) {
+      emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, b, indent);
+      emit_transform_entry(c, block, NULL, ta, ti, b, indent + 1);
+    }
     else if (npp_poly >= 2 && !gather) {
       int telem = ++g_tmp;
       emit_indent(b, indent + 1);
@@ -8018,6 +8053,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     Buf rb; memset(&rb, 0, sizeof rb);
     buf_printf(&rb, "_t%d", th);
     int tm = emit_hash_walk_begin(rt, th, t, b, indent);
+    if (rt == TY_POLY_POLY_HASH) emit_transform_entry(c, block, rb.p, 0, t, b, indent + 1);
     if (p0 && !p1) {
       /* a SOLO block param receives the boxed [k, v] PAIR (CRuby yields the
          pair as one argument; two params auto-splat it below) */

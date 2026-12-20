@@ -14908,6 +14908,40 @@ static void emit_ensure_else(Compiler *c, int stmts, const char *resultvar,
   emit_indent(b, indent); buf_puts(b, "}\n");
 }
 
+static int loop_break_is_oint(void) {
+  return g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty) && g_cg.loop.break_var == g_cg.loop.next_var;
+}
+
+static int loop_break_is_handle(void) {
+  return g_cg.loop.break_ty == TY_STRING && g_cg.loop.break_var == g_cg.loop.next_var && g_cg.loop.next_handle;
+}
+
+/* A second break from inside ensure can itself be canceled by a raise
+   rescued there. Keep the pending loop result rooted until the clause
+   finishes. A winning jump bypasses the restore. */
+static void emit_ensure_body(Compiler *c, int body, int eid, Buf *b, int indent) {
+  /* A nested iterator may have its own next carrier. Save the enclosing
+     loop's break slot in its own representation. */
+  int pending = g_cg.loop.c_depth > 0 && g_cg.loop.break_var && an_subtree_has_local_jump(c->nt, body) ? ++g_tmp : -1;
+  if (pending >= 0) {
+    TyKind ty = g_cg.loop.break_ty;
+    int opt = loop_break_is_oint();
+    int handle = loop_break_is_handle();
+    emit_indent(b, indent);
+    if (opt) buf_puts(b, oint_ctype(ty));
+    else emit_repr_ctype(c, repr_rendered(c, ty, handle), b);
+    buf_printf(b, " _t%d = _brkf%d ? %s : %s; ", pending, eid, g_cg.loop.break_var,
+               opt ? oint_nil(ty) : handle ? "NULL" : ty == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ty));
+    if (!opt && ty_gc_holds_refs(c, ty)) emit_gc_root_tmp_refs_h(c, ty, handle, pending, b);
+    buf_puts(b, "\n");
+  }
+  emit_stmts(c, body, b, indent);
+  if (pending >= 0) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_brkf%d) %s = _t%d;\n", eid, g_cg.loop.break_var, pending);
+  }
+}
+
 /* Emit a BeginNode whose body (and else, when ensure is present) provably
    cannot raise or non-locally unwind (an_begin_elides_setjmp). Skips setjmp,
    sp_exc_stack framing, and dead rescue clauses while preserving exact CRuby
@@ -14981,7 +15015,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
     EnsureCtx self_ctx = g_eh.ensure[g_cg.fn.ensure_depth - 1];
     g_cg.fn.ensure_depth--;
     buf_printf(b, "_ensure%d: {\n", eid);
-    emit_stmts(c, ensure_stmts, b, indent);
+    emit_ensure_body(c, ensure_stmts, eid, b, indent);
     emit_indent(b, indent); buf_puts(b, "}\n");
     emit_redo_region_close(b, &self_ctx, indent);
     if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
@@ -15291,7 +15325,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     emit_indent(b, indent);
     buf_printf(b, "int _rsp%d SP_CLEANUP(sp_rescue_sp_restore) = sp_rescue_sp; if (_excf%d) sp_rescue_push(sp_inflight_cause);\n",
                eid, eid);
-    emit_stmts(c, ensure_stmts, b, indent);
+    emit_ensure_body(c, ensure_stmts, eid, b, indent);
     emit_indent(b, indent);
     buf_puts(b, "}\n");
     emit_indent(b, indent);
@@ -23050,11 +23084,12 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       int bvargc = 0; const int *bvargs = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bvargc) : NULL;
       /* the instance_exec splice's own slot (emit_call_instance_eval_arms)
          held as its oint: the value with its nil, a bare `break` the nil */
-      int bo = !g_cg.loop.res_poly && g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty) && g_cg.loop.break_var == g_cg.loop.next_var;
+      int bo = loop_break_is_oint();
       if (bvargc > 0) {
         emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.break_var);
         if (g_cg.loop.res_poly) emit_boxed(c, bvargs[0], b);
         else if (bo) emit_oint_expr(c, bvargs[0], g_cg.loop.next_ty, b);
+        else if (loop_break_is_handle()) emit_strbuf_handle_of(c, bvargs[0], b);
         /* (an object of a class below the loop's value's: the store spells
            the cast, by the slot's kind; not every value, as a nil one into a
            plain Integer slot would take an oint's nil there) */
@@ -25855,6 +25890,19 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   { int rv = str_mutate_append_bang_arms(c, id, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
   { int rv = str_mutate_reassign_arms(c, b, indent, nt, name, recv, rt, argc, argv); if (rv >= 0) return rv; }
 
+  if (argc == 2 && sp_streq(name, "[]=") && nt_ref(nt, id, "tf_hash") >= 0) {
+    /* Boxing a local may allocate. Keep each boxed value live while
+       preparing the next operand. */
+    int h = ++g_tmp, k = ++g_tmp, v = ++g_tmp;
+    emit_indent(b, indent);
+    buf_puts(b, "{ ");
+    emit_root_boxed_node(c, recv, h, " ", b);
+    emit_root_boxed_node(c, argv[0], k, " ", b);
+    emit_root_boxed_node(c, argv[1], v, " ", b);
+    buf_printf(b, "sp_hash_transform_store(_t%d, _t%d, _t%d, ", h, k, v);
+    emit_int_expr(c, nt_ref(nt, id, "tf_hash"), b); buf_puts(b, "); }\n");
+    return 1;
+  }
   /* `h[x] = (x = 5)`, `a[i] = (i = 2; v)`: CRuby reads the receiver and
      the key before the value runs. The statement arms below read the key
      inside the set's argument list, after the value's assignment, so a

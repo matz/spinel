@@ -12,6 +12,10 @@
 
 #define SP_RUBY_VERSION "4.0.10"
 
+/* Block forwarding and emission use the same constructor cycle marks. */
+int proc_form_source(Compiler *c, int s);
+int ctor_site_on_cycle(Compiler *c, int id, int initm);
+
 /* Resolve a literal Struct dig to its final member, or -1 for a runtime
    step. On success owner names the leaf's class. path, if supplied, takes
    the member index for each of the count keys. */
@@ -2025,6 +2029,7 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s);
 /* A `Hash.new { }` default block lowered to a real proc (analyze_util.c);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);
+int an_hash_merge_source_list(const NodeTable *nt, int id);
 
 /* Element type an `each_with_object([])` accumulator is filled with, inferred
    from how the memo param is pushed to (following a forwarded callable's body).

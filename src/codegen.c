@@ -29517,19 +29517,12 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
   emit_rtclass_arm(c, "c.cls_id=sp_rtclass_site(c.cls_id);\n", b);
   if (c->nclasses > 0)
     buf_printf(b, "  if(c.cls_id>=0&&c.cls_id<%d)return sp_cls_is_module[c.cls_id];\n", c->nclasses);
-  /* the builtin modules, from the builtin table (builtin_module_at): by
-     runtime class id, or by name for one that has none (GC, Process,
-     ObjectSpace). Math had no place in a hand-kept list, so Math.class was
-     Class and Math.is_a?(Class) true. */
-  {
-    const char *mn; int mid;
-    buf_puts(b, "  return(0");
-    for (int i = 0; builtin_module_at(i, &mn, &mid); i++)
-      if (mid) buf_printf(b, "||c.cls_id==%d", mid);
-    for (int i = 0; builtin_module_at(i, &mn, &mid); i++)
-      if (!mid) buf_printf(b, "||(c.cls_id<0&&c.name&&strcmp(c.name,\"%s\")==0)", mn);
-    buf_puts(b, ");\n}\n");
-  }
+  /* the builtin modules, from the builtin table (sp_builtin_class_is_module
+     in lib/sp_exc.c, which reads its BC_MODULE rows): by runtime class id,
+     or by name for one that has none (GC, Process, ObjectSpace). Math had
+     no place in a hand-kept list, so Math.class was Class and
+     Math.is_a?(Class) true. */
+  buf_puts(b, "  return sp_builtin_class_is_module(c);\n}\n");
 
   /* sp_class_superclass: parent class for user classes (negative ids map to
      Object builtin). Returns ((sp_Class){-116}) for unknown/root. */

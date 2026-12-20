@@ -303,6 +303,7 @@ const char *sp_exc_parent_of_name(const char *cls);
    none. Compiled once here rather than in every program. */
 const char *sp_builtin_class_to_s(sp_int id);
 sp_int sp_builtin_id_of_name(const char *n);
+int sp_builtin_class_is_module(sp_Class c);   /* a builtin module, by id or by name */
 /* FNV-1a over a class name, for the name-keyed tables of the exception
    hierarchy. src/codegen.c fills the slots of the generated
    sp_user_exc_parent with the same function: change both together. */

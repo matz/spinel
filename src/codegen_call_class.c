@@ -2064,11 +2064,10 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
            module's where the run says the include ran) */
         int amm = -1;
         const char *amk = NULL;
-        Buf cref = {0};
-        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk))
+        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk)) {
+          Buf cref = {0};
           buf_printf(&cref, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : cst_%s)", cg_rk, amm, amk, cg_key);
-        if (cref.p) {
-          if (cgv && cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
+          if (cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
           else buf_puts(b, cref.p);
           free(cref.p);
         }

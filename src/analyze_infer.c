@@ -15990,6 +15990,8 @@ TyKind infer_uncached(Compiler *c, int id) {
        keeps the slot's own), so its slot is boxed: nil until one runs */
     if (lv && ct == TY_UNKNOWN && gvar_only_op_written(c, rn)) return TY_POLY;
     if (ct == TY_STRING || (lv && repr_of_slot(c, lv).handle)) return TY_STRING;   /* a handle slot */
+    /* a Bignum slot: the value read back is the slot's, a Bignum */
+    if (ct == TY_BIGINT) return TY_BIGINT;
     if (ty_is_numeric(ct) && ty_is_numeric(vt))
       return (ct == TY_FLOAT || vt == TY_FLOAT) ? TY_FLOAT : TY_INT;
     return ct != TY_UNKNOWN ? ct : vt;

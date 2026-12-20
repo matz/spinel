@@ -3582,7 +3582,7 @@ int emit_product_inspect_expr(Compiler *c, int id, Buf *b) {
 int emit_num_step_poly(Compiler *c, int node, TyKind want, int block_call, Buf *b) {
   if (node < 0) return 0;
   Repr repr = repr_of(c, node);
-  if (repr.as_ty != TY_NIL && !(block_call >= 0 && repr.as_ty == TY_COMPLEX) &&
+  if (repr.as_ty != TY_NIL && !(block_call >= 0 && (repr.as_ty == TY_COMPLEX || repr.as_ty == TY_VOID)) &&
       !(repr.as_ty == TY_POLY && repr.kind == RK_BOXED)) return 0;
   buf_puts(b, want == TY_FLOAT ? "sp_poly_to_f(" : want == TY_INT ? "sp_poly_arg_int_chk(" : "");
   int block = block_call >= 0;

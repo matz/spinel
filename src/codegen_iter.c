@@ -8434,30 +8434,180 @@ static void emit_step_frange_recv(Compiler *c, int recv, TyKind rt, Buf *b) {
   else emit_expr(c, recv, b);
 }
 
+/* The resolved block can belong to a forwarded call. Keep its binding
+   with the receiver and the call whose arguments drive this walk. */
+typedef struct {
+  int id, recv, block, body;
+  const char *param, *local;
+} IterWalk;
+
+static void emit_walk_member(Compiler *c, const IterWalk *w, TyKind type, const char *value, Buf *b, int indent) {
+  emit_scalar_member(c, w->block, w->param, w->local, type, value, b, indent + 1);
+  emit_loop_body(c, w->body, b, indent + 1);
+  emit_indent(b, indent); buf_puts(b, "}\n");
+}
+
+static void emit_walk_temp(Compiler *c, const IterWalk *w, TyKind type, int temp, Buf *b, int indent) {
+  char value[32]; snprintf(value, sizeof value, "_t%d", temp);
+  emit_walk_member(c, w, type, value, b, indent);
+}
+
 /* Keep the exact boxed sequence for finite Rational walks. A boxed
    limit may be nil even when the receiver is a Float. */
-static void emit_numeric_step_boxed(Compiler *c, int id, int recv, TyKind rt, int block, int body,
-                                     const char *p0_orig, const char *p0, Buf *b, int indent) {
-  const NodeTable *nt = c->nt;
-  int sargc;
-  const int *sargv = nt_call_args(nt, id, &sargc);
+static int emit_numeric_step_boxed(Compiler *c, const IterWalk *w, TyKind rt, int sargc, const int *sargv, Buf *b, int indent) {
   int tc = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp;
   emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", tc);
-  if (rt == TY_RATIONAL) { buf_puts(b, "sp_box_rational("); emit_expr(c, recv, b); buf_puts(b, ")"); }
-  else emit_boxed(c, recv, b);
+  if (rt == TY_RATIONAL) { buf_puts(b, "sp_box_rational("); emit_expr(c, w->recv, b); buf_puts(b, ")"); }
+  else emit_boxed(c, w->recv, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", tc);
   emit_indent(b, indent);
   if (sargc) emit_root_boxed_node(c, sargv[0], tl, "\n", b);
   else emit_root_rbval(b, tl, NULL, "\n");
   emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = ", ts);
-  if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_POLY, id, b)) emit_boxed(c, sargv[1], b); } else buf_puts(b, "sp_box_int(1)");
+  if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_POLY, w->id, b)) emit_boxed(c, sargv[1], b); } else buf_puts(b, "sp_box_int(1)");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", ts);
   emit_indent(b, indent);
   emit_boxed_step_head(b, tc, tl, ts, "0", NULL, 1);
   buf_puts(b, " {\n");
-  emit_scalar_temp(c, block, p0_orig, p0, TY_POLY, tc, b, indent + 1);
-  emit_loop_body(c, body, b, indent + 1);
-  emit_indent(b, indent); buf_puts(b, "}\n");
+  emit_walk_temp(c, w, TY_POLY, tc, b, indent);
+  return 1;
+}
+
+static int emit_open_integer_step(Compiler *c, const IterWalk *w, int sargc, const int *sargv, Buf *b, int indent) {
+  int tr = step_recv_hoists(c, w->id, sargc, sargv) ? step_bind_recv(c, w->id, w->recv, "sp_int", emit_step_recv_int, sargc, sargv, b, indent) : 0;
+  int t = ++g_tmp, ts = ++g_tmp;
+  emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
+  if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_INT, w->id, b)) emit_int_expr(c, sargv[1], b); } else buf_puts(b, "1");
+  buf_puts(b, ";\n");
+  emit_indent(b, indent);
+  buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
+  emit_indent(b, indent);
+  buf_printf(b, "for (sp_int _t%d = ", t); if (tr) buf_printf(b, "_t%d", tr); else emit_step_recv_int(c, w->recv, b);
+  buf_printf(b, "; ; _t%d += _t%d) {\n", t, ts);
+  emit_walk_temp(c, w, TY_INT, t, b, indent);
+  return 1;
+}
+
+static int emit_integer_step(Compiler *c, const IterWalk *w, int sargc, const int *sargv, Buf *b, int indent) {
+  int t = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp, tv = 0;
+  int tr = nt_kind(c->nt, w->recv) == NK_IntegerNode ? 0 : step_bind_recv(c, w->id, w->recv, "sp_int", emit_step_recv_int, sargc, sargv, b, indent);
+  if (repr_of(c, sargv[0]).kind == RK_BOXED) {
+    char tvs[32]; tv = ++g_tmp; snprintf(tvs, sizeof tvs, "_t%d", tv);
+    emit_indent(b, indent); emit_root_boxed_node(c, sargv[0], tv, "\n", b);
+    emit_indent(b, indent); buf_printf(b, "sp_int _t%d = _t%d.tag == SP_TAG_NIL ? 0 : ", tl, tv);
+    emit_unbox_text(c, TY_INT, tvs, b); buf_puts(b, ";\n");
+  }
+  long long lit_l = 0, lit_s = 1;
+  int lit_l_ok = 0, lit_s_ok = sargc < 2;
+  if (!tv) {
+    Buf lb; memset(&lb, 0, sizeof lb); emit_int_expr(c, sargv[0], &lb);
+    lit_l_ok = c_int_literal_text(lb.p, &lit_l);
+    emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s;\n", tl, lb.p ? lb.p : "0");
+    free(lb.p);
+  }
+  /* a step typed Bignum: the counter steps by its magnitude
+     (sp_int_loop_next_by), where the conversion to the counter's
+     sp_int raised for one past the word */
+  if (!tv && sargc >= 2 && repr_of(c, sargv[1]).kind != RK_BOXED && repr_as_ty(c, sargv[1]) == TY_BIGINT) {
+    int tu = ++g_tmp, tp = ++g_tmp, tg = ++g_tmp;
+    emit_indent(b, indent); buf_printf(b, "int _t%d, _t%d; uintptr_t _t%d = sp_bigint_step_by(", tu, tp, ts);
+    emit_expr(c, sargv[1], b); buf_printf(b, ", &_t%d, &_t%d);\n", tu, tp);
+    emit_indent(b, indent);
+    buf_printf(b, "if (_t%d == 0 && !_t%d) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts, tp);
+    emit_indent(b, indent);
+    buf_printf(b, "for (sp_int _t%d = ", t); if (tr) buf_printf(b, "_t%d", tr); else emit_expr(c, w->recv, b);
+    buf_printf(b, ", _t%d = _t%d ? _t%d <= _t%d : _t%d >= _t%d; _t%d; _t%d = sp_int_loop_next_by(&_t%d, _t%d, _t%d, _t%d, _t%d)) {\n",
+               tg, tu, t, tl, t, tl, tg, tg, t, tl, tu, ts, tp);
+    emit_walk_temp(c, w, TY_INT, t, b, indent);
+    return 1;
+  }
+  emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
+  if (sargc >= 2) {
+    Buf sbf; memset(&sbf, 0, sizeof sbf);
+    if (!emit_num_step_poly(c, sargv[1], TY_INT, w->id, &sbf)) emit_int_expr(c, sargv[1], &sbf);
+    lit_s_ok = c_int_literal_text(sbf.p, &lit_s);
+    buf_puts(b, sbf.p ? sbf.p : "0");
+    free(sbf.p);
+  }
+  else buf_puts(b, "1");
+  buf_puts(b, ";\n");
+  emit_indent(b, indent);
+  buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
+  emit_indent(b, indent);
+  /* the limit is the counter's last value: it steps only while the
+     next one is within it (sp_int_loop_next), so a limit near 2**63-1
+     ends the loop where `_t += step` went past it and round forever;
+     a nil limit has no last value and steps on */
+  int tg = ++g_tmp;
+  buf_printf(b, "for (sp_int _t%d = ", t); if (tr) buf_printf(b, "_t%d", tr); else emit_expr(c, w->recv, b);
+  if (tv) buf_printf(b, ", _t%d = _t%d.tag == SP_TAG_NIL || (_t%d >= 0 ? _t%d <= _t%d : _t%d >= _t%d);"
+                        " _t%d; _t%d = _t%d.tag == SP_TAG_NIL ? (_t%d += _t%d, 1) : sp_int_loop_next(&_t%d, _t%d, _t%d)) {\n",
+                     tg, tv, ts, t, tl, t, tl, tg, tg, tv, t, ts, t, tl, ts);
+  /* a literal last value and step whose sum is an sp_int on every target,
+     32-bit ones too (`341.step(589, 8)`): the counter cannot pass the last
+     value by wrapping, so it steps by `+=` and is tested against it, as
+     before sp_int_loop_next, which cost a hot loop (optcarrot's PPU main
+     loop) its folded test */
+  else if (lit_l_ok && lit_s_ok && lit_s != 0 &&
+           lit_l > -(1LL << 30) && lit_l < (1LL << 30) && lit_s > -(1LL << 30) && lit_s < (1LL << 30))
+    buf_printf(b, "; _t%d %s _t%d; _t%d += _t%d) {\n", t, lit_s > 0 ? "<=" : ">=", tl, t, ts);
+  else buf_printf(b, ", _t%d = _t%d >= 0 ? _t%d <= _t%d : _t%d >= _t%d; _t%d; _t%d = sp_int_loop_next(&_t%d, _t%d, _t%d)) {\n",
+                  tg, ts, t, tl, t, tl, tg, tg, t, tl, ts);
+  emit_walk_temp(c, w, TY_INT, t, b, indent);
+  return 1;
+}
+
+static int emit_float_step(Compiler *c, const IterWalk *w, int no_limit, int sargc, const int *sargv, Buf *b, int indent) {
+  int tb = step_bind_recv(c, w->id, w->recv, "sp_float", emit_step_recv_float, sargc, sargv, b, indent), tl = ++g_tmp, ts = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp;
+  /* the limit and the step through the Float slot's conversion: a BOXED
+     one (an Integer local under --int-overflow=promote, the argument of a
+     boxed receiver's Float arm) unboxes, a typed Integer widens, and a
+     non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
+  /* Evaluate an explicit limit before the stride. An omitted limit
+     has no expression and takes its sign from the stride. */
+  if (!no_limit) {
+    emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);
+    emit_float_expr(c, sargv[0], b); buf_puts(b, ";\n");
+  }
+  emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
+  if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, w->id, b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "SP_FLT(1.0)");
+  buf_puts(b, ";\n");
+  if (no_limit) {
+    emit_indent(b, indent);
+    buf_printf(b, "sp_float _t%d = _t%d < 0 ? -HUGE_VAL : HUGE_VAL;\n", tl, ts);
+  }
+  /* a zero step never advances, so CRuby rejects it outright (#3648) */
+  emit_indent(b, indent);
+  buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
+  emit_indent(b, indent);
+  /* keep the count as a float: NaN begin/limit/step makes `i < NaN` false
+     (0 iterations, matching CRuby) instead of UB from casting NaN to int
+     (#3010) */
+  buf_printf(b, "sp_float _t%d = sp_float_step_size(_t%d, _t%d, _t%d, 0);\n", tn, tb, tl, ts);
+  emit_indent(b, indent);
+  buf_printf(b, "for (sp_int _t%d = 0; (sp_float)_t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
+  char elem[96]; snprintf(elem, sizeof elem, "sp_float_step_at(_t%d, _t%d, _t%d, _t%d)", tb, tl, ts, ti);
+  emit_walk_member(c, w, TY_FLOAT, elem, b, indent);
+  return 1;
+}
+
+/* Return -1 to leave a different receiver to the remaining arms. */
+static int emit_numeric_step_walk(Compiler *c, const IterWalk *w, Repr rr, Buf *b, int indent) {
+  int argc;
+  const int *args = nt_call_args(c->nt, w->id, &argc);
+  TyKind rt = rr.as_ty;
+  if (rt == TY_RATIONAL || rr.big || (rt == TY_POLY && an_rat_value(c, w->recv)) ||
+      (rt == TY_INT && an_int_step_boxed(c, w->id, 0)) ||
+      (rt == TY_FLOAT && an_float_step_dynamic_limit(c, w->id)))
+    return emit_numeric_step_boxed(c, w, rt, argc, args, b, indent);
+  if (!ty_is_int_or_float(rt)) return -1;
+
+  int open = !argc || nt_kind(c->nt, args[0]) == NK_NilNode;
+  int floating = rt == TY_FLOAT || (!open && repr_as_ty(c, args[0]) == TY_FLOAT) ||
+                 (argc >= 2 && repr_as_ty(c, args[1]) == TY_FLOAT);
+  if (floating) return emit_float_step(c, w, open, argc, args, b, indent);
+  if (open) return emit_open_integer_step(c, w, argc, args, b, indent);
+  return emit_integer_step(c, w, argc, args, b, indent);
 }
 
 static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
@@ -9197,141 +9347,10 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     return 1;
   }
 
-  if (op == ITER_OP_STEP && (rt == TY_RATIONAL || rr.big || (rt == TY_POLY && an_rat_value(c, recv)) ||
-                            (rt == TY_INT && an_int_step_boxed(c, id, 0)) ||
-                            (rt == TY_FLOAT && an_float_step_dynamic_limit(c, id)))) {
-    emit_numeric_step_boxed(c, id, recv, rt, block, body, p0_orig, p0, b, indent);
-    return 1;
-  }
-
-  /* num.step(limit[, step]) { [|i|] ... } -- stepping loop. A float receiver
-     or a float limit/step makes it a float walk (yielding floats), computed
-     by iteration count to avoid floating-point drift (CRuby semantics). */
-  if (op == ITER_OP_STEP && (ty_is_int_or_float(rt))) {
-    int sargc; const int *sargv = nt_call_args(nt, id, &sargc);
-    /* no limit (or an explicit nil limit): Integer#step iterates unboundedly
-       until the block breaks (#2582). Integer receiver + integer step only. */
-    int no_limit = sargc == 0 ||
-                   (nt_kind(nt, sargv[0]) == NK_NilNode);
-    if (no_limit && rt == TY_INT &&
-        (sargc < 2 || repr_as_ty(c, sargv[1]) != TY_FLOAT)) {
-      int tr = step_recv_hoists(c, id, sargc, sargv) ? step_bind_recv(c, id, recv, "sp_int", emit_step_recv_int, sargc, sargv, b, indent) : 0;
-      int t = ++g_tmp, ts = ++g_tmp;
-      emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
-      if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_INT, id, b)) emit_int_expr(c, sargv[1], b); } else buf_puts(b, "1");
-      buf_puts(b, ";\n");
-      emit_indent(b, indent);
-      buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
-      emit_indent(b, indent);
-      buf_printf(b, "for (sp_int _t%d = ", t); if (tr) buf_printf(b, "_t%d", tr); else emit_step_recv_int(c, recv, b);
-      buf_printf(b, "; ; _t%d += _t%d) {\n", t, ts);
-      emit_scalar_temp(c, block, p0_orig, p0, TY_INT, t, b, indent + 1);
-      emit_loop_body(c, body, b, indent + 1);
-      emit_indent(b, indent); buf_puts(b, "}\n");
-      return 1;
-    }
-    /* (only a Float receiver reaches here with none: the endless walk by 1.0) */
-    int is_float = (rt == TY_FLOAT) || repr_as_ty(c, sargv[0]) == TY_FLOAT ||
-                   (sargc >= 2 && repr_as_ty(c, sargv[1]) == TY_FLOAT);
-    if (!is_float) {
-      int t = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp, tv = 0;
-      int tr = nt_kind(nt, recv) == NK_IntegerNode ? 0 : step_bind_recv(c, id, recv, "sp_int", emit_step_recv_int, sargc, sargv, b, indent);
-      if (repr_of(c, sargv[0]).kind == RK_BOXED) {
-        char tvs[32]; tv = ++g_tmp; snprintf(tvs, sizeof tvs, "_t%d", tv);
-        emit_indent(b, indent); emit_root_boxed_node(c, sargv[0], tv, "\n", b);
-        emit_indent(b, indent); buf_printf(b, "sp_int _t%d = _t%d.tag == SP_TAG_NIL ? 0 : ", tl, tv);
-        emit_unbox_text(c, TY_INT, tvs, b); buf_puts(b, ";\n");
-      }
-      long long lit_l = 0, lit_s = 1;
-      int lit_l_ok = 0, lit_s_ok = sargc < 2;
-      if (!tv) {
-        Buf lb; memset(&lb, 0, sizeof lb); emit_int_expr(c, sargv[0], &lb);
-        lit_l_ok = c_int_literal_text(lb.p, &lit_l);
-        emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s;\n", tl, lb.p ? lb.p : "0");
-        free(lb.p);
-      }
-      /* a step typed Bignum: the counter steps by its magnitude
-         (sp_int_loop_next_by), where the conversion to the counter's
-         sp_int raised for one past the word */
-      if (!tv && sargc >= 2 && repr_of(c, sargv[1]).kind != RK_BOXED && repr_as_ty(c, sargv[1]) == TY_BIGINT) {
-        int tu = ++g_tmp, tp = ++g_tmp, tg = ++g_tmp;
-        emit_indent(b, indent); buf_printf(b, "int _t%d, _t%d; uintptr_t _t%d = sp_bigint_step_by(", tu, tp, ts);
-        emit_expr(c, sargv[1], b); buf_printf(b, ", &_t%d, &_t%d);\n", tu, tp);
-        emit_indent(b, indent);
-        buf_printf(b, "if (_t%d == 0 && !_t%d) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts, tp);
-        emit_indent(b, indent);
-        buf_printf(b, "for (sp_int _t%d = ", t); if (tr) buf_printf(b, "_t%d", tr); else emit_expr(c, recv, b);
-        buf_printf(b, ", _t%d = _t%d ? _t%d <= _t%d : _t%d >= _t%d; _t%d; _t%d = sp_int_loop_next_by(&_t%d, _t%d, _t%d, _t%d, _t%d)) {\n",
-                   tg, tu, t, tl, t, tl, tg, tg, t, tl, tu, ts, tp);
-        emit_scalar_temp(c, block, p0_orig, p0, TY_INT, t, b, indent + 1);
-        emit_loop_body(c, body, b, indent + 1);
-        emit_indent(b, indent); buf_puts(b, "}\n");
-        return 1;
-      }
-      emit_indent(b, indent); buf_printf(b, "sp_int _t%d = ", ts);
-      if (sargc >= 2) {
-        Buf sbf; memset(&sbf, 0, sizeof sbf);
-        if (!emit_num_step_poly(c, sargv[1], TY_INT, id, &sbf)) emit_int_expr(c, sargv[1], &sbf);
-        lit_s_ok = c_int_literal_text(sbf.p, &lit_s);
-        buf_puts(b, sbf.p ? sbf.p : "0");
-        free(sbf.p);
-      }
-      else buf_puts(b, "1");
-      buf_puts(b, ";\n");
-      emit_indent(b, indent);
-      buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
-      emit_indent(b, indent);
-      /* the limit is the counter's last value: it steps only while the
-         next one is within it (sp_int_loop_next), so a limit near 2**63-1
-         ends the loop where `_t += step` went past it and round forever;
-         a nil limit has no last value and steps on */
-      int tg = ++g_tmp;
-      buf_printf(b, "for (sp_int _t%d = ", t); if (tr) buf_printf(b, "_t%d", tr); else emit_expr(c, recv, b);
-      if (tv) buf_printf(b, ", _t%d = _t%d.tag == SP_TAG_NIL || (_t%d >= 0 ? _t%d <= _t%d : _t%d >= _t%d);"
-                            " _t%d; _t%d = _t%d.tag == SP_TAG_NIL ? (_t%d += _t%d, 1) : sp_int_loop_next(&_t%d, _t%d, _t%d)) {\n",
-                         tg, tv, ts, t, tl, t, tl, tg, tg, tv, t, ts, t, tl, ts);
-      /* a literal last value and step whose sum is an sp_int on every target,
-         32-bit ones too (`341.step(589, 8)`): the counter cannot pass the last
-         value by wrapping, so it steps by `+=` and is tested against it, as
-         before sp_int_loop_next, which cost a hot loop (optcarrot's PPU main
-         loop) its folded test */
-      else if (lit_l_ok && lit_s_ok && lit_s != 0 &&
-               lit_l > -(1LL << 30) && lit_l < (1LL << 30) && lit_s > -(1LL << 30) && lit_s < (1LL << 30))
-        buf_printf(b, "; _t%d %s _t%d; _t%d += _t%d) {\n", t, lit_s > 0 ? "<=" : ">=", tl, t, ts);
-      else buf_printf(b, ", _t%d = _t%d >= 0 ? _t%d <= _t%d : _t%d >= _t%d; _t%d; _t%d = sp_int_loop_next(&_t%d, _t%d, _t%d)) {\n",
-                      tg, ts, t, tl, t, tl, tg, tg, t, tl, ts);
-      emit_scalar_temp(c, block, p0_orig, p0, TY_INT, t, b, indent + 1);
-      emit_loop_body(c, body, b, indent + 1);
-      emit_indent(b, indent); buf_puts(b, "}\n");
-      return 1;
-    }
-    int tb = step_bind_recv(c, id, recv, "sp_float", emit_step_recv_float, sargc, sargv, b, indent), tl = ++g_tmp, ts = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp;
-    /* the limit and the step through the Float slot's conversion: a BOXED
-       one (an Integer local under --int-overflow=promote, the argument of a
-       boxed receiver's Float arm) unboxes, a typed Integer widens, and a
-       non-Numeric is CRuby's TypeError rather than a C build error (#4774) */
-    emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", ts);
-    if (sargc >= 2) { if (!emit_num_step_poly(c, sargv[1], TY_FLOAT, id, b)) emit_float_expr(c, sargv[1], b); } else buf_puts(b, "SP_FLT(1.0)");
-    buf_puts(b, ";\n");
-    /* a nil limit is ruby_float_step's infinite end in the step's direction */
-    emit_indent(b, indent); buf_printf(b, "sp_float _t%d = ", tl);
-    if (no_limit) buf_printf(b, "_t%d < 0 ? -HUGE_VAL : HUGE_VAL", ts); else emit_float_expr(c, sargv[0], b);
-    buf_puts(b, ";\n");
-    /* a zero step never advances, so CRuby rejects it outright (#3648) */
-    emit_indent(b, indent);
-    buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts);
-    emit_indent(b, indent);
-    /* keep the count as a float: NaN begin/limit/step makes `i < NaN` false
-       (0 iterations, matching CRuby) instead of UB from casting NaN to int
-       (#3010) */
-    buf_printf(b, "sp_float _t%d = sp_float_step_size(_t%d, _t%d, _t%d, 0);\n", tn, tb, tl, ts);
-    emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; (sp_float)_t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
-    char elem[96]; snprintf(elem, sizeof elem, "sp_float_step_at(_t%d, _t%d, _t%d, _t%d)", tb, tl, ts, ti);
-    emit_scalar_member(c, block, p0_orig, p0, TY_FLOAT, elem, b, indent + 1);
-    emit_loop_body(c, body, b, indent + 1);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return 1;
+  if (op == ITER_OP_STEP) {
+    IterWalk walk = {id, recv, block, body, p0_orig, p0};
+    int rv = emit_numeric_step_walk(c, &walk, rr, b, indent);
+    if (rv >= 0) return rv;
   }
 
   { int rv = iter_boxed_str_block_arm(c, id, b, indent, name, recv, rt); if (rv >= 0) return rv; }

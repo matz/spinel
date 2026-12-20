@@ -16717,10 +16717,15 @@ static int an_rat_operand(Compiler *c, int n, int infer) {
 
 /* A runtime limit can be nil. Converting it to Float before the
    walk has checked for an open end would raise instead. */
+/* Evaluate a computed limit before the stride, then check the stride
+   before converting the limit. The boxed walk keeps those operations
+   separate and treats a computed nil as an open limit. */
 int an_float_step_dynamic_limit(Compiler *c, int id) {
   int n;
   const int *av = nt_call_args(c->nt, id, &n);
-  return n > 0 && comp_ntype(c, av[0]) == TY_POLY;
+  if (!n || nt_kind(c->nt, av[0]) == NK_NilNode) return 0;
+  TyKind limit = comp_ntype(c, av[0]);
+  return !ty_is_numeric(limit) && limit != TY_RATIONAL;
 }
 
 /* An Integer's step(limit[, step]) with a Rational limit or step and no
@@ -16757,6 +16762,7 @@ int an_int_step_boxed(Compiler *c, int id, int infer) {
   }
   /* Without a limit only the machine Integer pair stays Integer.
      The boxed walk converts a Rational or a wide stride to Float. */
+  if (blk && !open && ty_is_nil_or_void(limit)) return 1;
   if (open && stride == TY_BIGINT) return 1;
   /* With an Integer stride and a block, an infinite Float limit yields
      Integers and a finite one yields Floats. Let the boxed walk decide

@@ -19104,6 +19104,28 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     any_rank ? "        else if (v->mark == 2) sp_ivar_rank((sp_ivrank *)(o + v->setoff), (sp_ivrank *)(o + d->ordoff), "
                "sp_ivar_renumber, (int)*(sp_int *)(o + d->clsoff), p);\n" : "");
 }
+/* A class or module value in a Marshal stream is its name (`c`, or `m` for a
+   module): sp_marshal_v.cls_name writes it, from the class tables the
+   machinery emits, and cls_of_name reads it back as the class value the
+   program holds, a builtin's or one of the program's. */
+static void emit_marshal_class_hooks(Compiler *c, Buf *b) {
+  buf_puts(b, "static const char *sp_mar_cls_name(sp_RbVal v, int *mod, const char **shown){\n"
+              "  sp_Class c = v.cls_id == SP_CLASS_BY_NAME ? (sp_Class){-1, v.v.s} : (sp_Class){v.v.i, NULL};\n"
+              "  *mod = sp_class_is_module_val(c);\n"
+              "  const char *n = sp_class_name_or_nil(c);\n"
+              "  if (!n) *shown = sp_class_display_fn ? sp_class_display_fn(c) : sp_class_to_s(c);\n"
+              "  return n;\n}\n");
+  buf_puts(b, "static int sp_mar_cls_of_name(const char *n, sp_RbVal *out, int *mod){\n"
+              "  sp_int id = sp_builtin_id_of_name(n);\n");
+  buf_printf(b, "  for (int i = 0; id == SP_CLASS_NIL_ID && i < %d; i++){const char *s = sp_class_name_or_nil((sp_Class){i, NULL}); if (s && !strcmp(s, n)) id = i;}\n",
+             c->nclasses);
+  buf_puts(b, "  const char *bn = id == SP_CLASS_NIL_ID ? sp_builtin_class_name_of(n) : NULL;\n"
+              "  if (id == SP_CLASS_NIL_ID && !bn) return 0;\n"
+              "  sp_Class c = {bn ? -1 : id, bn};\n"
+              "  *mod = sp_class_is_module_val(c);\n"
+              "  *out = sp_box_class(c);\n"
+              "  return 1;\n}\n");
+}
 static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   emit_cext_marshal_check(c, b);
   buf_puts(b,
@@ -19162,6 +19184,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   free(names);
   free(has);
   emit_marshal_generic(c, nn, nanon, any_anon, R.any_rank, R.any_oarr, b);
+  emit_marshal_class_hooks(c, b);
 }
 
 /* A parent parameter a bare `super` has no argument for: `*rest` takes an
@@ -23815,7 +23838,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_printf(b, "%ssp_sym sp_sym_intern(const char *s);\n", g_ext_init_name ? "" : "static ");
     buf_puts(b,
       "static int sp_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p);\n"
-      "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv, int *ok);\n");
+      "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv, int *ok);\n"
+      "static const char *sp_mar_cls_name(sp_RbVal v, int *mod, const char **shown);\n"
+      "static int sp_mar_cls_of_name(const char *n, sp_RbVal *out, int *mod);\n");
   }
   if (g_cgp.has_user_cmp)
     buf_puts(b, "static sp_int sp_obj_cmp_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *comparable);\n");
@@ -24111,6 +24136,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "  sp_marshal_v.obj_load = sp_marshal_obj_load;\n"
       "  sp_marshal_v.records = 1;\n"
       "  sp_marshal_v.raise = sp_marv_raise;\n");
+    buf_puts(b, "  sp_marshal_v.cls_name = sp_mar_cls_name;\n  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");
   }
   if (g_cgp.gen_obj_hash)
     buf_puts(b, "  sp_obj_to_hash_fn = sp_obj_to_hash;\n");
@@ -27042,7 +27068,8 @@ static void scan_prologue_features(Compiler *c) {
       /* Marshal.load reconstructs symbols at runtime, so it needs the symbol
          table (sp_sym_intern / sp_sym_to_s) emitted even if the program uses no
          symbol literals; it also drives the sp_marshal_v vtable install. */
-      else if (sp_streq(nm, "Marshal")) { g_cgp.uses_marshal = 1; g_cgp.uses_symbols = 1; }
+      /* (and the class tables a class in the stream is written and read by) */
+      else if (sp_streq(nm, "Marshal")) { g_cgp.uses_marshal = 1; g_cgp.uses_symbols = 1; g_cgp.needs_class_machinery = 1; }
     }
     else if (ty_k == NK_GlobalVariableReadNode || ty_k == NK_GlobalVariableWriteNode) {
       const char *nm = nt_str(nt, i, "name");

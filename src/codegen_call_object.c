@@ -3789,11 +3789,28 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
   else buf_printf(b, "_t%d; })", tv);
 }
 
+static void emit_ivar_id_cell(Compiler *c, const LocalVar *g, Buf *b) {
+  buf_printf(b, repr_of_slot(c, g).kind == RK_BOXED ? "gv_%s = sp_box_int(1LL); " : "gv_%s = 1LL; ", g->name);
+}
+
 /* CRuby interns a valid name after evaluating both arguments, before
    checking whether the receiver accepts the write. */
 void emit_ivar_set_id(Compiler *c, int id, Buf *b) {
   const LocalVar *g = cplan_ivar_id_write(c, id);
-  if (g) buf_printf(b, repr_of_slot(c, g).kind == RK_BOXED ? "gv_%s = sp_box_int(1LL); " : "gv_%s = 1LL; ", g->name);
+  if (g) emit_ivar_id_cell(c, g, b);
+}
+
+/* Compare the validated name without interning the other candidates. */
+void emit_computed_ivar_ids(Compiler *c, const char *syv, Buf *b) {
+  int cursor = 0;
+  const char *name;
+  const LocalVar *g;
+  while ((g = cplan_next_computed_ivar_id(c, &cursor, &name))) {
+    buf_printf(b, "if (!strcmp(sp_sym_to_s(%s), \"", syv);
+    emit_c_escaped_n(b, name, strlen(name));
+    buf_puts(b, "\")) ");
+    emit_ivar_id_cell(c, g, b);
+  }
 }
 
 static int emit_data_ivar_set(Compiler *c, int id, int recv, int value, int cid, Buf *b) {

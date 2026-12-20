@@ -13986,7 +13986,18 @@ static int lr_rep_runs_once(Compiler *c, int e) {
   int runs = elab_block_when(c, call, 0), sure;
   if (runs == ELAB_BLK_LATER || runs == ELAB_BLK_UNKNOWN) return 0;
   int cnt = lr_block_count(c, call, runs == ELAB_BLK_NOW, &sure);
-  return cnt == LR_CNT_ONCE || cnt == LR_CNT_ZERO;
+  if (cnt != LR_CNT_ONCE && cnt != LR_CNT_ZERO) return 0;
+  /* (a redo of the block's own runs its body again) */
+  int blk = nt_ref(nt, call, "block"), n;
+  const int *par = elab_node_parents(c, &n);
+  NT_FOREACH_KIND(nt, NK_RedoNode, id) {
+    for (int q = id < n ? par[id] : -1; q >= 0 && q < n; q = par[q]) {
+      NodeKind k = nt_kind(nt, q);
+      if (nt_is_block_kind(k)) { if (q == blk) return 0; break; }
+      if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_DefNode) break;
+    }
+  }
+  return 1;
 }
 static int lr_runs_again(Compiler *c, int node, LoadPoint p) {
   LoadRecord *r = c->lrec;

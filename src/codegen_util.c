@@ -2563,11 +2563,13 @@ const char *nil_value(TyKind t) {
   return tr ? tr->nil : NULL;
 }
 
-/* A conditional store may not have run, or its frozen check may have
-   raised. Subsequent reads, including &&=, then need the assigned flag. */
-static int cvar_has_conditional_write(Compiler *c, const char *nm) {
+/* Conditional and operator writes read the slot. A previous assignment
+   may not have run or its frozen check may have raised. */
+static int cvar_has_read_modify_write(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassVariableOperatorWriteNode, id)
+    if (sp_streq(nt_str(nt, id, "name"), nm)) return 1;
   NT_FOREACH_KIND(nt, NK_ClassVariableAndWriteNode, id)
     if (sp_streq(nt_str(nt, id, "name"), nm)) return 1;
   NT_FOREACH_KIND(nt, NK_ClassVariableOrWriteNode, id)
@@ -2583,7 +2585,7 @@ static int cvar_has_conditional_write(Compiler *c, const char *nm) {
 int cvar_defined_probed(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
-  if (cvar_has_conditional_write(c, nm)) return 1;
+  if (cvar_has_read_modify_write(c, nm)) return 1;
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
     if (kk == NK_NONE) continue;
@@ -2610,7 +2612,7 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
 
 /* An unassigned or removed variable raises NameError on read. */
 int cvar_may_be_unset(Compiler *c, const char *nm) {
-  if (cvar_has_conditional_write(c, nm)) return 1;
+  if (cvar_has_read_modify_write(c, nm)) return 1;
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
   for (int k = an_calls_named_first(c, "remove_class_variable"); k >= 0; k = an_calls_named_next(k)) {

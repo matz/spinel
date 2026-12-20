@@ -23,7 +23,18 @@ module JSON
             out = +""
             depth = state.depth
             begin
-              state.__emit(self, out)
+              # (the value's own form, as json's generator method writes
+              # it: a subclass's #to_json that calls super is not asked
+              # again)
+              if is_a?(::Hash)
+                state.__send__(:__hash, self, out)
+              elsif is_a?(::Array)
+                state.__send__(:__array, self, out)
+              elsif is_a?(::String)
+                out << JSON.__escape(self, state.__send__(:__esc))
+              else
+                state.__emit(self, out)
+              end
             ensure
               state.depth = depth
             end

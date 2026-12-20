@@ -1,0 +1,54 @@
+to_proc
+[2]
+to_proc
+[false, true]
+to_proc
+[1]
+to_proc
+[[2], [1]]
+make_conv
+to_proc
+[false, true]
+to_proc
+[2]
+to_proc
+"private method 'select' called for nil"
+to_proc
+"undefined method 'map' for nil"
+to_proc
+"undefined method 'reject' for nil"
+to_proc
+"undefined method 'partition' for nil"
+make_conv
+to_proc
+"undefined method 'map' for nil"
+to_proc
+"private method 'select' called for nil"
+to_proc
+"undefined method 'map' for nil"
+key
+"undefined method 'sort_by' for nil"
+to_proc
+"undefined method 'each' for nil"
+to_proc
+"undefined method 'collect' for nil"
+to_proc
+"undefined method 'find_all' for nil"
+key
+"undefined method 'sum' for nil"
+to_proc
+"private method 'select' called for nil"
+to_proc
+[true, false, true]
+key
+[3, 2, 1]
+to_proc
+[3, 1, 2]
+to_proc
+[true, false, true]
+to_proc
+[3, 2]
+key
+-6
+to_proc
+[3, 2]

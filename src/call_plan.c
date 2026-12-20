@@ -24596,7 +24596,18 @@ int cplan_nil(Compiler *c, int id) {
   /* (an attr reader's answer is its ivar's: an Array one that no class's
      initialize sets first is tested as the ivar's read is,
      cplan_nil_ivar_tested) */
-  int reader_tested = (rk == NK_CallNode || rk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt));
+  /* (the last statement of a sequence the compiler put ahead of the receiver, `(t = b; x).select { }`, too) */
+  int rl = r;
+  for (;;) {
+    NodeKind lk = nt_kind(nt, rl);
+    int in = lk == NK_ParenthesesNode ? nt_ref(nt, rl, "body") : -1, bn = 0;
+    const int *bs = lk == NK_StatementsNode ? nt_arr(nt, rl, "body", &bn) : NULL;
+    if (bs && bn > 0) in = bs[bn - 1];
+    if (in < 0 || nt_int(nt, rl, "node_line", 0) > 0) break;
+    rl = in;
+  }
+  NodeKind rlk = nt_kind(nt, rl);
+  int reader_tested = (rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt));
   if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */

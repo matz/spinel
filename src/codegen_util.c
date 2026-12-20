@@ -8803,26 +8803,6 @@ void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v,
   }
   else emit_slot_orw_value(c, slot, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
 }
-/* `obj.x ||= v` through the attribute's field (class cid, ivar iv, receiver
-   temp recv such as "_t3", prefix pfx such as "_t3->"). The store is the
-   writer's `@x = v`: a frozen receiver refuses it, where the store runs. */
-void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
-                         const char *ref, int v, int is_or, const char *mark, Buf *b) {
-  int cid = h->cid, iv = h->idx;
-  TyKind t = h->r.as_ty;
-  char nt[300];
-  Buf fz; memset(&fz, 0, sizeof fz);
-  emit_frozen_obj_guard(c, cid, recv, &fz);
-  const char *sv_guard = g_cg.fn.orw_store_guard;
-  g_cg.fn.orw_store_guard = fz.p;
-  if (oint_kind(t) && iv >= 0 && ivar_has_nilbit(c, cid, iv)) {
-    ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
-    emit_slot_orw_value(c, h->r, ref, v, is_or, nt, cid, iv, pfx, mark, b);
-  }
-  else emit_slot_orw_value(c, h->r, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
-  g_cg.fn.orw_store_guard = sv_guard;
-  free(fz.p);
-}
 /* The nil test of ivar iv of class cid behind `ref` ("self->iv_x", the
    field) for an or-write statement: the bit, the oint's flag, or NULL */
 int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap) {

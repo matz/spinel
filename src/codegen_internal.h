@@ -1717,15 +1717,13 @@ void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const cha
    A field also carries its class, index and prefix for the bit update. */
 void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
                          const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
-/* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
+/* `@x ||= v` at write node id;
    `mark` as emit_slot_orw_value's */
 void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
                          const char *mark, Buf *b);
-void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
-                         const char *ref, int v, int is_or, const char *mark, Buf *b);
 int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
-int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b);
+void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
 int seeded_array_kind_mismatch(TyKind slot, TyKind vt);

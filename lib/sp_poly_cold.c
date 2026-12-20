@@ -2286,6 +2286,10 @@ sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
 
 sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
 { v = sp_arr_res(v);
+  /* (CRuby's copy is a new anonymous class or module, which a compiled program cannot make) */
+  if (v.tag == SP_TAG_CLASS)
+    sp_raise_cls("NotImplementedError", sp_sprintf("%s of a Class or Module (%s) is not supported: its copy would be a new "
+                                                   "anonymous class or module", clone ? "clone" : "dup", sp_poly_inspect(v)));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p)
     sp_Queue_copy_error((sp_queue *)v.v.p);
 #ifdef SP_CEXT

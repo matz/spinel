@@ -9752,7 +9752,7 @@ static inline int sp_poly_freeze_own_p(sp_RbVal v) {
          (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_QUEUE));
 }
 static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
-  int immutable = v.tag != SP_TAG_OBJ;
+  int immutable = v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS;
   if (immutable) {
     if (fz == 0)
       sp_raise_cls("ArgumentError", sp_sprintf("can't unfreeze %s", sp_poly_class_name(v)));

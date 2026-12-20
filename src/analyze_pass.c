@@ -1297,6 +1297,27 @@ static int map_literal_elem_types(Compiler *c, int value, TyKind *out, int max) 
   return en;
 }
 
+/* The value of a read of the local an index store holds its key in
+   (desugar_index_assign_value names it `__ixk_<store>_<i>` and writes it
+   once, ahead of the store), else -1 */
+static int held_index_key(Compiler *c, int x) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, x, "name");
+  int sc = x < c->node_cap ? c->nscope[x] : -1;
+  if (!nm || strncmp(nm, "__ixk_", 6) || sc < 0) return -1;
+  /* (the desugar's own read and write, appended after the parse: a local or
+     a parameter the program itself names so is no held key) */
+  if (x < c->ntag.ord_parsed) return -1;
+  int v = -1;
+  /* (the chain is a hash bucket of every scope's writes: the valued walk
+     keeps this scope's writes of this name only) */
+  for (int w = comp_lvw_first_valued(c, sc, nm); w >= 0; w = comp_lvw_next_valued(c, w, sc, nm)) {
+    if (v >= 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode || w < c->ntag.ord_parsed) return -1;
+    v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+  }
+  return v;
+}
+
 /* The element type a splice RHS (`a[s,l] = rhs` / `a[range] = rhs`) would
    contribute to the receiver: a typed array source contributes its element
    type; a poly array -- or nil, which only a poly array can hold --
@@ -4703,6 +4724,14 @@ static int boxed_store_hash_subclass_evidence(Compiler *c, TyKind kt, TyKind vt)
   }
   return changed;
 }
+/* Is recv a Hash, or an object of a class that is one (`class H < Hash`)?
+   Its []= takes a Range as a key like any other, never as a splice. */
+static int recv_hash_like(Compiler *c, int recv) {
+  TyKind rt = infer_type(c, recv);
+  if (ty_is_hash(rt)) return 1;
+  int root = comp_ty_ary_root(c, rt);
+  return root >= 0 && c->classes[root].ary_hash;
+}
 static int arysub_container_evidence(Compiler *c, int id, int recv, int is_push, int is_splice,
                                      TyKind kt, TyKind vt, int *changed) {
   TyKind rt = infer_type(c, recv), k;
@@ -7276,8 +7305,21 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         }
       }
       knode = argv[0]; vnode = argv[1];
-      /* a range key is a splice: the RHS contributes element evidence */
-      if (kt == TY_RANGE) {
+      /* a range key is a splice: the RHS contributes element evidence. A
+         range literal is one whatever its ends are typed (`a[h[:s]..h[:e]]
+         = [x]`, ends read out of a boxed value, types the literal boxed):
+         its value's elements are what it stores, not the value itself. So
+         is the key a store into a boxed receiver holds in a local of its
+         own (desugar_index_assign_value's `__ixk_`, written once, where the
+         store stands) */
+      if (kt != TY_RANGE) {
+        int k0 = nt_paren_single(nt, argv[0]);
+        if (k0 >= 0 && nt_kind(nt, k0) == NK_LocalVariableReadNode) k0 = held_index_key(c, k0);
+        if (k0 >= 0 && nt_kind(nt, k0) == NK_RangeNode) kt = TY_RANGE;
+      }
+      /* (a Hash takes a Range as a key like any other, and the value
+         whole) */
+      if (kt == TY_RANGE && !recv_hash_like(c, recv)) {
         is_splice = 1; vt = splice_incoming_elem(c, id, argv[1]);
         splice_arr = ty_is_array(infer_type(c, argv[1])) && vt != TY_POLY_ARRAY;
       }
@@ -7718,6 +7760,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     }
     if (is_idx_write && !is_push && !is_splice && kt != TY_UNKNOWN && infer_type(c, recv) == TY_POLY)
       changed |= boxed_store_hash_subclass_evidence(c, (TyKind)kt, (TyKind)vt);
+    /* (a Range key splices an Array the box may hold, but a Hash subclass's
+       object it may hold takes the Range as a key and the value whole) */
+    else if (is_idx_write && is_splice && !is_fill && !is_merge && kt == TY_RANGE && vnode >= 0 &&
+             infer_type(c, recv) == TY_POLY) {
+      TyKind whole = infer_type(c, vnode);
+      if (whole == TY_UNKNOWN && node_is_empty_container(c, vnode)) whole = TY_POLY;
+      if (whole != TY_UNKNOWN) changed |= boxed_store_hash_subclass_evidence(c, TY_RANGE, whole);
+    }
     if ((is_push || is_idx_write) && !elem_splat_index &&
         arysub_container_evidence(c, id, recv, is_push, is_splice, (TyKind)kt, (TyKind)vt, &changed)) continue;
     /* `(@h ||= {})[k] = v` fills @h exactly as `@h ||= {}; @h[k] = v` does,
@@ -7862,6 +7912,17 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
             int fit = 0, how = boxed_store_of(c, knode, &fit);
             if (how != BOXED_STORE_NONE)
               changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
+          }
+          /* A Range key splices a caller's Array, but a caller's Hash takes
+             the Range as a key and the value whole: evidence for it too,
+             which an Array's elements are not read against */
+          if (is_splice && !is_fill && !is_merge && kt == TY_RANGE && vnode >= 0) {
+            /* (an empty [] or {} has no type yet, but is a value of a kind
+               the caller's Hash may not hold, as for any index write) */
+            TyKind whole = infer_type(c, vnode);
+            if (whole == TY_UNKNOWN && node_is_empty_container(c, vnode)) whole = TY_POLY;
+            changed |= fold_store_kind(&lv->boxed_store_key, TY_RANGE);
+            if (whole != TY_UNKNOWN) changed |= fold_store_kind(&lv->boxed_store_val, whole);
           }
           if (vt == TY_UNKNOWN || (is_splice && !is_fill && !splice_arr)) continue;
           if (vt == TY_POLY && !is_merge) {

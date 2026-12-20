@@ -3100,10 +3100,8 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
      emit_boxed, unlike the expr-position YieldNode emitter, is now reached for
      a lowered yield tail once every proc returns through the boxed channel. */
   if (yield_runs && g_cg.fn.current_scope_is_lowered) {
-    int yargc; const int *yargv = nt_call_args(c->nt, node, &yargc);
     buf_puts(b, "((void)");
-    { Buf rb; memset(&rb, 0, sizeof rb); emit_yblk_ref(&rb);
-      emit_proc_yield(c, rb.p ? rb.p : "NULL", yargc, yargv, b); free(rb.p); }
+    emit_lowered_yield(c, node, b);
     buf_puts(b, ", _sp_proc_poly_ret)");
     RC(RF_YIELD, RW_YIELD);
     return;

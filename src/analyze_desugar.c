@@ -27282,11 +27282,25 @@ static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) {
    missing super observes the actual arguments (NoMethodError#args).
    A union of the callers' named slots would turn keys into positionals
    and invent values for omitted keys. Keep both channels on the def. */
+/* (or whose `...` reaches nothing but bare supers, `(super if c)`: each hands on the slots as they came) */
+static int fwd_word_bare_supers(const NodeTable *nt, int def) {
+  int nsub = 0, supers = 0, ok = 1;
+  int *sub = nt_subtree_ids(nt, &def, 1, &nsub);
+  for (int i = 0; i < nsub && ok; i++) {
+    int x = sub[i];
+    if (x == def) continue;
+    NodeKind k = nt_kind(nt, x);
+    if (k == NK_ForwardingSuperNode) { supers++; if (nt_ref(nt, x, "block") >= 0) ok = 0; }
+    else if (k == NK_ForwardingArgumentsNode || k == NK_DefNode || k == NK_SuperNode) ok = 0;
+  }
+  free(sub);
+  return ok && supers > 0;
+}
 static int fwd_module_word(Compiler *c, int def, int pn, const char *name) {
   if (!class_method_vis_of_name(name)) return 0;
   int mi = elab_def_scope_of(c, def);
   if (mi <= 0 || comp_replaced_class_core(c, &c->scopes[mi], name) != CORE_MODULE ||
-      !send_def_just_supers(c, mi)) return 0;
+      (!send_def_just_supers(c, mi) && !fwd_word_bare_supers(c->nt, def))) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int body = nt_ref(nt, def, "body");
   if (nt_kind(nt, body) == NK_StatementsNode) {

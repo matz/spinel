@@ -2946,6 +2946,10 @@ spinel: test/reject/module_named_like_monitor.rb:3: Monitor is not a module (Typ
 spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
 == test/reject/module_named_like_open_struct.rb [promote] rc=1
 spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
+== test/reject/module_nesting_singleton_class.rb [default] rc=1
+spinel: test/reject/module_nesting_singleton_class.rb:5: Module.nesting inside `class << x`
+== test/reject/module_nesting_singleton_class.rb [promote] rc=1
+spinel: test/reject/module_nesting_singleton_class.rb:5: Module.nesting inside `class << x`
 == test/reject/module_new_captured_constant.rb [default] rc=1
 spinel: test/reject/module_new_captured_constant.rb:4: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -3124,6 +3128,10 @@ spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [promote] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written
+== test/reject/readonly_global_masgn.rb [default] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
+== test/reject/readonly_global_masgn.rb [promote] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
 == test/reject/record_alias_visibility_super.rb [default] rc=1
 spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
 spinel: 1 refusal, nothing written

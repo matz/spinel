@@ -6734,6 +6734,18 @@ void settle_mixin_aliases(Compiler *c) {
       int cmi = call_target(c, at, k, od, CT_CAPTURE, &cap);
       int want = cmi >= 0 && cap.kind != ML_ENTRY ? c->scopes[cmi].def_node : -1;
       if (want < 0) continue;
+      /* (a later prepend whose def may not run copies its method in front
+         of the class's own, and the plan answers that copy at the alias
+         as well: the record's version live there, a def of the class's
+         own, is the one the alias names) */
+      {
+        const LrDef *live = NULL;
+        int lv = elab_method_at(c, k, od, 0, elab_point_of(c, at), &live) == ELAB_YES && live ? live->node : -1;
+        int own = 0;
+        for (int si = 1; lv >= 0 && lv != want && si < c->nscopes && !own; si++)
+          own = c->scopes[si].class_id == k && !c->scopes[si].is_cmethod && c->scopes[si].def_node == lv;
+        if (own) want = lv;
+      }
       int ok = c->scopes[fm].def_node == want;
       if (!ok) {
         int copy = -1;

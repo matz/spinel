@@ -28732,6 +28732,28 @@ int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUnde
   return 0;
 }
 
+/* See call_plan.h. A mixin that may answer the name ahead of the undef (a prepend on the classes up to the undef's,
+   an include below it), or a program's method_missing, leaves the conversion to ordinary dispatch. */
+int cplan_conv_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan) {
+  *plan = (CplanEnumUndef){0};
+  if (cls < 0 || !cplan_undefined(c, cls, 0, name)) return 0;
+  /* (a program's method_missing answers the name past the undef: no direct raise) */
+  if (elab_method_at(c, cls, "method_missing", 0, (LoadPoint){ -1, -1, -1 }, NULL) != ELAB_NO) return 0;
+  for (int k = cls; k >= 0; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    int undef_here = name_list_has(ci->undefs, ci->nundefs, name), nm;
+    const LrMixin *mx = elab_class_mixins(c, k, &nm);
+    for (int i = 0; i < nm; i++) {
+      const LrMixin *m = &mx[i];
+      if (!(m->kind == LR_PREPEND || (m->kind == LR_INCLUDE && !undef_here))) continue;
+      int mod = elab_mixin_module(c, m);
+      if (mod < 0 || elab_method_at(c, mod, name, 0, (LoadPoint){ -1, -1, -1 }, NULL) != ELAB_NO) return 0;
+    }
+    if (undef_here) break;
+  }
+  return cplan_enum_undef_cells(c, cls, name, plan);
+}
+
 int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan) {
   for (int i = 0; i < plan->n; i++) {
     const CplanEnumStep *step = &plan->steps[i];

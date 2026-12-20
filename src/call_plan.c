@@ -14108,7 +14108,7 @@ typedef struct {
   ElabCaptureInclude gates[VER_MAX_ARMS];
   ElabCaptureIncludes includes;
 } InstanceVersions;
-enum { IM_INCLUDES = -3, IM_FIXED = -2, IM_UNDEF = -1 };
+enum { IM_AMBIGUOUS = -4, IM_INCLUDES = -3, IM_FIXED = -2, IM_UNDEF = -1 };
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan);
 
 /* Snapshot a changing target before evaluating bind_call's arguments.
@@ -14122,7 +14122,7 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
     int n = instance_versions(c, id, k, sym, &plan);
-    if (n > 0 || n == IM_UNDEF || n == IM_INCLUDES) return 1;
+    if (n > 0 || n == IM_UNDEF || n == IM_INCLUDES || n == IM_AMBIGUOUS) return 1;
   }
   return 0;
 }
@@ -14176,6 +14176,7 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Inst
   ElabCaptureIncludes *includes = &plan->includes;
   *includes = (ElabCaptureIncludes){ .items = plan->gates, .placed = !deferred };
   int n = elab_capture_versions(c, cls, sym, p, vs, VER_MAX_ARMS, includes);
+  if (includes->ambiguous) return IM_AMBIGUOUS;
   if (!n && (includes->n || includes->later || includes->fixed)) return IM_INCLUDES;
   if (n <= 0) return 0;
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
@@ -14236,6 +14237,10 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
   }
+  if (n == IM_AMBIGUOUS) {
+    *out = (CplanInstanceArm){ .kind = CP_IM_ENTRY };
+    return 1;
+  }
   if (n == IM_INCLUDES) n = 0;
   else if (n <= 0) return 0;
   ElabCaptureIncludes includes = plan.includes;
@@ -14245,7 +14250,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
   for (int i = 0; i <= n; i++) {
     while (g < includes.n && gates[g].before == i) {
       if (m == VER_MAX_ARMS) return 0;
-      CplanInstanceArm guard = { .kind = gates[g].and_next ? CP_IM_GUARD : CP_IM_BUILTIN, .version = 1 };
+      CplanInstanceArm guard = { .kind = gates[g].and_next ? CP_IM_GUARD : CP_IM_BUILTIN, .version = !gates[g].absent };
       ver_prepend_cell_name(gates[g++].cell, guard.cell);
       out[m++] = guard;
     }

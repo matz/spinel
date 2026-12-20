@@ -1856,6 +1856,10 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/const_set_left_in_body.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 2 refusals, nothing written
+== test/reject/const_value_maybe_not_a_module_path.rb [default] rc=1
+spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
+== test/reject/const_value_maybe_not_a_module_path.rb [promote] rc=1
+spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
 == test/reject/const_value_not_a_class.rb [default] rc=1
 spinel: test/reject/const_value_not_a_class.rb:5: A is not a class: it is assigned a value on line 5, and declared with class on line 7
 == test/reject/const_value_not_a_class.rb [promote] rc=1

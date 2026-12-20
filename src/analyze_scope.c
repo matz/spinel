@@ -2274,7 +2274,18 @@ static int header_reopen_raises(Compiler *c, int id) {
   }
   else if (nt_kind(nt, cp) == NK_ConstantPathNode && const_path_private(c, cp, msg, sizeof msg))
     cls = "NameError";
-  else return 0;
+  else {
+    /* (a value the constant may hold where the header stands: refused, as a bare header's is,
+       check_class_redeclarations) */
+    int mw = nt_kind(nt, cp) == NK_ConstantPathNode ? elab_header_value_may(c, id) : -1;
+    if (mw >= 0) {
+      const char *kw = nt_kind(nt, id) == NK_ModuleNode ? "module" : "class";
+      snprintf(msg, sizeof msg, "%s is not a %s: it is assigned a value on line %lld, and declared with %s on line %lld",
+               leaf, kw, nt_int(nt, mw, "node_line", 0), kw, nt_int(nt, id, "node_line", 0));
+      unsupported_feature(c, mw, msg);
+    }
+    return 0;
+  }
   long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   nt_subtree_blank(nt, cp);
   if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));

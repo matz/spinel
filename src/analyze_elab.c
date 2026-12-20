@@ -21208,6 +21208,27 @@ int elab_header_clash(Compiler *c, int node, int *value) {
   int is_mod = comp_class_is_module(c, &c->classes[h->want]);
   return (hk == NK_ModuleNode) != is_mod ? fd : -1;
 }
+/* See analyze_internal.h. */
+int elab_header_value_may(Compiler *c, int node) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r || !r->walk) return -1;
+  NodeKind hk = nt_kind(nt, node);
+  if (hk != NK_ClassNode && hk != NK_ModuleNode) return -1;
+  LrHeader *h = lr_header(r, node, 0);
+  if (!h || h->found < 0 || h->verdict != ELAB_UNKNOWN || nt_kind(nt, h->found) != NK_ConstantWriteNode) return -1;
+  int fd = h->found, v = nt_ref(nt, fd, "value");
+  /* (a write that may run, standing before the header) */
+  if (!elab_point_may(c, fd) || elab_cmp(elab_point_done(c, fd), elab_point_from(c, node)) != PROG_BEFORE) return -1;
+  switch (v >= 0 ? nt_kind(nt, v) : NK_NilNode) {
+    case NK_NilNode: case NK_TrueNode: case NK_IntegerNode: case NK_FloatNode:
+    case NK_StringNode: case NK_InterpolatedStringNode:
+    case NK_SymbolNode: case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+    case NK_RegularExpressionNode:
+      return fd;
+    default: return -1;
+  }
+}
 
 /* ...and, as the walk reaches a class builder's write `node` (`X =
    Class.new do`, `A::B = Struct.new(:a)`), before registration makes its

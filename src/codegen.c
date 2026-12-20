@@ -11556,8 +11556,11 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         /* A parameter of an iteration block around this one (cell_shadow:
            the loop publishes its cell each iteration) is bound outside the
            body even when nothing else there names it. */
-        if (!encl->body || encl->body < 0) continue;
-        if (!name_used_outside(c, encl->body, blk, nm) &&
+        /* (a parameter of the enclosing method is bound outside the body
+           too, the body naming it nowhere else: `def run(label)` with the
+           block writing `label`) */
+        if (!lv->is_param && (!encl->body || encl->body < 0)) continue;
+        if (!lv->is_param && !name_used_outside(c, encl->body, blk, nm) &&
             !(lv->cell_shadow && name_param_of_block_around(c, encl->body, blk, nm))) continue;
       }
       nameset_add(&caps, nm);

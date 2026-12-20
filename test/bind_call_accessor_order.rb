@@ -16,3 +16,13 @@ class Later
     p e.name
   end
 end
+
+# A body declared later in the argument list cannot satisfy the lookup.
+class Early
+  k = ARGV.empty? ? Early : Holder
+  begin
+    p(k.instance_method("fresh_body_xyz").bind_call(nil), define_method("fresh_body_xyz") { :ok })
+  rescue NameError => e
+    p e.name
+  end
+end

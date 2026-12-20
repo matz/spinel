@@ -30277,9 +30277,9 @@ static void ver_alias_cell(Compiler *c, int id, int keep) {
   }
 }
 
-/* A nested accessor may run after an earlier lookup in the same
-   statement, or not at all. Keep its write with the expression. A
-   visibility word such as private attr_reader runs as one declaration. */
+/* Name and version writes must both follow the branch that executes
+   the definition. Give a nested declaration its own statement list
+   before version planning places writes around it. */
 static void ver_publish_method_id(Compiler *c, const char *cell, int at) {
   int list = elab_stmt_list(c, at, NULL);
   if (list < 0) {
@@ -30288,15 +30288,25 @@ static void ver_publish_method_id(Compiler *c, const char *cell, int at) {
     const int *par = elab_node_parents(c, &np);
     if (at >= np) return;
     int parent = par[at];
-    if (parent >= 0 && nt_kind(nt, at) == NK_CallNode && is_attr_name(nt_str(nt, at, "name"))) {
+    if (parent >= 0 && elab_method_id_definer(c, at)) {
       if (nt_kind(nt, parent) == NK_ArgumentsNode && par[parent] >= 0 && vis_word_call(nt, par[parent], NULL)) {
         at = par[parent];
         parent = par[at];
       }
       if (parent >= 0 && nt_kind(nt, parent) != NK_StatementsNode) {
-        int g = ver_cell_node(c, cell, at, 1);
-        int start = nt->count;
-        nt_replace_child(nt, parent, at, disp_ahead(nt, &g, 1, at));
+        int g = ver_cell_node(c, cell, at, 1), start = nt->count;
+        int writes[] = { g, at }, n = 1, result = at;
+        /* A registered define_method is a declaration in statement
+           position. Its expression result is the installed Symbol. */
+        if (nt_name_is(nt, at, SYM_DEFINE_METHOD) && elab_def_scope_of(c, at) > 0) {
+          int argc;
+          const int *args = nt_call_args(nt, at, &argc);
+          if (argc == 1 && nt_kind(nt, args[0]) == NK_StringNode) {
+            result = ast_sym(nt, nt_str(nt, args[0], "content"));
+            n = 2;
+          }
+        }
+        nt_replace_child(nt, parent, at, disp_ahead(nt, writes, n, result));
         comp_grow_node_arrays(c);
         for (int j = start; j < nt->count; j++) c->nscope[j] = c->nscope[at];
         elab_record_write(c, g);

@@ -25740,6 +25740,15 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
   lr_index_literal_ids(c, text, nt_parents(text), first);
 }
 
+/* These calls install names at execution, including when nested in a
+   larger expression. A literal ID instead belongs to its whole frame. */
+int elab_method_id_definer(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, node, "name");
+  return name && (is_attr_name(name) || is_define_method_name(name));
+}
+
 /* A string argument to a definition can introduce the ID at run
    time. A writer also interns the base name passed to attr_writer.
    Index only names that can be observed through a failing lookup. */
@@ -25799,15 +25808,12 @@ void elab_index_method_id(Compiler *c, const char *name) {
         const LrDef *d = &r->hist[h].v[j];
         if (!lr_is_version(d) || (w ? d->kind != LR_WRITER : d->kind >= LR_UNDEF)) continue;
         /* A later accessor gets its ID with its own cell write,
-           after any callbacks for earlier names. Otherwise keep
-           the accessor's position within the enclosing statement. */
+           after any callbacks for earlier names. Other definitions
+           publish at the call, including calls inside method bodies. */
         const LrStmt *s = lr_stmt_of(r, d->edit_hook ? d->edit_hook : d->node);
-        int accessor = d->kind == LR_READER || d->kind == LR_WRITER;
-        if (s) lr_note_id(r, name, accessor && !d->edit_hook ? d->node : s->node);
-        /* An accessor in a method body runs at the call itself. It has
-           no load statement and must not intern the name at the def. */
-        else if (d->body && d->node >= 0 && (d->kind == LR_READER || d->kind == LR_WRITER))
+        if (!d->edit_hook && (s || d->body) && elab_method_id_definer(c, d->node))
           lr_note_id(r, name, d->node);
+        else if (s) lr_note_id(r, name, s->node);
       }
   }
   free(writer);
@@ -25839,10 +25845,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
     int first = r->eval_sites[j].first;
     if (r->eval_sites[j].in_call) { if (evals) uncertain = 1; continue; }
     int order = elab_cmp(elab_point_of(c, first), at);
-    /* An accessor nested in an argument list installs its name at
-       the call. A frame's literal IDs still precede its first call. */
-    if (order == PROG_SAME && first != site && nt_kind(c->nt, first) == NK_CallNode &&
-        is_attr_name(nt_str(c->nt, first, "name"))) {
+    if (order == PROG_SAME && first != site && elab_method_id_definer(c, first)) {
       order = lr_run_order(c, first, site);
       if (order == PROG_AFTER && lr_stmt_repeats(r, c->nt, at)) order = PROG_UNKNOWN;
     }

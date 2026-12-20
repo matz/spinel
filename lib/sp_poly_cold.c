@@ -2599,6 +2599,25 @@ static int sp_srange_to_h_first(const char *member, void *found) {
   return 1;
 }
 
+/* The pairs a program Enumerable's #each yields for #to_h, each checked in
+   Enumerable#to_h's words (an Array's name the index); nil for another value */
+static sp_RbVal sp_obj_each_pairs(sp_RbVal v) {
+  sp_RbVal a = sp_obj_each_elems(v);
+  if (a.tag != SP_TAG_OBJ) return a;
+  SP_GC_ROOT_RBVAL(a);
+  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+  for (sp_int i = 0; i < sp_poly_length(a); i++) {
+    sp_RbVal e = sp_poly_pair_to_ary(sp_poly_arr_get(a, i)); SP_GC_ROOT_RBVAL(e);
+    if (!(e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)))
+      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)",
+                                           e.tag == SP_TAG_NIL ? "nil" : e.tag == SP_TAG_BOOL ? (e.v.b ? "true" : "false") : sp_poly_class_name(e)));
+    if (sp_poly_length(e) != 2)
+      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)sp_poly_length(e)));
+    sp_PolyArray_push(out, e);
+  }
+  return sp_box_poly_array(out);
+}
+
 sp_RbVal sp_poly_to_h_m(sp_RbVal v)
 { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
@@ -2693,6 +2712,8 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
                                      : "wrong element type String (expected array)");
     return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
   }
+  sp_RbVal ea = sp_obj_each_pairs(v);   /* a program Enumerable: the pairs its #each yields */
+  if (ea.tag == SP_TAG_OBJ) return sp_poly_to_h_m(ea);
   return sp_raise_nomethod(sp_nomethod_msg("to_h", v));  /* "for true", "for an instance of String", as CRuby words it */
 }
 
@@ -11872,6 +11893,8 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
     }
     return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
   }
+  sp_RbVal ea = sp_obj_each_pairs(v);   /* a program Enumerable: the pairs its #each yields */
+  if (ea.tag == SP_TAG_OBJ) return sp_poly_to_h_val(ea);
   sp_raise_nomethod(sp_nomethod_msg("to_h", v));
   return sp_box_nil();
 }
@@ -19075,6 +19098,9 @@ sp_PolyArray *sp_poly_entries(sp_RbVal v) { v = sp_arr_res(v);
     return sp_StrArray_to_poly_fmt(sp_Dir_entries_h((sp_Dir *)v.v.p, 0));
   sp_RbVal sv = sp_poly_struct_values(v);
   if (sv.tag == SP_TAG_OBJ && sv.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)sv.v.p;
+  /* a program Enumerable: the elements its #each yields, not what a #to_a of its own answers */
+  sp_RbVal ea = sp_obj_each_elems(v);
+  if (ea.tag == SP_TAG_OBJ) return sp_poly_to_a_arr(ea);
   sp_raise_nomethod(sp_nomethod_msg("entries", v));
   return NULL;
 }

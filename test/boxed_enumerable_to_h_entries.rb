@@ -1,0 +1,85 @@
+# entries and to_h on a value known only at run time, an instance of a class
+# that includes Enumerable: the elements its each yields, several values of
+# one yield as one element.
+class Pairs
+  include Enumerable
+  def initialize(n) = @n = n
+  def each
+    @n.times { |i| yield "k#{i}", i }
+  end
+end
+
+class Elements
+  include Enumerable
+  def initialize(*list) = @list = list
+  def each
+    @list.each { |x| yield x }
+  end
+end
+
+# a to_a of its own is not what entries and to_h read
+class OwnToA
+  include Enumerable
+  def each
+    yield :a, 1
+    yield :b, 2
+  end
+  def to_a = [:mine]
+end
+
+# its own methods come first
+class Own
+  include Enumerable
+  def each = yield(1, 2)
+  def entries = [:own]
+  def to_h = { own: 1 }
+end
+
+# each alone is no Enumerable
+class Bare
+  def each
+    yield 1, 2
+  end
+end
+
+module Walk
+  include Enumerable
+  def each = yield(9, 8)
+end
+class Mixed
+  include Walk
+end
+class Sub < Pairs; end
+Point = Struct.new(:x, :y)
+
+class Convertible
+  def initialize(a, b) = (@a, @b = a, b)
+  def to_ary = [@a, @b]
+end
+
+def show(label)
+  puts "#{label}: #{yield.inspect}"
+rescue => e
+  puts "#{label}: #{e.class}: #{e.message}"
+end
+
+[Pairs.new(2), Pairs.new(0), Sub.new(1), Elements.new([1, 2], [3, 4]), OwnToA.new, Own.new, Bare.new, Mixed.new,
+ Point.new(1, 2), [[5, 6]], { c: 3 }, nil, "s"].each do |o|
+  show("entries") { o.entries }
+  show("to_h") { o.to_h }
+  show("&.") { [o&.entries, o&.to_h] }
+end
+
+# each pair is checked, and converted by to_ary
+[Elements.new([1, 2], :x), Elements.new(7), Elements.new(nil), Elements.new([1, 2, 3]), Elements.new([1]),
+ Elements.new(Convertible.new(5, 6)), Elements.new(["k", 1], ["k", 2]), 0].each do |o|
+  show("pairs") { o.to_h } unless o.is_a?(Integer)
+end
+
+# the result is a new Array, and survives a collection
+many = [Pairs.new(3000), 1].first
+list = many.entries
+hash = many.to_h
+GC.start
+p list.size, list.last, hash.size, hash["k2999"]
+p many.entries.equal?(many.entries)

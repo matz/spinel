@@ -220,6 +220,20 @@ int program_writes_const_in(Compiler *c, const char *pn, const char *nm) {
   if (key != kb) free(key);
   return r;
 }
+/* May the read of k::nm through the key of the leaf reach a constant of k's
+   own table? Yes when some write of the leaf puts it on k's table, or no
+   write of the leaf is a node at all; a leaf written only on singleton
+   tables (`class << self; nm = v`) is no constant of k. */
+int const_leaf_on_class_table(Compiler *c, int k, const char *nm) {
+  int any = 0;
+  NT_FOREACH_KIND(c->nt, NK_ConstantWriteNode, w) {
+    const char *wn = nt_str(c->nt, w, "name");
+    if (!wn || strcmp(wn, nm) != 0) continue;
+    any = 1;
+    if (!elab_const_write_on_singleton(c, w) && elab_const_write_owner(c, w) == k) return 1;
+  }
+  return !any;
+}
 /* Does a class or module header open the path `pn::nm` (`class
    Encoding::Converter`)? */
 static int program_opens_path(Compiler *c, const char *pn, const char *nm) {

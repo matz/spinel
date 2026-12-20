@@ -14399,7 +14399,9 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   if (!keyed && nm && !nt_subtree_has_kind(nt, id, NK_SelfNode)) {
     int opar = nt_ref(nt, id, "parent");
     int pk = opar >= 0 && nt_is_const_ref_kind(nt_kind(nt, opar)) ? const_node_class_index(c, opar) : -1;
-    int oc = pk >= 0 && pk < c->nclasses ? comp_class_owned_const(c, pk, nt_str(nt, id, "name"), NULL, 0) : -1;
+    const char *leaf = nt_str(nt, id, "name");
+    /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
+    int oc = pk >= 0 && pk < c->nclasses && leaf && const_leaf_on_class_table(c, pk, leaf) ? comp_class_owned_const(c, pk, leaf, NULL, 0) : -1;
     if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) lv = &c->consts[oc];
   }
   /* Same guard the bare ConstantReadNode carries: a registered constant

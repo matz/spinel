@@ -776,6 +776,10 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+/* Can a module included or prepended by cls supply name through its chain? */
+int elab_mixin_has_method(Compiler *c, int cls, const char *name);
+/* Include the full superclass chain and implicit Object tail. */
+int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name);
 /* The class whose singleton class a visibility word at id acts on (a `class << self` body's, in a class or a
    module, as lr_word_side reads its self), and in *levels how many singleton classes deep (2 in a `class << self`
    body inside another); -1 where its self is no singleton class or the record cannot tell */
@@ -1493,6 +1497,7 @@ int class_def_is_class(const NodeTable *nt, int def_node);   /* written as `clas
 int class_def_opens_frame(const NodeTable *nt, int def_node);   /* self and definee are the class */
 int class_def_opens_cref(const NodeTable *nt, int def_node);   /* its constants are a scope of their own */
 int program_writes_const_in(Compiler *c, const char *pn, const char *nm);   /* in a body of pn, or `pn::nm = v` */
+int const_leaf_on_class_table(Compiler *c, int k, const char *nm);   /* a write puts the leaf nm on class k's own table */
 void const_pairs_free(Compiler *c);   /* the pairs program_writes_const_in kept (analyze_util.c) */
 /* what a class builder's call (Class.new, Module.new) makes, as the
    builders' lowering noted it ahead of the walk (elab_builder_note); a copy

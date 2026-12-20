@@ -1003,6 +1003,18 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/const_recv_waits.rb -c --no-line-map --ext-init Init_ext_crw \
+	      --ext-entry ExtCRW.fit,ExtCRW.kind -o "$$tmp/c.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (const_recv_waits emission)"; ok=0; \
+	  elif ! awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/c.c" | grep -Fq 'sp_Base * iv_model;'; then \
+	    echo "ext-test: FAIL (a call on a constant walked before its value took a builtin's answer and boxed @model)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/const_recv_waits_host.c "$$tmp/c.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/chost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/chost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    printf '1\n2\n' | cmp -s - "$$tmp/out" && [ $$rc -eq 0 ] || \
+	      { echo "ext-test: FAIL (const_recv_waits host output mismatch, or status $$rc)"; cat "$$tmp/out"; ok=0; }; \
+	  else echo "ext-test: FAIL (const_recv_waits host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/typed_untyped_new.rb -c --no-line-map --ext-init Init_ext_tu \
 	      --ext-entry ExtTU.shape,ExtTU.mk -o "$$tmp/tu.c" >"$$tmp/tu.out" 2>&1; then \
 	    echo "ext-test: FAIL (a typed and an untyped --ext-entry that new one class did not compile)"; sed -n 1,3p "$$tmp/tu.out"; ok=0; \

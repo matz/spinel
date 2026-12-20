@@ -11827,9 +11827,6 @@ extern SP_TLS void *sp_pending_cause;
    body takes it as its cause, the way a raise inside a rescue takes $! (#3745). */
 extern SP_TLS void *sp_inflight_cause;
 static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
-/* A bare `raise` re-raises the handled exception itself, keeping the cause it
-   already carries rather than becoming its own cause (#3745). */
-extern SP_TLS int sp_reraise_current;
 /* An exception passing on (a rescue that does not match it, a modifier
    rescue that catches StandardError only): sp_raise_cls raises it again from
    the landing, and snapshotting the stack there replaced the frames below
@@ -12344,6 +12341,16 @@ static SP_O0_INLINE void sp_raise_exc(volatile sp_Exception *ve) {
   /* a message never given is the class name, as #message answers it */
   sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
 }
+/* An ensure may be unwinding a different exception from the one
+   caught by the surrounding rescue. Raise the active object, including
+   the ordinary copy rules for a frozen exception with a backtrace. */
+static SP_NORETURN SP_COLD SP_UNUSED void sp_raise_bare(void) {
+  sp_Exception *e = sp_cur_handled();
+  if (!e) sp_raise_cls("RuntimeError", sp_exc_no_msg);
+  sp_raise_exc(e);
+  SP_UNREACHABLE();
+}
+
 /* A dispatcher's raise of NoMethodError for a call that finds no method,
    out of line so the call that does not raise carries nothing for it: the
    error names the method and holds the receiver and the call's arguments,

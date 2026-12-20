@@ -291,14 +291,7 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     }
     if (argc == 0) sp_raise_cls("ArgumentError", "only cause is given with no message");
   }
-  if (argc == 0) {
-    /* a bare raise raises the exception that a rescue handles */
-    if (sp_rescue_sp > 0) {
-      sp_reraise_current = 1;
-      sp_raise_exc((sp_Exception *)sp_exc_handling[sp_rescue_sp - 1]);
-    }
-    sp_raise_cls("RuntimeError", sp_exc_no_msg);
-  }
+  if (argc == 0) sp_raise_bare();
   sp_RbVal a = argv[0];
   if (fx_is_string(a)) {
     if (argc > 1) sp_raise_cls("TypeError", "exception class/object expected");

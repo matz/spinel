@@ -14647,17 +14647,6 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
     if (!rescue_operand_is_class_name(c, exc[i]) || rescue_operand_undefined(c, exc[i]) >= 0) break;
   }
 
-  const char *save_cls = g_cg.fn.rescue_cls, *save_msg = g_cg.fn.rescue_msg;
-  /* NOT static: a rescue body containing its own begin/rescue re-enters this
-     function, and shared buffers meant the inner clause's numbering overwrote
-     the outer one's in place. The save/restore below puts back the POINTER, so
-     the outer bare `raise` then emitted the inner frame's _rcls_N / _rmsg_N,
-     which is out of scope by then and failed the C build (#4052). One buffer
-     per clause, alive for as long as its body is emitted, is the fix. */
-  char clsbuf[32], msgbuf[32];
-  snprintf(clsbuf, sizeof clsbuf, "_rcls_%d", rc);
-  snprintf(msgbuf, sizeof msgbuf, "_rmsg_%d", rc);
-
   if (!catchall) {
     emit_indent(b, indent);
     buf_puts(b, "if (");
@@ -14842,7 +14831,6 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
     indent++;
   }
 
-  g_cg.fn.rescue_cls = clsbuf; g_cg.fn.rescue_msg = msgbuf;
   /* If the analyzer specialized a `=> e` binding to a user exception subclass
      object (one arm, one class, no name collision -- see the rescue-var typing
      in analyze_program), the carried object must be kept so its ivars survive
@@ -14964,7 +14952,6 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
   g_cg.fn.rescue_save_depth--;
   emit_indent(b, indent);
   buf_puts(b, "sp_rescue_sp--;\n");
-  g_cg.fn.rescue_cls = save_cls; g_cg.fn.rescue_msg = save_msg;
 
   if (!catchall) {
     indent--;
@@ -15531,15 +15518,10 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
                     " if (_ebn%d) memcpy(_ebt%d, sp_bt_buf, sizeof(void *) * (size_t)_ebn%d);\n#endif\n",
                  eid, eid, eid, eid, eid, eid);
     }
-    /* A bare raise inside the body can leave before the native snapshot is
-       restored below. Give the handled object its own trace first. */
-    if (g_debug) {
-      emit_indent(b, indent);
-      buf_printf(b, "if (_excf%d && !((sp_Exception *)_excobj%d)->backtrace && !((sp_Exception *)_excobj%d)->bt_frames) {"
-                    " sp_StrArray *_bt = sp_backtrace_captured(); sp_gc_wb(_excobj%d);"
-                    " ((sp_Exception *)_excobj%d)->backtrace = _bt; }\n",
-                 eid, eid, eid, eid, eid);
-    }
+    /* The body can raise again before the native snapshot is restored.
+       Keep the original raise site or debug frames on the object. */
+    emit_indent(b, indent);
+    buf_printf(b, "if (_excf%d) sp_exc_take_backtrace(_excobj%d);\n", eid, eid);
     /* The body gives the outer exception in flight back however it is left
        in this function: by its end, a return, a break or a next. A raise
        after one of the last three took the exception this ensure dropped

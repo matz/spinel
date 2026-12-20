@@ -7542,7 +7542,7 @@ static void emit_for_value(Compiler *c, int id, Buf *b) {
     TyKind st = repr_as_ty(c, subs[i]);
     /* An empty `[]` or `Array.new` no element types has no C type to hold
        it in; it has no effects, so the loop and the answer each build it. */
-    if (!c_bytes_type_name(st)) continue;
+    if (!c_bytes_type_name(st) && node_is_empty_container(c, subs[i])) continue;
     int ts = ++g_tmp;
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_expr(c, subs[i], &eb);

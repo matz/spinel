@@ -6443,9 +6443,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
     }
-    if (argc == 0 && (sp_streq(name, "freeze") || sp_streq(name, "frozen?")) &&
+    if (argc == 0 && is_freeze_family(name) &&
         class_recv_user_cmethod(c, id, recv, name) < 0) {
-      emit_class_frozen_call(c, id, recv, -1, sp_streq(name, "freeze"), b);
+      emit_class_frozen_call(c, id, recv, -1, is_freeze_name(name), b);
       return 1;
     }
     /* const_defined?(:NAME) with a literal name answers at compile time from

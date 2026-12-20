@@ -1,0 +1,10 @@
+"undefined method 'foo' for class 'K'"
+"undefined method 'foo' for class 'K'"
+"undefined method 'foo' for class 'K2'"
+"undefined method 'foo' for class 'K3'"
+"undefined method 'foo' for class 'K4'"
+"undefined method 'foo' for module 'M'"
+false
+false
+false
+"undefined method 'foo' for class 'K6'"

@@ -11776,12 +11776,12 @@ static void mixin_ancestry_cells(Compiler *c) {
       /* A prepend can put Enumerable back ahead of an undef even
          within a class's first opening, after an earlier call. */
       int late = elab_mixin_anc_late(c, ci, m);
-      int capture = captures >= 0 && m->kind == LR_INCLUDE;
+      int capture = captures >= 0;
       if (!late && !capture && !(undefs && m->kind == LR_PREPEND)) continue;
       int mod = elab_mixin_module(c, m);
       int core = undefs && m->kind == LR_PREPEND && m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref));
       if (capture) {
-        core = capture_asks_builtin_mixin(c, mod, captures);
+        core = core || capture_asks_builtin_mixin(c, mod, captures);
         if (!late && !core) continue;
       }
       if (!core && (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||

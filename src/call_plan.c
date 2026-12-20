@@ -14184,7 +14184,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
 
 /* Use the capture switch's exact targets for parameter binding,
    reachability and held dispatch. A class can inherit another arm. */
-int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
+static int instance_targets(Compiler *c, int id, TyKind rt, int **out, unsigned char *forwarded) {
   *out = NULL;
   const char *name = nt_str(c->nt, id, "name");
   if (!is_instance_method_name(name) || is_public_method_lookup(name)) return 0;
@@ -14198,7 +14198,11 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
     int m = cplan_boxed_instance_arms(c, id, k, sym, arms);
     for (int j = 0; j < m; j++) {
       int mi = arms[j].mi;
-      if (arms[j].kind != CP_IM_METHOD || seen[mi]) continue;
+      if (arms[j].kind != CP_IM_METHOD) continue;
+      /* The same body can occur first under its own name, then behind
+         a visibility entry. Record both before deduplicating by function. */
+      if (forwarded && arms[j].forward_owner1) forwarded[mi] = 1;
+      if (seen[mi]) continue;
       seen[mi] = 1;
       SP_VEC_ENSURE(*out, cap, n + 1, 4);
       (*out)[n++] = mi;
@@ -14206,6 +14210,32 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
   }
   free(seen);
   return n;
+}
+
+int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
+  return instance_targets(c, id, rt, out, NULL);
+}
+
+/* CRuby's bind_call invokes the very same live entry directly. Only
+   rebinding a different entry asks whether obj is an instance of the
+   captured owner. Ordinary bind always performs the owner test. */
+int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms) {
+  const char *name = c->scopes[mi].name;
+  int n = instance_version_arms(c, id, cls, name, arms);
+  if (n) {
+    for (int i = 0; i < n; i++) {
+      if (arms[i].kind == CP_IM_GUARD || arms[i].kind == CP_IM_BUILTIN) return 0;
+      if (arms[i].kind == CP_IM_METHOD && arms[i].mi == mi) return i + 1;
+    }
+    return 0;
+  }
+  const LrDef *d = NULL;
+  LoadPoint p = elab_point_of(c, id);
+  if (elab_method_at(c, cls, name, 0, p, &d) != ELAB_YES || !d || d->kind != LR_DEF) return 0;
+  int body = ct_def_version(c, cls, name, 0, d, NULL);
+  if (body != mi && (body < 0 || scope_proc_form_of(c, body) != mi)) return 0;
+  *arms = (CplanInstanceArm){ .kind = CP_IM_METHOD, .mi = mi };
+  return 1;
 }
 
 /* A held method needs an addressable function. Use the same rule for
@@ -14226,7 +14256,7 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
     m->cheld = m->cheld ? 2 * m->cheld : 8;
     m->held = sp_xrealloc(m->held, (size_t)m->cheld * sizeof *m->held);
   }
-  m->held[m->nheld++] = (CplanHeldMethod){ mi, capture };
+  m->held[m->nheld++] = (CplanHeldMethod){ mi, capture, 0 };
 }
 
 /* Collect once after representation settles, before any emitter opens
@@ -14239,6 +14269,7 @@ void cplan_record_held_methods(Compiler *c) {
   int n = an_unbound_method_captures(c, &ids);
   if (!n) { free(ids); return; }
   struct CplanMemo *m = cplan_memo(c);
+  unsigned char *forwarded = sp_xcalloc((size_t)c->nscopes, 1);
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
   for (int i = 0; i < n; i++) {
     int id = ids[i], mi = method_obj_target_mi(c, id);
@@ -14254,10 +14285,12 @@ void cplan_record_held_methods(Compiler *c) {
     }
     int recv = nt_ref(c->nt, id, "receiver"), *targets;
     if (recv < 0) continue;
-    int count = cplan_instance_targets(c, id, repr_of(c, recv).as_ty, &targets);
+    int count = instance_targets(c, id, repr_of(c, recv).as_ty, &targets, forwarded);
     for (int j = 0; j < count; j++) held_method_add(c, m, seen, targets[j], id);
     free(targets);
   }
+  for (int i = 0; i < m->nheld; i++) m->held[i].forwarded = forwarded[m->held[i].mi];
+  free(forwarded);
   free(seen);
   free(ids);
 }

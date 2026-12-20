@@ -29296,6 +29296,24 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   snprintf(owner, sizeof owner, "((sp_BoundMethod *)_t%d.v.p)->owner", tu);
   for (int i = 0; i < nheld; i++) {
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
+    if (targets[i].forwarded) {
+      int mi = targets[i].mi;
+      buf_printf(b, "if (!(sp_poly_is_a(_t%d, %s)", to, owner);
+      CplanInstanceArm arms[VER_MAX_ARMS];
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!class_isa_user(c, k, c->scopes[mi].class_id)) continue;
+        int n = cplan_bind_call_entry(c, id, k, mi, arms);
+        if (!n) continue;
+        buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", to, to, k);
+        for (int j = 0; j < n && arms[j].cell[0]; j++) {
+          buf_puts(b, j + 1 == n ? " && (" : " && !(");
+          emit_cell_match(c, arms[j].cell, arms[j].version, b);
+          buf_puts(b, ")");
+        }
+        buf_puts(b, ")");
+      }
+      buf_printf(b, ")) sp_raise_cls(\"TypeError\", sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_to_s(%s))); ", owner);
+    }
     emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, blk, b);
     buf_puts(b, " }\nelse ");
   }

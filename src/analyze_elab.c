@@ -11550,6 +11550,23 @@ int elab_def_applied(Compiler *c, int def) {
   return lr_def_applied(c, def, s, 0, s->may) == 1;
 }
 
+static int lr_header_hooks(Compiler *c, int id);
+/* See analyze.h */
+int elab_def_with_class(Compiler *c, int def) {
+  const NodeTable *nt = c->nt;
+  int ci = def >= 0 && def < c->node_cap ? c->node_cbody[def] : -1, nb = 0;
+  const LrOpen *o = ci >= 0 && ci < c->nclasses ? elab_class_bodies(c, ci, &nb) : NULL;
+  int hd = nb == 1 ? o[0].node : -1;
+  if (hd < 0 || hd != c->classes[ci].def_node || !nt_is_class_or_mod_kind(nt_kind(nt, hd)) || !elab_def_applied(c, def) ||
+      lr_header_hooks(c, hd) || elab_definer_hook_live(c, ci, 0, "define_method") || elab_definer_hook_live(c, ci, 1, "define_method"))
+    return 0;
+  int bd = class_def_body(nt, hd), n = 0;
+  const int *st = bd >= 0 ? nt_arr(nt, bd, "body", &n) : NULL;
+  for (int i = 0; i < n && nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0; i++)
+    if (st[i] == def) return 1;
+  return 0;
+}
+
 /* Is def node `def` on an object: on a receiver neither self nor a
    constant (`def obj.m`), which value flow homes (register_singleton_defs)? */
 static int lr_def_on_object(const NodeTable *nt, int def) {

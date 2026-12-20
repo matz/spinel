@@ -868,6 +868,11 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
+   (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
+   hook of the program's and with no method_added hook of the program's, so that no code runs between the class's
+   making and the def */
+int elab_def_with_class(Compiler *c, int def);
 int elab_version_held_row(const LrDef *v, const char *name, int cside);   /* a version recorded under a condition of a name a Kernel row answers, on the instance side */
 /* Whether class cls has Kernel among its ancestors, as the record resolves its chain: KERN_HAS where it does or the
    record cannot tell (a superclass of another expression, a module it cannot name); KERN_LACKS where the chain ends at

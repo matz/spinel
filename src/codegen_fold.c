@@ -11312,8 +11312,8 @@ int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root) {
 int hold_and_bind_pre(Compiler *c, int node, int root) {
   Repr r = repr_of(c, node);
   int t = hold_operand_pre_repr(c, node, r, ++g_tmp, root);
-  if (r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(node, t);
-  else view_bind_temp(node, t);
+  TyKind ty = r.as_ty;
+  ran_first_bind_o(node, t, repr_storage_is_handle(ty) ? t : -1, r.kind == RK_OPT && oint_kind(ty));
   return t;
 }
 
@@ -12467,6 +12467,14 @@ void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
                t, t, t);
   else if (ty_is_hash(r.as_ty))
     buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+}
+
+/* A parameter binder can read a keyword's value directly. Hold every
+   operand in source order, including a pure read that may raise. */
+void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block) {
+  int n = 0;
+  const int *el = nt_arr(c->nt, kwh, "elements", &n);
+  for (int j = 0; j < n; j++) emit_kw_arg_first(c, el[j], j + 1 < n || followed_by_block);
 }
 
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block) {

@@ -11204,7 +11204,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
     if (blk >= 0) {
       int body = nt_ref(nt, blk, "body");
       if (body >= 0) {
-        TyKind bt = scan_break_type(c, body, 0);
+        TyKind bt = scan_break_type(c, body);
         /* (beside a break's value, the result of a StopIteration, below) */
         if (bt != TY_UNKNOWN) { *out = an_subtree_calls_enum_next(c, body) ? TY_POLY : bt; return 1; }
       }

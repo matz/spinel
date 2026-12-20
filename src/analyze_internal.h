@@ -398,7 +398,7 @@ TyKind pinned_guard_unpin_ret(Compiler *c, int mi);
 int join_local_proc_rets(Compiler *c);
 /* Scan a subtree for BreakNode values and return their unified type.
    Stops at DefNode/BlockNode boundaries (inner blocks have their own break scope). */
-TyKind scan_break_type(Compiler *c, int id, int depth);
+TyKind scan_break_type(Compiler *c, int body);
 /* Unify the value types of every `throw <tag>, <val>` inside a catch block.
    A nested inner BlockNode is still scanned because `throw` is dynamic. */
 TyKind scan_throw_type(Compiler *c, const char *tag);

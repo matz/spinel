@@ -17822,14 +17822,34 @@ static void emit_massign_poly_target(Compiler *c, int id, const MasgnTmps *mt, i
   }
 }
 
-/* A `next` value a block's boxed answer slot takes (a proc's return, a
-   fiber body's value):, a String the rule shares
-   handed on as its handle's box, as the block's tail boxes it; any other
-   value boxed as it is. A String Range's endpoint (its first, last, min or
-   max) boxes as the tail boxes it too: the handle the Range keeps, else
-   the endpoint's own String, where the handle route would wrap a new
-   handle around its bytes and the answer would be another object. */
-static void emit_break_value(Compiler *c, int id, Buf *b) {
+/* Only ensure regions opened inside the loop are left. A deferred
+   break carries the remaining rescue count to the ensure tail. */
+static void emit_loop_exit(Buf *b, int indent, int is_break) {
+  emit_indent(b, indent);
+  if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
+    const EnsureCtx *ctx = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
+    int pops = g_cg.fn.exc_frame_depth - ctx->exc_base;
+    int left = is_break ? ctx->rescue_base - g_cg.loop.rescue_base : 0;
+    buf_puts(b, "{ ");
+    emit_rescue_pops_to(b, ctx->rescue_base);
+    buf_printf(b, "_%s%d = %d; sp_exc_top -= %d; goto _ensure%d; }\n",
+               is_break ? "brkf" : "nxtf", ctx->lid, 1 + (left > 0 ? left : 0), pops > 0 ? pops : 0, ctx->lid);
+    return;
+  }
+  emit_loop_unwind(b);
+  if (!is_break) emit_loop_latch_poll(b, " ");
+  buf_puts(b, is_break ? "break;\n" : "continue;\n");
+}
+
+/* A bare jump overwrites any result pending across an ensure. */
+static void emit_jump_nil(Compiler *c, Buf *b, int indent, const char *var, TyKind ty, int opt, int handle) {
+  const char *nil = g_cg.loop.res_poly ? "sp_box_nil()" : handle ? "NULL" :
+                    ty != TY_UNKNOWN ? res_zero(c, ty, opt) : NULL;
+  if (nil) { emit_indent(b, indent); buf_printf(b, "%s = %s;\n", var, nil); }
+}
+
+/* Box a break or next result for the receiving frame. */
+static void emit_jump_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int bvargc; const int *bvargs = nt_call_args(nt, id, &bvargc);
   if (bvargc == 0) buf_puts(b, "sp_box_nil()");
@@ -17869,9 +17889,7 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   if (g_cg.fn.fiber_body >= 0 && vp_jump_leaves(nt, g_cg.fn.fiber_body, id)) {
     emit_indent(b, indent); buf_puts(b, "{ _fb->yielded_value = ");
-    int fn; const int *fv = nt_call_args(nt, id, &fn);
-    if (fn == 1) emit_boxed(c, fv[0], b);
-    else emit_break_value(c, id, b);
+    emit_jump_value(c, id, b);
     buf_puts(b, "; ");
     if (g_cg.fn.ensure_depth > 0) {
       EnsureCtx *ctx = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
@@ -17890,7 +17908,7 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
   if (g_cg.fn.ensure_depth > 0) { emit_return_deferred(c, nv, nvc, b, indent); return 1; }
   if (proc_ret_slot()) {
     emit_indent(b, indent); buf_printf(b, "%s = ", proc_ret_slot());
-    if (nvc > 0) emit_boxed(c, nv[0], b); else buf_puts(b, "sp_box_nil()");
+    emit_jump_value(c, id, b);
     buf_puts(b, ";\n");
     emit_indent(b, indent); emit_frame_unwind(b, 0, NULL); buf_puts(b, "return 0;\n");
   }
@@ -22292,7 +22310,7 @@ static void emit_lambda_body_break(Compiler *c, int id, Buf *b, int indent) {
   if (slot && g_cg.fn.ensure_depth == 0) {
     emit_indent(b, indent);
     buf_printf(b, "{ %s = ", slot);
-    emit_break_value(c, id, b);
+    emit_jump_value(c, id, b);
     buf_puts(b, "; ");
     emit_frame_unwind(b, 0, NULL);
     buf_puts(b, "return 0; }\n");
@@ -23006,7 +23024,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     if (g_cg.loop.ljump_block >= 0 && vp_jump_leaves(nt, g_cg.loop.ljump_block, id)) {
       emit_indent(b, indent);
       buf_puts(b, "sp_brk_throw(-1, ");
-      emit_break_value(c, id, b);
+      emit_jump_value(c, id, b);
       buf_puts(b, ");\n");
       return;
     }
@@ -23030,7 +23048,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     if (!g_cg.loop.brk_ser_var && g_cg.fn.c_ret_void && g_cg.loop.c_depth == 0 && g_cg.fn.proc_body_kind == 0) {
       emit_indent(b, indent);
       buf_puts(b, "sp_brk_throw(-1, ");
-      emit_break_value(c, id, b);
+      emit_jump_value(c, id, b);
       buf_puts(b, ");\n");
       return;
     }
@@ -23055,7 +23073,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       if (brk_goto && light) buf_printf(b, "_brkv%s = ", sfx);
       else if (brk_goto) buf_printf(b, "sp_brk_val[_brkslot%s - 1] = ", sfx);
       else buf_printf(b, "sp_brk_throw(%s, ", g_cg.loop.brk_ser_var);
-      emit_break_value(c, id, b);
+      emit_jump_value(c, id, b);
       if (brk_goto) { buf_puts(b, "; "); emit_rescue_pops_to(b, g_cg.loop.brk_rescue_base); buf_printf(b, "goto _brklbl%s;\n", sfx); }
       else buf_puts(b, ");\n");
       return;
@@ -23075,17 +23093,23 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
        inside the proc owns its own break, as above. */
     if (g_cg.fn.proc_body_kind == 2 && g_cg.loop.c_depth == 0 && g_cg.fn.proc_brk_home) {
       emit_indent(b, indent); buf_printf(b, "sp_brk_throw(%s, ", g_cg.fn.proc_brk_home);
-      emit_break_value(c, id, b);
+      emit_jump_value(c, id, b);
       buf_puts(b, ");\n");
       return;
     }
     if (g_cg.loop.break_var) {
-      int bargs = nt_ref(nt, id, "arguments");
-      int bvargc = 0; const int *bvargs = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bvargc) : NULL;
-      /* the instance_exec splice's own slot (emit_call_instance_eval_arms)
-         held as its oint: the value with its nil, a bare `break` the nil */
+      int bvargc; const int *bvargs = nt_call_args(nt, id, &bvargc);
       int bo = loop_break_is_oint();
-      if (bvargc > 0) {
+      if (!bvargc || (!g_cg.loop.res_poly && repr_as_ty(c, bvargs[0]) == TY_NIL)) {
+        /* A sequence ending in nil can have effects and still needs
+           the slot's own nil rather than the sequence's C zero. */
+        if (bvargc && nt_kind(nt, bvargs[0]) != NK_NilNode) {
+          emit_indent(b, indent); buf_puts(b, "(void)(");
+          emit_expr_for_effect(c, bvargs[0], b); buf_puts(b, ");\n");
+        }
+        emit_jump_nil(c, b, indent, g_cg.loop.break_var, g_cg.loop.break_ty, bo, loop_break_is_handle());
+      }
+      else {
         emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.loop.break_var);
         if (g_cg.loop.res_poly) emit_boxed(c, bvargs[0], b);
         else if (bo) emit_oint_expr(c, bvargs[0], g_cg.loop.next_ty, b);
@@ -23096,12 +23120,6 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         else if (slot_takes_subclass(c, g_cg.loop.break_ty, repr_as_ty(c, bvargs[0]))) emit_expr_slot(c, bvargs[0], g_cg.loop.break_ty, b);
         else emit_expr(c, bvargs[0], b);
         buf_puts(b, ";\n");
-      }
-      else if (g_cg.loop.res_poly) {
-        emit_indent(b, indent); buf_printf(b, "%s = sp_box_nil();\n", g_cg.loop.break_var);
-      }
-      else if (bo) {
-        emit_indent(b, indent); buf_printf(b, "%s = %s;\n", g_cg.loop.break_var, oint_nil(g_cg.loop.next_ty));
       }
     }
     else {
@@ -23116,29 +23134,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         buf_puts(b, ");\n");
       }
     }
-    /* `break` crossing begin..ensure regions opened inside this loop runs
-       their ensure bodies first, as `next` does below: defer through the
-       innermost ensure label with the break flag. */
-    if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
-      EnsureCtx *bctx = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-      int bpops = g_cg.fn.exc_frame_depth - bctx->exc_base;
-      if (bpops < 0) bpops = 0;
-      /* the rescue handlers between here and the innermost ensure pop now,
-         as next's do; the flag carries the ones left for the loop exit */
-      int bleft = bctx->rescue_base - g_cg.loop.rescue_base;
-      if (bleft < 0) bleft = 0;
-      emit_indent(b, indent);
-      buf_puts(b, "{ ");
-      emit_rescue_pops_to(b, bctx->rescue_base);
-      buf_printf(b, "_brkf%d = %d; sp_exc_top -= %d; goto _ensure%d; }\n",
-                 bctx->lid, 1 + bleft, bpops, bctx->lid);
-      return;
-    }
-    emit_indent(b, indent);
-    /* leaving through live begin/rescue frames opened inside the loop body:
-       pop them, or their jmp_bufs dangle (same accounting as emit_return) */
-    emit_loop_unwind(b);
-    buf_puts(b, "break;\n"); return;
+    emit_loop_exit(b, indent, 1);
+    return;
   }
   if (ty_k == NK_NextNode) {
     if (emit_next_leaving_body(c, id, b, indent)) return;
@@ -23146,12 +23143,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       int nvc; const int *nv = nt_call_args(nt, id, &nvc);
       /* A bare next answers nil, even when an ensure is replacing
          a value already stored by a pending next. */
-      if (!nvc) {
-        const char *nil = g_cg.loop.res_poly ? "sp_box_nil()" :
-                          g_cg.loop.next_handle ? "NULL" :
-                          g_cg.loop.next_ty != TY_UNKNOWN ? res_zero(c, g_cg.loop.next_ty, g_cg.loop.next_oint) : NULL;
-        if (nil) { emit_indent(b, indent); buf_printf(b, "%s = %s;\n", g_cg.loop.next_var, nil); }
-      }
+      if (!nvc) emit_jump_nil(c, b, indent, g_cg.loop.next_var, g_cg.loop.next_ty, g_cg.loop.next_oint, g_cg.loop.next_handle);
       else {
         /* An empty `[]` / `{}` carries no kind of its own, and the destination
            is the block's own value slot: build the literal at THAT kind, or the
@@ -23159,22 +23151,14 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
            this emission of the literal alone. */
         int vt9[2], nv9 = 0;
         if (g_cg.loop.next_ty != TY_UNKNOWN) {
-          int vn9 = nv[0];
-          /* `next {}` needs the parens to parse as a hash at all, so the
-             literal arrives wrapped. */
-          while (nt_kind(nt, vn9) == NK_ParenthesesNode) {
-            int pb9 = nt_ref(nt, vn9, "body"); int pn9 = 0;
-            const int *pp9 = pb9 >= 0 ? nt_arr(nt, pb9, "body", &pn9) : NULL;
-            if (pn9 != 1) break;
-            vn9 = pp9[0];
-          }
+          int vn9 = nt_paren_single(nt, nv[0]);
           NodeKind vk9 = nt_kind(nt, vn9);
           int ven9 = 0;
-          if (vk9 == NK_ArrayNode || vk9 == NK_HashNode || vk9 == NK_KeywordHashNode)
+          if (vk9 == NK_ArrayNode || nt_is_hash_kind(vk9))
             nt_arr(nt, vn9, "elements", &ven9);
           if (ven9 == 0 &&
               ((vk9 == NK_ArrayNode && ty_is_array(g_cg.loop.next_ty)) ||
-               ((nt_is_hash_kind(vk9)) && ty_is_hash(g_cg.loop.next_ty)))) {
+               (nt_is_hash_kind(vk9) && ty_is_hash(g_cg.loop.next_ty)))) {
             vt9[nv9++] = view_push(c, vn9, g_cg.loop.next_ty);
             if (vn9 != nv[0]) vt9[nv9++] = view_push(c, nv[0], g_cg.loop.next_ty);
           }
@@ -23221,25 +23205,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         buf_puts(b, "(void)("); emit_expr_for_effect(c, nv2[a], b); buf_puts(b, ");\n");
       }
     }
-    /* `next` crossing begin..ensure regions opened INSIDE this loop must run
-       their ensure bodies (CRuby). Defer through the innermost ensure label
-       with the next flag; the ensure tail chains outward and finally emits
-       the continue. Regions opened OUTSIDE the loop are not left by a next. */
-    if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
-      EnsureCtx *nctx = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-      int npops = g_cg.fn.exc_frame_depth - nctx->exc_base;
-      if (npops < 0) npops = 0;   /* see emit_return */
-      emit_indent(b, indent);
-      buf_puts(b, "{ ");
-      emit_rescue_pops_to(b, nctx->rescue_base);
-      buf_printf(b, "_nxtf%d = 1; sp_exc_top -= %d; goto _ensure%d; }\n",
-                 nctx->lid, npops, nctx->lid);
-      return;
-    }
-    emit_indent(b, indent);
-    emit_loop_unwind(b);
-    emit_loop_latch_poll(b, " ");
-    buf_puts(b, "continue;\n"); return;
+    emit_loop_exit(b, indent, 0);
+    return;
   }
   if (ty_k == NK_RedoNode)   {
     emit_indent(b, indent);

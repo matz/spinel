@@ -249,6 +249,7 @@ static int ivar_module_reaches(Compiler *c, int cls, int mod) {
 }
 /* (per query: the largest depth each write's value was expanded at, plus one; the walk skips a write already
    expanded as deep) */
+static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
 static int *rhaw_seen;
 static int rhaw_nseen;
 static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
@@ -368,6 +369,14 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
     v = nt_paren_single(nt, v);
     if (nt_kind(nt, v) == NK_ArrayNode) return 1;
     if (ty_is_array(infer_type(c, v))) return 1;
+    /* (an arm of a conditional too: `@x = k ? Bag.new : [1]`) */
+    NodeKind ck = nt_kind(nt, v);
+    if (ck == NK_IfNode || ck == NK_UnlessNode || ck == NK_CaseNode || ck == NK_OrNode || ck == NK_AndNode) {
+      int wl[16];
+      int nl = value_leaves(c, v, wl, 0, 16);
+      for (int i = 0; i < nl; i++)
+        if (nt_kind(nt, wl[i]) == NK_ArrayNode || ty_is_array(infer_type(c, wl[i]))) return 1;
+    }
     if (depth > 0) {
       NodeKind vk = nt_kind(nt, v);
       if ((vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode || vk == NK_CallNode) &&

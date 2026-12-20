@@ -2587,7 +2587,8 @@ static sp_RbVal sp_poly_pair_copy(sp_RbVal e) {
   sp_PolyArray *p = sp_PolyArray_new(); SP_GC_ROOT(p);
   sp_RbVal k = sp_poly_arr_get(e, 0); SP_GC_ROOT_RBVAL(k);
   const char *bytes = sp_rbval_string_bytes(k);
-  if (bytes) k = sp_box_str_new(sp_hash_key_str(bytes));
+  /* (a String subclass's instance is stored as it is, sp_PolyPolyHash_set) */
+  if (bytes && !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan) k = sp_box_str_new(sp_hash_key_str(bytes));
   sp_PolyArray_push(p, k);
   sp_PolyArray_push(p, sp_poly_arr_get(e, 1));
   return sp_box_poly_array(p);

@@ -45,6 +45,14 @@ pairs: ArgumentError: element has wrong array length (expected 2, was 1)
 pairs: {5 => 6}
 pairs: {"k" => 2}
 {a: 1, c: 3}
+Key
+true
+false
+false
+String
+false
+false
+true
 3000
 ["k2999", 2999]
 3000

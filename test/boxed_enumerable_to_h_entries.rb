@@ -87,6 +87,16 @@ end
 first = [:a, 1]
 [Elements.new(first, Meddler.new(first)), 0].each { |o| p o.to_h unless o.is_a?(Integer) }
 
+# a String subclass's instance is the key itself, a String's is a frozen copy
+class Key < String; end
+key = Key.new("a")
+plain = +"b"
+[Elements.new([key, 1]), Elements.new([plain, 1]), 0].each do |o|
+  next if o.is_a?(Integer)
+  kept = o.to_h.keys.first
+  p kept.class, kept.equal?(key), kept.equal?(plain), kept.frozen?
+end
+
 # the result is a new Array, and survives a collection
 many = [Pairs.new(3000), 1].first
 list = many.entries

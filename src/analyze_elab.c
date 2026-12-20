@@ -21186,6 +21186,22 @@ static int lr_const_at(Compiler *c, int node, const char *name, LoadPoint p, con
   return o;
 }
 
+int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site) {
+  LoadPoint p = elab_point_of(c, site);
+  if (cls < 0 || p.region < 0 || !lr_ready(c, p)) return -1;
+  const LrDef *d = NULL;
+  int o = lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST);
+  /* A path target is visited inside its operator write. The write
+     itself cannot supply the value or visibility of that read. */
+  if (d && nt_kind(c->nt, d->node) == NK_ConstantPathOperatorWriteNode &&
+      nt_slot_node(c->nt, d->node) == site) {
+    p = elab_point_of(c, d->node);
+    d = NULL;
+    o = lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST);
+  }
+  return o != ELAB_NO && d ? d->owner : -1;
+}
+
 /* What constant `name` of class owner's own (LR_MAIN: Object's) was
    before p, as CRuby's `class X` asks its cbase (rb_const_defined_at): no
    lexical scope's and no ancestor's. *out: on ELAB_YES the write or header

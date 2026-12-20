@@ -3941,7 +3941,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           /* a class whose chain holds the name privately: the read is
              through a scope, CRuby's NameError */
           char pmsg[512];
-          if (ccls[i] >= 0 && ccls[i] < c->nclasses && const_class_private(c, ccls[i], nm, pmsg, sizeof pmsg)) {
+          if (ccls[i] >= 0 && ccls[i] < c->nclasses && const_class_private_at(c, ccls[i], nm, id, pmsg, sizeof pmsg)) {
             buf_printf(b, " case %d: sp_raise_cls(\"NameError\", \"", ccls[i]);
             emit_c_escaped_n(b, pmsg, strlen(pmsg));
             buf_puts(b, "\"); break;");

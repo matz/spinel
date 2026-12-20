@@ -29309,6 +29309,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
    the class um is looked up on binds that target too (emit_bind_call_boxed),
    as it is where a site class owns the target (cplan_bind_call_rt_owner).
    Returns 0, emitting nothing, for any other call. */
+static int emit_bind_call_program_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b);
 int emit_bind_call_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b) {
   if (target < 0 || c->scopes[target].is_cmethod) return 0;
   /* a __bam_ wrapper's scope sits at the top level, but the argument binds
@@ -29336,6 +29337,40 @@ int emit_bind_call_target(Compiler *c, int id, int recv, int target, const int *
     emit_bind_call(c, id, target, argv, argc, b);
     return 1;
   }
+  return emit_bind_call_program_target(c, id, recv, target, argv, argc, b);
+}
+static int emit_bind_call_program_one(Compiler *c, int id, int recv, int target, int own, const int *argv, int argc, Buf *b);
+/* ...of a target of the program's own class: for a dispatcher of defs a run-time condition chooses, the arm the
+   UnboundMethod was captured of, by its address (emit_captured_fn) */
+static int emit_bind_call_program_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b) {
+  /* (read again for its address: a variable's read, which runs nothing) */
+  NodeKind rk = nt_kind(c->nt, recv);
+  int plain = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode;
+  int arms[16], preds[16], na = plain && repr_of(c, recv).kind != RK_BOXED ? cond_capture_arms(c, target, arms, preds, 16) : 0;
+  Buf one; memset(&one, 0, sizeof one);
+  if (!emit_bind_call_program_one(c, id, recv, target, target, argv, argc, &one)) { free(one.p); return 0; }
+  /* (the arms' calls are the target's text with the arm's function in its place, its one call: the operands it
+     hoisted run once, ahead of the choice) */
+  char dn[256];
+  snprintf(dn, sizeof dn, "%s(", mc_method(c, &c->scopes[target]));
+  const char *at = one.p ? strstr(one.p, dn) : NULL;
+  if (!na || !at || strstr(at + 1, dn)) { buf_puts(b, one.p); free(one.p); return 1; }
+  int tf = ++g_tmp;
+  buf_printf(b, "({ sp_int _t%d = ((sp_BoundMethod *)(", tf);
+  emit_expr(c, recv, b);
+  buf_puts(b, "))->fn; ");
+  for (int k = 0; k < na; k++) {
+    const char *an = mc_method(c, &c->scopes[arms[k]]);
+    buf_printf(b, "_t%d == (sp_int)(uintptr_t)&%s ? ", tf, an);
+    buf_printf(b, "%.*s%s(%s : ", (int)(at - one.p), one.p, an, at + strlen(dn));
+  }
+  buf_puts(b, one.p);
+  free(one.p);
+  buf_puts(b, "; })");
+  return 1;
+}
+/* (target: the method the call runs; own: the UnboundMethod's own, which the lookup on a class value answers) */
+static int emit_bind_call_program_one(Compiler *c, int id, int recv, int target, int own, const int *argv, int argc, Buf *b) {
   /* (a target a site class owns, on the class value the call chains on:
      that value runs first and the arm checks obj against it) */
   int rk = cplan_bind_call_rt_owner(c, id);
@@ -29348,8 +29383,8 @@ int emit_bind_call_target(Compiler *c, int id, int recv, int target, const int *
     return 1;
   }
   if (repr_of(c, argv[0]).kind == RK_BOXED && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
-      class_value_bind_call_target(c, method_recv_node(c, recv), c->scopes[target].class_id,
-                                   c->scopes[target].name, NULL) == target) {
+      class_value_bind_call_target(c, method_recv_node(c, recv), c->scopes[own].class_id,
+                                   c->scopes[own].name, NULL) == own) {
     emit_bind_call_boxed(c, id, target, -1, NULL, argv, argc, b);
     return 1;
   }

@@ -3883,6 +3883,54 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   buf_puts(b, ").cls_id)");
 }
 
+/* Does arm scope a take what dispatcher scope d takes, and answer as it does? */
+static int cond_arm_same_shape(Compiler *c, const Scope *d, const Scope *a) {
+  if (a->nparams != d->nparams || a->rest_idx != d->rest_idx || a->kwrest_idx != d->kwrest_idx ||
+      a->ret != d->ret || a->is_cmethod != d->is_cmethod || a->yields || d->yields || a->blk_param || d->blk_param) return 0;
+  for (int i = 0; i < a->nparams; i++) {
+    LocalVar *la = scope_local((Scope *)a, a->pnames[i]), *ld = scope_local((Scope *)d, d->pnames[i]);
+    if (!la || !ld || la->type != ld->type) return 0;
+  }
+  return 1;
+}
+/* The address of method mi a Method captures: for a dispatcher of defs a run-time condition chooses
+   (cond_dispatch), the arm its cell selects where the capture runs, as CRuby's Method keeps the definition it
+   was taken from (`(<cell> == 1 ? &arm1 : ... : &dispatcher)`), where every arm takes and answers as it does */
+/* See codegen_internal.h. */
+int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap) {
+  const NodeTable *nt = c->nt;
+  const Scope *d = &c->scopes[mi];
+  int def = d->def_node, n = 0;
+  int body = def >= 0 && nt_int(nt, def, "cond_dispatch", 0) ? nt_ref(nt, def, "body") : -1;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  int na = 0;
+  if (n != 1) return 0;
+  for (int x = st[0]; x >= 0 && nt_kind(nt, x) == NK_IfNode; x = nt_ref(nt, x, "subsequent")) {
+    int s = nt_ref(nt, x, "statements"), sn = 0;
+    const int *ss = s >= 0 ? nt_arr(nt, s, "body", &sn) : NULL;
+    const char *cn = sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode ? nt_str(nt, ss[0], "name") : NULL;
+    int am = -1;
+    for (int k = 0; cn && k < c->nscopes && am < 0; k++)
+      if (k != mi && c->scopes[k].name && sp_streq(c->scopes[k].name, cn) && c->scopes[k].class_id == d->class_id &&
+          c->scopes[k].is_cmethod == d->is_cmethod)
+        am = k;
+    if (am < 0 || na == cap || !scope_is_emitted(c, am) || !cond_arm_same_shape(c, d, &c->scopes[am])) return 0;
+    arms[na] = am; preds[na++] = nt_ref(nt, x, "predicate");
+  }
+  return na;
+}
+static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
+  int arms[16], preds[16];
+  int na = cond_capture_arms(c, mi, arms, preds, 16);
+  if (!na) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); return; }
+  for (int k = 0; k < na; k++) {
+    buf_puts(b, "((");
+    emit_expr(c, preds[k], b);
+    buf_printf(b, ") ? (sp_int)(uintptr_t)&%s : ", mc_method(c, &c->scopes[arms[k]]));
+  }
+  buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[mi]));
+  for (int k = 0; k < na; k++) buf_puts(b, ")");
+}
 /* The unbound Method object of method umi, as `instance_method(:sym)` at id
    makes it: the same sp_BoundMethod with a NULL self, so name/arity/owner
    ride the Method arms; #bind supplies the self (#2676). */
@@ -3904,7 +3952,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   int unemitted = !scope_is_emitted(c, umi);
   buf_puts(b, "sp_bm_set_unbound(sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, ");
   if (unemitted) buf_puts(b, "(sp_int)0");
-  else { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[umi])); }
+  else emit_captured_fn(c, umi, b);
   buf_puts(b, ", ");
   emit_str_literal(b, udisp);
   emit_scope_arity_arg(c, umi, b);
@@ -4553,7 +4601,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     else buf_puts(b, "NULL");
     buf_printf(b, ", %s, ", self_kind);
     if (mi_unemitted) buf_puts(b, "(sp_int)0");
-    else if (mi >= 0) { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[mi])); }
+    else if (mi >= 0) emit_captured_fn(c, mi, b);
     else {
       /* `<typed_array>.method(:op)`: lower through a per-(type, op) adapter
          matching the Method dispatch ABI (optcarrot's

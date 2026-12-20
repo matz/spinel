@@ -12584,33 +12584,10 @@ SP_NORETURN SP_COLD static void sp_raise_poly_cz(void *cz, sp_RbVal v) {
   SP_CAUSE_STAGE(cz); sp_raise_poly(v);
 }
 SP_NORETURN SP_COLD void sp_raise_poly_msg_h_cz(void *cz, sp_RbVal v, sp_RbVal m);
-/* Raise StopIteration carrying the iteration's return value as #result. Built as
-   a carried object so a `rescue StopIteration => e` binding reads e.result; a
-   generator supplies the value, a plain past-the-end #next raises with nil. */
-#ifdef SPINEL_EXT_HOST
+/* Raise StopIteration carrying the iteration's return value as #result
+   (lib/sp_exc.c). In the archive rather than here: every program compiled its
+   own copy, and it was one of the largest functions a small program compiled. */
 SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result);
-#else
-SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
-  /* Marker-prefixed message: sp_mark_string reads msg[-1] as the GC marker, so a
-     bare rodata literal would be an out-of-bounds read at a section edge. */
-  const char *msg = (&("\xff" "iteration reached an end")[1]);
-  /* The caller can hand us a freshly built #result. Both exception
-     allocation and a reopened initialize can collect. */
-  SP_GC_ROOT_RBVAL(result);
-  sp_Exception *e = sp_exc_new("StopIteration", msg);
-  SP_GC_ROOT(e);
-  /* this object is made here, so a program's reopened initialize runs on it
-     now (sp_raise_cls does it for the objects it makes) */
-  if (sp_user_exc_reinit_fn && sp_user_exc_reinit_fn("StopIteration", msg, e)) {
-    msg = sp_msg_heapify(sp_exc_message(e));
-    SP_GC_ROOT_STR(msg);
-  }
-  sp_gc_wb(e);
-  e->result = result;
-  sp_pending_exc_obj = (void *)e;
-  sp_raise_cls("StopIteration", msg);
-}
-#endif
 
 /* Builtin detailed_message's option validation precedes message rendering. */
 static SP_O0_INLINE sp_Exception *sp_exc_detailed_receiver(sp_RbVal v) {

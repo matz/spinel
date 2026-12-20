@@ -664,6 +664,14 @@ int subtree_may_reassign_state(Compiler *c, int id);
 /* Does the receiver of element write `node` (a store, an index-and/or-write, a slice store) need a root of its own
    while its operands run (store_recv_needs_root, codegen_call.c)? held_ok 0 keeps the older rule the Hash arms use. */
 int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int nops, int held_ok);
+/* A typed ||= or &&= reads and writes through the same captured key.
+   A nullable Integer key can miss on read and convert only on write. */
+typedef struct {
+  const char *suffix;
+  char read[96], store[64];
+} IndexWriteKey;
+void emit_index_write_operands(Compiler *c, int id, int recv, int key, int value, TyKind rt,
+                               int ta, int tb, IndexWriteKey *hash_key, Buf *b);
 /* The root of that receiver's temp ta, written into b where the answer is yes. */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b);
 int node_may_reassign_state(Compiler *c, int id);

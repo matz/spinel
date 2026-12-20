@@ -27242,6 +27242,42 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow)
   unsupported(c, id, "index operator assignment");
 }
 
+/* Shared by statement and expression writes. Capture the receiver before
+   any key prelude, and keep it alive across the key and guarded RHS. */
+void emit_index_write_operands(Compiler *c, int id, int recv, int key, int v, TyKind rt,
+                               int ta, int tb, IndexWriteKey *hash_key, Buf *b) {
+  int ops[2] = { key, v };
+  emit_captured_init(c, CE_EXPR, recv, c_type_name(rt), ta, b);
+  emit_index_recv_root(c, rt, id, recv, ops, 2, ta, hash_key == NULL, b);
+  if (!hash_key) {
+    emit_captured_init(c, CE_INT, key, "sp_int", tb, b);
+    return;
+  }
+  TyKind kt = ty_hash_key(rt);
+  int ok = hash_opw_okey(c, key, rt);
+  char tbn[24];
+  snprintf(tbn, sizeof tbn, "_t%d", tb);
+  if (ok) {
+    emit_captured_init(c, CE_BOXED, key, "sp_RbVal", tb, b);
+    if (operand_may_allocate(c, key) || hash_key_box_beside_alloc(c, TY_POLY, key, v)) { emit_gc_root_tmp(c, TY_POLY, tb, b); buf_puts(b, " "); }
+    Buf kb; memset(&kb, 0, sizeof kb); emit_opw_okey_read(tbn, &kb);
+    snprintf(hash_key->read, sizeof hash_key->read, "%s", kb.p ? kb.p : "sp_oint_nil()"); free(kb.p);
+    snprintf(hash_key->store, sizeof hash_key->store, "sp_poly_hkey_i(_t%d)", tb);
+  }
+  else {
+    Buf kpre = {0}, kv = {0}, *svp = cg_pre_capture(&kpre);
+    emit_hash_key(c, key, kt, &kv);
+    cg_pre_restore(svp);
+    buf_drain_to(&kpre, b);
+    buf_printf(b, "%s _t%d = %s; ", c_bytes_type_name(kt), tb, (kv.p && kv.p[0]) ? kv.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
+    free(kv.p);
+    if ((operand_may_allocate(c, key) || hash_key_box_beside_alloc(c, kt, key, v)) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb, b); buf_puts(b, " "); }
+    snprintf(hash_key->read, sizeof hash_key->read, "_t%d", tb); snprintf(hash_key->store, sizeof hash_key->store, "_t%d", tb);
+  }
+  hash_key->suffix = ok ? "_okey" : "";
+}
+
+
 /* h[k] &&= v  /  h[k] ||= v  /  a[i] &&= v  /  a[i] ||= v.
    IndexAndWriteNode / IndexOrWriteNode. Receiver and key evaluated once. */
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or) {
@@ -27263,7 +27299,6 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
   if (ty_is_hash(rt)) {
     const char *hn = ty_hash_cname(rt);
     if (!hn) { unsupported(c, id, "index and/or write (unknown hash)"); return; }
-    TyKind kt = ty_hash_key(rt);
     TyKind vt = ty_hash_val(rt);
     emit_indent(b, indent);
     /* The receiver's temp is the hash's only holder once the key or the
@@ -27271,31 +27306,8 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
        the receiver when either can -- a call, a write -- and the key when it
        can allocate, as the op-assign form above does. */
     buf_puts(b, "{ ");
-    emit_captured_init(c, CE_EXPR, recv, c_type_name(rt), ta, b);
-    { int ops[2] = { argv[0], v }; emit_index_recv_root(c, rt, id, recv, ops, 2, ta, 0, b); }
-    /* a key that may be nil or of another class: held boxed, the read
-       misses on it and a store converts it (hash_opw_okey) */
-    int ok = hash_opw_okey(c, argv[0], rt);
-    char rk[96], sk[64], tbn[24];
-    snprintf(tbn, sizeof tbn, "_t%d", tb);
-    if (ok) {
-      emit_captured_init(c, CE_BOXED, argv[0], "sp_RbVal", tb, b);
-      if (operand_may_allocate(c, argv[0]) || hash_key_box_beside_alloc(c, TY_POLY, argv[0], v)) { emit_gc_root_tmp(c, TY_POLY, tb, b); buf_puts(b, " "); }
-      Buf kb; memset(&kb, 0, sizeof kb); emit_opw_okey_read(tbn, &kb);
-      snprintf(rk, sizeof rk, "%s", kb.p ? kb.p : "sp_oint_nil()"); free(kb.p);
-      snprintf(sk, sizeof sk, "sp_poly_hkey_i(_t%d)", tb);
-    }
-    else {
-      Buf kpre = {0}, kv = {0}, *svp = cg_pre_capture(&kpre);
-      emit_hash_key(c, argv[0], kt, &kv);
-      cg_pre_restore(svp);
-      buf_drain_to(&kpre, b);
-      buf_printf(b, "%s _t%d = %s; ", c_bytes_type_name(kt), tb, (kv.p && kv.p[0]) ? kv.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
-      free(kv.p);
-      if ((operand_may_allocate(c, argv[0]) || hash_key_box_beside_alloc(c, kt, argv[0], v)) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb, b); buf_puts(b, " "); }
-      snprintf(rk, sizeof rk, "_t%d", tb); snprintf(sk, sizeof sk, "_t%d", tb);
-    }
-    const char *rs = ok ? "_okey" : "";
+    IndexWriteKey hk;
+    emit_index_write_operands(c, id, recv, argv[0], v, rt, ta, tb, &hk, b);
     if (vt == TY_POLY) {
       buf_printf(b, "if (%ssp_poly_truthy(sp_%sHash_get(_t%d, _t%d))) ", is_or ? "!" : "", hn, ta, tb);
       int open = 0;
@@ -27312,14 +27324,14 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
          and tested it for nil; this is the same test. */
       int tc = ++g_tmp;
       /* an Integer or Float value is read with its nil (a miss, a nil default) */
-      if (oint_kind(vt)) buf_printf(b, "%s _t%d = sp_%sHash_oget%s(_t%d, %s); if (", oint_ctype(vt), tc, hn, rs, ta, rk);
-      else buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s); if (", c_bytes_type_name(vt), tc, hn, rs, ta, rk);
+      if (oint_kind(vt)) buf_printf(b, "%s _t%d = sp_%sHash_oget%s(_t%d, %s); if (", oint_ctype(vt), tc, hn, hk.suffix, ta, hk.read);
+      else buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s); if (", c_bytes_type_name(vt), tc, hn, hk.suffix, ta, hk.read);
       emit_slot_nil_test(c, vt, tc, is_or, b);
       buf_puts(b, ") ");
       int open = 0, oset = 0;
       char *rhs = iow_frozen_hash_rhs(iow_guarded_hash_rhs(c, v, rt, b, &open, &oset), ta, rt);
       /* (the value as the Hash holds it, emit_typed_elem_hold) */
-      buf_printf(b, "sp_%sHash_%s%s(_t%d, %s, %s)", hn, oset ? "oset" : "set", oset ? "" : typed_elem_store_sfx(rt), ta, sk, rhs);
+      buf_printf(b, "sp_%sHash_%s%s(_t%d, %s, %s)", hn, oset ? "oset" : "set", oset ? "" : typed_elem_store_sfx(rt), ta, hk.store, rhs);
       iow_guard_close(rhs, open, b);
     }
     buf_puts(b, "; }\n");
@@ -27331,9 +27343,7 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
     if (!k) { unsupported(c, id, "index and/or write (array kind)"); return; }
     emit_indent(b, indent);
     buf_puts(b, "{ ");
-    emit_captured_init(c, CE_EXPR, recv, c_type_name(rt), ta, b);
-    { int ops[2] = { argv[0], v }; emit_index_recv_root(c, rt, id, recv, ops, 2, ta, 1, b); }
-    emit_captured_init(c, CE_INT, argv[0], "sp_int", tb, b);
+    emit_index_write_operands(c, id, recv, argv[0], v, rt, ta, tb, NULL, b);
     /* int slots are nil only out of bounds (0 is truthy); ||= writes when
        nil, &&= when present. Compare with == / != to avoid `!x != NIL`. */
     switch (rt) {

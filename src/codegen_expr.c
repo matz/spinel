@@ -4321,7 +4321,14 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
             named = 1;
           }
         }
-        if (!named) (void)const_path_scope_lacks(c, id, fullname, sizeof fullname); }
+        if (!named && !const_path_scope_lacks(c, id, fullname, sizeof fullname)) {
+          /* (a scope the record has no answer for, a class made under a condition: named by the parent's Ruby
+             name all the same, `Other::Holder::Part`) */
+          int pk = ns > 0 ? const_node_class_index(c, segs[0]) : -1;
+          const char *rn = pk >= 0 && pk < c->nclasses ? class_ruby_name(c, pk) : NULL;
+          const char *ln = nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name") : nt_str(nt, id, "name");
+          if (rn && ln && !is_object_root(rn)) snprintf(fullname, sizeof fullname, "%s::%s", rn, ln);
+        } }
       emit_const_undefined_raise(b, checks->p, fullname);
       checks->len = 0;
     }

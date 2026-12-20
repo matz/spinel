@@ -24917,9 +24917,12 @@ static int lr_edit_tail(NodeTable *nt, int node, LrKind kind) {
    only if CRuby emits it, even in a branch the program never takes.
    Array, Hash and regexp conditions still compile both arms. */
 static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
+  /* A bare Symbol predicate folds away. Parentheses and compound
+     predicates still compile the Symbol as a value. */
+  NodeKind parent = nt_kind(nt, par[id]);
+  if ((nt_is_cond_kind(parent) || nt_is_while_or_until_kind(parent)) && nt_ref(nt, par[id], "predicate") == id) return 0;
   VpUp up;
-  if (nt_kind(nt, par[id]) == NK_StatementsNode &&
-      vp_climb(nt, par, id, VPS_IF | VPS_UNLESS | VPS_BEGIN, &up) == VPU_DROPPED) return 0;
+  if (parent == NK_StatementsNode && vp_climb(nt, par, id, VPS_IF | VPS_UNLESS | VPS_BEGIN, &up) == VPU_DROPPED) return 0;
   int budget = nt->count;
   for (int child = id, p = par[id]; p >= 0 && budget--; child = p, p = par[p]) {
     NodeKind k = nt_kind(nt, p);

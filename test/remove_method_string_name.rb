@@ -2,9 +2,17 @@
 # even if the program never takes it.
 if false
   p :dead_removal_name_xyz
+  [].map(&:dead_removal_name_xyz)
 end
 if ARGV.size > 99
-  p :live_removal_name_xyz
+  [].map(&:live_removal_name_xyz)
+end
+# CRuby folds a bare predicate and emits a parenthesized one.
+if :bare_removal_predicate_xyz
+  1
+end
+unless (:wrapped_removal_predicate_xyz)
+  2
 end
 # An uncalled method still contributes its literal before pruning.
 def unused_body = :unused_removal_name_xyz
@@ -28,6 +36,20 @@ end
 begin
   class Names
     remove_method "unused_removal_name_xyz", :last
+  end
+rescue NameError => e
+  p e.name
+end
+begin
+  class Names
+    remove_method "bare_removal_predicate_xyz", :last
+  end
+rescue NameError => e
+  p e.name
+end
+begin
+  class Names
+    remove_method "wrapped_removal_predicate_xyz", :last
   end
 rescue NameError => e
   p e.name

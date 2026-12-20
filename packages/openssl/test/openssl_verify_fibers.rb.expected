@@ -1,0 +1,14 @@
+["a", "before", true, 0, "/CN=root"]
+["b", "before", false, 20, "/CN=inter"]
+["a", "after", true, 0, "/CN=root"]
+["a", "before", true, 0, "/CN=inter"]
+["b", "after", false, 20, "/CN=inter"]
+["b", "before", true, 0, "/CN=localhost"]
+["a", "after", true, 0, "/CN=inter"]
+["a", "before", true, 0, "/CN=localhost"]
+["b", "after", true, 0, "/CN=localhost"]
+["b", "verdict", "error OpenSSL::SSL::SSLError"]
+["a", "after", true, 0, "/CN=localhost"]
+["a", "verdict", "connected"]
+server a: accepted
+server b: error OpenSSL::SSL::SSLError

@@ -3344,8 +3344,8 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs);
 int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out);
 /* The version cells that tell whether an instance of class ci has the implicit conversion method `name` (#to_proc,
    #to_hash, ...) where the run is: a def answers 1, an undef 0, and a remove the version behind it, 0 with none.
-   1 and *out where an undef or remove takes the method away somewhere (the bridge row then tests them, and the
-   conversion raises TypeError as for a class without one); 0 where the method is there throughout */
+   1 and *out where the method can be absent, including before the first to_str definition. The bridge tests
+   these cells at the conversion. 0 where the method needs no guard. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a

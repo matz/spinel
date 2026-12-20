@@ -1485,6 +1485,9 @@ int elab_const_path_fails(Compiler *c, int node);
 /* the superclass the first header of cls naming one names, as the record
    resolved it there; -1 when it names none or one the record does not know */
 int elab_class_super(Compiler *c, int cls);
+/* does the superclass the first header of cls names (a bare constant) name a class or module whose header there may
+   not have run (under a condition), where another write of the name makes another class: the run picks which */
+int elab_class_super_by_run(Compiler *c, int cls);
 /* the visibility a `def` at node would take from its body: the last bare
    `public` / `private` / `protected` / `module_function` before it in the
    same body (BVIS_*), a class body's public and a file's top level's
@@ -1877,6 +1880,9 @@ ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
 ArmBinding element_binding(Compiler *c, int block, int recv);
+/* Is binding b's first parameter a boxed slot the block (a nested block of it, past the split of a direct write)
+   writes over an element of another kind: one the walk binds boxed rather than shadowing it with the element's type? */
+int arm_param_kept_boxed(Compiler *c, int block, const ArmBinding *b);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);
 ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode);

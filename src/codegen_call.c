@@ -4509,12 +4509,15 @@ static int emit_str_encoding_eq(Compiler *c, int recv, int arg, int eq, Buf *b) 
              t, test, t);
   return 1;
 }
-static void emit_poly_eq_ordered(Compiler *c, int recv, int arg, int eq, Buf *b) {
+static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq, Buf *b) {
   if (emit_str_encoding_eq(c, recv, arg, eq, b)) return;
+  /* (not a call that binds the builtin's own ==, a dispatch's test of its version cell among them: the program's
+     == of a primitive may be the method that dispatch runs, cplan_builtin_call) */
+  int user = prim_reopened_eq(c, TY_POLY, -1) && !cplan_builtin_call(c, id);
   /* (a != of a boxed receiver whose class the program gives a primitive == asks it: sp_poly_ne_value) */
-  if (!eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
+  if (!eq && user) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
-  if (eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
+  if (eq && user) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
   buf_puts(b, eq ? "" : "(!");
   emit_poly_cmp_ordered(c, "sp_poly_eq", recv, arg, b);
   buf_puts(b, eq ? "" : ")");
@@ -13742,7 +13745,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         int own = 0;
         for (int q = 0; q < 2; q++)
           if (ty_is_object(ts[q]) && cplan_implied_target(c, id, q ? argv[0] : recv, ty_object_class(ts[q]), "==", 0, NULL) >= 0) own = 1;
-        if (!own) { emit_poly_eq_ordered(c, recv, argv[0], eq, b); return 1; }
+        if (!own) { emit_poly_eq_ordered(c, id, recv, argv[0], eq, b); return 1; }
       }
     }
     /* a user object or Struct against a typed Array, or an empty `[]` literal.
@@ -13800,14 +13803,14 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
            Ruby has one Hash, and a StrPolyHash built at runtime (JSON.parse)
            equals the same pairs written as a StrIntHash literal. Box both
            and let sp_poly_eq's cross-variant arm walk the pairs. */
-        emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+        emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
         return 1;
       }
       if ((ty_is_hash(rt) || ty_is_hash(a0)) && rt != TY_POLY && a0 != TY_POLY &&
           !(ty_is_object(rt) && eq_class_has_own_eq(c, ty_object_class(rt)))) {
         if (ty_is_hash(rt) && ty_is_object(a0) && call_answers(c, -1, ty_object_class(a0), "to_hash", 0, &ml) &&
             cplan_method_vis(c, -1, ty_object_class(a0), "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
-          emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+          emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
           return 1;
         }
         /* hash vs a concrete non-hash: never equal, except an object whose
@@ -13901,7 +13904,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; sp_poly_eq_value(_t%d, _t%d, %d); })", ta, tb, eq ? 0 : 1);
         return 1;
       }
-      emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+      emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
       return 1;
     }
     {
@@ -23505,6 +23508,10 @@ int operand_allocates_beside(Compiler *c, int v) {
   return operand_may_allocate(c, v);
 }
 
+int boxed_operand_allocates_beside(Compiler *c, int v) {
+  return operand_allocates_beside(c, v) || repr_box_allocates(c, repr_of(c, v));
+}
+
 /* Is `v` a String slot's read the renderer can spell (strbuf_slot_has,
    the renderer's capability check), whether or not it ran already? */
 int string_slot_read(Compiler *c, int v) {
@@ -24529,12 +24536,6 @@ static int format_arg_is_inert(Compiler *c, int a, int depth) {
   }
   return !format_arg_calls_own(c, a) && subtree_is_pure_read(c, a);
 }
-/* See codegen_call_arms.h. */
-int str_format_left_alone(Compiler *c, int recv, int arg) {
-  int r = nt_paren_single(c->nt, recv);
-  return r >= 0 && !format_ran_first(recv, r) && !format_is_held(c, r) && !format_is_own_made(c, r) &&
-         !format_arg_is_inert(c, arg, 0);
-}
 static int format_needs_float(const char *f) {
   if (!f) return 1;
   for (const char *p = f; *p; p++) {
@@ -24571,55 +24572,19 @@ const char *str_format_fn(Compiler *c, int recv) {
   if (f && memchr(f, 0, nt_str_len(c->nt, r, "content"))) f = NULL;
   return str_format_fn_lit(f);
 }
-/* See codegen_call_arms.h. */
-/* Does building the format run code that allocates, though what it answers
-   is held (`(Object.new; "%d")`, a choice whose arms are held)? The
-   arguments, converted to the list the formatter reads (an Array literal,
-   a typed Array made poly), may be built ahead of it, and nothing roots
-   that list while the format runs. */
-static int format_build_allocates(Compiler *c, int r) {
-  return !format_value_held(c, r) && !subtree_is_pure_read(c, r);
-}
-const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b) {
+FormatHold str_format_hold(Compiler *c, int recv, int arg) {
   int r = nt_paren_single(c->nt, recv);
-  if (r < 0 || format_ran_first(recv, r) ||
-      (format_is_held(c, r) && !format_build_allocates(c, r)) ||
-      str_format_left_alone(c, recv, arg)) return NULL;
-  int t = fck >= 0 ? fck : ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = (", t);
-  emit_expr(c, recv, b);
-  buf_puts(b, ")");
-  if (fck >= 0) buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\")", t);
-  buf_printf(b, "; SP_GC_ROOT(_t%d); %s(_t%d", t, str_format_fn(c, recv), t);
-  return "); })";
-}
-/* String#% whose operand has no type yet: `[]` and a bare `Array.new`. Only
-   these literal shapes are taken: emit_boxed answers nil for any other untyped
-   node, which would format silently wrong, and `{}` would answer "" for `%c`.
-   The receiver gets the nil check when fck names its temporary. Returns 1 when
-   it emitted the call. */
-int emit_str_format_untyped_array(Compiler *c, int recv, int a0n, int fck, Buf *b) {
-  const NodeTable *nt = c->nt;
-  NodeKind ak0 = nt_kind(nt, a0n);
-  int lit = ak0 == NK_ArrayNode;
-  if (!lit && ak0 == NK_CallNode && nt_name_is(nt, a0n, SYM_NEW) &&
-      nt_ref(nt, a0n, "block") < 0) {
-    int nr = nt_ref(nt, a0n, "receiver"), nac = 0;
-    call_args(nt, a0n, &nac);
-    lit = nr >= 0 && nt_kind(nt, nr) == NK_ConstantReadNode &&
-          nt_name_is(nt, nr, SYM_ARRAY) && nac == 0;
-  }
-  if (!lit) return 0;
-  const char *fend = emit_str_format_held(c, recv, a0n, fck, b);
-  if (fend) {}
-  else if (fck >= 0) {
-    buf_printf(b, "%s(({ const char *_t%d = ", str_format_fn(c, recv), fck);
-    emit_expr(c, recv, b);
-    buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\"); _t%d; })", fck, fck);
-  }
-  else { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
-  buf_puts(b, ", sp_format_args("); emit_boxed(c, a0n, b); buf_printf(b, ")%s", fend ? fend : ")");
-  return 1;
+  if (r < 0 || nt_kind(c->nt, r) == NK_StringNode) return FMT_DIRECT;
+  /* A later argument can rebind a slot, or append to the String it held.
+     Keep that object and read its bytes only after the argument has run. */
+  if (!format_ran_first(arg, nt_paren_single(c->nt, arg)) &&
+      !format_arg_is_inert(c, arg, 0) && !format_is_own_made(c, r))
+    return FMT_HANDLE;
+  if (format_ran_first(recv, r)) return FMT_DIRECT;
+  /* Even an already held String may take an allocation to produce, as
+     in (Object.new; "%d"). Build it before the unrooted argument list. */
+  return format_is_held(c, r) && (format_value_held(c, r) || subtree_is_pure_read(c, r))
+         ? FMT_DIRECT : FMT_BYTES;
 }
 void emit_call_body(Compiler *c, int id, Buf *b);
 
@@ -25698,6 +25663,8 @@ static int call_recv_path_root_call(Compiler *c, int id) {
   int p = r;
   while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
   if (p < 0 || nt_kind(nt, p) != NK_CallNode) return -1;
+  const char *nm = nt_str(nt, id, "name");
+  if (nm && sp_streq(nm, "new") && const_node_class_index(c, r) >= 0) return p;   /* (a class's new reads no receiver) */
   const CallPlan pl = cplan_user(c, id);
   if (pl.mi < 0 || pl.dispatch != CP_DIRECT || !c->scopes[pl.mi].is_cmethod) return -1;
   return p;
@@ -26085,7 +26052,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a class method called through a path that starts with a call (`own(x)::Inner.hi`): the plan binds the method
      by the class the path names, and the receiver is not emitted, so the call under it runs here */
   int root = call_recv_path_root_call(c, id);
-  if (root >= 0) { buf_puts(b, "((void)("); emit_expr_for_effect(c, root, b); buf_puts(b, "), "); }
+  if (root >= 0) { buf_puts(b, "("); emit_path_root_effect(c, root, b); buf_puts(b, ", "); }
   emit_call_unwrapped(c, id, b);
   if (root >= 0) buf_puts(b, ")");
   if (env_args >= 0) view_unbind(env_args);

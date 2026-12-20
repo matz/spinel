@@ -505,6 +505,26 @@ static void diag_record(const char *file, int line, const char *msg) {
   g_diag.items[g_diag.n].msg = sp_xstrdup(msg);
   g_diag.n++;
 }
+/* A deferred method or statement reports the most recent refusal of its
+   own attempt. A failed retry can also leave no new diagnostic. */
+void format_refusal_since(int first, char *msg, size_t cap) {
+  if (g_diag.n <= first) { snprintf(msg, cap, "refused at compile time"); return; }
+  const SpDiag *d = &g_diag.items[g_diag.n - 1];
+  if (d->line > 0) snprintf(msg, cap, "%s:%d: %s", d->file ? d->file : "?", d->line, d->msg);
+  else snprintf(msg, cap, "%s", d->msg);
+}
+
+/* Drop [first, end), keeping any diagnostics of a successful finer retry. */
+void discard_refusals(int first, int end) {
+  if (first == end) return;
+  for (int i = first; i < end; i++) {
+    free((char *)g_diag.items[i].file);
+    free((char *)g_diag.items[i].msg);
+  }
+  if (end < g_diag.n)
+    memmove(g_diag.items + first, g_diag.items + end, sizeof *g_diag.items * (size_t)(g_diag.n - end));
+  g_diag.n -= end - first;
+}
 /* Report one refusal and leave: back to the driver's recovery point when one
    is armed (the unit is abandoned), else out of the process. */
 static __attribute__((noreturn)) void unsup_leave(const char *file, int line, const char *msg) {
@@ -2621,7 +2641,7 @@ void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *
   buf_printf(b, "cvar_%s_%s__set = 1%s", c->classes[cid].name, nm + 2, as_expr ? ", " : "; ");
 }
 
-/* Does the program ask `defined?($g)` of global `gn` ("$g"), where the
+/* Does the program ask `defined?($g)` of global `canon` ("g"), where the
    answer turns on whether a write has run, and can each write of the global
    mark that it ran? A plain write, an op-write, `||=` and a multiple
    assignment's target can (a rescue's `=> $g` and a `for $g`, which the
@@ -2638,10 +2658,8 @@ int is_c_ident(const char *s);
 static int gvar_names_canon(Compiler *c, const char *nm, const char *canon) {
   return nm && nm[0] == '$' && nm[1] && sp_streq(comp_resolve_gvar(c, nm + 1), canon);
 }
-int gvar_defined_probed(Compiler *c, const char *gn) {
+int gvar_defined_probed(Compiler *c, const char *canon) {
   const NodeTable *nt = c->nt;
-  if (!gn || gn[0] != '$' || gvar_runtime_owned(gn)) return 0;
-  const char *canon = comp_resolve_gvar(c, gn + 1);
   if (gvar_name_runtime_owned(canon)) return 0;
   int asked = 0;
   NT_FOREACH_KIND(nt, NK_DefinedNode, k) {
@@ -2678,7 +2696,7 @@ static void gvar_set_flags_rec(Compiler *c, int id, Buf *b) {
       k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableTargetNode) {
     HolderRef h;
     if (holder_of_node_in(c, id, g_cg.self.class_body_id, &h) && h.lv && !h.runtime_owned &&
-        gvar_defined_probed(c, nt_str(nt, id, "name")))
+        gvar_defined_probed(c, h.lv->name))
       buf_printf(b, "gvdef_%s = 1; ", h.lv->name);
     return;
   }
@@ -4032,6 +4050,19 @@ int const_path_root_call(const NodeTable *nt, int n) {
   while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
   return p >= 0 && nt_kind(nt, p) == NK_CallNode ? p : -1;
 }
+/* The call at the root of a path that names a class, run as an effect: its value is the path's parent, so one that
+   is no class or module raises CRuby's TypeError. (void)(...) */
+void emit_path_root_effect(Compiler *c, int root, Buf *b) {
+  buf_puts(b, "(void)(");
+  if (repr_as_ty(c, root) == TY_CLASS) emit_expr_for_effect(c, root, b);
+  else {
+    int t = ++g_tmp;
+    buf_printf(b, "{ sp_RbVal _rc%d = ", t);
+    emit_boxed(c, root, b);
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); 0; }", t, t);
+  }
+  buf_puts(b, ")");
+}
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */
 int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
@@ -4044,9 +4075,8 @@ int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
     int root = nt_ref(c->nt, id, "parent");
     if (root >= 0 && nt_kind(c->nt, root) == NK_CallNode) {
       buf_puts(b, n ? "" : "(");
-      buf_puts(b, "(void)(");
-      emit_expr_for_effect(c, root, b);
-      buf_puts(b, "), ");
+      emit_path_root_effect(c, root, b);
+      buf_puts(b, ", ");
       n = 1;
     }
   }
@@ -8780,7 +8810,7 @@ const char *res_zero(Compiler *c, TyKind res, int res_o) {
 /* `@x ||= v` / `&&=` at write node `id` (ivar type t, slot text ref): the
    field's nil bit or the oint static decides the test and keeps the bit */
 void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, Buf *b) {
+                         const char *mark, const char *frozen, Buf *b) {
   TyKind t = slot.as_ty;
   /* The nil bit may belong to an inherited instance_eval field. */
   int cid, iv, k = oint_kind(t) ? ivar_node_slot(c, id, &cid, &iv) : 0;
@@ -8792,16 +8822,33 @@ void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v,
     snprintf(pfx, sizeof pfx, "%s%s", g_cg.self.self, g_cg.self.self_deref);
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
     if (want_o) buf_puts(b, "({ (void)(");
-    emit_slot_orw_value(c, slot, ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value(c, slot, ref, v, is_or, nt, cid, iv, pfx, mark, frozen, b);
     if (want_o) buf_printf(b, "); ((%s){ %s, %s != 0 }); })", oint_ctype(t), ref, nt);
   }
   else if (k == 2 && civ_is_oint(c, cid, iv)) {
     snprintf(nt, sizeof nt, "%s.nil", ref);
     if (!want_o) buf_puts(b, "(");
-    emit_slot_orw_value(c, slot, ref, v, is_or, nt, -1, -1, NULL, mark, b);
+    emit_slot_orw_value(c, slot, ref, v, is_or, nt, -1, -1, NULL, mark, frozen, b);
     if (!want_o) buf_puts(b, ").v");
   }
-  else emit_slot_orw_value(c, slot, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
+  else emit_slot_orw_value(c, slot, ref, v, is_or, NULL, -1, -1, NULL, mark, frozen, b);
+}
+/* `obj.x ||= v` through the attribute's field (class cid, ivar iv, receiver
+   temp recv such as "_t3", prefix pfx such as "_t3->"). The store is the
+   writer's `@x = v`: a frozen receiver refuses it, where the store runs. */
+void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
+                         const char *ref, int v, int is_or, const char *mark, Buf *b) {
+  int cid = h->cid, iv = h->idx;
+  TyKind t = h->r.as_ty;
+  char nt[300];
+  Buf fz; memset(&fz, 0, sizeof fz);
+  emit_frozen_obj_guard(c, cid, recv, &fz);
+  if (oint_kind(t) && iv >= 0 && ivar_has_nilbit(c, cid, iv)) {
+    ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
+    emit_slot_orw_value(c, h->r, ref, v, is_or, nt, cid, iv, pfx, mark, fz.p, b);
+  }
+  else emit_slot_orw_value(c, h->r, ref, v, is_or, NULL, -1, -1, NULL, mark, fz.p, b);
+  free(fz.p);
 }
 /* The nil test of ivar iv of class cid behind `ref` ("self->iv_x", the
    field) for an or-write statement: the bit, the oint's flag, or NULL */

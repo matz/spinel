@@ -334,6 +334,7 @@ static uint64_t fx_re_timeout_ns;
 static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
   if (!k || strcmp(k->name, "Regexp")) return 0;
+  if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_regexp", "Regexp", fx_is_regexp, out);
   if ((FX_IS("new") || FX_IS("compile")) && argc >= 1) {
     if (fx_is_kwhash(argv[argc - 1])) argc--;   /* timeout: has no effect */
     if (argc < 1 || argc > 2) return 0;
@@ -826,7 +827,7 @@ static int fx_re_grep(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
    handles the call. */
 static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out) {
-  if (r.tag == SP_TAG_CLASS) return !blk && fx_re_class(r, name, argc, argv, out);
+  if (r.tag == SP_TAG_CLASS) return (!blk || FX_IS("try_convert")) && fx_re_class(r, name, argc, argv, out);
   /* obj !~ x is the negation of obj =~ x, for any receiver */
   if (FX_IS("!~") && argc == 1 && !blk) {
     *out = sp_box_bool(!sp_poly_truthy(fx_send(r, "=~", 1, argv)));

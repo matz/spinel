@@ -2067,10 +2067,14 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         Buf cref = {0};
         if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk))
           buf_printf(&cref, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : cst_%s)", cg_rk, amm, amk, cg_key);
-        else buf_printf(&cref, "cst_%s", cg_key);
-        if (cgv && cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
-        else buf_puts(b, cref.p);
-        free(cref.p);
+        if (cref.p) {
+          if (cgv && cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
+          else buf_puts(b, cref.p);
+          free(cref.p);
+        }
+        else if (cgv && cgh.r.handle && !native_handle_wanted(c, id))
+          str_read_named_handle(b, "cst_", cg_key);
+        else buf_printf(b, "cst_%s", cg_key);
         if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");
         if (cg_mg) buf_puts(b, ")");

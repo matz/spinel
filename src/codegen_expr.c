@@ -2793,14 +2793,12 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     if (ivcls2 < 0) ivcls2 = c->toplevel_class;
     char ref2e[300];
     int cls_slot = 0;
-    int fz_cid = -1;  /* instance-path writes guard the frozen bit */
     if (cws && cws->is_cmethod && cid2 >= 0) {
       cls_slot = 1;
       snprintf(ref2e, sizeof ref2e, "civ_%s_%s", c->classes[cid2].name, iv_c(nm + 1));
     }
     else if (cid2 < 0 && g_cg.self.ie_class_id >= 0) {
       snprintf(ref2e, sizeof ref2e, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
-      fz_cid = g_cg.self.ie_class_id;
     }
     else if (cid2 < 0 && c->toplevel_class >= 0) {
       cls_slot = 1;
@@ -2811,7 +2809,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     }
     else {
       snprintf(ref2e, sizeof ref2e, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
-      fz_cid = cid2;
     }
     if (ie_class_of(c, id) >= 0) cls_slot = 0;
     TyKind ivt2 = TY_UNKNOWN;
@@ -2837,7 +2834,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       int ncb = comp_nil_chain_bottom(nt, v);
       if (ncb >= 0) {
         buf_puts(b, "({ ");
-        if (fz_cid >= 0) emit_frozen_obj_guard(c, fz_cid, g_cg.self.self ? g_cg.self.self : "self", b);
         emit_stmt_inner(c, v, b, 0);
         if (!emit_static_slot_store(c, repr_rendered(c, ivt2, ivt2_h), ref2e, ncb, b)) {
           buf_printf(b, "%s = ", ref2e);
@@ -2851,7 +2847,6 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       }
     }
     buf_puts(b, "({ ");
-    if (fz_cid >= 0) emit_frozen_obj_guard(c, fz_cid, g_cg.self.self ? g_cg.self.self : "self", b);
     if (!cls_slot && emit_static_slot_store(c, repr_rendered(c, ivt2, ivt2_h), ref2e, v, b)) {
       emit_ivar_write_result(c, id, v, ivt2, ref2e, b);
       return 1;
@@ -7280,26 +7275,6 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   view_unwind(mark);
 }
 
-/* A class-level variable write, where the program freezes a class: the
-   frozen check ahead of the write, which is emitted as it was. 1 when it
-   emitted the guarded write. */
-static int emit_expr_class_freeze_guarded(Compiler *c, int id, Buf *b) {
-  static int fz_skip = -1;
-  if (fz_skip == id) return 0;
-  Buf g; memset(&g, 0, sizeof g);
-  if (emit_class_freeze_guard(c, id, &g)) {
-    int sv = fz_skip; fz_skip = id;
-    buf_printf(b, "({ %s", g.p);
-    emit_expr_node(c, id, b);
-    buf_puts(b, "; })");
-    fz_skip = sv;
-    free(g.p);
-    return 1;
-  }
-  free(g.p);
-  return 0;
-}
-
 static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int num = nt_ref(nt, id, "numeric");
@@ -7318,12 +7293,12 @@ static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   buf_printf(b, "), %d)", numk == NK_FloatNode || rat ? 2 : 0);
 }
 
+static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b);
+
 static void emit_expr_node(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
-
-  if (emit_expr_class_freeze_guarded(c, id, b)) return;
 
   /* Hoisted call argument: substitute the rooted temp (see emit_args_filled). */
   for (int i = g_argov.n - 1; i >= 0; i--)
@@ -7331,6 +7306,22 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       buf_puts(b, g_argov.text[i]);
       return;
     }
+
+  Buf pre = {0};
+  ViewMark mark = view_mark();
+  if (!emit_write_pre(c, id, ty_k, &pre)) {
+    emit_expr_body(c, id, ty_k, b);
+    return;
+  }
+  buf_puts(b, "({ ");
+  buf_drain_to(&pre, b);
+  emit_expr_body(c, id, ty_k, b);
+  buf_puts(b, "; })");
+  view_unwind(mark);
+}
+
+static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
+  const NodeTable *nt = c->nt;
 
   if (ty_k == NK_IntegerNode) {
     const char *bigval = nt_str(nt, id, "bigval");

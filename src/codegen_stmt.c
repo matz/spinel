@@ -1685,6 +1685,7 @@ static int is_array_new_build(Compiler *c, int v, TyKind want) {
    when the value is not one of those shapes and the caller should emit it its
    usual way. */
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b) {
+  if (view_ran_first(v)) { emit_expr(c, v, b); return 1; }
   const char *vty = v >= 0 ? nt_type(c->nt, v) : NULL;
   NodeKind vk = nt_kind(c->nt, v);
   if (!vty) return 0;
@@ -1987,10 +1988,6 @@ static int strbuf_boxed_local_read(Compiler *c, int v) {
 }
 
 static void emit_unbound_strbuf_value(Compiler *c, int v, Buf *b) {
-  /* a parenthesized sequence whose value is nil is the slot's NULL, after
-     its statements, as `nil` is: wrapped as a String, its nil was an
-     integer handed to the new handle */
-  if (strbuf_seq_nil_tail(c, v)) { emit_strbuf_seq_nil(c, v, b); return; }
   /* `x&.itself` is x, nil or not, and so is its handle */
   int inner = nt_paren_single(c->nt, v);
   CplanStringValue call = cplan_string_value(c, inner);
@@ -2063,7 +2060,14 @@ static void emit_unbound_strbuf_value(Compiler *c, int v, Buf *b) {
   free(srefV.p);
 }
 void emit_strbuf_value(Compiler *c, int v, Buf *b) {
-  if (view_value_slot(c, v) >= 0) { emit_strbuf_handle_of(c, v, b); return; }
+  /* A held sequence ending in nil has already run. Store the nil
+     handle without converting a boxed nil to string bytes. */
+  if (strbuf_seq_nil_tail(c, v)) { emit_strbuf_seq_nil(c, v, b); return; }
+  if (view_value_slot(c, v) >= 0) {
+    if (repr_of(c, v).kind == RK_BOXED) emit_str_form_handle(c, v, b);
+    else emit_strbuf_handle_of(c, v, b);
+    return;
+  }
   if (!emit_string_handle_call(c, v, b)) emit_unbound_strbuf_value(c, v, b);
 }
 /* Does call v take a splat argument (`s.concat(*a)`)? Its emission does not
@@ -20562,28 +20566,56 @@ int emit_class_write_guard(Compiler *c, int cid, Buf *b) {
   return 1;
 }
 
-/* The check a class-level variable write makes where the program freezes a
-   class: `if (sp_class_frozen_id(N)) sp_raise_cls(FrozenError ...);` for the
-   class a class-method ivar write or a class variable write belongs to.
-   0 when the node is neither or the program freezes none. */
-int emit_class_freeze_guard(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  int cid = -1;
-  if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOperatorWriteNode) {
-    Scope *cs = comp_scope_of(c, id);
-    if (cs && cs->is_cmethod && cs->class_id >= 0) cid = cs->class_id;
+/* Plain assignment evaluates the operand before checking the receiver.
+   Keep the binding through the original store, including its nil bit and
+   assigned flag. A literal nil or empty container takes its type there. */
+void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b) {
+  NodeKind k = nt_kind(c->nt, v);
+  if (k == NK_NilNode || view_ran_first(v)) return;
+  if (k == NK_ArrayNode || nt_is_hash_kind(k)) {
+    int n = 0;
+    nt_arr(c->nt, v, "elements", &n);
+    if (!n) return;
   }
-  else if (k == NK_ClassVariableWriteNode || k == NK_ClassVariableOperatorWriteNode) {
-    HolderRef h;
-    if (holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) cid = h.cid;
+  Buf pre = {0}, rows = {0};
+  Buf *saved = cg_pre_capture(&pre);
+  if (ty_is_ptr_array(slot) && emit_ptr_array_build(c, v, slot, &rows)) {
+    int t = ++g_tmp;
+    buf_printf(&pre, "sp_PtrArray *_t%d = %s; SP_GC_ROOT(_t%d); ", t, rows.p, t);
+    view_bind_temp(v, t);
+    free(rows.p);
   }
-  return emit_class_write_guard(c, cid, b);
+  else if (repr_of(c, v).untyped) {
+    /* An unresolved operand may raise. Give its temporary a real boxed
+       representation so even the unreachable store is type-correct. */
+    int t = hold_operand_pre(c, v, TY_POLY, 1, ++g_tmp, 1);
+    view_bind_typed_temp(c, v, t, TY_POLY);
+  }
+  else hold_and_bind_pre(c, v, 1);
+  cg_pre_restore(saved);
+  buf_drain_to(&pre, b);
 }
+
+/* Resolve the receiver once. Only writes that actually need a frozen
+   check get an operand temporary. The caller releases its view after the
+   store, before the next expression. */
+int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b) {
+  int plain = k == NK_InstanceVariableWriteNode || k == NK_ClassVariableWriteNode;
+  if (!plain && k != NK_InstanceVariableOperatorWriteNode && k != NK_ClassVariableOperatorWriteNode) return 0;
+  HolderRef h;
+  if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) return 0;
+  Buf guard = {0};
+  if (h.kind == HK_IVAR && !h.cls_slot) {
+    if (plain) emit_frozen_obj_guard(c, h.cid, g_cg.self.self ? g_cg.self.self : "self", &guard);
+  }
+  else if (h.cid != c->toplevel_class) emit_class_write_guard(c, h.cid, &guard);
+  if (!guard.p) return 0;
+  if (plain) hold_write_operand(c, nt_ref(c->nt, id, "value"), h.r.as_ty, b);
+  buf_drain_to(&guard, b);
+  return 1;
+}
+
 static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
-  { Buf g; memset(&g, 0, sizeof g);
-    if (emit_class_freeze_guard(c, id, &g)) { emit_indent(b, indent); buf_puts(b, g.p); buf_puts(b, "\n"); }
-    free(g.p); }
   if (ty_k == NK_InstanceVariableWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
@@ -20634,10 +20666,6 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
         cls_slot = 1;
         buf_printf(b, "civ_%s_%s = ", c->classes[cws->class_id].name, iv_c(nm + 1));
       }
-      else {
-        if (cws && cws->class_id >= 0)
-          emit_frozen_obj_guard(c, cws->class_id, g_cg.self.self ? g_cg.self.self : "self", b);
-      }
     }
     const char *vty = nt_type(nt, v);
     NodeKind vk = nt_kind(nt, v);
@@ -20680,28 +20708,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     }
     else if (wk == 2 && civ_is_oint(c, wcid, wiv)) emit_oint_expr(c, v, ivt, b);
     else if (oint_kind(ivt) && node_may_be_nil(c, v)) refuse_nil_store(c, v, ivt, "an instance variable write");
-    /* `@t = Array.new(n) { <int array> }` (or `Array.new(n, obj)`) into a
-       narrowed pointer-array ivar: the generator emits from the NODE's type, which the narrowing (a slot
-       decision) does not change. Lend it the slot's type, exactly as the local
-       write does, or the sp_PolyArray * it builds lands in an sp_PtrArray *
-       field and every read of the table dereferences the wrong shape. */
-    else if (ty_is_ptr_array(ivt) && is_array_new_build(c, v, ivt)) {
-      int vw = view_push(c, v, ivt);
-      emit_expr(c, v, b);
-      view_pop(c, vw);
-    }
-    else if (ty_is_ptr_array(ivt) && v_empty_array) buf_puts(b, ptr_array_new_c(ivt));
-    /* `@t = [[..], [..]]` into a narrowed pointer-array ivar: build the
-       sp_PtrArray with the unboxed element pointers, as the local write does. */
-    else if (ty_is_ptr_array(ivt) && v >= 0 && nt_kind(nt, v) == NK_ArrayNode) {
-      int tpa = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_new(b, "sp_PtrArray", tpa, "");
-      int pen = 0; const int *pel = nt_arr(nt, v, "elements", &pen);
-      for (int e = 0; e < pen; e++) {
-        buf_printf(b, " sp_PtrArray_push(_t%d, ", tpa); emit_expr(c, pel[e], b); buf_puts(b, ");");
-      }
-      buf_printf(b, " _t%d; })", tpa);
-    }
+    else if (ty_is_ptr_array(ivt) && emit_ptr_array_build(c, v, ivt, b)) { }
     else if (vk == NK_NilNode) {
       switch (ivt) {
       case TY_RANGE: buf_puts(b, "(sp_Range){0}"); break;
@@ -22674,7 +22681,18 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "(void)"); emit_attr_orw_value(c, &h, tn, apfx, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
     return;
   }
-  if (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, ty_k)) return;
+  {
+    Buf pre = {0};
+    ViewMark mark = view_mark();
+    if (emit_write_pre(c, id, ty_k, &pre)) {
+      emit_indent(b, indent);
+      buf_drain_to(&pre, b);
+      buf_puts(b, "\n");
+    }
+    int done = emit_ivar_cvar_write_stmt(c, id, b, indent, nt, ty_k);
+    view_unwind(mark);
+    if (done) return;
+  }
   if (emit_attr_global_const_write_stmt(c, id, b, indent, nt, ty_k)) return;
   if (emit_multi_write_stmt(c, id, b, indent, nt, ty_k)) return;
   if (ty_k == NK_SingletonClassNode) {

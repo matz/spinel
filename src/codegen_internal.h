@@ -1685,7 +1685,8 @@ int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb);
 void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
-int emit_class_freeze_guard(Compiler *c, int id, Buf *b);
+int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b);
+void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can

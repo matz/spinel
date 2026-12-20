@@ -2905,7 +2905,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
          statics with such a header */
       else if (r.tag == SP_TAG_OBJ && r.v.p &&
                (r.cls_id == SP_BUILTIN_THREAD || r.cls_id == SP_BUILTIN_FIBER || r.cls_id == SP_BUILTIN_MUTEX ||
-                r.cls_id == SP_BUILTIN_CONDVAR))
+                r.cls_id == SP_BUILTIN_CONDVAR || r.cls_id == SP_BUILTIN_METHOD))
         sp_gc_freeze(r.v.p);
       *out = r;
       return 1;

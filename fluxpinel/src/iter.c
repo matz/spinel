@@ -2515,6 +2515,26 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     *out = fx_send(pr, name, argc, argv);
     return 1;
   }
+  /* dup and clone of a Method or UnboundMethod */
+  if (!blk && (FX_IS("dup") || FX_IS("clone"))) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    SP_GC_ROOT_RBVAL(r);
+    FxMethodValue *cp = (FxMethodValue *)sp_gc_alloc(sizeof *cp, NULL, fx_method_value_scan);
+    *cp = *(const FxMethodValue *)r.v.p;
+    cp->proc = NULL;
+    if (FX_IS("clone")) {
+      FxClass *sg = fx_singleton_of(r, 0);
+      if (sg) {
+        sp_RbVal cv = sp_box_obj(cp, SP_BUILTIN_METHOD);
+        SP_GC_ROOT_RBVAL(cv);
+        fx_class_set_super(fx_singleton_of(cv, 1), sg);
+        fx_methods_gen++;
+      }
+      if (sp_gc_is_frozen(r.v.p)) sp_gc_freeze(cp);
+    }
+    *out = sp_box_obj(cp, SP_BUILTIN_METHOD);
+    return 1;
+  }
   if (blk || argc) return 0;
   if (FX_IS("to_proc")) { *out = sp_box_obj(fx_method_value_block(r)->proc, SP_BUILTIN_PROC); return 1; }
   if (FX_IS("unbind")) {

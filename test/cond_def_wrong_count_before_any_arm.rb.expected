@@ -1,0 +1,6 @@
+NoMethodError undefined method 'm' for an instance of A
+NoMethodError undefined method 'n' for an instance of A
+NoMethodError undefined method 'n' for an instance of A
+ArgumentError wrong number of arguments (given 0, expected 1)
+ArgumentError wrong number of arguments (given 2, expected 1)
+4

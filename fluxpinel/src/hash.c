@@ -76,6 +76,7 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
   if (!k || strcmp(k->name, "Hash")) return 0;
+  if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_hash", "Hash", fx_is_hash, out);
   /* Hash[h], Hash[[[k, v], ...]] and Hash[k, v, ...]: the entries, with no
      default */
   if (FX_IS("[]") && !blk) {

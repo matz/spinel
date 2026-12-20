@@ -83,6 +83,8 @@ static sp_RbVal fx_ary_setop(sp_RbVal r, char op, int argc, sp_RbVal *argv) {
 static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
+  if (k && k->cls_id < 0 && !strcmp(k->name, "Array") && FX_IS("try_convert"))
+    return fx_try_convert_call(argc, argv, "to_ary", "Array", fx_is_array, out);
   if (!k || k->cls_id >= 0 || strcmp(k->name, "Array") || !FX_IS("new")) return 0;
   if (argc > 2) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..2)", argc));
   if (argc == 1 && fx_is_array(argv[0])) {

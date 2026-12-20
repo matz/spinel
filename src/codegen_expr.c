@@ -2078,46 +2078,6 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   return 1;
 }
 
-/* `$g |= v` / `@@a |= v` (and `&=` `-=` `+=` `*=`) on an array slot as a
-   value -- a method's last expression, a block's, an assignment's rhs: the
-   statement form's array write, then the updated slot. The value arm emitted
-   the raw C operator, `|` between two array pointers, which did not compile
-   (#4833 fixed the statement form only). Answers 1 when it emitted. */
-static int emit_array_op_assign_value(Compiler *c, const char *ref, TyKind t,
-                                      const char *op, int v, Buf *b) {
-  if (!(ty_is_array(t) || t == TY_POLY_ARRAY)) return 0;
-  Buf ab; memset(&ab, 0, sizeof ab);
-  int ok = emit_array_op_assign(c, ref, t, op, v, &ab);
-  if (ok) buf_printf(b, "({ %s%s; })", ab.p, ref);
-  free(ab.p);
-  return ok;
-}
-
-/* The scalar twin: the statement form, then the slot, in a statement
-   expression, so a global or class variable takes the overflow-checked
-   helpers in value position too. */
-/* `id`: the op-write node, whose value is the slot's oint where the write
-   can be nil and the slot's value where it is plain */
-static int emit_scalar_op_assign_value(Compiler *c, const char *ref, TyKind t,
-                                       const char *op, int v, int lhs_nil, int id, Buf *b) {
-  Buf ab; memset(&ab, 0, sizeof ab);
-  int ok = emit_scalar_op_assign(c, ref, t, op, v, 1, lhs_nil, 0, &ab);
-  if (ok) buf_printf(b, lhs_nil && oint_kind(t) && !repr_opt_producer(c, id) ? "({ %s%s.v; })" : "({ %s%s; })", ab.p, ref);
-  free(ab.p);
-  return ok;
-}
-
-/* The boxed twin, for a poly slot. */
-static int emit_poly_op_assign_value(Compiler *c, const char *ref, TyKind t,
-                                     const char *op, int v, Buf *b) {
-  if (t != TY_POLY) return 0;
-  Buf ab; memset(&ab, 0, sizeof ab);
-  int ok = emit_poly_op_assign(c, ref, op, v, 1, &ab);
-  if (ok) buf_printf(b, "({ %s%s; })", ab.p, ref);
-  free(ab.p);
-  return ok;
-}
-
 static void emit_expr_node(Compiler *c, int id, Buf *b);
 
 /* `next v` in value position -- the tail of a proc/block body, as in
@@ -3380,30 +3340,8 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(sref.p);
     return 1;
   }
-  if (ty_k == NK_GlobalVariableOperatorWriteNode) {
-    /* `$g += v` as a value: parenthesized assignment yielding the updated
-       slot, the same shapes as the statement form (string + concatenates). */
-    HolderRef gh;
-    if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &gh)) { unsupported(c, id, "global variable op-write (unregistered global)"); return 1; }
-    LocalVar *lv = gh.lv;
-    const char *rn = lv->name;
-    const char *op = nt_str(nt, id, "binary_operator");
-    int v = nt_ref(nt, id, "value");
-    char gref[256]; snprintf(gref, sizeof gref, "gv_%s", rn);
-    /* a global holding the shared handle: `+=` makes a new String, and the
-       value is its read */
-    if (gh.r.handle && op && is_plus_op(op)) {
-      buf_printf(b, "({ gv_%s = sp_String_new_shared(sp_str_concat(sp_String_cstr(gv_%s), ", rn, rn);
-      emit_str_expr(c, v, b);
-      buf_printf(b, ")); sp_String_cstr(gv_%s); })", rn);
-    }
-    else if (emit_array_op_assign_value(c, gref, lv->type, op, v, b)) { }
-    else if (emit_poly_op_assign_value(c, gref, lv->type, op, v, b)) { }
-    else if (emit_scalar_op_assign_value(c, gref, lv->type, op, v, gh.r.kind == RK_OPT, id, b)) { }
-    else {
-      buf_printf(b, "(gv_%s %s= ", rn, op ? op : "+");
-      emit_coerce_slot(c, v, lv, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ")");
-    }
+  if (ty_k == NK_GlobalVariableOperatorWriteNode || ty_k == NK_ClassVariableOperatorWriteNode) {
+    emit_named_op_write(c, id, 1, b);
     return 1;
   }
   if (ty_k == NK_GlobalVariableWriteNode) {
@@ -3497,33 +3435,6 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
   }
   if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {
     emit_global_orw(c, id, 1, b);
-    return 1;
-  }
-  if (ty_k == NK_ClassVariableOperatorWriteNode) {
-    const char *op = nt_str(nt, id, "binary_operator");
-    int v = nt_ref(nt, id, "value");
-    HolderRef h;
-    if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) { unsupported(c, id, "class variable op-write (no class scope)"); return 1; }
-    /* (the read an op-write starts with, of a variable no write declares) */
-    if (cvar_holder_unset(c, &h)) { emit_cvar_undeclared_raise(c, id, &h, b); return 1; }
-    TyKind ct = h.idx >= 0 ? h.r.as_ty : TY_INT;
-    Buf ref; memset(&ref, 0, sizeof ref);
-    holder_slot_buf(c, &h, &ref);
-    /* (one representation: a handle slot takes the new String in its face) */
-    if (h.r.handle && op && sp_streq(op, "+")) {
-      buf_printf(b, "({ %s = sp_String_plus_cstr(%s, ", ref.p, ref.p);
-      emit_str_expr(c, v, b); buf_puts(b, "); ");
-      emit_strbuf_node_read(c, id, ref.p, b);
-      buf_puts(b, "; })");
-    }
-    else if (emit_array_op_assign_value(c, ref.p, ct, op, v, b)) { }
-    else if (emit_poly_op_assign_value(c, ref.p, ct, op, v, b)) { }
-    else if (emit_scalar_op_assign_value(c, ref.p, ct, op, v, h.r.kind == RK_OPT, id, b)) { }
-    else {
-      buf_printf(b, "(%s %s= ", ref.p, op ? op : "+");
-      emit_coerce(c, v, ct, CO_HOLD, "the operand of an `op=`", b); buf_puts(b, ")");
-    }
-    free(ref.p);
     return 1;
   }
   if (ty_k == NK_ClassVariableOrWriteNode) {
@@ -8285,7 +8196,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         char mk[300];
         const char *m = ivar_write_mark(c, id, mk, sizeof mk);
         buf_printf(b, "({ %s = ", ref);
-        emit_strbuf_ivar_plus(c, nt_ref(nt, id, "value"), ref, b);
+        emit_strbuf_slot_plus(c, nt_ref(nt, id, "value"), ref, b);
         buf_printf(b, "; %s%ssp_strbuf_read(%s); })", m ? m : "", m ? " " : "", ref);
       }
       return;

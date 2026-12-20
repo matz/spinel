@@ -1,0 +1,24 @@
+:right
+FrozenError
+nil
+8
+:divide
+ZeroDivisionError
+:array
+FrozenError
+8
+["old"]
+:first
+(2/1)
+(2/1)
+FrozenError
+NameError
+nil
+NameError
+:right
+FrozenError
+nil
+"class variable"
+2
+[1, "x"]
+[1, "x"]

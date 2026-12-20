@@ -5967,6 +5967,13 @@ static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max
   }
 }
 
+/* Does blockless call id pull an Enumerator until its answer is known, under the setjmp a StopIteration longjmps to
+   (emit_enum_find_expr's include?, member? and quantifiers; its forms with a block hold a BlockNode)? */
+static int fi_pulls_enumerator(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver");
+  return nm && recv >= 0 && (is_membership_alias(nm) || is_quantifier(nm)) && repr_as_ty(c, recv) == TY_ENUMERATOR;
+}
 /* Anything in this subtree that the emitter lowers through setjmp, or that
    reaches a user method through a route fi_callees cannot enumerate. */
 static int fi_body_unforceable(Compiler *c, int id, int depth) {
@@ -5982,6 +5989,9 @@ static int fi_body_unforceable(Compiler *c, int id, int depth) {
     case NK_SuperNode: case NK_ForwardingSuperNode:
       if (cplan_core_hook(c, id)) break;
       return 1;
+    case NK_CallNode:
+      if (fi_pulls_enumerator(c, id)) return 1;
+      break;
     default: break;
   }
   int nr = nt_num_refs(nt, id);
@@ -17802,6 +17812,18 @@ static void emit_conv_row_live(Compiler *c, int i, const char *name, const char 
   emit_cells_answer(c, &cells, b);
   buf_printf(b, ") %s ", absent);
 }
+/* A conversion reader returns the field's Ruby value, including nil
+   and the original handle of a mutable String. */
+static void emit_conv_reader(Compiler *c, const HolderRef *field, Buf *b) {
+  ClassInfo *ci = &c->classes[field->cid];
+  Buf ref = {0};
+  buf_printf(&ref, "_obj->iv_%s", iv_c(field->name + 1));
+  buf_printf(b, "({ sp_%s *_obj = p; ", ci->c_name);
+  emit_member_boxed_text(c, ci, field->idx, "_obj->", ref.p, b);
+  buf_puts(b, "; })");
+  free(ref.p);
+}
+
 static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   CplanConvReader reader;
   CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, &reader);
@@ -17809,19 +17831,11 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   if (callee < 0) {
     HolderRef field;
     if (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field)) return;
-    TyKind t = field.r.as_ty;
-    char objp[200], fld[400];
-    snprintf(objp, sizeof objp, "((sp_%s *)p)->", c->classes[field.cid].c_name);
-    snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(field.name + 1));
     if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
     buf_printf(b, "      case %d: ", w);
     emit_conv_row_live(c, i, kconv_name(w), "return 0;", b);
     buf_puts(b, "if (out) *out = ");
-    if (oint_kind(t) && field.r.kind == RK_OPT) {
-      char bit[400]; ivar_nilbit_test(c, field.cid, field.idx, objp, bit, sizeof bit);
-      buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
-    }
-    else emit_boxed_repr(c, field.r, fld, b);
+    emit_conv_reader(c, &field, b);
     buf_puts(b, "; return 1;\n");
     return;
   }
@@ -18366,17 +18380,25 @@ static const char *ppu_close(Compiler *c) { return pp_prints_by_rt(c) ? ")" : ""
 static void emit_to_str_presence(Compiler *c, int k, int mi, Buf *b) {
   const char *absent = "{ *found = 0; return sp_box_nil(); }";
   emit_conv_row_live(c, k, "to_str", absent, b);
-  CplanCells cells;
-  if (cplan_guarded_presence(c, k, "to_str", 0, &cells) && cplan_cells_testable(c, &cells)) {
-    buf_puts(b, "if (!");
-    emit_guarded_presence(c, &cells, b);
-    buf_printf(b, ") %s ", absent);
-  }
   if (cplan_conditional_entry_selector(c, mi)) {
     buf_puts(b, "if (!");
     emit_implied_entry_test(c, mi, 0, b);
     buf_printf(b, ") %s ", absent);
   }
+  CplanCells cells;
+  if (cplan_guarded_presence(c, k, "to_str", 0, &cells) && cplan_cells_testable(c, &cells)) {
+    buf_puts(b, "if (!(");
+    emit_guarded_presence(c, &cells, b);
+    buf_printf(b, " & (p ? 7 : %d))) %s ", core_bit_of_vis(SP_VIS_PUBLIC), absent);
+  } else {
+    cplan_to_str_probe(c, k, &cells);
+    if (!cplan_cells_fixed(&cells) || !cells.els) {
+      buf_puts(b, "if (!p && !");
+      emit_cells_answer(c, &cells, b);
+      buf_printf(b, ") %s ", absent);
+    }
+  }
+  buf_puts(b, "if (!p) return sp_box_bool(1); ");
 }
 /* String's implicit conversion accepts any zero-argument Ruby call,
    including one whose arguments all have defaults. A String subclass is
@@ -18391,23 +18413,28 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
       continue;
     }
     int probe_only = 0;
-    CplanClassHook h = cplan_to_str_hook(c, k, &probe_only);
-    if (h.mi < 0) continue;
+    CplanConvReader reader;
+    HolderRef field;
+    CplanClassHook h = cplan_to_str_hook(c, k, &probe_only, &reader);
+    if (h.mi < 0 && (!reader.name || !holder_ivar_attr(c, reader.owner, reader.name, &field))) continue;
     /* (a NULL object is a probe: true, the class has a #to_str, which
        String#== asks before it calls the operand's ==; the probe calls
        nothing, so a #to_str this bridge cannot call still answers it) */
     buf_printf(b, "    case %d: { ", k);
     emit_to_str_presence(c, k, probe_only ? -1 : h.mi, b);
     if (probe_only) {
-      buf_puts(b, "if (!p) return sp_box_bool(1); *found = 0; return sp_box_nil(); }\n");
+      buf_puts(b, "*found = 0; return sp_box_nil(); }\n");
       continue;
     }
-    h = conv_live_hook(c, k, "to_str", h);
-    int mi = h.mi, def = h.def_class;
-    char self[160];
-    snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
-    buf_puts(b, "if (!p) return sp_box_bool(1); sp_RbVal r = ");
-    emit_zero_arg_boxed_call(c, mi, self, b);
+    buf_puts(b, "sp_RbVal r = ");
+    if (h.mi < 0) emit_conv_reader(c, &field, b);
+    else {
+      h = conv_live_hook(c, k, "to_str", h);
+      int def = h.def_class;
+      char self[160];
+      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
+      emit_zero_arg_boxed_call(c, h.mi, self, b);
+    }
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
   }
   buf_puts(b, "    default: *found = 0; return sp_box_nil();\n  }\n}\n");
@@ -23529,9 +23556,11 @@ static void emit_struct_eql_body(Compiler *c, ClassInfo *ci, Buf *b) {
     char fa[128], fb[128];
     snprintf(fa, sizeof fa, "_a->iv_%s", iv);
     snprintf(fb, sizeof fb, "_b->iv_%s", iv);
-    int ih = repr_storage_is_handle(ci->ivar_types[i]);
-    emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[i], ih), fa, &ea);
-    emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[i], ih), fb, &eb);
+    /* box through the member's nil bit, as the hash and == bodies do: an
+       Integer or Float member holding nil stores 0 beside a set bit, and
+       boxing the slot alone would make S.new(nil) eql? to S.new(0) */
+    emit_member_boxed_text(c, ci, i, "_a->", fa, &ea);
+    emit_member_boxed_text(c, ci, i, "_b->", fb, &eb);
     if (i) buf_puts(b, " && ");
     emit_member_cmp_text(c, ci, i, "sp_poly_eql_strict", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
     free(ea.p); free(eb.p);

@@ -5900,8 +5900,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
        its own lowering writes `dest` where it carries a value. So is one
        whose value never comes (`(c and next 9; throw :t)`): a throw's C value
        is a boxed nil, which a typed `dest` does not take. */
-    int is_cf = (tk == NK_NextNode || tk == NK_BreakNode ||
-                 tk == NK_ReturnNode || tk == NK_RedoNode) ||
+    int is_cf = nt_is_jump(nt, tail) || (tk == NK_BeginNode && begin_diverges(c, tail)) ||
                 cplan_diverges(c, tail, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
     if (is_cf) emit_stmt(c, tail, g_pre, bi);
     else {
@@ -9319,7 +9318,7 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
     return;
   }
   const char *sv_arm = g_arm_dflt.self;
-  DefaultSelf sv_sb = default_self_bind(g_arm_dflt.self, "->", m->class_id);
+  DefaultSelf sv_sb = default_self_bind(g_arm_dflt.self, g_arm_dflt.deref, m->class_id);
   g_arm_dflt.self = NULL;
   /* Only omitted expressions belong to the callee. A yield here uses
      the same proc as the body, even if the caller has its own block. */

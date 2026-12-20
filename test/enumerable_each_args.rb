@@ -44,3 +44,23 @@ p Stepper.new.to_a(limit: 5, step: 2)
 p Stepper.new.to_a
 
 p StringIO.new("ab\ncd\n").to_h(1) { |ch| [ch, ch.ord] }
+
+# the block forms run the block as each element is yielded, and a break
+# stops #each where it is; an implicit receiver hands them on as well
+class Noisy
+  include Enumerable
+  def each(n = 2)
+    n.times { |i| print "y#{i} "; yield i }
+    self
+  end
+  def all3 = to_a(3)
+  def pairs3 = to_h(3) { |i| print "h#{i} "; [i, -i] }
+end
+n = Noisy.new
+n.each_entry(3) { |i| print "b#{i} " }; puts
+n.each_with_index(3) { |i, j| print "w#{i}#{j} " }; puts
+p(n.to_h(3) { |i| print "h#{i} "; [i, i] })
+p(n.each_with_index(3) { |i, j| break :done })
+p(n.each_entry(3) { |i| break :early })
+p n.all3
+p n.pairs3

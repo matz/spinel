@@ -570,8 +570,6 @@ enum {
 int builtin_core_class_slot(const char *n);
 int core_of_type(TyKind t);
 int builtin_core_is_a(int k, int anc);   /* CORE_k is CORE_anc or has it among its ancestors in CRuby's tables; 1 for a class the tables lack */
-/* Is builtin class kn, by name, an or a class below builtin class an, as the method tables' ancestors list it? 0 where kn has no table. */
-int builtin_class_name_is_a(const char *kn, const char *an);
 int builtin_core_parent(int core);       /* direct builtin superclass CORE_* slot, or -1 (modules, BasicObject) */
 int builtin_core_enclosing(int core);    /* enclosing builtin namespace CORE_* slot (e.g. Enumerator::Lazy -> Enumerator), or -1 */
 int builtin_core_is_module(int core);    /* 1 if CORE_* is a builtin module (Kernel, Enumerable, Comparable, ...), else 0 */

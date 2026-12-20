@@ -71,11 +71,17 @@ Loop.lp_register(method(:tick))
 Loop.lp_run(200)
 puts "ticks #{$ticks}, bad #{$bad}"
 
-# Out again after the method: a collection does not wait for the call.
-$flagger = Thread.new do
-  3.times { GC.start }
-  Loop.lp_flag
+# Out again after the method: a collection does not wait for the call. The
+# thread that collects starts from the call's own tick, as the first one does:
+# started before the call, it could flag before the call cleared the flag and
+# leave the call waiting its 30 s out.
+def start_flagger(i)
+  $flagger = Thread.new do
+    3.times { GC.start }
+    Loop.lp_flag
+  end
 end
+Loop.lp_register(method(:start_flagger))
 p Loop.lp_tick_then_wait(0)
 $flagger.join
 

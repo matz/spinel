@@ -1,0 +1,6 @@
+[false, false, NameError, NameError]
+[true, true, [:mm, 1], [:mm]]
+[false, true, [:mm, 1], NameError]
+[true, :mm]
+[false, NameError]
+[true, :mm]

@@ -23582,6 +23582,32 @@ static void fwd_lex_restamp(const NodeTable *nt, struct NtHolders *h) {
   h->bn = -1;
   h->ver = nt->version; h->edits = (unsigned long)nt->edits; h->cnt = nt->count;
 }
+/* Statement st of holder ct's body, and a def a visibility call wraps,
+   held by ct. A statement-level `if` / `unless` / `begin` runs its
+   statements in ct's body too: a class or module it opens (`module A; if
+   c; module E; ...`) is A's, as Ruby's lexical scope makes it, so its
+   statements are held by ct as well. */
+static void fwd_lex_stamp(const NodeTable *nt, struct NtHolders *h, int ct, int st, int depth) {
+  if (st < 0 || st >= nt->count) return;
+  int held[2] = { st, fwd_body_def(nt, st) };
+  for (int j = 0; j < 2; j++)
+    if (held[j] > ct && held[j] < nt->count && h->stamp[held[j]] != h->cur) {
+      h->par[held[j]] = ct;
+      h->stamp[held[j]] = h->cur;
+    }
+  NodeKind k = nt_kind(nt, st);
+  if (depth >= 8 || (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_BeginNode)) return;
+  int parts[3] = { nt_ref(nt, st, "statements"), -1, -1 };
+  if (k == NK_IfNode) parts[1] = nt_ref(nt, st, "subsequent");
+  if (k == NK_UnlessNode) parts[1] = nt_ref(nt, st, "else_clause");
+  for (int p = 0; p < 2; p++) {
+    int s = parts[p];
+    if (s < 0) continue;
+    if (nt_kind(nt, s) != NK_StatementsNode) { fwd_lex_stamp(nt, h, ct, s, depth + 1); continue; }
+    int n = 0; const int *v = nt_arr(nt, s, "body", &n);
+    for (int i = 0; i < n; i++) fwd_lex_stamp(nt, h, ct, v[i], depth + 1);
+  }
+}
 static int fwd_lex_parent(const NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return -1;
   struct NtHolders *h = fwd_holders(nt);
@@ -23596,13 +23622,7 @@ static int fwd_lex_parent(const NodeTable *nt, int id) {
       h->bv = class_def_opens_frame(nt, ct) ? nt_arr(nt, class_def_body(nt, ct), "body", &h->bn) : NULL;
     }
     if (h->k >= h->bn) { h->hi++; h->k = 0; h->bn = -1; continue; }
-    int st = h->bv[h->k++];
-    int held[2] = { st, fwd_body_def(nt, st) };
-    for (int j = 0; j < 2; j++)
-      if (held[j] > ct && held[j] < nt->count && h->stamp[held[j]] != h->cur) {
-        h->par[held[j]] = ct;
-        h->stamp[held[j]] = h->cur;
-      }
+    fwd_lex_stamp(nt, h, ct, h->bv[h->k++], 0);
   }
   return h->stamp[id] == h->cur ? h->par[id] : -1;
 }

@@ -5606,9 +5606,17 @@ static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
   const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
   return owner && sp_streq(owner, "Enumerable");
 }
-/* ...and an #each of the program's, which that method then walks */
+/* Is class k a subclass of Hash or Array (not a reopening of one)? */
+static int an_hash_or_array_subclass(Compiler *c, int k) {
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, k, &self);
+  int slot = root && !self ? builtin_core_class_slot(root) : -1;
+  return slot == CORE_HASH || slot == CORE_ARRAY;
+}
+/* Is ci such a subclass with method name from Enumerable (an_builtin_root_enum) and an #each of the program's, which
+   that method then walks? */
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
-  return ci >= 0 && ci < c->nclasses && !comp_class_is_module(c, &c->classes[ci]) && an_builtin_root_enum(c, ci, name) &&
+  return ci >= 0 && ci < c->nclasses && an_hash_or_array_subclass(c, ci) && an_builtin_root_enum(c, ci, name) &&
          call_target(c, -1, ci, "each", CT_METHODS, NULL) >= 0;
 }
 
@@ -6529,7 +6537,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!hit) continue;
     if (each_seeded_only && sp_streq(m->name, "each") &&
         (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id) &&
-                              (is_builtin_reopen(c->classes[m->class_id].name) || !an_builtin_root_enum(c, m->class_id, "first"))))) continue;
+                              !an_builtin_root_enum_each(c, m->class_id, "first")))) continue;
     char hname[160]; snprintf(hname, sizeof hname, "__to_enum#%s", m->name);
     if (call_target(c, -1, m->class_id, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;   /* already synthesized */
     int dup = 0;
@@ -16113,13 +16121,6 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
   return 1;
 }
 static int enum_split_build(Compiler *c, int id, const char *hname, const int *arms, int narms);
-/* Is class k a subclass of Hash or Array (not a reopening of one)? */
-static int enum_split_root(Compiler *c, int k) {
-  int self = 0;
-  const char *root = comp_super_builtin_root(c, k, &self);
-  int slot = root && !self ? builtin_core_class_slot(root) : -1;
-  return slot == CORE_HASH || slot == CORE_ARRAY;
-}
 /* A block form of select, map and their kin on a value known only at run
    time (a mixed Array's element, a parameter also given an Array): each
    class of the program the value can be whose streaming helper serves the
@@ -16174,7 +16175,7 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
         ClassInfo *ci = &c->classes[k];
         if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k) && !enum_split_root(c, k)) continue;
+        if (!comp_enum_reaches(c, k) && !an_hash_or_array_subclass(c, k)) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -16184,7 +16185,7 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
         ClassInfo *ci = &c->classes[k];
         if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k) && !enum_split_root(c, k)) continue;
+        if (!comp_enum_reaches(c, k) && !an_hash_or_array_subclass(c, k)) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -16317,7 +16318,7 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
     ctx->root_init = 1;
     for (int k = 0; k < c->nclasses; k++) {
       const ClassInfo *ci = &c->classes[k];
-      if (ci->is_native_class || ci->is_struct || !(ci->instantiated || ci->ctor_reachable) || !enum_split_root(c, k) ||
+      if (ci->is_native_class || ci->is_struct || !(ci->instantiated || ci->ctor_reachable) || !an_hash_or_array_subclass(c, k) ||
           call_target(c, -1, k, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
       SP_VEC_ENSURE(ctx->root_cids, cap, ctx->root_n + 1, 16);
       ctx->root_cids[ctx->root_n++] = k;

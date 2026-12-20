@@ -3107,7 +3107,7 @@ typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIE
    CP_IM_GUARD adds a required cell to the following builtin arm.
    An undef stops lookup, a remove falls through to the next owner.
    The first arm records whether falling off the chain reaches a builtin. */
-typedef struct { CplanInstanceKind kind; int mi, own, version, builtin_fallback; char cell[32]; } CplanInstanceArm;
+typedef struct { CplanInstanceKind kind; int mi, own, version, builtin_fallback, forward_owner1; char cell[32]; } CplanInstanceArm;
 int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);

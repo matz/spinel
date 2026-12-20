@@ -14162,15 +14162,13 @@ static CplanInstanceArm instance_body(Compiler *c, int id, int cls, int dc, int 
   return (CplanInstanceArm){ .kind = CP_IM_METHOD, .mi = mi, .own = own };
 }
 
-/* Might a builtin answer sym for the instances of the program's class k, where the program defines none: a builtin
-   module its chain includes, Object's and Kernel's methods for a class under Object, any builtin's for a class under
-   another builtin (Struct, an exception). Such a capture is no NameError: an UnboundMethod of a builtin method is not
-   modeled. */
-static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym) {
-  if (comp_chain_core_answers(c, k, sym)) return 1;
+/* A capture that falls through user definitions can still reach a
+   builtin mixin or the actual builtin parent, at any visibility. */
+static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym, const ElabCaptureIncludes *includes) {
+  /* Do not count a guarded include again through the final table. */
+  if (includes && includes->n ? includes->fixed : comp_chain_core_answers(c, k, sym)) return 1;
   if (comp_class_is_module(c, &c->classes[k])) return 0;
-  if (class_builtin_parent(c, k) != -116) return builtin_method_known_any(sym);
-  return builtin_every_object_answers(sym, 0);
+  return builtin_id_has_instance_method(class_builtin_parent(c, k), sym);
 }
 
 static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
@@ -14182,13 +14180,15 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
   }
-  for (int i = 0; i < n; i++) {
+  /* A guarded include can come last, with no inherited version. */
+  for (int i = 0; i <= n; i++) {
     while (g < includes.n && gates[g].before == i) {
       if (m == VER_MAX_ARMS) return 0;
       CplanInstanceArm guard = { .kind = gates[g].and_next ? CP_IM_GUARD : CP_IM_BUILTIN, .version = 1 };
       ver_prepend_cell_name(gates[g++].cell, guard.cell);
       out[m++] = guard;
     }
+    if (i == n) break;
     const LrDef *d = vs[i].v;
     if (d->kind == LR_REMOVE) continue;
     CplanInstanceArm arm = { .kind = CP_IM_UNDEF };
@@ -14202,6 +14202,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
       } else mi = ct_def_version(c, cls, sym, 0, d, &dc);
       if (mi < 0 || comp_scope_is_private_helper(c, mi) || comp_scope_copied_away(c, mi)) return 0;
       arm = instance_body(c, id, cls, dc, mi);
+      if (i >= includes.forward_from) arm.forward_owner1 = includes.forward_owner1;
     }
     ver_cell_name(vs[i].cell, arm.cell);
     if (c->ver_cell_dropped && (!version_cell_testable(c, arm.cell) ||
@@ -14209,7 +14210,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     arm.version = vs[i].n;
     out[m++] = arm;
   }
-  if (m && !includes.covered) out[0].builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym);
+  if (m && !includes.covered) out[0].builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym, &includes);
   return m;
 }
 
@@ -14232,7 +14233,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
     else if (comp_scope_copied_away(c, mi)) out->kind = CP_IM_COPIED;
     else *out = instance_body(c, id, cls, ml.def_class, mi);
   }
-  if (out->kind == CP_IM_ABSENT) out->builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym);
+  if (out->kind == CP_IM_ABSENT) out->builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym, NULL);
   return 1;
 }
 

@@ -271,7 +271,10 @@ static int emit_string_percent(Compiler *c, int id, int recv, int arg, TyKind at
   int a = ++g_tmp;
   buf_printf(b, "sp_PolyArray *_t%d = %s; ", a, list.p);
   free(list.p);
-  if (check) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%%\"); ", t);
+  if (check) {
+    buf_printf(b, "if (!_t%d) sp_nil_recv(\"%%\"); ", t);
+    view_nil_test_written(c, recv);
+  }
   buf_printf(b, "%s(", fn);
   if (hold == FMT_HANDLE) buf_printf(b, "sp_strbuf_read(_t%d)", t);
   else buf_printf(b, "_t%d", t);

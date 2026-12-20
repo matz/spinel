@@ -746,6 +746,34 @@ printf 'class Timer\n  def delay=(n); n + 2; end\nend\n' > "$tmp/alias_versions/
 printf 'def boot = require_relative("lib")\nclass Timer\n  def delay=(n); n + 1; end\n  alias_method :delay, :delay=\nend\nboot\np Timer.new.delay(10)\n' > "$tmp/alias_versions/main.rb"
 refused alias_versions "the alias reading reads the order of two files"
 
+# `require "lib" unless defined?(C)` still runs where C's autoload is not
+# registered before it: inside the load of the file that autoload
+# registers, whether C's autoload (guard_in_autoload), another constant's
+# autoload of the same file (guard_sibling_autoload) or a plain require
+# (guard_plain_require) starts it, and where the registration's
+# `module A::B` nested in Outer names ::A::B, not the Outer::A::B the guard
+# reads (guard_relative_path). lib.rb then has no fixed place, and the alias
+# reading its version is refused rather than placed at the later require.
+for d in guard_in_autoload guard_sibling_autoload guard_plain_require guard_relative_path; do
+  mkdir -p "$tmp/$d/k"
+  printf 'class Timer\n  def delay=(n); n + 2; end\nend\n' > "$tmp/$d/k/lib.rb"
+done
+printf 'require "k/guarded"\nmodule K\n  class C\n  end\nend\n' > "$tmp/guard_in_autoload/k/c.rb"
+printf 'require "k/lib" unless defined?(K::C)\n' > "$tmp/guard_in_autoload/k/guarded.rb"
+printf '$LOAD_PATH.unshift __dir__\nclass Timer\n  def delay=(n); n + 1; end\nend\nmodule K\n  autoload :C, "k/c"\nend\nK::C\nclass Timer\n  alias_method :delay, :delay=\nend\np Timer.new.delay(10)\nrequire "k/lib"\n' > "$tmp/guard_in_autoload/main.rb"
+refused guard_in_autoload "the alias reading reads the order of two files"
+printf 'require "k/guarded"\nmodule K\n  class C\n  end\n  class D\n  end\nend\n' > "$tmp/guard_sibling_autoload/k/c.rb"
+printf 'require "k/lib" unless defined?(K::C)\n' > "$tmp/guard_sibling_autoload/k/guarded.rb"
+printf '$LOAD_PATH.unshift __dir__\nclass Timer\n  def delay=(n); n + 1; end\nend\nmodule K\n  autoload :C, "k/c"\n  autoload :D, "k/c"\nend\nK::D\nclass Timer\n  alias_method :delay, :delay=\nend\np Timer.new.delay(10)\nrequire "k/lib"\n' > "$tmp/guard_sibling_autoload/main.rb"
+refused guard_sibling_autoload "the alias reading reads the order of two files"
+cp "$tmp/guard_in_autoload/k/c.rb" "$tmp/guard_in_autoload/k/guarded.rb" "$tmp/guard_plain_require/k/"
+printf '$LOAD_PATH.unshift __dir__\nclass Timer\n  def delay=(n); n + 1; end\nend\nmodule K\n  autoload :C, "k/c"\nend\nrequire "k/c"\nclass Timer\n  alias_method :delay, :delay=\nend\np Timer.new.delay(10)\nrequire "k/lib"\n' > "$tmp/guard_plain_require/main.rb"
+refused guard_plain_require "the alias reading reads the order of two files"
+printf 'module A\n  module B\n    class C\n    end\n  end\nend\n' > "$tmp/guard_relative_path/k/c.rb"
+printf 'require "k/lib" unless defined?(Outer::A::B::C)\n' > "$tmp/guard_relative_path/k/guarded.rb"
+printf '$LOAD_PATH.unshift __dir__\nclass Timer\n  def delay=(n); n + 1; end\nend\nmodule A\n  module B\n  end\nend\nmodule Outer\n  module A::B\n    autoload :C, "k/c"\n  end\nend\nrequire "k/guarded"\nclass Timer\n  alias_method :delay, :delay=\nend\np Timer.new.delay(10)\nrequire "k/lib"\n' > "$tmp/guard_relative_path/main.rb"
+refused guard_relative_path "the alias reading reads the order of two files"
+
 # --strict-require holds under the load graph: a feature no
 # require names is not there (CRuby's NoMethodError for winsize, refused
 # here), and one a require names is.

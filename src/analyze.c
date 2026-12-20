@@ -58121,6 +58121,12 @@ static int upl_name_index(const char **names, int nnames, const char *nm) {
   for (int k = 0; nm && k < nnames; k++) if (sp_streq(names[k], nm)) return k;
   return -1;
 }
+/* The name a call of s is written with: a copy made for one argument type
+   (make_type_clones, "name#ts0") runs for the calls of its source */
+static const char *upl_scope_name(const Compiler *c, const Scope *s) {
+  if (s->ts_source) s = &c->scopes[s->ts_source - 1];
+  return comp_scope_user_name(s);
+}
 static void mark_warn_uplevel(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any = 0;
@@ -58179,12 +58185,12 @@ static void mark_warn_uplevel(Compiler *c) {
       Scope *s = &c->scopes[i];
       int dn = s->def_node;
       if (dn < 0 || dn >= nn || need[dn] <= 0 || !s->name) continue;
-      int k = upl_name_index(names, nnames, comp_scope_user_name(s));
+      int k = upl_name_index(names, nnames, upl_scope_name(c, s));
       if (k < 0) {
         names = realloc(names, (size_t)(nnames + 1) * sizeof *names);
         nneed = realloc(nneed, (size_t)(nnames + 1) * sizeof *nneed);
         k = nnames++;
-        names[k] = comp_scope_user_name(s); nneed[k] = 0;
+        names[k] = upl_scope_name(c, s); nneed[k] = 0;
       }
       if (need[dn] > nneed[k]) nneed[k] = need[dn];
     }
@@ -58204,12 +58210,12 @@ static void mark_warn_uplevel(Compiler *c) {
     Scope *s = &c->scopes[i];
     int dn = s->def_node;
     if (dn < 0 || dn >= nn || need[dn] < 0) continue;
-    if (need[dn] > 0 || upl_name_index(names, nnames, comp_scope_user_name(s)) >= 0) marked[dn] = 1;
+    if (need[dn] > 0 || upl_name_index(names, nnames, upl_scope_name(c, s)) >= 0) marked[dn] = 1;
   }
   for (int i = 0; i < c->nscopes; i++) {
     Scope *s = &c->scopes[i];
     int dn = s->def_node;
-    if (dn >= 0 && dn < nn && marked[dn]) s->upl_id = upl_name_index(names, nnames, comp_scope_user_name(s)) + 2;
+    if (dn >= 0 && dn < nn && marked[dn]) s->upl_id = upl_name_index(names, nnames, upl_scope_name(c, s)) + 2;
     /* (the levels it reads past its caller: none lets a call it is the one
        target of go uncounted, upl_call_site) */
     if (dn >= 0 && dn < nn && need[dn] > 0) nt_node_set_int(nt, dn, "upl_need", need[dn]);

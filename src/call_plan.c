@@ -27160,6 +27160,9 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
           : ver_cond_accessor(c, &vs[i]) ? 2
           : (d->may && ver_in_md_guard(c->nt, par, d->node)) ? 4 : 0;
     if (st < 0 || par[st] < 0 || (d->may == LR_MAY_IN && st != d->node) || ver_in_unrun_body(c, par, d->node)) { bad = 1; continue; }
+    /* A guarded undef writes the accessor's cell only on success.
+       It has no callable scope. The entry then takes its missing arm. */
+    if ((held & 2) && d->kind == LR_UNDEF && d->may == LR_MAY_IN) continue;
     /* Removing the record's hook clears its cell (ver_cells_write).
        The entry's ordinary fallback handles that state. */
     if (d->kind == LR_REMOVE && sg && is_method_missing_method(name) &&

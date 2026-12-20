@@ -66,3 +66,37 @@ rescue NameError => e
   p e.name
 end
 p Repeated.new.respond_to?(:last)
+
+# Two rescued edits can both skip the same name. The second suffix
+# also guards the alias and both halves of the accessor.
+class Guarded
+  if ARGV.any?
+    def first = 1
+    def second = 2
+  end
+  def last = 3
+  alias copy last
+  attr_accessor :value
+end
+begin
+  class Guarded
+    undef first, last
+  end
+rescue NameError => e
+  p e.name
+end
+begin
+  class Guarded
+    undef second, copy, value, value=, last
+  end
+rescue NameError => e
+  p e.name
+end
+obj = Guarded.new
+p obj.respond_to?(:last), obj.respond_to?(:copy)
+p obj.respond_to?(:value), obj.respond_to?(:value=)
+if obj.respond_to?(:value)
+  obj.value = 42
+  p obj.value
+  p obj.copy
+end

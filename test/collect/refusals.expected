@@ -2484,6 +2484,10 @@ spinel: test/reject/ffi_lib_runtime_name.rb:6: `ffi_lib` expects a compile-time 
 spinel: test/reject/ffi_offload_with_callback.rb:11: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
 == test/reject/ffi_offload_with_callback.rb [promote] rc=1
 spinel: test/reject/ffi_offload_with_callback.rb:11: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
+== test/reject/ffi_offload_with_package_only_callback.rb [default] rc=1
+spinel: test/reject/ffi_offload_with_package_only_callback.rb:12: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
+== test/reject/ffi_offload_with_package_only_callback.rb [promote] rc=1
+spinel: test/reject/ffi_offload_with_package_only_callback.rb:12: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
 == test/reject/ffi_ptr_ruby_object.rb [default] rc=1
 spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument (a Ruby object has no C address; pass an IO::Buffer, a String or a :ptr value): node N (CallNode `new`) recv=ConstantReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written

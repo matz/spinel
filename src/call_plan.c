@@ -35091,7 +35091,8 @@ CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i) {
   CplanClassHook none = { -1, -1 };
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, i, "instance_variables_to_inspect", CT_METHODS | CT_SHARED, &ml);
-  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || c->scopes[mi].nparams != 0 || ml.def_class < 0)
+  /* (its parameters all taking their defaults, as the pick function calls it with none) */
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || !conv_takes_no_args(c, mi) || ml.def_class < 0)
     return none;
   int def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
   return (CplanClassHook){ mi, def };

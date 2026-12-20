@@ -9532,6 +9532,29 @@ static int bam_local_mixes_containers(Compiler *c, int r, TyKind rt) {
   }
   return ary && hash;
 }
+/* Is r a read of a local that a statement of its scope writes a value not
+   typed yet, beside a write that is (`|v| v = "a" if c; v.method(:m)`,
+   where the block's parameter comes in by such a write; or a parameter
+   of the scope it writes)? Its type so far
+   is the typed write's alone, which is not all the local may hold. */
+static int bam_local_partly_typed(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0)) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  int sc = c->nscope[r];
+  if (!nm) return 0;
+  /* (a parameter of the scope is such a write: the call sites type it) */
+  int param = 0;
+  if (sc >= 0 && sc < c->nscopes)
+    for (int i = 0; i < c->scopes[sc].nparams && !param; i++)
+      param = c->scopes[sc].pnames[i] && sp_streq(c->scopes[sc].pnames[i], nm);
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (c->nscope[w] != sc || nt_int(nt, w, "depth", 0) || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    int v = nt_ref(nt, w, "value");
+    if (param || (v >= 0 && infer_type(c, v) == TY_UNKNOWN)) return 1;
+  }
+  return 0;
+}
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -10337,6 +10360,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
+    if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];

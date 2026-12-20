@@ -21697,6 +21697,20 @@ static int lr_const_path_fails(Compiler *c, int n) {
    node, or -1. Asked of a mixin statement written where it runs (no
    receiver, or self): a hook's body runs at the include that fires it,
    where the point's scopes are not the ones its reads are written in. */
+/* Is s a statement of the program's top level? */
+static int lr_top_stmt(const NodeTable *nt, const int *par, int s) {
+  int cs = s >= 0 ? par[s] : -1;
+  return cs >= 0 && nt_kind(nt, cs) == NK_StatementsNode && par[cs] >= 0 && nt_kind(nt, par[cs]) == NK_ProgramNode;
+}
+/* Is call a top-level statement `recv.call` with no argument or block, run before node n? */
+static int lr_top_call_of(Compiler *c, const int *par, int call, int recv, int n) {
+  const NodeTable *nt = c->nt;
+  int ac = 0;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") != recv ||
+      !sp_streq(nt_str(nt, call, "name"), "call") || nt_ref(nt, call, "block") >= 0) return 0;
+  (void)nt_call_args(nt, call, &ac);
+  return !ac && lr_top_stmt(nt, par, call) && elab_order(c, call, n) == PROG_BEFORE;
+}
 static int lr_const_root_later(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int x = n;
@@ -21709,6 +21723,31 @@ static int lr_const_root_later(Compiler *c, int n) {
   (void)lr_class_ref_at(c, x, &rcore);
   if (rp.region < 0 || rcore >= 0 || is_builtin_class_name(rn) || is_builtin_module_const_name(rn) ||
       lr_const_set_names(nt, rn) || lr_const_names_open(c)) return -1;
+  /* (nor one a header in a lambda's own statements made, where the lambda is called as a top-level statement ahead,
+     `-> { module M; end }.call`: the record places no write of it, while the run has made it) */
+  static const NodeKind hk[2] = { NK_ClassNode, NK_ModuleNode };
+  const int *par = comp_parent_map(c);
+  for (int q = 0; par && q < 2; q++) {
+    int nh = 0; const int *hs = nt_nodes_of_kind(nt, hk[q], &nh);
+    for (int i = 0; i < nh; i++) {
+      int cp = nt_ref(nt, hs[i], "constant_path");
+      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !sp_streq(nt_str(nt, cp, "name"), rn)) continue;
+      int a = par[hs[i]];
+      while (a >= 0 && nt_kind(nt, a) == NK_StatementsNode) a = par[a];
+      if (a < 0 || nt_kind(nt, a) != NK_LambdaNode) continue;
+      if (lr_top_call_of(c, par, par[a], a, n)) return -1;
+      /* (or one a top-level local holds, `l = -> { ... }` and `l.call` ahead) */
+      int w = par[a];
+      if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && lr_top_stmt(nt, par, w)) {
+        const char *ln = nt_str(nt, w, "name");
+        int nr = 0; const int *rs = nt_nodes_of_kind(nt, NK_LocalVariableReadNode, &nr);
+        for (int j = 0; ln && j < nr; j++)
+          if (sp_streq(nt_str(nt, rs[j], "name"), ln) && nt_int(nt, rs[j], "depth", 0) == 0 &&
+              elab_order(c, w, rs[j]) == PROG_BEFORE && lr_top_call_of(c, par, par[rs[j]], rs[j], n))
+            return -1;
+      }
+    }
+  }
   return lr_const_at(c, x, rn, rp, &rd, LR_KEY_CONST) == ELAB_NO ? x : -1;
 }
 /* See analyze.h. */

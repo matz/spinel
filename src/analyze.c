@@ -44216,6 +44216,10 @@ static int psb_any_class(Compiler *c, int cls) {
 static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
   int cls = sc->class_id, rv = nt_ref(c->nt, call, "receiver"), k;
   if (psb_any_class(c, cls)) return 1;
+  /* A call on a class or module a constant names (`Views.configure(root)`) runs a method of that object, never an
+     instance method of an ordinary class: JSON::State#configure's `opts` took what Views.configure was passed */
+  if (rv >= 0 && !sc->is_cmethod && nt_is_const_ref_kind(nt_kind(c->nt, rv)) && const_node_class_index(c, rv) >= 0 &&
+      !nt_name_is(c->nt, call, SYM_NEW)) return 0;
   if (rv >= 0 && nt_kind(c->nt, rv) != NK_SelfNode) {
     TyKind rt = infer_type(c, rv);
     if (!ty_is_object(rt)) return 1;

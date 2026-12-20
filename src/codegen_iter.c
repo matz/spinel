@@ -3527,6 +3527,22 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
                    nt_kind(nt, bd2[bn2 - 1]) == NK_ReturnNode;
     /* (a `break` leaves the call the yield is in, as a return leaves the method) */
     int tail_brk = bn2 > 0 && nt_kind(nt, bd2[bn2 - 1]) == NK_BreakNode;
+    /* ...or the last statement of parentheses or a plain `begin` it ends in
+       (`{ begin break v end }`, `{ (break v) }`) */
+    for (int tl = bn2 > 0 ? bd2[bn2 - 1] : -1, guard = 0; !tail_brk && tl >= 0 && guard < 64; guard++) {
+      NodeKind tk = nt_kind(nt, tl);
+      int inner = -1;
+      if (tk == NK_ParenthesesNode) inner = nt_ref(nt, tl, "body");
+      else if (tk == NK_BeginNode && nt_ref(nt, tl, "rescue_clause") < 0 && nt_ref(nt, tl, "ensure_clause") < 0 &&
+               nt_ref(nt, tl, "else_clause") < 0) inner = nt_ref(nt, tl, "statements");
+      else break;
+      if (inner >= 0 && nt_kind(nt, inner) == NK_StatementsNode) {
+        int in = 0; const int *iv = nt_arr(nt, inner, "body", &in);
+        inner = in > 0 ? iv[in - 1] : -1;
+      }
+      tl = inner;
+      if (tl >= 0 && nt_kind(nt, tl) == NK_BreakNode) tail_brk = 1;
+    }
     /* (not after a `next` carrier: the splice already ends in it, the value
        of the block's `next`s, and a filler after it answered the slot's nil
        for `{ next v if c; raise "x" }` where `next v` was taken) */

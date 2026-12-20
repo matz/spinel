@@ -7201,7 +7201,9 @@ static int emit_hash_update(Compiler *c, int id, int recv, TyKind rt, const char
   }
   if (nt_args_has_splat(nt, nt_ref(nt, id, "arguments")))
     return emit_hash_merge_sources(c, id, recv, rt, b);
-  if (rt == TY_POLY_POLY_HASH && (block < 0 || nt_kind(nt, block) == NK_BlockArgumentNode)) {
+  if (rt == TY_POLY_POLY_HASH && block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode)
+    return emit_hash_merge_sources(c, id, recv, rt, b);
+  if (rt == TY_POLY_POLY_HASH && block < 0) {
     for (int i = 0; i < argc; i++) {
       TyKind at = repr_as_ty(c, argv[i]);
       if (!ty_is_hash(at) && at != TY_POLY && at != TY_CLASS && !hash_lit_empty(nt, argv[i])) return 0;

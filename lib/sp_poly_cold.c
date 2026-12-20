@@ -16190,11 +16190,11 @@ void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void *, sp_s
   if (src != a->data) memcpy(a->data, src, (size_t)a->len * sizeof(sp_RbVal));
 }
 
-void sp_StrPolyHash_fin(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
+void sp_StrPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
 void sp_StrPolyHash_scan(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]){sp_mark_string(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
-void sp_SymPolyHash_fin(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
+void sp_SymPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
 void sp_SymPolyHash_scan(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]>=0)sp_mark_rbval(h->vals[i]);}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
@@ -16220,7 +16220,7 @@ void sp_kwargs_check(sp_SymPolyHash *h, const char *const *allowed) {
   sp_raise_kw_error("unknown", cnt, list);
 }
 
-void sp_PolyPolyHash_fin(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
+void sp_PolyPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
 void sp_PolyPolyHash_scan(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->occ[i]){sp_mark_rbval(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
@@ -16452,6 +16452,19 @@ static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int idx, sp_int order_
   return removed;
 }
 #endif
+
+/* compact! only deletes. Walk stored slots so a mutated key is never
+   rehashed, and a suspended iteration never observes a clear and refill. */
+sp_RbVal sp_PolyPolyHash_compact_bang(sp_PolyPolyHash *h) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("compact!");
+  if (sp_gc_is_frozen(h)) sp_raise_frozen_hash_at(h, SP_BUILTIN_POLY_POLY_HASH);
+  sp_int before = SP_HLEN(h);
+  for (sp_int i = before; i > 0; i--) {
+    sp_int slot = h->order[i - 1];
+    if (sp_poly_nil_p(h->vals[slot])) sp_pph_remove_slot(h, slot, i - 1);
+  }
+  return before == h->len ? sp_box_nil() : sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+}
 
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k){
   if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
@@ -20460,7 +20473,7 @@ sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys) {
     /* The callback can freeze the receiver or delete an earlier entry.
        Updating the surviving values must never reinsert a deleted key. */
     sp_poly_hash_check_mutable(recv);
-    if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL)) {
+    if (sp_hash_iter_active(recv.v.p)) {
       if (keys && sp_poly_length(recv)) sp_raise_hash_iter_add();
       sp_poly_hash_copy_pairs(recv, v, 1);
       return recv;

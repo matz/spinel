@@ -1,0 +1,10 @@
+:waiting
+:guarded
+{a: 3}
+{a: 3, b: 5}
+:waiting
+:source_guarded
+:dest_guarded
+"stop"
+{a: 1, b: 4}
+{a: 2, b: 5}

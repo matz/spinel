@@ -98,7 +98,7 @@ typedef struct {
    the context a green thread that parked inside a begin and resumed after
    another fiber's arm sat at the same index restored the OTHER fiber's
    watermark, leaving a raise's dead root on the list (#4546). */
-typedef struct {
+typedef struct sp_exc_ctx {
 #ifdef SP_CEXT
   sp_cext_arena_context cext_arena;
 #endif
@@ -115,6 +115,8 @@ typedef struct {
   void *retop;                       /* sp_re_frame_top */
   void (*reunwind)(int, int);        /* sp_re_unwind_hook (thread-local, as the top is) */
   void (*reunwind_to)(void *);       /* sp_re_unwind_to_hook */
+  struct sp_exc_ctx *hash_next;
+  int hash_linked;
   sp_poly_recur_frame *rrf; int rrn, rrcap;  /* sp_poly_recur_stack prefix [0..sp_poly_recur_top) */
   int live;                          /* 1 from sp_exc_ctx_load until the next sp_exc_ctx_save:
                                         the fiber is running and its handler state lives in

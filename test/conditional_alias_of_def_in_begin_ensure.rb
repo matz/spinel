@@ -37,3 +37,19 @@ p M.new.n2
 begin; def top1 = :top; ensure; nil; end
 if ARGV.empty? then alias top2 top1 end
 p top2
+
+# a private source's alias stays private
+class PrivSrc
+  begin
+    private def m = 1
+  end
+  if ARGV.empty?
+    alias n m
+  end
+end
+begin
+  PrivSrc.new.n
+  puts "public"
+rescue NoMethodError
+  puts "NoMethodError"
+end

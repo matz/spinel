@@ -27809,6 +27809,21 @@ static void cdef_value_classes(const NodeTable *nt, int b, CondDef x, CdefQ *q) 
     b = k == NK_ElseNode ? -1 : nt_ref(nt, b, k == NK_IfNode ? "subsequent" : "else_clause");
   }
 }
+/* Can n define, alias or remove a method anywhere (a def, an alias or undef, a call of a method-table verb)? */
+static int cdef_changes_methods(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    static const char *const verbs[] = { "define_method", "alias_method", "remove_method", "undef_method",
+                                         "include", "prepend", "extend", "class_eval", "module_eval", "instance_eval" };
+    for (size_t i = 0; nm && i < sizeof verbs / sizeof *verbs; i++)
+      if (sp_streq(nm, verbs[i])) return 1;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (cdef_changes_methods(nt, ch)) return 1; }
+  return 0;
+}
 static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefOpens *opens, int mark_reopen, CdefQ *q) {
   NodeKind k = nt_kind(nt, id);
   char *own = NULL;
@@ -27902,7 +27917,10 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
   case NK_BeginNode: {
     /* (a begin with no rescue runs its statements whenever it runs, an ensure after them: its defs are the
        body's, as a bare def is) */
-    if (nt_ref(nt, id, "rescue_clause") < 0 && nt_ref(nt, id, "else_clause") < 0)
+    /* (not when the ensure can change a method itself, `ensure; def m = 2`: the body's def would not be the
+       one an alias after it names) */
+    if (nt_ref(nt, id, "rescue_clause") < 0 && nt_ref(nt, id, "else_clause") < 0 &&
+        !cdef_changes_methods(nt, nt_ref(nt, id, "ensure_clause")))
       cdef_q(q, CDEF_WALK, nt_ref(nt, id, "statements"), x);
     break;
   }
@@ -29529,7 +29547,7 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     int nw, od = cdef_alias(nt, a, &nw);
     const char *on = od >= 0 ? cdef_lit(nt, od) : NULL, *nn = nw >= 0 ? cdef_lit(nt, nw) : NULL;
     if (!on || !nn || sp_streq(on, nn)) continue;
-    int d = -1;
+    int d = -1, dj = -1;
     /* (an alias in a top-level `class << R` copies a class method of R's from any body of R before it) */
     int sgc = v[i].cls >= 0 && nt_kind(nt, v[i].cls) == NK_SingletonClassNode;
     for (int j = 0; j < i; j++) {
@@ -29538,13 +29556,16 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
       int ja = v[j].al;
       int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
       /* (a def of the name, or an alias that makes it, under a condition of its own: no plain def is the one) */
-      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd);
+      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd), dj = j;
       else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
       if (d == -2) break;
     }
     /* (none of the class's own: the superclass's, for a top-level class whose superclass is a top-level class of the
        program the bodies before it define m in under no condition) */
     if (d == -1 && !v[i].cm && !sgc) d = cdef_cond_alias_super_def(c, nt, v, i, on);
+    /* (nor a source with a visibility word of its own, `private def m`: the bare copy would be public, where the
+       alias keeps its source's visibility) */
+    if (d >= 0 && dj >= 0 && v[dj].def == d && v[dj].vis && *v[dj].vis && !sp_streq(v[dj].vis, "public")) continue;
     if (d < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_calls_method_name(nt, d) ||
         cdef_body_sets_visibility(nt, v[i].tst))
       continue;

@@ -4,3 +4,4 @@
 "undefined method 'm3' for an instance of L"
 :n
 :top
+NoMethodError

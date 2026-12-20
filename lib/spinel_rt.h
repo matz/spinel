@@ -5290,6 +5290,19 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_plain_obj_enum_chk(sp_RbVal v, co
     sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
   return v;
 }
+/* ...whether a boxed value that is a bare Object.new or BasicObject.new lacks
+   m, which no class of the program defines: the call with arguments raises
+   naming them, ahead of the builtin's helper, which has no list to name */
+SP_COLD int sp_poly_plain_obj_misses(sp_RbVal v, const char *m);
+static SP_INLINE int sp_poly_plain_obj_miss(sp_RbVal v, const char *m) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
+         sp_poly_plain_obj_misses(v, m);
+}
+/* ...and its raise, naming the n arguments: it does not return */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
+  abort();
+}
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value:
    nil/true/false read as themselves, a class or module as "class <Name>" or
    "module <Name>", anything else as "an instance of <Class>". Only builds the
@@ -5347,6 +5360,11 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
 SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
   sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
+  abort();
+}
+/* ...naming the call's n arguments (NoMethodError#args) */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
   abort();
 }
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own
@@ -9168,6 +9186,7 @@ sp_PolyPolyHash*sp_PolyPolyHash_compare_by_identity(sp_PolyPolyHash*h);
    that raises, or stores into this hash, cannot catch it half done.
    Rebuilding the table instead -- every remaining key hashed and inserted
    anew -- would cost a delete what filling the table costs. */
+sp_RbVal sp_PolyPolyHash_compact_bang(sp_PolyPolyHash *h);
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k);
 sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash*h,sp_RbVal k);
 /* Named formatting accepts a stored nil or a non-nil Hash default. */
@@ -12554,6 +12573,9 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
   /* Marker-prefixed message: sp_mark_string reads msg[-1] as the GC marker, so a
      bare rodata literal would be an out-of-bounds read at a section edge. */
   const char *msg = (&("\xff" "iteration reached an end")[1]);
+  /* The caller can hand us a freshly built #result. Both exception
+     allocation and a reopened initialize can collect. */
+  SP_GC_ROOT_RBVAL(result);
   sp_Exception *e = sp_exc_new("StopIteration", msg);
   SP_GC_ROOT(e);
   /* this object is made here, so a program's reopened initialize runs on it
@@ -12562,6 +12584,7 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
     msg = sp_msg_heapify(sp_exc_message(e));
     SP_GC_ROOT_STR(msg);
   }
+  sp_gc_wb(e);
   e->result = result;
   sp_pending_exc_obj = (void *)e;
   sp_raise_cls("StopIteration", msg);
@@ -14144,6 +14167,10 @@ void sp_big_step_cap_scan(void *p);
 sp_RbVal sp_poly_upto_enum_m(sp_RbVal r, sp_RbVal lim, int up, const sp_PolyModeOps *ops);
 static inline sp_RbVal sp_poly_upto_enum(sp_RbVal r, sp_RbVal lim, int up) { return sp_poly_upto_enum_m(r, lim, up, sp_poly_mode_ops()); }
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr);
+/* A blockless each or reverse_each (rev): over an Array, an Enumerator that
+   reads the Array as it is walked (sp_enum_ary_new); any other receiver's
+   laid out now (sp_Enumerator_new_from, _rev) */
+sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev);
 /* Wrap an already-built poly array as an Enumerator, taking ownership of it
    (no re-snapshot). Lets callers that already hold a fresh array skip the
    sp_enum_items_from copy in sp_Enumerator_new_from. */

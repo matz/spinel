@@ -93,10 +93,10 @@ abort "\"===\" (in Object) was not deduped out of Range's array" if range_body.i
 end
 
 enumr_body = out[/sp_gen_responds_enumerator\[\] = \{(.*?)\};/m, 1] or abort "missing Enumerator"
-%w[next next_values peek peek_values rewind with_index].each do |m|
+%w[next next_values peek peek_values feed with_object rewind with_index].each do |m|
   abort "Enumerator missing #{m.inspect}" unless enumr_body.include?("\"#{m}\"")
 end
-%w[+ feed with_object each].each do |m|
+%w[+ each].each do |m|
   abort "excluded/shared #{m.inspect} leaked into Enumerator's array" if enumr_body.include?("\"#{m}\"")
 end
 

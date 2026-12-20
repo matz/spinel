@@ -1244,41 +1244,28 @@ int yield_hands_no_value(Compiler *c, int node) {
   if (nt_kind(nt, g_cg.yield.block_id) != NK_BlockNode) return 0;
   return block_leaving_jump(c, g_cg.yield.block_id) >= 0;
 }
-/* Is `id` a `<&block-param>.call(...)` invocation of the active block? */
-int is_block_call(Compiler *c, int id) {
+/* Both forms call the current inline's block parameter. A generator's
+   yielder has its own Fiber.yield path when splicing a supplied block. */
+static int current_block_call(Compiler *c, int id, int supplied) {
   const NodeTable *nt = c->nt;
-  if (!g_cg.yield.block_param_name || !g_cg.yield.block_param_name[0] || g_cg.yield.block_id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm || !is_call_or_yield(nm)) return 0;
+  const char *param = g_cg.yield.block_param_name;
+  if (!param || !param[0] || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || !(supplied ? is_call_or_yield(name) : is_call_alias(name))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
   const char *rn = nt_str(nt, recv, "name");
-  /* Inside an Enumerator.new generator the block's first param is the YIELDER
-     (g_block_param_name == g_yielder_name); `y.yield(v)` lowers to Fiber.yield
-     via the g_yielder path, so it is not a block-param call to inline here. */
-  if (g_cg.fn.yielder_name && rn && sp_streq(rn, g_cg.fn.yielder_name)) return 0;
-  return rn && sp_streq(rn, g_cg.yield.block_param_name);
+  if (supplied && g_cg.fn.yielder_name && rn && sp_streq(rn, g_cg.fn.yielder_name)) return 0;
+  return rn && sp_streq(rn, param);
 }
 
-/* A `<&block-param>.call(...)` on the inlined method's block param while NO
-   block is supplied at this site (g_block_id<0): a bare `m` of
-   `def m(&b) = b.call(1)`, or a real-function forwarder with no block of its
-   own inlining such a target. The parameter is nil there, so unless a
-   forwarded real proc stands in for it (g_yield_proc_ref) the caller emits
-   the NoMethodError CRuby raises for `nil.call`. */
+int is_block_call(Compiler *c, int id) {
+  return g_cg.yield.block_id >= 0 && current_block_call(c, id, 1);
+}
+
+/* Without a spliced block the parameter is a forwarded Proc or nil. */
 int is_blockless_block_param_call(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (!g_cg.yield.block_param_name || !g_cg.yield.block_param_name[0] || g_cg.yield.block_id >= 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm || !is_call_alias(nm)) return 0;
-  int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
-  const char *rn = nt_str(nt, recv, "name");
-  return rn && sp_streq(rn, g_cg.yield.block_param_name);
+  return g_cg.yield.block_id < 0 && current_block_call(c, id, 0);
 }
 
 /* The method name CRuby's NoMethodError names for such a call on nil:
@@ -1288,6 +1275,29 @@ const char *blockless_block_param_call_name(Compiler *c, int id) {
   const char *nm = nt_str(c->nt, id, "name");
   const char *wn = nt_str(c->nt, id, "written_name");
   return is_aref_name(nm) ? "[]" : wn ? wn : "call";
+}
+
+/* A missing &block is a nil receiver. Use the ordinary missing-method
+   path so argument effects and NoMethodError#args agree in both forms. */
+void emit_missing_block_call(Compiler *c, int id, Buf *b) {
+  const char *name = blockless_block_param_call_name(c, id);
+  if (nt_ref(c->nt, id, "arguments") < 0 && nt_ref(c->nt, id, "block") < 0) {
+    buf_printf(b, "sp_nil_recv_raise(\"%s\"); ", name);
+    return;
+  }
+  int tr = ++g_tmp;
+  buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tr);
+  emit_held_receiver_nomethod(c, id, name, 0, tr, b);
+}
+
+/* A lowered method keeps its block in the synthetic __yblk__ Proc. */
+void emit_lowered_yield(Compiler *c, int id, Buf *b) {
+  int argc;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  Buf ref = {0};
+  emit_yblk_ref(&ref);
+  emit_proc_yield(c, ref.p ? ref.p : "NULL", argc, argv, b);
+  free(ref.p);
 }
 
 /* The call of a block proc `ref` with the yielded args. A splat, or a
@@ -3244,6 +3254,15 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
       if (want_poly && repr_of(c, bd3[bn3 - 1]).kind != RK_BOXED)
         emit_boxed(c, bd3[bn3 - 1], &tb);
       else if (ywo) emit_oint_expr(c, bd3[bn3 - 1], want_ty, &tb);
+      /* (a boxed tail into a slot of a settled scalar type, a begin over a call no class answers beside a block
+         that yields an Integer: unboxed to it, as the slot reads it) */
+      else if (!want_poly && repr_of(c, bd3[bn3 - 1]).kind == RK_BOXED && nt_kind(nt, bd3[bn3 - 1]) == NK_BeginNode &&
+               is_scalar_ret(want_ty) && !ty_is_nil_void_or_unknown(want_ty)) {
+        Buf eb; memset(&eb, 0, sizeof eb);
+        emit_expr(c, bd3[bn3 - 1], &eb);
+        emit_unbox_text(c, want_ty, eb.p ? eb.p : "sp_box_nil()", &tb);
+        free(eb.p);
+      }
       else emit_expr(c, bd3[bn3 - 1], &tb);
       cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
@@ -5354,7 +5373,9 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   /* a boxed parameter that a nested block captures lives in a cell, which
      the frame declares boxed. A shadow cannot retype that cell, so an
      object element binds boxed into the parameter (as in emit_collect_expr). */
-  int boxed_cell = flv && !one_h && flv->is_cell && fsaved == TY_POLY && ty_is_object(et);
+  /* (so a boxed parameter a nested block writes, over an element of another kind: arm_param_kept_boxed) */
+  int boxed_cell = flv && !one_h && fsaved == TY_POLY &&
+                   ((flv->is_cell && ty_is_object(et)) || (et != TY_POLY && arm_param_kept_boxed(c, block, &binding)));
   /* A String Array that holds the handle (a flat_map's result, whose block
      parameter the scope left widened): the parameter shadowed over it is
      the handle too, as one the scope holds so is (one_h), not the bytes */
@@ -5464,6 +5485,16 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   else if (bp && one_h) {
     emit_indent(b, li + 1);
     buf_printf(b, "lv_%s = _t%d;\n", bp, te);
+  }
+  /* (a String Array's entry is the handle: boxed as the handle, so the block's mutation is the element's) */
+  else if (bp && boxed_cell && et == TY_STRING && sp_streq(kk, "Str") && !live) {
+    emit_indent(b, li + 1);
+    buf_printf(b, "lv_%s = sp_box_nullable_obj((void *)(%s), SP_BUILTIN_STRBUF);\n", bp, es);
+  }
+  /* (an Integer or Float entry is held with its nil: boxed through it) */
+  else if (bp && boxed_cell && ote) {
+    emit_indent(b, li + 1);
+    buf_printf(b, "lv_%s = %s(%s);\n", bp, oint_box(et), es);
   }
   else if (bp && boxed_cell) emit_iter_param_assign(c, block, bp0, bp, et, es, b, li + 1);
   else if (bp) {

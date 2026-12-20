@@ -793,6 +793,20 @@ static int nb_else_diverges(Compiler *c, int node) {
   return isa_node_diverges(c, node);
 }
 
+/* The reads this pass has marked Integer. Each run clears them and marks again from the types as they
+   stand, so a mark made on a round before a receiver settled does not outlive it; the run after the
+   fixpoint decides. */
+static int *g_nb_marks, g_nb_nmarks, g_nb_cap;
+static const NodeTable *g_nb_nt;
+static void nb_note_mark(int id) {
+  if (g_nb_nmarks == g_nb_cap) {
+    g_nb_cap = g_nb_cap ? g_nb_cap * 2 : 64;
+    g_nb_marks = realloc(g_nb_marks, sizeof(int) * (size_t)g_nb_cap);
+  }
+  g_nb_marks[g_nb_nmarks++] = id;
+}
+static int nb_cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+
 /* Mark reads of `nm` in `root` with `TY_INT` and record whether any read changed. */
 static void nb_mark_reads(Compiler *c, int root, Scope *s, const char *nm, int *marked) {
   if (root < 0) return;
@@ -801,7 +815,8 @@ static void nb_mark_reads(Compiler *c, int root, Scope *s, const char *nm, int *
   if (k == NK_LocalVariableReadNode) {
     const char *rn = nt_str(nt, root, "name");
     if (rn && sp_streq(rn, nm) && comp_scope_of(c, root) == s) {
-      if (comp_nilnarrow_stored(c, root) != TY_INT) *marked = 1;
+      (void)marked;
+      nb_note_mark(root);
       comp_set_nilnarrow(c, root, TY_INT);
     }
     return;
@@ -942,7 +957,97 @@ static int nb_find_write_stmt(const NodeTable *nt, int root, int w_id, int *out_
   return 0;
 }
 
-static int nb_write_source_int_or_wait(Compiler *c, int val) {
+static int nb_write_source_int_or_wait(Compiler *c, int val, int depth);
+
+/* The names an attr_*, a Struct or Data member, an alias or a define_method may define, read in one walk
+   of the program; `any` when one of them has a name the source does not show. They are read from kinds,
+   names, refs and argument lists alone, so they stand until one of those is edited (every edit but an int
+   field's: NodeTable.int_edits). */
+static struct {
+  ANameHash names;
+  int any;
+  const NodeTable *nt;
+  int count;
+  unsigned version;
+  unsigned long edits;
+} g_nb_other;
+static void nb_other_names_fill(const NodeTable *nt) {
+  if (g_nb_other.nt == nt && g_nb_other.count == nt->count && g_nb_other.version == nt->version &&
+      g_nb_other.edits == nt->edits - nt->int_edits)
+    return;
+  anh_free(&g_nb_other.names);
+  memset(&g_nb_other, 0, sizeof g_nb_other);
+  g_nb_other.nt = nt; g_nb_other.count = nt->count; g_nb_other.version = nt->version;
+  g_nb_other.edits = nt->edits - nt->int_edits;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    int nn = nt_ref(nt, id, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!v) { g_nb_other.any = 1; return; }
+    anh_add(&g_nb_other.names, v);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) continue;
+    int member_form = sp_streq(cn, "new") || sp_streq(cn, "define") || sp_streq(cn, "alias_method") ||
+      sp_streq(cn, "define_method") || strncmp(cn, "attr", 4) == 0;
+    if (!member_form) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int a = 0; av && a < an; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak != NK_SymbolNode && ak != NK_StringNode) continue;
+      const char *v = nt_str(nt, av[a], "value");
+      if (!v) v = nt_str(nt, av[a], "unescaped");
+      if (v) anh_add(&g_nb_other.names, v);
+      else if (ak == NK_SymbolNode) { g_nb_other.any = 1; return; }
+    }
+  }
+}
+
+/* The first scope from s on, of those named `name`, that a def makes, or -1. */
+static int nb_def_scope_from(Compiler *c, const char *name, int s) {
+  while (s >= 0 && c->scopes[s].def_node < 0) s = an_scopes_named_next(c, name, s);
+  return s;
+}
+
+/* Is `name` a method the program defines with `def` alone? An attr_*, a Struct or Data member, an alias,
+   a define_method or a method_missing can answer the call with a value no def's leaf shows. The defs are
+   asked first: most calls are of a name the program defines nowhere (`e = method(:m)`). */
+static int nb_name_def_only(Compiler *c, const char *name) {
+  if (nb_def_scope_from(c, name, an_scopes_named_first(c, name)) < 0) return 0;
+  if (nb_def_scope_from(c, "method_missing", an_scopes_named_first(c, "method_missing")) >= 0) return 0;
+  nb_other_names_fill(c->nt);
+  return !g_nb_other.any && !anh_has(&g_nb_other.names, name);
+}
+
+/* A call of the program's own method (or methods) whose every value is such a source: a
+   wrapper `def write_piece(b) = @io.write_nonblock(b, exception: false)`. */
+static int nb_wrapper_source(Compiler *c, int val, int depth) {
+  enum { NB_LEAVES = 8 };
+  if (depth >= 3) return 0;
+  const char *name = nt_str(c->nt, val, "name");
+  if (!name) return 0;
+  /* The receiver is an instance of a class of the program (no core class answers the name) and the
+     name is a method the program defines with def alone. The receiver may be typed by what has
+     reached it so far: every method of the name must return write_nonblock's result, whatever
+     class it is in. */
+  int recv = nt_ref(c->nt, val, "receiver");
+  int on_self = recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode;
+  if (!on_self && !ty_is_object(infer_type(c, recv))) return 0;
+  if (!nb_name_def_only(c, name)) return 0;
+  int found = 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *ms = &c->scopes[i];
+    if (!ms->name || !sp_streq(ms->name, name) || ms->def_node < 0) continue;
+    int lv[NB_LEAVES], nl = method_value_leaves(c, i, lv, NB_LEAVES);
+    if (nl <= 0) return 0;
+    found = 1;
+    for (int j = 0; j < nl; j++)
+      if (!nb_write_source_int_or_wait(c, lv[j], depth + 1)) return 0;
+  }
+  return found;
+}
+
+static int nb_write_source_int_or_wait(Compiler *c, int val, int depth) {
   const NodeTable *nt = c->nt;
   val = nt_paren_single(nt, val);
   if (val < 0 || nt_kind(nt, val) != NK_CallNode || nt_ref(nt, val, "block") >= 0) return 0;
@@ -950,9 +1055,11 @@ static int nb_write_source_int_or_wait(Compiler *c, int val) {
   if (!name) return 0;
   /* (`io&.write_nonblock(..)` answers nil for a nil io, which passes the guard and is no Integer) */
   if (nt_safe_nav(nt, val)) return 0;
+  /* (`w.piece = v` and `w[k] = v` are worth the assigned value, not what the setter returns) */
+  if (nt_attr_write(nt, val)) return 0;
   int is_write = sp_streq(name, "write_nonblock");
   int is_conn = !is_write && sp_streq(name, "connect_nonblock");
-  if (!is_write && !is_conn) return 0;
+  if (!is_write && !is_conn) return nb_wrapper_source(c, val, depth);
   int recv = nt_ref(nt, val, "receiver");
   if (recv < 0 || infer_type(c, recv) != TY_IO) return 0;
   int an = 0; const int *av = nt_call_args(nt, val, &an);
@@ -988,9 +1095,59 @@ static int nb_count_writes_in_scope(Compiler *c, int root, Scope *s, const char 
   return count;
 }
 
+static void nb_widen_params_of_dropped(Compiler *c, const int *prev, int np, const int *now, int nnew) {
+  const NodeTable *nt = c->nt;
+  int any = 0;
+  for (int i = 0; i < np && !any; i++) {
+    int found = 0;
+    for (int j = 0; j < nnew && !found; j++) if (now[j] == prev[i]) found = 1;
+    if (!found) any = 1;
+  }
+  if (!any) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (!av || an <= 0) continue;
+    int hit = 0;
+    for (int a = 0; a < an && !hit; a++) {
+      int dropped = 0;
+      for (int i = 0; i < np && !dropped; i++) if (prev[i] == av[a]) {
+        int found = 0;
+        for (int j = 0; j < nnew && !found; j++) if (now[j] == prev[i]) found = 1;
+        dropped = !found;
+      }
+      hit = dropped;
+    }
+    if (!hit) continue;
+    int tg[CPT_MAX], n = cplan_targets(c, id, tg, CPT_MAX);
+      for (int t = 0; t < n; t++) {
+      Scope *ts = &c->scopes[tg[t]];
+      for (int k = 0; k < ts->nparams; k++) {
+        int a = call_param_arg(c, ts, av, an, k);
+        if (a < 0) continue;
+        int dropped = 0;
+        for (int i = 0; i < np && !dropped; i++) if (prev[i] == a) {
+          int found = 0;
+          for (int j = 0; j < nnew && !found; j++) if (now[j] == prev[i]) found = 1;
+          dropped = !found;
+        }
+        if (!dropped) continue;
+        LocalVar *lp = scope_local(ts, ts->pnames[k]);
+        if (lp && !lp->rbs_seeded) lv_set_type(lp, ty_unify(lp->type, TY_POLY));
+      }
+    }
+  }
+}
+
 int narrow_nonblock_guards(Compiler *c) {
   const NodeTable *nt = c->nt;
   int marked = 0;
+  if (g_nb_nt != nt) { g_nb_nt = nt; g_nb_nmarks = 0; }
+  int nprev = g_nb_nmarks;
+  int *prev = nprev ? malloc(sizeof(int) * (size_t)nprev) : NULL;
+  if (prev) memcpy(prev, g_nb_marks, sizeof(int) * (size_t)nprev);
+  for (int i = 0; i < nprev; i++)
+    if (prev[i] < nt->count && comp_nilnarrow_stored(c, prev[i]) == TY_INT) comp_set_nilnarrow(c, prev[i], TY_UNKNOWN);
+  g_nb_nmarks = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
     Scope *s = comp_scope_of(c, id);
     if (!s || s->cs_synth) continue;
@@ -1000,7 +1157,7 @@ int narrow_nonblock_guards(Compiler *c) {
     LocalVar *lv = scope_local(s, nm);
     if (!lv || lv->type != TY_POLY || lv->is_param || lv->is_block_param ||
         lv->is_cell || lv->rbs_seeded) continue;
-    if (!nb_write_source_int_or_wait(c, val)) continue;
+    if (!nb_write_source_int_or_wait(c, val, 0)) continue;
     int body = s->body >= 0 ? s->body : (s->def_node >= 0 ? nt_ref(nt, s->def_node, "body") : -1);
     if (body < 0) continue;
     if (isa_captured_write(c, body, s, nm)) continue;
@@ -1009,5 +1166,20 @@ int narrow_nonblock_guards(Compiler *c) {
     if (!nb_find_write_stmt(nt, body, id, &st_node, &st_idx)) continue;
     nb_mark_guards(c, st_node, s, nm, "wait_writable", st_idx + 1, &marked);
   }
+  /* a change: a read marked now that was not before, or the reverse */
+  qsort(g_nb_marks, (size_t)g_nb_nmarks, sizeof(int), nb_cmp_int);
+  if (prev) qsort(prev, (size_t)nprev, sizeof(int), nb_cmp_int);
+  int nnew = 0;
+  for (int i = 0; i < g_nb_nmarks; i++) if (i == 0 || g_nb_marks[i] != g_nb_marks[i - 1]) g_nb_marks[nnew++] = g_nb_marks[i];
+  g_nb_nmarks = nnew;
+  int np = 0;
+  for (int i = 0; i < nprev; i++) if (i == 0 || prev[i] != prev[i - 1]) prev[np++] = prev[i];
+  if (np != nnew) marked = 1;
+  else for (int i = 0; i < np; i++) if (prev[i] != g_nb_marks[i]) { marked = 1; break; }
+  /* A read marked on an earlier round and not now (its receiver was widened after the round) was
+     an Integer argument that typed its callee's parameter, which only widens: the parameter takes
+     the boxed value, as the read does. */
+  if (marked) nb_widen_params_of_dropped(c, prev, np, g_nb_marks, nnew);
+  free(prev);
   return marked;
 }

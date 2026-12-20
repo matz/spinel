@@ -2060,13 +2060,20 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && cgh.r.handle) {
-          size_t sref_len = strlen(cg_key) + 5;
-          char *sref = sp_xmalloc(sref_len);
-          snprintf(sref, sref_len, "cst_%s", cg_key);
-          emit_strbuf_node_read(c, id, sref, b);
-          free(sref);
+        /* (an NM a superclass holds, behind an include that may not run whose module holds one too: the
+           module's where the run says the include ran) */
+        int amm = -1;
+        const char *amk = NULL;
+        Buf cref = {0};
+        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk))
+          buf_printf(&cref, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : cst_%s)", cg_rk, amm, amk, cg_key);
+        if (cref.p) {
+          if (cgv && cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
+          else buf_puts(b, cref.p);
+          free(cref.p);
         }
+        else if (cgv && cgh.r.handle && !native_handle_wanted(c, id))
+          str_read_named_handle(b, "cst_", cg_key);
         else buf_printf(b, "cst_%s", cg_key);
         if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");
@@ -2204,6 +2211,20 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
      between the two answers by its truth. */
   NodeKind fk = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int cd_own = fk == NK_FalseNode || fk == NK_NilNode;
+  /* a receiver the call names no class or module by (a constant no code
+     defines, whose read raises its NameError) is read ahead of the answer */
+  if (cd_rk == CG_NONE || cd_rk == CG_UNTABLED) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
+    if (!const_flag_literal(fk)) {
+      buf_puts(b, "("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
+      emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
+      buf_puts(b, " : ");
+      emit_const_defined_answer(c, recv, cd_rk, qm, 1, b);
+    }
+    else emit_const_defined_answer(c, recv, cd_rk, qm, cd_own, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (!const_flag_literal(fk)) {
     buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
     emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
@@ -5026,6 +5047,45 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");
   }
+  /* (a module a body of the chain mixes in where the run decides, `include
+     P if c`, `1.times { prepend P }`: its constants are listed once the
+     class's ancestors hold it) */
+  int nl = n;
+  for (int k = ci; inherit && k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    int nm = 0; const LrMixin *mx = elab_class_mixins(c, k, &nm);
+    for (int q = 0; q < nm; q++) {
+      if (mx[q].kind != LR_INCLUDE && mx[q].kind != LR_PREPEND) continue;
+      int mod = elab_mixin_module(c, &mx[q]);
+      if (mod < 0 || mod >= c->nclasses || mod == ci) continue;
+      int mcap = 64, mn;
+      const char **mnames = NULL, **mshown = NULL;
+      for (;; mcap *= 2) {
+        mnames = sp_xrealloc(mnames, sizeof *mnames * (size_t)mcap);
+        mshown = sp_xrealloc(mshown, sizeof *mshown * (size_t)mcap);
+        mn = collect_class_constants(c, mod, 1, mnames, mshown, mcap);
+        if (mn < mcap) break;
+      }
+      for (int j = 0; j < mn; j++) {
+        int had = 0;
+        for (int h = 0; h < nl && !had; h++) had = sp_streq(names[h], mnames[j]);
+        if (had) continue;
+        if (nl >= cap) {
+          cap *= 2;
+          names = sp_xrealloc(names, sizeof *names * (size_t)cap);
+          shown = sp_xrealloc(shown, sizeof *shown * (size_t)cap);
+        }
+        names[nl] = mnames[j]; shown[nl] = mshown[j]; nl++;
+        if (skip_errno && errno_const_listed(mshown[j])) continue;
+        buf_printf(b, " if (sp_class_le(((sp_Class){%d}), ((sp_Class){%d})))", ci, mod);
+        HolderRef ch;
+        if (holder_const_slot(c, -1, mnames[j], &ch) && const_has_flag(ch.lv)) buf_printf(b, " if (cst_%s__set)", mnames[j]);
+        buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
+        emit_str_literal(b, mshown[j]);
+        buf_puts(b, ")));");
+      }
+      free(mnames); free(mshown);
+    }
+  }
   free(names); free(shown);
 }
 static void emit_class_constants_push(Compiler *c, int ci, int inherit, int ta, Buf *b) {
@@ -7472,7 +7532,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           }
         }
         if (can_arms && !cp.is_value) {
-          int nsub = 0, plain = pure_args;
+          /* arguments with an effect (`new((Object.new; s))`) run once,
+             ahead, into the temps every arm reads */
+          int nsub = 0, plain = pure_args || (nt_ref(nt, id, "block") < 0 && g_pre);
           for (int k = 0; plain && k < c->nclasses; k++) {
             if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
                 !cplan_cmethod_may_run_on(c, encl, k)) continue;
@@ -7487,6 +7549,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             nsub++;
           }
           if (plain && nsub > 0) {
+            int sv_argov = g_argov.n;
+            if (!pure_args) emit_args_in_source_order(c, argv, argc, g_pre);
             buf_puts(b, "(");
             for (int k = 0; k < c->nclasses; k++) {
               if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
@@ -7511,6 +7575,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             }
             emit_bare_new_arm(c, id, new_cls, &cp, 1, 0, 1, skey, scls, ncls->c_name, argc, argv, b);
             buf_puts(b, ")");
+            view_unbind(sv_argov);
             return 1;
           }
         }

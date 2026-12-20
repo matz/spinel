@@ -1,0 +1,9 @@
+format
+argument
+"nil!"
+"other"
+argument
+"nil!"
+"nil"
+ZeroDivisionError
+"1"

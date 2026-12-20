@@ -479,7 +479,23 @@ int emit_op_array_slice_bang_range(Compiler *c, const BopCtx *x, Buf *b) {
    Array has. Both sides are evaluated first, as CRuby does; a boolean's class
    is read at run time. A boxed operand keeps the runtime check, and a user
    object its #to_ary path, as concat's arm leaves them (codegen_call_recv.c). */
+static int emit_array_operand_type_error_1(Compiler *c, const BopCtx *x, Buf *b);
+/* ...where the receiver, a variable an Array or nil is in, holds nil: NilClass's `&`, `|` and `^` answer by the
+   operand's truth (`n & true` is false), and only an Array receiver raises */
 static int emit_array_operand_type_error(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  if (argc != 1 || !conv_to_ary_misfit(c, repr_as_ty(c, argv[0]))) return 0;
+  if (x->argv || x->id < 0 || nt_kind(c->nt, x->id) != NK_CallNode) return emit_array_operand_type_error_1(c, x, b);
+  Buf rb; memset(&rb, 0, sizeof rb);
+  if (!emit_array_operand_type_error_1(c, x, &rb)) { free(rb.p); return 0; }
+  int open = emit_nil_logic_open(c, x->id, b);
+  buf_puts(b, rb.p);
+  if (open) buf_puts(b, ")");
+  free(rb.p);
+  return 1;
+}
+static int emit_array_operand_type_error_1(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   if (argc != 1) return 0;
@@ -2647,7 +2663,12 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
 
 /* an element store in expression position, answering the stored value: Fiber[:k] = v, and h[k] = v / a[i] = v */
 int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
-  if (!is_index_assign(name) || argc != 2 || recv < 0) return 0;
+  /* (and a Hash's store, which the analysis leaves as written where it carries a `&` argument, `h.store(k, v, &f)`,
+     where no reopening owns the name and no edit anywhere hides it: the argument runs ahead of the store below) */
+  int hash_store = name && sp_streq(name, "store") && ty_is_hash(rt) && recv >= 0 &&
+                   nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode &&
+                   an_reopen_owner(c, id, CORE_HASH) < 0 && !elab_method_may_be_hidden(c, name, 0);
+  if ((!is_index_assign(name) && !hash_store) || argc != 2 || recv < 0) return 0;
   /* Fiber[:k] = v (expression form) */
   if (fiber_storage_recv(c, nt, recv)) {
     Repr fvtr = repr_of(c, argv[1]);
@@ -2714,7 +2735,13 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            statement form roots them. */
         int tr = -1, tk = -1;
         TyKind held_key = TY_UNKNOWN;
-        if (hash_store_must_hold(c, rt, recv, argv[0], argv[1]) || op_order_of(c, id)) {
+        /* (a store's `&` argument runs after the key and the value, ahead of the store: the key is held when it
+           runs code) */
+        int sblk = hash_store ? nt_ref(c->nt, id, "block") : -1;
+        if (sblk >= 0 && nt_kind(c->nt, sblk) != NK_BlockArgumentNode) sblk = -1;
+        int sfe = sblk >= 0 ? nt_ref(c->nt, sblk, "expression") : -1;
+        if (hash_store_must_hold(c, rt, recv, argv[0], argv[1]) || op_order_of(c, id) ||
+            (sfe >= 0 && !order_operand_inert(c, id, sfe, 0))) {
           tr = ++g_tmp; tk = ++g_tmp;
           emit_captured_init(c, CE_EXPR, recv, c_type_name(rt), tr, b);
           emit_index_recv_root(c, rt, id, recv, argv, 2, tr, 0, b);
@@ -2757,6 +2784,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (!voset && !vboxo && !vpolyo) {
           emit_gc_root_tmp_h(c, decl_type, vheld, tv, b); buf_puts(b, " ");
         }
+        if (sblk >= 0) { emit_block_arg_check_staged(c, id, b); buf_puts(b, " "); }
         buf_puts(b, "if (sp_gc_is_frozen("); emit_node_or_tmp(c, recv, tr, b);
         buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_node_or_tmp(c, recv, tr, b); buf_printf(b, ", %s); ", hash_box_cls(rt));
         buf_printf(b, "sp_%sHash_%s%s(", hn, voset || vboxo ? "oset" : "set", voset || vboxo ? "" : typed_elem_store_sfx(rt));
@@ -3098,7 +3126,7 @@ int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int stat
   Repr ix = repr_of(c, idx);
   int converts = ix.as_ty != TY_INT || ix.kind == RK_BOXED || node_may_be_nil(c, idx);
   if (!converts && !(statement && operand_allocates_beside(c, idx) &&
-                     (operand_allocates_beside(c, value) || repr_box_allocates(c, repr_of(c, value)))))
+                     boxed_operand_allocates_beside(c, value)))
     return 0;
 
   buf_puts(b, "({ ");

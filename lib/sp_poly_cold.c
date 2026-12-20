@@ -4260,6 +4260,16 @@ SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, c
   sp_raise_cls("NameError", msg);
 }
 
+/* A bare Object.new or BasicObject.new held in a box has none of a builtin
+   class's names but its own: the call to one with arguments raises the
+   NoMethodError naming them (sp_poly_plain_obj_miss) */
+SP_COLD int sp_poly_plain_obj_misses(sp_RbVal v, const char *m) {
+  if (v.tag != SP_TAG_OBJ) return 0;
+  if (v.cls_id == SP_BUILTIN_OBJECT) return !sp_str_in_list(m, sp_gen_responds_object);
+  if (v.cls_id == SP_BUILTIN_BASIC_OBJECT) return !sp_str_in_list(m, sp_gen_responds_basicobject);
+  return 0;
+}
+
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
   /* The receiver is staged and the arguments are rooted before the list is
      allocated: one that is a temporary (`mk(x).zork`, `5.zork("a" + s)`) is
@@ -5119,6 +5129,13 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
 }
 
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
+  /* nor does a bare Object.new or BasicObject.new: the NoMethodError naming
+     the index, where the read answered nil (here, out of the hot path, as the
+     emitter's guard ahead of each read cost optcarrot's pixel loops) */
+  if (sp_poly_plain_obj_misses(a, "[]")) {
+    sp_RbVal x = sp_box_int(i);
+    sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 1, &x));
+  }
   /* a Range has no #[]: it read as an empty collection's nil */
   if (a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE || a.cls_id == SP_BUILTIN_STR_RANGE))
     sp_raise_poly_nomethod("[]", a);
@@ -5284,6 +5301,9 @@ void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig) {
 }
 
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(recv); idx = sp_arr_res(idx);
+  /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
+     the key, ahead of the arms below that would read it as an index */
+  if (sp_poly_plain_obj_misses(recv, "[]")) sp_raise_nomethod(sp_nomethod_msg_args("[]", recv, 1, &idx));
   if (sp_poly_is_warning(recv)) return sp_box_bool(sp_warning_aref(sp_warning_cat_name(idx)));
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);
@@ -6794,7 +6814,8 @@ void sp_poly_bang_recv_check(sp_RbVal recv, const char *meth) { recv = sp_arr_re
 sp_Enumerator *sp_enum_bang_new(sp_RbVal recv, const char *meth) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_STR(meth);
   int hash = recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id);
-  int tk = strcmp(meth, "transform_keys") == 0, tv = strcmp(meth, "transform_values") == 0;
+  int tk = strcmp(meth, "transform_keys") == 0 || strcmp(meth, "transform_keys!") == 0;
+  int tv = strcmp(meth, "transform_values") == 0 || strcmp(meth, "transform_values!") == 0;
   sp_poly_bang_recv_check(recv, meth);
   sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
   sp_int n = sp_poly_length(recv);
@@ -8158,6 +8179,8 @@ static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
+  /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
+  if (sp_poly_plain_obj_misses(v, "[]")) { sp_RbVal k = sp_box_sym(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
   if (sp_poly_is_warning(v)) return sp_box_bool(sp_warning_aref(sp_warning_sym_name(key)));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
@@ -8296,6 +8319,8 @@ sp_RbVal sp_poly_delete_at_any(sp_RbVal v, sp_RbVal i) {
 }
 
 sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
+  /* (as sp_poly_get_sym: a bare Object.new has no #[]) */
+  if (sp_poly_plain_obj_misses(v, "[]")) { SP_GC_ROOT_RBVAL(v); sp_RbVal k = sp_box_str_new(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
   if (sp_poly_is_warning(v)) { sp_warning_str_cat(); return sp_box_nil(); }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(v);
@@ -9319,6 +9344,18 @@ sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m) {
   return e;
 }
 
+/* The length and the element i of a boxed Array as they are now, which an
+   Enumerator over it reads as it is walked (sp_enum_ary_new) */
+sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_arr_len(a); }
+sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) { return sp_poly_arr_get(sp_arr_res(a), i); }
+static sp_bool sp_enum_ary_recv(sp_RbVal arr) {
+  return arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id) && arr.v.p;
+}
+sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
+  if (sp_enum_ary_recv(arr))
+    return sp_enum_ary_new(arr, rev ? SP_ENUM_ARY_REV : SP_ENUM_ARY_EACH, 0, rev ? SPL("reverse_each") : SPL("each"));
+  return rev ? sp_Enumerator_new_from_rev(arr) : sp_Enumerator_new_from(arr);
+}
 /* A blockless each, each_entry or reverse_each on a boxed receiver: the
    Enumerator over the members sp_poly_enum_chk reads, which hands a Range
    of the program's objects on as its member Array, so its missing size is
@@ -9335,6 +9372,12 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
     return sp_Enumerator_new_from_rev(v);
   /* a Float Range's walk raises when it is walked, not when it is made */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
+  /* an Array's is read as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(v)) {
+    sp_Enumerator *e = sp_enum_ary_each(v, strcmp(m, "reverse_each") == 0);
+    if (strcmp(m, "each_entry") == 0) e->meth = SPL("each_entry");
+    return e;
+  }
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
   /* (each_entry walks as each does, and inspects under its own name) */
@@ -9343,6 +9386,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
 }
 
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
+  /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
   /* a boxed generator, endless Enumerator or open-ended Range pairs as it is
      pulled (a beginless one raises then) */
   if (sp_poly_io_lines_p(arr)) {
@@ -15312,7 +15357,7 @@ sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
   if (sp_frange_enum_p(e)) return sp_frange_enum_named(e->source, m);
   /* ...and a bounded String Range's (sp_srange_each) */
   if (e && e->gen == sp_srange_each_gen) return sp_srange_enum_named(e->source, m);
-  if (!e || e->gen || e->fib || e->live || e->str_tail || e->walk_buf || e->is_product || e->is_bsearch) return e;
+  if (!e || e->gen || e->fib || e->live || (e->str_tail && !sp_enum_str(e)->has_ary) || e->walk_buf || e->is_product || e->is_bsearch) return e;
   sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
   n->meth = m; n->cursor = 0; n->peeked = FALSE;
   return n;
@@ -15570,6 +15615,8 @@ sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
 sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (n < 1) sp_raise_cls("ArgumentError", "invalid size");
+  /* an Array's windows are laid out from it as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_CONS, n, sp_sprintf("each_cons(%lld)", (long long)n));
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_int len = items ? items->len : 0;
@@ -15647,6 +15694,8 @@ static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_b
       sp_Enumerator *r = sp_Enumerator_regroup((sp_Enumerator *)g.v.p, n, cons);
       return r ? sp_enum_with_src(r, v, r->meth) : r;
     } }
+  /* an Array's are laid out from it as it is walked (sp_enum_ary_new) */
+  if (!lazy && sp_enum_ary_recv(v)) return cons ? sp_Enumerator_new_cons(v, n) : sp_Enumerator_new_slices(v, n);
   sp_RbVal a = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE ? v
              : sp_box_poly_array(sp_poly_to_a_arr_as(v, cons ? "each_cons" : "each_slice", 0));
   sp_Enumerator *e;
@@ -16037,7 +16086,7 @@ sp_RbVal sp_poly_casecmp(sp_RbVal v, sp_RbVal o, int q) {
     bs = sp_sym_to_s((sp_sym)o.v.i);
   }
   else {
-    if (!sp_poly_face_str_ok(v)) sp_raise_poly_nomethod(m, v);
+    if (!sp_poly_face_str_ok(v)) sp_raise_nomethod(sp_nomethod_msg_args(m, v, 1, &o));
     SP_GC_ROOT_RBVAL(v);
     bs = sp_poly_check_str(o);
     if (!bs && !sp_rbval_is_string(o)) return sp_box_nil();
@@ -16190,11 +16239,11 @@ void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void *, sp_s
   if (src != a->data) memcpy(a->data, src, (size_t)a->len * sizeof(sp_RbVal));
 }
 
-void sp_StrPolyHash_fin(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
+void sp_StrPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
 void sp_StrPolyHash_scan(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]){sp_mark_string(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
-void sp_SymPolyHash_fin(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
+void sp_SymPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
 void sp_SymPolyHash_scan(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]>=0)sp_mark_rbval(h->vals[i]);}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
@@ -16220,7 +16269,7 @@ void sp_kwargs_check(sp_SymPolyHash *h, const char *const *allowed) {
   sp_raise_kw_error("unknown", cnt, list);
 }
 
-void sp_PolyPolyHash_fin(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
+void sp_PolyPolyHash_fin(void*p){sp_hash_iter_forget(p);sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_hord_free(h,&h->ho,h->cap);}
 
 void sp_PolyPolyHash_scan(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->occ[i]){sp_mark_rbval(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
@@ -16452,6 +16501,19 @@ static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int idx, sp_int order_
   return removed;
 }
 #endif
+
+/* compact! only deletes. Walk stored slots so a mutated key is never
+   rehashed, and a suspended iteration never observes a clear and refill. */
+sp_RbVal sp_PolyPolyHash_compact_bang(sp_PolyPolyHash *h) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("compact!");
+  if (sp_gc_is_frozen(h)) sp_raise_frozen_hash_at(h, SP_BUILTIN_POLY_POLY_HASH);
+  sp_int before = SP_HLEN(h);
+  for (sp_int i = before; i > 0; i--) {
+    sp_int slot = h->order[i - 1];
+    if (sp_poly_nil_p(h->vals[slot])) sp_pph_remove_slot(h, slot, i - 1);
+  }
+  return before == h->len ? sp_box_nil() : sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+}
 
 void sp_PolyPolyHash_delete(sp_PolyPolyHash*h,sp_RbVal k){
   if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
@@ -16910,6 +16972,8 @@ sp_PolyArray *sp_poly_to_a_call(sp_RbVal v) {
 sp_Enumerator *sp_Enumerator_new_slices(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (n < 1) sp_raise_cls("ArgumentError", "invalid slice size");
+  /* an Array's slices are laid out from it as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_SLICES, n, sp_sprintf("each_slice(%lld)", (long long)n));
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_int len = items ? items->len : 0;
@@ -19970,7 +20034,7 @@ SP_NORETURN void sp_scan_bad_pattern(sp_RbVal pat) {
    so read its bytes after the conversion, on every turn. */
 sp_bool sp_poly_str_affix(sp_RbVal recv, sp_bool prefix, sp_int n, const sp_RbVal *args) {
   if (!sp_rbval_is_string(recv) && recv.tag != SP_TAG_SYM)
-    sp_raise_nomethod(sp_nomethod_msg(prefix ? "start_with?" : "end_with?", recv));
+    sp_raise_nomethod(sp_nomethod_msg_args(prefix ? "start_with?" : "end_with?", recv, n, (sp_RbVal *)args));
   SP_GC_ROOT_RBVAL(recv);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal arg = args[i];
@@ -20460,7 +20524,7 @@ sp_RbVal sp_poly_hash_transform_splice(sp_RbVal recv, sp_RbVal v, int keys) {
     /* The callback can freeze the receiver or delete an earlier entry.
        Updating the surviving values must never reinsert a deleted key. */
     sp_poly_hash_check_mutable(recv);
-    if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, recv.v.p, NULL)) {
+    if (sp_hash_iter_active(recv.v.p)) {
       if (keys && sp_poly_length(recv)) sp_raise_hash_iter_add();
       sp_poly_hash_copy_pairs(recv, v, 1);
       return recv;

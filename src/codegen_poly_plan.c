@@ -5138,7 +5138,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     int dl_open = b->len == dl_pos || (b->len > 0 && b->p[b->len - 1] == '}');
     int obj_arity = dl_open && emit_poly_plan_default_n(c, id, name, kw->kwh, pos_argc, splat_a, tv, b);
     int sum_done = !obj_arity && dl_open && ret == TY_POLY &&
-                   emit_poly_default_blk_arm(c, id, name, argc, argv, atmp, atmp_ty, T->atmp_h, tv, tr, blk_tmp2, b);
+                   emit_poly_default_blk_arm(c, id, name, T, kw, blk_tmp2, b);
     int answer = sum_done ? 1 : 0;
     /* the builtin's re-entered call reads each keyword value from the temp
        the dispatch evaluated it into, as the pack-sharing names above do: the

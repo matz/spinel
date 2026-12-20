@@ -3330,6 +3330,13 @@ static void mf_mark_cond_arms(Compiler *c, int ci, int node, const char *only) {
   if (!nt_is_cond_kind(k)) return;
   int st = nt_ref(nt, node, "statements"), n = 0;
   const int *b = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+  /* (a chain nested in a branch, `if a then if b then def m = 1 end end`: its arms are the module's as well) */
+  for (int br = node; br >= 0; br = mf_next_branch(nt, br)) {
+    int bs = nt_ref(nt, br, "statements"), bn = 0;
+    const int *bb = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++)
+      if (nt_is_cond_kind(nt_kind(nt, bb[j]))) mf_mark_cond_arms(c, ci, bb[j], only);
+  }
   for (int i = 0; i < n; i++) {
     const char *nm = nt_kind(nt, b[i]) == NK_DefNode ? nt_str(nt, b[i], "name") : NULL;
     int len = mf_arm_base_len(nm);
@@ -3405,6 +3412,13 @@ void register_module_functions(Compiler *c) {
       if (!sty) continue;
       /* arms take only a bare module_function of this body, earlier */
       if (mf_bare_call(nt, s, "module_function")) arms_mf = 1;
+      /* (and a bare one under a condition of its own, `module_function if c`, which the defs after it read as
+         one that has run) */
+      else if (nt_kind(nt, s) == NK_IfNode || nt_kind(nt, s) == NK_UnlessNode) {
+        int cs = nt_ref(nt, s, "statements"), cn = 0;
+        const int *cb = cs >= 0 ? nt_arr(nt, cs, "body", &cn) : NULL;
+        if (cn == 1 && mf_bare_call(nt, cb[0], "module_function")) arms_mf = 1;
+      }
       if (mf_call_apply(c, ci, s, stmts, k)) continue;
       if (arms_mf) mf_mark_cond_arms(c, ci, s, NULL);
     }
@@ -6734,6 +6748,18 @@ void settle_mixin_aliases(Compiler *c) {
       int cmi = call_target(c, at, k, od, CT_CAPTURE, &cap);
       int want = cmi >= 0 && cap.kind != ML_ENTRY ? c->scopes[cmi].def_node : -1;
       if (want < 0) continue;
+      /* (a later prepend whose def may not run copies its method in front
+         of the class's own, and the plan answers that copy at the alias
+         as well: the record's version live there, a def of the class's
+         own, is the one the alias names) */
+      {
+        const LrDef *live = NULL;
+        int lv = elab_method_at(c, k, od, 0, elab_point_of(c, at), &live) == ELAB_YES && live ? live->node : -1;
+        int own = 0;
+        for (int si = 1; lv >= 0 && lv != want && si < c->nscopes && !own; si++)
+          own = c->scopes[si].class_id == k && !c->scopes[si].is_cmethod && c->scopes[si].def_node == lv;
+        if (own) want = lv;
+      }
       int ok = c->scopes[fm].def_node == want;
       if (!ok) {
         int copy = -1;
@@ -9788,6 +9814,8 @@ int class_super_index(Compiler *c, int i, int *wr) {
   NodeKind sk = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(sk)) return -1;
   int p = elab_class_super(c, i);
+  /* (a name whose class the run picks, `class Foo < Foo` where an enclosing module's Foo is opened under an if) */
+  if (p < 0 && elab_class_super_by_run(c, i)) { *wr = -1; return -2; }
   if (p < 0) p = const_node_class_index(c, sc);
   if (p < 0 && !builtin_value_superclass(c, sc)) p = superclass_alias_target(c, nt_str(nt, sc, "name"), 0, wr);
   return p;
@@ -10081,15 +10109,17 @@ void resolve_inherited_aliases(Compiler *c) {
     for (int a = 0; a < cls->naliases; a++) {
       if (!cls->alias_node || cls->alias_node[a] < 0) continue;
       const char *od = cls->alias_old[a];
+      int sg = cls->alias_sg && cls->alias_sg[a];
       int later = 0, own = 0;
       for (int si = 1; si < c->nscopes; si++) {
         Scope *sc = &c->scopes[si];
-        if (sc->class_id != ci || sc->is_cmethod || !sc->name || !sp_streq(sc->name, od)) continue;
+        if (sc->class_id != ci || !sc->is_cmethod != !sg || !sc->name || !sp_streq(sc->name, od)) continue;
         if (sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, cls->alias_node[a], cls->alias_node[a], "the alias reading") < 0) { own = 1; break; }
         later = 1;
       }
       for (int b = 0; !own && !later && b < cls->naliases; b++)
-        if (b != a && cls->alias_node[b] >= 0 && sp_streq(cls->alias_new[b], od) &&
+        if (b != a && cls->alias_node[b] >= 0 && !(cls->alias_sg && cls->alias_sg[b]) == !sg &&
+            sp_streq(cls->alias_new[b], od) &&
             prog_cmp_run(c, cls->alias_node[b], cls->alias_node[a], cls->alias_node[a], "the alias reading") > 0) later = 1;
       if (own) continue;
       inherited_alias_vis(c, ci, a);
@@ -10910,6 +10940,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       dst->mixin_guarded = prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
       prepend_copy_name(c, dst_idx);
       src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
+      /* (the name now names the guard entry over the copy and what is behind it: a module's private or protected
+         method there makes the entry's visibility the run's, which its face tests, as a later prepend's does) */
+      int mv = comp_method_vis(&c->classes[src->class_id], src->name);
+      if (mv != SP_VIS_PUBLIC && !class_declares_vis(&c->classes[ci], src->name)) comp_method_vis_set(&c->classes[ci], src->name, mv);
     }
     else if (dst_name == inc_shadow && behind >= 0) {
       int dm = mixin_def_module(c, src);
@@ -10946,7 +10980,7 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max);
 /* One module a mixin call in a class body brings: the call, the argument
    naming it (-1 for one a module it names prepends), the module's class
    (-1 for none of the program's) and the LrMixKind. */
-typedef struct { int stmt, ref, mod, kind, list, conditional, body; } BodyMix;
+typedef struct { int stmt, ref, mod, kind, list, conditional, body, ubranch; } BodyMix;   /* ubranch: an unplaced body's mixin under a branch of its own (LrMixin.unplaced and cond), whose cell is seeded as a body mixin's */
 
 /* The builtin readers have an explicit fallback. Ordinary names use the
    same inherited lookup as a later prepend onto a program class. */
@@ -10996,6 +11030,17 @@ static int rtm_singleton_reach(Compiler *c) {
    an extend of a module that prepends others brings those right after it,
    the front one last (`include M` where M prepends P acts as `include P, M`).
    *n of them; the caller frees the array. */
+/* Is statement list `list` the statements of a begin of `body` (through begins and their lists alone)? */
+static int par_list_in_body(Compiler *c, int list, int body) {
+  const int *par = comp_parent_map(c);
+  const NodeTable *nt = c->nt;
+  for (int v = list, d = 0; v >= 0 && d < 32; v = par[v], d++) {
+    if (v == body) return 1;
+    NodeKind k = nt_kind(nt, v);
+    if (k != NK_StatementsNode && k != NK_BeginNode) return 0;
+  }
+  return 0;
+}
 static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -11032,9 +11077,11 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
                                            "(see docs/limitations.md)");
       if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
     }
-    else if (string_prepend) {
+    else {
+      /* (one in a begin of the body, `begin; include C; ensure; end`: the list it stands in, where its cells are
+         set; String's prepends all take theirs) */
       int actual = elab_stmt_list(c, mx[i].node, NULL);
-      if (actual >= 0) list = actual;
+      if (actual >= 0 && (string_prepend || (body >= 0 && actual != body && par_list_in_body(c, actual, body)))) list = actual;
     }
     if (mod < 0) mod = -1;
     if (mx[i].kind != LR_PREPEND) np = module_prepend_list(c, mod, pre, 64);
@@ -11042,8 +11089,8 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
       cap = (k + 1 + np) * 2;
       v = sp_xrealloc(v, sizeof *v * (size_t)cap);
     }
-    v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body };
-    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body };
+    v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body, mx[i].unplaced && mx[i].cond };
+    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body, mx[i].unplaced && mx[i].cond };
     /* (...and one the module prepends under a condition its body decides (`prepend P if c`): brought as a
        conditional include of P whose cell is set where the module's prepend runs, in the list it runs in) */
     if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && mx[i].applied && mod >= 0 &&
@@ -11480,8 +11527,8 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0))
       continue;
     if (mx[j].conditional && late < 0 && cond_late == -2)
-      cond_late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
-    int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
+      cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
+    int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;
@@ -11708,7 +11755,10 @@ static void mixin_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || (m->unplaced && !m->body) || m->node < 0 ||
+      /* (an unplaced body's mixin under a branch of its own, `include M if c` in a class body in a Proc: it runs
+         where it stands, in the branch's list, whenever the code around it does) */
+      int ubranch = m->unplaced && m->cond;
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || (m->unplaced && !m->body && !ubranch) || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       /* A prepend can put Enumerable back ahead of an undef even
          within a class's first opening, after an earlier call. */
@@ -11724,7 +11774,9 @@ static void mixin_ancestry_cells(Compiler *c) {
       if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
       int cell = 0;
       prepend_cell(c, &cell);
-      prepend_cell_write_at(c, m->body > 0 ? m->open : m->node, list, m->node, cell, m->body > 0 ? 0 : 1);
+      /* (a body's mixin under a branch of its own runs where it stands, as a placed one does) */
+      int at_open = m->body > 0 && !ubranch;
+      prepend_cell_write_at(c, at_open ? m->open : m->node, list, m->node, cell, at_open ? 0 : 1);
       nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
     }
   }
@@ -13606,6 +13658,14 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
        about the return type of a separate call to an overridden new. */
     if (c->has_cm_builtin_alias && cm_call_on_self(nt, id) &&
         cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) need = 1;
+    /* `instance_method(:m)` on self finds the calling class's m: one ci defines apart from def_cls's needs ci's
+       copy, whose capture is ci's (an extended module's method has no `_sp_cls` arms to pick it) */
+    if (!need && cm_call_on_self(nt, id) && nt_name_is(nt, id, SYM_INSTANCE_METHOD)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      const char *sym = an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+      int own = sym ? call_target(c, id, ci, sym, CT_CAPTURE, NULL) : -1;
+      if (own >= 0 && own != call_target(c, id, def_cls, sym, CT_CAPTURE, NULL)) need = 1;
+    }
     if (nt_ref(nt, id, "receiver") >= 0) continue;   /* receiverless only */
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
@@ -14726,7 +14786,7 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
       int string_chain = core_string && string_reader_prepend(c, ci, mod_id);
       int late = string_chain ? reader_late : ordinary_late;
       if (late < 0 && mx[j].conditional && !core_string)
-        late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body) : mixin_cond_late_stmt(c, ci, body);
+        late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body) : mixin_cond_late_stmt(c, ci, body);
       int list = mx[j].list, at = list == body ? late : mx[j].stmt;
       int stmt_here = late >= 0 && list_has_stmt(nt, list, mx[j].stmt);
       int layered = stmt_here && !string_chain && !mx[j].conditional && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
@@ -14865,8 +14925,24 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
              statement has run (Scope.mixin_guarded) */
           if (guard) { dst->mixin_guarded = prepend_cell(c, &cell); dst->guard_behind = behind; }
           else if (vguard >= 0) { dst->mixin_guarded = c->scopes[vguard].mixin_guarded; dst->guard_behind = c->scopes[vguard].guard_behind; }
-          if (dst->mixin_guarded) dst->mixin_guard_value = placement;
-          dst->mixin_conditional = dst->mixin_guarded && (mx[j].conditional || earlier);
+          /* (a clone of a module's own guarded copy keeps the module's cell, in front of the clone of its behind,
+             set below, as an include's does: unguarded, a super in the module's method reached the copy of what
+             the module includes under an `if` that did not run) */
+          int mod_guard = !guard && vguard < 0 && sc->shadow && sc->mixin_guarded && sc->guard_behind >= 0;
+          /* (only one a method of the module's own of the name reaches by its super) */
+          if (mod_guard) {
+            const char *usr = comp_scope_user_name(sc);
+            int mod_own = 0;
+            for (int k = 0; k < snap && !mod_own; k++)
+              mod_own = c->scopes[k].class_id == mod_id && !c->scopes[k].shadow && !c->scopes[k].is_cmethod && c->scopes[k].name &&
+                        usr && sp_streq(c->scopes[k].name, usr);
+            mod_guard = mod_own;
+          }
+          if (mod_guard) { dst->mixin_guarded = sc->mixin_guarded; dst->guard_behind = -2 - sc->guard_behind; }
+          if (dst->mixin_guarded && !mod_guard) dst->mixin_guard_value = placement;
+          /* (...and the clone of the method behind them, a hidden `def = super`, is one too) */
+          if (sc->super_behind) dst->super_behind = sc->super_behind;
+          dst->mixin_conditional = dst->mixin_guarded && !mod_guard && (mx[j].conditional || earlier);
           dst->mixin_plain_late = stmt_here && !layered && !dst->mixin_guarded;
           dst->mixin_unversioned = stmt_here && !here;
           { dst->origin_module_ci = mod_id + 1; comp_touch_scope(dst->idx); }   /* #owner names the module */
@@ -14879,9 +14955,32 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
           if (guard) prepend_copy_name(c, dst_i);
         }
       }
+      /* (a clone of the module's guarded copy stands in front of the clone of its behind) */
+      int nmg = 0, *mg = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes - snap + 1));
+      for (int d = snap; d < c->nscopes; d++) {
+        Scope *m = &c->scopes[d];
+        if (m->class_id != ci || !m->mixin_guarded || m->guard_behind >= -1) continue;
+        int b = -2 - m->guard_behind;
+        m->guard_behind = b >= 0 && b < snap && made[b] ? made[b] - 1 : -1;
+        if (m->guard_behind < 0) m->mixin_guarded = 0;
+        else mg[nmg++] = d;
+        comp_touch_scope_shape(c, d);
+      }
       /* M's own chain, in front of the class's own method: a super in M#m
          reaches what M includes before the class */
       include_chain_copy(c, ci, mod_id, made, snap, 0);
+      /* (the super of the behind, the module's hidden `def = super`, reaches what the guarded copy's does: the
+         class's own method behind the prepend) */
+      for (int k = 0; k < nmg; k++) {
+        const char *to = comp_prep_chain_target(c, ci, c->scopes[mg[k]].name);
+        const char *bn = c->scopes[c->scopes[mg[k]].guard_behind].name;
+        if (to && bn && !comp_prep_chain_target(c, ci, bn)) {
+          char *t = sp_xstrdup(to);
+          comp_prep_chain_add(&c->classes[ci], bn, t);
+          free(t);
+        }
+      }
+      free(mg);
       free(made);
       if (cell && string_chain && (mx[j].conditional || earlier)) {
         char name[32];
@@ -19058,6 +19157,7 @@ static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
   return 0;
 }
 
+static int bc_missing_call_on(NodeTable *nt, int id, int recv, const char *n);
 /* A bare read of a name defined nowhere, from a cref whose const_missing is
    sure: CRuby calls `top.const_missing(:n)`, and the read becomes that call.
    A read the load runs (not in a method) does so only once the walk, in
@@ -19090,6 +19190,12 @@ static int bc_missing_call(Bc *b, int id, const char *n) {
     recv = cp;
     p = e ? e + 2 : p + len;
   }
+  return bc_missing_call_on(nt, id, recv, n);
+}
+
+/* Node id, a read of the constant n, becomes `recv.const_missing(:n)` */
+static int bc_missing_call_on(NodeTable *nt, int id, int recv, const char *n) {
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   int sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode");
   if (recv < 0 || sym < 0 || args < 0) return 0;
   nt_node_set_str(nt, sym, "value", n);
@@ -19107,6 +19213,23 @@ static int bc_missing_call(Bc *b, int id, const char *n) {
   nt_node_set_ref(nt, id, "arguments", args);
   nt_node_set_ref(nt, id, "block", -1);
   return 1;
+}
+
+static int bc_scoped_lookup(Bc *b, const char *p, const char *n);
+/* `P::n`, a name P and its ancestors do not hold, where P's const_missing
+   is sure: CRuby calls `P.const_missing(:n)`, as bc_missing_call has a bare
+   read call it, with P's value the receiver */
+static int bc_scoped_missing_call(Bc *b, int id) {
+  NodeTable *nt = (NodeTable *)b->nt;
+  int par = nt_ref(nt, id, "parent");
+  const char *n = nt_str(nt, id, "name");
+  if (par < 0 || !n || !b->has_const_missing) return 0;
+  char *p = bc_resolve(b, par);
+  BcMod *owner = NULL;
+  int sure = p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, n) == 0 &&
+             bc_const_missing_sure(b, p, &owner) && (b->in_def || owner->cm_seen);
+  free(p);
+  return sure && bc_missing_call_on(nt, id, par, n);
 }
 
 /* Mode 2: one bare read */
@@ -19418,6 +19541,11 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
   }
   if (k == NK_ConstantReadNode) {
     if (mode == 2) bc_check(b, id, 0);
+    return;
+  }
+  if (k == NK_ConstantPathNode && mode == 2) {
+    bc_walk(b, nt_ref(nt, id, "parent"), self, mode);
+    bc_scoped_missing_call(b, id);
     return;
   }
   if (k == NK_CallNode) {

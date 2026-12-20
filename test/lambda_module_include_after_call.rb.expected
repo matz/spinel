@@ -1,0 +1,5 @@
+[C4, M4]
+:m4
+"uninitialized constant C5::M5"
+:m5
+[C6, M5]

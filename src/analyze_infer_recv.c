@@ -534,9 +534,8 @@ TyKind infer_map_block_ty(Compiler *c, int id, int block) {
 TyKind hash_merge_block_value_ty(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int block = nt_ref(nt, id, "block");
-  /* A forwarded Proc can change the value's kind before the next conflict. */
-  if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode && an_hash_merge_source_list(nt, id))
-    return TY_POLY;
+  /* A Proc's result is stored even when there is only one source. */
+  if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode) return TY_POLY;
   if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return TY_UNKNOWN;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -2342,7 +2341,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        /* `v&.select` keeps the boxed answer, which holds the nil a nil
           receiver gives: an Enumerator slot reads it back as one */
        ((poly_blockless_enum_name(name) || poly_blockless_walk_enum_name(name) ||
-         (an_blockless_bang_enum_name(name) && an_bang_enum_consumed(c, id))) &&
+         (an_blockless_bang_enum_name(name) && an_boxed_bang_enum(c, id))) &&
         !nt_safe_nav(nt, id))) &&
       !an_user_defines_or_reads(c, name))
     { *out = TY_ENUMERATOR; return 1; }

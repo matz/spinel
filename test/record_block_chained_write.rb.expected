@@ -1,0 +1,10 @@
+struct body
+[:a]
+4
+true
+data body
+[:b]
+true
+const body
+[:d]
+true

@@ -1,0 +1,4 @@
+FrozenError
+{1 => 1}
+FrozenError
+{a: 1, 2 => 2}

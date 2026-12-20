@@ -57,15 +57,23 @@ module Enumerable
         forever = false
         rounds = n.to_i
       end
-      if self.is_a?(Array)
-        # an Array is walked again each round, as Array#cycle does (a
-        # change to it between rounds shows), while it is not empty: a
-        # block that empties it ends the walk
-        r = 0
-        while !empty? && (forever || r < rounds)
-          each { |x| yield x }
-          r += 1
+      # (a BasicObject has no is_a?: Kernel === self keeps it from the test,
+      # and its walk below raises the NoMethodError that names cycle)
+      walked = false
+      if Kernel === self
+        if self.is_a?(Array)
+          # an Array is walked again each round, as Array#cycle does (a
+          # change to it between rounds shows), while it is not empty: a
+          # block that empties it ends the walk
+          r = 0
+          while !empty? && (forever || r < rounds)
+            each { |x| yield x }
+            r += 1
+          end
+          walked = true
         end
+      end
+      if walked
       elsif forever || rounds > 0
         seen = []
         each do |x|

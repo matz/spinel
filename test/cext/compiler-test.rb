@@ -89,7 +89,7 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [])
+def cruby_oracle(name, assembly: [], cc: nil)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
     program = File.join(ROOT, "test/cext/compiler/#{name}.rb")
@@ -100,7 +100,7 @@ def cruby_oracle(name, assembly: [])
       object_archive: archive)
     FileUtils.cp(program, File.join(tmp, 'program.rb'))
     exe = File.join(tmp, 'program')
-    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, '-o', exe)
+    command(File.join(ROOT, 'bin/spinel'), File.join(tmp, 'program.rb'), '--link', archive, *("--cc=#{cc}" if cc), '-o', exe)
     actual = command(exe)
     stressed = command(exe, env: {'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
     raise "GC stress changed the #{name} output" unless stressed == actual
@@ -136,6 +136,13 @@ cruby_oracle('formats')
 cruby_oracle('hidden_ivars')
 cruby_oracle('raise_program_class')
 cruby_oracle('conversions')
+# A builtin class is keyed by its name's characters, so a program built by the other compiler family than the runtime keeps CLASS_OF(v) == rb_cString
+def compiler_family(cc)
+  `#{cc} --version 2>&1`.include?('clang') ? :clang : :gcc
+end
+runtime_cc = ENV.fetch('CC', 'cc')
+other_cc = %w[gcc clang].find { |cc| system("command -v #{cc} >/dev/null 2>&1") && compiler_family(cc) != compiler_family(runtime_cc) }
+cruby_oracle('conversions', cc: other_cc) if other_cc
 cruby_oracle('spread_sends')
 cruby_oracle('callback_versions')
 cruby_oracle('string_returns')

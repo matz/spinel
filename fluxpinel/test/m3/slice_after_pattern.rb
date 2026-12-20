@@ -37,6 +37,13 @@ p({ a: 1, b: 2, c: 3 }.slice_after([:b, 2]).to_a)
 p (1..6).slice_after { |x| x % 3 == 0 }.to_a
 p (1..6).slice_after(3).to_a
 p (1..6).slice_before(3).to_a
+p ("a".."c").slice_after("b").to_a
+p ("a".."c").slice_before("b").to_a
+p ("a".."c").slice_after { |x| x == "b" }.to_a
+p ("a".."c").slice_before { |x| x == "b" }.to_a
+p ("a"..."d").slice_after("b").to_a
+p (:a..:c).slice_after(:b).to_a
+p (:a..:c).slice_before { |x| x == :b }.to_a
 p Coll.new.slice_after { |x| x == 2 }.to_a
 p Coll.new.slice_after(2..3).to_a
 p Coll.new.slice_before { |x| x == 2 }.to_a

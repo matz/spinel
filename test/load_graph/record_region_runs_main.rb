@@ -12,7 +12,7 @@ def load_a = require_relative("record_region_runs_a")
 def load_d = require_relative("record_region_runs_d")
 load_a
 require_relative "record_region_runs_b" if ARGV.size == 0
-[1].each { require_relative "record_region_runs_c" }
+[1, 2].each { require_relative "record_region_runs_c" }
 require_relative "record_region_runs_b"
 require_relative "record_region_runs_c"
 class K; def v = 2; end

@@ -32,3 +32,8 @@ end
 (Point.new(1)..Point.new(2)).each { |*all| p all.first.n }
 (Point.new(1)..Point.new(2)).each { |x, y| p x, y }
 (Point.new(1)..Point.new(3)).step(2) { |x,| p x }
+
+# Defaults and posts are bound before the first body assignment.
+("a".."b").each { |value, key: 1r| p key; key = 1 }
+("a".."b").each_entry { |*tail, unused, key: []| p tail, key; key = 1 }
+(:a..:b).each { |value, key: {}| p key; key = 1 }

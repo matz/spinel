@@ -457,6 +457,23 @@ static inline sp_bool sp_bm_held_alias_same(const sp_BoundMethod *x, const sp_Bo
   const char *xc = sp_bm_held_canon(x->aliases, cls, &xn), *yc = sp_bm_held_canon(y->aliases, cls, &yn);
   return xc && yc && xn == yn && memcmp(xc, yc, xn) == 0;
 }
+/* The key an UnboundMethod of m keeps (its ident): m's own, or for a held
+   Method the "Owner#canonical" its map lists for the receiver's class, so
+   two names of one builtin method unbind to equal UnboundMethods
+   (`a.method(:size).unbind == a.method(:length).unbind` for a boxed a).
+   The text lives as long as the program, as a literal ident does. */
+static inline const char *sp_bm_unbind_ident(const sp_BoundMethod *m) {
+  if (!m || m->ident || !m->held || !m->aliases) return m ? m->ident : NULL;
+  const char *cls = sp_poly_class_name(sp_bm_held_recv(m->self));
+  size_t n;
+  const char *cn = cls ? sp_bm_held_canon(m->aliases, cls, &n) : NULL;
+  if (!cn) return NULL;
+  char *s = (char *)malloc(n + 1);
+  if (!s) return NULL;
+  memcpy(s, cn, n);
+  s[n] = 0;
+  return s;
+}
 /* Method#== / #eql? / #equal? and the Hash-key compare: the same bound receiver
    and the same target -- one fn, or one builtin method (ident). A class
    method has no fn (0), so its name tells it apart; an alias of a def shares
@@ -605,7 +622,7 @@ static inline sp_BoundMethod *sp_bm_unbind(sp_BoundMethod *m) {
   u->src_file = m->src_file;
   u->src_line = m->src_line;
   u->proc_params = m->proc_params;
-  u->ident = m->ident; u->aliases = m->aliases; u->hkey = m->hkey;
+  u->ident = sp_bm_unbind_ident(m); u->aliases = m->aliases; u->hkey = m->hkey;
   u->unbound = 1;
   u->legacy_int_abi = m->legacy_int_abi;
   u->legacy_sig = m->legacy_sig;

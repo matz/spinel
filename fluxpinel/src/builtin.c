@@ -1191,6 +1191,7 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
 static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                               sp_RbVal *out) {
   if (strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
+  SP_GC_ROOT_RBVAL(recv);
   sp_RbVal a = recv;
   /* (a call that its arguments make an error raises it before the receiver is read: the prelude's method of
      an empty Array answers it) */
@@ -1200,7 +1201,9 @@ static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
     return fx_prelude_call(a, name, argc, argv, blk, out);
   }
   if (fx_is_array(recv)) {
-  } else if (fx_is_range(recv)) {
+  } else if (fx_is_range(recv) ||
+             (recv.tag == SP_TAG_OBJ && recv.v.p &&
+              (recv.cls_id == SP_BUILTIN_STR_RANGE || recv.cls_id == SP_BUILTIN_OBJ_RANGE))) {
     if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
     a = fx_send(recv, "to_a", 0, NULL);
   } else if (fx_is_hash(recv) || (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)) {
@@ -1333,17 +1336,17 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
      String of its bytes, as CRuby's String#to_s. The comparisons of the
      runtime read the class of the receiver, and take an instance for an
      object of the program, so they run on that plain String. */
-  /* A block call on an instance of a subclass of String runs on a plain String of its bytes. The methods that
-     answer the receiver answer the instance. gsub and scan raise when the block changes the receiver. A method of
-     Object that gives the receiver to its block gives the instance. */
-  if (blk && fx_strsub_of(recv)) {
+  /* A String block call on an instance of a subclass of String runs on a plain String of its bytes. The methods that
+     answer the receiver answer the instance. Kernel/Object/BasicObject block methods (tap, then, instance_eval,
+     define_singleton_method, ...) stay on the instance itself so self and yielded values keep the subclass. gsub and
+     scan raise when the block changes the receiver. */
+  if (blk && fx_strsub_of(recv) && fx_rs_own_of("String", name)) {
     size_t nl = strlen(name);
-    int object = !strcmp(name, "tap") || !strcmp(name, "then") || !strcmp(name, "yield_self") ||
-                 !strcmp(name, "instance_eval") || !strcmp(name, "instance_exec");
-    if (name[nl - 1] != '!' && !object) {
+    if (name[nl - 1] != '!') {
       int self_ret = !strcmp(name, "each_line") || !strcmp(name, "each_char") || !strcmp(name, "each_byte") ||
                      !strcmp(name, "each_codepoint") || !strcmp(name, "each_grapheme_cluster") || !strcmp(name, "upto") ||
-                     !strcmp(name, "scan");
+                     !strcmp(name, "scan") || !strcmp(name, "chars") || !strcmp(name, "bytes") || !strcmp(name, "lines") ||
+                     !strcmp(name, "codepoints") || !strcmp(name, "grapheme_clusters") || !strcmp(name, "split");
       int guard = !strcmp(name, "gsub") || !strcmp(name, "scan");
       sp_RbVal plain = sp_box_str_new(sp_str_dup(sp_String_cstr((sp_String *)recv.v.p)));
       SP_GC_ROOT_RBVAL(plain);

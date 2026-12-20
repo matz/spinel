@@ -302,6 +302,9 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
                             int range_has_float_bound, TyKind recv, int promote, TyKind *out,
                             const struct BuiltinOp **row);
 int ty_is_hash(TyKind t);
+/* Does a receiver of type t, which may be nil, lack logic operator name (`&`, `|`, `^`), so that NilClass's
+   answers for nil and the class raises: a String's or a Hash's all three, an Array's `^` */
+int nil_logic_recv_lacks(TyKind t, const char *name);
 /* Object's identity protocol on the native kinds (=== == != equal? eql?
    frozen? freeze, and on the IO family to_s and <=> as well), answered by
    emit_native_object_protocol and typed by infer_call from this ONE decision

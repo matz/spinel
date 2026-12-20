@@ -277,6 +277,7 @@ long long elab_sort_key(Compiler *c, int node);
 int elab_check_on(Compiler *c);
 void elab_dump(Compiler *c, FILE *out);
 void elab_free(Compiler *c);
+void elab_note_removal_ids(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
 void elab_note_spliced_const_write(Compiler *c, int node);   /* ...and one a form of the walk splices in (#10791) */
 int elab_source_writes_const(Compiler *c, const char *name, int top);   /* ...one of them writes `name` (top: where the top level finds it) */
@@ -378,7 +379,8 @@ typedef struct {
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
-  int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
+  unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
+  int edit_hook;       /* The hook call for a later name of the same removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
@@ -881,6 +883,11 @@ int elab_runs_with_body(Compiler *c, int node, int body);
    *writer (where set) says whether it is a writer */
 enum { ELAB_FORM_NAME_CAP = 256 };
 const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf, size_t nb, int *writer);
+/* A failed removal reports a String until the spelling has an ID. For a
+   deferred call, *evals receives the list of texts that can supply one.
+   elab_next_id_eval returns the next text's first statement, -1 at end. */
+int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, int *evals);
+int elab_next_id_eval(Compiler *c, int *evals);
 /* Does a Method's maker that reads the method tables (method,
    instance_method and their kin, by a literal name, LR_REFL_MAKER) name
    `name`? */
@@ -895,6 +902,11 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
+   (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
+   hook of the program's and with no method_added hook of the program's, so that no code runs between the class's
+   making and the def */
+int elab_def_with_class(Compiler *c, int def);
 int elab_version_held_row(const LrDef *v, const char *name, int cside);   /* a version recorded under a condition of a name a Kernel row answers, on the instance side */
 /* Whether class cls has Kernel among its ancestors, as the record resolves its chain: KERN_HAS where it does or the
    record cannot tell (a superclass of another expression, a module it cannot name); KERN_LACKS where the chain ends at
@@ -1298,7 +1310,7 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
-int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
+int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), one a guarded undef may skip, or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 /* How the record reads the blocks around mixin m's statement that a call on self hands to a method of the
    program's: ELAB_MIXBLK_NOW each such method runs its block only before it answers (lr_target_runs_block), so the
    statement runs in its list or not at all; ELAB_MIXBLK_UNPROVED one of them is a call no def of whose name keeps
@@ -1478,6 +1490,9 @@ int elab_const_path_fails(Compiler *c, int node);
 /* the superclass the first header of cls naming one names, as the record
    resolved it there; -1 when it names none or one the record does not know */
 int elab_class_super(Compiler *c, int cls);
+/* does the superclass the first header of cls names (a bare constant) name a class or module whose header there may
+   not have run (under a condition), where another write of the name makes another class: the run picks which */
+int elab_class_super_by_run(Compiler *c, int cls);
 /* the visibility a `def` at node would take from its body: the last bare
    `public` / `private` / `protected` / `module_function` before it in the
    same body (BVIS_*), a class body's public and a file's top level's
@@ -1870,6 +1885,9 @@ ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
 ArmBinding element_binding(Compiler *c, int block, int recv);
+/* Is binding b's first parameter a boxed slot the block (a nested block of it, past the split of a direct write)
+   writes over an element of another kind: one the walk binds boxed rather than shadowing it with the element's type? */
+int arm_param_kept_boxed(Compiler *c, int block, const ArmBinding *b);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);
 ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode);
@@ -2053,6 +2071,18 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s);
    codegen emits it that way. */
 int hash_new_block_is_proc(Compiler *c, int id);
 int an_hash_merge_source_list(const NodeTable *nt, int id);
+/* A conflict block must be captured when the update uses the runtime
+   loop. A typed source can widen inline if the destination can store
+   both its keys and its boxed values. A to_hash conversion is separate. */
+typedef enum { HASH_UPDATE_DIRECT, HASH_UPDATE_WIDEN, HASH_UPDATE_RUNTIME } HashUpdateLayout;
+static inline HashUpdateLayout hash_update_layout(TyKind dst, TyKind src) {
+  if (src == dst) return HASH_UPDATE_DIRECT;
+  if (src == TY_POLY) return HASH_UPDATE_RUNTIME;
+  if (!ty_is_hash(src)) return HASH_UPDATE_DIRECT;
+  if (src != TY_POLY_POLY_HASH && ty_hash_val(dst) == TY_POLY &&
+      (dst == TY_POLY_POLY_HASH || ty_hash_key(dst) == ty_hash_key(src))) return HASH_UPDATE_WIDEN;
+  return HASH_UPDATE_RUNTIME;
+}
 
 /* Element type an `each_with_object([])` accumulator is filled with, inferred
    from how the memo param is pushed to (following a forwarded callable's body).
@@ -2074,7 +2104,7 @@ int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a 
 int an_block_value_dropped(Compiler *c, int id); /* Ruby throws away every answer of call id's literal block */
 int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
-int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
+int an_boxed_bang_enum(Compiler *c, int id);   /* boxed receiver uses the builtin Enumerator */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side that may be absent, nil or an infinite Float */

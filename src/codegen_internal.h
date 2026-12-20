@@ -254,8 +254,9 @@ int strbuf_var_handle(Compiler *c, int n, Buf *b);
 /* a route that hands its String on as a box (a proc's
    answer, a spliced call's tails), as that box (codegen_stmt.c) */
 /* The selected native String result, as a handle or a box. */
-/* `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
-void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
+void emit_named_op_write(Compiler *c, int id, int value, Buf *b);
+/* A new String for `+=` on a shared handle (codegen_stmt.c). */
+void emit_strbuf_slot_plus(Compiler *c, int value, const char *ref, Buf *b);
 /* Inner logical node (`a || b` / `a && b`, through parentheses/statements)
    whose value is a String handle when requested via native_handle_wanted, or
    -1. (codegen_expr.c) */
@@ -291,6 +292,8 @@ int range_boxes_new(TyKind t);
    what builds nothing: a pure read (subtree_is_pure_read: a typed Array's
    element, a plain field). */
 int operand_allocates_beside(Compiler *c, int v);
+/* Include allocations made by boxing the result itself. */
+int boxed_operand_allocates_beside(Compiler *c, int v);
 /* Is `v` a String slot's read the renderer can spell (strbuf_slot_has)? */
 int string_slot_read(Compiler *c, int v);
 int sb_shadowed_reader(const Compiler *c, int node);
@@ -316,6 +319,7 @@ void str_box_handle_tmp(Buf *b, int tmp);
 void str_box_open(Buf *b, int nullable);
 void str_box_close(Buf *b);
 /* Borrow bytes from a handle expression or from an already held temp. */
+void str_read_named_handle(Buf *b, const char *prefix, const char *name);
 void str_read_handle(Buf *b, const char *h);
 void str_read_handle_tmp(Buf *b, int tmp);
 /* A new handle around the bytes the caller emits between the open and the
@@ -495,7 +499,6 @@ typedef struct {
   const char   *retry_label;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
-  const char   *orw_store_guard;
   int           raise_cz;          /* raise's explicit cause temp (codegen_call_exception.c) */
   const unsigned char *poly_new_only; /* classes admitted for boxed `new` arms (emit_call_new_arms) */
   int           poly_new_only_id;
@@ -664,6 +667,14 @@ int subtree_may_reassign_state(Compiler *c, int id);
 /* Does the receiver of element write `node` (a store, an index-and/or-write, a slice store) need a root of its own
    while its operands run (store_recv_needs_root, codegen_call.c)? held_ok 0 keeps the older rule the Hash arms use. */
 int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int nops, int held_ok);
+/* A typed ||= or &&= reads and writes through the same captured key.
+   A nullable Integer key can miss on read and convert only on write. */
+typedef struct {
+  const char *suffix;
+  char read[96], store[64];
+} IndexWriteKey;
+void emit_index_write_operands(Compiler *c, int id, int recv, int key, int value, TyKind rt,
+                               int ta, int tb, IndexWriteKey *hash_key, Buf *b);
 /* The root of that receiver's temp ta, written into b where the answer is yes. */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b);
 int node_may_reassign_state(Compiler *c, int id);
@@ -1232,6 +1243,7 @@ void emit_expr(Compiler *c, int id, Buf *b);
 void emit_expr_oint(Compiler *c, int id, Buf *b);
 void emit_expr_for_effect(Compiler *c, int node, Buf *b);
 int const_path_root_call(const NodeTable *nt, int n);
+void emit_path_root_effect(Compiler *c, int root, Buf *b);
 /* Can evaluating `node` run none of the program's own code (codegen_call.c)?
    It may allocate, but writes no variable and calls no method of the
    program's, implicitly or explicitly. A constant that autoloads, or may be
@@ -1713,14 +1725,16 @@ void emit_unbox_nilable_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
    emits the reader/writer pair as an expression, or answers 0 to leave the
    caller's direct-ivar shapes alone. See codegen_expr.c. */
 void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
+void emit_global_orw(Compiler *c, int id, int value_form, Buf *b);
 /* niltest is the optional slot's nil flag or the field's nil bit.
-   A field also carries its class, index and prefix for the bit update. */
+   A field also carries its class, index and prefix for the bit update.
+   The frozen guard belongs to this store alone, never to a nested RHS. */
 void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
-                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
+                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, const char *frozen, Buf *b);
 /* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
    `mark` as emit_slot_orw_value's */
 void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, Buf *b);
+                         const char *mark, const char *frozen, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);
@@ -1808,6 +1822,7 @@ int call_args_need_spread(const NodeTable *nt, const int *argv, int argc);
 int emit_spread_args(Compiler *c, const int *argv, int argc);
 int emit_spread_args_kw(Compiler *c, const int *argv, int argc, char *kwpos, size_t kwsz);
 int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag);
+void emit_lowered_yield(Compiler *c, int id, Buf *b);
 void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, Buf *b);
 /* Unbox the boxed proc result (_sp_proc_poly_ret) to a call's inferred type. */
 void emit_proc_ret_unbox(Compiler *c, TyKind rty, Buf *b);
@@ -1961,6 +1976,8 @@ void inline_splice_depth_reset(int d);
 typedef struct { const char *file; int line; const char *msg; } SpDiag;
 typedef struct { SpDiag *items; int n, cap; } CgDiagList;
 extern CgDiagList g_diag;
+void format_refusal_since(int first, char *msg, size_t cap);
+void discard_refusals(int first, int end);
 /* the refusals already reported, g_diags[lo, hi): one of them is not
    printed again while a deferral tries its statement in a finer form
    (defer_retry_finer) */
@@ -2215,7 +2232,7 @@ const char *nil_value(TyKind t);
 int cvar_defined_probed(Compiler *c, const char *nm);
 void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *b);
 void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
-int gvar_defined_probed(Compiler *c, const char *gn);   /* defined?($g) reads a gvdef_<g> flag */
+int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads a gvdef_<g> flag */
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int cvar_removed_somewhere(Compiler *c, const char *nm);
@@ -2234,6 +2251,7 @@ int emit_fold_recv_tested(Compiler *c, int id, int recv); /* does emit_fold_recv
 int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const int *argv, int argc, int bulk, Buf *b);
 int emit_ptr_array_concat(Compiler *c, int id, int recv, const char *name, const int *argv, int argc, Buf *b);
 void emit_fold_recv_test(Compiler *c, int id, int t, Buf *b);
+int emit_nil_logic_open(Compiler *c, int id, Buf *b);
 int emit_ivar_nil_guarded(Compiler *c, int id, Buf *b, int indent,
                           int (*fn)(Compiler *, int, Buf *, int));
 /* a statement-position call on a builtin receiver that may be nil, behind
@@ -2823,6 +2841,7 @@ int is_yield_or_blk_param_call(Compiler *c, int node);
 int ie_block_body(Compiler *c, int blk);
 int sclass_value_call(Compiler *c, int id);
 int scope_body_last(Compiler *c, int mi);
+int yield_in_result_position(Compiler *c, int id);
 int str_in(const char *s, const char *const *set);
 TyKind an_self_node_type(Compiler *c, int id);
 int return_in_lambda(Compiler *c, int rid);
@@ -3547,12 +3566,22 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b);
    CRuby's NameError for a bare name, NoMethodError otherwise, naming self
    as it runs, after the arguments. */
 int emit_self_undef_raise(Compiler *c, int id, Buf *b);
+/* the NoMethodError with the call's arguments where a face's accept test rejects a held boxed receiver (codegen_call_recv.c) */
+void emit_face_miss_args(Compiler *c, const char *ok, const char *name, int tr, int argc, const int *argv);
+/* ...and ahead of a builtin name's route, where a boxed variable holds a bare Object.new or BasicObject.new */
+void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent);
+/* An argument whose reading runs nothing and cannot raise: a literal or a variable's read (codegen_call_recv.c) */
+int face_arg_plain(Compiler *c, int a);
+/* The NoMethodError of call id on a nil receiver, naming its plain arguments (codegen_call_nil.c) */
+int emit_nil_recv_args_raise(Compiler *c, int id, const char *name, Buf *b);
 int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);
 void emit_str_insert_text(Compiler *c, int arg, Buf *b);
 /* Shared source list for Hash#merge, merge! and update. A negative
    receiver refers to the boxed self of a method on Hash. */
+void emit_hash_merge_held(Compiler *c, const char *name, TyKind rt, int tr, int count,
+                          int args, int tp, Buf *b);
 int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b);
 int emit_hash_call(Compiler *c, int id, Buf *b);
 int emit_scalar_call(Compiler *c, int id, Buf *b);
@@ -3689,6 +3718,7 @@ int is_block_call(Compiler *c, int id);
 int yield_hands_no_value(Compiler *c, int node);
 int is_blockless_block_param_call(Compiler *c, int id);
 const char *blockless_block_param_call_name(Compiler *c, int id);
+void emit_missing_block_call(Compiler *c, int id, Buf *b);
 void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty, int want_h, int want_oint);
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty);
 typedef struct BiRen {

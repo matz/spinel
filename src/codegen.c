@@ -1506,12 +1506,11 @@ static void emit_obj_conv_call(Compiler *c, int node, TyKind t, int def, int mi,
 }
 /* An undef of conv (#to_str, #to_int) on the chain of class k that the run places (a body under an `if`): the test,
    into *test, that it is in force, the class then answering no such method (cplan_enum_undef_cells, as a call of an
-   Enumerable method reads it); 0 where the chain holds none or its cells do not tell. Whether the chain holds one is
-   the plan's answer (cplan_undefined), not a read of the tables. */
+   Enumerable method reads it); 0 where the chain holds none, a mixin may answer ahead of it, or its cells do not
+   tell. Each is the plan's answer (cplan_conv_undef_cells), not a read of the tables. */
 static int conv_undef_test(Compiler *c, int k, const char *conv, Buf *test) {
-  if (k < 0 || !cplan_undefined(c, k, 0, conv)) return 0;
   CplanEnumUndef lookup;
-  if (cplan_enum_undef_cells(c, k, conv, &lookup) <= 0) return 0;
+  if (cplan_conv_undef_cells(c, k, conv, &lookup) <= 0) return 0;
   int live = cplan_enum_testable(c, &lookup);
   if (live) {
     buf_puts(test, "({ int _hidden = 0; ");

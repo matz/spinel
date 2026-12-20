@@ -24,3 +24,17 @@ p try { "a" + q }
 class R < Base; end
 p "b" + R.new
 p [1, 2, 3, 4][R.new]
+# a prepend ahead of the undef answers the conversion
+module M
+  def to_str = "m"
+end
+class S < Base
+  prepend M
+end
+if ARGV.empty?
+  class S
+    undef to_str
+  end
+end
+p try { "a" + S.new }
+p try { File.basename(S.new) }

@@ -14109,7 +14109,7 @@ typedef struct {
   ElabCaptureInclude gates[VER_MAX_ARMS];
   ElabCaptureIncludes includes;
 } InstanceVersions;
-enum { IM_INCLUDES = -3, IM_FIXED = -2, IM_UNDEF = -1 };
+enum { IM_AMBIGUOUS = -4, IM_INCLUDES = -3, IM_FIXED = -2, IM_UNDEF = -1 };
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan);
 
 /* Snapshot a changing target before evaluating bind_call's arguments.
@@ -14123,7 +14123,7 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
     int n = instance_versions(c, id, k, sym, &plan);
-    if (n > 0 || n == IM_UNDEF || n == IM_INCLUDES) return 1;
+    if (n > 0 || n == IM_UNDEF || n == IM_INCLUDES || n == IM_AMBIGUOUS) return 1;
   }
   return 0;
 }
@@ -14210,6 +14210,7 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Inst
   ElabCaptureIncludes *includes = &plan->includes;
   *includes = (ElabCaptureIncludes){ .items = plan->gates, .placed = !deferred };
   int n = elab_capture_versions(c, cls, sym, p, vs, VER_MAX_ARMS, includes);
+  if (includes->ambiguous) return IM_AMBIGUOUS;
   if (!n && (includes->n || includes->later || includes->fixed)) return IM_INCLUDES;
   if (n <= 0) return 0;
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
@@ -14270,6 +14271,10 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
   }
+  if (n == IM_AMBIGUOUS) {
+    *out = (CplanInstanceArm){ .kind = CP_IM_ENTRY };
+    return 1;
+  }
   if (n == IM_INCLUDES) n = 0;
   else if (n <= 0) return 0;
   ElabCaptureIncludes includes = plan.includes;
@@ -14279,7 +14284,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
   for (int i = 0; i <= n; i++) {
     while (g < includes.n && gates[g].before == i) {
       if (m == VER_MAX_ARMS) return 0;
-      CplanInstanceArm guard = { .kind = gates[g].and_next ? CP_IM_GUARD : CP_IM_BUILTIN, .version = 1 };
+      CplanInstanceArm guard = { .kind = gates[g].and_next ? CP_IM_GUARD : CP_IM_BUILTIN, .version = !gates[g].absent };
       ver_prepend_cell_name(gates[g++].cell, guard.cell);
       out[m++] = guard;
     }
@@ -29958,6 +29963,22 @@ int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, cha
   else cell[0] = 0;
   return string;
 }
+/* Symbol#to_proc binds its receiver once before making a lambda.
+   Publish at that boundary, inside the expression's own guard. */
+void cplan_symbol_proc_id(Compiler *c, int id, int body, int bind) {
+  int evals = (int)nt_int(c->nt, id, "method_id_cell", 0);
+  if (!evals) return;
+  char cell[32];
+  ver_eval_cell_name(evals, cell);
+  elab_record_write(c, ver_cell_put(c, cell, body, bind, 1, 1));
+}
+const LocalVar *cplan_ivar_id_write(Compiler *c, int id) {
+  int evals = (int)nt_int(c->nt, id, "method_id_cell", 0);
+  if (!evals) return NULL;
+  char cell[32];
+  ver_eval_cell_name(evals, cell);
+  return comp_gvar(c, cell + 1);
+}
 static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, int arg, CplanBodyRemove *out) {
   const char *nm = vis_arg_name(c->nt, arg);
   if (!nm) return 0;
@@ -30097,11 +30118,22 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
       char cell[32];
       ver_eval_cell_name(evals, cell);
       if (keep) { ver_cell_keep(c, cell); continue; }
+      int index = evals, on_success;
       int top = prog_root_stmts(c, 0), ntop = 0, at;
       const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
-      while ((at = elab_next_id_site(c, &evals)) >= 0) {
+      while ((at = elab_next_id_site(c, &evals, &on_success)) >= 0) {
+        if (on_success) {
+          nt_node_set_int((NodeTable *)c->nt, at, "method_id_cell", index);
+          continue;
+        }
         int list = elab_stmt_list(c, at, NULL);
+        if (list < 0) {
+          int np;
+          const int *par = elab_node_parents(c, &np);
+          if (at >= np || (at = ver_write_stmt(c, c->nt, par, at)) < 0) continue;
+          list = par[at];
+        }
         if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
       }
       args = nt_call_args(c->nt, id, &argc);

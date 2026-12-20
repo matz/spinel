@@ -219,7 +219,7 @@ struct LoadRecord {
   struct LrClass *cls; int ncls, ccls;
   SpStrSet literal_ids;  /* identifiers and literal Symbols compiled with the source */
   SpStrIntMap eval_ids;  /* name -> statements that intern it */
-  struct LrEvalId { int first, next; } *eval_sites;
+  struct LrEvalId { int first, next, on_success; } *eval_sites;
   int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
@@ -15150,6 +15150,53 @@ static int lr_vv_own(void *ud, int cls, int sg) {
   }
   return 0;
 }
+/* A conditional include on the superclass can make a later include
+   redundant. Use its ancestry cell only if the two histories prove
+   opposite answers at the time the later include runs. */
+static int lr_capture_duplicate(Compiler *c, int parent, int mod, LoadPoint at, int *cell) {
+  int dup = lr_search(c, parent, 0, NULL, mod, at, 0, 0, NULL, 0);
+  if (dup != ELAB_UNKNOWN || lr_forced_mix) return dup;
+  int cls = parent;
+  for (int d = 0; cls >= 0 && d <= lr_chain_bound(c); d++, cls = lr_super(c, cls)) {
+    LrClass *k = lr_class(c->lrec, cls);
+    for (int i = 0; k && i < k->nmix; i++) {
+      LrMixin *m = &k->mix[i];
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || m->node < 0 ||
+          lr_mixed_before(c, m, at, 0, elab_mixin_may(c, m)) != ELAB_UNKNOWN) continue;
+      int guard = (int)nt_int(c->nt, m->node, "mixin_anc_cell", 0);
+      if (!guard) continue;
+      lr_forced_mix = m; lr_forced_ans = ELAB_YES;
+      int yes = lr_search(c, parent, 0, NULL, mod, at, 0, 0, NULL, 0);
+      lr_forced_ans = ELAB_NO;
+      int no = lr_search(c, parent, 0, NULL, mod, at, 0, 0, NULL, 0);
+      lr_forced_mix = NULL;
+      if (yes == ELAB_YES && no == ELAB_NO) {
+        *cell = guard;
+        return ELAB_NO;
+      }
+    }
+  }
+  return ELAB_UNKNOWN;
+}
+static int lr_capture_gate(LrVers_ *v, int start, int cell, int absent) {
+  ElabCaptureIncludes *g = v->includes;
+  if (v->n >= v->cap) { g->ambiguous = 1; v->n = -1; return 0; }
+  v->cap--;
+  if (g->n > start) g->items[g->n - 1].and_next = 1;
+  g->items[g->n++] = (ElabCaptureInclude){ v->n, cell, 0, absent };
+  return 1;
+}
+/* The walker memoizes shared modules separately for reachable paths
+   and paths behind a future include. A future path cannot settle a
+   lookup through another, already visible edge to the same module. */
+static int lr_capture_future(void *ud) {
+  LrVers_ *v = ud;
+  for (const LrMixinPath *p = v->path; p; p = p->outer) {
+    const LrMixin *m = p->edge;
+    if (lr_mixed_before(v->c, m, *v->capture, 0, elab_mixin_may(v->c, m)) == ELAB_NO) return 1;
+  }
+  return 0;
+}
 /* An inner include that already ran is visible only once every outer
    include has run too. One path contributes a conjunction at the point
    where the builtin would shadow the remaining versions. */
@@ -15164,14 +15211,27 @@ static int lr_capture_builtin_path(LrVers_ *v, const char *name) {
     LoadPoint q = elab_point_of(v->c, top->edge->node);
     if (elab_cmp(q, at) == PROG_AFTER) { at = q; last = top; }
   }
-  int parent = lr_super(v->c, top->owner);
-  if (parent >= 0 && top->edge->kind == LR_INCLUDE && at.region >= 0) {
-    int mod = elab_module_named(v->c, name);
-    if (lr_search(v->c, parent, 0, NULL, mod, at, 0, 0, NULL, 0) == ELAB_YES ||
-        (last != top && lr_search(v->c, parent, 0, NULL, last->owner, at, 0, 0, NULL, 0) == ELAB_YES)) return 0;
-  }
   ElabCaptureIncludes *g = v->includes;
   int start = g ? g->n : 0;
+  int parent = lr_super(v->c, top->owner);
+  if (parent >= 0 && top->edge->kind == LR_INCLUDE && at.region >= 0 &&
+      !(g && g->placed && elab_cmp(at, *v->capture) == PROG_AFTER)) {
+    int mods[] = { elab_module_named(v->c, name), last->owner };
+    int cells[2] = {0};
+    for (int i = 0; i < (last == top ? 1 : 2); i++) {
+      int dup = lr_capture_duplicate(v->c, parent, mods[i], at, &cells[i]);
+      if (dup == ELAB_YES) return 0;
+      if (dup == ELAB_UNKNOWN) {
+        if (g) g->ambiguous = 1;
+        v->n = -1;
+        return LR_W_STOP;
+      }
+    }
+    for (int i = 0; i < 2; i++) {
+      if (!g || !cells[i] || (i && cells[i] == cells[0])) continue;
+      if (!lr_capture_gate(v, start, cells[i], 1)) return LR_W_STOP;
+    }
+  }
   const LrMixinPath *p = v->path;
   for (; p; p = p->outer) {
     const LrMixin *m = p->edge;
@@ -15187,13 +15247,10 @@ static int lr_capture_builtin_path(LrVers_ *v, const char *name) {
       break;
     }
     int cell = m->node >= 0 ? (int)nt_int(v->c->nt, m->node, "mixin_anc_cell", 0) : 0;
-    if (!cell) continue;
-    if (v->n >= v->cap) { v->n = -1; return LR_W_STOP; }
-    v->cap--;
-    if (g->n > start) g->items[g->n - 1].and_next = 1;
-    g->items[g->n++] = (ElabCaptureInclude){ v->n, cell, 0 };
+    if (cell && !lr_capture_gate(v, start, cell, 0)) return LR_W_STOP;
   }
-  if (!p && (!g || g->n == start)) {
+  if (p) return 0;  /* future: no guards to distinguish alternate paths */
+  if (!g || g->n == start) {
     if (g) g->fixed = 1;
     return LR_W_STOP;
   }
@@ -15236,6 +15293,7 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
   LrVers_ v = { c, name, out, 0, cap, 0, capture, includes };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .path = capture ? &v.path : NULL,
+                 .phase = capture && includes && includes->placed ? lr_capture_future : NULL,
                  .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
   /* (main's top level and Object's reopening are one table, with the
@@ -25555,14 +25613,18 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
   return 1;
 }
 
-static void lr_note_id(LoadRecord *r, const char *id, int first) {
+static void lr_note_id_at(LoadRecord *r, const char *id, int first, int on_success) {
   if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); return; }
   if (sp_strset_has(&r->literal_ids, id)) return;
   int prev = sp_strint_get(&r->eval_ids, id, -1);
   if (prev >= 0 && r->eval_sites[prev].first == first) return;
   SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
-  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev };
+  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev, on_success };
   sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
+}
+
+static void lr_note_id(LoadRecord *r, const char *id, int first) {
+  lr_note_id_at(r, id, first, 0);
 }
 
 /* The parser also interns ordinary short Strings, so pool membership
@@ -25572,7 +25634,7 @@ static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *pa
   for (int i = 0; i < nt->count; i++) {
     int sym = nt_kind(nt, i) == NK_SymbolNode;
     if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
-    const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
+    const char *id = sym ? nt_str(nt, i, "value") : nt_wname(nt, i);
     if (!id) continue;
     lr_note_id(r, id, first);
     /* Assignment interns both names. A plain setter declaration
@@ -25614,6 +25676,27 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
 void elab_index_method_id(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !*name || builtin_interned_name(name) || sp_strset_has(&r->literal_ids, name)) return;
+  /* A reflective ivar write also interns its literal spelling. Its
+     argument may raise, so only the completed builtin publishes it. */
+  if (ivar_name_ok(name)) {
+    for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+      int argc;
+      const int *args = nt_call_args(c->nt, id, &argc);
+      if (argc == 2 && nt_kind(c->nt, args[0]) == NK_StringNode &&
+          sp_streq(nt_str(c->nt, args[0], "content"), name)) lr_note_id_at(r, name, id, 1);
+    }
+  }
+  /* A dynamic symbol alone does not intern a method ID. Converting
+     it to a Proc does, even if the resulting Proc is never invoked. */
+  for (int id = an_calls_named_first(c, "to_proc"); id >= 0; id = an_calls_named_next(id)) {
+    const NodeTable *nt = c->nt;
+    int sym = nt_ref(nt, id, "receiver");
+    if (nt_kind(nt, sym) != NK_CallNode || !is_symbol_conversion(nt_str(nt, sym, "name")) ||
+        nt_ref(nt, sym, "arguments") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
+    int str = nt_ref(nt, sym, "receiver");
+    if (nt_kind(nt, str) == NK_StringNode && sp_streq(nt_str(nt, str, "content"), name))
+      lr_note_id_at(r, name, id, 1);
+  }
   char *writer = setter_name_of(name);
   for (int w = 0; w <= 1; w++) {
     const LrVers *x = lr_vers(r, w ? writer : name);
@@ -25625,14 +25708,19 @@ void elab_index_method_id(Compiler *c, const char *name) {
            after any callbacks for earlier names. */
         const LrStmt *s = lr_stmt_of(r, d->edit_hook ? d->edit_hook : d->node);
         if (s) lr_note_id(r, name, s->node);
+        /* An accessor in a method body runs at the call itself. It has
+           no load statement and must not intern the name at the def. */
+        else if (d->body && d->node >= 0 && (d->kind == LR_READER || d->kind == LR_WRITER))
+          lr_note_id(r, name, d->node);
       }
   }
   free(writer);
 }
 
-int elab_next_id_site(Compiler *c, int *evals) {
+int elab_next_id_site(Compiler *c, int *evals, int *on_success) {
   if (!*evals) return -1;
   const struct LrEvalId *site = &c->lrec->eval_sites[*evals - 1];
+  *on_success = site->on_success;
   *evals = site->next + 1;
   return site->first;
 }
@@ -25653,6 +25741,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   int uncertain = 0;
   for (int j = i; j >= 0; j = r->eval_sites[j].next) {
     int first = r->eval_sites[j].first;
+    if (r->eval_sites[j].on_success) { if (evals) uncertain = 1; continue; }
     int order = elab_cmp(elab_point_of(c, first), at);
     if (order == PROG_AFTER) continue;
     if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;

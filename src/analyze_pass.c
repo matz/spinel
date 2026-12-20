@@ -113,6 +113,57 @@ static int ivar_recv_class_id(Compiler *c, int recv) {
   Scope *s = comp_scope_of(c, recv);
   return s ? s->class_id : -1;
 }
+/* Is `recv` a read of a block parameter that an Integer counting enumerator
+   yields Integers to: the element or index of `n.times.with_index { |x, i| }`
+   (also upto, downto, step, each_with_index, and with_object's element),
+   with the `.each` desugar_int_enum_with_index interposes or not? Its `<<`
+   is the shift: read as a push, before that desugar gave the block its
+   element type, it typed the parameter an Array. */
+static int int_enum_block_param(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  const int *par = rn ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int blk = par[recv];
+  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
+    NodeKind k = nt_kind(nt, blk);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
+    blk = par[blk];
+  }
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  /* (an iterator over the blockless chain yields the pairs too: `n.times.with_index.map { |x, i| }`) */
+  int wc = nt_ref(nt, call, "receiver");
+  if (cn && wc >= 0 && nt_kind(nt, wc) == NK_CallNode && nt_ref(nt, wc, "block") < 0 && nt_str(nt, wc, "name") &&
+      (sp_streq(nt_str(nt, wc, "name"), "with_index") || sp_streq(nt_str(nt, wc, "name"), "each_with_index")) &&
+      (sp_streq(cn, "map") || sp_streq(cn, "each") || sp_streq(cn, "select") || sp_streq(cn, "filter_map") ||
+       sp_streq(cn, "flat_map") || sp_streq(cn, "reject") || sp_streq(cn, "collect"))) {
+    call = wc;
+    cn = nt_str(nt, wc, "name");
+  }
+  int wobj = cn && sp_streq(cn, "with_object");
+  if (!cn || !(wobj || sp_streq(cn, "with_index") || sp_streq(cn, "each_with_index"))) return 0;
+  int e = nt_ref(nt, call, "receiver");
+  if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "block") < 0 && nt_name_is(nt, e, SYM_EACH) &&
+      nt_ref(nt, e, "arguments") < 0)
+    e = nt_ref(nt, e, "receiver");
+  const char *en = e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "block") < 0 ? nt_str(nt, e, "name") : NULL;
+  int er = en ? nt_ref(nt, e, "receiver") : -1;
+  /* (a step lowered to its arithmetic sequence takes the receiver first) */
+  if (en && sp_streq(en, "__aseq_step") && er < 0) {
+    int an = 0; const int *av = nt_call_args(nt, e, &an);
+    if (an >= 1) { er = av[0]; en = "step"; }
+  }
+  if (!en || !(is_int_step(en) || sp_streq(en, "step")) || er < 0 || infer_type(c, er) != TY_INT) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int rq = 0; const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rq) : NULL;
+  for (int i = 0; i < rq && i < (wobj ? 1 : 2); i++)
+    if (nt_kind(nt, rs[i]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rs[i], "name"), rn)) return 1;
+  return 0;
+}
 static int recv_has_scalar_numeric_write(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
@@ -6934,7 +6985,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
          receiver is a shift, so don't promote its slot to an array. push/append
          take any number of arguments; every one of them is element evidence. */
-      if (sp_streq(name, "<<") && recv_has_scalar_numeric_write(c, recv)) return 0;
+      if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv))) return 0;
       /* nor, while the fixpoint runs, a local whose writes are all still
          untyped: a String's `<<` too (the second stage still takes it) */
       if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;

@@ -58,3 +58,35 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# a module function's instance side comes over only when the include runs
+module ModFnCond
+  module_function
+  def mf_answer = 42
+end
+class Integer
+  if ARGV.any?
+    include ModFnCond
+  end
+end
+begin
+  p 3.send(:mf_answer)
+rescue NoMethodError
+  puts "NoMethodError"
+end
+
+# an ancestor's include reaches a value whose own class is reopened too
+module AncCond
+  def anc_answer = 1
+end
+class Numeric
+  if ARGV.empty?
+    include AncCond
+  end
+end
+class Integer
+  def own_answer = 2
+end
+p 3.respond_to?(:anc_answer)
+p 3.anc_answer
+p 3.5.respond_to?(:anc_answer)

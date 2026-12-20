@@ -15,3 +15,7 @@ false
 true
 14
 undefined method 'never' for an instance of Array
+NoMethodError
+true
+1
+true

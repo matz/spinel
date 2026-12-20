@@ -311,11 +311,26 @@ static char **rtr_omitted(Compiler *c, int id, int *n) {
   return v;
 }
 typedef struct { Compiler *c; Buf *b; int cls, tmp, literal; } RespondGuard;
+/* Does class k hold an instance method name of its own, a def or a copy? */
+static int respond_guard_own_def(Compiler *c, int k, const char *name) {
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].class_id == k && !c->scopes[i].is_cmethod && c->scopes[i].name && sp_streq(comp_scope_user_name(&c->scopes[i]), name))
+      return 1;
+  return 0;
+}
 static void emit_respond_guard(void *ud, const char *name) {
   RespondGuard *g = ud;
   CplanCells cs;
   if (!cplan_guarded_presence(g->c, g->cls, name, 0, &cs)) return;
-  buf_printf(g->b, "(_k%d == %d", g->tmp, g->cls);
+  buf_printf(g->b, "((_k%d == %d", g->tmp, g->cls);
+  /* (...or a builtin class below it whose reopening keys the value, `class Integer` beside `class Numeric; if c then
+     include M`: the copies are the ancestor's, where the class has no method of the name of its own) */
+  if (class_is_builtin_class_reopen(g->c, g->cls))
+    for (int k = 0; k < g->c->nclasses; k++)
+      if (k != g->cls && class_is_builtin_class_reopen(g->c, k) &&
+          builtin_class_name_is_a(class_ruby_name(g->c, k), class_ruby_name(g->c, g->cls)) && !respond_guard_own_def(g->c, k, name))
+        buf_printf(g->b, " || _k%d == %d", g->tmp, k);
+  buf_puts(g->b, ")");
   if (!g->literal) {
     buf_printf(g->b, " && !strcmp(_q%d, \"", g->tmp);
     emit_c_escaped(g->b, name);

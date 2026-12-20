@@ -2057,6 +2057,17 @@ int builtin_core_is_a(int k, int anc) {
   return 0;
 }
 
+/* See builtin_names.h. */
+int builtin_class_name_is_a(const char *kn, const char *an) {
+  if (!kn || !an) return 0;
+  if (!strcmp(kn, an)) return 1;
+  const BuiltinMethodTable *t = bmt_find(kn);
+  if (!t) return 0;
+  for (int i = 0; i < t->nanc; i++)
+    if (t->ancestors[i] && !strcmp(t->ancestors[i], an)) return 1;
+  return 0;
+}
+
 int builtin_core_is_module(int core) {
   if (core == CORE_CLASS_REOPEN) return 1;
   const BuiltinClass *r = builtin_class_at(core);

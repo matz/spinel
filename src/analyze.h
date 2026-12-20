@@ -772,6 +772,10 @@ int elab_method_vis_unplaced(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+/* Can a module included or prepended by cls supply name through its chain? */
+int elab_mixin_has_method(Compiler *c, int cls, const char *name);
+/* Include the full superclass chain and implicit Object tail. */
+int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name);
 /* The class whose singleton class a visibility word at id acts on (a `class << self` body's, in a class or a
    module, as lr_word_side reads its self), and in *levels how many singleton classes deep (2 in a `class << self`
    body inside another); -1 where its self is no singleton class or the record cannot tell */

@@ -3799,6 +3799,9 @@ CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *
                                      int boxed_operands, int boxed_result);
 
 int cplan_class_opens_cmp(Compiler *c, int k);
+/* The program mixes Comparable into Hash: a typed Hash's between? and clamp are
+   Comparable's, which compare through the boxed <=> hook */
+int cplan_hash_comparable(Compiler *c);
 
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */

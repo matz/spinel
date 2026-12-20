@@ -22025,11 +22025,15 @@ static void emit_obj_comparable_dispatch(Compiler *c, Buf *b) {
 static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
                              char *guard, size_t gsz, char *arg, size_t asz);
 static int class_takes_object_spaceship(Compiler *c, int k);
+/* The builtins whose reopening's `<=>` sp_obj_cmp_dispatch keys by builtin id */
+static int cmp_hook_builtin(const char *kn) {
+  return is_range_or_time_class(kn) || sp_streq(kn, "MatchData") || sp_streq(kn, "Hash");
+}
 /* Whether emit_obj_cmp_dispatch emits a case arm for class k. */
 static int class_has_obj_cmp_arm(Compiler *c, int k) {
   int breopen = 0;
   if (is_builtin_reopen(c->classes[k].name)) {
-    if (!is_range_or_time_class(c->classes[k].name) && !sp_streq(c->classes[k].name, "MatchData")) return 0;
+    if (!cmp_hook_builtin(c->classes[k].name)) return 0;
     breopen = 1;
   }
   else if (!c->classes[k].instantiated || class_default_cmp(c, k) == BDC_BUILTIN) return 0;
@@ -22065,6 +22069,13 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
       if (sp_streq(c->classes[k].name, "Time")) { bcase = "SP_BUILTIN_TIME"; bself = "(sp_Time *)a.v.p"; }
       else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = g_range_self_boxed ? "a" : "*(sp_Range *)a.v.p"; }
       else if (sp_streq(c->classes[k].name, "MatchData")) { bcase = "SP_BUILTIN_MATCHDATA"; bself = "(sp_MatchData *)a.v.p"; }
+      /* a Hash is boxed under each storage's id, and its methods take self boxed */
+      else if (sp_streq(c->classes[k].name, "Hash")) {
+        bcase = "SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH: case SP_BUILTIN_INT_STR_HASH:"
+                " case SP_BUILTIN_INT_INT_HASH: case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:"
+                " case SP_BUILTIN_POLY_POLY_HASH";
+        bself = "a";
+      }
       else continue;
     }
     else if (!c->classes[k].instantiated ||
@@ -22175,7 +22186,8 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     /* the call's arguments after self: the operand, then what the method's other
        parameters take (a default, the block slot), as the binop dispatch binds them */
     char armself[160];
-    snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
+    if (bself && sp_streq(bself, "a")) snprintf(armself, sizeof armself, "a");
+    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
     const char *opnd = argbuf;
     Buf pre = {0}, args = {0};
     char raise[640];
@@ -23974,6 +23986,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_comparable_hook, sp_obj_comparable_dispatch);\n");
   if (program_opens_builtin_cmp(c))
     buf_puts(b, "  sp_cmp_builtin_open = 1;\n");
+  if (cplan_hash_comparable(c))
+    buf_puts(b, "  sp_hash_comparable = 1;\n");
   emit_cmp_exc_open(c, b);
   if (g_cgp.has_user_binop)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_binop_hook, sp_user_binop_dispatch);\n");
@@ -31633,7 +31647,7 @@ static void prepare_obj_cmp_dispatch(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) {
     /* a reopened Time, Range or MatchData is instantiated by the runtime itself */
     const char *kn = c->classes[k].name;
-    int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
+    int breopen = kn && is_builtin_reopen(kn) && cmp_hook_builtin(kn);
     if (!c->classes[k].instantiated && !breopen) continue;
     if (!breopen && class_default_cmp(c, k) == BDC_BUILTIN) continue;
     if (!breopen && class_is_comparable(c, k)) c->gen_comparable = 1;

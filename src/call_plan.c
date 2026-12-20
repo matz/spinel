@@ -32235,6 +32235,12 @@ CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *
   return p;
 }
 
+/* See call_plan.h. */
+int cplan_hash_comparable(Compiler *c) {
+  int k = comp_builtin_class_named(c, "Hash");
+  return k >= 0 && is_builtin_reopen(c->classes[k].name) && class_is_comparable(c, k);
+}
+
 int cplan_class_opens_cmp(Compiler *c, int k) {
   static const char *const ops[] = { "<", "<=", ">", ">=", "between?", "clamp", NULL };
   if (class_is_comparable(c, k)) return 1;

@@ -3059,6 +3059,18 @@ static int cf_array_elem_param(CF *f, int v, int recv_el, const char *nm) {
   }
   return 0;
 }
+/* what a builtin is handed, the runtime has seen: it may hand it to a
+   method it calls back (rvis, a protocol method's parameters) */
+static void cf_runtime_sees(CF *f, int recv_el, const int *argv, int argc, int blk) {
+  const NodeTable *nt = f->nt;
+  if (f->rvis < 0) return;
+  if (recv_el >= 0) cf_edge(f, recv_el, f->rvis);
+  for (int i = 0; i < argc; i++) cf_edge(f, argv[i], f->rvis);
+  /* and what its block answers (sort_by compares the keys, uniq hashes them) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_edge(f, blk, f->rvis);
+  else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0)
+    cf_edge(f, nt_ref(nt, blk, "expression"), f->rvis);
+}
 static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc, int blk, const char *nm) {
   const NodeTable *nt = f->nt;
   /* a builtin that answers a Proc: a conversion, a currying, a Hash's
@@ -3069,16 +3081,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
         ((sp_streq(nm, ">>") || sp_streq(nm, "<<")) && rs != CF_EMPTY && (rs == CF_ALL || f->pool[rs].pr)))
       cf_add_set(f, v, cf_proc_set(f));
   }
-  /* what a builtin is handed, the runtime has seen: it may hand it to a
-     method it calls back (rvis, a protocol method's parameters) */
-  if (f->rvis >= 0) {
-    if (recv_el >= 0) cf_edge(f, recv_el, f->rvis);
-    for (int i = 0; i < argc; i++) cf_edge(f, argv[i], f->rvis);
-    /* and what its block answers (sort_by compares the keys, uniq hashes them) */
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_edge(f, blk, f->rvis);
-    else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0)
-      cf_edge(f, nt_ref(nt, blk, "expression"), f->rvis);
-  }
+  cf_runtime_sees(f, recv_el, argv, argc, blk);
   /* a Hash's first, shift, find, max_by, ... answer one of its pairs (BOPF_PAIR) */
   if (v >= 0 && nm && bop_answers_pair(BOP_ANY_HASH, nm, argc, blk >= 0)) cf_hash_pair(f, v, recv_el);
   /* Exception#cause is the exception being handled when this one was
@@ -5451,6 +5454,13 @@ static void cf_call(CF *f, int v) {
       for (int q = 0; q < ni; q++)
         for (int p = 0; p < c->scopes[ms[q]].nparams; p++) cf_add_set(f, cf_param_el(f, ms[q], p), cf_bk_any(f));
     }
+    /* a Kernel call that never returns (raise, fail, exit, abort, throw:
+       the plan's cplan_kernel_diverges) has no value: what it is handed the
+       runtime still sees, but it answers nothing. Read as a builtin's
+       answer, an abstract `def make = raise NotImplementedError` answered
+       a builtin value for every subclass's caller, and a call on it took
+       the contents of every Array the walk merged with it */
+    if (cplan_kernel_diverges(c, v, -1, -1)) { cf_runtime_sees(f, cf_self_recv(f, v, si, nm), argv, argc, blk); return; }
     /* self is the receiver (`def seal = freeze` answers self, a bare
        `each` in an Array subclass iterates self) */
     cf_builtin_rule(f, v, cf_self_recv(f, v, si, nm), argv, argc, blk, nm);

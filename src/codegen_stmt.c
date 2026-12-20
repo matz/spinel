@@ -17892,19 +17892,17 @@ static void emit_class_removes(Compiler *c, int ci, int call, Buf *b, int indent
                     "sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); }\n", t, t, t);
       continue;
     }
-    const char *m = nt_str(nt, argv[a], ak == NK_SymbolNode ? "value" : "unescaped");
-    if (!m) continue;
     CplanBodyRemove step;
-    if (cplan_class_remove_step(c, call, ci, m, &step)) emit_remove_step(c, &step, b, indent, 0);
+    if (cplan_class_remove_step(c, call, ci, argv[a], &step)) emit_remove_step(c, &step, b, indent, 0);
   }
 }
-/* Is call id a remove_method or undef_method the record holds as a version of a body (elab_body_call_version): a
-   statement of a class or singleton class body that runs in a lambda, a block or a method, which writes its version's
-   cells where it runs rather than standing as the body's declaration? */
+/* A method body edit or a class declaration requiring ordered
+   runtime checks writes its own cells as each name succeeds. */
 static int body_edit_version(Compiler *c, int id) {
   const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
-  int cls = -1, sg = 0;
-  return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) && elab_body_call_version(c, id, &cls, &sg) >= 0;
+  int target;
+  return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) &&
+         cplan_body_remove_targets(c, id, &target, 1) > 0;
 }
 /* The statement list of a class body with rescue, else or ensure clauses
    (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,

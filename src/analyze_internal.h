@@ -1328,6 +1328,7 @@ void sce_pending_clear(void);   /* the texts' defs the folds ahead of the walk r
 int enum_sites_after_graft(Compiler *c, HostStep *h, int body, int at, int n);   /* a grafted text's sites of a builtin's Ruby implementation take their copies */
 void host_lower_now(Compiler *c, HostStep *h, int owner, int body, int at, int n, int scope);
 void elab_rerecord_write(Compiler *c, int stmt);   /* a recorded statement a row made a global's write */
+void elab_note_eval_ids(Compiler *c, NodeTable *text, int first);
 int declare_class_eval_texts(Compiler *c, HostStep *h);   /* analyze_desugar.c: the defs of every class_eval text written in a class or module body, read for the folds ahead of the walk; the walk grafts the texts (sce_walk_frame) */
 int sce_span(Compiler *c, HostStep *h, int owner, int body, int at, int n, const char *locals, const char *gone);   /* ... over spliced statements */
 void sce_facts_free(struct SceFacts *f);
@@ -1550,6 +1551,7 @@ void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc)
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
+int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int string_name);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 /* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such

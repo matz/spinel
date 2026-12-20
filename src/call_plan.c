@@ -5543,6 +5543,9 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
   unsigned char removed = 0;
   for (int k = 0; k < n; k++) {
     any |= elab_version_extent(c, &vs[k]) != 0 || elab_version_held_row(vs[k].v, name, sg);
+    /* A callback may run inside the statement, just as a method
+       body can expose different versions to one call site. */
+    any |= vs[k].v->ordered_remove;
     if (vs[k].v->kind == LR_REMOVE) removed = 1;
   }
   int bh = -1;
@@ -9031,21 +9034,23 @@ int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const cha
 }
 
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out);
-/* Do presence readers of builtin cls's class method `name` read its versions' cells (cplan_cmethod_presence): a
-   builtin's class side the program defines the name on, every version on the chain cls's own singleton's (not a
-   superclass's, nor one of the instance methods of Module and Object the chain goes on into), each a def or an undef
-   of the visibility it records, which a visibility word (`private :name`, `private_class_method`) changes in its
-   cell where it runs (VerGuard.vis). Not a remove, which leaves CRuby no builtin singleton method behind the defs,
-   nor a module_function's copy or an alias, whose versions do not record the singleton's own visibility: the
-   entry answers those */
+/* Read a singleton table directly when all versions belong to it:
+   a builtin reopening, or a program class whose removal can stop
+   between callbacks. An alias, a copied entry or another owner
+   requires the normal dispatch lookup. */
 static int ver_cside_reads(Compiler *c, int cls, const char *name) {
   ElabVersion vs[VER_MAX_ARMS], own[VER_MAX_ARMS];
-  if (cls < 0 || cls >= c->nclasses || !c->classes[cls].is_builtin_const) return 0;
+  if (cls < 0 || cls >= c->nclasses) return 0;
+  int builtin = c->classes[cls].is_builtin_const;
+  if (!builtin && !elab_method_replaced(c, name)) return 0;
   int nv = elab_chain_versions(c, cls, 1, name, vs, VER_MAX_ARMS);
   if (nv <= 0 || elab_history_versions(c, cls, 1, name, own, VER_MAX_ARMS) != nv) return 0;
-  for (int i = 0; i < nv; i++)
-    if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_UNDEF) return 0;
-  return 1;
+  int ordered = 0;
+  for (int i = 0; i < nv; i++) {
+    if (!builtin && vs[i].v->ordered_remove) ordered = 1;
+    else if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_UNDEF) return 0;
+  }
+  return builtin || ordered;
 }
 /* Does presence reader id ask the version cells of cls's class method name:
    one the record cannot order there (on a builtin's class side, one before
@@ -9210,12 +9215,16 @@ int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *ou
   return any;
 }
 
-/* See call_plan.h. */
-int cplan_cells_fixed(const CplanCells *cs) {
-  for (int k = 0; k < cs->n; k++)
-    if (cs->vis[k][0] || cs->ans[k] != cs->els) return 0;
-  return 1;
+/* A trailing version with the fallback answer needs no test. An
+   inherited accessor can lack a cell while a nearer undef still needs
+   its own. Only trim the suffix: earlier tests can mask later ones. */
+static int presence_tests(const CplanCells *cs) {
+  for (int k = cs->n - 1; k >= 0; k--)
+    if (cs->vis[k][0] || cs->ans[k] != cs->els) return k + 1;
+  return 0;
 }
+/* See call_plan.h. */
+int cplan_cells_fixed(const CplanCells *cs) { return !presence_tests(cs); }
 static int ver_history_guard(const Compiler *c, int cls, int sg, const char *name) {
   for (int k = 0; k < c->nver_guards; k++) {
     const struct VerGuard *g = &c->ver_guards[k];
@@ -9737,12 +9746,13 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
 /* ...one arm of list l: class k's answer, from cells *cs where some (PRA_CELLS, or the answer they fix) or
    from answer a; 0, adding none, where the cells cannot be read (a boxed receiver's or a class value's class
    then answers as the reader does without cells) */
-static int presence_arm(Compiler *c, CplanPresList *l, int k, const CplanCells *cs, int a) {
-  if (cs && !cplan_cells_fixed(cs) && !cplan_cells_testable(c, cs)) return 0;
+static int presence_arm(Compiler *c, CplanPresList *l, int k, CplanCells *cs, int a) {
+  if (cs) cs->n = presence_tests(cs);
+  if (cs && !cplan_cells_testable(c, cs)) return 0;
   if (!(l->n & (l->n - 1))) l->arm = sp_xrealloc(l->arm, sizeof *l->arm * (size_t)(l->n ? 2 * l->n : 1));
   CplanPresArm *m = &l->arm[l->n++];
   m->cls = k;
-  m->ans = !cs ? a : cplan_cells_fixed(cs) ? cs->els : PRA_CELLS;
+  m->ans = !cs ? a : cs->n ? PRA_CELLS : cs->els;
   if (cs) m->cells = *cs;
   return 1;
 }
@@ -26520,6 +26530,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   int els, like = c->scopes[last].def_node;
   if (w->bycount) {   /* (no entry of its own: its versions answer reflection as an entry's def does, ver_cond_scope, and only the calls bound to them reach them) */
     for (int i = 0; i < nv; i++) {
+      if (to[i] < 0) continue;
       nt_node_set_int(nt, c->scopes[to[i]].def_node, "cond_def_refl", 1);
       nt_node_set_int(nt, c->scopes[to[i]].def_node, "cond_def_bycount", 1);
       c->scopes[to[i]].replaced = 1;
@@ -27269,7 +27280,7 @@ static int ver_in_unrun_body(const Compiler *c, const int *par, int n) {
    one, and for super's target or method_missing when it takes one
    (ver_else_block), to pass it on. */
 static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, const ElabVersion *vs, const int *to, int nv,
-                          const char *refuse, int hcls, int held) {
+                          const char *refuse, int hcls, int held, const ElabVersion *blocked, int nb) {
   Compiler *c = q->c;
   int blk = 0, undef = 0, last = -1, els = VK_NOMETHOD, eb;
   for (int i = 0; i < nv; i++) {
@@ -27315,7 +27326,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
     }
     for (int i = 0; i < seen.n; i++) {
       q->far = seen.v[i] + 1;
-      ver_named_add(q, cls, sg, name, vs, to, nv, refuse, hcls, held);
+      ver_named_add(q, cls, sg, name, vs, to, nv, refuse, hcls, held, blocked, nb);
     }
     q->far = 0;
     free(seen.v);
@@ -27338,7 +27349,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   if (els == VK_KEEP && !held) return;
   if (els == VK_KEEP) refuse = "cond_def_override";
   eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els, name, ar);
-  if (undef && !refuse) {
+  if ((undef || nb) && !refuse) {
     int mb = ver_else_block(c, cls, sg, last, VK_MM, name, -1);
     if (mb) blk = 1;
   }
@@ -27348,6 +27359,13 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   *w = (VerNamed){ cls, sg, hcls, nv, ar, blk, els, blk && eb != 1, !refuse && (held & 1), (held & 4) != 0, 0, bycount, last, 0, name, refuse, { { 0 } }, { 0 } };
   memcpy(w->vs, vs, sizeof *vs * (size_t)nv);
   memcpy(w->to, to, sizeof *to * (size_t)nv);
+  /* A successful undef blocks the inherited fallback. It shares the
+     accessor's cell but supplies neither a scope nor an arity, so add
+     its missing-method arm after planning the callable versions. */
+  for (int i = 0; i < nb; i++) {
+    w->vs[w->nv] = blocked[i];
+    w->to[w->nv++] = -1;
+  }
 }
 /* (built once, at the first module's history: every mixin's class, listed
    under its module, and the scopes in def_node order, each its def_node
@@ -27433,6 +27451,8 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   const char *refuse = NULL;
   int to[VER_MAX_ARMS], nv = cls < -1 ? -1 : elab_history_versions(c, cls, sg, name, vs, VER_MAX_ARMS), na = 0, bad = 0, held = 0, dc;
   int mod = cls >= 0 && !sg && comp_class_is_module(c, &c->classes[cls]), vis0 = nv > 0 ? vs[0].v->vis : 0;
+  ElabVersion blocked[VER_MAX_ARMS];
+  int nb = 0;
   int string_guard = ct_versioned_string_reader(c, cls, sg, name) && conditional_guard_method(c, cls, name) >= 0;
   int range_guard = ver_range_each(c, cls, sg, name) && ver_range_each_restored(c, vs, nv);
   for (int i = 0; i < nv; i++) {
@@ -27447,6 +27467,10 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
           : ver_cond_accessor(c, &vs[i]) ? 2
           : (d->may && ver_in_md_guard(c->nt, par, d->node)) ? 4 : 0;
     if (st < 0 || par[st] < 0 || (d->may == LR_MAY_IN && st != d->node) || ver_in_unrun_body(c, par, d->node)) { bad = 1; continue; }
+    if ((held & 2) && d->kind == LR_UNDEF && d->may == LR_MAY_IN) {
+      blocked[nb++] = vs[i];
+      continue;
+    }
     /* Removing the record's hook clears its cell (ver_cells_write).
        The entry's ordinary fallback handles that state. */
     if (d->kind == LR_REMOVE && sg && is_method_missing_method(name) &&
@@ -27483,7 +27507,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
     if (sup || ver_init_else_kind(c, cls, to, na, last < nc - 1) == VK_KEEP) ver_named_refuse_at(q, cls, sg, name);
     return;
   }
-  if (!mod) { ver_named_add(q, cls, sg, name, vs, to, nv, refuse, cls, held); return; }
+  if (!mod) { ver_named_add(q, cls, sg, name, vs, to, nv, refuse, cls, held, blocked, nb); return; }
   /* (a module's: asked of every includer first, armed only when no held includer fails) */
   int fail = 0, n0 = q->n, hn = elab_history_versions(c, cls, 0, name, cv, VER_MAX_ARMS), nk = 1, wide = 0, *ks;
   const int core[] = { CORE_OBJECT, CORE_BASIC_OBJECT, CORE_KERNEL, CORE_MODULE, CORE_CLASS };
@@ -27543,7 +27567,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
       int mi = ksg ? comp_cmethod_in_class(c, k, name) : comp_method_in_class(c, k, name);
       mtab_leave(c);
       if (i == nv && mi >= 0 && c->scopes[mi].def_node == c->scopes[kto[nv - 1]].def_node)
-        ver_named_add(q, k, ksg, name, vs, kto, nv, refuse, cls, held);
+        ver_named_add(q, k, ksg, name, vs, kto, nv, refuse, cls, held, blocked, nb);
       else fail = 1;
     }
   free(ks);
@@ -29466,12 +29490,12 @@ static int ver_is_body_remove_node(Compiler *c, int id, int *cls, int *sg, int *
   } else if (k != NK_UndefNode) {
     return 0;
   }
-  /* A class-body undef with an uncertain operand needs the same
+  /* A class-body edit with an uncertain operand needs the same
      ordered checks and writes as a method-body edit, on a fixed owner. */
-  int owner = nt_int(nt, id, "undef_dynamic", 0);
+  int owner = nt_int(nt, id, "edit_dynamic", 0);
   if (owner) {
     *cls = owner - 1;
-    *sg = nt_int(nt, id, "undef_sg", 0);
+    *sg = nt_int(nt, id, "edit_sg", 0);
   } else if (elab_body_call_version(c, id, cls, sg) < 0) return 0;
   if (is_remove) *is_remove = rm;
   return 1;
@@ -29500,7 +29524,7 @@ static int ver_collect_body_removes(Compiler *c, int **out) {
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
   int cls = -1, sg = 0;
   if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) return 0;
-  if (nt_int(c->nt, id, "undef_dynamic", 0)) {
+  if (nt_int(c->nt, id, "edit_dynamic", 0)) {
     if (cap > 0) tgts[0] = cls;
     return 1;
   }
@@ -29529,9 +29553,17 @@ static int remove_mixin_cells(Compiler *c, int cls, int owner, int *cells) {
   }
   return count;
 }
-static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, const char *nm, CplanBodyRemove *out) {
+static void ver_eval_cell_name(int evals, char cell[32]) {
+  snprintf(cell, 32, "$__spinel_eval_%d", evals);
+}
+static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, int arg, CplanBodyRemove *out) {
+  const char *nm = vis_arg_name(c->nt, arg);
+  if (!nm) return 0;
   memset(out, 0, sizeof *out);
   out->name = nm;
+  int evals = 0;
+  out->string_name = rm && elab_remove_string_name(c, id, arg, nm, &evals);
+  if (evals) ver_eval_cell_name(evals, out->eval_cell);
   out->cls = cls;
   out->sg = sg;
   out->is_remove = rm;
@@ -29590,15 +29622,16 @@ int cplan_body_remove_step(Compiler *c, int id, int cls_override, int k, CplanBo
   int cls = -1, sg = 0, rm = 0;
   if (!ver_is_body_remove_node(c, id, &cls, &sg, &rm)) return 0;
   if (cls_override >= 0) cls = cls_override;
-  char b[ELAB_FORM_NAME_CAP];
-  const char *nm = elab_call_form_name(c->nt, id, k, b, sizeof b, NULL);
-  if (!nm) return 0;
-  return versioned_remove_step(c, id, cls, sg, rm, nm, out);
+  int n;
+  const int *av = nt_kind(c->nt, id) == NK_UndefNode ? nt_arr(c->nt, id, "names", &n) : nt_call_args(c->nt, id, &n);
+  return k >= 0 && k < n && versioned_remove_step(c, id, cls, sg, rm, av[k], out);
 }
 /* A class-body removal runs one name at a time. A NameError on one
    name leaves previous edits in force and subsequent slots untouched. */
-int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out) {
-  if (io_family_class(c, cls)) return versioned_remove_step(c, id, cls, 0, 1, name, out);
+int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemove *out) {
+  if (io_family_class(c, cls)) return versioned_remove_step(c, id, cls, 0, 1, arg, out);
+  const char *name = vis_arg_name(c->nt, arg);
+  if (!name) return 0;
   int framed = elab_plan_enter(c, id), own = ELAB_UNKNOWN;
   LoadPoint p = elab_point_of(c, id);
   if (p.region >= 0 && !elab_in_unplaced_block(c, id)) {
@@ -29606,8 +29639,9 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, Cpla
     if (own == ELAB_UNKNOWN) own = elab_own_method_at(c, cls, name, p);
   }
   if (framed) elab_plan_leave(c);
-  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
-  return own == ELAB_NO;
+  if (own != ELAB_NO) return 0;
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_remove_string_name(c, id, arg, name, NULL) };
+  return 1;
 }
 /* A definition and an undef write the same version cell. Test only
    the undef versions, so a later definition restores the source. */
@@ -29639,6 +29673,37 @@ static void ver_alias_cell(Compiler *c, int id, int keep) {
     if (plan.n) ver_cell_keep(c, plan.cell);
     free(plan.values);
   }
+}
+
+/* A method body can run on both sides of the very same eval. Share one
+   monotonic cell per observed spelling, written on entry to any text
+   that interns it, before even the first statement can raise. */
+static void ver_eval_cells(Compiler *c, int keep) {
+  SpStrSet seen = {0};
+  for (int id = an_calls_named_first(c, "remove_method"); id >= 0; id = an_calls_named_next(id)) {
+    int cls, sg, argc;
+    if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
+    const int *args = nt_call_args(c->nt, id, &argc);
+    for (int k = 0; k < argc; k++) {
+      int arg = args[k], evals;
+      if (nt_kind(c->nt, arg) != NK_StringNode) continue;
+      const char *name = vis_arg_name(c->nt, arg);
+      if (!name || !elab_remove_string_name(c, id, arg, name, &evals) || !evals ||
+          !sp_strset_add_ref(&seen, name, 16)) continue;
+      char cell[32];
+      ver_eval_cell_name(evals, cell);
+      if (keep) { ver_cell_keep(c, cell); continue; }
+      int top = prog_root_stmts(c, 0), ntop = 0, at;
+      const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
+      if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
+      while ((at = elab_next_id_eval(c, &evals)) >= 0) {
+        int list = elab_stmt_list(c, at, NULL);
+        if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
+      }
+      args = nt_call_args(c->nt, id, &argc);
+    }
+  }
+  sp_strset_free_refs(&seen);
 }
 
 static void ver_alias_cells(Compiler *c, int keep) {
@@ -29757,6 +29822,7 @@ void ver_cells_settle(Compiler *c) {
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
   if (any) ver_forwarding_cells(c, 1);
   if (any) ver_alias_cells(c, 1);
+  if (any) ver_eval_cells(c, 1);
   if (any) ver_io_edit_cells(c, 1);
   if (any) ver_enum_edit_cells(c, 1);
   /* (the entries a Method's maker captures, ver_maker_entries: their reads count as the C's though no call reaches
@@ -29937,7 +30003,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   /* (a body remove_method / undef_method / undef checks presence and writes
      its cell in order at emission time, emit_body_remove_undef) */
   if ((v->v->body && (v->v->kind == LR_REMOVE || v->v->kind == LR_UNDEF)) ||
-      nt_int(nt, v->v->node, "undef_dynamic", 0) || ver_io_class_remove(c, par, v)) {
+      nt_int(nt, v->v->node, "edit_dynamic", 0) || ver_io_class_remove(c, par, v)) {
     if (v->cell >= *nh) *nh = v->cell + 1;
     return;
   }
@@ -29947,8 +30013,8 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
      version's; an undef has no visibility to write) */
   int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, node, -2 - v->cell);
   /* A hook may restore the method between two occurrences of the same
-     name. Deduplicate at the publication site, not the enclosing undef. */
-  int hook = v->v->undef_hook;
+     name. Deduplicate at the publication site, not the enclosing edit. */
+  int hook = v->v->edit_hook;
   int anchored = hook && par[hook] == par[st];
   int cw = ver_cell_once(cells, anchored ? hook : node, v->cell);
   if (!cw && !vw) return;
@@ -29968,14 +30034,18 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
     int only = elab_version_by_class(c, v);
     VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
-    /* Publish a later undef immediately before its own callback. */
+    /* Publish a later edit immediately before its own callback. */
     if (anchored) x.stmt = hook, x.after = 0;
     /* A deferred alias without a single copyable source checks for
        undef at the statement itself. Publish both destination cells
        only on the normal continuation of that check. */
     if (v->v->kind == LR_ALIAS && nt_str(nt, node, "alias_source")) x.after = 1;
-    if (cw) ver_write_add(wp, nwp, x);
-    if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+    /* The dispatcher runs after the conditional even when no arm
+       ran. Only the selected arm below installs a method. */
+    if (!v->v->arm1 || !nt_int(nt, node, "cond_lone_disp", 0)) {
+      if (cw) ver_write_add(wp, nwp, x);
+      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+    }
     if (v->cell >= *nh) *nh = v->cell + 1;
     if (from > *nh) *nh = from;
   }
@@ -29999,6 +30069,7 @@ void ver_cells_write(Compiler *c) {
   ver_io_edit_cells(c, 0);
   ver_enum_edit_cells(c, 0);
   ver_alias_cells(c, 0);
+  ver_eval_cells(c, 0);
   /* (the Kernel cells the include calls write, as globals before the types are derived) */
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);

@@ -4994,6 +4994,19 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int sym = argv[0], mo = kind == CP_SEND_CAPTURE;
   int t = ++g_tmp, recv = nt_ref(nt, id, "receiver"), sv_nargov = g_argov.n;
   TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
+  if (rt == TY_VOID && recv >= 0) {
+    Buf *outer_pre = g_pre, rpre = {0}, rb = {0};
+    g_pre = &rpre;
+    emit_expr_for_effect(c, recv, &rb);
+    g_pre = outer_pre;
+    buf_puts(b, "({ ");
+    if (rpre.p) buf_puts(b, rpre.p);
+    buf_printf(b, "%s; sp_box_nil(); })", rb.p ? rb.p : "(void)0");
+    free(rpre.p); free(rb.p);
+    view_pop(c, dsend_view);
+    view_unbind(sv_nargov);
+    return 1;
+  }
   buf_puts(b, "({ ");
   int recv_held = 0;
   /* a receiver evaluated into a local for the arms (desugar_dynamic_send)
@@ -16386,12 +16399,14 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
   buf_puts(b, "if (!(");
   emit_guarded_cells_answer(c, &step->present, step->prepend, b);
   if (step->is_remove) {
-    buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
-    buf_puts(b, "method '");
-    emit_c_escaped(b, step->name);
-    buf_puts(b, step->sg ? "' not defined in #<Class:" : "' not defined in ");
-    emit_c_escaped(b, cn);
-    buf_puts(b, step->sg ? ">\");" : "\");");
+    buf_printf(b, ")) sp_raise_remove_absent(%d, %d, ", step->cls, step->sg);
+    emit_str_literal(b, step->name);
+    buf_puts(b, ", ");
+    emit_str_literal(b, cn);
+    buf_puts(b, ", ");
+    if (step->eval_cell[0]) emit_cell_match(c, step->eval_cell, 0, b);
+    else buf_printf(b, "%d", step->string_name);
+    buf_puts(b, ");");
   } else {
     /* The error names the singleton class but exposes its attached
        class as NameError#receiver. */
@@ -19466,22 +19481,22 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_puts(b, "({ ");
       if (argc) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
       /* rindex walks from the back, and its Enumerator yields that way */
-      buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from%s(", te, sp_streq(name, "rindex") ? "_rev" : "");
+      buf_printf(b, "sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       emit_enum_maker_source(c, recv, b);
       const char *lab = nt_str(nt, id, "enum_label");
-      buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : name, te);
+      buf_printf(b, ", %d); _t%d->meth = SPL(\"%s\"); _t%d; })", sp_streq(name, "rindex"), te, lab ? lab : name, te);
       return 1;
     }
     /* (each_entry walks as each does, under its own #inspect name) */
     if (sp_streq(name, "each_entry")) {
       int te = ++g_tmp;
-      buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
+      buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       emit_boxed(c, recv, b);
-      buf_printf(b, "); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
+      buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
     }
-    buf_printf(b, "sp_Enumerator_new_from%s(", sp_streq(name, "reverse_each") ? "_rev" : "");
-    emit_boxed(c, recv, b); buf_puts(b, ")");
+    buf_puts(b, "sp_enum_ary_each(");
+    emit_boxed(c, recv, b); buf_printf(b, ", %d)", sp_streq(name, "reverse_each"));
     return 1;
   }
   /* arr.each_with_index / arr.each_index with no block -> an external
@@ -29885,6 +29900,12 @@ int method_obj_of_native_func(Compiler *c, int recv, const char *sym) {
   const char *rcn = nt_str(nt, recv, "name");
   return rcn && sym && comp_native_find(c, rcn, sym) >= 0;
 }
+/* Does the program define a class method `name` (`def self.name`, `class << X; def name`)? */
+static int user_cmethod_named(Compiler *c, const char *name) {
+  int n = 0;
+  comp_cmethod_candidates(c, name, &n);
+  return n > 0;
+}
 int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, Buf *b) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || (!nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
@@ -29906,7 +29927,30 @@ int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, 
                                            "Warning", "ARGF", "ObjectSpace", NULL };
   int builtin = rci >= 0 || is_builtin_class_name(rcn) || is_builtin_module_name(rcn) ||
                 is_builtin_exception_name(rcn);
-  for (int k = 0; !builtin && RECV_ONLY[k]; k++) builtin = sp_streq(rcn, RECV_ONLY[k]);
+  int recv_only = 0;
+  for (int k = 0; RECV_ONLY[k]; k++) recv_only |= sp_streq(rcn, RECV_ONLY[k]);
+  builtin |= recv_only;
+  /* A builtin class answers no class method of a name no builtin's or library's class method row holds, no
+     Object, Kernel, Module or Class method is, and the program defines no method of, nor answers by
+     respond_to_missing?: the capture raises CRuby's NameError where it runs (`String.method(:minmax)`) */
+  if (builtin && !recv_only && sym && (is_builtin_class_name(rcn) || is_builtin_exception_name(rcn)) &&
+      !is_builtin_module_name(rcn) && !builtin_cmethod_name_any(sym) && !is_object_method_name(sym) &&
+      !builtin_object_method_known(sym) && !builtin_module_method_known(sym) && core_method_vis("Class", sym, 1, NULL) <= 0 &&
+      !an_user_defines_method(c, sym) && !an_user_defines_method(c, RESPOND_TO_MISSING_NAME) &&
+      !user_cmethod_named(c, sym) && !user_cmethod_named(c, RESPOND_TO_MISSING_NAME)) {
+    /* (CRuby's receiver is the class's singleton class) */
+    buf_puts(b, "({ sp_Class _mor = ");
+    emit_expr(c, recv, b);
+    buf_puts(b, "; sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(_mor.cls_id), NULL})); sp_exc_stage_name(");
+    emit_str_literal(b, sym);
+    buf_puts(b, "); sp_raise_cls(\"NameError\", ");
+    Buf msg = {0};
+    buf_printf(&msg, "undefined method '%s' for class '#<Class:%s>'", sym, rcn);
+    emit_str_literal(b, msg.p);
+    free(msg.p);
+    buf_puts(b, "); (sp_BoundMethod *)0; })");
+    return 1;
+  }
   if (builtin) {
     char msg[512];
     snprintf(msg, sizeof msg,

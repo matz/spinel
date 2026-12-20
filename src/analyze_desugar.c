@@ -14776,7 +14776,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          other branch is not typed yet reads as nil (`k == A ? k : nil` on a
          `const_get` local), and lowered then its only arms were nil's, so
          `pick("A").public_send(name)` raised NoMethodError on A. */
-      if ((rt == TY_UNKNOWN || rt == TY_NIL) && g_infer_optimistic) continue;
+      if ((rt == TY_UNKNOWN || rt == TY_VOID || rt == TY_NIL) && g_infer_optimistic) continue;
       /* A block-carrying call's value is what the method yields back: the
          types its parameters take widen as the fixpoint reaches the
          program's other calls (`y(o) { |v| v }` is a String while only
@@ -14786,12 +14786,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       /* Nor one of a program's class a parameter has so far, where a call hands it an argument not typed yet: lowered
          now, its arms were that class's names alone, and the other class's method raised NoMethodError */
       if (g_infer_optimistic && ty_is_object(rt) && dsend_param_arg_untyped(c, recv)) continue;
-      no_lit_relower = (!ty_is_untyped(rt) || ndef >= 256);
+      no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || ndef >= 256);
       if (ty_is_object(rt)) {
         obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own);
         /* (the Kernel functions of a send or __send__ on it: below) */
       }
-      else if (ty_is_untyped(rt)) {
+      else if (ty_is_untyped(rt) || rt == TY_VOID) {
         int cap = 0; ANameHash seen; memset(&seen, 0, sizeof seen);
         /* the methods of the classes the receiver can be an instance of
            (cls_fact_excludes): on `Object.const_get(x).new(req)` those
@@ -14929,7 +14929,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int source = dsend_name_source(c, argv[0]);
       { const char *sn0 = nt_str(nt, id, "name");
         int kern = obj_recv >= 0 ? (!class_is_blank_slate(c, obj_recv) || elab_class_includes_kernel(c, obj_recv))
-                                 : (ty_is_untyped(rt) || builtin_recv);
+                                 : (ty_is_untyped(rt) || rt == TY_VOID || builtin_recv);
         int cap = nown;
         /* An ordinary zero-argument clone on a typed instance goes through
            the same copy hooks as a literal call. Keep Class sends separate. */
@@ -27965,6 +27965,14 @@ int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n) {
   char msg[256];
   snprintf(msg, sizeof msg, "undefined method '%s' for nil", name);
   return disp_raise_parts(c, name, ast_str(nt, msg), nt_new_node(nt, "NilNode"), ast_array(nt, args, n), 0, 0);
+}
+int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int string_name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int args[] = { ast_int(nt, cls), ast_int(nt, sg), ast_str(nt, name), ast_str(nt, class_ruby_name(c, cls)),
+                 ast_int(nt, string_name) };
+  int fail = ast_call_args(nt, -1, "__remove_missing", args, 5);
+  nt_mark_builtin_call(nt, fail);
+  return fail;
 }
 /* CRuby reports the spelling of an unsuccessful undef as a String,
    even when the argument was a Symbol. Its receiver is the owner. */

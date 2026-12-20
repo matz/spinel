@@ -640,6 +640,7 @@ static inline int is_stdlib_const_name(const char *n) { return bn_has(n, BN_STDL
 static inline int is_loaded_stdlib_class(const char *n) {
   return n && is_stdlib_const_name(n) && builtin_table_known(n);
 }
+int builtin_interned_name(const char *n);     /* an ID already present at startup */
 int is_toplevel_const_name(const char *n);     /* a constant CRuby, or a library spinel provides, answers at the top level */
 int is_constless_builtin_name(const char *n);  /* a builtin class or module with no constants of its own */
 static inline int is_autoload_name(const char *n) { return n && sp_streq(n, "autoload"); }

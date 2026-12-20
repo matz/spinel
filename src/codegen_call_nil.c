@@ -731,6 +731,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     if (t >= 0 && !ko) buf_puts(b, *lead ? "" : " ");
     else {
       t = ++g_tmp;
+      if (!hstr) one_face_clear(t);
       /* (one representation: a String operand beside a later argument that
          runs is rendered and held as its handle, and read from it where the
          arms use it: its bytes held as they came were a view of the payload

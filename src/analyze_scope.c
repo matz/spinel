@@ -6082,7 +6082,14 @@ void register_sg_civ_after_extends(Compiler *c) {
       const char *base = j < k->nsg_readers ? k->sg_readers[j] : k->sg_writers[j - k->nsg_readers];
       char ivname[260];
       snprintf(ivname, sizeof ivname, "@%s", base);
-      if (!comp_is_sg_civ(k, base) && cmethod_names_ivar(c, i, ivname)) comp_add_sg_civ(k, base);
+      if (comp_is_sg_civ(k, base)) continue;
+      /* (also a class method an ancestor defines, which the class runs on itself: `1.times { attr_accessor :x }`
+         in the parent's `class << self` makes `def self.x = @x` there, and a bare `x` in the parent's class method
+         run on this class reaches that; this class's own accessor is the same `@x`) */
+      for (int a = i, g = 0; a >= 0 && a < c->nclasses && g < 256; a = c->classes[a].parent, g++) {
+        if (cmethod_names_ivar(c, a, ivname)) { comp_add_sg_civ(&c->classes[i], base); break; }
+        if (a == c->classes[a].parent) break;
+      }
     }
   }
 }

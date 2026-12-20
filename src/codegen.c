@@ -24163,10 +24163,13 @@ static int class_is_hashkey(Compiler *c, int k) {
   if (e_mi < 0 || (h_mi < 0 && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
 
   Scope *h_m = h_mi >= 0 ? &c->scopes[h_mi] : NULL;
-  if (h_m && (h_m->nparams > 0 || (h_m->ret != TY_INT && h_m->ret != TY_POLY))) return 0;
+  /* (a #hash whose parameters all have defaults, and an #eql? that takes
+     more than the other key, are called as CRuby calls them, the defaults
+     filled by emit_arm_args_text) */
+  if (h_m && (!conv_takes_no_args(c, h_mi) || (h_m->ret != TY_INT && h_m->ret != TY_POLY))) return 0;
 
   Scope *e_m = &c->scopes[e_mi];
-  if (e_m->nparams < 1 || e_m->rest_idx >= 0 || (e_m->ret != TY_BOOL && e_m->ret != TY_POLY)) return 0;
+  if (e_m->nparams < 1 || e_m->rest_idx == 0 || (e_m->ret != TY_BOOL && e_m->ret != TY_POLY)) return 0;
   LocalVar *pp = scope_local(e_m, e_m->pnames[0]);
   TyKind pt = (pp && pp->type != TY_UNKNOWN) ? pp->type : TY_POLY;
   if (ty_is_object(pt)) { if (ty_object_class(pt) != k) return 0; }
@@ -24186,7 +24189,7 @@ static int class_is_hashonly_key(Compiler *c, int k) {
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
   Scope *h_m = &c->scopes[h_mi];
-  return h_m->nparams == 0 && (h_m->ret == TY_INT || h_m->ret == TY_POLY);
+  return conv_takes_no_args(c, h_mi) && (h_m->ret == TY_INT || h_m->ret == TY_POLY);
 }
 
 /* 1 if instantiated class k is a pure Struct/Data (no user ==/eql?/hash), so
@@ -24329,22 +24332,29 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
-    const char *dcn = c->classes[defcls].c_name;
-    const char *slf = c->classes[defcls].is_value_type ? "*" : "";
+    char self[160];
+    snprintf(self, sizeof self, "%s(sp_%s *)p", c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name);
+    /* (the defaults of a #hash whose parameters all have them) */
+    Buf hpre = {0}, hargs = {0};
+    char hraise[640] = {0};
+    emit_arm_args_text(c, mi, self, NULL, 0, &hpre, &hargs, NULL, hraise, sizeof hraise);
+    const char *ha = hargs.p ? hargs.p : "";
     CplanCells h_live;
     int h_guarded = cplan_hook_live_cells(c, k, "hash", 0, &h_live);
     buf_printf(b, "    case %d: { ", k);
+    buf_drain_to(&hpre, b);
     if (h_guarded) {
       buf_puts(b, "if (");
       emit_cells_answer(c, &h_live, b);
       buf_puts(b, ") ");
     }
     if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
-      buf_printf(b, "return sp_oint_arg(%s(%s(sp_%s *)p%s));", mc_method(c, m), slf, dcn, bridge_blk_arg(c, mi));
+      buf_printf(b, "return sp_oint_arg(%s(%s%s));", mc_method(c, m), self, ha);
     else if (m->ret == TY_INT)
-      buf_printf(b, "return (sp_int)%s(%s(sp_%s *)p%s);", mc_method(c, m), slf, dcn, bridge_blk_arg(c, mi));
+      buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
     else
-      buf_printf(b, "return sp_rbval_hash_key(%s(%s(sp_%s *)p%s));", mc_method(c, m), slf, dcn, bridge_blk_arg(c, mi));
+      buf_printf(b, "return sp_rbval_hash_key(%s(%s%s));", mc_method(c, m), self, ha);
+    free(hargs.p);
     if (h_guarded) {
       ClassInfo *ci = &c->classes[k];
       if (ci->is_struct || ci->is_data) { buf_puts(b, " "); emit_struct_hash_body(c, ci, b); }
@@ -24383,21 +24393,30 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     else {
       snprintf(argbuf, sizeof argbuf, "sp_box_obj(b_, cls_id)");
     }
-    strncat(argbuf, bridge_blk_arg(c, mi), sizeof argbuf - strlen(argbuf) - 1);
-    const char *dcn = c->classes[defcls].c_name;
-    const char *slf = c->classes[defcls].is_value_type ? "*" : "";
+    char self[160];
+    snprintf(self, sizeof self, "%s(sp_%s *)a", c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name);
+    /* the other key, then the defaults of an #eql? that takes more */
+    const char *arg = argbuf;
+    Buf epre = {0}, eargs = {0};
+    char eraise[640] = {0};
+    int ebound = emit_arm_args_text(c, mi, self, &arg, 1, &epre, &eargs, NULL, eraise, sizeof eraise);
+    const char *ea = eargs.p ? eargs.p : "";
     CplanCells e_live;
     int e_guarded = cplan_hook_live_cells(c, k, "eql?", 1, &e_live);
     buf_printf(b, "    case %d: { ", k);
+    buf_drain_to(&epre, b);
     if (e_guarded) {
       buf_puts(b, "if (");
       emit_cells_answer(c, &e_live, b);
       buf_puts(b, ") ");
     }
-    if (m->ret == TY_BOOL)
-      buf_printf(b, "return %s(%s(sp_%s *)a, %s);", mc_method(c, m), slf, dcn, argbuf);
+    if (!ebound)   /* an #eql? that needs more than the other key: CRuby's ArgumentError */
+      buf_printf(b, "{ %s return FALSE; }", eraise);
+    else if (m->ret == TY_BOOL)
+      buf_printf(b, "return %s(%s%s);", mc_method(c, m), self, ea);
     else
-      buf_printf(b, "return sp_poly_truthy(%s(%s(sp_%s *)a, %s));", mc_method(c, m), slf, dcn, argbuf);
+      buf_printf(b, "return sp_poly_truthy(%s(%s%s));", mc_method(c, m), self, ea);
+    free(eargs.p);
     if (e_guarded) {
       ClassInfo *ci = &c->classes[k];
       if (ci->is_struct || ci->is_data) { buf_puts(b, " "); emit_struct_eql_body(c, ci, b); }

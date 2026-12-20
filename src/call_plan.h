@@ -808,6 +808,7 @@ int cplan_class_value_may_be_rt(Compiler *c, int node);
 int cplan_bind_call_rt_owner(Compiler *c, int id);
 /* A miss keeps a String until the spelling has an ID. A nonempty
    cell tracks whether an eval or definition has supplied one. */
+const LocalVar *cplan_next_computed_ivar_id(Compiler *c, int *cursor, const char **name);
 const LocalVar *cplan_ivar_id_write(Compiler *c, int id);
 int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, char cell[32]);
 int cplan_class_new(const Compiler *c, int id, int *site);

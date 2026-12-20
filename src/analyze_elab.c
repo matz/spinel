@@ -25448,7 +25448,7 @@ static void lr_note_id_at(LoadRecord *r, const char *id, int first, int in_call)
 }
 
 static void lr_note_id(LoadRecord *r, const char *id, int first) {
-  lr_note_id_at(r, id, first, 0);
+  lr_note_id_at(r, id, first, ID_AT_STATEMENT);
 }
 
 /* The parser also interns ordinary short Strings, so pool membership
@@ -25501,14 +25501,22 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
 void elab_index_method_id(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !*name || builtin_interned_name(name) || sp_strset_has(&r->literal_ids, name)) return;
-  /* A reflective ivar write also interns its literal spelling. Its
-     value may raise, so the builtin publishes the ID after evaluation. */
+  /* The builtin publishes the ID after both arguments run. A computed
+     name can match any observed ivar spelling. One marker per spelling
+     suffices: every computed store uses the same set of cells. */
   if (ivar_name_ok(name)) {
+    int computed = 0;
     for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
       int argc;
       const int *args = nt_call_args(c->nt, id, &argc);
-      if (argc == 2 && nt_kind(c->nt, args[0]) == NK_StringNode &&
-          sp_streq(nt_str(c->nt, args[0], "content"), name)) lr_note_id_at(r, name, id, 1);
+      if (argc != 2) continue;
+      NodeKind kind = nt_kind(c->nt, args[0]);
+      if (kind == NK_StringNode) {
+        if (sp_streq(nt_str(c->nt, args[0], "content"), name)) lr_note_id_at(r, name, id, ID_AT_CALL);
+      } else if (kind != NK_SymbolNode && !computed) {
+        lr_note_id_at(r, name, id, ID_AT_COMPUTED_IVAR);
+        computed = 1;
+      }
     }
   }
   char *writer = setter_name_of(name);
@@ -25520,7 +25528,7 @@ void elab_index_method_id(Compiler *c, const char *name) {
         if (!lr_is_version(d) || (w ? d->kind != LR_WRITER : d->kind >= LR_UNDEF)) continue;
         /* A visibility modifier can wrap the definition. */
         const LrStmt *s = lr_stmt_of(r, d->node);
-        if (s) lr_note_id(r, name, s->node);
+        if (s) lr_note_id(r, name, d->kind == LR_READER || d->kind == LR_WRITER ? d->node : s->node);
         /* An accessor in a method body runs at the call itself. It has
            no load statement and must not intern the name at the def. */
         else if (d->body && d->node >= 0 && (d->kind == LR_READER || d->kind == LR_WRITER))
@@ -25556,6 +25564,11 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
     int first = r->eval_sites[j].first;
     if (r->eval_sites[j].in_call) { if (evals) uncertain = 1; continue; }
     int order = elab_cmp(elab_point_of(c, first), at);
+    /* An accessor nested in an argument list installs its name at
+       the call. A frame's literal IDs still precede its first call. */
+    if (order == PROG_SAME && first != site && nt_kind(c->nt, first) == NK_CallNode &&
+        is_attr_name(nt_str(c->nt, first, "name")))
+      order = lr_run_order(c, first, site);
     if (order == PROG_AFTER) continue;
     if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;
     else if (order == PROG_BEFORE || order == PROG_SAME) return 0;

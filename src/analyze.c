@@ -57121,6 +57121,14 @@ static void an_presence_observe(Compiler *c, int id) {
   Scope *s = comp_scope_of(c, id);
   int own = s && !s->is_cmethod && s->class_id >= 0 ? s->class_id : -1;
   an_presence_writes(c, id);
+  /* an ivar write on self of a class an object of which may be frozen: the FrozenError's message is the object's
+     inspect */
+  if (own >= 0 && c->classes[own].freeze_observed &&
+      (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
+       k == NK_InstanceVariableOperatorWriteNode)) {
+    an_presence_class(c, id, own, OBS_INSPECT, 0);
+    return;
+  }
   if (k == NK_DefinedNode) {
     if (nt_kind(nt, nt_ref(nt, id, "value")) == NK_InstanceVariableReadNode) an_presence_class(c, id, own, 0, 0);
     return;
@@ -57205,6 +57213,46 @@ static void vt_drop_boxed_fact_classes(Compiler *c, int node) {
     c->classes[q].is_value_type = 0;
 }
 
+/* freeze/frozen? reaching a class's instances needs the GC-header frozen bit, which a by-value struct doesn't have:
+   force heap representation and mark the class so codegen guards its ivar stores. A poly-receiver freeze can hit
+   any boxable instance, so it marks every class. */
+static void vt_freeze_marks(Compiler *c, int id) {
+  const char *fzn = nt_str(c->nt, id, "name");
+  /* `o.clone(freeze: true)` freezes the copy, an instance of o's class:
+     any argument may carry freeze: (a keyword, a splat or a run-time
+     value), so a clone with arguments counts as a freeze -- unless
+     the receiver's class has its own clone (below) */
+  int fz_clone = is_clone_name(fzn) && nt_ref(c->nt, id, "arguments") >= 0;
+  if (!fzn || !(is_freeze_family(fzn) || fz_clone)) return;
+  int frecv = nt_ref(c->nt, id, "receiver");
+  int q = -1;
+  if (frecv >= 0) {
+    TyKind frt = comp_ntype(c, frecv);
+    if (ty_is_object(frt)) q = ty_object_class(frt);
+    else if (frt == TY_POLY && (sp_streq(fzn, "freeze") || fz_clone))
+      /* a poly-receiver freeze can hit any class's instance, so every
+         class must carry the GC-header frozen bit -- disqualify them all
+         from the by-value layout too, matching the single-class path */
+      for (int q2 = 0; q2 < c->nclasses; q2++) {
+        c->classes[q2].is_value_type = 0;
+        c->classes[q2].freeze_observed = 1;
+      }
+  }
+  else {
+    Scope *fs = comp_scope_of(c, id);
+    if (fs && fs->class_id >= 0 && !fs->is_cmethod) q = fs->class_id;
+  }
+  if (fz_clone && q >= 0 && q < c->nclasses && call_target(c, id, q, fzn, CT_METHODS, NULL) >= 0) q = -1;
+  /* the receiver (or self) may be an instance of a subclass: a
+     freeze in Base#initialize freezes a Child's instance too, so
+     Child's ivar stores take the guard as well */
+  if (q >= 0 && q < c->nclasses)
+    for (int q2 = 0; q2 < c->nclasses; q2++)
+      if (q2 == q || is_descendant(c, q2, q)) {
+        c->classes[q2].is_value_type = 0;
+        c->classes[q2].freeze_observed = 1;
+      }
+}
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and
      slot may hold nil, from the settled types, ahead of the layout choice
@@ -57266,6 +57314,10 @@ static void an_phase_value_types(Compiler *c) {
   /* every observation is made before any ivar's kind is asked (a kind reads
      what reaches its class, ivs_tracked): one asked earlier, by a layout
      read below, would stay memoised without the observations to come */
+  /* (the classes an object of which may be frozen first: an ivar write in one is an observation, its FrozenError's
+     message the object's inspect) */
+  for (int id = 0; id < c->nt->count; id++)
+    if (nt_kind(c->nt, id) == NK_CallNode) vt_freeze_marks(c, id);
   for (int id = 0; id < c->nt->count; id++)
     if (nt_kind(c->nt, id) != NK_NONE) an_presence_observe(c, id);
   ivar_order_forget(c);
@@ -57289,44 +57341,7 @@ static void an_phase_value_types(Compiler *c) {
         if ((rrecv >= 0 && !ty_is_object(rrt)) || (rq >= 0 && (q2 == rq || is_descendant(c, q2, rq))))
           c->classes[q2].is_value_type = 0;
     }
-    if (ty_k == NK_CallNode) {
-      const char *fzn = nt_str(c->nt, id, "name");
-      /* `o.clone(freeze: true)` freezes the copy, an instance of o's class:
-         any argument may carry freeze: (a keyword, a splat or a run-time
-         value), so a clone with arguments counts as a freeze -- unless
-         the receiver's class has its own clone (below) */
-      int fz_clone = is_clone_name(fzn) && nt_ref(c->nt, id, "arguments") >= 0;
-      if (fzn && (is_freeze_family(fzn) || fz_clone)) {
-        int frecv = nt_ref(c->nt, id, "receiver");
-        int q = -1;
-        if (frecv >= 0) {
-          TyKind frt = comp_ntype(c, frecv);
-          if (ty_is_object(frt)) q = ty_object_class(frt);
-          else if (frt == TY_POLY && (sp_streq(fzn, "freeze") || fz_clone))
-            /* a poly-receiver freeze can hit any class's instance, so every
-               class must carry the GC-header frozen bit -- disqualify them all
-               from the by-value layout too, matching the single-class path */
-            for (int q2 = 0; q2 < c->nclasses; q2++) {
-              c->classes[q2].is_value_type = 0;
-              c->classes[q2].freeze_observed = 1;
-            }
-        }
-        else {
-          Scope *fs = comp_scope_of(c, id);
-          if (fs && fs->class_id >= 0 && !fs->is_cmethod) q = fs->class_id;
-        }
-        if (fz_clone && q >= 0 && q < c->nclasses && call_target(c, id, q, fzn, CT_METHODS, NULL) >= 0) q = -1;
-        /* the receiver (or self) may be an instance of a subclass: a
-           freeze in Base#initialize freezes a Child's instance too, so
-           Child's ivar stores take the guard as well */
-        if (q >= 0 && q < c->nclasses)
-          for (int q2 = 0; q2 < c->nclasses; q2++)
-            if (q2 == q || is_descendant(c, q2, q)) {
-              c->classes[q2].is_value_type = 0;
-              c->classes[q2].freeze_observed = 1;
-            }
-      }
-    }
+    /* (the freezes are marked ahead of the observations, vt_freeze_marks) */
     /* (one String representation: a String ivar is by value only when
        every write gives it a frozen literal, which no name can change) */
     /* (an instance's write: a class-level ivar is the class object's,

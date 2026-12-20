@@ -146,6 +146,22 @@ def count_big_functions(stripped, limit = 1000)
   big
 end
 
+# A pure store writes the field. Closing parentheses before the equals
+# sign need care: (r.as_ty) is a target, but *slot(r.as_ty) and
+# *(table + r.as_ty) use the field to compute the address.
+def count_type_projections(src)
+  reads = 0
+  src.scan(/\brepr_as_ty\s*\(|(?:\.|->)\s*as_ty\b(?!\s*=(?!=))/) do
+    field = Regexp.last_match
+    if (store = /\G((?:\s*\))+)\s*=(?!=)/.match(src, field.end(0)))
+      depth = store[1].count(")")
+      next if field.pre_match.match?(/(?:\A|[^\w\s)\]])\s*(?:\(\s*){#{depth}}\w+(?:\s*(?:\.|->)\s*\w+)*\s*\z/)
+    end
+    reads += 1
+  end
+  reads
+end
+
 KPIS = [
   # #7100 Layer 1: Analysis decides, codegen prints
   {
@@ -174,7 +190,7 @@ KPIS = [
     group: "layer1",
     scope: :codegen_c,
     desc: "storage type reads via repr_as_ty() or the as_ty field",
-    rx: /\brepr_as_ty\s*\(|(?:\.|->)\s*as_ty\b(?!\s*=(?!=))/
+    fn: method(:count_type_projections)
   },
   {
     key: "cg_node_create",
@@ -190,6 +206,8 @@ KPIS = [
     desc: "node setters, replacements, swaps and restores in codegen",
     rx: /\bnt_(?:(?:node_)?set_(?!pass\b)\w+|node_(?:swap_str|restore_str|reset(?:_keep_loc)?)|
              (?:mark|clear)_builtin_call|pass_flag_(?:set|clear)|pass_flags_copy|
+             scope_locals_set|decl_in|local_facts_from|rekey_scope|paren_peel|
+             origin_set|const_id_(?:set|clear)|add_load_cands|note_dropped_target|
              put_(?!(?:source_file|file(?:_defers|_tier)?)\b)\w+|replace_\w+|copy_(?:refs|arrs|loc)|range_set_excl|str_freeze|subtree_blank|swap_nodes|truncate)\s*\(/x
   },
   {

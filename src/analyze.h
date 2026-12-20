@@ -382,11 +382,12 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
-  unsigned char alias_snapshot; /* A body alias needs the def live at its run points. */
+  unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
   int edit_hook;       /* The hook call for a later name of the same removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
+enum { LR_ALIAS_PENDING = 1, LR_ALIAS_CELL };
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
 typedef enum { LR_INCLUDE, LR_EXTEND, LR_PREPEND, LR_SG_PREPEND } LrMixKind;   /* LR_SG_PREPEND: a prepend of the singleton class, ahead of its own methods */
@@ -1212,6 +1213,9 @@ int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersio
    alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
    the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
 int elab_alias_vis_source(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap);
+/* The versions whose cell the alias copies when it runs, in the same
+   order as the destination versions. Zero for a fixed copy. */
+int elab_alias_sources(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap);
 /* ...is the instance-side alias of `name` made at node in class cls one such alias? */
 int elab_alias_vis_runtime(Compiler *c, int cls, const char *name, int node);
 /* ...and whether one of them is the method scope `scope` made of (its def
@@ -1585,7 +1589,7 @@ const ElabSurface *elab_class_surface(Compiler *c, int cls, int sg, int *n);
    name (an alias's original in target), with its version's scope
    (LrDef.scope), and whether a method body makes it (LrDef.body); names
    point into the record */
-typedef struct { int cls, sg, kind, node; const char *name, *target; int scope, body; } ElabEntry;
+typedef struct { int cls, sg, kind, node; const char *name, *target; int scope; unsigned char body, version; } ElabEntry;
 /* every class side's entries of the kinds in mask (1 << LrKind), in the
    order the load phase makes them: by class and side, then statement, then
    the argument that names them (a reader before its writer); *n of them,
@@ -1614,9 +1618,10 @@ void elab_absent_aliases(Compiler *c);
    caller frees the array. Any other accessor of a history no def is in
    stays its class's slot or field alone. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
-/* Unlinked method-body aliases and aliases in kept blocks with one
-   possible source. A positive scope identifies the def to copy. Only a
-   body alias of a fixed target may look it up by name (scope zero).
+/* Unlinked method-body aliases and aliases in kept blocks. Each positive
+   scope identifies a def to copy. For a run-time copy version is its
+   one-based slot in the destination history. Only a body alias of a
+   fixed target may look it up by name (scope zero).
    *n entries, caller frees the array. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a

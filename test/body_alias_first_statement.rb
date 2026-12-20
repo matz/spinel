@@ -1,4 +1,3 @@
-# spinel: reject-unsupported: target resolves to a single fixed method
 # The instance installer can run before the second definition in the
 # first statement of its call window. The final body would return 2.
 class Sample

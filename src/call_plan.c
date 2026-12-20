@@ -30027,7 +30027,7 @@ int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v) {
    own history's versions. The writes are placed list by list, one rebuild
    of each list's statements: ahead of a statement in the order made, after
    it in the reverse order, as one insertion at a time placed them. */
-typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word, cls, from; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes); cls: class_id + 1 when guarded by self's class; from: a visibility cell's write of the value of visibility cell from - 1 (an alias of an original whose visibility the run tells, elab_alias_vis_source) */
+typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word, cls, from; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes); cls: class_id + 1 when guarded by self's class; from: copy method or visibility cell from - 1 when the alias runs */
 static void ver_write_add(VerWrite **w, int *nw, VerWrite x) {
   if (!(*nw & (*nw - 1))) *w = sp_xrealloc(*w, sizeof **w * (size_t)(*nw ? 2 * *nw : 1));
   (*w)[(*nw)++] = x;
@@ -30855,17 +30855,17 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   int anchored = hook && par[hook] == par[st];
   int cw = ver_cell_once(cells, anchored ? hook : node, v->cell);
   if (!cw && !vw) return;
-  /* (an alias whose original's visibility the run tells takes that original's visibility cell as it runs: the
-     original's cells are written as well, its versions' and its words') */
-  int from = 0;
-  if (vw) {
+  /* Reading a cell to install an alias needs the source's writes
+     even when nobody calls the original. */
+  int from[2] = {0, 0};
+  for (int vis = 0; vis <= 1; vis++) {
+    if (vis ? !vw : !cw || v->v->alias_snapshot != LR_ALIAS_CELL) continue;
     ElabVersion src[VER_MAX_ARMS];
-    int si = elab_alias_vis_source(c, v, src, VER_MAX_ARMS);
-    if (si > 0) {
-      from = src[si - 1].cell + 1;
-      ver_word_writes(c, par, cells, wp, nwp, nh, src, si, pass);
-      for (int j = 0; j < si; j++) ver_write_version(c, nt, par, cells, &src[j], 1, pass, wp, nwp, nh);
-    }
+    int n = vis ? elab_alias_vis_source(c, v, src, VER_MAX_ARMS) : elab_alias_sources(c, v, src, VER_MAX_ARMS);
+    if (n <= 0) continue;
+    from[vis] = src[n - 1].cell + 1;
+    if (vis) ver_word_writes(c, par, cells, wp, nwp, nh, src, n, pass);
+    for (int j = 0; j < n; j++) ver_write_version(c, nt, par, cells, &src[j], vis, pass, wp, nwp, nh);
   }
   if (pass) {
     /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
@@ -30880,11 +30880,11 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     /* The dispatcher runs after the conditional even when no arm
        ran. Only the selected arm below installs a method. */
     if (!v->v->arm1 || !nt_int(nt, node, "cond_lone_disp", 0)) {
-      if (cw) ver_write_add(wp, nwp, x);
-      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+      if (cw) x.from = from[0], ver_write_add(wp, nwp, x);
+      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from[1], ver_write_add(wp, nwp, x);
     }
     if (v->cell >= *nh) *nh = v->cell + 1;
-    if (from > *nh) *nh = from;
+    for (int vis = 0; vis <= 1; vis++) if (from[vis] > *nh) *nh = from[vis];
   }
   /* Not the lone conditional def's dispatcher alone: it stands after the condition, and the
      method is there as soon as one of its arms (`name#__condN`, cond_disp) runs in its branch */
@@ -31435,10 +31435,21 @@ static int ver_cells_put(Compiler *c) {
     all[nz] = w[k];
     all[nz].k = nz;
     all[nz].g = ver_cell_node(c, cell, w[k].stmt, w[k].n);
+    /* Preserve the alias statement's value. When a cell precedes it,
+       move the guard to the first write, even for a fixed source. */
+    if (!w[k].after && w[k].node >= 0) {
+      int owner = nt_int(nt, w[k].node, "alias_freeze_owner", 0);
+      if (owner) {
+        nt_node_set_int(nt, all[nz].g, "alias_freeze_owner", owner);
+        nt_node_set_int(nt, all[nz].g, "alias_freeze_singleton", nt_int(nt, w[k].node, "alias_freeze_singleton", 0));
+        nt_node_set_int(nt, w[k].node, "alias_freeze_owner", 0);
+      }
+    }
     if (w[k].from > 0) {
-      /* (the original's visibility cell, read where the alias runs) */
+      /* Snapshot the original's method or visibility where the alias runs. */
       char src[32];
-      ver_vis_cell_name(w[k].from - 1, src);
+      if (w[k].vis) ver_vis_cell_name(w[k].from - 1, src);
+      else ver_cell_name(w[k].from - 1, src);
       int rd = nt_new_node(nt, "GlobalVariableReadNode");
       nt_node_set_str(nt, rd, "name", src);
       nt_node_set_int(nt, rd, "node_line", nt_int(nt, w[k].stmt, "node_line", 0));

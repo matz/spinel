@@ -2851,6 +2851,7 @@ void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call
    only reads or the arguments run nothing; 0 where both act. Nothing for one checked ahead already
    (emit_call_non_proc_block). */
 int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
+void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);

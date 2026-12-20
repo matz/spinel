@@ -3330,6 +3330,13 @@ static void mf_mark_cond_arms(Compiler *c, int ci, int node, const char *only) {
   if (!nt_is_cond_kind(k)) return;
   int st = nt_ref(nt, node, "statements"), n = 0;
   const int *b = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+  /* (a chain nested in a branch, `if a then if b then def m = 1 end end`: its arms are the module's as well) */
+  for (int br = node; br >= 0; br = mf_next_branch(nt, br)) {
+    int bs = nt_ref(nt, br, "statements"), bn = 0;
+    const int *bb = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++)
+      if (nt_is_cond_kind(nt_kind(nt, bb[j]))) mf_mark_cond_arms(c, ci, bb[j], only);
+  }
   for (int i = 0; i < n; i++) {
     const char *nm = nt_kind(nt, b[i]) == NK_DefNode ? nt_str(nt, b[i], "name") : NULL;
     int len = mf_arm_base_len(nm);
@@ -3405,6 +3412,13 @@ void register_module_functions(Compiler *c) {
       if (!sty) continue;
       /* arms take only a bare module_function of this body, earlier */
       if (mf_bare_call(nt, s, "module_function")) arms_mf = 1;
+      /* (and a bare one under a condition of its own, `module_function if c`, which the defs after it read as
+         one that has run) */
+      else if (nt_kind(nt, s) == NK_IfNode || nt_kind(nt, s) == NK_UnlessNode) {
+        int cs = nt_ref(nt, s, "statements"), cn = 0;
+        const int *cb = cs >= 0 ? nt_arr(nt, cs, "body", &cn) : NULL;
+        if (cn == 1 && mf_bare_call(nt, cb[0], "module_function")) arms_mf = 1;
+      }
       if (mf_call_apply(c, ci, s, stmts, k)) continue;
       if (arms_mf) mf_mark_cond_arms(c, ci, s, NULL);
     }

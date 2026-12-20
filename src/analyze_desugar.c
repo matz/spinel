@@ -46895,6 +46895,10 @@ static const char *const nil_split_own_names[] = {
 static int nil_split_served(Compiler *c, int id, const char *nm, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
   TyKind t = infer_type(c, id);
+  /* (a conversion's nil arm is emitted only for a nil the program writes: not for an ivar left unset) */
+  int conv = argc == 0 && (is_to_s_name(nm) || is_inspect_name(nm) || is_to_i_name(nm) || is_hash_name(nm) ||
+                           is_to_f_name(nm) || sp_streq(nm, "to_a") || sp_streq(nm, "to_h"));
+  if (conv && !mm_value_may_be_nil(c, nt_ref(nt, id, "receiver"))) return 0;
   if ((is_to_s_name(nm) || is_inspect_name(nm)) && argc == 0) return t == TY_STRING;
   if ((is_to_i_name(nm) || is_hash_name(nm)) && argc == 0) return t == TY_INT;
   if (is_to_f_name(nm) && argc == 0) return t == TY_FLOAT;

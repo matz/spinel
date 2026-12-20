@@ -15903,7 +15903,7 @@ static void emit_const_visibility_missing(Compiler *c, int id, int ci, Buf *b, i
   }
 }
 
-int g_upl_wrapped = -1;
+static int g_upl_wrapped = -1;
 int upl_call_site(Compiler *c, int id) {
   if (id == g_upl_wrapped || (nt_kind(c->nt, id) != NK_CallNode && !nt_is_super_kind(nt_kind(c->nt, id)))) return 0;
   int mode = (int)nt_int(c->nt, id, "upl_site", 0);
@@ -15934,17 +15934,14 @@ int upl_call_site(Compiler *c, int id) {
 /* The declaration that records call id's site, sp_upl_call(&site, id) with
    the site a static record of its frames' texts, and drops the record when
    its scope ends, after the call (sp_upl_drop) */
-void emit_upl_call(Compiler *c, int id, Buf *b) {
+static void emit_upl_call(Compiler *c, int id, Buf *b) {
   const char *text = nt_str(c->nt, id, "upl_text");
   int t = ++g_tmp;
   buf_printf(b, "int SP_CLEANUP(sp_upl_drop) _uM%d = sp_upl_call(({ static const char *const _uL%d[] = { ", t, t);
   for (const char *p = text; ; ) {
     const char *e = strchr(p, '\x01');
     size_t n = e ? (size_t)(e - p) : strlen(p);
-    char *one = malloc(n + 1);
-    memcpy(one, p, n); one[n] = 0;
-    emit_str_literal(b, one);
-    free(one);
+    emit_str_literal_n(b, p, n, 0);
     if (!e) break;
     buf_puts(b, ", ");
     p = e + 1;
@@ -15953,6 +15950,29 @@ void emit_upl_call(Compiler *c, int id, Buf *b) {
              (int)nt_int(c->nt, id, "upl_n", 1), (int)nt_int(c->nt, id, "upl_tail", 0), t, t,
              (int)nt_int(c->nt, id, "upl_id", 0), t);
 }
+
+/* A valued break moves the call into the prelude (emit_brk_wrapped_call).
+   Record its site there too, before the call runs. Keep other records
+   scoped to the expression, including in a short-circuited operand. */
+void emit_upl_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b) {
+  int saved = g_upl_wrapped;
+  g_upl_wrapped = id;
+  int pre = id != g_cg.loop.brk_skip_id && call_breaks(c, id);
+  if (pre) {
+    emit_indent(g_pre, g_indent);
+    emit_upl_call(c, id, g_pre);
+    buf_puts(g_pre, "\n");
+  }
+  else {
+    buf_puts(b, "({ ");
+    emit_upl_call(c, id, b);
+    buf_puts(b, " ");
+  }
+  emit(c, id, b);
+  if (!pre) buf_puts(b, "; })");
+  g_upl_wrapped = saved;
+}
+
 /* A self-receiver definer (or its event hook, or its version cell's write) in an inherited class method acts only
    on the receiving class (ver_cell_cls): emitted under a test of self's class where the method takes it, not at all
    in another class's copy. 1 where handled so, as a statement; 0 where the node is emitted as usual. */
@@ -22214,12 +22234,27 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       emit_path_root_effect(c, const_path_root_call(nt, crecv), b);
       buf_puts(b, ";\n");
     }
-    /* (a class a header may not have made yet, `if c then class Leaf; end end; Leaf::SIZE = 6`: its read raises
-       NameError where none ran, ahead of the value) */
+    /* (a class a header may not have made yet, `if c then class Leaf; end end; Leaf::SIZE = 6`, or a constant an alias
+       may not have set, `if c then Leaf = Lhs::Leaf end` in Rhs, `Rhs::Leaf::WIDTH = 7`: its read raises NameError
+       where none ran, ahead of the value) */
     if (recv_t < 0 && crecv >= 0 && nt_kind(nt, crecv) == NK_ConstantReadNode && an_const_read_effect(c, crecv).class_presence) {
       emit_indent(b, indent);
       emit_expr_for_effect(c, crecv, b);
       buf_puts(b, ";\n");
+    }
+    else if (recv_t < 0 && crecv >= 0 && nt_kind(nt, crecv) == NK_ConstantPathNode) {
+      /* (the path the record resolved to the class the alias names keys the class's slot: the alias's own slot, the
+         parent's key and the leaf, holds the flag of whether it ran) */
+      int pp = nt_ref(nt, crecv, "parent");
+      const char *pk = pp >= 0 && nt_kind_is_constant(nt_kind(nt, pp)) ? const_key_at(c, pp) : NULL, *leaf = nt_str(nt, crecv, "name");
+      char key[512], disp[512];
+      const LocalVar *alv = NULL;
+      if (pk && leaf && snprintf(key, sizeof key, "%s__%s", pk, leaf) < (int)sizeof key) alv = comp_const(c, key);
+      if (alv && const_has_flag(alv) && alv != comp_const_at(c, crecv)) {
+        const_read_name(c, crecv, disp, sizeof disp);
+        emit_indent(b, indent);
+        buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alv->name, disp);
+      }
     }
     /* with a receiver to check, the value waits in a temp until it has been */
     int val_t = recv_t >= 0 ? ++g_tmp : -1;
@@ -22652,46 +22687,10 @@ static void emit_field_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeK
     return;
   }
   if (ty_k == NK_CallOrWriteNode || ty_k == NK_CallAndWriteNode) {
-    int is_or = ty_k == NK_CallOrWriteNode;
-    int recv = nt_ref(nt, id, "receiver");
-    const char *attr = nt_str(nt, id, "name");  /* attr/reader name */
-    int v = nt_ref(nt, id, "value");
-    if (recv < 0 || !attr) { unsupported(c, id, is_or ? "call-or-write" : "call-and-write"); return; }
-    /* A hand-written reader or writer is a method call, so the ivar shapes
-       below do not apply -- the value is discarded here, but the calls are the
-       point (#4148). */
-    {
-      Buf cw; memset(&cw, 0, sizeof cw);
-      if (emit_call_or_write_via_methods(c, id, is_or, &cw)) {
-        emit_indent(b, indent);
-        buf_puts(b, "(void)("); buf_puts(b, cw.p ? cw.p : ""); buf_puts(b, ");\n");
-        free(cw.p);
-        return;
-      }
-      free(cw.p);
-    }
-    TyKind rt = repr_of(c, recv).as_ty;
-    if (!ty_is_object(rt)) { unsupported(c, id, is_or ? "call-or-write (non-object)" : "call-and-write (non-object)"); return; }
-    int class_id = ty_object_class(rt);
-    HolderRef h;
-    int iidx = holder_ivar_attr(c, class_id, attr, &h) ? h.idx : -1;
-    int tr = ++g_tmp;
     emit_indent(b, indent);
-    buf_puts(b, "{ ");
-    emit_ctype(c, rt, b); buf_printf(b, " _t%d = ", tr); emit_expr(c, recv, b); buf_puts(b, "; ");
-    /* A receiver that can be nil is NULL here: CRuby's `acc.work ||= 1`
-       on nil raises NoMethodError for the reader, and the slot reads below
-       would dereference the NULL. (`acc&.work ||= 1` was rewritten into a
-       nil test around a plain one by desugar_safe_nav_attr_write_at.) */
-    if (!recv_never_nil(c, recv)) nil_recv_check(attr, tr, b);
-    /* The receiver is a typed object pointer, so the slot is read through
-       it, and the guard is the ivar's own: a pointer-backed attribute that
-       was never assigned is NULL, not truthy (#5428). */
-    char lhs[300]; snprintf(lhs, sizeof lhs, "_t%d->iv_%s", tr, iv_c(attr));
-    char apfx[32]; snprintf(apfx, sizeof apfx, "_t%d->", tr);
-    char tn[32], mk[300]; snprintf(tn, sizeof tn, "_t%d", tr);
-    const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, c->classes[class_id].ivars[iidx], tn, "->", mk, sizeof mk) : NULL;
-    buf_puts(b, "(void)"); emit_attr_orw_value(c, &h, tn, apfx, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
+    buf_puts(b, "(void)(");
+    emit_attr_logical_write(c, id, ty_k == NK_CallOrWriteNode, 0, b);
+    buf_puts(b, ");\n");
     return;
   }
   {

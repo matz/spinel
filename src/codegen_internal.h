@@ -900,6 +900,7 @@ int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs);
 void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int node);
 /* When emitting class/module body statements, the class index (-1 outside). */
 int emit_self_class_body(Compiler *c, int id);
+void emit_class_frozen_call(Compiler *c, int id, int recv, int body, int freeze, Buf *b);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
 extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codegen_util.c) */
@@ -1299,6 +1300,7 @@ int reopened_builtin_chain_id(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
+void const_read_name(Compiler *c, int id, char *out, size_t cap);   /* the name CRuby shows for the constant node id reads */
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);
@@ -1734,7 +1736,7 @@ void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
-int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b);
+void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
 int seeded_array_kind_mismatch(TyKind slot, TyKind vt);
@@ -2028,14 +2030,10 @@ int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
 int scope_dmp_gread(Compiler *c, int mi);
 void emit_dmp_proc(Compiler *c, int g, Buf *b);
-/* A call of a method whose frames a warn(uplevel:) counts (upl_site,
-   mark_warn_uplevel): 1 when it records its site, written by emit_upl_call
-   as a declaration whose scope's end drops it, around the call; a call it refuses
-   raises here. g_upl_wrapped is the call being emitted after its record
-   (codegen_stmt.c). */
+/* A warn(uplevel:) site records its caller around the call, including
+   the prelude when a block's valued break moves the call there. */
 int upl_call_site(Compiler *c, int id);
-void emit_upl_call(Compiler *c, int id, Buf *b);
-extern int g_upl_wrapped;
+void emit_upl_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
 int fwd_yield_proc_form_block(Compiler *c);
 int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg, size_t cap);
 void refuse_from_plan(Compiler *c, int id, int from, const char *site);
@@ -2081,7 +2079,7 @@ int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n);
 int const_path_is_private(Compiler *c, int id);
-int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n);
+int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */

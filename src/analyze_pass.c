@@ -29076,6 +29076,16 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       if (bp_widen(bs, ip, TY_POLY)) changed = 1;
       return changed | 2;
     }
+    /* an Enumerator's or a Range's pairs, which the generic Enumerator
+       hands boxed: the element boxed, the index an Integer. Untyped here,
+       each took only the type a write in the block gave it, so the pair's
+       own value was converted into that (an Integer index read as 0.0) */
+    if ((chain_at == TY_ENUMERATOR || chain_at == TY_RANGE || chain_at == TY_FLOAT_RANGE || chain_at == TY_STR_RANGE) &&
+        !block_param_is_multi(c, block, 0) && vp && ip) {
+      Scope *bs = comp_scope_of(c, block);
+      if (bp_widen(bs, vp, TY_POLY)) changed = 1;
+      if (bp_widen(bs, ip, TY_INT)) changed = 1;
+    }
   }
 
   /* array.{map,collect,each,select,filter,reject}.with_index(off) { |x, i| }:

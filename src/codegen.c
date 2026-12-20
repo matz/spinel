@@ -28602,12 +28602,14 @@ static void emit_class_cmp_user_dispatch(Compiler *c, Buf *b) {
   else buf_puts(b, "  (void)a; (void)b;\n");
   buf_puts(b, "  *own = 0; return sp_box_nil();\n}\n");
 }
-/* `static <type> gv_<name>`, the declaration of a global's file-scope
-   static (its definition in codegen_program adds the initializer). */
-static void emit_gvar_decl_head(Compiler *c, LocalVar *lv, Buf *b) {
+/* A tentative declaration and its definition use the same representation,
+   including a global read before its first assignment (#4248). */
+static Repr emit_gvar_decl_type(Compiler *c, LocalVar *lv, Buf *b) {
+  Repr slot = repr_of_holder(c, &(HolderRef){.kind = HK_GVAR, .lv = lv});
   buf_puts(b, "static ");
-  if (gvar_is_oint(c, lv)) buf_puts(b, oint_ctype(lv->type)); else emit_repr_ctype(c, repr_of_slot(c, lv), b);
-  buf_printf(b, " gv_%s", lv->name);
+  if (slot.kind == RK_OPT) buf_puts(b, oint_ctype(slot.as_ty));
+  else emit_repr_ctype(c, slot, b);
+  return slot;
 }
 /* Tentative declarations of the version and visibility cells, call_plan's
    `$__spinel_*` globals, ahead of the class machinery: a guarded row of
@@ -28629,7 +28631,7 @@ static void emit_cell_gvar_decls(Compiler *c, Buf *b) {
     /* a cell holds an Integer or a boxed value; a program's own global of
        the name typed a class would name a struct the typedefs declare later */
     if (lv->type != TY_INT && lv->type != TY_POLY) continue;
-    emit_gvar_decl_head(c, lv, b); buf_puts(b, ";\n"); n++;
+    emit_gvar_decl_type(c, lv, b); buf_printf(b, " gv_%s;\n", lv->name); n++;
   }
   if (n) buf_puts(b, "\n");
 }
@@ -31579,12 +31581,6 @@ static void emit_program_tail(Buf *b, Buf *body, const Buf *hooks) {
   /* last: an arm may call a helper the body defines (a value type's boxer) */
   if (g_pbuf.pd_defs.len) { buf_puts(b, "\n"); buf_puts(b, g_pbuf.pd_defs.p); }
 }
-static void emit_global_mark_line(Compiler *c, TyKind t, int handle, const char *name, Buf *mk) {
-  if (t == TY_STRING && !handle) buf_printf(mk, "  sp_mark_string(%s);\n", name);
-  else if (t == TY_POLY) buf_printf(mk, "  sp_mark_rbval(%s);\n", name);
-  else if (t == TY_STR_RANGE) emit_srange_marks(c, name, mk);
-  else if (handle || needs_root(t)) buf_printf(mk, "  if (%s) sp_gc_mark((void *)%s);\n", name, name);
-}
 /* --timing: the emission's own phases, each from the end of the one
    before (cg_prepare starts where the analysis ends), and the methods whose
    emission took longest, slowest first */
@@ -31822,6 +31818,146 @@ static void emit_method_prototypes(Compiler *c, Buf *b) {
   }
 }
 
+/* File-scope initializers must be constant. In particular, default_value's
+   sp_box_nil() is a call, even for an Integer widened by --int-overflow=promote. */
+static const char *static_slot_init(TyKind t, int optional) {
+  if (t == TY_RANGE) return "{0}";
+  if (t == TY_POLY) return "{SP_TAG_NIL, 0, {0}}";
+  if (optional) return t == TY_FLOAT ? "SP_OFLOAT_NIL" : "SP_OINT_NIL";
+  return default_value(t);
+}
+
+/* Use the declaration's full name, including for a string range's two roots.
+   For a builtin class reopening, mark every element of the slot table. */
+static void emit_static_root(Compiler *c, TyKind t, int handle, const char *name, int table, Buf *mk) {
+  if (g_gc_none) return;
+  const char *fmt = t == TY_STRING && !handle ? "  sp_mark_string(%s);\n"
+                  : t == TY_POLY ? "  sp_mark_rbval(%s);\n"
+                  : NULL;
+  if (!fmt && t != TY_STR_RANGE && !handle && !needs_root(t)) return;
+  if (table) buf_puts(mk, "  for (int _ci = 0; _ci < SP_CIV_NSLOT; _ci++) {\n");
+  if (fmt) buf_printf(mk, fmt, name);
+  else if (t == TY_STR_RANGE) emit_srange_marks(c, name, mk);
+  else buf_printf(mk, "  if (%s) sp_gc_mark((void *)%s);\n", name, name);
+  if (table) buf_puts(mk, "  }\n");
+}
+
+static void emit_singleton_slot(const ClassInfo *ci, const char *name, Buf *b, Buf *mk) {
+  buf_printf(b, "static sp_RbVal sg_%s_%s = {SP_TAG_NIL, 0, {0}};\n", ci->name, name);
+  if (!g_gc_none) buf_printf(mk, "  sp_mark_rbval(sg_%s_%s);\n", ci->name, name);
+}
+
+static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
+  Buf name = {0};
+  int civ_prelude = 0;
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    for (int j = 0; j < ci->ncvars; j++) {
+      Repr slot = repr_of_cvar(c, i, j);
+      TyKind t = slot.as_ty == TY_UNKNOWN ? TY_INT : slot.as_ty;
+      int optional = slot.kind == RK_OPT;
+      buf_setf(&name, "cvar_%s_%s", ci->name, ci->cvars[j] + 2);
+      buf_puts(b, "static ");
+      if (optional) buf_puts(b, oint_ctype(t)); else emit_storage_ctype(c, t, b);
+      buf_printf(b, " %s = %s;\n", name.p, static_slot_init(t, optional));
+      if (cvar_defined_probed(c, ci->cvars[j]))
+        buf_printf(b, "static int %s__set = 0;\n", name.p);
+      emit_static_root(c, t, slot.handle, name.p, 0, mk);
+    }
+    /* A reader and writer share one slot. A writer alone needs one too. */
+    for (int j = 0; j < ci->nsg_readers; j++)
+      emit_singleton_slot(ci, ci->sg_readers[j], b, mk);
+    for (int j = 0; j < ci->nsg_writers; j++)
+      if (!comp_is_sg_reader(ci, ci->sg_writers[j]))
+        emit_singleton_slot(ci, ci->sg_writers[j], b, mk);
+    for (int j = 0; j < ci->nivars; j++) {
+      if (!comp_ivar_on(ci, j, IVS_CLASS)) continue;
+      TyKind t = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
+      int optional = civ_is_oint(c, i, j);
+      int table = civ_slot_per_builtin(c, i);
+      if (table && !civ_prelude) { emit_civ_slot_prelude(b); civ_prelude = 1; }
+      const char *iv = ci->ivars[j];
+      emit_civ_slot_decl(c, i, iv, optional ? oint_ctype(t) : NULL, t, static_slot_init(t, optional), b);
+      /* A reopening of Class can share Module's table, marked there. */
+      if (table && holder_shared_module_ivar(c, i, iv) >= 0) continue;
+      buf_setf(&name, "civ_%s_%s%s", ci->name, iv_c(iv + 1), table ? "__tab[_ci]" : "");
+      emit_static_root(c, t, repr_storage_is_handle(t), name.p, table, mk);
+    }
+  }
+  free(name.p);
+}
+
+static void emit_top_statics(Compiler *c, Buf *b, Buf *mk) {
+  Buf name = {0};
+  for (int i = 0; i < c->ngvars; i++) {
+    LocalVar *lv = &c->gvars[i];
+    if (!is_scalar_ret(lv->type) || cplan_cell_dropped(c, lv)) continue;
+    if (gvar_defined_probed(c, lv->name)) buf_printf(b, "static unsigned char gvdef_%s;\n", lv->name);
+    buf_setf(&name, "gv_%s", lv->name);
+    Repr slot = emit_gvar_decl_type(c, lv, b);
+    /* $VERBOSE and $DEBUG start false without -w or -d. A nil $VERBOSE silences warn. */
+    buf_printf(b, " %s = %s;\n", name.p, slot.as_ty == TY_POLY && comp_gvar_is_interp_flag(lv->name)
+               ? "{SP_TAG_BOOL, 0, {0}}" : static_slot_init(slot.as_ty, slot.kind == RK_OPT));
+    emit_static_root(c, slot.as_ty, slot.handle, name.p, 0, mk);
+  }
+  bigl_intern_program(c);
+  if (g_bigl.n) {
+    buf_printf(b, "static sp_Bigint *sp_bigl[%d];\n", g_bigl.n);
+    buf_printf(b, "static const char *const sp_bigl_s[%d] = {", g_bigl.n);
+    for (int i = 0; i < g_bigl.n; i++)
+      buf_printf(b, "%s\"%s\"", i ? ", " : "", g_bigl.val[i]);
+    buf_puts(b, "};\n");
+    /* Filled by sp_tu_init at startup (see emit_regex_section), so a read
+       is a plain load: no lazy fill, and so no race between threads that
+       reach the same literal first (#4641). */
+    buf_puts(b, "static inline sp_Bigint *sp_bigl_get(int i) { return sp_bigl[i]; }\n\n");
+  }
+  for (int i = 0; i < c->nconsts; i++) {
+    if (cg_const_pruned(c, i)) continue;
+    LocalVar *lv = &c->consts[i];
+    /* Even NAME = nil or NAME = raise(...) needs an addressable slot (#3361). */
+    if (ty_is_nil_or_void(lv->type)) {
+      buf_printf(b, "static sp_int cst_%s = 0;\n", lv->name);
+    } else {
+      if (!is_scalar_ret(lv->type)) continue;
+      Repr slot = repr_of_slot(c, lv);
+      buf_puts(b, "static ");
+      emit_repr_ctype(c, slot, b);
+      buf_setf(&name, "cst_%s", lv->name);
+      buf_printf(b, " %s = %s;\n", name.p, static_slot_init(slot.as_ty, 0));
+      emit_static_root(c, slot.as_ty, slot.handle, name.p, 0, mk);
+    }
+    if (lv->init_guarded) buf_printf(b, "static int sp_init_in_progress_%s;\n", lv->name);
+    if (const_has_flag(lv)) buf_printf(b, "static int cst_%s__set;\n", lv->name);
+  }
+  free(name.p);
+  if (c->ngvars || c->nconsts) buf_puts(b, "\n");
+}
+
+static void emit_global_marker(Compiler *c, Buf *b, Buf *mk) {
+  /* $0 and the proc calling convention's side channel are marked by the
+     runtime's own sp_re_mark_globals (lib/spinel_rt.h), so a program with
+     none of the globals above carries no marker and no startup hook. */
+  if (g_cgp.has_dyn_syms) buf_puts(mk, "  sp_mark_dyn_syms();\n");
+  if (g_bigl.n)
+    buf_printf(mk, "  for (int _i = 0; _i < %d; _i++) if (sp_bigl[_i]) sp_gc_mark((void *)sp_bigl[_i]);\n",
+               g_bigl.n);
+  emit_env_globals(c, b, mk);
+  /* --gc=none: no collector marks globals, so emit neither the marker nor
+     the sp_tu_init hook override (#10699). */
+  g_cgp.has_user_global_marks = !g_gc_none && (mk->len > 0);
+  if (g_cgp.has_user_global_marks) {
+    buf_puts(b, "static void sp_mark_user_globals(void) {\n");
+    buf_puts(b, "  sp_re_mark_globals();\n");
+    /* the tables of a Marshal.load in progress: only a program that names
+       Marshal runs one, and the call keeps sp_marshal.o, with Bignum
+       behind it, in every other program's link (#8401) */
+    if (g_cgp.uses_marshal) buf_puts(b, "  sp_marshal_mark_active();\n");
+    buf_puts(b, mk->p);
+    buf_puts(b, "}\n\n");
+  }
+}
+
 char *codegen_program(const NodeTable *nt) {
   char *isa_ext = NULL;  /* sp_poly_is_a's class-value arms, and where they go */
   size_t isa_ext_at = 0;
@@ -32014,69 +32150,8 @@ char *codegen_program(const NodeTable *nt) {
   emit_cext_runtime(c, &b);
   if (c->nclasses > 0) buf_puts(&b, "\n");
 
-  /* class variables: one file-scope static per (class, @@var) */
-  for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    for (int j = 0; j < ci->ncvars; j++) {
-      Repr slot = repr_of_cvar(c, i, j);
-      TyKind t = slot.as_ty == TY_UNKNOWN ? TY_INT : slot.as_ty;
-      /* static initializers must be constant.  default_value() returns the
-         sp_box_nil() *call* for poly, which is not a constant initializer at
-         file scope; emit the equivalent constant aggregate instead (mirrors the
-         civ class-ivar decls below).  This matters under --int-overflow=promote
-         where every int cvar is widened to poly. */
-      int oint = slot.kind == RK_OPT;
-      const char *init = t == TY_RANGE ? "{0}"
-                       : t == TY_POLY  ? "{SP_TAG_NIL, 0, {0}}"
-                       : oint ? (t == TY_FLOAT ? "SP_OFLOAT_NIL" : "SP_OINT_NIL")   /* a class variable some write leaves nil in */
-                       : default_value(t);
-      buf_puts(&b, "static ");
-      if (oint) buf_puts(&b, oint_ctype(t)); else emit_storage_ctype(c, t, &b);
-      buf_printf(&b, " cvar_%s_%s = %s;\n", ci->name, ci->cvars[j] + 2, init);
-      if (cvar_defined_probed(c, ci->cvars[j]))
-        buf_printf(&b, "static int cvar_%s_%s__set = 0;\n", ci->name, ci->cvars[j] + 2);
-    }
-  }
-
-  /* singleton accessor slots: `class << self; attr_accessor :x; end`
-     backed by a file-scope sp_RbVal per (class, name), init = nil. */
-  for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    for (int j = 0; j < ci->nsg_readers; j++)
-      buf_printf(&b, "static sp_RbVal sg_%s_%s = {SP_TAG_NIL, 0, {0}};\n",
-                 ci->name, ci->sg_readers[j]);
-    /* a writer-only accessor (`attr_writer :level`) has a slot of its own
-       too: the setter wrote to an undeclared name */
-    for (int j = 0; j < ci->nsg_writers; j++)
-      if (!comp_is_sg_reader(ci, ci->sg_writers[j]))
-        buf_printf(&b, "static sp_RbVal sg_%s_%s = {SP_TAG_NIL, 0, {0}};\n",
-                   ci->name, ci->sg_writers[j]);
-  }
-
-  /* module/class-level instance variables (accessed from a `def self.X`):
-     one file-scope static per (class, @ivar) the class object holds (an
-     instance's ivar is its field) */
-  int civ_prelude = 0;
-  for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    for (int j = 0; j < ci->nivars; j++) {
-      if (!comp_ivar_on(ci, j, IVS_CLASS)) continue;
-      TyKind t = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
-      /* static initializers must be constant.  Class-level ivars start as nil:
-         int → an sp_oint holding nil (SP_OINT_NIL), string → NULL,
-         poly → {SP_TAG_NIL,0,{0}}. range/time zero-init with {0}. */
-      int oint = civ_is_oint(c, i, j);
-      const char *init = (t == TY_RANGE) ? "{0}"
-                       : (t == TY_TIME) ? "NULL"
-                       : (t == TY_POLY) ? "{SP_TAG_NIL, 0, {0}}"
-                       : (t == TY_INT)  ? "SP_OINT_NIL"
-                       : (t == TY_FLOAT) ? "SP_OFLOAT_NIL"
-                       : (t == TY_STRING) ? "NULL"
-                       : (is_scalar_ret(t)) ? default_value(t) : "0";
-      if (civ_slot_per_builtin(c, i) && !civ_prelude) { emit_civ_slot_prelude(&b); civ_prelude = 1; }
-      emit_civ_slot_decl(c, i, ci->ivars[j], oint ? oint_ctype(t) : NULL, t, init, &b);
-    }
-  }
+  Buf marks = {0};
+  emit_class_statics(c, &b, &marks);
 
   /* default-inspect dispatch prototype: bodies call it, the switch itself is
      emitted with the marshal dispatch near the end of the TU. Only user-class
@@ -32174,156 +32249,11 @@ char *codegen_program(const NodeTable *nt) {
   }
   if (c->nscopes > 1 || c->nclasses > 0) buf_puts(&b, "\n");
 
-  /* global variables and top-level constants (file-scope statics) -- emitted
-     ahead of the proc functions so a proc body may reference them by name. */
-  for (int i = 0; i < c->ngvars; i++) {
-    LocalVar *lv = &c->gvars[i];
-    if (!is_scalar_ret(lv->type) || cplan_cell_dropped(c, lv)) continue;   /* (a version cell nothing reads) */
-    int goint = gvar_is_oint(c, lv);
-    { char gn[256]; snprintf(gn, sizeof gn, "$%s", lv->name);
-      if (gvar_defined_probed(c, gn)) buf_printf(&b, "static unsigned char gvdef_%s;\n", lv->name); }
-    emit_gvar_decl_head(c, lv, &b);
-    buf_printf(&b, " = %s;\n",
-               lv->type == TY_RANGE ? "{0}" :
-               /* The interpreter's own flags start false, not nil: the
-                  ruby run without -w or -d reads `$VERBOSE` and `$DEBUG` as
-                  false, and a nil `$VERBOSE` is the one that silences warn */
-               lv->type == TY_POLY && comp_gvar_is_interp_flag(lv->name) ? "{SP_TAG_BOOL, 0, {0}}" :
-               lv->type == TY_POLY  ? "{SP_TAG_NIL, 0, {0}}" :
-               /* A global read before its first write is nil, so the slot
-                  starts holding nil: an sp_oint whose nil flag is set
-                  (gvar_is_oint). Only the string case knew that; an
-                  int-typed one started at 0, which reads back as the
-                  integer zero -- `if $pgid` was truthy on a global nothing
-                  had assigned, and `-$pgid` was -0 (#4248). */
-               goint ? (lv->type == TY_FLOAT ? "SP_OFLOAT_NIL" : "SP_OINT_NIL") :
-               lv->type == TY_STRING ? "NULL" : default_value(lv->type));
-  }
-  bigl_intern_program(c);
-  if (g_bigl.n) {
-    buf_printf(&b, "static sp_Bigint *sp_bigl[%d];\n", g_bigl.n);
-    buf_printf(&b, "static const char *const sp_bigl_s[%d] = {", g_bigl.n);
-    for (int i = 0; i < g_bigl.n; i++)
-      buf_printf(&b, "%s\"%s\"", i ? ", " : "", g_bigl.val[i]);
-    buf_puts(&b, "};\n");
-    /* Filled by sp_tu_init at startup (see emit_regex_section), so a read
-       is a plain load: no lazy fill, and so no race between threads that
-       reach the same literal first (#4641). */
-    buf_puts(&b, "static inline sp_Bigint *sp_bigl_get(int i) { return sp_bigl[i]; }\n\n");
-  }
-  for (int i = 0; i < c->nconsts; i++) {
-    if (cg_const_pruned(c, i)) continue;
-    LocalVar *lv = &c->consts[i];
-    /* `NAME = nil` still needs a slot: the assignment and every read reference
-       cst_NAME, so skipping the declaration left an undeclared identifier
-       (#3361). An int carrier is enough -- the reads fold to nil on their own,
-       they just have to have something to evaluate. So does a constant
-       whose value never returns (`X = raise ...`): its write raises before
-       it stores, but the reads still name the slot. */
-    if (ty_is_nil_or_void(lv->type)) {
-      buf_printf(&b, "static sp_int cst_%s = 0;\n", lv->name);
-      if (lv->init_guarded) buf_printf(&b, "static int sp_init_in_progress_%s;\n", lv->name);
-      if (const_has_flag(lv)) buf_printf(&b, "static int cst_%s__set;\n", lv->name);
-      continue;
-    }
-    if (!is_scalar_ret(lv->type)) continue;
-    buf_puts(&b, "static ");
-    emit_repr_ctype(c, repr_of_slot(c, lv), &b);
-    buf_printf(&b, " cst_%s = %s;\n", lv->name,
-               lv->type == TY_RANGE ? "{0}" :
-               lv->type == TY_POLY  ? "{SP_TAG_NIL, 0, {0}}" :
-               default_value(lv->type));
-    if (lv->init_guarded) buf_printf(&b, "static int sp_init_in_progress_%s;\n", lv->name);
-    if (const_has_flag(lv)) buf_printf(&b, "static int cst_%s__set;\n", lv->name);
-  }
-  if (c->ngvars || c->nconsts) buf_puts(&b, "\n");
-
+  emit_top_statics(c, &b, &marks);
   emit_exc_subclass_table(c, &b);
+  emit_global_marker(c, &b, &marks);
+  free(marks.p);
 
-  /* GC marking for the file-scope statics above: heap objects reachable
-     only through a global/constant/class-ivar slot would otherwise be
-     swept (RAND = Rand.new lost its PRNG mid-render). Chained ahead of
-     the runtime's own sp_re_mark_globals via the hook in sp_tu_init. */
-  {
-    /* Collect the user-global mark lines into a temp buffer first. If none are
-       emitted, the marker would be identical to the runtime default
-       (sp_re_mark_globals, installed by a constructor before main), so skip it
-       and the sp_tu_init hook override entirely -- a trivial program carries
-       neither. g_has_user_global_marks gates the override (see emit_regex_section). */
-    Buf mk; memset(&mk, 0, sizeof mk);
-    for (int i = 0; i < c->ngvars; i++) {
-      LocalVar *lv = &c->gvars[i];
-      if (!is_scalar_ret(lv->type) || cplan_cell_dropped(c, lv)) continue;
-      char name[512]; snprintf(name, sizeof name, "gv_%s", lv->name);
-      Repr lr = repr_of_slot(c, lv);
-      emit_global_mark_line(c, lr.as_ty, lr.handle, name, &mk);
-    }
-    for (int i = 0; i < c->nconsts; i++) {
-      if (cg_const_pruned(c, i)) continue;
-      LocalVar *lv = &c->consts[i];
-      if (!is_scalar_ret(lv->type)) continue;
-      char name[512]; snprintf(name, sizeof name, "cst_%s", lv->name);
-      Repr lr = repr_of_slot(c, lv);
-      emit_global_mark_line(c, lr.as_ty, lr.handle, name, &mk);
-    }
-    for (int i = 0; i < c->nclasses; i++) {
-      ClassInfo *ci = &c->classes[i];
-      for (int j = 0; j < ci->nivars; j++) {
-        if (!comp_ivar_on(ci, j, IVS_CLASS)) continue;
-        TyKind t = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
-        const char *iv = iv_c(ci->ivars[j] + 1);
-        char name[512]; snprintf(name, sizeof name, "civ_%s_%s", ci->name, iv);
-        /* (a slot per builtin class, emit_civ_slot_decl: each one's) */
-        if (civ_slot_per_builtin(c, i)) {
-          if (holder_shared_module_ivar(c, i, ci->ivars[j]) >= 0) continue;   /* (marked as Module's) */
-          snprintf(name, sizeof name, "civ_%s_%s__tab[_ci]", ci->name, iv);
-          size_t at = mk.len;
-          buf_puts(&mk, "  for (int _ci = 0; _ci < SP_CIV_NSLOT; _ci++) {\n");
-          size_t in = mk.len;
-          emit_global_mark_line(c, t, repr_storage_is_handle(t), name, &mk);
-          if (mk.len == in) { mk.len = at; mk.p[at] = 0; } else buf_puts(&mk, "  }\n");
-          continue;
-        }
-        emit_global_mark_line(c, t, repr_storage_is_handle(t), name, &mk);
-      }
-      for (int j = 0; j < ci->nsg_readers; j++)
-        buf_printf(&mk, "  sp_mark_rbval(sg_%s_%s);\n", ci->name, ci->sg_readers[j]);
-      for (int j = 0; j < ci->nsg_writers; j++)
-        if (!comp_is_sg_reader(ci, ci->sg_writers[j]))
-          buf_printf(&mk, "  sp_mark_rbval(sg_%s_%s);\n", ci->name, ci->sg_writers[j]);
-      /* class variables are file-scope statics too; one that alone holds an
-         object (`@@a |= [x]` rebinding it) was freed under it (#4864) */
-      for (int j = 0; j < ci->ncvars; j++) {
-        Repr slot = repr_of_cvar(c, i, j);
-        TyKind t = slot.as_ty == TY_UNKNOWN ? TY_INT : slot.as_ty;
-        const char *cv = ci->cvars[j] + 2;
-        char name[512]; snprintf(name, sizeof name, "cvar_%s_%s", ci->name, cv);
-        emit_global_mark_line(c, t, slot.handle, name, &mk);
-      }
-    }
-    /* $0 and the proc calling convention's side channel are marked by the
-       runtime's own sp_re_mark_globals (lib/spinel_rt.h), so a program with
-       none of the globals above carries no marker and no startup hook. */
-    if (g_cgp.has_dyn_syms) buf_puts(&mk, "  sp_mark_dyn_syms();\n");
-    if (g_bigl.n)
-      buf_printf(&mk, "  for (int _i = 0; _i < %d; _i++) if (sp_bigl[_i]) sp_gc_mark((void *)sp_bigl[_i]);\n",
-                 g_bigl.n);
-    emit_env_globals(c, &b, &mk);
-    /* --gc=none: no collector marks globals, so emit neither the marker nor
-       the sp_tu_init hook override (#10699). */
-    g_cgp.has_user_global_marks = !g_gc_none && (mk.p && mk.len > 0);
-    if (g_cgp.has_user_global_marks) {
-      buf_puts(&b, "static void sp_mark_user_globals(void) {\n");
-      buf_puts(&b, "  sp_re_mark_globals();\n");
-      /* the tables of a Marshal.load in progress: only a program that names
-         Marshal runs one, and the call keeps sp_marshal.o, with Bignum
-         behind it, in every other program's link (#8401) */
-      if (g_cgp.uses_marshal) buf_puts(&b, "  sp_marshal_mark_active();\n");
-      buf_puts(&b, mk.p);
-      buf_puts(&b, "}\n\n");
-    }
-    free(mk.p);
-  }
   prepare_obj_cmp_dispatch(c);
   for (int k = 0; k < c->nclasses && !g_cgp.has_user_binop; k++) g_cgp.has_user_binop = class_has_user_binop(c, k);
   for (int k = 0; k < c->nclasses && !g_cgp.has_user_aset; k++)

@@ -3701,7 +3701,7 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
 void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
                       Buf *b, int indent, int as_expr, BiRen *bi);
 int block_binds_gathered(Compiler *c, int blk);
-int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b);
+int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b, int indent, int as_expr);
 int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
@@ -3814,8 +3814,7 @@ void emit_root_str_node(Compiler *c, int node, int path, int t, const char *term
 int emit_bv_root_h(Compiler *c, int body, TyKind t, int handle, int tmp, Buf *b);
 int emit_bv_root(Compiler *c, int body, TyKind t, int tmp, Buf *b);
 void emit_srange_marks(Compiler *c, const char *ref, Buf *b);
-void emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent);
-void emit_srange_member_param(Compiler *c, int block, const char *p0_orig, const char *p0, const char *elem, Buf *b, int indent);
+int emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent);
 int srange_member_hop(Compiler *c, int n);
 /* The receiver a blockless Enumerator maker boxes as its source: the Integer Range behind its to_a hop, else the receiver (codegen_call.c) */
 void emit_enum_maker_source(Compiler *c, int recv, Buf *b);

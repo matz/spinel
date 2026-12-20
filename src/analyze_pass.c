@@ -29094,7 +29094,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
      `{ |x, y| }` spreads it, each parameter an element (the block an
      Enumerator's `each { |x, y| }` hands over before its parameters are
      shaped) */
-  if ((sp_streq(name, "combination") || sp_streq(name, "permutation")) && ty_is_array(rt)) {
+  if (is_combination_family(name) && ty_is_array(rt)) {
     Scope *cs = comp_scope_of(c, block);
     int np = 0; while (block_param_name(c, block, np)) np++;
     if (np >= 2 || block_opt_name(c, block, 0) || block_post_name(c, block, 0) ||

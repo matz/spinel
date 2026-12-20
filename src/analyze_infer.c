@@ -13822,7 +13822,7 @@ static int value_arm_is(const NodeTable *nt, int v, int node) {
    rebuilt per fixpoint iteration and when the table grows, like the
    receiver set above, and each node on it is checked as the walk did, so
    one that no longer holds the yield answers no. */
-enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN };
+enum { YU_WRITE, YU_ELEMENT, YU_ARGUMENT, YU_RECEIVER, YU_FRAME, YU_BLOCK, YU_RETURN, YU_TAIL };
 static const NodeKind yu_write_kinds[] = {
   NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode,
   NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
@@ -13890,6 +13890,15 @@ static int yield_uses(Compiler *c, int y) {
     NT_FOREACH_KIND(nt, NK_ReturnNode, w) {
       int ac; const int *av = nt_call_args(nt, w, &ac);
       if (ac == 1) yu_collect(nt, av[0], w, YU_RETURN);
+    }
+    /* a method's value through an arm of its last statement (`def t = (yield if c)`), not the yield itself
+       nor the block arm of a `block_given?` tail, which method_call_ret types per call site */
+    NT_FOREACH_KIND(nt, NK_DefNode, w) {
+      int db = nt_ref(nt, w, "body"), dn = 0;
+      const int *ds = db >= 0 && nt_kind(nt, db) == NK_StatementsNode ? nt_arr(nt, db, "body", &dn) : NULL;
+      int last = ds && dn > 0 ? ds[dn - 1] : -1;
+      if (last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0) continue;
+      yu_collect(nt, last, w, YU_TAIL);
     }
     NT_FOREACH_KIND(nt, NK_BeginNode, w) {
       int st = nt_ref(nt, w, "statements");
@@ -14665,6 +14674,14 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         if (yvd_once(c, ymi, &dv) && yield_recv_builtin_every_site(c, w)) { *out = TY_POLY; return 1; }
         break;
       }
+      case YU_TAIL:
+        /* A yield the method answers through an arm of its last statement
+           (`def t = (yield if c)`, `c ? yield : nil`) likewise: the arm's
+           slot, and the method's return, took the first site's block
+           value, and a Float block at another site was truncated into the
+           Integer of the first. Only a bare yield tail is typed per site. */
+        if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+        break;
       case YU_RETURN:
         /* A `return yield(x)` likewise: the method's return type took the
            first site's block value, and a call whose block answers another

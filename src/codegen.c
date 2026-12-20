@@ -19713,10 +19713,26 @@ static int super_nomethod_args(Compiler *c, int id, Scope *s, Buf *o) {
   emit_root_new(o, "sp_PolyArray", ct, " ");
   for (int i = 0; i < an; i++) {
     int op = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
-    buf_printf(o, "sp_PolyArray_%s(_t%d, ", op >= 0 ? "append_all" : "push", ct);
-    if (op >= 0) emit_splat_operand_array(c, op, o);
-    else emit_boxed(c, av[i], o);
-    buf_puts(o, "); ");
+    /* (each argument's setup lines here, ahead of the next one's: the arguments run in their order) */
+    Buf pre; memset(&pre, 0, sizeof pre);
+    Buf val; memset(&val, 0, sizeof val);
+    Buf *sv = cg_pre_capture(&pre);
+    if (op >= 0) emit_splat_operand_array(c, op, &val);
+    else emit_boxed(c, av[i], &val);
+    cg_pre_restore(sv);
+    buf_drain_to(&pre, o);
+    /* (keywords with a `**` among them pass nothing when they come out empty, as CRuby's call does) */
+    int kwsplat = 0;
+    if (op < 0 && nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int ne = 0; const int *el = nt_arr(nt, av[i], "elements", &ne);
+      for (int j = 0; j < ne && !kwsplat; j++) kwsplat = nt_kind(nt, el[j]) == NK_AssocSplatNode;
+    }
+    if (kwsplat) {
+      int k = ++g_tmp;
+      buf_printf(o, "{ sp_RbVal _t%d = %s; sp_bool _n%d = 0; if (sp_poly_size_n(_t%d, &_n%d) > 0) sp_PolyArray_push(_t%d, _t%d); } ",
+                 k, val.p, k, k, k, ct, k);
+    } else buf_printf(o, "sp_PolyArray_%s(_t%d, %s); ", op >= 0 ? "append_all" : "push", ct, val.p);
+    free(val.p);
   }
   return ct;
 }

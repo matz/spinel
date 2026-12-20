@@ -18,3 +18,8 @@
 [:qq, [2], "undefined method 'qq' for module A", Module]
 [:side, [[1]], "super: no superclass method 'side' for an instance of D", D]
 [1]
+[]
+[1]
+first
+second
+[nil, {k: nil}]

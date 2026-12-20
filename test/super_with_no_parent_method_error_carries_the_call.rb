@@ -69,3 +69,23 @@ class D
 end
 t { D.new.side }
 p $s
+
+# an empty `**` passes nothing; the arguments run in their order
+class EmptyKw
+  def g(**kw)
+    super(**kw)
+  end
+  def h(a, **kw)
+    super(a, **kw)
+  end
+  def order
+    super(puts("first"), k: puts("second"))
+  end
+end
+[[:g], [:h, 1], [:order]].each do |m, *a|
+  begin
+    EmptyKw.new.send(m, *a)
+  rescue NoMethodError => e
+    p e.args
+  end
+end

@@ -26805,24 +26805,18 @@ static void iow_string_recv(Compiler *c, int id, int recv, const int *argv, int 
   }
   else buf_printf(b, "sp_RbVal _t%d = sp_poly_index_poly(sp_strface_box_h(_t%d), _t%d); ", tc, ta, tb);
   buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tc);
-  char store[64];
-  if (argc == 2) snprintf(store, sizeof store, "sp_str_aset_box_key3(_t%d, _t%d, _t%d, ", ta, tb, tn);
-  else snprintf(store, sizeof store, "sp_str_aset_box_key(_t%d, _t%d, ", ta, tb);
-  if (pf) {
-    char *rhs = iow_rhs(c, v, IOW_RHS_BOXED, b);
-    if (val) buf_printf(b, "(void)%s%s = %s(_t%d, %s)); }\n", store, val, pf, tc, rhs);
-    else buf_printf(b, "(void)%s%s(_t%d, %s)); }\n", store, pf, tc, rhs);
-    free(rhs);
-    return;
-  }
+  /* Reuse the rooted read for the replacement. Finding a regexp's
+     match or converting an index can collect before the splice. */
+  if (!pf) buf_printf(b, "if (%ssp_poly_truthy(_t%d)) { ", is_or ? "!" : "", tc);
+  char *rhs = iow_rhs(c, v, IOW_RHS_BOXED, b);
+  if (pf) buf_printf(b, "_t%d = %s(_t%d, %s); ", tc, pf, tc, rhs);
+  else buf_printf(b, "_t%d = %s; ", tc, rhs);
+  free(rhs);
+  if (argc == 2) buf_printf(b, "(void)sp_str_aset_box_key3(_t%d, _t%d, _t%d, _t%d); ", ta, tb, tn, tc);
+  else buf_printf(b, "(void)sp_str_aset_box_key(_t%d, _t%d, _t%d); ", ta, tb, tc);
+  if (!pf) buf_puts(b, "} ");
   if (val) buf_printf(b, "%s = _t%d; ", val, tc);
-  buf_printf(b, "if (%ssp_poly_truthy(_t%d)) ", is_or ? "!" : "", tc);
-  int open = 0;
-  char *rhs = iow_guarded_rhs(c, v, IOW_RHS_BOXED, b, &open);
-  if (val) buf_printf(b, "(void)%s%s = %s)", store, val, rhs);
-  else buf_printf(b, "(void)%s%s)", store, rhs);
-  iow_guard_close(rhs, open, b);
-  buf_puts(b, "; }\n");
+  buf_puts(b, "}\n");
 }
 
 /* See codegen_internal.h. */

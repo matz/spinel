@@ -4788,7 +4788,7 @@ static SP_O0_INLINE sp_int sp_poly_case_int_key(sp_RbVal v, const sp_int *lbl, i
   for (int i = 0; i < n; i++) if (sp_poly_eq(v, sp_box_int(lbl[i]))) return lbl[i];
   return miss;
 }
-static sp_int sp_poly_length(sp_RbVal v);
+sp_int sp_poly_length(sp_RbVal v);   /* lib/sp_poly_cold.c */
 sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);   /* defined with OpenStruct below */
 sp_RbVal sp_poly_hash_probe(sp_RbVal h, sp_RbVal k, sp_bool *found);
 static SP_INLINE sp_RbVal sp_poly_hash_get_pair_val(sp_RbVal h, sp_RbVal key, sp_bool *found) {
@@ -6038,7 +6038,7 @@ static SP_INLINE sp_RbVal sp_poly_prec_n_fdigits(sp_RbVal v, sp_float f, int op)
 static SP_O0_INLINE sp_RbVal sp_poly_truncate(sp_RbVal v) { if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return sp_poly_io_truncate(v, sp_oint_nil()); if (v.tag == SP_TAG_FLT) { sp_poly_flo_domain_ck(v.v.f); return sp_box_f_to_int(trunc(v.v.f)); } if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return v; if (sp_poly_is_rational(v)) { sp_Rational _r = sp_poly_as_rational(v); return sp_box_int(_r.num / _r.den); } if (sp_poly_is_brat(v) && v.v.p) return sp_box_bigint(sp_brat_trunc_b((sp_BigRational *)v.v.p)); sp_raise_poly_nomethod("truncate", v); }
 /* forward: generic array length/element (defined later in this header) and
    the array-kind predicate for cross-kind value equality. */
-static sp_int sp_poly_length(sp_RbVal v);
+sp_int sp_poly_length(sp_RbVal v);
 static sp_RbVal sp_poly_arr_get(sp_RbVal a, sp_int i);
 static sp_PolyArray *sp_poly_user_elems(sp_RbVal v);   /* fwd: user Enumerable elements */
 /* poly-valued hash variants are defined later in this header */
@@ -10672,13 +10672,6 @@ static SP_O0_INLINE sp_oint sp_poly_str_index_val(sp_RbVal recv, sp_RbVal sub, i
 }
 sp_oint sp_poly_str_index_from_val(sp_RbVal recv, sp_RbVal sub, sp_RbVal offset, int from_end);
 sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x);
-static SP_O0_INLINE sp_int sp_poly_length(sp_RbVal v){ v = sp_arr_res(v);if(v.tag==SP_TAG_OBJ&&v.cls_id==SP_BUILTIN_QUEUE&&v.v.p)return sp_Queue_size((sp_queue*)v.v.p);if(v.tag==SP_TAG_SYM)return sp_sym_name_fn?(sp_int)strlen(sp_sym_name_fn((sp_sym)v.v.i)):0;if(v.tag!=SP_TAG_OBJ)return 0;switch(v.cls_id){case SP_BUILTIN_INT_ARRAY:return sp_IntArray_length((sp_IntArray*)v.v.p);case SP_BUILTIN_FLT_ARRAY:return sp_FloatArray_length((sp_FloatArray*)v.v.p);case SP_BUILTIN_STR_ARRAY:return sp_StrArray_length((sp_StrArray*)v.v.p);case SP_BUILTIN_SYM_ARRAY:return sp_IntArray_length((sp_IntArray*)v.v.p);case SP_BUILTIN_POLY_ARRAY:return sp_PolyArray_length((sp_PolyArray*)v.v.p);case SP_BUILTIN_PTR_ARRAY:return v.v.p?((sp_PtrArray*)v.v.p)->len:0;case SP_BUILTIN_STR_INT_HASH:return sp_StrIntHash_length((sp_StrIntHash*)v.v.p);case SP_BUILTIN_STR_STR_HASH:return sp_StrStrHash_length((sp_StrStrHash*)v.v.p);case SP_BUILTIN_INT_STR_HASH:return sp_IntStrHash_length((sp_IntStrHash*)v.v.p);case SP_BUILTIN_INT_INT_HASH:return sp_IntIntHash_length((sp_IntIntHash*)v.v.p);case SP_BUILTIN_STR_POLY_HASH:return sp_StrPolyHash_length((sp_StrPolyHash*)v.v.p);case SP_BUILTIN_SYM_POLY_HASH:return sp_SymPolyHash_length((sp_SymPolyHash*)v.v.p);case SP_BUILTIN_POLY_POLY_HASH:return sp_PolyPolyHash_length((sp_PolyPolyHash*)v.v.p);
-/* File#size / File::Stat#size on a boxed handle: the file's byte size via its
-   path (a poly-held stat handle's .size read this as container length 0) (#3041) */
-case SP_BUILTIN_IO:{sp_int sp_file_size(const char*);sp_File*_f=(sp_File*)v.v.p;if(_f&&sp_File_path(_f)[0]&&sp_File_path(_f)[0]!='<')return sp_file_size(sp_File_path(_f));return 0;}
-case SP_BUILTIN_STRBUF: return v.v.p ? ((sp_String *)v.v.p)->len : 0;
-/* a user object with #to_a (a container-read Set, #3234): its element count */
-default: { sp_RbVal _a = sp_obj_walk_a(v); if (_a.tag == SP_TAG_OBJ) return sp_poly_length(_a); } return 0;}}
 /* The member a constructor's keyword key names: a Symbol's name, or a
    String's, which CRuby takes for the member of that name too; NULL for a
    key of any other class. */

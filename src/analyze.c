@@ -41943,10 +41943,13 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   }
   int fargs[24];
   char snm[64];
+  /* `r[k, *a] = v` answers v whatever `[]=` returns: v is held, as a read
+     the method could change, and the dispatch answers it */
+  int aw_val = nt_attr_write(nt, id) && sp_at != argc - 1 ? argc - 1 : -1;
   for (int k = 0; k < argc; k++) {
     fargs[k] = argv[k];
     NodeKind ak = nt_kind(nt, k == sp_at ? ex : argv[k]);
-    int held = k < last_run && (nt_is_lvar_or_ivar_read_kind(ak));
+    int held = (k < last_run || k == aw_val) && (nt_is_lvar_or_ivar_read_kind(ak));
     if (k == sp_at && (!ex_local || held)) {
       snprintf(snm, sizeof snm, "__spls%s", comp_node_tag(c, id));
       scope_local_intern(comp_scope_of(c, id), snm);
@@ -42275,6 +42278,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   }
   if (arity_marks) nt_node_set_int(nt, arm, "sdl_disp", fixed + 1);
   pre[npre++] = arm;
+  if (aw_val >= 0) pre[npre++] = nt_clone_subtree(nt, fargs[aw_val]);
   int stmts = ast_stmts(nt, pre, npre);
   int paren = ast_paren(nt, stmts);
   /* the call becomes a transparent alias of the dispatch's value: a pin it

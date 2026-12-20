@@ -224,6 +224,17 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   if (inf->mi == mi || (c->scopes[mi].is_proc_form && scope_proc_form_of(c, inf->mi) == mi)) {
     o->flags |= UO_MATCH; return;
   }
+  /* a base method copied away into its subclasses (a Struct base's into each
+     member layout) has no callable arm of its own in a dispatch switch: an arm
+     of a descendant class agrees with inference's base method */
+  if (add && inf->via == UC_INST && inf->mi >= 0 && comp_scope_copied_away(c, inf->mi) &&
+      inf->owner_ci >= 0 && owner_ci >= 0 && is_descendant(c, owner_ci, inf->owner_ci)) {
+    const char *cnm = nt_str(c->nt, id, "name");
+    int tmi = cnm ? call_target(c, id, owner_ci, cnm, 0, NULL) : -1;
+    if (tmi == mi || (tmi >= 0 && c->scopes[mi].is_proc_form && scope_proc_form_of(c, tmi) == mi)) {
+      o->flags |= UO_MATCH; return;
+    }
+  }
   int respec = ucall_respec_ctx(c, id);
   /* A call emitted once per copy resolves in its copy's class: a call on a
      yield's value in its site's class, an implicit-self call of a spliced

@@ -1,0 +1,3 @@
+[KwA(keyword_init: true), 1]
+[KwB(keyword_init: true), 2]
+bad key raised ArgumentError

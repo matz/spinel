@@ -7496,7 +7496,11 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
                 !cplan_cmethod_may_run_on(c, encl, k)) continue;
             ClassInfo *kc = &c->classes[k];
-            if (kc->is_value_type || kc->is_struct || kc->is_native_class) { plain = 0; break; }
+            /* (a Struct subclass, Faraday's Options.new(:name) under Options,
+               is built member-wise in its arm: struct_arm) */
+            int struct_arm = kc->is_struct && !kc->is_value_type && !kc->is_native_class &&
+                             cplan_hook_target(c, -1, k, "initialize", NULL) < 0;
+            if (!struct_arm && (kc->is_value_type || kc->is_struct || kc->is_native_class)) { plain = 0; break; }
             int ik = cplan_hook_target(c, -1, k, "initialize", NULL);
             if ((ik >= 0 && c->scopes[ik].yields) || cplan_user_new(c, id, k) >= 0) { plain = 0; break; }
             nsub++;
@@ -7506,6 +7510,22 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             for (int k = 0; k < c->nclasses; k++) {
               if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
                   !cplan_cmethod_may_run_on(c, encl, k)) continue;
+              if (c->classes[k].is_struct && cplan_cmethod_visible(c, id, k, "new")) {
+                Buf apre = {0}, acall = {0};
+                CgPre sv_pre = cg_pre_enter(&apre, 0);
+                int ok = emit_struct_new_call(c, id, k, argc, argv, &acall);
+                cg_pre_leave(sv_pre);
+                if (!ok) {
+                  free(apre.p); free(acall.p);
+                  unsupported_feature(c, id, "a Struct subclass's `new` in a class method its superclass defines");
+                }
+                buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, ncls->c_name);
+                if (apre.p && apre.len) buf_printf(b, "({ %s%s; })", apre.p, acall.p);
+                else buf_puts(b, acall.p);
+                free(apre.p); free(acall.p);
+                buf_puts(b, " : ");
+                continue;
+              }
               emit_bare_new_arm(c, id, k, NULL, 0, 0, 1, skey, scls, ncls->c_name, argc, argv, b);
             }
             emit_bare_new_arm(c, id, new_cls, &cp, 1, 0, 1, skey, scls, ncls->c_name, argc, argv, b);

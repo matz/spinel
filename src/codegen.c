@@ -29992,45 +29992,13 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     /* an Array subclass instance boxed as its Array (#7449) */
     if (program_has_arysub(c))
       buf_puts(b, "    { int k = sp_bsub_cls_of(v); if (k >= 0) return ((sp_Class){k}); }\n");
-    buf_puts(b,
-      /* a String builder (a shared-mutable String handle) is a String; a
-         box with no handle is not one */
-      "    if(v.cls_id==SP_BUILTIN_STRBUF&&v.v.p)return ((sp_Class){-102});\n"
-      "    if(sp_poly_is_array_kind(v.cls_id))return ((sp_Class){-104});\n"
-      /* a Range of any ends: each kind of end boxes under its own class id */
-      "    if(sp_poly_is_range_kind(v.cls_id))return ((sp_Class){-106});\n"
-      "    if(v.cls_id==SP_BUILTIN_TIME)return ((sp_Class){-107});\n"
-      "    if(v.cls_id==SP_BUILTIN_PROC)return ((sp_Class){-118});\n"
-      /* a Rational (small or big) and a Complex are Numerics, not Objects */
-      "    if(v.cls_id==SP_BUILTIN_RATIONAL||v.cls_id==SP_BUILTIN_BIG_RATIONAL)return ((sp_Class){-142});\n"
-      "    if(v.cls_id==SP_BUILTIN_COMPLEX)return ((sp_Class){-131});\n"
-      "    if(v.cls_id==SP_BUILTIN_ENUMERATOR)return ((sp_Class){-144});\n"
-      "    if(v.cls_id>=-12)return ((sp_Class){-116});\n"
-      "    if(v.cls_id>=-20||v.cls_id==-34)return ((sp_Class){-105});\n"  /* hashes */
-      /* a BasicObject.new is a BasicObject, not an Object or a Kernel */
-      "    if(v.cls_id==SP_BUILTIN_BASIC_OBJECT)return ((sp_Class){-117});\n"
-      /* a builtin handle (a Dir, IO, File, socket, Mutex, Queue, Thread,
-         Fiber, Regexp...) is its own builtin class, as #class answers, so
-         is_a?(k) and k === v with k a class value walk that class's chain
-         (Dir and IO are Enumerable), not Object's. One cls_id holds
-         several classes for an IO and a Queue: the handle's class name
-         tells them apart. A name with no builtin id (Monitor, File::Stat)
-         stays an Object, as before. */
-      "    switch(v.cls_id){\n"
-      "    case SP_BUILTIN_DIR: return ((sp_Class){-165});\n"
-      "    case SP_BUILTIN_PROCESS_STATUS: return ((sp_Class){-163});\n"
-      "    case SP_BUILTIN_THREAD: return ((sp_Class){-174});\n"
-      "    case SP_BUILTIN_CONDVAR: return ((sp_Class){-178});\n"
-      "    case SP_BUILTIN_FIBER: return ((sp_Class){-179});\n"
-      "    case SP_BUILTIN_REGEX: return ((sp_Class){-143});\n"
-      /* a MatchData read out of a poly slot (an ivar that also held other
-         kinds) answered Object here, so is_a?(MatchData) and MatchData ===
-         m were false on it while #class named MatchData */
-      "    case SP_BUILTIN_MATCHDATA: return ((sp_Class){-180});\n");
     {
+      /* (a Method's class, which the program may reopen, ahead of the
+         runtime's answer for the other builtin values; no arm there takes
+         SP_BUILTIN_METHOD) */
       int umk = comp_builtin_class_named(c, "UnboundMethod");
       int mk = comp_builtin_class_named(c, "Method");
-      buf_puts(b, "    case SP_BUILTIN_METHOD: return (v.v.p && ((sp_BoundMethod *)v.v.p)->unbound) ? ");
+      buf_puts(b, "    if(v.cls_id==SP_BUILTIN_METHOD)return (v.v.p && ((sp_BoundMethod *)v.v.p)->unbound) ? ");
       if (umk >= 0 && class_is_builtin_class_reopen(c, umk)) buf_printf(b, "((sp_Class){%d})", umk);
       else emit_builtin_class_value(c, "UnboundMethod", b);
       buf_puts(b, " : ");
@@ -30039,22 +30007,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       buf_puts(b, ";\n");
     }
     buf_puts(b,
-      "    case SP_BUILTIN_IO: case SP_BUILTIN_MUTEX: case SP_BUILTIN_QUEUE: {\n"
-      "      const char *_n=sp_poly_class_name(v);\n"
-      "      if(!strcmp(_n,\"IO\"))return ((sp_Class){-120});\n"
-      "      if(!strcmp(_n,\"File\"))return ((sp_Class){-121});\n"
-      /* (a stat's handle: the class its name carries) */
-      "      if(!strcmp(_n,\"File::Stat\"))return ((sp_Class){-1,SPL(\"File::Stat\")});\n"
-      "      if(!strcmp(_n,\"Thread::Mutex\"))return ((sp_Class){-175});\n"
-      "      if(!strcmp(_n,\"Thread::Queue\"))return ((sp_Class){-176});\n"
-      "      if(!strcmp(_n,\"Thread::SizedQueue\"))return ((sp_Class){-177});\n"
-      "      sp_int _bid=sp_builtin_id_of_name(_n);\n"   /* a socket */
-      "      if(_bid!=SP_CLASS_NIL_ID)return ((sp_Class){_bid});\n"
-      "      break;\n"
-      "    }\n"
-      "    default: break;\n"
-      "    }\n"
-      "    return ((sp_Class){-116});\n"
+      /* the class of a builtin's boxed value: lib/sp_poly_cold.c */
+      "    return sp_poly_builtin_class(v);\n"
       "  default: return ((sp_Class){-116});\n"
       "  }\n}\n"
       /* a boxed exception walks its program class's cell-aware ancestry first

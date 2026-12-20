@@ -1990,6 +1990,10 @@ static inline void sp_sclass_unmodeled(sp_Class c) {
    BasicObject's and Object for an id it does not know (lib/sp_poly_cold.c).
    The generated class-chain walks step through it past a program's classes. */
 sp_Class sp_builtin_superclass(sp_Class c);
+/* The builtin class of a boxed runtime value (SP_TAG_OBJ, a negative
+   cls_id other than a Method's), for the generated sp_poly_get_class
+   (lib/sp_poly_cold.c). */
+sp_Class sp_poly_builtin_class(sp_RbVal v);
 /* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
    a strcmp. Out of line, it is compiled once per program instead of at each
    of the dozens of places sp_class_eq inlines into (the ancestors walk behind

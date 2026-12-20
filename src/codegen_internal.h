@@ -493,8 +493,6 @@ typedef struct {
   int           rescue_save_depth;
   int           ensure_depth;
   int           redo_depth;
-  const char   *rescue_cls;
-  const char   *rescue_msg;
   const char   *retry_label;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
@@ -915,8 +913,6 @@ extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codeg
    read of a nested block run on a receiver of its own class (ie_class_of),
    which reads that object's slot. */
 int ie_nil_ivar_read(Compiler *c, int node);
-/* While emitting a rescue handler: the C var names holding the caught
-   exception's class/message, so a bare `raise` can re-raise. */
 /* When inside a rescue handler that can `retry`, holds the goto label for the
    retry target (just before `sp_exc_top++`). NULL otherwise. */
 /* Redo label stack: each enclosing loop that contains a `redo` pushes a fresh

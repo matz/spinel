@@ -332,6 +332,11 @@ Native integer Range predicates hold the receiver as a value and use the
 runtime comparisons that also serve boxed Ranges. Constructing the boxed
 argument cannot collect the receiver.
 
+A bare `raise` uses the runtime's innermost handled exception. An
+`ensure` that runs while unwinding may have a different exception
+from the surrounding rescue. The emitter does not save a separate
+class or message for the lexical rescue clause.
+
 ## Views
 
 The analysis decides one answer per node: its type, its representation flags,

@@ -3904,8 +3904,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;
       const char *qpar = pbn ? pbn : par_nmc;
       if (qpar && nm) {
-        char qbuf[160];
-        snprintf(qbuf, sizeof qbuf, "%s::%s", qpar, nm);
+        SP_NAME(qbufn);
+        const char *qbuf = sp_namef(&qbufn, "%s::%s", qpar, nm);
         int qid = builtin_class_id(qbuf);
         /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
            class (const_path_program_member) */

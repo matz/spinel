@@ -2418,6 +2418,7 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
 int comp_obj_deconstruct_pm(Compiler *c);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */
+#define MC_MAX 240   /* mc's longest result, the same way */
 /* A method scope is shadowed (and must not be emitted) when a later
    scope redefines the same (class, name, is_cmethod) -- a reopened class
    where the last definition wins, matching comp_method_in_class. A top-level

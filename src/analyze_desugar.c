@@ -2364,7 +2364,7 @@ static void ied_cat(char *out, size_t cap, const char *base, const char *seg) {
    the top level, the first scope that holds it deciding; each other in
    the one before it, with no search further out. Into OUT; answers 2
    for a class or module, 1 for a value, 0 when a segment is undefined. */
-static int ied_resolve(const IedPaths *ip, char (*seg)[64], int n, const char *const *scopes, int ns,
+static int ied_resolve(const IedPaths *ip, char (*seg)[QC_SEGW], int n, const char *const *scopes, int ns,
                        char *out, size_t cap) {
   int kind = 0;
   for (int i = 0; i <= ns && !kind; i++) {
@@ -2387,7 +2387,7 @@ static int ied_resolve(const IedPaths *ip, char (*seg)[64], int n, const char *c
    the innermost scope, as written. */
 static int ied_define_path(const NodeTable *nt, const IedPaths *ip, int path, const char *const *scopes, int ns,
                            char *out, size_t cap) {
-  char seg[QC_MAXDEPTH + 1][64];
+  char seg[QC_MAXDEPTH + 1][QC_SEGW];
   int abs_anchor = 0, n = qc_read_chain(nt, path, seg, &abs_anchor);
   if (n <= 0) return 0;
   const char *inner = abs_anchor || ns == 0 ? "" : scopes[0];
@@ -2468,7 +2468,7 @@ static void ied_walk(const NodeTable *nt, int root, int n0, IedPaths *ip) {
    (`Two::Item = Object.new`) is no class to reopen, and a path whose
    first segment a nearer scope holds is looked up there only. */
 static int ied_names_class(const NodeTable *nt, const IedPaths *ip, const char *lex, int recv) {
-  char seg[QC_MAXDEPTH + 1][64], buf[4096], full[1024];
+  char seg[QC_MAXDEPTH + 1][QC_SEGW], buf[4096], full[1024];
   int abs_anchor = 0, n = qc_read_chain(nt, recv, seg, &abs_anchor);
   if (n <= 0) return 0;
   const char *scopes[IED_DEPTH + 1];
@@ -9468,8 +9468,8 @@ int desugar_public_send_recv(Compiler *c) {
     if (nrest > 64) continue;
     int rest[64];
     for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
-    char namebuf[256];
-    snprintf(namebuf, sizeof namebuf, "%s", mname);
+    SP_NAME(namebuf_n);
+    const char *namebuf = sp_namef(&namebuf_n, "%s", mname);
     int base = nt->count;
     int newargs = nt_new_node(nt, "ArgumentsNode");
     if (newargs < 0) continue;
@@ -51257,7 +51257,8 @@ static int bq_program_writes(const NodeTable *nt, const char *nm) {
 }
 static const char *bq_try(const char *holder, const char *nm, char *buf, size_t cap) {
   if (!holder) return NULL;
-  snprintf(buf, cap, "%s::%s", holder, nm);
+  /* (a name past the buffer is no builtin's: theirs are short) */
+  if ((size_t)snprintf(buf, cap, "%s::%s", holder, nm) >= cap) return NULL;
   return bq_builtin(buf) ? holder : NULL;
 }
 static void bq_walk(NodeTable *nt, int n, BqScope *st, int depth, int *changed) {

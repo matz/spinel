@@ -519,6 +519,20 @@ void *sp_xrealloc(void *ptr, size_t n);
 char *sp_xstrdup(const char *s);
 void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
 
+/* A name composed by a format (`"%s="`, `"@%s"`, `"%s::%s"`): in the
+   struct's own bytes when it fits, else on the heap, so a long name (a
+   method, an attribute or a constant of any length) is never cut short.
+   Declare it with SP_NAME, which frees the heap copy as the scope ends:
+     SP_NAME(wn); const char *w = sp_namef(&wn, "%s=", base);
+   A second sp_namef on the same SpName replaces the first. */
+typedef struct { char *heap; char sb[256]; } SpName;
+void sp_name_drop(SpName *n);
+const char *sp_namef(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#define SP_NAME(v) SpName v __attribute__((cleanup(sp_name_drop))) = { .heap = NULL }
+/* The one copy of name s for the rest of the run: what a maker that returns
+   its static buffer returns instead for a name longer than that buffer. */
+const char *sp_name_keep(const char *s);
+
 /* Ensure dynamic array `arr` (capacity `cap`) has room for `need` elements,
    doubling from `init` via sp_xrealloc. */
 #define SP_VEC_ENSURE(arr, cap, need, init) do { \

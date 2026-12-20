@@ -2237,7 +2237,7 @@ static void file_detached(Compiler *c, int n, int ds, int depth) {
 /* The Ruby path a class header's parent PAR is written as (`A::B` for
    `class A::B::C`), into OUT. 0 when it is no plain constant path. */
 static int header_parent_path(const NodeTable *nt, int par, char *out, size_t cap) {
-  char chain[QC_MAXDEPTH + 1][64];
+  char chain[QC_MAXDEPTH + 1][QC_SEGW];
   int abs_anchor = 0, n = qc_read_chain(nt, par, chain, &abs_anchor);
   out[0] = '\0';
   for (int i = 0; i < n; i++) {

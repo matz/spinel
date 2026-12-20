@@ -130,6 +130,7 @@ void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
 #include "sp_strlist.h"
 typedef SpNameList ANameSet;
 #define QC_MAXDEPTH 8
+#define QC_SEGW 256   /* a constant path segment's bytes: any name reject_overlong_names lets through */
 /* salt: leading underscores of the qualified name, for a class whose plain
    qualified name is one the program's own class already has. head: the
    name of the parent a compact header names and the passes cannot place,
@@ -1865,7 +1866,7 @@ enum { IE_RSELF_BOXED = 1, IE_RSELF_INHERITED };
 /* Is the node in an instance_eval/exec block whose receiver this round has not typed yet? */
 int ie_pending_node(Compiler *c, int node);
 int blkp_binds_param(Compiler *c, int create, const char *name);
-int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor);
+int qc_read_chain(const NodeTable *nt, int node, char (*chain)[QC_SEGW], int *abs_anchor);
 void qualify_colliding_reads(Compiler *c);
 int qualify_reads_pending(void);
 void scope_read_keys_from(Compiler *c);

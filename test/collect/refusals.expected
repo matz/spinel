@@ -3122,6 +3122,10 @@ spinel: 1 refusal, nothing written
 == test/reject/module_new_captured_local.rb [promote] rc=1
 spinel: test/reject/module_new_captured_local.rb:4: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/name_over_limit.rb [default] rc=1
+spinel: test/reject/name_over_limit.rb:5: a Symbol argument of more than 240 characters (`taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...`, 241 characters) is not supported: the compiler holds names up to 240 characters; shorten it (see docs/limitations.md)
+== test/reject/name_over_limit.rb [promote] rc=1
+spinel: test/reject/name_over_limit.rb:5: a Symbol argument of more than 240 characters (`taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...`, 241 characters) is not supported: the compiler holds names up to 240 characters; shorten it (see docs/limitations.md)
 == test/reject/native_struct_bare_leaf_collision.rb [default] rc=1
 spinel: test/reject/native_struct_bare_leaf_collision.rb:10: this class shares its name with a native class declared under a qualified path (constant lookups are leaf-keyed, so the two would merge); rename the class
 == test/reject/native_struct_bare_leaf_collision.rb [promote] rc=1

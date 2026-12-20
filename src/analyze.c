@@ -727,9 +727,8 @@ int scope_calls_super(Compiler *c, int s) { return cr_scope_has_super(c, s); }
    compute_reachable)? An alias or a prepend chain of it is live whatever the
    count: they are not scopes the count can rule out. */
 static int cn_counted(const ANameHash *cn_set, const char *nm, int on_instance) {
-  char ab[300];
-  snprintf(ab, sizeof ab, "\x04%s%s", on_instance ? "\x03" : "", nm);
-  return anh_has(cn_set, ab);
+  SP_NAME(ab);
+  return anh_has(cn_set, sp_namef(&ab, "\x04%s%s", on_instance ? "\x03" : "", nm));
 }
 
 /* Does a call by name reach scope t: not a replaced version, and for a call
@@ -775,8 +774,8 @@ static int cr_alias_side(Compiler *c, int t, int ci, int asg) {
 /* Is `nm` called: by bare name, or on a known instance (`K.new.nm`, marked
    "\x03nm" by compute_reachable)? */
 static int cn_live(const ANameHash *cn_set, const char *nm) {
-  char ib[300];
-  snprintf(ib, sizeof ib, "\x03%s", nm);
+  SP_NAME(ibn);
+  const char *ib = sp_namef(&ibn, "\x03%s", nm);
   return anh_has(cn_set, nm) || anh_has(cn_set, ib) || cn_counted(cn_set, nm, 0) || cn_counted(cn_set, nm, 1);
 }
 
@@ -2197,8 +2196,8 @@ void compute_reachable(Compiler *c, int typed) {
             cr_live_reach_as(&lv, _u, 1); \
         g_cr_miscalled=0; } } \
     else if(_mn && _mn[0]=='\x02'){ MARK_DYN(_mn); } \
-    else if(_mn && _mn[0]=='\x06'){ const char *_sep=strchr(_mn+1,'\x1f'); char _nb[300]; \
-      if(_sep && (size_t)(_sep-(_mn+1))<sizeof _nb){ memcpy(_nb,_mn+1,(size_t)(_sep-(_mn+1))); _nb[_sep-(_mn+1)]=0; \
+    else if(_mn && _mn[0]=='\x06'){ const char *_sep=strchr(_mn+1,'\x1f'); SP_NAME(_nbn); \
+      if(_sep){ const char *_nb=sp_namef(&_nbn,"%.*s",(int)(_sep-(_mn+1)),_mn+1); \
         if(fw_all || anh_has(&fw_seen,_nb)){ SP_VEC_ENSURE(fw_ready, fw_rcap, fw_rn + 1, 32); fw_ready[fw_rn++]=_sep+1; } \
         else { SP_VEC_ENSURE(fw_park, fw_pcap, fw_pn + 1, 32); fw_park[fw_pn++]=_mn+1; \
           if(!anh_has(&fw_parked,_nb)) anh_add(&fw_parked, FW_KEEP(_nb)); } } } \
@@ -2213,7 +2212,7 @@ void compute_reachable(Compiler *c, int typed) {
           cr_live_reach(&lv, _t); } } \
     else if(_mn && _mn[0]=='\x04'){ const char *_nm=strchr(_mn,' ')+1; int _in=_nm[0]=='\x03'; \
       if(!anh_has(&cn_set,_mn) && !anh_has(&cn_set,_nm) && !anh_has(&cn_set,_nm+_in)){ \
-        char _sk[300]; snprintf(_sk,sizeof _sk,"\x04%s",_nm); CN_ADD(_mn); CN_ADD(_sk); \
+        SP_NAME(_skn); const char *_sk=sp_namef(&_skn,"\x04%s",_nm); CN_ADD(_mn); CN_ADD(_sk); \
         cr_reach_counted(&lv, SN_FIRST(_nm+_in), sn_link, atoi(_mn+1), _in); } } \
     else if(_mn && !anh_has(&cn_set,_mn)){ CN_ADD(_mn); \
     for(int _t=SN_FIRST(_mn);_t>=0;_t=sn_link[_t]) \
@@ -2223,9 +2222,9 @@ void compute_reachable(Compiler *c, int typed) {
   #define MARK_NAME(NM) do { MARK_NAME1(NM); \
     while(fw_dirty || fw_rh < fw_rn){ \
       if(fw_dirty){ fw_dirty=0; \
-        for(int _fi=0;_fi<fw_pn;_fi++){ const char *_fp=fw_park[_fi], *_fs=_fp?strchr(_fp,'\x1f'):NULL; char _fb[300]; \
+        for(int _fi=0;_fi<fw_pn;_fi++){ const char *_fp=fw_park[_fi], *_fs=_fp?strchr(_fp,'\x1f'):NULL; SP_NAME(_fbn); \
           if(!_fs) continue; \
-          memcpy(_fb,_fp,(size_t)(_fs-_fp)); _fb[_fs-_fp]=0; \
+          const char *_fb=sp_namef(&_fbn,"%.*s",(int)(_fs-_fp),_fp); \
           if(fw_all || anh_has(&fw_seen,_fb)){ SP_VEC_ENSURE(fw_ready, fw_rcap, fw_rn + 1, 32); fw_ready[fw_rn++]=_fs+1; fw_park[_fi]=NULL; } } } \
       while(fw_rh < fw_rn){ const char *_rm=fw_ready[fw_rh++]; \
         if(_rm[0]=='\x08') _rm++; \
@@ -2249,7 +2248,7 @@ void compute_reachable(Compiler *c, int typed) {
       if (ty_k != NK_CallOrWriteNode && ty_k != NK_CallAndWriteNode) continue;
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
-      char wnm[300]; snprintf(wnm, sizeof wnm, "%s=", nm);
+      SP_NAME(wnmn); const char *wnm = sp_namef(&wnmn, "%s=", nm);
       MARK_NAME(nm); MARK_NAME(wnm);
       any_cw = 1;
     }
@@ -3824,8 +3823,8 @@ int desugar_const_set_write_at(Compiler *c, LowerCtx *lc, int id) {
 }
 /* Reconstruct a path read's chain (["RootNS","Mid","LEAF"]) and whether it is
    root-anchored. Returns the chain length, or 0 if unsupported. */
-int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor) {
-  char rev[QC_MAXDEPTH + 1][64];
+int qc_read_chain(const NodeTable *nt, int node, char (*chain)[QC_SEGW], int *abs_anchor) {
+  char rev[QC_MAXDEPTH + 1][QC_SEGW];
   int n = 0;
   int cur = node;
   *abs_anchor = 0;
@@ -3834,14 +3833,14 @@ int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anc
     NodeKind k = nt_kind(nt, cur);
     const char *nm = nt_key_name(nt, cur);
     if (!ty || !nm) return 0;
-    snprintf(rev[n++], 64, "%s", nm);
+    snprintf(rev[n++], QC_SEGW, "%s", nm);
     if (k == NK_ConstantReadNode) break;
     if (k != NK_ConstantPathNode) return 0;
     int par = nt_ref(nt, cur, "parent");
     if (par < 0) { *abs_anchor = 1; break; }
     cur = par;
   }
-  for (int i = 0; i < n; i++) snprintf(chain[i], 64, "%s", rev[n - 1 - i]);
+  for (int i = 0; i < n; i++) snprintf(chain[i], QC_SEGW, "%s", rev[n - 1 - i]);
   return n;
 }
 
@@ -4125,7 +4124,7 @@ static void qc_enclosing_path_in(const NodeTable *nt, const int *par, const ANam
     if (!class_def_opens_cref(nt, p)) continue;
     frames[nf++] = p;
     int cp = nt_ref(nt, p, "constant_path");
-    char chain[QC_MAXDEPTH + 1][64];
+    char chain[QC_MAXDEPTH + 1][QC_SEGW];
     int abs_anchor = 0;
     if (cp >= 0 && qc_read_chain(nt, cp, chain, &abs_anchor) > 0 && abs_anchor) break;
   }
@@ -4133,7 +4132,7 @@ static void qc_enclosing_path_in(const NodeTable *nt, const int *par, const ANam
   size_t pos = 0;
   for (int f = nf - 1; f >= 0; f--) {
     int cp = nt_ref(nt, frames[f], "constant_path");
-    char chain[QC_MAXDEPTH + 1][64];
+    char chain[QC_MAXDEPTH + 1][QC_SEGW];
     int abs_anchor = 0, cl = cp >= 0 ? qc_read_chain(nt, cp, chain, &abs_anchor) : 0;
     if (cl <= 0) continue;
     if (abs_anchor) { out[0] = 0; pos = 0; }
@@ -4170,7 +4169,7 @@ static void qc_resolve_path_in(const NodeTable *nt, const int *par, const ANameH
                                int ctx, int path_node, char *out, size_t cap) {
   out[0] = 0;
   if (path_node < 0) return;
-  char chain[QC_MAXDEPTH + 1][64];
+  char chain[QC_MAXDEPTH + 1][QC_SEGW];
   int abs_anchor = 0;
   int cl = qc_read_chain(nt, path_node, chain, &abs_anchor);
   if (cl <= 0) return;
@@ -37781,8 +37780,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         MethodLookup rml = { .def_class = -1 };
         if (ty_is_object(rt) && call_attr_target(c, -1, ty_object_class(rt), cn, 0, &rml)) {
           int k = rml.def_class >= 0 ? rml.def_class : ty_object_class(rt);
-          char ivb[300];
-          snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, ty_object_class(rt), cn));
+          SP_NAME(ivbn);
+          const char *ivb = sp_namef(&ivbn, "@%s", comp_resolve_alias(c, ty_object_class(rt), cn));
           int iv = comp_ivar_index(&c->classes[k], ivb);
           TyKind ivt = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
           if ((ty_is_int_or_float(ivt)) && c->classes[k].ivar_nullable_int[iv]) return 1;
@@ -39973,7 +39972,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     if (scid < 0 && nt_kind(nt, srecv) == NK_SelfNode) { Scope *ss = comp_scope_of(c, id); scid = ss ? ss->class_id : -1; }
     const char *ivn0 = nt_str(nt, sav[0], "value");
     if (!ivn0 || !ivn0[0]) continue;
-    char ivn[300]; snprintf(ivn, sizeof ivn, "%s%s", ivn0[0] == '@' ? "" : "@", ivn0);   /* the symbol's text, with or without its `@` */
+    SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "%s%s", ivn0[0] == '@' ? "" : "@", ivn0);   /* the symbol's text, with or without its `@` */
     /* a boxed receiver can be an instance of any class: every class with
        an Integer or Float ivar of that name can be handed the nil */
     if (scid < 0 && srt == TY_POLY && (nt_kind(nt, sav[1]) == NK_NilNode || nullable_int_value(c, sav[1]))) {
@@ -49283,6 +49282,68 @@ static void poly_ivar_set_reference(Compiler *c, int id, int recv) {
   }
 }
 
+/* A name longer than this is refused (reject_overlong_names). The compiler
+   composes names into buffers of fixed size in many places, and a name past
+   them was cut short without a word: an attribute of 256 characters answered
+   NoMethodError, one of 299 a TypeError. Up to this length every such place
+   holds the name whole. */
+#define SP_NAME_MAX 240
+static void reject_overlong_name(Compiler *c, int id, const char *what, const char *nm, size_t len) {
+  char msg[512];
+  snprintf(msg, sizeof msg, "a %s of more than %d characters (`%.40s...`, %zu characters) is not supported: the "
+           "compiler holds names up to %d characters; shorten it (see docs/limitations.md)",
+           what, SP_NAME_MAX, nm, len, SP_NAME_MAX);
+  unsupported_feature_collect(c, id, msg);
+}
+/* Every name the program writes (a method, a variable of any kind, a
+   constant, a parameter), every Symbol a call is handed (the name an
+   attr_accessor, a send or an instance_variable_get takes), and the
+   qualified name of each class or module, longer than SP_NAME_MAX: refused
+   before any pass composes it. */
+static void reject_overlong_names(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_NONE) continue;
+    const char *nm = nt_str(nt, id, "name");
+    /* (counted without a variable's sigil, and an attribute's writer is its
+       name and a `=`: the attribute's own length is the one held) */
+    const char *bare = nm;
+    while (bare && (*bare == '@' || *bare == '$')) bare++;
+    size_t nl = bare ? strlen(bare) : 0;
+    if (nl > SP_NAME_MAX + (nl > 0 && bare[nl - 1] == '=')) { reject_overlong_name(c, id, "name", nm, nl); continue; }
+    if (k == NK_SymbolNode) {
+      const char *sv = nt_str(nt, id, "value"), *sb = sv;
+      while (sb && (*sb == '@' || *sb == '$')) sb++;
+      size_t sl = sb ? strlen(sb) : 0;
+      int p = par ? par[id] : -1;
+      if (sl > SP_NAME_MAX + (sl > 0 && sb[sl - 1] == '=') && p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode)
+        reject_overlong_name(c, id, "Symbol argument", sv, sl);
+      continue;
+    }
+    if (nt_is_class_or_mod_kind(k) && par) {
+      /* (the lexical nesting's names and the path's, joined as the class's key is) */
+      size_t total = 0;
+      for (int q = id; q >= 0; q = par[q]) {
+        if (!nt_is_class_or_mod_kind(nt_kind(nt, q))) continue;
+        int cp = nt_ref(nt, q, "constant_path");
+        for (int s = cp; s >= 0 && (nt_kind(nt, s) == NK_ConstantPathNode || nt_kind(nt, s) == NK_ConstantReadNode);
+             s = nt_kind(nt, s) == NK_ConstantPathNode ? nt_ref(nt, s, "parent") : -1) {
+          const char *sn = nt_str(nt, s, "name");
+          total += (sn ? strlen(sn) : 0) + 2;
+        }
+      }
+      /* (the `::` between them counted) */
+      if (total > SP_NAME_MAX + 2) {
+        int cp = nt_ref(nt, id, "constant_path");
+        const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+        reject_overlong_name(c, id, "qualified class or module name", cn ? cn : "?", total - 2);
+      }
+    }
+  }
+}
+
 /* Setup, the AST desugarings and the registration passes: scopes, locals, attrs, aliases, globals and constants, FFI declarations (analyze_program's steps, in their order) */
 /* `retry` restarts a begin from its rescue clause only: CRuby's compiler
    rejects one in an ensure clause ("Invalid retry", a SyntaxError), where
@@ -51351,6 +51412,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
   AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
+  reject_overlong_names(c);
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
   LowerCtx lc;
@@ -54819,7 +54881,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
       for (int ri = 0; ri < cl->nreaders; ri++) {
         const char *rname = cl->readers[ri];
         if (!rname) continue;
-        char ivname[300]; snprintf(ivname, sizeof ivname, "@%s", rname);
+        SP_NAME(ivnamen); const char *ivname = sp_namef(&ivnamen, "@%s", rname);
         /* skip only when THIS ivar is assigned in a ctor; an existing ctor that
            does not touch it still leaves it nil (#3136) */
         if (ctor_writes_ivar(c, ci, ivname)) continue;

@@ -6521,12 +6521,12 @@ const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname) {
 /* Names mc_resolve_clashes gave a method in place of mc's spelling. */
 static char **mc_ren_name, **mc_ren_part; static int mc_ren_n, mc_ren_cap;
 
-const char *mc(const char *name) {
-  for (int i = 0; i < mc_ren_n; i++)
-    if (sp_streq(mc_ren_name[i], name)) return mc_ren_part[i];
-  static char buf[256];
+/* mc's spelling of name into out (cap bytes, at least 8): 0 when it does not
+   fit */
+static int mc_mangle(const char *name, char *buf, size_t cap) {
   int j = 0;
-  for (const char *p = name; *p && j < (int)sizeof buf - 8; p++) {
+  const char *p = name;
+  for (; *p && j < (int)cap - 8; p++) {
     char ch = *p;
     if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
         (ch >= '0' && ch <= '9') || ch == '_') { buf[j++] = ch; continue; }
@@ -6557,6 +6557,23 @@ const char *mc(const char *name) {
     memcpy(buf + j, tok, tl); j += (int)tl;
   }
   buf[j] = '\0';
+  return *p == '\0';
+}
+
+const char *mc(const char *name) {
+  for (int i = 0; i < mc_ren_n; i++)
+    if (sp_streq(mc_ren_name[i], name)) return mc_ren_part[i];
+  static char sbuf[256];
+  char *buf = sbuf;
+  /* A long name keeps a head plus a hash of the whole name, as iv_c does:
+     every method reference fits the buffers its callers format it into,
+     and two long names that share their head stay two C names (cut short,
+     they were one) */
+  if (!mc_mangle(name, sbuf, sizeof sbuf) || strlen(sbuf) > MC_MAX) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (const char *p = name; *p; p++) { h ^= (unsigned char)*p; h *= 1099511628211ULL; }
+    snprintf(buf + MC_MAX - 17, 18, "_%016llx", h);
+  }
   /* A method is emitted as sp_<Class>_<mc(name)>, and sp_<Class>_new is the
      generated constructor: an instance method named `new` redefined it, and
      the call bound to the zero-argument constructor (#4829). Every user of a

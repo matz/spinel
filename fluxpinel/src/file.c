@@ -1361,7 +1361,10 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
                          sp_RbVal *out) {
   if (k->cls_id >= 0) return 0;
   if (!strcmp(k->name, "Dir")) return fx_dir_class(name, argc, argv, blk, out);
+  /* File inherits IO's try_convert */
+  if (!strcmp(k->name, "File") && FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
   if (!strcmp(k->name, "IO")) {
+    if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
     /* IO.foreach reads a path, as File.foreach does */
     if (FX_IS("foreach")) return blk && fx_file_foreach(argc, argv, blk, out);
     if (FX_IS("popen") && argc >= 1) return fx_io_popen(argc, argv, blk, out);

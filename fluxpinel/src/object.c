@@ -1536,6 +1536,7 @@ static void fx_autoload_require(const char *path) {
 }
 
 static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
+  if (!k->internal && fx_autoload_provided(k->autoload)) return NULL;
   /* a copy: the definition of the constant in the file frees k->autoload,
      and the require reads the path after the file ran */
   char *const path = strdup(k->autoload);
@@ -1573,10 +1574,16 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
    for defined? (an autoload counts as defined). NULL when c has none, and
    while the file of an autoload runs: the constant is not defined until
    the file defines it. */
+static int fx_const_autoload_dead(const FxClass *c, sp_sym name) {
+  const FxConst *k = fx_const_own(c, name);
+  return k && k->autoload && (k->loading || fx_autoload_provided(k->autoload));
+}
+
 static FxConst *fx_const_find(const FxClass *c, sp_sym name, int load) {
   FxConst *k = fx_const_own(c, name);
   if (!k || !k->autoload) return k;
   if (k->loading) return NULL;
+  if (!load && fx_autoload_provided(k->autoload)) return NULL;
   return load ? fx_const_load((FxClass *)c, name, k) : k;
 }
 
@@ -1680,6 +1687,7 @@ static sp_RbVal fx_cvar_names(const FxClass *c, int inherit) {
 static int fx_const_in(const FxClass *scope, sp_sym name, sp_RbVal *out, int top, int load) {
   int has_object = 0;
   for (const FxEntry *e = fx_anc_first(scope); e && (top || e->mod != L.object); e = fx_anc_next(e)) {
+    if (!load && fx_const_autoload_dead(e->mod, name)) return 0;
     FxConst *k = fx_const_find(e->mod, name, load);
     if (k) { *out = k->value; return 1; }
     has_object |= e->mod == L.object;

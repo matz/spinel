@@ -14590,15 +14590,22 @@ typedef struct {
 static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int unbound) {
   if (c->scopes[mi].entry && cplan_alias_capture(c, mi)) {
     int to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_held(c, mi, capture, to);
-    for (int i = 0; i < n; i++)
-      if (!c->scopes[to[i]].entry && scope_is_emitted(c, to[i])) boxed_super_add(c, p, capture, to[i], unbound);
+    for (int i = 0; i < n; i++) {
+      if (c->scopes[to[i]].entry || !scope_is_emitted(c, to[i])) continue;
+      int ok = boxed_super_add(c, p, capture, to[i], unbound);
+      if (ok <= 0) return ok;
+    }
     return 1;
   }
   int pf = scope_proc_form_of(c, mi), fn = pf >= 0 ? pf : mi;
   int bit = 1 << unbound, parent;
   if (p->seen[fn] & bit) return 1;
   int ok = cplan_boxed_super_step(c, mi, &parent);
-  if (ok <= 0) return ok;
+  /* An erased capture can still select this particular alias body.
+     Keep an explicit refusal arm instead of falling through to a
+     NoMethodError when only a sibling has a modeled parent. */
+  if (ok <= 0 && comp_alias_def_scope(c, mi)) parent = CPLAN_SUPER_UNMODELED;
+  else if (ok <= 0) return ok;
   /* A runtime class capture can outlive the class expression. The
      absence of another compiled function does not prove a nil parent:
      a builtin mixin can supply the next method. Binding retains its

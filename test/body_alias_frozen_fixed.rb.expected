@@ -7,3 +7,5 @@ true
 "can't modify frozen Class: Counter"
 false
 5
+FrozenError
+true

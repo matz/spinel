@@ -40,3 +40,22 @@ rescue FrozenError => e
   p e.message, e.receiver == Counter.singleton_class
 end
 p Counter.saved(4)
+
+# Even when the alias is never read, the final alias_method must check freezing.
+class UnusedAlias
+  def value = 1
+  def self.install
+    alias_method :unused, :value
+  end
+end
+UnusedAlias.install
+class UnusedAlias
+  def value = 2
+end
+UnusedAlias.freeze
+begin
+  UnusedAlias.install
+  p :missed
+rescue FrozenError => e
+  p e.class, e.receiver == UnusedAlias
+end

@@ -4923,7 +4923,10 @@ static int cf_nameerror_class(Compiler *c, int k) {
     if (!sn || sp_streq(sn, "NameError") || sp_streq(sn, "NoMethodError")) return 1;
     int next = c->classes[k].parent;
     if (next < 0) next = const_node_class_index(c, sc);
-    if (next < 0) return !is_builtin_class_name(sn) && !is_builtin_exception_name(sn);
+    /* (a builtin exception name the program writes, `LoadError =
+       NameError`, may be a NameError still) */
+    if (next < 0) return !is_builtin_class_name(sn) &&
+                         (!is_builtin_exception_name(sn) || elab_source_writes_const(c, sn, 0));
     if (next == k) break;
     k = next;
   }

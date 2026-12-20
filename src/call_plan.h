@@ -3230,8 +3230,8 @@ typedef struct { CplanEnumStep *steps; int n, cap; } CplanEnumUndef;
 int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
 int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
 /* cplan_enum_undef_cells for an implicit conversion (to_str, to_int) on cls: 0 also where cls's chain holds no undef
-   of the name (cplan_undefined) or a mixin may answer it ahead of the undef (a prepend, or an include below the
-   undeffing class). */
+   of the name (cplan_undefined), a mixin may answer it ahead of the undef (a prepend, or an include below the
+   undeffing class), or the program gives cls a method_missing. */
 int cplan_conv_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
 /* All undef versions in the deferred alias source's single cell.
    The caller frees values. This is a membership test, not a dispatch. */

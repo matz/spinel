@@ -7996,9 +7996,10 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     else hash_merge_fold(c, id, 0);
     return;
   }
-  /* `m(&lambda_literal)`: attach the lambda's block directly as m's block.
+  /* `m(&proc_literal)`: attach the proc's block directly as m's block.
      A Symbol's lambda (`m(&:+.to_proc)`) passes the block `&:+` passes
-     (sym_proc_yield_block), as the parser spells `&:word.to_proc`. */
+     (sym_proc_yield_block), as the parser spells `&:word.to_proc`; made a
+     Proc, that block is still the Symbol's lambda. */
   {
     int blkref = nt_call_block_arg(nt, id);
     if (blkref >= 0) {
@@ -8006,15 +8007,17 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       if (bex >= 0 && nt_kind(nt, bex) == NK_CallNode) {
         const char *lname = nt_str(nt, bex, "name");
         int lblk = nt_ref(nt, bex, "block");
-        /* (a `break` in a proc given to loop raises LocalJumpError, as a proc in a local does, and a lambda's
-           `return` or `break` leaves the lambda: the callable stays a value, called by the block
-           desugar_value_callable_forwards makes) */
-        if (lname && (is_proc_constructor(lname)) &&
+        int stp = nt_int(nt, bex, "stp_arity", 0);
+        /* (a lambda keeps its arity check and its own `return` and `break`, and a `break` in a proc given to
+           loop raises LocalJumpError, as a proc in a local does: the callable stays a value, called by the
+           block desugar_value_callable_forwards makes) */
+        if (lname && (is_proc_constructor(lname)) && (stp || !is_lambda_constructor(lname)) &&
             nt_ref(nt, bex, "receiver") < 0 && lblk >= 0 &&
             nt_kind(nt, lblk) == NK_BlockNode &&
-            !(recv < 0 && sp_streq(nm, "loop") &&
-              (is_lambda_constructor(lname) || vp_first_jump(nt, lblk, VJ_BREAK) >= 0)))
-          nt_node_set_ref(nt, id, "block", nt_int(nt, bex, "stp_arity", 0) ? sym_proc_yield_block(c, bex, lblk) : lblk);
+            !(recv < 0 && sp_streq(nm, "loop") && (stp || vp_first_jump(nt, lblk, VJ_BREAK) >= 0))) {
+          if (stp) nt_node_set_int(nt, lblk, "stp_arity", 1);
+          nt_node_set_ref(nt, id, "block", stp ? sym_proc_yield_block(c, bex, lblk) : lblk);
+        }
       }
     }
   }

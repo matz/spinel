@@ -29340,7 +29340,8 @@ void refuse_cond_core_mixins(Compiler *c) {
          mixin_ancestry_cells) */
       if (nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       /* (Kernel's, which the routes of a class under BasicObject follow where it ran: mixin_cell_kernel_routes_left) */
-      { const char *kmn = cdef_core_mixin_name(nt, m->node); if (kmn && sp_streq(kmn, "Kernel")) continue; }
+      /* (an include of it: a prepend has no cell, and the build stopped on its call) */
+      { const char *kmn = cdef_core_mixin_name(nt, m->node); if (kmn && sp_streq(kmn, "Kernel") && m->kind != LR_PREPEND) continue; }
       /* (a statement of a body with `rescue` clauses runs whenever the body does where nothing before it raises:
          only defs, classes and modules, the compiler's too, before it) */
       { int fr = -1, sl = elab_stmt_list(c, m->node, &fr);

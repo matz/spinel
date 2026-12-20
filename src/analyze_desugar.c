@@ -13414,6 +13414,13 @@ static void dsend_add_missing(char ***own, int *n, int *cap, const char *name) {
    for a local written once from another (`t = s`, as `&s` binds the Symbol
    it is passed), that one's, so the copy holds no more names than s does. */
 static int dsend_name_local(Compiler *c, int arg) {
+  /* (a parenthesized name's value is its last statement's: `send((log; name))`) */
+  for (int hop = 0; hop < 8 && arg >= 0 && nt_kind(c->nt, arg) == NK_ParenthesesNode; hop++) {
+    int body = nt_ref(c->nt, arg, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &n) : NULL;
+    if (n < 1) break;
+    arg = st[n - 1];
+  }
   for (int hop = 0; hop < 8; hop++) {
     int src = dsend_name_source(c, arg);
     if (src == arg || nt_kind(c->nt, src) != NK_LocalVariableReadNode) break;

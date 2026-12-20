@@ -4273,8 +4273,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (m && name[0] == 'p' && m->vis != FX_VIS_PUBLIC)
       sp_raise_cls("NameError", sp_sprintf("method '%s' for %s '%s' is %s", mn, what, k->name,
                                            m->vis == FX_VIS_PRIVATE ? "private" : "protected"));
-    int kernel = k == L.object || !strcmp(k->name, "Kernel");
-    if (!m && fx_rs_defined(k, mn, 1) != 1 && !(kernel && name[0] != 'p' && fx_kernel_private(mn)))
+    int priv_ok = name[0] != 'p' &&
+                  ((!k->is_module && fx_basic_private(mn)) ||
+                   ((fx_class_inherits(k, L.object) || !strcmp(k->name, "Kernel")) && fx_kernel_private(mn)));
+    if (!m && (fx_undef_in(k, s, meta ? 1 : 0) || (fx_rs_defined(k, mn, 1) != 1 && !priv_ok)))
       sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", mn, what, k->name));
     *out = fx_method_value_make(sp_box_nil(), m, s, k, 1);
     return 1;

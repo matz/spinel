@@ -274,6 +274,7 @@ typedef struct {
                                a super in m goes on after it; NULL for none */
   sp_sym name;
   const FxClass *klass;   /* unbound: the class or module that gave it */
+  const FxClass *bowner;  /* a builtin method: the owner that the lookup found when the value was made, or NULL */
   int sing;               /* a class method of klass (def self.name): only klass and its subclasses take it */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
 } FxMethodValue;
@@ -806,6 +807,7 @@ static int fx_rs_errno_name(const char *name);
 static void fx_rs_errno_names_push(sp_PolyArray *a);
 static int fx_rs_own(sp_RbVal r, const char *mn);
 static int fx_rs_own_of(const char *cls, const char *mn);
+static int fx_rs_own_private_of(const char *cls, const char *mn);
 static const char *fx_rs_owner(const char *cls, const char *mn);
 static const char *fx_rs_sing_owner(const char *cls, const char *mn);
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton);

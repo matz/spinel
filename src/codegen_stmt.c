@@ -20207,6 +20207,17 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                   buf_puts(b, " ");
                 }
                 g_pre = b;
+                if (fo && iv >= 0) {
+                  /* The same guarded writer handles a discarded result.
+                     The receiver is already held and rooted above. */
+                  ViewMark mark = view_mark();
+                  emit_attr_store_pre(c, rc, twn, argv[0], ivt, 0, b);
+                  g_pre = sv_pre;
+                  emit_attr_store_value(c, id, &h, ivc, tw, twn, an, argv, b);
+                  view_unwind(mark);
+                  buf_puts(b, ";\n");
+                  return 1;
+                }
                 buf_puts(&ref, twn);
               }
               else {
@@ -20248,18 +20259,10 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
               else if (!ty_is_untyped(ivt))
                 emit_coerce_into(c, argv[0], repr_rendered(c, ivt, ivt_h), CO_HOLD, "an attribute writer", val_out);
               else emit_expr(c, argv[0], val_out);
-              char mk[300];
-              const char *m = fo && iv >= 0 ? ivar_set_mark(c, ivc, ivn, twn, "->", mk, sizeof mk) : NULL;
-              if (hold_recv) {
-                g_pre = sv_pre;
-                if (fo) emit_frozen_obj_guard(c, rc, twn, b);
-              }
-              int tv = m ? ++g_tmp : -1;
-              if (m) buf_printf(b, "__auto_type _t%d = (", tv);
+              if (hold_recv) g_pre = sv_pre;
               if (!fixed) buf_printf(b, "%s = ", ref.p);
               free(ref.p);
               buf_drain_to(&rhs, b);
-              if (m) buf_printf(b, "); %s _t%d", m, tv);
               if (hold_recv) buf_puts(b, "; })");
               buf_puts(b, ";\n");
               return 1;
@@ -20594,6 +20597,17 @@ void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b) {
   else hold_and_bind_pre(c, v, 1);
   cg_pre_restore(saved);
   buf_drain_to(&pre, b);
+}
+
+/* An attribute writer is a field store. Its receiver has run and must
+   remain live across evaluation of the argument. */
+void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b) {
+  Buf guard = {0};
+  emit_frozen_obj_guard(c, cid, self, &guard);
+  if (!guard.p) return;
+  if (root) buf_printf(b, "SP_GC_ROOT(%s); ", self);
+  if (v >= 0) hold_write_operand(c, v, slot, b);
+  buf_drain_to(&guard, b);
 }
 
 /* Resolve the receiver once. Only writes that actually need a frozen

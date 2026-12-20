@@ -6433,7 +6433,8 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
   /* A class may also alias a Class or Module instance method on
      its singleton. Respect earlier overrides on the entire chain. */
   int class_word = 0;
-  if (singleton && cid >= 0 && s >= 0 && class_object_universal_method(od) && !class_new) {
+  if (singleton && cid >= 0 && s >= 0 && !class_new &&
+      (class_object_universal_method(od) || sp_streq(od, "to_s") || sp_streq(od, "inspect"))) {
     LoadPoint point = elab_point_of(c, s);
     class_word = cplan_class_builtin_has(c, cid, od) && elab_builtin_cmethod_at(c, cid, od, point) &&
                  elab_method_at(c, cid, od, 1, point, NULL) == ELAB_NO;

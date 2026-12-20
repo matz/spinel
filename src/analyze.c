@@ -45736,6 +45736,23 @@ static int cm_alias_has_subclass(Compiler *c, int ci) {
   }
   return 0;
 }
+/* Does a bare `nm` or `self.nm` in class ci's class methods, renamed to the builtin's rn, run the builtin on each
+   class below ci too: none of them has a class method, accessor or alias of the name of its own (its superclass is
+   read from the class body, as cm_alias_has_subclass reads it: the chains are not wired yet)? A constructor alias
+   keeps the specialized caller. */
+static int cm_alias_reaches_subclasses(Compiler *c, int id, int ci, const char *nm, const char *rn) {
+  if (is_new_name(rn) || sp_streq(rn, "allocate")) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    int below = 0, wr = -1;
+    for (int a = class_super_index(c, k, &wr), d = 0; a >= 0 && !below && d < 64; a = class_super_index(c, a, &wr), d++)
+      below = a == ci;
+    if (!below) continue;
+    if (call_target(c, id, k, nm, CT_CMETHOD | CT_OWN, NULL) >= 0 || comp_sg_accessor_own(c, k, nm)) return 0;
+    for (int i = 0; i < c->classes[k].naliases; i++)
+      if (sp_streq(c->classes[k].alias_new[i], nm)) return 0;
+  }
+  return 1;
+}
 /* does call id run before the singleton alias `nm` of class ci is made: code
    of the program's top level or of a class body that comes ahead of the alias
    statement? (A def's body runs when it is called.) An alias binds for the
@@ -45952,12 +45969,35 @@ static int cm_alias_access_arm(Compiler *c, int id, int ci, int an) {
   return live;
 }
 
+/* `Sub.a` on a constant naming a class below the one whose `class << self` aliases a builtin's class method as a:
+   the builtin's call of its own name on Sub, where Sub's chain reaches that alias, and the alias is a plain one of a
+   class body that the call follows, public. */
+static void rewrite_inherited_cm_alias_call(Compiler *c, int id, int ci, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ai = -1;
+  for (int k = c->classes[ci].parent; k >= 0 && ai < 0; k = c->classes[k].parent)
+    for (int i = 0; i < c->classes[k].naliases && ai < 0; i++)
+      if (c->classes[k].alias_sg && c->classes[k].alias_sg[i] && sp_streq(c->classes[k].alias_new[i], nm)) ai = k;
+  if (ai < 0 || !comp_name_is_sg_alias_only(c, ci, nm) || c->classes[ai].is_struct || cm_alias_flag_node(ai, nm) >= 0) return;
+  int bi = 0, bound_open;
+  const char *rn = comp_resolve_cm_alias_ex(c, ci, nm, &bi);
+  if (bi != 2 || !rn || sp_streq(rn, nm) || cm_alias_call_precedes(c, ai, id, nm) ||
+      cplan_record_alias_denials(c, id, ai, nm, -1, &bound_open) != 0)
+    return;
+  char *target = sp_xstrdup(rn);
+  nt_node_set_str(nt, id, "name", target);
+  free(target);
+  nt_mark_builtin_call(nt, id);
+}
+
 static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   if (!c->has_cm_builtin_alias) return;
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = call_node_own_name(nt, id);
   if (!nm || cplan_builtin_call(c, id) || nt_int(nt, id, "cm_alias_early", 0)) return;
   int recv = nt_ref(nt, id, "receiver"), ci = cm_alias_owner(c, id, recv);
+  if (ci >= 0 && c->classes[ci].name && c->classes[ci].naliases == 0 && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)))
+    rewrite_inherited_cm_alias_call(c, id, ci, nm);
   if (ci < 0 || !c->classes[ci].name || c->classes[ci].naliases == 0) return;
   int an = batch ? cm_alias_flag_node(ci, nm) : -1;
   int index = an >= 0 && c->classes[ci].is_struct;
@@ -45967,7 +46007,8 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   if (index && nt_ref(nt, id, "block") >= 0) return;
   /* A bare constructor alias uses the specialized caller. A subclass
      can also supply a real method with the same name. */
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && (index || cm_alias_has_subclass(c, ci))) return;
+  int on_self = (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && (index || cm_alias_has_subclass(c, ci));
+  if (on_self && (index || !cm_alias_reaches_subclasses(c, id, ci, nm, rn))) return;
   /* A known class receiver cannot be nil. Its missing arm must still
      be eligible for the ordinary class-side hook rewrite. */
   if (index && nt_safe_nav(nt, id)) nt_set_safe_nav(nt, id, 0);
@@ -46016,7 +46057,13 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
      runtime guard. The last spelling of the alias has no bearing on it. */
   if (!index && !nt_int(nt, id, "cm_alias_checked", 0) && cm_alias_call_precedes(c, ci, id, nm)) return;
   char *target = sp_xstrdup(rn);
-  cm_alias_set_receiver(c, id, ci);
+  if (!on_self) cm_alias_set_receiver(c, id, ci);
+  else if (recv < 0) {
+    recv = nt_new_node(nt, "SelfNode");
+    comp_grow_node_arrays(c);
+    c->nscope[recv] = c->nscope[id];
+    nt_node_set_ref(nt, id, "receiver", recv);
+  }
   if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
   nt_node_set_str(nt, id, "name", target);
   free(target);

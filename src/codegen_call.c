@@ -13626,8 +13626,20 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        override on the struct class still wins via the dispatch below. eql?
        shares the arm, with the boxed members compared by eql? (CRuby
        Struct#eql?): `S.new(1).eql?(S.new(1.0))` is false. */
-    if (ty_is_object(rt) && rt == a0) {
-      int scid = ty_object_class(rt);
+    /* (an instance given a singleton method is of a synthesized subclass
+       of its Struct class, and compares as the Struct class's instance, the
+       class Ruby sees, so long as its own class gives it no == or eql? of
+       its own, a singleton method's: both operands are read as that class.
+       Two instances of one static class took this arm alone before, and
+       two of a Struct class and its singleton subclass were pointers.) */
+    int rcid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    int vrt = rcid >= 0 ? visible_cls_id(c, rcid) : -1;
+    int mixed = ty_is_object(rt) && rt != a0 && ty_is_object(a0) && vrt >= 0 &&
+                vrt == visible_cls_id(c, ty_object_class(a0)) &&
+                call_target(c, id, rcid, "==", 0, NULL) < 0 && call_target(c, id, rcid, "eql?", 0, NULL) < 0 &&
+                (eq || call_target(c, id, rcid, "!=", 0, NULL) < 0);
+    if (ty_is_object(rt) && (rt == a0 || mixed)) {
+      int scid = mixed ? vrt : rcid;
       /* (a Struct class that includes Comparable answers == by its <=>:
          Comparable#== comes ahead of Struct#== in its ancestors) */
       if (scid >= 0 && scid < c->nclasses && c->classes[scid].is_struct &&
@@ -13636,9 +13648,13 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         ClassInfo *sci = &c->classes[scid];
         const char *peq = name && sp_streq(name, "eql?") ? "sp_poly_eql" : "sp_poly_eq";
         int ta = ++g_tmp, tb2 = ++g_tmp;
+        /* (the call of the two classes is read boxed: its answer is boxed) */
+        int boxed = mixed && repr_of(c, id).kind == RK_BOXED;
+        if (boxed) buf_puts(b, "sp_box_bool(");
         buf_puts(b, eq ? "(" : "(!(");
-        buf_printf(b, "({ sp_%s *_t%d = ", sci->c_name, ta); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_%s *_t%d = ", sci->c_name, tb2); emit_expr(c, argv[0], b);
+        buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", sci->c_name, ta, sci->c_name); emit_expr(c, recv, b);
+        buf_printf(b, "); sp_%s *_t%d = (sp_%s *)(", sci->c_name, tb2, sci->c_name); emit_expr(c, argv[0], b);
+        buf_puts(b, ")");
         buf_printf(b, "; _t%d == _t%d || (_t%d && _t%d", ta, tb2, ta, tb2);
         for (int j = 0; j < sci->nmembers; j++) {
           const char *ivn = iv_c(sci->ivars[j] + 1);   /* skip @, mangle to a C field */
@@ -13683,6 +13699,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         }
         buf_puts(b, "); })");
         buf_puts(b, eq ? ")" : "))");
+        if (boxed) buf_puts(b, ")");
         return 1;
       }
     }

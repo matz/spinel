@@ -22256,6 +22256,13 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "  }\n  *comparable = FALSE; return 0;\n}\n");
 }
 
+/* Does class k have a synthesized singleton subclass (an instance of k given
+   a singleton method)? */
+static int class_has_singleton_sub(Compiler *c, int k) {
+  for (int ci = 0; ci < c->nclasses; ci++)
+    if (c->classes[ci].is_singleton_of == k + 1) return 1;
+  return 0;
+}
 /* A boxed argument `v` handed to parameter `pi` of method scope `m`, as the
    user dispatch tables below pass it: `guard` (empty when any value will do)
    tests that the value fits the parameter, and `arg` is the value in the
@@ -22271,6 +22278,11 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
        id: the class its allocation names, sp_poly_bsub_obj) */
     if (comp_ty_is_timesub(c, pt) || c->classes[pcls].ary_root > 0)
       snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && sp_poly_bsub_obj(%s).cls_id == %d", v, v, pcls);
+    /* (an instance given a singleton method is of a synthesized subclass of
+       pcls, the class Ruby sees it as, laid out as pcls: it fits the
+       parameter too, through the class table sp_cls_visible) */
+    else if (class_has_singleton_sub(c, pcls))
+      snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && sp_cls_visible(%s.cls_id) == %d", v, v, pcls);
     else
       snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == %d", v, v, pcls);
     snprintf(arg, asz, "%s(sp_%s *)%s.v.p",
@@ -23354,9 +23366,20 @@ static int class_is_valuekey(Compiler *c, int k) {
          cplan_op_hook(c, k, "hash", 0).mi < 0;
 }
 
+/* 1 if instantiated class k is a Struct/Data whose eql? is the field-wise
+   one (no user == or eql?), whatever its hash: a Struct class, or an
+   instance's singleton class, with a hash of its own still compares its
+   members by Struct#eql?. (class_is_valuekey asks for no hash either.) */
+static int class_is_value_eql(Compiler *c, int k) {
+  ClassInfo *ci = &c->classes[k];
+  return ci->instantiated && (ci->is_struct || ci->is_data) &&
+         cplan_op_hook(c, k, "==", 1).mi < 0 &&
+         cplan_op_hook(c, k, "eql?", 1).mi < 0;
+}
+
 /* Whether emit_obj_hashkey_dispatch emits at least one hash or eql? arm for class k. */
 static int class_has_obj_hashkey_arm(Compiler *c, int k) {
-  if (class_is_valuekey(c, k)) return 1;
+  if (class_is_valuekey(c, k) || class_is_value_eql(c, k)) return 1;
   int hk = class_is_hashkey(c, k);
   if (hk || class_is_hashonly_key(c, k)) {
     int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
@@ -23547,9 +23570,10 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
   }
   /* Struct/Data value keys: eql? is the field-wise eql? (Struct#eql?), as
      their hash folds each member's: Struct.new(:x).new(1) is == to one
-     holding 1.0 but not eql? to it. */
+     holding 1.0 but not eql? to it. (A Struct class with a hash of its own
+     but no eql?, an instance's singleton class say, compares so too.) */
   for (int k = 0; k < c->nclasses; k++) {
-    if (!class_is_valuekey(c, k)) continue;
+    if (!class_is_value_eql(c, k)) continue;
     buf_printf(b, "    case %d: { ", k);
     emit_struct_eql_body(c, &c->classes[k], b);
     buf_puts(b, " }\n");
@@ -23723,6 +23747,11 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_user_binop_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
   if (program_has_user_eql(c))
     buf_puts(b, "static sp_RbVal sp_user_eql_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
+  /* (the dispatch tables' arms read a singleton subclass's instance as its
+     class through the class table, emitted later in a program without the
+     class machinery: emit_cls_visible_fn) */
+  if (program_has_masquerade(c))
+    buf_puts(b, "static int sp_cls_visible(int k);\n");
   if (g_cgp.has_user_aset)
     buf_puts(b, "static void sp_user_aset_dispatch(sp_RbVal a, sp_RbVal k, sp_RbVal v, sp_bool *handled);\n");
   if (g_cgp.has_user_coerce)
@@ -23796,6 +23825,10 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     if (vis != k) buf_printf(b, "  case %d: return %d;\n", k, vis);
   }
   buf_puts(b, "  default: return cid;\n  }\n}\n");
+  /* the class Ruby sees for a class id (sp_cls_visible_fn), which the
+     runtime's ==, eql? and hash of two program objects read when one has a
+     singleton class; the class machinery emits it when it is emitted */
+  if (!g_cgp.needs_class_machinery) emit_cls_visible_fn(c, b);
   /* sp_tu_init (once sp_re_init, from the days it only compiled the regex
      literals): the generated TU's startup, installing into the runtime the
      hooks this program needs and compiling its regex literals. Emitted, and
@@ -23977,7 +24010,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
   if (program_has_arysub(c)) buf_puts(b, "  sp_bsub_cls_fn = sp_bsub_cls_of;\n");   /* #7449 */
   if (g_cgp.needs_class_machinery && comp_reopens_cv_builtin(c)) buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
-  if (g_cgp.needs_class_machinery && program_has_masquerade(c))
+  if (program_has_masquerade(c))
     buf_puts(b, "  sp_cls_visible_fn = sp_cls_visible;\n");
   if (cplan_rt_site(c, -1)) buf_puts(b, "  sp_obj_rtclass_fn = sp_obj_rtclass;\n");
   if (g_cgp.uses_marshal) {

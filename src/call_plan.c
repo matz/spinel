@@ -6871,10 +6871,13 @@ static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char 
   if ((n != 0 && n != ELAB_SPAN_ANY) || cls < 0 || cls >= c->nclasses) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, cls, name, CT_IMPLIED, &ml);
-  if (mi < 0 || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) return 0;
-  int dn = c->scopes[mi].def_node;
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *syn = dn >= 0 ? nt_str(c->nt, dn, "synth") : NULL;
   int synth = syn && sp_streq(syn, "struct");
+  /* (a Struct's member method has no history the versions of the name hold, which another class's def of the name
+     makes the table's answer: the table's method is the member's, there wherever the class is) */
+  if (synth && ml.kind == ML_TABLE) ml = (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = -1 };
+  if (mi < 0 || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) return 0;
   if (!synth && !(n == ELAB_SPAN_ANY && c->classes[cls].is_singleton_of)) return 0;
   *m = ml;
   *vi = mi;
@@ -19487,7 +19490,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
      versions (lr_body_versions): validated by cplan_body_definer_gap */
   if (hit >= 0 && (is_remove_method_name(name) || is_undef_method_name(name))) {
     int rc = -1, rsg = 0;
-    if (elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
+    if (nt_int(nt, id, "edit_dynamic", 0) || elab_body_call_version(c, id, &rc, &rsg) >= 0) hit = -1;
   }
   /* an undef_method or remove_method a class method runs on self with a name the run gives: the run's edit log
      (dedit_edit_call) */
@@ -21047,6 +21050,7 @@ static int cplan_definer_value_used(Compiler *c, int id) {
     if (nt_ref(nt, up.parent, "body") == up.node &&
         ((k = nt_kind(nt, up.parent)) == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode)) {
       at = up.parent;   /* (a class body's value is its class's) */
+      if (!cplan_value_read(c, par, at)) return 0;
       continue;
     }
     if (nt_kind(nt, up.parent) == NK_BlockNode && par[up.parent] >= 0 &&
@@ -21458,6 +21462,7 @@ static int cplan_scope_copy_reached(Compiler *c, const Scope *s) {
   }
   return 0;
 }
+static int name_may_be_captured(Compiler *c, int owner, const char *nm);
 static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, int cls, int sg, const char *nm, const int *ts, int nts) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
@@ -21469,7 +21474,8 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
     const char *why = NULL;
     if ((rm || um || !is_method_missing_method(nm)) && cplan_mm_unread(c, id, tc, sg, nm))
       why = "the class's chain has a method_missing";
-    else if (cplan_capture_unread(c, tc, sg, nm)) why = "a Method or UnboundMethod of it is made";
+    else if (nt_int(nt, id, "edit_nested", 0) ? name_may_be_captured(c, -1, nm) : cplan_capture_unread(c, tc, sg, nm))
+      why = "a Method or UnboundMethod of it is made";
     else if (elab_definer_hook_live(c, tc, sg, cn))
       why = rm || um ? "a method_removed or method_undefined hook of the program may observe it"
                      : "a method_added or singleton_method_added hook of the program may observe it";
@@ -28572,8 +28578,10 @@ static int maker_aliased_or_symproc(Compiler *c) {
    method `nm` (directly, via `super_method` from a descendant, via
    `instance_method`/`unbind`/`bind`, via `owner` dispatch, or through an
    escaping/dynamic Method)? Conservatively returns 1 unless every capture is
-   proved out of reach of `(owner, nm)`. */
-static int cmethod_name_may_be_captured(Compiler *c, int owner, const char *nm) {
+   proved out of reach of `(owner, nm)`. For a nested class-body edit
+   (owner -1), a literal instance_method on a Class value reads the
+   history at the statement. A deferred bound capture can miss it. */
+static int name_may_be_captured(Compiler *c, int owner, const char *nm) {
   if (!nm || !nm[0]) return 1;
   if (maker_aliased_or_symproc(c)) return 1;
   const NodeTable *nt = c->nt;
@@ -28584,11 +28592,17 @@ static int cmethod_name_may_be_captured(Compiler *c, int owner, const char *nm) 
       if (ac < 1) continue;
       const char *sym = vis_arg_name(nt, av[0]);
       if (sym && !sp_streq(sym, nm)) continue;
-      if (!cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner)) return 1;
+      int recv = nt_ref(nt, id, "receiver");
+      if (owner < 0 && sym && nt_name_is(nt, id, SYM_INSTANCE_METHOD) &&
+          recv >= 0 && class_recv_may_be_dynamic(c, recv)) continue;
+      if (!cmethod_capture_recv_disjoint(c, recv, owner)) return 1;
     }
   }
   for (int s = 0; send_family_names[s]; s++) {
     for (int id = an_calls_named_first(c, send_family_names[s]); id >= 0; id = an_calls_named_next(id)) {
+      /* Even an unrelated send in a class body can leave calls on
+         the final table, bypassing a nested edit's version entry. */
+      if (owner < 0) return 1;
       int used = 0, ac = 0;
       const int *av = call_args(nt, id, &ac);
       const char *fn = call_sent_name(nt, id, &used);
@@ -28678,7 +28692,7 @@ static int cmethod_owner_name_may_be_target(Compiler *c, int owner, const char *
 
 static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm, int target) {
   int owner_reaches = cmethod_owner_name_may_be_target(c, owner, nm, target);
-  if (owner_reaches && cmethod_name_may_be_captured(c, owner, nm))
+  if (owner_reaches && name_may_be_captured(c, owner, nm))
     return 1;
   int mi = call_target(c, -1, k, nm, CT_CMETHOD, NULL);
   if (mi < 0) return 0;
@@ -30113,7 +30127,7 @@ int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v) {
    own history's versions. The writes are placed list by list, one rebuild
    of each list's statements: ahead of a statement in the order made, after
    it in the reverse order, as one insertion at a time placed them. */
-typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word, cls, from; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes); cls: class_id + 1 when guarded by self's class; from: a visibility cell's write of the value of visibility cell from - 1 (an alias of an original whose visibility the run tells, elab_alias_vis_source) */
+typedef struct { int list, stmt, node, n, cell, after, k, g, body, vis, word, cls, from; } VerWrite;   /* body: a method body's version (LrDef.body); vis: of the cell's visibility cell; word: a visibility word's write (ver_word_writes); cls: class_id + 1 when guarded by self's class; from: copy method or visibility cell from - 1 when the alias runs */
 static void ver_write_add(VerWrite **w, int *nw, VerWrite x) {
   if (!(*nw & (*nw - 1))) *w = sp_xrealloc(*w, sizeof **w * (size_t)(*nw ? 2 * *nw : 1));
   (*w)[(*nw)++] = x;
@@ -30941,17 +30955,17 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   int anchored = hook && par[hook] == par[st];
   int cw = ver_cell_once(cells, anchored ? hook : node, v->cell);
   if (!cw && !vw) return;
-  /* (an alias whose original's visibility the run tells takes that original's visibility cell as it runs: the
-     original's cells are written as well, its versions' and its words') */
-  int from = 0;
-  if (vw) {
+  /* Reading a cell to install an alias needs the source's writes
+     even when nobody calls the original. */
+  int from[2] = {0, 0};
+  for (int vis = 0; vis <= 1; vis++) {
+    if (vis ? !vw : !cw || v->v->alias_snapshot != LR_ALIAS_CELL) continue;
     ElabVersion src[VER_MAX_ARMS];
-    int si = elab_alias_vis_source(c, v, src, VER_MAX_ARMS);
-    if (si > 0) {
-      from = src[si - 1].cell + 1;
-      ver_word_writes(c, par, cells, wp, nwp, nh, src, si, pass);
-      for (int j = 0; j < si; j++) ver_write_version(c, nt, par, cells, &src[j], 1, pass, wp, nwp, nh);
-    }
+    int n = vis ? elab_alias_vis_source(c, v, src, VER_MAX_ARMS) : elab_alias_sources(c, v, src, VER_MAX_ARMS);
+    if (n <= 0) continue;
+    from[vis] = src[n - 1].cell + 1;
+    if (vis) ver_word_writes(c, par, cells, wp, nwp, nh, src, n, pass);
+    for (int j = 0; j < n; j++) ver_write_version(c, nt, par, cells, &src[j], vis, pass, wp, nwp, nh);
   }
   if (pass) {
     /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
@@ -30966,11 +30980,11 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     /* The dispatcher runs after the conditional even when no arm
        ran. Only the selected arm below installs a method. */
     if (!v->v->arm1 || !nt_int(nt, node, "cond_lone_disp", 0)) {
-      if (cw) ver_write_add(wp, nwp, x);
-      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+      if (cw) x.from = from[0], ver_write_add(wp, nwp, x);
+      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from[1], ver_write_add(wp, nwp, x);
     }
     if (v->cell >= *nh) *nh = v->cell + 1;
-    if (from > *nh) *nh = from;
+    for (int vis = 0; vis <= 1; vis++) if (from[vis] > *nh) *nh = from[vis];
   }
   /* Not the lone conditional def's dispatcher alone: it stands after the condition, and the
      method is there as soon as one of its arms (`name#__condN`, cond_disp) runs in its branch */
@@ -30986,8 +31000,47 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     }
   }
 }
+/* An edit of a known class inside a branch can use the ordered
+   method-body checks. Restrict it to ordinary definitions. A removal
+   also needs a fallback that readers can reach when its cell clears. */
+static int class_edit_guarded(Compiler *c, int id, int cls) {
+  const NodeTable *nt = c->nt;
+  const char *name = method_sym_arg(c, id);
+  if (!name || is_builtin_reopen(c->classes[cls].name) || is_method_missing_method(name) ||
+      is_respond_to_missing_method(name) || an_aliases_name(c, name, NULL) ||
+      elab_method_vis_varies(c, name) || elab_method_edit_unrecorded(c, name) ||
+      cplan_call_version_unread_in(c, id, -1, cls, 0, name, &cls, 1)) return 0;
+  /* A bare freeze can miss the class flag that the edit checks. */
+  for (int f = an_calls_named_first(c, "freeze"); f >= 0; f = an_calls_named_next(f))
+    if (nt_ref(nt, f, "receiver") < 0) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_chain_versions(c, cls, 0, name, vs, VER_MAX_ARMS), edit = 0, own = 0, inherited = 0;
+  for (int i = 0; i < n; i++) {
+    const LrDef *v = vs[i].v;
+    if (v->node == id) { edit = 1; continue; }
+    int owner = elab_version_owner(c, &vs[i]);
+    if (v->kind != LR_DEF || v->body || owner < 0 || comp_class_is_module(c, &c->classes[owner])) return 0;
+    if (owner == cls) own = 1;
+    else inherited = 1;
+  }
+  int remove = is_remove_method_name(nt_str(nt, id, "name"));
+  return edit && (remove ? own && inherited : own || inherited);
+}
+
+static void ver_nested_edits(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "remove_method", "undef_method" };
+  for (int i = 0; i < 2; i++)
+    for (int id = an_calls_named_first(c, names[i]); id >= 0; id = an_calls_named_next(id)) {
+      int owner = nt_int(nt, id, "edit_nested", 0);
+      if (owner && class_edit_guarded(c, id, owner - 1))
+        nt_node_set_int(nt, id, "edit_dynamic", owner);
+    }
+}
+
 static int ver_cells_put(Compiler *c);
 void ver_cells_write(Compiler *c) {
+  ver_nested_edits(c);
   ver_forwarding_cells(c, 0);
   ver_io_edit_cells(c, 0);
   ver_enum_edit_cells(c, 0);
@@ -31482,10 +31535,21 @@ static int ver_cells_put(Compiler *c) {
     all[nz] = w[k];
     all[nz].k = nz;
     all[nz].g = ver_cell_node(c, cell, w[k].stmt, w[k].n);
+    /* Preserve the alias statement's value. When a cell precedes it,
+       move the guard to the first write, even for a fixed source. */
+    if (!w[k].after && w[k].node >= 0) {
+      int owner = nt_int(nt, w[k].node, "alias_freeze_owner", 0);
+      if (owner) {
+        nt_node_set_int(nt, all[nz].g, "alias_freeze_owner", owner);
+        nt_node_set_int(nt, all[nz].g, "alias_freeze_singleton", nt_int(nt, w[k].node, "alias_freeze_singleton", 0));
+        nt_node_set_int(nt, w[k].node, "alias_freeze_owner", 0);
+      }
+    }
     if (w[k].from > 0) {
-      /* (the original's visibility cell, read where the alias runs) */
+      /* Snapshot the original's method or visibility where the alias runs. */
       char src[32];
-      ver_vis_cell_name(w[k].from - 1, src);
+      if (w[k].vis) ver_vis_cell_name(w[k].from - 1, src);
+      else ver_cell_name(w[k].from - 1, src);
       int rd = nt_new_node(nt, "GlobalVariableReadNode");
       nt_node_set_str(nt, rd, "name", src);
       nt_node_set_int(nt, rd, "node_line", nt_int(nt, w[k].stmt, "node_line", 0));

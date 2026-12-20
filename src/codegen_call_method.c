@@ -1602,7 +1602,7 @@ static int rr0_boxed(Compiler *c, int arg) { Repr r = repr_of(c, arg); return r.
 /* Set while a subclass arm of a family capture's bind is emitted, its
    argument's class tested at run time ahead of it (emit_op_method_bind) */
 static int g_bind_owner_tested;
-static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2, int cap, int source, int forwarded) {
+static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2, int cap, int source) {
   const NodeTable *nt = c->nt;
   int recv = x->recv;
   int argc;
@@ -1611,7 +1611,13 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   int mn2 = cap >= 0 ? cap : method_recv_node(c, recv);
   if (t2 < 0) return 0;
   TyKind ot = repr_as_ty(c, argv[0]);
-  if (!forwarded && !g_bind_owner_tested && bind_owner_mismatch(c, t2, argv[0], ot)) {
+  /* A held visibility entry can bind more narrowly than the inherited
+     function it calls. Test the saved owner after evaluating obj once,
+     keeping the function's original self ABI. */
+  int cls = bind_user_owner(c, t2);
+  int saved_owner = cap >= 0 && source > 0 && cls >= 0 && !c->classes[cls].is_native_class &&
+                    !cplan_rt_site(c, cls) && !method_call_param_shift(c, x->id, t2) && !bam_poly_wrapper(c, t2);
+  if (!saved_owner && !g_bind_owner_tested && bind_owner_mismatch(c, t2, argv[0], ot)) {
     /* obj of another class: CRuby's TypeError, at bind time, whether or
        not the Method is ever called. It was bound and called as one. */
     buf_puts(b, "({ (void)(");
@@ -1629,12 +1635,16 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      the run tests it is an instance of the class or of one under it, and keeps its object pointer as the self */
   int user_own = -1;
   { int tc = c->scopes[t2].class_id;
-    if (!own && tc >= 0 && (forwarded || rr0_boxed(c, argv[0])) && !comp_class_is_module(c, &c->classes[tc]) &&
+    if (!own && tc >= 0 && rr0_boxed(c, argv[0]) && !comp_class_is_module(c, &c->classes[tc]) &&
         !c->classes[tc].is_builtin_const && !is_builtin_reopen(c->classes[tc].name) && !c->classes[tc].is_native_class &&
         !comp_ty_value_obj(c, ty_object(tc)) && !method_call_param_shift(c, x->id, t2) && !bam_poly_wrapper(c, t2)) {
       user_own = tc;
       own = bind_owner_name(c, t2);
     } }
+  if (saved_owner) {
+    user_own = cls;
+    own = bind_owner_name(c, t2);
+  }
   int unproven = own != NULL;
   /* The self a bound Method keeps, by the target's own ABI: a synthesized
      wrapper's leading parameter is its receiver slot, while a class-owned
@@ -1717,13 +1727,12 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     tchk = ++g_tmp;
     emit_root_boxed_node(c, argv[0], tchk, " ", b);
   }
-  if (forwarded && unproven) {
-    /* A visibility entry keeps the ancestor's self ABI but binds
-       against the owner saved by this particular capture. */
-    buf_printf(b, "if (!sp_poly_is_a(_t%d, _t%d->owner)) sp_raise_cls(\"TypeError\", "
-                  "sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_to_s(_t%d->owner))); ", tchk, source, source);
-  }
-  else if (unproven) {
+  if (saved_owner) {
+    buf_printf(b, "sp_Class _owner%d = sp_class_nil_p(_t%d->owner) ? (sp_Class){%d, NULL} : _t%d->owner; "
+                  "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_a(_t%d, _owner%d)) sp_raise_cls(\"TypeError\", "
+                  "sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_to_s(_owner%d))); ",
+               bt, source, cls, source, tchk, tchk, bt, bt);
+  } else if (unproven) {
     buf_puts(b, "if (!(");
     int ocid = user_own >= 0 ? user_own : comp_builtin_class_named(c, own);
     int ucid = user_own >= 0 ? -1 : bind_user_owner(c, t2);
@@ -1935,7 +1944,7 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   CallPlan plan = cplan_method_call(c, x->id);
   int mi = plan.mi;
   if (plan.dispatch != CP_SWITCH && (mi < 0 || !bam_poly_wrapper(c, mi)))
-    return emit_method_bind_target(c, x, b, mi, -1, 0, 0);
+    return emit_method_bind_target(c, x, b, mi, -1, 0);
   /* A single boxed wrapper can stand for several definitions too.
      Hold the actual UnboundMethod before evaluating the new receiver. */
   size_t start = b->len;
@@ -1966,7 +1975,7 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
                  bind_owner_name(c, to[i]));
       tested = g_bind_owner_tested = 1;
     }
-    int ok = emit_method_bind_target(c, x, b, to[i], -1, tr, 0);
+    int ok = emit_method_bind_target(c, x, b, to[i], -1, tr);
     g_bind_owner_tested = 0;
     if (!ok) {
       if (vr >= 0) view_unbind(vr);
@@ -4132,7 +4141,7 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
   BopCtx x = {0}; x.id = id; x.recv = recv;
   for (int i = 0; i < n; i++) {
     buf_printf(b, "if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = ", source, mc_method(c, &c->scopes[targets[i].mi]), tr);
-    if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture, source, targets[i].forwarded)) { buf_erase(b, start, b->len - start); return 0; }
+    if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture, source)) { buf_erase(b, start, b->len - start); return 0; }
     buf_puts(b, ";\nelse ");
   }
   buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");

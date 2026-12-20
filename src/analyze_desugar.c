@@ -41153,10 +41153,22 @@ static int decl_pred_inert(const NodeTable *nt, int e, const ANameHash *defnames
   { int _ch; for (NtChildIter _ci = nt_children(nt, e); nt_child_next(nt, &_ci, &_ch); ) if (!decl_pred_inert(nt, _ch, defnames)) return 0; }
   return 1;
 }
+/* Is statement s a literal whose value is dropped, `else 2` or `else [1]` beside a def: it runs nothing and shows no
+   class (no constant, which may autoload or raise) */
+static int decl_stmt_literal(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_RationalNode ||
+      k == NK_ImaginaryNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode)
+    return 1;
+  if (k != NK_ArrayNode) return 0;
+  int n = 0; const int *el = nt_arr(nt, s, "elements", &n);
+  for (int i = 0; i < n; i++) if (!decl_stmt_literal(nt, el[i])) return 0;
+  return 1;
+}
 /* ...and for one statement s of such a body */
 static int stmt_only_declares(const NodeTable *nt, int s, const ANameHash *defnames) {
   NodeKind k = nt_kind(nt, s);
-  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode || decl_stmt_literal(nt, s)) return 1;
   /* a def under a condition the run decides (`def m = 1 if c`): the branch runs at each evaluation, and the
      methods its defs make are compiled once, as the others are */
   if (k == NK_IfNode || k == NK_UnlessNode) {

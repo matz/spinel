@@ -41846,19 +41846,65 @@ static int decl_pred_inert(const NodeTable *nt, int e, const ANameHash *defnames
   { int _ch; for (NtChildIter _ci = nt_children(nt, e); nt_child_next(nt, &_ci, &_ch); ) if (!decl_pred_inert(nt, _ch, defnames)) return 0; }
   return 1;
 }
+/* Is statement s a literal whose value is dropped, `else 2` or `else [1]` beside a def: it runs nothing and shows no
+   class (no constant, which may autoload or raise) */
+static int decl_stmt_literal(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_SymbolNode || k == NK_StringNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_RationalNode ||
+      k == NK_ImaginaryNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode)
+    return 1;
+  if (k != NK_ArrayNode) return 0;
+  int n = 0; const int *el = nt_arr(nt, s, "elements", &n);
+  for (int i = 0; i < n; i++) if (!decl_stmt_literal(nt, el[i])) return 0;
+  return 1;
+}
+/* Does statement s, one that only declares, declare anything: a def, alias, undef or constant in it (an empty
+   `begin; end` declares nothing) */
+static int decl_stmt_makes_any(const NodeTable *nt, int s) {
+  if (s < 0) return 0;
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode || k == NK_ConstantWriteNode ||
+      nt_int(nt, s, "rt_body_call", 0)) return 1;
+  /* (a rescue clause's exception list and reference name classes and a variable: they declare nothing) */
+  if (k == NK_RescueNode)
+    return decl_stmt_makes_any(nt, nt_ref(nt, s, "statements")) || decl_stmt_makes_any(nt, nt_ref(nt, s, "subsequent"));
+  if (k != NK_BeginNode && k != NK_StatementsNode && k != NK_RescueNode && k != NK_IfNode && k != NK_UnlessNode &&
+      k != NK_ElseNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, s); nt_child_next(nt, &_ci, &_ch); ) if (decl_stmt_makes_any(nt, _ch)) return 1; }
+  return 0;
+}
+/* A branch body of a conditional def: declarations, and literals the
+   branch's value drops (`else 0`). *has counts the declarations. */
+static int branch_only_declares(const NodeTable *nt, int body, const ANameHash *defnames, int *has) {
+  if (body < 0) return 1;
+  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    if (decl_stmt_literal(nt, st[i])) continue;
+    if (!nt_int(nt, st[i], "rt_body_call", 0) && !stmt_only_declares(nt, st[i], defnames)) return 0;
+    if (decl_stmt_makes_any(nt, st[i])) (*has)++;
+  }
+  return 1;
+}
+/* An if or unless chain of such branches, with a declaration in one of them */
+static int cond_only_declares(const NodeTable *nt, int s, const ANameHash *defnames, int *has) {
+  NodeKind k = nt_kind(nt, s);
+  if (!decl_pred_inert(nt, nt_ref(nt, s, "predicate"), defnames)) return 0;
+  int el = nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause");
+  if (!branch_only_declares(nt, nt_ref(nt, s, "statements"), defnames, has)) return 0;
+  if (el < 0) return 1;
+  if (nt_kind(nt, el) == NK_ElseNode) return branch_only_declares(nt, nt_ref(nt, el, "statements"), defnames, has);
+  return cond_only_declares(nt, el, defnames, has);
+}
 /* ...and for one statement s of such a body */
 static int stmt_only_declares(const NodeTable *nt, int s, const ANameHash *defnames) {
   NodeKind k = nt_kind(nt, s);
   if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
   /* a def under a condition the run decides (`def m = 1 if c`): the branch runs at each evaluation, and the
-     methods its defs make are compiled once, as the others are */
+     methods its defs make are compiled once, as the others are. A branch's literal is its dropped value; a
+     condition of literals alone declares nothing */
   if (k == NK_IfNode || k == NK_UnlessNode) {
-    if (!decl_pred_inert(nt, nt_ref(nt, s, "predicate"), defnames)) return 0;
-    int el = nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause");
-    if (!body_only_declares(nt, nt_ref(nt, s, "statements"), defnames)) return 0;
-    if (el < 0) return 1;
-    if (nt_kind(nt, el) == NK_ElseNode) return body_only_declares(nt, nt_ref(nt, el, "statements"), defnames);
-    return stmt_only_declares(nt, el, defnames);
+    int has = 0;
+    return cond_only_declares(nt, s, defnames, &has) && has > 0;
   }
   /* ...or in a rescue clause (`begin; rescue E; def m = 1; end`), of constants only, with no else or ensure */
   if (k == NK_BeginNode) {
@@ -43256,9 +43302,15 @@ static int cn_branch_record(NodeTable *nt, int s) {
   static int seq;
   char bn[48];
   snprintf(bn, sizeof bn, "$__cn_branch%d", ++seq);
-  int preds[32], np = 0;
+  /* (every condition of the chain, however long) */
+  int cap = 0;
+  for (int cur = s; cur >= 0 && (nt_kind(nt, cur) == NK_IfNode || nt_kind(nt, cur) == NK_UnlessNode); cap++) {
+    int nx = nt_ref(nt, cur, nt_kind(nt, cur) == NK_UnlessNode ? "else_clause" : "subsequent");
+    cur = nx >= 0 && nt_kind(nt, nx) == NK_ElseNode ? -1 : nx;
+  }
+  int *preds = malloc(sizeof(int) * (size_t)(cap > 0 ? cap : 1)), np = 0;
   const char *dn = NULL;
-  for (int cur = s; cur >= 0 && np < 32 && (nt_kind(nt, cur) == NK_IfNode || nt_kind(nt, cur) == NK_UnlessNode); ) {
+  for (int cur = s; cur >= 0 && np < cap && (nt_kind(nt, cur) == NK_IfNode || nt_kind(nt, cur) == NK_UnlessNode); ) {
     int un = nt_kind(nt, cur) == NK_UnlessNode, sb = nt_ref(nt, cur, "statements"), m = 0;
     const int *ss = sb >= 0 ? nt_arr(nt, sb, "body", &m) : NULL;
     for (int j = 0; j < m && !dn; j++) if (nt_kind(nt, ss[j]) == NK_DefNode) dn = nt_str(nt, ss[j], "name");
@@ -43298,6 +43350,7 @@ static int cn_branch_record(NodeTable *nt, int s) {
   nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, rs));
   nt_node_set_ref(nt, ifn, "subsequent", -1);
   for (int k = 0; k < np; k++) nt_node_set_int(nt, preds[k], "node_line", nt_int(nt, s, "node_line", 0));
+  free(preds);
   nt_node_set_int(nt, ifn, "node_line", nt_int(nt, s, "node_line", 0));
   nt_node_set_int(nt, ifn, "node_file", nt_int(nt, s, "node_file", 0));
   return ifn;

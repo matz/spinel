@@ -27899,6 +27899,13 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     cdef_q(q, CDEF_WALK, nt_ref(nt, blk, "body"), x);
     break;
   }
+  case NK_BeginNode: {
+    /* (a begin with no rescue runs its statements whenever it runs, an ensure after them: its defs are the
+       body's, as a bare def is) */
+    if (nt_ref(nt, id, "rescue_clause") < 0 && nt_ref(nt, id, "else_clause") < 0)
+      cdef_q(q, CDEF_WALK, nt_ref(nt, id, "statements"), x);
+    break;
+  }
   default: break;
   }
   if (k == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, id, "expression")) == NK_SelfNode) {

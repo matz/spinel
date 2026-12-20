@@ -3776,6 +3776,14 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
         }
       }
     }
+    /* a class_eval of a String the graft did not take (analyze_desugar_sce.c), on a receiver that has the
+       method */
+    if (is_class_eval_text_name(mname) && ac >= 1 && ac <= 3 && nt_ref(c->nt, id, "block") < 0 &&
+        (nt_kind(c->nt, av[0]) == NK_StringNode || nt_kind(c->nt, av[0]) == NK_InterpolatedStringNode)) {
+      snprintf(msg, cap, "%s of a String is supported only where the text and the body it runs in are known at "
+                         "compile time (see docs/limitations.md)", mname);
+      return CR_FEATURE;
+    }
     int n = snprintf(msg, cap, "unsupported %s: node %d (%s `%s`) recv=%s/ty%d argc=%d",
                      what, id, ty, mname,
                      recv >= 0 ? nt_type(c->nt, recv) : "-",

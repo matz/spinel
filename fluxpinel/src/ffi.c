@@ -713,8 +713,10 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   /* ffi_callback :name, [types], ret: a type for the arguments of the
-     ffi_funcs of this module */
-  if (FX_IS("ffi_callback") && argc == 3 && argv[0].tag == SP_TAG_SYM && fx_is_array(argv[1])) {
+     ffi_funcs of this module. A trailing package_only: has no effect here:
+     it tells spinel which offload: true to refuse at compile time. */
+  if (FX_IS("ffi_callback") && (argc == 3 || (argc == 4 && fx_is_kwhash(argv[3]))) && argv[0].tag == SP_TAG_SYM &&
+      fx_is_array(argv[1])) {
     FxFfiCallback *cb = calloc(1, sizeof *cb);
     cb->k = k;
     cb->name = sp_sym_to_s((sp_sym)argv[0].v.i);

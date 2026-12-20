@@ -2494,6 +2494,8 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       inner = yargs[0];
     Repr ar = repr_of(c, inner);
     TyKind at = ar.as_ty;
+    /* an empty `[]`, untyped, spreads nothing (block_site_place) */
+    if (inner == yargs[0] && ty_is_untyped(at) && is_empty_array_lit(nt, inner)) at = TY_POLY_ARRAY;
     int obj_to_ary = yobj_to_ary && inner >= 0 && inner == yargs[0];
     /* A BOXED yielded value can be an array too, and CRuby splats it just the
        same. Only a statically typed array was splatted, so a method yielding
@@ -2552,7 +2554,8 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     else if (ty_is_array(at) || ar.elem == TY_POLY) {
       splat_at = at;
       splat_tmp = ++g_tmp;
-      Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, inner, &sb);
+      Buf sb; memset(&sb, 0, sizeof sb);
+      if (!emit_empty_literal_as(c, inner, at, &sb)) emit_expr(c, inner, &sb);
       emit_indent(g_pre, g_indent);
       emit_ctype(c, at, g_pre);
       buf_printf(g_pre, " _t%d = %s;\n", splat_tmp, sb.p ? sb.p : "");

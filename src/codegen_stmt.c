@@ -22362,12 +22362,12 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
          parent's key and the leaf, holds the flag of whether it ran) */
       int pp = nt_ref(nt, crecv, "parent");
       const char *pk = pp >= 0 && nt_kind_is_constant(nt_kind(nt, pp)) ? const_key_at(c, pp) : NULL, *leaf = nt_str(nt, crecv, "name");
-      char key[512], disp[512];
+      SP_NAME(keyn); SP_NAME(dispn);
       HolderRef alias, target;
-      if (pk && leaf && snprintf(key, sizeof key, "%s__%s", pk, leaf) < (int)sizeof key &&
-          holder_const_slot(c, crecv, key, &alias) && const_has_flag(alias.lv) &&
+      if (pk && leaf && holder_const_slot(c, crecv, sp_namef(&keyn, "%s__%s", pk, leaf), &alias) &&
+          const_has_flag(alias.lv) &&
           (!holder_const_slot(c, crecv, const_key_at(c, crecv), &target) || alias.lv != target.lv)) {
-        const_read_name(c, crecv, disp, sizeof disp);
+        const char *disp = const_read_name(c, crecv, &dispn);
         emit_indent(b, indent);
         buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alias.lv->name, disp);
       }

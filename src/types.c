@@ -1277,6 +1277,31 @@ const char *sp_namef(SpName *n, const char *fmt, ...) {
   return n->heap ? n->heap : n->sb;
 }
 
+const char *sp_namecat(SpName *n, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  const char *cur = sp_name_str(n);
+  if (r <= 0) return cur;
+  /* (formatted apart first: an argument may be the text being appended to) */
+  char *add = sp_xmalloc((size_t)r + 1);
+  va_start(ap, fmt);
+  vsnprintf(add, (size_t)r + 1, fmt, ap);
+  va_end(ap);
+  size_t have = strlen(cur), need = have + (size_t)r + 1;
+  if (!n->heap && need <= sizeof n->sb) memcpy(n->sb + have, add, (size_t)r + 1);
+  else {
+    char *h = sp_xmalloc(need);
+    memcpy(h, cur, have);
+    memcpy(h + have, add, (size_t)r + 1);
+    free(n->heap);
+    n->heap = h;
+  }
+  free(add);
+  return sp_name_str(n);
+}
+
 /* The one copy of a name, kept for the run (a mangled name too long for
    the static buffer its maker returns otherwise) */
 const char *sp_name_keep(const char *s) {

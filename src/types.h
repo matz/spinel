@@ -529,6 +529,10 @@ typedef struct { char *heap; char sb[256]; } SpName;
 void sp_name_drop(SpName *n);
 const char *sp_namef(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #define SP_NAME(v) SpName v __attribute__((cleanup(sp_name_drop))) = { .heap = NULL }
+/* sp_namecat appends to what the SpName holds ("" as SP_NAME declares it);
+   an argument may be that text itself. sp_name_str is the text. */
+const char *sp_namecat(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static inline const char *sp_name_str(const SpName *n) { return n->heap ? n->heap : n->sb; }
 /* The one copy of name s for the rest of the run: what a maker that returns
    its static buffer returns instead for a name longer than that buffer. */
 const char *sp_name_keep(const char *s);

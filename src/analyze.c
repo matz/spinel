@@ -4336,17 +4336,16 @@ int qc_rule_qualifies(Compiler *c, int id, int k) {
                    Process`, or a library's): each is a class of its own */
                 (is_builtin_module_name(leaf) && anh_has(&qcr.opened, leaf));
   /* the header's own path as the record keys a value constant of it */
-  char qn[512]; size_t qo = 0; qn[0] = 0;
+  SP_NAME(qnn);
   { const char *rn = class_ruby_name(c, k); int head = 1;
     for (const char *p = rn; p && *p; head = 0) {
       const char *q = strstr(p, "::"); size_t l = q ? (size_t)(q - p) : strlen(p);
-      char seg[128]; snprintf(seg, sizeof seg, "%.*s", (int)l, p);
+      SP_NAME(segn); const char *seg = sp_namef(&segn, "%.*s", (int)l, p);
       p += l; if (q) p += 2;
       if (head && q && (builtin_class_id(seg) != 0 || is_builtin_class_name(seg) || is_builtin_module_name(seg))) continue;
-      if (qo + l + 3 >= sizeof qn) break;
-      if (qo) { qn[qo++] = '_'; qn[qo++] = '_'; }
-      memcpy(qn + qo, seg, l); qo += l; qn[qo] = 0;
+      sp_namecat(&qnn, "%s%s", sp_name_str(&qnn)[0] ? "__" : "", seg);
     } }
+  const char *qn = sp_name_str(&qnn);
   /* a value constant whose key is this header's own path (`C64 =
      Data.define` beside another module's C64, reopened by `class C64`);
      a constant of the leaf that holds no class, written under another
@@ -48174,7 +48173,7 @@ static void lower_zsuper_assigned_rest(Compiler *c) {
     if (si < 0 || si >= c->nscopes) continue;
     Scope *s = &c->scopes[si];
     if (!s->name || s->rest_idx < 0 || s->rest_idx >= s->nparams || !s->pnames || !s->pnames[s->rest_idx]) continue;
-    char cp[128];
+    char cp[300];   /* (the copy's name: the parameter's, of at most SP_NAME_MAX, behind its prefix) */
     const char *rn = s->pnames[s->rest_idx];
     const char *rd = zsuper_rest_local(c, par0, id, rn, cp, sizeof cp);
     if (rd == rn) continue;   /* (the rest is not assigned before this super) */

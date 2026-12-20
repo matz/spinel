@@ -3910,7 +3910,7 @@ void emit_const_flag_set(const LocalVar *lv, const char *key, Buf *b, int indent
 /* The name CRuby shows for the constant node id reads: a path as written, a
    bare name qualified by the class it is written in. A collision-qualified
    key (Outer__Inner) shows its leaf. */
-void const_read_name(Compiler *c, int id, char *out, size_t cap) {
+const char *const_read_name(Compiler *c, int id, SpName *out) {
   const NodeTable *nt = c->nt;
   const char *segs[16]; int n = 0;
   for (int k = id; k >= 0 && n < 16; k = nt_kind(nt, k) == NK_ConstantPathNode ? nt_ref(nt, k, "parent") : -1) {
@@ -3921,21 +3921,19 @@ void const_read_name(Compiler *c, int id, char *out, size_t cap) {
     while (us && strstr(us + 2, "__")) us = strstr(us + 2, "__");
     if (nm) segs[n++] = us ? us + 2 : nm;
   }
-  out[0] = 0;
+  sp_namef(out, "%s", "");
   const char *cref = nt_kind(nt, id) == NK_ConstantReadNode ? nt_str(nt, id, "const_cref") : NULL;
   if (cref) {
     /* the class the analysis found it written in; "" at the top level */
-    if (*cref) snprintf(out, cap, "%s::", cref);
+    if (*cref) sp_namef(out, "%s::", cref);
   }
   else if (n == 1 && nt_kind(nt, id) != NK_ConstantPathNode) {
     Scope *s = comp_scope_of(c, id);
     int cls = s && s->class_id >= 0 ? s->class_id : g_cg.self.class_body_id;
-    if (cls >= 0 && cls < c->nclasses && class_ruby_name(c, cls)) snprintf(out, cap, "%s::", class_ruby_name(c, cls));
+    if (cls >= 0 && cls < c->nclasses && class_ruby_name(c, cls)) sp_namef(out, "%s::", class_ruby_name(c, cls));
   }
-  for (int i = n - 1; i >= 0; i--) {
-    size_t l = strlen(out);
-    snprintf(out + l, cap - l, "%s%s", segs[i], i ? "::" : "");
-  }
+  for (int i = n - 1; i >= 0; i--) sp_namecat(out, "%s%s", segs[i], i ? "::" : "");
+  return sp_name_str(out);
 }
 /* The receiver of constant path node id when it is a value (a class held in
    a variable, a call): -1 for a constant or no receiver. */
@@ -3959,12 +3957,12 @@ static void emit_const_recv_class(Compiler *c, int par, Buf *b) {
 static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   const LocalVar *lv = ce.presence;
   if (ce.mixin_guard) {
-    char nm[256]; const_read_name(c, id, nm, sizeof nm);
+    SP_NAME(nmn); const char *nm = const_read_name(c, id, &nmn);
     buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ",
                ce.mixin_guard - 1, ce.mixin_mod, nm);
   }
   if (ce.class_presence) {
-    char nm[256]; const_read_name(c, id, nm, sizeof nm);
+    SP_NAME(nmn); const char *nm = const_read_name(c, id, &nmn);
     buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", ce.class_presence - 1, nm);
   }
   if (!lv) return;
@@ -3984,8 +3982,7 @@ static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce
     buf_puts(b, ")))), ");
     return;
   }
-  char nm[256];
-  const_read_name(c, id, nm, sizeof nm);
+  SP_NAME(nmn); const char *nm = const_read_name(c, id, &nmn);
   buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", lv->name, nm);
 }
 void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {

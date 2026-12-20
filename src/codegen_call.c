@@ -16443,6 +16443,17 @@ static void emit_method_string_name(Compiler *c, int string_name, const char *ce
   if (*cell) emit_cell_match(c, cell, 0, b);
   else buf_printf(b, "%d", string_name);
 }
+void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const char *cls, Buf *b) {
+  char cell[32];
+  int arg = nt_call_args(c->nt, lookup, &(int){0})[0];
+  int string = cplan_method_string_name(c, lookup, arg, sym, cell);
+  buf_printf(b, "sp_raise_lookup_absent(sp_box_class(%s), ", cls);
+  emit_str_literal(b, sym);
+  buf_puts(b, ", ");
+  emit_method_string_name(c, string, cell, b);
+  buf_printf(b, ", sp_class_is_module_fn && sp_class_is_module_fn(%s) ? \"module\" : \"class\", "
+                "sp_class_val_display(sp_box_class(%s)));", cls, cls);
+}
 void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int indent, int expr) {
   const char *cn = step->cls >= 0 && class_ruby_name(c, step->cls)
     ? class_ruby_name(c, step->cls)
@@ -29321,15 +29332,9 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
     for (int k = 0; k < c->nclasses; k++)
       if (class_value_bind_call_target(c, lookup, k, sym, NULL) >= 0)
         buf_printf(b, " case %d:", k);
-    char cell[32];
-    int arg = nt_call_args(c->nt, lookup, &(int){0})[0];
-    int string = cplan_method_string_name(c, lookup, arg, sym, cell);
-    buf_printf(b, " break; default: sp_raise_lookup_absent(sp_box_class(_t%d), ", tk);
-    emit_str_literal(b, sym);
-    buf_puts(b, ", ");
-    emit_method_string_name(c, string, cell, b);
-    buf_printf(b, ", sp_class_is_module_fn && sp_class_is_module_fn(_t%d) ? \"module\" : \"class\", "
-                  "sp_class_val_display(sp_box_class(_t%d))); } ", tk, tk);
+    buf_puts(b, " break; default: ");
+    emit_instance_lookup_absent(c, lookup, sym, tkn, b);
+    buf_puts(b, " } ");
   }
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;

@@ -30041,13 +30041,9 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
   const char *op = removal ? "remove_method" : "instance_method";
   for (int id = an_calls_named_first(c, op); id >= 0; id = an_calls_named_next(id)) {
     int cls, sg, argc;
-    if (removal) {
-      if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
-    } else {
-      int use = comp_recv_parent(c, id);
-      if (use < 0 || !nt_name_is(c->nt, use, SYM_BIND_CALL)) continue;
-    }
+    if (removal && !ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
     const int *args = nt_call_args(c->nt, id, &argc);
+    if (!removal && (argc != 1 || nt_ref(c->nt, id, "receiver") < 0)) continue;
     for (int k = 0; k < argc; k++) {
       int arg = args[k], evals;
       if (nt_kind(c->nt, arg) != NK_StringNode) continue;

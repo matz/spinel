@@ -25594,8 +25594,7 @@ static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *pa
    An eval can introduce the only lookup or removal. */
 void elab_note_method_ids(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if ((nt_sym_lookup(nt, "instance_method", sizeof "instance_method" - 1) &&
-       nt_sym_lookup(nt, "bind_call", sizeof "bind_call" - 1)) ||
+  if (nt_sym_lookup(nt, "instance_method", sizeof "instance_method" - 1) ||
       nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1) ||
       nt_sym_lookup(nt, "class_eval", sizeof "class_eval" - 1) ||
       nt_sym_lookup(nt, "module_eval", sizeof "module_eval" - 1))

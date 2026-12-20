@@ -15141,7 +15141,10 @@ static int lr_capture_builtin_path(LrVers_ *v) {
     if (g->n > start) g->items[g->n - 1].and_next = 1;
     g->items[g->n++] = (ElabCaptureInclude){ v->n, cell, 0 };
   }
-  if (!g || g->n == start) return LR_W_STOP;
+  if (!g || g->n == start) {
+    if (g) g->fixed = 1;
+    return LR_W_STOP;
+  }
   for (LrMixinPath *p = v->path; p; p = p->outer) p->guarded = 1;
   return 0;
 }

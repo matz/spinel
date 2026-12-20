@@ -2679,6 +2679,10 @@ static int alias_read_kind(NodeKind k) {
          k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode;
 }
 
+static int conditional_field_write(NodeKind k) {
+  return k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
+}
+
 /* Is k a write whose value, read in value position, is the object it
    stored (`@a = @b = []`): its target is then an alias too? */
 static int alias_write_value_kind(NodeKind k) {
@@ -3330,10 +3334,9 @@ static int alias_vp_expands(NodeKind k) {
 static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
-    /* The taken branch stores an alias. The expression reads that same
-       slot even when it short-circuits. */
     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
-    NK_ClassVariableWriteNode, NK_ConstantWriteNode };
+    NK_ClassVariableWriteNode, NK_ConstantWriteNode,
+    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode };
   const NodeTable *nt = c->nt;
   AliasSide *ev = NULL;   /* pairs: ev[2i] the written name, ev[2i+1] the read one */
   int n = 0, cap = 0, *big = NULL;
@@ -3353,6 +3356,13 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       if (!alias_side(c, id, &d)) continue;
       int val = nt_ref(nt, id, "value");
       if (val < 0) continue;
+      /* A taken field write aliases a direct RHS read. A multi-arm RHS
+         may also build a fresh container. Linking just its reads would
+         leave the fresh arm and the field with incompatible layouts. */
+      if (conditional_field_write(alias_writes[wk])) {
+        val = nt_paren_single(nt, val);
+        if (!alias_read_kind(nt_kind(nt, val))) continue;
+      }
       int arms_s[16], *arms = arms_s, na;
       NodeKind vk = nt_kind(nt, val);
       if (vk == NK_CallNode || alias_read_kind(vk) || alias_write_value_kind(vk)) {
@@ -3456,7 +3466,13 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
             wk != NK_ConstantWriteNode) continue;
         widen_named_hash_literals(c, w->node, top);
       }
-      ty_ref_set(c, w->slot, top);
+      /* An Array stored through this local can itself alias another
+         name. Widen it at the source before the local loses its type. */
+      if (top == TY_POLY_ARRAY && w->local && conditional_field_write(nt_kind(nt, d->node))) {
+        changed |= widen_arg_array(c, w->node);
+        if (*w->slot != top) continue;
+      }
+      else ty_ref_set(c, w->slot, top);
       prop = 1;
       if (w->local) continue;
       changed = 1;
@@ -14011,22 +14027,24 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
     int rows = literal_rows_read(c, v, apply);
     if (rows >= 0) return rows;
   }
-  /* a builtin that answers its receiver: the receiver's array is the value */
-  if (k == NK_CallNode && array_answers_receiver(c, v))
-    return array_src_walk(c, nt_ref(nt, v, "receiver"), pinned, apply, st, depth + 1);
+  /* Builtins that return an existing Array preserve its identity. */
+  if (k == NK_CallNode) {
+    if (array_answers_receiver(c, v))
+      return array_src_walk(c, nt_ref(nt, v, "receiver"), pinned, apply, st, depth + 1);
+    int src = comp_arysub_kernel_array(c, v);
+    if (src >= 0 && ty_is_array(infer_type(c, src)))
+      return array_src_walk(c, src, pinned, apply, st, depth + 1);
+  }
   /* `x = y = v`: the inner write's local is the value */
   if (k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode) {
     const char *nm = nt_str(nt, v, "name");
     Scope *sc = nm ? comp_scope_of(c, v) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->is_block_param) return 0;
-    if (lv->is_param) {
-      if (lv->rbs_seeded || st->no_params) return 0;
-      if (!apply) return 1;
-      lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
-      return 1;
-    }
-    int saw = 0, ch = 0, sc_idx = (int)(sc - c->scopes);
+    /* A parameter has an incoming value and may also be reassigned.
+       Walk its local writes before widening the incoming argument. */
+    if (lv->is_param && (lv->rbs_seeded || st->no_params)) return 0;
+    int saw = lv->is_param, ch = 0, sc_idx = (int)(sc - c->scopes);
     /* a target of a multiple assignment takes its element of the right
        side, which its store converts as a plain write's does: walked as a
        write's value is (masgn_target_walk) */
@@ -14039,7 +14057,8 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
       ch |= tw.ch; saw = 1;
     }
     for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) return 0;
+      NodeKind wk = nt_kind(nt, w);
+      if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode) return 0;
       /* each arm of a branch it is written; one that reads the local back
          (`x = m(x) ? x : y`) is this slot's own array */
       int wl[16];
@@ -14048,13 +14067,19 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
       for (int i = 0; i < nl; i++) {
         if (nt_kind(nt, wl[i]) == NK_LocalVariableReadNode && comp_scope_of(c, wl[i]) == sc &&
             sp_streq(nt_str(nt, wl[i], "name"), nm)) continue;
-        int got = array_src_walk(c, wl[i], 1, apply, st, depth + 1);
+        /* A local can pin a fresh result at its store. A reassigned
+           parameter may be boxed and needs a widened producer. */
+        int got = array_src_walk(c, wl[i], !lv->is_param, apply, st, depth + 1);
         if (!apply && !got) return 0;
         ch |= got;
       }
       saw = 1;
     }
     if (!saw || !apply) return saw;
+    if (lv->is_param) {
+      lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
+      return 1;
+    }
     if (!lv->poly_array_pin || lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); lv->poly_array_pin = 1; ch = 1; }
     return ch;
   }

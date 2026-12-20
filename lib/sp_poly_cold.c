@@ -11312,6 +11312,19 @@ sp_RbVal sp_poly_fetch(sp_RbVal recv, sp_RbVal key, int has_dflt, sp_RbVal dflt)
   return sp_box_nil();
 }
 
+/* A computed replacement may be held only by this call. Converting a
+   group and recording the match can both collect before the splice. */
+static sp_RbVal sp_str_aset_regexp(sp_String *h, sp_RbVal key, sp_RbVal nth, sp_RbVal val) {
+  SP_GC_ROOT(h);
+  SP_GC_ROOT_RBVAL(key);
+  SP_GC_ROOT_RBVAL(val);
+  sp_int g = sp_poly_arg_int_chk(nth), a, e;
+  sp_re_nth_span((mrb_regexp_pattern *)key.v.p, sp_String_cstr(h), g, &a, &e);
+  const char *rep = sp_str_aset_rep(val);
+  sp_String_splice_match(h, a, e - a, rep);
+  return val;
+}
+
 sp_RbVal sp_str_aset_box_key(sp_String *h, sp_RbVal key, sp_RbVal val) {
   const char *cur = sp_String_cstr(h);
   sp_int a, n = 1;
@@ -11321,13 +11334,8 @@ sp_RbVal sp_str_aset_box_key(sp_String *h, sp_RbVal key, sp_RbVal val) {
     if (at.nil) sp_raise_cls("IndexError", "string not matched");
     a = at.v; n = (sp_int)sp_str_length(k);
   }
-  else if (key.tag == SP_TAG_OBJ && key.v.p && key.cls_id == SP_BUILTIN_REGEX) {
-    sp_int e;
-    sp_re_nth_span((mrb_regexp_pattern *)key.v.p, cur, 0, &a, &e);
-    const char *rep = sp_str_aset_rep(val);
-    sp_String_splice_match(h, a, e - a, rep);
-    return val;
-  }
+  else if (key.tag == SP_TAG_OBJ && key.v.p && key.cls_id == SP_BUILTIN_REGEX)
+    return sp_str_aset_regexp(h, key, sp_box_int(0), val);
   else if (key.tag == SP_TAG_OBJ && key.v.p && (key.cls_id == SP_BUILTIN_RANGE || sp_poly_is_frange(key))) {
     /* (a Float Range's ends are truncated, as the reader's are: sp_poly_frange_ix) */
     sp_RbVal rk = sp_poly_frange_ix(key);
@@ -11348,13 +11356,8 @@ sp_RbVal sp_str_aset_box_key(sp_String *h, sp_RbVal key, sp_RbVal val) {
    s[start, len] = val, its two operands converted and a negative length
    refused before val is, as CRuby's rb_str_aset_m picks the form */
 sp_RbVal sp_str_aset_box_key3(sp_String *h, sp_RbVal key, sp_RbVal n, sp_RbVal val) {
-  if (key.tag == SP_TAG_OBJ && key.v.p && key.cls_id == SP_BUILTIN_REGEX) {
-    sp_int g = sp_poly_arg_int_chk(n), a, e;
-    sp_re_nth_span((mrb_regexp_pattern *)key.v.p, sp_String_cstr(h), g, &a, &e);
-    const char *rep = sp_str_aset_rep(val);
-    sp_String_splice_match(h, a, e - a, rep);
-    return val;
-  }
+  if (key.tag == SP_TAG_OBJ && key.v.p && key.cls_id == SP_BUILTIN_REGEX)
+    return sp_str_aset_regexp(h, key, n, val);
   sp_int a = sp_poly_arg_int_chk(key), l = sp_poly_arg_int_chk(n);
   if (l < 0) sp_raise_cls("IndexError", sp_sprintf("negative length %lld", (long long)l));
   int single_byte = 0;

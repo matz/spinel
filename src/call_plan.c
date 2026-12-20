@@ -28490,6 +28490,9 @@ static void ver_vcall_twins(Compiler *c) {
     comp_grow_node_arrays(c);
     walk_scope(c, def, c->nscope[dn], c->scopes[d].class_id);
     c->scopes[e].entry = ENTRY_DISPATCH;
+    /* (the twin of a module's method an include or extend copied away is copied away too: the copies' own
+       twins run in its place, and its arms, the original's, have no function in the C) */
+    c->scopes[e].is_transplanted_source = c->scopes[d].is_transplanted_source;
     comp_touch_scope(c->scopes[e].idx);
     ver_entry_add(c, name, (struct VerEntry){ NULL, VER_ENTRY_CHAIN, c->scopes[d].class_id, c->scopes[d].is_cmethod, 0, e, .face = VF_VCALL });
     nt_node_set_int(nt, dn, "vcall_twin", e + 1);

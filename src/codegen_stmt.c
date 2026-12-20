@@ -5531,9 +5531,18 @@ static TyKind pm_array_type(Compiler *c, int dm) {
 static void emit_pm_array_call(Compiler *c, TyKind pt, int t, int dm, int ddef, Buf *b) {
   Scope *m = &c->scopes[dm];
   Buf call = {0};
-  buf_printf(&call, "%s(", mc_method(c, m));
-  if (!comp_ty_value_obj(c, pt)) buf_printf(&call, "(sp_%s *)", c->classes[ddef].c_name);
-  buf_printf(&call, "_t%d%s)", t, bridge_blk_arg(c, dm));
+  char self[160];
+  if (!comp_ty_value_obj(c, pt)) snprintf(self, sizeof self, "(sp_%s *)_t%d", c->classes[ddef].c_name, t);
+  else snprintf(self, sizeof self, "_t%d", t);
+  /* the defaults of a #deconstruct whose parameters all have them, and NULL
+     for a block slot; one that needs an argument is CRuby's ArgumentError */
+  Buf pre = {0}, args = {0};
+  char raise[640] = {0};
+  if (!emit_arm_args_text(c, dm, self, NULL, 0, &pre, &args, NULL, raise, sizeof raise))
+    buf_printf(&call, "({ %s %s; })", raise, default_value_from_compiler(c, repr_of_ret(c, m).as_ty));
+  else if (pre.p && pre.p[0]) buf_printf(&call, "({ %s%s(%s%s); })", pre.p, mc_method(c, m), self, args.p ? args.p : "");
+  else buf_printf(&call, "%s(%s%s)", mc_method(c, m), self, args.p ? args.p : "");
+  free(pre.p); free(args.p);
   int boxed = repr_of_ret(c, m).as_ty == TY_POLY;
   if (!boxed && ty_is_array(m->ret)) buf_puts(b, call.p);
   else {

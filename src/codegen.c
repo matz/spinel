@@ -17649,20 +17649,29 @@ static int deconstruct_lone_rest(Compiler *c, int mi) {
   return plv && plv->type == TY_POLY_ARRAY;
 }
 /* Can a boxed value's #deconstruct call method mi: one whose function the
-   program has (scope_is_emitted: not one that yields), of no parameter or of
-   a rest alone (`def deconstruct(*)`, handed none). */
+   program has (scope_is_emitted: not one that yields), of no parameter, of
+   a rest alone (`def deconstruct(*)`, handed none), or of parameters that
+   all have defaults (conv_takes_no_args). */
 int comp_deconstruct_callable(Compiler *c, int mi) {
   const Scope *m = &c->scopes[mi];
-  return scope_is_emitted(c, mi) && (m->nparams == 0 || deconstruct_lone_rest(c, mi)) && !m->is_transplanted_source;
+  return scope_is_emitted(c, mi) && (deconstruct_lone_rest(c, mi) || conv_takes_no_args(c, mi)) &&
+         !m->is_transplanted_source;
 }
 /* The boxed answer of #deconstruct method mi, defined in class dcls, called
    on the object boxed in v (an empty Array for a rest, and no block, for a
    `&b` parameter) */
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b) {
+  if (!deconstruct_lone_rest(c, mi)) {
+    /* (with the defaults of one whose parameters all have them) */
+    char self[200];
+    snprintf(self, sizeof self, "%s(sp_%s *)%s.v.p", comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "",
+             c->classes[dcls].c_name, v);
+    emit_zero_arg_boxed_call(c, mi, self, b);
+    return;
+  }
   Buf call; memset(&call, 0, sizeof call);
-  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p%s%s)", mc_method(c, &c->scopes[mi]),
-             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v,
-             deconstruct_lone_rest(c, mi) ? ", sp_PolyArray_new()" : "", bridge_blk_arg(c, mi));
+  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p, sp_PolyArray_new()%s)", mc_method(c, &c->scopes[mi]),
+             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
   emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }

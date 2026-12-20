@@ -2060,13 +2060,8 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && cgh.r.handle) {
-          size_t sref_len = strlen(cg_key) + 5;
-          char *sref = sp_xmalloc(sref_len);
-          snprintf(sref, sref_len, "cst_%s", cg_key);
-          emit_strbuf_node_read(c, id, sref, b);
-          free(sref);
-        }
+        if (cgv && cgh.r.handle && !native_handle_wanted(c, id))
+          str_read_named_handle(b, "cst_", cg_key);
         else buf_printf(b, "cst_%s", cg_key);
         if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");

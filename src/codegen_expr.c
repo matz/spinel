@@ -3448,8 +3448,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     if (gh.r.handle) {
       /* a global holding the shared handle: the handle where a handle is
          asked for, else its read face */
-      char sref[256]; snprintf(sref, sizeof sref, "gv_%s", rn);
-      emit_strbuf_slot_read(0, sref, b);
+      str_read_named_handle(b, "gv_", rn);
       buf_puts(b, "; })");
     }
     /* the write's value: an oint global's oint where the write can be nil,
@@ -3482,12 +3481,8 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     }
     buf_puts(b, "({ ");
     emit_stmt_inner(c, id, b, 0);
-    if (ch.r.handle) {
-      Buf ref = {0};
-      buf_printf(&ref, "cst_%s", nm);
-      emit_strbuf_slot_read(0, ref.p, b);
-      free(ref.p);
-    } else buf_printf(b, "cst_%s", nm);
+    if (ch.r.handle) str_read_named_handle(b, "cst_", nm);
+    else buf_printf(b, "cst_%s", nm);
     buf_puts(b, "; })");
     return 1;
   }
@@ -3638,8 +3633,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       const char *rn = gv->name;
       /* a global holding the shared handle (#6765) */
       if (gh.r.handle) {
-        char sref[256]; snprintf(sref, sizeof sref, "gv_%s", rn);
-        emit_strbuf_slot_read(0, sref, b);
+        str_read_named_handle(b, "gv_", rn);
         return 1;
       }
       /* an oint global read as a plain scalar is its value */
@@ -3974,16 +3968,16 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
     /* a constant holding the shared handle (#6765) */
     if (cv && !slot && ch.r.handle) {
-      Buf ref = {0};
-      /* (a read during the const's own Class.new init raises, as below) */
-      if (cv->init_guarded)
+      emit_const_read_open(c, id, cv, b);
+      /* A read during the constant's own Class.new init raises. */
+      if (cv->init_guarded) {
+        Buf ref = {0};
         buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), cst_%s) : cst_%s)",
                    nm, nm, nm, nm);
-      else buf_printf(&ref, "cst_%s", nm);
-      emit_const_read_open(c, id, cv, b);
-      emit_strbuf_slot_read(0, ref.p, b);
+        str_read_handle(b, ref.p);
+        free(ref.p);
+      } else str_read_named_handle(b, "cst_", nm);
       emit_const_read_close(c, id, cv, b);
-      free(ref.p);
       return 1;
     }
     if (cv && cv->type != TY_UNKNOWN) {
@@ -4237,8 +4231,10 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
             continue;
           }
           if (boxed) {
-            char ex[256]; snprintf(ex, sizeof ex, "cst_%s", ckey[i]);
-            emit_boxed_repr(c, repr_rendered(c, cty[i], repr_of_slot(c, clv[i]).handle), ex, &rhs);
+            Buf ref = {0};
+            buf_printf(&ref, "cst_%s", ckey[i]);
+            emit_boxed_repr(c, repr_rendered(c, cty[i], repr_of_slot(c, clv[i]).handle), ref.p, &rhs);
+            free(ref.p);
           }
           else buf_printf(&rhs, "%scst_%s", slot ? "&" : "", ckey[i]);
           /* a constant not assigned yet is as missing as one the class lacks */
@@ -4286,9 +4282,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     }
     /* a constant holding the shared handle (#6765) */
     if (cpcv && !slot && cph.r.handle) {
-      char sref[256]; snprintf(sref, sizeof sref, "cst_%s", nm);
       emit_const_read_open(c, id, cpcv, b);
-      emit_strbuf_slot_read(0, sref, b);
+      str_read_named_handle(b, "cst_", nm);
       emit_const_read_close(c, id, cpcv, b);
       return 1;
     }
@@ -4963,12 +4958,6 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       int ci2 = vn && pk >= 0 ? const_path_value_const(c, pk, vn, cands, ncands) : -1;
       int vc = ci2 < 0 && vn && pk >= 0 ? const_path_value_class(c, pk, vn) : -1;
       if (vn && pk >= 0) free(cands);
-      /* (the name is there when its flag or pointer is set, or its class opened: as the value path tests it) */
-      char pres[300]; pres[0] = 0;
-      if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) snprintf(pres, sizeof pres, "cst_%s__set", c->consts[ci2].name);
-      else if (ci2 >= 0 && ty_is_builtin_ptr(c->consts[ci2].type) && !an_const_read_finds(c, v, c->consts[ci2].name))
-        snprintf(pres, sizeof pres, "cst_%s", c->consts[ci2].name);
-      else if (ci2 < 0 && vc >= 0 && an_class_presence_is_read(c, vc)) snprintf(pres, sizeof pres, "sp_class_present_%d", vc);
       int found = ci2 >= 0 || vc >= 0;
       /* (a root call that raises answers nil after that one call, as the definedness test does) */
       int t = ++g_tmp, boxed = repr_as_ty(c, root) != TY_CLASS;
@@ -4982,7 +4971,13 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       else { buf_puts(b, "(void)("); emit_expr_for_effect(c, root, b); buf_printf(b, "); _dk%d = 1; ", t); }
       if (pk >= 0) { buf_printf(b, "if (_dk%d) { (void)(", t); emit_expr_for_effect(c, root, b); buf_puts(b, "); } "); }
       buf_printf(b, "sp_exc_top--; } else { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top]; if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); _dk%d = 0; } ", t);
-      buf_printf(b, "if (_dk%d%s%s) _dv%d = ", t, found && pres[0] ? " && " : "", found ? pres : "", t);
+      /* (the name is there when its flag or pointer is set, or its class opened: as the value path tests it) */
+      buf_printf(b, "if (_dk%d", t);
+      if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) buf_printf(b, " && cst_%s__set", c->consts[ci2].name);
+      else if (ci2 >= 0 && ty_is_builtin_ptr(c->consts[ci2].type) && !an_const_read_finds(c, v, c->consts[ci2].name))
+        buf_printf(b, " && cst_%s", c->consts[ci2].name);
+      else if (ci2 < 0 && vc >= 0 && an_class_presence_is_read(c, vc)) buf_printf(b, " && sp_class_present_%d", vc);
+      buf_printf(b, ") _dv%d = ", t);
       if (found) emit_defined_label(b, "constant"); else buf_puts(b, "NULL");
       buf_printf(b, "; _dv%d; })", t);
       return 1;

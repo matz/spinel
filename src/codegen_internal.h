@@ -318,6 +318,7 @@ void str_box_handle_tmp(Buf *b, int tmp);
 void str_box_open(Buf *b, int nullable);
 void str_box_close(Buf *b);
 /* Borrow bytes from a handle expression or from an already held temp. */
+void str_read_named_handle(Buf *b, const char *prefix, const char *name);
 void str_read_handle(Buf *b, const char *h);
 void str_read_handle_tmp(Buf *b, int tmp);
 /* A new handle around the bytes the caller emits between the open and the

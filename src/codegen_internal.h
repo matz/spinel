@@ -3547,6 +3547,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b);
    CRuby's NameError for a bare name, NoMethodError otherwise, naming self
    as it runs, after the arguments. */
 int emit_self_undef_raise(Compiler *c, int id, Buf *b);
+/* the NoMethodError with the call's arguments where a face's accept test rejects a held boxed receiver (codegen_call_recv.c) */
+void emit_face_miss_args(Compiler *c, const char *ok, const char *name, int tr, int argc, const int *argv);
 int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);

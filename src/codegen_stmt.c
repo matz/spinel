@@ -2104,9 +2104,12 @@ int strbuf_seq_nil_tail(Compiler *c, int v) {
   return 0;
 }
 /* The slot's nil for sequence v (strbuf_seq_nil_tail): the statements
-   before the nil run first, in order, as an expression. */
+   before the nil run first, in order, as an expression. A sequence bound
+   (a call's nil head ran it ahead of its test, `h.r = (puts "w"; nil)`
+   with an h that may be nil) has run: it is the slot's nil alone. */
 void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b) {
   const NodeTable *nt = c->nt;
+  if (view_value_slot(c, v) >= 0) { buf_puts(b, "(sp_String *)NULL"); return; }
   Buf pre; memset(&pre, 0, sizeof pre);
   for (int u = v; u >= 0 && nt_kind(nt, u) == NK_ParenthesesNode;) {
     int body = nt_ref(nt, u, "body");

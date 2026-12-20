@@ -4913,35 +4913,25 @@ int ie_forwards_block_tail(Compiler *c, int node) {
    (rather than take the first concrete one) for divergence detection */
 int an_ie_class_id = -1;
 int an_ie_usite_ver;
-typedef struct { Compiler *c; int base_depth; TyKind result; } ScanBreakCtx;
-static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void *ud) {
-  ScanBreakCtx *u = (ScanBreakCtx *)ud;
-  int depth = u->base_depth + d;
-  if (depth > 32 || !nt_type(nt, id)) return NT_WALK_SKIP;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_DefNode) return NT_WALK_SKIP;
-  if (ty_k == NK_BlockNode && depth > 0) return NT_WALK_SKIP; /* inner block's breaks don't escape */
-  /* nor an inner while's, until's or for's: they leave that loop */
-  if ((ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_ForNode) && depth > 0) return NT_WALK_SKIP;
-  if (ty_k == NK_BreakNode) {
-    TyKind t = TY_NIL;
-    int v = nt_ref(nt, id, "arguments");
-    if (v >= 0) {
-      int vargc = 0; const int *vargs = nt_arr(nt, v, "arguments", &vargc);
-      /* `break a, b` and `break *x` leave with the Array they build */
-      if (vargc > 1 || (vargc == 1 && nt_kind(nt, vargs[0]) == NK_SplatNode)) t = TY_POLY_ARRAY;
-      else if (vargc > 0) t = an_jump_value_ty(u->c, vargs[0]);
-    }
-    if (t != TY_UNKNOWN) u->result = ty_unify(u->result, t);
-    return NT_WALK_SKIP;
-  }
-  return NT_WALK_CONTINUE;
+typedef struct { Compiler *c; TyKind result; int nil; } ScanBreakCtx;
+static int scan_break_type_cb(const NodeTable *nt, int id, void *ud) {
+  ScanBreakCtx *u = ud;
+  int argc;
+  const int *args = nt_call_args(nt, id, &argc);
+  TyKind t = TY_NIL;
+  if (argc > 1 || (argc == 1 && nt_kind(nt, args[0]) == NK_SplatNode)) t = TY_POLY_ARRAY;
+  else if (argc) t = an_jump_value_ty(u->c, args[0]);
+  if (t == TY_NIL) u->nil = 1;
+  u->result = ty_unify(u->result, t);
+  return 0;
 }
-TyKind scan_break_type(Compiler *c, int id, int depth) {
-  if (id < 0 || depth > 32) return TY_UNKNOWN;
-  ScanBreakCtx u = { c, depth, TY_UNKNOWN };
-  nt_walk_preorder(c->nt, id, scan_break_type_cb, &u);
-  return u.result;
+
+TyKind scan_break_type(Compiler *c, int body) {
+  ScanBreakCtx u = { c, TY_UNKNOWN, 0 };
+  vp_each_jump(c->nt, body, VJ_BREAK, scan_break_type_cb, &u);
+  /* Kernel#loop's scalar result has no nil flag. Keep nil distinct
+     from zero when the loop also has a numeric exit. */
+  return u.nil && ty_is_int_or_float(u.result) ? TY_POLY : u.result;
 }
 TyKind scan_throw_type(Compiler *c, const char *tag) {
   /* Program-wide: a throw can reach its catch through any number of method

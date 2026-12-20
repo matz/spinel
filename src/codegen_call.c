@@ -5472,7 +5472,18 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   int sym = argv[0];
   TyKind st = repr_as_ty(c, sym);
   int t = ++g_tmp, tr = ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = ", t);
+  int rk0 = recv >= 0 ? const_get_recv_class(c, id, recv) : CG_NONE;
+  buf_puts(b, "({ ");
+  /* a receiver that runs code, or a constant the call names no class or
+     module by (one no code defines, whose read raises its NameError), runs
+     first, ahead of the name; the arms key on the class by its name, not
+     by this value */
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode &&
+      (nt_is_const_ref_kind(nt_kind(nt, recv)) ? (rk0 == CG_NONE || rk0 == CG_UNTABLED)
+                                                : !order_operand_inert(c, id, recv, 1))) {
+    buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+  }
+  buf_printf(b, "const char *_t%d = ", t);
   if (st == TY_STRING) emit_expr(c, sym, b);
   else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, sym, b); buf_puts(b, ")"); }
   else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, sym, b); buf_puts(b, ")"); }

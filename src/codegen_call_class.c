@@ -2204,6 +2204,20 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
      between the two answers by its truth. */
   NodeKind fk = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int cd_own = fk == NK_FalseNode || fk == NK_NilNode;
+  /* a receiver the call names no class or module by (a constant no code
+     defines, whose read raises its NameError) is read ahead of the answer */
+  if (cd_rk == CG_NONE || cd_rk == CG_UNTABLED) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
+    if (!const_flag_literal(fk)) {
+      buf_puts(b, "("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
+      emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
+      buf_puts(b, " : ");
+      emit_const_defined_answer(c, recv, cd_rk, qm, 1, b);
+    }
+    else emit_const_defined_answer(c, recv, cd_rk, qm, cd_own, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (!const_flag_literal(fk)) {
     buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
     emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);

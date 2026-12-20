@@ -29161,7 +29161,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   else if (boxed_self) snprintf(selfp, sizeof selfp, "_t%d", to);
   else if (tm_abi.self_kind == SA_SELF_VOBJ) snprintf(selfp, sizeof selfp, "(*(sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
   else snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
-  ArmDflt sv_arm = arm_dflt_enter(selfp, tm);
+  ArmDflt sv_arm = arm_dflt_enter_with_deref(selfp, tm_abi.self_kind == SA_SELF_VOBJ ? "." : "->", tm);
   Buf call; memset(&call, 0, sizeof call);
   buf_puts(&call, mc_method(c, tm));
   buf_printf(&call, "(%s", selfp);

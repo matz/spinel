@@ -2627,7 +2627,8 @@ static int hook_base_eval_block(Compiler *c, int b) {
    its large frame is not kept at each level of a deep tree: a chain of 4600
    calls overflowed an 8 MiB stack on Linux. */
 /* `obj.define_singleton_method(:m) { |a, k: 1| ... }` -> `def obj.m(a, k: 1) ... end`, in place, and a class body's
-   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`. Call sites bind keywords from a DefNode's parameters,
+   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`, and main's, in a branch, a `begin`, an iterator's
+   block or a value too, -> `public(def m(k:) ... end)`. Call sites bind keywords from a DefNode's parameters,
    which a define_method scope has not: it dropped them, so the body read each as nil. A body's own statement on self is
    a def by now (desugar_define_method_keywords). A block that reads a local of the code around it is no def, and is
    left as it is; so is one on a method's parameter, which no scope is made of (walk_scope_enter). */
@@ -2646,8 +2647,10 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
                    : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   if (!name) return;
+  int top = !dsm && recv < 0 && w->direct < 0 && w->cls < 0 && w->proc < 0 &&
+            prog_is_top_scope(c, &c->scopes[w->scope]);
   if (rk == NK_SelfNode) {
-    if (w->direct < 0) return;
+    if (w->direct < 0 && !top) return;
   }
   else if (!dsm || recv_is_method_param(c, recv, w->scope) ||
            !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
@@ -2660,13 +2663,22 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
     recv = av[0];
     nt_node_reset_keep_loc(nt, recv, "SelfNode");
   }
-  nt_node_reset_keep_loc(nt, id, "DefNode");
-  nt_node_set_str(nt, id, "name", mname);
-  nt_node_set_ref(nt, id, "receiver", dsm ? recv : -1);
-  nt_node_set_ref(nt, id, "parameters", pn);
-  nt_node_set_ref(nt, id, "body", body);
+  /* (main's define_method defines a public method, where a top-level def is private; the def takes the name's node) */
+  int def = id;
+  if (top) {
+    int args = nt_ref(nt, id, "arguments");
+    def = av[0];
+    nt_node_reset_keep_loc(nt, id, "CallNode");
+    nt_node_set_str(nt, id, "name", "public");
+    nt_node_set_ref(nt, id, "arguments", args);
+  }
+  nt_node_reset_keep_loc(nt, def, "DefNode");
+  nt_node_set_str(nt, def, "name", mname);
+  nt_node_set_ref(nt, def, "receiver", dsm ? recv : -1);
+  nt_node_set_ref(nt, def, "parameters", pn);
+  nt_node_set_ref(nt, def, "body", body);
   method_body_next_to_return(nt, body);
-  nt_rekey_scope(nt, id, blk, id);   /* the block's own variables are the def's: plain names */
+  nt_rekey_scope(nt, def, blk, def);   /* the block's own variables are the def's: plain names */
   nt_node_reset(nt, blk, "NilNode");
   free(mname);
 }

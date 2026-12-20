@@ -505,6 +505,26 @@ static void diag_record(const char *file, int line, const char *msg) {
   g_diag.items[g_diag.n].msg = sp_xstrdup(msg);
   g_diag.n++;
 }
+/* A deferred method or statement reports the most recent refusal of its
+   own attempt. A failed retry can also leave no new diagnostic. */
+void format_refusal_since(int first, char *msg, size_t cap) {
+  if (g_diag.n <= first) { snprintf(msg, cap, "refused at compile time"); return; }
+  const SpDiag *d = &g_diag.items[g_diag.n - 1];
+  if (d->line > 0) snprintf(msg, cap, "%s:%d: %s", d->file ? d->file : "?", d->line, d->msg);
+  else snprintf(msg, cap, "%s", d->msg);
+}
+
+/* Drop [first, end), keeping any diagnostics of a successful finer retry. */
+void discard_refusals(int first, int end) {
+  if (first == end) return;
+  for (int i = first; i < end; i++) {
+    free((char *)g_diag.items[i].file);
+    free((char *)g_diag.items[i].msg);
+  }
+  if (end < g_diag.n)
+    memmove(g_diag.items + first, g_diag.items + end, sizeof *g_diag.items * (size_t)(g_diag.n - end));
+  g_diag.n -= end - first;
+}
 /* Report one refusal and leave: back to the driver's recovery point when one
    is armed (the unit is abandoned), else out of the process. */
 static __attribute__((noreturn)) void unsup_leave(const char *file, int line, const char *msg) {

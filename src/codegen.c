@@ -32084,6 +32084,107 @@ static void prepare_program_hooks(Compiler *c) {
                      c->nscopes > 1;
 }
 
+static void emit_program_constructors(Compiler *c, Buf *body) {
+  emit_synth_line_marker(body);
+  for (int i = 0; i < c->nclasses; i++)
+    if (!is_builtin_reopen(c->classes[i].name))
+      EMIT_COLLECT_UNIT(emit_class_new(c, &c->classes[i], body));
+  unit_pragma_reset(body);   /* nothing comes here today; nothing may join the last constructor's unit */
+  /* user-object Marshal dispatchers (after every class struct + pool define) */
+  emit_obj_dispatchers(c, body);
+}
+
+/* A method reachable only by name on an uninstantiated class can have
+   parameter types from unrelated calls (#7280). Give it a raising stub
+   without charging the program a refusal. For --defer-refusals, keep the
+   diagnostics but count only refusals not handled in place by a statement. */
+static void emit_method_unit(Compiler *c, int s, int loop_callee, Buf *body) {
+  int first = g_diag.n, deferred = g_unsup.stmt_deferrals;
+  int orphan = scope_is_orphan_method(c, s);
+  size_t start = body->len;
+  if (orphan) g_unsup.quiet = 1;
+  if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);
+  emit_cm_civ_picks(c, s, 0, body);
+  EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
+  emit_cm_civ_picks(c, s, 1, body);
+  g_unsup.quiet = 0;
+  if (g_diag.n == first) {
+    if (poll_pure_wrapped(c, s)) poll_pure_split(c, s, body, start);
+    return;
+  }
+  if (c->scopes[s].body < 0) return;
+  if (!orphan) {
+    int pending = g_diag.n - first - (g_unsup.stmt_deferrals - deferred);
+    if (pending <= 0 || !defer_refusals_at(c, c->scopes[s].def_node)) return;
+    g_unsup.deferred_diags += pending;
+  }
+  char msg[2600];
+  format_refusal_since(first, msg, sizeof msg);
+  if (orphan) discard_refusals(first, g_diag.n);
+  emit_deferred_raise_method(c, &c->scopes[s], msg, body);
+}
+
+static double emit_program_methods(Compiler *c, Buf *body, double tcg) {
+  unsigned char *loop_callees = root_context_loop_callees(c);
+  int cg_prev_s = -1, cg_methods = 0;
+  double cg_prev_t = 0;
+  unsigned long long cg_work = nt_work_now();   /* (spinel-work's step, make scale-test) */
+  for (int i = 0; i < CG_SLOW_N; i++) cg_slow_s[i] = -1;
+  /* Codegen adds temporary nodes and swaps refs/names to reuse emitters, but
+     never moves a program statement: hold the load record across cg_methods
+     (newly appended nodes still climb their parent incrementally in elab_fresh). */
+  elab_hold(c, 1);
+  for (int s = 1; s < c->nscopes; s++) {
+    /* (each scope's span ends where the next one's begins, a skipped
+       scope's being next to nothing) */
+    if (sp_timing_on()) {
+      double now = sp_timing_now();
+      if (cg_prev_s >= 0) cg_slow_note(cg_prev_s, now - cg_prev_t);
+      cg_prev_s = s; cg_prev_t = now;
+    }
+    if (scope_is_emitted(c, s)) emit_method_unit(c, s, loop_callees && loop_callees[s], body);
+  }
+  elab_hold(c, 0);
+  free(loop_callees);
+  nt_work_step("cg_methods", cg_work);
+  if (sp_timing_on()) {
+    if (cg_prev_s >= 0) cg_slow_note(cg_prev_s, sp_timing_now() - cg_prev_t);
+    for (int s = 1; s < c->nscopes; s++)
+      cg_methods += c->scopes[s].reachable && !c->scopes[s].yields;
+    char ex[32]; snprintf(ex, sizeof ex, " methods=%d", cg_methods);
+    sp_timing_end(tcg, "cg_methods", ex);
+    tcg = sp_timing_now();
+  }
+  return tcg;
+}
+
+static void emit_program_dispatch(Compiler *c, Buf *body) {
+  /* Comparable cmp-hook dispatcher (after the user `<=>` definitions it calls). */
+  emit_synth_line_marker(body);
+  unit_begin_in(body, "dispatch2", "dispatch");
+  if (g_cgp.has_user_cmp) emit_obj_cmp_dispatch(c, body);
+  /* the class values' (sp_class_cmp_rv, of the class machinery, calls it) */
+  if (g_cgp.needs_class_machinery) emit_class_cmp_user_dispatch(c, body);
+  if (c->gen_comparable) emit_obj_comparable_dispatch(c, body);
+  if (g_cgp.has_user_binop) emit_user_binop_dispatch(c, body);
+  if (program_has_user_eql(c)) emit_user_eql_dispatch(c, body);
+  if (g_cgp.has_user_aset) emit_user_aset_dispatch(c, body);
+  if (g_cgp.has_user_coerce) emit_user_coerce_dispatch(c, body);
+  if (g_cgp.has_user_to_io) emit_user_to_io_dispatch(c, body);
+  if (g_cgp.has_user_write) emit_user_write_dispatch(c, body);
+  if (g_cgp.has_user_succ) emit_obj_succ_dispatch(c, body);
+  if (g_cgp.has_user_infinite) emit_obj_infinite_dispatch(c, body);
+  if (g_cgp.has_user_init_copy) emit_user_init_copy_dispatch(c, body);
+  if (program_has_arysub(c)) emit_arysub_dup_dispatch(c, body);
+  if (program_has_own_cmethod_eqq(c)) emit_cmeth_eqq_dispatch(c, body);
+  /* Struct/Data value-== hook (after the class struct definitions). */
+  if (g_cgp.gen_obj_valeq) emit_obj_valeq_dispatch(c, body);
+  /* Hash-key hooks (after the user #hash/#eql? definitions they call). */
+  if (g_cgp.gen_obj_hashkey) emit_obj_hashkey_dispatch(c, body);
+
+  emit_toplevel_fns(c, body);
+}
+
 char *codegen_program(const NodeTable *nt) {
   char *isa_ext = NULL;  /* sp_poly_is_a's class-value arms, and where they go */
   size_t isa_ext_at = 0;
@@ -32325,110 +32426,10 @@ char *codegen_program(const NodeTable *nt) {
      function must be declared before the body that references it. */
   tcg = cg_phase(tcg, "cg_preamble");
   Buf *body = (Buf *)sp_xcalloc(1, sizeof *body);  /* heap: must survive a collect-mode longjmp (see EMIT_COLLECT_UNIT) */
-  emit_synth_line_marker(body);
-  for (int i = 0; i < c->nclasses; i++)
-    if (!is_builtin_reopen(c->classes[i].name))
-      EMIT_COLLECT_UNIT(emit_class_new(c, &c->classes[i], body));
-  unit_pragma_reset(body);   /* nothing comes here today; nothing may join the last constructor's unit */
-  /* user-object Marshal dispatchers (after every class struct + pool define) */
-  emit_obj_dispatchers(c, body);
+  emit_program_constructors(c, body);
   tcg = cg_phase(tcg, "cg_classes");
-  unsigned char *loop_callees = root_context_loop_callees(c);
-  int cg_prev_s = -1, cg_methods = 0;
-  double cg_prev_t = 0;
-  unsigned long long cg_work = nt_work_now();   /* (spinel-work's step, make scale-test) */
-  for (int i = 0; i < CG_SLOW_N; i++) cg_slow_s[i] = -1;
-  /* Codegen adds temporary nodes and swaps refs/names to reuse emitters, but
-     never moves a program statement: hold the load record across cg_methods
-     (newly appended nodes still climb their parent incrementally in elab_fresh). */
-  elab_hold(c, 1);
-  for (int s = 1; s < c->nscopes; s++) {
-    /* (each scope's span ends where the next one's begins, a skipped
-       scope's being next to nothing) */
-    if (sp_timing_on()) {
-      double now = sp_timing_now();
-      if (cg_prev_s >= 0) cg_slow_note(cg_prev_s, now - cg_prev_t);
-      cg_prev_s = s; cg_prev_t = now;
-    }
-    if (!scope_is_emitted(c, s)) continue;
-    int ndiag0 = g_diag.n, ndefer0 = g_unsup.stmt_deferrals;
-    int orphan = scope_is_orphan_method(c, s);
-    if (orphan) g_unsup.quiet = 1;
-    size_t pm_at = body->len;
-    int loop_callee = loop_callees && loop_callees[s];
-    if (c->scopes[s].env_host && env_emitted_scope(c, c->scopes[s].def_node, s)) emit_env_decl(c, &c->scopes[s]);
-    emit_cm_civ_picks(c, s, 0, body);
-    EMIT_COLLECT_UNIT(emit_method(c, &c->scopes[s], body, loop_callee));
-    emit_cm_civ_picks(c, s, 1, body);
-    g_unsup.quiet = 0;
-    if (g_diag.n == ndiag0 && poll_pure_wrapped(c, s)) poll_pure_split(c, s, body, pm_at);
-    /* An instance method of a class no instance of which is ever built is
-       reachable by its name alone (another class's method of that name is
-       called), and its argument types come from callers that never reach
-       it. A refusal in it does not stop the build: it is emitted raising
-       NotImplementedError naming the refusal, should an instance turn up
-       after all (#7280). */
-    if (orphan && g_diag.n > ndiag0 && c->scopes[s].body >= 0) {
-      char dmsg[2600];
-      const SpDiag *d = &g_diag.items[g_diag.n - 1];
-      if (d->line > 0) snprintf(dmsg, sizeof dmsg, "%s:%d: %s", d->file ? d->file : "?", d->line, d->msg);
-      else snprintf(dmsg, sizeof dmsg, "%s", d->msg);
-      while (g_diag.n > ndiag0) {
-        g_diag.n--;
-        free((char *)g_diag.items[g_diag.n].file); free((char *)g_diag.items[g_diag.n].msg);
-      }
-      emit_deferred_raise_method(c, &c->scopes[s], dmsg, body);
-      continue;
-    }
-    /* --defer-refusals: a refused method is emitted again with a body that
-       raises NotImplementedError naming the refusal, when it is called. A
-       refusal its statements raise in place (emit_stmt_or_defer) leaves the
-       method as emitted. */
-    if (defer_refusals_at(c, c->scopes[s].def_node) && g_diag.n - (g_unsup.stmt_deferrals - ndefer0) > ndiag0 && c->scopes[s].body >= 0) {
-      g_unsup.deferred_diags += g_diag.n - ndiag0 - (g_unsup.stmt_deferrals - ndefer0);
-      char dmsg[2600];
-      const SpDiag *d = &g_diag.items[g_diag.n - 1];
-      if (d->line > 0) snprintf(dmsg, sizeof dmsg, "%s:%d: %s", d->file ? d->file : "?", d->line, d->msg);
-      else snprintf(dmsg, sizeof dmsg, "%s", d->msg);
-      emit_deferred_raise_method(c, &c->scopes[s], dmsg, body);
-    }
-  }
-  elab_hold(c, 0);
-  free(loop_callees);
-  nt_work_step("cg_methods", cg_work);
-  if (sp_timing_on()) {
-    if (cg_prev_s >= 0) cg_slow_note(cg_prev_s, sp_timing_now() - cg_prev_t);
-    for (int s = 1; s < c->nscopes; s++)
-      cg_methods += c->scopes[s].reachable && !c->scopes[s].yields;
-    char ex[32]; snprintf(ex, sizeof ex, " methods=%d", cg_methods);
-    sp_timing_end(tcg, "cg_methods", ex);
-    tcg = sp_timing_now();
-  }
-  /* Comparable cmp-hook dispatcher (after the user `<=>` definitions it calls). */
-  emit_synth_line_marker(body);
-  unit_begin_in(body, "dispatch2", "dispatch");
-  if (g_cgp.has_user_cmp) emit_obj_cmp_dispatch(c, body);
-  /* the class values' (sp_class_cmp_rv, of the class machinery, calls it) */
-  if (g_cgp.needs_class_machinery) emit_class_cmp_user_dispatch(c, body);
-  if (c->gen_comparable) emit_obj_comparable_dispatch(c, body);
-  if (g_cgp.has_user_binop) emit_user_binop_dispatch(c, body);
-  if (program_has_user_eql(c)) emit_user_eql_dispatch(c, body);
-  if (g_cgp.has_user_aset) emit_user_aset_dispatch(c, body);
-  if (g_cgp.has_user_coerce) emit_user_coerce_dispatch(c, body);
-  if (g_cgp.has_user_to_io) emit_user_to_io_dispatch(c, body);
-  if (g_cgp.has_user_write) emit_user_write_dispatch(c, body);
-  if (g_cgp.has_user_succ) emit_obj_succ_dispatch(c, body);
-  if (g_cgp.has_user_infinite) emit_obj_infinite_dispatch(c, body);
-  if (g_cgp.has_user_init_copy) emit_user_init_copy_dispatch(c, body);
-  if (program_has_arysub(c)) emit_arysub_dup_dispatch(c, body);
-  if (program_has_own_cmethod_eqq(c)) emit_cmeth_eqq_dispatch(c, body);
-  /* Struct/Data value-== hook (after the class struct definitions). */
-  if (g_cgp.gen_obj_valeq) emit_obj_valeq_dispatch(c, body);
-  /* Hash-key hooks (after the user #hash/#eql? definitions they call). */
-  if (g_cgp.gen_obj_hashkey) emit_obj_hashkey_dispatch(c, body);
-
-  emit_toplevel_fns(c, body);
-
+  tcg = emit_program_methods(c, body, tcg);
+  emit_program_dispatch(c, body);
   tcg = cg_phase(tcg, "cg_dispatch");
   unit_begin_in(body, "main", "main");
   size_t main_frame_ins = 0, main_open = 0;

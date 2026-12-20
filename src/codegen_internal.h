@@ -1961,6 +1961,8 @@ void inline_splice_depth_reset(int d);
 typedef struct { const char *file; int line; const char *msg; } SpDiag;
 typedef struct { SpDiag *items; int n, cap; } CgDiagList;
 extern CgDiagList g_diag;
+void format_refusal_since(int first, char *msg, size_t cap);
+void discard_refusals(int first, int end);
 /* the refusals already reported, g_diags[lo, hi): one of them is not
    printed again while a deferral tries its statement in a finer form
    (defer_retry_finer) */

@@ -29703,6 +29703,9 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
     if (nt_kind(nt, id) == NK_DefNode && id != d0 && sp_streq(nt_str(nt, id, "name"), base) &&
         !cdef_other_class_side_unreached(c, nt, g0, id))
       other = 1;
+  /* (a module's own mixin hook: Module's answers where the def did not run) */
+  if (g0->cm && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object")))
+    return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
                                       cdef_builtin_reopen_answers(c, g0->cls, base)));
@@ -29896,19 +29899,22 @@ void analyze_cond_def_groups(Compiler *c) {
   cdef_note_conv_hooks(c, nt, v, n);
   cdef_form_groups(c, nt, v, n);
 }
-/* The includes of module mod (`include M`, M the module's name or a path ending in it; `K.include(M)` raises)
-   whose `def self.append_features(base)` is under a run-time condition, none of its defs calling super: where
+/* The includes of module mod (`include M`, M the module's name or a path ending in it; `K.include(M)` raises), and so its
+   prepends and extends for the hook of theirs (feat: append_features, prepend_features, extend_object)
+   whose `def self.<feat>(base)` is under a run-time condition, none of its defs calling super: where
    one ran (the global mark its def writes) the include runs the hook and then
-   `included`, and mixes nothing in, as CRuby's include does with a program's append_features that calls no super;
-   elsewhere the include stays, mixing the module in as Module's append_features does */
-static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark) {
+   `included` (`prepended`, `extended`), and mixes nothing in, as CRuby's include does with a program's
+   append_features that calls no super; elsewhere the include stays, mixing the module in as Module's does */
+static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark, const char *feat) {
+  const char *word = sp_streq(feat, "prepend_features") ? "prepend" : sp_streq(feat, "extend_object") ? "extend" : "include";
+  const char *after = sp_streq(feat, "prepend_features") ? "prepended" : sp_streq(feat, "extend_object") ? "extended" : "included";
   int cp = nt_ref(nt, mod, "constant_path");
   const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
   if (!mn) return;
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 ||
-        !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "include") || nt_int(nt, id, "cond_feat_done", 0)) continue;
+        !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), word) || nt_int(nt, id, "cond_feat_done", 0)) continue;
     int rv = nt_ref(nt, id, "receiver");
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
     /* (a path's last name: another module of that name is included by the same two sends) */
@@ -29916,6 +29922,8 @@ static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark) {
         !sp_streq(nt_str(nt, av[0], "name"), mn)) continue;
     /* `K.include(M)` is the record's at the top level only, never under the condition this makes: where the hook's
        def ran, the include raises NotImplementedError ahead of the mixin it would make without the hook */
+    /* (a prepend's or an extend's with a receiver keeps its call) */
+    if (rv >= 0 && !sp_streq(word, "include")) continue;
     if (rv >= 0) {
       nt_node_set_int(nt, id, "cond_feat_done", 1);
       char msg[256];
@@ -29950,7 +29958,7 @@ static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark) {
     int pr = nt_new_node(nt, "GlobalVariableReadNode");
     nt_node_set_str(nt, pr, "name", mark);
     int calls[2];
-    const char *hooks[2] = { "append_features", "included" };
+    const char *hooks[2] = { feat, after };
     for (int h = 0; h < 2; h++) {
       int args = nt_new_node(nt, "ArgumentsNode"), sym = nt_new_node(nt, "SymbolNode"), self = nt_new_node(nt, "SelfNode");
       nt_node_set_str(nt, sym, "value", hooks[h]);
@@ -30102,9 +30110,9 @@ int desugar_conditional_defs(Compiler *c) {
        the branch did not run (ver_named_else). Such a lone def under an
        `if` of its body is marked cond_lone (cdef_form_groups) */
     if (r->left) {
-      /* a module's own append_features under a run-time condition, none of whose defs calls super: each def marks
+      /* a module's own append_features (prepend_features, extend_object) under a run-time condition, none of whose defs calls super: each def marks
          that it ran, which the includes of the module test (cdef_feature_includes) */
-      if (!bad && g[0].cm && g[0].cls >= 0 && class_def_is_module(nt, g[0].cls) && sp_streq(base, "append_features")) {
+      if (!bad && g[0].cm && g[0].cls >= 0 && class_def_is_module(nt, g[0].cls) && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object"))) {
         int sup = 0;
         for (int k = 0; k < ng && !sup; k++)
           sup = nt_subtree_has_kind(nt, g[k].def, NK_SuperNode) || nt_subtree_has_kind(nt, g[k].def, NK_ForwardingSuperNode);
@@ -30118,7 +30126,7 @@ int desugar_conditional_defs(Compiler *c) {
             nt_node_set_ref(nt, wk, "value", nt_new_node(nt, "TrueNode"));
             cdef_insert_after(nt, g[k].st, g[k].def, wk);
           }
-          cdef_feature_includes(nt, g[0].cls, mark);
+          cdef_feature_includes(nt, g[0].cls, mark, base);
         }
       }
       continue;

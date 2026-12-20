@@ -1,0 +1,4 @@
+included Host :inc [] "host" {}
+prepended Host 20
+extended Host x
+included Other :inc [] "other" {}

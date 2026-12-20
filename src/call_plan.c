@@ -34679,13 +34679,14 @@ CplanClassHook cplan_succ_hook(Compiler *c, int k) {
   return h;
 }
 
-/* The zero-parameter #infinite? of class k, which an infinite Float's <=>
+/* The #infinite? of class k that takes no argument, which an infinite Float's <=>
    asks of its operand before #coerce (CRuby's flo_cmp). */
 CplanClassHook cplan_infinite_hook(Compiler *c, int k) {
   CplanClassHook h = hook_target_raw(c, -1, -1, k, "infinite?", 0);
   if (h.mi < 0) return h;
-  Scope *m = &c->scopes[h.mi];
-  if (m->nparams != 0 || m->rest_idx >= 0) return (CplanClassHook){ -1, -1 };
+  /* (one whose parameters all have defaults is called with none, as
+     rb_check_funcall calls it; the dispatch fills them) */
+  if (!conv_takes_no_args(c, h.mi)) return (CplanClassHook){ -1, -1 };
   return h;
 }
 

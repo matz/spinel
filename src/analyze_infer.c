@@ -13891,6 +13891,18 @@ static int yield_uses(Compiler *c, int y) {
       int ac; const int *av = nt_call_args(nt, w, &ac);
       if (ac == 1) yu_collect(nt, av[0], w, YU_RETURN);
     }
+    /* (and the value a method falls off its end with, where that is no lone yield, which each call site types
+       itself: an arm of a conditional, `def t = (yield if c)`) */
+    NT_FOREACH_KIND(nt, NK_DefNode, w) {
+      int b = nt_ref(nt, w, "body"), last = b;
+      if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode) {
+        int bn = 0; const int *bs = nt_arr(nt, b, "body", &bn);
+        last = bn > 0 ? bs[bn - 1] : -1;
+      }
+      if (last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0)
+        continue;
+      yu_collect(nt, last, w, YU_RETURN);
+    }
     NT_FOREACH_KIND(nt, NK_BeginNode, w) {
       int st = nt_ref(nt, w, "statements");
       if (st < 0) continue;

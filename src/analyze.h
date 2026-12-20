@@ -720,6 +720,8 @@ const char *elab_version_name(Compiler *c, int i);
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */
 int elab_method_replaced(Compiler *c, const char *name);
+/* Can a call change name without a corresponding history entry? */
+int elab_method_edit_unrecorded(Compiler *c, const char *name);
 /* may the visibility of `name` differ between two points of the load: does
    one of its histories hold a visibility change of it (`private :m`), or
    do the methods its versions give have more than one visibility (a

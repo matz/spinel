@@ -585,4 +585,15 @@ void sp_String_splice_bytes(sp_String *s, sp_int start, sp_int len, const char *
 void sp_String_splice_match(sp_String *s, sp_int start, sp_int len, const char *val);
 void sp_String_replace(sp_String*s,const char*t);
 sp_String*sp_String_dup(sp_String*s);
+/* String#-@ and #dedup's table of frozen Strings, one per generated unit
+   (spinel_rt.h owns it and marks it from its roots), compiled once in
+   lib/sp_string.c. lits points at the unit's frozen literals, which the
+   first request enters and clears. The heap lock guards the table. */
+typedef struct { const char **tab; size_t cap, len; } sp_fstr_table;
+/* The frozen String of s's bytes and encoding, a frozen copy of s entered
+   when there is none. */
+const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char *s, int ascii_name);
+/* The entry of f's bytes and encoding, f itself entered when there is none. */
+const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const char *f);
+void sp_fstr_mark(sp_fstr_table *t);
 #endif /* SP_STRING_H */

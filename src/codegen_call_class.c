@@ -66,6 +66,20 @@ static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, 
 
 static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, const int *argv, const int *atmp, int rt2,
                                        CtorArityArms *aerr, const char *rtid, Buf *b);
+/* Both implicit and explicit class receivers use the runtime class id.
+   Evaluate an explicit receiver once, including when freeze returns it. */
+void emit_class_frozen_call(Compiler *c, int id, int recv, int body, int freeze, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_Class _cl%d = ", t);
+  if (recv >= 0) emit_expr(c, recv, b);
+  else if (body >= 0) buf_printf(b, "((sp_Class){%d})", body);
+  else buf_puts(b, g_cg.self.self ? g_cg.self.self : "self");
+  buf_puts(b, "; ");
+  emit_ignored_block_arg(c, id, b);
+  if (freeze) buf_printf(b, "sp_class_freeze_id(_cl%d.cls_id); _cl%d; })", t, t);
+  else buf_printf(b, "sp_class_frozen_id(_cl%d.cls_id); })", t);
+}
+
 /* `k[args]` on a Class value (cplan_cv_ctor): an arm per Array or Hash
    subclass the fact says it builds, the arm of `new` for each Struct or
    Data class (cplan_cv_ctor's `[]` is their `new`, cplan_as_new), and for
@@ -6429,19 +6443,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
     }
-    /* Class/Module#freeze flips the per-class runtime flag (a class value is
-       an unboxed {cls_id, name}, so the flag lives in a global map); frozen?
-       reads it back (#3101). */
-    if (sp_streq(name, "freeze") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) {
-      int _cft = ++g_tmp;
-      buf_printf(b, "({ sp_Class _cl%d = ", _cft); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_class_freeze_id(_cl%d.cls_id); _cl%d; })", _cft, _cft);
-      return 1;
-    }
-    if (sp_streq(name, "frozen?") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) {
-      int _cft = ++g_tmp;
-      buf_printf(b, "({ sp_Class _cl%d = ", _cft); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_class_frozen_id(_cl%d.cls_id); })", _cft);
+    if (argc == 0 && (sp_streq(name, "freeze") || sp_streq(name, "frozen?")) &&
+        class_recv_user_cmethod(c, id, recv, name) < 0) {
+      emit_class_frozen_call(c, id, recv, -1, sp_streq(name, "freeze"), b);
       return 1;
     }
     /* const_defined?(:NAME) with a literal name answers at compile time from

@@ -1402,7 +1402,9 @@ static int np_unused_boxed_conv(Compiler *c, int id) {
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
-  int cb = cplan_block_arg(c, id, &cn);
+  /* Once inside the non-nil arm of &., the operand must convert
+     exactly as it would on the corresponding ordinary call. */
+  int cb = g_cg.arm.sn_skip == id ? cplan_block_arg_value(c, id, &cn) : cplan_block_arg(c, id, &cn);
   if (np_block_node == id) return 0;
   if (cb == CB_BINDS && !np_unused_boxed_conv(c, id)) return 0;
   int fe = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
@@ -20953,7 +20955,8 @@ void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
   Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
   const char *cn;
-  int cb = cplan_block_arg(c, id, &cn);
+  /* Evaluation here is already inside any safe-navigation guard. */
+  int cb = cplan_block_arg_value(c, id, &cn);
   if (cb == CB_RAISE) emit_block_arg_type_error(c, fe, cn, &ae, 0);
   else if (cb == CB_CHECK) {
     /* (the call does not run after it, so this is the operand's one

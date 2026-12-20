@@ -1005,8 +1005,13 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
    which version the call meets. post: the call may also run in the
    post-load phase, once the load is over (an exit handler's body, or one
    a handler runs: LoadRecord.post), so the window reaches past `to` into the
-   versions bodies make there (an exit handler's, a method only one calls). */
-typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post; } ElabWindow;
+   versions bodies make there (an exit handler's, a method only one calls).
+   after: the call runs in the post-load phase only (in an exit handler's
+   body, or in a method whose body first runs there: LrExt.from LR_POST), so
+   every statement of the load, `from`'s own included, has run before it;
+   never where the program may keep a handler's Proc (at_exit's answer) and
+   call it during the load. */
+typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post, after; } ElabWindow;
 int elab_call_window(Compiler *c, int id, ElabWindow *w);
 /* is the def (a DefNode) made before call id can first run, in the order the load phase runs, so that every run of the call
    finds it? 0 where the record cannot say (a call in a closure that may run ahead of it, a def under a condition's window) */

@@ -377,6 +377,8 @@ struct LoadRecord {
   int *rentry;               /* ...and each region's load (all three statements of region 0) */
   int *rmade;                /* ...by class + 1, the region that makes the class, 0 for none (lr_region_classes; NULL with one region) */
   unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere) or --ext-entry (lr_rta) */
+  unsigned char hesc;        /* ...whether an exit handler may also run during the load: an at_exit call whose answer, the handler's Proc, is used, so that the program may call it (lr_rta) */
+  signed char exit_load;     /* ...whether an exit or abort may end the load early, running the handlers before its last statement (lr_exit_in_load, -1 not asked) */
   unsigned char defs_computed;          /* ...and whether the program makes or copies a method by a computed name */
   struct LrVers *vers; int nvers, cvers, *vers_head, vers_nb;   /* vers_nb: the heads, as many as lr_vers_index made */
   struct LrValias { int hist, j, next; } *valias; int nvalias, cvalias;   /* the aliases of each name the histories hold (LrVers.alias) */
@@ -17643,6 +17645,9 @@ static void lr_rta(Compiler *c) {
   r->post = (unsigned char)(g_ext_entries != 0);
   for (int i = 0; i < n && !r->post; i++)   /* (any handler, reached or not: code the record cannot follow may run it) */
     r->post = nt_kind(c->nt, i) == NK_PostExecutionNode || lr_handler_call(c, i);
+  r->hesc = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, i)   /* (a handler's Proc kept: `hook = at_exit { }` and a later `hook.call`) */
+    if (!r->hesc && i < n && lr_handler_call(c, i)) r->hesc = i >= np || an_def_value_used(c->nt, par, i);
   for (int i = 0; i < n; i++) {   /* each node's innermost def, or exit handler's block (n + it) (the def itself is its outer one's) */
     int p = i < np ? par[i] : -1, o;
     while (p >= 0 && p < np && p > i && nt_kind(c->nt, p) != NK_DefNode && !lr_handler_body(c, par, np, p)) p = par[p];
@@ -17828,7 +17833,7 @@ static void lr_run_points(Compiler *c) {
   if (lr_runs_ready(c, r)) return;
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
-  free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
+  free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1; r->exit_load = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
   if (r->extix) memset(r->extix, 0, sizeof(int) * (size_t)r->cextix);
   int implicit = 0, global = 0, seen = 0, n = 0;
   for (int i = 0; i < r->nhist && !global; i++) {
@@ -18381,13 +18386,41 @@ static int lr_climb_up(Compiler *c, const int *par, int a) {
   return o >= 0 && o < a ? o : -1;
 }
 
+/* May the load end early, at an exit, exit! or abort (of Kernel or Process, or with no receiver) that may run during
+   it: one whose window (elab_call_window) is not never and not after the load, or that has no point the record
+   places? The exit handlers then run with the statements past it not run, so no call in one is after the whole load
+   (ElabWindow.after). Asked once a record (LoadRecord.exit_load); an exit's own window, which the answer does not
+   decide (an exit that runs after the load ends nothing of it), reads it as no while it is asked */
+static int lr_exit_in_load(Compiler *c, LoadRecord *r) {
+  if (r->exit_load >= 0) return r->exit_load;
+  r->exit_load = 0;
+  int ends = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, i) {
+    const char *nm = nt_str(c->nt, i, "name");
+    if (ends || !nm || (strcmp(nm, "exit") && strcmp(nm, "exit!") && strcmp(nm, "abort"))) continue;
+    int recv = nt_ref(c->nt, i, "receiver");
+    const char *rn = recv >= 0 && nt_kind(c->nt, recv) == NK_ConstantReadNode ? nt_str(c->nt, recv, "name") : NULL;
+    if (recv >= 0 && !(rn && (!strcmp(rn, "Kernel") || !strcmp(rn, "Process")))) continue;
+    ElabWindow ew;
+    ends = elab_call_window(c, i, &ew) != ELAB_YES || (!ew.never && !ew.after);
+  }
+  return r->exit_load = (signed char)ends;
+}
+
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
   const int *par = elab_node_parents(c, &np);
-  int a = id;
-  *w = (ElabWindow){ { -1, -1 }, { -1, -1 }, 0, 0, 0, 0 };
-  while (a >= 0 && a < r->n && elab_point_of(c, a).region < 0) a = lr_climb_up(c, par, a);
+  int a = id, handler = 0;
+  *w = (ElabWindow){ { -1, -1 }, { -1, -1 }, 0, 0, 0, 0, 0 };
+  /* (an exit handler's block on the way, or where the climb stops: a block run later stands at its call's point; not
+     one whose Proc, at_exit's answer, is used, which the program may call during the load) */
+  for (;;) {
+    handler |= a >= 0 && a < np && lr_handler_body(c, par, np, a) &&
+               (nt_kind(c->nt, a) == NK_PostExecutionNode || !an_def_value_used(c->nt, par, par[a]));
+    if (!(a >= 0 && a < r->n && elab_point_of(c, a).region < 0)) break;
+    a = lr_climb_up(c, par, a);
+  }
   LoadPoint p = elab_point_of(c, a), end;
   if (!r->recorded || p.region < 0) return ELAB_UNKNOWN;
   lr_run_points(c);
@@ -18416,6 +18449,11 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   w->post = !w->closed && r->post;
   int run = lr_def_from(r, a);
   w->never = !g_ext_entries && nt_kind(c->nt, a) == NK_DefNode && run == LR_NEVER;
+  /* (an exit handler's body, which lr_rta runs once the load is over, and a method body first run there; not that
+     method where a handler's Proc may be kept and called during the load, which lr_rta does not follow, and the
+     handler that runs the method may be that one: LoadRecord.hesc) */
+  w->after = !w->never && (handler || (nt_kind(c->nt, a) == NK_DefNode && run == LR_POST && !r->hesc)) &&
+             !lr_exit_in_load(c, r);
   if (nt_kind(c->nt, a) == NK_DefNode && run > w->from.seq)   /* nor before the body may first run (lr_rta) */
     w->from.seq = run < w->to.seq ? run : w->to.seq - 1;
   if (nt_kind(c->nt, a) == NK_DefNode && !lr_runs_in(r, w->from.seq, w->from.seq + 1)) {
@@ -18770,8 +18808,10 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
   /* (a file the compiler did not read, an autoload's too, can give the class anything) */
   if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
       (n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]))) < 0) return kinds;
-  return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, w.from) & kinds
-                               : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
+  /* (a call that runs only after the load, ElabWindow.after, is ordered after its last statement too) */
+  LoadPoint at = w.after ? w.to : w.from;
+  return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, at) & kinds
+                               : lr_unsettled_of(c, cls, owners, n, kinds, id, at);
 }
 
 /* Did every mixin the record holds of cls -- its own, its superclasses'

@@ -11940,12 +11940,7 @@ sp_StrArray *sp_bt_format(void **buf, int n);
 /* Backtrace captured at the most recent raise (for Exception#backtrace).
    A release build has no frames to format: it answers its raise point's
    (sp_raise_site_trace, lib/sp_exc.c), or none. */
-static SP_O0_INLINE sp_StrArray *sp_backtrace_captured(void) {
-#if SP_BT_AVAILABLE
-  if (sp_bt_enabled) return sp_bt_format(sp_bt_buf, sp_bt_n);
-#endif
-  return sp_raise_site_trace();
-}
+sp_StrArray *sp_backtrace_captured(void);   /* lib/sp_exc.c */
 /* A rescue's exception takes the backtrace of the raise it lands from, unless
    it has one: the frames a --debug build captured, or in a release build the
    raise point's frame alone, kept as the site and made into its backtrace
@@ -12017,9 +12012,9 @@ SP_NORETURN void sp_unwind_resume(void);
 struct sp_Exception_s;
 /* forward: run the registered at_exit hooks and answer the exit status the
    program should end with -- `status` is what the path that called it would
-   have used, and a hook that exits or raises replaces it (see the definition,
-   next to sp_proc_call). Every path below that ends the process the way
-   CRuby's `exit`, `abort` or an uncaught raise does calls it first.
+   have used, and a hook that exits or raises replaces it (see the drain it
+   hands the table to, lib/sp_exc.c). Every path below that ends the process
+   the way CRuby's `exit`, `abort` or an uncaught raise does calls it first.
    The name keeps the table's own sp_at_exit_ prefix on purpose: mc_top
    (src/codegen_util.c) reserves the first underscore-separated segment of
    every runtime symbol against a top-level `def`, and the table already
@@ -13493,9 +13488,10 @@ sp_IntArray *sp_file_binread_bytes(const char *path);
    `start` field for an O(1) head peel (from == 0); the others
    shift the tail down to fill the hole. */
 /* at_exit hooks: a static LIFO of registered procs. Initialized
-   zero-len in BSS; sp_at_exit_run (below, with sp_proc_call)
-   drains it in reverse-registration order on every path that ends
-   the program the way CRuby runs the hooks on.
+   zero-len in BSS; sp_at_exit_run (below, with sp_proc_call) hands it
+   to the drain in lib/sp_exc.c, which drains it in reverse-registration
+   order on every path that ends the program the way CRuby runs the
+   hooks on.
    The table is a GC root: the registering expression stores the Proc
    here and drops it, so between `at_exit { }` and the hook actually
    running this array is the only reference to the Proc and to the
@@ -15023,118 +15019,21 @@ static SP_O0_INLINE void sp_at_exit_begin(void) {
     sp_exc_take_backtrace(xe);
   }
 }
-/* Run the at_exit hooks, most recently registered first, and answer the status
-   the process should end with. `status` in is what the terminating path would
-   have used on its own (0 falling off main's end, N for `exit N`, 1 for abort
-   or an uncaught raise); a hook that ends the program replaces it, and the
-   last such hook wins -- which is CRuby's rule: `exit 7` in a hook makes the
-   program exit 7, and a hook raising anything else makes it exit 1.
-
-   Each hook runs under its own protect frame -- the same sequence the ext-host
-   `<init>_try` helper arms (src/codegen.c) -- because that is what CRuby does:
-   every end proc runs inside its own rb_protect, so a hook that exits, aborts
-   or raises ends THAT hook and the ones after it still run. Without the frame
-   `exit` inside a hook would take sp_exit_raise's direct branch and kill the
-   process from inside this loop, and an uncaught error waiting to be printed
-   after the drain would be lost with it. On a landing the frame's own exception
-   is read out of the slot it was stored in: a SystemExit gives the new status,
-   anything else is printed where it happened -- CRuby prints a hook's error at
-   once, before the remaining hooks run -- and leaves the status 1.
-
-   Each hook is also popped off the table BEFORE it is called, so a hook that
-   registers another one during the drain gets it run (CRuby does too), and no
-   hook can run twice. The popped hook is rooted for the duration of its call:
-   the table is the collector's only handle on it, and the pop takes that handle
-   away.
-
-   Each hook reads `$!` as the exception ending the program, or as the last
-   hook's that raised or exited, and nil when there is none: it starts with
-   that one as the only exception being handled, so a raise in it takes that
-   one as its cause too, as in CRuby.
-
-   SP_COLD: it runs once, at exit, and every program compiles it -- ~2,300 RTL
-   lines at -O2, a quarter of `puts 1`'s; cold, cc optimizes it for size. */
+/* Run the at_exit hooks (sp_at_exit_drain, lib/sp_exc.c, which documents
+   the drain) and answer the status the process should end with. The table is
+   this TU's own, so the drain takes its hooks through sp_at_exit_pop: the
+   most recently registered one, popped under the table's lock, or 0 once the
+   table is empty. Each hook is started by sp_at_exit_begin above. */
+static SP_O0_INLINE int sp_at_exit_pop(sp_Proc **h) {
+  SP_AT_EXIT_LOCK();
+  sp_int n = sp_at_exit_count;
+  *h = n > 0 ? sp_at_exit_hooks[--sp_at_exit_count] : NULL;
+  SP_AT_EXIT_UNLOCK();
+  return n > 0;
+}
+int sp_at_exit_drain(int status, int (*pop)(sp_Proc **), void (*begin)(void));   /* lib/sp_exc.c */
 SP_COLD static SP_O0_INLINE int sp_at_exit_run(int status) {
-  /* The hooks run at top level. A raise that reached here unhandled, or an exit
-     from inside a walk, abandoned whatever walk it was inside; drop the frames
-     it left, or the first hook to inspect or compare that same object is told
-     it is already inside it. */
-  sp_poly_recur_pop(0);
-  /* The hooks run at termination, where the path that got here has left its own
-     raise in the pending slots. Clear them, or the first `raise` inside a hook
-     binds the TERMINATING exception instead of its own: sp_raise_cls' recovery
-     guards read sp_pending_exc_obj and take it as the object being raised. */
-  sp_pending_exc_obj = NULL; sp_pending_cause = NULL; sp_inflight_cause = NULL;
-  sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
-  /* A raise another thread queued on main, behind the exit or the raise that
-     is ending the program, is taken here, once, before any hook runs: it is
-     then the exception the program ends with (the hooks read it as `$!`, it is
-     printed after them, and the status is 1), as CRuby's cleanup checks main's
-     interrupts once before its end procs. Left queued, it came up at the first
-     wait inside a hook and cut that hook short. Only with no handler frame:
-     the raise ends the program by the uncaught path, which comes back here.
-     After the slots above are cleared, or the raise takes the exception
-     ending the program as its own object. */
-  if (sp_exc_top == 0 && sp_exit_check_ints_fn) sp_exit_check_ints_fn();
-  /* setjmp: `st` is written on the landing path and read after it. */
-  volatile int st = status;
-  sp_int args[16] = {0};   /* sp_proc_call's fixed slot convention */
-  for (;;) {
-    SP_AT_EXIT_LOCK();
-    sp_int n = sp_at_exit_count;
-    sp_Proc *h = n > 0 ? sp_at_exit_hooks[--sp_at_exit_count] : NULL;
-    SP_AT_EXIT_UNLOCK();
-    if (n <= 0) break;
-    SP_GC_ROOT(h);
-    if (!h) continue;
-    /* Every hook starts from an empty proc-return / break / catch state, the
-       way CRuby's end procs do: it has unwound the whole program before the
-       first one runs, and a hook that ends by raising has unwound itself
-       before the next one does. So a `break` or `throw` from a hook, or a
-       `return` through a proc that escaped a method an earlier hook raised
-       out of, MISSES and raises what CRuby raises -- LocalJumpError,
-       UncaughtThrowError -- instead of longjmping into a C frame that has
-       already returned. (A `return` written in the hook itself is compiled
-       as the block's own return and never reaches these stacks.) Only the
-       exception stack is left alone: this loop's own frame is on it. */
-    sp_proc_ret_head = NULL; sp_brk_top = 0; sp_catch_top = 0;
-    sp_at_exit_begin();
-    /* The check every other arm of this stack has. It cannot fire here --
-       every path into the drain arrives with the exception stack empty -- but
-       an arm without it is the one a reader has to reason about. */
-    sp_exc_check_depth();
-    sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
-    sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
-    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
-      sp_proc_call(h, 0, args);
-      sp_exc_top--;
-      continue;
-    }
-    sp_exc_top--;
-    sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
-    { const char *ecls = sp_exc_cls[sp_exc_top];
-      const char *emsg = sp_exc_msg[sp_exc_top];
-      void *eobj = sp_exc_obj[sp_exc_top];
-      SP_GC_ROOT_STR(emsg);   /* printing formats a backtrace, which allocates */
-      SP_GC_ROOT(eobj);
-      if (ecls && sp_exc_cls_matches(ecls, "SystemExit")) st = sp_exc_exit_status(eobj);
-      else {
-        sp_StrArray *ebt = eobj ? sp_exc_backtrace((sp_Exception *)eobj) : NULL;
-        if (!ebt) ebt = sp_backtrace_captured();
-        SP_GC_ROOT(ebt);
-        sp_exc_print_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), ebt);
-        st = 1;
-      }
-      /* the hooks after this one read it as `$!` */
-      sp_at_exit_errinfo = sp_exc_ending_obj(ecls ? ecls : "RuntimeError", emsg, eobj, sp_pending_cause);
-      sp_pending_cause = NULL;
-    }
-  }
-  /* then the finalizers still registered, as CRuby's ruby_finalize runs them:
-     after the at_exit hooks, before the process's own exit handlers tear the
-     C world down (a library's static destructors among them) */
-  sp_fin_run_exit();
-  return st;
+  return sp_at_exit_drain(status, sp_at_exit_pop, sp_at_exit_begin);
 }
 /* fork(2) for both forms, after flushing both output streams: on EAGAIN
    it sleeps a second and flushes and forks again, and on the first ENOMEM

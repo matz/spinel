@@ -28521,6 +28521,13 @@ static const LrHist *lr_const_cand_mixins(Compiler *c, int cls, const char *name
     if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) continue;
     int mm = lr_mixin_class(c, m);
     if (mm < 0 || mm == cls) continue;
+    /* (a second include of a module an earlier one of the class mixed in for sure changes nothing: the module
+       keeps its place, behind the mixins between them) */
+    int again = 0;
+    for (int j = 0; j < i && !again; j++)
+      again = (k->mix[j].kind == LR_INCLUDE || k->mix[j].kind == LR_PREPEND) && !k->mix[j].cond &&
+              lr_mixin_class(c, &k->mix[j]) == mm;
+    if (again) continue;
     const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(mm), name, 0);
     if (h && h->n) { *cmod = m->cond ? mm : -1; return h; }
   }

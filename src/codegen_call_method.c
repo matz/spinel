@@ -5887,23 +5887,19 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         int _fwd = nt_ref(nt, _blk, "expression");
         /* forwarding the enclosing (inlined) method's block param
            (`Proc.new(&b)` inside `def make(&b)`): the real block is the
-           literal active at the inline splice, so materialize THAT --
-           the param's own name does not exist in the spliced context. */
-        const char *_fnm = (_fwd >= 0 &&
-                            nt_kind(nt, _fwd) == NK_LocalVariableReadNode)
-                           ? nt_str(nt, _fwd, "name") : NULL;
-        if (_fnm && g_cg.yield.block_id >= 0 && g_cg.yield.block_param_name &&
-            sp_streq(_fnm, g_cg.yield.block_param_name)) {
-          emit_proc_literal(c, g_cg.yield.block_id, b);
-          return 1;
-        }
-        /* the same param at a splice with no block (`as_proc()` of `def
-           as_proc(&b) = proc(&b)`): the param is nil there, and `proc` of
-           none is CRuby's ArgumentError; the name itself exists in no
-           spliced context */
-        if (_fnm && g_cg.yield.block_id < 0 && g_cg.yield.block_param_name &&
-            sp_streq(_fnm, g_cg.yield.block_param_name)) {
-          buf_puts(b, "((sp_Proc *)(sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"), NULL))");
+           one handed to the inline splice -- the literal, materialized
+           there, or the proc the caller passed (forwarded_real_proc) --
+           as the param's own name does not exist in the spliced context.
+           None is CRuby's ArgumentError (`as_proc()` of
+           `def as_proc(&b) = proc(&b)`) */
+        int _fb = _fwd >= 0 ? resolve_forwarded_block(c, _blk) : _blk;
+        if (_fb != _blk) {
+          if (_fb >= 0) { emit_proc_literal(c, _fb, b); return 1; }
+          const char *_rp = forwarded_real_proc(_blk, _fb);
+          int tp = ++g_tmp;
+          buf_printf(b, "({ sp_Proc *_t%d = %s; if (!_t%d)"
+                        " sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\");"
+                        " _t%d; })", tp, _rp ? _rp : "NULL", tp, tp);
           return 1;
         }
         if (_fwd >= 0 && repr_as_ty(c, _fwd) == TY_PROC) { emit_expr(c, _fwd, b); return 1; }

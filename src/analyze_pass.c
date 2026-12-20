@@ -30210,10 +30210,19 @@ int infer_block_params(Compiler *c) {
     if (is_integer_iteration(name) &&
         (ty_is_numeric(rt) || rt == TY_RATIONAL || ty_is_range(rt) ||
          (rt == TY_POLY && an_rat_value(c, recv)))) {
-      const char *kw;
+      Scope *bs = comp_scope_of(c, block);
+      /* The gathered binder writes every post, even an unread one.
+         A missing position supplies nil instead of the member. */
+      const char *post, *kw;
+      for (int k = 0; (post = block_post_name(c, block, k)); k++) changed |= bp_widen(bs, post, TY_POLY);
       for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
         int dv = block_keyword_default(c, block, k);
-        if (dv >= 0) changed |= bp_widen(comp_scope_of(c, block), kw, infer_type(c, dv));
+        if (dv < 0) continue;
+        TyKind dt = infer_type(c, dv);
+        /* An empty literal still writes a container, even before its
+           element types are known. A scalar body write cannot type it. */
+        if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
+        changed |= bp_widen(bs, kw, dt);
       }
     }
     /* the walk of a String Array of handles binds each String

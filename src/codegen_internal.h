@@ -1469,15 +1469,8 @@ int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
 /* `s[k] op= v`, `s[k] ||= v` or `s[k] &&= v` on a String receiver as an
    expression (its value the stored or kept slot), 0 for any other */
 int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
-/* Hoisted receiver/key temps and value-capture destination for an
-   IndexOperatorWriteNode in value position. */
-typedef struct {
-  char recv_buf[32], key_buf[32];
-  const char *recv_ref, *key_ref;
-  const char *val_dst;
-  int val_taken;
-} IowState;
-void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow);
+/* Capture the operator's answer in val_dst in value position, NULL for a statement. */
+void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, const char *val_dst);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
@@ -4023,11 +4016,6 @@ int hv_value_class(Compiler *c, int recv);   /* analyze_infer.c (#4846) */
 void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b);
 int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr);
 void emit_super(Compiler *c, int id, Buf *b);
-/* IndexOperatorWriteNode in value position: evaluate the receiver and key
-   once into prelude temps so the write and the read-back that follows share
-   them (#3417). Returns 0 when nothing was hoisted. */
-int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent, IowState *iow);
-
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_util.c) ----
    No bit pattern of an sp_int or an sp_float means nil. A nullable Integer
    or Float is carried as an sp_oint / sp_ofloat (value + nil flag) in a

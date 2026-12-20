@@ -9438,7 +9438,8 @@ int toplevel_include_object_eligible(Compiler *c, int st) {
       if (tio_body_has_ivar(nt, class_def_body(nt, m))) return 0;
       found = 1;
     }
-    if (!found) return 0;
+    /* (a core module by its name, Comparable, as `class Object; include Comparable; end` takes it) */
+    if (!found && !(ak == NK_ConstantReadNode && is_builtin_module_name(mk))) return 0;
   }
   if (ct_method_defined(nt, "included") || ct_method_defined(nt, "append_features")) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, cn) {

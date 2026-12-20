@@ -2918,6 +2918,21 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
 static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
 /* at: the read's anchor, whose lookup no header of another class made surely after it, outside any repeating code,
    can answer (`class H < B` in `module Outer` ahead of `module Outer; class B`), -1 for none */
+static int lr_in_ancestry(Compiler *c, int cls, int sg, int k, LoadPoint p);
+/* Is node at, a bare constant read, outside every class, module and singleton class body, where only Object's
+   constants answer it? */
+static int lr_read_at_top(Compiler *c, int at) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  for (int n = at, d = 0; n >= 0 && n < nt->count && d < 100000; n = par[n], d++)
+    if (n != at && (nt_is_class_or_mod_kind(nt_kind(nt, n)) || nt_kind(nt, n) == NK_SingletonClassNode)) return 0;
+  return at >= 0;
+}
+/* ...and can a top-level read meet a constant of class or module e (another class's header nested in it): e is
+   Object, or the top level or Object mixes in any module (a top-level include may bring e) */
+static int lr_top_read_meets(Compiler *c, int e) {
+  return e < 0 || e >= c->nclasses || e == comp_core_class(c, CORE_OBJECT) || lr_object_has_mixins(c);
+}
 static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -2925,10 +2940,19 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
   if (!name || one < 0 || one >= c->nclasses) return -1;
   int ae = at >= 0 && at < r->n ? r->at[at] : -1;
   LoadPoint pa = ae >= 0 && r->st[ae].rep < 0 ? elab_point_of(c, at) : (LoadPoint){ -1, -1, -1 };
+  int top = -1;   /* (lr_read_at_top, asked once a header of another class is met) */
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node;
     if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
-    if (elab_header_class(c, w, NULL, NULL) == one) continue;
+    int wk = elab_header_class(c, w, NULL, NULL);
+    if (wk == one) continue;
+    /* (a header of a class nested in a module a top-level read does not look into, `module Lhs; class Leaf`, writes
+       another constant than the read's, `if c then class Leaf; end end; Leaf`) */
+    if (wk >= 0 && wk < c->nclasses && !comp_class_in_namespace(c, one) && comp_class_in_namespace(c, wk) &&
+        nt_kind(nt, at) == NK_ConstantReadNode) {
+      if (top < 0) top = lr_read_at_top(c, at);
+      if (top && !lr_top_read_meets(c, c->classes[wk].enclosing_class)) continue;
+    }
     int we = w < r->n ? r->at[w] : -1;
     if (pa.region < 0 || we < 0 || r->st[we].rep >= 0 || elab_cmp(elab_point_of(c, w), pa) != PROG_AFTER) return -1;
   }
@@ -2938,14 +2962,39 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
    (lr_class_of): that class in *cls, with its core class in *core (a core class the table holds no class of
    answers LR_UNKNOWN_CLASS and its slot)? Not where the name is one the top level answers without a write (a
    builtin's) */
-static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int *cls, int *core) {
+/* Is constant write w (a header, or a value's write) one a path read through class or module pc cannot meet: its
+   constant is Object's (a top-level write), or that of a class or module off pc's chain? Not where the record does
+   not say whose it is */
+static int lr_write_off_path(Compiler *c, int w, int pc) {
+  const NodeTable *nt = c->nt;
+  NodeKind wk = nt_kind(nt, w);
+  int own;
+  if (wk == NK_SingletonClassNode) return 0;
+  if (nt_is_class_or_mod_kind(wk)) {
+    int k = elab_header_class(c, w, NULL, NULL);
+    if (k < 0 || k >= c->nclasses) return 0;
+    own = c->classes[k].enclosing_class;
+  }
+  else if (wk == NK_ConstantWriteNode) own = elab_const_write_owner(c, w);
+  else return 0;
+  if (own == -1 || own == comp_core_class(c, CORE_OBJECT) || own == lr_core(c->lrec, CORE_OBJECT)) return 1;
+  if (own < 0 || own >= c->nclasses || own == pc) return 0;
+  LoadPoint none = { -1, -1, -1 };
+  return !lr_in_ancestry(c, pc, 0, own, none);
+}
+static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int *cls, int *core, int pc) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
   int dcore = -1, one = name && !is_toplevel_const_name(name) ? lr_class_of(c, d, &dcore) : LR_UNKNOWN_CLASS;
   if (!((one >= 0 && one < c->nclasses) || (one == LR_UNKNOWN_CLASS && dcore >= 0))) return 0;
+  /* (a path read through a namespace other than Object, `Rhs::Leaf`, looks into that namespace's chain alone, not
+     Object: a write of the name elsewhere, a top-level `class Leaf` or `Leaf = ...` in another module, writes another
+     constant than the read's) */
+  int scoped = pc >= 0 && pc < c->nclasses && pc != comp_core_class(c, CORE_OBJECT) && pc != lr_core(r, CORE_OBJECT);
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node, wcore = -1, wc;
     NodeKind wk = nt_kind(nt, w);
+    if (scoped && lr_write_off_path(c, w, pc)) continue;
     if (nt_is_class_or_mod_kind(wk)) wc = elab_header_class(c, w, NULL, NULL);
     else if (wk == NK_ConstantWriteNode) {
       LrDef tw;
@@ -3022,7 +3071,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && d && d->node >= 0 &&
       nt_kind(nt, d->node) == NK_ConstantWriteNode && (elab_point_may(c, d->node) || elab_point_partial(c, d->node))) {
     int one;
-    if (lr_one_alias_class(c, nm, d, &one, core)) return one;
+    if (lr_one_alias_class(c, nm, d, &one, core, k == NK_ConstantPathNode ? pc : LR_MAIN)) return one;
   }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {

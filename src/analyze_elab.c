@@ -15352,6 +15352,21 @@ static int lr_baf_plain_def(Compiler *c, const LrDef *d) {
   return d->kind == LR_DEF && d->scope > 0 && !d->arm1 &&
          !nt_int(c->nt, d->node, "cond_dispatch", 0) && !nt_int(c->nt, d->node, "cond_arm", 0);
 }
+static int lr_hist_holds(const LrHist *h, int node);
+/* Scope registration sees defs in a nested class_eval even when the
+   load walk cannot place their installation. A body alias cannot copy
+   the final table entry or a version cell missing one of those writes. */
+static int lr_alias_source_complete(Compiler *c, const LrHist *h, int cls, int sg, const char *name) {
+  LoadRecord *r = c->lrec;
+  int n;
+  const LrSite *defs = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &n);
+  for (int i = 0; i < n; i++) {
+    int node = defs[i].node, mi = lr_def_scope(r, node);
+    if (mi <= 0 || c->scopes[mi].class_id != cls || c->scopes[mi].is_cmethod != sg) continue;
+    if (!h || !lr_hist_holds(h, node)) return 0;
+  }
+  return 1;
+}
 static int lr_baf_own(void *ud, int cls, int sg) {
   LrBaf *b = ud;
   if (b->ambig || lr_baf_bmix_check(b, cls, sg, 1)) return LR_W_STOP;
@@ -15360,6 +15375,7 @@ static int lr_baf_own(void *ud, int cls, int sg) {
   for (int j = 0; j < b->nal; j++)
     if (b->al[j].cls == cls && b->al[j].sg == sg && sp_streq(b->al[j].nm, b->target)) { b->ambig = 1; return LR_W_STOP; }
   const LrHist *h = lr_hist(r, cls, sg, b->target, 0);
+  if (!lr_alias_source_complete(b->c, h, cls, sg, b->target)) { b->ambig = 1; return LR_W_STOP; }
   if (!h || !h->n) return lr_baf_bmix_check(b, cls, sg, 0) ? LR_W_STOP : 0;
   /* Object's reopening and main's top level share one method table: reject conflicting histories. */
   if (!sg && cls >= 0 && cls == lr_core(r, CORE_OBJECT)) {

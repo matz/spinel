@@ -12,6 +12,11 @@
 # mutations, view_push/view_bind overrides, ad-hoc sp_streq(name, ...) chains,
 # codegen unsupported() refusals, and dual-face String macros).
 #
+# Counts are source occurrences. Reading a representation's type or
+# binding an operand can be necessary. Review the decision at the caller.
+# Count both temporary AST edits and their restores, including a common
+# unwind path. The count need not be even.
+#
 # This check measures each KPI outside C comments and string literals and
 # compares it against tools/arch_kpi.baseline:
 # - Any KPI exceeding its baseline fails (exit 1), preventing architectural
@@ -156,6 +161,36 @@ KPIS = [
     scope: :codegen_c,
     desc: "comp_ntype() reads in codegen bypassing Repr",
     rx: /\bcomp_ntype\s*\(/
+  },
+  {
+    key: "cg_settled",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "comp_ntype_settled() reads in codegen",
+    rx: /\bcomp_ntype_settled\s*\(/
+  },
+  {
+    key: "cg_repr_as_ty",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "storage type reads via repr_as_ty() or the as_ty field",
+    rx: /\brepr_as_ty\s*\(|(?:\.|->)\s*as_ty\b(?!\s*=(?!=))/
+  },
+  {
+    key: "cg_node_create",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "node construction, cloning or import in codegen",
+    rx: /\b(?:ast_\w+|nt_(?:new_(?!table\b)\w+|clone_subtree|import_subtree))\s*\(/
+  },
+  {
+    key: "cg_node_mut",
+    group: "layer1",
+    scope: :codegen_c,
+    desc: "node setters, replacements, swaps and restores in codegen",
+    rx: /\bnt_(?:(?:node_)?set_(?!pass\b)\w+|node_(?:swap_str|restore_str|reset(?:_keep_loc)?)|
+             (?:mark|clear)_builtin_call|pass_flag_(?:set|clear)|pass_flags_copy|
+             put_(?!(?:source_file|file(?:_defers|_tier)?)\b)\w+|replace_\w+|copy_(?:refs|arrs|loc)|range_set_excl|str_freeze|subtree_blank|swap_nodes|truncate)\s*\(/x
   },
   {
     key: "cg_node_is_oint",

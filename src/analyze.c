@@ -1309,6 +1309,13 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
      has run that call, cplan_dsm_memo: no call names it) */
   int m = sc->is_cmethod ? dsm_memo_companion(c, t) : -1;
   if (m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node)) cr_live_reach_as(lv, m, 1);
+  /* (a method of an object's singleton class runs its parent's of the name until the statement that made it has
+     run, sg_delegate_scope: one no call names, a conditional include's dispatcher) */
+  if (!sc->is_cmethod && sc->name && k >= 0 && k < c->nclasses && c->classes[k].is_singleton_of &&
+      !c->classes[k].is_value_type && c->classes[k].parent >= 0) {
+    int pm = call_target(c, -1, c->classes[k].parent, sc->name, CT_METHODS | CT_SHARED, NULL);
+    if (pm >= 0 && pm < c->nscopes && pm != t) cr_live_reach_as(lv, pm, 1);
+  }
 }
 static void cr_live_reach(CrLive *lv, int t) { cr_live_reach_as(lv, t, 0); }
 

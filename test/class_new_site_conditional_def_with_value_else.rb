@@ -19,3 +19,18 @@ end
 c = mk2
 d = mk2
 p c == d, c.new.y, d.new.y
+
+# a condition of literals alone declares nothing, and runs at each evaluation
+LitFlag = []
+def make_lit = Class.new { if LitFlag.empty?; 1; else; 2; end; def k = :k }
+lit_a = make_lit
+LitFlag << 1
+lit_b = make_lit
+p lit_a.new.k, lit_b.new.k, lit_a == lit_b
+
+# a trailing literal does not make the statements before it declarations
+$made_lit = []
+def make_trailing = Class.new { def hi = 3; $made_lit << new; nil }
+tr_x = make_trailing
+tr_y = make_trailing
+p tr_x == tr_y, $made_lit.size, tr_x.new.hi

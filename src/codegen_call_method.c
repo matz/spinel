@@ -1574,30 +1574,11 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* The one method a super_method of the Method of scope mi holds
-   (cplan_super_method_arms), *st, CPLAN_ARM_NONE for none: 1 where it is a
-   plain step up mi's class's chain to a method the program has a function
-   of, or to none with no builtin's behind it; -1 for a builtin's method,
-   whose Method no capture made; 0 otherwise (a version layer) */
-static int boxed_super_step(Compiler *c, int mi, int *st) {
-  const Scope *m = &c->scopes[mi];
-  int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], ao = 0;
-  int sn = cplan_super_method_arms(c, mi, to, tests, &ao);
-  if (sn > 1 || ao || (sn == 1 && (tests[0] >= 0 || tests[1] >= 0))) return 0;
-  *st = sn == 1 ? to[0] : CPLAN_ARM_NONE;
-  if (*st != CPLAN_ARM_NONE) {
-    const int spf = scope_proc_form_of(c, *st);
-    return scope_is_emitted(c, spf >= 0 ? spf : *st) && c->scopes[*st].entry == ENTRY_NONE;
-  }
-  const char *sym = comp_scope_user_name(m);
-  return !m->is_cmethod && m->class_id >= 0 && sym && !comp_super_bowner(c, m, sym) ? 1 : -1;
-}
-
 /* The methods a boxed value node may hold as a Method, each with the
    capture that made it (mk) and its scope (mi), at most cap: a send by a
    name the run gives (`o.method(s)`, whose arms desugar_dynamic_send made,
    each a capture), a super_method of such a value (each method's
-   boxed_super_step), or a local every write of which is one of these or a
+   cplan_boxed_super_step), or a local every write of which is one of these or a
    capture. A capture of no method of the program's (a builtin's name, a
    method no function is emitted for) makes no Method of one and is left
    out. Answers the count, or -1 where some value is none of these, or a
@@ -1630,7 +1611,7 @@ static int boxed_method_held(Compiler *c, int node, int *mk, int *mis, int cap, 
     int n = boxed_method_held(c, bsm_of >= 0 ? bsm_of : nt_ref(nt, node, "receiver"), mk, mis, cap, depth + 1), m = 0;
     for (int k = 0; k < n; k++) {
       /* (a builtin's parent: that super_method raised, and holds nothing on) */
-      int st, ok = boxed_super_step(c, mis[k], &st);
+      int st, ok = cplan_boxed_super_step(c, mis[k], &st);
       if (!ok) return -1;
       if (ok > 0 && st != CPLAN_ARM_NONE) { mk[m] = mk[k]; mis[m] = st; m++; }
     }
@@ -1685,70 +1666,17 @@ static int boxed_method_held(Compiler *c, int node, int *mk, int *mis, int cap, 
   return any ? n : -1;
 }
 
-/* Method#super_method of a boxed value that holds a capture by a name the
-   run gives (`o.method(s).super_method`): the parent of the method its fn
-   names, among the methods the value may hold (boxed_method_held), each a
-   plain step up its own class's chain, nil where none is above it. A
-   Method whose parent is a builtin's has no Method of the builtin's made
-   for it (desugar_builtin_super_method makes one for a capture by a literal
-   name): it raises NoMethodError, as every one did. 0 where some held
-   method's parent is a version layer or the capture may bind a subclass's
-   method: the call is left as it was. */
+/* A local proof can narrow the dispatch. If the receiver escapes or
+   exceeds the scratch space, use all the program's captures. */
 static int emit_boxed_super_method(Compiler *c, int recv, Buf *b) {
   enum { MK_CAP = 64 };
-  int mk[MK_CAP], mis[MK_CAP], fns[MK_CAP], sup[MK_CAP], unb[MK_CAP] = { 0 }, nm = boxed_method_held(c, recv, mk, mis, MK_CAP, 0), n = 0;
-  /* A container may erase the capture node. The same held targets
-     used by bind and bind_call still identify an UnboundMethod by fn;
-     a Method, by the fn of a capture of the program's (). */
-  int held = nm <= 0;
-  if (held) {
-    int count;
-    const CplanHeldMethod *targets = cplan_held_methods(c, &count);
-    if (count > MK_CAP) return 0;
-    nm = 0;
-    for (int i = 0; i < count; i++) {
-      if (c->scopes[targets[i].mi].class_id < 0) continue;
-      mk[nm] = targets[i].capture;
-      unb[nm] = 1;
-      mis[nm++] = targets[i].mi;
-    }
-    static const char *const makers[] = { "method", "public_method" };
-    for (int q = 0; q < 2; q++)
-      for (int a = an_calls_named_first(c, makers[q]); a >= 0; a = an_calls_named_next(a)) {
-        int mi = is_method_obj_call(c, a) && method_expr_kind(c, a) != MK_UNBOUND ? method_obj_target_mi(c, a) : -1;
-        if (mi < 0 || c->scopes[mi].class_id < 0 || c->scopes[mi].entry != ENTRY_NONE || cplan_method_family(c, a)) continue;
-        const int pf = scope_proc_form_of(c, mi);
-        if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
-        if (nm == MK_CAP) return 0;
-        mk[nm] = a; mis[nm++] = mi;
-      }
-    if (!nm) return 0;
-  }
-  for (int i = 0; i < nm; i++) {
-    const int pf = scope_proc_form_of(c, mis[i]), fm = pf >= 0 ? pf : mis[i];
-    int st, dup = 0;
-    for (int q = 0; q < n && !dup; q++) dup = fns[q] == fm && unb[q] == unb[i];
-    if (dup) continue;
-    /* (a builtin's parent: no arm, the NoMethodError below) */
-    int ok = boxed_super_step(c, mis[i], &st);
-    if (!ok) return 0;
-    if (ok < 0) continue;
-    mk[n] = mk[i]; fns[n] = fm; sup[n] = st; unb[n] = unb[i];
-    n++;
-  }
-  /* ...and each parent's, which a super_method made earlier may hold (`x = m.super_method; x.super_method`) */
-  for (int i = 0; i < n; i++) {
-    if (sup[i] == CPLAN_ARM_NONE) continue;
-    const int pf = scope_proc_form_of(c, sup[i]), fm = pf >= 0 ? pf : sup[i];
-    int st, dup = 0;
-    for (int q = 0; q < n && !dup; q++) dup = fns[q] == fm && unb[q] == unb[i];
-    if (dup || n == MK_CAP) continue;
-    int ok = boxed_super_step(c, sup[i], &st);
-    if (ok <= 0) continue;
-    mk[n] = mk[i]; fns[n] = fm; sup[n] = st; unb[n] = unb[i];
-    n++;
-  }
+  int mk[MK_CAP], mis[MK_CAP];
+  int nm = boxed_method_held(c, recv, mk, mis, MK_CAP, 0);
+  CplanBoxedSuper *arm;
+  int n = cplan_boxed_super_methods(c, mk, mis, nm, &arm);
   if (!n) return 0;
+  int check_kind = nm <= 0;
+  for (int i = 1; i < n && !check_kind; i++) check_kind = arm[i].unbound != arm[0].unbound;
   int tv = ++g_tmp, tvp = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   emit_expr(c, recv, b);
@@ -1756,13 +1684,14 @@ static int emit_boxed_super_method(Compiler *c, int recv, Buf *b) {
                 "sp_box_nullable_obj((void *)(",
              tv, tvp, tv, tv, tv);
   for (int i = 0; i < n; i++) {
-    if (held) buf_printf(b, "_t%d && %s_t%d->unbound && ", tvp, unb[i] ? "" : "!", tvp);
-    buf_printf(b, "_t%d && _t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvp, tvp, mc_method(c, &c->scopes[fns[i]]));
-    if (sup[i] == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
-    else emit_super_method_value(c, mk[i], tvp, sup[i], (held && unb[i]) || method_expr_kind(c, mk[i]) == MK_UNBOUND, b);
+    if (check_kind) buf_printf(b, "_t%d && %s_t%d->unbound && ", tvp, arm[i].unbound ? "" : "!", tvp);
+    buf_printf(b, "_t%d && _t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvp, tvp, mc_method(c, &c->scopes[arm[i].fn]));
+    if (arm[i].parent == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
+    else emit_super_method_value(c, arm[i].capture, tvp, arm[i].parent, arm[i].unbound, b);
     buf_puts(b, " : ");
   }
   buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"super_method\", _t%d)), (sp_BoundMethod *)NULL)), SP_BUILTIN_METHOD); })", tv);
+  free(arm);
   return 1;
 }
 

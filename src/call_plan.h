@@ -292,6 +292,14 @@ const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
    holds below a later one. How many, 0 for none */
 int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
+/* One plain step to the parent or CPLAN_ARM_NONE, 0 for a version
+   layer, -1 for a builtin with no captured function. */
+int cplan_boxed_super_step(Compiler *c, int mi, int *parent);
+/* A boxed Method's parent by captured function. For an unknown source
+   (n <= 0) the run must also test whether the Method is unbound.
+   The caller frees the returned arms. */
+typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
+int cplan_boxed_super_methods(Compiler *c, const int *captures, const int *mis, int n, CplanBoxedSuper **out);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
    through a guard entry (a conditional mixin's copy, or an include's guarded

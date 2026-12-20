@@ -4088,6 +4088,23 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
   return changed;
 }
 
+/* The same for a global or class variable whose slot is `slot`: each write of a method's own parameter to it
+   (`$g = a`, `@@h = a`) widens the Arrays the parameter's callers pass. */
+static int widen_named_array_params(Compiler *c, TyRef slot) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_ClassVariableWriteNode };
+  for (int q = 0; q < 2; q++) {
+    NT_FOREACH_KIND(nt, kinds[q], wi) {
+      Scope *ws = comp_scope_of(c, wi);
+      int wv = nt_ref(nt, wi, "value");
+      if (!ws || named_array_slot(c, wi) != slot) continue;
+      if (unassigned_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
+    }
+  }
+  return changed;
+}
+
 /* 1 when class `cls` assigns `inm` one of its methods' own parameters
    (`@c = h`): the ivar holds the caller's hash. */
 static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
@@ -8181,9 +8198,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         continue;
       }
-      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, &bx);
-      /* a boxed slot's arrays take the value where they are built */
       TyRef bs = named_array_slot(c, recv);
+      TyKind nbefore = bs ? *bs : TY_UNKNOWN;
+      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, &bx);
+      /* (a slot a method's parameter is written to holds its caller's Array, which widens with it, as an
+         ivar's does: widen_ivar_array_params) */
+      if (bs && nbefore != TY_POLY_ARRAY && *bs == TY_POLY_ARRAY) changed |= widen_named_array_params(c, bs);
+      /* a boxed slot's arrays take the value where they are built */
       if (bs && *bs == TY_POLY && (is_push || is_splice || kt == TY_INT || kt == TY_POLY) && !concat_scalar &&
           push_widens_arrays(nt, id, splice_store_elem(is_splice, (TyKind)vt)))
         changed |= widen_boxed_array_sources(c, recv, splice_store_elem(is_splice, (TyKind)vt), 0);

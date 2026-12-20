@@ -1990,8 +1990,11 @@ static void sp_sched_spawn_helper(void);
 static int sched_place_unstarted(int wid, sp_thread *t) {
   if (t->home_wid >= 0 || sp_active_workers <= 1) return 0;
   int best = -1, bestn = 0;
+  /* A helper joins sp_active_workers once pthread_create succeeds. We
+     can queue work for it before it publishes its tid and sets active,
+     just as we do for a helper spawned below. Skipping it can leave it
+     idle while two threads share another worker. */
   for (int i = 1; i < sp_active_workers; i++) {   /* worker 0 (main) runs no general thread */
-    if (!g_wslot[i].active) continue;
     /* (nor one in a blocking native call: a thread placed there could not run, and a thread
        left unstarted in a queue is one a steal or main's stranded sweep can still take) */
     if (SP_ATOMIC_LOAD(&g_native_out[i], __ATOMIC_RELAXED) == SP_OUT_NATIVE) continue;

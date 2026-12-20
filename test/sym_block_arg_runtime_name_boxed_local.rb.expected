@@ -1,0 +1,5 @@
+["ba"]
+2
+["X", "YZ"]
+6.0
+undefined method 'zz_nope' for an instance of String

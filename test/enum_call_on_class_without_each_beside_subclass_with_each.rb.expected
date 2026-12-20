@@ -1,0 +1,13 @@
+[1, 2]
+[2, 4]
+1
+[[1, 3], [2, 4]]
+["undefined method 'each' for an instance of Bag", :each, []]
+["undefined method 'each' for an instance of Bag", :each, []]
+["undefined method 'each' for an instance of Bag", :each, []]
+["undefined method 'each' for an instance of Bag", :each, []]
+["undefined method 'each' for an instance of Bag", :each, []]
+["undefined method 'each' for an instance of Bag", :each, []]
+Enumerator
+["undefined method 'each' for an instance of Bag", :each, []]
+[1, 2]

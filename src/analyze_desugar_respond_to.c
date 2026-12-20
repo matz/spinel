@@ -339,11 +339,15 @@ static int rtm_body_versions_only(Compiler *c, int k) {
    unless it is a lone one the record holds (cond_lone): the call asks its
    entry, which tests the def's cell where the call runs and answers
    Kernel's false when the def did not; so do defs that method bodies
-   make alone (rtm_body_versions_only). A version entry is no def of the
+   make alone (rtm_body_versions_only), and any versions of a name a call
+   may meet ahead of its def (elab_method_late), whose entry has a cell
+   for each. A version entry is no def of the
    program's, and is asked of none. So do
    a class object's call (a class's own `def self.respond_to_missing?` is
-   not asked), a top-level def and one on a singleton (`def
-   o.respond_to_missing?`, extend). */
+   not asked), a top-level def and an extend's. One on an object's
+   singleton (`def o.respond_to_missing?`, not an extend's copy) is asked:
+   it answers once a def on the object has run, as the object's other
+   methods do. */
 static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (rtm_class_side(c, id, recv)) return 0;
@@ -376,10 +380,12 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     if (m.at == ELAB_YES && m.d) continue;
     if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, id))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
-    if (held) continue;
-    if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
+    if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
+    if (m.n == ELAB_SPAN_ANY && (rtm_body_versions_only(c, sc->class_id) || elab_method_late(c, RESPOND_TO_MISSING_NAME))) continue;
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) {
+      /* (none made yet: the late entry's else arm is Kernel's false, elab_method_late) */
+      if (elab_method_late(c, RESPOND_TO_MISSING_NAME)) continue;
       /* A call can straddle the installation of one placed definition.
          The version cell distinguishes it from the absent arm. */
       if (cid < 0 || m.n != 2 || !out[1 - i] || out[1 - i]->node != sc->def_node) return 0;

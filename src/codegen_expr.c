@@ -2635,6 +2635,15 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");
     LocalVar *lv = scope_local(comp_scope_of(c, id), nm);
+    /* `x = k = Struct.new(:a) do ... end`: the statement form, which runs
+       the block's statements too, then the local */
+    if (v >= 0 && class_def_is_record_call(nt, v) && class_def_body(nt, id) >= 0 && elab_builder_class(c, id) >= 0) {
+      buf_puts(b, "({ ");
+      emit_stmt_inner(c, id, b, 0);
+      emit_local_ref(c, id, nm, b);
+      buf_puts(b, "; })");
+      return 1;
+    }
     /* `x = y = nil` as expression: inner writes become statements inside the
        stmt-expr; this target takes its own typed nil (not the inner slot). */
     {

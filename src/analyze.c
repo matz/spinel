@@ -6582,6 +6582,7 @@ static void synth_to_enum_generators(Compiler *c) {
      classes), or has first from it through the Hash it is. An `each` a program reopening NilClass or Object defines is
      none of those, and its generator did not compile. */
   int each_seeded_only = nnames == 1;
+  int lazy = an_calls_named_first(c, "lazy") >= 0;   /* (an Array subclass has first of its own, lazy from Enumerable) */
   int nsz = 0;
   char **szn = sp_xmalloc(sizeof(char *) * (size_t)(n0 + 1));   /* the names a size block's call takes */
   for (int id = 0; id < n0; id++) {
@@ -6630,7 +6631,8 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!hit) continue;
     if (each_seeded_only && sp_streq(m->name, "each") &&
         (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id) &&
-                              !an_builtin_root_enum_each(c, m->class_id, "first")))) continue;
+                              !an_builtin_root_enum_each(c, m->class_id, "first") &&
+                              !(lazy && an_builtin_root_enum_each(c, m->class_id, "lazy"))))) continue;
     char hname[160]; snprintf(hname, sizeof hname, "__to_enum#%s", m->name);
     if (call_target(c, -1, m->class_id, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;   /* already synthesized */
     int dup = 0;
@@ -16541,13 +16543,8 @@ static int enum_copy_takes(const NodeTable *nt, int id, const char *nm, int an) 
          !(is_reduce_alias(nm) || is_quantifier(nm) || sp_streq(nm, "count") || sp_streq(nm, "cycle") ||
            sp_streq(nm, "find_index") || sp_streq(nm, "each_with_index"));
 }
-/* The other Enumerable calls on a value known only at run time that may be
-   an instance of a Hash or Array subclass with its own #each: the run time
-   reads such a value as the Hash or Array it is, so a method its class has
-   from Enumerable, not of its own (an_builtin_root_enum), takes an arm over
-   the elements #each yields. 1 if split. */
-static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
-  NodeTable *nt = (NodeTable *)c->nt;
+/* The Hash and Array subclasses of the program with an #each of their own, listed once a pass; their count */
+static int demr_root_classes(Compiler *c, DemrPass *ctx) {
   if (!ctx->root_init) {
     int cap = 0;
     ctx->root_init = 1;
@@ -16559,7 +16556,75 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
       ctx->root_cids[ctx->root_n++] = k;
     }
   }
-  if (!ctx->root_n) return 0;
+  return ctx->root_n;
+}
+/* lazy reads its receiver element by element, fused into the call that forces it, so on an instance of a Hash or
+   Array subclass with its own #each it is the receiver that changes, to the generator over that #each: where a round
+   that still took it for a Hash put to_a there, and on a value known only at run time by a test of the class,
+     (__enumsr = recv; __enumsr.instance_of?(K) ? __enumsr.__to_enum#each : __enumsr).lazy
+   1 if it did. */
+static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const gen = "__to_enum#each";
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "enum_stream_split", 0) || !demr_root_classes(c, ctx)) return 0;
+  int made = nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) && nt_ref(nt, recv, "receiver") >= 0;
+  if (made || nt_int(nt, nt_paren_single(nt, recv), "ary_operand", 0) || ty_is_object(infer_type(c, recv))) {
+    /* (a lazy's source is marked to be read as the Hash or Array it is, ary_operand: its own type is asked without
+       the mark) */
+    int src = nt_paren_single(nt, made ? nt_ref(nt, recv, "receiver") : recv), op = (int)nt_int(nt, src, "ary_operand", 0);
+    if (op) nt_node_set_int(nt, src, "ary_operand", 0);
+    TyKind it = infer_type(c, src);
+    int cid = ty_is_object(it) ? ty_object_class(it) : -1;
+    if (cid >= 0 && an_builtin_root_enum_each(c, cid, "lazy") && comp_enum_answers_first(c, id, cid, "lazy") &&
+        call_target(c, id, cid, gen, CT_METHODS, NULL) >= 0) {
+      int base = nt->count, encl = c->nscope[recv];
+      int on = te_call(nt, src, gen, -1, -1);
+      nt_set_ignore_visibility(nt, on, 1);
+      nt_node_set_ref(nt, id, "receiver", on);
+      comp_grow_node_arrays(c);
+      comp_stamp_new_scope(c, base, encl);
+      nt_node_set_int(nt, id, "enum_stream_split", 1);
+      return 1;
+    }
+    if (op) nt_node_set_int(nt, src, "ary_operand", op);
+  }
+  if (infer_type(c, recv) != TY_POLY) return 0;
+  int base = nt->count, encl = c->nscope[id], tail = -1;
+  char rn[64]; snprintf(rn, sizeof rn, "__enumsr_%s", comp_node_tag(c, id));
+  for (int i = 0; i < ctx->root_n; i++) {
+    int k = ctx->root_cids[i];
+    if (!an_builtin_root_enum_each(c, k, "lazy") || call_target(c, id, k, gen, CT_METHODS, NULL) < 0 ||
+        !comp_enum_answers_first(c, id, k, "lazy") || !poly_recv_may_be(c, id, k)) continue;
+    int on = te_call(nt, te_lvread(nt, rn), gen, -1, -1);
+    nt_set_ignore_visibility(nt, on, 1);
+    int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, ast_const_read(nt, c->classes[k].name)), -1);
+    nt_mark_builtin_call(nt, test);
+    int ifn = es_if(nt, test, &on, 1), els = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tail >= 0 ? tail : te_lvread(nt, rn)));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    tail = ifn;
+  }
+  if (tail < 0) return 0;
+  int stmts[2] = { te_lvwrite(nt, rn, recv), tail };
+  nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, stmts, 2)));
+  for (int j = base; j < nt->count; j++)
+    if (nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) nt_node_set_int(nt, j, "depth", 0);
+  nt_node_set_int(nt, id, "enum_stream_split", 1);
+  comp_grow_node_arrays(c);
+  comp_stamp_new_scope(c, base, encl);
+  Scope *es = comp_scope_of(c, id);
+  if (es) scope_local_intern(es, rn);
+  return 1;
+}
+/* The other Enumerable calls on a value known only at run time that may be
+   an instance of a Hash or Array subclass with its own #each: the run time
+   reads such a value as the Hash or Array it is, so a method its class has
+   from Enumerable, not of its own (an_builtin_root_enum), takes an arm over
+   the elements #each yields. 1 if split. */
+static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!demr_root_classes(c, ctx)) return 0;
   if (nt_int(nt, id, "enum_stream_split", 0) || nt_int(nt, id, "enum_super", 0) ||
       nt_int(nt, id, "enum_in_copy", -1) >= 0 || cplan_builtin_call(c, id)) return 0;
   int an = 0; const int *av = call_args(nt, id, &an);
@@ -16568,7 +16633,7 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int to_each = an > 0 && enum_each_args_name(nm);
   if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) ||
       (!to_each && enum_copy_takes(nt, id, nm, an))) return 0;
-  /* (lazy is fused into the call that forces it, which reads the receiver as written) */
+  /* (enum_lazy_source's) */
   if (sp_streq(nm, "lazy")) return 0;
   if (an == 1 && (nt_kind(nt, av[0]) == NK_KeywordHashNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode)) return 0;
   const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
@@ -16722,6 +16787,7 @@ static int desugar_enum_method_recv(Compiler *c) {
        (detect to find): the one a class's own reader or method answers */
     const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
     if (enum_each_hop_unwrap(c, id)) { changed = 1; continue; }
+    if (sp_streq(nm, "lazy") && ctx.has_any_e2a && enum_lazy_source(c, id, &ctx)) { changed = 1; continue; }
     if (recv < 0) {
       /* `count` with no receiver inside another method of the same class: the
          redirect below keys on the receiver's type, and an implicit self has

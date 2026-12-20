@@ -3140,10 +3140,11 @@ typedef struct {
   int choice;
 } CplanInstanceArm;
 /* Each body takes a prefix of the same forwarding chain. Callers
-   interested only in the targets may omit owners. Otherwise reuse
+   with a fixed body take the first nfixed entries. Those interested
+   only in the targets may omit owners. Otherwise reuse
    the buffer across classes and free its items after the last one. */
 typedef struct { int owner, from; char cell[32]; } CplanInstanceForward;
-typedef struct { CplanInstanceForward *items; int cap; } CplanInstanceOwners;
+typedef struct { CplanInstanceForward *items; int cap, nfixed; } CplanInstanceOwners;
 int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, CplanInstanceOwners *owners);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);

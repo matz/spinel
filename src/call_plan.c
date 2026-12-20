@@ -14259,6 +14259,11 @@ static CplanInstanceForward instance_forward(Compiler *c, int owner, const char 
   return f;
 }
 
+static int instance_forward_prefix(const CplanInstanceOwners *owners, int count, int start, int version) {
+  while (start < count && owners->items[start].from <= version) start++;
+  return start;
+}
+
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
   /* A kept block can run after a redefinition. Asking at its source
      point would manufacture an entry for the wrong time. */
@@ -14316,7 +14321,17 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Inst
       while (i < end && vs[i].v != at) i++;
       if (i == end) known = ELAB_UNKNOWN;
     }
-    if (known == ELAB_YES && (!at || !at->arm1)) return IM_FIXED;
+    if (known == ELAB_YES && (!at || !at->arm1)) {
+      /* A fixed body can still be reached through a visibility entry.
+         Keep the same prefix of owners as the corresponding version arm. */
+      if (includes->nforwards && at) {
+        for (int i = 0; i < n; i++) if (vs[i].v == at) {
+          owners->nfixed = instance_forward_prefix(owners, includes->nforwards, 0, i);
+          break;
+        }
+      }
+      return IM_FIXED;
+    }
     if (known == ELAB_NO && at && at->kind == LR_UNDEF) return IM_UNDEF;
   }
   for (int i = 0; i < n; i++) {
@@ -14386,7 +14401,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     if (absent || d->kind == LR_REMOVE) continue;
     if (m == VER_MAX_ARMS) return 0;
     CplanInstanceArm arm = { .kind = CP_IM_UNDEF, .version = vs[i].n };
-    while (nf < includes.nforwards && owners->items[nf].from <= i) nf++;
+    nf = instance_forward_prefix(owners, includes.nforwards, nf, i);
     arm.nforwards = nf;
     ver_cell_name(vs[i].cell, arm.cell);
     if (c->ver_cell_dropped && (!version_cell_testable(c, arm.cell) ||
@@ -14433,6 +14448,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
   if (id >= 0 && cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), cls)) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
+  if (owners) owners->nfixed = 0;
   if (mi >= 0 && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
     int n = instance_version_arms(c, id, cls, sym, out, 0, owners);
     if (n) return n;
@@ -14444,7 +14460,10 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
   } else if (mi >= 0 && !comp_scope_is_private_helper(c, mi) && !stopped) {
     if (ml.kind == ML_ENTRY) out->kind = CP_IM_ENTRY;
     else if (comp_scope_copied_away(c, mi)) out->kind = CP_IM_COPIED;
-    else instance_body(c, id, cls, ml.def_class, mi, out);
+    else {
+      instance_body(c, id, cls, ml.def_class, mi, out);
+      if (owners) out->nforwards = owners->nfixed;
+    }
   }
   if (out->kind == CP_IM_ABSENT) {
     /* At a placed lookup the method can already be known absent.

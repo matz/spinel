@@ -32323,6 +32323,14 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
     free(targets);
     return;
   }
+  int *parents;
+  int np = cplan_alias_parents(c, mi, &parents);
+  for (int i = 0; i < np; i++) {
+    char mark[24];
+    snprintf(mark, sizeof mark, "\x01%d", parents[i]);
+    cr_add_name(out, n, cap, mark);
+  }
+  free(parents);
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;
   for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) {
     char mark[24];

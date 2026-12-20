@@ -8496,8 +8496,14 @@ int an_unbound_alternatives(Compiler *c, int site, int **out) {
     if (method_expr_kind(c, nt_ref(nt, id, "receiver")) != MK_UNTOLD) continue;
     int mi = method_obj_target_mi(c, site);
     if (mi >= 0 && c->scopes[mi].class_id >= 0) {
-      int sup = cplan_super_method_target(c, mi);
-      if (sup >= 0) mrn_push(out, &kept, &cap, sup);
+      int *parents;
+      int np = cplan_alias_parents(c, mi, &parents);
+      for (int i = 0; i < np; i++) mrn_push(out, &kept, &cap, parents[i]);
+      free(parents);
+      if (!np) {
+        int sup = cplan_super_method_target(c, mi);
+        if (sup >= 0) mrn_push(out, &kept, &cap, sup);
+      }
     }
     break;
   }

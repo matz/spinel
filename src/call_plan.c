@@ -24467,16 +24467,36 @@ static const char *cplan_block_no_proc_class(Compiler *c, int blk, int fe) {
       (ty_is_object(ft) && cplan_block_arg_to_proc(c, blk, fe, ty_object_class(ft)) == BTP_CONVERTS)) return NULL;
   return ft == TY_BOOL ? "" : conv_cls_name_of(c, ft);
 }
+
+/* Before inference, and inside a separate emission frame (a Fiber
+   capturing the yielder), find the generator that binds the parameter.
+   Block parameters have already been renamed apart. A lambda can capture
+   the binding just as an ordinary block can. */
+static const char *yielder_param(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int q = par[id]; q >= 0; q = par[q]) {
+    if (nt_kind(nt, q) == NK_DefNode) break;
+    if (nt_kind(nt, q) != NK_BlockNode) continue;
+    int gen = par[q];
+    if (nt_kind(nt, gen) != NK_CallNode) continue;
+    int r = nt_ref(nt, gen, "receiver");
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) && is_enumerator_generator(key_name(c, r), nt_str(nt, gen, "name")))
+      return block_param_name(c, q, 0);
+  }
+  return NULL;
+}
+
 YielderCall cplan_yielder_call(Compiler *c, int id, const char *param) {
   const NodeTable *nt = c->nt;
-  if (!param || nt_kind(nt, id) != NK_CallNode) return CY_NONE;
+  if (nt_kind(nt, id) != NK_CallNode) return CY_NONE;
   int push = nt_name_is(nt, id, SYM_LSHIFT);
-  if (!push && !nt_name_is(nt, id, SYM_YIELD)) return CY_NONE;
+  if (!push && (!param || !nt_name_is(nt, id, SYM_YIELD))) return CY_NONE;
   int recv = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
   /* An ordinary chained push uses boxed dispatch. Only follow a chain
      when its final call needs the yielder's argument handling, keeping
      the work for a long sequence of single pushes linear. */
-  if (nt_kind(nt, recv) == NK_CallNode) {
+  if (!param || nt_kind(nt, recv) == NK_CallNode) {
     int ac; const int *av = nt_call_args(nt, id, &ac);
     if (!push || (ac == 1 && !nt_is_nonpos_arg_kind(nt_kind(nt, av[0])) && nt_ref(nt, id, "block") < 0))
       return CY_NONE;
@@ -24484,6 +24504,8 @@ YielderCall cplan_yielder_call(Compiler *c, int id, const char *param) {
       recv = nt_paren_single(nt, nt_ref(nt, recv, "receiver"));
   }
   if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return CY_NONE;
+  if (!param) param = yielder_param(c, id);
+  if (!param) return CY_NONE;
   const char *name = nt_str(nt, recv, "name");
   if (!name || !sp_streq(name, param) || an_block_param_written(c, comp_scope_of(c, recv), name)) return CY_NONE;
   return push ? CY_PUSH : CY_YIELD;

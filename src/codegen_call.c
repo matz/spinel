@@ -28348,7 +28348,7 @@ int emit_yielder_call(Compiler *c, int id, int value, Buf *b) {
   int push = call == CY_PUSH;
   int recv = nt_ref(nt, id, "receiver");
   int chain = nt_kind(nt, nt_paren_single(nt, recv)) == NK_CallNode;
-  int y = push && (value || chain) ? hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1) : -1;
+  int y = push && (value || chain || !g_cg.fn.yielder_name) ? hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1) : -1;
   if (fe < 0 && ac == 1 && !spread) {
     if (y >= 0) buf_printf(b, "sp_yielder_push(_t%d, ", y);
     else buf_puts(b, "sp_Fiber_yield(sp_yield_one(");
@@ -30861,7 +30861,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     emit_brk_wrapped_call(c, id, b);
     return;
   }
-  if (g_cg.fn.yielder_name && emit_yielder_call(c, id, 1, b)) return;
+  if ((g_cg.fn.yielder_name || nt_name_is(nt, id, SYM_LSHIFT)) && emit_yielder_call(c, id, 1, b)) return;
   /* Enumerating a float-begin range raises like CRuby ("can't iterate from
      Float"): the int-backed sp_Range would otherwise silently truncate and
      walk integers. `step` legitimately iterates from a Float, and tap/then

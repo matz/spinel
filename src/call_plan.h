@@ -2549,7 +2549,8 @@ int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's met
    a global, an ivar, an unseen caller) is not. */
 int cplan_nil_written(int why);
 
-/* Direct calls on the active Enumerator.new block parameter. */
+/* Direct calls on the active Enumerator.new block parameter. Without
+   an active parameter, classify only pushes needing argument handling. */
 typedef enum { CY_NONE, CY_PUSH, CY_YIELD } YielderCall;
 YielderCall cplan_yielder_call(Compiler *c, int id, const char *param);
 

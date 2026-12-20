@@ -22387,7 +22387,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     }
   }
 
-  if (g_cg.fn.yielder_name && ty_k == NK_CallNode) {
+  if (ty_k == NK_CallNode && (g_cg.fn.yielder_name || nt_name_is(nt, id, SYM_LSHIFT))) {
     Buf call = {0};
     if (emit_yielder_call(c, id, 0, &call)) {
       emit_indent(b, indent);

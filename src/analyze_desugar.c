@@ -40237,6 +40237,13 @@ int desugar_builtin_alias_calls(Compiler *c) {
    instance variable or self; -1 for any other */
 static int core_init_recv_copy(Compiler *c, int recv, int at) {
   NodeTable *nt = (NodeTable *)c->nt;
+  /* (parentheses, which the first read runs: the read again is their last statement's, `(nil; h)`'s h) */
+  for (int d = 0; recv >= 0 && d < 16 && nt_kind(nt, recv) == NK_ParenthesesNode; d++) {
+    int b = nt_ref(nt, recv, "body"), sn = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &sn) : NULL;
+    recv = sn > 0 ? st[sn - 1] : -1;
+  }
+  if (recv < 0) return -1;
   NodeKind k = nt_kind(nt, recv);
   int n = -1;
   if (k == NK_LocalVariableReadNode) {
@@ -40288,6 +40295,13 @@ static int core_init_plain_args(const NodeTable *nt, const int *av, int ac) {
    fresh Hash), is of that class all the same */
 static TyKind core_init_fresh_recv(Compiler *c, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
+  /* (through parentheses, whose value is their last statement: `(nil; b).send(:initialize, 2, 7)`) */
+  for (int d = 0; recv >= 0 && d < 16 && nt_kind(nt, recv) == NK_ParenthesesNode; d++) {
+    int b = nt_ref(nt, recv, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    recv = n > 0 ? st[n - 1] : -1;
+  }
+  if (recv < 0) return TY_UNKNOWN;
   NodeKind k = nt_kind(nt, recv);
   if (k == NK_ArrayNode) return TY_POLY_ARRAY;
   if (k == NK_HashNode) return TY_POLY_POLY_HASH;

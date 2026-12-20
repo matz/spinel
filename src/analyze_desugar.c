@@ -46926,6 +46926,13 @@ static int nil_split_non_object_lit(NodeKind k) {
     return 0;
   }
 }
+static int nil_split_body_stmt(const NodeTable *nt, int body, int w) {
+  if (body == w) return 1;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) if (st[i] == w) return 1;
+  return 0;
+}
 static int nil_split_may_nil(Compiler *c, int n, int depth);
 static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int depth) {
   const NodeTable *nt = c->nt;
@@ -46949,7 +46956,8 @@ static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int dep
       ws_ids = nb; wn_cap = ncap;
     }
     ws_ids[wn_cnt++] = w;
-    in_init |= ws->name && sp_streq(ws->name, "initialize");
+    /* (a write initialize runs on each path: a statement of its body, not one under an `if`) */
+    in_init |= ws->name && sp_streq(ws->name, "initialize") && nil_split_body_stmt(nt, ws->body, w);
   }
   int may = 0;
   for (int i = 0; i < wn_cnt && !may; i++)
@@ -47100,12 +47108,22 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
       }
     }
     /* (a local some write of its scope gives a value that may be nil: a copy of such a parameter) */
+    int callv[8], ncallv = 0;
     for (int w = lv && depth <= 2 ? comp_lvw_first_sc(c, (int)(s - c->scopes), vn) : -1; w >= 0; w = comp_lvw_next_sc(c, w)) {
       if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != s) continue;
       int wv = nt_ref(nt, w, "value");
-      if (wv >= 0 && nt_kind(nt, wv) != NK_CallNode && nil_split_may_nil(c, wv, depth + 1)) return 1;
+      /* (a reader's call, `w = h.wr`, is looked at once the walk is over: its type is inferred, which can
+         rebuild the write index under the walk) */
+      if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode) { if (ncallv < 8) callv[ncallv++] = wv; continue; }
+      if (wv >= 0 && nil_split_may_nil(c, wv, depth + 1)) return 1;
+    }
+    for (int i = 0; i < ncallv; i++) {
+      int cn = 0;
+      (void)nt_call_args(nt, callv[i], &cn);
+      if (cn == 0 && nt_ref(nt, callv[i], "block") < 0 && nt_ref(nt, callv[i], "receiver") >= 0 &&
+          nil_split_may_nil(c, callv[i], depth + 1)) return 1;
     }
   }
   if (k == NK_InstanceVariableReadNode) {
@@ -47130,7 +47148,14 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
   }
   return mm_value_may_be_nil(c, n);
 }
-typedef struct { int id; const char *name; unsigned char always; } NilSplitCand;
+/* (a method the program defines in NilClass itself: `class NilClass; def write_piece = nil; end`) */
+static int nil_split_prog_name(Compiler *c, int id, const char *nm) {
+  int nk = comp_core_class(c, CORE_NILCLASS);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = nk >= 0 ? call_target(c, id, nk, nm, 0, &ml) : -1;
+  return mi >= 0 && ml.def_class == nk && c->scopes[mi].def_node >= 0;
+}
+typedef struct { int id; const char *name; unsigned char always; } NilSplitCand;   /* always: 2 for a NilClass method of the program's */
 static struct {
   const NodeTable *nt; int cnt, n, cap; unsigned ver; unsigned long edits;
   NilSplitCand *items;
@@ -47163,6 +47188,27 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
         }
       }
     }
+    int nk = comp_core_class(c, CORE_NILCLASS);
+    for (int mi = 1; nk >= 0 && mi < c->nscopes; mi++) {
+      const Scope *ms = &c->scopes[mi];
+      if (ms->class_id != nk || ms->is_cmethod || ms->def_node < 0 || !ms->name) continue;
+      if (nil_split_in_list(nil_split_always_names, ms->name) || nil_split_in_list(nil_split_own_names, ms->name)) continue;
+      int dup = 0;
+      for (int q = 1; q < mi && !dup; q++)
+        dup = c->scopes[q].class_id == nk && !c->scopes[q].is_cmethod && c->scopes[q].def_node >= 0 &&
+              c->scopes[q].name && sp_streq(c->scopes[q].name, ms->name);
+      if (dup) continue;
+      for (int id = an_calls_named_first(c, ms->name); id >= 0; id = an_calls_named_next(id)) {
+        if (id >= n0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+        const char *nm = nt_str(nt, id, "name");
+        if (!nm || !sp_streq(nm, ms->name)) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        if (recv < 0 || nt_int(nt, id, "nil_split_kept", 0)) continue;
+        if (nil_split_non_object_lit(nt_kind(nt, recv))) continue;
+        SP_VEC_ENSURE(ns_cache.items, ns_cache.cap, ns_cache.n + 1, 32);
+        ns_cache.items[ns_cache.n++] = (NilSplitCand){ id, ms->name, 2 };
+      }
+    }
     if (ns_cache.n > 1) qsort(ns_cache.items, (size_t)ns_cache.n, sizeof ns_cache.items[0], cmp_nil_split_cand);
     ns_cache.nt = nt; ns_cache.cnt = n0; ns_cache.ver = nt->version; ns_cache.edits = nt->edits;
   }
@@ -47179,6 +47225,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       always = nil_split_in_list(nil_split_always_names, nm);
       if (!always && !nil_split_in_list(nil_split_own_names, nm)) continue;
     }
+    if (always == 2 && !nil_split_prog_name(c, id, nm)) continue;
     if (nil_split_non_object_lit(nt_kind(nt, recv))) continue;
     TyKind rt = infer_type(c, recv);
     if (!ty_is_object(rt)) continue;
@@ -47191,7 +47238,10 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
     }
     if (splat) continue;
-    if (!always) {
+    if (always == 2) {
+      /* (the class's own method ran with a NULL self where CRuby runs NilClass's) */
+      if (call_target(c, id, k, nm, 0, NULL) < 0 && call_attr_target(c, id, k, nm, 0, NULL) == 0) continue;
+    } else if (!always) {
       if (nil_split_served(c, id, nm, argc, argv)) continue;
       int own = call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL) != 0;
       if (!own) continue;
@@ -47207,9 +47257,12 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     scope_local_intern(es, rn);
     if (!scope_local(es, rn)) continue;
     int base = nt->count;
+    /* (cloned without the receiver, which each arm replaces: a copy of it left outside the tree is a read no
+       write runs ahead of, and its local read as one that may be unset) */
+    nt_node_set_ref(nt, id, "receiver", -1);
     int nilc = nt_clone_subtree(nt, id);
     int keep = nt_clone_subtree(nt, id);
-    if (nilc < 0 || keep < 0) continue;
+    if (nilc < 0 || keep < 0) { nt_node_set_ref(nt, id, "receiver", recv); continue; }
     int wr = ast_lvar_write(nt, rn, recv);
     nt_node_set_ref(nt, nilc, "receiver", nt_new_node(nt, "NilNode"));
     nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, rn));
@@ -47835,7 +47888,8 @@ int desugar_missing_method_calls(Compiler *c) {
       int nk = comp_core_class(c, CORE_NILCLASS);
       if (!object_answers && rt != TY_POLY && rt != TY_NIL && !non_nil_lit && nmiss >= 0 && nmiss < 16 &&
           nk >= 0 && nk < c->nclasses && !str_arm &&
-          ((rt == TY_INT || rt == TY_FLOAT) ? nullable_int_value(c, r) : mm_value_may_be_nil(c, r))) {
+          ((rt == TY_INT || rt == TY_FLOAT) ? nullable_int_value(c, r)
+           : ty_is_object(rt) ? nil_split_may_nil(c, r, 0) : mm_value_may_be_nil(c, r))) {
         int dup = 0;
         for (int i = 0; i < nmiss; i++) dup |= miss[i] == nk;
         int mu = dup ? -1 : mm_user_cached(c, id, nk, mm_cls_cache);

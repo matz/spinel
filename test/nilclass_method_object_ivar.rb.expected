@@ -1,0 +1,37 @@
+arg 1
+arg 2
+piece 5
+5
+8
+:done
+5
+nil
+:after
+"W"
+"yes"
+5
+5
+"5"
+5
+"w"
+5
+8
+arg 1
+arg 2
+nil
+"none12"
+:skipped
+5
+nil
+:after
+"NIL-TITLE"
+"no"
+nil
+nil
+"nil"
+nil
+"nil-title"
+5
+"none12"
+5
+nil

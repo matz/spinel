@@ -25505,6 +25505,22 @@ void elab_index_method_id(Compiler *c, const char *name) {
      name can match any observed ivar spelling. One marker per spelling
      suffices: every computed store uses the same set of cells. */
   if (ivar_name_ok(name)) {
+    /* Lowering a class receiver can replace the reflective call with
+       a shared setter. Its synthetic write names the original ivar.
+       The accessor definition alone does not intern that name. */
+    const NodeTable *nt = c->nt;
+    char setter[256];
+    snprintf(setter, sizeof setter, class_ivar_accessor_fmt[1], name + 1);
+    int nd;
+    const LrSite *defs = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, setter, &nd);
+    for (int j = 0; j < nd; j++) {
+      int d = defs[j].node;
+      if (nt_int(nt, d, "civ_accessor", 0) != 2) continue;
+      int n;
+      const int *body = nt_arr(nt, nt_ref(nt, d, "body"), "body", &n);
+      if (n && nt_kind(nt, body[0]) == NK_InstanceVariableWriteNode && sp_streq(nt_str(nt, body[0], "name"), name))
+        lr_note_id_at(r, name, d, ID_AT_CIV_SETTER);
+    }
     int computed = 0;
     for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
       int argc;

@@ -29181,6 +29181,21 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     }
   }
 
+  /* enum.each_with_index.map { |x, i| } over an Enumerator (`(1..2).each.each_with_index`): the pairs reach the
+     block boxed, so its params are the boxed values they bind. Left untyped, a write to one the block's inner block
+     makes (`ARGV.each { i = 1.5 }`) typed it alone, and the pair's Integer was read as a Float. */
+  if (ty_iter_shape(name) == TY_ITER_MAP && rt == TY_ENUMERATOR && nt_kind(nt, recv) == NK_CallNode &&
+      nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "each_with_index") &&
+      nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR &&
+      !block_param_is_multi(c, block, 0)) {
+    Scope *ew = comp_scope_of(c, block);
+    for (int pj = 0; ew && pj < 2; pj++) {
+      const char *pn = block_param_name(c, block, pj);
+      if (pn && bp_widen(ew, pn, TY_POLY)) changed = 1;
+    }
+    return changed | 2;
+  }
+
   /* arr.each.with_index(off).inject(init) { |acc, (v,i)| } / { |acc, pair| }
      and arr.each_with_index.inject{...}: type the fold's params over the
      [elem, index] pair enumerator. (matz/spinel#1481) */

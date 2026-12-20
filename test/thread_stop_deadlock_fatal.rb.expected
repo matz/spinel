@@ -1,0 +1,3 @@
+:woken
+:woken_after_sleep
+[fatal, "No live threads left. Deadlock?"]

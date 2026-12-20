@@ -5955,12 +5955,17 @@ static int enum_walk_row(const char *nm) {
   return -1;
 }
 /* The helpers the walks of the methods the program calls are bound through,
-   a bit per ES_* kind, for a class whose #each yields several values */
+   a bit per ES_* kind, for a class whose #each yields several values: of a
+   call with a block, or of one whose definition walks without one too */
 static int enum_walk_wanted(Compiler *c) {
+  static const char *const blockless[] = { "tally", "grep", "grep_v", "minmax", NULL };
   int want = 0;
-  for (int i = 0; enum_walk_rows[i].name; i++)
-    if (an_calls_named_first(c, enum_walk_rows[i].name) >= 0)
-      want |= 1 << (enum_walk_rows[i].takes == EW_ONE ? ES_EACH_ENTRY : ES_EACH_RAW);
+  for (int i = 0; enum_walk_rows[i].name; i++) {
+    int bit = 1 << (enum_walk_rows[i].takes == EW_ONE ? ES_EACH_ENTRY : ES_EACH_RAW);
+    int any = str_in(enum_walk_rows[i].name, blockless);
+    for (int id = an_calls_named_first(c, enum_walk_rows[i].name); id >= 0 && !(want & bit); id = an_calls_named_next(id))
+      if (any || nt_ref(c->nt, id, "block") >= 0) want |= bit;
+  }
   return want;
 }
 /* Enumerable's methods that hand their arguments to #each (CRuby's

@@ -60,6 +60,7 @@ src/analyze.c:synth_enum_to_a
 src/analyze.c:synth_enum_stream
 src/analyze.c:synth_state_dumps
 src/analyze.c:synth_struct_each
+src/analyze.c:struct_iter_written
 src/analyze.c:synth_to_enum_generators
 src/analyze.c:bsu_own_method
 src/analyze.c:desugar_builtin_method_obj

@@ -1402,7 +1402,9 @@ static int np_unused_boxed_conv(Compiler *c, int id) {
 static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cn;
-  int cb = cplan_block_arg(c, id, &cn);
+  /* Once inside the non-nil arm of &., the operand must convert
+     exactly as it would on the corresponding ordinary call. */
+  int cb = g_cg.arm.sn_skip == id ? cplan_block_arg_value(c, id, &cn) : cplan_block_arg(c, id, &cn);
   if (np_block_node == id) return 0;
   if (cb == CB_BINDS && !np_unused_boxed_conv(c, id)) return 0;
   int fe = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
@@ -15920,7 +15922,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   }
   else {
     /* emits the loop into g_pre, result expr into inner */
-    if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
+    /* (a call of an inlined method's own block parameter is the site's
+       block spliced, as emit_call_value runs it: the parameter is no local
+       there) */
+    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_expr(c, id, &inner);
+    else if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
     else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
   if (vnh >= 0) view_pop(c, vnh);
@@ -20953,7 +20959,8 @@ void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
   Buf ap = {0}, ae = {0};
   Buf *sv = g_pre; g_pre = &ap;
   const char *cn;
-  int cb = cplan_block_arg(c, id, &cn);
+  /* Evaluation here is already inside any safe-navigation guard. */
+  int cb = cplan_block_arg_value(c, id, &cn);
   if (cb == CB_RAISE) emit_block_arg_type_error(c, fe, cn, &ae, 0);
   else if (cb == CB_CHECK) {
     /* (the call does not run after it, so this is the operand's one
@@ -25854,26 +25861,7 @@ void emit_call(Compiler *c, int id, Buf *b) {
     if (emit_dedit_site(c, id, b)) return;
   }
   if (emit_call_builtin_split_arm(c, id, b)) return;
-  if (upl_call_site(c, id)) {
-    int sv = g_upl_wrapped;
-    g_upl_wrapped = id;
-    /* a call a valued break wraps runs in the prelude (emit_brk_wrapped_call):
-       its site is recorded there, ahead of it, until the statement's end */
-    if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) {
-      Buf ub = {0, 0, 0};
-      emit_upl_call(c, id, &ub);
-      emit_indent(g_pre, g_indent); buf_puts(g_pre, ub.p ? ub.p : ""); buf_puts(g_pre, "\n");
-      free(ub.p);
-      emit_call(c, id, b);
-      g_upl_wrapped = sv;
-      return;
-    }
-    buf_puts(b, "({ "); emit_upl_call(c, id, b); buf_puts(b, " ");
-    emit_call(c, id, b);
-    buf_puts(b, "; })");
-    g_upl_wrapped = sv;
-    return;
-  }
+  if (upl_call_site(c, id)) { emit_upl_value(c, id, emit_call, b); return; }
   if (emit_core_class_aref_test(c, id, b)) return;
   if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
@@ -29432,7 +29420,8 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   if (kn >= 0 && target < 0) {
     buf_puts(b, "switch ("); emit_class_value_key(c, kn, tkn, b); buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++)
-      if (class_value_bind_call_target(c, nt_ref(c->nt, id, "receiver"), k, sym, NULL) >= 0)
+      if (class_value_bind_call_arm_class(c, nt_ref(c->nt, id, "receiver"), k) &&
+          class_value_bind_call_target(c, nt_ref(c->nt, id, "receiver"), k, sym, NULL) >= 0)
         buf_printf(b, " case %d:", k);
     buf_printf(b, " break; default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for %%s '%%s'\", "
                   "sp_class_is_module_fn && sp_class_is_module_fn(_t%d) ? \"module\" : \"class\", "
@@ -29454,6 +29443,7 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   else {
     buf_puts(b, "switch ("); emit_class_value_key(c, kn, tkn, b); buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++) {
+      if (!class_value_bind_call_arm_class(c, nt_ref(c->nt, id, "receiver"), k)) continue;
       int tmi = class_value_bind_call_target(c, nt_ref(c->nt, id, "receiver"), k, sym, NULL);
       if (tmi < 0) continue;
       buf_printf(b, " case %d: { ", k);

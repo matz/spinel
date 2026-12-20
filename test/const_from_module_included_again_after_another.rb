@@ -27,3 +27,9 @@ class E
   def y = Y
 end
 p E.new.y
+
+# a prepend of a module an include mixed in moves it ahead
+module PrepA; Y = :a if ARGV.empty?; end
+module PrepB; Y = :b; end
+class PrepE; include PrepA; prepend PrepB; prepend PrepA; def y = Y; end
+p PrepE.new.y

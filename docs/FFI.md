@@ -275,8 +275,12 @@ it is for calls that wait, not for short ones. `offload: true` implies
 `blocking: true` (a collection does not wait for the call). A `#raise` or
 `#kill` sent to the waiting thread is delivered once the call has returned.
 A variadic function, and a program with an `ffi_callback` (the offload thread
-cannot run Ruby), are refused. Without the threaded runtime the call runs in
-place.
+cannot run Ruby), are refused. A callback a bundled package declares counts
+only once the program reaches the call that registers it, and one it declares
+`package_only: true` (OpenSSL's ALPN, SNI and `verify_callback` callbacks, which
+C calls back only inside the package's own handshake) refuses only an offload a
+package declares, not the program's own. Without the threaded runtime the call
+runs in place.
 
 ### Passing an `IO::Buffer`
 

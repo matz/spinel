@@ -1660,6 +1660,16 @@ int exc_subclass_defines(Compiler *c, const char *name) {
 /* The boxed dispatch checks a rescued value's own class before falling
    back to the nearest builtin reopening. Builtin readers with class or
    visibility guards retain their own paths. */
+/* Does a super from a method of exception class k reach a reopened builtin exception class's own method of the
+   name (`class StandardError; def tag`) rather than the builtin reader? A conditional def's dispatcher calls super
+   where its arm has not run. */
+static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
+  int nk;
+  const int *ks = comp_exc_reopenings(c, &nk);
+  for (int q = 0; q < nk; q++)
+    if (ks[q] != k && is_descendant(c, k, ks[q]) && exc_own_method(c, ks[q], name) >= 0) return 1;
+  return 0;
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   static const char *const surface[] = {
     "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
@@ -1695,7 +1705,8 @@ int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
     for (int s = 0; s < c->nscopes; s++) {
       const Scope *sc = &c->scopes[s];
       if (sc->def_node >= 0 && !sc->is_cmethod && sc->name && sp_streq(sc->name, name) &&
-          sc->class_id >= 0 && class_is_exc_subclass(c, sc->class_id) && scope_calls_super(c, s))
+          sc->class_id >= 0 && class_is_exc_subclass(c, sc->class_id) && scope_calls_super(c, s) &&
+          !exc_super_reaches_reopen(c, sc->class_id, name))
         return 0;
     }
   }
@@ -23105,7 +23116,9 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
   if (sp_streq(name, "read") && (ret == TY_POLY || ret == TY_STRING)) cpoly_family(p, cap, PB_N_IO_READ);
   if (sp_streq(name, "flush")) cpoly_family(p, cap, PB_N_IO_FLUSH);
   if (sp_streq(name, "close")) cpoly_family(p, cap, PB_N_IO_CLOSE);
-  if (sp_streq(name, "__enum_to_a")) cpoly_family(p, cap, PB_N_ENUM_TO_A);
+  /* (an answer typed as one kind of Array is of the program's classes alone, which all collect that kind: a split on
+     the class, enum_split_build, where no builtin Array comes) */
+  if (sp_streq(name, "__enum_to_a") && (ret == TY_POLY || ret == TY_POLY_ARRAY)) cpoly_family(p, cap, PB_N_ENUM_TO_A);
   if (sp_streq(name, "signal") || sp_streq(name, "broadcast")) cpoly_family(p, cap, PB_N_CONDVAR);
   if (blockless && (sp_streq(name, "name") || sp_streq(name, "report_on_exception") || sp_streq(name, "abort_on_exception") || boxed_thread_method_fn(name, 0)))
     cpoly_family(p, cap, PB_N_THREAD_READER);
@@ -25214,19 +25227,7 @@ int cplan_block_arg(Compiler *c, int id, const char **cn) {
   if (id >= 0 && id < c->nt->count && nt_safe_nav(c->nt, id)) return CB_BINDS;
   return cplan_block_arg_value(c, id, cn);
 }
-/* Where a program defines a to_proc (and no respond_to? or
-   respond_to_missing?), does one reach a value of builtin type ft: its
-   class, or a core ancestor of it, reopened with one? A to_proc of a class
-   of the program's own (`class ToP; def to_proc`) does not, and `&[1]`
-   keeps its TypeError. An object's is the plan's answer for its block
-   argument (cplan_block_arg_to_proc): none reaches it only where the
-   record proves it has none. The `&` argument fe of block argument blk
-   asks its to_proc of the plan, as the implied call it is. */
-static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft) {
-  if (ty_is_object(ft)) return cplan_block_arg_to_proc(c, blk, fe, ty_object_class(ft)) != BTP_NONE;
-  if (!an_name_binder_free(c, "respond_to?") || !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 1;
-  if (ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID) return 1;
-  const char *cls = ft == TY_BOOL ? NULL : conv_cls_name_of(c, ft);
+static int builtin_has_to_proc(Compiler *c, int blk, int fe, const char *cls) {
   if (!cls || !cls[0]) return 1;
   int k = comp_builtin_class_named(c, cls);
   /* (a top-level `def to_proc` is a private method of Object, which the
@@ -25245,6 +25246,25 @@ static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft
     p = nx;
   }
   return 0;
+}
+/* Where a program defines a to_proc (and no respond_to? or
+   respond_to_missing?), does one reach a value of builtin type ft: its
+   class, or a core ancestor of it, reopened with one? A to_proc of a class
+   of the program's own (`class ToP; def to_proc`) does not, and `&[1]`
+   keeps its TypeError. An object's is the plan's answer for its block
+   argument (cplan_block_arg_to_proc): none reaches it only where the
+   record proves it has none. The `&` argument fe of block argument blk
+   asks its to_proc of the plan, as the implied call it is. */
+static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft) {
+  if (ty_is_object(ft)) return cplan_block_arg_to_proc(c, blk, fe, ty_object_class(ft)) != BTP_NONE;
+  if (!an_name_binder_free(c, "respond_to?") || !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 1;
+  if (ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID) return 1;
+  if (ft == TY_BOOL) {
+    NodeKind k = block_arg_bool_literal(c, fe);
+    return (k != NK_FalseNode && builtin_has_to_proc(c, blk, fe, "TrueClass")) ||
+           (k != NK_TrueNode && builtin_has_to_proc(c, blk, fe, "FalseClass"));
+  }
+  return builtin_has_to_proc(c, blk, fe, conv_cls_name_of(c, ft));
 }
 /* See call_plan.h. */
 int cplan_block_arg_to_proc(Compiler *c, int blk, int fe, int cls) {
@@ -31579,6 +31599,11 @@ static int ver_late_make(Compiler *c) {
       c->ver_entries[ix].absent = absent ? 2 : 1;
       c->ver_entries[ix].anyform = forms;
       if (absent) {   /* (its cells are written where the other was made) */
+        /* (...unless the other was a variable-like call's twin, whose arms test its original's cells and which
+           writes none of its own (ver_vcall_twins): this entry's are written then) */
+        int was_twin = c->ver_entries[ix].scope >= 0 &&
+                       nt_int(c->nt, c->scopes[c->ver_entries[ix].scope].def_node, "twin_arms", 0);
+        if (was_twin && e >= 0 && !nt_int(c->nt, c->scopes[e].def_node, "twin_arms", 0)) c->ver_entries[ix].cells = 0;
         c->ver_entries[ix].scope = e;
         c->ver_entries[ix].finds = finds;
         c->ver_scope_face_n = -1;   /* (ver_scope_faced reads the entries again) */

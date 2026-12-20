@@ -22406,7 +22406,19 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   if (ty_k == NK_ParenthesesNode) {
     int pb = nt_ref(nt, id, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    if (pn > 0 && nt_is_jump(nt, ps[pn - 1])) {
+    /* (...and one ending in a conditional with a super arm, whose arms run as statements: `(c ? super : nil)` in
+       an initialize, whose super has no C value) */
+    NodeKind lk = pn > 0 ? nt_kind(nt, ps[pn - 1]) : NK_NilNode;
+    int super_arm = 0;
+    if (lk == NK_IfNode || lk == NK_UnlessNode) {
+      const char *arms[2] = { "statements", lk == NK_UnlessNode ? "else_clause" : "subsequent" };
+      for (int a = 0; a < 2 && !super_arm; a++) {
+        int v = nt_ref(nt, ps[pn - 1], arms[a]);
+        if (v >= 0 && nt_kind(nt, v) == NK_ElseNode) v = nt_ref(nt, v, "statements");
+        super_arm = v >= 0 && vp_one(nt, v, VPS_NONE, &v) == VP1_NODE && nt_is_super_kind(nt_kind(nt, v));
+      }
+    }
+    if (pn > 0 && (nt_is_jump(nt, ps[pn - 1]) || super_arm)) {
       for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
       return;
     }

@@ -14079,8 +14079,13 @@ int cplan_instance_bind_call(Compiler *c, int id) {
   return use >= 0 && nt_name_is(c->nt, use, SYM_BIND_CALL);
 }
 
-enum { IM_FIXED = -2, IM_UNDEF = -1 };
-static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs, ElabCaptureIncludes *includes);
+typedef struct {
+  ElabVersion vs[VER_MAX_ARMS];
+  ElabCaptureInclude gates[VER_MAX_ARMS];
+  ElabCaptureIncludes includes;
+} InstanceVersions;
+enum { IM_INCLUDES = -3, IM_FIXED = -2, IM_UNDEF = -1 };
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan);
 
 /* Snapshot a changing target before evaluating bind_call's arguments.
    The direct class switch remains available for fixed definitions and
@@ -14089,12 +14094,21 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   if (!cplan_instance_bind_call(c, id)) return 1;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || !class_recv_may_be_dynamic(c, recv) || cplan_class_value_may_be_rt(c, recv)) return 0;
-  ElabVersion vs[VER_MAX_ARMS];
+  InstanceVersions plan;
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
-    int n = instance_versions(c, id, k, sym, vs, NULL);
-    if (n > 0 || n == IM_UNDEF) return 1;
+    int n = instance_versions(c, id, k, sym, &plan);
+    if (n > 0 || n == IM_UNDEF || n == IM_INCLUDES) return 1;
   }
+  return 0;
+}
+
+/* An included builtin can be the only definition. Do not mistake
+   an accessor without a method scope for an absent method. */
+static int instance_only_include(Compiler *c, int recv, const char *sym) {
+  if (elab_method_versions(c, sym) || comp_name_reader_any(c, sym) || cls_fact_may_hold_any_builtin(c, recv)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (!cls_fact_excludes_class_value(c, recv, k) && comp_chain_core_answers(c, k, sym)) return 1;
   return 0;
 }
 
@@ -14103,8 +14117,9 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
   const char *sym = method_sym_arg(c, id);
   if (!sym || an_user_defines_method(c, name)) return NULL;
   if (rt == TY_CLASS) {
-    if (is_public_method_lookup(name) || !class_recv_is_dynamic(c, nt_ref(c->nt, id, "receiver")) ||
-        comp_name_answered(c, name, 1) || !comp_name_answered(c, sym, 0)) return NULL;
+    int recv = nt_ref(c->nt, id, "receiver");
+    if (is_public_method_lookup(name) || !class_recv_is_dynamic(c, recv) || comp_name_answered(c, name, 1) ||
+        (!comp_name_answered(c, sym, 0) && !instance_only_include(c, recv, sym))) return NULL;
     return instance_capture_needed(c, id, sym) ? sym : NULL;
   }
   if (!instance_capture_needed(c, id, sym)) return NULL;
@@ -14123,21 +14138,32 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
    lambda or method reading a Class can run on both sides of a change
    even when all instances are constructed after it. Use the record's
    chain in lookup order, only for ordinary class histories. Return
-   IM_UNDEF or IM_FIXED for a known result. Zero leaves the lookup
-   to the ordinary path without proving it fixed. */
-static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs, ElabCaptureIncludes *includes) {
+   IM_UNDEF or IM_FIXED for a known result, IM_INCLUDES for a chain
+   with only include guards. Zero leaves the lookup to the ordinary
+   path without proving it fixed. */
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan) {
   if (cplan_rt_site(c, cls)) return 0;
   /* A placed lookup reads at its statement. A deferred one cannot
      precede its enclosing definition, but may see every later write. */
   LoadPoint p = elab_point_of(c, id);
   int deferred = p.region < 0 || elab_in_kept_block(c, id);
   if (deferred) p = elab_point_from(c, id);
-  if (includes) includes->placed = !deferred;
+  ElabVersion *vs = plan->vs;
+  ElabCaptureIncludes *includes = &plan->includes;
+  *includes = (ElabCaptureIncludes){ .items = plan->gates, .placed = !deferred };
   int n = elab_capture_versions(c, cls, sym, p, vs, VER_MAX_ARMS, includes);
+  if (!n && (includes->n || includes->later || includes->fixed)) return IM_INCLUDES;
   if (n <= 0) return 0;
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
     const LrDef *at;
     int known = elab_method_at(c, cls, sym, 0, p, &at);
+    /* Only a definition or undef ahead of the first guard can keep
+       the same answer when that include runs. */
+    if (includes->n && known != ELAB_UNKNOWN) {
+      int i = 0, end = plan->gates[0].before;
+      while (i < end && vs[i].v != at) i++;
+      if (i == end) known = ELAB_UNKNOWN;
+    }
     if (known == ELAB_YES && (!at || !at->arm1)) return IM_FIXED;
     if (known == ELAB_NO && at && at->kind == LR_UNDEF) return IM_UNDEF;
   }
@@ -14167,31 +14193,30 @@ static void instance_body(Compiler *c, int id, int cls, int dc, int mi, CplanIns
   arm->own = dc == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
 }
 
-/* Might a builtin answer sym for the instances of the program's class k, where the program defines none: a builtin
-   module its chain includes, Object's and Kernel's methods for a class under Object, any builtin's for a class under
-   another builtin (Struct, an exception). Such a capture is no NameError: an UnboundMethod of a builtin method is not
-   modeled. */
+/* An included builtin or the builtin root may still answer after
+   the program's definitions run out. Consult the root's hierarchy,
+   including private methods, just as a super lookup does. */
 static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym, const ElabCaptureIncludes *includes) {
   /* Do not count a guarded or later include again through the final
      table. Kernel can still supply a private method such as select. */
-  if (includes && (includes->n || includes->later) && !includes->fixed) {
-    if (core_method_vis("Kernel", sym, 0, NULL) > 0 && elab_class_kernel(c, k) != KERN_LACKS) return 1;
-  } else if (comp_chain_core_answers(c, k, sym)) return 1;
+  if ((!includes || includes->fixed || (!includes->n && !includes->later)) && comp_chain_core_answers(c, k, sym)) return 1;
   if (comp_class_is_module(c, &c->classes[k])) return 0;
-  if (class_builtin_parent(c, k) != -116) return builtin_method_known_any(sym);
-  return builtin_every_object_answers(sym, 0);
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  return root ? core_method_vis(root, sym, 1, NULL) != 0 : builtin_method_known_any(sym);
 }
 
 static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, int absent) {
-  ElabVersion vs[VER_MAX_ARMS];
-  ElabCaptureInclude gates[VER_MAX_ARMS];
-  ElabCaptureIncludes includes = { .items = gates };
-  int n = instance_versions(c, id, cls, sym, vs, &includes), m = 0, g = 0;
+  InstanceVersions plan;
+  int n = instance_versions(c, id, cls, sym, &plan), m = 0, g = 0;
   if (n == IM_UNDEF) {
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
   }
-  if (n <= 0) return 0;
+  if (n == IM_INCLUDES) n = 0;
+  else if (n <= 0) return 0;
+  ElabCaptureIncludes includes = plan.includes;
+  const ElabVersion *vs = plan.vs;
+  const ElabCaptureInclude *gates = plan.gates;
   /* A late include can be last, with no inherited definition behind it. */
   for (int i = 0; i <= n; i++) {
     while (g < includes.n && gates[g].before == i) {
@@ -14239,7 +14264,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
       out[m++] = arm;
     }
   }
-  if (!m && absent && includes.later) out[m++] = (CplanInstanceArm){ .kind = CP_IM_ABSENT };
+  if (!m && (includes.later || includes.fixed)) out[m++] = (CplanInstanceArm){ .kind = CP_IM_ABSENT };
   if (m && !includes.covered) out[0].builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym, &includes);
   return m;
 }
@@ -18590,8 +18615,8 @@ static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
       if (!cplan_boxed_instance_arms(c, id, k, e->name, arms) || arms[0].kind != CP_IM_METHOD) return 0;
       if (arms[0].cell[0]) continue;
     } else if (class_value_bind_call_target(c, id, k, e->name, NULL) < 0) return 0;
-    ElabVersion vs[VER_MAX_ARMS];
-    if (instance_versions(c, id, k, e->name, vs, NULL) != IM_FIXED) return 0;
+    InstanceVersions plan;
+    if (instance_versions(c, id, k, e->name, &plan) != IM_FIXED) return 0;
   }
   return 1;
 }
@@ -29208,8 +29233,9 @@ static void instance_capture_cells(Compiler *c, int keep) {
     int recv = nt_ref(c->nt, id, "receiver");
     if (recv < 0 || !sym || !class_recv_may_be_dynamic(c, recv) || !instance_capture_needed(c, id, sym)) continue;
     for (int k = 0; k < c->nclasses; k++) {
-      ElabVersion vs[VER_MAX_ARMS];
-      int n = instance_versions(c, id, k, sym, vs, NULL);
+      InstanceVersions plan;
+      int n = instance_versions(c, id, k, sym, &plan);
+      const ElabVersion *vs = plan.vs;
       for (int j = 0; j < n; j++) {
         if (j && vs[j].cell == vs[j - 1].cell) continue;
         if (keep) {

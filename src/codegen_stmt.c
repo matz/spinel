@@ -22761,16 +22761,69 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
   if (!emit_call_stmt_fast_path(c, id, b, indent, nt)) emit_discarded_stmt(c, id, b, indent, NK_CallNode);
 }
 
+/* `k = Struct.new(:a) do break v if c; ... end`: the block's statements run
+   in a break scope, and a break out of them gives the local its value in
+   place of the class (CRuby's break out of the builder call). The slot
+   holds both, boxed; 0 when it does not (the plain write is emitted). */
+static int emit_breaking_builder_write(Compiler *c, int id, int sci, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+  if (!lv || lv->is_cell || repr_of_slot(c, lv).kind != RK_BOXED) return 0;
+  int t = ++g_tmp;
+  const char *ln = rename_local(nm);
+  emit_indent(b, indent);
+  buf_printf(b, "{ int _brkexc%d = sp_exc_top, _brkcat%d = sp_catch_top, _brkgc%d = sp_gc_nroots; "
+                "sp_proc_home *_brkph%d = sp_proc_ret_head; (void)_brkexc%d; (void)_brkcat%d; (void)_brkgc%d; (void)_brkph%d;\n",
+             t, t, t, t, t, t, t, t);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "int SP_CLEANUP(sp_brk_scope_end) _brkg%d = sp_brk_top; (void)_brkg%d;\n", t, t);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "sp_int _brkser%d = sp_brk_push(); (void)_brkser%d;\n", t, t);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "int _brkslot%d = sp_brk_top;\n", t);
+  emit_indent(b, indent + 1);
+  buf_puts(b, "if (setjmp(sp_brk_stack[sp_brk_top - 1]) == 0) {\n");
+  emit_indent(b, indent + 2);
+  buf_printf(b, "lv_%s = sp_box_class(((sp_Class){%d}));\n", ln, sci);
+  char ser[32]; snprintf(ser, sizeof ser, "_brkser%d", t);
+  CgLoopState sv = g_cg.loop;
+  g_cg.loop.brk_ser_var = ser;
+  g_cg.loop.brk_ensure_base = g_cg.fn.ensure_depth;
+  g_cg.loop.brk_exc_base = g_cg.fn.exc_frame_depth;
+  g_cg.loop.brk_rescue_base = g_cg.fn.rescue_save_depth;
+  g_cg.loop.brk_outer = NULL;
+  g_cg.loop.brk_call = -1;
+  g_cg.loop.ljump_block = -1;
+  emit_class_body_stmts(c, sci, class_def_body(nt, id), b, indent + 2);
+  g_cg.loop = sv;
+  emit_indent(b, indent + 2); buf_puts(b, "sp_brk_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "}\n");
+  emit_indent(b, indent + 1); buf_puts(b, "else {\n");
+  emit_indent(b, indent + 2); buf_printf(b, "_brklbl%d: SP_UNUSED;\n", t);
+  emit_indent(b, indent + 2);
+  buf_printf(b, "sp_gc_nroots = _brkgc%d; sp_exc_top = _brkexc%d; sp_catch_top = _brkcat%d; sp_brk_top = _brkslot%d; sp_proc_ret_head = _brkph%d;\n",
+             t, t, t, t, t);
+  emit_indent(b, indent + 2); buf_printf(b, "lv_%s = sp_brk_val[sp_brk_top - 1];\n", ln);
+  emit_indent(b, indent + 2); buf_puts(b, "sp_brk_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "}\n");
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  return 1;
+}
+
 static void emit_local_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   const NodeTable *nt = c->nt;
   if (ty_k == NK_LocalVariableWriteNode) {
-    emit_assign(c, id, b, indent);
     /* `k = Struct.new(...) do ... end`: the block's statements run too */
     int v = nt_ref(nt, id, "value");
     if (v >= 0 && class_def_is_record_call(nt, v)) {
       int sci = elab_builder_class(c, id);
+      if (sci >= 0 && call_breaks(c, v) && emit_breaking_builder_write(c, id, sci, b, indent)) return;
+      emit_assign(c, id, b, indent);
       if (sci >= 0) emit_class_body_stmts(c, sci, class_def_body(nt, id), b, indent);
+      return;
     }
+    emit_assign(c, id, b, indent);
     return;
   }
   if (ty_k == NK_LocalVariableOperatorWriteNode) { emit_op_assign(c, id, b, indent); return; }

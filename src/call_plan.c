@@ -29647,14 +29647,19 @@ static int remove_mixin_cells(Compiler *c, int cls, int owner, int *cells) {
 static void ver_eval_cell_name(int evals, char cell[32]) {
   snprintf(cell, 32, "$__spinel_eval_%d", evals);
 }
+int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, char cell[32]) {
+  int evals = 0;
+  int string = elab_method_string_name(c, id, arg, name, &evals);
+  if (evals) ver_eval_cell_name(evals, cell);
+  else cell[0] = 0;
+  return string;
+}
 static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, int arg, CplanBodyRemove *out) {
   const char *nm = vis_arg_name(c->nt, arg);
   if (!nm) return 0;
   memset(out, 0, sizeof *out);
   out->name = nm;
-  int evals = 0;
-  out->string_name = rm && elab_remove_string_name(c, id, arg, nm, &evals);
-  if (evals) ver_eval_cell_name(evals, out->eval_cell);
+  out->string_name = rm && cplan_method_string_name(c, id, arg, nm, out->eval_cell);
   out->cls = cls;
   out->sg = sg;
   out->is_remove = rm;
@@ -29731,7 +29736,7 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemo
   }
   if (framed) elab_plan_leave(c);
   if (own != ELAB_NO) return 0;
-  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_remove_string_name(c, id, arg, name, NULL) };
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_method_string_name(c, id, arg, name, NULL) };
   return 1;
 }
 /* A definition and an undef write the same version cell. Test only
@@ -29766,35 +29771,49 @@ static void ver_alias_cell(Compiler *c, int id, int keep) {
   }
 }
 
-/* A method body can run on both sides of the very same eval. Share one
-   monotonic cell per observed spelling, written on entry to any text
-   that interns it, before even the first statement can raise. */
-static void ver_eval_cells(Compiler *c, int keep) {
-  SpStrSet seen = {0};
-  for (int id = an_calls_named_first(c, "remove_method"); id >= 0; id = an_calls_named_next(id)) {
+/* Index each spelling once. Only a lookup that can see both answers
+   needs a cell. It becomes true when a definition or eval interns
+   the name, even if the first statement of the text raises. */
+typedef struct { SpStrSet indexed, cells; } MethodIdSets;
+static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int removal) {
+  const char *op = removal ? "remove_method" : "instance_method";
+  for (int id = an_calls_named_first(c, op); id >= 0; id = an_calls_named_next(id)) {
     int cls, sg, argc;
-    if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
+    if (removal) {
+      if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
+    } else {
+      int use = comp_recv_parent(c, id);
+      if (use < 0 || !nt_name_is(c->nt, use, SYM_BIND_CALL)) continue;
+    }
     const int *args = nt_call_args(c->nt, id, &argc);
     for (int k = 0; k < argc; k++) {
       int arg = args[k], evals;
       if (nt_kind(c->nt, arg) != NK_StringNode) continue;
       const char *name = vis_arg_name(c->nt, arg);
-      if (!name || !elab_remove_string_name(c, id, arg, name, &evals) || !evals ||
-          !sp_strset_add_ref(&seen, name, 16)) continue;
+      if (!name || sp_strset_has(&seen->cells, name)) continue;
+      if (!keep && sp_strset_add_ref(&seen->indexed, name, 16)) elab_index_method_id(c, name);
+      if (!elab_method_string_name(c, id, arg, name, &evals) || !evals) continue;
+      sp_strset_add_ref(&seen->cells, name, 16);
       char cell[32];
       ver_eval_cell_name(evals, cell);
       if (keep) { ver_cell_keep(c, cell); continue; }
       int top = prog_root_stmts(c, 0), ntop = 0, at;
       const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
-      while ((at = elab_next_id_eval(c, &evals)) >= 0) {
+      while ((at = elab_next_id_site(c, &evals)) >= 0) {
         int list = elab_stmt_list(c, at, NULL);
         if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
       }
       args = nt_call_args(c->nt, id, &argc);
     }
   }
-  sp_strset_free_refs(&seen);
+}
+static void ver_eval_cells(Compiler *c, int keep) {
+  MethodIdSets seen = {0};
+  ver_eval_cells_for(c, keep, &seen, 1);
+  ver_eval_cells_for(c, keep, &seen, 0);
+  sp_strset_free_refs(&seen.indexed);
+  sp_strset_free_refs(&seen.cells);
 }
 
 static void ver_alias_cells(Compiler *c, int keep) {

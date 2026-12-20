@@ -58796,7 +58796,7 @@ static void an_private_ivar_names(Compiler *c) {
 void analyze_program(Compiler *c) {
   g_join_c = c;
   /* Capture source IDs before a Symbol block becomes a named call. */
-  elab_note_removal_ids(c);
+  elab_note_method_ids(c);
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;

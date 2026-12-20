@@ -218,7 +218,7 @@ struct LoadRecord {
      defs fill) has methods the record never saw, and no entry (lr_class). */
   struct LrClass *cls; int ncls, ccls;
   SpStrSet literal_ids;  /* identifiers and literal Symbols compiled with the source */
-  SpStrIntMap eval_ids;  /* name -> grafts whose text supplies it */
+  SpStrIntMap eval_ids;  /* name -> statements that intern it */
   struct LrEvalId { int first, next; } *eval_sites;
   int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
@@ -25437,6 +25437,16 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
   return 1;
 }
 
+static void lr_note_id(LoadRecord *r, const char *id, int first) {
+  if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); return; }
+  if (sp_strset_has(&r->literal_ids, id)) return;
+  int prev = sp_strint_get(&r->eval_ids, id, -1);
+  if (prev >= 0 && r->eval_sites[prev].first == first) return;
+  SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
+  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev };
+  sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
+}
+
 /* The parser also interns ordinary short Strings, so pool membership
    alone cannot distinguish a String from an identifier. */
 static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *par, int first) {
@@ -25446,22 +25456,29 @@ static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *pa
     if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
     const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
     if (!id) continue;
-    if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); continue; }
-    if (sp_strset_has(&r->literal_ids, id)) continue;
-    int prev = sp_strint_get(&r->eval_ids, id, -1);
-    if (prev >= 0 && r->eval_sites[prev].first == first) continue;
-    SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
-    r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev };
-    sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
+    lr_note_id(r, id, first);
+    /* Assignment interns both names. A plain setter declaration
+       interns only the writer. Compound assignments store both. */
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_CallTargetNode || (k == NK_CallNode && nt_attr_write(nt, i))) {
+      char local[ELAB_FORM_NAME_CAP];
+      char *base = setter_base_of(id, local, sizeof local);
+      if (base) lr_note_id(r, base, first);
+      if (base != local) free(base);
+    } else if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode) {
+      const char *write = nt_str(nt, i, "write_name");
+      if (write) lr_note_id(r, write, first);
+    }
   }
 }
 
-/* A method need never run for its literals to have IDs. A text eval
-   can introduce the only removal, so capture the source before lowering
-   in that case too. A synthetic call name is not a source identifier. */
-void elab_note_removal_ids(Compiler *c) {
+/* Capture source IDs before lowering introduces synthetic names.
+   An eval can introduce the only lookup or removal. */
+void elab_note_method_ids(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1) ||
+  if ((nt_sym_lookup(nt, "instance_method", sizeof "instance_method" - 1) &&
+       nt_sym_lookup(nt, "bind_call", sizeof "bind_call" - 1)) ||
+      nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1) ||
       nt_sym_lookup(nt, "class_eval", sizeof "class_eval" - 1) ||
       nt_sym_lookup(nt, "module_eval", sizeof "module_eval" - 1))
     lr_index_literal_ids(c, nt, comp_parent_map(c), -1);
@@ -25474,14 +25491,35 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
   lr_index_literal_ids(c, text, nt_parents(text), first);
 }
 
-int elab_next_id_eval(Compiler *c, int *evals) {
+/* A string argument to a definition can introduce the ID at run
+   time. A writer also interns the base name passed to attr_writer.
+   Index only names that can be observed through a failing lookup. */
+void elab_index_method_id(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !*name || builtin_interned_name(name) || sp_strset_has(&r->literal_ids, name)) return;
+  char *writer = setter_name_of(name);
+  for (int w = 0; w <= 1; w++) {
+    const LrVers *x = lr_vers(r, w ? writer : name);
+    for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
+      for (int j = 0; j < r->hist[h].n; j++) {
+        const LrDef *d = &r->hist[h].v[j];
+        if (!lr_is_version(d) || (w ? d->kind != LR_WRITER : d->kind >= LR_UNDEF)) continue;
+        /* A visibility modifier can wrap the definition. */
+        const LrStmt *s = lr_stmt_of(r, d->node);
+        if (s) lr_note_id(r, name, s->node);
+      }
+  }
+  free(writer);
+}
+
+int elab_next_id_site(Compiler *c, int *evals) {
   if (!*evals) return -1;
   const struct LrEvalId *site = &c->lrec->eval_sites[*evals - 1];
   *evals = site->next + 1;
   return site->first;
 }
 
-int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, int *evals) {
+int elab_method_string_name(Compiler *c, int site, int arg, const char *name, int *evals) {
   if (evals) *evals = 0;
   LoadRecord *r = c->lrec;
   if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) ||
@@ -25494,10 +25532,15 @@ int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, in
     if (evals) *evals = i + 1;
     return 1;
   }
-  for (; i >= 0; i = r->eval_sites[i].next) {
-    int order = elab_cmp(elab_point_of(c, r->eval_sites[i].first), at);
-    if (order == PROG_BEFORE || order == PROG_SAME) return 0;
+  int uncertain = 0;
+  for (int j = i; j >= 0; j = r->eval_sites[j].next) {
+    int first = r->eval_sites[j].first;
+    int order = elab_cmp(elab_point_of(c, first), at);
+    if (order == PROG_AFTER) continue;
+    if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;
+    else if (order == PROG_BEFORE || order == PROG_SAME) return 0;
   }
+  if (uncertain) { *evals = i + 1; return 1; }
   /* A writer or define_method can introduce a spelling absent from
      the source IDs. Only earlier definitions count: the inventory of
      names also includes texts the walk has yet to graft. */
@@ -25555,7 +25598,7 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   if (recv == -2) { *checked = 0; return -1; }
   int base = nt->count;
   const char *name = vis_arg_name(nt, av[count]);
-  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_remove_string_name(c, node, av[count], name, NULL))
+  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_method_string_name(c, node, av[count], name, NULL))
                                : disp_raise_undef_absent(c, cls, recv, name);
   for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, node);
   if (!count) nt_node_reset_keep_loc(nt, node, "NilNode");

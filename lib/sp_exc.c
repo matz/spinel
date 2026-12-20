@@ -757,10 +757,13 @@ SP_NORETURN void sp_raise_remove_absent(sp_int cls, int sg, const char *name, co
   const char *msg = sp_sprintf(sg ? "method '%s' not defined in #<Class:%s>" : "method '%s' not defined in %s", name, owner);
   sp_raise_method_name_error(sp_box_class((sp_Class){sg ? sp_sclass_id(cls) : cls}), name, string_name, msg);
 }
+SP_NORETURN void sp_raise_lookup_absent(sp_RbVal recv, const char *name, int string_name, const char *kind, const char *owner) {
+  const char *msg = sp_sprintf("undefined method '%s' for %s '%s'", name, kind, owner);
+  sp_raise_method_name_error(recv, name, string_name, msg);
+}
 /* Unlike a failed call, undef reports a frozen String as its name. */
 SP_NORETURN void sp_raise_undef_absent(sp_RbVal recv, const char *name, const char *kind, const char *owner) {
-  const char *msg = sp_sprintf("undefined method '%s' for %s '%s'", name, kind, owner);
-  sp_raise_method_name_error(recv, name, 1, msg);
+  sp_raise_lookup_absent(recv, name, 1, kind, owner);
 }
 /* Write the staged introspection values (receiver/key/value) into the carried
    exception, creating one when the raise had none (see sp_raise_cls). */

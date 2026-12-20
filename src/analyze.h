@@ -277,7 +277,7 @@ long long elab_sort_key(Compiler *c, int node);
 int elab_check_on(Compiler *c);
 void elab_dump(Compiler *c, FILE *out);
 void elab_free(Compiler *c);
-void elab_note_removal_ids(Compiler *c);
+void elab_note_method_ids(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
 void elab_note_spliced_const_write(Compiler *c, int node);   /* ...and one a form of the walk splices in (#10791) */
 int elab_source_writes_const(Compiler *c, const char *name, int top);   /* ...one of them writes `name` (top: where the top level finds it) */
@@ -886,11 +886,12 @@ int elab_runs_with_body(Compiler *c, int node, int body);
    *writer (where set) says whether it is a writer */
 enum { ELAB_FORM_NAME_CAP = 256 };
 const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf, size_t nb, int *writer);
-/* A failed removal reports a String until the spelling has an ID. For a
-   deferred call, *evals receives the list of texts that can supply one.
-   elab_next_id_eval returns the next text's first statement, -1 at end. */
-int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, int *evals);
-int elab_next_id_eval(Compiler *c, int *evals);
+/* A failed lookup or removal reports a String until the spelling has
+   an ID. For a runtime choice, *evals lists the statements that can
+   introduce it. elab_next_id_site returns each node or -1 at end. */
+int elab_method_string_name(Compiler *c, int site, int arg, const char *name, int *evals);
+int elab_next_id_site(Compiler *c, int *evals);
+void elab_index_method_id(Compiler *c, const char *name);
 /* Does a Method's maker that reads the method tables (method,
    instance_method and their kin, by a literal name, LR_REFL_MAKER) name
    `name`? */

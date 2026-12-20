@@ -26607,6 +26607,25 @@ CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n) {
   return sym && site >= 0 ? cplan_capture_class_arms(c, site, sym, n) : NULL;
 }
 
+/* A parent that only undefines an inherited method has no function
+   for super to find. Start the reflective lookup at that table. */
+static int capture_undef_parent(Compiler *c, const Scope *source, int *body) {
+  const Scope *s = comp_super_site(c, source);
+  if (s->class_id < 0 || !s->name || s->entry) return -1;
+  int p = comp_super_parent(c, s->class_id, s->is_cmethod);
+  if (p < 0) return -1;
+  const char *name = comp_super_name(c, p, s);
+  if (!name || !ct_version_named(c, name) || comp_super_shadow(c, s)) return -1;
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_chain_versions(c, p, s->is_cmethod, name, vs, VER_MAX_ARMS);
+  if (n < 2 || !elab_capture_undef(c, vs)) return -1;
+  int i = 1;
+  while (i < n && elab_capture_undef(c, &vs[i])) i++;
+  if (i == n || !comp_capture_def_scope(c, vs[i].v->scope)) return -1;
+  *body = vs[i].v->scope;
+  return elab_version_owner(c, vs);
+}
+
 /* A container can erase the capture site. Keep the same chain for
    reachability and binding, even if only an override is ever named. */
 int cplan_capture_parents(Compiler *c, int mi, int **out) {
@@ -26664,8 +26683,10 @@ int cplan_super_method_target(Compiler *c, int mi) {
   if (c->ver_built && comp_capture_def_scope(c, t)) {
     const Scope *m = &c->scopes[t];
     const char *name = comp_scope_user_name(m);
-    int ar = ver_call_arity(c, -1, m->class_id, m->is_cmethod, name, t);
-    int entry = ct_entry_of(c, VER_ENTRY_CHAIN, m->class_id, m->is_cmethod, name, ar);
+    int body, cls = capture_undef_parent(c, &c->scopes[from], &body);
+    if (cls < 0 || c->scopes[body].class_id != m->class_id) cls = m->class_id;
+    int ar = ver_call_arity(c, -1, cls, m->is_cmethod, name, t);
+    int entry = ct_entry_of(c, VER_ENTRY_CHAIN, cls, m->is_cmethod, name, ar);
     if (entry >= 0) return entry;
   }
   /* (a copy the super runs through its guard: the guard's entry, whose arms test the mixin's cells, as the super's
@@ -29942,6 +29963,11 @@ static void instance_capture_cells(Compiler *c, int keep) {
   }
 }
 
+static void ver_need_capture_chain(Compiler *c, VerNeeds *o, int cls, int sg, const char *name, int mi) {
+  int ar = ver_call_arity(c, -1, cls, sg, name, mi);
+  VerNeed w = { VER_ENTRY_CHAIN, cls, sg, mi, ar, name };
+  if (!ver_need_has(c, o, w)) ver_need_add(o, w);
+}
 void ver_entries_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   const char *names[2];
@@ -29991,11 +30017,11 @@ void ver_entries_build(Compiler *c) {
   if (c->has_capture_definitions && an_calls_named_first(c, "super_method") >= 0) {
     for (int i = 1; i < c->nscopes; i++) {
       const Scope *s = &c->scopes[i];
-      if (s->is_proc_form || s->replaced || !comp_capture_def_scope(c, i)) continue;
+      if (s->is_proc_form || s->replaced || !s->name) continue;
       const char *name = comp_scope_user_name(s);
-      int ar = ver_call_arity(c, -1, s->class_id, s->is_cmethod, name, i);
-      VerNeed w = { VER_ENTRY_CHAIN, s->class_id, s->is_cmethod, i, ar, name };
-      if (!ver_need_has(c, &o, w)) ver_need_add(&o, w);
+      if (comp_capture_def_scope(c, i)) ver_need_capture_chain(c, &o, s->class_id, s->is_cmethod, name, i);
+      int body, cls = capture_undef_parent(c, s, &body);
+      if (cls >= 0) ver_need_capture_chain(c, &o, cls, s->is_cmethod, comp_scope_user_name(&c->scopes[body]), body);
     }
   }
   for (int id = 0, n0 = nt->count; id < n0; id++) {

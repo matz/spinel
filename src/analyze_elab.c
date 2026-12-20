@@ -1996,7 +1996,7 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
    low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
    come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
    an answer taken back leaves */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove; unsigned low_ask; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst;
@@ -28078,15 +28078,22 @@ void elab_mark_super_captures(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || an_calls_named_first(c, "super_method") < 0) return;
   for (int i = 0; i < r->nhist; i++) {
-    const LrHist *h = &r->hist[i];
+    LrHist *h = &r->hist[i];
+    h->capture_undef = 0;
     if (h->a < 0) continue;
-    int late = !h->b && h->n == 1 && !h->v[0].early;
-    if (!late && !elab_method_replaced(c, h->name)) continue;
+    /* An intermediate class can hide an inherited definition without
+       ever defining the method itself. Keep that stopping point. */
+    const LrDef *first = lr_first_version(h);
+    int stop = first && first->kind == LR_UNDEF;
+    for (int j = 0; stop && j < h->n; j++)
+      if (&h->v[j] != first && h->v[j].kind != LR_VIS) stop = 0;
+    int presence = stop || (!h->b && h->n == 1 && !h->v[0].early);
+    if (!presence && !elab_method_replaced(c, h->name)) continue;
     if (!r->refl_capture_any && !elab_method_captured(c, h->name) &&
         !lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) && !an_aliases_name(c, h->name, NULL)) continue;
     ElabVersion vs[VER_MAX_ARMS];
     int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
-    int changing = late && n > 1;
+    int changing = presence && n > 1;
     for (int j = 0; j < n; j++) {
       int owner = elab_version_owner(c, &vs[j]);
       const LrDef *v = vs[j].v;
@@ -28099,6 +28106,7 @@ void elab_mark_super_captures(Compiler *c) {
       if (j && vs[j].hist == vs[j - 1].hist) changing = 1;
     }
     if (!changing) continue;
+    h->capture_undef = stop;
     /* A single definition already installed before the override is
        a fixed step. A later one needs its own presence test. */
     int accessor = 0;
@@ -28113,11 +28121,17 @@ void elab_mark_super_captures(Compiler *c) {
       int attr = v->kind == LR_READER || v->kind == LR_WRITER ||
                  (v->kind == LR_DEF && nt_int(c->nt, v->node, "inherited_reader", 0));
       if (attr && !accessor) accessor = v->scope;
-      if ((!j && late) || (j && vs[j].hist == vs[j - 1].hist) || (j + 1 < n && vs[j].hist == vs[j + 1].hist) ||
-          (j && !elab_def_before_call(c, vs[j - 1].v->node, vs[j].v->node)))
+      if ((!j && presence) || (j && vs[j].hist == vs[j - 1].hist) || (j + 1 < n && vs[j].hist == vs[j + 1].hist) ||
+          (j && ((stop && vs[j - 1].v->kind == LR_UNDEF) || !elab_def_before_call(c, vs[j - 1].v->node, vs[j].v->node))))
         lr_capture_definition(c, v->scope, attr ? accessor : v->scope);
     }
   }
+}
+
+/* A captured body may be shared by several paths. Only the history
+   whose own lookup passed the checks above can supply a stopping arm. */
+int elab_capture_undef(Compiler *c, const ElabVersion *ev) {
+  return ev->v->kind == LR_UNDEF && c->lrec->hist[ev->hist].capture_undef;
 }
 
 /* A snapshot needs a new name and a single owner.

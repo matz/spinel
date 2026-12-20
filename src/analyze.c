@@ -56683,6 +56683,24 @@ static void an_phase_value_types(Compiler *c) {
           c->classes[q].is_value_type &&
           (!s->name || !is_initialize_name(s->name) || s->class_id != q))
         c->classes[q].is_value_type = 0;
+      /* (and one in initialize inside a lambda or a proc: the proc captures
+         a by-value self as a copy, which the write would take) */
+      if (s && q >= 0 && q < c->nclasses && c->classes[q].is_value_type) {
+        const int *par = comp_parent_map(c);
+        for (int a = par[id]; a >= 0 && a != s->def_node; a = par[a]) {
+          NodeKind ak = nt_kind(c->nt, a);
+          int pc = ak == NK_BlockNode ? par[a] : -1;
+          const char *pn = pc >= 0 && nt_kind(c->nt, pc) == NK_CallNode ? nt_str(c->nt, pc, "name") : NULL;
+          int prc = pn ? nt_ref(c->nt, pc, "receiver") : -1;
+          if (ak == NK_LambdaNode ||
+              (pn && prc < 0 && (sp_streq(pn, "proc") || sp_streq(pn, "lambda"))) ||
+              (pn && is_new_name(pn) && prc >= 0 && nt_kind(c->nt, prc) == NK_ConstantReadNode &&
+               nt_str(c->nt, prc, "name") && sp_streq(nt_str(c->nt, prc, "name"), "Proc"))) {
+            c->classes[q].is_value_type = 0;
+            break;
+          }
+        }
+      }
       /* a block on a boxed receiver writes the instance of each class it
          runs on (the arms of emit_ie_poly), which a by-value one would take
          on its copy */

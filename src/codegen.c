@@ -23688,7 +23688,10 @@ static int class_is_hashkey(Compiler *c, int k) {
    it hashes the key, and the program can watch that call */
 static int class_is_hashonly_key(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
-  if (!ci->instantiated || ci->is_struct || ci->is_data || ci->is_value_type) return 0;
+  /* a Struct or Data class with a hash of its own hashes by it too; its
+     eql? stays the member-wise one (class_is_value_eql), where another
+     class's stays identity */
+  if (!ci->instantiated || ci->is_value_type) return 0;
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
   Scope *h_m = &c->scopes[h_mi];

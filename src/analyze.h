@@ -825,6 +825,9 @@ int elab_method_holder(Compiler *c, const char *name, int i, int *cls, int *sg);
    copied (mixins), renamed (prepend shadows, alias captures) and made
    their methods, ahead of the inference. */
 void elab_mark_versions(Compiler *c);
+/* Record the defining scope shared by copies of a captured definition. */
+void elab_mark_capture_def(Compiler *c, int mi);
+void elab_mark_super_captures(Compiler *c);
 /* does node run whenever the body of def node `def` runs: is it inside that
    body with no lambda, nested def or deferred block between? */
 int elab_runs_with(Compiler *c, int node, int def);

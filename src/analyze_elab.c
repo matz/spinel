@@ -15597,7 +15597,7 @@ static int lr_baf_bvis(int vis) {
 }
 /* A conditional dispatcher can change its answer after the copy. Only a
    plain def has a body that can be saved by scope alone. */
-static int lr_baf_plain_def(Compiler *c, const LrDef *d) {
+static int lr_plain_capture_def(Compiler *c, const LrDef *d) {
   return d->kind == LR_DEF && d->scope > 0 && !d->arm1 &&
          !nt_int(c->nt, d->node, "cond_dispatch", 0) && !nt_int(c->nt, d->node, "cond_arm", 0);
 }
@@ -15647,7 +15647,7 @@ static int lr_baf_own(void *ud, int cls, int sg) {
       /* The first def guarantees presence. Replacements on the same side
          must preserve visibility, which the alias records here. */
       if (cls != b->alias->cls || sg != b->alias->sg || v->vis != vis ||
-          !lr_baf_plain_def(b->c, def) || !lr_baf_plain_def(b->c, v)) {
+          !lr_plain_capture_def(b->c, def) || !lr_plain_capture_def(b->c, v)) {
         b->ambig = 1;
         return LR_W_STOP;
       }
@@ -28008,6 +28008,45 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   return out;
 }
 
+void elab_mark_capture_def(Compiler *c, int mi) {
+  nt_node_set_int((NodeTable *)c->nt, c->scopes[mi].def_node, "capture_def_scope", mi);
+  c->has_capture_definitions = 1;
+}
+
+/* A Method of an override can reach earlier definitions even if the
+   program never calls the parent class by name. */
+void elab_mark_super_captures(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || an_calls_named_first(c, "super_method") < 0) return;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a < 0) continue;
+    int late = !h->b && h->n == 1 && !h->v[0].early;
+    if (!late && !elab_method_replaced(c, h->name)) continue;
+    if (!r->refl_capture_any && !elab_method_captured(c, h->name) &&
+        !lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) && !an_aliases_name(c, h->name, NULL)) continue;
+    ElabVersion vs[VER_MAX_ARMS];
+    int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
+    int changing = late && n > 1;
+    for (int j = 0; j < n; j++) {
+      int owner = elab_version_owner(c, &vs[j]);
+      if (owner < 0 || comp_class_is_module(c, &c->classes[owner]) || !lr_plain_capture_def(c, vs[j].v)) {
+        changing = 0;
+        break;
+      }
+      if (j && vs[j].hist == vs[j - 1].hist) changing = 1;
+    }
+    if (!changing) continue;
+    /* A single definition already installed before the override is
+       a fixed step. A later one needs its own presence test. */
+    for (int j = 0; j < n; j++) {
+      if ((!j && late) || (j && vs[j].hist == vs[j - 1].hist) || (j + 1 < n && vs[j].hist == vs[j + 1].hist) ||
+          (j && !elab_def_before_call(c, vs[j - 1].v->node, vs[j].v->node)))
+        elab_mark_capture_def(c, vs[j].v->scope);
+    }
+  }
+}
+
 /* A snapshot needs a new name and a single owner.
    A competing destination may have its own visibility or accessor, and
    a mixin behind the source can supply a different super to each version. */
@@ -28032,7 +28071,7 @@ static int lr_body_alias_sources(Compiler *c, const LrHist *h, const LrDef *d, i
   int n = elab_history_versions(c, cls, sg, d->target, src, VER_MAX_ARMS);
   if (n < 2) return 0;
   for (int j = 0; j < n; j++) {
-    if (src[j].n != j + 1 || !lr_baf_plain_def(c, src[j].v)) return 0;
+    if (src[j].n != j + 1 || !lr_plain_capture_def(c, src[j].v)) return 0;
     scopes[j] = src[j].v->scope;
   }
   return n;

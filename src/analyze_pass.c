@@ -32313,6 +32313,21 @@ static void cr_add_missing(Compiler *c, int m, char ***out, int *n, int *cap, in
   if (mw >= 0 && (mq >= 0 || c->scopes[mw].is_cmethod) && called) cr_add_name(out, n, cap, c->scopes[mw].name);
 }
 
+static void cr_add_method_scopes(const int *targets, int count, char ***out, int *n, int *cap) {
+  for (int i = 0; i < count; i++) {
+    char mark[24];
+    snprintf(mark, sizeof mark, "\x01%d", targets[i]);
+    cr_add_name(out, n, cap, mark);
+  }
+}
+
+static void cr_add_parent_arms(Compiler *c, int mi, char ***out, int *n, int *cap) {
+  int *parents;
+  int np = cplan_capture_parents(c, mi, &parents);
+  cr_add_method_scopes(parents, np, out, n, cap);
+  free(parents);
+}
+
 /* The methods capture m's Method may hold where its target is a version
    entry (cplan_method_held): those the entry's arms call, which it
    reaches itself, and the one an else arm that calls method_missing
@@ -32325,28 +32340,21 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
     int recv = nt_ref(c->nt, m, "receiver"), *targets;
     if (recv < 0) return;
     int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
-    for (int i = 0; i < count; i++) {
-      char mark[24];
-      snprintf(mark, sizeof mark, "\x01%d", targets[i]);
-      cr_add_name(out, n, cap, mark);
-    }
+    cr_add_method_scopes(targets, count, out, n, cap);
     free(targets);
     return;
   }
-  int *parents;
-  int np = cplan_alias_parents(c, mi, &parents);
-  for (int i = 0; i < np; i++) {
-    char mark[24];
-    snprintf(mark, sizeof mark, "\x01%d", parents[i]);
-    cr_add_name(out, n, cap, mark);
+  cr_add_parent_arms(c, mi, out, n, cap);
+  if (c->has_capture_definitions && mi >= 0 && bam_poly_wrapper(c, mi)) {
+    int na;
+    CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
+    for (int i = 0; i < na; i++)
+      if (arms[i].kind == CP_CARM_METHOD) cr_add_parent_arms(c, arms[i].mi, out, n, cap);
+    free(arms);
   }
-  free(parents);
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;
-  for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) {
-    char mark[24];
-    snprintf(mark, sizeof mark, "\x01%d", to[k]);
-    cr_add_name(out, n, cap, mark);
-  }
+  int nh = cplan_method_held(c, mi, m, to);
+  cr_add_method_scopes(to, nh, out, n, cap);
 }
 
 /* The operands of a `method` call whose Method is only queried: the

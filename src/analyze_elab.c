@@ -219,7 +219,7 @@ struct LoadRecord {
   struct LrClass *cls; int ncls, ccls;
   SpStrSet literal_ids;  /* identifiers and literal Symbols compiled with the source */
   SpStrIntMap eval_ids;  /* name -> statements that intern it */
-  struct LrEvalId { int first, next, on_success; } *eval_sites;
+  struct LrEvalId { int first, next, in_call; } *eval_sites;
   int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
@@ -25613,13 +25613,13 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
   return 1;
 }
 
-static void lr_note_id_at(LoadRecord *r, const char *id, int first, int on_success) {
+static void lr_note_id_at(LoadRecord *r, const char *id, int first, int in_call) {
   if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); return; }
   if (sp_strset_has(&r->literal_ids, id)) return;
   int prev = sp_strint_get(&r->eval_ids, id, -1);
   if (prev >= 0 && r->eval_sites[prev].first == first) return;
   SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
-  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev, on_success };
+  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev, in_call };
   sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
 }
 
@@ -25677,7 +25677,7 @@ void elab_index_method_id(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !*name || builtin_interned_name(name) || sp_strset_has(&r->literal_ids, name)) return;
   /* A reflective ivar write also interns its literal spelling. Its
-     argument may raise, so only the completed builtin publishes it. */
+     value may raise, so the builtin publishes the ID after evaluation. */
   if (ivar_name_ok(name)) {
     for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
       int argc;
@@ -25717,10 +25717,10 @@ void elab_index_method_id(Compiler *c, const char *name) {
   free(writer);
 }
 
-int elab_next_id_site(Compiler *c, int *evals, int *on_success) {
+int elab_next_id_site(Compiler *c, int *evals, int *in_call) {
   if (!*evals) return -1;
   const struct LrEvalId *site = &c->lrec->eval_sites[*evals - 1];
-  *on_success = site->on_success;
+  *in_call = site->in_call;
   *evals = site->next + 1;
   return site->first;
 }
@@ -25741,7 +25741,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   int uncertain = 0;
   for (int j = i; j >= 0; j = r->eval_sites[j].next) {
     int first = r->eval_sites[j].first;
-    if (r->eval_sites[j].on_success) { if (evals) uncertain = 1; continue; }
+    if (r->eval_sites[j].in_call) { if (evals) uncertain = 1; continue; }
     int order = elab_cmp(elab_point_of(c, first), at);
     if (order == PROG_AFTER) continue;
     if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;

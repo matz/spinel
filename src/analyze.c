@@ -28836,6 +28836,16 @@ static void mark_empty_hash_const_writes(Compiler *c) {
 static unsigned eh_local_hash(const Scope *rs, const char *name) {
   return sp_strhash(name) ^ (unsigned)((uintptr_t)rs >> 4) * 2654435761u;
 }
+/* The local read a receiver is, through parentheses whose value is their last statement (`(nil; h).each_entry`),
+   or -1 */
+static int eh_recv_local(const NodeTable *nt, int r) {
+  for (int d = 0; r >= 0 && d < 16 && nt_kind(nt, r) == NK_ParenthesesNode; d++) {
+    int b = nt_ref(nt, r, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    r = n > 0 ? st[n - 1] : -1;
+  }
+  return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? r : -1;
+}
 
 static void mark_empty_hash_enum_locals(Compiler *c) {
   if (!c->empty_hash_recv) return;
@@ -28864,8 +28874,8 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
     int hit = 0;
     for (int k = 0; enum_names[k] && !hit; k++) if (sp_streq(nm, enum_names[k])) hit = 1;
     if (!hit) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    int recv = eh_recv_local(nt, nt_ref(nt, id, "receiver"));
+    if (recv < 0) continue;
     const char *lname = nt_str(nt, recv, "name");
     Scope *rs = lname ? comp_scope_of(c, recv) : NULL;
     if (!rs) continue;
@@ -28918,8 +28928,8 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
   if (!any) { free(tab); free(cands); return; }
   /* Pass 3: disqualify candidates that have any key operation. */
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    int r2 = nt_ref(nt, w, "receiver");
-    if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
+    int r2 = eh_recv_local(nt, nt_ref(nt, w, "receiver"));
+    if (r2 < 0) continue;
     const char *rn = nt_str(nt, r2, "name");
     const char *cn = rn ? nt_str(nt, w, "name") : NULL;
     if (!cn) continue;
@@ -28937,8 +28947,8 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
   static const NodeKind idx_kinds[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode };
   for (int ki = 0; ki < 3; ki++) {
     NT_FOREACH_KIND(nt, idx_kinds[ki], w) {
-      int r2 = nt_ref(nt, w, "receiver");
-      if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
+      int r2 = eh_recv_local(nt, nt_ref(nt, w, "receiver"));
+      if (r2 < 0) continue;
       const char *rn = nt_str(nt, r2, "name");
       if (!rn) continue;
       Scope *rs = comp_scope_of(c, r2);

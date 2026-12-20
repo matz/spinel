@@ -26838,6 +26838,58 @@ static int lr_builtin_consts(Compiler *c, int cls) {
    (LR_UNKNOWN_CLASS when it holds none the record knows), ELAB_NO, or
    ELAB_UNKNOWN; on ELAB_NO, *miss is the name that names nothing (ref's
    or a parent's) and *owner the class it was looked up in. */
+/* Does a constant write of the program name nm (`Base = ...`, `Base ||= ...`)? */
+static int lr_name_written(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  for (int n = 0; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    if ((k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+         k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode) && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), nm))
+      return 1;
+    if (k == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), "const_set")) return 1;
+    /* (`A::B::Base = x`: a path's last name) */
+    if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+        k == NK_ConstantPathOperatorWriteNode || k == NK_ConstantPathTargetNode) {
+      int tg = k == NK_ConstantPathTargetNode ? n : nt_ref(nt, n, "target");
+      const char *tn = tg >= 0 ? nt_str(nt, tg, "name") : NULL;
+      if (!tn || sp_streq(tn, nm)) return 1;
+    }
+  }
+  return 0;
+}
+/* Is class j, nested in a namespace (`Views::Base`), out of reach of a bare read of its name whose lexical owner is
+   in: in's path does not lie in j's namespace, and no include, prepend or extend of the program names the
+   namespace's outermost module (which could bring its constants into an ancestor of the read's scope)? */
+static int lr_nested_out_of_reach(Compiler *c, int j, int in) {
+  const char *jp = class_ruby_name(c, j);
+  const char *sep = jp ? strstr(jp, "::") : NULL;
+  if (!sep) return 0;
+  const char *last = jp;
+  for (const char *q = jp; (q = strstr(q, "::")); q += 2) last = q;
+  size_t nsl = (size_t)(last - jp), topl = (size_t)(sep - jp);
+  if (in >= 0) {
+    const char *ip = class_ruby_name(c, in);
+    if (!ip) return 0;
+    /* (the read's own namespace, or one inside or around it) */
+    if (!strncmp(ip, jp, topl) && (ip[topl] == 0 || ip[topl] == ':')) return 0;
+  }
+  (void)nsl;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    const char *cn = nt_str(nt, n, "name");
+    if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, n, &ac);
+    for (int q = 0; q < ac; q++) {
+      int a = av[q];
+      while (a >= 0 && nt_kind(nt, a) == NK_ConstantPathNode && nt_ref(nt, a, "parent") >= 0) a = nt_ref(nt, a, "parent");
+      if (a < 0 || !nt_is_const_ref_kind(nt_kind(nt, a))) return 0;
+      const char *an = nt_str(nt, a, "name");
+      if (!an || (strlen(an) == topl && !strncmp(an, jp, topl))) return 0;
+    }
+  }
+  return 1;
+}
 static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss, int *owner) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -26880,14 +26932,28 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
   }
   int ci = comp_class_at_ruby_path(c, nm);
   const LrClass *kc = ci >= 0 ? lr_class(r, ci) : NULL;
+  int unreached = 0;
   if (ci < 0 && c->class_buckets) {
     for (int j = c->class_head[sp_strhash(nm) % (unsigned)c->class_buckets]; j >= 0; j = c->class_next[j]) {
       if (!c->classes[j].name || !sp_streq(c->classes[j].name, nm)) continue;
+      /* (not a class nested in a namespace the read cannot reach: no lexical scope of the read is in it, and no
+         include, prepend or extend of the program names it) */
+      if (lr_nested_out_of_reach(c, j, in)) continue;
       const LrClass *jc = lr_class(r, j);
       if (!jc || !jc->nopen) { ci = j; kc = jc; }
     }
   }
-  if ((ci >= 0 && (!kc || !kc->nopen)) || lr_reopened(r, nm) || !lr_const_seen(c, nm)) return ELAB_UNKNOWN;
+  /* (where the only classes of the name are such, made where the record does not see them, `1.times do module
+     Views; class Base`, and nothing else of the program writes the name: none) */
+  if (ci < 0)
+    for (int j = 0; j < c->nclasses && unreached >= 0; j++) {
+      const char *rp = class_ruby_name(c, j), *lf = rp;
+      for (const char *q = rp; q && (q = strstr(q, "::")); q += 2) lf = q + 2;
+      if (!lf || !sp_streq(lf, nm)) continue;
+      unreached = lr_nested_out_of_reach(c, j, in) ? 1 : -1;
+    }
+  int none_else = !scoped && unreached > 0 && ci < 0 && !lr_reopened(r, nm) && !lr_name_written(c, nm);
+  if (!none_else && ((ci >= 0 && (!kc || !kc->nopen)) || lr_reopened(r, nm) || !lr_const_seen(c, nm))) return ELAB_UNKNOWN;
   *miss = nm; *owner = in;
   return ELAB_NO;
 }

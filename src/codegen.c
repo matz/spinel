@@ -23885,14 +23885,12 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
     CplanClassHook h = cplan_succ_hook(c, k);
     if (h.mi < 0) continue;
     int mi = h.mi, defcls = h.def_class;
-    Scope *m = &c->scopes[mi];
-    const char *dcn = c->classes[defcls].c_name;
-    int has_blk = m->blk_param && m->blk_param[0];
-    char call[256];
-    snprintf(call, sizeof call, "%s(%s(sp_%s *)v.v.p%s)", mc_method(c, m),
-             c->classes[defcls].is_value_type ? "*" : "", dcn, has_blk ? ", NULL" : "");
+    char self[160];
+    snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "",
+             c->classes[defcls].c_name);
     buf_printf(b, "    case %d: if (probe) return sp_box_nil(); return ", k);
-    emit_boxed_ret_call(c, m, call, b);
+    /* (with the defaults of a succ whose parameters all have them) */
+    emit_zero_arg_boxed_call(c, mi, self, b);
     buf_puts(b, ";\n");
   }
   buf_puts(b, "    default: break;\n  }\n  *ok = FALSE;\n  return sp_box_nil();\n}\n");

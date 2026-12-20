@@ -27,3 +27,23 @@ rescue NotImplementedError => e
   raise unless e.message.include?("builtin method")
 end
 p saved.bind_call(Child.new), label.call.owner, label.call.bind_call(Child.new)
+
+# The same capture may run before and after the include itself.
+class Late < Parent
+  def map = :first
+end
+target = ARGV.empty? ? Late : Parent
+read = -> { target.instance_method(:map) }
+p read.call.owner
+class Late
+  remove_method :map
+end
+p read.call.owner
+class Late
+  include Enumerable
+end
+begin
+  raise "wrong owner after include" unless read.call.owner == Enumerable
+rescue NotImplementedError => e
+  raise unless e.message.include?("builtin method")
+end

@@ -11739,13 +11739,15 @@ static void unbound_module_methods_away(Compiler *c) {
    elab_mixin_anc_late), is among the ancestors only once it ran, as in CRuby:
    `include?`, `ancestors`, `is_a?` and `===` read a cell of its own, set
    where it runs (the call's node carries it, "mixin_anc_cell", for the
-   ancestors walk). Only for a module of the program in a class or module
-   of the program (not a builtin's reopening), the mixin in the list it runs
+   ancestors walk). For a module of the program, or a builtin mixin
+   needed by an undef or capture, in a class or module of the program
+   (not a builtin's reopening), the mixin in the list it runs
    in (elab_conditional_mixin_list, or its own statement list for one that
    surely runs); any other stays as it was, one under a
    condition left out. */
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int captures = an_calls_named_first(c, "instance_method") >= 0;
   int undefs = 0;
   for (int k = 0; k < c->nclasses && !undefs; k++) undefs = c->classes[k].nundefs;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -11766,6 +11768,9 @@ static void mixin_ancestry_cells(Compiler *c) {
       if (!late && !(undefs && m->kind == LR_PREPEND)) continue;
       int mod = elab_mixin_module(c, m);
       int core = undefs && m->kind == LR_PREPEND && m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref));
+      /* A kept instance_method capture can run on both sides of
+         an include of a builtin module. Reuse its ancestry cell. */
+      if (captures && late && m->kind == LR_INCLUDE && mod < -1) core = 1;
       if (!core && (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
                     (!late && !comp_enum_reaches(c, mod)))) continue;
       int list = elab_conditional_mixin_list(c, m), frame = -1;

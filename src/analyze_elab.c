@@ -15077,7 +15077,14 @@ static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint 
   return ELAB_UNKNOWN;
 }
 /* the versions of `name` along a chain: the visitor that collects them */
-typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; const LoadPoint *capture; } LrVers_;
+typedef struct {
+  Compiler *c;
+  const char *name;
+  ElabVersion *out;
+  int n, cap, from_class;
+  const LoadPoint *capture;
+  ElabCaptureIncludes *includes;
+} LrVers_;
 static int lr_vv_own(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
   const LrHist *h = lr_hist(v->c->lrec, cls, sg, v->name, 0);
@@ -15112,9 +15119,17 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
     /* A capture can see the builtin after a removal. No later
        ancestor can answer through an include already in effect at
        the earliest capture, even if its version cell is live. */
-    if (v->capture && v->capture->region >= 0 && core_method_vis(bn, v->name, 1, NULL) > 0 &&
-        lr_mixed_before(v->c, include, *v->capture, 0, elab_mixin_may(v->c, include)) == ELAB_YES)
-      return LR_W_STOP;
+    if (v->capture && core_method_vis(bn, v->name, 1, NULL) > 0) {
+      if (v->capture->region >= 0 &&
+          lr_mixed_before(v->c, include, *v->capture, 0, elab_mixin_may(v->c, include)) == ELAB_YES)
+        return LR_W_STOP;
+      int cell = include->node >= 0 ? (int)nt_int(v->c->nt, include->node, "mixin_anc_cell", 0) : 0;
+      if (cell && v->includes) {
+        if (v->n >= v->cap) { v->n = -1; return LR_W_STOP; }
+        v->cap--;
+        v->includes->items[v->includes->n++] = (ElabCaptureInclude){ v->n, cell };
+      }
+    }
     return 0;
   }
   v->n = -1;
@@ -15125,8 +15140,9 @@ static int lr_vv_builtin(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
   return lr_builtin_singleton_ends(v->c, cls, sg, v->name) ? LR_W_STOP : 0;
 }
-static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap, const LoadPoint *capture) {
-  LrVers_ v = { c, name, out, 0, cap, 0, capture };
+static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap,
+                               const LoadPoint *capture, ElabCaptureIncludes *includes) {
+  LrVers_ v = { c, name, out, 0, cap, 0, capture, includes };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
@@ -15137,7 +15153,7 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
   return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
 }
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
-  return lr_collect_versions(c, cls, sg, name, out, cap, NULL);
+  return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL);
 }
 /* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method
    (no redefinition, body version, conditional def/mixin, undef, remove, or builtin ahead of it), setting its
@@ -15909,9 +15925,10 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
 }
-int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap) {
+int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
+                          ElabCaptureIncludes *includes) {
   LoadRecord *r = c->lrec;
-  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from) : -1;
+  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from, includes) : -1;
 }
 
 /* Can the record answer at p: once it is made, and while the walk records

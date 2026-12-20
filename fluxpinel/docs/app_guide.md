@@ -176,3 +176,21 @@ This rule applies only when you give `--ext-class`.
   `the compiled part reads such a path as a path of this machine`.
 - The unicode-display_width gem and the unicode-emoji gem read their
   data so.
+
+### 3.10 Set a limit for the garbage when the app holds much data
+
+- **Rule.** Set the environment variable `SPINEL_GC_HEADROOM_KB` when
+  the app holds much data and then makes many short-lived objects.
+- **Reason.** After a collection, the next collection starts when the
+  app has allocated as many bytes again as the bytes that stay in use.
+  An app that holds 300 MB of data can hold 300 MB of garbage before
+  the next collection.
+- The value is the limit of such garbage, in KB. A small value gives
+  a small memory size and more collections, thus a longer run time.
+- The limit applies to the compiled part and to the interpreter part.
+- Example: the `logq` example reads one million rows into an Array.
+  A query with a block then makes one Hash for each row. With the
+  interpreter, the peak memory is 912 MB with no limit, and 392 MB
+  with `SPINEL_GC_HEADROOM_KB=32768`. The run time is 6.2 seconds and
+  6.9 seconds.
+- A second way is to make fewer objects in the loop over the data.

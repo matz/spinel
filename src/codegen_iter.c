@@ -1595,11 +1595,14 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
   /* a variable's `||=`, `&&=` or `op=` (a local's, an instance, global or
      class variable's, a constant's) or a multiple write: the statement form is
      an if over the write, whose value is void, and the block answers the
-     variable */
+     variable. A plain write to an instance, global or class variable is the
+     same: its statement form's value is the slot's, which may be the
+     nullable or boxed form of the value the block answers (`{ @g = 5 }`
+     into an Integer) */
   { NodeKind wk = nt_kind(nt, id);
     uint32_t wt = nt_kind_traits(wk);
     if (wk == NK_MultiWriteNode ||
-        ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_COMPOUND_W)) ||
+        ((wt & (NTK_IVAR | NTK_GVAR | NTK_CVAR | NTK_CONST)) && (wt & NTK_ASSIGN_W)) ||
         ((wt & NTK_LOCAL) && (wt & NTK_LOGICAL_W)))
       return 1;
     /* a plain write of an Integer or a Float: the statement form ends in
@@ -2494,6 +2497,8 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
       inner = yargs[0];
     Repr ar = repr_of(c, inner);
     TyKind at = ar.as_ty;
+    /* an empty `[]`, untyped, spreads nothing (block_site_place) */
+    if (inner == yargs[0] && ty_is_untyped(at) && is_empty_array_lit(nt, inner)) at = TY_POLY_ARRAY;
     int obj_to_ary = yobj_to_ary && inner >= 0 && inner == yargs[0];
     /* A BOXED yielded value can be an array too, and CRuby splats it just the
        same. Only a statically typed array was splatted, so a method yielding
@@ -2552,7 +2557,8 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
     else if (ty_is_array(at) || ar.elem == TY_POLY) {
       splat_at = at;
       splat_tmp = ++g_tmp;
-      Buf sb; memset(&sb, 0, sizeof sb); emit_expr(c, inner, &sb);
+      Buf sb; memset(&sb, 0, sizeof sb);
+      if (!emit_empty_literal_as(c, inner, at, &sb)) emit_expr(c, inner, &sb);
       emit_indent(g_pre, g_indent);
       emit_ctype(c, at, g_pre);
       buf_printf(g_pre, " _t%d = %s;\n", splat_tmp, sb.p ? sb.p : "");
@@ -2991,8 +2997,12 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
          site, the boxed slot reads the splice as it is, and the carrier is
          the splice's value) */
       int string_result = ty_is_string(nx_bt);
+      /* (an Array or a Hash too, beside a tail that raises: `{ next [1] if c; P::A }` at a yield boxed for another
+         site's block) */
       g_cg.loop.res_poly = nx_bt == TY_POLY || (want_poly && (string_result || ty_is_object(nx_bt) ||
-                                                       oint_kind(nx_bt) || stmts_diverge(c, bbody)));
+                                                       oint_kind(nx_bt) || stmts_diverge(c, bbody) ||
+                                                       ((ty_is_array(nx_bt) || ty_is_hash(nx_bt)) && bn3 > 0 &&
+                                                        const_read_raises(c, nt_paren_single(nt, bd3[bn3 - 1])))));
       /* a `next nil` into an Integer or Float slot is the slot's nil, and
          a `next` into the handle carrier adopts its value */
       g_cg.loop.next_ty = (nx_bt == TY_INT || nx_bt == TY_FLOAT || nx_bt == TY_STRING || nx_h ||
@@ -3084,6 +3094,9 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     /* nor does a raise: it never returns, and stored, its void went into
        the carrier (`{ next "n" if c; raise "b" }` did not build) */
     if (nt_kind(nt, nt_paren_single(nt, tl3)) == NK_CallNode && stmts_diverge(c, bbody)) void_tail = 1;
+    /* nor does a read of a constant that raises (one defined nowhere, a private one read through its scope): its
+       Class placeholder went into the carrier (`{ next [1] if c; P::A }` did not build) */
+    if (const_read_raises(c, nt_paren_single(nt, tl3))) void_tail = 1;
     { Buf tb; memset(&tb, 0, sizeof tb);
       CgPre svp3 = cg_pre_enter(b, 0);
       if (void_tail) emit_expr(c, tl3, &tb);
@@ -3321,7 +3334,10 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
   else if (as_expr && !rd_lbl && !nx_own && bn3 > 0 && !nx_tail_stmt &&
            (nt_kind(nt, bd3[bn3 - 1]) == NK_CallOrWriteNode || nt_kind(nt, bd3[bn3 - 1]) == NK_CallAndWriteNode ||
             nt_kind(nt, bd3[bn3 - 1]) == NK_IndexOrWriteNode || nt_kind(nt, bd3[bn3 - 1]) == NK_IndexAndWriteNode ||
-            nt_kind(nt, bd3[bn3 - 1]) == NK_IndexOperatorWriteNode)) {
+            nt_kind(nt, bd3[bn3 - 1]) == NK_IndexOperatorWriteNode ||
+            /* (and `m[0] = 1` on an Array subclass's instance, whose statement form is the in-place set's) */
+            (c->has_arysub && nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode && nt_str(nt, bd3[bn3 - 1], "name") &&
+             sp_streq(nt_str(nt, bd3[bn3 - 1], "name"), "[]=")))) {
     /* a conditional attribute write (`o.a ||= v`) as the tail: its statement
        form casts the write to void, the calls being its point there, which
        left the statement expression without a value where the yield's was
@@ -8050,6 +8066,9 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
         if (slot_is_oint(pv0) && oint_kind(pv0->type)) buf_printf(b, "%s(%s)", oint_unbox(pv0->type), src0);
         else { Repr r0 = repr_of_slot(c, pv0); emit_unbox_repr(c, r0, src0, b); }
       }
+      /* (a typed key into a parameter that holds its nil beside it, one the block writes nil: lifted) */
+      else if (pv0 && slot_is_oint(pv0) && oint_kind(want0) && pv0->type == want0)
+        buf_printf(b, "%s(%s)", oint_of(want0), src0);
       else emit_strbuf_param_bind(c, pv0, want0, src0, b);
       buf_puts(b, ";\n");
     }

@@ -1540,6 +1540,7 @@ typedef struct {
      Class object as member k + cls_fact_ncls, and a class registered after
      (k >= cls_fact_ncls) is in no set */
   int cls_fact_ncls;
+  unsigned cls_pool_gen;   /* (moves each time cls_pool is replaced: a memo of a set's members keys on it) */
   struct AttrCallIndex *attr_call_ix;   /* per writer name, its calls by the classes the class facts say their receiver may hold (analyze_pass.c, attr_writer_calls), made on first ask */
   struct IvarWalkMemo *ivar_walk_memo;   /* per class ivar, the source walk's answers from a read, kept while no fact moves (analyze_pass.c, ivar_src_walk), made on first ask */
   struct SlotWriteIndex *slot_write_index;   /* each named slot's writes, by family and name (analyze_pass.c, slot_writes_each), made on first ask */
@@ -2206,7 +2207,7 @@ typedef struct {
   /* the visibility cells a visibility word inside an expression writes as
      its own call runs (`c && public(:m, :n)`), one per cell, with the
      value (call_plan.c, ver_cells_put; cplan_vis_cell_after) */
-  struct VerVisAfter { int node, cell, v, elem, cls; } *ver_vis_after;
+  struct VerVisAfter { int node, cell, v, elem, cls, entry; } *ver_vis_after;
   int nver_vis_after;
   /* the visibility and liveness cells a call guard reads (CallPlan.vis_cell,
      cplan_top_def_live_cell_var), one per call and cell: the history's name,

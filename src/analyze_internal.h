@@ -270,6 +270,8 @@ int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
 int an_literal_int_rows(Compiler *c, int arr);
 int an_empty_container_disagrees(int kind, TyKind other);
+TyKind an_unify_value(Compiler *c, TyKind other, int v);
+TyKind an_jump_value_ty(Compiler *c, int v);
 int an_or_empty_hash_fallback(Compiler *c, int node);
 int an_chunk_family_to_a(Compiler *c, int id);
 const char *an_regex_lit_src(Compiler *c, int nid);
@@ -666,6 +668,7 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val);
 /* The member names a splat's list resolves to (`Struct.new(*KEYS)`), or -1 */
 int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int depth);
 int struct_member_names(Compiler *c, int val, const char **out, int cap);   /* a record call's member names, as registered */
+int struct_member_accessor(Compiler *c, int val, const char *name);
 void register_structs(Compiler *c);
 void register_singleton_defs(Compiler *c);
 void register_attr_versions(Compiler *c);
@@ -1486,7 +1489,9 @@ int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
+int desugar_sclass_plain_begin(Compiler *c);
 int desugar_body_word_value(Compiler *c);
+int desugar_vis_word_args(Compiler *c);
 int an_class_owns_send(Compiler *c, int id, int ci, const char *name);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);

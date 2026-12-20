@@ -113,6 +113,57 @@ static int ivar_recv_class_id(Compiler *c, int recv) {
   Scope *s = comp_scope_of(c, recv);
   return s ? s->class_id : -1;
 }
+/* Is `recv` a read of a block parameter that an Integer counting enumerator
+   yields Integers to: the element or index of `n.times.with_index { |x, i| }`
+   (also upto, downto, step, each_with_index, and with_object's element),
+   with the `.each` desugar_int_enum_with_index interposes or not? Its `<<`
+   is the shift: read as a push, before that desugar gave the block its
+   element type, it typed the parameter an Array. */
+static int int_enum_block_param(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  const int *par = rn ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int blk = par[recv];
+  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
+    NodeKind k = nt_kind(nt, blk);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
+    blk = par[blk];
+  }
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  /* (an iterator over the blockless chain yields the pairs too: `n.times.with_index.map { |x, i| }`) */
+  int wc = nt_ref(nt, call, "receiver");
+  if (cn && wc >= 0 && nt_kind(nt, wc) == NK_CallNode && nt_ref(nt, wc, "block") < 0 && nt_str(nt, wc, "name") &&
+      (sp_streq(nt_str(nt, wc, "name"), "with_index") || sp_streq(nt_str(nt, wc, "name"), "each_with_index")) &&
+      (sp_streq(cn, "map") || sp_streq(cn, "each") || sp_streq(cn, "select") || sp_streq(cn, "filter_map") ||
+       sp_streq(cn, "flat_map") || sp_streq(cn, "reject") || sp_streq(cn, "collect"))) {
+    call = wc;
+    cn = nt_str(nt, wc, "name");
+  }
+  int wobj = cn && sp_streq(cn, "with_object");
+  if (!cn || !(wobj || sp_streq(cn, "with_index") || sp_streq(cn, "each_with_index"))) return 0;
+  int e = nt_ref(nt, call, "receiver");
+  if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "block") < 0 && nt_name_is(nt, e, SYM_EACH) &&
+      nt_ref(nt, e, "arguments") < 0)
+    e = nt_ref(nt, e, "receiver");
+  const char *en = e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "block") < 0 ? nt_str(nt, e, "name") : NULL;
+  int er = en ? nt_ref(nt, e, "receiver") : -1;
+  /* (a step lowered to its arithmetic sequence takes the receiver first) */
+  if (en && sp_streq(en, "__aseq_step") && er < 0) {
+    int an = 0; const int *av = nt_call_args(nt, e, &an);
+    if (an >= 1) { er = av[0]; en = "step"; }
+  }
+  if (!en || !(is_int_step(en) || sp_streq(en, "step")) || er < 0 || infer_type(c, er) != TY_INT) return 0;
+  int bp = nt_ref(nt, blk, "parameters");
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int rq = 0; const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rq) : NULL;
+  for (int i = 0; i < rq && i < (wobj ? 1 : 2); i++)
+    if (nt_kind(nt, rs[i]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rs[i], "name"), rn)) return 1;
+  return 0;
+}
 static int recv_has_scalar_numeric_write(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
@@ -6934,7 +6985,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
          receiver is a shift, so don't promote its slot to an array. push/append
          take any number of arguments; every one of them is element evidence. */
-      if (sp_streq(name, "<<") && recv_has_scalar_numeric_write(c, recv)) return 0;
+      if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv))) return 0;
       /* nor, while the fixpoint runs, a local whose writes are all still
          untyped: a String's `<<` too (the second stage still takes it) */
       if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;
@@ -8609,8 +8660,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
     }
     if (!masgn_tuple_rhs(nt, value)) {
       /* scalar RHS (`a, b = 1`): the first target gets the scalar, the rest
-         their slot default. Type every target as the scalar's kind. Array /
-         hash RHS would splat and is handled elsewhere, so skip those. */
+         nil. Array / hash RHS would splat and is handled elsewhere, so skip
+         those. */
       int multi_src = nt_is_multi_src_kind(vk);
       if (vty && value >= 0 && !multi_src) {
         TyKind st = infer_type(c, value);
@@ -8626,7 +8677,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
           for (int i = 0; i < ln; i++) {
             NodeKind lk = nt_kind(nt, lefts[i]);
             if (lk == NK_GlobalVariableTargetNode || lk == NK_ClassVariableTargetNode)
-              changed |= masgn_unify_elem(c, comp_scope_of(c, id), &lefts[i], 1, st);
+              changed |= masgn_unify_elem(c, comp_scope_of(c, id), &lefts[i], 1, i == 0 ? st : TY_NIL);
             /* a constant has no slot until a write types it: the first takes
                the scalar, the rest nil */
             if (nt_is_const_target_kind(lk))
@@ -8634,7 +8685,7 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
             if (lk != NK_LocalVariableTargetNode) continue;
             const char *lnm = nt_str(nt, lefts[i], "name");
             LocalVar *lv = lnm ? scope_local(comp_scope_of(c, id), lnm) : NULL;
-            changed |= masgn_local_take(c, lv, st, value);
+            changed |= masgn_local_take(c, lv, i == 0 ? st : TY_NIL, value);
           }
           /* a target after the splat takes the scalar when no target before
              it did (`*r, C = 1`), else nil */
@@ -9212,7 +9263,7 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
     Scope *s = comp_scope_of(c, id);
     LocalVar *cur = nm ? scope_local(s, nm) : NULL;
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN;
-    newt = ty_unify(ct, infer_type(c, nt_ref(nt, id, "value")));
+    newt = an_unify_value(c, ct, nt_ref(nt, id, "value"));
   }
   /* A void value assigned in value position (`v = always_raising_method`)
      is nil-ish: type the slot poly so it is declarable. The RHS call is
@@ -28762,6 +28813,9 @@ static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
   if (seed == TY_POLY) return seed;
   int tail = ic_block_value(c->nt, block);
   TyKind value = tail >= 0 ? infer_type(c, tail) : TY_UNKNOWN;
+  /* (with every value a `next` hands back) */
+  int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
+  if (body >= 0 && value != TY_UNKNOWN && !ty_is_array(seed) && !ty_is_hash(seed)) value = block_value_join_ty(c, body, value);
   return fold_accumulator_type(seed, value);
 }
 

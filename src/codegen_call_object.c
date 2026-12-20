@@ -2875,8 +2875,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         int nval = repr_of(c, nr2).kind == RK_VOBJ;
         /* bound the general way, the arguments can allocate (a rest array)
            while a fresh receiver (`Box.new(a) != b`) is held by nothing:
-           root it first */
-        int nht = !plain && !nval && !expr_is_held_ref(c, nr2) ? ++g_tmp : 0;
+           root it first; so is a fresh one the method or its argument may
+           collect (`!(x; Neg.new(false))` whose #! allocates) */
+        int nht = (!plain || operand_may_allocate(c, nr2)) && !nval && !expr_is_held_ref(c, nr2) ? ++g_tmp : 0;
         if (nht) {
           buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", c->classes[ml.def_class].c_name, nht, c->classes[ml.def_class].c_name);
           emit_expr(c, nr2, b);

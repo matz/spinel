@@ -37,6 +37,9 @@ static int emit_blk_value_in_frame(Compiler *c, int blk, TyKind vt, int want_h, 
    through the slot emit_blk_value_in_frame keeps, the whole body run:
    spliced here, that `next` would be a C `continue`, which is not a
    loop's. */
+/* (set while a fetch whose answer is an Integer or Float with its nil emits its block's tail: the value with its
+   nil, as the hit keeps it, emit_hash_fetch_block) */
+static int g_fallback_oint;
 static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, int boxed, TyKind vt, Buf *b) {
   int body = nt_ref(c->nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
@@ -57,7 +60,7 @@ static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, in
   }
   Buf pre, val;
   memset(&pre, 0, sizeof pre); memset(&val, 0, sizeof val);
-  if (bn > 0) emit_split_pre(c, bb[bn - 1], boxed ? emit_boxed : emit_expr, &pre, &val);
+  if (bn > 0) emit_split_pre(c, bb[bn - 1], boxed ? emit_boxed : g_fallback_oint ? emit_expr_oint : emit_expr, &pre, &val);
   buf_puts(b, pre.p ? pre.p : "");
   buf_puts(b, bn > 0 ? (val.p ? val.p : "0") : empty);
   buf_puts(b, "; })");
@@ -1225,6 +1228,9 @@ static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk
     Repr or = repr_of_slot(c, own);
     buf_printf(b, "lv_%s = ", rename_local(fp0)); emit_unbox_repr(c, or, ktn, b); buf_puts(b, "; ");
   }
+  /* (an Integer or Float key into a parameter that holds its nil beside it, one the block writes nil: lifted) */
+  else if (flv && slot_is_oint(flv) && oint_kind(kt) && flv->type == kt)
+    buf_printf(b, "lv_%s = %s(_t%d); ", rename_local(fp0), oint_of(kt), tk);
   else buf_printf(b, "lv_%s = _t%d; ", rename_local(fp0), tk);
   free(kref.p);
 }
@@ -7684,6 +7690,7 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
   int mismatch = vt != TY_POLY && (bvt != vt || repr_of(c, id).kind == RK_BOXED);
   /* a hash whose values may be nil answers an oint (the node's form) */
   int fvo = !mismatch && oint_kind(vt) && repr_opt_producer(c, id);
+  int fvo_tail = fvo && bval >= 0 && repr_of(c, bval).kind == RK_OPT && !iter_step_needs_frame(c, blk);
   buf_printf(b, "; sp_%sHash_has_key%s(_t%d, _t%d) ? ", hn, ks, th, tk);
   if (mismatch) {
     char getexpr[128]; snprintf(getexpr, sizeof getexpr, "sp_%sHash_get%s(_t%d, _t%d)", hn, ks, th, tk);
@@ -7691,16 +7698,20 @@ static int emit_hash_fetch_block(Compiler *c, int id, int recv, int argc, const 
     buf_puts(b, " : ");
   }
   else if (fvo) {
-    /* The hit keeps its nil (D3b-ii). Lift the fallback into the same representation. */
-    if (okf) buf_printf(b, "sp_oint_of(sp_%sHash_get%s(_t%d, _t%d)) : sp_oint_of(", hn, ks, th, tk);
-    else buf_printf(b, "sp_%sHash_vget(_t%d, _t%d) : sp_oint_of(", hn, th, tk);
+    /* The hit keeps its nil (D3b-ii). Lift the fallback into the same representation: a tail that may be nil (the
+       block's parameter it wrote nil to) is read with its nil, where a lift of its plain read raised TypeError. */
+    const char *lift = fvo_tail ? "(" : "sp_oint_of(";
+    if (okf) buf_printf(b, "sp_oint_of(sp_%sHash_get%s(_t%d, _t%d)) : %s", hn, ks, th, tk, lift);
+    else buf_printf(b, "sp_%sHash_vget(_t%d, _t%d) : %s", hn, th, tk, lift);
   }
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d) : ", hn, ks, th, tk);
   Buf fbind; memset(&fbind, 0, sizeof fbind);
   if (okf) emit_hash_blk_okey_param(c, blk, tb, tk, &fbind);
   else emit_fetch_blk_param(c, id, blk, ty_hash_key(rt), tk, &fbind);  /* fetch yields the key */
+  g_fallback_oint = fvo_tail;
   emit_fallback_block_value(c, blk, fbind.p, (vt == TY_POLY || mismatch) && bvt != TY_POLY,
                             (vt == TY_POLY || mismatch) ? TY_POLY : vt, b);
+  g_fallback_oint = 0;
   view_unbind(saved);
   free(fbind.p);
   buf_puts(b, fvo ? "); })" : "; })");
@@ -9901,7 +9912,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "%s(_t%d", fn, tv);
       if (!pv_wide) {
         buf_puts(b, ", ");
-        if (tn >= 0) buf_printf(b, nd_float ? "sp_float_arg_i(_t%d)" : "_t%d", tn); else buf_puts(b, "0");
+        if (tn >= 0) emit_round_precision_read(nd_float, tn, b); else buf_puts(b, "0");
       }
       if (tm >= 0) buf_printf(b, ", _t%d); })", tm);
       else buf_puts(b, ", sp_box_nil()); })");
@@ -11388,8 +11399,8 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     Buf rb5 = expr_buf(c, recv);
     buf_printf(b, "({ sp_%s *_t%d = %s; sp_int _t%d;"
                " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH, _t%d, NULL)) { sp_poly_recur_hash_cycles++; _t%d = SP_POLY_RECUR_HASH_VALUE; }"
-               " else { int _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH, _t%d, NULL); uint64_t _t%d = 1469598103934665603ULL;",
-               sc->c_name, tv5, rb5.p ? rb5.p : "", tr5, tv5, tr5, tm5, tv5, th5);
+               " else { int _t%d = sp_poly_recur_push(SP_POLY_RECUR_HASH, _t%d, NULL); uint64_t _t%d = (1469598103934665603ULL ^ (uint64_t)sp_struct_hash_salt(_t%d->cls_id)) * 1099511628211ULL;",
+               sc->c_name, tv5, rb5.p ? rb5.p : "", tr5, tv5, tr5, tm5, tv5, th5, tv5);   /* the class salt, off the object: an inherited method's self is typed for the parent (emit_struct_hash_body) */
     free(rb5.p);
     for (int i5 = 0; i5 < sc->nmembers; i5++) {
       char fb5[300]; snprintf(fb5, sizeof fb5, "_t%d->iv_%s", tv5, iv_c(sc->ivars[i5] + 1));
@@ -12904,6 +12915,12 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
                                        argc > 0 ? argv[0] : -1, b))
       return 1;
     if (!own_reflection && emit_object_ivar_call(c, id, name, recv, rt, cid, argc, argv, b)) return 1;
+    /* ...a computed name: by the name over the class's ivars, each as its literal form */
+    if (!own_reflection && sp_streq(name, "remove_instance_variable") && argc == 1 && recv >= 0 &&
+        nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
+        nt_ref(nt, id, "block") < 0 && !comp_call_reaches_own(c, id, cid, name) &&
+        emit_object_ivar_remove_computed(c, id, recv, cid, argv[0], b))
+      return 1;
     /* remove_instance_variable(:@x) returns the removed value. The fixed object
        layout can't truly undefine a slot, so a later read still sees the field;
        an undefined name raises NameError, matching CRuby (#3020). */
@@ -18218,6 +18235,71 @@ if (ivar_sub_switch(c, cid, obj, b)) {
 }
 else emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
   buf_printf(b, " %s; })", out);
+  return 1;
+}
+
+/* ...and `o.remove_instance_variable(name)`: by the name over the ivars class k declares, each removed as its literal
+   form removes it (emit_object_ivar_remove, on the held object `obj`) and boxed into `out`; a name the class does not
+   declare is taken from the object's table where a computed write may have put it, else raises NameError */
+static void emit_ivar_remove_by_name(Compiler *c, int id, int k, const char *obj, const char *syv, const char *out, Buf *b) {
+  ClassInfo *ci = &c->classes[k];
+  int any = 0;
+  Repr rp = repr_of(c, id);
+  for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
+    const char *sym = ci->ivars[iv];
+    if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
+    HolderRef h;
+    if (!holder_ivar_named(c, k, sym, IVS_INST | IVS_CLASS, &h)) continue;
+    TyKind t = h.r.as_ty;
+    /* (a field with a nil byte answers its value with its nil, boxed where the call's answer is: as node id's) */
+    int nb = oint_kind(t) && ivar_has_nilbit(c, k, h.idx) && rp.kind == RK_BOXED;
+    Buf rb; memset(&rb, 0, sizeof rb);
+    emit_object_ivar_remove(c, nb ? id : -1, -1, obj, ty_object(k), k, sym, &rb);
+    buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) %s = ", any ? "else " : "", syv, sym, out);
+    if (nb) buf_puts(b, rb.p ? rb.p : "sp_box_nil()");
+    else if (h.r.handle) {
+      Buf sb; memset(&sb, 0, sizeof sb);
+      buf_printf(&sb, "sp_strbuf_read(%s)", rb.p ? rb.p : "NULL");
+      emit_boxed_text(c, TY_STRING, sb.p, b);
+      free(sb.p);
+    }
+    else emit_boxed_text(c, t, rb.p ? rb.p : "0", b);
+    buf_puts(b, "; ");
+    free(rb.p);
+    any = 1;
+  }
+  if (ci->computed_ivar_set && !ci->is_value_type)
+    buf_printf(b, "%s%s = sp_bivar_remove_obj((const void *)%s, %s); ", any ? "else " : "", out, obj, syv);
+  else
+    buf_printf(b, "%ssp_raise_cls(\"NameError\", sp_sprintf(\"instance variable %%s not defined\", sp_sym_to_s(%s))); ",
+               any ? "else " : "", syv);
+}
+int emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b) {
+  if (repr_of(c, recv).kind == RK_VOBJ) return 0;
+  int tv = ++g_tmp;
+  char obj[24], syv[24], out[24];
+  snprintf(obj, sizeof obj, "_t%d", tv);
+  snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
+  buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+  emit_ivar_name_check(syv, b);
+  buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
+  if (ivar_sub_switch(c, cid, obj, b)) {
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!ivar_name_sub_reach(c, k, cid)) continue;
+      char ko[200];
+      ivar_sub_case(c, k, obj, ko, sizeof ko, b);
+      buf_puts(b, "{ ");
+      emit_ivar_remove_by_name(c, id, k, ko, syv, out, b);
+      buf_puts(b, "} break;");
+    }
+    buf_puts(b, " default: ");
+    emit_ivar_remove_by_name(c, id, cid, obj, syv, out, b);
+    buf_puts(b, " break; }");
+  }
+  else emit_ivar_remove_by_name(c, id, cid, obj, syv, out, b);
+  buf_puts(b, " ");
+  emit_ivar_reflect_answer(c, id, out, b);
   return 1;
 }
 

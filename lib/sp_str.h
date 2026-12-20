@@ -553,5 +553,6 @@ sp_RbVal sp_str_index_poly(const char *s, const char *sub);
 sp_RbVal sp_str_index_from_poly(const char *s, const char *sub, sp_int start);
 sp_RbVal sp_str_rindex_poly(const char *s, const char *sub);
 sp_PolyArray *sp_str_lines_poly(const char *s);
+const char *sp_str_html_escape(const char *s);
 
 #endif /* SP_STR_H */

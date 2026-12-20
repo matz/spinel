@@ -119,14 +119,26 @@ int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
-/* Keep Float digits unconverted until the keyword expressions have run. */
+/* Keep Float digits unconverted until the keyword expressions have run, and digits that are not an Integer
+   for sure (nil, a boxed value) too: CRuby raises their TypeError after it evaluates every argument.
+   1 for a Float, 2 for such a value, 0 for an Integer: emit_round_precision_read reads it */
 int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b) {
-  int is_float = repr_as_ty(c, node) == TY_FLOAT;
+  TyKind t = repr_as_ty(c, node);
+  int is_float = t == TY_FLOAT, boxed = !is_float && (t == TY_NIL || repr_of(c, node).kind == RK_BOXED);
+  if (boxed) {
+    buf_printf(b, "sp_RbVal _t%d = ", temp);
+    emit_boxed(c, node, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", temp);
+    return 2;
+  }
   buf_printf(b, "%s _t%d = ", is_float ? "sp_float" : "sp_int", temp);
   if (is_float) emit_scalar_operand(c, node, "0", b);
   else emit_int_expr(c, node, b);
   buf_puts(b, "; ");
   return is_float;
+}
+void emit_round_precision_read(int how, int temp, Buf *b) {
+  buf_printf(b, how == 1 ? "sp_float_arg_i(_t%d)" : how == 2 ? "sp_poly_arg_int_chk(_t%d)" : "_t%d", temp);
 }
 
 /* Integer#div / #modulo given an operand with no number in it (a String,
@@ -165,8 +177,8 @@ int emit_op_int_round(Compiler *c, const BopCtx *x, Buf *b) {
       } else {
         int tm = emit_round_kw_binds(c, &kw, b);
         buf_printf(b, "sp_int_round_half_v(_t%d, ", tr);
-        if (nd_float) buf_printf(b, "sp_float_arg_i(_t%d), ", tn);
-        else buf_printf(b, "_t%d, ", tn);
+        emit_round_precision_read(nd_float, tn, b);
+        buf_puts(b, ", ");
         if (tm >= 0) buf_printf(b, "_t%d", tm); else buf_puts(b, "sp_box_nil()");
         buf_puts(b, repr_as_ty(c, id) == TY_POLY ? "); })" : ").v.i; })");
       }

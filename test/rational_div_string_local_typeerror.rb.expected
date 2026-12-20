@@ -1,0 +1,7 @@
+#<TypeError: String can't be coerced into Rational>
+#<TypeError: String can't be coerced into Rational>
+#<TypeError: Array can't be coerced into Rational>
+#<TypeError: Hash can't be coerced into Rational>
+#<TypeError: String can't be coerced into Rational>
+#<TypeError: String can't be coerced into Rational>
+1

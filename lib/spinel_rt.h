@@ -5317,7 +5317,9 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
      CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
   if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
-  if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
+  /* (a BasicObject has no Kernel: its names are undefined there) */
+  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  if (!basic && sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
 /* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */
@@ -6793,6 +6795,7 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD SP_NORETURN void sp_sort_cmp_failed(sp_R
   for (;;) {}
 }
 void sp_sort_idx_merge_ck(sp_int *idx, const sp_RbVal *keys, sp_int n, sp_int *tmp);
+void sp_sort_idx_by_poly_run(sp_int *idx, const sp_RbVal *keys, sp_int n, int ck);
 static SP_O0_INLINE void sp_sort_idx_by_poly_ck(sp_int *idx, const sp_RbVal *keys, sp_int n) {
   if (n < 2) return;
   sp_int *tmp = (sp_int *)sp_gc_alloc((size_t)n * sizeof(sp_int), NULL, NULL); SP_GC_ROOT(tmp);   /* GC-owned, as in sp_sort_idx_by_poly */
@@ -7684,6 +7687,15 @@ static SP_O0_INLINE sp_bool sp_case_splat_match(sp_RbVal scrut, sp_RbVal arr) { 
   sp_int n = sp_poly_length(arr);
   for (sp_int i = 0; i < n; i++)
     if (sp_poly_case_eq_match(sp_poly_arr_get(arr, i), scrut)) return TRUE;
+  return FALSE;
+}
+/* A subjectless `when *x`: any element of x's splat is true. */
+static SP_O0_INLINE SP_UNUSED sp_bool sp_case_splat_any(sp_RbVal arr) { arr = sp_arr_res(arr);
+  SP_GC_ROOT_RBVAL(arr);
+  if (!(arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id))) arr = sp_splat_to_array(arr);
+  sp_int n = sp_poly_length(arr);
+  for (sp_int i = 0; i < n; i++)
+    if (sp_poly_truthy(sp_poly_arr_get(arr, i))) return TRUE;
   return FALSE;
 }
 /* `break *x` / `next *x`: Ruby's splat-to-array -- nil becomes [], an array
@@ -10622,17 +10634,16 @@ static SP_O0_INLINE const char *sp_kw_key_name(sp_RbVal k) {
   return NULL;
 }
 static SP_O0_INLINE const char *sp_poly_to_name(sp_RbVal k) {
-  const char *n = sp_kw_key_name(k);
-  /* an object of the program with #to_str is converted through it, as
-     rb_check_id does; its answer is checked as an argument's is */
-  if (!n && k.tag == SP_TAG_OBJ && k.cls_id >= 0 && k.v.p && sp_obj_to_str_fn) {
-    int found = 0;
-    SP_GC_ROOT_RBVAL(k);
-    sp_RbVal r = sp_obj_to_str_fn((int)k.cls_id, k.v.p, &found);
-    if (found) return sp_obj_to_str_answer(r, sp_poly_class_name(k));
+  if (k.tag == SP_TAG_SYM) return sp_sym_to_s_frozen((sp_sym)k.v.i);
+  SP_GC_ROOT_RBVAL(k);
+  sp_RbVal str = sp_poly_check_str_box(k);
+  if (!sp_poly_nil_p(str)) {
+    SP_GC_ROOT_RBVAL(str);
+    const char *bytes = sp_strface_b_box(str);
+    return bytes ? bytes : sp_obj_to_str_answer(str, sp_poly_class_name(k));
   }
-  if (!n) sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
-  return n;
+  sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
+  return sp_str_empty;
 }
 /* The order an object's ivars were first assigned in. A class whose
    assignment order can differ between its objects keeps, beside each ivar,

@@ -31,6 +31,12 @@ begin
 rescue OpenSSL::PKey::PKeyError
   puts "dsa_verify_asn1: PKeyError"
 end
+begin
+  k.dsa_sign_asn1("x" * 32)
+  puts "dsa_sign_asn1: unexpected"
+rescue OpenSSL::PKey::PKeyError => e
+  puts "dsa_sign_asn1: PKeyError (not public-only: #{!e.message.include?("public only")})"
+end
 show("generate_key!") { k.generate_key! }
 show("private_key=") { k.private_key = OpenSSL::BN.new(5) }
 show("public_key=") { k.public_key = nil }
@@ -39,6 +45,10 @@ show("still empty") { [k.private?, k.public?] }
 
 g = OpenSSL::PKey::EC.new(OpenSSL::PKey::EC::Group.new("secp384r1"))
 show("from group") { [g.group.curve_name, g.private?, g.public?] }
+w = OpenSSL::PKey::EC.new("sect571r1")
+show("wide curve") { [w.group.curve_name, w.private?, w.public?] }
+wg = OpenSSL::PKey::EC.new(OpenSSL::PKey::EC::Group.new("sect571r1"))
+show("wide group") { wg.group.curve_name }
 show("bad name") { OpenSSL::PKey::EC.new("nosuch") }
 show("empty name") { OpenSSL::PKey::EC.new("") }
 show("nil") { OpenSSL::PKey::EC.new(nil) }

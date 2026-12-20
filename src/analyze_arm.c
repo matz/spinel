@@ -209,6 +209,11 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;
+    /* (a value a `next` hands back of another kind than the tail's: `next "s" if c; a + 1` answers either, boxed) */
+    { int bd = block >= 0 && nt_kind(nt, block) == NK_BlockNode ? nt_ref(nt, block, "body") : -1;
+      if (bd >= 0 && br.kind != RK_BOXED && bt != TY_UNKNOWN && block_value_join_ty(c, bd, bt) == TY_POLY && bt != TY_POLY) {
+        br.kind = RK_BOXED; bt = br.as_ty = TY_POLY;
+      } }
     /* With no seed over an Array of one class, the accumulator starts as an
        element: a block answering anything else rides boxed, as the
        inference has it (infer_array_reduce), the first element boxed too. */

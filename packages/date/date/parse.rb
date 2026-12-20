@@ -54,7 +54,7 @@ class Date
       end
 
       h = {}
-      if (m = /\A\s*(-?\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[-+]\d{2}:\d{2})\s*\z/i.match(string))
+      if (m = /\A\s*(-?\d{4})-(\d{2})-(\d{2})[Tt\s](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[-+]\d{2}:\d{2})\s*\z/i.match(string))
         h[:year]  = m[1].to_i
         h[:mon]   = m[2].to_i
         h[:mday]  = m[3].to_i

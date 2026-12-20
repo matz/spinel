@@ -411,12 +411,9 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
   else if (t == TY_SYMBOL) {
     buf_puts(b, "fputs(sp_sym_to_s("); emit_expr(c, arg, b); buf_puts(b, "), stdout);\n");
   }
-  else if (t == TY_NIL) {
-    (void)arg;
-  }
-  else if (t == TY_VOID) {
-    /* a void value (e.g. an always-raising method) printed: evaluate it for
-       its effect (it diverges or returns nil); print renders nil as nothing */
+  else if (ty_is_nil_or_void(t)) {
+    /* a nil or void value (e.g. an always-raising method) printed: evaluate it
+       for its effect; print renders nil as nothing */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, ");\n");
   }
   else if (ty_is_object(t) && obj_str_undef(c, arg, ty_object_class(t), 0)) {
@@ -5544,6 +5541,17 @@ static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, B
     }
     return;
   }
+  /* a boxed pin (a Regexp or nil, `r = nil if c`) matches by its own ===,
+     which the value it holds answers at run time */
+  if (repr_of(c, ex).kind == RK_BOXED && t != g_pm_sentinel_t) {
+    char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
+    buf_puts(b, "sp_poly_case_eq_match(");
+    emit_boxed(c, ex, b);
+    buf_puts(b, ", ");
+    emit_boxed_text(c, pt, sv, b);
+    buf_puts(b, ")");
+    return;
+  }
   emit_pm_eq(c, t, pt, ex, b);
 }
 static int emit_pm_cond_subj(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b);
@@ -8997,11 +9005,21 @@ static void emit_when_proc_test(Compiler *c, int cond, int typed_t, TyKind typed
   buf_puts(b, "}), _sp_proc_poly_ret)); })");
 }
 
-/* A subjectless `when` condition that `emit_cond` does not test: a splat
-   (`when *list`) and a value of no known type (`when []`) are emitted as
-   they were. */
-static int subjless_cond_raw(Compiler *c, int cond) {
-  return nt_kind(c->nt, cond) == NK_SplatNode || repr_of(c, cond).as_ty == TY_UNKNOWN;
+/* A subjectless `when` condition, tested for Ruby truthiness as `if` tests
+   it (a class, 0 and "" are true). A splat (`when *list`) holds when any of
+   its elements is true; a value of no known type (`when []`) is emitted as
+   it was. */
+static void emit_subjless_cond(Compiler *c, int cond, Buf *b) {
+  buf_puts(b, "(");
+  if (nt_kind(c->nt, cond) == NK_SplatNode) {
+    int sp_in = nt_ref(c->nt, cond, "expression");
+    buf_puts(b, "sp_case_splat_any(");
+    if (sp_in >= 0) emit_boxed(c, sp_in, b); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ")");
+  }
+  else if (repr_of(c, cond).as_ty == TY_UNKNOWN) emit_expr(c, cond, b);
+  else emit_cond(c, cond, b);
+  buf_puts(b, ")");
 }
 
 /* An Integer `when` label as a C constant. INT64_MIN has no literal of its
@@ -9415,15 +9433,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           } /* close else { int reidx... } */
         }
       }
-      /* no subject: the arm is a condition, tested for Ruby truthiness as
-         `if` tests it (a class, 0 and "" are true); a splat, and a value
-         of no known type, keep the raw value */
-      else {
-        buf_puts(b, "(");
-        if (subjless_cond_raw(c, conds[j])) emit_expr(c, conds[j], b);
-        else emit_cond(c, conds[j], b);
-        buf_puts(b, ")");
-      }
+      else emit_subjless_cond(c, conds[j], b);
     }
     when_pre_close(&wp, b);
     buf_puts(b, ") {\n");
@@ -9801,12 +9811,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         if (effect) buf_puts(b, ")");
         } /* close the class-method `===` else */
       }
-      else {
-        buf_puts(b, "(");
-        if (subjless_cond_raw(c, conds[j])) emit_expr(c, conds[j], b);
-        else emit_cond(c, conds[j], b);
-        buf_puts(b, ")");
-      }
+      else emit_subjless_cond(c, conds[j], b);
     }
     when_pre_close(&wp, b);
     buf_puts(b, ") { ");
@@ -18053,6 +18058,13 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         continue;
       }
       if (!executable) {
+        /* In `private def m`, the def runs before the visibility word.
+           Retire any runtime edits just as for a standalone def. */
+        if (cn && visibility_of_name(cn) && dedit_on(c)) {
+          int argc;
+          const int *args = nt_call_args(nt, stmts[k], &argc);
+          for (int j = 0; j < argc; j++) emit_dedit_redef(c, args[j], b, indent);
+        }
         emit_const_visibility_missing(c, stmts[k], ci, b, indent);
         /* (a word that takes a name the run's cells decide tests it where it runs, as one in a begin does) */
         Buf wb; memset(&wb, 0, sizeof wb);
@@ -23579,7 +23591,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
 
   /* Parentheses keep their last statement in tail position. In a mixed
      String return its conditional leaves must publish or clear too. */
-  if (k == NK_ParenthesesNode && (g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle)) {
+  if (k == NK_ParenthesesNode &&
+      ((g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle) || stmts_diverge(c, nt_ref(nt, id, "body")))) {
     emit_stmts_tail(c, nt_ref(nt, id, "body"), b, indent);
     return;
   }
@@ -23605,6 +23618,13 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      its catch, so it never falls through with a value; #3087). A resolved user
      method with that name can return normally (cplan_kernel_diverges). */
   if (cplan_diverges(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) {
+    emit_stmt_inner(c, id, b, indent);
+    return;
+  }
+  /* a yield no block reaches raises LocalJumpError: no value either, and
+     its sentinel did not fit the slot of a rescue's value (`def m; yield;
+     rescue LocalJumpError; :lje; end`) */
+  if (k == NK_YieldNode && g_cg.yield.block_id < 0 && !g_cg.yield.proc_ref && !g_cg.fn.current_scope_is_lowered) {
     emit_stmt_inner(c, id, b, indent);
     return;
   }
@@ -24371,14 +24391,17 @@ int block_of_body(Compiler *c, int body) {
 /* How many statements open block body `body` by rebinding a parameter the
    body assigns: desugar_reassigned_block_params turns `|x|` into `|P_<slot of x>|`
    and prepends `x = P_<slot of x>`, marked `bp_rebind`. A destructured
-   parameter starts with a synthetic `destr_splice` assignment. Both set up the iteration,
+   parameter starts with a synthetic `destr_splice` assignment, and a block
+   whose parameters a builtin's values bind by a prologue (bs_prepend) with
+   its `bs_prologue` statements. They set up the iteration,
    like the parameter binding itself, so a `redo` re-runs the body after
    them: before them, it put the parameter back to the yielded value and lost
    the body's write. */
 int block_param_rebind_len(const NodeTable *nt, int body) {
   int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   int k = 0;
-  while (k < n && (nt_int(nt, st[k], "bp_rebind", 0) || nt_int(nt, st[k], "destr_splice", 0))) k++;
+  while (k < n && (nt_int(nt, st[k], "bp_rebind", 0) || nt_int(nt, st[k], "destr_splice", 0) ||
+                   nt_int(nt, st[k], "bs_prologue", 0))) k++;
   return k;
 }
 

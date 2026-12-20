@@ -718,9 +718,10 @@ select-agree: all
 # the answer beside CRuby, the time and the memory of a run, and the
 # seconds of the build. Each program runs under the interpreter alone, as
 # `spinel run` does, and gets the build that sorts the places of the
-# interpreter (xpin compile --select), and the build with a declared native
-# part when its spin.toml has one. The builds take minutes, so the run is
-# no part of make test.
+# interpreter (xpin compile --select), the same build with the classes of
+# its line (--ext-class), and the build with a declared native part when
+# its spin.toml has one. The builds take minutes, so the run is no part of
+# make test.
 measure: all
 	ruby tools/measure.rb --xpin $(BUILD)/xpin --fluxpinel $(BUILD)/fluxpinel \
 	  --programs tools/measure_programs.tsv --out $(BUILD)/measure

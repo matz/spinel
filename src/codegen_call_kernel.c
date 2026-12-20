@@ -73,6 +73,11 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
    print each one's inspect, and answer what Kernel#p does: nil for none, the
    argument for one, the array for more. */
 /* the inspect a value-form p or pp prints with (pp_leaves_own_inspect) */
+/* The line p writes an inspect result with: its byte count where the program has an inspect of its own, which
+   may answer a String with a NUL byte in it (emit_p_one's, as a statement); a builtin inspect escapes the byte */
+static const char *p_line_fn(Compiler *c) {
+  return any_class_defines(c, "inspect") ? "sp_p_line" : "sp_puts_line";
+}
 static const char *p_inspect_fn(Compiler *c, const char *name) {
   return pp_leaves_own_inspect(c, name) ? "sp_pp_inspect" : "sp_poly_inspect";
 }
@@ -95,7 +100,7 @@ static int emit_p_splat_value(Compiler *c, const char *name, int is_p, int argc,
                t, t, t, t, t, p_inspect_fn(c, name), t, t, t, is_p ? "sp_io_stdout_check_frozen(); " : "");
   else
     buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
-                  "sp_puts_line(%s(_t%d->data[_i%d])); } ", t, t, t, t, p_inspect_fn(c, name), t, t);
+                  "%s(%s(_t%d->data[_i%d])); } ", t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t);
   buf_printf(b, "_t%d->len == 0 ? sp_box_nil() : _t%d->len == 1 ? _t%d->data[0] : sp_box_poly_array(_t%d); })",
              t, t, t, t);
   return 1;
@@ -1283,8 +1288,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
                    is_p ? "sp_io_stdout_check_frozen(); fflush(stdout); " : "", t);
       else
         buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
-                      "sp_puts_line(%s(_t%d->data[_i%d])); } %s_t%d; })",
-                   t, t, t, t, p_inspect_fn(c, name), t, t, is_p ? "fflush(stdout); " : "", t);
+                      "%s(%s(_t%d->data[_i%d])); } %s_t%d; })",
+                   t, t, t, t, p_line_fn(c), p_inspect_fn(c, name), t, t, is_p ? "fflush(stdout); " : "", t);
       return 1;
     }
     if (argc == 1) {
@@ -1307,7 +1312,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
         buf_printf(b, "{ const char *_s%d = %s(_t%d); sp_io_stdout_check_frozen(); sp_p_line(_s%d); } %s", t, p_inspect_fn(c, name), t, t,
                    is_p ? "sp_io_stdout_check_frozen(); fflush(stdout); " : "");
       else
-        buf_printf(b, "sp_puts_line(%s(_t%d)); %s", p_inspect_fn(c, name), t,
+        buf_printf(b, "%s(%s(_t%d)); %s", p_line_fn(c), p_inspect_fn(c, name), t,
                    is_p ? "fflush(stdout); " : "");   /* p flushes, as CRuby's does */
       char tv[16]; snprintf(tv, sizeof tv, "_t%d", t);
       /* a nullable number printed and handed on answers its oint */
@@ -1317,6 +1322,9 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
       /* (an argument with no type, one that raises before it has a value
          (`p Foo::Missing`), hands on the box: its reader holds it as one) */
       if (at == TY_UNKNOWN || (repr_of(c, id).kind == RK_BOXED && repr_of(c, argv[0]).kind != RK_BOXED)) buf_puts(b, tv);
+      /* (an argument of no type, a call that raises before it answers: its
+         box, as such a call's own value is) */
+      else if (ty_is_unknown_or_void(at) && ty_is_unknown_or_void(repr_of(c, id).as_ty)) buf_puts(b, tv);
       else if (oint_kind(at) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
       else emit_unbox_text(c, at, tv, b);
       buf_puts(b, "; })");

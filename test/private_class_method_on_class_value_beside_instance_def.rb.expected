@@ -1,4 +1,4 @@
-"private method 'foo' called for class C"
+["private method 'foo' called for class C", C, []]
 2
 "protected method 'baz' called for class C"
 4
@@ -7,3 +7,5 @@
 11
 1
 :other
+["private method 'qux' called for class E", E, [10]]
+22

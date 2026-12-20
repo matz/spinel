@@ -22,7 +22,7 @@ end
   begin
     p k.foo
   rescue NoMethodError => e
-    p e.message
+    p [e.message, e.receiver, e.args]
   end
   p k.bar
   begin
@@ -39,3 +39,22 @@ class Other
   def baz = :other
 end
 p Other.new.foo
+
+# with an argument: the error carries the receiver and the argument
+class E
+  def self.qux(x) = x
+  private_class_method :qux
+end
+class F
+  def self.qux(x) = x * 2
+end
+class Other
+  def qux(x) = x
+end
+[E, F].each_with_index do |k, i|
+  begin
+    p k.qux(i + 10)
+  rescue NoMethodError => e
+    p [e.message, e.receiver, e.args]
+  end
+end

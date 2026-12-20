@@ -11949,29 +11949,10 @@ static SP_O0_INLINE sp_StrArray *sp_backtrace_captured(void) {
 /* A rescue's exception takes the backtrace of the raise it lands from, unless
    it has one: the frames a --debug build captured, or in a release build the
    raise point's frame alone, kept as the site and made into its backtrace
-   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it */
-static SP_O0_INLINE void sp_exc_take_backtrace(sp_Exception *e) {
-  /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
-     it by set_backtrace is raised as a copy, sp_raise_exc) */
-  if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
-#if SP_BT_AVAILABLE
-  /* (a debug build's: the frames, kept as they are and named when the
-     backtrace is read, sp_exc_backtrace: naming them starts atos or
-     addr2line, which a rescue that never reads it waited for) */
-  if (sp_bt_enabled) {
-    SP_GC_ROOT(e);
-    sp_IntArray *f = sp_IntArray_new_cap(sp_bt_n > 0 ? sp_bt_n : 1);
-    for (int i = 0; i < sp_bt_n; i++) f->data[i] = (sp_int)(uintptr_t)sp_bt_buf[i];
-    f->len = sp_bt_n;
-    /* the barrier after the allocation */
-    sp_gc_wb((void *)e);
-    e->bt_frames = f;
-    e->raise_site = &sp_raise_site_none;   /* (a raise's frames) */
-    return;
-  }
-#endif
-  e->raise_site = sp_raise_last_site ? sp_raise_last_site : &sp_raise_site_none;
-}
+   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it.
+   Out of line (lib/sp_exc.c): inlined, it was compiled into every rescue site
+   and into sp_at_exit_begin, ~670 RTL lines of every program. */
+void sp_exc_take_backtrace(sp_Exception *e);   /* lib/sp_exc.c */
 
 /* The current stack, captured now (for Kernel#caller). */
 static SP_O0_INLINE sp_StrArray *sp_caller_now(void) {

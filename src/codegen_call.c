@@ -25656,6 +25656,20 @@ static int emit_call_chain_held(Compiler *c, int id, Buf *b) {
   free(pre.p); free(cb.p); free(link);
   return 1;
 }
+
+/* The call at the root of call id's receiver when that is a path of constants (`own(x)::Inner`) the plan resolves
+   to one class method with no read of the receiver, else -1 */
+static int call_recv_path_root_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+  if (r < 0 || nt_kind(nt, r) != NK_ConstantPathNode) return -1;
+  int p = r;
+  while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode) return -1;
+  const CallPlan pl = cplan_user(c, id);
+  if (pl.mi < 0 || pl.dispatch != CP_DIRECT || !c->scopes[pl.mi].is_cmethod) return -1;
+  return p;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
@@ -26036,7 +26050,12 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a flagged constant read through a receiver that runs: once, whatever the lowering does with it */
   if (emit_const_recv_wrap(c, id, b)) return;
   int env_args = emit_env_args_before(c, id);
+  /* a class method called through a path that starts with a call (`own(x)::Inner.hi`): the plan binds the method
+     by the class the path names, and the receiver is not emitted, so the call under it runs here */
+  int root = call_recv_path_root_call(c, id);
+  if (root >= 0) { buf_puts(b, "((void)("); emit_expr_for_effect(c, root, b); buf_puts(b, "), "); }
   emit_call_unwrapped(c, id, b);
+  if (root >= 0) buf_puts(b, ")");
   if (env_args >= 0) view_unbind(env_args);
 }
 

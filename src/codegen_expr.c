@@ -4307,9 +4307,13 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     if (nm) {
       int _cpidx = const_node_class_index(c, id);
       if (_cpidx >= 0) {
+        /* (a parent that is an expression, `own(x)::Inner`, runs first) */
+        int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
+        if (runs) { buf_puts(b, "((void)("); emit_expr_for_effect(c, par_idc, b); buf_puts(b, "), "); }
         emit_const_read_open(c, id, NULL, b);
         buf_printf(b, "((sp_Class){%d})", _cpidx);
         emit_const_read_close(c, id, NULL, b);
+        if (runs) buf_puts(b, ")");
         return 1;
       }
       int _bcpid = builtin_class_id(nm);
@@ -4938,6 +4942,40 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
        chain holds Foo (a value constant or a nested class), as the read
        finds it (const_path_value_const), Object's top-level ones only
        for Object itself; nil for any other class */
+    /* `defined?(own(x)::Inner::VALUE)`: CRuby runs the call under the path twice (the parent's check and its
+       read) and asks the class the parent path names */
+    else if (vk == NK_ConstantPathNode && const_path_root_call(nt, v) >= 0 &&
+             nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantPathNode) {
+      int root = const_path_root_call(nt, v), pk = const_node_class_index(c, nt_ref(nt, v, "parent"));
+      const char *vn = key_name(c, v);
+      int *cands, ncands = vn && pk >= 0 ? comp_const_tail_cands(c, vn, &cands) : 0;
+      int ci2 = vn && pk >= 0 ? const_path_value_const(c, pk, vn, cands, ncands) : -1;
+      int vc = ci2 < 0 && vn && pk >= 0 ? const_path_value_class(c, pk, vn) : -1;
+      if (vn && pk >= 0) free(cands);
+      /* (the name is there when its flag or pointer is set, or its class opened: as the value path tests it) */
+      char pres[300]; pres[0] = 0;
+      if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) snprintf(pres, sizeof pres, "cst_%s__set", c->consts[ci2].name);
+      else if (ci2 >= 0 && ty_is_builtin_ptr(c->consts[ci2].type) && !an_const_read_finds(c, v, c->consts[ci2].name))
+        snprintf(pres, sizeof pres, "cst_%s", c->consts[ci2].name);
+      else if (ci2 < 0 && vc >= 0 && an_class_presence_is_read(c, vc)) snprintf(pres, sizeof pres, "sp_class_present_%d", vc);
+      int found = ci2 >= 0 || vc >= 0;
+      /* (a root call that raises answers nil after that one call, as the definedness test does) */
+      int t = ++g_tmp, boxed = repr_as_ty(c, root) != TY_CLASS;
+      buf_printf(b, "({ const char *_dv%d = NULL; ", t);
+      if (boxed) buf_printf(b, "sp_RbVal _dr%d; ", t);
+      buf_printf(b, "int _dk%d = 0; ", t);
+      buf_printf(b, "sp_exc_check_depth(); sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp; "
+                    "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; "
+                    "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) { ");
+      if (boxed) { buf_printf(b, "_dr%d = ", t); emit_boxed(c, root, b); buf_printf(b, "; _dk%d = _dr%d.tag == SP_TAG_CLASS; ", t, t); }
+      else { buf_puts(b, "(void)("); emit_expr_for_effect(c, root, b); buf_printf(b, "); _dk%d = 1; ", t); }
+      if (pk >= 0) { buf_printf(b, "if (_dk%d) { (void)(", t); emit_expr_for_effect(c, root, b); buf_puts(b, "); } "); }
+      buf_printf(b, "sp_exc_top--; } else { sp_exc_top--; sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top]; if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume(); _dk%d = 0; } ", t);
+      buf_printf(b, "if (_dk%d%s%s) _dv%d = ", t, found && pres[0] ? " && " : "", found ? pres : "", t);
+      if (found) emit_defined_label(b, "constant"); else buf_puts(b, "NULL");
+      buf_printf(b, "; _dv%d; })", t);
+      return 1;
+    }
     else if (vk == NK_ConstantPathNode && defined_value_path(c, v, b)) return 1;
     else if (vk == NK_ConstantPathNode) {
       /* a fully-resolved qualified path answers "constant"; any unresolved

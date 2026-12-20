@@ -17,11 +17,12 @@
 #
 # FILE has one program on each line, with tabs between the fields:
 #
-#   NAME  DIR  MAIN  ARGS  [SETUP]
+#   NAME  DIR  MAIN  ARGS  [SETUP]  [CLASSES]
 #
 # DIR is the directory of the program, from the directory of FILE. MAIN and
 # ARGS are from DIR. SETUP is `PATH=COMMAND`: when PATH is not there, the
-# output of COMMAND goes into it.
+# output of COMMAND goes into it. CLASSES is the list of `--ext-class`, as
+# A,B. A line with CLASSES and no SETUP has an empty SETUP field.
 #
 # The forms of a program:
 #
@@ -30,6 +31,9 @@
 #             BIN): the way of `spinel run`
 #   select   the binary of `xpin compile --select MAIN`: the build sorts
 #             the places of the interpreter from the native part
+#   classes   the binary of `xpin compile --select --ext-class CLASSES`,
+#             for a line with CLASSES: the author names the classes that
+#             the interpreter calls
 #   declared  the binary of `xpin build --executables`, for a DIR whose
 #             spin.toml has a native_root: the author names the native part
 #
@@ -70,14 +74,15 @@ BUILD_LIMIT = 900
 GNU_TIME = "/usr/bin/time"
 HAS_GNU_TIME = File.executable?(GNU_TIME) && system(GNU_TIME, "-f", "%M", "true", out: File::NULL, err: File::NULL)
 
-Program = Struct.new(:name, :dir, :main, :args, :setup)
+Program = Struct.new(:name, :dir, :main, :args, :setup, :classes)
 Result = Struct.new(:name, :form, :build, :places, :klass, :seconds, :mb, :detail)
 
 base = File.dirname(opts[:programs])
 programs = File.readlines(opts[:programs], chomp: true).reject { |l| l.start_with?("#") || l.strip.empty? }.map do |l|
-  name, dir, main, args, setup = l.split("\t")
+  name, dir, main, args, setup, classes = l.split("\t")
   abort "measure: a line of #{opts[:programs]} needs NAME, DIR and MAIN: #{l}" unless name && dir && main
-  Program.new(name, File.expand_path(dir, base), main, args.to_s.split, setup)
+  Program.new(name, File.expand_path(dir, base), main, args.to_s.split, setup.to_s.empty? ? nil : setup,
+              classes.to_s.empty? ? nil : classes)
 end
 abort "measure: no program in #{opts[:programs]}" if programs.empty?
 
@@ -124,10 +129,12 @@ def setup(prog)
 end
 
 # The build of the form select: [binary or nil, seconds, places, detail].
-def build_select(prog, opts)
-  bin = File.join(BIN, "#{File.basename(prog.dir)}-#{File.basename(prog.main, '.rb')}")
+# With classes, the build of the form classes.
+def build_select(prog, opts, classes = nil)
+  bin = File.join(BIN, "#{File.basename(prog.dir)}-#{File.basename(prog.main, '.rb')}#{'-classes' if classes}")
+  list = classes ? ["--ext-class", classes] : []
   t = clock
-  out, err, st = RunLimited.capture3(ENV_OF_RUN, [opts[:xpin], "compile", "--select", prog.main, "-o", bin],
+  out, err, st = RunLimited.capture3(ENV_OF_RUN, [opts[:xpin], "compile", "--select", *list, prog.main, "-o", bin],
                                      limit: BUILD_LIMIT, chdir: prog.dir)
   seconds = clock - t
   last = (out + err).lines.last.to_s.strip
@@ -138,6 +145,11 @@ def build_select(prog, opts)
              0
            end
   [bin, seconds, places, places ? "" : last[0, 200]]
+end
+
+# The build of the form classes, or nil for a line with no CLASSES.
+def build_classes(prog, opts)
+  prog.classes && build_select(prog, opts, prog.classes)
 end
 
 # The build of the form declared, or nil for a DIR with no native_root.
@@ -168,8 +180,10 @@ programs.each do |prog|
     results << Result.new(prog.name, :interp, nil, nil, klass, run[3], run[4],
                           klass == :same ? "" : run[1].lines.first.to_s.strip[0, 200])
   end
-  { select: :build_select, declared: :build_declared }.each do |form, how|
-    key = [prog.dir, prog.main, form]
+  { select: :build_select, classes: :build_classes, declared: :build_declared }.each do |form, how|
+    # two lines of one program share a build, and a list of classes is a
+    # build of its own
+    key = [prog.dir, prog.main, form, (prog.classes if form == :classes)]
     builds[key] = send(how, prog, opts) unless builds.key?(key)
     bin, seconds, places, detail = builds[key]
     next if bin.nil? && seconds.nil?

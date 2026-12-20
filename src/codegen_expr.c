@@ -7455,6 +7455,24 @@ static int emit_expr_class_freeze_guarded(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int num = nt_ref(nt, id, "numeric");
+  NodeKind numk = nt_kind(nt, num);
+  /* a Rational part (3ri) computes as a Float, as Rational#i's does; a
+     Bignum part is the double nearest it */
+  int rat = numk == NK_RationalNode;
+  Repr nr = num >= 0 ? repr_of(c, num) : (Repr){0};
+  buf_puts(b, "sp_complex_new(SP_FLT(0.0), ");
+  buf_puts(b, num >= 0 && nr.kind == RK_BOXED ? "sp_poly_to_f(" :
+              nr.as_ty == TY_RATIONAL ? "sp_rational_to_f(" :
+              nr.as_ty == TY_BIGINT ? "sp_bigint_to_double(" : "(sp_float)(");
+  if (num >= 0) emit_expr(c, num, b);
+  else buf_puts(b, "0");
+  /* 3.5i marks the imaginary component Float-classed; 4i stays Integer */
+  buf_printf(b, "), %d)", numk == NK_FloatNode || rat ? 2 : 0);
+}
+
 static void emit_expr_node(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
@@ -7489,16 +7507,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     else buf_puts(b, v);
     return;
   }
-  if (ty_k == NK_ImaginaryNode) {
-    int num = nt_ref(nt, id, "numeric");
-    NodeKind numk = nt_kind(nt, num);
-    buf_puts(b, "sp_complex_new(SP_FLT(0.0), (sp_float)(");
-    if (num >= 0) emit_expr(c, num, b);
-    else buf_puts(b, "0");
-    /* 3.5i marks the imaginary component Float-classed; 4i stays Integer */
-    buf_printf(b, "), %d)", numk == NK_FloatNode ? 2 : 0);
-    return;
-  }
+  if (ty_k == NK_ImaginaryNode) { emit_imaginary_lit(c, id, b); return; }
   if (ty_k == NK_RationalNode) {
     const char *rn = nt_str(nt, id, "rat_num");
     const char *rd = nt_str(nt, id, "rat_den");

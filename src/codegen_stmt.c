@@ -24574,12 +24574,7 @@ void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz) {
   if (g_pre && g_pre->len > m->pre_len) { g_pre->len = m->pre_len; if (g_pre->p) g_pre->p[m->pre_len] = '\0'; }
   m->b->len = m->len; if (m->b->p) m->b->p[m->len] = '\0';
   g_unsup.armed = 1;
-  if (g_diag.n > m->ndiag0) {
-    const SpDiag *d = &g_diag.items[g_diag.n - 1];
-    if (d->line > 0) snprintf(msg, msz, "%s:%d: %s", d->file ? d->file : "?", d->line, d->msg);
-    else snprintf(msg, msz, "%s", d->msg);
-  }
-  else snprintf(msg, msz, "refused at compile time");
+  format_refusal_since(m->ndiag0, msg, msz);
 }
 void defer_done(Compiler *c, DeferMark *m) {
   if (m->state) emit_state_release(c, m->state, 0);
@@ -24653,17 +24648,14 @@ static int emit_stmt_or_defer_as(Compiler *c, int st, Buf *b, int indent, int ta
     int fine = defer_retry_finer(c, st, b, indent, tail);
     g_unsup_mute_lo = mlo; g_unsup_mute_hi = mhi;
     if (fine) {
-      for (int i = dm.ndiag0; i < n1; i++) { free((char *)g_diag.items[i].file); free((char *)g_diag.items[i].msg); }
-      memmove(g_diag.items + dm.ndiag0, g_diag.items + n1, sizeof *g_diag.items * (size_t)(g_diag.n - n1));
-      g_diag.n -= n1 - dm.ndiag0;
+      discard_refusals(dm.ndiag0, n1);
       g_unsup.stmt_deferrals = sd0 + (g_unsup.stmt_deferrals - sd1);
       g_unsup.deferred_diags = dd0 + (g_unsup.deferred_diags - dd1);
       defer_done(c, &dm);
       return 1;
     }
     /* (refused again: the try above's record stands for it) */
-    for (int i = n1; i < g_diag.n; i++) { free((char *)g_diag.items[i].file); free((char *)g_diag.items[i].msg); }
-    g_diag.n = n1;
+    discard_refusals(n1, g_diag.n);
     g_unsup.stmt_deferrals = sd1;
     g_unsup.deferred_diags = dd1;
     /* the statement may be the value of a statement expression (the last

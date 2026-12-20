@@ -411,12 +411,9 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
   else if (t == TY_SYMBOL) {
     buf_puts(b, "fputs(sp_sym_to_s("); emit_expr(c, arg, b); buf_puts(b, "), stdout);\n");
   }
-  else if (t == TY_NIL) {
-    (void)arg;
-  }
-  else if (t == TY_VOID) {
-    /* a void value (e.g. an always-raising method) printed: evaluate it for
-       its effect (it diverges or returns nil); print renders nil as nothing */
+  else if (ty_is_nil_or_void(t)) {
+    /* a nil or void value (e.g. an always-raising method) printed: evaluate it
+       for its effect; print renders nil as nothing */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, ");\n");
   }
   else if (ty_is_object(t) && obj_str_undef(c, arg, ty_object_class(t), 0)) {

@@ -3104,8 +3104,9 @@ int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodL
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml);
 typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_BUILTIN, CP_IM_METHOD } CplanInstanceKind;
 /* In lookup order. A nonempty cell selects this arm at capture time.
-   An undef stops lookup, a remove falls through to the next owner. */
-typedef struct { CplanInstanceKind kind; int mi, own, version; char cell[32]; } CplanInstanceArm;
+   An undef stops lookup, a remove falls through to the next owner.
+   The first arm records whether falling off the chain reaches a builtin. */
+typedef struct { CplanInstanceKind kind; int mi, own, version, builtin_fallback; char cell[32]; } CplanInstanceArm;
 int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);

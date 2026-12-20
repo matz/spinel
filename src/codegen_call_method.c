@@ -4156,18 +4156,15 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
    as a constant's capture does; CRuby's NameError for a class of the program without it, NotImplementedError for
    a builtin class (and for public_instance_method, which no class value takes), and NoMethodError for a value
    that is no class. cplan_boxed_instance_name selects the captures that take this path. */
-/* Might a builtin answer sym for the instances of the program's class k, where the program defines none: a builtin
-   module its chain includes, Object's and Kernel's methods for a class under Object, any builtin's for a class under
-   another builtin (Struct, an exception). Such a capture is no NameError: an UnboundMethod of a builtin method is not
-   modeled. */
-static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym) {
-  if (comp_chain_core_answers(c, k, sym)) return 1;
-  if (comp_class_is_module(c, &c->classes[k])) return 0;
-  if (class_builtin_parent(c, k) != -116) return builtin_method_known_any(sym);
-  return builtin_every_object_answers(sym, 0);
-}
-static void emit_unmodeled_builtin_capture(const char *name, Buf *b) {
-  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a builtin method, on a class held in a variable, is not modeled\");", name);
+/* A lookup may reach the same builtin through several classes or
+   versions. Report one refusal per site and defer only the affected
+   arms, so an earlier user method remains callable. */
+static void emit_unmodeled_builtin_capture(Compiler *c, int id, int *reported, Buf *b) {
+  const char *msg = "instance_method of a builtin method on a class held in a variable is not supported";
+  if (!defer_refusals_at(c, id)) unsupported_feature(c, id, msg);
+  if (!*reported && !g_unsup.probe) unsupported_feature_in_place(c, id, msg);
+  *reported = 1;
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s\");", msg);
 }
 static int emit_boxed_class_instance_method(Compiler *c, int id, const char *name, int recv, int argc, Buf *b) {
   if (recv < 0) return 0;
@@ -4187,6 +4184,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
                tv, tr, tv, tc, tv, tc);
     emit_class_value_key(c, recv, clv, b);
     buf_puts(b, ") {");
+    int reported = 0;
     for (int k = 0; k < c->nclasses; k++) {
       CplanInstanceArm arms[VER_MAX_ARMS];
       int n = cplan_boxed_instance_arms(c, id, k, sym, arms);
@@ -4215,7 +4213,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
           emit_cell_match(c, a->cell, a->version, b);
           buf_puts(b, ") { ");
         }
-        if (a->kind == CP_IM_BUILTIN) emit_unmodeled_builtin_capture(name, b);
+        if (a->kind == CP_IM_BUILTIN) emit_unmodeled_builtin_capture(c, id, &reported, b);
         else if (a->kind == CP_IM_METHOD) {
           buf_printf(b, "_t%d = ", tr);
           emit_unbound_capture(c, id, a->mi, b);
@@ -4226,10 +4224,10 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       }
       /* An undef stops even a builtin. Falling off the chain after
          remove_method can still expose a builtin ancestor. */
-      int builtin = (arm.cell[0] || arm.kind == CP_IM_ABSENT) && boxed_absent_builtin_may_answer(c, k, sym);
+      int builtin = arm.builtin_fallback;
       if (builtin) {
         if (arm.cell[0]) buf_puts(b, " else ");
-        emit_unmodeled_builtin_capture(name, b);
+        emit_unmodeled_builtin_capture(c, id, &reported, b);
       }
       if (arm.cell[0] || (!builtin && arm.kind != CP_IM_METHOD)) {
         if (arm.cell[0]) buf_printf(b, " if (!_t%d) { ", tr);

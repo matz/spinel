@@ -20568,6 +20568,11 @@ int program_freezes_class(Compiler *c) {
   }
   return val;
 }
+void emit_frozen_class_guard(Compiler *c, int cid, Buf *b) {
+  const char *fn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
+  buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); ",
+             cid, comp_class_is_module(c, &c->classes[cid]) ? "Module" : "Class", fn ? fn : "?");
+}
 /* The check a class-level variable write makes where the program freezes a
    class: `if (sp_class_frozen_id(N)) sp_raise_cls(FrozenError ...);` for the
    class a class-method ivar write or a class variable write belongs to.
@@ -20587,9 +20592,7 @@ int emit_class_freeze_guard(Compiler *c, int id, Buf *b) {
     if (holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) cid = h.cid;
   }
   if (cid < 0 || cid >= c->nclasses || !program_freezes_class(c)) return 0;
-  const char *fn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
-  buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); ",
-             cid, comp_class_is_module(c, &c->classes[cid]) ? "Module" : "Class", fn ? fn : "?");
+  emit_frozen_class_guard(c, cid, b);
   return 1;
 }
 static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {

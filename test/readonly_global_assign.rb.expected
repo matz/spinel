@@ -1,0 +1,15 @@
+[:pid, "$$ is a read-only variable", :$$]
+[:status, "$? is a read-only variable", :$?]
+[:error, "$! is a read-only variable", :$!]
+[:argv, "$* is a read-only variable", :$*]
+[:argf, "$< is a read-only variable", :$<]
+[:filename, "$FILENAME is a read-only variable", :$FILENAME]
+[:warn_level, "$-W is a read-only variable", :$-W]
+[:flags, "$-a is a read-only variable", :$-a]
+value
+[:value_first, "$$ is a read-only variable", :$$]
+[:op, "$$ is a read-only variable", :$$]
+[:or_nil, "$? is a read-only variable", :$?]
+[:and_nil, :assigned]
+:rescued
+true

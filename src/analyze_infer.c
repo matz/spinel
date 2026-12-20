@@ -9216,20 +9216,17 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     return 1;
   }
 
-  /* bareword freeze (implicit self) returns self, so `def seal = freeze` and
-     other freeze-as-value uses stay typed as the instance. (Matches the
-     codegen arm that lowers bareword freeze to self.) */
-  if (recv < 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && sp_streq(name, "freeze")) {
+  /* Object#freeze returns self. In a class body or class method that is
+     the class value. A user definition supplies its own result type. */
+  if (recv < 0 && argc == 0 && (sp_streq(name, "freeze") || sp_streq(name, "frozen?"))) {
     Scope *s = comp_scope_of(c, id);
-    if (s && s->class_id >= 0 && call_target(c, id, s->class_id, name, 0, NULL) < 0)
-      { *out = ty_object(s->class_id); return 1; }
-  }
-  /* bareword frozen? reads the instance's GC-header bit (see the codegen arm) */
-  if (recv < 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && sp_streq(name, "frozen?")) {
-    Scope *s = comp_scope_of(c, id);
-    if (s && s->class_id >= 0 && !s->is_cmethod &&
-        call_target(c, id, s->class_id, name, 0, NULL) < 0)
-      { *out = TY_BOOL; return 1; }
+    int body = self_class_body(c, id);
+    int cid = body >= 0 ? body : s ? s->class_id : -1;
+    int cls = body >= 0 || (s && s->is_cmethod);
+    if (cid >= 0 && call_target(c, id, cid, name, cls ? CT_CMETHOD : 0, NULL) < 0) {
+      *out = sp_streq(name, "frozen?") ? TY_BOOL : cls ? TY_CLASS : ty_object(cid);
+      return 1;
+    }
   }
   /* `require path` with a path known only at run time (sp_require_search):
      loads a compiled feature or answers false when loaded already, and raises
@@ -14402,7 +14399,9 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   if (!keyed && nm && !nt_subtree_has_kind(nt, id, NK_SelfNode)) {
     int opar = nt_ref(nt, id, "parent");
     int pk = opar >= 0 && nt_is_const_ref_kind(nt_kind(nt, opar)) ? const_node_class_index(c, opar) : -1;
-    int oc = pk >= 0 && pk < c->nclasses ? comp_class_owned_const(c, pk, nt_str(nt, id, "name"), NULL, 0) : -1;
+    const char *leaf = nt_str(nt, id, "name");
+    /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
+    int oc = pk >= 0 && pk < c->nclasses && leaf && const_leaf_on_class_table(c, pk, leaf) ? comp_class_owned_const(c, pk, leaf, NULL, 0) : -1;
     if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) lv = &c->consts[oc];
   }
   /* Same guard the bare ConstantReadNode carries: a registered constant
@@ -16291,9 +16290,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           if (spread_ty != TY_UNKNOWN && spread_ty != sh) spread_mixed = 1;
           spread_ty = sh;
         }
-        else if (sh == TY_POLY) {
-          /* a poly spread source (a hash reached through a poly binding) merges
-             at runtime into a fully-poly hash. */
+        else if (sh == TY_POLY || (ty_is_unknown_or_void(sh) && nk == NK_KeywordHashNode &&
+                 nt_kind(nt, comp_parent_map(c)[id]) == NK_ArrayNode)) {
+          /* A keyword spread in an Array also takes the boxed merge when
+             its operand has no result type (raise or an unresolved call).
+             The operand still runs at this element, if reached. */
           kt = ty_unify(kt, TY_POLY);
           vt = ty_unify(vt, TY_POLY);
         }

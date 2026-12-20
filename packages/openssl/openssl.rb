@@ -1077,7 +1077,6 @@ module OpenSSL
           raise SSLErrorWaitWritable, "write would block"
         when 3
           finish_alpn_error
-          return nil unless exception
           raise EOFError, "end of file reached"
         else
           reason = Native.last_error

@@ -1248,7 +1248,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
   /* (the source Method's key: two unbinds of one builtin method stay one
      method. Read before the copy is allocated: the allocation may collect the
      source, which nothing here roots.) */
-  buf_printf(b, "; const char *_i%d = _t%d->ident; ", tvu, tvu);
+  buf_printf(b, "; const char *_i%d = sp_bm_unbind_ident(_t%d); ", tvu, tvu);
   if (!nh) emit_unbind_copy(c, mnu, tmu, tvu, b);
   for (int i = 0; i < nh; i++) {
     if (i < nh - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvu, mc_method(c, &c->scopes[held[i]]));
@@ -1261,7 +1261,29 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
 
 /* The Method of the method pmip, one step up the chain of the Method in temp _t<tvp>, bound to its receiver: a
    yielding target is called through the clone that is emitted for it (#3399). */
+static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_unb, const char *self, int self_cls, int taken, Buf *b);
 static void emit_super_method_value_on(Compiler *c, int recv, int tvp, int pmip, int sup_unb, const char *self, Buf *b) {
+  const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
+  int dflt = c->scopes[fmip].class_id, known = method_node_recv_class(c, recv, -1);
+  /* (a class method taking the class it runs on, of a Method the program does not trace back to its lookup: the
+     class the Method keeps (sp_bm_set_self_class) picks the thunk that hands it on, each class below dflt an arm) */
+  int nds = 0;
+  const int *ds = !sup_unb && !self && known < 0 && dflt >= 0 && cmethod_takes_self_cls(c, &c->scopes[fmip])
+                    ? comp_descendants(c, dflt, &nds) : NULL;
+  if (!ds || nds > 32) nds = 0;
+  int *arm = nds ? sp_xmalloc(sizeof(int) * (size_t)nds) : NULL, na = 0;
+  for (int i = 0; i < nds; i++) if (ds[i] != dflt) arm[na++] = ds[i];   /* (a copy: the thunks may add classes) */
+  for (int i = 0; i < na; i++) {
+    buf_printf(b, "(_t%d->self_kind == SP_BM_SELF_CLASS && _t%d->self_cls == %d ? ", tvp, tvp, arm[i]);
+    emit_super_method_value_cls(c, tvp, pmip, sup_unb, self, arm[i], arm[i], b);
+    buf_puts(b, " : ");
+  }
+  emit_super_method_value_cls(c, tvp, pmip, sup_unb, self, known >= 0 ? known : dflt, known, b);
+  for (int i = 0; i < na; i++) buf_puts(b, ")");
+  free(arm);
+}
+/* (taken: the class the source Method was looked up on, -1 where not known) */
+static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_unb, const char *self, int self_cls, int taken, Buf *b) {
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
   const char *pp = proc_params_arg(method_proc_params(c, pmip));
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
@@ -1274,7 +1296,7 @@ static void emit_super_method_value_on(Compiler *c, int recv, int tvp, int pmip,
   emit_scope_arity_arg(c, pmip, b);
   buf_puts(b, ", ");
   /* (a class method's parent names the class the source Method was taken on ahead of its owner, `C(P).tag`) */
-  int from = !sup_unb && c->scopes[pmip].is_cmethod ? method_node_recv_class(c, recv, -1) : -1;
+  int from = !sup_unb && c->scopes[pmip].is_cmethod ? taken : -1;
   emit_method_desc_args(c, -1, pmip, from, comp_scope_user_name(&c->scopes[pmip]), (MethodDescArgs){ .unbound = sup_unb }, b);
   buf_puts(b, ")");
   { char _s[8 * 64 + 1]; int _fx = 0, _rs = 0, _rt = 0, _pf = 0, _prt = 0;
@@ -1285,7 +1307,7 @@ static void emit_super_method_value_on(Compiler *c, int recv, int tvp, int pmip,
        is receiver-bound, a class method is not */
     int _prb = c->scopes[pmip].class_id >= 0 && !c->scopes[pmip].is_cmethod;
     int _tmin = 0, _tmax = 0;
-    const char *_th = sup_unb ? NULL : emit_method_thunk(c, fmip, _prb, method_node_recv_class(c, recv, c->scopes[fmip].class_id), &_tmin, &_tmax);
+    const char *_th = sup_unb ? NULL : emit_method_thunk(c, fmip, _prb, self_cls, &_tmin, &_tmax);
     emit_bm_abi_args(b, _rbb, _ab, _s, _fx, _rs, _ab ? _rt : _prt, _pa, _pf, _th, _tmin, _tmax); }
   if (sup_unb) buf_puts(b, ")");
   if (pp) buf_printf(b, ", %s)", pp);
@@ -4493,6 +4515,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     /* (Class#new's Method keeps the class it was taken from, its receiver: the capture's own constant is gone,
        bam_class_new) */
     int ctor_cls = bam_ctor_class(c, mi);
+    /* (so does a Method of a class method taking the class it runs on, looked up on a class constant: a
+       super_method of it where the program does not trace the Method back to this lookup picks that class's
+       thunk by it, emit_super_method_value_on) */
+    if (ctor_cls < 0 && mi >= 0 && c->scopes[mi].is_cmethod && recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&
+        !method_keeps_class(c, recv) && cmethod_takes_self_cls(c, &c->scopes[mi]))
+      ctor_cls = const_node_class_index(c, recv);
     if (ctor_cls >= 0) buf_puts(b, "sp_bm_set_self_class(");
     emit_bm_self_keep_open(c, recv, set_cls, b);
     if (grp) buf_puts(b, "sp_bm_set_group(");

@@ -24,6 +24,9 @@ module Gem
   def self.loaded_specs = {}
   # no gem can provide a path: a compiled program has no gem to activate
   def self.try_activate(path) = false
+  # a compiled program has no gem directory to search or to install into
+  def self.path = []
+  def self.default_dir = ""
 
   # Gem::Version: the runs of digits and of letters ("1.0.rc10" is
   # 1, 0, "rc", 10), numeric ones compared as numbers, a string segment (a

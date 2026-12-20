@@ -254,8 +254,9 @@ int strbuf_var_handle(Compiler *c, int n, Buf *b);
 /* a route that hands its String on as a box (a proc's
    answer, a spliced call's tails), as that box (codegen_stmt.c) */
 /* The selected native String result, as a handle or a box. */
-/* `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
-void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
+void emit_named_op_write(Compiler *c, int id, int value, Buf *b);
+/* A new String for `+=` on a shared handle (codegen_stmt.c). */
+void emit_strbuf_slot_plus(Compiler *c, int value, const char *ref, Buf *b);
 /* Inner logical node (`a || b` / `a && b`, through parentheses/statements)
    whose value is a String handle when requested via native_handle_wanted, or
    -1. (codegen_expr.c) */
@@ -291,6 +292,8 @@ int range_boxes_new(TyKind t);
    what builds nothing: a pure read (subtree_is_pure_read: a typed Array's
    element, a plain field). */
 int operand_allocates_beside(Compiler *c, int v);
+/* Include allocations made by boxing the result itself. */
+int boxed_operand_allocates_beside(Compiler *c, int v);
 /* Is `v` a String slot's read the renderer can spell (strbuf_slot_has)? */
 int string_slot_read(Compiler *c, int v);
 int sb_shadowed_reader(const Compiler *c, int node);
@@ -316,6 +319,7 @@ void str_box_handle_tmp(Buf *b, int tmp);
 void str_box_open(Buf *b, int nullable);
 void str_box_close(Buf *b);
 /* Borrow bytes from a handle expression or from an already held temp. */
+void str_read_named_handle(Buf *b, const char *prefix, const char *name);
 void str_read_handle(Buf *b, const char *h);
 void str_read_handle_tmp(Buf *b, int tmp);
 /* A new handle around the bytes the caller emits between the open and the
@@ -495,7 +499,6 @@ typedef struct {
   const char   *retry_label;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
-  const char   *orw_store_guard;
   int           raise_cz;          /* raise's explicit cause temp (codegen_call_exception.c) */
   const unsigned char *poly_new_only; /* classes admitted for boxed `new` arms (emit_call_new_arms) */
   int           poly_new_only_id;
@@ -1232,6 +1235,7 @@ void emit_expr(Compiler *c, int id, Buf *b);
 void emit_expr_oint(Compiler *c, int id, Buf *b);
 void emit_expr_for_effect(Compiler *c, int node, Buf *b);
 int const_path_root_call(const NodeTable *nt, int n);
+void emit_path_root_effect(Compiler *c, int root, Buf *b);
 /* Can evaluating `node` run none of the program's own code (codegen_call.c)?
    It may allocate, but writes no variable and calls no method of the
    program's, implicitly or explicitly. A constant that autoloads, or may be
@@ -1713,14 +1717,16 @@ void emit_unbox_nilable_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
    emits the reader/writer pair as an expression, or answers 0 to leave the
    caller's direct-ivar shapes alone. See codegen_expr.c. */
 void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
+void emit_global_orw(Compiler *c, int id, int value_form, Buf *b);
 /* niltest is the optional slot's nil flag or the field's nil bit.
-   A field also carries its class, index and prefix for the bit update. */
+   A field also carries its class, index and prefix for the bit update.
+   The frozen guard belongs to this store alone, never to a nested RHS. */
 void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
-                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
+                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, const char *frozen, Buf *b);
 /* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
    `mark` as emit_slot_orw_value's */
 void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, Buf *b);
+                         const char *mark, const char *frozen, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);
@@ -3549,6 +3555,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b);
    CRuby's NameError for a bare name, NoMethodError otherwise, naming self
    as it runs, after the arguments. */
 int emit_self_undef_raise(Compiler *c, int id, Buf *b);
+/* the NoMethodError with the call's arguments where a face's accept test rejects a held boxed receiver (codegen_call_recv.c) */
+void emit_face_miss_args(Compiler *c, const char *ok, const char *name, int tr, int argc, const int *argv);
 int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);

@@ -1,0 +1,6 @@
+[:mine, 2]
+:aborted_not
+[:mine, 2, true]
+[:mine, 4, false]
+[:mine, 1]
+[:own, 1]

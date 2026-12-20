@@ -75,15 +75,14 @@ module GenRespondToTables
   # - Numeric#singleton_method_added: raises TypeError on Numeric subclasses;
   #   excluded on boxed Complex/Rational to match existing respond_to? surface
   # - Rational#step: left out until boxed dispatch supports it
-  # - Enumerator#+, #feed, #with_object: boxed Enumerator does not run them yet
-  #   (with_object runs only with a block)
+  # - Enumerator#+: boxed Enumerator does not run it yet
   # - Enumerator::Chain / Enumerator::Product: CRuby also undefines next,
   #   next_values, peek, peek_values, and feed
   CORE_EXCLUDES = {
     "Proc"             => %w[ruby2_keywords],
     "Complex"          => %w[singleton_method_added],
     "Rational"         => %w[singleton_method_added step],
-    "Enumerator"       => %w[+ feed with_object],
+    "Enumerator"       => %w[+],
     "Enumerator_Chain" => %w[+ feed with_object next next_values peek peek_values],
   }.freeze
 

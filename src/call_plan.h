@@ -3241,7 +3241,8 @@ CplanAliasUndef cplan_alias_undef(Compiler *c, int id);
    whether this is remove_method (1) or undef / undef_method (0). */
 typedef struct {
   const char *name;
-  int cls, sg, is_remove;
+  int cls, sg, is_remove, string_name;
+  char eval_cell[32];   /* when set, string_name holds only while this cell is zero */
   CplanCells present;
   int prepend[VER_MAX_ARMS];   /* a module version is visible only after this prepend */
   const LocalVar *write_gvar;
@@ -3249,7 +3250,7 @@ typedef struct {
   const LocalVar *retire_builtin;
 } CplanBodyRemove;
 /* A class-body name needing a presence check or a runtime edit. */
-int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out);
+int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemove *out);
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap);
 int cplan_body_remove_step(Compiler *c, int id, int cls, int k, CplanBodyRemove *out);
 int cplan_env_per_class_ok(Compiler *c, int id);
@@ -3343,8 +3344,8 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs);
 int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out);
 /* The version cells that tell whether an instance of class ci has the implicit conversion method `name` (#to_proc,
    #to_hash, ...) where the run is: a def answers 1, an undef 0, and a remove the version behind it, 0 with none.
-   1 and *out where an undef or remove takes the method away somewhere (the bridge row then tests them, and the
-   conversion raises TypeError as for a class without one); 0 where the method is there throughout */
+   1 and *out where the method can be absent, including before the first to_str definition. The bridge tests
+   these cells at the conversion. 0 where the method needs no guard. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a

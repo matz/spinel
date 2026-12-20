@@ -735,6 +735,87 @@ static int fx_is_fx_object(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id >= FX_CLS_BASE && v.v.p;
 }
 
+/* X.try_convert(v), as CRuby's rb_check_convert_type makes it: v itself when
+   is holds it, else the answer of v's meth (to_hash, to_ary, to_regexp or
+   to_io), private ones included. A converter that the class lacks is asked
+   of a method_missing as CRuby's rb_check_funcall asks it: a
+   respond_to_missing? that answers false leaves it absent, and a
+   NoMethodError from the method_missing is absent too. nil for an absent
+   converter, and nil stays nil. Another answer is TypeError, which names
+   the class and the answer's class. */
+static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
+/* the IO that IO.try_convert takes: a File::Stat is an IO handle too */
+static int fx_is_io_conv(sp_RbVal v) {
+  return fx_is_io(v) && !sp_poly_io_is_stat(v);
+}
+
+static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
+/* respond_to?(name, include_all) gets both arguments, unless the method of the
+   program takes exactly one, as rb_check_funcall passes them. */
+static int fx_respond_to_two_args(const FxMethod *m) {
+  if (m->kind != FX_M_DEF || !m->def->parameters) return 1;
+  return fx_params_arity(m->def->parameters, 1) != 1;
+}
+
+static int fx_try_convert_missing(sp_RbVal v, const char *meth, sp_RbVal *out) {
+  if (!fx_find_hook(v, "method_missing")) return 0;
+  int explicit = 0;
+  FxMethod *rtm = fx_find_hook(v, "respond_to_missing?");
+  if (rtm) {
+    SP_GC_SAVE();
+    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
+    if (!sp_poly_truthy(fx_invoke(rtm, v, fx_respond_to_two_args(rtm) ? 2 : 1, args))) return 0;
+    explicit = 1;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  if (explicit) {
+    *out = fx_send(v, meth, 0, NULL);
+    return 1;
+  }
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    *out = fx_send(v, meth, 0, NULL);
+    sp_exc_top--;
+    return 1;
+  } else {
+    FX_TRY_LANDED(depth);
+    FxCaught c = fx_caught();
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    if (!sp_exc_cls_matches(c.cls, "NoMethodError")) fx_reraise(c);
+    return 0;
+  }
+}
+
+static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
+  if (is(v)) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal r;
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (rt) {
+    SP_GC_SAVE();
+    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
+    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args))) return sp_box_nil();
+  }
+  if (fx_find_hook(v, meth)) {
+    r = fx_send(v, meth, 0, NULL);
+  } else if (!fx_try_convert_missing(v, meth, &r)) {
+    return sp_box_nil();
+  }
+  if (r.tag == SP_TAG_NIL || is(r)) return r;
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to %s (%s#%s gives %s)", fx_class_of(v)->name, cls,
+                                       fx_class_of(v)->name, meth, sp_poly_class_name(r)));
+  return r;
+}
+
+/* X.try_convert(v): one argument, as CRuby checks it. */
+static int fx_try_convert_call(int argc, sp_RbVal *argv, const char *meth, const char *cls, int (*is)(sp_RbVal),
+                               sp_RbVal *out) {
+  if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+  *out = fx_try_convert_by(argv[0], meth, cls, is);
+  return 1;
+}
+
 /* An object of the kernel of the host build: its class is a FxClass with
    the id of the kernel (host.c), whose methods are the rows of the table
    of --ext-class. */

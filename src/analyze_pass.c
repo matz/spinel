@@ -7810,7 +7810,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
               changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
           }
           if (vt == TY_UNKNOWN || (is_splice && !is_fill && !splice_arr)) continue;
-          if (vt == TY_POLY && !is_merge) {
+          /* An empty [] or {} stored is a container, though it has no type
+             yet: evidence as a push of it is, where a boxed value is left to
+             the store's run time check (`c[0] = []` into a caller's Array of
+             Strings raised TypeError there) */
+          int empty_val = vt == TY_POLY && !is_splice && vnode >= 0 && node_is_empty_container(c, vnode);
+          if (vt == TY_POLY && !is_merge && !empty_val) {
             if (!is_splice && kt != TY_UNKNOWN && kt != TY_POLY)
               changed |= fold_store_kind(&lv->boxed_store_key, kt);
             continue;
@@ -7886,8 +7891,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
              knows: the typed array cannot be trusted to hold them */
           int poly_src = is_splice && !is_fill && vt == TY_POLY_ARRAY;
           if (is_splice ? !is_fill && !splice_arr && !poly_src : kt != TY_INT && kt != TY_POLY) continue;
-          /* (a boxed value widens it, as below) */
+          /* (a boxed value widens it, as below, and so does an empty []
+             or {}, a container though it has no type yet: final, no value
+             the re-narrow may settle otherwise) */
           int boxed_widens = boxed_st_widens(c, &bx, lv->type);
+          int empty_val = vt == TY_POLY && !is_splice && vnode >= 0 && node_is_empty_container(c, vnode);
+          if (empty_val) { lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1; changed = 1; continue; }
           if ((ty_is_untyped(vt) && !boxed_widens) || vt == ty_array_elem(lv->type)) continue;
           /* A boxed value decides from the settled types, in the re-narrow
              (pivs_hold_box_store), as a Hash store through a box does: in

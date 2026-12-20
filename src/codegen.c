@@ -17718,13 +17718,20 @@ static void kconv_self(Compiler *c, int tmi, int callee, char *out, size_t n) {
   if (repr_self_boxed(c, tmi)) snprintf(out, n, "sp_box_obj(p, cls_id)");
   else snprintf(out, n, "%s(sp_%s *)p", comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name);
 }
-/* ...an undef or remove of the method where the run is: the class has none there */
-static void emit_kconv_row_live(Compiler *c, int i, int w, Buf *b) {
+/* Both conversion bridges call the version in force where the program
+   runs. A removed method can reveal the one in an ancestor. */
+static CplanClassHook conv_live_hook(Compiler *c, int i, const char *name, CplanClassHook h) {
+  int e = cplan_hook_entry(c, i, name, 0);
+  if (e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i && !repr_self_boxed(c, e))
+    return (CplanClassHook){ e, i };
+  return h;
+}
+static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b) {
   CplanCells cells;
-  if (!cplan_conv_live_cells(c, i, kconv_name(w), &cells)) return;
+  if (!cplan_conv_live_cells(c, i, name, &cells)) return;
   buf_puts(b, "if (!");
   emit_cells_answer(c, &cells, b);
-  buf_puts(b, ") return 0; ");
+  buf_printf(b, ") %s ", absent);
 }
 static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   CplanConvReader reader;
@@ -17739,7 +17746,7 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
     snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(field.name + 1));
     if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
     buf_printf(b, "      case %d: ", w);
-    emit_kconv_row_live(c, i, w, b);
+    emit_conv_row_live(c, i, kconv_name(w), "return 0;", b);
     buf_puts(b, "if (out) *out = ");
     if (oint_kind(t) && field.r.kind == RK_OPT) {
       char bit[400]; ivar_nilbit_test(c, field.cid, field.idx, objp, bit, sizeof bit);
@@ -17749,19 +17756,15 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
     buf_puts(b, "; return 1;\n");
     return;
   }
-  /* (the chain entry where an instance may meet more than one version of the method: the one live where the run is) */
-  {
-    int e = cplan_hook_entry(c, i, kconv_name(w), 0);
-    if (e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i && !repr_self_boxed(c, e))
-      tmi = e, callee = i;
-  }
+  h = conv_live_hook(c, i, kconv_name(w), h);
+  tmi = h.mi; callee = h.def_class;
   if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
   Buf call; memset(&call, 0, sizeof call);
   char self_arg[160];
   kconv_self(c, tmi, callee, self_arg, sizeof self_arg);
   bridge_call_text(c, tmi, self_arg, &call);
   buf_printf(b, "      case %d: ", w);
-  emit_kconv_row_live(c, i, w, b);
+  emit_conv_row_live(c, i, kconv_name(w), "return 0;", b);
   buf_puts(b, "if (out) *out = ");
   emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
   buf_puts(b, "; return 1;\n");
@@ -18306,14 +18309,17 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     /* (a NULL object is a probe: true, the class has a #to_str, which
        String#== asks before it calls the operand's ==; the probe calls
        nothing, so a #to_str this bridge cannot call still answers it) */
+    buf_printf(b, "    case %d: { ", k);
+    emit_conv_row_live(c, k, "to_str", "{ *found = 0; return sp_box_nil(); }", b);
     if (probe_only) {
-      buf_printf(b, "    case %d: if (!p) return sp_box_bool(1); *found = 0; return sp_box_nil();\n", k);
+      buf_puts(b, "if (!p) return sp_box_bool(1); *found = 0; return sp_box_nil(); }\n");
       continue;
     }
+    h = conv_live_hook(c, k, "to_str", h);
     int mi = h.mi, def = h.def_class;
     char self[160];
     snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
-    buf_printf(b, "    case %d: { if (!p) return sp_box_bool(1); sp_RbVal r = ", k);
+    buf_puts(b, "if (!p) return sp_box_bool(1); sp_RbVal r = ");
     emit_zero_arg_boxed_call(c, mi, self, b);
     buf_puts(b, "; SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
   }

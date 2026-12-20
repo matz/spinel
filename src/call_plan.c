@@ -16771,9 +16771,16 @@ static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fre
     const BuiltinOp *op = comp_super_kernel_row(c, s, name, id);
     return cplan_handle_emitter(op) ? op : NULL;
   }
-  if (k != NK_CallNode || cplan_pinned_vis(c, id) ||
-      call_is_setter_assign(nt, id) || call_plain_argc(c, id) < 0) return NULL;
+  if (k != NK_CallNode || cplan_pinned_vis(c, id) || call_is_setter_assign(nt, id)) return NULL;
   const char *name = view_call_name(c, id);
+  if (call_plain_argc(c, id) < 0) {
+    /* Kernel.String takes a lone keyword hash as its positional argument,
+       including in a computed send. Its emitter still returns a handle. */
+    int argc;
+    const int *argv = call_args(nt, id, &argc);
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_KeywordHashNode ||
+        !name || !sp_streq(name, "String")) return NULL;
+  }
   int recv = nt_ref(nt, id, "receiver");
   int kernel = recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind");
   if (kernel) {

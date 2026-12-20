@@ -1,0 +1,13 @@
+#<UnboundMethod: Struct#size()>
+Struct
+:size
+1
+1
+2
+2
+#<UnboundMethod: Regexp#source()>
+Regexp
+"ab+"
+"ab+"
+"x|y"
+"x|y"

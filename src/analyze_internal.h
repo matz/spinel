@@ -1205,6 +1205,7 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
                                    const char *const *leaves, int n);   /* a const_set loop's names are given a value elsewhere (analyze_ct.c) */
 int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, const char *cls, const char *meth);   /* the program changes cls#meth (analyze_ct.c) */
 int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call);   /* a call in a loop the walk may run (analyze_ct.c) */
+int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* nothing reads the value of `id` (analyze_ct.c) */
 
 /* ---- the lowering table (analyze_lower.c, #9898) ----
    The rewrites the load stage makes are the rows of one table, run by one

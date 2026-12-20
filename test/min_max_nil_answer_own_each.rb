@@ -70,6 +70,17 @@ class One
     yield 7
   end
 end
+# an answer is compared with 0 whatever its own nil? does
+class Answer
+  def initialize(n) = @n = n
+  def nil? = raise("nil? asked")
+  def <(other) = @n < other
+  def >(other) = @n > other
+end
+p Ones.new.min { |a, b| Answer.new(a <=> b) }
+p Ones.new.max { |a, b| Answer.new(a <=> b) }
+p Pairs.new.minmax { |a, b| Answer.new(a[1] <=> b[1]) }
+
 p One.new.min { nil }
 p One.new.max { nil }
 p [2, 1].min

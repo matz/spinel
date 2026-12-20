@@ -5957,7 +5957,7 @@ static int es_push(NodeTable *nt, const char *acc, int v) {
    comparison of the two does, whose message names the second by value. That
    is acc for min and max, and v for minmax (v_named), as in CRuby.
      __enum_c = yield(__enum_v, acc)
-     [acc, __enum_v].min { nil } if __enum_c.nil?       (v_named: [__enum_v, acc])
+     [acc, __enum_v].min { nil } if nil.equal?(__enum_c)       (v_named: [__enum_v, acc])
      acc = __enum_v if __enum_c <op> 0 */
 static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int v_named, int *out) {
   int n = 0, ya[2] = { te_lvread(nt, "__enum_v"), te_lvread(nt, acc) };
@@ -5967,7 +5967,9 @@ static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int v_name
   nt_node_set_ref(nt, blk, "body", te_stmts1(nt, nt_new_node(nt, "NilNode")));
   int fail = te_call(nt, ast_array(nt, pair, 2), "min", -1, blk);
   nt_mark_builtin_call(nt, fail);   /* never a program's Array#min */
-  out[n++] = es_if(nt, te_call(nt, te_lvread(nt, "__enum_c"), "nil?", -1, -1), &fail, 1);
+  /* (asked of nil, not of the answer, which may have a nil? of its own) */
+  int is_nil = te_call(nt, nt_new_node(nt, "NilNode"), "equal?", te_args1(nt, te_lvread(nt, "__enum_c")), -1);
+  out[n++] = es_if(nt, is_nil, &fail, 1);
   int cmp = te_call(nt, te_lvread(nt, "__enum_c"), op, te_args1(nt, nt_new_int(nt, 0)), -1);
   int take = te_lvwrite(nt, acc, te_lvread(nt, "__enum_v"));
   out[n++] = es_if(nt, cmp, &take, 1);

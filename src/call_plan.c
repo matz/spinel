@@ -14079,6 +14079,7 @@ int cplan_instance_bind_call(Compiler *c, int id) {
   return use >= 0 && nt_name_is(c->nt, use, SYM_BIND_CALL);
 }
 
+enum { IM_FIXED = -2, IM_UNDEF = -1 };
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs);
 
 /* Snapshot a changing target before evaluating bind_call's arguments.
@@ -14091,7 +14092,8 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   ElabVersion vs[VER_MAX_ARMS];
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
-    if (instance_versions(c, id, k, sym, vs)) return 1;
+    int n = instance_versions(c, id, k, sym, vs);
+    if (n > 0 || n == IM_UNDEF) return 1;
   }
   return 0;
 }
@@ -14117,7 +14119,16 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
   return call_target(c, site, cls, sym, CT_CAPTURE, ml);
 }
 
-static int instance_fixed_at(Compiler *c, int id, int cls, const char *sym) {
+/* Unlike a call on an instance, a capture needs no construction. A
+   lambda or method reading a Class can run on both sides of a change
+   even when all instances are constructed after it. Use the record's
+   chain in lookup order, only for ordinary class histories. Return
+   IM_UNDEF or IM_FIXED for a known result. Zero leaves the lookup
+   to the ordinary path without proving it fixed. */
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs) {
+  if (cplan_rt_site(c, cls)) return 0;
+  int n = elab_chain_versions(c, cls, 0, sym, vs, VER_MAX_ARMS);
+  if (n <= 0) return 0;
   /* A placed lookup reads at its statement. A deferred one cannot
      precede its enclosing definition, but may see every later write. */
   LoadPoint p = elab_point_of(c, id);
@@ -14126,23 +14137,9 @@ static int instance_fixed_at(Compiler *c, int id, int cls, const char *sym) {
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
     const LrDef *at;
     int known = elab_method_at(c, cls, sym, 0, p, &at);
-    if (known == ELAB_YES && (!at || !at->arm1)) return 1;
-    if (known == ELAB_NO && at && at->kind == LR_UNDEF) return -1;
+    if (known == ELAB_YES && (!at || !at->arm1)) return IM_FIXED;
+    if (known == ELAB_NO && at && at->kind == LR_UNDEF) return IM_UNDEF;
   }
-  return 0;
-}
-
-/* Unlike a call on an instance, a capture needs no construction. A
-   lambda or method reading a Class can run on both sides of a change
-   even when all instances are constructed after it. Use the record's
-   chain in lookup order, only for ordinary class histories. Return
-   -1 for a known undef, 0 to use the ordinary lookup. */
-static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs) {
-  if (cplan_rt_site(c, cls)) return 0;
-  int n = elab_chain_versions(c, cls, 0, sym, vs, VER_MAX_ARMS);
-  if (n <= 0) return 0;
-  int fixed = instance_fixed_at(c, id, cls, sym);
-  if (fixed) return fixed < 0 ? -1 : 0;
   for (int i = 0; i < n; i++) {
     int k = elab_version_owner(c, &vs[i]);
     const LrDef *d = vs[i].v;
@@ -14172,7 +14169,7 @@ static void instance_body(Compiler *c, int id, int cls, int dc, int mi, CplanIns
 static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
   ElabVersion vs[VER_MAX_ARMS];
   int n = instance_versions(c, id, cls, sym, vs), m = 0;
-  if (n < 0) {
+  if (n == IM_UNDEF) {
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
   }
@@ -18555,7 +18552,8 @@ static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
       if (!cplan_boxed_instance_arms(c, id, k, e->name, arms) || arms[0].kind != CP_IM_METHOD) return 0;
       if (arms[0].cell[0]) continue;
     } else if (class_value_bind_call_target(c, id, k, e->name, NULL) < 0) return 0;
-    if (instance_fixed_at(c, id, k, e->name) <= 0) return 0;
+    ElabVersion vs[VER_MAX_ARMS];
+    if (instance_versions(c, id, k, e->name, vs) != IM_FIXED) return 0;
   }
   return 1;
 }

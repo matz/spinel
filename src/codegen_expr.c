@@ -1790,7 +1790,7 @@ static void emit_orw_visibility_guard(Compiler *c, int id, int owner, int cid, T
   free(cond.p);
 }
 
-int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
+static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   const char *attr = nt_str(nt, id, "name");
@@ -2055,6 +2055,49 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   }
   buf_puts(b, "; }); })");
   return 1;
+}
+
+/* The method pair, or the backing field of generated accessors. Both
+   statement and value positions run the same read and guarded store. */
+void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b) {
+  if (emit_call_or_write_via_methods(c, id, is_or, b)) return;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), v = nt_ref(nt, id, "value");
+  const char *attr = nt_str(nt, id, "name");
+  if (recv < 0 || !attr) { unsupported(c, id, is_or ? "call-or-write" : "call-and-write"); return; }
+  TyKind rt = repr_as_ty(c, recv);
+  if (!ty_is_object(rt)) { unsupported(c, id, is_or ? "call-or-write (non-object)" : "call-and-write (non-object)"); return; }
+
+  int cid = ty_object_class(rt), tr = ++g_tmp;
+  HolderRef h;
+  int iv = holder_ivar_attr(c, cid, attr, &h) ? h.idx : -1;
+  char name[24], prefix[32], mark[300], bit[300];
+  snprintf(name, sizeof name, "_t%d", tr);
+  snprintf(prefix, sizeof prefix, "%s->", name);
+  Buf field = {0};
+  buf_printf(&field, "%siv_%s", prefix, iv_c(attr));
+
+  buf_puts(b, "({ ");
+  emit_ctype(c, rt, b);
+  buf_printf(b, " %s = ", name);
+  emit_expr(c, recv, b);
+  buf_puts(b, "; ");
+  /* Safe navigation was lowered to a guard around this operation. */
+  if (!recv_never_nil(c, recv)) nil_recv_check(attr, tr, b);
+  if (store_recv_needs_root(c, id, recv, &v, 1, 1)) emit_gc_root_tmp(c, rt, tr, b);
+
+  const char *m = iv >= 0 ? ivar_set_mark(c, cid, c->classes[cid].ivars[iv], name, "->", mark, sizeof mark) : NULL;
+  TyKind t = h.r.as_ty;
+  int optional = want_value && oint_kind(t) && iv >= 0 &&
+                 ivar_has_nilbit(c, cid, iv) && repr_opt_producer(c, id);
+  if (optional) buf_puts(b, "(void)");
+  emit_attr_orw_value(c, &h, name, prefix, field.p, v, is_or, m, b);
+  if (optional) {
+    ivar_nilbit_test(c, cid, iv, prefix, bit, sizeof bit);
+    buf_printf(b, "; %s ? %s : %s(%s)", bit, oint_nil(t), oint_of(t), field.p);
+  }
+  buf_puts(b, "; })");
+  free(field.p);
 }
 
 static void emit_expr_node(Compiler *c, int id, Buf *b);
@@ -3941,7 +3984,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           /* a class whose chain holds the name privately: the read is
              through a scope, CRuby's NameError */
           char pmsg[512];
-          if (ccls[i] >= 0 && ccls[i] < c->nclasses && const_class_private(c, ccls[i], nm, pmsg, sizeof pmsg)) {
+          if (ccls[i] >= 0 && ccls[i] < c->nclasses && const_class_private_at(c, ccls[i], nm, id, pmsg, sizeof pmsg)) {
             buf_printf(b, " case %d: sp_raise_cls(\"NameError\", \"", ccls[i]);
             emit_c_escaped_n(b, pmsg, strlen(pmsg));
             buf_puts(b, "\"); break;");
@@ -5520,7 +5563,7 @@ else {
           buf_printf(g_pre, "sp_%sHash_update(_t%d, %s);\n", hn, t, sb.p ? sb.p : "");
           free(sb.p);
         }
-        else if ((shr.kind == RK_BOXED || shn) && poly_poly) {
+        else if ((shr.kind == RK_BOXED || ty_is_unknown_or_void(sh) || shn) && poly_poly) {
           /* a poly spread source, or a hash of another variant, into a
              poly-poly literal: its boxed (key,value) pairs set at run time
              (any hash variant). nil spreads nothing, and anything else
@@ -6963,39 +7006,80 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
-/* Whether emitting `tail` under the active native-handle request yields an
-   sp_String * handle (walking through nested parenthesized tails the same
-   way logic_value_handle_node does). */
-static int paren_tail_wants_handle(Compiler *c, int tail) {
-  int u = tail;
-  while (u >= 0) {
-    NodeKind uk = nt_kind(c->nt, u);
-    if (uk == NK_ParenthesesNode) { u = nt_ref(c->nt, u, "body"); continue; }
-    if (uk == NK_StatementsNode) {
-      int bn = 0; const int *bb = nt_arr(c->nt, u, "body", &bn);
-      if (bn <= 0) return 0;
-      u = bb[bn - 1];
-      continue;
+/* A parenthesized sequence answers its last expression. Across inlined
+   copies, the sequence may need a box even when this tail is concrete. */
+static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
+  Repr r = repr_of(c, tail);
+  TyKind t = r.as_ty;
+  if (result.kind == RK_BOXED && r.kind != RK_BOXED) {
+    /* The boxed emitter knows the current call site's block result.
+       The type cached on a yield may describe a different inline copy. */
+    if (!ty_is_unknown_or_void(t) || (t == TY_UNKNOWN && an_empty_container_kind(c, tail))) {
+      emit_boxed(c, tail, b);
+      return TY_POLY;
     }
-    break;
   }
-  return u >= 0 && native_handle_wanted(c, u);
+  if (result.opt_producer) emit_oint_expr(c, tail, result.as_ty, b);
+  else emit_expr(c, tail, b);
+  return t;
 }
 
-/* The tail of a multi-statement `(a; b)`, and the type its C value has. An
-   empty `[]` / `{}` tail of a sequence the analysis typed poly is built
-   boxed: its own type reads UNKNOWN, and the raw IntArray / StrPolyHash it
-   emits for that was dropped by the consumer's box. */
-static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
-  TyKind tt = repr_as_ty(c, tail);
-  if (tt == TY_UNKNOWN && repr_of(c, paren).kind == RK_BOXED && an_empty_container_kind(c, tail)) {
-    emit_boxed(c, tail, b);
-    return TY_POLY;
+/* Once the tail has hoisted setup, hold its value until the surrounding
+   expression consumes it, including across allocating siblings. */
+static void emit_paren_result(Compiler *c, int tail, Repr result, TyKind t, const char *value, Buf *b) {
+  emit_indent(g_pre, g_indent);
+  if (!is_scalar_ret(t) || ty_is_nil_void_or_unknown(t)) {
+    buf_printf(g_pre, "(void)(%s);\n", value);
+    buf_puts(b, "sp_box_nil()");
+    return;
   }
-  if (oint_kind(tt) && repr_opt_producer(c, paren)) emit_oint_expr(c, tail, tt, b);
-  else emit_expr(c, tail, b);
-  return tt;
+  int tmp = ++g_tmp, leaf = -1;
+  int handle = t == TY_STRING && vp_one(c->nt, tail, VPS_NONE | VP_PARENS_ONLY, &leaf) == VP1_NODE &&
+               native_handle_wanted(c, leaf);
+  int optional = oint_kind(t) && result.opt_producer;
+  if (optional) buf_puts(g_pre, oint_ctype(t));
+  else emit_repr_ctype(c, repr_rendered(c, t, handle), g_pre);
+  buf_printf(g_pre, " _t%d = %s;\n", tmp, value);
+  if (!optional && (t == TY_POLY || ty_gc_holds_refs(c, t))) {
+    emit_indent(g_pre, g_indent);
+    emit_gc_root_tmp_refs_h(c, t, handle, tmp, g_pre);
+    buf_puts(g_pre, "\n");
+    emit_rooted_pre_result(b, tmp);
+  }
+  else buf_printf(b, "_t%d", tmp);
 }
+
+static void emit_paren_value(Compiler *c, int id, Buf *b) {
+  int body = nt_ref(c->nt, id, "body"), n = 0;
+  const int *stmts = body >= 0 ? nt_arr(c->nt, body, "body", &n) : NULL;
+  if (!n) { buf_puts(b, "sp_box_nil()"); return; }
+  int tail = stmts[n - 1];
+  Repr result = repr_of(c, id);
+  if (n == 1) {
+    buf_puts(b, "(");
+    emit_paren_tail(c, result, tail, b);
+    buf_puts(b, ")");
+    return;
+  }
+
+  /* Keep the tail's setup after the leading statements. Declarations of
+     held temps have no effects and can stay in the enclosing prelude. */
+  Buf pre = {0}, value = {0};
+  Buf *save = cg_pre_capture(&pre);
+  TyKind t = emit_paren_tail(c, result, tail, &value);
+  cg_pre_restore(save);
+  if (g_pre && prelude_is_held_decls(pre.p)) buf_drain_to(&pre, g_pre);
+  int hoist = g_pre && pre.len;
+  Buf *out = hoist ? g_pre : b;
+  if (!hoist) buf_puts(b, "({ ");
+  for (int j = 0; j < n - 1; j++) emit_stmt(c, stmts[j], out, hoist ? g_indent : 0);
+  buf_drain_to(&pre, out);
+  const char *text = value.p ? value.p : "0";
+  if (hoist) emit_paren_result(c, tail, result, t, text, b);
+  else buf_printf(b, "%s; })", text);
+  free(value.p);
+}
+
 static int g_ie_rself_raw;
 static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (!g_ie_rself_raw && nt_int(c->nt, id, "ie_rself", 0)) {
@@ -7156,7 +7240,13 @@ static void emit_yield_value(Compiler *c, int id, Buf *b) {
 
 static void emit_call_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (is_block_call(c, id)) { emit_spliced_block_value(c, id, b); return; }
+  if (is_block_call(c, id)) {
+    /* (its own block breaking out of it takes the break wrapper, as any
+       call's does: the wrapper splices it in turn) */
+    if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) { emit_brk_wrapped_call(c, id, b); return; }
+    emit_spliced_block_value(c, id, b);
+    return;
+  }
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
      block is spliced, not a value, so the answer is whether this site has
      one (a forwarded real proc answers by its pointer). The read itself
@@ -7739,114 +7829,11 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
   if (emit_ivar_cvar_gvar_expr(c, id, b, nt, ty_k)) return;
   if (emit_constant_expr(c, id, b, nt, ty_k, 0)) return;
   if (emit_defined_expr(c, id, b, nt, ty_k)) return;
-  if (ty_k == NK_ParenthesesNode) {
-    int body = nt_ref(nt, id, "body");
-    int n = 0;
-    const int *bd = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n == 0) { buf_puts(b, "sp_box_nil()"); return; }
-    /* The paren's value is its tail's, and a consumer that sees this node
-       typed POLY (the union of what several inline copies of the same
-       parenthesized body answer) is handed the tail's own C value: a
-       `const char *` went into an sp_RbVal slot unboxed and the C build
-       stopped (Dir.chdir's block splice, one copy per call site). Box the
-       tail where the node's own type says the consumer expects a box. */
-    if (repr_of(c, id).kind == RK_BOXED) {
-      Repr pttr = repr_of(c, bd[n - 1]);
-      TyKind ptt = pttr.as_ty;
-      /* (a tail typed nil here, a `blk.call` whose block at this site
-         answers nil, is run for its effect and the box is nil's: its C
-         value is a bare 0) */
-      if (pttr.kind != RK_BOXED && !ty_is_unknown_or_void(ptt)) {
-        Buf inner; memset(&inner, 0, sizeof inner);
-        if (n == 1) { buf_puts(&inner, "("); emit_expr(c, bd[0], &inner); buf_puts(&inner, ")"); }
-        else {
-          buf_puts(&inner, "({ ");
-          for (int j = 0; j < n - 1; j++) emit_stmt(c, bd[j], &inner, 0);
-          emit_expr(c, bd[n - 1], &inner);
-          buf_puts(&inner, "; })");
-        }
-        if (ptt == TY_NIL) buf_printf(b, "((void)%s, sp_box_nil())", inner.p ? inner.p : "0");
-        else emit_boxed_text(c, ptt, inner.p ? inner.p : "0", b);
-        free(inner.p);
-        return;
-      }
-    }
-    if (n == 1) {
-      /* the paren's value is its tail's, oint and all */
-      Repr r = repr_of(c, id);
-      buf_puts(b, "(");
-      if (r.opt_producer) emit_oint_expr(c, bd[0], r.as_ty, b); else emit_expr(c, bd[0], b);
-      buf_puts(b, ")");
-      return;
-    }
-    /* Multi-stmt parens: `(s1; s2; expr)` -- run leading stmts, then the
-       value. The tail's emission may hoist statements into g_pre (an
-       instance_exec splice, a constructed receiver): the shared prelude is
-       flushed BEFORE the statement containing this paren, which would run
-       the tail's hoisted code ahead of the leading statements. When the tail
-       hoists, hoist the leading statements ahead of it too, preserving
-       intra-paren order. */
-    {
-      Buf cap = {0}, vb = {0};
-      Buf *sv_pre = g_pre; g_pre = &cap;
-      TyKind pvt = emit_paren_tail(c, id, bd[n - 1], &vb);
-      g_pre = sv_pre;
-      /* A prelude of nothing but held temps, declared NULL and rooted and
-         assigned where the value is built, runs no code of the tail: it
-         goes ahead as it is and the sequence stays in place. */
-      int held_only = prelude_is_held_decls(cap.p);
-      if (held_only) buf_puts(g_pre, cap.p);
-      if (!(cap.p && cap.p[0]) || held_only) {
-        buf_puts(b, "({ ");
-        for (int j = 0; j < n - 1; j++) {
-          emit_stmt(c, bd[j], b, 0);
-        }
-        buf_puts(b, vb.p ? vb.p : "0");
-        buf_puts(b, "; })");
-      }
-      else {
-        for (int j = 0; j < n - 1; j++) emit_stmt(c, bd[j], g_pre, g_indent);
-        buf_puts(g_pre, cap.p);
-        if (is_scalar_ret(pvt) && !ty_is_nil_void_or_unknown(pvt)) {
-          int tpv = ++g_tmp;
-          int pvh = (pvt == TY_STRING) && paren_tail_wants_handle(c, bd[n - 1]);
-          emit_indent(g_pre, g_indent);
-          /* the tail answered its oint (emit_paren_tail): the temp holds it */
-          if (oint_kind(pvt) && repr_opt_producer(c, id)) buf_puts(g_pre, oint_ctype(pvt));
-          else emit_repr_ctype(c, repr_rendered(c, pvt, pvh), g_pre);
-          buf_printf(g_pre, " _t%d = %s;\n", tpv, vb.p ? vb.p : "0");
-          /* (a heap value in the temp is held by nothing else while the
-             operands beside the parentheses run, and one that allocates
-             collected it: `[(f; Q.new), Q.new]`) */
-          if (!(oint_kind(pvt) && repr_opt_producer(c, id)) && (pvt == TY_POLY || ty_gc_holds_refs(c, pvt))) {
-            char tnm[32]; snprintf(tnm, sizeof tnm, "_t%d", tpv);
-            emit_indent(g_pre, g_indent);
-            emit_gc_root_var_refs_h(c, pvt, pvh, tnm, g_pre);
-            buf_puts(g_pre, "\n");
-            emit_rooted_pre_result(b, tpv);
-          }
-          else buf_printf(b, "_t%d", tpv);
-        }
-        else {
-          /* no usable scalar value: run the tail for effect, yield nil */
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "(void)(%s);\n", vb.p ? vb.p : "0");
-          buf_puts(b, "sp_box_nil()");
-        }
-      }
-      free(cap.p); free(vb.p);
-    }
-    return;
-  }
+  if (ty_k == NK_ParenthesesNode) { emit_paren_value(c, id, b); return; }
   if (emit_array_hash_literal_expr(c, id, b, nt, ty_k, -1)) return;
   if (emit_if_expr(c, id, b, nt, ty_k)) return;
   if (nt_is_super_kind(ty_k) && upl_call_site(c, id)) {
-    int sv = g_upl_wrapped;
-    g_upl_wrapped = id;
-    buf_puts(b, "({ "); emit_upl_call(c, id, b); buf_puts(b, " ");
-    emit_expr(c, id, b);
-    buf_puts(b, "; })");
-    g_upl_wrapped = sv;
+    emit_upl_value(c, id, emit_expr, b);
     return;
   }
   if (nt_is_super_kind(ty_k)) {
@@ -7943,42 +7930,8 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
     return;
   }
   if (ty_k == NK_CallOrWriteNode || ty_k == NK_CallAndWriteNode) {
-    /* value position `x = (a.v ||= 5)`: run the conditional write, then read
-       the attribute back as the expression's value (the assigned-or-existing
-       one, matching CRuby). The guard is the ivar's own (emit_slot_orw_value). */
-    int is_or = ty_k == NK_CallOrWriteNode;
-    int recv = nt_ref(nt, id, "receiver");
-    const char *attr = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    if (emit_call_or_write_via_methods(c, id, is_or, b)) return;
-    TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
-    if (recv >= 0 && attr && ty_is_object(rt)) {
-      int class_id = ty_object_class(rt);
-      HolderRef h;
-      int iidx = holder_ivar_attr(c, class_id, attr, &h) ? h.idx : -1;
-      TyKind ivt = h.r.as_ty;
-      int tr = ++g_tmp;
-      buf_puts(b, "({ ");
-      emit_ctype(c, rt, b); buf_printf(b, " _t%d = ", tr); emit_expr(c, recv, b); buf_puts(b, "; ");
-      /* a receiver that can be nil: CRuby raises NoMethodError for the
-         reader (the statement form says more) */
-      if (!recv_never_nil(c, recv)) nil_recv_check(attr, tr, b);
-      char lhs[300]; snprintf(lhs, sizeof lhs, "_t%d->iv_%s", tr, iv_c(attr));
-      char apfx[32]; snprintf(apfx, sizeof apfx, "_t%d->", tr);
-      char tn[32], mk[300]; snprintf(tn, sizeof tn, "_t%d", tr);
-      const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, c->classes[class_id].ivars[iidx], tn, "->", mk, sizeof mk) : NULL;
-      /* a field with a nil bit read as the node's oint (node_is_oint):
-         after the write, nil exactly when the bit says so (`&&=` over nil) */
-      int ao = oint_kind(ivt) && iidx >= 0 && ivar_has_nilbit(c, class_id, iidx) && repr_opt_producer(c, id);
-      if (ao) buf_puts(b, "(void)");
-      emit_attr_orw_value(c, &h, tn, apfx, lhs, v, is_or, m, b);
-      if (ao) {
-        char ant[300]; ivar_nilbit_test(c, class_id, iidx, apfx, ant, sizeof ant);
-        buf_printf(b, "; %s ? %s : %s(%s)", ant, oint_nil(ivt), oint_of(ivt), lhs);
-      }
-      buf_puts(b, "; })");
-      return;
-    }
+    emit_attr_logical_write(c, id, ty_k == NK_CallOrWriteNode, 1, b);
+    return;
   }
   if (ty_k == NK_SplatNode) {
     /* `*x` in unboxed value position (a next/break value flowing into a

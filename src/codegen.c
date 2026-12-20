@@ -3186,7 +3186,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
        the value at THIS site is what the block one level out answers, the
        one the splice will run (#4495), and a tail yield there answers what
        the block a level further out does (yield_block_out). */
-    int tblk = g_cg.yield.block_id, plain = 0, ttail = -1;
+    int tblk = g_cg.yield.block_id, plain = 0, ttail = -1, nx_carrier = 0;
     TyKind bt = TY_NIL;
     for (int depth = 0; tblk >= 0; depth++) {
       int bbody = nt_ref(c->nt, tblk, "body");
@@ -3214,6 +3214,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
          joined as void it made the splice poly beside the yield's own
          Integer, and the plain value went where a box was wanted. */
       { TyKind nx = block_next_value_ty(c, bbody);
+        nx_carrier = depth == 0 && nx != TY_UNKNOWN;
         if (nx != TY_UNKNOWN && bt == TY_VOID) bt = TY_NIL;
         if (nx != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? nx : ty_unify(bt, nx);
         else plain = bt == TY_INT && int_value_plain(c, tail); }
@@ -3238,6 +3239,9 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
          shape the splice above already yielded an sp_RbVal -- re-boxing would
          cast a struct through (void *) (#3329). */
       int pre_boxed = (tr.kind == RK_BOXED && ty_is_object(bt));
+      /* (so does a number a `next` carries into a boxed yield: the splice's
+         carrier is boxed then, emit_block_invoke_spliced, whatever the tail) */
+      if (tr.kind == RK_BOXED && nx_carrier && oint_kind(bt)) pre_boxed = 1;
       if (ty_is_nil_or_void(bt)) {
         buf_printf(b, "({ %s; sp_box_nil(); })", yt);
         RC(RF_NIL_EFFECT, RW_YIELD);
@@ -17644,6 +17648,11 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
   }
   int t = ++g_tmp;
   Buf d; memset(&d, 0, sizeof d);
+  /* (a default runs on the object converted: a `super` in it is that object's, not the caller's self, which a
+     bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
+  int bind = !repr_self_boxed(c, tmi) && m->class_id >= 0 && !comp_class_is_module(c, &c->classes[m->class_id]) &&
+             !comp_ty_value_obj(c, ty_object(m->class_id));
+  CgSelfBind sv_self = bind ? cg_self_bind(self_arg, "->", m->class_id) : (CgSelfBind){ 0 };
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *pv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
     Repr pr = pv ? repr_of_slot(c, pv) : (Repr){ .as_ty = TY_POLY };
@@ -17672,6 +17681,7 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
       buf_puts(&d, " ");
     }
   }
+  if (bind) cg_self_unbind(sv_self);
   const char *fn = mc_method(c, m);
   buf_printf(out, "({ %s%s(%s", d.p ? d.p : "", fn, self_arg);
   for (int i = 0; i < m->nparams; i++) buf_printf(out, ", _bd%d_%d", t, i);

@@ -1674,6 +1674,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_value_include.rb [promote] rc=1
 spinel: test/reject/class_value_include.rb:9: include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor chain is baked at compile time, so the class must be named by a constant. Write `K.include(M)` (or `include M` inside `class K ... end`) for each class (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_var_overtaken.rb [default] rc=1
+spinel: test/reject/class_var_overtaken.rb:12: class variable @@rule of Olympians is overtaken by Gods (CRuby raises RuntimeError)
+== test/reject/class_var_overtaken.rb [promote] rc=1
+spinel: test/reject/class_var_overtaken.rb:12: class variable @@rule of Olympians is overtaken by Gods (CRuby raises RuntimeError)
 == test/reject/cmp_builtin_recv_toplevel_comparable.rb [default] rc=1
 spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:10: unsupported comparison: node N (CallNode `>=`) recv=LocalVariableReadNode/ty17 argc=1 arg0ty3
 spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:16: unsupported comparison: node N (CallNode `>`) recv=CallNode/ty8 argc=1 arg0ty3
@@ -2946,6 +2950,10 @@ spinel: test/reject/module_named_like_monitor.rb:3: Monitor is not a module (Typ
 spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
 == test/reject/module_named_like_open_struct.rb [promote] rc=1
 spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
+== test/reject/module_nesting_singleton_class.rb [default] rc=1
+spinel: test/reject/module_nesting_singleton_class.rb:5: Module.nesting inside `class << x`
+== test/reject/module_nesting_singleton_class.rb [promote] rc=1
+spinel: test/reject/module_nesting_singleton_class.rb:5: Module.nesting inside `class << x`
 == test/reject/module_new_captured_constant.rb [default] rc=1
 spinel: test/reject/module_new_captured_constant.rb:4: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -3124,6 +3132,10 @@ spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [promote] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written
+== test/reject/readonly_global_masgn.rb [default] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
+== test/reject/readonly_global_masgn.rb [promote] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
 == test/reject/record_alias_visibility_super.rb [default] rc=1
 spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
 spinel: 1 refusal, nothing written
@@ -3186,6 +3198,94 @@ spinel: 1 refusal, nothing written
 == test/reject/redo_unlabeled_iterator.rb [promote] rc=1
 spinel: test/reject/redo_unlabeled_iterator.rb:9: redo in this block (its iterator cannot re-run the body)
 spinel: 1 refusal, nothing written
+== test/reject/refine_activated_by_computed_send.rb [default] rc=1
+spinel: test/reject/refine_activated_by_computed_send.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_activated_by_computed_send.rb [promote] rc=1
+spinel: test/reject/refine_activated_by_computed_send.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_activated_by_send.rb [default] rc=1
+spinel: test/reject/refine_activated_by_send.rb:3: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_activated_by_send.rb [promote] rc=1
+spinel: test/reject/refine_activated_by_send.rb:3: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_after_a_path_that_freezes.rb [default] rc=1
+spinel: test/reject/refine_after_a_path_that_freezes.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_after_a_path_that_freezes.rb [promote] rc=1
+spinel: test/reject/refine_after_a_path_that_freezes.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_computed_definer_in_module_class.rb [default] rc=1
+spinel: test/reject/refine_beside_computed_definer_in_module_class.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_computed_definer_in_module_class.rb [promote] rc=1
+spinel: test/reject/refine_beside_computed_definer_in_module_class.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_const_missing.rb [default] rc=1
+spinel: test/reject/refine_beside_const_missing.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_const_missing.rb [promote] rc=1
+spinel: test/reject/refine_beside_const_missing.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_definer_on_hook_parameter.rb [default] rc=1
+spinel: test/reject/refine_beside_definer_on_hook_parameter.rb:11: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_definer_on_hook_parameter.rb [promote] rc=1
+spinel: test/reject/refine_beside_definer_on_hook_parameter.rb:11: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_called_on_module.rb [default] rc=1
+spinel: test/reject/refine_beside_hook_called_on_module.rb:13: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_called_on_module.rb [promote] rc=1
+spinel: test/reject/refine_beside_hook_called_on_module.rb:13: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_defined_by_literal_name.rb [default] rc=1
+spinel: test/reject/refine_beside_hook_defined_by_literal_name.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_defined_by_literal_name.rb [promote] rc=1
+spinel: test/reject/refine_beside_hook_defined_by_literal_name.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_qualified_object_space.rb [default] rc=1
+spinel: test/reject/refine_beside_qualified_object_space.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_qualified_object_space.rb [promote] rc=1
+spinel: test/reject/refine_beside_qualified_object_space.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_refinements_reflection.rb [default] rc=1
+spinel: test/reject/refine_beside_refinements_reflection.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_refinements_reflection.rb [promote] rc=1
+spinel: test/reject/refine_beside_refinements_reflection.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_send_in_def_receiver.rb [default] rc=1
+spinel: test/reject/refine_beside_send_in_def_receiver.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_send_in_def_receiver.rb [promote] rc=1
+spinel: test/reject/refine_beside_send_in_def_receiver.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_def_on_a_receiver.rb [default] rc=1
+spinel: test/reject/refine_block_def_on_a_receiver.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_def_on_a_receiver.rb [promote] rc=1
+spinel: test/reject/refine_block_def_on_a_receiver.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_with_effect.rb [default] rc=1
+spinel: test/reject/refine_block_with_effect.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_with_effect.rb [promote] rc=1
+spinel: test/reject/refine_block_with_effect.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_by_computed_definer.rb [default] rc=1
+spinel: test/reject/refine_by_computed_definer.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_by_computed_definer.rb [promote] rc=1
+spinel: test/reject/refine_by_computed_definer.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_frozen_core_module.rb [default] rc=1
+spinel: test/reject/refine_in_a_frozen_core_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_frozen_core_module.rb [promote] rc=1
+spinel: test/reject/refine_in_a_frozen_core_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_module_opened_in_a_loop.rb [default] rc=1
+spinel: test/reject/refine_in_a_module_opened_in_a_loop.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_module_opened_in_a_loop.rb [promote] rc=1
+spinel: test/reject/refine_in_a_module_opened_in_a_loop.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_class_reset_by_const_set.rb [default] rc=1
+spinel: test/reject/refine_of_a_class_reset_by_const_set.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_class_reset_by_const_set.rb [promote] rc=1
+spinel: test/reject/refine_of_a_class_reset_by_const_set.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_path_that_freezes.rb [default] rc=1
+spinel: test/reject/refine_of_a_path_that_freezes.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_path_that_freezes.rb [promote] rc=1
+spinel: test/reject/refine_of_a_path_that_freezes.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_qualified_target.rb [default] rc=1
+spinel: test/reject/refine_of_a_qualified_target.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_qualified_target.rb [promote] rc=1
+spinel: test/reject/refine_of_a_qualified_target.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_value_not_a_module.rb [default] rc=1
+spinel: test/reject/refine_of_a_value_not_a_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_value_not_a_module.rb [promote] rc=1
+spinel: test/reject/refine_of_a_value_not_a_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_on_a_frozen_module.rb [default] rc=1
+spinel: test/reject/refine_on_a_frozen_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_on_a_frozen_module.rb [promote] rc=1
+spinel: test/reject/refine_on_a_frozen_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_value_read.rb [default] rc=1
+spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_value_read.rb [promote] rc=1
+spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
 == test/reject/reinit_base_typed_argument.rb [default] rc=1
 spinel: test/reject/reinit_base_typed_argument.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_base_typed_argument.rb [promote] rc=1

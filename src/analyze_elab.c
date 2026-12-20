@@ -15114,10 +15114,19 @@ static int lr_vv_own(void *ud, int cls, int sg) {
   if (v->n < 0) return LR_W_STOP;
   /* A definition present when the capture can first run shields every
      later ancestor until a removal. An undef also stops lookup. */
-  if (v->capture && v->capture->region >= 0 && start < v->n && cls >= 0 && cls < v->c->nclasses &&
+  if (v->capture && v->capture->region >= 0 && h && cls >= 0 && cls < v->c->nclasses &&
       !comp_class_is_module(v->c, &v->c->classes[cls]) &&
       elab_removable_at(v->c, cls, sg, v->name, *v->capture) == ELAB_YES) {
     for (int i = start; i < v->n; i++) if (v->out[i].v->kind == LR_REMOVE) return 0;
+    /* A visibility change can own a removable entry while forwarding
+       to an ancestor. Only a live body in this history hides that ancestor. */
+    const LrDef *d = NULL;
+    int body = lr_own(v->c, h, NULL, *v->capture, 0, 0, &d);
+    if (body == ELAB_NO && v->includes && !v->includes->forward_owner1) {
+      v->includes->forward_owner1 = cls + 1;
+      v->includes->forward_from = v->n;
+    }
+    if (body != ELAB_YES || !d || !lr_is_version(d) || lr_may_not_have_run(v->c, d, *v->capture)) return 0;
     if (v->includes) v->includes->covered = 1;
     return LR_W_STOP;
   }
@@ -15141,7 +15150,10 @@ static int lr_capture_builtin_path(LrVers_ *v) {
     if (g->n > start) g->items[g->n - 1].and_next = 1;
     g->items[g->n++] = (ElabCaptureInclude){ v->n, cell, 0 };
   }
-  if (!g || g->n == start) return LR_W_STOP;
+  if (!g || g->n == start) {
+    if (g) g->fixed = 1;
+    return LR_W_STOP;
+  }
   for (LrMixinPath *p = v->path; p; p = p->outer) p->guarded = 1;
   return 0;
 }

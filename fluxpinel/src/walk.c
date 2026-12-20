@@ -4311,8 +4311,11 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     if (scope == L.object) return fx_const_scoped_peek(L.object, name, &v) ? "constant" : NULL;
     /* A::X looks in A and its ancestors, but not in Object, as CRuby's
        rb_const_defined_from; a builtin class also has its nested ones */
-    for (const FxEntry *e = fx_anc_first(scope); e; e = fx_anc_next(e))
-      if (e->mod != L.object && fx_const_find(e->mod, name, 0)) return "constant";
+    for (const FxEntry *e = fx_anc_first(scope); e; e = fx_anc_next(e)) {
+      if (e->mod == L.object) continue;
+      if (fx_const_autoload_dead(e->mod, name)) return NULL;
+      if (fx_const_find(e->mod, name, 0)) return "constant";
+    }
     if ((scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) && fx_const_scoped_peek(scope, name, &v)) return "constant";
     return NULL;
   }

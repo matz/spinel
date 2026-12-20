@@ -47,3 +47,19 @@ rescue NameError => e
   p e.name
 end
 p Checked.new.respond_to?(:item)
+
+# A duplicate in the skipped suffix cannot make the first edit definite.
+class Repeated
+  if ARGV.any?
+    def first = 1
+  end
+  def last = 2
+end
+begin
+  class Repeated
+    undef first, last, last
+  end
+rescue NameError => e
+  p e.name
+end
+p Repeated.new.respond_to?(:last)

@@ -9325,7 +9325,10 @@ static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int 
     if (partial && i && name) {
       const LrHist *h = lr_hist(x->r, cls, sg, name, 0);
       const LrDef *d = h && h->n ? &h->v[h->n - 1] : NULL;
-      guarded = d && d->kind == LR_DEF && !d->may && !d->body && !d->unplaced && !d->absent && !d->arm1;
+      /* A repeated operand has the same prerequisite as its first
+         occurrence. An undef in another statement is a separate edit. */
+      if (d && d->kind == LR_UNDEF && d->node == node) guarded = d->may == LR_MAY_IN;
+      else guarded = d && d->kind == LR_DEF && !d->may && !d->body && !d->unplaced && !d->absent && !d->arm1;
     }
     lr_method(x, cls, sg, name, node, LR_UNDEF, bvis, guarded ? LR_MAY_IN : may, NULL);
   }

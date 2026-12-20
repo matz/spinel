@@ -6,6 +6,7 @@ rescue NoMethodError => e
 end
 [Object.new, BasicObject.new].each do |o|
   k = :k
+  t(1, o) { |x| x.store(1, 2) }
   t(2, o) { |x| x.key?(1) }
   t(3, o) { |x| x.has_key?(k) }
   t(4, o) { |x| x.merge({}) }

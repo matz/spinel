@@ -1,3 +1,4 @@
+[1, :store, [1, 2], true]
 [2, :key?, [1], true]
 [3, :has_key?, [:k], true]
 [4, :merge, [{}], true]
@@ -22,6 +23,7 @@
 [32, :default, [1], true]
 [60, :merge, [{k: 3}], true]
 [61, :fetch, [:k, 3], true]
+[1, :store, [1, 2], true]
 [2, :key?, [1], true]
 [3, :has_key?, [:k], true]
 [4, :merge, [{}], true]

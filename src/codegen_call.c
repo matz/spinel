@@ -4994,6 +4994,19 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int sym = argv[0], mo = kind == CP_SEND_CAPTURE;
   int t = ++g_tmp, recv = nt_ref(nt, id, "receiver"), sv_nargov = g_argov.n;
   TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
+  if (rt == TY_VOID && recv >= 0) {
+    Buf *outer_pre = g_pre, rpre = {0}, rb = {0};
+    g_pre = &rpre;
+    emit_expr_for_effect(c, recv, &rb);
+    g_pre = outer_pre;
+    buf_puts(b, "({ ");
+    if (rpre.p) buf_puts(b, rpre.p);
+    buf_printf(b, "%s; sp_box_nil(); })", rb.p ? rb.p : "(void)0");
+    free(rpre.p); free(rb.p);
+    view_pop(c, dsend_view);
+    view_unbind(sv_nargov);
+    return 1;
+  }
   buf_puts(b, "({ ");
   int recv_held = 0;
   /* a receiver evaluated into a local for the arms (desugar_dynamic_send)

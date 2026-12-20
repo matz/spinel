@@ -206,22 +206,109 @@ static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   return 1;
 }
 
-/* Enumerator#size of an Enumerator of to_enum with a size block: the
-   block called with the arguments of the call, at each size. */
+typedef struct {
+  sp_Enumerator *src;
+  sp_int n;
+  int cons;
+} FxRegroupSize;
+
+static void fx_regroup_size_scan(void *p) {
+  FxRegroupSize *s = (FxRegroupSize *)p;
+  if (s->src) sp_gc_mark(s->src);
+}
+
+static sp_int fx_toenum_size_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)argc;
+  (void)args;
+  FxFiberData *d = (FxFiberData *)cap;
+  SP_GC_ROOT(d);
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(a, d->args->data[i]);
+  if (d->kw) L.kwhash = a->data[a->len - 1].v.p;
+  sp_RbVal r = fx_yield_x(&d->size->b, (int)a->len, a->data, 1);
+  L.kwhash = NULL;
+  sp_proc_ret_set(r);
+  return 0;
+}
+
+static sp_int fx_regroup_size_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)argc;
+  (void)args;
+  FxRegroupSize *s = (FxRegroupSize *)cap;
+  SP_GC_ROOT(s);
+  sp_RbVal z = sp_box_nil();
+  if (!fx_toenum_size(sp_box_obj(s->src, SP_BUILTIN_ENUMERATOR), &z)) z = sp_Enumerator_size(s->src);
+  if (L.ctl != FX_CTL_NONE) {
+    sp_proc_ret_set(sp_box_nil());
+    return 0;
+  }
+  SP_GC_ROOT_RBVAL(z);
+  sp_RbVal r = sp_box_nil();
+  if (z.tag == SP_TAG_INT) {
+    sp_int v = z.v.i;
+    if (v <= 0) r = sp_box_int(0);
+    else if (s->cons) r = sp_box_int(v >= s->n ? v - s->n + 1 : 0);
+    else r = sp_box_int(v / s->n + (v % s->n != 0));
+  } else if (z.tag == SP_TAG_BIGINT) {
+    sp_RbVal zero = sp_box_int(0), bn = sp_box_int(s->n);
+    if (sp_poly_truthy(fx_send(z, "<=", 1, &zero))) {
+      r = zero;
+    } else if (s->cons) {
+      if (sp_poly_truthy(fx_send(z, ">=", 1, &bn))) {
+        sp_RbVal diff = fx_send(z, "-", 1, &bn);
+        SP_GC_ROOT_RBVAL(diff);
+        sp_RbVal one = sp_box_int(1);
+        r = fx_send(diff, "+", 1, &one);
+      } else {
+        r = zero;
+      }
+    } else {
+      sp_RbVal one = sp_box_int(1);
+      sp_RbVal q = fx_send(z, "-", 1, &one);
+      SP_GC_ROOT_RBVAL(q);
+      q = fx_send(q, "/", 1, &bn);
+      SP_GC_ROOT_RBVAL(q);
+      r = fx_send(q, "+", 1, &one);
+    }
+  } else if (z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0) {
+    r = z;
+  }
+  sp_proc_ret_set(r);
+  return 0;
+}
+
+static int fx_is_size_proc(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_PROC || !v.v.p) return 0;
+  const sp_Proc *p = (const sp_Proc *)v.v.p;
+  return p->fn == (void *)fx_toenum_size_fn || p->fn == (void *)fx_regroup_size_fn;
+}
+
+/* Enumerator#size of an Enumerator carrying a Fluxpinel size proc (from
+   to_enum with a size block, or derived via with_index / each_slice /
+   each_cons). */
 static int fx_toenum_size(sp_RbVal r, sp_RbVal *out) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
   const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
-  if (e->gen != fx_fiber_body || !e->gen_cap) return 0;
-  FxFiberData *d = (FxFiberData *)e->gen_cap;
-  if (d->kind != FX_FIB_TOENUM || !d->size) return 0;
-  SP_GC_ROOT(d);
-  sp_PolyArray *args = sp_PolyArray_new();
-  SP_GC_ROOT(args);
-  for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(args, d->args->data[i]);
-  if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
-  *out = fx_yield_x(&d->size->b, (int)args->len, args->data, 1);
-  L.kwhash = NULL;
+  if (!fx_is_size_proc(e->size)) return 0;
+  (void)sp_proc_call((sp_Proc *)e->size.v.p, 0, NULL);
+  *out = _sp_proc_poly_ret;
   return 1;
+}
+
+static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons) {
+  if (!res || !src || !res->gen || !src->gen || res->size.tag != SP_TAG_NIL || src->size.tag == SP_TAG_NIL) return;
+  if (src->size_nil && !fx_is_size_proc(src->size)) return;
+  SP_GC_ROOT(res);
+  SP_GC_ROOT(src);
+  FxRegroupSize *s = (FxRegroupSize *)sp_gc_alloc(sizeof *s, NULL, fx_regroup_size_scan);
+  s->src = src;
+  s->n = n;
+  s->cons = cons;
+  SP_GC_ROOT(s);
+  sp_RbVal sz = sp_box_proc(sp_proc_new((void *)fx_regroup_size_fn, s, sp_bm_cap_scan));
+  sp_gc_wb(res);
+  res->size = sz;
 }
 
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk) {
@@ -261,7 +348,10 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
     }
     label = sp_sprintf("%s(%s)", meth, in);
   }
-  sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, sp_box_nil());
+  sp_RbVal size = sp_box_nil();
+  SP_GC_ROOT_RBVAL(size);
+  if (sz) size = sp_box_proc(sp_proc_new((void *)fx_toenum_size_fn, d, sp_bm_cap_scan));
+  sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, size);
   SP_GC_ROOT(e);
   sp_enum_with_src(e, recv, label);
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);

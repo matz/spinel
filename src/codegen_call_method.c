@@ -4185,25 +4185,12 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
     emit_class_value_key(c, recv, clv, b);
     buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++) {
-      CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
-      if (arm.kind == CP_IM_SKIP) continue;
+      CplanInstanceArm arms[VER_MAX_ARMS];
+      int n = cplan_boxed_instance_arms(c, id, k, sym, arms);
+      if (!n) continue;
+      CplanInstanceArm arm = arms[0];
       if (arm.kind == CP_IM_UNTOLD) {
         unsupported_feature(c, id, "a dynamic instance_method capture spanning an undef");
-        continue;
-      }
-      if (arm.kind == CP_IM_ABSENT && boxed_absent_builtin_may_answer(c, k, sym)) {
-        buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a builtin method, on a class held in a variable, is not modeled\"); break;", k, name);
-        continue;
-      }
-      if (arm.kind == CP_IM_ABSENT) {
-        buf_printf(b, " case %d: ", k);
-        buf_printf(b, "sp_exc_stage_recv(_t%d); sp_exc_stage_name(", tv);
-        emit_str_literal(b, sym);
-        buf_puts(b, "); ");
-        buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
-                   comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
-        emit_c_escaped(b, sym);
-        buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d)))); break;", tc);
         continue;
       }
       /* (an entry that tells the versions apart at run time: no one method to bind) */
@@ -4217,11 +4204,40 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
         buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a module's method its includers copied, on a module held in a variable, is not modeled\"); break;", k, name);
         continue;
       }
-      buf_printf(b, " case %d: _t%d = ", k, tr);
-      emit_unbound_capture(c, id, arm.mi, b);
-      buf_puts(b, ";");
-      /* (a class's own method: its owner is the class the value holds, one a Class.new made at run time included) */
-      if (arm.own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+      buf_printf(b, " case %d: ", k);
+      for (int j = 0; j < n; j++) {
+        const CplanInstanceArm *a = &arms[j];
+        if (a->cell[0]) {
+          buf_puts(b, j ? " else if (" : "if (");
+          emit_cell_match(c, a->cell, a->version, b);
+          buf_puts(b, ") { ");
+        }
+        if (a->kind == CP_IM_METHOD) {
+          buf_printf(b, "_t%d = ", tr);
+          emit_unbound_capture(c, id, a->mi, b);
+          buf_puts(b, ";");
+          if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+        }
+        if (a->cell[0]) buf_puts(b, " }");
+      }
+      /* An undef stops even a builtin. Falling off the chain after
+         remove_method can still expose a builtin ancestor. */
+      int builtin = (arm.cell[0] || arm.kind == CP_IM_ABSENT) && boxed_absent_builtin_may_answer(c, k, sym);
+      if (builtin) {
+        if (arm.cell[0]) buf_puts(b, " else ");
+        buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a builtin method, on a class held in a variable, is not modeled\");", name);
+      }
+      if (arm.cell[0] || (!builtin && arm.kind != CP_IM_METHOD)) {
+        if (arm.cell[0]) buf_printf(b, " if (!_t%d) { ", tr);
+        buf_printf(b, "sp_exc_stage_recv(_t%d); sp_exc_stage_name(", tv);
+        emit_str_literal(b, sym);
+        buf_puts(b, "); ");
+        buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
+                   comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
+        emit_c_escaped(b, sym);
+        buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d))));", tc);
+        if (arm.cell[0]) buf_puts(b, " }");
+      }
       buf_puts(b, " break;");
     }
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "

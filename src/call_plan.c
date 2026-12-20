@@ -14066,34 +14066,94 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
   return call_target(c, site, cls, sym, CT_CAPTURE, ml);
 }
 
-CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym) {
-  const ClassInfo *ki = &c->classes[cls];
-  if (is_builtin_reopen(ki->name) || ki->is_singleton_of) return (CplanInstanceArm){ .kind = CP_IM_SKIP };
-  MethodLookup ml = { .def_class = -1 };
-  int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
-  /* A kept capture can execute on both sides of an undef. Only
-     report absence unconditionally when the record proves it. */
-  int stopped = cplan_undef_stops(c, id, cls, sym);
-  if (stopped && id >= 0 && !cplan_undef_before(c, id, cls, sym)) {
-    if (cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), cls))
-      return (CplanInstanceArm){ .kind = CP_IM_SKIP };
-    /* A static descriptor cannot choose between a live method and
-       an undef. Do not silently use the final table for every call. */
-    return (CplanInstanceArm){ .kind = CP_IM_UNTOLD };
+/* Unlike a call on an instance, a capture needs no construction. A
+   lambda or method reading a Class can run on both sides of a change
+   even when all instances are constructed after it. Use the record's
+   chain in lookup order, only for ordinary class histories. Return
+   -1 for a known undef, 0 to use the ordinary lookup. */
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs) {
+  if (cplan_rt_site(c, cls)) return 0;
+  int n = elab_chain_versions(c, cls, 0, sym, vs, VER_MAX_ARMS);
+  if (n <= 0) return 0;
+  /* A placed lookup reads at its statement. A deferred one cannot
+     precede its enclosing definition, but may see every later write. */
+  LoadPoint p = elab_point_of(c, id);
+  int deferred = p.region < 0 || elab_in_kept_block(c, id);
+  if (deferred) p = elab_point_from(c, id);
+  if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
+    const LrDef *at;
+    int known = elab_method_at(c, cls, sym, 0, p, &at);
+    if (known == ELAB_YES) return 0;
+    if (known == ELAB_NO && at && at->kind == LR_UNDEF) return -1;
   }
-  if (mi < 0 || comp_scope_is_private_helper(c, mi) || stopped)
-    return (CplanInstanceArm){ .kind = CP_IM_ABSENT };
-  if (ml.kind == ML_ENTRY) return (CplanInstanceArm){ .kind = CP_IM_ENTRY };
-  if (comp_scope_copied_away(c, mi)) return (CplanInstanceArm){ .kind = CP_IM_COPIED };
+  for (int i = 0; i < n; i++) {
+    int k = elab_version_owner(c, &vs[i]);
+    const LrDef *d = vs[i].v;
+    /* A conditional dispatcher is a forwarding method, not the
+       particular body (or arity) the user captures. */
+    if (d->kind == LR_DEF && (nt_int(c->nt, d->node, "cond_dispatch", 0) || nt_int(c->nt, d->node, "cond_lone_disp", 0))) return 0;
+    if (k < 0 || comp_class_is_module(c, &c->classes[k]) || d->may == LR_MAY_IN ||
+        (d->kind != LR_DEF && d->kind != LR_UNDEF && d->kind != LR_REMOVE)) return 0;
+  }
+  return n;
+}
+
+static CplanInstanceArm instance_body(Compiler *c, int id, int cls, int dc, int mi) {
   int pf = scope_proc_form_of(c, mi);
   if (pf >= 0) mi = pf;
-  /* A copy from a mixin lives in the class's method table but its
-     UnboundMethod still belongs to the module. Only substitute the
-     run-time Class.new identity for a method owned by this class. */
+  /* Only substitute the run-time Class.new identity for a method
+     owned by this class. A mixin copy still belongs to the module. */
   int sg;
   const char *builtin;
-  int own = ml.def_class == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
-  return (CplanInstanceArm){ CP_IM_METHOD, mi, own };
+  int own = dc == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
+  return (CplanInstanceArm){ .kind = CP_IM_METHOD, .mi = mi, .own = own };
+}
+
+static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = instance_versions(c, id, cls, sym, vs), m = 0;
+  if (n < 0) {
+    *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
+    return 1;
+  }
+  for (int i = 0; i < n; i++) {
+    const LrDef *d = vs[i].v;
+    if (d->kind == LR_REMOVE) continue;
+    CplanInstanceArm arm = { .kind = CP_IM_UNDEF };
+    if (d->kind == LR_DEF) {
+      int dc = -1, mi = ct_def_version(c, cls, sym, 0, d, &dc);
+      if (mi < 0 || comp_scope_is_private_helper(c, mi) || comp_scope_copied_away(c, mi)) return 0;
+      arm = instance_body(c, id, cls, dc, mi);
+    }
+    ver_cell_name(vs[i].cell, arm.cell);
+    if (c->ver_cell_dropped && (!version_cell_testable(c, arm.cell) ||
+        cplan_cell_dropped(c, comp_gvar(c, arm.cell + 1)))) return 0;
+    arm.version = vs[i].n;
+    out[m++] = arm;
+  }
+  return m;
+}
+
+int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
+  const ClassInfo *ki = &c->classes[cls];
+  if (is_builtin_reopen(ki->name) || ki->is_singleton_of) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
+  if (mi >= 0 && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
+    int n = instance_version_arms(c, id, cls, sym, out);
+    if (n) return n;
+  }
+  int stopped = cplan_undef_stops(c, id, cls, sym);
+  *out = (CplanInstanceArm){ .kind = stopped ? CP_IM_UNDEF : CP_IM_ABSENT };
+  if (stopped && id >= 0 && !cplan_undef_before(c, id, cls, sym)) {
+    if (cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), cls)) return 0;
+    out->kind = CP_IM_UNTOLD;
+  } else if (mi >= 0 && !comp_scope_is_private_helper(c, mi) && !stopped) {
+    if (ml.kind == ML_ENTRY) out->kind = CP_IM_ENTRY;
+    else if (comp_scope_copied_away(c, mi)) out->kind = CP_IM_COPIED;
+    else *out = instance_body(c, id, cls, ml.def_class, mi);
+  }
+  return 1;
 }
 
 /* Use the capture switch's exact targets for parameter binding,
@@ -14107,12 +14167,16 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
   const char *sym = cplan_boxed_instance_name(c, id, name, rt, argc);
   if (!sym) return 0;
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
+  CplanInstanceArm arms[VER_MAX_ARMS];
   for (int k = 0; k < c->nclasses; k++) {
-    CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
-    if (arm.kind != CP_IM_METHOD || seen[arm.mi]) continue;
-    seen[arm.mi] = 1;
-    SP_VEC_ENSURE(*out, cap, n + 1, 4);
-    (*out)[n++] = arm.mi;
+    int m = cplan_boxed_instance_arms(c, id, k, sym, arms);
+    for (int j = 0; j < m; j++) {
+      int mi = arms[j].mi;
+      if (arms[j].kind != CP_IM_METHOD || seen[mi]) continue;
+      seen[mi] = 1;
+      SP_VEC_ENSURE(*out, cap, n + 1, 4);
+      (*out)[n++] = mi;
+    }
   }
   free(seen);
   return n;
@@ -28988,6 +29052,31 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
   mtab_leave(c);
 }
 
+static void ver_cell_keep(Compiler *c, const char *name);
+/* The capture itself reads each owner's cell, including classes
+   which are never instantiated. No call entry is required. */
+static void instance_capture_cells(Compiler *c, int keep) {
+  for (int id = an_calls_named_first(c, "instance_method"); id >= 0; id = an_calls_named_next(id)) {
+    const char *sym = method_sym_arg(c, id);
+    int use = comp_recv_parent(c, id);
+    int recv = nt_ref(c->nt, id, "receiver");
+    if (recv < 0 || !sym || !class_recv_may_be_dynamic(c, recv) ||
+        (use >= 0 && is_bind_call(nt_str(c->nt, use, "name")))) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      ElabVersion vs[VER_MAX_ARMS];
+      int n = instance_versions(c, id, k, sym, vs);
+      for (int j = 0; j < n; j++) {
+        if (j && vs[j].cell == vs[j - 1].cell) continue;
+        if (keep) {
+          char cell[32];
+          ver_cell_name(vs[j].cell, cell);
+          ver_cell_keep(c, cell);
+        } else ver_need_history_guard(c, elab_version_owner(c, &vs[j]), 0, sym);
+      }
+    }
+  }
+}
+
 void ver_entries_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   const char *names[2];
@@ -29077,6 +29166,7 @@ void ver_entries_build(Compiler *c) {
     }
   }
   presence_readers(c, 0, ver_need, &o);   /* (an instance's presence reader, of the classes it may ask of) */
+  instance_capture_cells(c, 0);
   ver_need_hooks(c, &o);
   /* the supers whose next method is a layer of a mixin's versions: the
      entry over them for each's arguments (super_layer_entry) */
@@ -29839,6 +29929,7 @@ void ver_cells_settle(Compiler *c) {
   c->ver_cell_dropped = sp_xcalloc((size_t)c->ngvars + 1, 1);
   int any = 0;   /* (a program with no cell walks nothing) */
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
+  if (any) instance_capture_cells(c, 1);
   if (any) ver_forwarding_cells(c, 1);
   if (any) ver_alias_cells(c, 1);
   if (any) ver_eval_cells(c, 1);

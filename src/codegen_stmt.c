@@ -13688,6 +13688,19 @@ static int emit_tail_void_call(Compiler *c, int node, Buf *b) {
   buf_puts(b, ")");
   return 1;
 }
+/* Are a result var of type slot and a plain value v of kinds no C assignment
+   joins: a number (a boolean, a Symbol) and a pointer, or a String and
+   anything else that is no String? */
+static int result_kinds_apart(TyKind slot, Repr v) {
+  TyKind t = v.as_ty;
+  if (v.kind == RK_BOXED || t == slot || ty_is_untyped(t) || ty_is_untyped(slot) || ty_is_nil_void_or_unknown(t) ||
+      ty_is_nil_void_or_unknown(slot))
+    return 0;
+  int sn = ty_is_int_or_float(slot) || slot == TY_BOOL || slot == TY_SYMBOL,
+      vn = ty_is_int_or_float(t) || t == TY_BOOL || t == TY_SYMBOL;
+  if (sn || vn) return sn != vn;
+  return ty_is_string(slot) != ty_is_string(t);
+}
 void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (emit_const_class_call_wrap(c, node, b, emit_tail_value)) return;
   if (emit_tail_void_call(c, node, b)) return;
@@ -23755,6 +23768,15 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       /* an Integer begin value into a Bignum slot (the other arm of the method's value a Bignum) */
       else if (slot_t == TY_BIGINT && rt == TY_INT && !bo)
         buf_printf(b, "sp_bigint_new_int(_t%d);\n", t);
+      /* a begin value whose class or kind no assignment joins to an inlined call's result var: the tail of a
+         yielding method past its early return where the call gives no block (`return c if !block_given?;
+         r = yield; begin; r; ensure; end`), as a local read there is (emit_stmt_tail_inner's value path):
+         the slot's zero, never read */
+      else if (g_cg.fn.res.var && !slot_o && rt != TY_UNKNOWN && slot_t != TY_UNKNOWN && rt != slot_t &&
+               !comp_ty_value_obj(c, slot_t) &&
+               (result_kinds_apart(slot_t, repr_rendered(c, rt, rt_h)) ||
+                (ty_is_object(slot_t) && !ty_is_object(rt) && !ty_is_untyped(rt))))
+        buf_printf(b, "((void)_t%d, (__typeof__(%s))0);\n", t, g_cg.fn.res.var);
       else buf_printf(b, "_t%d;\n", t);
       return;
     }
@@ -24309,7 +24331,10 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
            (k == NK_CallNode || k == NK_ConstantReadNode ||
             k == NK_ConstantPathNode ||
             (k == NK_LocalVariableReadNode && g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&
-             (ty_is_object(g_cg.fn.res.ty) || ty_is_object(vty)) && vty != TY_POLY && vty != TY_UNKNOWN && vty != TY_NIL &&
+             /* (or of kinds no assignment joins, the call without a block answering an Integer and the
+                block's value a String: result_kinds_apart) */
+             (ty_is_object(g_cg.fn.res.ty) || ty_is_object(vty) || result_kinds_apart(g_cg.fn.res.ty, vtyr)) &&
+             vty != TY_POLY && vty != TY_UNKNOWN && vty != TY_NIL &&
              !(ty_is_object(g_cg.fn.res.ty) && ty_is_object(vty) && is_descendant(c, ty_object_class(vty), ty_object_class(g_cg.fn.res.ty))))) &&
            (ty_is_nil_or_void(vty) ||
             (g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&

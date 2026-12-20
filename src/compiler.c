@@ -60,6 +60,14 @@ int comp_nil_chain_bottom(const NodeTable *nt, int v) {
   return -1;
 }
 
+/* In @a = @b = nil each target stores the terminal nil using its
+   own representation. The inner slot is never the outer store's input. */
+int comp_ivar_write_value(const NodeTable *nt, int id) {
+  int v = nt_ref(nt, id, "value");
+  int nil = comp_nil_chain_bottom(nt, v);
+  return nil >= 0 ? nil : v;
+}
+
 /* The same chain, ending in any literal whose identity a program cannot
    observe -- a number, a symbol, nil or a boolean. `a = b = 0` writes 0 to
    both, so each target should take it in its OWN slot type; taking the inner

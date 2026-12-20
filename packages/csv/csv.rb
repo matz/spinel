@@ -358,13 +358,8 @@ class CSV
   # Scan by byte so that indexing past non-ASCII text stays linear. A
   # delimiter cannot start inside a UTF-8 character. A field takes one
   # byteslice, with doubled quotes unescaped only when present.
-  # Yield each record and its end offset. For parse, foreach and #each,
-  # track when CRuby switches from splitting lines to its robust parser.
-  # On a partial input return the end of the last complete record so
-  # the caller can carry the unfinished one into the next read. At EOF
-  # return the block value for an unterminated record, or nil.
   def self.each_raw_row(str, col_sep, quote_char, skip_blanks, liberal = false,
-                        partial: false, track_robust: false, line: 1)
+                        partial: false, line: 1)
     # CRuby's option checks run before any row is read, so an empty
     # input with bad options raises just as a full one does
     col_sep = normalize_col_sep(col_sep)
@@ -397,7 +392,6 @@ class CSV
     quoted = false
     started = false
     i = 0
-    robust = false
     # each needle's next occurrence, cached across fields (-2
     # unsearched, -1 none left): a cached occurrence at or after `i`
     # is still the next one, so a needle is searched again only once
@@ -532,9 +526,6 @@ class CSV
           end
         end
         piece = str.byteslice(s0, i - s0)
-        if track_robust && !robust
-          robust = doubled || piece.include?(col_sep) || piece.include?("\n") || piece.include?("\r")
-        end
         piece = piece.gsub(quote_char + quote_char, quote_char) if doubled
         field = field.nil? ? piece : field + piece
         i += ql
@@ -554,7 +545,7 @@ class CSV
         row << (field.nil? ? (quoted ? "" : nil) : field) if started
         last_end = i
         unless skip_blanks && row.empty?
-          yield row, i, robust
+          yield row
           line += 1
         end
         row = []
@@ -566,7 +557,7 @@ class CSV
 
     return last_end if partial
     row << (field.nil? ? (quoted ? "" : nil) : field) if started
-    yield row, n, robust unless row.empty?
+    yield row unless row.empty?
   end
 
   # Whether the bytes of `pat` (pl of them) start at byte i of `str`.
@@ -608,37 +599,28 @@ class CSV
     nil
   end
 
-  # With a block, yield each row as it is parsed, before any error in a
-  # later row. Like CSV#each, return str unless CRuby uses its robust
-  # parser, in which case return nil. Without a block, build the array
-  # of rows or the CSV::Table in the same single pass.
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
                  skip_blanks: false, converters: nil, liberal_parsing: false)
     src = (block_given? || !converters.nil?) && !str.frozen? ? str.dup : str
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-    robust = liberal_parsing && !quote_char.nil?
 
     if hdrs.nil? && !infer
       out = []
-      each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing,
-                   track_robust: block_given? && !robust) do |r, _, switched|
-        robust = true if switched
+      each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
         if block_given?
           yield convert_row(r, converters)
         else
           out << convert_row(r, converters)
         end
       end
-      return robust ? nil : src if block_given?
+      return nil if block_given?
       return out
     end
 
     hstate = hdrs.nil? ? nil : header_index_state(hdrs)
     rows = []
-    each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing,
-                 track_robust: block_given? && !robust) do |r, _, switched|
-      robust = true if switched
+    each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
       if hdrs.nil?
         hdrs = r
         hstate = header_index_state(hdrs)
@@ -651,8 +633,7 @@ class CSV
         end
       end
     end
-    return robust ? nil : src if block_given?
-    # an empty input under inferred headers: the Table's headers are []
+    return nil if block_given?
     hdrs = [] if hdrs.nil?
     Table.new(rows, hdrs, hstate)
   end
@@ -730,69 +711,28 @@ class CSV
     end
   end
 
-  # Read up to limit bytes (blocking until limit or EOF) and finish a
-  # UTF-8 character cut by the limit, like gets(nil, limit).
-  # Only the last three bytes can start an incomplete character.
-  def self.read_sample(file, limit)
-    buf = file.read(limit)
-    return buf if buf.nil? || buf.bytesize < limit || file.external_encoding != Encoding::UTF_8
-
-    have = 1
-    lead = buf.getbyte(-1)
-    while have < 3 && have < limit && (lead & 0xc0) == 0x80
-      have += 1
-      lead = buf.getbyte(-have)
-    end
-    return buf if lead < 0xc2 || lead > 0xf4
-    width = lead >= 0xf0 ? 4 : (lead >= 0xe0 ? 3 : 2)
-    if have < width
-      extra = file.read(width - have)
-      buf << extra unless extra.nil?
-    end
-    buf
-  end
-
-  # CRuby samples 32 KiB, reading one more character after a trailing CR
-  # to distinguish it from CRLF. A single sample uses a string scanner.
-  # IO#read(length) returns binary bytes. Restore the file's encoding
-  # before scanning so fields have the same encoding as in File.read.
   def self.each_file_row(file, col_sep, quote_char, skip_blanks, liberal)
     chunk_size = 32_768
-    buf = read_sample(file, chunk_size)
+    buf = file.read(chunk_size)
     return nil if buf.nil?
-    if buf.getbyte(-1) == 13
-      extra = read_sample(file, 1)
-      buf << extra unless extra.nil?
-    end
     buf.force_encoding(file.external_encoding)
-    single = true
-    robust = liberal && !quote_char.nil?
     next_line = 1
     until file.eof?
-      single = false
       used = each_raw_row(buf, col_sep, quote_char, skip_blanks, liberal,
-                          partial: true, track_robust: !robust, line: next_line) do |r, _, switched|
-        robust = true if switched
+                          partial: true, line: next_line) do |r|
         next_line += 1
         yield r
       end
-      # Only an unfinished record survives. Grow the next read with
-      # that record to keep rescanning a very long field linear.
       left = buf.bytesize - used
       part = file.read(left > chunk_size ? left : chunk_size)
       break if part.nil?
       part.force_encoding(file.external_encoding)
       buf = left == 0 ? part : buf.byteslice(used, left) + part
     end
-    # The multi-input scanner returns the block value only when it
-    # yields a final record without a line ending.
-    last = each_raw_row(buf, col_sep, quote_char, skip_blanks, liberal,
-                        track_robust: !robust, line: next_line) do |r, _, switched|
-      robust = true if switched
+    each_raw_row(buf, col_sep, quote_char, skip_blanks, liberal, line: next_line) do |r|
       yield r
     end
-    return nil if robust
-    single ? buf : last
+    nil
   end
 
   # ---- generating ----
@@ -963,12 +903,7 @@ class CSV
     @skip_blanks = skip_blanks
     @converters = converters
     @raw_rows = nil
-    @row_ends = []
-    @read_str = nil
-    @read_end = nil
     @pos = 0
-    @offset = 0
-    @robust = liberal_parsing && !quote_char.nil?
     @header_state = nil
     @write_lineno = nil
     if @write_headers && !@write_header_list.nil?
@@ -1042,25 +977,15 @@ class CSV
     @liberal_parsing ? true : false
   end
 
-  # Cache raw fields, then build each Row at consumption time. Edits to
-  # CSV#headers apply to later rows and leave earlier ones intact.
   def shift
     if @raw_rows.nil?
       raw = []
-      ends = []
-      robust = @robust
       src = @string.dup
       CSV.each_raw_row(src, @col_sep, @quote_char, @skip_blanks,
-                       @liberal_parsing, track_robust: !robust) do |r, offset, switched|
+                       @liberal_parsing) do |r|
         raw << r
-        ends << offset
-        robust = true if switched
       end
       @raw_rows = raw
-      @row_ends = ends
-      @read_str = src
-      @read_end = src.bytesize
-      @robust = robust
       if @infer_headers && !raw.empty?
         @read_headers = raw[0]
         @header_state = CSV.header_index_state(@read_headers)
@@ -1070,12 +995,8 @@ class CSV
     if !@read_headers.nil? && (@header_state.nil? || !@header_state.matches?(@read_headers))
       @header_state = CSV.header_index_state(@read_headers.dup)
     end
-    if @pos >= @raw_rows.size
-      @offset = @read_end
-      return nil
-    end
+    return nil if @pos >= @raw_rows.size
     fields = CSV.convert_row(@raw_rows[@pos], @converters)
-    @offset = @row_ends[@pos]
     @pos += 1
     return fields if @read_headers.nil?
     CSV::Row.new(@read_headers, fields, header_state: @header_state)
@@ -1089,17 +1010,11 @@ class CSV
     shift
   end
 
-  # Return the input remaining at entry, including skipped blank lines.
-  # CRuby's robust parser returns nil even after a shift or a prior each.
   def each
-    start = @offset
     while (r = shift)
       yield r
     end
-    return nil if @robust
-    src = @read_str.nil? ? @string : @read_str
-    stop = @read_end.nil? ? src.bytesize : @read_end
-    src.byteslice(start, stop - start)
+    nil
   end
 
   def read
@@ -1120,14 +1035,9 @@ class CSV
 
   def rewind
     @raw_rows = nil
-    @row_ends = []
-    @read_str = nil
-    @read_end = nil
-    @robust = @liberal_parsing && !@quote_char.nil?
     @read_headers = nil if @infer_headers
     @header_state = nil
     @pos = 0
-    @offset = 0
     @write_lineno = 0 unless @write_lineno.nil?
     self
   end
@@ -1137,12 +1047,7 @@ class CSV
                                  row_sep: @row_sep, force_quotes: @force_quotes,
                                  quote_empty: @quote_empty)
     @write_lineno = (@write_lineno || 0) + 1
-    if @raw_rows.nil?
-      @offset = @string.bytesize
-      @read_str = @string.dup
-      @read_end = @offset
-      @raw_rows = []
-    end
+    @raw_rows = [] if @raw_rows.nil?
   end
 
   def <<(row)

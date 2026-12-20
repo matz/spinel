@@ -1,0 +1,61 @@
+Errno::ENOENT
+[["a", "\"b", "c\""], ["d", "e"]]
+nil
+[["a", "b,c"], ["d", "e"]]
+42
+nil
+nil
+["\"a\"\"b\",c\n", nil]
+["\"a\nb\",c\n", nil]
+["\"\",c\n", nil]
+["\"a\",c\n", nil]
+nil
+nil
+[ArgumentError, ":col_sep must be 1 or more characters: nil"]
+[ArgumentError, ":col_sep must be 1 or more characters: \"\""]
+[ArgumentError, ":quote_char has to be nil or a single character String"]
+nil
+nil
+[32768, 8192, nil, false]
+[32769, 1, nil, false]
+[32769, 2, nil, false]
+[32769, 1, nil, false]
+[32769, 1, nil, false]
+[32769, 8193, nil, false]
+[32772, 8193, nil, false]
+[65536, 16384, nil, false]
+[32769, 1, nil, false]
+[32769, nil]
+[32769, nil]
+[32770, nil]
+[32769, nil]
+[32769, nil]
+[32770, nil]
+[32771, nil]
+[32771, nil]
+[32772, nil]
+[32869, nil]
+[32770, nil]
+[32768, nil]
+[32769, nil]
+[32770, nil]
+[32771, nil]
+[32772, nil]
+nil
+nil
+nil
+nil
+nil
+nil
+[32772, nil]
+[32775, nil]
+[32779, nil]
+"Illegal quoting in line 8193."
+[["h1", nil], [["h1", "1"], [nil, "2"]]]
+[["h1", nil, nil, nil], [["h1", "3"], [nil, "4"], [nil, "5"], [nil, "6"]]]
+[32767]
+[1, 1]
+["y\nz", "c"]
+["end", "d"]
+["é", true, "b"]
+["y", true, "c"]

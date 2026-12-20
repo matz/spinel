@@ -11324,8 +11324,10 @@ sp_RbVal sp_str_aset_box_key(sp_String *h, sp_RbVal key, sp_RbVal val) {
     sp_String_splice_match(h, a, e - a, rep);
     return val;
   }
-  else if (key.tag == SP_TAG_OBJ && key.v.p && key.cls_id == SP_BUILTIN_RANGE) {
-    sp_str_aset_range_span(*(sp_Range *)key.v.p, (sp_int)sp_str_length(cur), &a, &n);
+  else if (key.tag == SP_TAG_OBJ && key.v.p && (key.cls_id == SP_BUILTIN_RANGE || sp_poly_is_frange(key))) {
+    /* (a Float Range's ends are truncated, as the reader's are: sp_poly_frange_ix) */
+    sp_RbVal rk = sp_poly_frange_ix(key);
+    sp_str_aset_range_span(*(sp_Range *)rk.v.p, (sp_int)sp_str_length(cur), &a, &n);
   }
   else {
     a = sp_poly_arg_int_chk(key);

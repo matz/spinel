@@ -376,6 +376,14 @@ spinel: test/reject/block_extend_builtin_module.rb:6: extend of the builtin modu
 spinel: test/reject/block_include_builtin_module.rb:5: include of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
 == test/reject/block_include_builtin_module.rb [promote] rc=1
 spinel: test/reject/block_include_builtin_module.rb:5: include of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
+== test/reject/body_alias_first_statement.rb [default] rc=1
+spinel: test/reject/body_alias_first_statement.rb:7: `alias` in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_first_statement.rb [promote] rc=1
+spinel: test/reject/body_alias_first_statement.rb:7: `alias` in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_spans_redefinition.rb [default] rc=1
+spinel: test/reject/body_alias_spans_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_spans_redefinition.rb [promote] rc=1
+spinel: test/reject/body_alias_spans_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
 == test/reject/body_bar_names_current_parent_map.rb [default] rc=1
 spinel: test/reject/body_bar_names_current_parent_map.rb:17: Module#attr_accessor in a method body is not supported where a method_added or singleton_method_added hook of the program may observe it: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/body_bar_names_current_parent_map.rb [promote] rc=1

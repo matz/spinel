@@ -11477,10 +11477,14 @@ static int lr_body_copy_target(Compiler *c, int cls, int sg, const LrDef *v) {
   int nd = 0;
   /* The arguments, or an earlier operand of the same statement, can
      redefine the source before the call. Keep the call node for lr_run_order. */
-  if (e && e->count == LR_CNT_ONCE && e->from >= 0 && e->from < LR_POST && e->from < r->nst)
+  if (e && e->count == LR_CNT_ONCE && e->bind >= 0 && e->from >= 0 && e->from < LR_POST && e->from < r->nst)
     nd = elab_method_at(c, cls, v->target, sg, (LoadPoint){ r->st[e->from].region, e->from, e->bind }, &d[0]) == ELAB_YES;
-  else if (elab_call_window(c, v->node, &w) == ELAB_YES && !w.never)
+  else if (elab_call_window(c, v->node, &w) == ELAB_YES && !w.never) {
     nd = lr_span(c, cls, v->target, sg, &w, d, 2, NULL, 1);
+    /* The span samples after the first statement's changes. Without
+       a call point, a def in that statement can still follow the copy. */
+    if (nd == 1 && d[0] && !elab_def_before_window(c, &w, d[0]->node)) return 0;
+  }
   return nd == 1 && d[0] && d[0]->kind == LR_DEF ? d[0]->scope : 0;
 }
 /* A module_function may also copy a def just made in the same statement list,

@@ -1,0 +1,9 @@
+"private method 'foo' called for class C"
+2
+"protected method 'baz' called for class C"
+4
+5
+6
+11
+1
+:other

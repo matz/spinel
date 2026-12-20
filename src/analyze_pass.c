@@ -30205,6 +30205,17 @@ int infer_block_params(Compiler *c) {
        A parameter narrow_walk_block_params pinned to the element class
        keeps it (bp_keeps_oa_pin), and the emitters bind it unboxed. */
     if (ty_is_obj_array(rt)) rt = TY_POLY_ARRAY;
+    /* A numeric walk supplies no keywords. The default is a write to
+       the parameter too, even if the body immediately reassigns it. */
+    if (is_integer_iteration(name) &&
+        (ty_is_numeric(rt) || rt == TY_RATIONAL || ty_is_range(rt) ||
+         (rt == TY_POLY && an_rat_value(c, recv)))) {
+      const char *kw;
+      for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
+        int dv = block_keyword_default(c, block, k);
+        if (dv >= 0) changed |= bp_widen(comp_scope_of(c, block), kw, infer_type(c, dv));
+      }
+    }
     /* the walk of a String Array of handles binds each String
        as a typed String Array's does. Left untyped until the receiver was
        known (a call's value, a parameter), the block's own uses typed the

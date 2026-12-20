@@ -669,6 +669,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_METHOD_SUPER_METHOD] = emit_op_method_super_method,
   [BOPE_METHOD_BIND] = emit_op_method_bind,
   [BOPE_METHOD_TO_PROC] = emit_op_method_to_proc,
+  [BOPE_METHOD_NAME] = emit_op_method_name,
   [BOPE_METHOD_ORIGINAL_NAME] = emit_op_method_original_name,
   [BOPE_METHOD_SOURCE_LOCATION] = emit_op_method_source_location,
   [BOPE_METHOD_PARAMETERS] = emit_op_method_parameters,
@@ -706,6 +707,16 @@ static int emit_absent_method_reader(Compiler *c, const BopCtx *x, Buf *b) {
   if (bop_family_of(x->rt) != TY_METHOD || x->op->emit == BOPE_TEMPLATE || x->recv < 0) return 0;
   CallPlan p = cplan_method_call(c, x->id);
   if (!p.absent && !p.closed) return 0;
+  /* These readers evaluate the capture themselves, including its
+     visibility check. A second evaluation would repeat its effects. */
+  if (p.closed == CP_CLOSED_RUN) {
+    switch (x->op->emit) {
+      case BOPE_METHOD_NAME: case BOPE_METHOD_ORIGINAL_NAME:
+      case BOPE_METHOD_UNBIND: case BOPE_METHOD_RECEIVER: case BOPE_METHOD_SUPER_METHOD:
+        return 0;
+      default: break;
+    }
+  }
   size_t at = b->len;
   buf_puts(b, "((void)(");
   emit_expr_for_effect(c, x->recv, b);

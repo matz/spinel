@@ -14079,6 +14079,7 @@ static int cplan_bind_attr_helper(Compiler *c, int ci, const char *sym, MethodLo
 /* Both the direct switch and a capture made for immediate bind_call
    must be able to bind a generated accessor on another class. */
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml) {
+  if (mi >= 0 && c->scopes[mi].attr_version) return mi;
   int mdc = ml->def_class;
   MethodLookup hml = { .def_class = -1 };
   /* an attr reader or writer declared below any def of the name binds its
@@ -14127,6 +14128,29 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   return 0;
 }
 
+/* A captured accessor body is private to its declaration. It has
+   no ordinary method table entry by name. */
+static int instance_attr_body(Compiler *c, const char *sym) {
+  for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s))
+    if (c->scopes[s].attr_version && !c->scopes[s].is_cmethod) return 1;
+  return 0;
+}
+
+/* Only admit an accessor-only class switch when every possible
+   accessor has a body. Record members and module slots use a
+   different binding path. */
+static int instance_attr_switch(Compiler *c, int recv, const char *sym) {
+  if (!instance_attr_body(c, sym)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (cls_fact_excludes_class_value(c, recv, k)) continue;
+    if (ct_struct_member(c, k, sym) >= 0) return 0;
+    int node = elab_accessor_node(c, k, sym);
+    int owner = node >= 0 ? c->node_cbody[node] : -1;
+    if (owner >= 0 && comp_class_is_module(c, &c->classes[owner])) return 0;
+  }
+  return 1;
+}
+
 /* An included builtin can be the only definition. Do not mistake
    an accessor without a method scope for an absent method. */
 static int instance_only_include(Compiler *c, int recv, const char *sym) {
@@ -14143,7 +14167,7 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
   if (rt == TY_CLASS) {
     int recv = nt_ref(c->nt, id, "receiver");
     if (is_public_method_lookup(name) || !class_recv_is_dynamic(c, recv) || comp_name_answered(c, name, 1) ||
-        (!comp_name_answered(c, sym, 0) && !instance_only_include(c, recv, sym))) return NULL;
+        (!comp_name_answered(c, sym, 0) && !instance_attr_switch(c, recv, sym) && !instance_only_include(c, recv, sym))) return NULL;
     return instance_capture_needed(c, id, sym) ? sym : NULL;
   }
   if (!instance_capture_needed(c, id, sym)) return NULL;
@@ -14155,6 +14179,16 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
   /* A kept block can run after a redefinition. Asking at its source
      point would manufacture an entry for the wrong time. */
   int site = id >= 0 && elab_in_kept_block(c, id) ? -1 : id;
+  if (site >= 0 && instance_attr_body(c, sym) && class_recv_may_be_dynamic(c, nt_ref(c->nt, site, "receiver"))) {
+    int none, framed = elab_plan_enter(c, site);
+    const LrDef *d = ct_met_version(c, site, cls, sym, 0, &none);
+    if (framed) elab_plan_leave(c);
+    int scope = ct_attr_version(d) ? (d->capture_scope ? d->capture_scope : d->scope) : 0;
+    if (scope > 0 && c->scopes[scope].attr_version) {
+      *ml = (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = c->scopes[scope].class_id };
+      return scope;
+    }
+  }
   return call_target(c, site, cls, sym, CT_CAPTURE, ml);
 }
 
@@ -14199,7 +14233,7 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Inst
                                         nt_int(c->nt, d->node, "cond_lone_disp", 0))) return 0;
     if (k < 0 || comp_class_is_module(c, &c->classes[k]) || d->may == LR_MAY_IN) return 0;
     if (d->kind == LR_READER || d->kind == LR_WRITER) {
-      if (!cplan_instance_bind_call(c, id)) return 0;
+      if (d->scope <= 0 && !d->capture_scope && !cplan_instance_bind_call(c, id)) return 0;
     } else if (!ct_def_by_node(d) && d->kind != LR_UNDEF && d->kind != LR_REMOVE) return 0;
   }
   return n;
@@ -14263,7 +14297,10 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
       continue;
     }
     int dc = -1, mi;
-    if (d->kind == LR_READER || d->kind == LR_WRITER) {
+    if (d->capture_scope) {
+      mi = d->capture_scope;
+      dc = c->scopes[mi].class_id;
+    } else if ((d->kind == LR_READER || d->kind == LR_WRITER) && d->scope <= 0) {
       MethodLookup attr = { .def_class = -1 };
       dc = elab_version_owner(c, &vs[i]);
       mi = cplan_bind_attr_helper(c, dc, sym, &attr);
@@ -14300,7 +14337,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
   if (id >= 0 && cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), cls)) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
-  if (mi >= 0 && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
+  if ((mi >= 0 || instance_attr_body(c, sym)) && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
     int n = instance_version_arms(c, id, cls, sym, out, 0);
     if (n) return n;
   }
@@ -30386,14 +30423,13 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   }
   int node = v->v->node, st = ver_write_stmt(c, nt, par, node);
   if (st < 0 || par[st] < 0) return;
-  /* (each cell once: an entry without a face may have written the
-     version's; an undef has no visibility to write) */
-  int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, node, -2 - v->cell);
-  /* A hook may restore the method between two occurrences of the same
-     name. Deduplicate at the publication site, not the enclosing edit. */
+  /* An earlier callback can change the version and visibility
+     before another occurrence of the same name takes effect. */
   int hook = v->v->edit_hook;
   int anchored = hook && par[hook] == par[st];
-  int cw = ver_cell_once(cells, anchored ? hook : node, v->cell);
+  int site = anchored ? hook : node;
+  int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, site, -2 - v->cell);
+  int cw = ver_cell_once(cells, site, v->cell);
   if (!cw && !vw) return;
   /* (an alias whose original's visibility the run tells takes that original's visibility cell as it runs: the
      original's cells are written as well, its versions' and its words') */

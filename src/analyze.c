@@ -48753,6 +48753,8 @@ static int bind_helper_def(NodeTable *nt, const char *hn, int at) {
   int params = -1;
   if (st < 0 || def < 0 || val < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   nt_node_set_str(nt, val, "name", iv);
+  /* The declaration itself is the only method_added event. */
+  nt_node_set_int(nt, def, "bind_helper", 1);
   if (wr) {
     int req = nt_new_node(nt, "RequiredParameterNode"), rd = nt_new_node(nt, "LocalVariableReadNode");
     params = nt_new_node(nt, "ParametersNode");

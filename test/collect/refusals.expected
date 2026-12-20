@@ -2286,6 +2286,14 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_implicit_rescue_scope_queries.rb [promote] rc=1
 spinel: test/reject/define_method_implicit_rescue_scope_queries.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/define_method_keywords_block_local.rb [default] rc=1
+spinel: test/reject/define_method_keywords_block_local.rb:3: `define_method` with keyword parameters whose block reads or writes a local of the code around it (an iterator's block parameter, a local of an enclosing block) is not supported: the method takes its keywords as a def does, and a def sees no outer local; pass the value as an argument or read it from a constant (see docs/limitations.md)
+== test/reject/define_method_keywords_block_local.rb [promote] rc=1
+spinel: test/reject/define_method_keywords_block_local.rb:3: `define_method` with keyword parameters whose block reads or writes a local of the code around it (an iterator's block parameter, a local of an enclosing block) is not supported: the method takes its keywords as a def does, and a def sees no outer local; pass the value as an argument or read it from a constant (see docs/limitations.md)
+== test/reject/define_method_keywords_block_local_main.rb [default] rc=1
+spinel: test/reject/define_method_keywords_block_local_main.rb:2: `define_method` with keyword parameters whose block reads or writes a local of the code around it (an iterator's block parameter, a local of an enclosing block) is not supported: the method takes its keywords as a def does, and a def sees no outer local; pass the value as an argument or read it from a constant (see docs/limitations.md)
+== test/reject/define_method_keywords_block_local_main.rb [promote] rc=1
+spinel: test/reject/define_method_keywords_block_local_main.rb:2: `define_method` with keyword parameters whose block reads or writes a local of the code around it (an iterator's block parameter, a local of an enclosing block) is not supported: the method takes its keywords as a def does, and a def sees no outer local; pass the value as an argument or read it from a constant (see docs/limitations.md)
 == test/reject/define_method_late_own_define_method.rb [default] rc=1
 spinel: test/reject/define_method_late_own_define_method.rb:6: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/define_method_late_own_define_method.rb [promote] rc=1

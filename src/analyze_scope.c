@@ -3080,8 +3080,9 @@ static int hook_base_eval_block(Compiler *c, int b) {
    `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`, and main's, in a branch, a `begin`, an iterator's
    block or a value too, -> `public(def m(k:) ... end)`. Call sites bind keywords from a DefNode's parameters,
    which a define_method scope has not: it dropped them, so the body read each as nil. A body's own statement on self is
-   a def by now (desugar_define_method_keywords). A block that reads a local of the code around it is no def, and is
-   left as it is; so is one on a method's parameter, which no scope is made of (walk_scope_enter). */
+   a def by now (desugar_define_method_keywords). A block that reads a local of the code around it is no def: a
+   define_method's is refused, a define_singleton_method's left a closure; so is one on a method's parameter, which no
+   scope is made of (walk_scope_enter). */
 static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -3106,7 +3107,16 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
            !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
              rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode)) return;
   /* (a definer of the program's own takes the block as a block) */
-  if (an_user_method_kinds(c, cn) || an_block_captures(nt, blk, 0)) return;
+  if (an_user_method_kinds(c, cn)) return;
+  if (an_block_captures(nt, blk, 0)) {
+    if (dsm) return;   /* (a singleton's closure binds its keywords) */
+    char msg[512];
+    snprintf(msg, sizeof msg, "`%s` with keyword parameters whose block reads or writes a local of the code around it "
+             "(an iterator's block parameter, a local of an enclosing block) is not supported: the method takes "
+             "its keywords as a def does, and a def sees no outer local; pass the value as an argument or read it from a "
+             "constant (see docs/limitations.md)", cn);
+    unsupported_feature(c, id, msg);
+  }
   char *mname = sp_xstrdup(name);
   int body = nt_ref(nt, blk, "body");
   if (dsm && recv < 0) {   /* (the name's node, which the def has no use for: the walk appends none) */

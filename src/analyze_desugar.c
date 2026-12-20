@@ -56906,6 +56906,11 @@ int desugar_class_eval_block_stmts(Compiler *c) {
         int cp = nt_is_class_or_mod_kind(jk) ? nt_ref(nt, bb[j], "constant_path") : -1;
         if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), kn)) is_mod = jk == NK_ModuleNode;
       }
+      /* (a builtin class or module, which a reopening reopens too, whether or not the program reopens it ahead:
+         `String.class_eval do def hi = 1; puts "e" end` was left a call, and no class_eval of a builtin's answers
+         at run time) */
+      int builtin = 0;
+      { int bm = 0; if (bce_target(nt, recv, &bm)) { is_mod = bm; builtin = 1; } }
       if (is_mod < 0) continue;
       int body = nt_ref(nt, blk, "body"), sn = 0;
       const int *sb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
@@ -56956,6 +56961,15 @@ int desugar_class_eval_block_stmts(Compiler *c) {
       CebJump jp = { 0 };
       if (!sc.bad) nt_walk_preorder(nt, body, ceb_jump, &jp);
       if (sc.bad || jp.bad) continue;
+      /* (a builtin's reopening takes the block's statements as its own body, which it runs as the block does
+         under the checks above: a bare class_eval inside it registered no module def or attr_accessor) */
+      if (builtin) {
+        int rb = bce_reopening(nt, st, recv, is_mod, body);
+        if (rb < 0) continue;
+        bb[i] = rb;
+        any = 1;
+        continue;
+      }
       int inner = nt_new_node(nt, "StatementsNode");
       if (inner < 0) continue;
       int rn = bce_reopening(nt, st, recv, is_mod, inner);

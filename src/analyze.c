@@ -15222,6 +15222,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                the block it would ignore it, so the Enumerator's each runs */
             else if (demr_user_method_ignores_block(c, er)) return 0;
             int source = nt_ref(nt, er, "receiver");
+            /* (the to_a a Range's blockless call reads through, demr_rewrite_range_enum0: the block form walks
+               the Range itself and answers it, `(1..3).each_with_index.each { }` the Range) */
+            if (nt_kind(nt, source) == NK_CallNode && nt_int(nt, source, "range_hop", 0))
+              source = nt_ref(nt, source, "receiver");
             /* Keep an Enumerator's each_slice/each_cons chained onto `.each` so
                sp_Enumerator_regroup streams groups lazily instead of draining
                the source via to_a before the first block iteration. */

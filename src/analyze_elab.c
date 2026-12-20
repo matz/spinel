@@ -24969,6 +24969,10 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
   NodeKind k = nt_kind(nt, s);
   if (k == NK_IfNode || k == NK_UnlessNode) return lr_feat_cond_ok(c, s, param);
   if (lr_feat_plain_begin(nt, s)) return lr_feat_list_ok(c, nt_ref(nt, s, "statements"), param);
+  /* (`x = super`: the super's statement, then a write of its value, lr_feat_supers) */
+  if (k == NK_LocalVariableWriteNode && nt_ref(nt, s, "value") >= 0 && nt_is_super_kind(nt_kind(nt, nt_ref(nt, s, "value"))) &&
+      !(param && nt_str(nt, s, "name") && sp_streq(nt_str(nt, s, "name"), param)))
+    return lr_feat_stmt_ok(c, nt_ref(nt, s, "value"), param);
   const char *div = NULL, *cnm = NULL;
   int inner = -1, kc = -1;
   if (c->lrec && lr_feat_dep_each(nt, s, param, &div, &inner)) {
@@ -25101,15 +25105,15 @@ static int lr_feat_elim(Compiler *c, int list) {
 /* Each super statement of the cloned body becomes a call the rewrite of
    the body leaves alone (put 0), and then a copy of the mixin `node`,
    which records as Module's own (put 1) */
-static void lr_feat_supers(NodeTable *nt, int list, int node, int put) {
+static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const char *param) {
   if (list < 0) return;
   NodeKind lk = nt_kind(nt, list);
   if (lk == NK_IfNode || lk == NK_UnlessNode) {
-    lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put);
-    lr_feat_supers(nt, nt_ref(nt, list, lk == NK_IfNode ? "subsequent" : "else_clause"), node, put);
+    lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put, param);
+    lr_feat_supers(nt, nt_ref(nt, list, lk == NK_IfNode ? "subsequent" : "else_clause"), node, put, param);
     return;
   }
-  if (lk == NK_ElseNode) { lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put); return; }
+  if (lk == NK_ElseNode) { lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put, param); return; }
   if (lk != NK_StatementsNode) return;
   int n = 0;
   const int *st0 = nt_arr(nt, list, "body", &n);
@@ -25131,7 +25135,33 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put) {
       nt_node_set_int(nt, cp, "feature_done", 1);
       st[i] = cp; changed = 1;
     }
-    else lr_feat_supers(nt, st[i], node, put);
+    /* `x = super`: the super's statement, then its value, Module's answer: the module for append_features and
+       prepend_features, the object extended for extend_object (lr_feat_stmt_ok) */
+    else if (!put && k == NK_LocalVariableWriteNode && nt_ref(nt, st[i], "value") >= 0 &&
+             nt_is_super_kind(nt_kind(nt, nt_ref(nt, st[i], "value")))) {
+      int sv = nt_ref(nt, st[i], "value");
+      nt_node_reset_keep_loc(nt, sv, "CallNode");
+      nt_node_set_str(nt, sv, "name", LR_FEAT_SUPER);
+      nt_node_set_ref(nt, sv, "receiver", -1);
+      nt_node_set_int(nt, sv, "feature_super", 1);
+      int ac = 0; const int *av = nt_call_args(nt, node, &ac);
+      const char *mn = nt_str(nt, node, "name");
+      int ans;
+      if (mn && sp_streq(mn, "extend")) {
+        ans = nt_new_node(nt, "LocalVariableReadNode");
+        nt_node_set_str(nt, ans, "name", param);
+      }
+      else ans = ac >= 1 ? nt_clone_subtree(nt, av[0]) : nt_new_node(nt, "NilNode");
+      int two[2] = { sv, ans };
+      int body = nt_new_node(nt, "StatementsNode"), paren = nt_new_node(nt, "ParenthesesNode");
+      nt_node_set_arr(nt, body, "body", two, 2);
+      nt_node_set_ref(nt, paren, "body", body);
+      nt_node_set_ref(nt, st[i], "value", paren);
+    }
+    else if (put && k == NK_LocalVariableWriteNode && nt_ref(nt, st[i], "value") >= 0 &&
+             nt_kind(nt, nt_ref(nt, st[i], "value")) == NK_ParenthesesNode)
+      lr_feat_supers(nt, nt_ref(nt, nt_ref(nt, st[i], "value"), "body"), node, put, param);
+    else lr_feat_supers(nt, st[i], node, put, param);
   }
   if (changed) nt_node_set_arr(nt, list, "body", st, n);
   free(st);
@@ -25810,7 +25840,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       return 0;   /* (too many paths: the mixin is left) */
     }
     if (target_cls >= 0) lr_feat_commit_deps(c, clone, target_cls, v->mod, node, param, p);
-    lr_feat_supers(nt, clone, node, 0);
+    lr_feat_supers(nt, clone, node, 0, param);
     lr_feat_blk_mark(c, clone, param);
   }
   /* (a receiverless call that answers about self is the module's, in an
@@ -25837,7 +25867,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   incl_self_ivar_calls(c, nt, clone, &is);
   incl_subst(c, nt, clone, &is, 1);
   if (feat) {
-    lr_feat_supers(nt, clone, node, 1);
+    lr_feat_supers(nt, clone, node, 1, param);
     lr_feat_blk_put(c, clone);
     nt_node_set_int(nt, node, "feature_def", dn);
     if (hparent >= 0) elab_tag_mixin_hook_frame(nt, clone, hparent);

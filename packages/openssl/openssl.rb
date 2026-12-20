@@ -217,7 +217,9 @@ module OpenSSL
       void sp_ssl_set_alpn_dispatcher(void (*)(int64_t, int64_t));
       void sp_ssl_set_sni_dispatcher(void (*)(int64_t, int64_t));
     C
-    ffi_callback :alpn_dispatch_fn, [:int64, :int64], :void
+    # Called back only inside this package's own handshake calls, none of
+    # them offloaded: a program's own `offload: true` stays allowed.
+    ffi_callback :alpn_dispatch_fn, [:int64, :int64], :void, package_only: true
     ffi_func :sp_ssl_set_alpn_dispatcher, [:alpn_dispatch_fn], :void
     ffi_func :sp_ssl_set_sni_dispatcher, [:alpn_dispatch_fn], :void
   end

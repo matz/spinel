@@ -143,6 +143,27 @@ int sp_fd_grow_inline(sp_String *s, int64_t need){
   return 1;
 }
 
+/* sp_fd_grow of a payload outside its handle (lib/sp_string.h). */
+int sp_fd_grow_outside(sp_String *s, int64_t need){
+  sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
+  int64_t new_cap = (need * 2) + 16;
+  sp_str_lcache_drop_only(s->data);
+  char *old = sp_fd_base(s->data);
+  char *raw = (char *)malloc(SP_FD_OVH + new_cap);
+  if (!raw) return 0;
+  char *data = sp_fd_setup(raw);
+  /* the whole old room, as sp_fd_grow_inline copies it */
+  memcpy(data, s->data, (size_t)s->cap + 1);
+  /* (the header and the live count move by the difference, as
+     sp_gc_payload_resize moves them: the old room was counted when it was
+     made, and the retired block is in no object's size from here) */
+  int64_t old_cap = s->cap;
+  s->cap = new_cap; s->data = data; sp_fd_own(s);
+  h->size += new_cap - old_cap; sp_gc_bytes_add((size_t)(new_cap - old_cap));
+  sp_fd_retire(old, (size_t)old_cap + SP_FD_OVH);
+  return 1;
+}
+
 /* The cached spelling for Symbol#name and internal byte readers. The symbol
    table's name has no frozen header of its own, so every symbol has one
    frozen copy (0xf1, sp_sym_str_tag), built on first use and retained as long

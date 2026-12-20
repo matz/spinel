@@ -111,26 +111,14 @@ SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
    full cycle's mark reaches no view of it (lib/sp_gc.c). */
 void sp_fd_retire(char *base, size_t bytes);
+/* The growth of a payload outside its handle: a fresh block, the old room
+   copied, the old block retired. Only the test for room is inline, so an
+   append does not carry the allocation (lib/sp_string.c). */
+SP_COLD SP_NOINLINE int sp_fd_grow_outside(sp_String *s, int64_t need);
 static inline int sp_fd_grow(sp_String *s, int64_t need){
   if (need < s->cap) return 1;
   if (SP_EXPECT(sp_fd_is_inline(s), 0)) return sp_fd_grow_inline(s, need);
-  sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = (need * 2) + 16;
-  sp_str_lcache_drop_only(s->data);
-  char *old = sp_fd_base(s->data);
-  char *raw = (char *)malloc(SP_FD_OVH + new_cap);
-  if (!raw) return 0;
-  char *data = sp_fd_setup(raw);
-  /* the whole old room, as sp_fd_grow_inline copies it */
-  memcpy(data, s->data, (size_t)s->cap + 1);
-  /* (the header and the live count move by the difference, as
-     sp_gc_payload_resize moves them: the old room was counted when it was
-     made, and the retired block is in no object's size from here) */
-  int64_t old_cap = s->cap;
-  s->cap = new_cap; s->data = data; sp_fd_own(s);
-  h->size += new_cap - old_cap; sp_gc_bytes_add((size_t)(new_cap - old_cap));
-  sp_fd_retire(old, (size_t)old_cap + SP_FD_OVH);
-  return 1;
+  return sp_fd_grow_outside(s, need);
 }
 void sp_String_fin(void *p);
 /* Build a handle over an explicit byte length. Everything the caller needs to

@@ -3469,6 +3469,14 @@ static SP_INLINE sp_String *sp_poly_arg_str_handle(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_arg_str_obj(v);
   return sp_String_new_shared(sp_poly_arg_str_chk(v));
 }
+/* A gathered argument entering a String parameter's handle slot (a run-time
+   condition's entry spreads its arguments into the def it chose): a program
+   object converts by #to_str, or raises TypeError, where sp_poly_as_strbuf
+   would answer "" for it. */
+static SP_INLINE sp_String *sp_poly_param_strbuf(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && !sp_rbval_is_string(v)) return sp_poly_arg_str_obj(v);
+  return sp_poly_as_strbuf(v);
+}
 /* An ENV argument uses the original String or its implicit conversion. */
 sp_RbVal sp_env_store_arg(sp_RbVal value);
 sp_PolyArray *sp_env_values_at(sp_PolyArray *keys);

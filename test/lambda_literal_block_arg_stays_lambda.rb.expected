@@ -1,0 +1,18 @@
+true
+ArgumentError
+ArgumentError
+:after
+:after
+3
+ArgumentError
+ArgumentError
+[2, 4]
+-1
+true
+true
+false
+true
+-2
+[[:req], [:rest]]
+"A"
+"no receiver given"

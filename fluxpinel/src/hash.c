@@ -76,6 +76,7 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
   if (!k || strcmp(k->name, "Hash")) return 0;
+  if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_hash", "Hash", fx_is_hash, out);
   /* Hash[h], Hash[[[k, v], ...]] and Hash[k, v, ...]: the entries, with no
      default */
   if (FX_IS("[]") && !blk) {
@@ -188,6 +189,71 @@ static void fx_hash_compact_in_place(sp_PolyPolyHash *h) {
   free(vs);
   free(hv);
   h->mod_gen++;
+}
+
+static sp_bool fx_hash_eql(sp_RbVal a, sp_RbVal b);
+/* x.eql?(y) for a value of Hash#eql?: a program's eql? of x's class (a subclass of Array or Hash, a Struct, an
+   object) where it has one, as rb_eql calls it; a plain Array or Hash element by element with this, so a nested
+   subclass's eql? still answers; anything else by the runtime's eql?. */
+static sp_bool fx_value_eql(sp_RbVal x, sp_RbVal y) {
+  if (x.tag == SP_TAG_OBJ && y.tag == SP_TAG_OBJ && x.v.p && x.v.p == y.v.p) return TRUE;
+  SP_GC_ROOT_RBVAL(x);
+  SP_GC_ROOT_RBVAL(y);
+  if (x.tag == SP_TAG_OBJ && x.v.p && fx_find_method(fx_lookup_class(x), sp_sym_intern("eql?")))
+    return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
+  int ax = x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id);
+  int ay = y.tag == SP_TAG_OBJ && y.v.p && sp_poly_is_array_kind(y.cls_id);
+  if (ax && ay) {
+    sp_int n = sp_poly_length(x);
+    if (n != sp_poly_length(y)) return FALSE;
+    if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, x.v.p, y.v.p)) return TRUE;
+    int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, x.v.p, y.v.p);
+    sp_bool same = TRUE;
+    for (sp_int i = 0; same && i < sp_poly_length(x); i++) {
+      if (i >= sp_poly_length(y)) { same = FALSE; break; }
+      same = fx_value_eql(sp_poly_arr_get(x, i), sp_poly_arr_get(y, i));
+    }
+    sp_poly_recur_pop(mark);
+    return same;
+  }
+  if (fx_is_hash(x) && fx_is_hash(y)) return fx_hash_eql(x, y);
+  return sp_poly_rb_eql(x, y);
+}
+/* Hash#eql?: the same keys, and each value eql? to the other's for its key */
+static sp_bool fx_hash_eql(sp_RbVal a, sp_RbVal b) {
+  if (a.v.p == b.v.p) return TRUE;
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(a);
+  if (!h) return FALSE;
+  SP_GC_ROOT(h);
+  sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(b);
+  if (!o) return FALSE;
+  SP_GC_ROOT(o);
+  if (h->len != o->len) return FALSE;
+  if (h->len == 0) return TRUE;
+  if (h->ident != o->ident) return FALSE;
+  if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return TRUE;
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
+  sp_RbVal hb = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+  sp_RbVal ob = sp_box_obj(o, SP_BUILTIN_POLY_POLY_HASH);
+  sp_hash_cursor cur = {0};
+  SP_GC_ROOT(cur.hashes);
+  sp_PolyArray *ks = sp_hash_snapshot_begin(hb, &cur);
+  SP_GC_ROOT(ks);
+  sp_bool same = TRUE;
+  sp_RbVal rk = sp_box_nil(), rv = sp_box_nil();
+  SP_GC_ROOT_RBVAL(rk);
+  SP_GC_ROOT_RBVAL(rv);
+  for (sp_int i = 0; same && ks && i < ks->len; i++) {
+    rk = ks->data[i];
+    if (!sp_hash_snapshot_value(hb, &cur, rk, &rv)) continue;
+    sp_bool found = FALSE;
+    sp_RbVal ov = sp_poly_hash_probe(ob, rk, &found);
+    same = found && fx_value_eql(rv, ov);
+  }
+  sp_poly_recur_pop(mark);
+  return same;
 }
 
 /* The methods of a Hash. Answers 1 and sets *out when it handles the call. */
@@ -466,6 +532,10 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (!fx_is_hash(argv[0]) && fx_is_fx_object(argv[0]) &&
         sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_hash")), sp_box_bool(0)))) {
       *out = sp_box_bool(sp_poly_truthy(fx_send(argv[0], name, 1, &r)));
+      return 1;
+    }
+    if (FX_IS("eql?")) {
+      *out = sp_box_bool(fx_is_hash(argv[0]) && fx_hash_eql(r, argv[0]));
       return 1;
     }
     *out = sp_poly_eq_value(r, argv[0], 0);

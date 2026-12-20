@@ -1,0 +1,15 @@
+1
+2
+:call
+[1, 2]
+nil
+3
+4
+ZeroDivisionError
+[5, 6]
+7
+:call
+[5, 6, {last: 7}]
+nil
+8
+9

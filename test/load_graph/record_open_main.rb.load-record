@@ -81,7 +81,7 @@ Branch.tag: def#37 end=yes
 Branch#late: alias#38 (hi: unknown) end=yes
 post: after #44
 extent def run_time#__cond1 line 17: from=#40 sure=never count=many kept=no
-extent block each line 19: from=#6 sure=#6 count=once kept=no
+extent block each line 19: from=#6 sure=#6 count=many kept=no
 extent def from_block line 19: from=#40 sure=never count=many kept=no
 extent def first_in_begin line 21: from=#40 sure=never count=many kept=no
 extent def from_begin line 23: from=#40 sure=never count=many kept=no

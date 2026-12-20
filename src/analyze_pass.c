@@ -257,6 +257,14 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
   NodeKind rk = nt_kind(nt, recv);
   if (!rty) return 0;
+  /* (`(@x ||= []) << v`: the receiver is the or-write, whose value is the write) */
+  { int orw = nt_paren_single(nt, recv);
+    NodeKind ok = orw >= 0 ? nt_kind(nt, orw) : NK_NONE;
+    if (ok == NK_InstanceVariableOrWriteNode || ok == NK_LocalVariableOrWriteNode) {
+      int v = nt_ref(nt, orw, "value");
+      return v >= 0 && node_is_empty_container(c, v) && an_empty_container_kind(c, v) == 1;
+    }
+  }
   /* `obj.list << x` -- the receiver is a READER. Its array evidence is the
      backing ivar's, in whichever class owns the reader: without it, any
      program that also contains a user `<<` (a bundled csv or a Set-like class
@@ -2674,7 +2682,9 @@ static int alias_read_kind(NodeKind k) {
 /* Is k a write whose value, read in value position, is the object it
    stored (`@a = @b = []`): its target is then an alias too? */
 static int alias_write_value_kind(NodeKind k) {
-  return k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_ClassVariableWriteNode;
+  return k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+         k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
+         k == NK_ClassVariableWriteNode;
 }
 
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
@@ -3320,6 +3330,9 @@ static int alias_vp_expands(NodeKind k) {
 static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
+    /* The taken branch stores an alias. The expression reads that same
+       slot even when it short-circuits. */
+    NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
     NK_ClassVariableWriteNode, NK_ConstantWriteNode };
   const NodeTable *nt = c->nt;
   AliasSide *ev = NULL;   /* pairs: ev[2i] the written name, ev[2i+1] the read one */
@@ -4370,7 +4383,10 @@ static int recv_hash_or_write(Compiler *c, int recv) {
   NodeKind k = nt_kind(nt, n);
   if (k != NK_InstanceVariableOrWriteNode && k != NK_LocalVariableOrWriteNode) return -1;
   int v = nt_ref(nt, n, "value");
-  if (v < 0 || (nt_kind(nt, v) != NK_HashNode && !ty_is_hash(infer_type(c, v)))) return -1;
+  if (v < 0) return -1;
+  /* (an empty `[]` too, which a push through the or-write fills as `@x ||= []; @x << v` does) */
+  if (node_is_empty_container(c, v) && an_empty_container_kind(c, v) == 1) return n;
+  if (nt_kind(nt, v) != NK_HashNode && !ty_is_hash(infer_type(c, v))) return -1;
   return n;
 }
 
@@ -7661,7 +7677,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     {
       int orw = recv_hash_or_write(c, recv);
       if (orw >= 0 && !(nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_CallNode &&
-                        ty_is_hash(infer_type(c, orw)))) {
+                        (ty_is_hash(infer_type(c, orw)) || ty_is_array(infer_type(c, orw))))) {
         recv = orw;
         rk = nt_kind(nt, orw) == NK_InstanceVariableOrWriteNode ? NK_InstanceVariableReadNode
                                                                 : NK_LocalVariableReadNode;
@@ -29078,7 +29094,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
      `{ |x, y| }` spreads it, each parameter an element (the block an
      Enumerator's `each { |x, y| }` hands over before its parameters are
      shaped) */
-  if ((sp_streq(name, "combination") || sp_streq(name, "permutation")) && ty_is_array(rt)) {
+  if (is_combination_family(name) && ty_is_array(rt)) {
     Scope *cs = comp_scope_of(c, block);
     int np = 0; while (block_param_name(c, block, np)) np++;
     if (np >= 2 || block_opt_name(c, block, 0) || block_post_name(c, block, 0) ||
@@ -31472,8 +31488,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     }
     return ch;
   }
-  /* An empty method body returns nil; if its value is used at all it must
-     be poly (a void C function yields nothing to read). */
+  /* An empty method body returns nil, as a body of `nil` does. */
   int empty_body = sc->body < 0;
   if (sc->body >= 0 && nt_kind(nt, sc->body) == NK_StatementsNode) {
     int bn = 0; nt_arr(nt, sc->body, "body", &bn); if (bn == 0) empty_body = 1;
@@ -31501,7 +31516,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
         tail_unreachable = 1;
     }
   }
-  TyKind r = empty_body ? TY_POLY
+  TyKind r = empty_body ? TY_NIL
            : tail_unreachable ? ret_acc[s]
            : infer_type(c, sc->body);
   /* a bare `Array.new` tail returns the poly array a marked `[]` tail
@@ -32694,7 +32709,8 @@ static const int *cr_hook_entry_scopes(Compiler *c, const char *name, int ar, in
   return g_cr_hook_sc[ix];
 }
 static void cr_mark_hook_entries(Compiler *c, const char *name, char ***out, int *n, int *cap) {
-  int ar = cplan_hook_op_arity(name);
+  /* The String conversion bridge also invokes its chain entry. */
+  int ar = sp_streq(name, "to_str") ? 0 : cplan_hook_op_arity(name);
   if (ar < 0) return;
   int ns = 0;
   const int *scs = cr_hook_entry_scopes(c, name, ar, &ns);
@@ -33926,8 +33942,26 @@ static void bi_promote(Compiler *c, int write_id, const char *lname) {
    Bignum slot holds an Integer alone, so the accumulator stays untyped and
    the value goes on as CRuby's does (a String from the object's own `|`
    raises NoMethodError at the next `<<`). */
+/* (a call on a String literal of a method a reopening of String defines whose body is an Integer literal,
+   `class String; def ord = 1152921504606846976; end` read as `"a".ord`: an Integer, no object) */
+static int bi_operand_int_lit_method(Compiler *c, int other) {
+  const NodeTable *nt = c->nt;
+  int id = nt_paren_single(nt, other);
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return 0;
+  int recv = nt_paren_single(nt, nt_ref(nt, id, "receiver")), an;
+  (void)nt_call_args(nt, id, &an);
+  const char *nm = nt_str(nt, id, "name");
+  if (an || !nm || recv < 0 || nt_kind(nt, recv) != NK_StringNode) return 0;
+  int sk = comp_core_class(c, CORE_STRING);
+  int mi = sk >= 0 ? call_target(c, id, sk, nm, 0, NULL) : -1;
+  int def = mi >= 0 ? c->scopes[mi].def_node : -1;
+  int body = def >= 0 ? nt_ref(nt, def, "body") : -1, n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  return n == 1 && nt_kind(nt, st[0]) == NK_IntegerNode;
+}
 static int bi_radix_operand_coerces(Compiler *c, int other) {
-  return other >= 0 && !bi_builtin_byte_read(c, "coerce") && bi_addend_bits(c, other, 0) >= 64;
+  return other >= 0 && !bi_builtin_byte_read(c, "coerce") && bi_addend_bits(c, other, 0) >= 64 &&
+         !bi_operand_int_lit_method(c, other);
 }
 
 static int bi_loop_body(const NodeTable *nt, int id);

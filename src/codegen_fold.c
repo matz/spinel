@@ -1796,7 +1796,13 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     char es[64]; typed_elem_getf(es, sizeof es, rt, rk, "_t%d, _t%d", trecv, ti);
     int np = 0; while (block_param_name(c, block, np)) np++;
     int splat = gather || (bare && (rr.elem == TY_POLY || rr.kind == RK_BOXED)) || (rr.elem == TY_POLY && np >= 2 && !block_param_is_multi(c, block, 0));
-    int use_shadow = !splat && binding.changed && et != TY_UNKNOWN;
+    /* (a boxed parameter a nested block writes takes the element boxed, bp_elem_read: arm_param_kept_boxed) */
+    int kept_box = rk && (sp_streq(rk, "Int") || sp_streq(rk, "Float") || sp_streq(rk, "Str")) && arm_param_kept_boxed(c, block, &binding);
+    /* (and a parameter of those kinds the block writes, of a slot of its own: the survivor is the element, not it) */
+    int elem_push = kept_box || (rk && (sp_streq(rk, "Int") || sp_streq(rk, "Float") || sp_streq(rk, "Str")) && !splat && !bare &&
+                                 block_param_name(c, block, 0) &&
+                                 subtree_writes_var(c, nt_ref(c->nt, block, "body"), block_param_name(c, block, 0), VW_LOCAL));
+    int use_shadow = !splat && binding.changed && et != TY_UNKNOWN && !kept_box;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
     emit_ctype(c, rt, g_pre);
@@ -1861,6 +1867,13 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
       emit_elem_entry(g_pre, 0, rt, rk, "push", "_o");
       buf_printf(g_pre, "(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", tres, rk, trecv, ti);
+    }
+    /* (a parameter the block's nested block may have written holds no longer the element: the element itself) */
+    else if (elem_push) {
+      buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
+      if (sp_streq(rk, "Str")) buf_printf(g_pre, "sp_StrArray_push_e(_t%d, sp_StrArray_get_e(_t%d, _t%d));\n", tres, trecv, ti);
+      else if (keep_nil) buf_printf(g_pre, "sp_%sArray_push_o(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", rk, tres, rk, trecv, ti);
+      else buf_printf(g_pre, "sp_%sArray_push(_t%d, sp_%sArray_get(_t%d, _t%d));\n", rk, tres, rk, trecv, ti);
     }
     /* (the parameter may hold the handle or its bytes: the String Array holds the handle) */
     else if (rk && typed_elem_is_handle(array_kind_ty(rk)) && !keep_nil) {
@@ -5016,8 +5029,15 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   const int *block_stmts = block_body >= 0 ? nt_arr(nt, block_body, "body", &block_n) : NULL;
   ArmBinding binding = {0};
   int fold_view = -1;
+  /* (a boxed element parameter a nested block writes keeps its slot, and takes the element boxed) */
+  int vo_box = 0;
   if (block >= 0) {
     binding = indexed_terminal_binding(c, block, elem_t);
+    if (elem_t != TY_POLY && arm_param_kept_boxed(c, block, &binding)) {
+      vo_box = 1;
+      binding.type[0] = TY_POLY;
+      binding.changed = binding.slot[1] && binding.saved[1] != binding.type[1];
+    }
     fold_view = view_push_binding(c, block, &binding, block_stmts, block_n);
   }
   LocalVar *li = binding.slot[1];
@@ -5060,7 +5080,13 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   }
   if (block >= 0) {
     emit_indent(g_pre, din);
-    if (bp_slot_oint(c, block, vo, k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
+    if (vo_box) {
+      char src[96]; typed_elem_getf(src, sizeof src, rt, k, "_t%d, _t%d", ta, ti);
+      buf_printf(g_pre, "lv_%s = ", rename_local(vo));
+      Buf bx = {0}; emit_boxed_elem_read(c, elem_t, src, &bx); buf_puts(g_pre, bx.p ? bx.p : src); free(bx.p);
+      buf_puts(g_pre, ";\n");
+    }
+    else if (bp_slot_oint(c, block, vo, k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
     else { emit_storage_ctype(c, elem_t, g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", rename_local(vo), k, typed_elem_store_sfx(rt), ta, ti); }
     emit_indent(g_pre, din);
     emit_int_block_local(g_pre, li, rename_local(io), tidx);
@@ -6736,8 +6762,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
      the frame declares boxed. A shadow cannot retype that cell, so an
      element (an object, an Integer) binds boxed into the parameter, as each binds it
      (box_to_poly). select and reject then keep the element itself. */
-  int boxed_cell = !as_handle && !args_view && clv0 && clv0->is_cell && clv0->type == TY_POLY &&
-                   et_elem != TY_UNKNOWN && et_elem != TY_POLY;
+  /* (so a boxed parameter a nested block writes: arm_param_kept_boxed) */
+  int boxed_cell = !as_handle && !args_view && clv0 && clv0->type == TY_POLY && et_elem != TY_POLY &&
+                   ((clv0->is_cell && et_elem != TY_UNKNOWN) || arm_param_kept_boxed(c, block, &binding));
   int use_shadow = !boxed_cell && !as_handle && !args_view && clv0 && binding.changed && et_elem != TY_UNKNOWN;
   int sh_h = (et_elem == TY_STRING);
   int view = use_shadow ? view_push_binding(c, block, &binding, bb, bn) : -1;
@@ -12717,10 +12744,14 @@ static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
 
 /* Prefix only the check, after argument evaluation: putting the binding
    inside this guard would leave its held argument temps out of scope. */
+static int g_arity_presence_guarded;   /* (the last check emit_arity_presence wrote was guarded) */
 static void emit_arity_presence(Compiler *c, const Scope *m) {
   Buf live = {0};
-  if (arity_conditional_dispatch(c, m) && emit_implied_entry_test(c, (int)(m - c->scopes), 0, &live))
+  g_arity_presence_guarded = 0;
+  if (arity_conditional_dispatch(c, m) && emit_implied_entry_test(c, (int)(m - c->scopes), 0, &live)) {
     buf_printf(g_pre, "if (%s) ", live.p);
+    g_arity_presence_guarded = 1;
+  }
   free(live.p);
 }
 
@@ -15654,10 +15685,29 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
      descendants define is judged in their arms instead (the plan's
      CP_PER_ARM, dispatch_count_misfits) */
   int judged_d = dispatch_count_judged(c, pm, argv, argc);
+  g_arity_presence_guarded = 0;
   if (judged_d && emit_call_arity_check(c, pm, argc, argv)) {
     /* The arity check already ran the arguments and raised into g_pre; the
        dead call below would never run and may be void or expect a pointer
        self (e.g. a value-type initialize). Yield the slot's zero value. */
+    /* (...unless the check holds only where a version of the method is live (emit_arity_presence): where none
+       is, the dispatcher's own arm raises NoMethodError, which a call of it with the parameters' missing values
+       reaches before it reads them) */
+    if (g_arity_presence_guarded && m == pm && !virtual && !pm->yields && !(pm->blk_param && pm->blk_param[0]) &&
+        defcls >= 0 && !comp_ty_value_obj(c, ty_object(cid)) && !reopen_takes_boxed_self(c, defcls) &&
+        selfptr && selfptr[0] && strspn(selfptr, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == strlen(selfptr)) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "else (void)%s((sp_%s *)%s", mc_method(c, pm), c->classes[defcls].c_name, selfptr);
+      for (int i = 0; i < pm->nparams; i++) {
+        buf_puts(g_pre, ", ");
+        int dflt = pm->pdefault ? pm->pdefault[i] : -1;
+        if (pm->pdefault) pm->pdefault[i] = -1;
+        emit_arg_or_default(c, pm, i, -1, g_pre);
+        if (pm->pdefault) pm->pdefault[i] = dflt;
+      }
+      buf_puts(g_pre, ");\n");
+    }
+    g_arity_presence_guarded = 0;
     view_unbind(argov_saved_d);
     const char *dv;
     if (!ret_is_void) {

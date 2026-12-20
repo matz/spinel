@@ -2537,6 +2537,13 @@ int cplan_root_word_closed(Compiler *c, int id);
 /* The same with mm_aside set: a method_missing of the program's does not leave the call alone, as the split that
    hands the call to it (desugar_missing_method_calls) asks. */
 int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside);
+/* The cells of Object's one history of builtin method `name` whose one version is a `private :name` word of an Object
+   reopening the record cannot prove runs (under a condition): *ver is 1 once it has run, *vis then its visibility.
+   0 for any other name. */
+int cplan_root_word_cells(Compiler *c, const char *name, const LocalVar **ver, const LocalVar **vis);
+/* ...and is call id one such a word closes where it has run, as cplan_root_word_closed_x has it for one that runs
+   surely: the call reads the cells (*ver, *vis), and raises CRuby's NoMethodError where they say the word ran */
+int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, const LocalVar **vis);
 /* The private arm of a call a visibility cell guards (CallPlan.vis_cell): the def's scope, and
    SP_VIS_PRIVATE in *vis, as cplan_root_closed answers a call closed to its receiver; -1 for any
    other call. The refusal the guard raises where the cell says private is the closed call's */
@@ -3229,6 +3236,10 @@ typedef struct { CplanEnumStep *steps; int n, cap; } CplanEnumUndef;
    mixed history requiring ordinary method dispatch. */
 int cplan_enum_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
 int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
+/* cplan_enum_undef_cells for an implicit conversion (to_str, to_int) on cls: 0 also where cls's chain holds no undef
+   of the name (cplan_undefined), a mixin may answer it ahead of the undef (a prepend, or an include below the
+   undeffing class), or the program gives cls a method_missing. */
+int cplan_conv_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
 /* All undef versions in the deferred alias source's single cell.
    The caller frees values. This is a membership test, not a dispatch. */
 typedef struct { char cell[32]; int *values, n; } CplanAliasUndef;
@@ -3344,8 +3355,8 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs);
 int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCells *out);
 /* The version cells that tell whether an instance of class ci has the implicit conversion method `name` (#to_proc,
    #to_hash, ...) where the run is: a def answers 1, an undef 0, and a remove the version behind it, 0 with none.
-   1 and *out where an undef or remove takes the method away somewhere (the bridge row then tests them, and the
-   conversion raises TypeError as for a class without one); 0 where the method is there throughout */
+   1 and *out where the method can be absent, including before the first to_str definition. The bridge tests
+   these cells at the conversion. 0 where the method needs no guard. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
@@ -3795,6 +3806,9 @@ CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *
                                      int boxed_operands, int boxed_result);
 
 int cplan_class_opens_cmp(Compiler *c, int k);
+/* The program mixes Comparable into Hash: a typed Hash's between? and clamp are
+   Comparable's, which compare through the boxed <=> hook */
+int cplan_hash_comparable(Compiler *c);
 
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */

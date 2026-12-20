@@ -1,0 +1,8 @@
+[:reduce, [1]]
+[:first, [1]]
+[:push, [5]]
+[:reduce, [1]]
+[:reduce, [1]]
+[:fetch, [0, :d]]
+[:dig, [0]]
+[:include?, [1]]

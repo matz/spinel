@@ -1076,6 +1076,9 @@ static const char *local_holds_class_ci(Compiler *c, int v, int *out_ci) {
       if (!wn || !sp_streq(wn, ln)) continue;
       int wv = WK[k] == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
       if (WK[k] == NK_LocalVariableWriteNode && local_write_no_class(nt, wv)) continue;
+      /* (a write of the local's own value, `k = k`, holds what the local held) */
+      if (wv >= 0 && nt_kind(nt, wv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, wv, "name"), ln) &&
+          nt_int(nt, wv, "depth", 0) == nt_int(nt, w, "depth", 0)) continue;
       const char *vn = wv >= 0 && nt_kind(nt, wv) == NK_ConstantReadNode ? nt_str(nt, wv, "name") : NULL;
       int wci = vn ? const_node_class_index(c, wv) : -1;
       if (!vn || wci < 0 || (held && held_ci != wci)) return NULL;
@@ -2274,7 +2277,18 @@ static int header_reopen_raises(Compiler *c, int id) {
   }
   else if (nt_kind(nt, cp) == NK_ConstantPathNode && const_path_private(c, cp, msg, sizeof msg))
     cls = "NameError";
-  else return 0;
+  else {
+    /* (a value the constant may hold where the header stands: refused, as a bare header's is,
+       check_class_redeclarations) */
+    int mw = nt_kind(nt, cp) == NK_ConstantPathNode ? elab_header_value_may(c, id) : -1;
+    if (mw >= 0) {
+      const char *kw = nt_kind(nt, id) == NK_ModuleNode ? "module" : "class";
+      snprintf(msg, sizeof msg, "%s is not a %s: it is assigned a value on line %lld, and declared with %s on line %lld",
+               leaf, kw, nt_int(nt, mw, "node_line", 0), kw, nt_int(nt, id, "node_line", 0));
+      unsupported_feature(c, mw, msg);
+    }
+    return 0;
+  }
   long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   nt_subtree_blank(nt, cp);
   if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));
@@ -2627,7 +2641,8 @@ static int hook_base_eval_block(Compiler *c, int b) {
    its large frame is not kept at each level of a deep tree: a chain of 4600
    calls overflowed an 8 MiB stack on Linux. */
 /* `obj.define_singleton_method(:m) { |a, k: 1| ... }` -> `def obj.m(a, k: 1) ... end`, in place, and a class body's
-   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`. Call sites bind keywords from a DefNode's parameters,
+   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`, and main's, in a branch, a `begin`, an iterator's
+   block or a value too, -> `public(def m(k:) ... end)`. Call sites bind keywords from a DefNode's parameters,
    which a define_method scope has not: it dropped them, so the body read each as nil. A body's own statement on self is
    a def by now (desugar_define_method_keywords). A block that reads a local of the code around it is no def, and is
    left as it is; so is one on a method's parameter, which no scope is made of (walk_scope_enter). */
@@ -2646,8 +2661,10 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
                    : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   if (!name) return;
+  int top = !dsm && recv < 0 && w->direct < 0 && w->cls < 0 && w->proc < 0 &&
+            prog_is_top_scope(c, &c->scopes[w->scope]);
   if (rk == NK_SelfNode) {
-    if (w->direct < 0) return;
+    if (w->direct < 0 && !top) return;
   }
   else if (!dsm || recv_is_method_param(c, recv, w->scope) ||
            !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
@@ -2660,13 +2677,22 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
     recv = av[0];
     nt_node_reset_keep_loc(nt, recv, "SelfNode");
   }
-  nt_node_reset_keep_loc(nt, id, "DefNode");
-  nt_node_set_str(nt, id, "name", mname);
-  nt_node_set_ref(nt, id, "receiver", dsm ? recv : -1);
-  nt_node_set_ref(nt, id, "parameters", pn);
-  nt_node_set_ref(nt, id, "body", body);
+  /* (main's define_method defines a public method, where a top-level def is private; the def takes the name's node) */
+  int def = id;
+  if (top) {
+    int args = nt_ref(nt, id, "arguments");
+    def = av[0];
+    nt_node_reset_keep_loc(nt, id, "CallNode");
+    nt_node_set_str(nt, id, "name", "public");
+    nt_node_set_ref(nt, id, "arguments", args);
+  }
+  nt_node_reset_keep_loc(nt, def, "DefNode");
+  nt_node_set_str(nt, def, "name", mname);
+  nt_node_set_ref(nt, def, "receiver", dsm ? recv : -1);
+  nt_node_set_ref(nt, def, "parameters", pn);
+  nt_node_set_ref(nt, def, "body", body);
   method_body_next_to_return(nt, body);
-  nt_rekey_scope(nt, id, blk, id);   /* the block's own variables are the def's: plain names */
+  nt_rekey_scope(nt, def, blk, def);   /* the block's own variables are the def's: plain names */
   nt_node_reset(nt, blk, "NilNode");
   free(mname);
 }
@@ -3330,6 +3356,13 @@ static void mf_mark_cond_arms(Compiler *c, int ci, int node, const char *only) {
   if (!nt_is_cond_kind(k)) return;
   int st = nt_ref(nt, node, "statements"), n = 0;
   const int *b = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+  /* (a chain nested in a branch, `if a then if b then def m = 1 end end`: its arms are the module's as well) */
+  for (int br = node; br >= 0; br = mf_next_branch(nt, br)) {
+    int bs = nt_ref(nt, br, "statements"), bn = 0;
+    const int *bb = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++)
+      if (nt_is_cond_kind(nt_kind(nt, bb[j]))) mf_mark_cond_arms(c, ci, bb[j], only);
+  }
   for (int i = 0; i < n; i++) {
     const char *nm = nt_kind(nt, b[i]) == NK_DefNode ? nt_str(nt, b[i], "name") : NULL;
     int len = mf_arm_base_len(nm);
@@ -3405,6 +3438,13 @@ void register_module_functions(Compiler *c) {
       if (!sty) continue;
       /* arms take only a bare module_function of this body, earlier */
       if (mf_bare_call(nt, s, "module_function")) arms_mf = 1;
+      /* (and a bare one under a condition of its own, `module_function if c`, which the defs after it read as
+         one that has run) */
+      else if (nt_kind(nt, s) == NK_IfNode || nt_kind(nt, s) == NK_UnlessNode) {
+        int cs = nt_ref(nt, s, "statements"), cn = 0;
+        const int *cb = cs >= 0 ? nt_arr(nt, cs, "body", &cn) : NULL;
+        if (cn == 1 && mf_bare_call(nt, cb[0], "module_function")) arms_mf = 1;
+      }
       if (mf_call_apply(c, ci, s, stmts, k)) continue;
       if (arms_mf) mf_mark_cond_arms(c, ci, s, NULL);
     }
@@ -9800,6 +9840,8 @@ int class_super_index(Compiler *c, int i, int *wr) {
   NodeKind sk = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(sk)) return -1;
   int p = elab_class_super(c, i);
+  /* (a name whose class the run picks, `class Foo < Foo` where an enclosing module's Foo is opened under an if) */
+  if (p < 0 && elab_class_super_by_run(c, i)) { *wr = -1; return -2; }
   if (p < 0) p = const_node_class_index(c, sc);
   if (p < 0 && !builtin_value_superclass(c, sc)) p = superclass_alias_target(c, nt_str(nt, sc, "name"), 0, wr);
   return p;
@@ -10093,15 +10135,17 @@ void resolve_inherited_aliases(Compiler *c) {
     for (int a = 0; a < cls->naliases; a++) {
       if (!cls->alias_node || cls->alias_node[a] < 0) continue;
       const char *od = cls->alias_old[a];
+      int sg = cls->alias_sg && cls->alias_sg[a];
       int later = 0, own = 0;
       for (int si = 1; si < c->nscopes; si++) {
         Scope *sc = &c->scopes[si];
-        if (sc->class_id != ci || sc->is_cmethod || !sc->name || !sp_streq(sc->name, od)) continue;
+        if (sc->class_id != ci || !sc->is_cmethod != !sg || !sc->name || !sp_streq(sc->name, od)) continue;
         if (sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, cls->alias_node[a], cls->alias_node[a], "the alias reading") < 0) { own = 1; break; }
         later = 1;
       }
       for (int b = 0; !own && !later && b < cls->naliases; b++)
-        if (b != a && cls->alias_node[b] >= 0 && sp_streq(cls->alias_new[b], od) &&
+        if (b != a && cls->alias_node[b] >= 0 && !(cls->alias_sg && cls->alias_sg[b]) == !sg &&
+            sp_streq(cls->alias_new[b], od) &&
             prog_cmp_run(c, cls->alias_node[b], cls->alias_node[a], cls->alias_node[a], "the alias reading") > 0) later = 1;
       if (own) continue;
       inherited_alias_vis(c, ci, a);
@@ -10922,6 +10966,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       dst->mixin_guarded = prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
       prepend_copy_name(c, dst_idx);
       src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
+      /* (the name now names the guard entry over the copy and what is behind it: a module's private or protected
+         method there makes the entry's visibility the run's, which its face tests, as a later prepend's does) */
+      int mv = comp_method_vis(&c->classes[src->class_id], src->name);
+      if (mv != SP_VIS_PUBLIC && !class_declares_vis(&c->classes[ci], src->name)) comp_method_vis_set(&c->classes[ci], src->name, mv);
     }
     else if (dst_name == inc_shadow && behind >= 0) {
       int dm = mixin_def_module(c, src);
@@ -10958,7 +11006,7 @@ static int module_prepend_list(Compiler *c, int mod_id, int *out, int max);
 /* One module a mixin call in a class body brings: the call, the argument
    naming it (-1 for one a module it names prepends), the module's class
    (-1 for none of the program's) and the LrMixKind. */
-typedef struct { int stmt, ref, mod, kind, list, conditional, body; } BodyMix;
+typedef struct { int stmt, ref, mod, kind, list, conditional, body, ubranch; } BodyMix;   /* ubranch: an unplaced body's mixin under a branch of its own (LrMixin.unplaced and cond), whose cell is seeded as a body mixin's */
 
 /* The builtin readers have an explicit fallback. Ordinary names use the
    same inherited lookup as a later prepend onto a program class. */
@@ -11067,8 +11115,8 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
       cap = (k + 1 + np) * 2;
       v = sp_xrealloc(v, sizeof *v * (size_t)cap);
     }
-    v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body };
-    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body };
+    v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body, mx[i].unplaced && mx[i].cond };
+    for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body, mx[i].unplaced && mx[i].cond };
     /* (...and one the module prepends under a condition its body decides (`prepend P if c`): brought as a
        conditional include of P whose cell is set where the module's prepend runs, in the list it runs in) */
     if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && mx[i].applied && mod >= 0 &&
@@ -11505,8 +11553,8 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0))
       continue;
     if (mx[j].conditional && late < 0 && cond_late == -2)
-      cond_late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
-    int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
+      cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
+    int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;
@@ -11733,7 +11781,10 @@ static void mixin_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || (m->unplaced && !m->body) || m->node < 0 ||
+      /* (an unplaced body's mixin under a branch of its own, `include M if c` in a class body in a Proc: it runs
+         where it stands, in the branch's list, whenever the code around it does) */
+      int ubranch = m->unplaced && m->cond;
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || (m->unplaced && !m->body && !ubranch) || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       /* A prepend can put Enumerable back ahead of an undef even
          within a class's first opening, after an earlier call. */
@@ -11749,7 +11800,9 @@ static void mixin_ancestry_cells(Compiler *c) {
       if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
       int cell = 0;
       prepend_cell(c, &cell);
-      prepend_cell_write_at(c, m->body > 0 ? m->open : m->node, list, m->node, cell, m->body > 0 ? 0 : 1);
+      /* (a body's mixin under a branch of its own runs where it stands, as a placed one does) */
+      int at_open = m->body > 0 && !ubranch;
+      prepend_cell_write_at(c, at_open ? m->open : m->node, list, m->node, cell, at_open ? 0 : 1);
       nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
     }
   }
@@ -14759,7 +14812,7 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
       int string_chain = core_string && string_reader_prepend(c, ci, mod_id);
       int late = string_chain ? reader_late : ordinary_late;
       if (late < 0 && mx[j].conditional && !core_string)
-        late = mx[j].body > 0 ? mixin_body_late_stmt(c, ci, body) : mixin_cond_late_stmt(c, ci, body);
+        late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body) : mixin_cond_late_stmt(c, ci, body);
       int list = mx[j].list, at = list == body ? late : mx[j].stmt;
       int stmt_here = late >= 0 && list_has_stmt(nt, list, mx[j].stmt);
       int layered = stmt_here && !string_chain && !mx[j].conditional && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
@@ -19130,6 +19183,7 @@ static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
   return 0;
 }
 
+static int bc_missing_call_on(NodeTable *nt, int id, int recv, const char *n);
 /* A bare read of a name defined nowhere, from a cref whose const_missing is
    sure: CRuby calls `top.const_missing(:n)`, and the read becomes that call.
    A read the load runs (not in a method) does so only once the walk, in
@@ -19162,6 +19216,12 @@ static int bc_missing_call(Bc *b, int id, const char *n) {
     recv = cp;
     p = e ? e + 2 : p + len;
   }
+  return bc_missing_call_on(nt, id, recv, n);
+}
+
+/* Node id, a read of the constant n, becomes `recv.const_missing(:n)` */
+static int bc_missing_call_on(NodeTable *nt, int id, int recv, const char *n) {
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   int sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode");
   if (recv < 0 || sym < 0 || args < 0) return 0;
   nt_node_set_str(nt, sym, "value", n);
@@ -19179,6 +19239,23 @@ static int bc_missing_call(Bc *b, int id, const char *n) {
   nt_node_set_ref(nt, id, "arguments", args);
   nt_node_set_ref(nt, id, "block", -1);
   return 1;
+}
+
+static int bc_scoped_lookup(Bc *b, const char *p, const char *n);
+/* `P::n`, a name P and its ancestors do not hold, where P's const_missing
+   is sure: CRuby calls `P.const_missing(:n)`, as bc_missing_call has a bare
+   read call it, with P's value the receiver */
+static int bc_scoped_missing_call(Bc *b, int id) {
+  NodeTable *nt = (NodeTable *)b->nt;
+  int par = nt_ref(nt, id, "parent");
+  const char *n = nt_str(nt, id, "name");
+  if (par < 0 || !n || !b->has_const_missing) return 0;
+  char *p = bc_resolve(b, par);
+  BcMod *owner = NULL;
+  int sure = p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, n) == 0 &&
+             bc_const_missing_sure(b, p, &owner) && (b->in_def || owner->cm_seen);
+  free(p);
+  return sure && bc_missing_call_on(nt, id, par, n);
 }
 
 /* Mode 2: one bare read */
@@ -19490,6 +19567,11 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
   }
   if (k == NK_ConstantReadNode) {
     if (mode == 2) bc_check(b, id, 0);
+    return;
+  }
+  if (k == NK_ConstantPathNode && mode == 2) {
+    bc_walk(b, nt_ref(nt, id, "parent"), self, mode);
+    bc_scoped_missing_call(b, id);
     return;
   }
   if (k == NK_CallNode) {

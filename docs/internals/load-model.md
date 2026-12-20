@@ -63,6 +63,12 @@ An `LrStmt` carries, besides its node and point, how it runs:
 - `frame`: the statement whose body opened its class frame, -1 for a
   file's top level.
 
+An iterator's block that surely runs once (`1.times`, `[x].each`, `tap`:
+the block count below) and holds no jump that leaves or repeats it
+(`next`, `break`, `redo`, `return`, `throw`) makes its statements neither
+`partial` nor `rep`: they run whole where the call stands, as a top-level
+body's do (test/definitions_in_block_run_once.rb).
+
 A class, module or `class << x` body, and the block of an eval form or a
 class builder, opens a class frame: `lr_frame` decides its class and
 whether it is that class's singleton side, main's at a file's top level.

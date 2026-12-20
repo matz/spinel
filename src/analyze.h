@@ -559,6 +559,9 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+/* The cell of cls's history of `name` (side sg) whose entries are all visibility words of one visibility (*vis), each
+   placed: a builtin method's that a reopening closes, with no def of its own; -1 for any other history */
+int elab_word_history_cell(Compiler *c, int cls, int sg, const char *name, int *vis);
 /* A conditional forwarding entry and the inherited method its words
    see. Iterate from after = -1 to place the writes of each history. */
 typedef struct {
@@ -902,6 +905,11 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
+   (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
+   hook of the program's and with no method_added hook of the program's, so that no code runs between the class's
+   making and the def */
+int elab_def_with_class(Compiler *c, int def);
 int elab_version_held_row(const LrDef *v, const char *name, int cside);   /* a version recorded under a condition of a name a Kernel row answers, on the instance side */
 /* Whether class cls has Kernel among its ancestors, as the record resolves its chain: KERN_HAS where it does or the
    record cannot tell (a superclass of another expression, a module it cannot name); KERN_LACKS where the chain ends at
@@ -1410,6 +1418,7 @@ int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a 
    Object's; below -1 not known) and the name (NULL outside the load
    phase's walk) */
 int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf);
+int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf);
 /* The core slot of the builtin that owns the entity of the header at node,
    written under a builtin the program has not opened (`class
    String::Helper`); -1 for any other header */
@@ -1485,6 +1494,9 @@ int elab_const_path_fails(Compiler *c, int node);
 /* the superclass the first header of cls naming one names, as the record
    resolved it there; -1 when it names none or one the record does not know */
 int elab_class_super(Compiler *c, int cls);
+/* does the superclass the first header of cls names (a bare constant) name a class or module whose header there may
+   not have run (under a condition), where another write of the name makes another class: the run picks which */
+int elab_class_super_by_run(Compiler *c, int cls);
 /* the visibility a `def` at node would take from its body: the last bare
    `public` / `private` / `protected` / `module_function` before it in the
    same body (BVIS_*), a class body's public and a file's top level's
@@ -1877,6 +1889,9 @@ ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
 ArmBinding element_binding(Compiler *c, int block, int recv);
+/* Is binding b's first parameter a boxed slot the block (a nested block of it, past the split of a direct write)
+   writes over an element of another kind: one the walk binds boxed rather than shadowing it with the element's type? */
+int arm_param_kept_boxed(Compiler *c, int block, const ArmBinding *b);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);
 ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode);

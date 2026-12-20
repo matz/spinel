@@ -1664,6 +1664,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --int-overflow=promote --jobs=3 test/infer/split_build_overflow_mode.rb -o "$$tmp/splitov" >/dev/null 2>&1 && [ "$$("$$tmp/splitov" 2>&1 | tr '\n' ' ')" = "18446744073709551623 36893488147419103232 " ] || { echo "infer-test: FAIL (a split build's parts are not compiled in --int-overflow=promote)"; ok=0; }; \
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --int-overflow=wrap --jobs=3 test/infer/split_build_overflow_mode.rb -o "$$tmp/splitov" >/dev/null 2>&1 && [ "$$("$$tmp/splitov" 2>&1 | tr '\n' ' ')" = "7 0 " ] || { echo "infer-test: FAIL (a split build's parts are not compiled in --int-overflow=wrap)"; ok=0; }; \
 	SPINEL_SPLIT_STRICT=1 $(SPINEL) --jobs=3 test/infer/split_build_sdk_decls.rb -o "$$tmp/splitsdk" >/dev/null 2>&1 && [ "$$("$$tmp/splitsdk" 2>&1)" = "42" ] || { echo "infer-test: FAIL (a split build refuses an empty declaration, or a struct whose ; follows a #pragma line, as the macOS 27 SDK headers hold)"; ok=0; }; \
+	SPINEL_SPLIT_STRICT=1 $(SPINEL) --jobs=3 test/infer/split_build_long_names.rb -o "$$tmp/splitln" >/dev/null 2>&1 && [ "$$("$$tmp/splitln" 2>&1)" = "42" ] || { echo "infer-test: FAIL (a split build declines a C name of 128 bytes or more: a function, prototype, variable or pointer to function, or a Ruby method's)"; ok=0; }; \
+	SPINEL_INCREMENTAL_STRICT=1 SPINEL_CACHE_DIR="$$tmp/inc_ln" $(SPINEL) --incremental test/infer/split_build_long_names.rb -o "$$tmp/splitlni" >/dev/null 2>&1 && [ "$$("$$tmp/splitlni" 2>&1)" = "42" ] || { echo "infer-test: FAIL (an --incremental build declines a C name of 128 bytes or more)"; ok=0; }; \
 	SPINEL_SPLIT_STRICT=1 SPINEL_KEEP_SPLIT=1 $(SPINEL) --jobs=2 test/dispatch_override_param_list.rb -o "$$tmp/splitm" >/dev/null 2>"$$tmp/splitm.err"; d=$$(sed -n 's/^spinel: split kept at //p' "$$tmp/splitm.err"); \
 	{ [ -n "$$d" ] && cat "$$d"/sp_sys_h*.h | grep -q '^# [0-9][0-9]* ".*" 3' && grep -q '^# [0-9][0-9]* "test/dispatch_override_param_list.rb"$$' "$$d"/sp_part*.c; } || { echo "infer-test: FAIL (#8579 a split build's parts lost the line markers: system headers and the .rb are unmarked)"; ok=0; }; \
 	! grep -q 'Wnullability-completeness' "$$tmp/splitm.err" || { echo "infer-test: FAIL (#8579 a split build's system headers share a file with the program, and Apple clang warns -Wnullability-completeness on its pointers)"; ok=0; }; \
@@ -2102,7 +2104,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	for f in sp_map_range sp_map_array sp_from_literal sp_from_map sp_from_push sp_each_literal sp_each_map sp_each_push sp_map_pairs sp_rb_float_pairs sp_strike_cell; do \
 	  body=$$(awk "/^static.* $$f\\(.*\\{\$$/,/^}/" "$$tmp/atd.c"); \
 	  [ -n "$$body" ] || { echo "infer-test: FAIL (array_tuple_destructure: no $$f)"; ok=0; }; \
-	  ! echo "$$body" | grep -v 'sp_gc_frame_hdr' | grep -q -e 'sp_RbVal' -e 'sp_box' || { echo "infer-test: FAIL (array_tuple_destructure: $$f boxes an element of a pair)"; ok=0; }; \
+	  ! echo "$$body" | grep -v 'sp_gc_frame_hdr' | sed 's/sp_nil_recv_raise_args([^;]*;//g' | grep -q -e 'sp_RbVal' -e 'sp_box' || { echo "infer-test: FAIL (array_tuple_destructure: $$f boxes an element of a pair)"; ok=0; }; \
 	done; \
 	! grep -q "^static.* sp_PolyArray \\* sp_targets(" "$$tmp/atd.c" || { echo "infer-test: FAIL (array_tuple_destructure: targets returns a boxed Array of pairs)"; ok=0; }; \
 	$(SPINEL) test/infer/struct_cmethod_bare_new.rb -c --no-line-map -o "$$tmp/sn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (struct_cmethod_bare_new: -c)"; ok=0; }; \
@@ -2363,6 +2365,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if grep -q ': warning: ' "$$tmp/aasu.err" || ! grep -q 'sp_IntArray \* iv_ids;' "$$tmp/aasu.c"; then echo "infer-test: FAIL (--warn-widen: << through a local alias of an empty Array keeps Array[Integer] beside a user <<)"; cat "$$tmp/aasu.err"; ok=0; fi; \
 	$(SPINEL) test/masgn_call_tuple_local_targets.rb --warn-widen -c --no-line-map -o "$$tmp/mctl.c" 2> "$$tmp/mctl.err" >/dev/null || { echo "infer-test: FAIL (compile masgn_call_tuple_local_targets)"; cat "$$tmp/mctl.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/mctl.err"; then echo "infer-test: FAIL (--warn-widen: a method's [a, b] of Integer Arrays that only a multiple assignment takes apart is widened)"; cat "$$tmp/mctl.err"; ok=0; fi; \
+	$(SPINEL) test/array_or_write_paren_push.rb --warn-widen -c --no-line-map -o "$$tmp/aowp.c" 2> "$$tmp/aowp.err" >/dev/null || { echo "infer-test: FAIL (compile array_or_write_paren_push)"; cat "$$tmp/aowp.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/aowp.err" || ! grep -q 'sp_StrArray \* iv_chunks;' "$$tmp/aowp.c"; then echo "infer-test: FAIL (--warn-widen: a push through (@x ||= []) fills @x as Array[String] beside a user <<)"; cat "$$tmp/aowp.err"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_slice.rb -c --no-line-map -o "$$tmp/asl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_slice)"; ok=0; }; \
 	if grep -q 'sp_IntArray \* iv_a;' "$$tmp/asl.c" || ! grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asl.c"; then echo "infer-test: FAIL (an Array ivar that a splat or a non-Integer index copies from itself stays Array of untyped)"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_writers.rb -c --no-line-map -o "$$tmp/asw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_writers)"; ok=0; }; \
@@ -2381,7 +2385,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if grep -q ': warning: ' "$$tmp/oad.err" || ! grep -q 'sp_PtrArray \* iv_jobs;' "$$tmp/oad.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable with dup among its uses is an array of pointers)"; cat "$$tmp/oad.err"; ok=0; fi; \
 	$(SPINEL) test/object_array_ivar_dup_dest.rb --warn-widen -c --no-line-map -o "$$tmp/oadd.c" 2> "$$tmp/oadd.err" >/dev/null || { echo "infer-test: FAIL (compile object_array_ivar_dup_dest)"; cat "$$tmp/oadd.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/oadd.err" || ! grep -q 'sp_PtrArray \* iv_snap;' "$$tmp/oadd.c" || ! grep -q 'sp_PtrArray \* iv_last;' "$$tmp/oadd.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable that holds a dup of another is an array of pointers)"; cat "$$tmp/oadd.err"; ok=0; fi; \
-	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives warn_widen_module_ivar_array; do \
+	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives warn_widen_module_ivar_array warn_widen_empty_module_method; do \
 	  $(SPINEL) test/$$t.rb --warn-widen -c -o "$$tmp/wwn.c" 2> "$$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile $$t)"; cat "$$tmp/wwn.err"; ok=0; }; \
 	  if grep -q ': warning: ' "$$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, a hidden method the program did not write, or a module method copied into its users; $$t)"; cat "$$tmp/wwn.err"; ok=0; fi; \
 	  $(SPINEL) test/$$t.rb --emit-types -o "$$tmp/wwn.json" >/dev/null 2>&1 && ! grep -q 'widened to untyped' "$$tmp/wwn.json" || { echo "infer-test: FAIL (--emit-types named a slot the C does not hold; $$t)"; ok=0; }; \
@@ -3783,6 +3787,12 @@ INCLUDE_COPIES_LIMIT ?= 2.8
 # costs over the same stores without it 1.11x at N=1000 and 1.23x at 2000
 # (growth 1.10, as master); walking the local's writes per store grew it 1.85.
 DISPATCH_TABLE_LOCAL_LIMIT ?= 1.4
+# N writes of one local, each the value of a call of another of the
+# program's N methods (test/scale/own_method_writes.sh), compiled to C at
+# N=400 and N=800: whether a called name is one def alone defines walked the
+# whole program per write, 2.76x; 2.03x with the names other forms define
+# read once (nb_other_names_fill).
+OWN_METHOD_WRITES_LIMIT ?= 2.2
 # N methods that each test their own block parameter as an if's condition
 # (test/scale/block_conditions.sh), compiled to C at N=200 and N=400: the
 # work of that program less the work of the same methods testing an
@@ -4190,6 +4200,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	dtb=$$(sw -c -o "$$tmp/dt2.c" "$$tmp/dt2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	dpa=$$(sw -c -o "$$tmp/dp1.c" "$$tmp/dp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	dpb=$$(sw -c -o "$$tmp/dp2.c" "$$tmp/dp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen own_method_writes 400 om4.rb; gen own_method_writes 800 om8.rb; \
+	oma=$$(sw -c -o "$$tmp/om4.c" "$$tmp/om4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	omb=$$(sw -c -o "$$tmp/om8.c" "$$tmp/om8.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen block_conditions 200 bc2.rb; gen block_conditions 400 bc4.rb; \
 	gen block_conditions "200 plain" bp2.rb; gen block_conditions "400 plain" bp4.rb; \
 	bca=$$(sw -c -o "$$tmp/bc2.c" "$$tmp/bc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4430,6 +4443,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  r = (nb / tb) / (na / ta); \
 	  printf "scale-test: dispatch-table local overhead at 2x the stores grows %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each store of a local into a dispatch table walked the local's every write: see table_local_int_returning)"; exit 1; }; \
+	awk -v a="$$oma" -v b="$$omb" -v lim="$(OWN_METHOD_WRITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: own-method write work at 2x the writes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (each write of a local from a method of the program walked every call for what may define the name: see nb_name_def_only)"; exit 1; }; \
 	awk -v na="$$bca" -v nb="$$bcb" -v ta="$$bpa" -v tb="$$bpb" -v lim="$(BLOCK_CONDITIONS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
 	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the block conditions cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/block_conditions.sh)\n", na, ta, nb, tb; exit 2 } \
 	  r = b / a; \

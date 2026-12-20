@@ -4799,11 +4799,13 @@ int an_in_def_self(Compiler *c, int n) {
   return r >= 0 && nt_kind(c->nt, r) == NK_SelfNode;
 }
 
-int scope_body_last(Compiler *c, int mi) {
-  int body = c->scopes[mi].body;
-  if (body < 0 || nt_kind(c->nt, body) != NK_StatementsNode) return -1;
-  int n = 0; const int *bb = nt_arr(c->nt, body, "body", &n);
+static int statements_last(const NodeTable *nt, int body) {
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return -1;
+  int n = 0; const int *bb = nt_arr(nt, body, "body", &n);
   return n > 0 ? bb[n - 1] : -1;
+}
+int scope_body_last(Compiler *c, int mi) {
+  return statements_last(c->nt, c->scopes[mi].body);
 }
 /* The node whose value a scope's body answers: its last statement, or the
    begin that is the body of a def with a rescue of its own; -1 if none. */
@@ -6264,8 +6266,23 @@ int block_given_tail_then_last(Compiler *c, int last) {
   int sub = nt_ref(nt, last, k == NK_UnlessNode ? "else_clause" : "subsequent");
   if (sub < 0 || nt_kind(nt, sub) != NK_ElseNode) return -1;
   int ts = nt_ref(nt, k == NK_UnlessNode ? sub : last, "statements");
-  int tn = 0; const int *tb = ts >= 0 ? nt_arr(nt, ts, "body", &tn) : NULL;
-  return tn > 0 ? tb[tn - 1] : -1;
+  return statements_last(nt, ts);
+}
+
+/* A forwarded yield may take the method's result type directly at the
+   tail of the body or of its block arm. A yield nested in an operand
+   (e.g. h[yield(x)] ||= []) needs its own value there. */
+int yield_in_result_position(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || s->body < 0) return 1;
+  int body = s->body;
+  if (nt_kind(nt, body) == NK_BeginNode) body = nt_ref(nt, body, "statements");
+  int last = statements_last(nt, body);
+  if (last < 0 || last == id) return 1;
+  if (nt_kind(nt, last) == NK_IfNode && statements_last(nt, nt_ref(nt, last, "statements")) == id)
+    return 1;
+  return block_given_tail_then_last(c, last) == id;
 }
 
 /* How the calls of a method enter it: BP_WITH with a block or a callable

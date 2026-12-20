@@ -5506,7 +5506,11 @@ static void cf_call(CF *f, int v) {
     int prog = cf_entry_has(f, CF_K_CONSTW, key);
     int ce = prog ? cf_entry(f, CF_K_CONST, key) : -1;
     int pidx = prog ? cf_set_of(f, ce) : CF_EMPTY;
-    if (!cf_set_classless(f, pidx)) {
+    /* (one nothing has reached yet is not a builtin either: the walk
+       visits the call again once its write has, as it does a local's. The
+       builtin rule taken meanwhile kept the receiver, its contents and any
+       builtin in the call's value for good) */
+    if (prog && (pidx == CF_EMPTY || !cf_set_classless(f, pidx))) {
       if (pidx == CF_ALL) { cf_call_any(f, v, nm, argv, argc, blk); return; }
       cf_call_known(f, v, pidx, ce, nm, argv, argc, blk);
       return;

@@ -5290,6 +5290,19 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_plain_obj_enum_chk(sp_RbVal v, co
     sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
   return v;
 }
+/* ...whether a boxed value that is a bare Object.new or BasicObject.new lacks
+   m, which no class of the program defines: the call with arguments raises
+   naming them, ahead of the builtin's helper, which has no list to name */
+SP_COLD int sp_poly_plain_obj_misses(sp_RbVal v, const char *m);
+static SP_INLINE int sp_poly_plain_obj_miss(sp_RbVal v, const char *m) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
+         sp_poly_plain_obj_misses(v, m);
+}
+/* ...and its raise, naming the n arguments: it does not return */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
+  abort();
+}
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value:
    nil/true/false read as themselves, a class or module as "class <Name>" or
    "module <Name>", anything else as "an instance of <Class>". Only builds the
@@ -5347,6 +5360,11 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
 SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
   sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
+  abort();
+}
+/* ...naming the call's n arguments (NoMethodError#args) */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
   abort();
 }
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own
@@ -6475,6 +6493,13 @@ extern sp_bool sp_cmp_builtin_open;
 #else
 sp_bool sp_cmp_builtin_open = 0;
 #endif
+/* Set at start-up when the program mixes Comparable into Hash: only then
+   has a Hash between? and clamp */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_hash_comparable;
+#else
+sp_bool sp_hash_comparable = 0;
+#endif
 /* The program's exception classes that do so (an exception of one shares
    the builtin exception id): a NULL-ended list, or NULL */
 #ifdef SPINEL_EXT_HOST
@@ -6512,6 +6537,10 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
   }
   /* CRuby's NoMethodError, not Comparable's ArgumentError */
   else if (SP_UNLIKELY(sp_poly_lacks_cmp(v))) sp_raise_nomethod(sp_nomethod_msg(op, v));
+  /* a Hash's <, <=, > and >= are its subset tests: it has no between? or clamp */
+  else if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && !sp_hash_comparable &&
+                       (strcmp(op, "between?") == 0 || strcmp(op, "clamp") == 0)))
+    sp_raise_nomethod(sp_nomethod_msg(op, v));
 }
 /* Module#< / <= / > / >= on a boxed class: ordered by the class graph, and a
    non-class operand raises as CRuby does. Two unrelated classes answer nil
@@ -12555,6 +12584,9 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
   /* Marker-prefixed message: sp_mark_string reads msg[-1] as the GC marker, so a
      bare rodata literal would be an out-of-bounds read at a section edge. */
   const char *msg = (&("\xff" "iteration reached an end")[1]);
+  /* The caller can hand us a freshly built #result. Both exception
+     allocation and a reopened initialize can collect. */
+  SP_GC_ROOT_RBVAL(result);
   sp_Exception *e = sp_exc_new("StopIteration", msg);
   SP_GC_ROOT(e);
   /* this object is made here, so a program's reopened initialize runs on it
@@ -12563,6 +12595,7 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
     msg = sp_msg_heapify(sp_exc_message(e));
     SP_GC_ROOT_STR(msg);
   }
+  sp_gc_wb(e);
   e->result = result;
   sp_pending_exc_obj = (void *)e;
   sp_raise_cls("StopIteration", msg);
@@ -15752,6 +15785,14 @@ static SP_O0_INLINE sp_RbVal sp_curry_call_poly(sp_Curry *c, sp_int argc, const 
   SP_GC_ROOT(c);
   for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
   return sp_curry_settle(c, NULL);
+}
+/* The same with the call's block, which the application that completes the
+   arguments hands the base */
+static SP_O0_INLINE sp_RbVal sp_curry_call_poly_blk(sp_Curry *c, sp_int argc, const sp_RbVal *args, sp_Proc *blk) {
+  if (!c) return sp_box_nil();
+  SP_GC_ROOT(c); SP_GC_ROOT(blk);
+  for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
+  return sp_curry_settle(c, blk);
 }
 /* The same over the call that entered: its n boxed arguments on the side
    channel, and past its slots in the call's wide store. */

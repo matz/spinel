@@ -1,0 +1,9 @@
+[4, 8, 109]
+true
+true
+"undefined class/module No::"
+"File::Constants does not refer to class"
+"undefined class/module Nope"
+"undefined class/module File::Nope"
+"undefined class/module Nope::"
+true

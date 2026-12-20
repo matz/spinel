@@ -1,0 +1,4 @@
+undefined method 'nothere' for class '#<Class:R>'
+loaded
+private method 'saved' called for class R
+private method 'mm' called for module M

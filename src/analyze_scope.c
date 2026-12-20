@@ -10922,6 +10922,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       dst->mixin_guarded = prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]); dst->guard_behind = behind;
       prepend_copy_name(c, dst_idx);
       src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
+      /* (the name now names the guard entry over the copy and what is behind it: a module's private or protected
+         method there makes the entry's visibility the run's, which its face tests, as a later prepend's does) */
+      int mv = comp_method_vis(&c->classes[src->class_id], src->name);
+      if (mv != SP_VIS_PUBLIC && !class_declares_vis(&c->classes[ci], src->name)) comp_method_vis_set(&c->classes[ci], src->name, mv);
     }
     else if (dst_name == inc_shadow && behind >= 0) {
       int dm = mixin_def_module(c, src);

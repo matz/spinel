@@ -48173,7 +48173,7 @@ static void lower_zsuper_assigned_rest(Compiler *c) {
     if (si < 0 || si >= c->nscopes) continue;
     Scope *s = &c->scopes[si];
     if (!s->name || s->rest_idx < 0 || s->rest_idx >= s->nparams || !s->pnames || !s->pnames[s->rest_idx]) continue;
-    char cp[300];   /* (the copy's name: the parameter's, of at most SP_NAME_MAX, behind its prefix) */
+    char cp[SP_NAMES_BUF];   /* (the copy's name: the parameter's behind its prefix) */
     const char *rn = s->pnames[s->rest_idx];
     const char *rd = zsuper_rest_local(c, par0, id, rn, cp, sizeof cp);
     if (rd == rn) continue;   /* (the rest is not assigned before this super) */
@@ -49278,67 +49278,6 @@ static void poly_ivar_set_reference(Compiler *c, int id, int recv) {
     for (int q = 0; q < c->nclasses; q++)
       if (poly_ivar_set_class(c, q) && poly_ivar_set_reaches(c, id, q))
         c->classes[q].is_value_type = 0;
-  }
-}
-
-/* A name longer than SP_NAME_MAX (types.h) is refused. The compiler
-   composes names into buffers of fixed size in many places, and a name past
-   them was cut short without a word: an attribute of 256 characters answered
-   NoMethodError, one of 299 a TypeError. Up to this length every such place
-   holds the name whole. */
-static void reject_overlong_name(Compiler *c, int id, const char *what, const char *nm, size_t len) {
-  char msg[512];
-  snprintf(msg, sizeof msg, "a %s of more than %d characters (`%.40s...`, %zu characters) is not supported: the "
-           "compiler holds names up to %d characters; shorten it (see docs/limitations.md)",
-           what, SP_NAME_MAX, nm, len, SP_NAME_MAX);
-  unsupported_feature_collect(c, id, msg);
-}
-/* Every name the program writes (a method, a variable of any kind, a
-   constant, a parameter), every Symbol a call is handed (the name an
-   attr_accessor, a send or an instance_variable_get takes), and the
-   qualified name of each class or module, longer than SP_NAME_MAX: refused
-   before any pass composes it. */
-static void reject_overlong_names(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = nt_parents(nt);
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_NONE) continue;
-    const char *nm = nt_str(nt, id, "name");
-    /* (counted without a variable's sigil, and an attribute's writer is its
-       name and a `=`: the attribute's own length is the one held) */
-    const char *bare = nm;
-    while (bare && (*bare == '@' || *bare == '$')) bare++;
-    size_t nl = bare ? strlen(bare) : 0;
-    if (nl > SP_NAME_MAX + (nl > 0 && bare[nl - 1] == '=')) { reject_overlong_name(c, id, "name", nm, nl); continue; }
-    if (k == NK_SymbolNode) {
-      const char *sv = nt_str(nt, id, "value"), *sb = sv;
-      while (sb && (*sb == '@' || *sb == '$')) sb++;
-      size_t sl = sb ? strlen(sb) : 0;
-      int p = par ? par[id] : -1;
-      if (sl > SP_NAME_MAX + (sl > 0 && sb[sl - 1] == '=') && p >= 0 && nt_kind(nt, p) == NK_ArgumentsNode)
-        reject_overlong_name(c, id, "Symbol argument", sv, sl);
-      continue;
-    }
-    if (nt_is_class_or_mod_kind(k) && par) {
-      /* (the lexical nesting's names and the path's, joined as the class's key is) */
-      size_t total = 0;
-      for (int q = id; q >= 0; q = par[q]) {
-        if (!nt_is_class_or_mod_kind(nt_kind(nt, q))) continue;
-        int cp = nt_ref(nt, q, "constant_path");
-        for (int s = cp; s >= 0 && (nt_kind(nt, s) == NK_ConstantPathNode || nt_kind(nt, s) == NK_ConstantReadNode);
-             s = nt_kind(nt, s) == NK_ConstantPathNode ? nt_ref(nt, s, "parent") : -1) {
-          const char *sn = nt_str(nt, s, "name");
-          total += (sn ? strlen(sn) : 0) + 2;
-        }
-      }
-      /* (the `::` between them counted) */
-      if (total > SP_NAME_MAX + 2) {
-        int cp = nt_ref(nt, id, "constant_path");
-        const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-        reject_overlong_name(c, id, "qualified class or module name", cn ? cn : "?", total - 2);
-      }
-    }
   }
 }
 
@@ -51410,7 +51349,6 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
   AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
-  reject_overlong_names(c);
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
   LowerCtx lc;

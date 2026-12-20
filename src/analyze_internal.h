@@ -130,7 +130,7 @@ void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
 #include "sp_strlist.h"
 typedef SpNameList ANameSet;
 #define QC_MAXDEPTH 8
-#define QC_SEGW 256   /* a constant path segment's bytes: any name reject_overlong_names lets through */
+#define QC_SEGW 256   /* a constant path segment's bytes: a name of SP_NAME_MAX and more */
 /* salt: leading underscores of the qualified name, for a class whose plain
    qualified name is one the program's own class already has. head: the
    name of the parent a compact header names and the passes cannot place,

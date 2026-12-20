@@ -10307,6 +10307,67 @@ static int bam_user_attr_capture(Compiler *c, int id, int k, const char *sym) {
   free(base);
   return r;
 }
+/* May the def `id` see a block its caller passes: a `&b` or `...` parameter, a `yield` or a `block_given?` /
+   `iterator?` call in it (one in a nested block or def counts: an over-answer keeps the block) */
+static int bam_def_sees_block(const NodeTable *nt, int id, int depth) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_BlockParameterNode || k == NK_ForwardingParameterNode || k == NK_YieldNode) return 1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && (sp_streq(cn, "block_given?") || sp_streq(cn, "iterator?"))) return 1;
+  }
+  if (depth > 400) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (bam_def_sees_block(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+/* a Symbol or String literal's text, or NULL */
+static const char *bam_name_lit(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+static int bam_capture_name(const char *n) {
+  return n && (is_method_object_name(n) || is_instance_method_name(n) || sp_streq(n, "singleton_method"));
+}
+/* Is sym a Method capture's builtin (`method`, `public_method`, `singleton_method`, `instance_method`,
+   `public_instance_method`), which takes no block and ignores one, where no method of the program by the name
+   may take one? The capture may run a program's def of it (a reopened String's `def public_method(n, &b)`, a
+   `def self.instance_method`), and the call's block is that def's; a def that never sees a block
+   (`def method(*args)`) runs the same with it or without. An alias of the
+   name, or a define_method or alias_method spelling it, keeps the block too. (The names' facts, found in one walk
+   of the table and extended over the nodes added since.) */
+static int bam_blockless_capture(Compiler *c, const char *sym) {
+  if (!bam_capture_name(sym)) return 0;
+  static const NodeTable *fnt; static int fcount;
+  static int nblk; static const char *blk[16];
+  const NodeTable *nt = c->nt;
+  if (fnt != nt || nt->count < fcount) { fnt = nt; fcount = 0; nblk = 0; }
+  for (int id = fcount; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *dn = NULL;
+    if (k == NK_DefNode) {
+      dn = nt_str(nt, id, "name");
+      if (!bam_capture_name(dn) || !bam_def_sees_block(nt, id, 0)) continue;
+    } else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      dn = nn >= 0 ? bam_name_lit(nt, nn) : NULL;
+    } else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn || !(sp_streq(cn, "define_method") || sp_streq(cn, "alias_method"))) continue;
+      int an; const int *av = nt_call_args(nt, id, &an);
+      dn = an >= 1 ? bam_name_lit(nt, av[0]) : NULL;
+    } else continue;
+    if (!bam_capture_name(dn)) continue;
+    int seen = 0;
+    for (int q = 0; q < nblk && !seen; q++) seen = sp_streq(blk[q], dn);
+    if (!seen && nblk < 16) blk[nblk++] = dn;
+  }
+  fcount = nt->count;
+  for (int q = 0; q < nblk; q++) if (sp_streq(blk[q], sym)) return 0;
+  return 1;
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
@@ -10976,12 +11037,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
        no-block lane stays the plain call it always was. A Kernel
        function's body above (kfn_else) keeps its own shape. A Method
        capture's builtin (`method`, `instance_method`, ...) takes no block
-       and ignores one, so its body is the one call: the two lanes were the
+       and ignores one, so its body is the one call (bam_blockless_capture): the two lanes were the
        same run-time-name capture of every method twice (a large program's
        `Kernel.instance_method(:method)` wrapper kept 135 MB of C). */
     if (unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
-    int blockless = is_method_object_name(sym) || is_instance_method_name(sym) || sp_streq(sym, "singleton_method");
-    int bcall = body < 0 && !blockless ? nt_clone_subtree(nt, call) : -1;
+    int bcall = body < 0 && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
     if (bcall >= 0) {
       nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
       /* (a call written after desugar_builtins: the block form of an

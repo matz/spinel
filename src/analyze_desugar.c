@@ -36182,6 +36182,8 @@ static struct {
   int *calls, ncalls, ccalls;
 } bsc_cache;
 
+static int nil_split_prog_name(Compiler *c, int id, const char *nm);
+static int nil_split_may_nil(Compiler *c, int n, int depth);
 int desugar_builtin_scalar_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int any_names = 0;
@@ -36279,6 +36281,10 @@ int desugar_builtin_scalar_calls(Compiler *c) {
        which loses the safe navigation, so a nil `v` reached the method;
        the call keeps its `&.` and its typed emitter */
     if (nt_safe_nav(nt, id)) continue;
+    /* (a Bignum that may be nil, whose NilClass method the program defines: the nil split comes first, which
+       keeps this call for its non-nil arm, desugar_nilable_object_nil_methods) */
+    if (rt == TY_BIGINT && !nt_int(nt, id, "nil_split_kept", 0) && name && nil_split_prog_name(c, id, name) &&
+        nil_split_may_nil(c, recv, 0)) continue;
     int cargc = 0; nt_call_args(nt, id, &cargc);
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
     const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, recv, rt, name);
@@ -47984,8 +47990,9 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode) continue;
     }
     TyKind rt = infer_type(c, recv);
-    if (!ty_is_object(rt)) continue;
-    int k = ty_object_class(rt);
+    /* (a Bignum is held by its pointer too, whose NULL is the nil: the call of Integer's method would take it) */
+    if (!ty_is_object(rt) && rt != TY_BIGINT) continue;
+    int k = rt == TY_BIGINT ? comp_core_class(c, CORE_INTEGER) : ty_object_class(rt);
     if (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k)) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     int splat = 0;

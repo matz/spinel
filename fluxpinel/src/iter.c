@@ -1263,7 +1263,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 /* ---- Enumerable on a Fluxpinel object ---- */
 
 /* What a block of C does with each value that each yields. */
-enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE };
+enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H };
 
 typedef struct {
   int mode;
@@ -1274,6 +1274,7 @@ typedef struct {
   sp_RbVal found;
   sp_int index;
   int hit;
+  sp_PolyPolyHash *hash;   /* FX_EN_TO_H: the Hash that the block's pairs make */
   const FxBlock *self;     /* the block of C, which a stop names */
 } FxEnumWalk;
 
@@ -1283,6 +1284,25 @@ static sp_RbVal fx_cblock_stop(const FxBlock *b) {
   L.ctl_target = b;
   L.ctl_val = sp_box_nil();
   return sp_box_nil();
+}
+
+/* The pair that the block of to_h answers: an Array, or the Array that its
+   to_ary gives. TypeError for neither, as rb_check_array_type raises it. */
+static sp_RbVal fx_to_h_pair(sp_RbVal pair) {
+  if (fx_is_array(pair)) return pair;
+  SP_GC_ROOT_RBVAL(pair);
+  if (fx_is_fx_object(pair) && fx_find_method(fx_lookup_class(pair), sp_sym_intern("to_ary"))) {
+    sp_RbVal a = fx_send(pair, "to_ary", 0, NULL);
+    SP_GC_ROOT_RBVAL(a);
+    if (fx_is_array(a)) return a;
+    if (a.tag != SP_TAG_NIL) {
+      const char *cn = sp_poly_class_name(pair);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives %s)", cn, cn,
+                                           sp_poly_class_name(a)));
+    }
+  }
+  sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(pair)));
+  return pair;
 }
 
 /* One value of each: several yielded values are one Array, as each_entry
@@ -1301,6 +1321,15 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     sp_PolyArray_push(w->acc, v);
     if (w->limit >= 0 && w->acc->len >= w->limit) return fx_cblock_stop(w->self);
     return sp_box_nil();
+  case FX_EN_TO_H: {
+    sp_RbVal pair = fx_yield(w->user, argc, argv);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    pair = fx_to_h_pair(pair);
+    if (sp_poly_length(pair) != 2)
+      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %d)", (int)sp_poly_length(pair)));
+    sp_PolyPolyHash_set(w->hash, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));
+    return sp_box_nil();
+  }
   case FX_EN_FIND:
   case FX_EN_TAKE_WHILE: {
     sp_RbVal t = fx_y1(w->user, v);
@@ -1396,13 +1425,24 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     if (fx_find_method(fx_lookup_class(r), byname.name) || !fx_mv_enum_owner(fx_method_value_owner(&byname))) return 0;
   }
   sp_sym each = sp_sym_intern("each");
-  if ((!bound && !fx_is_a(r, fx_builtin("Enumerable"))) || !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each)))
+  if ((!bound && !fx_is_a(r, fx_builtin("Enumerable"))) ||
+      (!fx_data_enum_to_h(r, name) && !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each))))
     return 0;
   SP_GC_ROOT_RBVAL(r);
   FxEnumWalk w = { .mode = FX_EN_COLLECT, .limit = -1, .arg = sp_box_nil(), .found = sp_box_nil() };
   w.acc = sp_PolyArray_new();
   SP_GC_ROOT(w.acc);
   SP_GC_ROOT_RBVAL(w.found);
+  if (FX_IS("to_h") && argc == 0 && blk) {
+    /* the block of to_h runs for each pair as the each yields it, so a break of it ends the each */
+    w.mode = FX_EN_TO_H;
+    w.user = blk;
+    w.hash = sp_PolyPolyHash_new();
+    SP_GC_ROOT(w.hash);
+    if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    *out = sp_box_obj(w.hash, SP_BUILTIN_POLY_POLY_HASH);
+    return 1;
+  }
   if ((FX_IS("first") || FX_IS("take")) && argc <= 1 && !blk) {
     if (argc == 1) {
       sp_int n = sp_poly_arg_int_chk(argv[0]);

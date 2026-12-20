@@ -71,7 +71,13 @@ typedef struct {
   unsigned char single;       /* a class method of owner: its entry in the ancestors
                                  is that of the singleton class of owner. An alias
                                  keeps the answer of the method it copies. */
+  unsigned char data_to_h;    /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
+                                 the class included Enumerable when the alias was
+                                 made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
 } FxMethod;
+
+#define FX_DATA_TO_H_DATA 1
+#define FX_DATA_TO_H_ENUM 2
 
 typedef struct {
   FxMethod **items;
@@ -689,6 +695,7 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
 static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out);
 static int fx_record_enum(const char *name);
+static int fx_data_enum_to_h(sp_RbVal r, const char *name);
 static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_record_first(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_record_responds(sp_RbVal r, const char *name);

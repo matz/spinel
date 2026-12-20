@@ -16268,8 +16268,10 @@ static int enum_split_build(Compiler *c, int id, const char *hname, const int *a
     int nil = nt_new_node(nt, "NilNode"), rest[2], nr = 0;
     if (aw >= 0) rest[nr++] = aw;
     rest[nr++] = tail;
-    /* (asked of nil: the receiver may have a nil? of its own) */
-    tail = es_if(nt, te_call(nt, nt_new_node(nt, "NilNode"), "equal?", te_args1(nt, te_lvread(nt, rn)), -1), &nil, 1);
+    /* (asked of nil: the receiver may have a nil? of its own; and never a program's equal?) */
+    int is_nil = te_call(nt, nt_new_node(nt, "NilNode"), "equal?", te_args1(nt, te_lvread(nt, rn)), -1);
+    nt_mark_builtin_call(nt, is_nil);
+    tail = es_if(nt, is_nil, &nil, 1);
     int els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", ast_stmts(nt, rest, nr));
     nt_node_set_ref(nt, tail, "subsequent", els);

@@ -1660,6 +1660,16 @@ int exc_subclass_defines(Compiler *c, const char *name) {
 /* The boxed dispatch checks a rescued value's own class before falling
    back to the nearest builtin reopening. Builtin readers with class or
    visibility guards retain their own paths. */
+/* Does a super from a method of exception class k reach a reopened builtin exception class's own method of the
+   name (`class StandardError; def tag`) rather than the builtin reader? A conditional def's dispatcher calls super
+   where its arm has not run. */
+static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
+  int nk;
+  const int *ks = comp_exc_reopenings(c, &nk);
+  for (int q = 0; q < nk; q++)
+    if (ks[q] != k && is_descendant(c, k, ks[q]) && exc_own_method(c, ks[q], name) >= 0) return 1;
+  return 0;
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   static const char *const surface[] = {
     "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
@@ -1695,7 +1705,8 @@ int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
     for (int s = 0; s < c->nscopes; s++) {
       const Scope *sc = &c->scopes[s];
       if (sc->def_node >= 0 && !sc->is_cmethod && sc->name && sp_streq(sc->name, name) &&
-          sc->class_id >= 0 && class_is_exc_subclass(c, sc->class_id) && scope_calls_super(c, s))
+          sc->class_id >= 0 && class_is_exc_subclass(c, sc->class_id) && scope_calls_super(c, s) &&
+          !exc_super_reaches_reopen(c, sc->class_id, name))
         return 0;
     }
   }
@@ -14217,6 +14228,9 @@ static int instance_capture_chain(Compiler *c, int mi, const char *name, int *ne
   const Scope *s = &c->scopes[mi];
   if (!name || s->class_id < 0 || s->is_cmethod) return 0;
   if (!next && elab_chain_mixin_has_method(c, s->class_id, name)) return 0;
+  /* A saved version has its own super step. Its dispatch entry
+     selects the live definition instead of a fixed chain of bodies. */
+  if (!next && cplan_versioned_capture(c, mi)) return 1;
   int n = elab_chain_versions(c, s->class_id, 0, name, vs, VER_MAX_ARMS);
   if (n <= 0) return 0;
   /* A lone accessor can have a synthesized body with a different
@@ -14225,6 +14239,10 @@ static int instance_capture_chain(Compiler *c, int mi, const char *name, int *ne
   if (vs[0].v->node != s->def_node) return 0;
   for (int i = 1; i < n; i++) {
     const LrDef *d = vs[i].v;
+    /* A fixed prefix can reach a versioned ancestor. Prove each
+       intervening definition up to the entry that takes over. */
+    if (!next && cplan_versioned_capture(c, d->scope) &&
+        cplan_versioned_capture(c, cplan_super_method_target(c, mi))) return 1;
     if (vs[i - 1].hist == vs[i].hist || (i + 1 < n && vs[i].hist == vs[i + 1].hist) ||
         d->kind != LR_DEF) return 0;
     /* Dispatch is shared by function. A later capture must not let an
@@ -14465,10 +14483,23 @@ static int instance_targets(Compiler *c, int id, TyKind rt, int **out) {
       (*out)[n++] = mi;
     }
   }
-  /* A class selects only the functions reachable on that receiver.
-     A super_method can escape as a different function, including
-     another parent's after a second lookup. Keep each function once
-     for reachability, parameter inference and held dispatch. */
+  /* A saved dynamic capture can observe the live parent even without
+     a bind. Retain the same version cells and bodies as a fixed capture. */
+  if (n && c->has_capture_definitions && an_calls_named_first(c, "super_method") >= 0) {
+    for (int i = 0, roots = n; i < roots; i++) {
+      int *parents;
+      int count = cplan_capture_parents(c, (*out)[i], &parents);
+      for (int j = 0; j < count; j++) {
+        int p = parents[j];
+        if (seen[p]) continue;
+        seen[p] = 1;
+        SP_VEC_ENSURE(*out, cap, n + 1, 4);
+        (*out)[n++] = p;
+      }
+      free(parents);
+    }
+  }
+  /* Binding also needs the fixed parents reachable from these functions. */
   if (n && an_calls_named_first(c, "super_method") >= 0 && held_bind_used(c)) {
     unsigned char *behind = capture_parents_behind_mixin(c, sym);
     for (int i = 0; i < n; i++) {
@@ -31714,6 +31745,11 @@ static int ver_late_make(Compiler *c) {
       c->ver_entries[ix].absent = absent ? 2 : 1;
       c->ver_entries[ix].anyform = forms;
       if (absent) {   /* (its cells are written where the other was made) */
+        /* (...unless the other was a variable-like call's twin, whose arms test its original's cells and which
+           writes none of its own (ver_vcall_twins): this entry's are written then) */
+        int was_twin = c->ver_entries[ix].scope >= 0 &&
+                       nt_int(c->nt, c->scopes[c->ver_entries[ix].scope].def_node, "twin_arms", 0);
+        if (was_twin && e >= 0 && !nt_int(c->nt, c->scopes[e].def_node, "twin_arms", 0)) c->ver_entries[ix].cells = 0;
         c->ver_entries[ix].scope = e;
         c->ver_entries[ix].finds = finds;
         c->ver_scope_face_n = -1;   /* (ver_scope_faced reads the entries again) */

@@ -1101,6 +1101,7 @@ static sp_RbVal fx_require_lib(const char *name) {
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
                                          "io/wait", "rbconfig", "rubygems", "fcntl", NULL };
   static const char *const preloaded[] = { "set", NULL };
+  if (fx_autoload_provided(name)) return sp_box_bool(0);
   char *feature = NULL;
   char *found = fx_load_path_find_as(name, &feature);
   if (found) {
@@ -1200,16 +1201,52 @@ static sp_RbVal fx_require_lib(const char *name) {
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
 static int fx_autoload_provided(const char *path) {
-  char *real;
+  sp_StrArray *feats = sp_get_loaded_features();
   if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
     size_t n = strlen(path);
-    real = fx_real_path(n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path));
+    const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
+    SP_GC_ROOT_STR(file);
+    if (feats && fx_feature_listed(feats, file)) {
+      fx_feats_seen(feats);
+      return 1;
+    }
+    char *real = fx_real_path(file);
+    if (!real) return 0;
+    int found = fx_source_held(real) || (feats && fx_feature_listed(feats, real));
+    free(real);
+    return found;
   }
-  else real = fx_load_path_find(path);
-  if (!real) return 0;
-  int found = fx_source_held(real);
-  free(real);
-  return found;
+  if (feats) fx_feats_seen(feats);
+  size_t nl = strlen(path);
+  int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
+  int selected = 0;
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; lp && i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    if (!dir) continue;
+    const char *cand = sp_sprintf("%s/%s%s", dir, path, rb ? "" : ".rb");
+    SP_GC_ROOT_STR(cand);
+    if (feats && fx_feature_listed(feats, cand)) return 1;
+    char *rd = fx_real_path(dir);
+    if (rd) {
+      const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
+      SP_GC_ROOT_STR(feat);
+      free(rd);
+      if (feats && fx_feature_listed(feats, feat)) return 1;
+    }
+    /* the file that require selects, the first directory that has it, is
+       provided when its source ran, by whatever path (a symlink); a source
+       that ran as the file of a later directory is no feature of this one */
+    if (selected) continue;
+    char *real = fx_real_path(cand);
+    if (real) {
+      selected = 1;
+      int found = fx_source_held(real) || (feats && fx_feature_listed(feats, real));
+      free(real);
+      if (found) return 1;
+    }
+  }
+  return 0;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's

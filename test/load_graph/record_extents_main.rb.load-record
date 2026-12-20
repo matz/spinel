@@ -1,4 +1,4 @@
-load record: 103 points, 2 regions
+load record: 107 points, 2 regions
 r0 #0 f0 ProgramNode line 19
 r0 #1 f0 LoadNode line 0
 r0 #2 f2 ProgramNode line 24
@@ -79,29 +79,33 @@ r0 #76 f0 LocalVariableWriteNode dfn line 79
 r0 #77 f0 LocalVariableWriteNode hh line 80
 r0 #78 f0 IndexOrWriteNode line 81
 r0 #79 f0 LocalVariableWriteNode beg line 82
-r0 #80 f0 LocalVariableWriteNode oa line 88
-r0 #81 f0 CallNode x= line 89
-r0 #82 f0 CallOrWriteNode x line 90
-r0 #83 f0 LocalVariableWriteNode hk line 91
-r0 #84 f0 IndexAndWriteNode line 92
-r0 #85 f0 CallNode p line 93
-r0 #86 f0 ClassNode LC line 98
-  r0 #87 f0 ConstantWriteNode NEVER line 99
-  r0 #88 f0 ConstantWriteNode ONCE line 100
-  r0 #89 f0 ConstantWriteNode TWICE line 101
-  r0 #90 f0 ConstantWriteNode SEEN line 102
-r0 #91 f0 CallNode p line 104
-r0 #92 f0 LocalVariableWriteNode ll line 105
-r0 #93 f0 CallNode p line 106
-r0 #94 f0 ClassNode DM line 109
-  r0 #95 f0 CallNode define_singleton_method line 110
-  r0 #96 f0 CallNode define_singleton_method line 111
-  r0 #97 f0 CallNode define_method line 112
-r0 #98 f0 CallNode p line 114
-r0 #99 f0 CallNode p line 115
-r0 #100 f0 DefNode __enum_each_with_index__0 line 503
-r1 #101 f1 ProgramNode line 1
-r1 #102 f1 DefNode lib_m line 1
+  r0 #80 f0 UnlessNode line 83
+    r0 #81 may f0 CallNode raise line 83
+  r0 #82 may f0 CallNode d line 84
+  r0 #83 may f0 IntegerNode line 86
+r0 #84 f0 LocalVariableWriteNode oa line 88
+r0 #85 f0 CallNode x= line 89
+r0 #86 f0 CallOrWriteNode x line 90
+r0 #87 f0 LocalVariableWriteNode hk line 91
+r0 #88 f0 IndexAndWriteNode line 92
+r0 #89 f0 CallNode p line 93
+r0 #90 f0 ClassNode LC line 98
+  r0 #91 f0 ConstantWriteNode NEVER line 99
+  r0 #92 f0 ConstantWriteNode ONCE line 100
+  r0 #93 f0 ConstantWriteNode TWICE line 101
+  r0 #94 f0 ConstantWriteNode SEEN line 102
+r0 #95 f0 CallNode p line 104
+r0 #96 f0 LocalVariableWriteNode ll line 105
+r0 #97 f0 CallNode p line 106
+r0 #98 f0 ClassNode DM line 109
+  r0 #99 f0 CallNode define_singleton_method line 110
+  r0 #100 f0 CallNode define_singleton_method line 111
+  r0 #101 f0 CallNode define_method line 112
+r0 #102 f0 CallNode p line 114
+r0 #103 f0 CallNode p line 115
+r0 #104 f0 DefNode __enum_each_with_index__0 line 503
+r1 #105 f1 ProgramNode line 1
+r1 #106 f1 DefNode lib_m line 1
 block times line 28: now
 block times line 34: now
 block times line 35: now
@@ -132,8 +136,8 @@ class G: body#27
 class H: body#58
 class NN: body#65
 class OA: body#67
-class LC: body#86
-class DM: body#94
+class LC: body#90
+class DM: body#98
 entity K: owner main leaf K
 entity G: owner main leaf G
 entity H: owner main leaf H
@@ -157,7 +161,7 @@ const H: write#58
 H.a: def#59 runs=#72 end=yes
 H.b: def#60 runs=#76 end=yes
 H.c: def#61 runs=#78 end=yes
-H.d: def#62 runs=#79 end=yes
+H.d: def#62 runs=#82 end=yes
 H.e: def#63 end=yes
 H.f: def#64 end=yes
 const NN: write#65
@@ -165,18 +169,18 @@ NN#foo: def#66 end=yes
 const OA: write#67
 OA#x: reader#68 end=yes
 OA#x=: writer#68 end=yes
-const LC: write#86
-const LC::NEVER: write#87
-const LC::ONCE: write#88
-const LC::TWICE: write#89
-const LC::SEEN: write#90
-const DM: write#94
-DM.later: define_method#95 end=yes
-DM.unused: define_method#96 end=yes
-DM#inst: define_method#97 end=yes
-main#__enum_each_with_index__0: def#100 private end=yes
-main#lib_m: def#102 private end=yes
-post: after #100
+const LC: write#90
+const LC::NEVER: write#91
+const LC::ONCE: write#92
+const LC::TWICE: write#93
+const LC::SEEN: write#94
+const DM: write#98
+DM.later: define_method#99 end=yes
+DM.unused: define_method#100 end=yes
+DM#inst: define_method#101 end=yes
+main#__enum_each_with_index__0: def#104 private end=yes
+main#lib_m: def#106 private end=yes
+post: after #104
 extent def load_it line 19: from=#11 sure=#11 count=once kept=no
 extent def never line 21: from=never sure=never count=zero kept=no
 extent def once line 22: from=#10 sure=#10 count=once kept=no
@@ -205,20 +209,20 @@ extent block at_exit line 59: from=never sure=never count=zero kept=yes
 extent def a line 62: from=#72 sure=never count=many kept=no
 extent def b line 63: from=#76 sure=never count=many kept=no
 extent def c line 64: from=#78 sure=never count=many kept=no
-extent def d line 65: from=#79 sure=never count=many kept=no
-extent def e line 66: from=#82 sure=never count=once kept=no
-extent def f line 67: from=#84 sure=never count=once kept=no
+extent def d line 65: from=#82 sure=never count=many kept=no
+extent def e line 66: from=#86 sure=never count=once kept=no
+extent def f line 67: from=#88 sure=never count=once kept=no
 extent def foo line 70: from=#72 sure=never count=many kept=no
 extent block tap line 77: from=#73 sure=never count=once kept=no
 extent block then line 78: from=#75 sure=never count=once kept=no
 extent lambda line 99: from=never sure=never count=zero kept=yes
-extent block lambda line 100: from=#91 sure=never count=once kept=yes
-extent block proc line 101: from=#91 sure=never count=many kept=yes
-extent lambda line 102: from=#90 sure=never count=many kept=yes
-extent lambda line 105: from=#93 sure=never count=once kept=yes
-extent block define_singleton_method line 110: from=#99 sure=never count=many kept=yes
+extent block lambda line 100: from=#95 sure=never count=once kept=yes
+extent block proc line 101: from=#95 sure=never count=many kept=yes
+extent lambda line 102: from=#94 sure=never count=many kept=yes
+extent lambda line 105: from=#97 sure=never count=once kept=yes
+extent block define_singleton_method line 110: from=#103 sure=never count=many kept=yes
 extent block define_singleton_method line 111: from=never sure=never count=zero kept=yes
-extent block define_method line 112: from=#99 sure=never count=many kept=yes
+extent block define_method line 112: from=#103 sure=never count=many kept=yes
 extent region line 1: from=#11 sure=#11 count=once kept=no
 extent def lib_m line 1: from=never sure=never count=zero kept=no
 extent def __enum_each_with_index__0 line 503: from=never sure=never count=zero kept=no

@@ -974,6 +974,8 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
   }
   /* Object's respond_to_missing?, which nil reaches where the call ignores visibility (cplan_nil): false */
   if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED ? "sp_box_bool(0)" : t == TY_BOOL ? "0" : NULL;
+  /* NilClass#=~ answers nil, whatever the pattern */
+  if (sp_streq(nm, "=~") && an == 1) return tr.kind == RK_BOXED ? "sp_box_nil()" : NULL;
   if (t != TY_BOOL) return NULL;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return "1";
   if ((is_kind_query(nm)) && an == 1) {
@@ -1012,6 +1014,7 @@ int cplan_nil_answer_served(Compiler *c, int id) {
   if (sp_streq(nm, "to_h") && an == 0 && nt_ref(nt, id, "block") < 0)
     return tr.kind == RK_BOXED || (ty_is_hash(t) && ty_hash_cname(t) != NULL);
   if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED || t == TY_BOOL;
+  if (sp_streq(nm, "=~") && an == 1) return tr.kind == RK_BOXED;
   if (t != TY_BOOL) return 0;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return 1;
   if ((is_kind_query(nm)) && an == 1)
@@ -1053,7 +1056,15 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   /* (and a String's call of a method a reopening of String defines, `class String; def to_a`: the program's
      method, called with a NULL self, answered for nil) */
   int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
-  if (sk >= 0) {
+  /* (and a String's, an Array's or a Hash's call of a name its class does not answer and nil does, `n =~ /x/`
+     with n an Array or nil: NoMethodError for the value, nil's answer for nil) */
+  char own[160];
+  int nil_too = 0;
+  if ((rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt)) &&
+      cplan_unrouted(c, id, own, sizeof own, &nil_too) == CU_RAISES && nil_too) {
+    if (!cplan_nil_answer_served(c, id)) return 0;
+  }
+  else if (sk >= 0) {
     if (call_target(c, id, sk, cplan_call_name(nt, id), 0, NULL) < 0 || !cplan_nil_answer_served(c, id)) return 0;
   }
   else {

@@ -28537,6 +28537,15 @@ static const char *cdef_core_mixin_name(const NodeTable *nt, int id) {
     const char *mn = ak == NK_ConstantReadNode || (ak == NK_ConstantPathNode && nt_ref(nt, av[i], "parent") < 0)
                      ? nt_str(nt, av[i], "name") : NULL;
     if (mn && is_builtin_module_name(mn)) return mn;
+    /* ...or one a builtin's path names (`include IO::WaitReadable`) */
+    int par = ak == NK_ConstantPathNode ? nt_ref(nt, av[i], "parent") : -1;
+    NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NONE;
+    const char *pn = pk == NK_ConstantReadNode || (pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0)
+                     ? nt_str(nt, par, "name") : NULL;
+    static char qn[256];
+    if (pn && nt_str(nt, av[i], "name") &&
+        snprintf(qn, sizeof qn, "%s::%s", pn, nt_str(nt, av[i], "name")) < (int)sizeof qn && is_builtin_module_name(qn))
+      return qn;
   }
   return NULL;
 }
@@ -28609,6 +28618,21 @@ static int ccm_held_k(Compiler *c, int k, const char *mod, int ext) {
   if (p >= 0 && sp_streq(mod, "Enumerable") && comp_enum_behind(c, p)) return 1;
   for (int q = p, d = 0; sp_streq(mod, "Comparable") && q >= 0 && q < c->nclasses && d < c->nclasses; q = c->classes[q].parent, d++)
     if (comp_comparable_reaches(c, q)) return 1;
+  /* IO::WaitReadable (or IO::WaitWritable) is held by a class below
+     IO::EAGAINWaitReadable and its kin, the exception classes whose name
+     ends with the module's: a superclass named by its path */
+  if (sp_streq(mod, "IO::WaitReadable") || sp_streq(mod, "IO::WaitWritable"))
+    for (int q = k, d = 0; q >= 0 && q < c->nclasses && d < c->nclasses; q = c->classes[q].parent, d++) {
+      int sn = c->classes[q].def_node >= 0 ? class_def_super(c->nt, c->classes[q].def_node) : -1;
+      int sp = sn >= 0 && nt_kind(c->nt, sn) == NK_ConstantPathNode ? nt_ref(c->nt, sn, "parent") : -1;
+      const char *pn = sp >= 0 && nt_kind(c->nt, sp) == NK_ConstantReadNode ? nt_str(c->nt, sp, "name") : NULL;
+      const char *ln = pn && sp_streq(pn, "IO") ? nt_str(c->nt, sn, "name") : NULL;
+      size_t ll = ln ? strlen(ln) : 0, lm = strlen(mod + 4);
+      char qn[256];
+      if (ln && ln[0] == 'E' && ll > lm && sp_streq(ln + ll - lm, mod + 4) &&
+          snprintf(qn, sizeof qn, "IO::%s", ln) < (int)sizeof qn && is_builtin_exception_name(qn))
+        return 1;
+    }
   int bp = class_builtin_parent(c, k);
   return bp != 0 && builtin_class_mixes_module(bp, mod);
 }

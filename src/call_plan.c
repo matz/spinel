@@ -13823,6 +13823,11 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
   const char *w = vis_word_call(nt, id, &skip);
   int cm = class_method_vis_of_name(w) != 0, mfw = !cm && visibility_of_name(w) == BVIS_MODULE_FUNCTION;
   int mod = vcid >= 0 && comp_class_is_module(c, &c->classes[vcid]);
+  /* (a word in a `class << self` body names the class side's methods, as a class-method word does) */
+  if (!cm && !mfw && visibility_of_name(w)) {
+    int sl = 0, sw = elab_word_singleton(c, id, &sl);
+    if (sw >= 0 && sl == 1 && sw == vcid) cm = 1;
+  }
   char wb[256]; wb[0] = '\0';
   setter_base_name(mn, wb, sizeof wb);
   /* a module function a class body's word made is one method that serves both sides, the class method's (mf_mark) */

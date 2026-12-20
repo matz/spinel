@@ -16339,8 +16339,13 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
   /* (a class-method word's names are the class side's of the class it acts on, vis_decl_class) */
   int cm = class_method_vis_of_name(w) != 0;
   if (!cm && !visibility_of_name(w)) return 0;
+  /* (a word in a `class << self` body acts on the class side of the class it is the singleton class of, as a
+     class-method word does: elab_word_singleton) */
+  int sl = 0, sw = !cm && on < 0 && visibility_of_name(w) != BVIS_MODULE_FUNCTION ? elab_word_singleton(c, id, &sl) : -1;
+  if (sw >= 0 && sl == 1) cm = 1;
+  else sw = -1;
   if (!cm && on < 0) on = vis_word_eval_class(c, id);
-  int vcid = cm ? vis_decl_class(c, id) : on >= 0 ? on : g_cg.self.class_body_id >= 0 ? g_cg.self.class_body_id : (comp_scope_of(c, id) ? comp_scope_of(c, id)->class_id : -1);
+  int vcid = sw >= 0 ? sw : cm ? vis_decl_class(c, id) : on >= 0 ? on : g_cg.self.class_body_id >= 0 ? g_cg.self.class_body_id : (comp_scope_of(c, id) ? comp_scope_of(c, id)->class_id : -1);
   int vargs = vcid >= 0 ? nt_ref(nt, id, "arguments") : -1, van = 0;
   const int *vav = vargs >= 0 ? nt_arr(nt, vargs, "arguments", &van) : NULL;
   if (vav) vav += skip, van -= skip;

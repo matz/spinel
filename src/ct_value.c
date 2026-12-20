@@ -69,15 +69,25 @@ static void mv_containers(Mv v, MvSet *s) {
 
 int mv_holds_container(Mv v) {
   for (int i = 0; (v.k == MV_ARR || v.k == MV_HASH) && i < (v.k == MV_HASH ? 2 : 1) * v.n; i++)
-    if (v.a[i].k == MV_ARR || v.a[i].k == MV_HASH) return 1;
+    if (v.a[i].k == MV_ARR || v.a[i].k == MV_HASH || v.a[i].k == MV_REF) return 1;
   return 0;
 }
+/* (past a depth, or a number of containers -- a child two elements share
+   is walked once per path to it -- it may) */
+static int mv_holds_ref_in(Mv v, int depth, int *budget) {
+  if (v.k == MV_REF) return 1;
+  if (v.k != MV_ARR && v.k != MV_HASH) return 0;
+  if (depth > 16 || --*budget < 0) return 1;
+  for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) if (mv_holds_ref_in(v.a[i], depth + 1, budget)) return 1;
+  return 0;
+}
+int mv_holds_ref(Mv v) { int budget = 4096; return mv_holds_ref_in(v, 0, &budget); }
 int mv_holds_mutable(Mv v) {
   if (v.k != MV_ARR && v.k != MV_HASH) return 0;
   int n = v.k == MV_HASH ? 2 * v.n : v.n;
   for (int i = 0; i < n; i++) {
     Mv x = v.a[i];
-    if (x.k == MV_ARR || x.k == MV_HASH || (x.k == MV_STR && !x.frozen)) return 1;
+    if (x.k == MV_ARR || x.k == MV_HASH || x.k == MV_REF || (x.k == MV_STR && !x.frozen)) return 1;
   }
   return 0;
 }
@@ -343,6 +353,13 @@ int mv_call(const char *name, Mv r, int argc, Mv a0, Mv *out) {
   int op = -1;
   for (size_t i = 0; i < sizeof mv_ops / sizeof mv_ops[0] && op < 0; i++)
     if (mv_ops[i].argc == argc && strcmp(mv_ops[i].name, name) == 0) op = (int)mv_ops[i].op;
+  /* (an MV_REF's value is not known: only a reader that hands it back, or
+     answers by the container alone -- a Hash's keys are never one) */
+  if (r.k == MV_REF || (argc == 1 && mv_holds_ref(a0))) return 0;
+  if (mv_holds_ref(r) &&
+      !(op == MVOP_AREF || op == MVOP_FETCH || op == MVOP_SIZE || op == MVOP_EMPTY || op == MVOP_KEYS ||
+        op == MVOP_VALUES || op == MVOP_FIRST || op == MVOP_LAST || ((op == MVOP_INCLUDE || op == MVOP_ANY) && r.k == MV_HASH)))
+    return 0;
   switch (op) {
   case MVOP_NIL_P: *out = mv_nil(); out->k = r.k == MV_NIL ? MV_TRUE : MV_FALSE; return 1;
   case MVOP_NOT: *out = mv_nil(); out->k = mv_truthy(r) ? MV_FALSE : MV_TRUE; return 1;

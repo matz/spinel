@@ -30,3 +30,28 @@ end
 p Wrapped.method_defined?(:work, false)
 p Wrapped.instance_methods(false).include?(:work)
 p Wrapped.method_defined?(:work), Wrapped.new.work
+
+# A class body in an argument that defines initialize_copy is unplaced.
+# Its visibility changes can restore removed entries only after it runs.
+class Base
+  private def hidden = 1
+  def visible = 2
+end
+class Derived < Base
+  def original = 3
+  alias hidden original
+  alias visible original
+  remove_method :hidden, :visible
+end
+p Derived.public_method_defined?(:hidden, false)
+p Derived.public_method_defined?(:visible, false)
+p(class Derived
+  def initialize_copy(other) = super
+  public :hidden
+  private :visible
+  self
+end)
+p Derived.public_method_defined?(:hidden, false)
+p Derived.private_method_defined?(:visible, false)
+p Derived.private_method_defined?(:hidden, false)
+p Derived.public_method_defined?(:visible, false)

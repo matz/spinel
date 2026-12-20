@@ -5312,6 +5312,9 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);
+  /* NoMethodError#args: a helper's call with no argument list of its own staged raises with the empty list, as
+     CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
+  if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
@@ -10853,6 +10856,27 @@ static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static SP_O0_INLINE sp_RbVal sp_sum_result(sp_SumState *s) {
   return s->phase == 1 ? sp_box_float(s->f + s->c) : s->acc;
 }
+/* A synthesized Enumerable helper can enter its block through a Proc.
+   Keep the same sum state as an inline fold, with a lifetime shared by
+   its captures. Only compiler-internal operations see this object. */
+static void sp_enum_sum_scan(void *p) { sp_mark_rbval(((sp_SumState *)p)->acc); }
+static inline sp_RbVal sp_enum_sum_start(sp_RbVal seed) {
+  SP_GC_ROOT_RBVAL(seed);
+  sp_SumState *s = sp_gc_alloc(sizeof *s, NULL, sp_enum_sum_scan);
+  sp_sum_init(s, seed);
+  return sp_box_obj(s, SP_BUILTIN_OBJECT);
+}
+static inline sp_RbVal sp_enum_sum_step(sp_RbVal state, sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(state);
+  SP_GC_ROOT_RBVAL(value);
+  sp_sum_step((sp_SumState *)state.v.p, value);
+  /* The captured state can outlive a newly allocated accumulator. */
+  sp_gc_wb(state.v.p);
+  return sp_box_nil();
+}
+static inline sp_RbVal sp_enum_sum_result(sp_RbVal state) {
+  return sp_sum_result((sp_SumState *)state.v.p);
+}
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);  /* defined below, after sp_enum.h */
 /* The count-taking reads of Array's surface, for a receiver carried in a poly
    slot -- an array read out of a nested Array or Hash answers Array to #class
@@ -15454,6 +15478,7 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
 #define SP_ENUM_EWO_OP (-3)    /* an each_with_object Enumerator: the block takes each
                                   item and the memo, and each answers the memo */
 int sp_enum_collector_op(sp_RbVal v);
+sp_RbVal sp_enum_resume_collect(sp_RbVal source, const char *method);
 /* A gsub or gsub! Enumerator's each with a block (sp_enum_collector_op's
    SP_ENUM_GSUB_OP): the substitution, each match replaced by what the block
    answers for it. gsub answers the new String; gsub! changes the receiver

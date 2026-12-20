@@ -71,6 +71,8 @@ int method_obj_self_family(Compiler *c, int node, int **cls, int **mi);
 int method_obj_alias_owner(Compiler *c, int node, int *sg);
 int method_recv_node(Compiler *c, int recv);
 int local_takes_unwritten_value(Compiler *c, Scope *sc, const char *vn);
+/* 1 for a present block, -1 if split on nil, 0 to keep ordinary forwarding. */
+int an_stream_block_pass(Compiler *c, int id, int blk);
 int sb_proc_only_literal(Compiler *c, int v, int depth);
 int *method_caps_boxed(Compiler *c, int *out_n);
 int boxed_recv_may_be_callable(Compiler *c, int recv, const char *name);
@@ -158,6 +160,10 @@ int builtin_name_below_object(const char *m);   /* builtin_names.c */
 int enum_call_runs_each_first(const NodeTable *nt, int id);   /* builtin_names.c: an Enumerable call that runs each first */
 enum { ENE_NONE, ENE_EMPTY, ENE_ARGERR, ENE_EACH, ENE_GEN, ENE_LAZY };
 int enum_call_no_each_form(const NodeTable *nt, int id, const char **msg);
+typedef enum { RS_WALK, RS_ENDPOINTS, RS_GUARD } RangeSumRoute;
+int an_guard_range_each(Compiler *c, int id, int recv);
+int an_range_uses_each(Compiler *c, int id, const char *name);
+RangeSumRoute an_range_sum_route(Compiler *c, int id);
 int enum_no_each_call_class(Compiler *c, int id);   /* analyze_desugar.c: the no-each Enumerable class call id is on, or -1 */   /* builtin_names.c: the other forms on a class with no each */
 int enum_call_blockless_enumerator(const NodeTable *nt, int id);   /* builtin_names.c: a blockless Enumerable call that answers an Enumerator */
 int builtin_object_method_known(const char *m);   /* builtin_names.c */
@@ -529,9 +535,10 @@ int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
    whose ends do not compare (nt_range_lit_builds)? Asked before inference,
    where it reads the tree and the constant facts: the settled answers
    (an_expr_may_raise, the operand-order record) exist only after it, and a
-   desugar that drops a value nobody reads asks this. A call is an effect
-   there already. (codegen_util.c) */
+   desugar that drops a value nobody reads asks this. After inference a scalar
+   operator may have no effect and still raise. (codegen_util.c) */
 int subtree_may_raise(Compiler *c, int id);
+int an_operand_must_run(Compiler *c, int id);
 int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
 
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,
@@ -1530,8 +1537,10 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
    `&` of a leaf stays on the call */
 enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
+int sd_hold_discarded_call(Compiler *c, int id, int **prep);
 void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
+int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
@@ -1613,6 +1622,7 @@ int desugar_match_nil_to_s(Compiler *c);
 int desugar_match_last_line(Compiler *c);
 int desugar_print_last_line(Compiler *c);
 int desugar_enum_no_each_call(Compiler *c);
+int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_at(Compiler *c);

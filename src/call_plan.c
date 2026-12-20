@@ -22216,7 +22216,7 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
   int fam = -1;
   if (obj_done) fam = -1;
   else if (exc_um_reentered(id) && exc_um_only_acc(name)) fam = PB_D_EXC_ACC;
-  else if (sp_streq(name, "__to_enum_each") && (ret == TY_POLY || ret == TY_ENUMERATOR)) fam = PB_D_ENUM_EACH;
+  else if (sp_streq(name, "__to_enum#each") && (ret == TY_POLY || ret == TY_ENUMERATOR)) fam = PB_D_ENUM_EACH;
   else if (cplan_boxed_fallback_row(c, id, name, ret, NULL)) fam = PB_D_TO_S;
   else if (cpoly_name_in(name, case_conv)) fam = PB_D_CASE_CONV;
   else if (cpoly_name_in(name, num)) fam = PB_D_NUM;
@@ -24545,6 +24545,17 @@ static void ver_pin(Compiler *c, int node, int scope, int vis) {
 }
 /* See call_plan.h. */
 void cplan_ver_pin(Compiler *c, int node, int scope) { ver_pin(c, node, scope, 0); }
+int cplan_clone_proc_body(Compiler *c, int body) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, clone = nt_clone_subtree(nt, body);
+  if (clone < 0 || !c->nver_pins) return clone;
+  for (int id = first; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const struct VerPin *pin = ct_pin_find(c, nt_clone_source(nt, id));
+    if (pin) ver_pin(c, id, pin->scope, pin->vis);
+  }
+  return clone;
+}
 /* Drop node's pin: a desugar that rewrote the call into another call shape
    (splat_dispatch_on_length's `itself` of the length dispatch) keeps the
    pin on the placeholder otherwise, where the lookup the emit asks of its
@@ -24656,6 +24667,10 @@ static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, in
 static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
 static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *name, int vis, int last);
+static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
+  return !sg && cls >= 0 && cls == comp_core_class(c, CORE_RANGE) && sp_streq(name, "each");
+}
+
 /* Does cls's chain (its class side when sg) hold a builtin class other
    than Object (a reopened one, a builtin superclass)? Its methods are not
    all in the builtin tables (IO's on File, a socket's), so what a call
@@ -26484,7 +26499,7 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
                : (sg && !ctor) || own || str_reader ? disp_self_call(nt, name, ar, w->blk)
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
-    if (str_reader) nt_mark_builtin_call(nt, call);
+    if (str_reader || ver_range_each(c, cls, sg, name)) nt_mark_builtin_call(nt, call);
     /* (a builtin's own singleton method, which a program's def of the name runs after: Kernel's module function bare, as
        desugar_kernel_recv leaves `Kernel.puts x`, any other builtin's the call on its constant, which its emitter lowers) */
     BuiltinSingletonAt own_sg = sg && w->ar >= 0 ? ver_builtin_cside(c, cls, name, w->ar) : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
@@ -26844,7 +26859,7 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   int t = -1;
   /* (a builtin singleton method that takes a block: the entry hands the caller's on) */
   if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
-  if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
+  if (els == VK_BUILTIN && !sg && cls >= 0 && name && (is_tap_alias(name) || ver_range_each(c, cls, sg, name))) return 1;
   if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
   else if (els == VK_MM || els == VK_MM_UNMADE) t = cplan_mm_method(c, -1, cls, sg);
   /* (the builtin constructor hands its block to the class's initialize) */
@@ -27016,6 +27031,9 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
     if (!nt_int(c->nt, c->scopes[last].def_node, "bam_native", 0)) return;
   }
   int ar = q->far ? q->far - 1 : undef ? -1 : ver_arity(c, -1, to, nv);
+  /* A guarded Range iterator takes just the block, including in its
+     native arm. The undef version has no scope to ask for its arity. */
+  if (undef && ver_range_each(c, cls, sg, name)) ar = 0;
   /* a held history of a Kernel row's name that Kernel's row, placed in front of it (a prepend of Kernel), answers first
      on cls's chain: no version of it is found there, so its entry would stand for what no call finds */
   if (held && !refuse && !sg && cls >= 0 && bop_kernel_answers(name, -1, 0)) {
@@ -27139,6 +27157,18 @@ static int ver_in_md_guard(const NodeTable *nt, const int *par, int node) {
   }
   return 0;
 }
+/* A generator can call each through a named entry. Retain the undef
+   arm alongside a conditional restoration of the builtin signature. */
+static int ver_range_each_restored(Compiler *c, const ElabVersion *vs, int nv) {
+  int conditional = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *d = vs[i].v;
+    if (d->kind == LR_UNDEF) continue;
+    if (d->kind != LR_DEF || d->scope <= 0 || ver_plain_arity(c, d->scope, 1) != 0) return 0;
+    conditional |= d->may;
+  }
+  return conditional;
+}
 static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   VerNamedAsks *q = arg;
   Compiler *c = q->c;
@@ -27148,6 +27178,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   int to[VER_MAX_ARMS], nv = cls < -1 ? -1 : elab_history_versions(c, cls, sg, name, vs, VER_MAX_ARMS), na = 0, bad = 0, held = 0, dc;
   int mod = cls >= 0 && !sg && comp_class_is_module(c, &c->classes[cls]), vis0 = nv > 0 ? vs[0].v->vis : 0;
   int string_guard = ct_versioned_string_reader(c, cls, sg, name) && conditional_guard_method(c, cls, name) >= 0;
+  int range_guard = ver_range_each(c, cls, sg, name) && ver_range_each_restored(c, vs, nv);
   for (int i = 0; i < nv; i++) {
     const LrDef *d = vs[i].v;
     int s = d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD ||
@@ -27164,7 +27195,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
        The entry's ordinary fallback handles that state. */
     if (d->kind == LR_REMOVE && sg && is_method_missing_method(name) &&
         cls >= 0 && c->classes[cls].is_struct && !elab_history_open(c, cls, sg, name)) continue;
-    if (string_guard && d->kind == LR_UNDEF) {
+    if ((string_guard || range_guard) && d->kind == LR_UNDEF) {
       vs[na] = vs[i];
       to[na++] = -1;
       continue;
@@ -28432,21 +28463,33 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
   return disp_cell_any((NodeTable *)c->nt, arm, nv);
 }
 
+/* A conditional dispatcher exists even before its first arm runs.
+   The selector, rather than the definition of the dispatcher, records
+   the presence of the Ruby method. */
+static int conditional_arm_guard(Compiler *c, int scope, const char *name) {
+  const char *selector = cplan_conditional_entry_selector(c, scope);
+  if (selector) {
+    const NodeTable *nt = c->nt;
+    int def = c->scopes[scope].def_node, n = 0, cap = 0;
+    /* The dispatcher links all arms, independent of the bound on
+       distinct method versions. An inactive dispatcher is still absent. */
+    DispArm *arms = NULL;
+    for (int a = nt_int(nt, def, "cond_first_arm", 0); a > 0; a = nt_int(nt, a, "cond_next_arm", 0)) {
+      SP_VEC_ENSURE(arms, cap, n + 1, 8);
+      arms[n] = (DispArm){ selector, n + 1, name, 0, 0 };
+      n++;
+    }
+    int guard = n ? disp_cell_any((NodeTable *)nt, arms, n) : -1;
+    free(arms);
+    return guard;
+  }
+  return -1;
+}
+
 int cplan_string_hook_guard(Compiler *c, int id, int hook) {
   int cls = comp_core_class(c, CORE_STRING);
   if (hook < 0 || c->scopes[hook].class_id != cls) return -1;
-  const char *selector = cplan_conditional_entry_selector(c, hook);
-  if (selector) {
-    const NodeTable *nt = c->nt;
-    int def = c->scopes[hook].def_node, n = 0;
-    DispArm arms[VER_MAX_ARMS];
-    for (int a = nt_int(nt, def, "cond_first_arm", 0); a > 0; a = nt_int(nt, a, "cond_next_arm", 0)) {
-      if (n == VER_MAX_ARMS) return -1;
-      arms[n] = (DispArm){ selector, n + 1, METHOD_MISSING_NAME, 0, 0 };
-      n++;
-    }
-    return n ? disp_cell_any((NodeTable *)nt, arms, n) : -1;
-  }
+  if (cplan_conditional_entry_selector(c, hook)) return conditional_arm_guard(c, hook, METHOD_MISSING_NAME);
   int framed = elab_plan_enter(c, id);
   const LrDef *d = NULL;
   int placed = elab_method_at(c, cls, METHOD_MISSING_NAME, 0, elab_point_of(c, id), &d);
@@ -30087,11 +30130,12 @@ static int ver_cells_put(Compiler *c) {
            : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
                       : elab_history_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS);
-    /* A saved singleton alias reads one cell, regardless of how many
-       definitions have written it. A dispatch arm limit cannot truncate
-       those writes, even when a presence reader shares the guard. */
+    /* A history guard reads one cell, regardless of how many definitions
+       have written it. A dispatch arm limit cannot truncate those writes,
+       even when a singleton alias shares a presence reader's guard. */
     ElabVersion *own = NULL;
-    if (g->sg && nv < 0) nv = elab_own_versions(c, g->cls, 1, g->name, &own);
+    if (nv < 0 && (g->sg || (g->cls >= 0 && !g->vis && !g->chain)))
+      nv = elab_own_versions(c, g->cls, g->sg, g->name, &own);
     const ElabVersion *versions = own ? own : vs;
     if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, versions, nv, pass);
     for (int j = 0; j < nv; j++)
@@ -32109,4 +32153,196 @@ int cplan_poly_reflect_array_arm(Compiler *c, int id) {
   if (recv < 0 || !nm || ac != 0 || comp_ntype(c, recv) != TY_POLY) return 0;
   if (!sp_streq(nm, "ancestors") && !sp_streq(nm, "included_modules") && !sp_streq(nm, "subclasses")) return 0;
   return poly_class_reflect_arm(c, id, nm, NULL);
+}
+
+/* A resumed Range walk reads a single history cell. Size the version
+   list from the record, then check the full lookup chain: a mixin or
+   ancestor must not be silently dropped. The caller frees *vs. */
+static int range_each_chain(Compiler *c, int ci, ElabVersion **vs) {
+  int n = elab_own_versions(c, ci, 0, "each", vs);
+  if (n <= 0 || elab_chain_versions(c, ci, 0, "each", *vs, n) != n) return 0;
+  return n;
+}
+
+/* A generator may cross definitions or run before the first one.
+   A fixed map walk already has its own receiver-bound generator. */
+static int range_each_defer_history(Compiler *c, int id, const ElabVersion *vs, int n) {
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++) {
+    const LrDef *v = vs[i].v;
+    if (v->body || vs[i].hist != vs[0].hist ||
+        (v->kind != LR_DEF && v->kind != LR_UNDEF && !(v->kind == LR_ALIAS && !v->may))) return 0;
+  }
+  const LrDef *first = vs[0].v;
+  return !is_map_alias(nt_str(c->nt, id, "name")) || n > 1 || first->kind == LR_UNDEF || first->may || first->arm1 ||
+         !elab_def_before_call(c, id, first->node);
+}
+
+int cplan_range_each_deferred(Compiler *c, int id) {
+  int ci = comp_core_class(c, CORE_RANGE);
+  const char *msg = NULL;
+  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0) ||
+      !(enum_call_blockless_enumerator(c->nt, id) || enum_call_no_each_form(c->nt, id, &msg) == ENE_GEN)) return 0;
+  ElabVersion *vs;
+  int n = range_each_chain(c, ci, &vs);
+  int defer = range_each_defer_history(c, id, vs, n);
+  free(vs);
+  return defer;
+}
+
+/* A restored alias can be the only Ruby iterator on Range. Its target
+   supplies the block shape even when no def spells each. */
+int cplan_range_each_source(Compiler *c, int mi) {
+  const Scope *s = &c->scopes[mi];
+  if (s->class_id < 0 || s->class_id != comp_core_class(c, CORE_RANGE)) return 0;
+  const char *name = comp_resolve_alias(c, s->class_id, "each");
+  return name && sp_streq(name, s->name);
+}
+
+void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
+  *out = (RangeEachVersions){0};
+  if (ci != comp_core_class(c, CORE_RANGE)) return;
+  ElabVersion *vs;
+  int nv = range_each_chain(c, ci, &vs);
+  if (nv < 2) { free(vs); return; }
+  out->arms = sp_xmalloc((size_t)nv * sizeof *out->arms);
+  int n = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (vs[i].hist != vs[0].hist || v->body) goto done;
+    if (v->kind == LR_UNDEF) continue;
+    if (v->kind != LR_DEF && v->kind != LR_ALIAS) goto done;
+    int owner = -1;
+    int scope = ct_def_version(c, ci, "each", 0, v, &owner);
+    if (scope < 0 || c->scopes[scope].class_id != ci) goto done;
+    out->arms[n].scope = scope;
+    out->arms[n++].value = vs[i].n;
+  }
+  /* A collector already guarded on the live Ruby version must call
+     its body directly. Its block's result is private to the collector,
+     even with only one Ruby arm beside the undef. */
+  if (!n) goto done;
+  out->cell = vs[0].cell;
+  out->n = n;
+  ver_need_history_guard(c, ci, 0, "each");
+done:
+  free(vs);
+}
+
+/* The helper runs after the caller has ruled out the native and missing
+   arms. Bind each Ruby arm to its own body, including earlier definitions. */
+int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) {
+  if (!plan->n) return call;
+  NodeTable *nt = (NodeTable *)c->nt;
+  char cell[32];
+  ver_cell_name(plan->cell, cell);
+  int result = call;
+  ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
+  for (int i = plan->n - 2; i >= 0; i--) {
+    int arm = nt_clone_subtree(nt, call);
+    ver_pin(c, arm, plan->arms[i].scope, 0);
+    DispArm test = { cell, plan->arms[i].value, "each", plan->cell + 1, 0 };
+    result = disp_choose(nt, disp_cell_any(nt, &test, 1), arm, result);
+  }
+  return result;
+}
+
+/* A method or lambda can run both before and after a reopened Range loses
+   each. Use the load record's own version cells to distinguish the two
+   calls. A removal or a mixin needs a full ancestor lookup. */
+static int range_each_guards(Compiler *c, int id, int ci, const ElabVersion *vs, int nv,
+                             int deferred, int *native, RangeEachPlan *live) {
+  if (deferred && !range_each_defer_history(c, id, vs, nv)) return -1;
+  /* Either losing each or restoring it can depend on a run-time
+     condition. The call span alone cannot select the live version. */
+  int conditional = 0, n = 0;
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (v->body || vs[i].hist != vs[0].hist) return -1;
+    conditional |= v->may || v->arm1;
+    if (v->kind == LR_UNDEF) n++;
+    else if (v->kind != LR_DEF && !(v->kind == LR_ALIAS && !v->may)) return -1;
+  }
+  /* A generator created before a reopening can be resumed anywhere
+     after its creation. Its creation site is not the walk's call span. */
+  if (!conditional && !deferred && !ct_after_point(c, id) && !return_in_lambda(c, id)) {
+    if (!elab_in_method_body(c, id) || cplan_undef_before(c, id, ci, "each")) return -1;
+    const LrDef **ds = sp_xmalloc(((size_t)nv + 1) * sizeof *ds);
+    int framed = elab_plan_enter(c, id), some = 0;
+    ct_every_span(c, id, ci, "each", 0, ds, nv + 1, &some);
+    free(ds);
+    if (framed) elab_plan_leave(c);
+    /* Native and undef are both NULL in the span. Version zero
+       distinguishes them even with no Ruby definition in the history. */
+    if (!some) return -1;
+  }
+  char sel[32];
+  ver_cell_name(vs[0].cell, sel);
+  /* Version zero still selects the native iterator before any
+     definition runs, even if a later definition is unconditional. */
+  if (!n) {
+    DispArm zero = { sel, 0, "each", vs[0].cell + 1, 0 };
+    NodeTable *nt = (NodeTable *)c->nt;
+    *native = disp_cell_any(nt, &zero, 1);
+    /* A group of conditional definitions installs its dispatcher even
+       when no body ran. In that version the arm selector decides
+       whether the native iterator is still live. */
+    if (vs[0].v->arm1) {
+      int owner = -1;
+      int mi = ct_def_version(c, ci, "each", 0, vs[0].v, &owner);
+      int active = conditional_arm_guard(c, mi, "each");
+      if (active >= 0) {
+        int absent = disp_choose(nt, active, nt_new_node(nt, "FalseNode"), nt_new_node(nt, "TrueNode"));
+        DispArm group = { sel, vs[0].n, "each", vs[0].cell + 1, 0 };
+        *native = disp_choose(nt, disp_cell_any(nt, &group, 1), absent, *native);
+      }
+    }
+    *live = RANGE_EACH_RUBY;
+    ver_need_history_guard(c, ci, 0, "each");
+    return -1;
+  }
+  int past_native = cplan_undef_before(c, id, ci, "each");
+  if (n == nv && past_native) return -1;
+  *live = n == nv ? RANGE_EACH_NATIVE : RANGE_EACH_RUBY;
+  /* Version zero is the native iterator. A call may span that state,
+     a missing method, and a Ruby definition that restores it. */
+  DispArm zero = { sel, 0, "each", vs[0].cell + 1, 0 };
+  *native = n < nv && !past_native ? disp_cell_any((NodeTable *)c->nt, &zero, 1) : -1;
+  ver_need_history_guard(c, ci, 0, "each");
+  DispArm *arms = sp_xmalloc((size_t)n * sizeof *arms);
+  for (int i = 0, j = 0; i < nv; i++)
+    if (vs[i].v->kind == LR_UNDEF)
+      arms[j++] = (DispArm){ sel, vs[i].n, "each", vs[i].cell + 1, 0 };
+  int missing = disp_cell_any((NodeTable *)c->nt, arms, n);
+  free(arms);
+  return missing;
+}
+
+int cplan_range_each_guards(Compiler *c, int id, int deferred, int *native, RangeEachPlan *live) {
+  int ci = comp_core_class(c, CORE_RANGE);
+  if (ci < 0 || nt_int(c->nt, id, "range_each_arm", 0)) return -1;
+  ElabVersion *vs;
+  int nv = range_each_chain(c, ci, &vs);
+  int missing = nv ? range_each_guards(c, id, ci, vs, nv, deferred, native, live) : -1;
+  free(vs);
+  return missing;
+}
+RangeEachPlan cplan_range_each(Compiler *c, int id) {
+  if (!c || (id >= 0 && cplan_builtin_call(c, id))) return RANGE_EACH_NATIVE;
+  int arm = id >= 0 ? nt_int(c->nt, id, "range_each_arm", 0) : 0;
+  if (arm) return (RangeEachPlan)arm;
+  int rcid = comp_core_class(c, CORE_RANGE);
+  if (rcid < 0) return RANGE_EACH_NATIVE;
+  /* A later def removes each from the final undef list. Check the
+     site's load record before consulting the end-of-load fallback. */
+  int undef = id >= 0 ? cplan_undef_at(c, id, rcid, "each") : 0;
+  if (undef > 0 || (undef < 0 && (cplan_undef_before(c, id, rcid, "each") ||
+      (name_list_has(c->classes[rcid].undefs, c->classes[rcid].nundefs, "each") &&
+       cplan_undef_stops(c, id, rcid, "each")))))
+    return RANGE_EACH_MISSING;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, rcid, "each", CT_METHODS | CT_REACH, &ml);
+  if (mi < 0 || ml.def_class != rcid) return RANGE_EACH_NATIVE;
+  if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) return RANGE_EACH_NATIVE;
+  return RANGE_EACH_RUBY;
 }

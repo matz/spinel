@@ -4952,10 +4952,17 @@ static void cf_nerr_names(CF *f) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, "const_set")) { any_const_set = 1; break; }
     int an; const int *av = nm && is_send_family(nm) ? nt_call_args(nt, id, &an) : NULL;
-    if (!av || an < 1) continue;
-    NodeKind k0 = nt_kind(nt, av[0]);
-    const char *sn = k0 == NK_SymbolNode ? nt_str(nt, av[0], "value") : k0 == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!sn) dyn_send = 1;
+    if (!av) continue;
+    /* (the name sent, past the names of sends it sends: `public_send(:send,
+       name, ..)`) */
+    const char *sn = NULL;
+    for (int j = 0; j < an; j++) {
+      NodeKind kj = nt_kind(nt, av[j]);
+      sn = kj == NK_SymbolNode ? nt_str(nt, av[j], "value") : kj == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+      if (!sn || !is_send_family(sn)) break;
+    }
+    if (an < 1) continue;
+    if (!sn || is_send_family(sn)) dyn_send = 1;
     else if (sp_streq(sn, "const_set")) { any_const_set = 1; break; }
   }
   for (int k = 0; k < c->nclasses; k++)

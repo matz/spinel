@@ -16019,6 +16019,15 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
       for (int i = 0; av && i < argc; i++)
         if (emit_const_read_stmt(c, av[i], b, indent)) buf_puts(b, "\n");
     } }
+  /* A frozen class refuses the alias before it writes either cell,
+     including when no reader needs the cell. */
+  int owner = (int)nt_int(c->nt, id, "alias_freeze_owner", 0) - 1;
+  if (owner >= 0) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_frozen_obj(sp_box_class((sp_Class){%d}), "
+                  "(&(\"\\xff\" \"can't modify frozen %s\")[1]));\n",
+               owner, owner, comp_class_is_module(c, &c->classes[owner]) ? "Module" : "Class");
+  }
   /* a version cell no emitted code reads is not written (ver_cells_settle) */
   if (cplan_cell_write_dropped(c, id)) return;
   if (emit_ver_cell_cls_write(c, id, b, indent)) return;

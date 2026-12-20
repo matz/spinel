@@ -11279,6 +11279,7 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
   /* boxed from the head's temp, which roots what the box wraps */
   int wrap = !root || (boxed && head_held_box(c, node));
   TyKind storage = boxed ? TY_POLY : ty;
+  one_face_clear(t);
   emit_ctype(c, storage, b);
   buf_printf(b, " _t%d = %s;", t, vb.p ? vb.p : boxed ? "sp_box_nil()" : default_value_from_compiler(c, ty));
   if (!wrap) emit_operand_root(c, storage, 0, t, b);

@@ -78,6 +78,13 @@ static int fx_rs_private(const char *cls, const char *mn) {
   return 0;
 }
 
+/* Whether the builtin class or module cls has the private instance method
+   mn of its own, not from an ancestor. */
+static int fx_rs_own_private_of(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && fx_rs_in(row->priv, mn);
+}
+
 /* The own private instance methods of cls, as Symbols into a. */
 static void fx_rs_private_names(sp_PolyArray *a, const char *cls) {
   const FxRespondRow *row = fx_rs_row(cls);

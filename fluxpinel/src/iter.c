@@ -1964,6 +1964,8 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
   return 1;
 }
 
+static const FxClass *fx_method_value_owner(const FxMethodValue *mv);
+
 /* A Method of recv, or an UnboundMethod of the class or module k. */
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound) {
   SP_GC_ROOT_RBVAL(recv);
@@ -1977,15 +1979,36 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->name = name;
   mv->klass = k;
   mv->sing = 0;
+  mv->bowner = NULL;
+  /* a builtin method keeps the owner that it had when the value was made:
+     a module that the class includes later does not take it over */
+  if (!m) mv->bowner = fx_method_value_owner(mv);
   return sp_box_obj(mv, SP_BUILTIN_METHOD);
 }
 
 /* The singleton class of an object (fx_singleton_of), not of a class */
 static int fx_object_singleton(const FxClass *k) { return k && k->singleton && !k->attached; }
 
+/* The first builtin class or module in start's ancestor chain that owns name. */
+static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name, int is_meta) {
+  const char *mn = sp_sym_to_s(name);
+  const FxEntry *e = is_meta ? start->chain : fx_anc_first(start);
+  for (; e && (!is_meta || fx_entry_meta(e)); e = is_meta ? fx_entry_up(e) : fx_anc_next(e)) {
+    if (e->bare) continue;
+    if (e->mod->cls_id < 0 && (fx_rs_own_of(e->mod->name, mn) || fx_rs_own_private_of(e->mod->name, mn))) return e->mod;
+    if (e->mod->is_module && e->mod->cls_id < 0 && !strcmp(e->mod->name, "Kernel") &&
+        fx_kernel_private(mn) && !fx_basic_private(mn))
+      return e->mod;
+    if (e->mod->cls_id < 0 && !strcmp(e->mod->name, "BasicObject") && fx_basic_private(mn))
+      return e->mod;
+  }
+  return NULL;
+}
+
 /* The class or module that owns the method: of the program, else the one
    that gave an UnboundMethod, else the class of the receiver. */
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
+  if (mv->bowner) return mv->bowner;
   if (mv->m) {
     /* a class method of a class: the singleton class of the class */
     const FxClass *k = mv->m->single ? fx_meta_of(mv->m->owner) : mv->m->owner;
@@ -1998,26 +2021,26 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
   }
   if (mv->klass) {
     /* a builtin method through the singleton class of an object: the class
-       of the object */
+       of the object, then the first builtin ancestor owning the method */
     const FxClass *k = mv->klass;
     while (fx_object_singleton(k)) k = k->super;
-    return k;
+    const FxClass *own = fx_builtin_method_owner(k, mv->name, 0);
+    return own ? own : k;
   }
   /* a private method of Kernel (puts, format, require) that the class of
      the receiver does not replace */
   const char *mn = sp_sym_to_s(mv->name);
-  if (fx_kernel_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn))) return fx_builtin("Kernel");
   /* a builtin method: the first ancestor that has it in CRuby, a builtin
      class with the method of its own or a builtin module (Comparable for
-     clamp). A class value has the entries of its singleton class. */
+     clamp, Kernel for frozen?). A class value has the entries of its singleton class. */
   const FxClass *rk = mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
-  const FxEntry *e = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk)->chain : NULL)
-                        : fx_anc_first(fx_lookup_class(mv->recv));
-  for (; e && (!rk || fx_entry_meta(e)); e = rk ? fx_entry_up(e) : fx_anc_next(e)) {
-    if (e->bare) continue;
-    if (fx_builtin_module_has(e->mod, mv->name)) return e->mod;
-    if (!rk && !e->mod->is_module && e->mod->cls_id < 0 && fx_rs_own_of(e->mod->name, mn)) return e->mod;
+  const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk) : NULL) : fx_lookup_class(mv->recv);
+  if (start) {
+    const FxClass *own = fx_builtin_method_owner(start, mv->name, rk != NULL);
+    if (own) return own;
   }
+  if (fx_kernel_private(mn) && !fx_basic_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn)))
+    return fx_builtin("Kernel");
   return fx_class_of(mv->recv);
 }
 

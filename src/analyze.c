@@ -56968,6 +56968,29 @@ static void an_phase_value_types(Compiler *c) {
       int q = cplan_bare_raise_self(c, id).cls;
       if (q >= 0 && c->classes[q].is_value_type && cplan_raise_names_self(c, id)) c->classes[q].is_value_type = 0;
     }
+    /* `o.send(:initialize, ...)` runs initialize again on the object itself: its writes are writes outside
+       the construction, which a by-value local would take on a copy (and its C takes the object's pointer) */
+    if (ty_k == NK_CallNode) {
+      const char *snm = nt_str(c->nt, id, "name");
+      int sac = 0; const int *sav = snm && (sp_streq(snm, "send") || sp_streq(snm, "__send__")) ? nt_call_args(c->nt, id, &sac) : NULL;
+      NodeKind sk = sac > 0 ? nt_kind(c->nt, sav[0]) : NK_NONE;
+      const char *sv = sk == NK_SymbolNode ? nt_str(c->nt, sav[0], "value") : sk == NK_StringNode ? nt_str(c->nt, sav[0], "content") : NULL;
+      /* (a send of a literal name is lowered to the call itself: `o.initialize(...)`, which only a send makes) */
+      int lowered = is_initialize_name(snm) && nt_ref(c->nt, id, "receiver") >= 0 &&
+                    nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) != NK_SelfNode;
+      if ((sv && is_initialize_name(sv)) || lowered) {
+        int srecv = nt_ref(c->nt, id, "receiver"), q = -1;
+        if (srecv >= 0 && nt_kind(c->nt, srecv) != NK_SelfNode) {
+          TyKind srt = comp_ntype(c, srecv);
+          if (ty_is_object(srt)) q = ty_object_class(srt);
+        }
+        else {
+          Scope *s = comp_scope_of(c, id);
+          if (s && !s->is_cmethod) q = s->class_id;
+        }
+        if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0;
+      }
+    }
     /* `instance_variable_set` on self mutates the receiver just like `@x = v`;
        a by-value class would take the write on a copy and silently drop it. */
     if (ty_k == NK_CallNode) {

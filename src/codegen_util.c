@@ -3898,7 +3898,7 @@ void emit_const_flag_set(const LocalVar *lv, const char *key, Buf *b, int indent
 /* The name CRuby shows for the constant node id reads: a path as written, a
    bare name qualified by the class it is written in. A collision-qualified
    key (Outer__Inner) shows its leaf. */
-static void const_read_name(Compiler *c, int id, char *out, size_t cap) {
+void const_read_name(Compiler *c, int id, char *out, size_t cap) {
   const NodeTable *nt = c->nt;
   const char *segs[16]; int n = 0;
   for (int k = id; k >= 0 && n < 16; k = nt_kind(nt, k) == NK_ConstantPathNode ? nt_ref(nt, k, "parent") : -1) {

@@ -8277,7 +8277,9 @@ static void emit_kwh_sym_fill(Compiler *c, int th, const PolyKw *kw, Scope *skip
     if (skip_kw && callee_param_is_declared_kwarg(c, skip_kw, kn)) continue;
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[e]);
     Buf eb; memset(&eb, 0, sizeof eb);
-    if (kw->kwty[e] == TY_POLY) buf_puts(&eb, tn);
+    if (kw->kwty[e] == TY_STRING && kw->kwhtmp && kw->kwhtmp[e])
+      buf_printf(&eb, "sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)", kw->kwhtmp[e]);
+    else if (kw->kwty[e] == TY_POLY) buf_puts(&eb, tn);
     else emit_boxed_text(c, kw->kwty[e], tn, &eb);
     buf_printf(out, any ? " sp_PolyPolyHash_set(_t%d, sp_box_sym((sp_sym)%d), %s);"
                         : " sp_SymPolyHash_set(_t%d, (sp_sym)%d, %s);", th,
@@ -10891,19 +10893,16 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
 }
 
 static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf *pa);
-/* The gather of a layout whose count is the run time's, built from the
-   temps (emit_splat_gather builds it from the nodes, which would run them a
-   second time): every positional, a splat spread, the keyword hash last
-   where the layout says (gather_kwh), then the count judged against this
-   callee. Into g_pre. Returns the temp. */
-static int emit_poly_arm_gather(Compiler *c, Scope *ms, const ArgLayout *L, const PolyArgs *A) {
+/* Gather the positionals from the dispatch's temps, expanding each
+   splat and appending the keyword hash when it rides as a positional. */
+static int emit_poly_gather_args(Compiler *c, const PolyArgs *A, int gather_kwh, Buf *b) {
   const PolyKw *kw = A->kw;
   int ct = ++g_tmp;
-  emit_root_new(g_pre, "sp_PolyArray", ct, "");
+  emit_root_new(b, "sp_PolyArray", ct, "");
   for (int k = 0; k < A->pos_argc; k++) {
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", A->atmp[k]);
     if (nt_kind(c->nt, A->argv[k]) == NK_SplatNode) {
-      buf_printf(g_pre, " sp_PolyArray_append_all(_t%d, %s);", ct, tn);
+      buf_printf(b, " sp_PolyArray_append_all(_t%d, %s);", ct, tn);
       continue;
     }
     Buf eb; memset(&eb, 0, sizeof eb);
@@ -10913,19 +10912,18 @@ static int emit_poly_arm_gather(Compiler *c, Scope *ms, const ArgLayout *L, cons
     if (A->atmp_ty[k] == TY_POLY) buf_puts(&eb, tn);
     else if (A->atmp_ty[k] != TY_STRING || (A->atmp_h && A->atmp_h[k]) || !emit_poly_boxed_shared_arg(c, A, k, &eb))
       emit_boxed_repr(c, repr_rendered(c, A->atmp_ty[k], A->atmp_h && A->atmp_h[k]), tn, &eb);
-    buf_printf(g_pre, " sp_PolyArray_push(_t%d, %s);", ct, eb.p ? eb.p : "sp_box_nil()");
+    buf_printf(b, " sp_PolyArray_push(_t%d, %s);", ct, eb.p ? eb.p : "sp_box_nil()");
     free(eb.p);
   }
-  if (L->gather_kwh == 2) {
-    buf_printf(g_pre, " sp_PolyArray_push(_t%d, ", ct);
-    emit_kwh_pos_hash(c, kw, 1, g_pre);
-    buf_puts(g_pre, ");");
+  if (gather_kwh == 2) {
+    buf_printf(b, " sp_PolyArray_push(_t%d, ", ct);
+    emit_kwh_pos_hash(c, kw, 1, b);
+    buf_puts(b, ");");
   }
-  else if (L->gather_kwh == 1 && kw && kw->kwall >= 0)
-    buf_printf(g_pre, " if (_t%d->len > 0) sp_PolyArray_push(_t%d, sp_box_obj(_t%d, %s));", kw->kwall, ct,
+  else if (gather_kwh == 1 && kw && kw->kwall >= 0)
+    buf_printf(b, " if (_t%d->len > 0) sp_PolyArray_push(_t%d, sp_box_obj(_t%d, %s));", kw->kwall, ct,
                kw->kwall, kw->kwall_any ? "SP_BUILTIN_POLY_POLY_HASH" : "SP_BUILTIN_SYM_POLY_HASH");
-  buf_puts(g_pre, "\n");
-  emit_gather_arity_check(c, ms, ct);
+  buf_puts(b, "\n");
   return ct;
 }
 
@@ -11346,7 +11344,11 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
                                Buf *pre, Buf *cb) {
   Buf *sv_pre = g_pre;
   g_pre = pre;
-  int ct = L->gather ? emit_poly_arm_gather(c, ms, L, A) : -1;
+  int ct = -1;
+  if (L->gather) {
+    ct = emit_poly_gather_args(c, A, L->gather_kwh, g_pre);
+    emit_gather_arity_check(c, ms, ct);
+  }
   char msg[600];
   if (L->gather && kw_plan_error(&L->kw, msg, sizeof msg)) emit_poly_arity_raise(pre, msg);
   emit_poly_kw_arm_checks(c, m, ms, A->kw, A->pos_argc, L->gather, pre);
@@ -11725,59 +11727,48 @@ void emit_builtin_len_cases(Buf *b, int tr, int tv, const char *open, const char
   buf_printf(b, " case SP_BUILTIN_INT_INT_HASH: _t%d = %s((sp_IntIntHash *)_t%d.v.p)->len%s; break;", tr, open, tv, close);
 }
 
-/* The dispatch default's block arms: sum(init) { } beside a class's own
-   sum (an Array, Hash or Range adds the block's answers to init),
-   fetch(key) { } and merge!/update(other, ...) { }, the block (a proc
-   argument too) through a runtime arm. sum(init) without a block takes the
-   seeded fold (it raised NoMethodError for an Array or a Range). Answers 1
-   when it wrote the arm. */
-int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, int argc, const int *argv,
-                                     const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, int tr,
-                                     int blk_tmp2, Buf *b) {
+/* A builtin Hash shares the user arms' receiver, arguments and Proc.
+   Re-emitting the call would evaluate them again. */
+static int emit_poly_merge_default(Compiler *c, int id, const char *name, const PolyTemps *T,
+                                   const PolyKw *kw, int blk_tmp, Buf *b) {
+  int tp = poly_call_blk_proc(c, id, blk_tmp);
+  if (tp < 0) return 0;
+  PolyArgs args = { T->argv, T->pos_argc, T->atmp, T->atmp_ty, T->atmp_h, kw, NULL };
+  int kwh = kw->kwh < 0 ? 0 : kw->kwall >= 0 ? 1 : 2;
+  int copy = sp_streq(name, "merge");
+  buf_printf(b, " _t%d = %s({ ", T->tr, copy ? "sp_box_obj(" : "");
+  /* The conflict block can change the array a single splat came
+     from as well. Iterate over the gathered arguments in every case. */
+  int list = emit_poly_gather_args(c, &args, kwh, b);
+  int count = ++g_tmp, data = ++g_tmp;
+  buf_printf(b, "sp_int _t%d = _t%d->len; sp_RbVal *_t%d = _t%d->data; ", count, list, data, list);
+  emit_hash_merge_held(c, name, TY_POLY, T->tv, count, data, tp, b);
+  buf_printf(b, " })%s; break;", copy ? ", SP_BUILTIN_POLY_POLY_HASH)" : "");
+  return 1;
+}
+
+/* Builtin answers for sum, fetch and the Hash merge family alongside
+   user methods of the same name. */
+int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyTemps *T,
+                              const PolyKw *kw, int blk_tmp2, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_argv_has_splat(nt, argv, argc)) return 0;
-  /* not an argument that ran into no temp: a keyword Hash is bound by the dispatch's own arms, not hoisted for these */
-  for (int a = 0; a < argc; a++)
-    if (atmp[a] <= 0) return 0;
-  if (nt_ref(nt, id, "block") < 0) {
-    if (!(is_sum_name(name) && argc == 1)) return 0;
-    char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
-    buf_printf(b, " _t%d = sp_poly_sum_seed(_t%d, ", tr, tv);
-    if (atmp_ty[0] == TY_POLY) buf_puts(b, tn);
-    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h && atmp_h[0]), tn, b);
-    buf_puts(b, "); break;");
-    return 1;
-  }
-  if (sp_streq(name, "sum") && argc == 1) {
-    int sblk = poly_call_blk_proc(c, id, blk_tmp2);
-    if (sblk < 0) return 0;
-    char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
-    buf_printf(b, " _t%d = sp_poly_sum_init_proc(_t%d, ", tr, tv);
-    if (atmp_ty[0] == TY_POLY) buf_puts(b, tn);
-    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h && atmp_h[0]), tn, b);
-    buf_printf(b, ", _t%d); break;", sblk);
-    return 1;
-  }
-  int fm_fetch = sp_streq(name, "fetch") && argc == 1;
-  int fm_merge = (is_hash_merge_bang(name)) && argc >= 1;
-  if (!fm_fetch && !fm_merge) return 0;
-  int fblk = poly_call_blk_proc(c, id, blk_tmp2);
-  if (fblk < 0) return 0;
-  buf_printf(b, " _t%d = ", tr);
-  /* merge!(h1, h2) { }: each Hash in turn, into the receiver */
-  int nm = fm_fetch ? 1 : argc;
-  for (int a = 0; a < nm; a++)
-    buf_puts(b, fm_fetch ? "sp_poly_fetch_blk(" : "sp_poly_hash_merge_blk(");
-  buf_printf(b, "_t%d", tv);
-  for (int a = 0; a < nm; a++) {
-    char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[a]);
-    buf_puts(b, ", ");
-    if (atmp_ty[a] == TY_POLY) buf_puts(b, tn);
-    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[a], atmp_h && atmp_h[a]), tn, b);
-    if (fm_fetch) buf_printf(b, ", _t%d)", fblk);
-    else buf_printf(b, ", _t%d, \"%s\")", fblk, name);
-  }
-  buf_puts(b, "; break;");
+  int block = nt_ref(nt, id, "block") >= 0;
+  if (T->argc && block && (is_hash_merge_bang(name) || sp_streq(name, "merge")))
+    return emit_poly_merge_default(c, id, name, T, kw, blk_tmp2, b);
+
+  /* Both sum's initial value and fetch's key are one held positional. */
+  int sum = is_sum_name(name);
+  if (!sum && !(block && sp_streq(name, "fetch"))) return 0;
+  if (T->argc != 1 || T->atmp[0] <= 0 || nt_argv_has_splat(nt, T->argv, 1)) return 0;
+  int tp = block ? poly_call_blk_proc(c, id, blk_tmp2) : -1;
+  if (block && tp < 0) return 0;
+  const char *fn = !sum ? "sp_poly_fetch_blk" : block ? "sp_poly_sum_init_proc" : "sp_poly_sum_seed";
+  char tn[32]; snprintf(tn, sizeof tn, "_t%d", T->atmp[0]);
+  buf_printf(b, " _t%d = %s(_t%d, ", T->tr, fn, T->tv);
+  if (T->atmp_ty[0] == TY_POLY) buf_puts(b, tn);
+  else emit_boxed_repr(c, repr_rendered(c, T->atmp_ty[0], T->atmp_h && T->atmp_h[0]), tn, b);
+  if (block) buf_printf(b, ", _t%d", tp);
+  buf_puts(b, "); break;");
   return 1;
 }
 
@@ -12058,10 +12049,14 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
              handed over (`*keys, (keys[0] = 2)`): the arms read the elements
              the splat had when it ran */
           int splat_later = block_pass;
-          for (int z = a + 1; z < argc && !splat_later; z++) splat_later = subtree_has_side_effect(c, argv[z]);
+          /* Expanding even a plain read can call to_a on a boxed object. */
+          for (int z = a + 1; z < argc && !splat_later; z++)
+            splat_later = nt_kind(nt, argv[z]) == NK_SplatNode || subtree_has_side_effect(c, argv[z]);
           emit_root_ptrf(b, "sp_PolyArray", atmp[a], " ", "%s%s%s", splat_later ? "sp_PolyArray_dup(" : "", sval.p ? sval.p : "NULL", splat_later ? ")" : "");
           free(sval.p);
-          ran |= subtree_has_side_effect(c, argv[a]);
+          /* Expanding even a local takes a snapshot here. A later
+             argument's prelude must stay after that read. */
+          ran = 1;
           continue;
         }
         Repr ar = repr_of(c, argv[a]);
@@ -12210,7 +12205,11 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
                value the other arms take. */
             Buf ksref; memset(&ksref, 0, sizeof ksref);
             NodeKind vk = nt_kind(nt, val);
-            int kwneeds = at == TY_STRING && (takes_handle >= 0 ? takes_handle : (takes_handle = poly_name_takes_handle(c, name)));
+            /* The builtin conflict arm also hands the original String to
+               Ruby, even if none of the user arms takes a handle. */
+            int kwneeds = at == TY_STRING &&
+                          ((nt_ref(nt, id, "block") >= 0 && (is_hash_merge_bang(name) || sp_streq(name, "merge"))) ||
+                           (takes_handle >= 0 ? takes_handle : (takes_handle = poly_name_takes_handle(c, name))));
             if (kwneeds && (nt_is_lvar_or_ivar_read_kind(vk)) &&
                 strbuf_slot_text(c, val, &ksref)) {
               kwhtmp[e] = ++g_tmp;

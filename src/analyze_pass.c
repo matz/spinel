@@ -28359,8 +28359,8 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
 
   /* hash.merge/merge!/update(other) { |k, v1, v2| } binds key + both values */
   if ((sp_streq(name, "merge") || sp_streq(name, "merge!") || sp_streq(name, "update")) &&
-      ty_is_hash(rt)) {
-    if (an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
+      (ty_is_hash(rt) || rt == TY_POLY)) {
+    if (rt == TY_POLY || an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
     Scope *ms = comp_scope_of(c, block);
     if (bp_widen(ms, p0, ty_hash_key(rt))) changed = 1;
     const char *mp1 = block_param_name(c, block, 1);

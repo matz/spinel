@@ -6748,22 +6748,11 @@ static void emit_hash_update_check(TyKind rt, const char *name, int tr, Buf *b) 
   buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));
 }
 
-/* Hold the whole argument list before evaluating &block and before
-   copying or mutating the receiver. */
-int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
-  const char *name = nt_str(c->nt, id, "name");
-  int argc, block = nt_ref(c->nt, id, "block");
-  const int *argv = call_args(c->nt, id, &argc);
+/* Both direct calls and a boxed dispatch's default arrive here with
+   the receiver, expanded arguments and conflict Proc already held. */
+void emit_hash_merge_held(Compiler *c, const char *name, TyKind rt, int tr, int count,
+                          int args, int tp, Buf *b) {
   int copy = sp_streq(name, "merge");
-  buf_puts(b, "({ ");
-  int tr = ++g_tmp;
-  if (recv >= 0) tr = hold_operand(c, recv, rt, copy || rt == TY_POLY, tr, 1, " ", b);
-  else {
-    buf_printf(b, "sp_RbVal _t%d = ", tr); emit_call_self_boxed(c, id, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tr);
-  }
-  int count = ++g_tmp, args = emit_boxed_operand_list(c, argv, argc, count, b);
-  int tp = block >= 0 ? emit_held_block_proc(c, block, b) : -1;
   if (copy || rt == TY_POLY)
     buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(_t%d.cls_id))"
                   " sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, _t%d, _t%d)); ",
@@ -6784,7 +6773,27 @@ int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
   emit_boxed_text(c, rt, dst, b);
   if (tp >= 0) buf_printf(b, ", _src, _t%d, \"%s\");", tp, name);
   else buf_puts(b, ", sp_poly_hash_merge_arg(_src));");
-  buf_printf(b, " } _t%d; })", tr);
+  buf_printf(b, " } _t%d;", tr);
+}
+
+/* Hold the whole argument list before evaluating &block and before
+   copying or mutating the receiver. */
+int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  int argc, block = nt_ref(c->nt, id, "block");
+  const int *argv = call_args(c->nt, id, &argc);
+  int copy = sp_streq(name, "merge");
+  buf_puts(b, "({ ");
+  int tr = ++g_tmp;
+  if (recv >= 0) tr = hold_operand(c, recv, rt, copy || rt == TY_POLY, tr, 1, " ", b);
+  else {
+    buf_printf(b, "sp_RbVal _t%d = ", tr); emit_call_self_boxed(c, id, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  }
+  int count = ++g_tmp, args = emit_boxed_operand_list(c, argv, argc, count, b);
+  int tp = block >= 0 ? emit_held_block_proc(c, block, b) : -1;
+  emit_hash_merge_held(c, name, rt, tr, count, args, tp, b);
+  buf_puts(b, " })");
   return 1;
 }
 
@@ -7060,7 +7069,7 @@ static void emit_typed_merge_loop(TyKind at, int blk, int to, int ti, int tk, Bu
 
 /* A boxed value slot can accept a source of another layout without
    coercing its values. Both tables are held across the conflict block. */
-static void emit_hash_update_widen(Compiler *c, TyKind rt, TyKind at, int blk, int tr, int to, Buf *b) {
+static void emit_hash_update_widen(Compiler *c, int src, TyKind rt, TyKind at, int blk, int tr, int to, Buf *b) {
   TyKind kt = ty_hash_key(rt), vt = ty_hash_val(rt), akt = ty_hash_key(at);
   const char *hn = ty_hash_cname(rt);
   int ti = ++g_tmp, tk = ++g_tmp, trk = ++g_tmp;
@@ -7068,7 +7077,7 @@ static void emit_hash_update_widen(Compiler *c, TyKind rt, TyKind at, int blk, i
   snprintf(akey, sizeof akey, "_t%d", tk);
   snprintf(aho, sizeof aho, "_t%d", to);
   /* (the argument's value boxed, the handle's own box where it holds one) */
-  Buf abx = {0, 0, 0}; emit_hash_val_box_text(c, at, aho, akey, &abx);
+  Buf abx = {0, 0, 0}; emit_hash_val_boxed(c, src, at, aho, akey, &abx);
   const char *aval = abx.p ? abx.p : "sp_box_nil()";
   emit_typed_merge_loop(at, blk, to, ti, tk, b);
   buf_printf(b, " %s _t%d = ", c_bytes_type_name(kt), trk);
@@ -7175,7 +7184,7 @@ static int emit_hash_update_one(Compiler *c, int id, int recv, TyKind rt, const 
   int byv = ar.kind == RK_VOBJ;
   int to = hold_operand(c, arg, at, 0, ++g_tmp, !byv, " ", b);
   emit_hash_update_check(rt, name, tr, b);
-  if (widen) emit_hash_update_widen(c, rt, at, blk, tr, to, b);
+  if (widen) emit_hash_update_widen(c, arg, rt, at, blk, tr, to, b);
   else {
     if (at != rt) {
       to = emit_merge_conversion(c, arg, at, rt, mdef, byv, to, b);

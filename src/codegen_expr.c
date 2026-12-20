@@ -7520,6 +7520,56 @@ static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   buf_printf(b, "), %d)", numk == NK_FloatNode || rat ? 2 : 0);
 }
 
+/* A for loop in value position evaluates to its collection, or to a
+   `break`'s value (nil for a bare one). The collection -- for a range
+   literal, its endpoints -- is evaluated once into temps that the loop
+   then reads through the argument overrides. */
+static void emit_for_value(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int coll = nt_paren_single(c->nt, nt_ref(nt, id, "collection"));
+  int subs[2] = { -1, -1 }, ns = 0;
+  if (coll >= 0 && nt_kind(nt, coll) == NK_RangeNode && repr_of(c, coll).range == TY_INT) {
+    subs[ns++] = nt_ref(nt, coll, "left");
+    subs[ns++] = nt_ref(nt, coll, "right");
+  }
+  else subs[ns++] = coll;
+  if (g_argov.n + ns > MAX_ARG_OVERRIDE) unsupported(c, id, "for loop value nested too deep");
+  Buf lb; memset(&lb, 0, sizeof lb);
+  int ind = g_pre ? g_indent : 0;
+  int sv_argov = g_argov.n;
+  for (int i = 0; i < ns; i++) {
+    if (subs[i] < 0) continue;
+    TyKind st = repr_as_ty(c, subs[i]);
+    /* An empty `[]` or `Array.new` no element types has no C type to hold
+       it in; it has no effects, so the loop and the answer each build it. */
+    if (!c_bytes_type_name(st)) continue;
+    int ts = ++g_tmp;
+    Buf eb; memset(&eb, 0, sizeof eb);
+    emit_expr(c, subs[i], &eb);
+    emit_indent(&lb, ind);
+    buf_printf(&lb, "%s _t%d = %s; ", c_bytes_type_name(st), ts, eb.p ? eb.p : "0");
+    emit_gc_root_tmp(c, st, ts, &lb);
+    buf_puts(&lb, "\n");
+    free(eb.p);
+    view_bind_temp(subs[i], ts);
+  }
+  int tr = ++g_tmp;
+  Buf rb; memset(&rb, 0, sizeof rb);
+  if (coll >= 0) emit_boxed(c, coll, &rb);
+  emit_indent(&lb, ind);
+  emit_root_rbval(&lb, tr, rb.p, "\n");
+  free(rb.p);
+  char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
+  emit_control_loop(c, id, &lb, ind, bvbuf);
+  view_unbind(sv_argov);
+  if (g_pre) {
+    if (lb.p) buf_puts(g_pre, lb.p);
+    buf_printf(b, "_t%d", tr);
+  }
+  else buf_printf(b, "({ %s_t%d; })", lb.p ? lb.p : "", tr);
+  free(lb.p);
+}
+
 static void emit_expr_node(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
@@ -7734,49 +7784,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (ty_k == NK_ForNode) {
-    /* A for loop in value position evaluates to its collection, or to a
-       `break`'s value (nil for a bare one). The collection -- for a range
-       literal, its endpoints -- is evaluated once into temps that the loop
-       then reads through the argument overrides. */
-    int coll = nt_paren_single(c->nt, nt_ref(nt, id, "collection"));
-    int subs[2] = { -1, -1 }, ns = 0;
-    if (coll >= 0 && nt_kind(nt, coll) == NK_RangeNode && repr_of(c, coll).range == TY_INT) {
-      subs[ns++] = nt_ref(nt, coll, "left");
-      subs[ns++] = nt_ref(nt, coll, "right");
-    }
-    else subs[ns++] = coll;
-    if (g_argov.n + ns > MAX_ARG_OVERRIDE) unsupported(c, id, "for loop value nested too deep");
-    Buf lb; memset(&lb, 0, sizeof lb);
-    int ind = g_pre ? g_indent : 0;
-    int sv_argov = g_argov.n;
-    for (int i = 0; i < ns; i++) {
-      if (subs[i] < 0) continue;
-      TyKind st = repr_as_ty(c, subs[i]);
-      int ts = ++g_tmp;
-      Buf eb; memset(&eb, 0, sizeof eb);
-      emit_expr(c, subs[i], &eb);
-      emit_indent(&lb, ind);
-      buf_printf(&lb, "%s _t%d = %s; ", c_bytes_type_name(st), ts, eb.p ? eb.p : "0");
-      emit_gc_root_tmp(c, st, ts, &lb);
-      buf_puts(&lb, "\n");
-      free(eb.p);
-      view_bind_temp(subs[i], ts);
-    }
-    int tr = ++g_tmp;
-    Buf rb; memset(&rb, 0, sizeof rb);
-    if (coll >= 0) emit_boxed(c, coll, &rb);
-    emit_indent(&lb, ind);
-    emit_root_rbval(&lb, tr, rb.p, "\n");
-    free(rb.p);
-    char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
-    emit_control_loop(c, id, &lb, ind, bvbuf);
-    view_unbind(sv_argov);
-    if (g_pre) {
-      if (lb.p) buf_puts(g_pre, lb.p);
-      buf_printf(b, "_t%d", tr);
-    }
-    else buf_printf(b, "({ %s_t%d; })", lb.p ? lb.p : "", tr);
-    free(lb.p);
+    emit_for_value(c, id, b);
     return;
   }
   if ((ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode ||

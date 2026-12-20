@@ -19468,22 +19468,22 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_puts(b, "({ ");
       if (argc) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
       /* rindex walks from the back, and its Enumerator yields that way */
-      buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from%s(", te, sp_streq(name, "rindex") ? "_rev" : "");
+      buf_printf(b, "sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       emit_enum_maker_source(c, recv, b);
       const char *lab = nt_str(nt, id, "enum_label");
-      buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : name, te);
+      buf_printf(b, ", %d); _t%d->meth = SPL(\"%s\"); _t%d; })", sp_streq(name, "rindex"), te, lab ? lab : name, te);
       return 1;
     }
     /* (each_entry walks as each does, under its own #inspect name) */
     if (sp_streq(name, "each_entry")) {
       int te = ++g_tmp;
-      buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
+      buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
       emit_boxed(c, recv, b);
-      buf_printf(b, "); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
+      buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
     }
-    buf_printf(b, "sp_Enumerator_new_from%s(", sp_streq(name, "reverse_each") ? "_rev" : "");
-    emit_boxed(c, recv, b); buf_puts(b, ")");
+    buf_puts(b, "sp_enum_ary_each(");
+    emit_boxed(c, recv, b); buf_printf(b, ", %d)", sp_streq(name, "reverse_each"));
     return 1;
   }
   /* arr.each_with_index / arr.each_index with no block -> an external

@@ -33,3 +33,36 @@ class Valued
   X = class Inner; begin; :inner_value; end; end
 end
 p Valued::V, Valued::X
+
+# nested plain begins
+class Nested < Item
+  begin begin attr_reader :label end end
+  def initialize(label) = @label = label
+end
+p Nested.new("nested").show
+
+# a begin with a mixin beside one with a reader: the reader's still counts
+module Extra; def extra = :extra; end
+class Beside < Item
+  begin include Extra end
+  begin attr_reader :label end
+  def initialize(label) = @label = label
+end
+p Beside.new("beside").show, Beside.new("b").extra
+
+# a mixin call inside a def in the begin runs when the def does, not here
+class InDef < Item
+  begin
+    attr_reader :label
+    def self.later = include(Extra)
+  end
+  def initialize(label) = @label = label
+end
+p InDef.new("indef").show
+
+# a begin last in a body whose value is dropped
+class LastReader < Item
+  def initialize(label) = @label = label
+  begin attr_reader :label end
+end
+p LastReader.new("last").show

@@ -4,3 +4,8 @@
 true
 2
 :inner_value
+"nested"
+"beside"
+:extra
+"indef"
+"last"

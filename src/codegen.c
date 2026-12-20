@@ -10098,7 +10098,7 @@ static SavedHandlers enter_function_handlers(void) {
   }
   g_cg.fn.ensure_depth = 0;
   g_cg.fn.method_pr_rescue_depth = g_cg.fn.method_pr_ensure_depth = 0;
-  g_cg.fn.retry_label = NULL;
+  g_cg.fn.retry = (CgRestart){0};
   g_cg.fn.raise_cz = 0;
   return saved;
 }

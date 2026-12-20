@@ -1675,51 +1675,69 @@ int ie_nil_ivar_read(Compiler *c, int node) {
   return g_cg.self.ie_nil_ivars && ie_class_of(c, node) < 0;
 }
 CgRedoState g_redo;
-/* What stands open where each label is placed: frames, ensure regions, rescue clauses. */
-static int g_redo_exc_base[64], g_redo_ensure_base[64], g_redo_rescue_base[64];
-/* Opens a redo label for the body `owner` and answers it; 0 when the stack is full. */
+CgRestart restart_target(int label) {
+  return (CgRestart){ label, g_cg.fn.exc_frame_depth, g_cg.fn.rescue_save_depth, g_cg.fn.ensure_depth };
+}
+
 int redo_label_push(int owner) {
   if (g_cg.fn.redo_depth >= (int)(sizeof g_redo.stack / sizeof g_redo.stack[0])) return 0;
-  g_redo.owner[g_cg.fn.redo_depth] = owner;
-  g_redo_exc_base[g_cg.fn.redo_depth] = g_cg.fn.exc_frame_depth;
-  g_redo_ensure_base[g_cg.fn.redo_depth] = g_cg.fn.ensure_depth;
-  g_redo_rescue_base[g_cg.fn.redo_depth] = g_cg.fn.rescue_save_depth;
-  return g_redo.stack[g_cg.fn.redo_depth++] = ++g_tmp;
-}
-static void emit_redo_frame_pops(Buf *b, int exc_base, int rescue_base) {
-  int pops = g_cg.fn.exc_frame_depth - exc_base;
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-  emit_rescue_pops_to(b, rescue_base);
+  int i = g_cg.fn.redo_depth++;
+  g_redo.owner[i] = owner;
+  g_redo.stack[i] = restart_target(++g_tmp);
+  return g_redo.stack[i].label;
 }
 
-/* Leave each protected region on the way back to the block or loop body. */
-void emit_redo_transfer(Buf *b) {
-  int top = g_cg.fn.redo_depth - 1;
-  if (g_cg.fn.ensure_depth > g_redo_ensure_base[top]) {
-    EnsureCtx *region = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-    region->has_redo = 1;
-    buf_printf(b, "_redof%d = 1; ", region->lid);
-    emit_redo_frame_pops(b, region->exc_base, region->rescue_base);
-    buf_printf(b, "goto _ensure%d;", region->lid);
-    return;
+/* Leave one protected region at a time. A retry stays inside the ensure
+   of its own begin, but crosses any ensure opened in the rescue body. */
+static void emit_restart(Buf *b, CgRestart target, int retry) {
+  EnsureCtx *region = g_cg.fn.ensure_depth > target.ensure_base ? &g_eh.ensure[g_cg.fn.ensure_depth - 1] : NULL;
+  int pops = g_cg.fn.exc_frame_depth - (region ? region->exc_base : target.exc_base);
+  if (region) {
+    if (retry) region->has_retry = 1;
+    else region->has_redo = 1;
+    buf_printf(b, "_%sf%d = 1; ", retry ? "retry" : "redo", region->lid);
   }
-  emit_redo_frame_pops(b, g_redo_exc_base[top], g_redo_rescue_base[top]);
-  emit_loop_latch_poll(b, " ");
-  buf_printf(b, "goto _redo_%d;", g_redo.stack[top]);
+  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
+  emit_rescue_pops_to(b, region ? region->rescue_base : target.rescue_base);
+  if (region) buf_printf(b, "goto _ensure%d;", region->lid);
+  else {
+    if (!retry) emit_loop_latch_poll(b, " ");
+    buf_printf(b, "goto _%s_%d;", retry ? "retry" : "redo", target.label);
+  }
 }
 
-void emit_redo_region_open(Buf *b, int label, int indent) {
-  if (g_cg.fn.redo_depth <= 0) return;
-  emit_indent(b, indent);
-  buf_printf(b, "int _redof%d = 0; (void)_redof%d;\n", label, label);
+void emit_retry_jump(Compiler *c, int id, Buf *b) {
+  if (!g_cg.fn.retry.label) { unsupported(c, id, "retry (outside rescue)"); return; }
+  emit_restart(b, g_cg.fn.retry, 1);
+}
+void emit_redo_transfer(Buf *b) {
+  emit_restart(b, g_redo.stack[g_cg.fn.redo_depth - 1], 0);
 }
 
-void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent) {
-  if (!region->has_redo) return;
-  emit_indent(b, indent);
-  buf_printf(b, "if (_redof%d) { ", region->lid);
-  emit_redo_transfer(b);
-  buf_puts(b, " }\n");
+void emit_restart_region_open(Buf *b, int label, int indent) {
+  if (g_cg.fn.redo_depth > 0) {
+    emit_indent(b, indent);
+    buf_printf(b, "int _redof%d = 0; (void)_redof%d;\n", label, label);
+  }
+  if (g_cg.fn.retry.label) {
+    emit_indent(b, indent);
+    buf_printf(b, "int _retryf%d = 0; (void)_retryf%d;\n", label, label);
+  }
+}
+
+void emit_restart_region_close(Buf *b, const EnsureCtx *region, int indent) {
+  if (region->has_redo) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_redof%d) { ", region->lid);
+    emit_redo_transfer(b);
+    buf_puts(b, " }\n");
+  }
+  if (region->has_retry) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_retryf%d) { ", region->lid);
+    emit_restart(b, g_cg.fn.retry, 1);
+    buf_puts(b, " }\n");
+  }
 }
 /* When a direct instance_exec/eval splice is wrapped in a do{}while(0), this
    holds the C result temp so a top-level `next <v>` captures its value before

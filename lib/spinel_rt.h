@@ -11890,9 +11890,9 @@ int sp_cext_handled_push(void *e) {
 }
 void sp_cext_handled_restore(int mark) { sp_rescue_sp = mark; }
 #endif
-/* SP_CLEANUP target: an ensure body that pushed the exception in flight
-   as $! gives the handler stack back however it is left */
-static inline void sp_rescue_sp_restore(int *p) { sp_rescue_sp = *p; }
+/* An exit can already have popped surrounding rescue handlers.
+   Drop only the exception this scope pushed for $!. */
+static inline void sp_rescue_pop_if_pushed(int *pushed) { if (*pushed) sp_rescue_sp--; }
 /* The exception an ensure catches to raise again once its body has run. A
    String raise carries no object until a rescue makes one, and the cause it
    was raised with (an explicit `cause:`, or the one in flight) waits in
@@ -12032,6 +12032,22 @@ extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the schedu
 extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
+/* A dynamic rescue operand can run another rescue using this same
+   exception slot. Keep the original on the handled stack as $! while
+   the operand runs, including its cause and raise site. */
+static inline sp_Exception *sp_exc_match_begin(const char *cls, const char *msg) {
+  sp_Exception *e = sp_exc_ending_obj(cls, msg, sp_exc_obj[sp_exc_top], sp_pending_cause);
+  sp_rescue_push(e);
+  sp_pending_cause = NULL;
+  sp_exc_take_backtrace(e);
+  return e;
+}
+static inline void sp_exc_match_end(sp_Exception *e, const char *cls, const char *msg) {
+  sp_exc_obj[sp_exc_top] = e;
+  sp_exc_cls[sp_exc_top] = cls;
+  sp_exc_msg[sp_exc_top] = msg;
+  sp_last_exc_cls = cls;
+}
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
 /* Print an uncaught exception in CRuby's tail format. Factored out because two
    places print it now: the end of sp_raise_cls, and a hook whose own exception

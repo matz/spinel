@@ -9523,12 +9523,27 @@ static void lr_block_cond_dms(Compiler *c);
 /* The forms of the class body statements st[from..to): a def, an alias or an undef, a definition form called on
    self, each recorded as x holds it: unplaced, or placed at the statement x stands at (lr_nested_body), where a
    form is a statement's own (nested 0) as a top-level body's are. vs is the body's visibility so far. */
+/* (the defs of an if's or unless's branches, `private; def m = 1 if c`, in the visibility the body has there: each
+   may not run when the body does) */
+static void lr_body_branch_defs(ElabRec *x, int ci, int node, unsigned char vs, int depth) {
+  const NodeTable *nt = x->c->nt;
+  NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
+  if (depth > 16 || (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode)) return;
+  int stmts = nt_ref(nt, node, "statements"), n = 0;
+  const int *st = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) == NK_DefNode) lr_def(x, st[i], ci, LR_FS_NONE, vs, 1);
+    else lr_body_branch_defs(x, ci, st[i], vs, depth + 1);
+  }
+  lr_body_branch_defs(x, ci, nt_ref(nt, node, k == NK_IfNode ? "subsequent" : "else_clause"), vs, depth + 1);
+}
 static void lr_body_stmt_forms(ElabRec *x, int ci, int fnode, const int *st, int from, int to, unsigned char *vs, int nested, int may) {
   const NodeTable *nt = x->c->nt;
   for (int i = from; i < to; i++) {
     NodeKind k = nt_kind(nt, st[i]);
     int recv = k == NK_CallNode ? nt_ref(nt, st[i], "receiver") : -1;
-    if (k == NK_DefNode) lr_def(x, st[i], ci, LR_FS_NONE, *vs, may);
+    if ((k == NK_IfNode || k == NK_UnlessNode) && x->unplaced) lr_body_branch_defs(x, ci, st[i], *vs, 0);
+    else if (k == NK_DefNode) lr_def(x, st[i], ci, LR_FS_NONE, *vs, may);
     else if (k == NK_AliasMethodNode || k == NK_UndefNode) lr_alias_undef(x, st[i], ci, 0, *vs, may);
     else if (k == NK_CallNode && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) lr_call(x, st[i], ci, LR_FS_NONE, vs, fnode, may, nested);
   }

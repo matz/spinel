@@ -2215,7 +2215,7 @@ const char *nil_value(TyKind t);
 int cvar_defined_probed(Compiler *c, const char *nm);
 void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *b);
 void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
-int gvar_defined_probed(Compiler *c, const char *gn);   /* defined?($g) reads a gvdef_<g> flag */
+int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads a gvdef_<g> flag */
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
 int cvar_removed_somewhere(Compiler *c, const char *nm);

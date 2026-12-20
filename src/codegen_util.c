@@ -2621,7 +2621,7 @@ void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *
   buf_printf(b, "cvar_%s_%s__set = 1%s", c->classes[cid].name, nm + 2, as_expr ? ", " : "; ");
 }
 
-/* Does the program ask `defined?($g)` of global `gn` ("$g"), where the
+/* Does the program ask `defined?($g)` of global `canon` ("g"), where the
    answer turns on whether a write has run, and can each write of the global
    mark that it ran? A plain write, an op-write, `||=` and a multiple
    assignment's target can (a rescue's `=> $g` and a `for $g`, which the
@@ -2638,10 +2638,8 @@ int is_c_ident(const char *s);
 static int gvar_names_canon(Compiler *c, const char *nm, const char *canon) {
   return nm && nm[0] == '$' && nm[1] && sp_streq(comp_resolve_gvar(c, nm + 1), canon);
 }
-int gvar_defined_probed(Compiler *c, const char *gn) {
+int gvar_defined_probed(Compiler *c, const char *canon) {
   const NodeTable *nt = c->nt;
-  if (!gn || gn[0] != '$' || gvar_runtime_owned(gn)) return 0;
-  const char *canon = comp_resolve_gvar(c, gn + 1);
   if (gvar_name_runtime_owned(canon)) return 0;
   int asked = 0;
   NT_FOREACH_KIND(nt, NK_DefinedNode, k) {
@@ -2678,7 +2676,7 @@ static void gvar_set_flags_rec(Compiler *c, int id, Buf *b) {
       k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableTargetNode) {
     HolderRef h;
     if (holder_of_node_in(c, id, g_cg.self.class_body_id, &h) && h.lv && !h.runtime_owned &&
-        gvar_defined_probed(c, nt_str(nt, id, "name")))
+        gvar_defined_probed(c, h.lv->name))
       buf_printf(b, "gvdef_%s = 1; ", h.lv->name);
     return;
   }

@@ -4834,10 +4834,11 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
     else if (vk == NK_GlobalVariableReadNode) {
       const char *gn = nt_str(nt, v, "name");
       /* a name `alias $a $b` gave is asked as the global it names */
-      char rgn[256];
-      if (gn && gn[0] == '$' && gn[1] && !sp_streq(comp_resolve_gvar(c, gn + 1), gn + 1)) {
-        snprintf(rgn, sizeof rgn, "$%s", comp_resolve_gvar(c, gn + 1));
-        gn = rgn;
+      const char *canon = gn && gn[0] == '$' && gn[1] ? comp_resolve_gvar(c, gn + 1) : NULL;
+      Buf resolved = {0};
+      if (canon && !sp_streq(canon, gn + 1)) {
+        buf_setf(&resolved, "$%s", canon);
+        gn = resolved.p;
       }
       /* runtime-provided special globals exist regardless of writes */
       if (gn && gn[0] == '$' && gn[1] && (!gn[2] || sp_streq(gn + 1, "stdin") ||
@@ -4854,9 +4855,10 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       if (is_load_path_global(gn) || is_loaded_features_global(gn)) res = "global-variable";
       if (gn && gn[0] == '$' && (comp_gvar_is_interp_flag(gn + 1) || sp_streq(gn, "$FILENAME")))
         res = "global-variable";
+      free(resolved.p);
       /* a global of the program whose writes mark that they ran: whether
          one has (CRuby's is nil before the first write) */
-      if (gn && !res && gvar_defined_probed(c, gn)) {
+      if (canon && !res && gvar_defined_probed(c, canon)) {
         HolderRef gh;
         if (holder_of_node_in(c, v, g_cg.self.class_body_id, &gh) && gh.lv && is_scalar_ret(gh.lv->type)) {
           buf_printf(b, "(gvdef_%s ? ", gh.lv->name);
@@ -4864,12 +4866,12 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
           return 1;
         }
       }
-      if (gn && !res) {
+      if (canon && !res) {
         static const NodeKind gvwk[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode };
         for (int ki = 0; ki < 2 && !res; ki++) {
           NT_FOREACH_KIND(nt, gvwk[ki], kk) {
             const char *kn = nt_str(nt, kk, "name");
-            if (kn && kn[0] == '$' && kn[1] && sp_streq(comp_resolve_gvar(c, kn + 1), gn + 1)) { res = "global-variable"; break; }
+            if (kn && kn[0] == '$' && kn[1] && sp_streq(comp_resolve_gvar(c, kn + 1), canon)) { res = "global-variable"; break; }
           }
         }
       }

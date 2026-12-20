@@ -6174,6 +6174,19 @@ int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   if (framed) elab_plan_leave(c);
   return stop != NULL;
 }
+int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name) {
+  if (!cplan_undef_before(c, site, cls, name) && !cplan_removed_at(c, site, cls, 0, name)) return 0;
+  /* The operator's point precedes the RHS. A definition there can
+     restore the callback before conversion. Leave uncertain histories
+     to the version guard in the bridge. */
+  int framed = elab_plan_enter(c, site);
+  LoadPoint p = elab_point_done(c, site);
+  /* Without a load point the checks above already required a
+     removal that holds across the method's execution window. */
+  int gone = p.region < 0 || elab_method_at(c, cls, name, 0, p, NULL) == ELAB_NO;
+  if (framed) elab_plan_leave(c);
+  return gone;
+}
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml) {
   MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
   *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };

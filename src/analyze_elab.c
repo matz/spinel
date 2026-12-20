@@ -687,17 +687,17 @@ static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);
   /* (and an if or unless whose value is written, `x = (if c ... end)`: its branches may not run, as a statement's) */
   if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode ||
-      k == NK_IfNode || k == NK_UnlessNode) q.kind = EP_SPINE;
+      k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode) q.kind = EP_SPINE;
   return q;
 }
 
-/* The writes whose value is placed where the write stands: a plain write's,
+/* The writes whose value is placed where the write stands: a plain or operator write's,
    and, with *may set, the value of `||=` and `&&=`, which may not run. */
 int elab_write_value_kind(NodeKind k, int *may) {
   uint32_t t = nt_kind_traits(k);
   *may = 0;
   if (!(t & NTK_NAMED_SLOT)) return 0;
-  if (t & NTK_PLAIN_W) return 1;
+  if (t & (NTK_PLAIN_W | NTK_OP_W)) return 1;
   if (t & NTK_LOGICAL_W) { *may = 1; return 1; }
   return 0;
 }

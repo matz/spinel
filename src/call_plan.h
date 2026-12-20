@@ -2613,6 +2613,9 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
+/* A conversion runs after the operator's argument. Can the load
+   record rule it out for the whole evaluation? */
+int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name);
 /* Require the selected singleton definition to be live when a kept alias runs. */
 int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, int def);
 /* A cell test for an undef on String. A clear cell reaches the original

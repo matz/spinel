@@ -32759,16 +32759,26 @@ int cplan_class_opens_cmp(Compiler *c, int k) {
   return 0;
 }
 
-static int conv_dflt_reads_local(Compiler *c, int node) {
+/* Does default node read a local other than one of the method's parameters
+   before parameter `upto` (which the bridge binds ahead of it,
+   bridge_call_text), or yield? */
+static int conv_dflt_reads_local(Compiler *c, const Scope *s, int upto, int node) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(c->nt, node);
-  if (k == NK_LocalVariableReadNode || k == NK_YieldNode) return 1;
+  if (k == NK_YieldNode) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(c->nt, node, "name");
+    if (!nm || nt_int(c->nt, node, "depth", 0) != 0) return 1;
+    for (int p = 0; p < upto; p++)
+      if (p != s->kwrest_idx && s->pnames[p] && sp_streq(s->pnames[p], nm)) return 0;
+    return 1;
+  }
   for (int i = 0, nr = nt_num_refs(c->nt, node); i < nr; i++)
-    if (conv_dflt_reads_local(c, nt_ref_at(c->nt, node, i))) return 1;
+    if (conv_dflt_reads_local(c, s, upto, nt_ref_at(c->nt, node, i))) return 1;
   for (int i = 0, na = nt_num_arrs(c->nt, node); i < na; i++) {
     int an = 0; const int *ids = nt_arr_at(c->nt, node, i, &an);
     for (int j = 0; j < an; j++)
-      if (conv_dflt_reads_local(c, ids[j])) return 1;
+      if (conv_dflt_reads_local(c, s, upto, ids[j])) return 1;
   }
   return 0;
 }
@@ -32782,7 +32792,7 @@ int conv_takes_no_args(Compiler *c, int mi) {
      optional positional does, and a required one has none) */
   for (int i = 0; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx &&
-        (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s->pdefault[i]))) return 0;
+        (s->pdefault[i] < 0 || conv_dflt_reads_local(c, s, i, s->pdefault[i]))) return 0;
   return 1;
 }
 

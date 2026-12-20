@@ -12958,7 +12958,7 @@ void elab_mark_versions(Compiler *c) {
     const char *name = sc->mixin_guarded ? comp_scope_user_name(sc) : sc->name;
     const char *vname = (sc->is_include_copy || sc->is_extend_copy) && sc->shadow ? comp_scope_user_name(sc) : name;
     const LrVers *x = vname && sc->def_node >= 0 ? lr_vers(r, vname) : NULL;
-    if (!x || (x->nver < 2 && !elab_method_late(c, vname) && (sc->is_cmethod || !elab_method_vis_gated(c, vname)))) continue;
+    if (!x || (x->nver < 2 && !elab_method_late(c, vname) && !elab_method_vis_gated(c, vname))) continue;
     { sc->versioned = 1; comp_touch_scope(sc->idx); }
     /* an accessor's version (elab_attr_scope) is one the def that ends its
        history replaces; its scope, made after that def's, takes no key */
@@ -15690,7 +15690,7 @@ int elab_method_vis_gated(Compiler *c, const char *name) {
     for (int i = x->first; i >= 0 && !gated; i = r->hist[i].nlink) {
       const LrHist *h = &r->hist[i], *t = lr_table_twin(c, h);
       int partial = lr_hist_has_partial_vis(c, h, t);
-      for (int j = 0; j < h->n && !gated && !h->b; j++) {
+      for (int j = 0; j < h->n && !gated; j++) {
         if (lr_word_gated(c, &h->v[j]) && lr_vis_cellable(c, h, t)) { gated = 1; break; }
         if (!partial && lr_is_version(&h->v[j]) && h->v[j].kind != LR_UNDEF && h->v[j].kind != LR_REMOVE &&
             lr_version_vis(c, h, &h->v[j], &unm, 0) < 0)

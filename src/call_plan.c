@@ -7842,7 +7842,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   }
   /* one def on rcls's whole chain, which no call runs ahead of: the
      table's (a name with versions on other chains only) */
-  if (nc == 1 && first_def && !late && (sg || !elab_method_vis_gated(c, name))) {
+  if (nc == 1 && first_def && !late && !elab_method_vis_gated(c, name)) {
     ml->n = 0;
     return mi;
   }
@@ -31053,6 +31053,12 @@ static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, co
     return;
   }
   if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm)) {
+    out->kind = CVR_NONE;
+    return;
+  }
+  /* (a face entry's arms test the visibility of the version they run, where only the run tells it: a word under a
+     condition, `private_class_method :m if c`, as an instance method's (cplan_guarded_call_visibility)) */
+  if (c->ver_built && cplan_call_enforces_vis(c, id) && ver_scope_faced(c, call_target(c, id, cid, vnm, CT_CMETHOD, NULL))) {
     out->kind = CVR_NONE;
     return;
   }

@@ -20254,6 +20254,12 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
    so route super to the same per-member ivar assignment. Without this the
    members set only via super (e.g. doom's Visplane `super(..., Array.new,
    Array.new, ...)`) stayed nil and later comparisons hit NilClass. */
+/* The value of that super, Struct's initialize's nil: a boxed one where the
+   node has no type of its own (`super.tap { }` takes it as its receiver) */
+static const char *struct_super_value(Compiler *c, int id) {
+  TyKind t = repr_as_ty(c, id);
+  return t == TY_UNKNOWN || t == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, t);
+}
 static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
   NodeKind ty_k = nt_kind(c->nt, id);
   ClassInfo *cls = &c->classes[s->class_id];
@@ -20274,7 +20280,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
   if (!is_fwd && struct_super_spreads(c, args_id)) {
     Buf sb; memset(&sb, 0, sizeof sb);
     emit_struct_super_spread(c, cls, sargv, an, &sb);
-    buf_printf(b, "((void)%s, %s)", sb.p, default_value_from_compiler(c, repr_as_ty(c, id)));
+    buf_printf(b, "((void)%s, %s)", sb.p, struct_super_value(c, id));
     free(sb.p);
     return;
   }
@@ -20367,7 +20373,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
     else emit_super_member_arg(c, cls, a, v, b);
     buf_puts(b, "; ");
   }
-  buf_printf(b, "%s; })", default_value_from_compiler(c, repr_as_ty(c, id)));
+  buf_printf(b, "%s; })", struct_super_value(c, id));
 }
 
 /* A super's forwarded parameter pi, boxed: an Integer or Float parameter

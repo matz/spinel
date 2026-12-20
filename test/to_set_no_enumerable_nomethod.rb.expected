@@ -1,0 +1,10 @@
+undefined method 'to_set' for an instance of Object
+undefined method 'to_set' for an instance of K
+Set[2]
+undefined method 'to_set' for an instance of Object
+Set[1, 2]
+Set[1, 2, 3]
+Set[[:b, 2]]
+Set["s"]
+Set[3]
+[Set[1], "undefined method 'to_set' for an instance of Object", "undefined method 'to_set' for nil"]

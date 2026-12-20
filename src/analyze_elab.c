@@ -2909,14 +2909,21 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
 /* The class header h makes, where every write of `name` in the program is a header of that class or module: -1 where
    another write of the name (a value's, another class's header) is in the program */
 static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
-static int lr_one_header_class(Compiler *c, const char *name, int h) {
+/* at: the read's anchor, whose lookup no header of another class made surely after it, outside any repeating code,
+   can answer (`class H < B` in `module Outer` ahead of `module Outer; class B`), -1 for none */
+static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
   int one = elab_header_class(c, h, NULL, NULL);
   if (!name || one < 0 || one >= c->nclasses) return -1;
+  int ae = at >= 0 && at < r->n ? r->at[at] : -1;
+  LoadPoint pa = ae >= 0 && r->st[ae].rep < 0 ? elab_point_of(c, at) : (LoadPoint){ -1, -1, -1 };
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node;
-    if (!nt_is_class_or_mod_kind(nt_kind(nt, w)) || elab_header_class(c, w, NULL, NULL) != one) return -1;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
+    if (elab_header_class(c, w, NULL, NULL) == one) continue;
+    int we = w < r->n ? r->at[w] : -1;
+    if (pa.region < 0 || we < 0 || r->st[we].rep >= 0 || elab_cmp(elab_point_of(c, w), pa) != PROG_AFTER) return -1;
   }
   return one;
 }
@@ -2999,7 +3006,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
      lookup does not reach it, no other write of the name answers, and the read raises NameError) */
   if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
       nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && (elab_point_may(c, d->node) || !is_toplevel_const_name(nm))) {
-    int one = lr_one_header_class(c, nm, d->node);
+    int one = lr_one_header_class(c, nm, d->node, at);
     if (one >= 0) return one;
   }
   /* (...and so where it is an alias's write, `Base = BasicObject if c` or one in an iterator's block,
@@ -7452,7 +7459,7 @@ static int lr_node_dispatches(const NodeTable *nt, int n) {
     case NK_ProgramNode: case NK_StatementsNode: case NK_BlockNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
     case NK_SelfNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
     case NK_StringNode: case NK_SymbolNode: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode:
-    case NK_ParenthesesNode: case NK_BeginNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_WhileNode:
+    case NK_ParenthesesNode: case NK_BeginNode: case NK_EnsureNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_WhileNode:
     case NK_UntilNode: case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_BreakNode: case NK_NextNode:
     case NK_ArgumentsNode: case NK_BlockParametersNode: case NK_ParametersNode: case NK_RequiredParameterNode:
     case NK_OptionalParameterNode: case NK_LocalVariableReadNode: case NK_LocalVariableWriteNode:
@@ -13726,6 +13733,19 @@ static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late,
   if (!late && lr_runs_again(c, m->node, p)) return ELAB_UNKNOWN;
   /* (a search that asks what the answer is where one mixin that may not have run has run, or has not) */
   if (m == lr_forced_mix && o == PROG_BEFORE) return lr_forced_ans;
+  /* (one that may not run, asked at a point its own run reaches: later in its statement list, or in a body a later
+     statement of that list holds, as an alias that follows an include in a class opened under a condition) */
+  /* (or past the class body it runs whole in: a later statement of the list the class's header is in, as a later
+     reopening in the same branch) */
+  if (o == PROG_BEFORE && may && !late && !m->may && !m->unplaced) {
+    const LrStmt *sv = lr_stmt_of(r, m->node);
+    for (int node = m->node, hops = 0; node >= 0 && hops < 64; hops++) {
+      if (lr_stmt_dominates(r, node, p)) return ELAB_YES;
+      if (!sv || sv->fmay || sv->fpartial || sv->frame < 0 || sv->frame >= r->nst) break;
+      sv = &r->st[sv->frame];
+      node = sv->node;
+    }
+  }
   return o == PROG_UNKNOWN ? ELAB_UNKNOWN : o != PROG_BEFORE ? ELAB_NO : may ? ELAB_UNKNOWN : ELAB_YES;
 }
 

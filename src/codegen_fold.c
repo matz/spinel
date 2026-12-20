@@ -369,6 +369,9 @@ static void emit_hash_p0_rhs(Compiler *c, Repr hr, const char *hn,
   else if (is_key) {
     if (repr_hash_is(hr, TY_POLY, TY_POLY))
       buf_printf(g_pre, "_t%d->keys[_t%d->order[_t%d]];\n", trecv, trecv, ti);
+    /* (a key parameter that holds its nil beside the value, one the block writes nil: the key lifted) */
+    else if (slot_o && oint_kind(kt))
+      buf_printf(g_pre, "%s(_t%d->order[_t%d]);\n", oint_of(kt), trecv, ti);
     else
       buf_printf(g_pre, "_t%d->order[_t%d];\n", trecv, ti);
   }
@@ -6718,10 +6721,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
                   clv0 && clv0->type == TY_POLY_ARRAY;
   /* a boxed parameter that a nested block captures lives in a cell, which
      the frame declares boxed. A shadow cannot retype that cell, so an
-     object element binds boxed into the parameter, as each binds it
+     element (an object, an Integer) binds boxed into the parameter, as each binds it
      (box_to_poly). select and reject then keep the element itself. */
   int boxed_cell = !as_handle && !args_view && clv0 && clv0->is_cell && clv0->type == TY_POLY &&
-                   ty_is_object(et_elem);
+                   et_elem != TY_UNKNOWN && et_elem != TY_POLY;
   int use_shadow = !boxed_cell && !as_handle && !args_view && clv0 && binding.changed && et_elem != TY_UNKNOWN;
   int sh_h = (et_elem == TY_STRING);
   int view = use_shadow ? view_push_binding(c, block, &binding, bb, bn) : -1;

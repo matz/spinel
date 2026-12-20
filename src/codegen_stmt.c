@@ -5541,6 +5541,17 @@ static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, B
     }
     return;
   }
+  /* a boxed pin (a Regexp or nil, `r = nil if c`) matches by its own ===,
+     which the value it holds answers at run time */
+  if (repr_of(c, ex).kind == RK_BOXED && t != g_pm_sentinel_t) {
+    char sv[24]; snprintf(sv, sizeof sv, "_t%d", t);
+    buf_puts(b, "sp_poly_case_eq_match(");
+    emit_boxed(c, ex, b);
+    buf_puts(b, ", ");
+    emit_boxed_text(c, pt, sv, b);
+    buf_puts(b, ")");
+    return;
+  }
   emit_pm_eq(c, t, pt, ex, b);
 }
 static int emit_pm_cond_subj(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b);
@@ -24380,14 +24391,17 @@ int block_of_body(Compiler *c, int body) {
 /* How many statements open block body `body` by rebinding a parameter the
    body assigns: desugar_reassigned_block_params turns `|x|` into `|P_<slot of x>|`
    and prepends `x = P_<slot of x>`, marked `bp_rebind`. A destructured
-   parameter starts with a synthetic `destr_splice` assignment. Both set up the iteration,
+   parameter starts with a synthetic `destr_splice` assignment, and a block
+   whose parameters a builtin's values bind by a prologue (bs_prepend) with
+   its `bs_prologue` statements. They set up the iteration,
    like the parameter binding itself, so a `redo` re-runs the body after
    them: before them, it put the parameter back to the yielded value and lost
    the body's write. */
 int block_param_rebind_len(const NodeTable *nt, int body) {
   int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   int k = 0;
-  while (k < n && (nt_int(nt, st[k], "bp_rebind", 0) || nt_int(nt, st[k], "destr_splice", 0))) k++;
+  while (k < n && (nt_int(nt, st[k], "bp_rebind", 0) || nt_int(nt, st[k], "destr_splice", 0) ||
+                   nt_int(nt, st[k], "bs_prologue", 0))) k++;
   return k;
 }
 

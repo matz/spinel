@@ -2994,17 +2994,36 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        CRuby refuses the count: an operator takes one operand, an Array's or
        a String's [] one or two. A call with a splat is counted once the
        splat is spread (bop_flat below). */
-    int bop_ops = 0, bop_min = 0, bop_max = 0;
+    int bop_ops = 0, bop_min = 0, bop_max = 0, bop_slice = 0;
     if (binop) {
       LocalVar *rlv = scope_local(tm, tm->pnames[0]);
       bop_ops = bop_min = bop_max = tm->nparams - shift;
       /* (a String's handle too: a shared String the Method binds) */
       if (sp_streq(bam_builtin_sym(c, target, ""), "[]") && rlv &&
           (ty_is_array(rlv->type) || ty_is_string(rlv->type))) {
-        bop_min = 1; bop_max = 2;
+        bop_min = 1; bop_max = 2; bop_slice = bop_ops == 1;
       }
     }
     int bop_flat = binop && nt_argv_has_splat(nt, argv, argc);
+    /* (an Array's or a String's [] given two, whose wrapper takes one operand: the slice of the receiver the
+       Method holds, as `recv[a, b]` answers) */
+    if (bop_slice && argc == 2 && !bop_flat && nt_ref(nt, id, "block") < 0) {
+      int tb = ++g_tmp;
+      Repr rp = repr_of(c, id);
+      buf_printf(b, "({ sp_RbVal _t%d = ", tb); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d_a = ", tb, tb); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d_a); sp_RbVal _t%d_b = ", tb, tb); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; sp_RbVal _t%d_r = sp_poly_slice_or_call(sp_bm_receiver((const sp_BoundMethod *)_t%d.v.p), _t%d_a, _t%d_b); ",
+                 tb, tb, tb, tb);
+      char rv[32]; snprintf(rv, sizeof rv, "_t%d_r", tb);
+      /* (a String answer the call hands on as its handle, which the consumer reads: call_lifted_reads_bytes) */
+      if (rp.kind != RK_BOXED && rp.kind != RK_NONE && rp.as_ty == TY_STRING && repr_native_call_handle(c, id))
+        emit_unbox_repr(c, repr_rendered(c, TY_STRING, 1), rv, b);
+      else if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_repr(c, rp, rv, b);
+      else buf_puts(b, rv);
+      buf_puts(b, "; })");
+      return 1;
+    }
     if (binop && argc > bop_ops && !bop_flat) {
       char exp[16];
       arity_expected(exp, sizeof exp, bop_min, bop_max);

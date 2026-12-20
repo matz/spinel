@@ -747,6 +747,12 @@ static int fill_value_fits(Compiler *c, int call, TyKind rt) {
     fv = bn > 0 ? infer_type(c, bs[bn - 1]) : TY_NIL;
     TyKind nx = block_next_value_ty(c, body);
     if (nx != TY_UNKNOWN) fv = fv == TY_UNKNOWN ? nx : ty_unify(fv, nx);
+    /* (a join of kinds, `next :s if c; i.to_s` or `c ? :s : i.to_s`, is the first value of them
+       the slots cannot hold, as the store evidence reads it) */
+    if (fv == TY_POLY && fe != TY_POLY) {
+      unsigned fnum = 0;
+      fv = block_store_value_ty(c, body, bn > 0 ? bs[bn - 1] : -1, fv, fe, &fnum);
+    }
   }
   else {
     int an; const int *av = nt_call_args(nt, call, &an);
@@ -1071,7 +1077,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rbody = rblk >= 0 ? nt_ref(nt, rblk, "body") : -1;
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
-          TyKind bt = infer_type(c, rbb[rbn - 1]);
+          /* (with every value a `next` hands back: `next "s" if c; a + 1`) */
+          TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
           /* A block can change the accumulator's class even when the
              array itself has a single concrete element type. */
           if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||
@@ -1778,6 +1785,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          read is boxed (#8219) */
       if (sp_streq(name, "instance_variable_get") && argc == 1) { *out = TY_POLY; return 1; }
       if (sp_streq(name, "instance_variable_set") && argc == 2) { *out = TY_POLY; return 1; }
+      if (sp_streq(name, "remove_instance_variable") && argc == 1 && a0k != NK_SplatNode) { *out = TY_POLY; return 1; }
     }
     /* attr reader (resolve alias so `alias v access_token` returns @access_token type) */
     if (attr_reader_ty(c, cid, name, out)) {

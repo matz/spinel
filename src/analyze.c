@@ -9409,6 +9409,23 @@ static int desugar_builtin_super_method(Compiler *c) {
    `def __bam_N(*__bam_r) = format(*__bam_r)`, the capture's symbol retargeted at it. kcls >= 0: a class method's
    `method(:const_get)`, whose call names that class; kern: the call is Kernel's own function, whatever the program
    defines in front of it. 0 where an earlier pass made it already. */
+/* Does local read r, of an Array or a Hash type as inference has it so far, also take a literal of the
+   other kind (`x = []; x = {a: 1} if c`): an empty literal takes its type from the other write here, and
+   the local is boxed in the end, so a Method made on it binds through the boxed form */
+static int bam_local_mixes_containers(Compiler *c, int r, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode || !(ty_is_array(rt) || ty_is_hash(rt))) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  int sc = c->nscope[r], ary = 0, hash = 0;
+  if (!nm || nt_int(nt, r, "depth", 0)) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (c->nscope[w] != sc || nt_int(nt, w, "depth", 0) || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    NodeKind vk = nt_kind(nt, nt_paren_single(nt, nt_ref(nt, w, "value")));
+    ary |= vk == NK_ArrayNode;
+    hash |= vk == NK_HashNode;
+  }
+  return ary && hash;
+}
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -9421,6 +9438,11 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
      or `def __bam_N(*__bam_r) = puts(*__bam_r)` when they disagree; one
      parameter when there are none */
   int knf = bam_call_argc(c, id, NULL);
+  /* a Kernel function's Method no site is counted for
+     (`[method(:Integer)][0].call("ff", 16)`, held where the sites are not
+     traced) is called through its thunk with whatever count the call
+     gives: the wrapper takes any */
+  if (knf < 0 && !ctor && kcls < 0 && !kern) knf = BAM_VARIADIC;
   if (knf > 8) knf = BAM_VARIADIC;
   if (knf != BAM_VARIADIC && knf < 1) knf = 1;
   /* puts, print, p and pp take any number of arguments of any kind, so
@@ -9445,7 +9467,12 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
     knf = BAM_VARIADIC;
   /* (a class's `new` hands initialize whatever a call gives: any count, keywords and a block) */
   if (ctor) knf = BAM_VARIADIC;
-  int ckw = ctor;
+  /* (the conversion functions take an `exception:` keyword: their wrapper
+     hands keywords on, `Integer(*__bam_r, **__bam_k)`, and they call no block) */
+  int kconv = !ctor && kcls < 0 && !kern &&
+              (sp_streq(ksym, "Integer") || sp_streq(ksym, "Float") || sp_streq(ksym, "Rational") || sp_streq(ksym, "Complex"));
+  if (kconv) { knf = BAM_VARIADIC; kout = 1; }
+  int ckw = ctor || kconv;
   int kparams, kargs;
   /* `&__bam_b` always, as the Method's own wrapper takes it: a call
      lane the sites do not name (a boxed read) carries a block too */
@@ -10184,6 +10211,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
@@ -14759,6 +14787,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             decline = 1;                                             /* the class owns the name */
           /* (an Enumerable with no each: its each's NoMethodError, desugar_enum_no_each_call) */
           else if (ty_is_object(rt) && enum_no_each_call_class(c, id) >= 0) decline = 1;
+          /* (and an object with no Enumerable behind it has no to_set: its
+             NoMethodError, where Set.new said "value must be enumerable") */
+          else if (ty_is_object(rt) && ty_object_class(rt) >= 0 && !comp_enum_behind(c, ty_object_class(rt))) decline = 1;
+          int poly_recv = rt == TY_POLY;
           if (!decline) {
             int cst = nt_new_node(nt, "ConstantReadNode");
             int one = nt_new_node(nt, "ArgumentsNode");
@@ -14781,7 +14813,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                  not what the class's own #to_a has to answer) */
               int arg = ty_is_array(rt) || ty_is_object(rt) || rt == TY_POLY ? recv : toa;
               nt_node_set_arr(nt, one, "arguments", &arg, 1);
-              nt_node_set_str(nt, id, "name", "new");
+              /* (a value of several types goes through __sp_to_set, which raises
+                 for one with no Enumerable behind it) */
+              nt_node_set_str(nt, id, "name", poly_recv && sp_streq(tsr->target, "Set") ? "__sp_to_set" : "new");
               nt_node_set_ref(nt, id, "receiver", cst);
               nt_node_set_ref(nt, id, "arguments", one);
               /* a block maps each element on the way in: Set.new's own block
@@ -25204,6 +25238,14 @@ static void oa_index_reads(Compiler *c, OaCtx *ctx) {
     NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
       if (dead && dead[id]) continue;
       oa_set_read_slot(ctx, id, oa_local_slot(c, ctx, id));
+    }
+    /* a write answers the Array it stores: one whose value something reads
+       (`$g = (rows = [])`) hands the slot's Array on as a read would, to a
+       consumer no slot models */
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+      if ((dead && dead[id]) || oa_value_dropped(c, id)) continue;
+      int i = oa_local_slot(c, ctx, id);
+      if (i >= 0) ctx->sl[i].alive = 0;
     }
   }
   if (ctx->has_const_slot) {
@@ -38207,7 +38249,19 @@ static int mark_hash_nil_values(Compiler *c) {
       continue;
     }
     if (nm && is_hash_transform(nm)) {
-      unsigned char *f = hash_vnil_flag(c, infer_type(c, id));
+      TyKind tt = infer_type(c, id);
+      /* (a call whose block may break answers boxed, but the Hash it builds where none does is the kind its
+         keys and values make: a key transform's values are the receiver's, a value transform's keys) */
+      int tk = sp_streq(nm, "transform_keys");
+      if (tt == TY_POLY && (tk || sp_streq(nm, "transform_values")) && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode &&
+          nt_ref(nt, id, "receiver") >= 0) {
+        int bd = nt_ref(nt, nt_ref(nt, id, "block"), "body"), bn = 0;
+        const int *bs = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &bn) : NULL;
+        TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
+        if (bn > 0 && ty_is_hash(rt))
+          tt = tk ? ty_hash_of(infer_type(c, bs[bn - 1]), ty_hash_val(rt)) : ty_hash_of(ty_hash_key(rt), infer_type(c, bs[bn - 1]));
+      }
+      unsigned char *f = hash_vnil_flag(c, tt);
       if (!f || *f) continue;
       int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
       if (recv < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
@@ -49284,12 +49338,11 @@ static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm) {
   }
   return 0;
 }
-/* The statements of a plain `begin ... end` (no rescue, else or ensure) that stands as a statement of the body:
+/* The statements of a plain `begin ... end` (no rescue or else; an ensure runs after them) that stands as a statement of the body:
    the body's own, as one written there is (NULL for any other node) */
 static const int *body_send_decl_begin(const NodeTable *nt, int id, int *n) {
   *n = 0;
-  if (nt_kind(nt, id) != NK_BeginNode || nt_ref(nt, id, "rescue_clause") >= 0 || nt_ref(nt, id, "else_clause") >= 0 ||
-      nt_ref(nt, id, "ensure_clause") >= 0)
+  if (nt_kind(nt, id) != NK_BeginNode || nt_ref(nt, id, "rescue_clause") >= 0 || nt_ref(nt, id, "else_clause") >= 0)
     return NULL;
   int b = nt_ref(nt, id, "statements");
   return b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", n) : NULL;
@@ -49327,8 +49380,8 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
   }
   if (!sp_streq(nm, "__send__") && ct_method_defined(nt, nm) && send_decl_class_has(nt, owner, nm)) return 0;
   int sac; const int *sav = nt_call_args(nt, id, &sac);
-  if (sac < 1 || sac - 1 > 64 || nt_kind(nt, sav[0]) != NK_SymbolNode) return 0;
-  const char *mn = nt_str(nt, sav[0], "value");
+  if (sac < 1 || sac - 1 > 64 || (nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode)) return 0;
+  const char *mn = nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content");   /* (`send("define_method", :m)` names it as the Symbol does) */
   return mn && send_decl_name(mn);
 }
 int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
@@ -49344,7 +49397,7 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
     return done;
   }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
-  char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], "value"));
+  char mbuf[32]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, sav[0], nt_kind(nt, sav[0]) == NK_SymbolNode ? "value" : "content"));
   int rest[64], nrest = sac - 1;
   for (int k = 0; k < nrest; k++) rest[k] = sav[k + 1];
   int na = nrest > 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
@@ -49354,9 +49407,13 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
     c->nscope[na] = c->nscope[id];
     nt_node_set_arr(nt, na, "arguments", rest, nrest);
   }
+  int word = sav[0];
   nt_node_set_str(nt, id, "name", mbuf);
   nt_node_set_ref(nt, id, "arguments", na);
   nt_node_set_ref(nt, id, "receiver", -1);   /* (the body's own self: `private` and its kin take no receiver) */
+  /* (the word sent, out of the tree now, no longer reads as a literal the program spells: a `:define_method` there
+     made method_body_next_to_return take the program for one with a define_method of its own) */
+  nt_node_reset_keep_loc(nt, word, "NilNode");
   return 1;
 }
 /* `LIST.each { |m| include m }` as a statement of a class or module body (also extend and prepend, on self): the modules a
@@ -50091,6 +50148,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_kernel_fn_aliases", desugar_kernel_fn_aliases(c));   /* alias pp2 puts; pp2 x -> puts x, after the alias */
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
+  AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
   AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */
   AN_STEP_V("desugar_vis_word_args", desugar_vis_word_args(c));   /* class K; private (nil; :m) / n = :m; private n -> private :m */
   AN_STEP_V("desugar_class_eval_value_tail", desugar_class_eval_value_tail(c));   /* x = K.class_eval do def a = 1; :v end -> x = (K.class_eval do def a = 1 end; K.class_eval do :v end) */

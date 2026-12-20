@@ -5616,6 +5616,17 @@ static int mrv_arms(const NodeTable *nt, int v, int *out, int cap) {
    receiver? (`(s << "a") << "b"` already appends to s.) */
 static int mrv_paren_value(const NodeTable *nt, int v) {
   NodeKind k = nt_kind(nt, v);
+  /* (another paren by its own value: one answering a call's, which the
+     call reaches, moved the call in again on each round, one paren deeper,
+     and a chain of `(nil; (nil; s).concat(x)).concat(x)` ran inference to
+     its cap) */
+  for (int d = 0; k == NK_ParenthesesNode && d < 64; d++) {
+    int b = nt_ref(nt, v, "body"), bn = 0;
+    const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    if (!bn) return 1;
+    v = bb[bn - 1];
+    k = nt_kind(nt, v);
+  }
   if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
       k == NK_ClassVariableReadNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode ||
       k == NK_ParenthesesNode || k == NK_OrNode) return 1;
@@ -25666,12 +25677,28 @@ static int dm_interp_name_may_be_dm(const NodeTable *nt, int call) {
    The program is searched only when the body owns a `next`. */
 int method_body_next_to_return(NodeTable *nt, int id) {
   if (!owned_next_walk(nt, id, 0, 0)) return 0;
-  for (int d = 0; d < nt->count; d++) {
+  /* (a literal a send names the method by, `send(:define_method, :m) { }`, calls the method: it makes none) */
+  int *sent = NULL, nsent = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, s) {
+    const char *sn = nt_str(nt, s, "name");
+    int sac; const int *sav = sn && is_send_family(sn) ? nt_call_args(nt, s, &sac) : NULL;
+    if (!sav || sac < 1) continue;
+    sent = sp_xrealloc(sent, sizeof(int) * (size_t)(nsent + 1));
+    sent[nsent++] = sav[0];
+  }
+  int dm = 0;
+  for (int d = 0; d < nt->count && !dm; d++) {
     NodeKind k = nt_kind(nt, d);
     const char *dn = k == NK_DefNode ? nt_str(nt, d, "name") : sym_or_str_literal(nt, d);
-    if (dn && (sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method"))) return 0;
-    if (k == NK_CallNode && dm_interp_name_may_be_dm(nt, d)) return 0;
+    if (dn && (sp_streq(dn, "define_method") || sp_streq(dn, "define_singleton_method"))) {
+      int by_send = 0;
+      for (int j = 0; j < nsent && !by_send && k != NK_DefNode; j++) by_send = sent[j] == d;
+      dm = !by_send;
+    }
+    if (k == NK_CallNode && dm_interp_name_may_be_dm(nt, d)) dm = 1;
   }
+  free(sent);
+  if (dm) return 0;
   return owned_next_walk(nt, id, 0, 1);
 }
 
@@ -28048,6 +28075,18 @@ static const char *cdef_core_mixin_name(const NodeTable *nt, int id) {
   }
   return NULL;
 }
+/* The first argument of a receiverless `include`, `prepend` or `extend` that is a constant naming no builtin
+   module (a module of the program, whose ancestry may bring one: ccm_prog_core), or -1 */
+static int cdef_prog_mixin_arg(const NodeTable *nt, int id) {
+  const char *cn = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+  if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "extend") && !sp_streq(cn, "prepend"))) return -1;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    const char *mn = nt_is_const_ref_kind(nt_kind(nt, av[i])) ? nt_str(nt, av[i], "name") : NULL;
+    if (mn && !is_builtin_module_name(mn)) return av[i];
+  }
+  return -1;
+}
 /* The includes and extends of a builtin module under a run-time condition
    in a class or module body, with the class node each is in, for
    refuse_cond_core_mixins */
@@ -28071,7 +28110,7 @@ static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int
                "(see docs/limitations.md)", class_def_key(c, v[i].cls));
       unsupported_feature_collect(c, v[i].def, msg);
     }
-    if (v[i].lf >= 0 && !v[i].cm && cdef_core_mixin_name(nt, v[i].lf)) {
+    if (v[i].lf >= 0 && !v[i].cm && (cdef_core_mixin_name(nt, v[i].lf) || cdef_prog_mixin_arg(nt, v[i].lf) >= 0)) {
       SP_VEC_ENSURE(ccm_v, ccm_cap, ccm_n + 1, 8);
       ccm_v[ccm_n][0] = v[i].lf;
       ccm_v[ccm_n++][1] = v[i].cls;
@@ -28117,7 +28156,22 @@ void refuse_cond_core_mixins(Compiler *c) {
   for (int i = 0; i < ccm_n; i++) {
     int id = ccm_v[i][0];
     const char *mn = cdef_core_mixin_name(nt, id), *w = nt_str(nt, id, "name");
-    if (!mn || ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
+    if (!mn) {
+      /* (a module of the program whose ancestry brings a builtin module: the same, by the module it brings) */
+      int arg = cdef_prog_mixin_arg(nt, id), pk = arg >= 0 ? const_node_class_index(c, arg) : -1;
+      static const char *const core[] = { "Math", "Comparable", "Enumerable", NULL };
+      for (int q = 0; core[q] && !mn && pk >= 0 && !c->classes[pk].is_builtin_const; q++)
+        if (comp_class_is_module(c, &c->classes[pk]) &&
+            (comp_chain_includes_core(c, pk, core[q]) || (q == 1 && comp_comparable_reaches(c, pk)))) mn = core[q];
+      if (!mn || ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
+      snprintf(msg, sizeof msg, "%s of the module %s, which brings the builtin module %s, under a condition only the "
+               "run time decides is not supported where the ancestry does not hold it already: the ancestry and %s's "
+               "methods would answer as if it had not run; %s it unconditionally (see docs/limitations.md)",
+               w, nt_str(nt, arg, "name"), mn, mn, w);
+      unsupported_feature_collect(c, id, msg);
+      continue;
+    }
+    if (ccm_held(c, ccm_v[i][1], mn, sp_streq(w, "extend") ? 1 : sp_streq(w, "prepend") ? 2 : 0)) continue;
     snprintf(msg, sizeof msg, "%s of the builtin module %s under a condition only the run time decides is not "
              "supported where the ancestry does not hold it already: the ancestry and %s's methods would answer "
              "as if it had not run; %s it unconditionally (see docs/limitations.md)", w, mn, mn, w);
@@ -36389,9 +36443,13 @@ static int bs_bind_dynamic(BsB *b, const BsShape *s, const char *ary, int copy_d
   return n;
 }
 
-/* Prepend the statements pro[0..np) to the block's body. */
+/* Prepend the statements pro[0..np) to the block's body. They bind the
+   parameters, as the call's own binding does, so a `redo` re-runs the body
+   after them (block_param_rebind_len): before them, it evaluated a
+   default again (`|a, b = 7| b += 1; redo` set b back to 7). */
 static int bs_prepend(BsB *b, int blk, const int *pro, int np) {
   NodeTable *nt = b->nt;
+  for (int i = 0; i < np; i++) if (pro[i] >= 0) nt_node_set_int(nt, pro[i], "bs_prologue", 1);
   int body = nt_ref(nt, blk, "body");
   int on = 0;
   const int *old = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &on) : NULL;
@@ -56927,6 +56985,11 @@ int desugar_class_eval_block_stmts(Compiler *c) {
         int cp = nt_is_class_or_mod_kind(jk) ? nt_ref(nt, bb[j], "constant_path") : -1;
         if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), kn)) is_mod = jk == NK_ModuleNode;
       }
+      /* (a builtin class or module, which a reopening reopens too, whether or not the program reopens it ahead:
+         `String.class_eval do def hi = 1; puts "e" end` was left a call, and no class_eval of a builtin's answers
+         at run time) */
+      int builtin = 0;
+      { int bm = 0; if (bce_target(nt, recv, &bm)) { is_mod = bm; builtin = 1; } }
       if (is_mod < 0) continue;
       int body = nt_ref(nt, blk, "body"), sn = 0;
       const int *sb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
@@ -56977,6 +57040,15 @@ int desugar_class_eval_block_stmts(Compiler *c) {
       CebJump jp = { 0 };
       if (!sc.bad) nt_walk_preorder(nt, body, ceb_jump, &jp);
       if (sc.bad || jp.bad) continue;
+      /* (a builtin's reopening takes the block's statements as its own body, which it runs as the block does
+         under the checks above: a bare class_eval inside it registered no module def or attr_accessor) */
+      if (builtin) {
+        int rb = bce_reopening(nt, st, recv, is_mod, body);
+        if (rb < 0) continue;
+        bb[i] = rb;
+        any = 1;
+        continue;
+      }
       int inner = nt_new_node(nt, "StatementsNode");
       if (inner < 0) continue;
       int rn = bce_reopening(nt, st, recv, is_mod, inner);
@@ -57201,6 +57273,40 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
     }
   }
   return -1;
+}
+/* `class << K; begin include M end; end`: a plain begin (no rescue, else or
+   ensure) standing as a statement of a singleton class body is its
+   statements, run in order there, and the passes that read the body's
+   declarations (an include, a def) read them in its place. */
+int desugar_sclass_plain_begin(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) {
+    int body = nt_ref(nt, d, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i];
+      if (nt_kind(nt, st) != NK_BeginNode || nt_ref(nt, st, "rescue_clause") >= 0 ||
+          nt_ref(nt, st, "else_clause") >= 0 || nt_ref(nt, st, "ensure_clause") >= 0)
+        continue;
+      int s = nt_ref(nt, st, "statements"), sn = 0;
+      const int *ss = s >= 0 && nt_kind(nt, s) == NK_StatementsNode ? nt_arr(nt, s, "body", &sn) : NULL;
+      if (!ss && s >= 0) continue;
+      /* (an empty begin is nil, which nothing in a body reads but its last statement) */
+      if (sn == 0 && i == bn - 1) continue;
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn - 1 + sn + 1));
+      memcpy(nb, bb, sizeof(int) * (size_t)i);
+      if (sn) memcpy(nb + i, ss, sizeof(int) * (size_t)sn);
+      memcpy(nb + i + sn, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
+      nt_node_set_arr(nt, body, "body", nb, bn - 1 + sn);
+      free(nb);
+      bb = nt_arr(nt, body, "body", &bn);
+      i += sn - 1;
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 static int bvw_has_def(const NodeTable *nt, int n) {
   if (n < 0) return 0;

@@ -13784,9 +13784,12 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
       if (sub_mi < 0 || sub_def == ci) continue;   /* unresolved, or ci-native */
       /* The nearest one may be a copy just made for an intermediate class (Test
          between Runnable and AddTest): copied from it, ci's version would call
-         that class's own copies, with that class as self. Copy the original. */
+         that class's own copies, with that class as self. Copy the original: one of an
+         ancestor of ci's (the copies an extend makes on every class, of a `class Class` reopening's method, are
+         another class's each: copied from an unrelated one, the arm never read ci's own class ivar). */
       for (int o = 1; o < sub_mi; o++)
-        if (c->scopes[o].def_node == c->scopes[sub_mi].def_node && c->scopes[o].is_cmethod) {
+        if (c->scopes[o].def_node == c->scopes[sub_mi].def_node && c->scopes[o].is_cmethod &&
+            is_descendant(c, ci, c->scopes[o].class_id)) {
           sub_mi = o; sub_def = c->scopes[o].class_id; break;
         }
       if (sub_def == ci) continue;

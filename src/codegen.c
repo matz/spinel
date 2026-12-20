@@ -25104,7 +25104,20 @@ static const char *ws_method_name(const Scope *s, char *buf, size_t cap) {
 /* Walk every widened slot, in scope order then parameter order, calling
    `fn` on each. The two readers -- the --emit-types JSON and --warn-widen's
    stderr lines -- see the same slots at the same positions (#4522). */
-static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedSlot *, void *), void *ud) {
+/* The slots a reader has been given, by position: a module's instance method
+   is a scope of its own and a copy in each class that includes it, all at the
+   one def, and the program wrote one slot. */
+typedef struct { int fid, line, col, slot; const char *name; } WsKey;
+typedef struct { WsKey *k; int n, cap; } WsSeen;
+static WsSeen g_ws_warned;
+static int ws_seen_add(WsSeen *q, int fid, int line, int col, int slot, const char *name) {
+  for (int i = 0; i < q->n; i++)
+    if (q->k[i].fid == fid && q->k[i].line == line && q->k[i].col == col && q->k[i].slot == slot && sp_streq(q->k[i].name, name)) return 1;
+  SP_VEC_ENSURE(q->k, q->cap, q->n + 1, 16);
+  q->k[q->n++] = (WsKey){ fid, line, col, slot, name };
+  return 0;
+}
+static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedSlot *, void *), void *ud, WsSeen *seen) {
   const NodeTable *nt = c->nt;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
@@ -25141,6 +25154,7 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
       else if (!ret_slot_widened(s)) continue;
       w.line = (int)nt_int(nt, at, "node_line", 0); w.col = (int)nt_int(nt, at, "node_col", 0);
       if (w.line <= 0) { w.line = dln; w.col = dcol; }
+      if (seen && ws_seen_add(seen, fid, w.line, w.col, i, s->name)) continue;
       w.end_line = (int)nt_int(nt, at, "node_end_line", 0);
       w.end_col = (int)nt_int(nt, at, "node_end_col", 0);
       fn(c, &w, ud);
@@ -25671,7 +25685,7 @@ static void warn_boxed_builtins(Compiler *c) {
 static void warn_after_emission(Compiler *c) {
   if (g_opt_warn_widen) {
     g_ws_pass = WS_LATE;
-    each_widened_slot(c, warn_widened_slot, NULL);
+    each_widened_slot(c, warn_widened_slot, NULL, &g_ws_warned);
     g_ws_pass = WS_ALL;
   }
   if (g_opt_warn_boxed_builtin) warn_boxed_builtins(c);
@@ -25996,7 +26010,9 @@ static char *build_types_json(Compiler *c) {
      def. The marker used to sit on the def and say "a parameter or return",
      and the reader worked out which from the RBS (#4522). */
   { WidenJson j = { &b, dn };
-    each_widened_slot(c, json_widened_slot, &j);
+    WsSeen once; memset(&once, 0, sizeof once);
+    each_widened_slot(c, json_widened_slot, &j, &once);
+    free(once.k);
     dn = j.n; }
   if (g_opt_warn_boxed_builtin) dn = json_boxed_builtins(c, &b, dn);
   /* What codegen decided, per node it decided for (#4522): every emitted
@@ -31799,7 +31815,7 @@ char *codegen_program(const NodeTable *nt) {
      compiler's own methods with no function wait for it (WS_LATE). */
   if (g_opt_warn_widen) {
     g_ws_pass = g_opt_emit_symbol_map || g_opt_emit_rbs ? WS_ALL : WS_EARLY;
-    each_widened_slot(c, warn_widened_slot, NULL);
+    each_widened_slot(c, warn_widened_slot, NULL, &g_ws_warned);
     g_ws_pass = WS_ALL;
   }
   const char *sym_out = g_opt_emit_symbol_map;

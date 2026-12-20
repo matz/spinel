@@ -17401,6 +17401,15 @@ static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fre
   }
   int recv = nt_ref(nt, id, "receiver");
   int kernel = recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind");
+  /* (Kernel's String takes a keyword hash as its one positional argument, `String(force: true)`, and emits its
+     handle as for any other: the row is the call's) */
+  if (call_plain_argc(c, id) < 0) {
+    int ac;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (!kernel || nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_BLOCK)) return NULL;
+    const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_KERNEL, name, 0, NULL);
+    return op && op->emit == BOPE_KERNEL_STRING && cplan_handle_emitter(op) && cplan_kernel_row(c, id, name) ? op : NULL;
+  }
   if (kernel) {
     const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_KERNEL, name, 0, NULL);
     if (cplan_handle_emitter(op) && cplan_kernel_row(c, id, name)) return op;

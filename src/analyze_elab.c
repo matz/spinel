@@ -9342,6 +9342,22 @@ static void lr_value_write(Compiler *c, int e) {
   }
 }
 
+/* A rescued failure can leave a later local definition live. Visibility
+   changes and earlier guarded suffixes can both leave it in place.
+   Stop at a definite undef so a removed entry cannot reappear. */
+static int lr_undef_guarded(const LrHist *h, int node) {
+  for (int i = h ? h->n - 1 : -1; i >= 0; i--) {
+    const LrDef *d = &h->v[i];
+    if (d->kind == LR_VIS) continue;
+    /* A repeated operand shares its first occurrence's guard. */
+    if (d->kind == LR_UNDEF && d->node == node) return d->may == LR_MAY_IN;
+    if (d->kind == LR_UNDEF && d->may == LR_MAY_IN) continue;
+    return (d->kind == LR_DEF || d->kind == LR_ALIAS || d->kind == LR_READER || d->kind == LR_WRITER) &&
+           !d->may && !d->body && !d->unplaced && !d->absent && !d->arm1;
+  }
+  return 0;
+}
+
 /* An alias or undef statement's entries, on class side (cls, sg) */
 static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int may) {
   const NodeTable *nt = x->c->nt;
@@ -9349,7 +9365,12 @@ static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int 
   if (nt_kind(nt, node) == NK_AliasMethodNode)
     lr_method(x, cls, sg, nn >= 0 ? vis_arg_name(nt, nn) : NULL, node, LR_ALIAS, bvis, may, on >= 0 ? vis_arg_name(nt, on) : NULL);
   const int *v = nt_kind(nt, node) == NK_UndefNode ? nt_arr(nt, node, "names", &n) : NULL;
-  for (int i = 0; i < n; i++) lr_method(x, cls, sg, vis_arg_name(nt, v[i]), node, LR_UNDEF, bvis, may, NULL);
+  int partial = n && x->r->st[x->cur].partial && nt_int(nt, node, "undef_dynamic", 0);
+  for (int i = 0; i < n; i++) {
+    const char *name = vis_arg_name(nt, v[i]);
+    int guarded = partial && i && name && lr_undef_guarded(lr_hist(x->r, cls, sg, name, 0), node);
+    lr_method(x, cls, sg, name, node, LR_UNDEF, bvis, guarded ? LR_MAY_IN : may, NULL);
+  }
 }
 
 
@@ -26799,10 +26820,17 @@ static int lr_attr_placed_may(Compiler *c, const LrDef *d) {
 static int lr_cond_accessor(Compiler *c, const LrHist *h, const LrDef *d) {
   return (d->kind == LR_READER || d->kind == LR_WRITER) && !d->body && lr_applied(c, h, d) == 2;
 }
-/* (does history h hold one?) */
+/* An unconditional accessor also needs a version cell if a later
+   guarded undef may leave it live. Presence and calls must agree. */
 static int lr_hist_cond_accessor(Compiler *c, const LrHist *h) {
-  for (int j = 0; j < h->n; j++)
-    if (lr_is_version(&h->v[j]) && lr_cond_accessor(c, h, &h->v[j])) return 1;
+  int accessor = 0;
+  for (int j = 0; j < h->n; j++) {
+    const LrDef *d = &h->v[j];
+    if (accessor && d->kind == LR_UNDEF && d->may == LR_MAY_IN) return 1;
+    if (!lr_is_version(d)) continue;
+    if (lr_cond_accessor(c, h, d)) return 1;
+    accessor = d->kind == LR_READER || d->kind == LR_WRITER;
+  }
   return 0;
 }
 /* (or one a call or a presence reader may meet before its first version runs, lr_late_make: its accessor versions

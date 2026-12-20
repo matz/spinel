@@ -9210,12 +9210,16 @@ int cplan_implied_entry_cells(Compiler *c, int mi, int undefined, CplanCells *ou
   return any;
 }
 
-/* See call_plan.h. */
-int cplan_cells_fixed(const CplanCells *cs) {
-  for (int k = 0; k < cs->n; k++)
-    if (cs->vis[k][0] || cs->ans[k] != cs->els) return 0;
-  return 1;
+/* A trailing version with the fallback answer needs no test. An
+   inherited accessor can lack a cell while a nearer undef still needs
+   its own. Only trim the suffix: earlier tests can mask later ones. */
+static int presence_tests(const CplanCells *cs) {
+  for (int k = cs->n - 1; k >= 0; k--)
+    if (cs->vis[k][0] || cs->ans[k] != cs->els) return k + 1;
+  return 0;
 }
+/* See call_plan.h. */
+int cplan_cells_fixed(const CplanCells *cs) { return !presence_tests(cs); }
 static int ver_history_guard(const Compiler *c, int cls, int sg, const char *name) {
   for (int k = 0; k < c->nver_guards; k++) {
     const struct VerGuard *g = &c->ver_guards[k];
@@ -9737,12 +9741,13 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
 /* ...one arm of list l: class k's answer, from cells *cs where some (PRA_CELLS, or the answer they fix) or
    from answer a; 0, adding none, where the cells cannot be read (a boxed receiver's or a class value's class
    then answers as the reader does without cells) */
-static int presence_arm(Compiler *c, CplanPresList *l, int k, const CplanCells *cs, int a) {
-  if (cs && !cplan_cells_fixed(cs) && !cplan_cells_testable(c, cs)) return 0;
+static int presence_arm(Compiler *c, CplanPresList *l, int k, CplanCells *cs, int a) {
+  if (cs) cs->n = presence_tests(cs);
+  if (cs && !cplan_cells_testable(c, cs)) return 0;
   if (!(l->n & (l->n - 1))) l->arm = sp_xrealloc(l->arm, sizeof *l->arm * (size_t)(l->n ? 2 * l->n : 1));
   CplanPresArm *m = &l->arm[l->n++];
   m->cls = k;
-  m->ans = !cs ? a : cplan_cells_fixed(cs) ? cs->els : PRA_CELLS;
+  m->ans = !cs ? a : cs->n ? PRA_CELLS : cs->els;
   if (cs) m->cells = *cs;
   return 1;
 }
@@ -26520,6 +26525,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
   int els, like = c->scopes[last].def_node;
   if (w->bycount) {   /* (no entry of its own: its versions answer reflection as an entry's def does, ver_cond_scope, and only the calls bound to them reach them) */
     for (int i = 0; i < nv; i++) {
+      if (to[i] < 0) continue;
       nt_node_set_int(nt, c->scopes[to[i]].def_node, "cond_def_refl", 1);
       nt_node_set_int(nt, c->scopes[to[i]].def_node, "cond_def_bycount", 1);
       c->scopes[to[i]].replaced = 1;
@@ -27269,7 +27275,7 @@ static int ver_in_unrun_body(const Compiler *c, const int *par, int n) {
    one, and for super's target or method_missing when it takes one
    (ver_else_block), to pass it on. */
 static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, const ElabVersion *vs, const int *to, int nv,
-                          const char *refuse, int hcls, int held) {
+                          const char *refuse, int hcls, int held, const ElabVersion *blocked, int nb) {
   Compiler *c = q->c;
   int blk = 0, undef = 0, last = -1, els = VK_NOMETHOD, eb;
   for (int i = 0; i < nv; i++) {
@@ -27315,7 +27321,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
     }
     for (int i = 0; i < seen.n; i++) {
       q->far = seen.v[i] + 1;
-      ver_named_add(q, cls, sg, name, vs, to, nv, refuse, hcls, held);
+      ver_named_add(q, cls, sg, name, vs, to, nv, refuse, hcls, held, blocked, nb);
     }
     q->far = 0;
     free(seen.v);
@@ -27338,7 +27344,7 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   if (els == VK_KEEP && !held) return;
   if (els == VK_KEEP) refuse = "cond_def_override";
   eb = refuse ? 0 : ver_else_block(c, cls, sg, last, els, name, ar);
-  if (undef && !refuse) {
+  if ((undef || nb) && !refuse) {
     int mb = ver_else_block(c, cls, sg, last, VK_MM, name, -1);
     if (mb) blk = 1;
   }
@@ -27348,6 +27354,13 @@ static void ver_named_add(VerNamedAsks *q, int cls, int sg, const char *name, co
   *w = (VerNamed){ cls, sg, hcls, nv, ar, blk, els, blk && eb != 1, !refuse && (held & 1), (held & 4) != 0, 0, bycount, last, 0, name, refuse, { { 0 } }, { 0 } };
   memcpy(w->vs, vs, sizeof *vs * (size_t)nv);
   memcpy(w->to, to, sizeof *to * (size_t)nv);
+  /* A successful undef blocks the inherited fallback. It shares the
+     accessor's cell but supplies neither a scope nor an arity, so add
+     its missing-method arm after planning the callable versions. */
+  for (int i = 0; i < nb; i++) {
+    w->vs[w->nv] = blocked[i];
+    w->to[w->nv++] = -1;
+  }
 }
 /* (built once, at the first module's history: every mixin's class, listed
    under its module, and the scopes in def_node order, each its def_node
@@ -27433,6 +27446,8 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
   const char *refuse = NULL;
   int to[VER_MAX_ARMS], nv = cls < -1 ? -1 : elab_history_versions(c, cls, sg, name, vs, VER_MAX_ARMS), na = 0, bad = 0, held = 0, dc;
   int mod = cls >= 0 && !sg && comp_class_is_module(c, &c->classes[cls]), vis0 = nv > 0 ? vs[0].v->vis : 0;
+  ElabVersion blocked[VER_MAX_ARMS];
+  int nb = 0;
   int string_guard = ct_versioned_string_reader(c, cls, sg, name) && conditional_guard_method(c, cls, name) >= 0;
   int range_guard = ver_range_each(c, cls, sg, name) && ver_range_each_restored(c, vs, nv);
   for (int i = 0; i < nv; i++) {
@@ -27447,6 +27462,10 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
           : ver_cond_accessor(c, &vs[i]) ? 2
           : (d->may && ver_in_md_guard(c->nt, par, d->node)) ? 4 : 0;
     if (st < 0 || par[st] < 0 || (d->may == LR_MAY_IN && st != d->node) || ver_in_unrun_body(c, par, d->node)) { bad = 1; continue; }
+    if ((held & 2) && d->kind == LR_UNDEF && d->may == LR_MAY_IN) {
+      blocked[nb++] = vs[i];
+      continue;
+    }
     /* Removing the record's hook clears its cell (ver_cells_write).
        The entry's ordinary fallback handles that state. */
     if (d->kind == LR_REMOVE && sg && is_method_missing_method(name) &&
@@ -27483,7 +27502,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
     if (sup || ver_init_else_kind(c, cls, to, na, last < nc - 1) == VK_KEEP) ver_named_refuse_at(q, cls, sg, name);
     return;
   }
-  if (!mod) { ver_named_add(q, cls, sg, name, vs, to, nv, refuse, cls, held); return; }
+  if (!mod) { ver_named_add(q, cls, sg, name, vs, to, nv, refuse, cls, held, blocked, nb); return; }
   /* (a module's: asked of every includer first, armed only when no held includer fails) */
   int fail = 0, n0 = q->n, hn = elab_history_versions(c, cls, 0, name, cv, VER_MAX_ARMS), nk = 1, wide = 0, *ks;
   const int core[] = { CORE_OBJECT, CORE_BASIC_OBJECT, CORE_KERNEL, CORE_MODULE, CORE_CLASS };
@@ -27543,7 +27562,7 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
       int mi = ksg ? comp_cmethod_in_class(c, k, name) : comp_method_in_class(c, k, name);
       mtab_leave(c);
       if (i == nv && mi >= 0 && c->scopes[mi].def_node == c->scopes[kto[nv - 1]].def_node)
-        ver_named_add(q, k, ksg, name, vs, kto, nv, refuse, cls, held);
+        ver_named_add(q, k, ksg, name, vs, kto, nv, refuse, cls, held, blocked, nb);
       else fail = 1;
     }
   free(ks);
@@ -29974,8 +29993,12 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
        undef at the statement itself. Publish both destination cells
        only on the normal continuation of that check. */
     if (v->v->kind == LR_ALIAS && nt_str(nt, node, "alias_source")) x.after = 1;
-    if (cw) ver_write_add(wp, nwp, x);
-    if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+    /* The dispatcher runs after the conditional even when no arm
+       ran. Only the selected arm below installs a method. */
+    if (!v->v->arm1 || !nt_int(nt, node, "cond_lone_disp", 0)) {
+      if (cw) ver_write_add(wp, nwp, x);
+      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+    }
     if (v->cell >= *nh) *nh = v->cell + 1;
     if (from > *nh) *nh = from;
   }

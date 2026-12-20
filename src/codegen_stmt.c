@@ -3177,6 +3177,34 @@ void emit_strbuf_slot_plus(Compiler *c, int value, const char *ref, Buf *b) {
   buf_printf(b, "SP_GC_ROOT_STR(_t%d); sp_String_plus_cstr(_t%d, _t%d); })", tb, th, tb);
   free(vval.p);
 }
+/* Apply the operator to the destination or to a staged copy. */
+static void emit_named_update(Compiler *c, int id, const HolderRef *h, const char *target, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *op = nt_str(nt, id, "binary_operator");
+  int v = nt_ref(nt, id, "value");
+  TyKind t = h->kind == HK_CVAR && h->idx < 0 ? TY_INT : h->r.as_ty;
+  int optional = h->kind != HK_CONST && h->r.kind == RK_OPT;
+  if (h->r.handle && op && is_plus_op(op)) {
+    buf_printf(b, "%s = ", target);
+    emit_strbuf_slot_plus(c, v, target, b);
+    buf_puts(b, ";");
+  }
+  else if (t == TY_STRING && op && is_plus_op(op)) {
+    buf_printf(b, "%s = ", target);
+    emit_str_op_assign_concat(c, target, v, b);
+    buf_puts(b, ";");
+  }
+  else if (!emit_slot_op_assign(c, target, t, op, v, optional, b)) {
+    if (h->kind == HK_CONST && t != TY_INT) unsupported(c, id, "constant op= on this kind of value");
+    else {
+      buf_printf(b, "%s %s= ", target, op ? op : "+");
+      if (h->kind == HK_GVAR) emit_coerce_into(c, v, h->r, CO_HOLD, "the operand of an `op=`", b);
+      else emit_coerce(c, v, t, CO_HOLD, "the operand of an `op=`", b);
+      buf_puts(b, ";");
+    }
+  }
+}
+
 /* A global, class variable or statically resolved constant has one
    writable slot. Both forms use the same checked operation. A value
    expression also reads back the slot in its requested representation. */
@@ -3193,10 +3221,6 @@ void emit_named_op_write(Compiler *c, int id, int value, Buf *b) {
     if (!value) buf_puts(b, ";");
     return;
   }
-  const char *op = nt_str(nt, id, "binary_operator");
-  int v = nt_ref(nt, id, "value");
-  TyKind t = h.kind == HK_CVAR && h.idx < 0 ? TY_INT : h.r.as_ty;
-  int optional = h.kind != HK_CONST && h.r.kind == RK_OPT;
   Buf ref = {0};
   if (value) buf_puts(b, "({ ");
   if (h.kind == HK_CONST) {
@@ -3212,27 +3236,41 @@ void emit_named_op_write(Compiler *c, int id, int value, Buf *b) {
   }
   else holder_slot_buf(c, &h, &ref);
 
-  if (h.r.handle && op && is_plus_op(op)) {
-    buf_printf(b, "%s = ", ref.p);
-    emit_strbuf_slot_plus(c, v, ref.p, b);
-    buf_puts(b, ";");
+  /* A class variable is read before the operand runs. Keep the old
+     value rooted across its setup, compute the result, then check the
+     owning class immediately before publishing the new value. */
+  if (h.kind == HK_CVAR) {
+    Buf guard = {0};
+    emit_class_write_guard(c, h.cid, &guard);
+    if (!value) buf_puts(b, "{ ");
+    buf_printf(b, "if (!%s__set) ", ref.p);
+    emit_cvar_name_error(c, holder_cvar_class(c, id, g_cg.self.class_body_id), h.name, b);
+    buf_puts(b, "; ");
+    int t = ++g_tmp;
+    char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", t);
+    buf_printf(b, "__auto_type %s = %s; ", tmp, ref.p);
+    emit_gc_root_tmp_refs_h(c, h.r.as_ty, h.r.handle, t, b);
+    /* Fetching an optional slot does not unwrap it. A nil receiver
+       raises only when the operator runs, after the operand. */
+    ViewMark mark = view_mark();
+    if (h.r.kind == RK_OPT)
+      hold_write_operand(c, nt_ref(nt, id, "value"), h.r.as_ty, b);
+    Buf pre = {0}, op = {0};
+    Buf *saved = cg_pre_capture(&pre);
+    emit_named_update(c, id, &h, tmp, &op);
+    cg_pre_restore(saved);
+    view_unwind(mark);
+    buf_drain_to(&pre, b);
+    buf_drain_to(&op, b);
+    buf_drain_to(&guard, b);
+    buf_printf(b, "%s = %s; ", ref.p, tmp);
+    emit_cvar_set_flag(c, h.cid, h.name, 0, b);
+    if (!value) buf_puts(b, "} ");
   }
-  else if (t == TY_STRING && op && is_plus_op(op)) {
-    buf_printf(b, "%s = ", ref.p);
-    emit_str_op_assign_concat(c, ref.p, v, b);
-    buf_puts(b, ";");
-  }
-  else if (!emit_slot_op_assign(c, ref.p, t, op, v, optional, b)) {
-    if (h.kind == HK_CONST && t != TY_INT) unsupported(c, id, "constant op= on this kind of value");
-    else {
-      buf_printf(b, "%s %s= ", ref.p, op ? op : "+");
-      if (h.kind == HK_GVAR) emit_coerce_into(c, v, h.r, CO_HOLD, "the operand of an `op=`", b);
-      else emit_coerce(c, v, t, CO_HOLD, "the operand of an `op=`", b);
-      buf_puts(b, ";");
-    }
-  }
+  else emit_named_update(c, id, &h, ref.p, b);
   if (h.kind == HK_CONST) emit_const_flag_set(h.lv, h.lv->name, b, 0);
   if (value) {
+    int optional = h.kind != HK_CONST && h.r.kind == RK_OPT;
     buf_puts(b, " ");
     if (h.r.handle) emit_strbuf_node_read(c, id, ref.p, b);
     else buf_printf(b, optional && !repr_opt_producer(c, id) ? "%s.v" : "%s", ref.p);
@@ -20601,7 +20639,7 @@ void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b) {
    store, before the next expression. */
 int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b) {
   int plain = k == NK_InstanceVariableWriteNode || k == NK_ClassVariableWriteNode;
-  if (!plain && k != NK_InstanceVariableOperatorWriteNode && k != NK_ClassVariableOperatorWriteNode) return 0;
+  if (!plain && k != NK_InstanceVariableOperatorWriteNode) return 0;
   HolderRef h;
   if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) return 0;
   Buf guard = {0};

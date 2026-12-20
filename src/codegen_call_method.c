@@ -4387,11 +4387,42 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        (the emitted fn was 0), so this only moves the failure from the C
        compiler to a clean runtime error. */
     int boxed_wrapper = bam_poly_wrapper(c, mi);
+    /* A wrapper whose self is one class's instance, the receiver boxed by a write the bind did not see
+       (`o = [o].map { |v| v }[0]`): an instance of that class binds through the wrapper, unboxed; any other
+       value is the NameError below. */
+    int wk = -1;
+    TyKind wpt = TY_UNKNOWN;
+    /* (the NameError names the method asked for, not the wrapper standing for it) */
+    const char *usym = mi >= 0 && c->scopes[mi].def_node >= 0 ? nt_str(nt, c->scopes[mi].def_node, "bam_sym") : NULL;
+    if (!usym) usym = sym;
+    if (recv >= 0 && !captured_name && !boxed_wrapper && mi >= 0 && bam_recv_wrapper(c, mi) &&
+        c->scopes[mi].nparams > 0 && repr_of(c, recv).kind == RK_BOXED) {
+      LocalVar *pl = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+      wpt = pl ? repr_of_slot(c, pl).as_ty : TY_UNKNOWN;
+      wk = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
+      if (wk >= 0 && (c->classes[wk].is_value_type || repr_of_slot(c, pl).kind == RK_BOXED)) wk = -1;
+    }
+    if (wk >= 0) {
+      int t = ++g_tmp, n0 = g_argov.n;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t);
+      emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", t, t, t, wk);
+      view_bind(recv, "((sp_%s *)_t%d.v.p)", c->classes[wk].c_name, t);
+      int vw = view_push(c, recv, wpt);
+      int ok = emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, capture, captured_name);
+      view_pop(c, vw);
+      view_unbind(n0);
+      if (!ok) buf_puts(b, "(sp_BoundMethod *)0");
+      buf_printf(b, " : ({ sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+      emit_str_literal(b, usym);
+      buf_printf(b, ", _t%d)); (sp_BoundMethod *)0; }); })", t);
+      return 1;
+    }
     if (recv >= 0 && !captured_name && !boxed_wrapper && repr_of(c, recv).kind == RK_BOXED) {
       buf_puts(b, "({ sp_RbVal _rpm = ");
       emit_expr(c, recv, b);
       buf_puts(b, "; SP_GC_ROOT_RBVAL(_rpm); sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
-      emit_str_literal(b, sym);
+      emit_str_literal(b, usym);
       buf_puts(b, ", _rpm)); (sp_BoundMethod *)0; })");
       return 1;
     }

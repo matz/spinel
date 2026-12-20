@@ -6478,7 +6478,7 @@ static void synth_to_enum_generators(Compiler *c) {
   }
   /* "each" seeded only for those calls serves a class whose objects they
      reach: one that reaches Enumerable (the redirect's and sp_obj_each_gen's
-     classes). An `each` a program reopening NilClass or Object defines is
+     classes), or has first from it through the Hash it is. An `each` a program reopening NilClass or Object defines is
      none of those, and its generator did not compile. */
   int each_seeded_only = nnames == 1;
   int nsz = 0;
@@ -6528,7 +6528,8 @@ static void synth_to_enum_generators(Compiler *c) {
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], m->name)) { hit = 1; break; }
     if (!hit) continue;
     if (each_seeded_only && sp_streq(m->name, "each") &&
-        (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id)))) continue;
+        (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id) &&
+                              (is_builtin_reopen(c->classes[m->class_id].name) || !an_builtin_root_enum(c, m->class_id, "first"))))) continue;
     char hname[160]; snprintf(hname, sizeof hname, "__to_enum#%s", m->name);
     if (call_target(c, -1, m->class_id, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;   /* already synthesized */
     int dup = 0;
@@ -16204,13 +16205,19 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   return narms && enum_split_build(c, id, hname, arms, narms);
 }
 /* Make call id the split above over the classes arms: each arm calls hname,
-   or (NULL) the method as written over the elements the class's #each yields
-   (__enum_to_a). 1, split. */
+   or (NULL) the method as written over the elements the class's #each yields,
+   as a receiver of a known class does (desugar_enum_method_recv): through
+   the generator for one that may stop early, through the collector that
+   hands #each the arguments for one that passes them on, and answering the
+   receiver for the block form of an iterator. 1, split. */
 static int enum_split_build(Compiler *c, int id, const char *hname, const int *arms, int narms) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = 0; const int *av = call_args(nt, id, &an);
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  int to_each = !hname && an > 0 && enum_each_args_name(nm);
+  int self_result = !hname && blk >= 0 && (is_each_window(nm) || sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each") ||
+                                           sp_streq(nm, "each_with_index"));
   int base = nt->count, encl = c->nscope[id];
   char rn[64]; snprintf(rn, sizeof rn, "__enumsr_%s", comp_node_tag(c, id));
   int args = nt_ref(nt, id, "arguments");
@@ -16231,13 +16238,12 @@ static int enum_split_build(Compiler *c, int id, const char *hname, const int *a
   int tail = gen;
   for (int a = narms - 1; a >= 0; a--) {
     int last = a == 0;
-    int on = te_lvread(nt, rn);
+    int on = te_lvread(nt, rn), aargs = args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1;
     if (!hname) {
-      on = te_call(nt, on, "__enum_to_a", -1, -1);
+      on = te_call(nt, on, to_each ? "__enum_to_a_args" : enum_source_helper(c, id, arms[a], nm), to_each ? aargs : -1, -1);
       nt_set_ignore_visibility(nt, on, 1);
     }
-    int hc = te_call(nt, on, hname ? hname : nm, args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1,
-                     blk < 0 || last ? blk : nt_clone_subtree(nt, blk));
+    int hc = te_call(nt, on, hname ? hname : nm, to_each ? -1 : aargs, blk < 0 || last ? blk : nt_clone_subtree(nt, blk));
     if (hname) {
       nt_set_ignore_visibility(nt, hc, 1);
       /* (the name the arm takes back where the bound receiver turns out no
@@ -16248,7 +16254,8 @@ static int enum_split_build(Compiler *c, int id, const char *hname, const int *a
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, ast_const_read(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
-    int ifn = es_if(nt, test, &hc, 1);
+    int arm[2] = { hc, self_result ? te_lvread(nt, rn) : -1 };
+    int ifn = es_if(nt, test, arm, 1 + self_result);
     int els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tail));
     nt_node_set_ref(nt, ifn, "subsequent", els);
@@ -16261,7 +16268,8 @@ static int enum_split_build(Compiler *c, int id, const char *hname, const int *a
     int nil = nt_new_node(nt, "NilNode"), rest[2], nr = 0;
     if (aw >= 0) rest[nr++] = aw;
     rest[nr++] = tail;
-    tail = es_if(nt, te_call(nt, te_lvread(nt, rn), "nil?", -1, -1), &nil, 1);
+    /* (asked of nil: the receiver may have a nil? of its own) */
+    tail = es_if(nt, te_call(nt, nt_new_node(nt, "NilNode"), "equal?", te_args1(nt, te_lvread(nt, rn)), -1), &nil, 1);
     int els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", ast_stmts(nt, rest, nr));
     nt_node_set_ref(nt, tail, "subsequent", els);
@@ -16318,13 +16326,18 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int an = 0; const int *av = call_args(nt, id, &an);
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
-  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) || enum_copy_takes(nt, id, nm, an)) return 0;
+  int to_each = an > 0 && enum_each_args_name(nm);
+  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) ||
+      (!to_each && enum_copy_takes(nt, id, nm, an))) return 0;
+  /* (lazy is fused into the call that forces it, which reads the receiver as written) */
+  if (sp_streq(nm, "lazy")) return 0;
   if (an == 1 && (nt_kind(nt, av[0]) == NK_KeywordHashNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode)) return 0;
   const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
   int arms[16], narms = 0;
   for (int i = 0; i < ctx->root_n; i++) {
     int k = ctx->root_cids[i];
-    if (!an_builtin_root_enum_each(c, k, qn) || call_target(c, id, k, "__enum_to_a", CT_METHODS, NULL) < 0 ||
+    if (!an_builtin_root_enum_each(c, k, qn) ||
+        call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
         !comp_enum_answers_first(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
     if (narms == 16) return 0;
     arms[narms++] = k;

@@ -121,3 +121,49 @@ p mixed[0]&.map { |k, v| v }
 none = [pairs, nil][1]
 p none&.first(arg(1))
 p none&.map { |k, v| v }
+
+# first stops each where it is, on a receiver of a known class too
+class Late < Hash
+  def each
+    yield 7
+    raise "late"
+  end
+end
+late = Late.new
+show("known first") { late.first }
+show("known take") { late.take(1) }
+[late, [1]].each do |o|
+  show("mixed first") { o.first }
+  show("mixed first(1)") { o.first(1) }
+  show("mixed entries") { o.entries }
+end
+
+# the arguments of a method that hands them to each
+class Args < Hash
+  def each(n = 0)
+    yield n
+    yield n + 1
+    self
+  end
+end
+[Args.new, 3].each do |o|
+  next if o.is_a?(Integer)
+  show("entries(3)") { o.entries(3) }
+  show("reverse_each(3)") { out = []; o.reverse_each(3) { |x| out << x }; out }
+  show("each_with_index(3)") { out = []; o.each_with_index(3) { |x, i| out << [x, i] }; out }
+end
+
+# an iterator's block form answers the receiver, and a chain reads on
+[pairs, [[5, 6], [7, 8]], { z: 0 }, 3].each do |o|
+  next if o.is_a?(Integer)
+  show("self") { [o.reverse_each { 1 }, o.each_slice(2) { 1 }, o.each_entry { 1 }].all? { |r| r.equal?(o) } }
+  show("with_index") { o.map.with_index(1) { |x, i| [i, x] } }
+  show("zip block") { out = []; o.zip([1, 2]) { |x| out << x }; out }
+end
+[pairs, [[5, 6]]].each { |o| show("lazy") { o.lazy.map { |x| x }.first(1) } unless o.is_a?(Hash) }
+
+# `&.` asks nothing of a receiver with a nil? of its own
+class Odd < Pairs
+  def nil? = true
+end
+[Odd.new, 5].first(1).each { |o| show("nil? of its own") { o&.first(arg(1)) } }

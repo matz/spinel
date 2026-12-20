@@ -29792,6 +29792,39 @@ static void ver_alias_cell(Compiler *c, int id, int keep) {
   }
 }
 
+/* A nested accessor may run after an earlier lookup in the same
+   statement, or not at all. Keep its write with the expression. A
+   visibility word such as private attr_reader runs as one declaration. */
+static void ver_publish_method_id(Compiler *c, const char *cell, int at) {
+  int list = elab_stmt_list(c, at, NULL);
+  if (list < 0) {
+    NodeTable *nt = (NodeTable *)c->nt;
+    int np;
+    const int *par = elab_node_parents(c, &np);
+    if (at >= np) return;
+    int parent = par[at];
+    if (parent >= 0 && nt_kind(nt, at) == NK_CallNode && is_attr_name(nt_str(nt, at, "name"))) {
+      if (nt_kind(nt, parent) == NK_ArgumentsNode && par[parent] >= 0 && vis_word_call(nt, par[parent], NULL)) {
+        at = par[parent];
+        parent = par[at];
+      }
+      if (parent >= 0 && nt_kind(nt, parent) != NK_StatementsNode) {
+        int g = ver_cell_node(c, cell, at, 1);
+        int start = nt->count;
+        nt_replace_child(nt, parent, at, disp_ahead(nt, &g, 1, at));
+        comp_grow_node_arrays(c);
+        for (int j = start; j < nt->count; j++) c->nscope[j] = c->nscope[at];
+        elab_record_write(c, g);
+        return;
+      }
+    }
+    at = ver_write_stmt(c, nt, par, at);
+    if (at < 0) return;
+    list = par[at];
+  }
+  if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
+}
+
 /* Index each spelling once. Only a lookup that can see both answers
    needs a cell. It becomes true when a definition or eval interns
    the name, even if the first statement of the text raises. */
@@ -29835,14 +29868,7 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
           nt_node_set_int((NodeTable *)c->nt, at, "ivar_id_cell", index);
           continue;
         }
-        int list = elab_stmt_list(c, at, NULL);
-        if (list < 0) {
-          int np;
-          const int *par = elab_node_parents(c, &np);
-          if (at >= np || (at = ver_write_stmt(c, c->nt, par, at)) < 0) continue;
-          list = par[at];
-        }
-        if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
+        ver_publish_method_id(c, cell, at);
       }
       args = nt_call_args(c->nt, id, &argc);
     }

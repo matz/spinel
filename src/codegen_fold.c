@@ -15140,6 +15140,8 @@ static int reader_override_plan(Compiler *c, int id, int cid, const char *name, 
     Repr from = repr_of_ret(c, &c->scopes[arm]);
     if (ret == TY_POLY || from.as_ty == ret || from.kind == RK_BOXED) continue;
     if (ro && ty_is_nil_or_void(from.as_ty)) continue;
+    /* (an override answering nil, `def wr = nil`, beside a reader of a pointer: its NULL) */
+    if (ty_is_nil_or_void(from.as_ty) && repr_of(c, id).kind == RK_PTR) continue;
     free(a.arm);
     return 0;
   }
@@ -15240,6 +15242,8 @@ static int reader_handle_plan(Compiler *c, int id, int cid, const char *name, in
     if (arm < 0) { free(a.arm); return 0; }
     Repr from = repr_of_ret(c, &c->scopes[arm]);
     if (from.handle || (boxed && from.kind == RK_BOXED)) continue;
+    /* (an override answering nil, `def wr = nil`: the handle's NULL, or a boxed nil) */
+    if (method_is_void(&c->scopes[arm]) || ty_is_nil_or_void(from.as_ty)) continue;
     free(a.arm);
     return 0;
   }
@@ -15268,7 +15272,9 @@ int emit_reader_override_handle(Compiler *c, int id, int cid, const char *name, 
     Buf apre = {0}, call = {0};
     emit_dispatch_arm_text(c, a.def_class, arm, selfptr, -1, -1, &apre, &call);
     buf_printf(b, " case %d: { %s_t%d = ", a.cls, apre.p ? apre.p : "", rtmp);
-    if (boxed) emit_boxed_ret_call(c, &c->scopes[arm], call.p, b);
+    if (method_is_void(&c->scopes[arm]) || ty_is_nil_or_void(repr_of_ret(c, &c->scopes[arm]).as_ty))
+      buf_printf(b, "((void)(%s), %s)", call.p, boxed ? "sp_box_nil()" : "(sp_String *)NULL");
+    else if (boxed) emit_boxed_ret_call(c, &c->scopes[arm], call.p, b);
     else buf_puts(b, call.p);
     buf_puts(b, "; break; }");
     free(apre.p); free(call.p);

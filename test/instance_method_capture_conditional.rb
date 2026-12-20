@@ -19,6 +19,7 @@ active = k.instance_method(:m)
 p saved.arity, active.arity
 p saved.bind_call(B.new)
 p active.inspect.include?("B#m(x)")
+p active.super_method.owner, active.super_method.bind_call(B.new)
 p active.bind_call(B.new, 7) { |x| x + 1 }
 
 class B

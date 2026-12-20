@@ -58354,6 +58354,7 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
 /* So is one in the body of a reopened builtin module (`module Comparable; begin def m = 1 end; end`), whose
    defs the classes mixing it in take from the body's statements. */
 static int plain_begin_unwrap(NodeTable *nt, int body);
+static int plain_begin_unwrap_decls(NodeTable *nt, int body);
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -58361,9 +58362,30 @@ int desugar_sclass_plain_begin(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
     const char *mn = class_def_bare_name(nt, d);
     if (mn && is_builtin_module_name(mn)) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
+    else changed |= plain_begin_unwrap_decls(nt, nt_ref(nt, d, "body"));
   }
+  /* (and a class's, `begin attr_reader :label end`, whose statements declare as bare ones do; not one with a mixin,
+     which the record stages where the begin runs) */
+  NT_FOREACH_KIND(nt, NK_ClassNode, d) changed |= plain_begin_unwrap_decls(nt, nt_ref(nt, d, "body"));
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+/* Does n call include, prepend or extend anywhere? */
+static int pbu_has_mixin(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) return 1;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (pbu_has_mixin(nt, ch)) return 1; }
+  return 0;
+}
+static int plain_begin_unwrap_decls(NodeTable *nt, int body) {
+  int bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++)
+    if (nt_kind(nt, bb[i]) == NK_BeginNode && pbu_has_mixin(nt, bb[i])) return 0;
+  return plain_begin_unwrap(nt, body);
 }
 static int plain_begin_unwrap(NodeTable *nt, int body) {
   int changed = 0;

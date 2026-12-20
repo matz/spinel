@@ -29500,6 +29500,96 @@ static void emit_anc_dyn_replay(Compiler *c, const unsigned char *has_guard, con
                 "  sp_anc_replay_free(st,ib); free(st); free(ib); return rc;\n}\n", n_dyn, n_dyn);
 }
 
+/* The ancestors walk's arm for a builtin class (sp_class_anc_walk): a user
+   class's eventual Object parent, or a builtin start. With no arm of the
+   program's own among its steps (a reopened builtin's prepends and
+   includes), it is the runtime's sp_builtin_anc_walk, compiled once there
+   and stepping through this program's sp_class_anc_step; otherwise it is
+   emitted here with those arms. */
+static void emit_anc_builtin_arm(Compiler *c, Buf *b, const unsigned char *has_guard, const AncVec *st_anc,
+                                 const int *dyn_cls, int n_dyn) {
+  int own = 0;
+  for (int ci = 0; ci < c->nclasses && !own; ci++)
+    if (!(has_guard && has_guard[ci]) && c->classes[ci].name && st_anc && st_anc[ci].n > 1 &&
+        builtin_class_id(c->classes[ci].name) < 0) own = 1;
+  for (int d = 0; d < n_dyn && !own; d++)
+    if (has_guard[dyn_cls[d]] && c->classes[dyn_cls[d]].name && builtin_class_id(c->classes[dyn_cls[d]].name) < 0) own = 1;
+  if (!own) {
+    buf_puts(b, "    if(cur.cls_id<0)return sp_builtin_anc_walk(cur,want,want.name?SP_CLASS_NIL_ID:sp_class_eq_id(want.cls_id),a,sp_class_anc_step);\n");
+    return;
+  }
+  /* When the walk reaches a builtin class (a user class's eventual Object
+     parent, or a builtin start), follow the full builtin chain with module
+     includes so e.g. Dog.ancestors == [Dog, Animal, Object, Kernel,
+     BasicObject], matching CRuby. */
+  buf_puts(b, "    if(cur.cls_id<0){\n");
+  /* a builtin class carried by NAME (`Time.at(0).class`) walks as the
+     builtin's id, so its modules (Time's Comparable) and its superclass
+     chain come from the arms below. An exception class keeps its name:
+     the name arms below give its modules and its parent. */
+  buf_puts(b, "      if(cur.name&&!sp_exc_parent_of_name(cur.name)){sp_int _bid=sp_builtin_id_of_name(cur.name);"
+               "if(_bid!=SP_CLASS_NIL_ID)cur=((sp_Class){_bid,NULL});}\n");
+  /* a builtin Module (Comparable/Enumerable/Kernel/Math) has no superclass
+     chain: its ancestors are just itself (#2285). */
+  buf_puts(b, "      if(cur.cls_id==-114||cur.cls_id==-115||cur.cls_id==-119||cur.cls_id==-130||(cur.name&&!strcmp(cur.name,\"File::Constants\"))){\n");
+  buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1; break;\n      }\n");
+  buf_puts(b, "      while(1){\n");
+  /* ... and the modules a reopening prepends (`class String; prepend M;
+     end`) come right before it, for the same reason */
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].orig <= 0) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid >= 0) continue;
+    buf_printf(b, "        if(cur.cls_id==%d){", bid);
+    for (int k = 0; k < st_anc[ci].orig; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
+    buf_puts(b, "}\n");
+  }
+  for (int d = 0; d < n_dyn; d++) {
+    int ci = dyn_cls[d];
+    if (!has_guard[ci] || !c->classes[ci].name) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,1,%d,want,a))return 1;\n", bid, d, bid);
+  }
+  buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1;\n");
+  /* the modules a program's reopening of this builtin includes (`class
+     Hash; include DeepMergeable; end`) come right after it: a Hash value
+     carries the builtin's id, never the reopening's, so the includes
+     recorded on the reopening were not reached by is_a? / === */
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].n <= st_anc[ci].orig + 1) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid >= 0) continue;
+    buf_printf(b, "        if(cur.cls_id==%d){", bid);
+    for (int k = st_anc[ci].orig + 1; k < st_anc[ci].n; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
+    buf_puts(b, "}\n");
+  }
+  for (int d = 0; d < n_dyn; d++) {
+    int ci = dyn_cls[d];
+    if (!has_guard[ci] || !c->classes[ci].name) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,0,%d,want,a))return 1;\n", bid, d, bid);
+  }
+  /* Numeric includes Comparable; Array/Hash include Enumerable; String includes Comparable */
+  buf_puts(b, "        if(cur.cls_id==-113) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* Numeric->Comparable */
+  buf_puts(b, "        if(cur.cls_id==-120) if(sp_class_anc_step(a,want,sp_box_class_name(\"File::Constants\")))return 1;\n");  /* IO->File::Constants, ahead of Enumerable */
+  buf_puts(b, "        if(cur.cls_id==-104||cur.cls_id==-105||cur.cls_id==-106||cur.cls_id==-144||cur.cls_id==-145||cur.cls_id==-120||cur.cls_id==-165) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-115}))))return 1;\n");  /* Array/Hash/Range/Enumerator/Struct/IO/Dir->Enumerable (File and the sockets through IO) */
+  buf_puts(b, "        if(cur.cls_id==-102||cur.cls_id==-103||cur.cls_id==-107) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* String/Symbol/Time->Comparable */
+  /* File::Stat, a class its name carries, includes Comparable */
+  buf_puts(b, "        if(cur.name&&!strcmp(cur.name,\"File::Stat\")) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");
+  buf_puts(b, "        if(cur.cls_id==-116) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-119}))))return 1;\n");  /* Object->Kernel */
+  /* a name-backed exception class's modules (IO::EAGAINWaitReadable
+     includes IO::WaitReadable), as the rescue match reads them */
+  buf_puts(b, "        if(cur.name){const char*const*_m=sp_exc_modules_of_name(cur.name);"
+               "for(int _k=0;_m&&_m[_k];_k++)if(sp_class_anc_step(a,want,sp_box_class_name(_m[_k])))return 1;}\n");
+  buf_puts(b, "        sp_Class bn=sp_builtin_superclass(cur);\n");
+  /* the root (BasicObject) yields the nil class: that terminates the walk.
+     Chain end used to be marked by a self-reference, so keep that check too. */
+  buf_puts(b, "        if(sp_class_nil_p(bn)||sp_class_eq(bn,cur))break;\n");
+  buf_puts(b, "        cur=bn;\n");
+  buf_puts(b, "      }\n");
+  buf_puts(b, "      break;\n    }\n");
+}
+
 static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char **isa_ext, size_t *isa_ext_at) {
   anc_dyn_reset();
   if (g_cgp.needs_class_machinery) {
@@ -29825,76 +29915,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         any_rb = 1;
       }
       if (any_rb) buf_puts(b, "default:break;}\n"); }
-    /* When the walk reaches a builtin class (a user class's eventual Object
-       parent, or a builtin start), follow the full builtin chain with module
-       includes so e.g. Dog.ancestors == [Dog, Animal, Object, Kernel,
-       BasicObject], matching CRuby. */
-    buf_puts(b, "    if(cur.cls_id<0){\n");
-    /* a builtin class carried by NAME (`Time.at(0).class`) walks as the
-       builtin's id, so its modules (Time's Comparable) and its superclass
-       chain come from the arms below. An exception class keeps its name:
-       the name arms below give its modules and its parent. */
-    buf_puts(b, "      if(cur.name&&!sp_exc_parent_of_name(cur.name)){sp_int _bid=sp_builtin_id_of_name(cur.name);"
-                 "if(_bid!=SP_CLASS_NIL_ID)cur=((sp_Class){_bid,NULL});}\n");
-    /* a builtin Module (Comparable/Enumerable/Kernel/Math) has no superclass
-       chain: its ancestors are just itself (#2285). */
-    buf_puts(b, "      if(cur.cls_id==-114||cur.cls_id==-115||cur.cls_id==-119||cur.cls_id==-130||(cur.name&&!strcmp(cur.name,\"File::Constants\"))){\n");
-    buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1; break;\n      }\n");
-    buf_puts(b, "      while(1){\n");
-    /* ... and the modules a reopening prepends (`class String; prepend M;
-       end`) come right before it, for the same reason */
-    for (int ci = 0; ci < c->nclasses; ci++) {
-      if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].orig <= 0) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid >= 0) continue;
-      buf_printf(b, "        if(cur.cls_id==%d){", bid);
-      for (int k = 0; k < st_anc[ci].orig; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
-      buf_puts(b, "}\n");
-    }
-    for (int d = 0; d < n_dyn; d++) {
-      int ci = dyn_cls[d];
-      if (!has_guard[ci] || !c->classes[ci].name) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,1,%d,want,a))return 1;\n", bid, d, bid);
-    }
-    buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1;\n");
-    /* the modules a program's reopening of this builtin includes (`class
-       Hash; include DeepMergeable; end`) come right after it: a Hash value
-       carries the builtin's id, never the reopening's, so the includes
-       recorded on the reopening were not reached by is_a? / === */
-    for (int ci = 0; ci < c->nclasses; ci++) {
-      if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].n <= st_anc[ci].orig + 1) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid >= 0) continue;
-      buf_printf(b, "        if(cur.cls_id==%d){", bid);
-      for (int k = st_anc[ci].orig + 1; k < st_anc[ci].n; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
-      buf_puts(b, "}\n");
-    }
-    for (int d = 0; d < n_dyn; d++) {
-      int ci = dyn_cls[d];
-      if (!has_guard[ci] || !c->classes[ci].name) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,0,%d,want,a))return 1;\n", bid, d, bid);
-    }
-    /* Numeric includes Comparable; Array/Hash include Enumerable; String includes Comparable */
-    buf_puts(b, "        if(cur.cls_id==-113) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* Numeric->Comparable */
-    buf_puts(b, "        if(cur.cls_id==-120) if(sp_class_anc_step(a,want,sp_box_class_name(\"File::Constants\")))return 1;\n");  /* IO->File::Constants, ahead of Enumerable */
-    buf_puts(b, "        if(cur.cls_id==-104||cur.cls_id==-105||cur.cls_id==-106||cur.cls_id==-144||cur.cls_id==-145||cur.cls_id==-120||cur.cls_id==-165) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-115}))))return 1;\n");  /* Array/Hash/Range/Enumerator/Struct/IO/Dir->Enumerable (File and the sockets through IO) */
-    buf_puts(b, "        if(cur.cls_id==-102||cur.cls_id==-103||cur.cls_id==-107) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* String/Symbol/Time->Comparable */
-    /* File::Stat, a class its name carries, includes Comparable */
-    buf_puts(b, "        if(cur.name&&!strcmp(cur.name,\"File::Stat\")) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");
-    buf_puts(b, "        if(cur.cls_id==-116) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-119}))))return 1;\n");  /* Object->Kernel */
-    /* a name-backed exception class's modules (IO::EAGAINWaitReadable
-       includes IO::WaitReadable), as the rescue match reads them */
-    buf_puts(b, "        if(cur.name){const char*const*_m=sp_exc_modules_of_name(cur.name);"
-                 "for(int _k=0;_m&&_m[_k];_k++)if(sp_class_anc_step(a,want,sp_box_class_name(_m[_k])))return 1;}\n");
-    buf_puts(b, "        sp_Class bn=sp_builtin_superclass(cur);\n");
-    /* the root (BasicObject) yields the nil class: that terminates the walk.
-       Chain end used to be marked by a self-reference, so keep that check too. */
-    buf_puts(b, "        if(sp_class_nil_p(bn)||sp_class_eq(bn,cur))break;\n");
-    buf_puts(b, "        cur=bn;\n");
-    buf_puts(b, "      }\n");
-    buf_puts(b, "      break;\n    }\n");
+    emit_anc_builtin_arm(c, b, has_guard, st_anc, dyn_cls, n_dyn);
     if (n_dyn > 0) {
       buf_puts(b, "    if(!cur.name){\n      int _dk=(int)(");
       emit_class_value_key(c, -1, "cur", b);

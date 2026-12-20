@@ -746,6 +746,62 @@ const char *sp_poly_cold_class_to_s(sp_Class c) {
   if (c.name) return c.name;
   return sp_class_name_fn ? sp_class_name_fn(c) : sp_str_empty;
 }
+/* The generated sp_class_anc_walk's arm for a builtin class, in a program
+   that adds no module of its own to one: cur's ancestors from cur up, each
+   handed to the program's step (which pushes it onto a, or with no a says
+   whether it is want); 1 once step answers 1. The question with no a is the
+   one is_a?, === and <= ask, and for a class with no name it is answered
+   here: want_id is the id the program's sp_class_eq compares a builtin's
+   with (sp_class_eq_id), SP_CLASS_NIL_ID to ask step every time. */
+#define SP_ANC_STEP(v, x) (!a && want_id != SP_CLASS_NIL_ID && !(x).name && !sp_class_nil_p(x) \
+                           ? (x).cls_id == want_id : step(a, want, (v)))
+int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
+                        int (*step)(sp_PolyArray *, sp_Class, sp_RbVal)) {
+  /* a builtin class carried by NAME (`Time.at(0).class`) walks as the
+     builtin's id, so its modules (Time's Comparable) and its superclass
+     chain come from the arms below. An exception class keeps its name:
+     the name arms below give its modules and its parent. */
+  if (cur.name && !sp_exc_parent_of_name(cur.name)) {
+    sp_int bid = sp_builtin_id_of_name(cur.name);
+    if (bid != SP_CLASS_NIL_ID) cur = ((sp_Class){bid, NULL});
+  }
+  /* a builtin Module (Comparable/Enumerable/Kernel/Math) has no superclass
+     chain: its ancestors are just itself (#2285). */
+  if (cur.cls_id == -114 || cur.cls_id == -115 || cur.cls_id == -119 || cur.cls_id == -130 ||
+      (cur.name && !strcmp(cur.name, "File::Constants")))
+    return SP_ANC_STEP(sp_box_class(cur), cur);
+  while (1) {
+    if (SP_ANC_STEP(sp_box_class(cur), cur)) return 1;
+    /* Numeric includes Comparable; IO File::Constants, ahead of Enumerable;
+       Array/Hash/Range/Enumerator/Struct/IO/Dir Enumerable (File and the
+       sockets through IO); String/Symbol/Time Comparable */
+    if (cur.cls_id == -113) if (SP_ANC_STEP(sp_box_class(((sp_Class){-114})), ((sp_Class){-114}))) return 1;
+    if (cur.cls_id == -120) if (step(a, want, sp_box_class_name("File::Constants"))) return 1;
+    if (cur.cls_id == -104 || cur.cls_id == -105 || cur.cls_id == -106 || cur.cls_id == -144 ||
+        cur.cls_id == -145 || cur.cls_id == -120 || cur.cls_id == -165)
+      if (SP_ANC_STEP(sp_box_class(((sp_Class){-115})), ((sp_Class){-115}))) return 1;
+    if (cur.cls_id == -102 || cur.cls_id == -103 || cur.cls_id == -107)
+      if (SP_ANC_STEP(sp_box_class(((sp_Class){-114})), ((sp_Class){-114}))) return 1;
+    /* File::Stat, a class its name carries, includes Comparable */
+    if (cur.name && !strcmp(cur.name, "File::Stat")) if (SP_ANC_STEP(sp_box_class(((sp_Class){-114})), ((sp_Class){-114}))) return 1;
+    if (cur.cls_id == -116) if (SP_ANC_STEP(sp_box_class(((sp_Class){-119})), ((sp_Class){-119}))) return 1;   /* Object->Kernel */
+    /* a name-backed exception class's modules (IO::EAGAINWaitReadable
+       includes IO::WaitReadable), as the rescue match reads them */
+    if (cur.name) {
+      const char *const *m = sp_exc_modules_of_name(cur.name);
+      for (int k = 0; m && m[k]; k++) if (step(a, want, sp_box_class_name(m[k]))) return 1;
+    }
+    sp_Class bn = sp_builtin_superclass(cur);
+    /* the root (BasicObject) yields the nil class: that terminates the walk.
+       Chain end used to be marked by a self-reference, so keep that check
+       too. (bn and cur are builtin classes, which a program's sp_class_eq,
+       mapping only its own reopenings' ids, compares as this one does.) */
+    if (sp_class_nil_p(bn) || sp_class_eq(bn, cur)) break;
+    cur = bn;
+  }
+  return 0;
+}
+#undef SP_ANC_STEP
 /* The builtin class of a boxed value of the runtime's (SP_TAG_OBJ with a
    negative cls_id other than SP_BUILTIN_METHOD), for the generated
    sp_poly_get_class: Object for one it does not know. */

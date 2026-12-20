@@ -1994,6 +1994,10 @@ sp_Class sp_builtin_superclass(sp_Class c);
    cls_id other than a Method's), for the generated sp_poly_get_class
    (lib/sp_poly_cold.c). */
 sp_Class sp_poly_builtin_class(sp_RbVal v);
+/* The ancestors walk past a program's classes, from builtin class cur,
+   handing each ancestor to the program's step (lib/sp_poly_cold.c). */
+int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
+                        int (*step)(sp_PolyArray *, sp_Class, sp_RbVal));
 /* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
    a strcmp. Out of line, it is compiled once per program instead of at each
    of the dozens of places sp_class_eq inlines into (the ancestors walk behind
@@ -2016,6 +2020,15 @@ static inline sp_bool sp_class_eq(sp_Class a, sp_Class b) {
   if (!a.name && !b.name) return a.cls_id == b.cls_id;
 #endif
   return sp_class_eq_by_name(a, b);
+}
+/* The id sp_class_eq compares a class with no name by, against a builtin's
+   (whose own id is its own): a reopening's is the builtin's. */
+static inline sp_int sp_class_eq_id(sp_int id) {
+#ifdef SP_TU_REOPENS_BUILTIN_CLASS
+  return sp_reopened_builtin_id(id);
+#else
+  return id;
+#endif
 }
 const char *sp_poly_to_s(sp_RbVal v);   /* defined below; used by the user-object arm */
 struct sp_OpenStruct_s;

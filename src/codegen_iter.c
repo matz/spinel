@@ -2297,11 +2297,11 @@ static void emit_boxed_yield_binds(Compiler *c, int blk, const char *vals, Buf *
 
 /* A single boxed value can bind directly to a lone required parameter.
    Other shapes need the usual yield distribution, even a trailing comma. */
-int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b) {
+int emit_single_yield_binds(Compiler *c, int blk, int value, Buf *b, int indent, int as_expr) {
   if (!block_binds_gathered(c, blk) && !block_param_name(c, blk, 1) && !block_rest_marker(c, blk)) return 0;
   char vals[64];
   snprintf(vals, sizeof vals, "sp_yielded_args(0, _t%d)", value);
-  emit_boxed_yield_binds(c, blk, vals, b, 0, 1);
+  emit_boxed_yield_binds(c, blk, vals, b, indent, as_expr);
   return 1;
 }
 
@@ -8188,14 +8188,10 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
    off its handle as it is now (sp_srange_first). Each turn
    takes its member and computes the next before the body runs, as CRuby does,
    so a body that changes the member does not move the walk. Opens the `for`
-   and sets `elem` to the member's expression; the caller binds its parameter
-   (emit_srange_member_param), emits the body and closes the brace. */
-/* the Range temp and receiver of the last walk opened, for the member's
-   binding (emit_srange_member_param) */
-static int g_srange_walk_tr = -1, g_srange_walk_recv = -1;
-void emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent) {
+   and sets `elem` to the member's expression. Return the range temp for
+   callers that need to distinguish Symbols from Strings when binding. */
+int emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent) {
   int tr = ++g_tmp, tk = ++g_tmp, ta = ++g_tmp, tx = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp, tc = ++g_tmp;
-  g_srange_walk_tr = tr; g_srange_walk_recv = recv;
   emit_indent(b, indent);
   buf_printf(b, "sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d);\n", tr);
@@ -8223,28 +8219,114 @@ void emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t
   emit_indent(b, indent + 1);
   buf_printf(b, "if (!_t%d) _t%d = sp_str_succ_n(_t%d, _t%d);\n", ta, tn, tx, tk);
   snprintf(elem, elemcap, "_t%d", tc);
+  return tr;
 }
 
-/* Bind a String Range walk's member `elem` to the block parameter: the String
-   itself, or a fresh shared handle over it where the scope holds the
-   parameter as one, as the member Array's walk bound it. */
-void emit_srange_member_param(Compiler *c, int block, const char *p0_orig, const char *p0, const char *elem, Buf *b, int indent) {
-  Scope *sc = comp_scope_of(c, block);
-  LocalVar *lv = sc ? scope_local(sc, p0_orig) : NULL;
-  /* reached through a boxed receiver's face, the Range may be one of
-     Symbols, and a boxed parameter takes the member as it answers it
-     (sp_srange_box_end) */
-  int fnode = -1; TyKind fkind = TY_UNKNOWN;
-  int faced = view_face_top(&fnode, &fkind) && fnode == g_srange_walk_recv && fkind == TY_STR_RANGE;
+/* The same walk can produce Strings or Symbols. Keep direct bindings
+   for plain blocks and pass the actual member to the yield binder. */
+static void emit_srange_member(Compiler *c, int block, int tr, int faced, const char *elem, Buf *b, int indent) {
+  char vals[128];
+  snprintf(vals, sizeof vals, "sp_yielded_args(0, sp_srange_box_end(_t%d, %s))", tr, elem);
+  if (emit_boxed_step_binds(c, block, vals, b, indent, 0)) return;
+
+  const char *p0_orig = block_param_name(c, block, 0);
+  if (!p0_orig) return;
+  const char *p0 = rename_local(p0_orig);
+  LocalVar *lv = scope_local(comp_scope_of(c, block), p0_orig);
   if (lv && elem_param_is_handle(c, lv, TY_STRING)) {
     emit_indent(b, indent);
     buf_printf(b, "lv_%s = sp_strface_h_bytes(%s);\n", p0, elem);
   }
-  else if (faced && lv && lv->type == TY_POLY && g_srange_walk_tr >= 0) {
-    char belem[160]; snprintf(belem, sizeof belem, "sp_srange_box_end(_t%d, %s)", g_srange_walk_tr, elem);
+  else if (faced && lv && lv->type == TY_POLY) {
+    char belem[160]; snprintf(belem, sizeof belem, "sp_srange_box_end(_t%d, %s)", tr, elem);
     emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, belem, b, indent);
   }
   else emit_iter_param_assign(c, block, p0_orig, p0, TY_STRING, elem, b, indent);
+}
+
+/* each and each_entry use the same String Range walk as step(1).
+   Only a boxed receiver's String Range arm handles non-Integer strides
+   here. A direct call leaves those to its Enumerator. */
+static int emit_string_range_walk(Compiler *c, int id, int recv, int block, int step, Buf *b, int indent) {
+  int argc;
+  const int *args = nt_call_args(c->nt, id, &argc);
+  if (argc > (step ? 1 : 0)) return 0;
+  int stride = argc ? args[0] : -1;
+  int fnode = -1; TyKind fkind = TY_UNKNOWN;
+  int faced = view_face_top(&fnode, &fkind) && fnode == recv && fkind == TY_STR_RANGE;
+  TyKind st = stride < 0 ? TY_INT : repr_as_ty(c, stride);
+  int dynamic = st != TY_INT && st != TY_POLY;
+  int tr;
+  char elem[32];
+  if (dynamic) {
+    if (!faced) return 0;
+    tr = ++g_tmp;
+    int ts = ++g_tmp, tc = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "{ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d);\n", tr);
+    emit_indent(b, indent + 1);
+    emit_root_boxed_node(c, stride, ts, "\n", b);
+    emit_indent(b, indent + 1);
+    emit_root_cstr(b, tc, NULL, "\n");
+    emit_indent(b, indent + 1);
+    buf_printf(b, "for (_t%d = sp_srange_step_open(_t%d, _t%d); _t%d; _t%d = sp_srange_step_after(_t%d, _t%d, _t%d)) {\n",
+               tc, tr, ts, tc, tc, tr, ts, tc);
+    snprintf(elem, sizeof elem, "_t%d", tc);
+    indent++;
+  }
+  else {
+    /* A promoted Integer may reach the String face with its block
+       parameter still typed as an Integer. */
+    if (step && g_promote_mode) {
+      const char *p0 = block_param_name(c, block, 0);
+      LocalVar *lv = p0 ? scope_local(comp_scope_of(c, block), p0) : NULL;
+      if (lv && lv->type == TY_INT) return 0;
+    }
+    tr = emit_srange_walk_open(c, recv, stride, elem, sizeof elem, b, indent);
+  }
+  emit_srange_member(c, block, tr, faced, elem, b, indent + 1);
+  emit_loop_body(c, nt_ref(c->nt, block, "body"), b, indent + 1);
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  if (dynamic) { emit_indent(b, indent - 1); buf_puts(b, "}\n"); }
+  return 1;
+}
+
+/* Object ranges advance by succ for each and by + for step. Either
+   yields a single object, subject to normal block destructuring. */
+static int emit_object_range_walk(Compiler *c, int id, int recv, int block, int step, Buf *b, int indent) {
+  int argc;
+  const int *args = nt_call_args(c->nt, id, &argc);
+  if (argc != (step ? 1 : 0) || (step && nt_kind(c->nt, args[0]) == NK_SplatNode)) return 0;
+  int tr = ++g_tmp, tn = step ? ++g_tmp : -1, tv = ++g_tmp, ts = ++g_tmp;
+  emit_indent(b, indent);
+  emit_root_ptr_node(c, "sp_ObjRange", recv, tr, "\n", b);
+  emit_indent(b, indent);
+  if (step) {
+    emit_root_boxed_node(c, args[0], tn, "\n", b);
+    emit_indent(b, indent);
+    emit_root_rbvalf(b, tv, "\n", "_t%d->first", tr);
+    emit_indent(b, indent);
+    buf_printf(b, "for (int _t%d = sp_orange_step_init(_t%d, _t%d, 1); _t%d; _t%d = sp_orange_step_next(_t%d, &_t%d, _t%d, _t%d)) {\n",
+               ts, tr, tn, ts, ts, tr, tv, tn, ts);
+  }
+  else {
+    emit_root_rbvalf(b, tv, "\n", "sp_orange_walk_start(_t%d)", tr);
+    emit_indent(b, indent);
+    buf_printf(b, "for (int _t%d = sp_orange_walk_on(_t%d, _t%d); _t%d; _t%d = _t%d == 2 ? 0 : (_t%d = sp_orange_walk_succ(_t%d), sp_orange_walk_on(_t%d, _t%d))) {\n",
+               ts, tr, tv, ts, ts, ts, tv, tv, tr, tv);
+  }
+
+  if (!emit_single_yield_binds(c, block, tv, b, indent + 1, 0)) {
+    const char *p0 = block_param_name(c, block, 0);
+    if (p0) {
+      char elem[32]; snprintf(elem, sizeof elem, "_t%d", tv);
+      emit_iter_param_assign(c, block, p0, rename_local(p0), TY_POLY, elem, b, indent + 1);
+    }
+  }
+  emit_loop_body(c, nt_ref(c->nt, block, "body"), b, indent + 1);
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  return 1;
 }
 
 static int step_recv_hoists(Compiler *c, int id, int argc, const int *argv) {
@@ -8896,127 +8978,11 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     return done;
   }
 
-  /* ("a".."e").step(k) { |s| ... } walks every k-th member, as CRuby 4.0
-     does: a bounded range's members materialize once, an endless one's
-     follow by succ without end, and a step of zero or less yields the begin
-     alone (CRuby yields it once and stops). It answers the range. */
-  if (op == ITER_OP_STEP && rt == TY_STR_RANGE) {
-    int args = nt_ref(nt, id, "arguments"); int sargc = 0;
-    const int *sargv = args >= 0 ? nt_arr(nt, args, "arguments", &sargc) : NULL;
-    /* a boxed stride (every Integer under --int-overflow=promote) is read as
-       the Integer it holds, as the walk's other strides are */
-    if (sargc > 1) return 0;
-    /* a stride that is no Integer (a String's adds itself, a Float's raises) walks as the call's Enumerator
-       would (sp_srange_step_open), here where the String Range is a boxed receiver's face, whose call takes
-       no Enumerator's walk */
-    int fnode = -1; TyKind fkind = TY_UNKNOWN;
-    int faced = view_face_top(&fnode, &fkind) && fnode == recv && fkind == TY_STR_RANGE;
-    if (sargc == 1 && repr_as_ty(c, sargv[0]) != TY_INT && repr_as_ty(c, sargv[0]) != TY_POLY) {
-      if (!faced) return 0;
-      int tr = ++g_tmp, ts = ++g_tmp, tc = ++g_tmp;
-      emit_indent(b, indent);
-      buf_printf(b, "{ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_SRANGE(_t%d);\n", tr);
-      emit_indent(b, indent + 1);
-      emit_root_boxed_node(c, sargv[0], ts, "\n", b);
-      emit_indent(b, indent + 1);
-      emit_root_cstr(b, tc, NULL, "\n");
-      emit_indent(b, indent + 1);
-      buf_printf(b, "for (_t%d = sp_srange_step_open(_t%d, _t%d); _t%d; _t%d = sp_srange_step_after(_t%d, _t%d, _t%d)) {\n",
-                 tc, tr, ts, tc, tc, tr, ts, tc);
-      char elem[32]; snprintf(elem, sizeof elem, "_t%d", tc);
-      g_srange_walk_tr = tr; g_srange_walk_recv = recv;
-      if (p0) emit_srange_member_param(c, block, p0_orig, p0, elem, b, indent + 2);
-      emit_loop_body(c, body, b, indent + 2);
-      emit_indent(b, indent + 1); buf_puts(b, "}\n");
-      emit_indent(b, indent); buf_puts(b, "}\n");
-      return 1;
-    }
-    /* promote's boxed Integer receiver reaches here as the face's String
-       Range arm, its block param still the sp_int the widen skipped */
-    if (g_promote_mode && p0) {
-      Scope *bs = comp_scope_of(c, block);
-      LocalVar *bl = bs ? scope_local(bs, p0_orig) : NULL;
-      if (bl && bl->type == TY_INT) return 0;
-    }
-    char elem[96];
-    emit_srange_walk_open(c, recv, sargc == 1 ? sargv[0] : -1, elem, sizeof elem, b, indent);
-    if (p0) emit_srange_member_param(c, block, p0_orig, p0, elem, b, indent + 1);
-    emit_loop_body(c, body, b, indent + 1);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return 1;
-  }
+  if (rt == TY_STR_RANGE && is_range_member_walk(name))
+    return emit_string_range_walk(c, id, recv, block, op == ITER_OP_STEP, b, indent);
+  if (rt == TY_OBJ_RANGE && (is_each_name(name) || op == ITER_OP_STEP))
+    return emit_object_range_walk(c, id, recv, block, op == ITER_OP_STEP, b, indent);
 
-  /* ("a".."e").each { |s| ... } walks the same members by the same walk,
-     with a stride of one, so an endless range (last NULL) streams by succ
-     until the block breaks. It answers the range. */
-  if ((is_each_name(name) || is_each_entry(name)) && rt == TY_STR_RANGE) {
-    int args = nt_ref(nt, id, "arguments"); int sargc = 0;
-    if (args >= 0) nt_arr(nt, args, "arguments", &sargc);
-    if (sargc != 0) return 0;
-    char elem[96];
-    emit_srange_walk_open(c, recv, -1, elem, sizeof elem, b, indent);
-    if (p0) emit_srange_member_param(c, block, p0_orig, p0, elem, b, indent + 1);
-    emit_loop_body(c, body, b, indent + 1);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return 1;
-  }
-
-  /* (a..b).each { |x| ... } over a Range of objects: walked by succ a member
-     at a time, so an endless one runs until the block breaks */
-  if (is_each_name(name) && rt == TY_OBJ_RANGE) {
-    int args = nt_ref(nt, id, "arguments"); int sargc = 0;
-    if (args >= 0) nt_arr(nt, args, "arguments", &sargc);
-    if (sargc != 0) return 0;
-    int tr = ++g_tmp, tv = ++g_tmp, ts = ++g_tmp;
-    emit_indent(b, indent);
-    emit_root_ptr_node(c, "sp_ObjRange", recv, tr, "\n", b);
-    emit_indent(b, indent);
-    emit_root_rbvalf(b, tv, "\n", "sp_orange_walk_start(_t%d)", tr);
-    emit_indent(b, indent);
-    buf_printf(b, "for (int _t%d = sp_orange_walk_on(_t%d, _t%d); _t%d; _t%d = _t%d == 2 ? 0 : (_t%d = sp_orange_walk_succ(_t%d), sp_orange_walk_on(_t%d, _t%d))) {\n",
-               ts, tr, tv, ts, ts, ts, tv, tv, tr, tv);
-    char elem[32]; snprintf(elem, sizeof elem, "_t%d", tv);
-    if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, elem, b, indent + 1);
-    { int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
-      /* a member is never an Array (one has no succ to walk by), so `|x, *r|`
-         binds r empty -- unless a to_ary of the program's would split it */
-      const char *rn = block_rest_name(c, block);
-      if (rs_np >= 1 && rn && *rn && an_user_defines_method(c, "to_ary")) {
-        unsupported(c, id, "block splat parameter alongside required params over a Range of objects with a to_ary");
-        return 1;
-      }
-      if (rs_np >= 1 && rn && *rn) { emit_indent(b, indent + 1); buf_printf(b, "lv_%s = sp_PolyArray_new();\n", rename_local(rn)); }
-      else emit_iter_bind_rest(c, block, rs_np, TY_POLY, elem, b, indent + 1); }
-    emit_loop_body(c, body, b, indent + 1);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return 1;
-  }
-  /* (a..b).step(n) { |x| ... } over a Range of objects: from the begin by
-     its own `+ n`, as CRuby's range_step reads a non-Numeric begin
-     (sp_orange_step_init), so an endless one runs until the block breaks */
-  if (op == ITER_OP_STEP && rt == TY_OBJ_RANGE) {
-    int args = nt_ref(nt, id, "arguments"); int sargc = 0;
-    const int *sargv = args >= 0 ? nt_arr(nt, args, "arguments", &sargc) : NULL;
-    if (sargc != 1 || nt_kind(nt, sargv[0]) == NK_SplatNode) return 0;
-    int tr = ++g_tmp, tn = ++g_tmp, tv = ++g_tmp, ts = ++g_tmp;
-    emit_indent(b, indent);
-    emit_root_ptr_node(c, "sp_ObjRange", recv, tr, "\n", b);
-    emit_indent(b, indent);
-    emit_root_boxed_node(c, sargv[0], tn, "\n", b);
-    emit_indent(b, indent);
-    emit_root_rbvalf(b, tv, "\n", "_t%d->first", tr);
-    emit_indent(b, indent);
-    buf_printf(b, "for (int _t%d = sp_orange_step_init(_t%d, _t%d, 1); _t%d; _t%d = sp_orange_step_next(_t%d, &_t%d, _t%d, _t%d)) {\n",
-               ts, tr, tn, ts, ts, tr, tv, tn, ts);
-    char elem[32]; snprintf(elem, sizeof elem, "_t%d", tv);
-    if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, elem, b, indent + 1);
-    { int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
-      emit_iter_bind_rest(c, block, rs_np, TY_POLY, elem, b, indent + 1); }
-    emit_loop_body(c, body, b, indent + 1);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return 1;
-  }
   /* (t1..t2).step(secs) { |t| ... }: walked a step at a time, so an endless
      one runs until the block breaks */
   if (op == ITER_OP_STEP && rt == TY_TIME_RANGE) {

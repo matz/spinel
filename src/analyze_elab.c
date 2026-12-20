@@ -25857,7 +25857,7 @@ int elab_method_id_definer(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
   const char *name = nt_str(nt, node, "name");
-  return name && (is_attr_name(name) || is_define_method_name(name));
+  return name && (is_attr_name(name) || is_define_method_name(name) || is_define_singleton_method_name(name));
 }
 
 /* A string argument to a definition can introduce the ID at run

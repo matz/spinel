@@ -579,17 +579,23 @@ ViewMark io_builtin_view_open(Compiler *c, int node) {
   return mark;
 }
 
-int view_push_target(Compiler *c, int node, const char *name) {
-  int tok = view_open_mark(VK_TARGET, node, 0, name);
+int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind) {
+  int tok = view_open_mark(VK_TARGET, node, kind, name);
   view_stack[tok].c = c;
   view_nodes++;
   return tok;
 }
-const char *view_call_name(Compiler *c, int node) {
+const char *view_target(Compiler *c, int node, int replacement_only) {
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_TARGET && view_stack[i].c == c && view_stack[i].id == node)
+    if (view_stack[i].kind == VK_TARGET && view_stack[i].c == c && view_stack[i].id == node) {
+      if (replacement_only && view_stack[i].saved != TARGET_REPLACE) return NULL;
       return (const char *)view_stack[i].pre;
-  return nt_str(c->nt, node, "name");
+    }
+  return NULL;
+}
+const char *view_call_name(Compiler *c, int node) {
+  const char *target = view_target(c, node, 0);
+  return target ? target : nt_str(c->nt, node, "name");
 }
 
 /* A Class-valued receiver known to name class ci for this emission (a

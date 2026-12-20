@@ -299,9 +299,7 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
     TyKind mr = c->scopes[emi].ret;
     if ((mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[emi])) return 0;
     Buf eqb; memset(&eqb, 0, sizeof eqb);
-    char *sv_nm = nt_node_swap_str((NodeTable *)c->nt, id, "name", "==");
-    emit_expr(c, id, &eqb);
-    nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
+    emit_as_equality(c, id, 0, &eqb);
     int boxed = repr_of(c, id).kind == RK_BOXED;
     buf_printf(b, "%s(!%s(%s))%s", boxed ? "sp_box_bool" : "", mr == TY_POLY ? "sp_poly_truthy" : "", eqb.p ? eqb.p : "0", "");
     free(eqb.p);
@@ -1374,13 +1372,10 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
     /* A Hash has no <=> of its own: Object#<=> answers 0 for the same object or
-       an equal one, and nil otherwise. Equality is the == emitter's, reached
-       through a temporary rename of the call. */
+       an equal one, and nil otherwise. The target view selects == for the comparison. */
     if (ty_is_hash(lrt)) {
       Buf eqb; memset(&eqb, 0, sizeof eqb);
-      char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "==");
-      emit_expr(c, id, &eqb);
-      nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
+      emit_as_equality(c, id, 0, &eqb);
       oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "((%s) ? sp_oint_of(0) : sp_oint_nil())", eqb.p ? eqb.p : "0");
       oint_unwrap_close(c, id, b);

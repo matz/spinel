@@ -3581,7 +3581,7 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   int an; const int *av = nt_call_args(nt, id, &an);
   int want = 0;
   for (int i = 0; i < an; i++) want |= comp_ty_ary_root(c, repr_of(c, av[i]).as_ty) >= 0;
-  int ary_args = want && comp_arysub_args_viewed(c, id, rt);
+  int ary_args = want && comp_arysub_args_viewed(c, id, rt, view_call_name(c, id));
   int rng_args = !ary_args && want && comp_rangesub_args_viewed(c, id, rt0);
   if (ary_args || rng_args) {
     int last_sub = -1;

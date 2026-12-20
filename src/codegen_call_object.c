@@ -2750,9 +2750,7 @@ static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
   /* The condition path also reads scalar and nullable answers by their truth. */
   int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
                                               mi, c->scopes[mi].ret, -1));
-  int target = view_push_target(c, id, "==");
-  emit_cond(c, id, b);
-  view_pop(c, target);
+  emit_as_equality(c, id, 1, b);
   view_pop(c, ret);
   buf_puts(b, ")");
   return 1;
@@ -2988,9 +2986,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(ert), "==="))) {
         if (emit_case_eq_identity(c, id, erecv, b)) return 1;
         if (emit_delegated_equality(c, id, 0, b)) return 1;
-        int target = view_push_target(c, id, "==");
-        emit_cond(c, id, b);
-        view_pop(c, target);
+        emit_as_equality(c, id, 1, b);
         return 1;
       }
     }

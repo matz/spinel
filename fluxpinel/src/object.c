@@ -3568,11 +3568,16 @@ static const char *fx_not_module_msg(sp_RbVal v, const FxClass *m) {
    metaclass. */
 static FxClass *fx_extend_target(sp_RbVal obj) {
   FxClass *c = fx_class_value(obj);
-  if (c) return fx_meta_of(c);
+  if (c) {
+    if (c->frozen) fx_raise_frozen(obj);
+    return fx_meta_of(c);
+  }
   /* nil, true and false extend their own classes; an Integer, a Float and a
      Symbol have no singleton class */
   if (obj.tag == SP_TAG_NIL || obj.tag == SP_TAG_BOOL) return fx_class_of(obj);
   if (obj.tag != SP_TAG_OBJ || !obj.v.p) sp_raise_cls("TypeError", "can't define singleton");
+  if (fx_str_interned(obj)) sp_raise_cls("TypeError", "can't define singleton");
+  if (obj.cls_id == SP_BUILTIN_REGEX || sp_poly_frozen(obj)) fx_raise_frozen(obj);
   return fx_singleton_of(obj, 1);
 }
 
@@ -3612,6 +3617,25 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     *out = fx_class_box(fx_singleton_of(r, 1));
     return 1;
   }
+  /* extend(M, ...): M among the ancestors of the singleton class, as an
+     include there, and the hook extended(obj) of M */
+  if (!strcmp(name, "extend")) {
+    if (argc == 0) fx_arity_error(0, 1, 0, 1);
+    SP_GC_ROOT_RBVAL(r);
+    for (int i = 0; i < argc; i++) {
+      FxClass *m = fx_class_value(argv[i]);
+      if (!m || !m->is_module)
+        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
+    }
+    for (int i = argc - 1; i >= 0; i--) {
+      FxClass *m = fx_class_value(argv[i]);
+      fx_extend_object(r, argv[i]);
+      FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
+      if (hook) fx_invoke(hook, argv[i], 1, &r);
+    }
+    *out = r;
+    return 1;
+  }
   if (r.tag != SP_TAG_OBJ || !r.v.p) return 0;
   if (argc <= 1 && !blk && !strcmp(name, "singleton_methods")) {
     int all = argc == 0 || sp_poly_truthy(argv[0]);
@@ -3634,25 +3658,6 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (!strcmp(name, "define_singleton_method") && (argc == 1 || argc == 2)) {
     SP_GC_ROOT_RBVAL(r);
     *out = fx_define_proc_method(fx_singleton_of(r, 1), 0, FX_VIS_PUBLIC, argc, argv, blk);
-    return 1;
-  }
-  /* extend(M, ...): M among the ancestors of the singleton class, as an
-     include there, and the hook extended(obj) of M */
-  if (!strcmp(name, "extend") && argc >= 1 && !blk) {
-    SP_GC_ROOT_RBVAL(r);
-    FxClass *k = fx_singleton_of(r, 1);
-    for (int i = 0; i < argc; i++) {
-      FxClass *m = fx_class_value(argv[i]);
-      if (!m || !m->is_module)
-        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
-    }
-    for (int i = argc - 1; i >= 0; i--) {
-      FxClass *m = fx_class_value(argv[i]);
-      fx_extend_object(r, argv[i]);
-      FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
-      if (hook) fx_invoke(hook, argv[i], 1, &r);
-    }
-    *out = r;
     return 1;
   }
   return 0;
@@ -3947,6 +3952,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     return 1;
   }
   if (!strcmp(name, "include") || !strcmp(name, "extend") || !strcmp(name, "prepend")) {
+    if (argc == 0) fx_arity_error(0, 1, 0, 1);
     /* each argument is checked before the first hook runs */
     for (int i = 0; i < argc; i++) {
       FxClass *m = fx_class_value(argv[i]);

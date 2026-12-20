@@ -18609,6 +18609,7 @@ int emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int ar
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b);
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, value, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
+  emit_computed_ivar_ids(c, syv, b);
   Buf bx; memset(&bx, 0, sizeof bx);
   emit_boxed_text(c, ty_object(cid), obj, &bx);
   if (c->classes[cid].is_data)
@@ -18645,6 +18646,8 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, argv[0], b);
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, argv[1], b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
+  emit_computed_ivar_ids(c, syv, b);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
@@ -18779,6 +18782,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
         buf_puts(b, "; ");
         emit_ivar_set_id(c, id, b);
+        buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
         emit_class_ivar_arm(c, tv, sym, 's', bst, 0, b);
         char ivn[24]; snprintf(ivn, sizeof ivn, "_ivs%d", tv);
         Repr rp = repr_of(c, id);
@@ -18878,6 +18882,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_boxed(c, argv[1], b);
       buf_puts(b, "; ");
       emit_ivar_set_id(c, id, b);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
       buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
       emit_ivar_switch_key(c, tv, b);
       buf_puts(b, ") {");

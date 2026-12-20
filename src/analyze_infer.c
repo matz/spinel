@@ -14389,7 +14389,16 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
     }
   }
   LocalVar *lv = nm ? comp_const(c, nm) : NULL;
+  int keyed = lv != NULL;
   if (lv && !const_path_reaches_leaf_const(c, id)) lv = NULL;
+  /* (a parent of the program's that owns the leaf under its whole path, which the key missed: as the emitter reads
+     it, codegen_expr.c) */
+  if (!keyed && nm && !nt_subtree_has_kind(nt, id, NK_SelfNode)) {
+    int opar = nt_ref(nt, id, "parent");
+    int pk = opar >= 0 && nt_is_const_ref_kind(nt_kind(nt, opar)) ? const_node_class_index(c, opar) : -1;
+    int oc = pk >= 0 && pk < c->nclasses ? comp_class_owned_const(c, pk, nt_str(nt, id, "name"), NULL, 0) : -1;
+    if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) lv = &c->consts[oc];
+  }
   /* Same guard the bare ConstantReadNode carries: a registered constant
      whose type never settled (Block = Struct.new(:kind), which registers
      the name before the anonymous class exists) must not shadow the

@@ -4293,6 +4293,23 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           }
         }
       }
+      /* (a parent of the program's that owns NM under its whole path, which the read's key missed: `Tools::FLAG`
+         in Own, whose `module Tools` stands under an if beside another class's Tools) */
+      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !comp_const(c, const_key_at(c, id))) {
+        int pk = const_node_class_index(c, par_idc);
+        int oc = pk >= 0 && pk < c->nclasses ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
+        if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) {
+          LocalVar *ov = &c->consts[oc];
+          if (!slot && repr_of_slot(c, ov).handle) {
+            /* (a constant holding the shared handle, as the keyed read's arm above reads one) */
+            emit_const_read_open(c, id, ov, b);
+            str_read_named_handle(b, "cst_", ov->name);
+            emit_const_read_close(c, id, ov, b);
+          }
+          else emit_const_slot_read(c, id, ov, ov->name, slot, 1, b);
+          return 1;
+        }
+      }
       if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
         warn_undefined_constant(c, id, fullname);
       /* `klass::NM` on a Class value no class's NM answers: the value's class

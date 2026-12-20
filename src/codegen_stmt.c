@@ -22567,10 +22567,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
 
   if (ty_k == NK_YieldNode) {
     if (g_cg.fn.current_scope_is_lowered) {
-      int yargc; const int *yargv = nt_call_args(nt, id, &yargc);
       emit_indent(b, indent);
-      { Buf rb; memset(&rb, 0, sizeof rb); emit_yblk_ref(&rb);
-        emit_proc_yield(c, rb.p ? rb.p : "NULL", yargc, yargv, b); free(rb.p); }
+      emit_lowered_yield(c, id, b);
       buf_puts(b, ";\n");
       return;
     }

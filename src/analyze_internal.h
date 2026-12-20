@@ -362,6 +362,7 @@ int an_range_index(Compiler *c, int n);
 int an_in_def_self(Compiler *c, int n);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
+int yield_in_result_position(Compiler *c, int id);
 int scope_block_given_else_last(Compiler *c, Scope *sc);
 TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et);   /* ...joined with its returns' values */
 /* ...or the begin a def's own rescue makes its body (analyze_util.c). */

@@ -1808,6 +1808,7 @@ int call_args_need_spread(const NodeTable *nt, const int *argv, int argc);
 int emit_spread_args(Compiler *c, const int *argv, int argc);
 int emit_spread_args_kw(Compiler *c, const int *argv, int argc, char *kwpos, size_t kwsz);
 int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag);
+void emit_lowered_yield(Compiler *c, int id, Buf *b);
 void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, Buf *b);
 /* Unbox the boxed proc result (_sp_proc_poly_ret) to a call's inferred type. */
 void emit_proc_ret_unbox(Compiler *c, TyKind rty, Buf *b);
@@ -2823,6 +2824,7 @@ int is_yield_or_blk_param_call(Compiler *c, int node);
 int ie_block_body(Compiler *c, int blk);
 int sclass_value_call(Compiler *c, int id);
 int scope_body_last(Compiler *c, int mi);
+int yield_in_result_position(Compiler *c, int id);
 int str_in(const char *s, const char *const *set);
 TyKind an_self_node_type(Compiler *c, int id);
 int return_in_lambda(Compiler *c, int rid);

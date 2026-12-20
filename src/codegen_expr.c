@@ -7349,18 +7349,112 @@ static void masgn_hold_target_parts(Compiler *c, int id) {
     }
   }
 }
-/* A forwarded block call has the node's representation, including its nil
-   bit. The proc ABI returns a box; the optional conversion preserves nil
-   until the consuming operation unwraps the value. */
-static void emit_forwarded_block_value(Compiler *c, int id, Buf *b) {
-  TyKind ty = repr_as_ty(c, id);
-  int optional = oint_kind(ty) && repr_opt_producer(c, id);
+/* The Proc ABI returns a box. An optional number keeps its nil bit until
+   consumed. A boxed block.call already has its answer type (#3886), while
+   a forwarded yield can use the inline result slot at its tail (#3688). */
+static void emit_forwarded_block_value(Compiler *c, int id, int is_yield, Buf *b) {
+  Repr r = repr_of(c, id);
+  TyKind ty = r.as_ty;
+  int optional = r.kind != RK_BOXED && oint_kind(ty) && r.opt_producer;
+  int slot = is_yield ? (ty == TY_UNKNOWN || r.kind == RK_BOXED) && yield_in_result_position(c, id)
+                      : ty == TY_UNKNOWN;
   if (optional) buf_printf(b, "%s(", oint_unbox(ty));
-  emit_yield_proc_call_h(c, id,
-                         optional ? TY_POLY : ty != TY_UNKNOWN ? ty : g_cg.yield.slot_ty,
-                         optional ? 0 : ty != TY_UNKNOWN ? 0 : g_cg.yield.slot_handle,
-                         b, 0, 1);
+  emit_yield_proc_call_h(c, id, optional ? TY_POLY : slot ? g_cg.yield.slot_ty : ty,
+                         slot ? g_cg.yield.slot_handle : 0, b, 0, 1);
   if (optional) buf_puts(b, ")");
+}
+
+static void emit_spliced_block_value(Compiler *c, int id, Buf *b) {
+  Repr r = repr_of(c, id);
+  emit_block_invoke_h(c, id, b, 0, 1, r.as_ty, native_handle_wanted(c, id),
+                      oint_kind(r.as_ty) && r.opt_producer);
+}
+
+/* A lowered method reads the Proc's boxed result as the consumer's type,
+   including the raw integer carrier for an untyped yield. */
+static void emit_lowered_yield_value(Compiler *c, int id, Buf *b) {
+  buf_puts(b, "((void)");
+  emit_lowered_yield(c, id, b);
+  buf_puts(b, ", ");
+  Repr r = repr_of(c, id);
+  if (r.kind == RK_BOXED) buf_puts(b, "_sp_proc_poly_ret");
+  else if (r.as_ty == TY_INT)
+    buf_puts(b, r.opt_producer ? "sp_poly_as_int_or_nil(_sp_proc_poly_ret)" : "sp_poly_to_i(_sp_proc_poly_ret)");
+  else if (ty_is_nil_void_or_unknown(r.as_ty)) buf_puts(b, "_sp_proc_poly_ret.v.i");
+  else emit_unbox_text(c, r.as_ty, "_sp_proc_poly_ret", b);
+  buf_puts(b, ")");
+}
+
+static void emit_yield_value(Compiler *c, int id, Buf *b) {
+  if (g_cg.fn.current_scope_is_lowered) { emit_lowered_yield_value(c, id, b); return; }
+  if (g_cg.yield.proc_ref) { emit_forwarded_block_value(c, id, 1, b); return; }
+  if (g_cg.yield.block_id >= 0) { emit_spliced_block_value(c, id, b); return; }
+
+  refuse_yield_lost_block(c, id);
+  buf_puts(b, "(");
+  emit_yield_no_block_key(c, id, b);
+  buf_puts(b, ", sp_raise_cls(\"LocalJumpError\", \"no block given (yield)\"), ");
+  /* The unreachable value still has to fit an enclosing assignment. */
+  Repr r = repr_of(c, id);
+  if (r.as_ty == TY_UNKNOWN && r.kind != RK_BOXED) {
+    VpUp up;
+    vp_climb(c->nt, codegen_node_parents(c, id), id, VPS_ALL & ~VP_WRITES, &up);
+    if (up.kind == VPU_ENDED && up.parent >= 0 && vp_is_value_edge(c->nt, up.parent, up.node, VP_WRITES))
+      r = repr_of(c, up.parent);
+  }
+  if (r.kind == RK_BOXED || ty_is_nil_void_or_unknown(r.as_ty)) buf_puts(b, "sp_box_nil()");
+  else if (oint_kind(r.as_ty) && repr_opt_producer(c, id)) buf_puts(b, oint_nil(r.as_ty));
+  else if (r.as_ty == TY_INT) buf_puts(b, "(sp_int)0");
+  else buf_puts(b, default_value_from_compiler(c, r.as_ty));
+  buf_puts(b, ")");
+}
+
+static void emit_call_value(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (is_block_call(c, id)) { emit_spliced_block_value(c, id, b); return; }
+  /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
+     block is spliced, not a value, so the answer is whether this site has
+     one (a forwarded real proc answers by its pointer). The read itself
+     would name lv_<blk>, which no inline site declares (#4477). */
+  {
+    const char *pn = key_name(c, id);
+    int pr = nt_ref(nt, id, "receiver");
+    if (pn && (sp_streq(pn, "nil?") || sp_streq(pn, "!")) && pr >= 0 &&
+        nt_kind(nt, pr) == NK_LocalVariableReadNode) {
+      int pan = 0; int paa = nt_ref(nt, id, "arguments");
+      if (paa >= 0) nt_arr(nt, paa, "arguments", &pan);
+      const char *rn = nt_str(nt, pr, "name");
+      Scope *ps = rn ? comp_scope_of(c, pr) : NULL;
+      if (pan == 0 && ps && ps->yields && ps->blk_param && rn && sp_streq(ps->blk_param, rn)) {
+        if (g_cg.yield.block_id >= 0) buf_puts(b, "0");
+        else if (g_cg.yield.proc_ref) buf_printf(b, "((%s) == NULL)", g_cg.yield.proc_ref);
+        else buf_puts(b, "1");
+        return;
+      }
+    }
+  }
+  if (is_blockless_block_param_call(c, id)) {
+    if (g_cg.yield.proc_ref) emit_forwarded_block_value(c, id, 0, b);
+    else if (nt_safe_nav(nt, id)) {
+      /* `blk&.call`: the nil parameter answers nil instead of raising (an
+         Integer / Float answer is the node's oint, as `&.` always is) */
+      TyKind at = repr_as_ty(c, id);
+      const char *nv = nil_value(at);
+      if (oint_kind(at) && repr_opt_producer(c, id)) buf_puts(b, oint_nil(at));
+      else buf_puts(b, nv ? nv : default_value_from_compiler(c, at));
+    }
+    else {
+      Repr br = repr_of(c, id);
+      TyKind bt = br.as_ty;
+      buf_puts(b, "({ ");
+      emit_missing_block_call(c, id, b);
+      buf_printf(b, "%s; })",
+                 (br.kind == RK_BOXED || ty_is_nil_void_or_unknown(bt))
+                   ? "sp_box_nil()" : oint_kind(bt) && repr_opt_producer(c, id) ? oint_nil(bt) : default_value_from_compiler(c, bt));
+    }
+    return;
+  }
+  emit_call(c, id, b);
 }
 
 /* `a[i] ||= v` / `a[i] &&= v` on a String Array: the slot is read as the handle the Array
@@ -7937,191 +8031,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     }
     return;
   }
-  if (ty_k == NK_YieldNode) {
-    /* Lowered self-recursive yield method: `yield` calls the synthetic __yblk__ proc. */
-    if (g_cg.fn.current_scope_is_lowered) {
-      int yargc; const int *yargv = nt_call_args(nt, id, &yargc);
-      /* The __yblk__ proc publishes its result through the universal boxed
-         return channel (_sp_proc_poly_ret); call it for effect, then take the
-         raw carrier bits from the slot (v.i aliases the pointer/int value),
-         matching this lowered method's sp_int raw-carrier ABI -- the call site
-         casts back to the yield's inferred type, exactly as before. */
-      buf_puts(b, "((void)");
-      { Buf rb; memset(&rb, 0, sizeof rb); emit_yblk_ref(&rb);
-        emit_proc_yield(c, rb.p ? rb.p : "NULL", yargc, yargv, b); free(rb.p); }
-      /* `.v.i` is the raw carrier the lowered method's own sp_int ABI wants,
-         and the call site casts it back. A consumer whose slot is the BOXED
-         value -- a Thread body's yielded_value, which is an sp_RbVal -- needs
-         the whole struct instead, so take the yield's own inferred type as the
-         answer to which (#3383). */
-      { Repr ytr = repr_of(c, id);
-        TyKind yt = ytr.as_ty;
-        if (ytr.kind == RK_BOXED) buf_puts(b, ", _sp_proc_poly_ret)");
-        /* a nil answer is the Integer slot's nil, where the yield can answer one (its oint form) */
-        else if (yt == TY_INT) buf_puts(b, repr_opt_producer(c, id) ? ", sp_poly_as_int_or_nil(_sp_proc_poly_ret))" : ", sp_poly_to_i(_sp_proc_poly_ret))");
-        else if (ty_is_nil_void_or_unknown(yt)) buf_puts(b, ", _sp_proc_poly_ret.v.i)");
-        else {
-          /* a typed slot other than an Integer's reads the boxed answer by
-             its own kind: an array answer landed its raw carrier bits in an
-             sp_PolyArray * (the flat_map of a boxed receiver whose class
-             list has a Ruby `each`, so the definition was lowered) */
-          buf_puts(b, ", ");
-          emit_unbox_text(c, yt, "_sp_proc_poly_ret", b);
-          buf_puts(b, ")");
-        } }
-      return;
-    }
-    if (g_cg.yield.proc_ref) {
-      /* Forwarded real-proc block (caller nil-checks its &block): call the proc.
-         Unbox to the inline's return-slot type (g_yield_slot_ty), which the
-         analyzer may have typed concretely even though sp_proc_call is poly. */
-      /* In a proc form the code AROUND the yield was typed from the inlined
-         view -- `yield(1) + yield(2)` compiled its operands as sp_int -- so
-         unbox to this node's own type. A tail/boxed position goes through the
-         boxing helper instead, which asks for the poly form. */
-      { /* the node's OWN type is what this expression position wants -- the
-           inline's return slot is only the right answer when the yield IS the
-           tail (a yield nested in a literal wants the element type, #3688).
-           A yield the analyzer typed boxed that is NOT the tail keeps the
-           boxed answer: unboxing it to the return slot read the key of
-           `h[yield(x)] ||= []` as the hash the method returns. */
-        Repr yr = repr_of(c, id);
-        TyKind yt = yr.as_ty;
-        int _ytail = 1;
-        if (yr.kind == RK_BOXED || yt == TY_UNKNOWN) {
-          Scope *_ys = comp_scope_of(c, id);
-          int _last = _ys ? scope_body_last(c, (int)(_ys - c->scopes)) : -1;
-          /* (a def with a rescue of its own: the tail is its begin's last statement) */
-          if (_last < 0 && _ys && _ys->body >= 0 && nt_kind(nt, _ys->body) == NK_BeginNode) {
-            int _bs = nt_ref(nt, _ys->body, "statements");
-            int _bn = 0; const int *_bb = _bs >= 0 ? nt_arr(nt, _bs, "body", &_bn) : NULL;
-            _last = _bn > 0 ? _bb[_bn - 1] : -1;
-          }
-          if (_last >= 0 && _last != id) {
-            /* the tail may be an `if block_given?` whose block arm ends here */
-            int _tl = -1;
-            if (nt_kind(nt, _last) == NK_IfNode) {
-              int _ts = nt_ref(nt, _last, "statements");
-              int _tn = 0; const int *_tb = _ts >= 0 ? nt_arr(nt, _ts, "body", &_tn) : NULL;
-              if (_tn > 0) _tl = _tb[_tn - 1];
-            }
-            if (_tl != id && block_given_tail_then_last(c, _last) != id) _ytail = 0;
-          }
-        }
-        /* a yield that can answer nil is its oint, as a forwarded
-           block's call is (emit_forwarded_block_value): the proc's box is
-           unboxed with its nil, which the consumer unwraps */
-        int yo = yr.kind != RK_BOXED && oint_kind(yt) && repr_opt_producer(c, id);
-        if (yo) buf_printf(b, "%s(", oint_unbox(yt));
-        int use_slot = !yo && !((yt != TY_UNKNOWN && yr.kind != RK_BOXED) || !_ytail);
-        emit_yield_proc_call_h(c, id,
-                               yo ? TY_POLY : use_slot ? g_cg.yield.slot_ty : yt,
-                               use_slot ? g_cg.yield.slot_handle : 0,
-                               b, 0, 1);
-        if (yo) buf_puts(b, ")"); }
-      return;
-    }
-    if (g_cg.yield.block_id < 0) {
-      /* An unguarded yield with no block raises LocalJumpError. A guarded yield
-         (`block_given? ? yield : x`) folds its guard to a compile-time false and
-         sits inside an `if (0)`, so the raise never executes there. The trailing
-         sentinel keeps the comma expression well-typed for the value position. */
-      refuse_yield_lost_block(c, id);
-      buf_puts(b, "(");
-      emit_yield_no_block_key(c, id, b);
-      buf_puts(b, ", sp_raise_cls(\"LocalJumpError\", \"no block given (yield)\"), ");
-      /* the sentinel in the slot's own C type: this dead arm still has to
-         assign to whatever the yield's value was typed as (a String local
-         took an sp_int and the C build stopped) */
-      { Repr yt_repr = repr_of(c, id);
-        /* a yield no block reaches has no type of its own: the sentinel
-           takes the one of the write its value goes to, which the write
-           does not convert (`@r = yield` into an Integer slot) */
-        if (yt_repr.as_ty == TY_UNKNOWN && yt_repr.kind != RK_BOXED) {
-          VpUp up;
-          vp_climb(nt, codegen_node_parents(c, id), id, VPS_ALL & ~VP_WRITES, &up);
-          if (up.kind == VPU_ENDED && up.parent >= 0 && vp_is_value_edge(nt, up.parent, up.node, VP_WRITES))
-            yt_repr = repr_of(c, up.parent);
-        }
-        TyKind yt = yt_repr.as_ty;
-        /* (a yield that can answer nil is read as its oint, as the block's
-           value is where a block reaches it) */
-        if (yt_repr.kind != RK_BOXED && oint_kind(yt) && repr_opt_producer(c, id)) {
-          buf_puts(b, oint_nil(yt)); buf_puts(b, ")");
-        }
-        else if (yt_repr.kind == RK_BOXED || ty_is_nil_void_or_unknown(yt)) buf_puts(b, "sp_box_nil())");
-        else if (yt == TY_INT) buf_puts(b, "(sp_int)0)");
-        else { buf_puts(b, default_value_from_compiler(c, yt)); buf_puts(b, ")"); } }
-      return;
-    }
-    TyKind yt = repr_as_ty(c, id);
-    emit_block_invoke_h(c, id, b, 0, 1, yt, native_handle_wanted(c, id), oint_kind(yt) && repr_opt_producer(c, id));
-    return;
-  }
-  if (is_block_call(c, id)) {           /* block.call used for its value */
-    TyKind yt = repr_as_ty(c, id);
-    emit_block_invoke_h(c, id, b, 0, 1, yt, native_handle_wanted(c, id), oint_kind(yt) && repr_opt_producer(c, id));
-    return;
-  }
-  /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
-     block is spliced, not a value, so the answer is whether this site has
-     one (a forwarded real proc answers by its pointer). The read itself
-     would name lv_<blk>, which no inline site declares (#4477). */
-  {
-    const char *pn = key_name(c, id);
-    int pr = nt_ref(nt, id, "receiver");
-    if (pn && (sp_streq(pn, "nil?") || sp_streq(pn, "!")) && pr >= 0 &&
-        nt_kind(nt, pr) == NK_LocalVariableReadNode) {
-      int pan = 0; int paa = nt_ref(nt, id, "arguments");
-      if (paa >= 0) nt_arr(nt, paa, "arguments", &pan);
-      const char *rn = nt_str(nt, pr, "name");
-      Scope *ps = rn ? comp_scope_of(c, pr) : NULL;
-      if (pan == 0 && ps && ps->yields && ps->blk_param && rn && sp_streq(ps->blk_param, rn)) {
-        if (g_cg.yield.block_id >= 0) buf_puts(b, "0");
-        else if (g_cg.yield.proc_ref) buf_printf(b, "((%s) == NULL)", g_cg.yield.proc_ref);
-        else buf_puts(b, "1");
-        return;
-      }
-    }
-  }
-  if (is_blockless_block_param_call(c, id)) {
-    /* A forwarded real proc (caller nil-checks its &block): <blk>.call(args)
-       invokes the proc. Otherwise this site passed no block, so the parameter
-       is nil and the call raises NoMethodError, as CRuby's does. It is not a
-       dead path: `def m(&b) = b.call(1)` called bare reaches it, and emitting
-       only the result's default value made the call silently do nothing. */
-    if (g_cg.yield.proc_ref)
-      /* In a proc form the code AROUND the yield was typed from the inlined
-         view -- `yield(1) + yield(2)` compiled its operands as sp_int -- so
-         unbox to this node's own type. A tail/boxed position goes through the
-         boxing helper instead, which asks for the poly form. */
-      { /* the node's OWN type is what this expression position wants -- the
-           inline's return slot is only the right answer when the yield IS the
-           tail (a yield nested in a literal wants the element type, #3688) */
-        /* A POLY node type is an answer, not an absence: the inline's return
-           slot is only right when the call IS the tail, and a `&blk` forwarded
-           into a map wants the element (boxed) form -- unboxing to the
-           method's array type did not build (#3886). */
-        emit_forwarded_block_value(c, id, b); }
-    else if (nt_safe_nav(nt, id)) {
-      /* `blk&.call`: the nil parameter answers nil instead of raising (an
-         Integer / Float answer is the node's oint, as `&.` always is) */
-      TyKind at = repr_as_ty(c, id);
-      const char *nv = nil_value(at);
-      if (oint_kind(at) && repr_opt_producer(c, id)) buf_puts(b, oint_nil(at));
-      else buf_puts(b, nv ? nv : default_value_from_compiler(c, at));
-    }
-    else {
-      Repr br = repr_of(c, id);
-      TyKind bt = br.as_ty;
-      buf_puts(b, "({ ");
-      emit_missing_block_call(c, id, b);
-      buf_printf(b, "%s; })",
-                 (br.kind == RK_BOXED || ty_is_nil_void_or_unknown(bt))
-                   ? "sp_box_nil()" : oint_kind(bt) && repr_opt_producer(c, id) ? oint_nil(bt) : default_value_from_compiler(c, bt));
-    }
-    return;
-  }
+  if (ty_k == NK_YieldNode) { emit_yield_value(c, id, b); return; }
+  if (ty_k == NK_CallNode) { emit_call_value(c, id, b); return; }
   if (nt_kind(c->nt, id) == NK_SelfNode) { emit_self_expr(c, id, b); return; }
   if (emit_ivar_cvar_gvar_expr(c, id, b, nt, ty_k)) return;
   if (emit_constant_expr(c, id, b, nt, ty_k, 0)) return;
@@ -8227,7 +8138,6 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   }
   if (emit_array_hash_literal_expr(c, id, b, nt, ty_k, -1)) return;
   if (emit_if_expr(c, id, b, nt, ty_k)) return;
-  if (ty_k == NK_CallNode) { emit_call(c, id, b); return; }
   if (nt_is_super_kind(ty_k) && upl_call_site(c, id)) {
     int sv = g_upl_wrapped;
     g_upl_wrapped = id;

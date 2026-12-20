@@ -16193,16 +16193,17 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   }
   if (ctx->stream_kind_n[kind] == 0) return 0;
   const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
-  int arms[16], narms = 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)ctx->stream_kind_n[kind]), narms = 0;
   for (int si = 0; si < ctx->stream_kind_n[kind]; si++) {
     int k = ctx->stream_kind_cids[kind][si];
     if (!enum_stream_serves(c, id, k, hname) || !comp_enum_answers_first(c, id, k, qn)) continue;
     if (!comp_enum_reaches(c, k) && !an_builtin_root_enum(c, k, qn)) continue;   /* (a Hash's own select) */
     if (!poly_recv_may_be(c, id, k)) continue;
-    if (narms == 16) return 0;
     arms[narms++] = k;
   }
-  return narms && enum_split_build(c, id, hname, arms, narms);
+  int split = narms && enum_split_build(c, id, hname, arms, narms);
+  free(arms);
+  return split;
 }
 /* Make call id the split above over the classes arms: each arm calls hname,
    or (NULL) the method as written over the elements the class's #each yields,
@@ -16254,8 +16255,8 @@ static int enum_split_build(Compiler *c, int id, const char *hname, const int *a
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, ast_const_read(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
-    int arm[2] = { hc, self_result ? te_lvread(nt, rn) : -1 };
-    int ifn = es_if(nt, test, arm, 1 + self_result);
+    if (self_result) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
+    int ifn = es_if(nt, test, &hc, 1);
     int els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tail));
     nt_node_set_ref(nt, ifn, "subsequent", els);
@@ -16335,16 +16336,17 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   if (sp_streq(nm, "lazy")) return 0;
   if (an == 1 && (nt_kind(nt, av[0]) == NK_KeywordHashNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode)) return 0;
   const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
-  int arms[16], narms = 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)ctx->root_n), narms = 0;
   for (int i = 0; i < ctx->root_n; i++) {
     int k = ctx->root_cids[i];
     if (!an_builtin_root_enum_each(c, k, qn) ||
         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
         !comp_enum_answers_first(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
-    if (narms == 16) return 0;
     arms[narms++] = k;
   }
-  return narms && enum_split_build(c, id, NULL, arms, narms);
+  int split = narms && enum_split_build(c, id, NULL, arms, narms);
+  free(arms);
+  return split;
 }
 /* A block form whose builtins/enumerable.rb definition walks the receiver
    with its own #each (desugar_builtin_enum_calls takes the call onto it), on

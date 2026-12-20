@@ -2749,6 +2749,9 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       break;
     case N0_ENUM_TO_A: {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_N_ENUM_TO_A, -1, TY_UNKNOWN, PC_SAME);
+      /* (an answer typed as one kind of Array is of the program's classes alone, which all collect that kind: a split
+         on the class, enum_split_build, where no builtin Array comes) */
+      if (ret != TY_POLY && ret != TY_POLY_ARRAY) break;
       char av[80];
       snprintf(av, sizeof av, "sp_poly_to_a_arr(_t%d)", tv);
       buf_puts(b, " case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_STR_ARRAY:"

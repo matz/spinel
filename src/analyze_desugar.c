@@ -34793,7 +34793,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
           cplan_enum_may_undef(c, ci, qn, 1) && enum_call_runs_each_first(nt, id) &&
           cplan_enum_missing_each(c, id, ci)) ok = 0;
       /* a super lowered onto the builtin (lower_builtin_supers) is Enumerable's, past the class's own method */
-      if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) && comp_enum_reaches(c, ci)) ok = 1;
+      if (!ok && nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id) &&
+          (comp_enum_reaches(c, ci) || an_builtin_root_enum_each(c, ci, qn))) ok = 1;
       /* a class that answers the name itself keeps the name it was called by */
       if (!ok && enum_unrename(nt, id)) changed = 1;
     }

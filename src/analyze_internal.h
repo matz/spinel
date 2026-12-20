@@ -1092,6 +1092,7 @@ int desugar_index_op_write_user(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);
+int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
 int revert_widened_builtin_scalar_calls(Compiler *c);

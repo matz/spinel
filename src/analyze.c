@@ -5636,6 +5636,19 @@ static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
   const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
   return owner && sp_streq(owner, "Enumerable");
 }
+/* Is class k a subclass of Hash or Array (not a reopening of one)? */
+static int an_hash_or_array_subclass(Compiler *c, int k) {
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, k, &self);
+  int slot = root && !self ? builtin_core_class_slot(root) : -1;
+  return slot == CORE_HASH || slot == CORE_ARRAY;
+}
+/* Is ci such a subclass with method name from Enumerable (an_builtin_root_enum) and an #each of the program's, which
+   that method then walks? */
+int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
+  return ci >= 0 && ci < c->nclasses && an_hash_or_array_subclass(c, ci) && an_builtin_root_enum(c, ci, name) &&
+         call_target(c, -1, ci, "each", CT_METHODS, NULL) >= 0;
+}
 
 typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH } EnumGuard;
 static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
@@ -6566,7 +6579,7 @@ static void synth_to_enum_generators(Compiler *c) {
   }
   /* "each" seeded only for those calls serves a class whose objects they
      reach: one that reaches Enumerable (the redirect's and sp_obj_each_gen's
-     classes). An `each` a program reopening NilClass or Object defines is
+     classes), or has first from it through the Hash it is. An `each` a program reopening NilClass or Object defines is
      none of those, and its generator did not compile. */
   int each_seeded_only = nnames == 1;
   int nsz = 0;
@@ -6616,7 +6629,8 @@ static void synth_to_enum_generators(Compiler *c) {
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], m->name)) { hit = 1; break; }
     if (!hit) continue;
     if (each_seeded_only && sp_streq(m->name, "each") &&
-        (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id)))) continue;
+        (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id) &&
+                              !an_builtin_root_enum_each(c, m->class_id, "first")))) continue;
     char hname[160]; snprintf(hname, sizeof hname, "__to_enum#%s", m->name);
     if (call_target(c, -1, m->class_id, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;   /* already synthesized */
     int dup = 0;
@@ -14452,6 +14466,7 @@ typedef struct {
   int stream_kind_init[ES_N];
   int *stream_kind_cids[ES_N];
   int stream_kind_n[ES_N];
+  int root_init, root_n, *root_cids;   /* the classes enum_root_split asks */
 } DemrPass;
 
 static int demr_name_has_top_or_alias(Compiler *c, const char *nm) {
@@ -14501,6 +14516,7 @@ static void demr_pass_init(Compiler *c, DemrPass *ctx) {
 static void demr_pass_free(DemrPass *ctx) {
   free(ctx->class_has_e2a);
   for (int k = 0; k < ES_N; k++) free(ctx->stream_kind_cids[k]);
+  free(ctx->root_cids);
 }
 
 static inline int demr_class_may_have_e2a(const DemrPass *ctx, int cid) {
@@ -16274,6 +16290,7 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
   nt_set_ignore_visibility(nt, id, 1);
   return 1;
 }
+static int enum_split_build(Compiler *c, int id, const char *hname, const int *arms, int narms);
 /* A block form of select, map and their kin on a value known only at run
    time (a mixed Array's element, a parameter also given an Array): each
    class of the program the value can be whose streaming helper serves the
@@ -16291,7 +16308,7 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
    block the arms would share with pairs of another type. 1 if split. */
 static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (nt_int(nt, id, "enum_stream_split", 0) || nt_safe_nav(nt, id)) return 0;
+  if (nt_int(nt, id, "enum_stream_split", 0)) return 0;
   int an = 0; const int *av = call_args(nt, id, &an);
   const char *nm = nt_str(nt, id, "name");
   int kind = enum_stream_kind(nm, an);
@@ -16328,7 +16345,7 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
         ClassInfo *ci = &c->classes[k];
         if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k)) continue;
+        if (!comp_enum_reaches(c, k) && !an_hash_or_array_subclass(c, k)) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -16338,7 +16355,7 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
         ClassInfo *ci = &c->classes[k];
         if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k)) continue;
+        if (!comp_enum_reaches(c, k) && !an_hash_or_array_subclass(c, k)) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -16347,15 +16364,32 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   }
   if (ctx->stream_kind_n[kind] == 0) return 0;
   const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
-  int arms[16], narms = 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)ctx->stream_kind_n[kind]), narms = 0;
   for (int si = 0; si < ctx->stream_kind_n[kind]; si++) {
     int k = ctx->stream_kind_cids[kind][si];
     if (!enum_stream_serves(c, id, k, hname) || !comp_enum_answers_first(c, id, k, qn)) continue;
+    if (!comp_enum_reaches(c, k) && !an_builtin_root_enum(c, k, qn)) continue;   /* (a Hash's own select) */
     if (!poly_recv_may_be(c, id, k)) continue;
-    if (narms == 16) return 0;
     arms[narms++] = k;
   }
-  if (narms == 0) return 0;
+  int split = narms && enum_split_build(c, id, hname, arms, narms);
+  free(arms);
+  return split;
+}
+/* Make call id the split above over the classes arms: each arm calls hname,
+   or (NULL) the method as written over the elements the class's #each yields,
+   as a receiver of a known class does (desugar_enum_method_recv): through
+   the generator for one that may stop early, through the collector that
+   hands #each the arguments for one that passes them on, and answering the
+   receiver for the block form of an iterator. 1, split. */
+static int enum_split_build(Compiler *c, int id, const char *hname, const int *arms, int narms) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = 0; const int *av = call_args(nt, id, &an);
+  const char *nm = nt_str(nt, id, "name");
+  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+  int to_each = !hname && an > 0 && enum_each_args_name(nm);
+  int self_result = !hname && blk >= 0 && (is_each_window(nm) || sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each") ||
+                                           sp_streq(nm, "each_with_index"));
   int base = nt->count, encl = c->nscope[id];
   char rn[64]; snprintf(rn, sizeof rn, "__enumsr_%s", comp_node_tag(c, id));
   int args = nt_ref(nt, id, "arguments");
@@ -16370,22 +16404,29 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
     if (as) scope_local_intern(as, an0);
   }
   /* the call as written, on the bound receiver: the last arm */
-  int gen = te_call(nt, te_lvread(nt, rn), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, nt_clone_subtree(nt, blk));
+  int gen = te_call(nt, te_lvread(nt, rn), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
   nt_node_set_int(nt, gen, "enum_stream_split", 1);
   if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, gen, "orig_name", nt_str(nt, id, "orig_name"));
   int tail = gen;
   for (int a = narms - 1; a >= 0; a--) {
     int last = a == 0;
-    int hc = te_call(nt, te_lvread(nt, rn), hname, args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1,
-                     last ? blk : nt_clone_subtree(nt, blk));
-    nt_set_ignore_visibility(nt, hc, 1);
-    /* (the name the arm takes back where the bound receiver turns out no
-       object at all, enum_stream_unrename: not split a second time) */
-    nt_node_set_str(nt, hc, "enum_stream_from", nm);
+    int on = te_lvread(nt, rn), aargs = args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1;
+    if (!hname) {
+      on = te_call(nt, on, to_each ? "__enum_to_a_args" : enum_source_helper(c, id, arms[a], nm), to_each ? aargs : -1, -1);
+      nt_set_ignore_visibility(nt, on, 1);
+    }
+    int hc = te_call(nt, on, hname ? hname : nm, to_each ? -1 : aargs, blk < 0 || last ? blk : nt_clone_subtree(nt, blk));
+    if (hname) {
+      nt_set_ignore_visibility(nt, hc, 1);
+      /* (the name the arm takes back where the bound receiver turns out no
+         object at all, enum_stream_unrename: not split a second time) */
+      nt_node_set_str(nt, hc, "enum_stream_from", nm);
+    }
     nt_node_set_int(nt, hc, "enum_stream_split", 1);
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, ast_const_read(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
+    if (self_result) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
     int ifn = es_if(nt, test, &hc, 1);
     int els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tail));
@@ -16394,6 +16435,21 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   }
   int stmts[3], ns = 0;
   stmts[ns++] = te_lvwrite(nt, rn, recv);
+  if (nt_safe_nav(nt, id)) {
+    /* (`recv&.m(arg)`: a nil receiver answers nil, and the argument does not run) */
+    int nil = nt_new_node(nt, "NilNode"), rest[2], nr = 0;
+    if (aw >= 0) rest[nr++] = aw;
+    rest[nr++] = tail;
+    /* (asked of nil: the receiver may have a nil? of its own; and never a program's equal?) */
+    int is_nil = te_call(nt, nt_new_node(nt, "NilNode"), "equal?", te_args1(nt, te_lvread(nt, rn)), -1);
+    nt_mark_builtin_call(nt, is_nil);
+    tail = es_if(nt, is_nil, &nil, 1);
+    int els = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, rest, nr));
+    nt_node_set_ref(nt, tail, "subsequent", els);
+    nt_set_safe_nav(nt, id, 0);
+    aw = -1;
+  }
   if (aw >= 0) stmts[ns++] = aw;
   stmts[ns++] = tail;
   for (int j = base; j < nt->count; j++)
@@ -16409,6 +16465,59 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   Scope *es = comp_scope_of(c, id);
   if (es) scope_local_intern(es, rn);
   return 1;
+}
+/* Does builtins/enumerable.rb's definition take call id (named nm) on a
+   boxed receiver (desugar_builtin_enum_calls)? Its copy walks whatever #each
+   the value has. The forms left to the typed emitters are not its. */
+static int enum_copy_takes(const NodeTable *nt, int id, const char *nm, int an) {
+  if (builtin_enum_name_index(nm) < 0) return 0;
+  if (is_reduce_alias(nm) && an > 0) return 0;
+  return nt_ref(nt, id, "block") >= 0 ||
+         !(is_reduce_alias(nm) || is_quantifier(nm) || sp_streq(nm, "count") || sp_streq(nm, "cycle") ||
+           sp_streq(nm, "find_index") || sp_streq(nm, "each_with_index"));
+}
+/* The other Enumerable calls on a value known only at run time that may be
+   an instance of a Hash or Array subclass with its own #each: the run time
+   reads such a value as the Hash or Array it is, so a method its class has
+   from Enumerable, not of its own (an_builtin_root_enum), takes an arm over
+   the elements #each yields. 1 if split. */
+static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!ctx->root_init) {
+    int cap = 0;
+    ctx->root_init = 1;
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *ci = &c->classes[k];
+      if (ci->is_native_class || ci->is_struct || !(ci->instantiated || ci->ctor_reachable) || !an_hash_or_array_subclass(c, k) ||
+          call_target(c, -1, k, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
+      SP_VEC_ENSURE(ctx->root_cids, cap, ctx->root_n + 1, 16);
+      ctx->root_cids[ctx->root_n++] = k;
+    }
+  }
+  if (!ctx->root_n) return 0;
+  if (nt_int(nt, id, "enum_stream_split", 0) || nt_int(nt, id, "enum_super", 0) ||
+      nt_int(nt, id, "enum_in_copy", -1) >= 0 || cplan_builtin_call(c, id)) return 0;
+  int an = 0; const int *av = call_args(nt, id, &an);
+  const char *nm = nt_str(nt, id, "name");
+  int blk = nt_ref(nt, id, "block");
+  int to_each = an > 0 && enum_each_args_name(nm);
+  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) ||
+      (!to_each && enum_copy_takes(nt, id, nm, an))) return 0;
+  /* (lazy is fused into the call that forces it, which reads the receiver as written) */
+  if (sp_streq(nm, "lazy")) return 0;
+  if (an == 1 && (nt_kind(nt, av[0]) == NK_KeywordHashNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode)) return 0;
+  const char *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)ctx->root_n), narms = 0;
+  for (int i = 0; i < ctx->root_n; i++) {
+    int k = ctx->root_cids[i];
+    if (!an_builtin_root_enum_each(c, k, qn) ||
+        call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
+        !comp_enum_answers_first(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
+    arms[narms++] = k;
+  }
+  int split = narms && enum_split_build(c, id, NULL, arms, narms);
+  free(arms);
+  return split;
 }
 /* A block form whose builtins/enumerable.rb definition walks the receiver
    with its own #each (desugar_builtin_enum_calls takes the call onto it), on
@@ -16641,8 +16750,8 @@ static int desugar_enum_method_recv(Compiler *c) {
     }
     else if (!ctx.has_any_e2a && blk < 0 && !demr_is_enum_blockless_name(nm)) continue;
     TyKind rt = demr_recv_ty(c, &rty);
+    if (rt == TY_POLY && ((blk >= 0 && enum_stream_split(c, id, &ctx)) || enum_root_split(c, id, &ctx))) { changed = 1; continue; }
     if (rt == TY_POLY && blk >= 0) {
-      if (enum_stream_split(c, id, &ctx)) { changed = 1; continue; }
       if (sym_proc_poly_pair_view(c, id)) changed = 1;
     }
     if (rt == TY_ENUMERATOR) {
@@ -47358,12 +47467,17 @@ static void lower_builtin_supers(Compiler *c) {
     if (elems) path = BSP_OBJECT;
     const Scope *st = comp_super_site(c, s);
     const char *mname = comp_scope_user_name(st);
+    /* (a Hash or Array subclass with its own #each: a method the builtin has from Enumerable walks that #each, not
+       the builtin's elements, so its super is Enumerable's) */
+    if (path == BSP_ARRAY && mname && !s->is_cmethod && an_builtin_root_enum_each(c, st->class_id, mname) &&
+        !(cplan_super_args_shape(c, id, s) & (SAS_KW | SAS_SPLAT)))
+      path = BSP_NONE;
     /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
     int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
     /* (a reopened Array, Hash or Range has Enumerable behind the builtin: reopen_enum_super) */
     int relems = 0, reopen_enum = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && reopen_enum_super(c, st, mname, &relems);
     int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname &&
-                     (comp_enum_reaches(c, st->class_id) || reopen_enum) &&
+                     (comp_enum_reaches(c, st->class_id) || reopen_enum || an_builtin_root_enum_each(c, st->class_id, mname)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
     int blk = nt_ref(nt, id, "block");

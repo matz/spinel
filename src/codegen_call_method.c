@@ -4210,6 +4210,11 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
         const CplanInstanceArm *a = &arms[j];
         if (a->cell[0]) {
           buf_puts(b, j ? " else if (" : "if (");
+          while (a->kind == CP_IM_GUARD) {
+            emit_cell_match(c, a->cell, a->version, b);
+            buf_puts(b, " && ");
+            a = &arms[++j];
+          }
           emit_cell_match(c, a->cell, a->version, b);
           buf_puts(b, ") { ");
         }

@@ -12744,10 +12744,14 @@ static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
 
 /* Prefix only the check, after argument evaluation: putting the binding
    inside this guard would leave its held argument temps out of scope. */
+static int g_arity_presence_guarded;   /* (the last check emit_arity_presence wrote was guarded) */
 static void emit_arity_presence(Compiler *c, const Scope *m) {
   Buf live = {0};
-  if (arity_conditional_dispatch(c, m) && emit_implied_entry_test(c, (int)(m - c->scopes), 0, &live))
+  g_arity_presence_guarded = 0;
+  if (arity_conditional_dispatch(c, m) && emit_implied_entry_test(c, (int)(m - c->scopes), 0, &live)) {
     buf_printf(g_pre, "if (%s) ", live.p);
+    g_arity_presence_guarded = 1;
+  }
   free(live.p);
 }
 
@@ -15681,10 +15685,29 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
      descendants define is judged in their arms instead (the plan's
      CP_PER_ARM, dispatch_count_misfits) */
   int judged_d = dispatch_count_judged(c, pm, argv, argc);
+  g_arity_presence_guarded = 0;
   if (judged_d && emit_call_arity_check(c, pm, argc, argv)) {
     /* The arity check already ran the arguments and raised into g_pre; the
        dead call below would never run and may be void or expect a pointer
        self (e.g. a value-type initialize). Yield the slot's zero value. */
+    /* (...unless the check holds only where a version of the method is live (emit_arity_presence): where none
+       is, the dispatcher's own arm raises NoMethodError, which a call of it with the parameters' missing values
+       reaches before it reads them) */
+    if (g_arity_presence_guarded && m == pm && !virtual && !pm->yields && !(pm->blk_param && pm->blk_param[0]) &&
+        defcls >= 0 && !comp_ty_value_obj(c, ty_object(cid)) && !reopen_takes_boxed_self(c, defcls) &&
+        selfptr && selfptr[0] && strspn(selfptr, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == strlen(selfptr)) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "else (void)%s((sp_%s *)%s", mc_method(c, pm), c->classes[defcls].c_name, selfptr);
+      for (int i = 0; i < pm->nparams; i++) {
+        buf_puts(g_pre, ", ");
+        int dflt = pm->pdefault ? pm->pdefault[i] : -1;
+        if (pm->pdefault) pm->pdefault[i] = -1;
+        emit_arg_or_default(c, pm, i, -1, g_pre);
+        if (pm->pdefault) pm->pdefault[i] = dflt;
+      }
+      buf_puts(g_pre, ");\n");
+    }
+    g_arity_presence_guarded = 0;
     view_unbind(argov_saved_d);
     const char *dv;
     if (!ret_is_void) {

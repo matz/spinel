@@ -4896,20 +4896,21 @@ static void cf_byname_values(CF *f, const char *nm, int v, int readers, int blk)
    a builtin class or module but these two whose name the program writes no
    constant of (`module N; String = NameError; end` makes N::String one); any
    other may (`Base = NameError`, `Made = Class.new(NameError)`) */
-static int cf_nameerror_class(Compiler *c, int k);
+static int cf_nameerror_class(Compiler *c, int k, int may_set);
 static int cf_const_may_be_nerr(CF *f, int r, int any_const_set) {
   Compiler *c = f->c;
   const char *cn = key_name(c, r);
   if (!cn) return 1;
   if (sp_streq(cn, "NameError") || sp_streq(cn, "NoMethodError")) return 1;
   int k = const_node_class_index(c, r);
-  if (k >= 0) return cf_nameerror_class(c, k);
+  if (k >= 0) return cf_nameerror_class(c, k, any_const_set || f->dyn_all);
   if (any_const_set || f->dyn_all || cf_entry_has(f, CF_K_CONSTW, cf_const_key(cn))) return 1;
   return !is_builtin_class_name(cn) && !is_builtin_module_name(cn) && !is_builtin_exception_name(cn);
 }
 /* Is class k of the program a NameError (NoMethodError's too), or one whose
-   superclass may be (a constant the walk cannot name, a value)? */
-static int cf_nameerror_class(Compiler *c, int k) {
+   superclass may be (a constant the walk cannot name, a value)? may_set:
+   the program may set a constant by name (a const_set, a computed send) */
+static int cf_nameerror_class(Compiler *c, int k, int may_set) {
   for (int guard = 0; k >= 0 && guard < 256; guard++) {
     int sc = class_def_super(c->nt, c->classes[k].def_node);
     if (sc < 0) return 0;
@@ -4923,10 +4924,10 @@ static int cf_nameerror_class(Compiler *c, int k) {
     if (!sn || sp_streq(sn, "NameError") || sp_streq(sn, "NoMethodError")) return 1;
     int next = c->classes[k].parent;
     if (next < 0) next = const_node_class_index(c, sc);
-    /* (a builtin exception name the program writes, `LoadError =
-       NameError`, may be a NameError still) */
+    /* (a builtin exception name the program writes or may set,
+       `LoadError = NameError`, may be a NameError still) */
     if (next < 0) return !is_builtin_class_name(sn) &&
-                         (!is_builtin_exception_name(sn) || elab_source_writes_const(c, sn, 0));
+                         (!is_builtin_exception_name(sn) || may_set || elab_source_writes_const(c, sn, 0));
     if (next == k) break;
     k = next;
   }
@@ -4941,12 +4942,20 @@ static int cf_nameerror_class(Compiler *c, int k) {
 static void cf_nerr_names(CF *f) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
-  for (int k = 0; k < c->nclasses; k++)
-    if (!f->mod[k] && cf_nameerror_class(c, k)) { cf_all(f, f->nerr_name); return; }
-  /* (a const_set may give a builtin's name to NameError: such a name is no
-     builtin's then) */
+  /* (a const_set, by its name or a send of the literal one, may give a
+     builtin's name to NameError: such a name is no builtin's then) */
   int any_const_set = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (sp_streq(nt_str(nt, id, "name"), "const_set")) { any_const_set = 1; break; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "const_set")) { any_const_set = 1; break; }
+    int an; const int *av = nm && is_send_family(nm) ? nt_call_args(nt, id, &an) : NULL;
+    if (!av || an < 1) continue;
+    NodeKind k0 = nt_kind(nt, av[0]);
+    const char *sn = k0 == NK_SymbolNode ? nt_str(nt, av[0], "value") : k0 == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (sn && sp_streq(sn, "const_set")) { any_const_set = 1; break; }
+  }
+  for (int k = 0; k < c->nclasses; k++)
+    if (!f->mod[k] && cf_nameerror_class(c, k, any_const_set || f->dyn_all)) { cf_all(f, f->nerr_name); return; }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

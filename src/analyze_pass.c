@@ -30205,11 +30205,11 @@ int infer_block_params(Compiler *c) {
        A parameter narrow_walk_block_params pinned to the element class
        keeps it (bp_keeps_oa_pin), and the emitters bind it unboxed. */
     if (ty_is_obj_array(rt)) rt = TY_POLY_ARRAY;
-    /* A numeric walk supplies no keywords. The default is a write to
-       the parameter too, even if the body immediately reassigns it. */
-    if (is_integer_iteration(name) &&
-        (ty_is_numeric(rt) || rt == TY_RATIONAL || ty_is_range(rt) ||
-         (rt == TY_POLY && an_rat_value(c, recv)))) {
+    /* Numeric and Range member walks supply no keywords. A boxed
+       walk (including a Symbol Range) uses the same gathered binder.
+       The default writes the slot before any body assignment. */
+    if (((ty_is_range(rt) || rt == TY_POLY) && is_range_member_walk(name)) ||
+        (is_integer_iteration(name) && (ty_is_numeric(rt) || rt == TY_RATIONAL))) {
       Scope *bs = comp_scope_of(c, block);
       /* The gathered binder writes every post, even an unread one.
          A missing position supplies nil instead of the member. */

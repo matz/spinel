@@ -24913,24 +24913,60 @@ static int lr_edit_tail(NodeTable *nt, int node, LrKind kind) {
   return rest;
 }
 
-/* A String naming an existing ID is reported as a Symbol. The
-   parser also interns ordinary short Strings in its pool, so pool
-   membership alone cannot distinguish the two. Build this index
-   only if a failed String lookup needs it. */
-int elab_remove_string_name(Compiler *c, int arg, const char *name) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) || lr_defines(c->lrec, name)) return 0;
-  SpStrSet *ids = &c->lrec->literal_ids;
-  if (!ids->cap) {
-    const int *par = comp_parent_map(c);
-    for (int i = 0; i < nt->count; i++) {
-      int sym = nt_kind(nt, i) == NK_SymbolNode;
-      if (sym && nt_kind(nt, par[i]) == NK_StatementsNode) continue;
-      const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
-      if (id) sp_strset_add_copy(ids, id, 64);
-    }
+/* Identifiers are interned when parsed. A Symbol literal needs an ID
+   only if CRuby emits it, even in a branch the program never takes.
+   Array, Hash and regexp conditions still compile both arms. */
+static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
+  VpUp up;
+  if (nt_kind(nt, par[id]) == NK_StatementsNode &&
+      vp_climb(nt, par, id, VPS_IF | VPS_UNLESS | VPS_BEGIN, &up) == VPU_DROPPED) return 0;
+  int budget = nt->count;
+  for (int child = id, p = par[id]; p >= 0 && budget--; child = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (!nt_is_cond_kind(k)) continue;
+    int pred = nt_paren_single(nt, nt_ref(nt, p, "predicate"));
+    NodeKind pk = nt_kind(nt, pred);
+    if (pk == NK_ArrayNode || pk == NK_HashNode || pk == NK_RegularExpressionNode) continue;
+    int truth = nt_pred_const(nt, pred);
+    if (truth < 0) continue;
+    int take = k == NK_UnlessNode ? !truth : truth;
+    const char *other = k == NK_UnlessNode ? "else_clause" : "subsequent";
+    if (child == nt_ref(nt, p, take ? other : "statements")) return 0;
   }
-  return !sp_strset_has(ids, name);
+  return 1;
+}
+
+/* The parser also interns ordinary short Strings, so pool membership
+   alone cannot distinguish a String from an identifier. */
+static void lr_index_literal_ids(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  SpStrSet *ids = &lr_get(c)->literal_ids;
+  const int *par = comp_parent_map(c);
+  for (int i = 0; i < nt->count; i++) {
+    int sym = nt_kind(nt, i) == NK_SymbolNode;
+    if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
+    const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
+    if (id) sp_strset_add_copy(ids, id, 64);
+  }
+}
+
+/* A method need never run for its literals to have IDs. Capture them
+   before pruning, only for programs that remove a method by String. */
+void elab_note_removal_ids(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (!nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1)) return;
+  for (int id = an_calls_named_first(c, "remove_method"); id >= 0; id = an_calls_named_next(id)) {
+    int n = 0;
+    const int *args = nt_call_args(nt, id, &n);
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, args[i]) == NK_StringNode) { lr_index_literal_ids(c); return; }
+  }
+}
+
+int elab_remove_string_name(Compiler *c, int arg, const char *name) {
+  if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) || lr_defines(c->lrec, name)) return 0;
+  if (!c->lrec->literal_ids.cap) lr_index_literal_ids(c);   /* a call introduced by a rewrite */
+  return !sp_strset_has(&c->lrec->literal_ids, name);
 }
 
 /* A literal edit runs from left to right. Only the successful prefix

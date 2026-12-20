@@ -201,6 +201,42 @@ SP_BUILTIN_CLASSES(X)
 #undef X
 #define SP_EXC_IX(id) (-(id) - SP_EXC_ID_LO)
 #define SP_EXC_IX_OK(id) ((id) <= -SP_EXC_ID_LO && SP_EXC_IX(id) < SP_EXC_ID_SPAN)
+/* The name each builtin class id prints as, by the same ids: its row's, and
+   for an id two rows share the later row's, the qualified form CRuby's #name
+   answers (Thread::Mutex, not Mutex). C gives a later designated initializer
+   of an element precedence over an earlier one, which picks that row; a row
+   with no id writes the spare last element. A literal with its marker byte
+   (SPL), as the collector expects of a name a root holds. */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winitializer-overrides"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+#endif
+static const char *const sp_bcls_id_name[SP_EXC_ID_SPAN + 1] = {
+#define X(k, nm, id, flags) [(id) ? SP_EXC_IX(id) : SP_EXC_ID_SPAN] = (id) ? SPL(nm) : NULL,
+  SP_BUILTIN_CLASSES(X)
+#undef X
+};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+const char *sp_builtin_class_to_s(sp_int id) {
+  const char *n = SP_EXC_IX_OK(id) ? sp_bcls_id_name[SP_EXC_IX(id)] : NULL;
+  return n ? n : sp_str_empty;
+}
+/* The id whose printed name is n (sp_builtin_class_to_s), SP_CLASS_NIL_ID for
+   none: Thread::Mutex has one, Mutex none. The rows' names differ, so the
+   row named n is the only candidate. */
+sp_int sp_builtin_id_of_name(const char *n) {
+  if (!n || !n[0]) return SP_CLASS_NIL_ID;
+  int id = sp_builtin_class_id_of(n);
+  return SP_EXC_IX_OK(id) && sp_bcls_id_name[SP_EXC_IX(id)] && !strcmp(sp_bcls_id_name[SP_EXC_IX(id)], n)
+         ? id : SP_CLASS_NIL_ID;
+}
 static short sp_exc_parent_id[SP_EXC_ID_SPAN];
 /* The kept name (sp_exc_class_name) of each builtin exception class, by the
    same ids, filled on first use: a class name question about a builtin

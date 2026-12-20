@@ -31037,52 +31037,9 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
         buf_printf(b, "case %d:return SPL(\"%s\");", i, qname);
       }
     }
-    /* builtin class name cases (negative cls_ids) */
-    buf_puts(b, "case -100:return SPL(\"Integer\");case -101:return SPL(\"Float\");");
-    buf_puts(b, "case -102:return SPL(\"String\");case -103:return SPL(\"Symbol\");");
-    buf_puts(b, "case -104:return SPL(\"Array\");case -105:return SPL(\"Hash\");");
-    buf_puts(b, "case -106:return SPL(\"Range\");case -107:return SPL(\"Time\");");
-    buf_puts(b, "case -108:return SPL(\"Module\");case -109:return SPL(\"Class\");");
-    buf_puts(b, "case -110:return SPL(\"NilClass\");case -111:return SPL(\"TrueClass\");");
-    buf_puts(b, "case -112:return SPL(\"FalseClass\");case -113:return SPL(\"Numeric\");");
-    buf_puts(b, "case -114:return SPL(\"Comparable\");case -115:return SPL(\"Enumerable\");");
-    buf_puts(b, "case -116:return SPL(\"Object\");case -117:return SPL(\"BasicObject\");");
-    buf_puts(b, "case -118:return SPL(\"Proc\");case -119:return SPL(\"Kernel\");");
-    buf_puts(b, "case -120:return SPL(\"IO\");case -121:return SPL(\"File\");");
-    buf_puts(b, "case -122:return SPL(\"Exception\");case -123:return SPL(\"StandardError\");");
-    buf_puts(b, "case -124:return SPL(\"RuntimeError\");case -125:return SPL(\"TypeError\");");
-    buf_puts(b, "case -126:return SPL(\"ArgumentError\");case -127:return SPL(\"NameError\");");
-    buf_puts(b, "case -128:return SPL(\"NoMethodError\");case -129:return SPL(\"StopIteration\");");
-    buf_puts(b, "case -130:return SPL(\"Math\");case -131:return SPL(\"Complex\");");
-    buf_puts(b, "case -132:return SPL(\"IndexError\");case -133:return SPL(\"KeyError\");");
-    buf_puts(b, "case -134:return SPL(\"RangeError\");case -135:return SPL(\"FloatDomainError\");");
-    buf_puts(b, "case -136:return SPL(\"ZeroDivisionError\");case -137:return SPL(\"FrozenError\");");
-    buf_puts(b, "case -138:return SPL(\"IOError\");case -139:return SPL(\"LocalJumpError\");");
-    buf_puts(b, "case -140:return SPL(\"NotImplementedError\");case -141:return SPL(\"ScriptError\");");
-    buf_puts(b, "case -142:return SPL(\"Rational\");case -143:return SPL(\"Regexp\");");
-    buf_puts(b, "case -144:return SPL(\"Enumerator\");case -145:return SPL(\"Struct\");");
-    buf_puts(b, "case -146:return SPL(\"Data\");");
-    buf_puts(b, "case -147:return SPL(\"SyntaxError\");case -148:return SPL(\"SecurityError\");");
-    buf_puts(b, "case -149:return SPL(\"RegexpError\");case -150:return SPL(\"EncodingError\");");
-    buf_puts(b, "case -151:return SPL(\"SignalException\");case -152:return SPL(\"Interrupt\");");
-    buf_puts(b, "case -153:return SPL(\"ThreadError\");case -154:return SPL(\"FiberError\");");
-    buf_puts(b, "case -155:return SPL(\"ClosedQueueError\");case -156:return SPL(\"UncaughtThrowError\");");
-    buf_puts(b, "case -157:return SPL(\"NoMatchingPatternError\");case -158:return SPL(\"NoMatchingPatternKeyError\");");
-    buf_puts(b, "case -159:return SPL(\"EOFError\");case -160:return SPL(\"Math::DomainError\");");
-    buf_puts(b, "case -161:return SPL(\"SystemExit\");case -162:return SPL(\"Signal\");");
-    buf_puts(b, "case -163:return SPL(\"Process::Status\");case -164:return SPL(\"Process::Tms\");");
-    buf_puts(b, "case -165:return SPL(\"Dir\");");
-    buf_puts(b, "case -166:return SPL(\"BasicSocket\");case -167:return SPL(\"IPSocket\");");
-    buf_puts(b, "case -168:return SPL(\"TCPSocket\");case -169:return SPL(\"TCPServer\");");
-    buf_puts(b, "case -170:return SPL(\"UDPSocket\");case -171:return SPL(\"UNIXSocket\");");
-    buf_puts(b, "case -172:return SPL(\"UNIXServer\");case -173:return SPL(\"Socket\");");
-    /* The concurrency classes name themselves the way CRuby does: the
-       top-level constant is an alias, #name answers the qualified form. */
-    buf_puts(b, "case -174:return SPL(\"Thread\");case -175:return SPL(\"Thread::Mutex\");");
-    buf_puts(b, "case -176:return SPL(\"Thread::Queue\");case -177:return SPL(\"Thread::SizedQueue\");");
-    buf_puts(b, "case -178:return SPL(\"Thread::ConditionVariable\");case -179:return SPL(\"Fiber\");");
-    buf_puts(b, "case -180:return SPL(\"MatchData\");");
-    buf_puts(b, "default:return sp_str_empty;} }\n\n");
+    /* a builtin's name, compiled once in the runtime (lib/sp_exc.c) from
+       the builtin class list rather than as a switch in every program */
+    buf_puts(b, "default:return sp_builtin_class_to_s(c.cls_id);} }\n\n");
     /* sp_class_to_s is the class's identity key (a Class.new class keeps the
        compiler's name for it, which raise, rescue and sp_class_eq resolve by).
        A Class.new class prints as its constant once one is assigned and as
@@ -31189,16 +31146,6 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
         }
       buf_puts(b, "default:break;}}\n");
     }
-    /* Inverse of the table above, for resolving a class carried by NAME back to
-       its builtin id so the id-keyed hierarchy walks work on it (#3022).
-       superclass, ancestors and the module walk of a dynamic is_a?, === or
-       <= call it, only for a class value that carries a name: a linear scan
-       is fine there. */
-    buf_puts(b, "static sp_int sp_builtin_id_of_name(const char *n){\n");
-    buf_puts(b, "  if(!n||!n[0])return SP_CLASS_NIL_ID;\n");
-    buf_puts(b, "  for(sp_int i=-100;i>=-180;i--){const char*s=sp_class_to_s((sp_Class){i,NULL});"
-                 "if(s&&s[0]&&!strcmp(s,n))return i;}\n");
-    buf_puts(b, "  return SP_CLASS_NIL_ID;\n}\n\n");
   }
 }
 

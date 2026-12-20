@@ -17448,7 +17448,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
                                !call_is_setter_assign(nt, id), 0, -1, 0, empty_lit, b);
       /* A builtin's setter of the name (Hash#default=) on any other
          receiver: the call without the program's writers, on the receiver
-         and value taken, as the statement's switch does (emit_call_stmt) */
+         and value taken, as the statement's switch does (emit_call_stmt_fast_path) */
       /* (a nil literal is written again, with nothing to run; a number
          that may be nil, held boxed, is read as the oint it holds) */
       Repr avr = repr_of(c, argv[0]);

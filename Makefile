@@ -2367,6 +2367,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if grep -q ': warning: ' "$$tmp/mctl.err"; then echo "infer-test: FAIL (--warn-widen: a method's [a, b] of Integer Arrays that only a multiple assignment takes apart is widened)"; cat "$$tmp/mctl.err"; ok=0; fi; \
 	$(SPINEL) test/array_or_write_paren_push.rb --warn-widen -c --no-line-map -o "$$tmp/aowp.c" 2> "$$tmp/aowp.err" >/dev/null || { echo "infer-test: FAIL (compile array_or_write_paren_push)"; cat "$$tmp/aowp.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/aowp.err" || ! grep -q 'sp_StrArray \* iv_chunks;' "$$tmp/aowp.c"; then echo "infer-test: FAIL (--warn-widen: a push through (@x ||= []) fills @x as Array[String] beside a user <<)"; cat "$$tmp/aowp.err"; ok=0; fi; \
+	$(SPINEL) test/return_tail_array_values.rb --warn-widen -c --no-line-map -o "$$tmp/rtav.c" 2> "$$tmp/rtav.err" >/dev/null || { echo "infer-test: FAIL (compile return_tail_array_values)"; cat "$$tmp/rtav.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/rtav.err"; then echo "infer-test: FAIL (--warn-widen: a method whose last statement is an explicit return of Array values widens)"; cat "$$tmp/rtav.err"; ok=0; fi; \
+	$(SPINEL) test/return_tail_nested_array.rb --warn-widen -c --no-line-map -o "$$tmp/rtn.c" 2> "$$tmp/rtn.err" >/dev/null || { echo "infer-test: FAIL (compile return_tail_nested_array)"; cat "$$tmp/rtn.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/rtn.err"; then echo "infer-test: FAIL (--warn-widen: an explicit return that ends a method and answers nested Integer arrays widened)"; cat "$$tmp/rtn.err"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_slice.rb -c --no-line-map -o "$$tmp/asl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_slice)"; ok=0; }; \
 	if grep -q 'sp_IntArray \* iv_a;' "$$tmp/asl.c" || ! grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asl.c"; then echo "infer-test: FAIL (an Array ivar that a splat or a non-Integer index copies from itself stays Array of untyped)"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_writers.rb -c --no-line-map -o "$$tmp/asw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_writers)"; ok=0; }; \
@@ -2407,7 +2411,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 3)"; else exit 1; fi
 infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	@tmp=$$(mktemp -d /tmp/spinel-infer.XXXXXX); ok=1; \
-	for t in file_open_block_typed_each_user_each file_open_block_typed_each_io_buffer file_open_block_typed_each_mapped_io_buffer file_open_block_typed_each_copied_io_buffer file_open_block_typed_each_selected_io_buffer file_open_block_typed_each_filled_io_buffer; do \
+	for t in file_open_block_typed_each_user_each file_open_block_typed_each_io_buffer file_open_block_typed_each_mapped_io_buffer file_open_block_typed_each_copied_io_buffer file_open_block_typed_each_selected_io_buffer file_open_block_typed_each_filled_io_buffer file_open_block_typed_each_abstract_raise file_open_block_typed_each_native_raise; do \
 	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
 	awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'lv_values' || { echo "infer-test: FAIL ($$t: write_values not found in the C)"; ok=0; }; \
 	! awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_proc_call(' || { echo "infer-test: FAIL ($$t: a typed Array's each in File.open's block lifted the block to a Proc because some class has a yielding each)"; ok=0; }; \

@@ -20984,6 +20984,13 @@ static const char *const plain_obj_miss_names[] = {
   "any?", "all?", "none?", "one?", "find", "detect", "grep", "grep_v", "each_entry", "entries", "to_a", "tally",
   "find_all", "filter", "reject", "chunk", "slice_when", "chunk_while", "each_with_index", "lazy", "to_h",
   "minmax_by", "partition", "map", "flat_map",
+  /* Integer, Float, Numeric, Comparable */
+  "round", "div", "pow", "gcd", "lcm", "fdiv", "quo", "coerce", "clamp", "between?", "digits", "ceil", "floor",
+  "truncate", "divmod", "modulo", "remainder", "ceildiv", "upto", "downto", "step", "allbits?", "anybits?",
+  "nobits?", "chr", "+", "-", "*", "/", "%", "**", "<", "<=", ">", ">=", "&", "|", "^", ">>",
+  /* String (the names its own helpers do not raise with the arguments for) */
+  "upcase", "downcase", "capitalize", "swapcase", "split", "scan", "match", "match?", "force_encoding", "byteslice",
+  "sub", "gsub", "sub!", "gsub!", "encode", "squeeze", "squeeze!", "each_line", "lines",
   NULL
 };
 

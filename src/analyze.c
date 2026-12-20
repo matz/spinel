@@ -24666,6 +24666,18 @@ static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, 
     int R = call_ret[v];
     int ok = R >= 0 && tup_en[R] > 0 && multi_return_elem_nodes(c, v, &els) == tup_en[R] &&
              comp_scope_of(c, els[0]) == &c->scopes[sl[R].sidx];
+    /* taken apart into locals and constants, the call is claimed here, so
+       step 6 does not kill its return slot; an ivar target keeps it unclaimed */
+    int taken = ok;
+    for (int side = 0; side < 2 && taken; side++) {
+      const int *ts = side ? rights : lefts;
+      int tn = side ? rn : ln;
+      for (int i = 0; ts && i < tn && taken; i++) {
+        NodeKind tk = nt_kind(nt, ts[i]);
+        if (tk != NK_LocalVariableTargetNode && tk != NK_ConstantTargetNode) taken = 0;
+      }
+    }
+    if (taken) claimed[v] = 1;
     for (int side = 0; side < 2; side++) {
       const int *ts = side ? rights : lefts;
       int tn = side ? rn : ln;

@@ -2805,6 +2805,14 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
    one included)? */
 static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
   if (ty_is_nil_void_or_unknown(want_ty)) return 0;
+  /* (a parenthesized sequence answers its last statement: `(p 1;
+     Gadget.new).save(1)`, whose call is moved into the parentheses) */
+  for (int d = 0; d < 64 && tail >= 0 && nt_kind(c->nt, tail) == NK_ParenthesesNode; d++) {
+    int body = nt_ref(c->nt, tail, "body"), n = 0;
+    const int *bs = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &n) : NULL;
+    if (n <= 0 || !bs) return 0;
+    tail = bs[n - 1];
+  }
   if (const_read_raises(c, tail)) return 1;
   if (nt_kind(c->nt, tail) != NK_CallNode) return 0;
   /* a Method's call with no value into a boxed slot (`(1..2).method(:initialize).call(1, 3)`, which

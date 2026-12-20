@@ -14079,7 +14079,7 @@ int cplan_instance_bind_call(Compiler *c, int id) {
   return use >= 0 && nt_name_is(c->nt, use, SYM_BIND_CALL);
 }
 
-static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs);
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs, ElabCaptureIncludes *includes);
 
 /* Snapshot a changing target before evaluating bind_call's arguments.
    The direct class switch remains available for fixed definitions and
@@ -14091,7 +14091,7 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   ElabVersion vs[VER_MAX_ARMS];
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
-    if (instance_versions(c, id, k, sym, vs)) return 1;
+    if (instance_versions(c, id, k, sym, vs, NULL)) return 1;
   }
   return 0;
 }
@@ -14122,15 +14122,15 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
    even when all instances are constructed after it. Use the record's
    chain in lookup order, only for ordinary class histories. Return
    -1 for a known undef, 0 to use the ordinary lookup. */
-static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs) {
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs, ElabCaptureIncludes *includes) {
   if (cplan_rt_site(c, cls)) return 0;
-  int n = elab_chain_versions(c, cls, 0, sym, vs, VER_MAX_ARMS);
-  if (n <= 0) return 0;
   /* A placed lookup reads at its statement. A deferred one cannot
      precede its enclosing definition, but may see every later write. */
   LoadPoint p = elab_point_of(c, id);
   int deferred = p.region < 0 || elab_in_kept_block(c, id);
   if (deferred) p = elab_point_from(c, id);
+  int n = elab_capture_versions(c, cls, sym, p, vs, VER_MAX_ARMS, includes);
+  if (n <= 0) return 0;
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
     const LrDef *at;
     int known = elab_method_at(c, cls, sym, 0, p, &at);
@@ -14165,12 +14165,20 @@ static void instance_body(Compiler *c, int id, int cls, int dc, int mi, CplanIns
 
 static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
   ElabVersion vs[VER_MAX_ARMS];
-  int n = instance_versions(c, id, cls, sym, vs), m = 0;
+  ElabCaptureInclude gates[VER_MAX_ARMS];
+  ElabCaptureIncludes includes = { gates, 0 };
+  int n = instance_versions(c, id, cls, sym, vs, &includes), m = 0, g = 0;
   if (n < 0) {
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
   }
   for (int i = 0; i < n; i++) {
+    while (g < includes.n && gates[g].before == i) {
+      if (m == VER_MAX_ARMS) return 0;
+      CplanInstanceArm guard = { .kind = CP_IM_BUILTIN, .version = 1 };
+      ver_prepend_cell_name(gates[g++].cell, guard.cell);
+      out[m++] = guard;
+    }
     const LrDef *d = vs[i].v;
     if (d->kind == LR_REMOVE) continue;
     if (m == VER_MAX_ARMS) return 0;
@@ -29140,7 +29148,7 @@ static void instance_capture_cells(Compiler *c, int keep) {
     if (recv < 0 || !sym || !class_recv_may_be_dynamic(c, recv) || !instance_capture_needed(c, id, sym)) continue;
     for (int k = 0; k < c->nclasses; k++) {
       ElabVersion vs[VER_MAX_ARMS];
-      int n = instance_versions(c, id, k, sym, vs);
+      int n = instance_versions(c, id, k, sym, vs, NULL);
       for (int j = 0; j < n; j++) {
         if (j && vs[j].cell == vs[j - 1].cell) continue;
         if (keep) {

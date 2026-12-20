@@ -8497,6 +8497,7 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
    on the class (its singleton method, from its body or through its
    constant) or from its body (a top-level one)? 0 when not, else what it
    may do (LR_OPAQUE_*) */
+static const char *lr_unreopened_builtin_mixin_ref(Compiler *c, int ref);
 static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   const NodeTable *nt = c->nt;
   if (nt_pass_flag(nt, node, NT_PF_EVENT_HOOK)) return 0;   /* (the call of a hook the record fires: it asked for it) */
@@ -9048,6 +9049,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         foreign_all = 0;
         continue;
       }
+      /* (but `include Kernel` in Object's body or at the top level: Kernel is among Object's ancestors already,
+         where CRuby's include changes nothing) */
+      const char *bmix = mod < 0 && !sg && sp_streq(nm, "include") && (cls == LR_MAIN || cls == lr_core(x->r, CORE_OBJECT))
+                         ? lr_unreopened_builtin_mixin_ref(x->c, av[i]) : NULL;
+      if (bmix && sp_streq(bmix, "Kernel")) { foreign_all = 0; continue; }
       if (mod < 0 && mod != LR_LATER) opaque = LR_OPAQUE_DEFINES;
       /* `include M unless include?(M)` (desugar_guarded_include): an ancestor
          already, M is included again by nothing, and its hook does not fire */

@@ -14098,9 +14098,7 @@ static int instance_capture_chain(Compiler *c, int mi, const char *name, int *ne
   ElabVersion vs[VER_MAX_ARMS];
   const Scope *s = &c->scopes[mi];
   if (!name || s->class_id < 0 || s->is_cmethod) return 0;
-  if (!next)
-    for (int k = s->class_id; k >= 0; k = c->classes[k].parent)
-      if (elab_mixin_has_method(c, k, name)) return 0;
+  if (!next && elab_chain_mixin_has_method(c, s->class_id, name)) return 0;
   int n = elab_chain_versions(c, s->class_id, 0, name, vs, VER_MAX_ARMS);
   if (n <= 0) return 0;
   /* A lone accessor can have a synthesized body with a different
@@ -14266,10 +14264,9 @@ void cplan_record_held_methods(Compiler *c) {
     int recv = nt_ref(c->nt, id, "receiver"), *targets;
     if (recv < 0) continue;
     int count = cplan_instance_targets(c, id, repr_of(c, recv).as_ty, &targets);
-    /* A boxed class may be queried even if no bind ever consumes it. */
-    for (int j = 0; j < count; j++)
-      if (bind || instance_capture_chain(c, targets[j], method_sym_arg(c, id), NULL))
-        held_method_add(c, m, seen, targets[j], id);
+    /* A capture exists even when its parent is not representable.
+       The super_method plan distinguishes such a parent from nil. */
+    for (int j = 0; j < count; j++) held_method_add(c, m, seen, targets[j], id);
     free(targets);
   }
   free(seen);
@@ -14315,6 +14312,14 @@ static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int
   if (p->seen[fn] & bit) return 1;
   int ok = cplan_boxed_super_step(c, mi, &parent);
   if (ok <= 0) return ok;
+  /* A runtime class capture can outlive the class expression. The
+     absence of another compiled function does not prove a nil parent:
+     a builtin mixin can supply the next method. Binding retains its
+     own one-step proof for reachable, nonterminal parents. */
+  if (capture >= 0 && is_instance_method_name(nt_str(c->nt, capture, "name")) &&
+      method_obj_target_mi(c, capture) < 0 && (parent == CPLAN_ARM_NONE || !held_bind_used(c)) &&
+      !instance_capture_chain(c, mi, method_sym_arg(c, capture), NULL))
+    parent = CPLAN_SUPER_UNMODELED;
   p->seen[fn] |= bit;
   SP_VEC_ENSURE(p->arms, p->cap, p->n + 1, 8);
   p->arms[p->n++] = (CplanBoxedSuper){ capture, fn, parent, unbound };
@@ -14464,7 +14469,7 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
   }
   for (int i = 0; i < p.n; i++) {
     CplanBoxedSuper a = p.arms[i];
-    if (a.parent != CPLAN_ARM_NONE) boxed_super_add(c, &p, a.capture, a.parent, a.unbound);
+    if (a.parent >= 0) boxed_super_add(c, &p, a.capture, a.parent, a.unbound);
   }
   free(p.seen);
   *out = p.arms;

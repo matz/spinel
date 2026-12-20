@@ -1588,6 +1588,8 @@ static int emit_boxed_super_method(Compiler *c, int recv, Buf *b) {
     buf_printf(b, "_t%d && %s_t%d->unbound && _t%d->fn == (sp_int)(uintptr_t)&%s ? ",
                tvp, arm[i].unbound ? "" : "!", tvp, tvp, mc_method(c, &c->scopes[arm[i].fn]));
     if (arm[i].parent == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
+    else if (arm[i].parent == CPLAN_SUPER_UNMODELED)
+      buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: super_method of a dynamic instance_method capture with an unresolved parent is not modeled\"), (sp_BoundMethod *)NULL)");
     else emit_super_method_value(c, arm[i].capture, tvp, arm[i].parent, arm[i].unbound, b);
     buf_puts(b, " : ");
   }

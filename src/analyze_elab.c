@@ -15125,10 +15125,19 @@ static int lr_vv_own(void *ud, int cls, int sg) {
   if (v->n < 0) return LR_W_STOP;
   /* A definition present when the capture can first run shields every
      later ancestor until a removal. An undef also stops lookup. */
-  if (v->capture && v->capture->region >= 0 && start < v->n && cls >= 0 && cls < v->c->nclasses &&
+  if (v->capture && v->capture->region >= 0 && h && cls >= 0 && cls < v->c->nclasses &&
       !comp_class_is_module(v->c, &v->c->classes[cls]) &&
       elab_removable_at(v->c, cls, sg, v->name, *v->capture) == ELAB_YES) {
     for (int i = start; i < v->n; i++) if (v->out[i].v->kind == LR_REMOVE) return 0;
+    /* A visibility change can own a removable entry while forwarding
+       to an ancestor. Only a live body in this history hides that ancestor. */
+    const LrDef *d = NULL;
+    int body = lr_own(v->c, h, NULL, *v->capture, 0, 0, &d);
+    if (body == ELAB_NO && v->includes && !v->includes->forward_owner1) {
+      v->includes->forward_owner1 = cls + 1;
+      v->includes->forward_from = v->n;
+    }
+    if (body != ELAB_YES || !d || !lr_is_version(d) || lr_may_not_have_run(v->c, d, *v->capture)) return 0;
     if (v->includes) v->includes->covered = 1;
     return LR_W_STOP;
   }
@@ -25737,16 +25746,20 @@ int elab_fire_after(Compiler *c, int list, int j) {
   int total = 0;
   for (int k = 0; k < mix.n; k++) total += mix.v[k].n;
   if (total) {
-    int at = j + 1;
+    /* The selector written by desugar_conditional_defs is part of
+       installing the definition. A hook can capture it immediately. */
+    int after = j + 1;
+    if (after < bn && nt_kind(nt, st[after]) == NK_GlobalVariableWriteNode && nt_int(nt, st[after], "disp_made", 0)) after++;
+    int at = after;
     int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + total));
-    memcpy(out, st, sizeof(int) * (size_t)(j + 1));
+    memcpy(out, st, sizeof(int) * (size_t)after);
     for (int k = 0; k < mix.n; k++) { memcpy(out + at, mix.v[k].ids, sizeof(int) * (size_t)mix.v[k].n); at += mix.v[k].n; }
-    memcpy(out + at, st + j + 1, sizeof(int) * (size_t)(bn - j - 1));
+    memcpy(out + at, st + after, sizeof(int) * (size_t)(bn - after));
     nt_node_set_arr(nt, list, "body", out, bn + total);
     free(out);
     comp_grow_node_arrays(c);
     total = 0;
-    for (int k = 0, at2 = j + 1; k < mix.n; k++) {
+    for (int k = 0, at2 = after; k < mix.n; k++) {
       int got;
       if (mix.v[k].owner >= 0) {
         host_splice(c, h, mix.v[k].owner, mix.v[k].body, 0, mix.v[k].inner_n, mix.v[k].locals, mix.v[k].gone);

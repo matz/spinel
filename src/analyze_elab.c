@@ -15143,6 +15143,17 @@ static int lr_vv_own(void *ud, int cls, int sg) {
   }
   return 0;
 }
+/* The walker memoizes shared modules separately for reachable paths
+   and paths behind a future include. A future path cannot settle a
+   lookup through another, already visible edge to the same module. */
+static int lr_capture_future(void *ud) {
+  LrVers_ *v = ud;
+  for (const LrMixinPath *p = v->path; p; p = p->outer) {
+    const LrMixin *m = p->edge;
+    if (lr_mixed_before(v->c, m, *v->capture, 0, elab_mixin_may(v->c, m)) == ELAB_NO) return 1;
+  }
+  return 0;
+}
 /* An inner include that already ran is visible only once every outer
    include has run too. One path contributes a conjunction at the point
    where the builtin would shadow the remaining versions. */
@@ -15170,7 +15181,8 @@ static int lr_capture_builtin_path(LrVers_ *v) {
     if (g->n > start) g->items[g->n - 1].and_next = 1;
     g->items[g->n++] = (ElabCaptureInclude){ v->n, cell, 0 };
   }
-  if (!p && (!g || g->n == start)) {
+  if (p) return 0;  /* future: no guards to distinguish alternate paths */
+  if (!g || g->n == start) {
     if (g) g->fixed = 1;
     return LR_W_STOP;
   }
@@ -15214,6 +15226,7 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
   LrVers_ v = { c, name, out, 0, cap, 0, capture, includes };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .path = capture ? &v.path : NULL,
+                 .phase = capture && includes && includes->placed ? lr_capture_future : NULL,
                  .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
   /* (main's top level and Object's reopening are one table, with the

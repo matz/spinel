@@ -47780,6 +47780,14 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     }
     if (always == 2 && !nil_split_prog_name(c, id, nm)) continue;
     if (nil_split_non_object_lit(nt_kind(nt, recv))) continue;
+    /* (the call defined? asks of is not run: it stays a call, whose method
+       desugar_defined_method_call looks up) */
+    {
+      const int *par = comp_parent_map(c);
+      int up = par[id];
+      while (up >= 0 && (nt_kind(nt, up) == NK_ParenthesesNode || nt_kind(nt, up) == NK_StatementsNode)) up = par[up];
+      if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode) continue;
+    }
     TyKind rt = infer_type(c, recv);
     if (!ty_is_object(rt)) continue;
     int k = ty_object_class(rt);

@@ -2100,7 +2100,27 @@ void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf
   free(field.p);
 }
 
-static void emit_expr_node(Compiler *c, int id, Buf *b);
+static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b);
+
+/* A value already in the current view needs neither another read nor
+   the prelude of the original write. */
+static void emit_bound_or_node(Compiler *c, int id, NodeKind ty_k, int slot, Buf *b) {
+  if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
+  if (slot >= 0) { buf_puts(b, g_argov.text[slot]); return; }
+  if (ty_k == NK_CallNode) emit_plain_obj_miss_args(c, id, NULL, 0);
+
+  Buf pre = {0};
+  ViewMark mark = view_mark();
+  if (!emit_write_pre(c, id, ty_k, &pre)) {
+    emit_expr_body(c, id, ty_k, b);
+    return;
+  }
+  buf_puts(b, "({ ");
+  buf_drain_to(&pre, b);
+  emit_expr_body(c, id, ty_k, b);
+  buf_puts(b, "; })");
+  view_unwind(mark);
+}
 
 /* At the tail of a block, next supplies the value directly. The other
    jumps leave through the statement emitter. The unreachable placeholder
@@ -2175,7 +2195,7 @@ static int ivar_class_body_slot(Compiler *c, int id, Scope *s, char *out, size_t
 /* Emit a variable's slot for assignment. A String Range's slot has the
    same layout as its reads, which take endpoint bytes where needed. */
 void emit_slot_expr(Compiler *c, int id, Buf *b) {
-  emit_expr_node(c, id, b);
+  emit_bound_or_node(c, id, nt_kind(c->nt, id), view_slot_for(id), b);
 }
 /* The receiver of a native class's binding called on an instance of a
    subclass of the class (#9269), and that class's C struct: the pointer is
@@ -2250,20 +2270,20 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
      that renders one as an sp_Rational is boxed here, a boxed one passed on.
      A node an emitter has bound to a temp of its own (view_bind) is that
      temp, whatever its C type. */
-  int rat_bound = 0;
-  for (int i = g_argov.n - 1; i >= 0 && !rat_bound; i--) if (g_argov.node[i] == id) rat_bound = 1;
-  if (g_promote_mode && id != g_rat_box_node && an_rat_boxed(id) && !rat_bound && emit_promote_rat_exact(c, id, b))
-    return;
-  /* (a node first taken for a Rational and settled as a Float, `3.quo(f)`
-     with a Float the fixpoint learns late, is a Float: nothing to box) */
-  if (g_promote_mode && id != g_rat_box_node && an_rat_boxed(id) && !rat_bound && repr_as_ty(c, id) != TY_FLOAT) {
-    int save = g_rat_box_node;
-    g_rat_box_node = id;
-    buf_puts(b, "sp_promote_rat_box(");
-    emit_expr_mode(c, id, want_o, b);
-    buf_puts(b, ")");
-    g_rat_box_node = save;
-    return;
+  int slot = g_argov.n ? view_slot_for(id) : -1;
+  int bound = slot >= 0;
+  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(id)) {
+    if (emit_promote_rat_exact(c, id, b)) return;
+    /* A Rational settled as Float in a later round needs no boxing. */
+    if (repr_as_ty(c, id) != TY_FLOAT) {
+      int save = g_rat_box_node;
+      g_rat_box_node = id;
+      buf_puts(b, "sp_promote_rat_box(");
+      emit_expr_mode(c, id, want_o, b);
+      buf_puts(b, ")");
+      g_rat_box_node = save;
+      return;
+    }
   }
   if (g_repr_check) repr_check_ask(c, id);
   g_cg.fn.expr_depth++;
@@ -2274,9 +2294,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   Repr opr = repr_of(c, id);
   TyKind ot = opr.as_ty;
   /* a node bound to a hoisted temp (view_bind) is that plain temp */
-  int bound = 0, bound_o = 0;
-  for (int i = g_argov.n - 1; i >= 0 && !bound; i--) if (g_argov.node[i] == id) { bound = 1; bound_o = g_argov.flag[i] & ARGOV_OINT; }
-  int is_o = bound ? oint_kind(ot) && bound_o : opr.opt_producer;
+  int is_o = bound ? oint_kind(ot) && (g_argov.flag[slot] & ARGOV_OINT) : opr.opt_producer;
   NodeKind ok = nt_kind(c->nt, id);
   int leaf_o = !bound && want_o && !is_o && (ok == NK_NilNode || opr.kind == RK_OPT);
   g_oint_read = (is_o || leaf_o) &&
@@ -2294,20 +2312,16 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
      destructuring, a `for` collection, an element write that is no call --
      is typed as its Array (an_ary_viewed): the same pointer, cast to the
      Array it starts with (#7449) */
-  if (an_ary_viewed(c, id) && (array_new_copies(ot) || ty_is_hash(ot))) {
-    buf_printf(ob, "((%s)(", c_type_name(ot));
-    MtabMark mt_was = mtab_push(c, id);
-    emit_expr_node(c, id, ob);
-    mtab_pop(c, mt_was);
-    buf_puts(ob, "))");
-  }
+  int cast = an_ary_viewed(c, id) && (array_new_copies(ot) || ty_is_hash(ot));
+  /* a plain consumer of an element read: the read may unwrap itself */
+  CgCheckOp sv_ck = g_ck;
+  if (cast) buf_printf(ob, "((%s)(", c_type_name(ot));
+  else if (wrap_arg) g_ck = (CgCheckOp){ id, NULL, 0 };
+  MtabMark mt_was = mtab_push(c, id);
+  emit_bound_or_node(c, id, ok, slot, ob);
+  mtab_pop(c, mt_was);
+  if (cast) buf_puts(ob, "))");
   else {
-    /* a plain consumer of an element read: the read may unwrap itself */
-    CgCheckOp sv_ck = g_ck;
-    if (wrap_arg) g_ck = (CgCheckOp){ id, NULL, 0 };
-    MtabMark mt_was = mtab_push(c, id);
-    emit_expr_node(c, id, ob);
-    mtab_pop(c, mt_was);
     if (wrap_arg && g_ck.done && ob == &side) {
       buf_puts(b, side.p ? side.p : "0"); free(side.p);
       g_ck = sv_ck;
@@ -5546,8 +5560,7 @@ else {
              CRuby's TypeError unless it is nil -- or it already has, ahead of
              the call's keywords (emit_ds_hash_materialize), and reads as
              nothing here */
-          int ran = nt_kind(nt, src) == NK_NilNode;
-          for (int i = 0; i < g_argov.n && !ran; i++) ran = g_argov.node[i] == src;
+          int ran = nt_kind(nt, src) == NK_NilNode || view_slot_for(src) >= 0;
           if (!ran) {
             Buf sb; memset(&sb, 0, sizeof sb); emit_kw_splat_operand_inline(c, src, &sb);
             emit_indent(g_pre, g_indent);
@@ -7532,34 +7545,6 @@ static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   else buf_puts(b, "0");
   /* 3.5i marks the imaginary component Float-classed; 4i stays Integer */
   buf_printf(b, "), %d)", numk == NK_FloatNode || rat ? 2 : 0);
-}
-
-static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b);
-
-static void emit_expr_node(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
-
-  /* Hoisted call argument: substitute the rooted temp (see emit_args_filled). */
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == id) {
-      buf_puts(b, g_argov.text[i]);
-      return;
-    }
-  if (ty_k == NK_CallNode) emit_plain_obj_miss_args(c, id, NULL, 0);
-
-  Buf pre = {0};
-  ViewMark mark = view_mark();
-  if (!emit_write_pre(c, id, ty_k, &pre)) {
-    emit_expr_body(c, id, ty_k, b);
-    return;
-  }
-  buf_puts(b, "({ ");
-  buf_drain_to(&pre, b);
-  emit_expr_body(c, id, ty_k, b);
-  buf_puts(b, "; })");
-  view_unwind(mark);
 }
 
 static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {

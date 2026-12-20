@@ -2293,7 +2293,8 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     SP_GC_ROOT_RBVAL(plain[0]);
     SP_GC_ROOT_RBVAL(plain[1]);
     plain[0] = sp_poly_dup(f->self, 0);
-    if (fx_bsub_tail(argv[0])) plain[1] = sp_poly_dup(argv[0], 0);
+    if (argv[0].tag == SP_TAG_OBJ && argv[0].v.p == f->self.v.p) plain[1] = plain[0];
+    else if (fx_bsub_tail(argv[0])) plain[1] = sp_poly_dup(argv[0], 0);
     if (fx_builtin_call(plain[0], name, 1, plain + 1, NULL, &out)) return out;
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;

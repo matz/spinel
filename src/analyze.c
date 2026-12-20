@@ -25437,7 +25437,11 @@ static void oa_return_sources(Compiler *c, OaCtx *ctx) {
     Scope *M = &c->scopes[sl[i].sidx];
     int bn = 0; const int *bl = M->body >= 0 ? nt_arr(nt, M->body, "body", &bn) : NULL;
     if (!bl || bn == 0) { sl[i].alive = 0; continue; }
-    oa_classify_value(c, sl, n, ctx->read_slot, ctx->call_ret, ctx->claimed, i, bl[bn - 1]);
+    /* a tail `return x` answers x: the ReturnNode itself has no type of its own */
+    int tail = bl[bn - 1], tn = 0;
+    const int *tv = nt_kind(nt, tail) == NK_ReturnNode ? nt_call_args(nt, tail, &tn) : NULL;
+    if (tv && tn == 1) tail = tv[0];
+    oa_classify_value(c, sl, n, ctx->read_slot, ctx->call_ret, ctx->claimed, i, tail);
   }
   NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
     if (ctx->dead && ctx->dead[id]) continue;

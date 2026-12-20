@@ -9688,6 +9688,40 @@ static int desugar_builtin_super_method(Compiler *c) {
 /* Does local read r, of an Array or a Hash type as inference has it so far, also take a literal of the
    other kind (`x = []; x = {a: 1} if c`): an empty literal takes its type from the other write here, and
    the local is boxed in the end, so a Method made on it binds through the boxed form */
+/* Is r a read of a parameter of the block it stands in that the block also writes (`|v| v = "a" if c;
+   v.method(:m)`)? The first ask types the slot by the write alone, ahead of the values the block is given, and the
+   wrapper made then is kept: one that takes any value (BAM_KIND_POLY) binds whatever the slot holds. */
+static int bam_block_param_rewritten(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0)) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  const int *par = comp_parent_map(c);
+  int blk = -1;
+  for (int p = par ? par[r] : -1, d = 0; p >= 0 && d < 4096 && blk < 0; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode) blk = p;
+    else if (nt_is_scope_owner_kind(k)) return 0;
+  }
+  int bp = blk >= 0 ? nt_ref(nt, blk, "parameters") : -1;
+  int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int rn = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  /* (the parameter itself, or the `P_` one the block's local is copied from) */
+  const char *pn = NULL;
+  for (int i = 0; nm && i < rn && !pn; i++) {
+    const char *qn = nt_kind(nt, rq[i]) == NK_RequiredParameterNode ? nt_str(nt, rq[i], "name") : NULL;
+    if (qn && (sp_streq(qn, nm) || (!strncmp(qn, "P_", 2) && sp_streq(qn + 2, nm)))) pn = qn;
+  }
+  if (!pn) return 0;
+  int sc = c->nscope[r];
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (c->nscope[w] != sc || nt_int(nt, w, "depth", 0) || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    int v = nt_ref(nt, w, "value");
+    if (v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, v, "name"), pn)) continue;
+    return 1;
+  }
+  return 0;
+}
 static int bam_local_mixes_containers(Compiler *c, int r, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, r) != NK_LocalVariableReadNode || !(ty_is_array(rt) || ty_is_hash(rt))) return 0;
@@ -10592,6 +10626,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
+    if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];

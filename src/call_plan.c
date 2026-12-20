@@ -30205,6 +30205,49 @@ static void ver_alias_cell(Compiler *c, int id, int keep) {
   }
 }
 
+/* Name and version writes must both follow the branch that executes
+   the definition. Give a nested declaration its own statement list
+   before version planning places writes around it. */
+static void ver_publish_method_id(Compiler *c, const char *cell, int at) {
+  int list = elab_stmt_list(c, at, NULL);
+  if (list < 0) {
+    NodeTable *nt = (NodeTable *)c->nt;
+    int np;
+    const int *par = elab_node_parents(c, &np);
+    if (at >= np) return;
+    int parent = par[at];
+    if (parent >= 0 && elab_method_id_definer(c, at)) {
+      if (nt_kind(nt, parent) == NK_ArgumentsNode && par[parent] >= 0 && vis_word_call(nt, par[parent], NULL)) {
+        at = par[parent];
+        parent = par[at];
+      }
+      if (parent >= 0 && nt_kind(nt, parent) != NK_StatementsNode) {
+        int g = ver_cell_node(c, cell, at, 1), start = nt->count;
+        int writes[] = { g, at }, n = 1, result = at;
+        /* A registered define_method is a declaration in statement
+           position. Its expression result is the installed Symbol. */
+        if (nt_name_is(nt, at, SYM_DEFINE_METHOD) && elab_def_scope_of(c, at) > 0) {
+          int argc;
+          const int *args = nt_call_args(nt, at, &argc);
+          if (argc == 1 && nt_kind(nt, args[0]) == NK_StringNode) {
+            result = ast_sym(nt, nt_str(nt, args[0], "content"));
+            n = 2;
+          }
+        }
+        nt_replace_child(nt, parent, at, disp_ahead(nt, writes, n, result));
+        comp_grow_node_arrays(c);
+        for (int j = start; j < nt->count; j++) c->nscope[j] = c->nscope[at];
+        elab_record_write(c, g);
+        return;
+      }
+    }
+    at = ver_write_stmt(c, nt, par, at);
+    if (at < 0) return;
+    list = par[at];
+  }
+  if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
+}
+
 /* Index each spelling once. Only a lookup that can see both answers
    needs a cell. It becomes true when a definition or eval interns
    the name, even if the first statement of the text raises. */
@@ -30230,10 +30273,8 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
       int top = prog_root_stmts(c, 0), ntop = 0, at;
       const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
-      while ((at = elab_next_id_site(c, &evals)) >= 0) {
-        int list = elab_stmt_list(c, at, NULL);
-        if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
-      }
+      while ((at = elab_next_id_site(c, &evals)) >= 0)
+        ver_publish_method_id(c, cell, at);
       args = nt_call_args(c->nt, id, &argc);
     }
   }

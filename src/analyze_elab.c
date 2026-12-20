@@ -25736,6 +25736,15 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
   lr_index_literal_ids(c, text, nt_parents(text), first);
 }
 
+/* These calls install names at execution, including when nested in a
+   larger expression. A literal ID instead belongs to its whole frame. */
+int elab_method_id_definer(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, node, "name");
+  return name && (is_attr_name(name) || is_define_method_name(name));
+}
+
 /* A string argument to a definition can introduce the ID at run
    time. A writer also interns the base name passed to attr_writer.
    Index only names that can be observed through a failing lookup. */
@@ -25749,9 +25758,10 @@ void elab_index_method_id(Compiler *c, const char *name) {
       for (int j = 0; j < r->hist[h].n; j++) {
         const LrDef *d = &r->hist[h].v[j];
         if (!lr_is_version(d) || (w ? d->kind != LR_WRITER : d->kind >= LR_UNDEF)) continue;
-        /* A visibility modifier can wrap the definition. */
         const LrStmt *s = lr_stmt_of(r, d->node);
-        if (s) lr_note_id(r, name, s->node);
+        if ((s || d->body) && elab_method_id_definer(c, d->node))
+          lr_note_id(r, name, d->node);
+        else if (s) lr_note_id(r, name, s->node);
       }
   }
   free(writer);
@@ -25781,6 +25791,13 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   for (int j = i; j >= 0; j = r->eval_sites[j].next) {
     int first = r->eval_sites[j].first;
     int order = elab_cmp(elab_point_of(c, first), at);
+    if (order == PROG_SAME && first != site && elab_method_id_definer(c, first)) {
+      order = lr_run_order(c, first, site);
+      if (order == PROG_AFTER && lr_stmt_repeats(r, c->nt, at)) order = PROG_UNKNOWN;
+    }
+    /* A later statement in the same loop may already have run on
+       an earlier iteration. The ID cell records whether it did. */
+    else if (order == PROG_AFTER && lr_runs_again(c, first, at)) order = PROG_UNKNOWN;
     if (order == PROG_AFTER) continue;
     if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;
     else if (order == PROG_BEFORE || order == PROG_SAME) return 0;

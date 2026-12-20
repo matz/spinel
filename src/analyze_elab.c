@@ -13749,6 +13749,26 @@ static int lr_mixed_before(Compiler *c, const LrMixin *m, LoadPoint p, int late,
   return o == PROG_UNKNOWN ? ELAB_UNKNOWN : o != PROG_BEFORE ? ELAB_NO : may ? ELAB_UNKNOWN : ELAB_YES;
 }
 
+/* Did mixin m surely run where p runs, whether or not its body does: m is a
+   statement of a class or module body that p's statement sits in (that body
+   itself, or one nested in it statement by statement), and nothing in that
+   body may skip it (LrMixin.cond, .may; LrStmt.fmay, .fpartial). A class
+   opened under an `if` then reads its include's constants in its own body,
+   `class Importer; include Plugin; class Settings::Loader` under one. The
+   caller asks lr_mixed_before whether m comes before p. */
+static int lr_mix_ran_with(Compiler *c, const LrMixin *m, LoadPoint p) {
+  const LoadRecord *r = c->lrec;
+  if (m->cond || m->may || m->unplaced || m->node < 0 || m->node >= r->n || p.node < 0 || p.node >= r->n) return 0;
+  int me = r->at[m->node], pe = r->at[p.node];
+  if (me < 0 || pe < 0 || r->st[me].fmay || r->st[me].fpartial) return 0;
+  int mf = r->st[me].frame;
+  if (mf < 0 || !nt_is_class_or_mod_kind(nt_kind(c->nt, r->st[mf].node))) return 0;
+  for (int f = r->st[pe].frame, d = 0; f >= 0 && d < 64; f = r->st[f].frame, d++) {
+    if (f == mf) return 1;
+    if (!nt_is_class_or_mod_kind(nt_kind(c->nt, r->st[f].node)) || r->st[f].fmay || r->st[f].fpartial) return 0;
+  }
+  return 0;
+}
 /* A builtin mixin has no program class unless a reopening supplies
    a recorded history. An unresolved program module stays unknown. */
 static int lr_mixin_class(Compiler *c, LrMixin *m) {
@@ -20343,7 +20363,7 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
         int ix = fk ? i-- : j--;
         LrMixin *m = &lk->mix[ix];
         if (m->kind != (pass == 0 ? LR_PREPEND : LR_INCLUDE)) continue;
-        int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m));
+        int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m) && !lr_mix_ran_with(c, m, p));
         if (b == ELAB_NO) continue;
         int mc = lr_mixin_class(c, m);
         if (mc >= 0) {

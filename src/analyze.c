@@ -58511,12 +58511,14 @@ static void an_private_ivar_names(Compiler *c) {
 }
 void analyze_program(Compiler *c) {
   g_join_c = c;
+  /* Capture source IDs before a Symbol block becomes a named call. */
+  elab_note_removal_ids(c);
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
-     `super` in Hash/Array subclasses on the NodeTable before any analysis
-     pass inspects the AST, so written-name/symbol tracking and pruning see
+     `super` in Hash/Array subclasses on the NodeTable before registration,
+     so written-name/symbol tracking and pruning see
      the lowered block/call shapes directly while keeping spinel_parse.c
      strictly read-only on Prism. The same rows also stay registered at the
      top of an_phase_desugar_register so class_eval splices lower too. */

@@ -583,6 +583,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   if (hf >= 0 && stmts >= 0) elab_tag_mixin_hook_frame(tmp, stmts, hf);
   int fp = ok ? nt_int(nt, site, "feature_parent", -1) : -1;
   if (fp >= 0 && stmts >= 0) elab_tag_feature_parent(tmp, stmts, fp);
+  int start = *n;
   /* a class_eval among the statements runs in this text's frame */
   SceScope *in = NULL;
   for (int i = 0; i < sn && ok; i++) {
@@ -607,6 +608,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
       free(itext);
     }
   }
+  if (ok && *n > start) elab_note_eval_ids(c, tmp, (*out)[start]);
   free(in);
   sce_scope_free(&w.own);
   nt_free(tmp);

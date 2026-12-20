@@ -9212,7 +9212,12 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
     Scope *s = comp_scope_of(c, id);
     LocalVar *cur = nm ? scope_local(s, nm) : NULL;
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN;
-    newt = ty_unify(ct, infer_type(c, nt_ref(nt, id, "value")));
+    int ov = nt_ref(nt, id, "value");
+    TyKind ot = infer_type(c, ov);
+    /* (an empty `[]` or `{}` into a local of another kind boxes it, as the plain write does: `a = Bag.new if c;
+       a ||= []` stored the Array in the Bag's slot) */
+    if (ot == TY_UNKNOWN && an_empty_container_disagrees(an_empty_container_kind(c, ov), ct)) newt = TY_POLY;
+    else newt = ty_unify(ct, ot);
   }
   /* A void value assigned in value position (`v = always_raising_method`)
      is nil-ish: type the slot poly so it is declarable. The RHS call is

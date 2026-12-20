@@ -245,8 +245,7 @@ static const char *method_def_name(Compiler *c, int mi) {
   int dn = c->scopes[mi].def_node;
   if (dn >= 0 && nt_kind(nt, dn) != NK_DefNode && c->scopes[mi].alias_of) return comp_scope_def_name(c, &c->scopes[mi]);
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || bam_builtin_sym(c, mi, NULL)) return NULL;
-  const char *base = nt_str(nt, dn, "cond_base");
-  return base ? base : nt_str(nt, dn, "name");
+  return comp_def_ruby_name(c, dn);
 }
 
 /* A class's name as a Method's rendering writes it */

@@ -4,6 +4,8 @@ B
 1
 :old
 true
+A
+:parent
 [:new, 8]
 B
 B

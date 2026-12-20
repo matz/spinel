@@ -302,6 +302,7 @@ static void emit_param_desc(Buf *d, const char *kind, size_t kl, const char *nm,
    searched, method_obj_from_class), else the class the copy is in. An
    alias node mn's Method made in a `class << self` is the singleton's,
    whatever it aliases: `C.vv(v)`, or `E(D).vv(v)` taken on a class below. */
+static int method_source_pos(Compiler *c, int mi, const char **file, int *line);
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
   Scope *m = &c->scopes[mi];
   /* a builtin's Method (a wrapper, desugar_builtin_method_obj) is the
@@ -396,6 +397,12 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     else if (bn) ow = bn;
     bam = bam_builtin_sym(c, mi, NULL) != NULL;
   }
+  /* (an accessor's wrapper: the class of the object its site captures on, `K(M)#x`) */
+  if (rc < 0 && bam && nt_int(c->nt, m->def_node, "bam_accessor", 0)) {
+    int site = (int)nt_int(c->nt, m->def_node, "bam_site", 0) - 1, sr = site >= 0 ? nt_ref(c->nt, site, "receiver") : -1;
+    TyKind srt = sr >= 0 ? repr_as_ty(c, sr) : TY_UNKNOWN;
+    if (ty_is_object(srt)) rc = ty_object_class(srt);
+  }
   if (owci >= 0) {
     ow = method_desc_class_name(c, owci);
     if (m->is_cmethod && om < 0) sep = '.';
@@ -468,8 +475,11 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   }
   buf_puts(&d, ")");
   int ln = bo ? 0 : scope_def_line(c, m);
+  const char *lf = scope_def_file(c, m);
+  /* (an accessor's wrapper stands at its attr_* call, as its #source_location does) */
+  if (!bo && nt_int(c->nt, m->def_node, "bam_accessor", 0) && method_source_pos(c, mi, &lf, &ln) <= 0) ln = 0;
   char mapped[SP_OUT_PATH_MAX];
-  if (ln > 0) buf_printf(&d, " %s:%d", codegen_out_path(scope_def_file(c, m), mapped, sizeof mapped), ln);
+  if (ln > 0) buf_printf(&d, " %s:%d", codegen_out_path(lf, mapped, sizeof mapped), ln);
   buf_puts(&d, ">");
   emit_str_literal(b, d.p);
   free(d.p);
@@ -1220,9 +1230,11 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   buf_puts(b, "sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
+  /* (and a wrapper's name is the builtin's or the accessor's, not the __bam_N the maker's argument was renamed to) */
+  const char *usym = tmu >= 0 ? method_sym_arg(c, mnu) : NULL;
+  if (usym && (tbu || strncmp(usym, "__bam_", 6) == 0)) usym = bam_builtin_sym(c, tmu, usym);
   if (tmu >= 0)
-    emit_method_desc_args(c, mnu, tmu, -1, tbu ? bam_builtin_sym(c, tmu, method_sym_arg(c, mnu)) : method_sym_arg(c, mnu),
-                          (MethodDescArgs){ .unbound = 1, .recv = tbu, .source = tvu }, b);
+    emit_method_desc_args(c, mnu, tmu, -1, usym, (MethodDescArgs){ .unbound = 1, .recv = tbu, .source = tvu }, b);
   else buf_printf(b, "NULL, _t%d->params, _t%d->owner, _t%d->src_file, _t%d->src_line", tvu, tvu, tvu, tvu);
   buf_printf(b, "), 0, _t%d->legacy_int_abi, _t%d->legacy_sig, _t%d->legacy_fixed, _t%d->legacy_rest, _t%d->legacy_ret, _t%d->poly_abi, _t%d->poly_fixed))", tvu, tvu, tvu, tvu, tvu, tvu, tvu);
   if (pp) buf_printf(b, ", %s)", pp);

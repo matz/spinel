@@ -9915,6 +9915,25 @@ static int json_core_to_json(const char *sym) {
   return sp_streq(sym, "to_json") && sp_feature_required("json");
 }
 
+/* Whether `K.instance_method(:x)` (id) asks class k of the program for x (or
+   `x=`) that an attr_* answers with no def of the name. Such a capture had
+   no method to hold and was refused; it takes the accessor's wrapper, as
+   `obj.method(:x)` does. A bind_call on the capture itself still binds by
+   the class's helper (desugar_bind_attr_helpers). */
+static int bam_user_attr_capture(Compiler *c, int id, int k, const char *sym) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const || c->classes[k].is_singleton_of ||
+      comp_class_is_module(c, &c->classes[k]))
+    return 0;
+  int par = nt_parents(nt)[id];
+  if (par >= 0 && nt_kind(nt, par) == NK_CallNode && nt_ref(nt, par, "receiver") == id && nt_name_is(nt, par, SYM_BIND_CALL))
+    return 0;
+  if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) return 0;
+  char *base = setter_base_of(sym, NULL, 0);
+  int r = call_attr_target(c, -1, k, base ? base : sym, base ? CT_WRITER : 0, NULL);
+  free(base);
+  return r;
+}
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
@@ -10068,24 +10087,29 @@ static int desugar_builtin_method_obj(Compiler *c) {
           k = c->nclasses - 1;
         }
       }
-      /* a user class keeps the capture's own resolution: an accessor of it
-         binds at the bind site the way `Klass.instance_method(:m).bind_call`
-         lowers, where a __bam_ wrapper cannot reach. Asked first: the
-         capture's lookup below is the capture's own ask, which a name a
-         mixin's def gives only later has to make where the record places
-         it (its NameError), not here */
-      if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const) continue;
-      if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) continue;
-      int bid = builtin_class_id(c->classes[k].name);
-      if (!bid || !builtin_id_has_instance_method(bid, sym)) continue;
-      rt = infer_builtin_self(c, k);
-      /* a module's instance method binds any object, its receiver kept as
-         the object it is (a facade type like sp_Kernel* would lose its
-         class: Kernel.instance_method(:is_a?).bind(3) ran the builtin on a
-         Kernel of no class) -- the boxed self every object takes, as an
-         Object or Numeric reopen's */
-      if (is_builtin_module_name(c->classes[k].name)) rt = TY_POLY;
-      sub_bcls = c->classes[k].name;
+      /* an accessor of a user class with no def of the name takes the
+         wrapper an instance's Method of it takes (bam_user_attr_capture) */
+      if (bam_user_attr_capture(c, id, k, sym)) rt = ty_object(k);
+      else {
+        /* a user class keeps the capture's own resolution: an accessor of it
+           binds at the bind site the way `Klass.instance_method(:m).bind_call`
+           lowers, where a __bam_ wrapper cannot reach. Asked first: the
+           capture's lookup below is the capture's own ask, which a name a
+           mixin's def gives only later has to make where the record places
+           it (its NameError), not here */
+        if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const) continue;
+        if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) continue;
+        int bid = builtin_class_id(c->classes[k].name);
+        if (!bid || !builtin_id_has_instance_method(bid, sym)) continue;
+        rt = infer_builtin_self(c, k);
+        /* a module's instance method binds any object, its receiver kept as
+           the object it is (a facade type like sp_Kernel* would lose its
+           class: Kernel.instance_method(:is_a?).bind(3) ran the builtin on a
+           Kernel of no class) -- the boxed self every object takes, as an
+           Object or Numeric reopen's */
+        if (is_builtin_module_name(c->classes[k].name)) rt = TY_POLY;
+        sub_bcls = c->classes[k].name;
+      }
     }
     else rt = rt_of[q];
     /* (bsm_poly_recv's capture of an Object, Kernel or BasicObject method on a receiver an is_a? around it

@@ -15723,6 +15723,15 @@ int elab_method_vis_gated(Compiler *c, const char *name) {
   return x->vgate == 2;
 }
 
+int elab_word_history_cell(Compiler *c, int cls, int sg, const char *name, int *vis) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
+  if (!h || !h->n || lr_table_twin(c, h)) return -1;
+  for (int j = 0; j < h->n; j++)
+    if (h->v[j].kind != LR_VIS || h->v[j].unplaced || h->v[j].absent || h->v[j].vis != h->v[0].vis) return -1;
+  *vis = h->v[0].vis;
+  return (int)(h - r->hist);
+}
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg != 0, name, 0) : NULL;

@@ -9427,6 +9427,20 @@ int cplan_table_vis_cells(Compiler *c, int cls, const char *name, const LocalVar
   *ver = g; *vis = w;
   return 1;
 }
+/* See call_plan.h. */
+int cplan_root_word_cells(Compiler *c, const char *name, const LocalVar **ver, const LocalVar **vis) {
+  int oc = comp_core_class(c, CORE_OBJECT), wv = -1;
+  *ver = *vis = NULL;
+  int cell = oc >= 0 && name ? elab_word_history_cell(c, oc, 0, name, &wv) : -1;
+  if (cell < 0 || wv != SP_VIS_PRIVATE) return 0;
+  char cn[32], vn[32];
+  ver_cell_name(cell, cn);
+  ver_vis_cell_name(cell, vn);
+  const LocalVar *g = comp_gvar(c, cn + 1), *w = comp_gvar(c, vn + 1);
+  if (!g || !w || cplan_cell_dropped(c, g) || cplan_cell_dropped(c, w)) return 0;
+  *ver = g; *vis = w;
+  return 1;
+}
 int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   return !respond_to_missing_answers(c, id, cls) && presence_cells_at(c, id, cls, side, name, mask, out);
 }
@@ -23936,8 +23950,10 @@ static int root_word_class_owns(Compiler *c, TyKind rt, const char *name) {
 }
 
 /* Does a `private :name` word stand in an Object or Kernel reopening that runs unconditionally at the top level, before
-   call id in the source? A word in a conditional, a method body or a block, or one after the call, closes nothing there. */
-static int root_word_stands_before(Compiler *c, int id, const char *name) {
+   call id in the source? A word in a conditional, a method body or a block, or one after the call, closes nothing there.
+   With may, a word under a condition of the top level (an `if`, an `unless`, a `begin`) counts too: the call then
+   reads the cells it writes as it runs (cplan_root_word_cells). */
+static int root_word_stands_before(Compiler *c, int id, const char *name, int may) {
   const NodeTable *nt = c->nt;
   int np = 0;
   const int *par = elab_node_parents(c, &np);
@@ -23958,6 +23974,9 @@ static int root_word_stands_before(Compiler *c, int id, const char *name) {
     for (int a = par[w], k = 0; a >= 0 && k < 4096; a = par[a], k++) {
       NodeKind kind = nt_kind(nt, a);
       if (kind == NK_ProgramNode) { sure = 1; break; }
+      /* (a begin's body and its ensure run as the statements around them do) */
+      if (kind == NK_BeginNode || kind == NK_EnsureNode) continue;
+      if (may && (kind == NK_IfNode || kind == NK_UnlessNode || kind == NK_ElseNode || kind == NK_ParenthesesNode)) continue;
       if (kind != NK_StatementsNode && kind != NK_ClassNode && kind != NK_ModuleNode) break;
     }
     if (sure && elab_order(c, w, id) == PROG_BEFORE) return 1;
@@ -24019,23 +24038,35 @@ static int root_word_public_in_body(Compiler *c, const char *name) {
 }
 
 /* See call_plan.h. */
+static int root_word_closed_as(Compiler *c, int id, int mm_aside, int may);
 int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside) {
+  return root_word_closed_as(c, id, mm_aside, 0);
+}
+/* See call_plan.h. */
+int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, const LocalVar **vis) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  *ver = *vis = NULL;
+  if (!name || cplan_root_word_closed_x(c, id, 0) || !cplan_root_word_cells(c, name, ver, vis)) return 0;
+  return root_word_closed_as(c, id, 0, 1);
+}
+static int root_word_closed_as(Compiler *c, int id, int mm_aside, int may) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1;
   if (recv < 0 || nt_safe_nav(nt, id) || !cplan_call_enforces_vis(c, id)) return 0;
   /* (a name of Object's or Kernel's builtin methods no program method of the name stands before) */
   if (!builtin_object_method_known(name) || kernel_private_method(name) || an_user_defines_method(c, name)) return 0;
-  int closed = 0;
+  int closed = may;
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL };
-  for (int u = 0; u < 2; u++) {
+  for (int u = 0; u < 2 && !closed; u++) {
     int k = comp_core_class(c, roots[u]), at = -1;
     if (k < 0) continue;
     if (cplan_method_vis(c, id, k, name, CPV_ROOT, &at) == SP_VIS_PRIVATE && at >= 0) closed = 1;
   }
   if (!closed) return 0;
   TyKind rt = comp_ntype(c, recv);
-  if (root_word_class_owns(c, rt, name) || !root_word_stands_before(c, id, name) || root_word_public_computed(c) ||
+  if (root_word_class_owns(c, rt, name) || !root_word_stands_before(c, id, name, may) || root_word_public_computed(c) ||
       root_word_public_in_body(c, name))
     return 0;
   /* (a class that opens the name again, `public :methods`, answers its own instances: a receiver that may be

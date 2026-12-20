@@ -559,6 +559,9 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+/* The cell of cls's history of `name` (side sg) whose entries are all visibility words of one visibility (*vis), each
+   placed: a builtin method's that a reopening closes, with no def of its own; -1 for any other history */
+int elab_word_history_cell(Compiler *c, int cls, int sg, const char *name, int *vis);
 /* A conditional forwarding entry and the inherited method its words
    see. Iterate from after = -1 to place the writes of each history. */
 typedef struct {

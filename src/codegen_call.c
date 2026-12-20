@@ -25580,8 +25580,41 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
 
 /* A call that a `private :name` word of an Object or Kernel reopening closed (cplan_root_word_closed): CRuby's
    NoMethodError, 'private method 'name' called for' the receiver, after the receiver and the arguments have run. */
+static void emit_root_word_raise(Compiler *c, int id, Buf *b);
+static int g_root_word_open_id = -1;   /* (the call whose open arm emit_root_word_refusal is emitting) */
 static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
-  if (!cplan_root_word_closed(c, id)) return 0;
+  if (id == g_root_word_open_id) return 0;
+  if (cplan_root_word_closed(c, id)) {
+    emit_root_word_raise(c, id, b);
+    return 1;
+  }
+  /* (a word under a condition: the raise where its cells say it ran, the call as it was elsewhere; the operands
+     are emitted in both arms, so only where they run nothing else) */
+  const LocalVar *ver, *vis;
+  if (!cplan_root_word_closed_cells(c, id, &ver, &vis) || nt_ref(c->nt, id, "block") >= 0 ||
+      subtree_has_side_effect(c, nt_ref(c->nt, id, "receiver")))
+    return 0;
+  int argc;
+  const int *argv = call_args(c->nt, id, &argc);
+  for (int k = 0; k < argc; k++) if (subtree_has_side_effect(c, argv[k])) return 0;
+  /* (the test, then the call: a comma, so the raise's placeholder need not be of the call's type) */
+  /* (a cell the program's other globals box, --int-overflow=promote's, compares as a boxed Integer) */
+  char vt[160], wt[160];
+  if (repr_slot_kind(c, ver) == RK_BOXED) snprintf(vt, sizeof vt, "sp_poly_eq(gv_%s, sp_box_int(1LL))", ver->name);
+  else snprintf(vt, sizeof vt, "gv_%s == 1LL", ver->name);
+  if (repr_slot_kind(c, vis) == RK_BOXED) snprintf(wt, sizeof wt, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", vis->name, SP_VIS_PRIVATE);
+  else snprintf(wt, sizeof wt, "gv_%s == %dLL", vis->name, SP_VIS_PRIVATE);
+  buf_printf(b, "(((%s && %s) ? (void)(", vt, wt);
+  emit_root_word_raise(c, id, b);
+  buf_puts(b, ") : (void)0), ");
+  int sv = g_root_word_open_id;
+  g_root_word_open_id = id;
+  emit_call(c, id, b);
+  g_root_word_open_id = sv;
+  buf_puts(b, ")");
+  return 1;
+}
+static void emit_root_word_raise(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver"), argc;
   const int *argv = call_args(nt, id, &argc);
@@ -25610,7 +25643,6 @@ static int emit_root_word_refusal(Compiler *c, int id, Buf *b) {
   if (fe >= 0 && (!order_operand_inert(c, id, fe, 0) || cplan_block_arg(c, id, &bcn) != CB_BINDS)) emit_block_arg_operand(c, id, fe, b);
   buf_printf(b, "sp_raise_private_call(\"%s\", _t%d, _t%d); })", nt_str(nt, id, "name"), tv, ta);
   emit_raise_placeholder(c, id, b);
-  return 1;
 }
 /* A receiver chain of calls (`a << 1 << 2 ...`, `x + 1 + 2 ...`,
    `o.f.f ...`) is emitted link by link, each link's emission recursing into

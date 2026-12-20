@@ -1471,6 +1471,11 @@ int splat_mutator_block_ok(Compiler *c, int id) {
   int fe = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
   if (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode && cplan_block_arg_builtin_binds(c, id)))
     return 1;
+  /* (a local's read the call checks or converts ahead of itself, a boxed one, or one that holds a Proc: the arm
+     of a typed receiver leaves it unread too) */
+  if (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode && repr_of(c, nt_ref(nt, id, "receiver")).kind != RK_BOXED &&
+      (repr_of(c, fe).kind == RK_BOXED || repr_as_ty(c, fe) == TY_PROC))
+    return 1;
   /* (a method's own `&b`, which no statement writes, is nil or a Proc: a
      hook's `@o.__send__(m, *a, &b)` holds it boxed for its callers'
      blocks, and its push arm read the splat as one element) */
@@ -1549,6 +1554,9 @@ int emit_array_splat_mutator(Compiler *c, int id, Buf *b) {
     free(idx_pre.p); free(idx_val.p);
   }
   emit_gather_call_args(c, argv + (is_insert ? 1 : 0), argc - (is_insert ? 1 : 0), ta, b);
+  /* (with a `&` pass, a nil receiver raises once the arguments ran, as the per-argument arm tests it) */
+  if (!poly && rr.may_nil && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)
+    buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\");", tr, name);
   if (is_shovel)
     buf_printf(b, " if (_t%d->len != 1) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments"
                   " (given %%lld, expected 1)\", (long long)_t%d->len));", ta, ta);

@@ -1,0 +1,14 @@
+[1, "a", 7, "b"]
+[1, "a", 7, "b", 7, "b"]
+[1, "a", 7, "b", 7, "b", 7, "b"]
+to_proc
+[7, "b", 1, "a", 7, "b", 7, "b", 7, "b"]
+make_proc
+[7, "b", 1, "a", 7, "b", 7, "b", 7, "b", 0, 7, "b"]
+to_proc
+[7, "b", 1, "a", 7, "b", 7, "b", 7, "b", 0, 7, "b", 7, "b"]
+[1, 2, 5, 6]
+no implicit conversion of Integer into Proc
+15
+[1, "a", 7, "b"]
+undefined method 'push' for nil

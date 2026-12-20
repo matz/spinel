@@ -13105,13 +13105,9 @@ static int dsend_name_same_shape(const NodeTable *nt, int a, int b) {
   }
   return 1;
 }
-/* The expression a send's name is: the name itself, or for a local
-   written once in its scope (`msg = "plugin_#{name}_init"; send msg`), the
-   value it was written; written more than once with values of one shape
-   (dsend_name_same_shape), the first. */
-/* Follow local copies back from a mutation. Walk each local's writes
-   once, including when a chain of copies closes a cycle. */
-static void dsend_note_mutation(Compiler *c, int scope, const char *name, ANameHash *seen) {
+/* Follow local copies back to their sources. Walk each local's
+   writes once, including when a chain of copies closes a cycle. */
+static void dsend_local_sources(Compiler *c, int scope, const char *name, ANameHash *seen) {
   if (anh_has(seen, name)) return;
   int i = seen->n;
   anh_add(seen, name);
@@ -13155,34 +13151,44 @@ static int dsend_name_mutated(Compiler *c, const char *vn, int scope) {
       SP_VEC_ENSURE(aliases, cap, sc + 1, 16);
       memset(aliases + old, 0, (size_t)(cap - old) * sizeof *aliases);
     }
-    dsend_note_mutation(c, sc, rn, &aliases[sc]);
+    dsend_local_sources(c, sc, rn, &aliases[sc]);
   }
   g_dsm_count = nt->count;
   return anh_has(&g_dsm_names, vn) || (scope >= 0 && scope < cap && anh_has(&aliases[scope], vn));
 }
+/* A parameter can still hold the caller's value, and a mutation
+   can give the name a spelling none of the assignments had. */
+static int dsend_external_name(Compiler *c, Scope *sc, const char *vn) {
+  for (int i = 0; i < sc->nparams; i++)
+    if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return 1;
+  LocalVar *lv = scope_local(sc, vn);
+  return (lv && lv->is_block_param) || dsend_name_mutated(c, vn, sc->idx);
+}
+static int dsend_writes_local(Compiler *c, int id, int scope, const char *vn) {
+  if (c->nscope[id] != scope || !comp_is_local_write(nt_kind(c->nt, id))) return 0;
+  const char *wn = nt_str(c->nt, id, "name");
+  return wn && sp_streq(wn, vn);
+}
+/* The expression a send's name is: the name itself, or for a local
+   written once in its scope (`msg = "plugin_#{name}_init"; send msg`), the
+   value it was written; written more than once with values of one shape
+   (dsend_name_same_shape), the first. */
 static int dsend_name_source(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return arg;
   const char *vn = nt_str(nt, arg, "name");
   int src = -1, nw = 0, same = 1;
   if (!vn) return arg;
-  /* Not a parameter's: a write in a branch that does not run leaves the caller's value, which no write spells */
   Scope *sc = comp_scope_of(c, arg);
+  if (!sc || dsend_external_name(c, sc, vn)) return arg;
   int scope = sc->idx;
-  for (int i = 0; sc && i < sc->nparams; i++)
-    if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return arg;
-  LocalVar *blv = sc ? scope_local(sc, vn) : NULL;
-  if (blv && blv->is_block_param) return arg;
-  if (dsend_name_mutated(c, vn, scope)) return arg;
   /* Not a program's own local written twice: it can be changed through another name or by a method it is passed to,
      which no write spells; the name local desugar_user_send_others writes (us_name, not its spelling) is read by the send alone */
   int own_name = 1;
   /* the scope's writes of the name, from the (scope, name) index: the
      whole table was scanned for them per send asked about */
   for (int id = comp_lvw_first_sc(c, scope, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
-    if (!comp_is_local_write(nt_kind(nt, id)) || c->nscope[id] != scope) continue;
-    const char *wn = nt_str(nt, id, "name");
-    if (!wn || !sp_streq(wn, vn)) continue;
+    if (!dsend_writes_local(c, id, scope, vn)) continue;
     nw++;
     if (!nt_int(nt, id, "us_name", 0)) own_name = 0;
     if (nt_kind(nt, id) != NK_LocalVariableWriteNode) { same = 0; continue; }
@@ -13200,7 +13206,7 @@ static int dsend_name_fits(const char *name, const char *pre, const char *suf) {
   size_t len = strlen(name), pl = pre ? strlen(pre) : 0, sl = suf ? strlen(suf) : 0;
   return len >= pl + sl && (!pl || !strncmp(name, pre, pl)) && (!sl || !strcmp(name + len - sl, suf));
 }
-static int dsend_may_spell(Compiler *c, int node, const char *name) {
+static int dsend_may_spell(Compiler *c, int node, const char *name, int via_copy) {
   const NodeTable *nt = c->nt;
   node = nt_value_unwrap(nt, node);
   while (nt_kind(nt, node) == NK_CallNode) {
@@ -13236,7 +13242,9 @@ static int dsend_may_spell(Compiler *c, int node, const char *name) {
     const int *av = nt_call_args(nt, node, &n);
     const char *suf = n && nt_kind(nt, av[n - 1]) == NK_StringNode ? sym_or_str_literal(nt, av[n - 1]) : NULL;
     if (nt_kind(nt, r) == NK_StringNode) return dsend_name_fits(name, sym_or_str_literal(nt, r), suf);
-    /* A user-defined + can return an unrelated name. */
+    /* Across copies, concat aliases a receiver outside the local
+       copy chain, which could mutate later. A user + can return any name. */
+    if (via_copy && sp_streq(op, "concat")) return 1;
     return !suf || comp_ntype(c, r) != TY_STRING || dsend_name_fits(name, NULL, suf);
   }
   NodeKind k = nt_kind(nt, node);
@@ -13247,6 +13255,75 @@ static int dsend_may_spell(Compiler *c, int node, const char *name) {
   const char *pre = n && nt_kind(nt, parts[0]) == NK_StringNode ? sym_or_str_literal(nt, parts[0]) : NULL;
   const char *suf = n > 1 && nt_kind(nt, parts[n - 1]) == NK_StringNode ? sym_or_str_literal(nt, parts[n - 1]) : NULL;
   return dsend_name_fits(name, pre, suf);
+}
+
+static int dsend_name_read_only(Compiler *c, const int *par, int r) {
+  const NodeTable *nt = c->nt;
+  int p = par[r];
+  if (p < 0) return 0;
+  if (nt_kind(nt, p) == NK_LocalVariableWriteNode) return nt_ref(nt, p, "value") == r;
+  if (nt_kind(nt, p) != NK_ArgumentsNode) return 0;
+  int call = par[p], n = 0;
+  const int *av = nt_arr(nt, p, "arguments", &n);
+  const char *method = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  return n == 1 && av[0] == r && method && is_send_family(method) &&
+         !send_family_user_answers(c, call, nt_ref(nt, call, "receiver"), method);
+}
+
+/* Only narrow a multiply assigned name if it stays within simple
+   local copies and send-name reads. A call or container could mutate
+   any copy. Compute those escapes once for this desugaring pass. */
+static ANameHash *dsend_escapes(Compiler *c, int nscopes) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  ANameHash *open = sp_xcalloc((size_t)nscopes, sizeof *open);
+  /* A lambda parameter can share the enclosing scope's locals
+     without appearing among its method parameters. */
+  for (int r = 0, end = nt->count; r < end; r++) {
+    NodeKind k = nt_kind(nt, r);
+    if (k == NK_LocalVariableReadNode) {
+      if (dsend_name_read_only(c, par, r)) continue;
+    } else if (k == NK_LocalVariableWriteNode) {
+      if (an_value_dropped(c, par, r)) continue;
+    } else if (!nt_is_param_kind(k)) continue;
+    const char *name = nt_str(nt, r, "name");
+    Scope *sc = comp_scope_of(c, r);
+    int scope = sc ? sc->idx : -1;
+    if (name && scope >= 0 && scope < nscopes) dsend_local_sources(c, scope, name, &open[scope]);
+  }
+  return open;
+}
+
+static int dsend_copy_may_spell(Compiler *c, int source, const char *name, ANameHash **open, int nscopes) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, source) != NK_LocalVariableReadNode) return dsend_may_spell(c, source, name, 0);
+  Scope *sc = comp_scope_of(c, source);
+  int scope = sc ? sc->idx : -1;
+  const char *root = nt_str(nt, source, "name");
+  if (!root || scope < 0 || scope >= nscopes) return 1;
+  if (!*open) *open = dsend_escapes(c, nscopes);
+  ANameHash locals = {0};
+  dsend_local_sources(c, scope, root, &locals);
+  int known = 0, may = 1;
+  for (int i = 0; i < locals.n; i++) {
+    const char *vn = locals.key[i];
+    if (!scope_local(sc, vn) || anh_has(&(*open)[scope], vn) || dsend_external_name(c, sc, vn)) goto done;
+    int writes = 0;
+    for (int w = comp_lvw_first_sc(c, scope, vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      if (!dsend_writes_local(c, w, scope, vn)) continue;
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) goto done;
+      writes++;
+      int v = nt_ref(nt, w, "value");
+      if (nt_kind(nt, v) == NK_LocalVariableReadNode) continue;
+      if (dsend_may_spell(c, v, name, 1)) goto done;
+      known = 1;
+    }
+    if (!writes) goto done;
+  }
+  may = !known;
+done:
+  anh_free(&locals);
+  return may;
 }
 
 /* Add a builtin only where the class did not supply its own arm. */
@@ -14596,6 +14673,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     }
     if (!any) return 0;
   }
+  ANameHash *open = NULL;
+  int nscopes = c->nscopes;
   int ncand = 0, ndef = 0;
   char **cand = dsend_candidates_ex(c, &ncand, &ndef);
   char **picked = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
@@ -14942,7 +15021,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         int cap = nown;
         /* An ordinary zero-argument clone on a typed instance goes through
            the same copy hooks as a literal call. Keep Class sends separate. */
-        if (kern && obj_recv >= 0 && !nrest && splat_src < 0 && dsend_may_spell(c, source, "clone") &&
+        if (kern && obj_recv >= 0 && !nrest && splat_src < 0 && dsend_copy_may_spell(c, source, "clone", &open, nscopes) &&
             !cplan_undef_before(c, id, obj_recv, "clone"))
           dsend_add_missing(&own, &nown, &cap, "clone");
         if (kern && sn0 && (sp_streq(sn0, "send") || sp_streq(sn0, "__send__"))) {
@@ -15416,6 +15495,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        next round asks it again; it changes nothing, and saying it did held
        the fixpoint to its cap. */
     if (narm > 0) changed = 1;
+  }
+  if (open) {
+    for (int i = 0; i < nscopes; i++) anh_free(&open[i]);
+    free(open);
   }
   free(picked);
   free(lits);

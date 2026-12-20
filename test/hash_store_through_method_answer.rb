@@ -58,3 +58,28 @@ class Store
   end
 end
 p Store.new.touch('r')
+
+# A getter with a path that answers nil, a one-key dig, a chain of
+# getters past any fixed depth, and a getter that recurses
+class Deep
+  def initialize = @h = { "a" => { "a" => 1 } }
+  def maybe(k) = (@h[k] if k)
+  def by_dig(k) = @h.dig(k)
+  def g1(k) = @h[k]
+  def g2(k) = g1(k)
+  def g3(k) = g2(k)
+  def g4(k) = g3(k)
+  def g5(k) = g4(k)
+  def g6(k) = g5(k)
+  def walk(k, n) = n > 0 ? walk(k, n - 1) : @h[k]
+  def via_maybe(k) = (o = maybe(k) || {}; o["m"] = :sym; o)
+  def via_dig(k) = (o = by_dig(k) || {}; o["d"] = 2.5; o)
+  def via_chain(k) = (o = g6(k) || {}; o["c"] = "str"; o)
+  def via_walk(k) = (o = walk(k, 3) || {}; o["w"] = [1]; o)
+end
+d = Deep.new
+p d.via_maybe("a")
+p d.via_dig("a")
+p d.via_chain("a")
+p d.via_walk("a")
+p d.via_maybe(nil)

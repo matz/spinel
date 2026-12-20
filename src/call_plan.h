@@ -877,9 +877,12 @@ int cplan_kernel_row(Compiler *c, int id, const char *name);
 int cplan_poly_reflect_array_arm(Compiler *c, int id);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
-   instance_methods, ...) in place of the builtin? Not when that method's
-   `super` reaches a builtin only the builtin path answers. */
+   instance_methods, ...) in place of the builtin? Not when that method, and
+   each above it its `super` reaches, only hands its parameters on to a
+   `super` that reaches the builtin: the builtin path answers the same. */
 int cplan_own_class_reflection(Compiler *c, int id, int recv, const char *name);
+/* Is name one of the reflections cplan_own_class_reflection asks about? */
+int cplan_class_reflection_name(const char *name);
 /* Is class value recv, of call id, proven a Class and not a Module: a program
    class (not a module) it names, a core class, `Class.new`, `self` in a class
    body, or a superclass reference of a class made (the fired hook's receiver)?

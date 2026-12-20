@@ -12264,19 +12264,23 @@ int cplan_as_new(Compiler *c, int id, int k) {
   return cplan_cv_ctor(c, id) == CVC_AREF;
 }
 
-int cplan_own_class_reflection(Compiler *c, int id, int recv, const char *name) {
+int cplan_class_reflection_name(const char *name) {
   static const char *const R[] = { "superclass", "ancestors", "subclasses", "included_modules",
     "instance_methods", "public_instance_methods", "private_instance_methods",
     "protected_instance_methods", NULL };
-  int r = 0;
-  for (int i = 0; name && R[i]; i++) if (sp_streq(name, R[i])) { r = 1; break; }
-  int ci = r && recv >= 0 ? class_recv_static_ci(c, recv) : -1;
+  for (int i = 0; name && R[i]; i++) if (sp_streq(name, R[i])) return 1;
+  return 0;
+}
+int cplan_own_class_reflection(Compiler *c, int id, int recv, const char *name) {
+  int ci = cplan_class_reflection_name(name) && recv >= 0 ? class_recv_static_ci(c, recv) : -1;
   MethodLookup ml = { .def_class = -1 };
   int mi = ci >= 0 ? call_target(c, id, ci, name, CT_CMETHOD, &ml) : -1, dc = ml.def_class;
   if (mi < 0) return 0;
   if (!scope_calls_super(c, mi)) return 1;
   /* (emit_super answers a bare super of these three) */
   if (sp_streq(name, "superclass") || sp_streq(name, "ancestors") || sp_streq(name, "subclasses")) return 1;
+  /* (a chain whose super reaches the builtin: the builtin answers only for methods that hand their parameters on) */
+  int clear = send_def_just_supers(c, mi);
   /* a super that reaches a class method of the program above it, whose
      own super (if any) does so too: the last one in the chain calls no
      super. A class on the chain that holds more than one version of the
@@ -12289,7 +12293,7 @@ int cplan_own_class_reflection(Compiler *c, int id, int recv, const char *name) 
     mtab_enter(c);   /* (the plan's own walk: the class method each super of the chain reaches, above the one the ask at id found) */
     int pm = p >= 0 ? ct_table(c, p, name, CT_CMETHOD, &pdc, NULL) : -1;
     mtab_leave(c);
-    if (pm < 0 || pdc < 0) return 0;
+    if (pm < 0 || pdc < 0) return !clear;
     int nv = elab_history_versions(c, pdc, 1, name, vs, 8);
     if (nv < 1 || nv > 8) return 0;
     if (nv > 1) {
@@ -12298,6 +12302,7 @@ int cplan_own_class_reflection(Compiler *c, int id, int recv, const char *name) 
       return 1;
     }
     if (!scope_calls_super(c, pm)) return 1;
+    clear = clear && send_def_just_supers(c, pm);
     dc = pdc;
   }
   return 0;

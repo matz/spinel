@@ -21728,6 +21728,21 @@ static void emit_super_class_text(Compiler *c, int id, Scope *s, const char *una
   free(rb.p);
 }
 
+/* A class method's super from a Class or Module reflection (instance_methods and its kin, included_modules) that
+   reaches the builtin with no arm that runs it on the receiving class: refused, where CRuby runs the builtin. A call
+   on a known class runs the method (cplan_own_class_reflection), except one whose body only hands its parameters to
+   super, which the builtin answers. */
+static int emit_super_class_reflection_gap(Compiler *c, int id, const Scope *st, const char *uname, Buf *b) {
+  const char *own = NULL;
+  if (!cplan_class_reflection_name(uname) || send_def_just_supers(c, (int)(st - c->scopes)) ||
+      core_method_vis("Module", uname, 1, &own) <= 0)
+    return 0;
+  char what[200];
+  snprintf(what, sizeof what, "super from class method `%s` into the builtin %s#%s", uname, own ? own : "Module", uname);
+  emit_super_unsupported(c, id, what, NULL, b);
+  return 1;
+}
+
 static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *st,
                                     int p, const char *uname, BsuperArm barm, Buf *b) {
   if (barm == BSUP_CLASS_NEW) { emit_super_class_new(c, id, b); return; }
@@ -21772,6 +21787,7 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
   /* a class's own const_missing at the end of the chain: Module#const_missing, CRuby's NameError for
      the name, with the class as its receiver ("uninitialized constant K::NAME", NAME alone for Object) */
   if (sp_streq(uname, "const_missing") && emit_super_const_missing(c, id, s, b)) return;
+  if (emit_super_class_reflection_gap(c, id, st, uname, b)) return;
   /* CRuby's NoMethodError for the receiving class: this one, or the one the run passes when the method takes it
      (a subclass's call; a spliced body's call site holds it), its message built when it is read
      (sp_super_nomethod_text). A method_missing's super is BasicObject#method_missing, whose message names the

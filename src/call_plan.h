@@ -4026,6 +4026,9 @@ CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);
 CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i);
+/* The marshal_dump or marshal_load (`name`) Marshal calls on an object of
+   class i, and the class its self is an object of; mi -1 for none. */
+CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);
 int cplan_to_json_guarded(Compiler *c, const char *cn);

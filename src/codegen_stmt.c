@@ -22654,7 +22654,7 @@ static void emit_local_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeK
   }
 }
 
-static void emit_conditional_field_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+static void emit_field_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   const NodeTable *nt = c->nt;
   if (ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode) {
     int is_or = ty_k == NK_InstanceVariableOrWriteNode;
@@ -22836,6 +22836,9 @@ static void emit_conditional_field_stmt(Compiler *c, int id, Buf *b, int indent,
     buf_puts(b, "(void)"); emit_attr_orw_value(c, &h, tn, apfx, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
     return;
   }
+  if (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, ty_k)) return;
+  if (emit_attr_global_const_write_stmt(c, id, b, indent, nt, ty_k)) return;
+  emit_discarded_stmt(c, id, b, indent, ty_k);
 }
 
 static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
@@ -23334,10 +23337,6 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
     emit_local_write_stmt(c, id, b, indent, k);
     return;
-  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
-  case NK_CallOrWriteNode: case NK_CallAndWriteNode:
-    emit_conditional_field_stmt(c, id, b, indent, k);
-    return;
   case NK_MultiWriteNode:
     if (emit_multi_write_stmt(c, id, b, indent, nt)) return;
     break;
@@ -23371,8 +23370,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   case NK_UndefNode: emit_body_remove_undef(c, id, b, indent, 0); return;
   case NK_AliasGlobalVariableNode: case NK_PreExecutionNode: case NK_PostExecutionNode: return;
   default:
-    if (nt_is_write_kind(k) && (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, k) ||
-                                emit_attr_global_const_write_stmt(c, id, b, indent, nt, k))) return;
+    if (nt_is_write_kind(k)) { emit_field_write_stmt(c, id, b, indent, k); return; }
     break;
   }
   emit_discarded_stmt(c, id, b, indent, k);

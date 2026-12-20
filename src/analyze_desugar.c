@@ -29385,8 +29385,9 @@ int desugar_conditional_defs(Compiler *c) {
       nt_mark_builtin_call(nt, els);
     }
     else if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
-    /* (an instance method of a module runs on an object of a class that has it: the message names that object) */
-    else if (!g[0].cm && (!cn || is_object_root(cn) || class_def_is_module(nt, g[0].cls))) {
+    /* (an instance method of a module runs on an object of a class that has it: the message names that object; so
+       does one of a class, which runs on its subclasses' objects too, a reopened Numeric's on an Integer) */
+    else if (!g[0].cm) {
       snprintf(msg, sizeof msg, "undefined method '%s' for ", base);
       els = disp_raise_no_method_recv_desc(c, base, msg, ar, 0);
     }

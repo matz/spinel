@@ -486,6 +486,8 @@ int elab_main_singleton_at(Compiler *c, const char *name, LoadPoint p, const LrD
    of the name runs under a condition or from a body that may not have run). */
 enum { EMC_NONE, EMC_STOP, EMC_MAIN, EMC_CORE, EMC_EXTEND, EMC_PREPEND, EMC_OWN, EMC_INCLUDE, EMC_KERNEL, EMC_UNSURE };
 int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_object, const LrDef **out, int *step);
+/* Did a removal clear this exact instance table entry by p? */
+int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* The undef that stops instance lookup at p, including in a mixin.
    NULL if no stop is proven. The copied method table omits mixin undefs. */
 const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);

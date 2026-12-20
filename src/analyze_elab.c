@@ -15518,6 +15518,31 @@ static int lr_ready(Compiler *c, LoadPoint p) {
   return r && (r->recorded || (r->walk && p.region >= 0 && p.seq <= r->frontier));
 }
 
+/* lr_last_before skips unplaced entries. A deferred definition or
+   visibility change can restore the slot, but no earlier than the
+   statement that makes its body, including a previous iteration. */
+static int lr_may_restore(Compiler *c, const LrHist *h, LoadPoint p) {
+  for (int i = 0; h && i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (!v->unplaced || v->absent) continue;
+    LoadPoint from = elab_point_from(c, v->node);
+    if (elab_cmp(p, from) != PROG_BEFORE || lr_runs_again(c, c->lrec->st[from.seq].node, p)) return 1;
+  }
+  return 0;
+}
+
+/* A prepend can hide the removed entry, and an alias's target can
+   survive it. Look only at the named slot, including later words. */
+int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (p.region < 0 || !lr_ready(c, p) || !name) return 0;
+  const LrDef *d = NULL;
+  int unsure = 0;
+  int o = lr_search_own(c, cls, 0, name, p, 0, 1, &d, &unsure, 0);
+  if (unsure || o != ELAB_NO || !d || d->kind != LR_REMOVE || lr_may_not_have_run(c, d, p)) return 0;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  return h && !lr_may_restore(c, h, p) && !lr_may_restore(c, lr_table_twin(c, h), p);
+}
+
 const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return NULL;
   const LrDef *d = NULL;

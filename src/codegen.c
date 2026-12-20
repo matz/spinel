@@ -15153,23 +15153,32 @@ static void emit_ctor_param_ctype(Compiler *c, Scope *s, int i, Buf *b) {
   LocalVar *pl = scope_local(s, s->pnames[i]);
   if (pl && pl->type != TY_UNKNOWN) emit_slot_ctype(c, pl, b); else emit_ctype(c, scope_param_type(c, s, i), b);
 }
-/* The parameters of class cid's constructor: a site class's leading class
-   id (emit_ctor_rt_param), then its initialize's. */
-static void emit_ctor_params(Compiler *c, int cid, int init, int init_has_blk, Buf *b) {
-  const char *lead = emit_ctor_rt_param(c, cid, "_sp_rt", b);
-  if (init >= 0 && (c->scopes[init].nparams > 0 || init_has_blk)) {
-    Scope *s = &c->scopes[init];
-    for (int i = 0; i < s->nparams; i++) {
-      buf_puts(b, i ? ", " : lead);
-      emit_ctor_param_ctype(c, s, i, b);
-      buf_printf(b, " lv_%s", s->pnames[i]);
-    }
-    if (init_has_blk) {
-      buf_puts(b, s->nparams > 0 ? ", " : lead);
-      buf_printf(b, "sp_Proc *const lv_%s", s->blk_param);
-    }
+/* All three entries take the site class id (when present) and initialize's
+   parameters. Only the block entry of a yielding initialize takes a Proc.
+   A non-yielding initialize can itself keep a named block. */
+typedef enum { CTOR_ENTRY_NEW, CTOR_ENTRY_NOINIT, CTOR_ENTRY_BLK } CtorEntry;
+static void emit_ctor_signature(Compiler *c, int cid, int init, CtorEntry entry, int names, Buf *b) {
+  ClassInfo *ci = &c->classes[cid];
+  const char *suffix = entry == CTOR_ENTRY_BLK ? "_blk" : entry == CTOR_ENTRY_NOINIT ? "_noinit" : "";
+  buf_printf(b, "static sp_%s %ssp_%s_new%s(", ci->c_name,
+             ci->is_value_type && !ci->is_struct ? "" : "*", ci->c_name, suffix);
+  const char *sep = emit_ctor_rt_param(c, cid, names ? "_sp_rt" : NULL, b);
+  Scope *s = init >= 0 ? &c->scopes[init] : NULL;
+  for (int i = 0; s && i < s->nparams; i++) {
+    buf_puts(b, sep);
+    emit_ctor_param_ctype(c, s, i, b);
+    if (names) buf_printf(b, " lv_%s", s->pnames[i]);
+    sep = ", ";
   }
-  else if (!lead[0]) buf_puts(b, "void");
+  if (entry == CTOR_ENTRY_BLK || (entry == CTOR_ENTRY_NEW && ctor_init_takes_block(c, init))) {
+    buf_puts(b, sep);
+    buf_puts(b, "sp_Proc *");
+    if (names) {
+      if (entry == CTOR_ENTRY_BLK) buf_puts(b, "_sp_blk");
+      else buf_printf(b, "const lv_%s", s->blk_param);
+    }
+  } else if (!sep[0]) buf_puts(b, "void");
+  buf_puts(b, ")");
 }
 
 /* Root the Range's two handles before allocating its destination object. */
@@ -15351,24 +15360,17 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
   buf_puts(b, "  return s;\n}\n");
 }
 
-/* Does Struct or Data class cid's constructor sp_<cid>_new run the
-   program's initialize, a reachable one on its chain, taking that one's
-   parameters, rather than fill the members (emit_class_new)? */
-static int struct_ctor_runs_init(Compiler *c, int cid) {
-  /* (the constructor is one function of the class, built by no site: the
-     table's initialize, as cplan_hook_target answers with no site) */
-  int si = cplan_hook_target(c, -1, cid, "initialize", NULL);
-  return si >= 0 && c->scopes[si].reachable;
+/* The reachable initialize whose parameters a Struct or Data constructor
+   takes, or -1 for the constructor taking one argument per member. */
+static int struct_ctor_init(Compiler *c, int cid, MethodLookup *ml) {
+  int init = cplan_hook_target(c, -1, cid, "initialize", ml);
+  return init >= 0 && c->scopes[init].reachable ? init : -1;
 }
 /* The C name of class cid's members constructor (emit_struct_members_ctor) */
 void emit_struct_members_ctor_name(Compiler *c, int cid, Buf *b) {
-  buf_printf(b, struct_ctor_runs_init(c, cid) ? "sp_%s__new_members" : "sp_%s_new", c->classes[cid].c_name);
+  buf_printf(b, struct_ctor_init(c, cid, NULL) >= 0 ? "sp_%s__new_members" : "sp_%s_new", c->classes[cid].c_name);
 }
-/* The constructor of Struct or Data class ci that fills the members from
-   its arguments, one per member, in order: sp_<ci>_new, or where that one
-   runs the program's initialize (struct_ctor_runs_init) the one a site the
-   plan answers no initialize at builds with (emit_struct_members_ctors) */
-static void emit_struct_members_ctor(Compiler *c, ClassInfo *ci, Buf *b) {
+static void emit_struct_members_signature(Compiler *c, ClassInfo *ci, int names, Buf *b) {
   int cid = (int)(ci - c->classes);
   buf_printf(b, "static sp_%s *", ci->c_name);
   emit_struct_members_ctor_name(c, cid, b);
@@ -15376,10 +15378,20 @@ static void emit_struct_members_ctor(Compiler *c, ClassInfo *ci, Buf *b) {
   for (int i = 0; i < ci->nmembers; i++) {
     if (i) buf_puts(b, ", ");
     emit_storage_ctype(c, ci->ivar_types[i], b);
-    buf_printf(b, " a%d", i);
+    if (names) buf_printf(b, " a%d", i);
   }
   if (ci->nmembers == 0) buf_puts(b, "void");
-  buf_puts(b, ") {\n");
+  buf_puts(b, ")");
+}
+
+/* The constructor of Struct or Data class ci that fills the members from
+   its arguments, one per member, in order: sp_<ci>_new, or where that one
+   runs the program's initialize (struct_ctor_init) the one a site the
+   plan answers no initialize at builds with (emit_struct_members_ctors) */
+static void emit_struct_members_ctor(Compiler *c, ClassInfo *ci, Buf *b) {
+  int cid = (int)(ci - c->classes);
+  emit_struct_members_signature(c, ci, 1, b);
+  buf_puts(b, " {\n");
   /* Root every heap-backed member argument before allocating the struct:
      SP_POOL_NEW can trigger a GC, and a member value that is a fresh,
      otherwise-unrooted temporary (e.g. a `data[8, 8].delete("\0").upcase`
@@ -15418,7 +15430,7 @@ static void emit_struct_members_ctors(Compiler *c, const char *const *texts, int
   unsigned char *used = sp_xcalloc((size_t)c->nclasses + 1, 1);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (!ci->is_struct || ci->is_native_class || !struct_ctor_runs_init(c, k)) continue;
+    if (!ci->is_struct || ci->is_native_class || struct_ctor_init(c, k, NULL) < 0) continue;
     Buf call; memset(&call, 0, sizeof call);
     emit_struct_members_ctor_name(c, k, &call);
     buf_puts(&call, "(");
@@ -15428,15 +15440,41 @@ static void emit_struct_members_ctors(Compiler *c, const char *const *texts, int
   for (int k = 0; k < c->nclasses; k++) {
     if (!used[k]) continue;
     ClassInfo *ci = &c->classes[k];
-    Buf def; memset(&def, 0, sizeof def);
-    emit_struct_members_ctor(c, ci, &def);
-    const char *open = strstr(def.p, ") {\n");
-    buf_printf(protos, "%.*s);\n", (int)(open - def.p), def.p);
-    buf_puts(defs, def.p);
-    free(def.p);
+    emit_struct_members_signature(c, ci, 1, protos);
+    buf_puts(protos, ";\n");
+    emit_struct_members_ctor(c, ci, defs);
   }
   free(used);
 }
+/* Keep the prototypes before proc bodies, which can construct and box
+   values before the definitions appear. */
+static void emit_constructor_prototypes(Compiler *c, Buf *b) {
+  for (int i = 0; i < c->nclasses; i++) {
+    ClassInfo *ci = &c->classes[i];
+    if (is_builtin_reopen(ci->name) || ci->is_native_class) continue;
+    if (ci->is_struct) {
+      int init = struct_ctor_init(c, i, NULL);
+      if (init >= 0) emit_ctor_signature(c, i, init, CTOR_ENTRY_NEW, 0, b);
+      else emit_struct_members_signature(c, ci, 0, b);
+      buf_puts(b, ";\n");
+      emit_struct_display_decls(c, i, b);
+      continue;
+    }
+    if (!class_has_ctor(ci)) continue;
+    int init = cplan_hook_target(c, -1, i, "initialize", NULL);
+    emit_ctor_signature(c, i, init, CTOR_ENTRY_NEW, 0, b);
+    buf_puts(b, ";\n");
+    if (ci->is_value_type)
+      buf_printf(b, "SP_UNUSED static sp_RbVal sp_box_vobj_%s(sp_%s v);\n", ci->c_name, ci->c_name);
+    if (ctor_init_proc_form(c, i) >= 0) {
+      emit_ctor_signature(c, i, init, CTOR_ENTRY_NOINIT, 0, b);
+      buf_puts(b, ";\n");
+      emit_ctor_signature(c, i, init, CTOR_ENTRY_BLK, 0, b);
+      buf_puts(b, ";\n");
+    }
+  }
+}
+
 /* The constructor's call of class cid's initialize, init (of class initcls), up to its open parenthesis: the
    version entry of the constructor's count where the record leaves the initialize the class ends with to the run
    (cplan_hook_target with no construction), else the method itself; a construction of another count runs its own
@@ -15455,8 +15493,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
   int cid = (int)(ci - c->classes);
   if (ci->is_struct) {
     MethodLookup sml = { .def_class = -1 };
-    int sinit = cplan_hook_target(c, -1, cid, "initialize", &sml), sinit_def = sinit >= 0 && sml.def_class >= 0 ? sml.def_class : cid;
-    if (struct_ctor_runs_init(c, cid)) {
+    int sinit = struct_ctor_init(c, cid, &sml), sinit_def = sinit >= 0 && sml.def_class >= 0 ? sml.def_class : cid;
+    if (sinit >= 0) {
       /* Custom `initialize` override (a `Struct.new(...) do def initialize ...
          super(...) end end` block, e.g. doom's Visplane): the constructor
          allocates a blank instance and delegates to the user initialize -- the
@@ -15467,13 +15505,10 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
          at the .new site); the constructor just allocates blank and the inliner
          runs the body -- so skip the sp_X_initialize call for that case. */
       Scope *si = &c->scopes[sinit];
-      /* a named `&blk` the initialize keeps: the .new site's block, as a
-         plain class's constructor takes it (emit_ctor_params) */
-      int si_blk = si->blk_param && si->blk_param[0] && !si->yields;
+      int si_blk = ctor_init_takes_block(c, sinit);
       buf_printf(b, "SP_POOL_DEFINE(%s)\n", ci->c_name);
-      buf_printf(b, "static sp_%s *sp_%s_new(", ci->c_name, ci->c_name);
-      emit_ctor_params(c, cid, sinit, si_blk, b);
-      buf_puts(b, ") {\n");
+      emit_ctor_signature(c, cid, sinit, CTOR_ENTRY_NEW, 1, b);
+      buf_puts(b, " {\n");
       /* Root the reference arguments before the object allocation, for the
          reason the Struct constructor below does: SP_POOL_NEW can collect, and
          an argument the call site built as a fresh temporary is reachable from
@@ -15561,16 +15596,10 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
   }
   MethodLookup iml = { .def_class = -1 };
   int init = cplan_hook_target(c, -1, cid, "initialize", &iml), initcls = init >= 0 && iml.def_class >= 0 ? iml.def_class : cid;
-  /* An explicit `&blk` block parameter on a non-yielding initialize is a real
-     sp_Proc* the constructor must accept and forward (a yielding initialize is
-     inlined at the call site instead, see emit_ctor_yield_inline). */
-  int init_has_blk = init >= 0 && c->scopes[init].blk_param &&
-                     c->scopes[init].blk_param[0] && !c->scopes[init].yields;
+  int init_has_blk = ctor_init_takes_block(c, init);
   if (ci->is_value_type) {
-    /* value-type: build on the stack and return by value (no heap / GC) */
-    buf_printf(b, "static sp_%s sp_%s_new(", ci->c_name, ci->c_name);
-    emit_ctor_params(c, cid, init, init_has_blk, b);
-    buf_printf(b, ") {\n  sp_%s self = {0};\n  self.cls_id = %d;\n", ci->c_name, cid);
+    emit_ctor_signature(c, cid, init, CTOR_ENTRY_NEW, 1, b);
+    buf_printf(b, " {\n  sp_%s self = {0};\n  self.cls_id = %d;\n", ci->c_name, cid);
     emit_ivar_nil_inits(c, b, ci, "self.", "  ", ";\n");
     if (comp_class_is_module(c, ci)) {
       /* A MODULE has no `new` -- `Buffering.new` is a NoMethodError in Ruby --
@@ -15622,14 +15651,13 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
      subclasses use sp_exc_new_sub storage, so they are not pooled. */
   if (class_pooled(c, cid)) buf_printf(b, "SP_POOL_DEFINE(%s)\n", ci->c_name);
   int init_pf = ctor_init_proc_form(c, cid);
-  buf_printf(b, "static sp_%s *sp_%s_new%s(", ci->c_name, ci->c_name, init_pf >= 0 ? "_noinit" : "");
-  emit_ctor_params(c, cid, init, init_has_blk, b);
+  emit_ctor_signature(c, cid, init, init_pf >= 0 ? CTOR_ENTRY_NOINIT : CTOR_ENTRY_NEW, 1, b);
+  buf_puts(b, " {\n");
   /* Exception subclasses: use sp_exc_new_sub as underlying storage so that
      sp_raise/rescue machinery sees the right cls_name and parent. */
   if (class_is_exc_subclass(c, cid)) {
     const char *cn2 = class_ruby_name(c, cid); if (!cn2) cn2 = ci->name;
     const char *par = exc_builtin_parent(c, cid);
-    buf_puts(b, ") {\n");
     emit_ctor_param_roots(c, init, b);
     emit_ctor_srange_roots(c, init, b);
     if (comp_inst_ivar_count(ci) == 0) {
@@ -15663,12 +15691,10 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
     }
   }
   else if (ci->ary_root > 0) {
-    buf_puts(b, ") {\n");
     emit_ctor_srange_roots(c, init, b);
     buf_printf(b, "  sp_%s *self = sp_%s__alloc();\n  SP_GC_ROOT(self);\n", ci->c_name, ci->c_name);
   }
   else {
-  buf_puts(b, ") {\n");
   emit_ctor_srange_roots(c, init, b);
   if (ci->cext_extension)
     buf_printf(b, "  sp_%s *self = (sp_%s *)sp_cext_allocate(&_sp_cext_%d, %d, %d);\n",
@@ -15718,13 +15744,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
   Scope *s = &c->scopes[init], *pf = &c->scopes[init_pf];
   /* (a site class's three take the class id first: emit_ctor_rt_param) */
   int rt = cplan_rt_site(c, cid);
-  buf_printf(b, "static sp_%s *sp_%s_new_blk(", ci->c_name, ci->c_name);
-  buf_puts(b, emit_ctor_rt_param(c, cid, "_sp_rt", b));
-  for (int i = 0; i < s->nparams; i++) {
-    emit_ctor_param_ctype(c, s, i, b);
-    buf_printf(b, " lv_%s, ", s->pnames[i]);
-  }
-  buf_printf(b, "sp_Proc *_sp_blk) {\n  sp_%s *self = sp_%s_new_noinit(", ci->c_name, ci->c_name);
+  emit_ctor_signature(c, cid, init, CTOR_ENTRY_BLK, 1, b);
+  buf_printf(b, " {\n  sp_%s *self = sp_%s_new_noinit(", ci->c_name, ci->c_name);
   if (rt) buf_puts(b, s->nparams ? "_sp_rt, " : "_sp_rt");
   for (int i = 0; i < s->nparams; i++) buf_printf(b, "%slv_%s", i ? ", " : "", s->pnames[i]);
   buf_puts(b, ");\n  SP_GC_ROOT(self);\n");
@@ -15747,15 +15768,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
     else buf_puts(b, ln);
   }
   buf_puts(b, ", _sp_blk);\n  return self;\n}\n");
-  buf_printf(b, "static sp_%s *sp_%s_new(", ci->c_name, ci->c_name);
-  const char *lead = emit_ctor_rt_param(c, cid, "_sp_rt", b);
-  for (int i = 0; i < s->nparams; i++) {
-    buf_puts(b, i ? ", " : lead);
-    emit_ctor_param_ctype(c, s, i, b);
-    buf_printf(b, " lv_%s", s->pnames[i]);
-  }
-  if (s->nparams == 0 && !rt) buf_puts(b, "void");
-  buf_printf(b, ") {\n  return sp_%s_new_blk(%s", ci->c_name, rt ? "_sp_rt, " : "");
+  emit_ctor_signature(c, cid, init, CTOR_ENTRY_NEW, 1, b);
+  buf_printf(b, " {\n  return sp_%s_new_blk(%s", ci->c_name, rt ? "_sp_rt, " : "");
   for (int i = 0; i < s->nparams; i++) buf_printf(b, "lv_%s, ", s->pnames[i]);
   buf_puts(b, "NULL);\n}\n");
 }
@@ -32269,80 +32283,7 @@ char *codegen_program(const NodeTable *nt) {
 
   emit_cext_dispatch(c, &b);
   emit_user_exc_dispatch(c, &b);
-  /* constructor prototypes + definitions (after method protos: new calls initialize) */
-  for (int i = 0; i < c->nclasses; i++) {
-    ClassInfo *ci = &c->classes[i];
-    if (is_builtin_reopen(ci->name)) continue;
-    if (ci->is_native_class) continue;  /* constructor lives in the package */
-    if (ci->is_struct) {
-      /* struct constructor takes typed member params -- the prototype must
-         match the definition (an empty () prototype + a _Bool param differ) */
-      int scust = cplan_hook_target(c, -1, i, "initialize", NULL);
-      /* a custom initialize -- yielding or not -- gives sp_X_new the init's own
-         param signature (a yielding one is run inlined; see emit_class_new). */
-      int has_custom = scust >= 0 && c->scopes[scust].reachable;
-      buf_printf(&b, "static sp_%s *sp_%s_new(", ci->c_name, ci->c_name);
-      if (has_custom) {
-        /* custom initialize: the .new params are its params, not one-per-member */
-        Scope *s = &c->scopes[scust];
-        for (int m = 0; m < s->nparams; m++) {
-          if (m) buf_puts(&b, ", ");
-          emit_ctor_param_ctype(c, s, m, &b);
-        }
-        if (s->blk_param && s->blk_param[0] && !s->yields) buf_puts(&b, s->nparams > 0 ? ", sp_Proc *" : "sp_Proc *");
-        else if (s->nparams == 0) buf_puts(&b, "void");
-      }
-      else {
-        for (int m = 0; m < ci->nmembers; m++) { if (m) buf_puts(&b, ", "); emit_storage_ctype(c, ci->ivar_types[m], &b); }
-        if (ci->nmembers == 0) buf_puts(&b, "void");
-      }
-      buf_puts(&b, ");\n");
-      emit_struct_display_decls(c, i, &b);
-    }
-    else if (class_has_ctor(ci)) {
-      int init = cplan_hook_target(c, -1, i, "initialize", NULL);
-      const char *star = ci->is_value_type ? "" : "*";
-      int p_has_blk = init >= 0 && c->scopes[init].blk_param &&
-                      c->scopes[init].blk_param[0] && !c->scopes[init].yields;
-      /* (as emit_ctor_params declares them, a site class's class id first) */
-      int rt = cplan_rt_site(c, i);
-      if (init >= 0 && (c->scopes[init].nparams > 0 || p_has_blk)) {
-        buf_printf(&b, "static sp_%s %ssp_%s_new(", ci->c_name, star, ci->c_name);
-        const char *lead = emit_ctor_rt_param(c, i, NULL, &b);
-        Scope *s = &c->scopes[init];
-        for (int m = 0; m < s->nparams; m++) {
-          buf_puts(&b, m ? ", " : lead);
-          emit_ctor_param_ctype(c, s, m, &b);
-        }
-        if (p_has_blk) { buf_puts(&b, s->nparams > 0 ? ", " : lead); buf_puts(&b, "sp_Proc *"); }
-        buf_puts(&b, ");\n");
-      }
-      else buf_printf(&b, "static sp_%s %ssp_%s_new(%s);\n", ci->c_name, star, ci->c_name, rt ? "sp_int" : "void");
-      /* a proc body emitted ahead of the constructor definitions may box a
-         value-type instance into its poly return slot */
-      if (ci->is_value_type)
-        buf_printf(&b, "SP_UNUSED static sp_RbVal sp_box_vobj_%s(sp_%s v);\n", ci->c_name, ci->c_name);
-      /* the allocation-only half, for the sites that splice the body */
-      if (ctor_init_proc_form(c, i) >= 0) {
-        buf_printf(&b, "static sp_%s *sp_%s_new_noinit(", ci->c_name, ci->c_name);
-        const char *lead = emit_ctor_rt_param(c, i, NULL, &b);
-        Scope *s = &c->scopes[init];
-        for (int m = 0; m < s->nparams; m++) {
-          buf_puts(&b, m ? ", " : lead);
-          emit_ctor_param_ctype(c, s, m, &b);
-        }
-        if (s->nparams == 0 && !rt) buf_puts(&b, "void");
-        buf_puts(&b, ");\n");
-        buf_printf(&b, "static sp_%s *sp_%s_new_blk(", ci->c_name, ci->c_name);
-        buf_puts(&b, emit_ctor_rt_param(c, i, NULL, &b));
-        for (int m = 0; m < s->nparams; m++) {
-          emit_ctor_param_ctype(c, s, m, &b);
-          buf_puts(&b, ", ");
-        }
-        buf_puts(&b, "sp_Proc *);\n");
-      }
-    }
-  }
+  emit_constructor_prototypes(c, &b);
   if (c->nscopes > 1 || c->nclasses > 0) buf_puts(&b, "\n");
 
   emit_top_statics(c, &b, &marks);

@@ -15922,7 +15922,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   }
   else {
     /* emits the loop into g_pre, result expr into inner */
-    if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
+    /* (a call of an inlined method's own block parameter is the site's
+       block spliced, as emit_call_value runs it: the parameter is no local
+       there) */
+    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_expr(c, id, &inner);
+    else if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
     else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
   if (vnh >= 0) view_pop(c, vnh);

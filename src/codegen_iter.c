@@ -1338,7 +1338,10 @@ static const char *used_block_param(Compiler *c, int block) {
 /* Forwarded literals and unsupported nested inline captures keep the base path. */
 static int call_literal_block(Compiler *c, int site) {
   int block = nt_kind(c->nt, site) == NK_CallNode ? nt_ref(c->nt, site, "block") : -1;
-  if (nt_kind(c->nt, block) != NK_BlockNode || vp_first_jump(c->nt, proc_body_node(c, block), VJ_BREAK) >= 0) return -1;
+  /* (a block that breaks, but for the call the break wrapper around it
+     catches, emit_brk_wrapped_call: its Proc carries the wrapper's home) */
+  if (nt_kind(c->nt, block) != NK_BlockNode ||
+      (vp_first_jump(c->nt, proc_body_node(c, block), VJ_BREAK) >= 0 && g_cg.loop.brk_skip_id != site)) return -1;
   int n = 0, *ids = nt_subtree_ids((NodeTable *)c->nt, &block, 1, &n), nested = 0;
   for (int i = 0; i < n; i++)
     if (nt_kind(c->nt, ids[i]) == NK_CallNode && call_targets_yielding_method(c, ids[i]) &&

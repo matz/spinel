@@ -1479,7 +1479,7 @@ static const char *ct_const_cls(Mv v) {
    program's or a loop's body, or a branch's, a begin's, a class body's
    (whose own value is dropped in turn). A def's or a block's last statement
    is its value, and so is any other position (an argument, a right-hand side). */
-static int ct_value_discarded(const NodeTable *nt, const int *parent, int id) {
+int ct_value_discarded(const NodeTable *nt, const int *parent, int id) {
   for (int cur = id;;) {
     int p = parent[cur];
     if (p < 0) return 1;

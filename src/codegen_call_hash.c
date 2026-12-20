@@ -544,15 +544,21 @@ static void emit_hash_recv_named(Compiler *c, const BopCtx *x, Buf *b) {
 static int hash_typed_val_may_nil(Compiler *c, int recv, TyKind rt) {
   return typed_elem_is_handle(rt) || hash_int_vals_nil(c, recv, rt);
 }
-/* The loop body copying each pair of such a Hash _t<th> (kind rt) whose
-   value is not nil into _t<tf>, at the walk's index _t<ti> */
-static void emit_hash_compact_pair(Compiler *c, int recv, TyKind rt, int th, int tf, int ti, Buf *b) {
+/* Read the stored nil bit or handle, without consulting the Hash default. */
+static void emit_hash_compact_present(Compiler *c, int recv, TyKind rt, int th, int tk, Buf *b) {
   const char *hn = ty_hash_cname(rt);
-  int vn = hash_int_vals_nil(c, recv, rt), tk = ++g_tmp;
-  buf_printf(b, " %s _t%d = _t%d->order[_t%d]; if (", c_bytes_type_name(ty_hash_key(rt)), tk, th, ti);
-  if (vn) buf_printf(b, "!sp_%sHash_vget(_t%d, _t%d).nil", hn, th, tk);
+  if (ty_hash_val(rt) == TY_POLY)
+    buf_printf(b, "!sp_poly_nil_p(sp_%sHash_get(_t%d, _t%d))", hn, th, tk);
+  else if (hash_int_vals_nil(c, recv, rt))
+    buf_printf(b, "!sp_%sHash_vget(_t%d, _t%d).nil", hn, th, tk);
   else buf_printf(b, "sp_%sHash_get%s(_t%d, _t%d)", hn, typed_elem_store_sfx(rt), th, tk);
-  buf_puts(b, ") "); emit_hash_entry_copy(rt, vn, tf, th, tk, b); buf_puts(b, " }");
+}
+
+static void emit_hash_compact_pair(Compiler *c, int recv, TyKind rt, int th, int tf, int ti, Buf *b) {
+  int tk = ++g_tmp;
+  buf_printf(b, " %s _t%d = _t%d->order[_t%d]; if (", c_bytes_type_name(ty_hash_key(rt)), tk, th, ti);
+  emit_hash_compact_present(c, recv, rt, th, tk, b);
+  buf_puts(b, ") "); emit_hash_entry_copy(rt, hash_int_vals_nil(c, recv, rt), tf, th, tk, b); buf_puts(b, " }");
 }
 /* compact!: drop nil-valued pairs in place; self when changed, nil when a
    no-op. A typed Hash whose values cannot be nil is the no-op, after the
@@ -562,34 +568,26 @@ int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   const char *hnc = ty_hash_cname(rt);
   if (!hnc) return 0;
-  int th = ++g_tmp, tf = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp, tc2 = ++g_tmp;
+  if (rt == TY_POLY_POLY_HASH) {
+    buf_puts(b, "sp_PolyPolyHash_compact_bang(");
+    emit_hash_recv_named(c, x, b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  int th = ++g_tmp;
   buf_printf(b, "({ sp_%sHash *_t%d = ", hnc, th); emit_hash_recv_named(c, x, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);",
              th, th, th, th, hash_box_cls(rt));
-  int poly = ty_hash_val(rt) == TY_POLY;
-  if (!poly && !hash_typed_val_may_nil(c, recv, rt)) { buf_puts(b, " sp_box_nil(); })"); return 1; }
-  /* PolyPoly's order[] holds slot indexes, not keys; the other variants
-     store the key itself in order[] (#2430) */
-  int ppk = rt == TY_POLY_POLY_HASH;
-  buf_printf(b, " sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);"
-                " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {",
-             hnc, tf, hnc, tf, ti, ti, th, ti);
-  if (!poly) emit_hash_compact_pair(c, recv, rt, th, tf, ti, b);
-  else if (ppk)
-    buf_printf(b, " sp_RbVal _k9 = _t%d->keys[_t%d->order[_t%d]];"
-                  " sp_RbVal _t%d = sp_%sHash_get(_t%d, _k9);"
-                  " if (!sp_poly_nil_p(_t%d)) sp_%sHash_set(_t%d, _k9, _t%d); }",
-               th, th, ti, tv, hnc, th, tv, hnc, tf, tv);
-  else
-    buf_printf(b, " sp_RbVal _t%d = sp_%sHash_get(_t%d, _t%d->order[_t%d]);"
-                  " if (!sp_poly_nil_p(_t%d)) sp_%sHash_set(_t%d, _t%d->order[_t%d], _t%d); }",
-               tv, hnc, th, th, ti, tv, hnc, tf, th, ti, tv);
-  buf_printf(b, " int _t%d = _t%d->len != _t%d->len;"
-                " if (_t%d) sp_%sHash_replace(_t%d, _t%d);"
-                " _t%d ? sp_box_obj(_t%d, %s) : sp_box_nil(); })",
-             tc2, tf, th,
-             tc2, hnc, th, tf,
-             tc2, th, hash_box_cls(rt));
+  if (ty_hash_val(rt) != TY_POLY && !hash_typed_val_may_nil(c, recv, rt)) { buf_puts(b, " sp_box_nil(); })"); return 1; }
+  /* Replacing the whole table would insert keys while an iterator may be
+     suspended. Walk backward so deleting an entry preserves the next index. */
+  int before = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
+  buf_printf(b, " sp_int _t%d = SP_HLEN(_t%d); for (sp_int _t%d = _t%d; _t%d > 0; _t%d--) {",
+             before, th, ti, before, ti, ti);
+  buf_printf(b, " %s _t%d = _t%d->order[_t%d-1]; if (!(", c_bytes_type_name(ty_hash_key(rt)), tk, th, ti);
+  emit_hash_compact_present(c, recv, rt, th, tk, b);
+  buf_printf(b, ")) sp_%sHash_delete(_t%d, _t%d); } _t%d == _t%d->len ? sp_box_nil() : sp_box_obj(_t%d, %s); })",
+             hnc, th, tk, before, th, th, hash_box_cls(rt));
   return 1;
 }
 
@@ -657,7 +655,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     free(eb.p); free(cv.p);
     buf_printf(b, "; SP_GC_ROOT(_t%d);", to);
     if (keep_default) {
-      buf_printf(b, " if (sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, _t%d, NULL))"
+      buf_printf(b, " if (sp_hash_iter_active(_t%d))"
                     " sp_poly_hash_transform_splice(sp_box_obj(_t%d, %s), sp_box_obj(_t%d, %s), %d); else ",
                  trp, trp, hash_box_cls(rt), to, hash_box_cls(rt), keys);
     }
@@ -1303,6 +1301,8 @@ int emit_op_hash_compact(Compiler *c, const BopCtx *x, Buf *b) {
     int th = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
     buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", th); emit_hash_recv_named(c, x, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); SP_GC_ROOT(_t%d);", th, tr, tr);
+    /* Copy comparison mode before the first insertion. */
+    buf_printf(b, " _t%d->ident = _t%d->ident;", tr, th);
     /* compact keeps the default and default proc, like dup */
     buf_printf(b, " _t%d->default_v = _t%d->default_v; _t%d->dproc = _t%d->dproc; _t%d->dproc_self = _t%d->dproc_self;", tr, th, tr, th, tr, th);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);

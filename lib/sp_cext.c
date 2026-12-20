@@ -104,13 +104,31 @@ static inline void ensure_hooks(void) {
     if (SP_UNLIKELY(!sp_gc_mark_cext_hook)) install_hooks();
 }
 
+/* A class known by name is keyed by its characters: the runtime and the program
+ * each hold a literal for a builtin name, and the linker may not merge them. */
+static uint64_t name_bits(const char *s) {
+    uint64_t bits = UINT64_C(0xcbf29ce484222325);
+    for (; s && *s; ++s) bits = (bits ^ (unsigned char)*s) * UINT64_C(0x100000001b3);
+    return bits;
+}
 static uint64_t payload(sp_RbVal v) {
     uint64_t bits = 0;
-    if (v.tag == SP_TAG_FLT) memcpy(&bits, &v.v.f, sizeof(v.v.f));
+    if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME) bits = name_bits(v.v.s);
+    else if (v.tag == SP_TAG_FLT) memcpy(&bits, &v.v.f, sizeof(v.v.f));
     else if (v.tag == SP_TAG_INT || v.tag == SP_TAG_SYM ||
              (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME)) bits = (uint64_t)v.v.i;
     else bits = (uintptr_t)v.v.p;
     return bits;
+}
+static int name_immortal(const char *s) {
+    unsigned char tag = s ? (unsigned char)s[-1] : 0xff;
+    return tag == 0xff || tag == 0xfb || tag == 0xf1;
+}
+static int same_key(sp_RbVal a, sp_RbVal b, uint64_t bp) {
+    if (a.tag != b.tag || a.cls_id != b.cls_id || payload(a) != bp) return 0;
+    if (a.tag == SP_TAG_CLASS && a.cls_id == SP_CLASS_BY_NAME)
+        return a.v.s == b.v.s || (a.v.s && b.v.s && !strcmp(a.v.s, b.v.s));
+    return 1;
 }
 static size_t hash_with_payload(sp_RbVal v, uint64_t vp) {
     uint64_t x = vp ^ ((uint64_t)(unsigned)v.tag << 32) ^ (unsigned)v.cls_id;
@@ -125,8 +143,7 @@ static size_t slot(sp_RbVal v) {
     uint64_t vp = payload(v);
     size_t mask = capacity - 1;
     size_t i = hash_with_payload(v, vp) & mask;
-    while (table[i] && (table[i]->u.value.tag != v.tag ||
-           table[i]->u.value.cls_id != v.cls_id || payload(table[i]->u.value) != vp))
+    while (table[i] && !same_key(table[i]->u.value, v, vp))
         i = (i + 1) & mask;
     return i;
 }
@@ -179,6 +196,9 @@ VALUE sp_cext_value(sp_RbVal v) {
         sp_cext_handle *h = handle_alloc();
         h->u.value = v; h->pins = 0; h->marked = 0; h->in_pinned = 0;
         table[i] = h; ++count;
+    } else if (v.tag == SP_TAG_CLASS && v.cls_id == SP_CLASS_BY_NAME && !name_immortal(table[i]->u.value.v.s) && name_immortal(v.v.s)) {
+        /* the handle outlives a heap copy of the name once an immortal one names it */
+        table[i]->u.value.v.s = v.v.s;
     }
     pin(table[i]);
     return (VALUE)(uintptr_t)table[i];

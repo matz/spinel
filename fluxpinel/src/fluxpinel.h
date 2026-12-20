@@ -179,7 +179,8 @@ typedef struct FxClass {
    first), so the runtime reads its class id as it reads an AOT object's. */
 typedef struct {
   sp_int cls_id;
-  sp_PolyArray *iv;   /* slot i holds the ivar cls->ivars[i] */
+  sp_PolyArray *iv;        /* slot i holds the ivar cls->ivars[i] */
+  sp_IntArray *iv_order;   /* slot indices in insertion order when it differs from 0..len-1 */
 } FxObject;
 
 /* The slot of an ivar that remove_instance_variable took: a nil whose class
@@ -699,6 +700,7 @@ static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal 
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
+static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons);
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
 static void fx_sched_end(void);
 static sp_RbVal fx_fork(const FxBlock *blk);   /* process.c: Kernel#fork and Process.fork */

@@ -86,8 +86,9 @@ static void wrn_build(Compiler *c) {
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_NONE) continue;
-    int is_local = k == NK_LocalVariableWriteNode;
-    if (!is_local && k != NK_InstanceVariableWriteNode) continue;
+    /* (an or-write too: `@x ||= []` can be a slot's one Array write) */
+    int is_local = k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode;
+    if (!is_local && k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableOrWriteNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int scopeidx = is_local ? (int)(comp_scope_of(c, id) - c->scopes) : -1;
@@ -248,6 +249,7 @@ static int ivar_module_reaches(Compiler *c, int cls, int mod) {
 }
 /* (per query: the largest depth each write's value was expanded at, plus one; the walk skips a write already
    expanded as deep) */
+static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
 static int *rhaw_seen;
 static int rhaw_nseen;
 static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
@@ -340,15 +342,15 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
   if (!rnm) return 0;
   Scope *rscope = is_local ? comp_scope_of(c, recv) : NULL;
   int rcls = is_ivar ? ivar_recv_class_id(c, recv) : -1;
-  const char *wkind = is_ivar ? "InstanceVariableWriteNode" : "LocalVariableWriteNode";
+  NodeKind wkind = is_ivar ? NK_InstanceVariableWriteNode : NK_LocalVariableWriteNode;
+  NodeKind okind = is_ivar ? NK_InstanceVariableOrWriteNode : NK_LocalVariableOrWriteNode;
   /* Same index, same query shape as recv_has_scalar_numeric_write above. */
   if (wrn_nt != nt || wrn_ntc != nt->count) wrn_build(c);
   if (!wrn_buckets) return 0;
   int qscope = is_local ? (int)(rscope - c->scopes) : -1;
   unsigned b = wrn_key(rnm, qscope) % (unsigned)wrn_buckets;
   for (int id = wrn_head[b]; id >= 0; id = wrn_next[id]) {
-    const char *ty = nt_type(nt, id);
-    if (!ty || !sp_streq(ty, wkind)) continue;
+    if (nt_kind(nt, id) != wkind && nt_kind(nt, id) != okind) continue;
     const char *wnm = nt_str(nt, id, "name");
     if (!wnm || !sp_streq(wnm, rnm)) continue;
     if (is_local && comp_scope_of(c, id) != rscope) continue;
@@ -367,6 +369,14 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
     v = nt_paren_single(nt, v);
     if (nt_kind(nt, v) == NK_ArrayNode) return 1;
     if (ty_is_array(infer_type(c, v))) return 1;
+    /* (an arm of a conditional too: `@x = k ? Bag.new : [1]`) */
+    NodeKind ck = nt_kind(nt, v);
+    if (ck == NK_IfNode || ck == NK_UnlessNode || ck == NK_CaseNode || ck == NK_OrNode || ck == NK_AndNode) {
+      int wl[16];
+      int nl = value_leaves(c, v, wl, 0, 16);
+      for (int i = 0; i < nl; i++)
+        if (nt_kind(nt, wl[i]) == NK_ArrayNode || ty_is_array(infer_type(c, wl[i]))) return 1;
+    }
     if (depth > 0) {
       NodeKind vk = nt_kind(nt, v);
       if ((vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode || vk == NK_CallNode) &&
@@ -1799,23 +1809,6 @@ int widen_arrays_from_map_bang(Compiler *c) {
     if (!ty_is_array(lv->type) || lv->type == TY_POLY_ARRAY) continue;
     if (tt == ty_array_elem(lv->type)) continue;
     lv_set_type(lv, TY_POLY_ARRAY); changed = 1;
-  }
-  /* A blockless transform_keys! or transform_values! of a Hash: its
-     Enumerator's each replaces the keys or the values with what a block
-     given later answers (sp_enum_bang_new), any kind of value, so a plain
-     local Hash it changes is the boxed one, as map!'s Array is above */
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!sp_streq(nm, "transform_keys!") && !sp_streq(nm, "transform_values!")) ||
-        nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
-    const char *rnm = nt_str(nt, recv, "name");
-    Scope *ls = rnm ? comp_scope_of(c, recv) : NULL;
-    LocalVar *lv = ls ? scope_local(ls, rnm) : NULL;
-    if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
-    if (!ty_is_hash(lv->type) || lv->type == TY_POLY_POLY_HASH) continue;
-    lv_set_type(lv, TY_POLY_POLY_HASH); changed = 1;
   }
   return changed;
 }
@@ -6574,7 +6567,9 @@ static int widen_boxed_ivar_array_sources(Compiler *c, const IvarWriteIndex *ivw
     const char *wnm = nt_str(nt, wi, "name");
     Scope *ws = comp_scope_of(c, wi);
     int wc = ws && ws->class_id >= 0 ? ws->class_id : cls;
-    if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode ||
+    /* (an or-write's value too: `@x ||= [1]`) */
+    if (!wnm || !sp_streq(wnm, inm) ||
+        (nt_kind(nt, wi) != NK_InstanceVariableWriteNode && nt_kind(nt, wi) != NK_InstanceVariableOrWriteNode) ||
         !ws || !(ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls))) continue;
     changed |= widen_boxed_array_sources(c, nt_ref(nt, wi, "value"), elem, 0);
   }
@@ -7244,6 +7239,17 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       is_idx_write = 1; kt = ty_hash_key(infer_type(c, recv)); vt = infer_type(c, argv[0]);
       vnode = argv[0];
     }
+    /* A stored transform Enumerator can write any kind of key or value.
+       Record the changed side during store inference, while the caller can
+       still widen its original Hash through the parameter binding. */
+    else if (is_hash_transform_bang(name) && args < 0 && nt_ref(nt, id, "block") < 0 && recv >= 0) {
+      TyKind rt = infer_type(c, recv);
+      if (ty_is_hash(rt) || (rt == TY_POLY && an_boxed_bang_enum(c, id))) {
+        int keys = sp_streq(name, "transform_keys!");
+        *changed |= widen_hash_arg_for_store(c, recv, keys ? TY_POLY : TY_UNKNOWN, keys ? TY_UNKNOWN : TY_POLY);
+      }
+      return 0;
+    }
     else if (name && (is_hash_merge_bang(name)) && an >= 1) {
       /* merging hashes into an empty-{} local writes their keys/values:
          key+value evidence exactly like []= (#2434) */
@@ -7568,7 +7574,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
                    is_prepend_alias(nm) || sp_streq(nm, "insert") || sp_streq(nm, "concat") ||
                    sp_streq(nm, "replace") || sp_streq(nm, "default_proc=") ||
                    sp_streq(nm, "[]=") || sp_streq(nm, "store") || is_hash_default_setter(nm) ||
-                   is_hash_merge_bang(nm) || sp_streq(nm, "fill") || is_map_bang_alias(nm) ||
+                   is_hash_merge_bang(nm) || is_hash_transform_bang(nm) || sp_streq(nm, "fill") || is_map_bang_alias(nm) ||
                    sp_streq(nm, "fetch") || sp_streq(nm, "[]") ||
                    map_bang_with_index_array(nt, id) >= 0 ||
                    (c->has_arysub && (comp_arysub_answer(c, id, 1) & BOPF_COPY_CLASS))))
@@ -28359,8 +28365,8 @@ static int infer_block_params_container_arms(Compiler *c, const NodeTable *nt, i
 
   /* hash.merge/merge!/update(other) { |k, v1, v2| } binds key + both values */
   if ((sp_streq(name, "merge") || sp_streq(name, "merge!") || sp_streq(name, "update")) &&
-      ty_is_hash(rt)) {
-    if (an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
+      (ty_is_hash(rt) || rt == TY_POLY)) {
+    if (rt == TY_POLY || an_hash_merge_source_list(nt, id)) return infer_boxed_tuple_params(c, block) | 2;
     Scope *ms = comp_scope_of(c, block);
     if (bp_widen(ms, p0, ty_hash_key(rt))) changed = 1;
     const char *mp1 = block_param_name(c, block, 1);
@@ -30340,15 +30346,24 @@ int infer_block_params(Compiler *c) {
        A parameter narrow_walk_block_params pinned to the element class
        keeps it (bp_keeps_oa_pin), and the emitters bind it unboxed. */
     if (ty_is_obj_array(rt)) rt = TY_POLY_ARRAY;
-    /* A numeric walk supplies no keywords. The default is a write to
-       the parameter too, even if the body immediately reassigns it. */
-    if (is_integer_iteration(name) &&
-        (ty_is_numeric(rt) || rt == TY_RATIONAL || ty_is_range(rt) ||
-         (rt == TY_POLY && an_rat_value(c, recv)))) {
-      const char *kw;
+    /* Numeric and Range member walks supply no keywords. A boxed
+       walk (including a Symbol Range) uses the same gathered binder.
+       The default writes the slot before any body assignment. */
+    if (((ty_is_range(rt) || rt == TY_POLY) && is_range_member_walk(name)) ||
+        (is_integer_iteration(name) && (ty_is_numeric(rt) || rt == TY_RATIONAL))) {
+      Scope *bs = comp_scope_of(c, block);
+      /* The gathered binder writes every post, even an unread one.
+         A missing position supplies nil instead of the member. */
+      const char *post, *kw;
+      for (int k = 0; (post = block_post_name(c, block, k)); k++) changed |= bp_widen(bs, post, TY_POLY);
       for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
         int dv = block_keyword_default(c, block, k);
-        if (dv >= 0) changed |= bp_widen(comp_scope_of(c, block), kw, infer_type(c, dv));
+        if (dv < 0) continue;
+        TyKind dt = infer_type(c, dv);
+        /* An empty literal still writes a container, even before its
+           element types are known. A scalar body write cannot type it. */
+        if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
+        changed |= bp_widen(bs, kw, dt);
       }
     }
     /* the walk of a String Array of handles binds each String

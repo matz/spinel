@@ -3555,6 +3555,8 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
 void emit_str_insert_text(Compiler *c, int arg, Buf *b);
 /* Shared source list for Hash#merge, merge! and update. A negative
    receiver refers to the boxed self of a method on Hash. */
+void emit_hash_merge_held(Compiler *c, const char *name, TyKind rt, int tr, int count,
+                          int args, int tp, Buf *b);
 int emit_hash_merge_sources(Compiler *c, int id, int recv, TyKind rt, Buf *b);
 int emit_hash_call(Compiler *c, int id, Buf *b);
 int emit_scalar_call(Compiler *c, int id, Buf *b);

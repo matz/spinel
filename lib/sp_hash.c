@@ -20,11 +20,11 @@ SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void) {
 
 /* Each active walk resumes after the entries that survived before its cursor. */
 #ifdef SP_THREADS
+static sp_int sp_hord_shift_next(sp_int next, const void *arg) {
+  return next - (*(const sp_int *)arg < next);
+}
 void sp_hord_shift_cursors(const void *owner, sp_int pos) {
-  for (int i = sp_poly_recur_top; i-- > 0;) {
-    sp_poly_recur_frame *f = &sp_poly_recur_stack[i];
-    if (f->kind == SP_POLY_RECUR_HASH_ITER && f->a == owner && pos < f->hash_next) f->hash_next--;
-  }
+  sp_hash_iter_relocate(owner, sp_hord_shift_next, &pos);
 }
 #else
 void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap) {
@@ -37,17 +37,20 @@ void sp_hord_free(void *owner, sp_HOrd *t, sp_int cap) {
   *t = (sp_HOrd){0};
 }
 
+typedef struct { const sp_HOrd *order; sp_int olen; } sp_hord_move;
+static sp_int sp_hord_compact_next(sp_int next, const void *arg) {
+  const sp_hord_move *move = arg;
+  for (sp_int i = next < move->olen ? next : move->olen; i-- > 0;)
+    if (sp_nilbit_get(move->order->odead, i)) next--;
+  return next;
+}
+
 /* The order without its tombstones: the live places move down in order. The
    places move, so opos is let go (a delete builds it again). */
 void sp_hord_compact(void *owner, void *order, size_t esz, sp_int len, sp_HOrd *t, sp_int cap) {
   char *o = (char *)order;
   sp_int olen = len + t->ndead, j = 0;
-  for (int k = sp_poly_recur_top; k-- > 0;) {
-    sp_poly_recur_frame *f = &sp_poly_recur_stack[k];
-    if (f->kind != SP_POLY_RECUR_HASH_ITER || f->a != owner) continue;
-    for (sp_int i = f->hash_next < olen ? f->hash_next : olen; i-- > 0;)
-      if (sp_nilbit_get(t->odead, i)) f->hash_next--;
-  }
+  sp_hash_iter_relocate(owner, sp_hord_compact_next, &(sp_hord_move){t, olen});
   for (sp_int i = 0; i < olen; i++) {
     if (sp_nilbit_get(t->odead, i)) continue;
     if (j != i) memcpy(o + (size_t)j * esz, o + (size_t)i * esz, esz);
@@ -260,6 +263,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     if (zero_occ) SP_HK_##KK##_ZERO_OCC(h, cap); \
   } \
   void T##_fin(void *p) { \
+    sp_hash_iter_forget(p); \
     T *h = (T *)p; \
     sp_gc_payload_resize(h, (size_t)h->cap * T##_slot_bytes, 0); \
     sp_pl_free(h->keys); \
@@ -983,6 +987,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     if (zero_occ) SP_HK_##KK##_ZERO_OCC(h, cap); \
   } \
   void T##_fin(void *p) { \
+    sp_hash_iter_forget(p); \
     T *h = (T *)p; \
     sp_gc_payload_resize(h, (size_t)h->cap * T##_slot_bytes, 0); \
     sp_pl_free(h->keys); \

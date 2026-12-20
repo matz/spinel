@@ -6923,6 +6923,16 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
     vi = -1;
     *m = (MethodLookup){ .kind = ML_TABLE, .why = n == ELAB_SPAN_NO_WINDOW ? MLW_UNPLACED : n == -1 ? MLW_MOVES : MLW_MANY, .def_class = -1 };
   }
+  /* (the one version of the name on cls's chain, a def that has run wherever its class exists (elab_def_with_class):
+     a call on the class or an instance of it meets it, where the record cannot tell whether its statement ran) */
+  int first = 0, body = 0, late = 0;
+  if (vi < 0 && m->kind == ML_TABLE && cls >= 0 && ver_chain_count(c, cls, sg, name, &first, &body, &late) == 1 && first) {
+    int mi = call_target(c, id, cls, name, cf, NULL);
+    if (mi >= 0 && elab_def_with_class(c, c->scopes[mi].def_node)) {
+      vi = mi;
+      *m = (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = -1 };
+    }
+  }
   if (framed) elab_plan_leave(c);
   return vi;
 }

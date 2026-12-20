@@ -1,4 +1,4 @@
-/* lib/sp_enum_str.c -- Enumerators a String handle backs.
+/* lib/sp_enum_str.c -- Enumerators a String handle or an Array backs.
 
    The Enumerator of a blockless each_char, each_line, each_byte or
    each_codepoint over a shared String, the ones built on it (with_index,
@@ -21,6 +21,9 @@ void sp_Enumerator_scan(void *p);
 sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth);
 sp_PolyArray *sp_str_chars_poly(const char *s);
 sp_PolyArray *sp_str_gclusters_poly(const char *s);
+sp_PolyArray *sp_enum_items_from(sp_RbVal v);
+sp_int sp_enum_ary_len(sp_RbVal a);
+sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
 
 /* the Enumerator of a blockless each_char, each_line,
    each_byte or each_codepoint over a shared String holds the String (its
@@ -87,6 +90,7 @@ static void sp_EnumStr_scan(void *p) {
   if (t->der_from) sp_gc_mark(t->der_from);
   if (t->ext) sp_gc_mark(t->ext);
   if (t->run_h) sp_gc_mark(t->run_h);
+  if (t->has_ary) { sp_mark_rbval(t->ary); if (t->ary_snap) sp_gc_mark(t->ary_snap); }
 }
 /* A live Enumerator over items, its fields past the Enumerator's zero-filled
    (sp_gc_alloc), laid out as sp_Enumerator_new_from_items lays one out */
@@ -209,6 +213,106 @@ sp_Enumerator *sp_enum_derive(sp_Enumerator *e, unsigned char kind, sp_int arg) 
   sp_gc_wb((void *)r);
   r->meth = m;
   return sp_enum_inherit_size(r, e);
+}
+/* The items of an Enumerator over an Array (sp_enum_ary_new), from the
+   Array's elements: those, from the last one for reverse_each, or as
+   sp_enum_der_items pairs or groups them */
+static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, sp_int arg) {
+  if (kind == SP_ENUM_ARY_EACH) return snap;
+  if (kind != SP_ENUM_ARY_REV) return sp_enum_der_items(snap, kind, arg);
+  SP_GC_ROOT(snap);
+  sp_int n = snap->len;
+  sp_PolyArray *a = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
+  for (sp_int i = 0; i < n; i++) a->data[i] = snap->data[n - 1 - i];
+  a->len = n;
+  return a;
+}
+/* The Enumerator of a blockless each, reverse_each, each_with_index,
+   each_slice or each_cons over an Array holds the Array, as CRuby's does,
+   and reads it when it is walked, not when it is made. Its items are laid
+   out at once, as any materialized Enumerator's are, from the elements
+   kept with them (ary_snap), and laid out again when a walk starts
+   (sp_enum_prepare_run, sp_enum_walk), its #size is asked or a #next run
+   starts and the Array no longer holds those elements. */
+sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, const char *meth) {
+  SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT_STR(meth);
+  sp_PolyArray *snap = sp_enum_items_from(arr);
+  SP_GC_ROOT(snap);
+  sp_PolyArray *items = sp_enum_ary_layout(snap, kind, arg);
+  SP_GC_ROOT(items);
+  sp_EnumStr *t = (sp_EnumStr *)sp_gc_alloc(sizeof(sp_EnumStr), NULL, sp_EnumStr_scan);
+  sp_Enumerator *e = &t->e;
+  e->items = items; e->size = sp_box_nil(); e->feed = sp_box_nil(); e->gen_result = sp_box_nil();
+  e->source = arr; e->meth = meth; e->str_tail = TRUE;
+  e->yields_pair = kind == SP_ENUM_ARY_PAIRS;
+  t->ary = arr; t->ary_snap = snap; t->ary_kind = kind; t->ary_arg = arg; t->has_ary = TRUE;
+  return e;
+}
+/* (an element is the same one when its box is: a String or an object by
+   its handle, a number by its bits) */
+static sp_bool sp_enum_ary_same(sp_RbVal a, sp_RbVal b) {
+  return a.tag == b.tag && a.cls_id == b.cls_id && a.v.i == b.v.i;
+}
+void sp_enum_ary_sync(sp_Enumerator *e) {
+  sp_EnumStr *t = sp_enum_str(e);
+  if (!t->has_ary) return;
+  sp_PolyArray *s = t->ary_snap;
+  sp_int len = sp_enum_ary_len(t->ary);
+  if (s && s->len == len) {
+    sp_int i = 0;
+    while (i < len && sp_enum_ary_same(s->data[i], sp_enum_ary_at(t->ary, i))) i++;
+    if (i == len) return;
+  }
+  SP_GC_ROOT(e);
+  sp_PolyArray *snap = sp_enum_items_from(t->ary);
+  SP_GC_ROOT(snap);
+  sp_PolyArray *items = sp_enum_ary_layout(snap, t->ary_kind, t->ary_arg);
+  sp_gc_wb((void *)e);
+  t->ary_snap = snap; e->items = items;
+}
+/* A #next run over an Array, as CRuby's each and reverse_each step from
+   their Fiber: each reads the element at its cursor while the cursor is
+   below the length the Array has then; reverse_each starts from the length
+   at its first step and, after each step, comes back to the length when
+   the Array has shrunk below the index it read (rb_ary_reverse_each). Its
+   cursor is that index plus one, 0 before the first step. A #peek's item is
+   the step the run took, which the next #next answers. At the run's end,
+   and for a run over pairs or groups, the materialized paths answer (a run
+   over pairs or groups lays its items out again where it starts). */
+sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
+  sp_EnumStr *t = sp_enum_str(e);
+  if (!t->has_ary) return FALSE;
+  if (t->ary_kind != SP_ENUM_ARY_EACH && t->ary_kind != SP_ENUM_ARY_REV) {
+    if (e->cursor == 0 && !e->peeked && !e->gen_finished) sp_enum_ary_sync(e);
+    return FALSE;
+  }
+  if (e->peeked) {
+    if (!peek) e->peeked = FALSE;
+    *out = e->peek_val;
+    return TRUE;
+  }
+  if (e->gen_finished) return FALSE;
+  if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
+  sp_int len = sp_enum_ary_len(t->ary), i = -1;
+  if (t->ary_kind == SP_ENUM_ARY_EACH) {
+    if (e->cursor < len) i = e->cursor++;
+  }
+  else {
+    sp_int at = e->cursor == 0 ? len : e->cursor - 1;
+    if (at > len) at = len;
+    if (at > 0) { i = at - 1; e->cursor = at; }
+  }
+  /* (at its end the materialized path raises StopIteration with what the
+     walk answers, from the items as the Array is now) */
+  if (i < 0) {
+    sp_enum_ary_sync(e);
+    e->gen_finished = TRUE;
+    return FALSE;
+  }
+  sp_RbVal v = sp_enum_ary_at(t->ary, i);
+  if (peek) { sp_gc_wb((void *)e); e->peek_val = v; e->peeked = TRUE; }
+  *out = v;
+  return TRUE;
 }
 /* See sp_enum.h. The copy is no live Enumerator: nothing lays its items out
    again, and it has no #next run of its own. */

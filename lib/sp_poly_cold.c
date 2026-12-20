@@ -9126,7 +9126,21 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   return sp_enum_src_size(e, v);
 }
 
+/* The length and the element i of a boxed Array as they are now, which an
+   Enumerator over it reads as it is walked (sp_enum_ary_new) */
+sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_arr_len(a); }
+sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) { return sp_poly_arr_get(sp_arr_res(a), i); }
+static sp_bool sp_enum_ary_recv(sp_RbVal arr) {
+  return arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id) && arr.v.p;
+}
+sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
+  if (sp_enum_ary_recv(arr))
+    return sp_enum_ary_new(arr, rev ? SP_ENUM_ARY_REV : SP_ENUM_ARY_EACH, 0, rev ? SPL("reverse_each") : SPL("each"));
+  return rev ? sp_Enumerator_new_from_rev(arr) : sp_Enumerator_new_from(arr);
+}
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
+  /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
   /* a boxed generator, endless Enumerator or open-ended Range pairs as it is
      pulled (a beginless one raises then) */
   if (sp_poly_io_lines_p(arr)) {
@@ -14988,7 +15002,7 @@ sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
   if (sp_frange_enum_p(e)) return sp_frange_enum_named(e->source, m);
   /* ...and a bounded String Range's (sp_srange_each) */
   if (e && e->gen == sp_srange_each_gen) return sp_srange_enum_named(e->source, m);
-  if (!e || e->gen || e->fib || e->live || e->str_tail || e->walk_buf || e->is_product || e->is_bsearch) return e;
+  if (!e || e->gen || e->fib || e->live || (e->str_tail && !sp_enum_str(e)->has_ary) || e->walk_buf || e->is_product || e->is_bsearch) return e;
   sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
   n->meth = m; n->cursor = 0; n->peeked = FALSE;
   return n;
@@ -15246,6 +15260,8 @@ sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
 sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (n < 1) sp_raise_cls("ArgumentError", "invalid size");
+  /* an Array's windows are laid out from it as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_CONS, n, sp_sprintf("each_cons(%lld)", (long long)n));
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_int len = items ? items->len : 0;
@@ -16586,6 +16602,8 @@ sp_PolyArray *sp_poly_to_a_call(sp_RbVal v) {
 sp_Enumerator *sp_Enumerator_new_slices(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (n < 1) sp_raise_cls("ArgumentError", "invalid slice size");
+  /* an Array's slices are laid out from it as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_SLICES, n, sp_sprintf("each_slice(%lld)", (long long)n));
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_int len = items ? items->len : 0;

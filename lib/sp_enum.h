@@ -172,8 +172,12 @@ typedef struct sp_EnumDirect {
 void sp_enum_direct_generate(sp_Fiber *fiber);
 sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size);
 sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
+void sp_enum_ary_sync(sp_Enumerator *e);
 static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {
   if (source && source->gen == sp_enum_direct_generate) return sp_enum_fresh_direct_run(source);
+  /* (one over an Array lays its items out again if the Array has changed:
+     sp_enum_ary_sync) */
+  if (SP_UNLIKELY(source && source->str_tail)) sp_enum_ary_sync(source);
   return source;
 }
 static inline sp_Fiber *sp_enum_run_fiber(sp_Enumerator *source) {
@@ -236,9 +240,10 @@ static inline sp_bool sp_enum_has_external_cursor(const sp_Enumerator *e) {
   return e && !e->is_chain && !e->is_product;
 }
 
-/* An Enumerator a String handle backs, or one built on it, or a walk copy of
-   either: the Enumerator, then the fields only they use, which no other
-   Enumerator allocates, zeroes or marks (sp_EnumStr_scan) */
+/* An Enumerator a String handle or an Array backs, or one built on the
+   String's, or a walk copy of either: the Enumerator, then the fields only
+   they use, which no other Enumerator allocates, zeroes or marks
+   (sp_EnumStr_scan) */
 typedef struct {
   sp_Enumerator e;
   void *str_h;                           /* the String handle (sp_String *) the items are laid
@@ -260,6 +265,13 @@ typedef struct {
                                             #next reads its byte from: set while the run steps,
                                             NULL before it, after a #peek it has not taken and at
                                             its end */
+  sp_RbVal ary;                          /* the Array a blockless each, reverse_each,
+                                            each_with_index, each_slice or each_cons over it
+                                            lays its items out from (has_ary) */
+  sp_PolyArray *ary_snap;                /* ...the elements they were laid out from */
+  sp_int ary_arg;                        /* ...the offset or the group size */
+  unsigned char ary_kind;                /* ...SP_ENUM_ARY_* */
+  sp_bool has_ary;                       /* ...set: ary is the Array */
 } sp_EnumStr;
 /* e's fields past the Enumerator's: e->str_tail is set */
 static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {
@@ -268,6 +280,18 @@ static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {
 
 enum { SP_ENUM_STR_CHAR, SP_ENUM_STR_LINE, SP_ENUM_STR_BYTE, SP_ENUM_STR_CODEPOINT, SP_ENUM_STR_GRAPHEME };
 enum { SP_ENUM_DER_PAIRS, SP_ENUM_DER_SLICES, SP_ENUM_DER_CONS };
+enum { SP_ENUM_ARY_PAIRS = SP_ENUM_DER_PAIRS, SP_ENUM_ARY_SLICES = SP_ENUM_DER_SLICES,
+       SP_ENUM_ARY_CONS = SP_ENUM_DER_CONS, SP_ENUM_ARY_EACH, SP_ENUM_ARY_REV };
+/* An Enumerator over the Array arr (boxed) that reads it as it is walked:
+   its items, laid out from the Array as the kind (SP_ENUM_ARY_*) lays them
+   out (the offset or the group size arg), again whenever the Array has
+   changed since (sp_enum_ary_sync), and an each or reverse_each #next run
+   reads the Array a step at a time (sp_enum_ary_pull) (lib/sp_enum_str.c) */
+sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, const char *meth);
+/* #next (peek: #peek) of an Enumerator with e->str_tail set: 1 and its item
+   in *out when it is an each or reverse_each over an Array, 0 for the
+   materialized paths to answer */
+sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out);
 /* The items of an Enumerator over a String handle, or of one built on such
    an Enumerator, laid out again from the String as it is now
    (lib/sp_cold.c) */
@@ -282,6 +306,7 @@ static inline sp_bool sp_enum_live(const sp_Enumerator *e) {
    laying them out again leaves as they are (lib/sp_cold.c). */
 sp_Enumerator *sp_enum_walk_copy(sp_Enumerator *e);
 static inline sp_Enumerator *sp_enum_walk(sp_Enumerator *e) {
+  if (SP_UNLIKELY(e && e->str_tail && !e->live)) sp_enum_ary_sync(e);
   return SP_UNLIKELY(sp_enum_live(e)) ? sp_enum_walk_copy(e) : e;
 }
 /* ...the byte at index i of a bytewise walk's String as it is now */

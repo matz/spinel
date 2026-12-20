@@ -5933,6 +5933,15 @@ sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool 
 sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
   /* one over a String handle pairs its items again at each walk */
   if (sp_enum_live(e)) return sp_enum_derive(e, SP_ENUM_DER_PAIRS, off);
+  /* ...and one over an Array pairs the Array's elements as it is walked */
+  if (SP_UNLIKELY(e && e->str_tail) && sp_enum_str(e)->has_ary && sp_enum_str(e)->ary_kind == SP_ENUM_ARY_EACH) {
+    SP_GC_ROOT(e);
+    const char *m = off ? sp_sprintf("with_index(%lld)", (long long)off) : SPL("with_index");
+    sp_Enumerator *r = sp_enum_ary_new(sp_enum_str(e)->ary, SP_ENUM_ARY_PAIRS, off, m);
+    sp_gc_wb((void *)r);
+    r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
+    return sp_enum_inherit_size(r, e);
+  }
   if (e && (e->gen || e->endless)) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
@@ -6577,6 +6586,8 @@ static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
   return e->source;
 }
 sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
+  /* (an each or reverse_each over an Array reads it a step at a time) */
+  if (SP_UNLIKELY(e->str_tail)) { sp_RbVal v; if (sp_enum_ary_pull(e, FALSE, &v)) return v; }
   if (e->is_bsearch) {
     if (e->peeked) { e->peeked = FALSE; e->bsearch_waiting = TRUE; return e->peek_val; }
     return sp_enum_bsearch_next(e);
@@ -6603,6 +6614,7 @@ sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
   return e->items->data[e->cursor++];
 }
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
+  if (SP_UNLIKELY(e->str_tail)) { sp_RbVal v; if (sp_enum_ary_pull(e, TRUE, &v)) return v; }
   if (e->is_bsearch) {
     if (!e->peeked) {
       sp_enum_bsearch_advance(e);
@@ -7257,6 +7269,8 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   }
   /* over a String handle, the String's count now */
   if (SP_UNLIKELY(e->live)) return sp_enum_live_size(e);
+  /* ...and over an Array, its items laid out from it as it is now */
+  if (SP_UNLIKELY(e->str_tail)) sp_enum_ary_sync(e);
   if (e->items) return sp_box_int(e->items->len);
   if (e->size.tag == SP_TAG_OBJ && e->size.cls_id == SP_BUILTIN_PROC) {
     (void)sp_proc_call((sp_Proc *)e->size.v.p, 0, NULL);

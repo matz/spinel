@@ -2755,6 +2755,12 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -c 'sp_PtrArray \* lv_bt = ' "$$tmp/oec.c")" = 4 ] && grep -q 'sp_Store_sum(sp_Store \*self, sp_IOBuffer \* lv_buf' "$$tmp/oec.c" || { echo "infer-test: FAIL (oa_elem_call_on_narrowed_slot: an Array of what a method answers on an element of a one-class Array stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/oa_elem_call_beside_open_box.rb -c --no-line-map -o "$$tmp/oeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile oa_elem_call_beside_open_box)"; ok=0; }; \
 	grep -q 'sp_PolyArray \* lv_bt = ' "$$tmp/oeb.c" || { echo "infer-test: FAIL (oa_elem_call_beside_open_box: a call's class narrowed an Array beside a box its facts leave open)"; ok=0; }; \
+	for f in packages/openssl/test/ffi_offload_with_openssl_*.rb; do \
+	  $(SPINEL) "$$f" -c --no-line-map -o "$$tmp/oso.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: -c)"; ok=0; continue; }; \
+	  want=0; case "$$f" in *_set_params.rb) want=1;; esac; \
+	  got=0; grep -qE 'sp_ssl_set_(alpn|sni|verify)_dispatcher\(&' "$$tmp/oso.c" && got=1; \
+	  [ $$got = $$want ] || { echo "infer-test: FAIL ($$f: a call registering an OpenSSL callback is written: $$got, want $$want. The callback is package_only, so a setter reached by mistake no longer refuses the test's offload: true)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (3 of 3)"; else exit 1; fi
 

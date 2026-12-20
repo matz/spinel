@@ -6336,6 +6336,13 @@ extern sp_bool sp_cmp_builtin_open;
 #else
 sp_bool sp_cmp_builtin_open = 0;
 #endif
+/* Set at start-up when the program mixes Comparable into Hash: only then
+   has a Hash between? and clamp */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_hash_comparable;
+#else
+sp_bool sp_hash_comparable = 0;
+#endif
 /* The program's exception classes that do so (an exception of one shares
    the builtin exception id): a NULL-ended list, or NULL */
 #ifdef SPINEL_EXT_HOST
@@ -6374,7 +6381,7 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
   /* CRuby's NoMethodError, not Comparable's ArgumentError */
   else if (SP_UNLIKELY(sp_poly_lacks_cmp(v))) sp_raise_nomethod(sp_nomethod_msg(op, v));
   /* a Hash's <, <=, > and >= are its subset tests: it has no between? or clamp */
-  else if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && !sp_cmp_builtin_open &&
+  else if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && !sp_hash_comparable &&
                        (strcmp(op, "between?") == 0 || strcmp(op, "clamp") == 0)))
     sp_raise_nomethod(sp_nomethod_msg(op, v));
 }

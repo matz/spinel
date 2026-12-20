@@ -47119,6 +47119,24 @@ static int reopen_enum_super(Compiler *c, const Scope *st, const char *mname, in
   *elems = slot != CORE_ARRAY && builtin_method_known(root, mname);
   return 1;
 }
+/* The counts Enumerable's method name takes, with a block or without one, from the facts of a class that has it from
+   Enumerable; 0 where they are not bounded (zip), and for a name some form of which no route answers (find and detect
+   with an argument and no block, lazy), which a spread would refuse to compile */
+static int enum_super_counts(const char *name, int *lo, int *hi) {
+  if (is_find_alias(name) || sp_streq(name, "lazy")) return 0;
+  static const char *const cls[] = { "Hash", "Array", "Range", "Struct", "Enumerator", NULL };
+  for (int k = 0; cls[k]; k++) {
+    const char *owner = builtin_super_owner(cls[k], name, 0), *lo_exp, *hi_exp;
+    int blo, bhi;
+    if (!owner || !sp_streq(owner, "Enumerable") || !builtin_class_arity_spec(cls[k], name, lo, hi, &lo_exp, &hi_exp)) continue;
+    if (builtin_class_arity_spec_blk(cls[k], name, &blo, &bhi, &lo_exp, &hi_exp)) {
+      if (blo < *lo) *lo = blo;
+      if (bhi > *hi) *hi = bhi;
+    }
+    return *hi <= 8;   /* (splat_dispatch_on_length's cap) */
+  }
+  return 0;
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -47160,8 +47178,10 @@ static void lower_builtin_supers(Compiler *c) {
     unsigned sh = cplan_super_args_shape(c, id, s);
     int bare = k == NK_ForwardingSuperNode || (path == BSP_OBJECT && (sh & SAS_BARE));
     int args = bare ? super_zsuper_args(c, id, s, par0, enum_super || path == BSP_ARRAY || k == NK_SuperNode) : nt_ref(nt, id, "arguments");
-    /* (a splat into Enumerable's definition, which takes none, has no route that spreads it yet: the super stays) */
-    if (enum_super && ((bare && args < 0) || (sh & (SAS_KW | SAS_SPLAT)))) continue;
+    /* (a splat into Enumerable's method is spread over the counts it takes, where the facts bound them; else, and
+       with keywords, which none takes, the super stays) */
+    int range[2], enum_spread = enum_super && (sh & SAS_SPLAT) && enum_super_counts(mname, &range[0], &range[1]);
+    if (enum_super && ((bare && args < 0) || (sh & SAS_KW) || ((sh & SAS_SPLAT) && !enum_spread))) continue;
     if (bare && args < 0) {
       /* (an Array subclass's was refused before, for every such parameter list; the other families keep the
          emission they had, which the corpus answers right for a `to_json(...)` prepended to Array) */
@@ -47188,7 +47208,8 @@ static void lower_builtin_supers(Compiler *c) {
     char *mn = sp_xstrdup(mname);
     /* (a spread whose length the run gives into a builtin of bounded counts, whose splat call the call layer does
        not take, is a switch on that length over the counts the plan gives, cplan_super_gathered) */
-    int range[2], spread = (path == BSP_OBJECT || path == BSP_ARRAY || path == BSP_PREPENDED) && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
+    int spread = enum_spread || ((path == BSP_OBJECT || path == BSP_ARRAY || path == BSP_PREPENDED) && (sh & SAS_SPLAT) &&
+                                 cplan_super_gathered(c, id, &range[0], &range[1]));
     /* (Enumerable's methods carry no owner counts: the site's copy gives them) */
     if (!spread && path == BSP_PREPENDED && ecopy >= 0 && ((sh & SAS_SPLAT) || bare)) {
       int cpn = nt_ref(nt, ecopy, "parameters"), crn = 0, con = 0;
@@ -47236,14 +47257,14 @@ static void lower_builtin_supers(Compiler *c) {
     /* (a module prepended into a builtin keeps its splat as it was: the length dispatch's poly arm for a boxed self
        calls the prepended method itself, which loses builtin_only: a stack overflow for Hash#fetch) */
     /* (the two arms of a split on block_given?, each spread on its own) */
-    if (spread && nt_kind(nt, id) != NK_CallNode && path == BSP_PREPENDED) {
+    if (spread && nt_kind(nt, id) != NK_CallNode && (path == BSP_PREPENDED || enum_super)) {
       int m1 = nt->count;
       for (int n = pre; n < m0 && n < m1; n++)
         if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n))
           super_spread_by_length(c, n, range);
-      for (int n = m1; ecopy >= 0 && n < nt->count; n++)
+      for (int n = m1; (enum_super || ecopy >= 0) && n < nt->count; n++)
         if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
-          nt_node_set_int(nt, n, "enum_copy", ecopy);
+          if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
           mark_enum_super(nt, n, mn);
         }
     }

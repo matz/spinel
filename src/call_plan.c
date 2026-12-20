@@ -5252,7 +5252,13 @@ static int guard_needs_face(Compiler *c, const int *to, int n) {
      class method: the else arm reads the word's cell for the call's face, guard_entry_make) */
   const Scope *bh = n > 0 ? &c->scopes[to[n - 1]] : NULL;
   if (bh && !bh->mixin_guarded && elab_method_body_word(c, comp_scope_user_name(bh), bh->is_cmethod)) return 1;
-  if (!guard_is_conditional(c, to, n)) return 0;
+  if (!guard_is_conditional(c, to, n)) {
+    /* (a later mixin's copy whose visibility is not that of what it stands in front of: a call reaches the one or
+       the other by whether the mixin's statement has run, which the face tests) */
+    int pub = 0, closed = 0;
+    for (int k = 0; k < n; k++) { if (guard_visibility(c, to[k]) == SP_VIS_PUBLIC) pub = 1; else closed = 1; }
+    return pub && closed;
+  }
   const struct VerEntry *history = guard_history_of(c, to[n - 1]);
   for (int k = 0; k < n - (history != NULL); k++) if (guard_visibility(c, to[k]) != SP_VIS_PUBLIC) return 1;
   if (history) {

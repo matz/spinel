@@ -31325,7 +31325,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   /* an Integer seed whose body answers a box: the box may hold an Integer
      past the machine word, which the word return cannot carry, so
      ret_seed_holds drops the seed and the return answers the box */
-  else if (sc->ret_rbs_seeded && sc->ret == TY_INT) {
+  else if (sc->ret_rbs_seeded && (sc->ret == TY_INT || sc->ret == TY_BIGINT)) {   /* (or the Bignum slot the seed took) */
     TyKind br = sc->body >= 0 ? infer_type(c, sc->body) : TY_UNKNOWN;
     if (has_ret && has_ret[s]) br = ty_unify(br, ret_acc[s]);
     if (br == TY_POLY) hbr = TY_POLY;

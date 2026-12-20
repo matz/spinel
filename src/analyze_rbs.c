@@ -429,7 +429,8 @@ static int seed_symkey_box_gives_way(TyKind seed, TyKind val) {
    --ext-class method: the body boxes, and the value is converted at the
    boundary, raising as CRuby's conversion does.) */
 static int seed_int_box_gives_way(TyKind seed, TyKind val) {
-  return seed == TY_INT && val == TY_POLY;
+  /* (the Bignum slot an Integer seed took, param_seed_takes_bigint, too: the box may hold no Integer) */
+  return (seed == TY_INT || seed == TY_BIGINT) && val == TY_POLY;
 }
 
 /* Does ivar `name`'s pin hold against a write of `vt`? One that gives way

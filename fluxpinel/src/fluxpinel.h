@@ -179,7 +179,8 @@ typedef struct FxClass {
    first), so the runtime reads its class id as it reads an AOT object's. */
 typedef struct {
   sp_int cls_id;
-  sp_PolyArray *iv;   /* slot i holds the ivar cls->ivars[i] */
+  sp_PolyArray *iv;        /* slot i holds the ivar cls->ivars[i] */
+  sp_IntArray *iv_order;   /* slot indices in insertion order when it differs from 0..len-1 */
 } FxObject;
 
 /* The slot of an ivar that remove_instance_variable took: a nil whose class

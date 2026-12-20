@@ -1859,12 +1859,14 @@ static __attribute__((noreturn)) void fx_const_missing(const FxClass *scope, sp_
 static void fx_obj_scan(void *p) {
   FxObject *o = (FxObject *)p;
   if (o->iv) sp_gc_mark(o->iv);
+  if (o->iv_order) sp_gc_mark(o->iv_order);
 }
 
 static sp_RbVal fx_new_object(FxClass *c) {
   FxObject *o = (FxObject *)sp_gc_alloc(sizeof *o, NULL, fx_obj_scan);
   o->cls_id = c->inst_id;
   o->iv = NULL;
+  o->iv_order = NULL;
   return sp_box_obj(o, (int)c->inst_id);
 }
 
@@ -2079,6 +2081,11 @@ static sp_RbVal fx_bsub_like(sp_RbVal v) {
     FxObject *to = (FxObject *)iv.v.p;
     sp_gc_wb(to);
     to->iv = a;
+    if (from->iv_order) {
+      sp_IntArray *ord = sp_IntArray_dup(from->iv_order);
+      sp_gc_wb(to);
+      to->iv_order = ord;
+    }
   }
   sp_gc_wb(c.v.p);
   fx_bsub_tail(c)->ivars = iv;
@@ -2306,6 +2313,8 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   /* a frozen object: an ivar, an attr writer or a Struct member */
   if (fx_is_fx_object(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
   int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 1);
+  int old_len = o->iv ? (int)o->iv->len : 0;
+  int was_absent = slot >= old_len || fx_ivar_gone(o->iv->data[slot]);
   if (!o->iv) {
     sp_PolyArray *iv = sp_PolyArray_new();
     sp_gc_wb(o);
@@ -2316,6 +2325,19 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   sp_RbVal gone = sp_box_nil();
   gone.cls_id = FX_IVAR_GONE;
   while (o->iv->len <= slot) sp_PolyArray_push(o->iv, gone);
+  if (was_absent) {
+    if (o->iv_order) {
+      sp_IntArray_push(o->iv_order, slot);
+    } else if (slot != old_len) {
+      sp_IntArray *ord = sp_IntArray_new();
+      SP_GC_ROOT(ord);
+      for (int i = 0; i < old_len; i++)
+        if (!fx_ivar_gone(o->iv->data[i])) sp_IntArray_push(ord, i);
+      sp_IntArray_push(ord, slot);
+      sp_gc_wb(o);
+      o->iv_order = ord;
+    }
+  }
   sp_PolyArray_set(o->iv, slot, v);
 }
 
@@ -2347,6 +2369,17 @@ static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
   sp_RbVal gone = sp_box_nil();
   gone.cls_id = FX_IVAR_GONE;
   sp_PolyArray_set(o->iv, slot, gone);
+  if (o->iv_order) {
+    sp_IntArray *ord = o->iv_order;
+    for (sp_int i = 0; i < ord->len; i++) {
+      if (ord->data[ord->start + i] == slot) {
+        for (sp_int j = i + 1; j < ord->len; j++)
+          ord->data[ord->start + j - 1] = ord->data[ord->start + j];
+        ord->len--;
+        break;
+      }
+    }
+  }
   /* the last slots gone: the list is shorter, as before their writes */
   while (o->iv->len > 0 && fx_ivar_gone(o->iv->data[o->iv->len - 1])) o->iv->len--;
   return v;
@@ -2382,7 +2415,7 @@ static sp_RbVal fx_ivar_get_c(sp_RbVal self, sp_sym name, FxIvarCache *ic) {
 static void fx_ivar_set_c(sp_RbVal self, sp_sym name, sp_RbVal v, FxIvarCache *ic) {
   if (FX_IC_HIT(self, ic)) {
     FxObject *o = (FxObject *)self.v.p;
-    if (o->iv && ic->slot < o->iv->len && !sp_gc_is_frozen(o)) {
+    if (o->iv && ic->slot < o->iv->len && !fx_ivar_gone(o->iv->data[ic->slot]) && !sp_gc_is_frozen(o)) {
       sp_PolyArray_set(o->iv, ic->slot, v);
       return;
     }
@@ -2466,7 +2499,10 @@ static const char *fx_default_inspect(int cls_id, void *p) {
   sp_String *out = sp_String_new(sp_sprintf("#<%s:0x%016llx", c->name, (unsigned long long)(uintptr_t)p));
   SP_GC_ROOT(out);
   int first = 1;
-  for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++) {
+  int n = o->iv_order ? (int)o->iv_order->len : (o->iv ? (c->nivars < o->iv->len ? c->nivars : (int)o->iv->len) : 0);
+  for (int j = 0; o->iv && j < n; j++) {
+    int i = o->iv_order ? (j < o->iv_order->len ? (int)o->iv_order->data[o->iv_order->start + j] : -1) : j;
+    if (i < 0 || i >= c->nivars || i >= o->iv->len) continue;
     if (fx_ivar_gone(o->iv->data[i]) || sp_sym_to_s(c->ivars[i])[0] != '@') continue;
     if (only && !fx_ivar_names_has(only, c->ivars[i])) continue;
     sp_String_append(out, first ? " " : ", ");
@@ -2927,6 +2963,11 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         sp_PolyArray *iv = sp_PolyArray_dup(o->iv);
         sp_gc_wb(cp.v.p);
         ((FxObject *)cp.v.p)->iv = iv;
+        if (o->iv_order) {
+          sp_IntArray *ord = sp_IntArray_dup(o->iv_order);
+          sp_gc_wb(cp.v.p);
+          ((FxObject *)cp.v.p)->iv_order = ord;
+        }
       }
       sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
       FxClass *sg = name[0] == 'c' ? fx_singleton_of(r, 0) : NULL;
@@ -2980,9 +3021,18 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         FxObject *o = (FxObject *)h.v.p;
         FxClass *c = fx_class_by_id(o->cls_id);
         /* the members of a Struct have slots too, under names with no @ */
-        for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++)
-          if (sp_sym_to_s(c->ivars[i])[0] == '@' && !fx_ivar_gone(o->iv->data[i]))
-            sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
+        if (o->iv && o->iv_order) {
+          for (sp_int j = 0; j < o->iv_order->len; j++) {
+            int i = (int)o->iv_order->data[o->iv_order->start + j];
+            if (i >= 0 && i < c->nivars && i < o->iv->len &&
+                sp_sym_to_s(c->ivars[i])[0] == '@' && !fx_ivar_gone(o->iv->data[i]))
+              sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
+          }
+        } else {
+          for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++)
+            if (sp_sym_to_s(c->ivars[i])[0] == '@' && !fx_ivar_gone(o->iv->data[i]))
+              sp_PolyArray_push(a, sp_box_sym(c->ivars[i]));
+        }
       }
       *out = sp_box_poly_array(a);
       return 1;

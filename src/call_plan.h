@@ -3105,7 +3105,13 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
 typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
 /* In lookup order. A nonempty cell selects this arm at capture time.
    An undef stops lookup, a remove falls through to the next owner. */
-typedef struct { CplanInstanceKind kind; int mi, own, version; char cell[32]; } CplanInstanceArm;
+typedef struct {
+  CplanInstanceKind kind;
+  int mi, own, version;
+  char cell[32];
+  const char *selector;  /* a conditional definition within this version */
+  int choice;
+} CplanInstanceArm;
 int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);

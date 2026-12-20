@@ -245,7 +245,8 @@ static const char *method_def_name(Compiler *c, int mi) {
   int dn = c->scopes[mi].def_node;
   if (dn >= 0 && nt_kind(nt, dn) != NK_DefNode && c->scopes[mi].alias_of) return comp_scope_def_name(c, &c->scopes[mi]);
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || bam_builtin_sym(c, mi, NULL)) return NULL;
-  return nt_str(nt, dn, "name");
+  const char *base = nt_str(nt, dn, "cond_base");
+  return base ? base : nt_str(nt, dn, "name");
 }
 
 /* A class's name as a Method's rendering writes it */
@@ -4210,6 +4211,10 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
         if (a->cell[0]) {
           buf_puts(b, j ? " else if (" : "if (");
           emit_cell_match(c, a->cell, a->version, b);
+          if (a->selector) {
+            buf_puts(b, " && ");
+            emit_cell_match(c, a->selector, a->choice, b);
+          }
           buf_puts(b, ") { ");
         }
         if (a->kind == CP_IM_METHOD) {

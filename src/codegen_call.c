@@ -16089,18 +16089,19 @@ void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv)
 
 /* (the global of cell `cell` a test reads, which the C declares: a reader keeps each cell it reads
    (ver_cells_settle), and one it did not keep is the plan's internal error, not C that fails to compile) */
-static LocalVar *cells_test_cell(Compiler *c, const char *cell) {
+static ReprKind cells_test_kind(Compiler *c, const char *cell) {
   HolderRef gh;
   LocalVar *g = holder_gvar(c, cell + 1, &gh) ? gh.lv : NULL;
   if (!g || cplan_cell_dropped(c, g)) {
     fprintf(stderr, "spinel: internal error: a presence test reads the version cell %s, which no reader kept\n", cell);
     exit(1);
   }
-  return g;
+  return repr_of_holder(c, &gh).kind;
 }
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b) {
-  buf_printf(b, repr_slot_kind(c, cells_test_cell(c, cell)) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %d",
-             cell + 1, value);
+  ReprKind k = cells_test_kind(c, cell);
+  if (k == RK_OPT) buf_printf(b, "(!gv_%s.nil && gv_%s.v == %d)", cell + 1, cell + 1, value);
+  else buf_printf(b, k == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %d", cell + 1, value);
 }
 /* ...the test that visibility cell vis holds a visibility mask counts (core_bit_of_vis; 0, a producer's that sets
    none, counts the public one): the one it counts, or each but the one it leaves out */

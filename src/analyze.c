@@ -29420,17 +29420,8 @@ static int scope_calls_itself(Compiler *c, int mi) {
   if (scope_calls_named(c, mi, m, m->name)) return 1;
   /* an arm of a conditional def (`m#__cond1`, desugar_conditional_defs) that
      calls m calls the dispatcher, which calls the arm again */
-  int arm = m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_arm", 0) ? mf_arm_base_len(m->name) : -1;
-  if (arm > 0 && (size_t)arm != strlen(m->name)) {
-    char base_buf[256];
-    char *base = (size_t)arm < sizeof base_buf ? base_buf : sp_xmalloc((size_t)arm + 1);
-    memcpy(base, m->name, (size_t)arm);
-    base[arm] = '\0';
-    int found = scope_calls_named(c, mi, m, base);
-    if (base != base_buf) free(base);
-    return found;
-  }
-  return 0;
+  const char *base = m->def_node >= 0 ? nt_str(c->nt, m->def_node, "cond_base") : NULL;
+  return base && scope_calls_named(c, mi, m, base);
 }
 
 /* The ivars each scope writes with a value that seeds the slot (any
@@ -31387,6 +31378,9 @@ static int pf_method_obj(Compiler *c, const char *name) {
 static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   const NodeTable *nt = c->nt;
   if (pf_method_obj(c, name)) return 1;
+  /* A capture names the dispatcher but keeps the selected def. */
+  const char *base = asker->def_node >= 0 ? nt_str(nt, asker->def_node, "cond_base") : NULL;
+  if (base && pf_method_obj(c, base)) return 1;
   if (sp_streq(name, "initialize")) return pf_dynamic_new(c);
   /* a bare `new` (or `self.new`) in a class method of an ancestor runs on
      self, and where self is this class the call takes this `self.new`

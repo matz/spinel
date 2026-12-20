@@ -9747,12 +9747,12 @@ int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out
   out->els = 0;
   return !cplan_cells_fixed(out) && cplan_cells_testable(c, out);
 }
-/* Do the cells hold values the run-time test compares (an Integer global: an sp_int, or an sp_RbVal under
-   --int-overflow=promote, compared as the entry's arms compare it)? */
+/* An unseeded selector can still be nil. emit_cell_match handles
+   optional integers as well as plain and promoted integers. */
 static int version_cell_testable(Compiler *c, const char *cell) {
-  LocalVar *g = comp_gvar(c, cell + 1);
-  ReprKind k = g ? repr_slot_kind(c, g) : RK_NONE;
-  return k == RK_SCALAR || k == RK_BOXED;
+  HolderRef h;
+  ReprKind k = holder_gvar(c, cell + 1, &h) ? repr_of_holder(c, &h).kind : RK_NONE;
+  return k == RK_SCALAR || k == RK_BOXED || k == RK_OPT;
 }
 int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
   for (int i = 0; i < cs->n; i++) {
@@ -14134,15 +14134,15 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Elab
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
     const LrDef *at;
     int known = elab_method_at(c, cls, sym, 0, p, &at);
-    if (known == ELAB_YES) return 0;
+    if (known == ELAB_YES && (!at || !at->arm1)) return 0;
     if (known == ELAB_NO && at && at->kind == LR_UNDEF) return -1;
   }
   for (int i = 0; i < n; i++) {
     int k = elab_version_owner(c, &vs[i]);
     const LrDef *d = vs[i].v;
-    /* A conditional dispatcher is a forwarding method, not the
-       particular body (or arity) the user captures. */
-    if (d->kind == LR_DEF && (nt_int(c->nt, d->node, "cond_dispatch", 0) || nt_int(c->nt, d->node, "cond_lone_disp", 0))) return 0;
+    /* Only dispatchers with linked definitions identify a body to capture. */
+    if (d->kind == LR_DEF && !d->arm1 && (nt_int(c->nt, d->node, "cond_dispatch", 0) ||
+                                        nt_int(c->nt, d->node, "cond_lone_disp", 0))) return 0;
     if (k < 0 || comp_class_is_module(c, &c->classes[k]) || d->may == LR_MAY_IN) return 0;
     if (d->kind == LR_READER || d->kind == LR_WRITER) {
       if (!cplan_instance_bind_call(c, id)) return 0;
@@ -14151,15 +14151,16 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Elab
   return n;
 }
 
-static CplanInstanceArm instance_body(Compiler *c, int id, int cls, int dc, int mi) {
+static void instance_body(Compiler *c, int id, int cls, int dc, int mi, CplanInstanceArm *arm) {
   int pf = scope_proc_form_of(c, mi);
   if (pf >= 0) mi = pf;
   /* Only substitute the run-time Class.new identity for a method
      owned by this class. A mixin copy still belongs to the module. */
   int sg;
   const char *builtin;
-  int own = dc == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
-  return (CplanInstanceArm){ .kind = CP_IM_METHOD, .mi = mi, .own = own };
+  arm->kind = CP_IM_METHOD;
+  arm->mi = mi;
+  arm->own = dc == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
 }
 
 static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
@@ -14172,23 +14173,41 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
   for (int i = 0; i < n; i++) {
     const LrDef *d = vs[i].v;
     if (d->kind == LR_REMOVE) continue;
-    CplanInstanceArm arm = { .kind = CP_IM_UNDEF };
-    if (d->kind != LR_UNDEF) {
-      int dc = -1, mi;
-      if (d->kind == LR_READER || d->kind == LR_WRITER) {
-        MethodLookup attr = { .def_class = -1 };
-        dc = elab_version_owner(c, &vs[i]);
-        mi = cplan_bind_attr_helper(c, dc, sym, &attr);
-        if (attr.def_class != dc) return 0;
-      } else mi = ct_def_version(c, cls, sym, 0, d, &dc);
-      if (mi < 0 || comp_scope_is_private_helper(c, mi) || comp_scope_copied_away(c, mi)) return 0;
-      arm = instance_body(c, id, cls, dc, mi);
-    }
+    if (m == VER_MAX_ARMS) return 0;
+    CplanInstanceArm arm = { .kind = CP_IM_UNDEF, .version = vs[i].n };
     ver_cell_name(vs[i].cell, arm.cell);
     if (c->ver_cell_dropped && (!version_cell_testable(c, arm.cell) ||
         cplan_cell_dropped(c, comp_gvar(c, arm.cell + 1)))) return 0;
-    arm.version = vs[i].n;
-    out[m++] = arm;
+    if (d->kind == LR_UNDEF) {
+      out[m++] = arm;
+      continue;
+    }
+    int dc = -1, mi;
+    if (d->kind == LR_READER || d->kind == LR_WRITER) {
+      MethodLookup attr = { .def_class = -1 };
+      dc = elab_version_owner(c, &vs[i]);
+      mi = cplan_bind_attr_helper(c, dc, sym, &attr);
+      if (attr.def_class != dc) return 0;
+    } else mi = ct_def_version(c, cls, sym, 0, d, &dc);
+    if (mi < 0 || comp_scope_is_private_helper(c, mi) || comp_scope_copied_away(c, mi)) return 0;
+    if (!d->arm1) {
+      instance_body(c, id, cls, dc, mi, &arm);
+      out[m++] = arm;
+      continue;
+    }
+    /* The history cell identifies the live version. Its selector
+       identifies the Ruby def that ran. A saved UnboundMethod needs
+       that def's body and arity even after another branch runs. */
+    arm.selector = cplan_conditional_entry_selector(c, mi);
+    if (!arm.selector || (c->ver_cell_dropped && !version_cell_testable(c, arm.selector))) return 0;
+    for (int a = d->arm1; a > 0; a = nt_int(c->nt, a, "cond_next_arm", 0)) {
+      if (m == VER_MAX_ARMS) return 0;
+      mi = comp_method_version(c, cls, nt_str(c->nt, a, "name"), 0, a, &dc);
+      if (mi < 0 || comp_scope_copied_away(c, mi)) return 0;
+      instance_body(c, id, cls, dc, mi, &arm);
+      arm.choice++;
+      out[m++] = arm;
+    }
   }
   return m;
 }
@@ -14210,7 +14229,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
   } else if (mi >= 0 && !comp_scope_is_private_helper(c, mi) && !stopped) {
     if (ml.kind == ML_ENTRY) out->kind = CP_IM_ENTRY;
     else if (comp_scope_copied_away(c, mi)) out->kind = CP_IM_COPIED;
-    else *out = instance_body(c, id, cls, ml.def_class, mi);
+    else instance_body(c, id, cls, ml.def_class, mi, out);
   }
   return 1;
 }

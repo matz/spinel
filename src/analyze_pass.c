@@ -22747,6 +22747,25 @@ int infer_catch_block_params(Compiler *c) {
     TyKind want = an == 1 ? infer_type(c, av[0]) : TY_STRING;
     if (want == TY_UNKNOWN) continue;
     if (an == 1 && lv->type != TY_UNKNOWN && lv->type != want) want = TY_POLY;
+    /* ...and so is a value the block's body writes to it (`o = ->(v) { v }
+       if c`): the slot holds either, as a `for` local's does
+       (for_local_other_writes). Reset to the tag each round, the write
+       converted a Proc into the String slot. */
+    if (want != TY_POLY) {
+      int sn = 0, *sids = nt_subtree_ids((NodeTable *)nt, &blk, 1, &sn);
+      for (int i = 0; i < sn && want != TY_POLY; i++) {
+        int w = sids[i];
+        NodeKind wk = nt_kind(nt, w);
+        if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOperatorWriteNode &&
+            wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode && wk != NK_LocalVariableTargetNode) continue;
+        const char *wn = nt_str(nt, w, "name");
+        if (!wn || !sp_streq(wn, bp0) || scope_local(comp_scope_of(c, w), wn) != lv) continue;
+        TyKind wt = wk == NK_LocalVariableTargetNode ? TY_POLY : infer_type(c, nt_ref(nt, w, "value"));
+        if (wk == NK_LocalVariableOperatorWriteNode && wt != TY_UNKNOWN && wt != want) wt = TY_POLY;
+        if (!ty_is_unknown_or_void(wt)) want = ty_unify(want, wt);
+      }
+      free(sids);
+    }
     /* a String tag the rule made the shared handle is
        that String already; resetting it each round kept the fixpoint from
        settling */

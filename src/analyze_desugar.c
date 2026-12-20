@@ -5680,7 +5680,9 @@ int desugar_compose_method_operand(Compiler *c) {
 int desugar_array_op_to_ary(Compiler *c) {
   int n_to_ary = -1;
   const int *resp = comp_name_responders(c, "to_ary", 0, &n_to_ary);
-  if (n_to_ary == 0) return 0;
+  /* (a top-level def is every object's) */
+  int top_ary = call_target(c, -1, -1, "to_ary", CT_TOP, NULL) >= 0;
+  if (n_to_ary == 0 && !top_ary) return 0;
   int to_ary_ver = ct_version_named(c, "to_ary");
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -5710,7 +5712,7 @@ int desugar_array_op_to_ary(Compiler *c) {
       LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
       if (lv && !ty_is_object(lv->type) && lv->type != TY_POLY && lv->type != TY_UNKNOWN) continue;
     }
-    if (!to_ary_ver && resp && n_to_ary > 0) {
+    if (!to_ary_ver && !top_ary && resp && n_to_ary > 0) {
       int any_k = 0;
       for (int ri = 0; ri < n_to_ary; ri++)
         if (!cls_fact_excludes(c, av[0], resp[2 * ri])) { any_k = 1; break; }
@@ -5723,7 +5725,17 @@ int desugar_array_op_to_ary(Compiler *c) {
     if ((sp_streq(nm, "concat") || named) && cplan_user_fresh(c, id).dispatch != CP_NONE) continue;
     TyKind at = infer_type(c, av[0]);
     if (!ty_is_object(at)) continue;
-    int mi = comp_implicit_to_ary_mi(c, id, av[0], ty_object_class(at));
+    int mi = comp_implicit_to_ary_mi(c, id, av[0], ty_object_class(at)), root = 0;
+    /* (none on the chain: the roots', a top-level def's or a reopened Object's, as an implied call) */
+    if (mi < 0 && (mi = cplan_conv_root_method(c, id, ty_object_class(at), "to_ary")) >= 0) {
+      root = 1;
+      if (c->scopes[mi].class_id < 0 && cplan_top_name_reads_self(c, "to_ary")) {
+        unsupported_feature_collect(c, av[0], "an implicit conversion of an object other than main through the "
+                                    "top-level #to_ary, which reads self, is not supported: it would run with main "
+                                    "as self; define #to_ary in a class or in a reopened Object (see docs/limitations.md)");
+        continue;
+      }
+    }
     if (mi < 0 || c->scopes[mi].nparams != 0 || !ty_is_array(c->scopes[mi].ret)) continue;
     int base = nt->count;
     int tp = nt_new_node(nt, "CallNode");
@@ -5733,6 +5745,7 @@ int desugar_array_op_to_ary(Compiler *c) {
     nt_node_set_str(nt, tp, "name", "to_ary");
     nt_node_set_str(nt, tp, "ary_conv", "1");   /* a nil operand: TypeError, not NoMethodError */
     nt_set_ignore_visibility(nt, tp, 1);        /* CRuby converts through a private to_ary too */
+    if (root) nt_node_set_int(nt, tp, "implied_conv", 1);
     nt_node_set_ref(nt, tp, "arguments", -1);
     nt_node_set_ref(nt, tp, "block", -1);
     nt_node_set_arr(nt, na, "arguments", &tp, 1);
@@ -19477,6 +19490,15 @@ int desugar_to_proc_block_arg(Compiler *c) {
     /* (the block argument makes the call on its expression: the plan's site and operand) */
     if (ty_is_object(ct)) {
       if (cplan_block_arg_to_proc(c, blk, ex, ty_object_class(ct)) != BTP_CONVERTS) continue;
+      /* (a top-level to_proc that reads self takes main's: an object's conversion through it is refused) */
+      int rm = cplan_conv_root_method(c, blk, ty_object_class(ct), "to_proc");
+      if (rm >= 0 && c->scopes[rm].class_id < 0 && cplan_top_name_reads_self(c, "to_proc") &&
+          cplan_implied_target(c, blk, ex, ty_object_class(ct), "to_proc", 0, NULL) < 0) {
+        unsupported_feature_collect(c, ex, "an implicit conversion of an object other than main through the "
+                                    "top-level #to_proc, which reads self, is not supported: it would run with main "
+                                    "as self; define #to_proc in a class or in a reopened Object (see docs/limitations.md)");
+        continue;
+      }
     }
     else {
       if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
@@ -19496,6 +19518,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
     /* (`&nil` is no block: a nil value converts to none) */
     nt_set_safe_nav(nt, tpcall, 1);
     nt_node_set_int(nt, tpcall, "implied_conv", 1);   /* (the row's implied call: with no to_proc yet, TypeError, ct_call_face) */
+    nt_set_ignore_visibility(nt, tpcall, 1);   /* (CRuby's conversion calls a private to_proc: a top-level def's) */
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
     if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC, 1)) changed = 1;
@@ -30051,13 +30074,15 @@ static int chk_n, chk_cap;
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   chk_n = 0;
   for (int i = 0; i < n; i++) {
-    if (v[i].def < 0 || v[i].cls < 0 || v[i].cm) continue;
-    const char *dn = nt_str(nt, v[i].def, "name"), *cn = class_def_key(c, v[i].cls);
+    /* (a top-level def is Object's) */
+    if (v[i].def < 0 || v[i].cls < -1 || v[i].cm) continue;
+    const char *dn = nt_str(nt, v[i].def, "name"), *cn = v[i].cls < 0 ? "Object" : class_def_key(c, v[i].cls);
     int hook = 0;
     for (int h = 0; dn && conv_hooks[h] && !hook; h++) hook = sp_streq(dn, conv_hooks[h]);
-    NodeKind k = nt_kind(nt, v[i].cls);
+    NodeKind k = v[i].cls < 0 ? NK_ModuleNode : nt_kind(nt, v[i].cls);
     if (!hook || !cn || strlen(cn) >= 32 || (k == NK_ClassNode && nt_ref(nt, v[i].cls, "superclass") >= 0) ||
-        !nt_is_class_or_mod_kind(k) || (!cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
+        !nt_is_class_or_mod_kind(k) ||
+        (v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
       continue;
     SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
     snprintf(chk_pairs[chk_n][0], 32, "%s", cn);
@@ -30162,9 +30187,13 @@ static void refuse_conv_hook_ty(Compiler *c, int site, TyKind t, const char *hoo
       if (comp_name_responder(c, q, hook, CT_OWN) >= 0) return;
     }
     if (cls && !is_object_base_name(cls) && sp_streq(hook, "to_proc")) return;
+    /* (...and Object's to_str, which its conversion calls: emit_obj_conv, emit_path_expr) */
+    if (cls && !is_object_base_name(cls) && sp_streq(hook, "to_str")) return;
   }
   const char *owner = cls ? conv_hook_owner(cls, hook) : NULL;
   if (!owner || chk_site_answers(cls, hook, owner)) return;
+  /* (a builtin class's own hook stands ahead of Object's: a String's to_str) */
+  if (is_object_base_name(owner) && builtin_answers_ahead_of(cls, hook, owner)) return;
   snprintf(msg, sizeof msg, "an implicit conversion of a value of class %s through %s#%s, which the program redefines, is not supported: "
            "the conversion would not call it; call %s explicitly here (see docs/limitations.md)", cls, owner, hook, hook);
   unsupported_feature_collect(c, site, msg);

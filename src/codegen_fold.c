@@ -5900,8 +5900,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
        its own lowering writes `dest` where it carries a value. So is one
        whose value never comes (`(c and next 9; throw :t)`): a throw's C value
        is a boxed nil, which a typed `dest` does not take. */
-    int is_cf = (tk == NK_NextNode || tk == NK_BreakNode ||
-                 tk == NK_ReturnNode || tk == NK_RedoNode) ||
+    int is_cf = nt_is_jump(nt, tail) || (tk == NK_BeginNode && begin_diverges(c, tail)) ||
                 cplan_diverges(c, tail, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
     if (is_cf) emit_stmt(c, tail, g_pre, bi);
     else {

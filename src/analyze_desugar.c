@@ -5616,6 +5616,17 @@ static int mrv_arms(const NodeTable *nt, int v, int *out, int cap) {
    receiver? (`(s << "a") << "b"` already appends to s.) */
 static int mrv_paren_value(const NodeTable *nt, int v) {
   NodeKind k = nt_kind(nt, v);
+  /* (another paren by its own value: one answering a call's, which the
+     call reaches, moved the call in again on each round, one paren deeper,
+     and a chain of `(nil; (nil; s).concat(x)).concat(x)` ran inference to
+     its cap) */
+  for (int d = 0; k == NK_ParenthesesNode && d < 64; d++) {
+    int b = nt_ref(nt, v, "body"), bn = 0;
+    const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    if (!bn) return 1;
+    v = bb[bn - 1];
+    k = nt_kind(nt, v);
+  }
   if (k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
       k == NK_ClassVariableReadNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode ||
       k == NK_ParenthesesNode || k == NK_OrNode) return 1;

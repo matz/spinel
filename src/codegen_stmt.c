@@ -15973,7 +15973,21 @@ int emit_ver_cell_cls_write(Compiler *c, int id, Buf *b, int indent) {
   }
   return sc && sc->is_cmethod && sc->class_id >= 0 && sc->class_id != vc_cls - 1;
 }
+static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent);
+/* A statement is emitted with the enclosing call's conversion hold
+   suspended. A block body the call runs in place (`n.times do ... end` on
+   a boxed count) is emitted inside that call's operand collection, and a
+   conversion one of its statements makes (the String `s.prepend(v)` reads
+   from a boxed local the body assigns) was declared in front of the call:
+   evaluated once, before the loop had assigned the local. A statement's
+   own call opens its own hold. */
 void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
+  ConvHold *sv_hold = g_conv.hold;
+  g_conv.hold = NULL;
+  emit_stmt_held(c, id, b, indent);
+  g_conv.hold = sv_hold;
+}
+static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 's');
 #endif

@@ -2065,6 +2065,66 @@ int sp_at_exit_armed = 0;
 /* What the hooks read as `$!`: the exception ending the program, and after a
    hook that raises or exits, that hook's. */
 void *sp_at_exit_errinfo = NULL;
+/* GC: the roots a raise keeps between its throw and the handler that takes
+   it. Here rather than in the header, every program compiled its own copy of
+   these markers. The window of the exception stack is [0, sp_exc_top]; the
+   slots above it are cleared, since a slot that leaves the window keeps its
+   pointer, and pushing back over it would cover a dangling one (#3404). The
+   collecting worker clears its own here, and a worker that parks for another's
+   collection clears its own when it publishes (sp_publish_worker_roots), since
+   only the owner may write its thread-local window. */
+void sp_exc_clear_above_window(void) {
+  for (int i = sp_exc_top + 1; i < SP_EXC_STACK_MAX; i++) {
+    sp_exc_obj[i] = NULL;
+    sp_exc_msg[i] = NULL;
+  }
+}
+/* Most raises pass string literals (rodata, marker byte not 0xfe: a no-op for
+   sp_mark_string), but a message built by sp_sprintf is a heap string; unmarked,
+   a collection between the raise and the handler reading it would sweep it and
+   leave sp_exc_msg[i] dangling. */
+void sp_mark_in_flight_exceptions(void) {
+  /* <=: a rescue arm pops its frame (sp_exc_top--) BEFORE materializing the
+     exception from the popped slot, and that materialization allocates -- the
+     just-consumed message/object at [sp_exc_top] must survive it. */
+  for (int i = 0; i <= sp_exc_top && i < SP_EXC_STACK_MAX; i++) {
+    sp_mark_string(sp_exc_msg[i]);
+    if (sp_exc_obj[i]) sp_gc_mark(sp_exc_obj[i]);  /* carried subclass object + its ivars */
+  }
+  sp_exc_clear_above_window();
+  if (sp_pending_exc_obj) sp_gc_mark(sp_pending_exc_obj);
+  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
+  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
+  for (int i = 0; i < sp_rescue_sp; i++)
+    if (sp_exc_handling[i]) sp_gc_mark(sp_exc_handling[i]);  /* handled exceptions */
+  if (sp_at_exit_errinfo) sp_gc_mark(sp_at_exit_errinfo);
+}
+/* The in-flight break values -- ensures between the throw and the landing can
+   allocate and collect. */
+extern struct sp_Proc *sp_trap_proc[SP_SIG_MAX];   /* the program's Signal.trap table */
+void sp_mark_brk_vals(void) {
+  for (int i = 0; i < sp_brk_top; i++) sp_mark_rbval(sp_brk_val[i]);
+  /* in-flight catch/throw values: same throw-to-landing lifetime story
+     (slots are nil-initialized at catch entry, so every entry is valid) */
+  for (int i = 0; i < sp_catch_top; i++) sp_mark_rbval(sp_catch_val[i]);
+  /* cause chain in flight between a raise and its handler */
+  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
+  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
+  if (sp_explicit_cause) sp_gc_mark(sp_explicit_cause);
+  /* introspection values staged between a raise and its handler */
+  if (sp_pending_exc_flags & 1) sp_mark_rbval(sp_pending_exc_recv);
+  if (sp_pending_exc_flags & 2) sp_mark_rbval(sp_pending_exc_key);
+  if (sp_pending_exc_flags & 4) sp_mark_rbval(sp_pending_exc_val);
+  /* installed Signal.trap proc handlers stay live */
+  for (int si = 0; si < SP_SIG_MAX; si++)
+    if (sp_trap_proc[si]) sp_gc_mark(sp_trap_proc[si]);
+}
+/* The current fiber's chain of in-flight return values (suspended fibers are
+   handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
+   is delivered, so this is cheap and safe when no return is in flight. */
+void sp_mark_proc_homes(void) {
+  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
+}
 /* A raise nothing takes as a rescue arm would have it: the object it carries,
    or one made for it, with the cause it was raised with. */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause) {

@@ -1507,9 +1507,11 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else %s\n", left);
   }
-  else if (repr_of(c, bb[bn - 1]).kind == RK_BOXED || fa_t == TY_RATIONAL || fa_t == TY_BIGINT) {
+  else if (repr_of(c, bb[bn - 1]).kind == RK_BOXED || (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN)) {
     /* (a Rational or a Bignum answer is a number: boxed, it takes the same
-       check) */
+       check; so does an answer of a kind the search does not take, which
+       may still be nil, `"a" if c`: the check raises CRuby's TypeError for
+       what is not nil) */
     if (repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
       free(cb.p); cb = bx;
@@ -1527,14 +1529,6 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (_t%d) _t%d = sp_oint_of(_t%d);\n", tsa, tres, tmid);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (_t%d) %s else %s\n", tsm, left, right);
-  }
-  else if (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN) {
-    /* an answer of no kind the search takes: CRuby's TypeError */
-    Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_raise_cls(\"TypeError\", sp_sprintf(SPL(\"wrong argument type %%s (must be numeric, true, false or nil)\"), "
-                      "sp_poly_class_name(%s)));\n", bx.p ? bx.p : "sp_box_nil()");
-    free(bx.p);
   }
   else {
     emit_indent(g_pre, g_indent + 1);
@@ -15135,6 +15129,10 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   }
   buf_puts(b, " default: ");
   int dmi = mi >= 0 && dispatch_arm_scope(c, mi) >= 0 ? dispatch_arm_scope(c, mi) : mi;
+  /* (a base method the C does not write takes the miss: the copy of a bare
+     `class X < Struct` base's __enum_to_a, which never runs, calling X's
+     each) */
+  if (dmi >= 0 && !scope_is_emitted(c, dmi)) dmi = -1;
   int oci = comp_core_class(c, CORE_OBJECT);
   int root = dmi >= 0 && cid != oci && (c->scopes[dmi].class_id < 0 || c->scopes[dmi].class_id == oci);
   if (root) {

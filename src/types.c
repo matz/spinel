@@ -839,6 +839,13 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
      confirmed empirically (--emit-types on a direct sample(random: r)):
      a KeywordHashNode literal's inferred type is a Hash kind, not TY_INT,
      so no AST-shape inspection is needed, unlike it first looked. */
+  /* String#<< answers its receiver, a String whatever it appends (an
+     Integer appends a codepoint): `x = (yield.instance_variable_get(:@s)
+     << "?")` on a site whose receiver is a String read out of a box */
+  if (!strcmp(name, "<<") && argc == 1 && recv == TY_STRING) {
+    *out = TY_STRING;
+    return 1;
+  }
   if (!strcmp(name, "sample") && argc == 1 && ty_recv_is_plain_array(recv)) {
     *out = ty_is_hash(arg0) ? ty_array_elem(recv) : recv; return 1;
   }

@@ -76,6 +76,17 @@ end
   show("pairs") { o.to_h } unless o.is_a?(Integer)
 end
 
+# a pair is taken as it is when its turn comes: a later to_ary does not change it
+class Meddler
+  def initialize(pair) = @pair = pair
+  def to_ary
+    @pair[1] = 99
+    [:c, 3]
+  end
+end
+first = [:a, 1]
+[Elements.new(first, Meddler.new(first)), 0].each { |o| p o.to_h unless o.is_a?(Integer) }
+
 # the result is a new Array, and survives a collection
 many = [Pairs.new(3000), 1].first
 list = many.entries

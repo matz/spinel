@@ -2613,7 +2613,7 @@ static sp_RbVal sp_obj_each_pairs(sp_RbVal v) {
                                            e.tag == SP_TAG_NIL ? "nil" : e.tag == SP_TAG_BOOL ? (e.v.b ? "true" : "false") : sp_poly_class_name(e)));
     if (sp_poly_length(e) != 2)
       sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)sp_poly_length(e)));
-    sp_PolyArray_push(out, e);
+    sp_PolyArray_push(out, sp_poly_pair_copy(e));   /* (a later element's to_ary may change this pair) */
   }
   return sp_box_poly_array(out);
 }

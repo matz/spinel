@@ -1610,7 +1610,7 @@ static int ie_jump_ty(const NodeTable *nt, int jump, void *ud) {
      infer_type reports for a SplatNode in an array literal; a bare `next`
      yields nil (`[1,2].map { |v| next if v == 1; v }` is [nil, 2]), and so
      does a bare `break`, which leaves a lambda with nil (#8277) */
-  TyKind s = an == 0 ? TY_NIL : nt_kind(nt, av[0]) == NK_SplatNode ? TY_POLY_ARRAY : infer_type(jt->c, av[0]);
+  TyKind s = an == 0 ? TY_NIL : nt_kind(nt, av[0]) == NK_SplatNode ? TY_POLY_ARRAY : an_jump_value_ty(jt->c, av[0]);   /* (an empty `{}` or `[]`: boxed) */
   if (s != TY_UNKNOWN) jt->ty = jt->ty == TY_UNKNOWN ? s : ty_unify(jt->ty, s);
   return 0;
 }
@@ -14087,8 +14087,25 @@ static int an_empty_array_takes(Compiler *c, int b, TyKind other) {
    other arm makes the answer boxed; `if u then Rel.new else [] end` built
    an sp_IntArray into an sp_Rel slot (#4938). Beside an Integer, Float or
    String Array an empty Array is that Array (an_empty_array_takes). */
+/* The kinds (1 << an_empty_container_kind) of the empty containers an arm of a conditional nested in arm b ends in
+   (`elsif c then nil else {} end`, whose own join took the nil for the `{}`) */
+static unsigned an_nested_empty_kinds(Compiler *c, int b, int depth) {
+  const NodeTable *nt = c->nt;
+  if (b < 0 || depth > 8 || vp_one(nt, b, VPS_NONE, &b) != VP1_NODE) return 0;
+  NodeKind k = nt_kind(nt, b);
+  if (k == NK_ElseNode) return an_nested_empty_kinds(c, nt_ref(nt, b, "statements"), depth + 1);
+  if (k != NK_IfNode && k != NK_UnlessNode) return depth ? 1u << an_empty_container_leaf(c, b) & 6u : 0;
+  return an_nested_empty_kinds(c, nt_ref(nt, b, "statements"), depth + 1) |
+         an_nested_empty_kinds(c, nt_ref(nt, b, k == NK_UnlessNode ? "else_clause" : "subsequent"), depth + 1);
+}
 static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, TyKind et) {
   int tk = an_empty_container_kind(c, then_b), ek = an_empty_container_kind(c, else_b);
+  /* (an empty container a conditional nested in one arm ends in, beside another arm's settled type of no such
+     container: boxed, as a direct one is) */
+  unsigned tn = an_nested_empty_kinds(c, then_b, 0), en = an_nested_empty_kinds(c, else_b, 0);
+  if ((en & 2 && an_empty_container_disagrees(1, tt)) || (en & 4 && an_empty_container_disagrees(2, tt)) ||
+      (tn & 2 && an_empty_container_disagrees(1, et)) || (tn & 4 && an_empty_container_disagrees(2, et)))
+    return TY_POLY;
   if (tk && ek && tk != ek) return TY_POLY;
   if (!ek && an_empty_array_takes(c, then_b, et)) return et;
   if (!tk && an_empty_array_takes(c, else_b, tt)) return tt;

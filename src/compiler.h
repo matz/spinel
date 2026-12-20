@@ -2820,6 +2820,13 @@ int class_lacks_const(Compiler *c, int k, const char *nm);
 /* the one include or prepend of program class k that may not run whose module holds constant nm, where k's
    sure ancestry holds none; -1 for none or several (analyze_util.c) */
 int class_const_by_may_mixin(Compiler *c, int k, const char *nm);
+/* ...where a superclass of k's holds nm for sure: the one include or prepend that may not run, of k's or of a class
+   between k and that superclass, whose module holds nm ahead of it (its constant's key in *mkey); -1 for none or
+   several (analyze_util.c) */
+int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey);
+/* ...that module's slot (its class in *mm, its key in *mk) where it is held as lv, the one the lookup without it
+   finds, is: a read chooses between the two by the run (codegen_util.c); NULL for none */
+const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv, int *mm, const char **mk);
 /* analyze_util.c: does class k or one above it reach the runtime's exception class nm (a module that includes
    Errno reaches Errno::ENOENT), its qualified name in out (when not NULL) */
 int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on);

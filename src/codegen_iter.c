@@ -3244,6 +3244,15 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
       if (want_poly && repr_of(c, bd3[bn3 - 1]).kind != RK_BOXED)
         emit_boxed(c, bd3[bn3 - 1], &tb);
       else if (ywo) emit_oint_expr(c, bd3[bn3 - 1], want_ty, &tb);
+      /* (a boxed tail into a slot of a settled scalar type, a begin over a call no class answers beside a block
+         that yields an Integer: unboxed to it, as the slot reads it) */
+      else if (!want_poly && repr_of(c, bd3[bn3 - 1]).kind == RK_BOXED && nt_kind(nt, bd3[bn3 - 1]) == NK_BeginNode &&
+               is_scalar_ret(want_ty) && !ty_is_nil_void_or_unknown(want_ty)) {
+        Buf eb; memset(&eb, 0, sizeof eb);
+        emit_expr(c, bd3[bn3 - 1], &eb);
+        emit_unbox_text(c, want_ty, eb.p ? eb.p : "sp_box_nil()", &tb);
+        free(eb.p);
+      }
       else emit_expr(c, bd3[bn3 - 1], &tb);
       cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
@@ -5354,7 +5363,9 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   /* a boxed parameter that a nested block captures lives in a cell, which
      the frame declares boxed. A shadow cannot retype that cell, so an
      object element binds boxed into the parameter (as in emit_collect_expr). */
-  int boxed_cell = flv && !one_h && flv->is_cell && fsaved == TY_POLY && ty_is_object(et);
+  /* (so a boxed parameter a nested block writes, over an element of another kind: arm_param_kept_boxed) */
+  int boxed_cell = flv && !one_h && fsaved == TY_POLY &&
+                   ((flv->is_cell && ty_is_object(et)) || (et != TY_POLY && arm_param_kept_boxed(c, block, &binding)));
   /* A String Array that holds the handle (a flat_map's result, whose block
      parameter the scope left widened): the parameter shadowed over it is
      the handle too, as one the scope holds so is (one_h), not the bytes */
@@ -5464,6 +5475,16 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   else if (bp && one_h) {
     emit_indent(b, li + 1);
     buf_printf(b, "lv_%s = _t%d;\n", bp, te);
+  }
+  /* (a String Array's entry is the handle: boxed as the handle, so the block's mutation is the element's) */
+  else if (bp && boxed_cell && et == TY_STRING && sp_streq(kk, "Str") && !live) {
+    emit_indent(b, li + 1);
+    buf_printf(b, "lv_%s = sp_box_nullable_obj((void *)(%s), SP_BUILTIN_STRBUF);\n", bp, es);
+  }
+  /* (an Integer or Float entry is held with its nil: boxed through it) */
+  else if (bp && boxed_cell && ote) {
+    emit_indent(b, li + 1);
+    buf_printf(b, "lv_%s = %s(%s);\n", bp, oint_box(et), es);
   }
   else if (bp && boxed_cell) emit_iter_param_assign(c, block, bp0, bp, et, es, b, li + 1);
   else if (bp) {

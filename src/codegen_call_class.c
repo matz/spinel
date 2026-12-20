@@ -2060,13 +2060,20 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && cgh.r.handle) {
-          size_t sref_len = strlen(cg_key) + 5;
-          char *sref = sp_xmalloc(sref_len);
-          snprintf(sref, sref_len, "cst_%s", cg_key);
-          emit_strbuf_node_read(c, id, sref, b);
-          free(sref);
+        /* (an NM a superclass holds, behind an include that may not run whose module holds one too: the
+           module's where the run says the include ran) */
+        int amm = -1;
+        const char *amk = NULL;
+        Buf cref = {0};
+        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk))
+          buf_printf(&cref, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : cst_%s)", cg_rk, amm, amk, cg_key);
+        if (cref.p) {
+          if (cgv && cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
+          else buf_puts(b, cref.p);
+          free(cref.p);
         }
+        else if (cgv && cgh.r.handle && !native_handle_wanted(c, id))
+          str_read_named_handle(b, "cst_", cg_key);
         else buf_printf(b, "cst_%s", cg_key);
         if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");
@@ -2204,6 +2211,20 @@ static int emit_const_defined_call(Compiler *c, int id, Buf *b, int recv, int ar
      between the two answers by its truth. */
   NodeKind fk = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int cd_own = fk == NK_FalseNode || fk == NK_NilNode;
+  /* a receiver the call names no class or module by (a constant no code
+     defines, whose read raises its NameError) is read ahead of the answer */
+  if (cd_rk == CG_NONE || cd_rk == CG_UNTABLED) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
+    if (!const_flag_literal(fk)) {
+      buf_puts(b, "("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
+      emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
+      buf_puts(b, " : ");
+      emit_const_defined_answer(c, recv, cd_rk, qm, 1, b);
+    }
+    else emit_const_defined_answer(c, recv, cd_rk, qm, cd_own, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   if (!const_flag_literal(fk)) {
     buf_puts(b, "(("); emit_cond(c, argv[1], b); buf_puts(b, ") ? ");
     emit_const_defined_answer(c, recv, cd_rk, qm, 0, b);
@@ -7511,7 +7532,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           }
         }
         if (can_arms && !cp.is_value) {
-          int nsub = 0, plain = pure_args;
+          /* arguments with an effect (`new((Object.new; s))`) run once,
+             ahead, into the temps every arm reads */
+          int nsub = 0, plain = pure_args || (nt_ref(nt, id, "block") < 0 && g_pre);
           for (int k = 0; plain && k < c->nclasses; k++) {
             if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
                 !cplan_cmethod_may_run_on(c, encl, k)) continue;
@@ -7526,6 +7549,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             nsub++;
           }
           if (plain && nsub > 0) {
+            int sv_argov = g_argov.n;
+            if (!pure_args) emit_args_in_source_order(c, argv, argc, g_pre);
             buf_puts(b, "(");
             for (int k = 0; k < c->nclasses; k++) {
               if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
@@ -7550,6 +7575,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             }
             emit_bare_new_arm(c, id, new_cls, &cp, 1, 0, 1, skey, scls, ncls->c_name, argc, argv, b);
             buf_puts(b, ")");
+            view_unbind(sv_argov);
             return 1;
           }
         }

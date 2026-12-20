@@ -1746,6 +1746,200 @@ void elab_top_place(Compiler *c, int node, int *file, int *rank) {
 }
 int elab_map_builds(const Compiler *c) { return c && c->lrec ? c->lrec->builds : -1; }
 
+/* Does `node` (or any descendant outside nested defs, lambdas, classes,
+   modules, and blocks) contain a top-level `return` that could exit the file
+   early? */
+static int elab_stmt_has_top_return(const NodeTable *nt, int id, int depth) {
+  if (id < 0 || depth > 128) return 1;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ReturnNode) return 1;
+  if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode ||
+      nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode)
+    return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (elab_stmt_has_top_return(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+
+static int elab_in_pre_or_post_exec(const NodeTable *nt, const int *par, int id) {
+  for (int p = id, d = 0; par && p >= 0 && d < 256; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_PreExecutionNode || k == NK_PostExecutionNode) return 1;
+  }
+  return 0;
+}
+
+/* Is `ld` a statically resolved `require` or `require_relative` (not
+   `autoload`, not an open/computed set) targeting a file > 0? */
+static int elab_static_req_target(const NodeTable *nt, int ld) {
+  if (ld < 0 || nt_kind(nt, ld) != NK_LoadNode) return -1;
+  if (nt_int(nt, ld, "autoload", 0)) return -1;
+  const char *how = nt_str(nt, ld, "how");
+  const char *meth = nt_str(nt, ld, "method");
+  if (!how || !sp_streq(how, "file")) return -1;
+  if (!meth || (!sp_streq(meth, "require") && !sp_streq(meth, "require_relative"))) return -1;
+  int tf = (int)nt_int(nt, ld, "target_file", -1);
+  return tf > 0 && tf < nt_nroots(nt) ? tf : -1;
+}
+
+/* Cached cross-region unconditional-require matrix for elab_order:
+   first_req_seq[fb * nr + fa] is the earliest statement index `ev` in file
+   `fb` (in `fb`'s own region) of an unconditional top-level static `require`
+   or `require_relative` targeting `tf` such that `tf` cannot reach `fb`
+   (no cycle / no open require) and `tf` unconditionally requires `fa` (or
+   `tf == fa`). INT_MAX when no such require exists. Rebuilt at most once per
+   LoadRecord build (O(nr^2 + nLoads)), making elab_req_before O(1). */
+typedef struct {
+  const LoadRecord *r;
+  const NodeTable *nt;
+  int builds, nr, nst;
+  unsigned nt_ver;
+  int *first_req_seq;
+} ElabReqCache;
+static ElabReqCache g_req_cache;
+
+static void elab_req_cache_ensure(Compiler *c, const LoadRecord *r) {
+  const NodeTable *nt = c->nt;
+  int nr = nt_nroots(nt);
+  if (g_req_cache.r == r && g_req_cache.nt == nt && g_req_cache.builds == r->builds &&
+      g_req_cache.nr == nr && g_req_cache.nst == r->nst && g_req_cache.nt_ver == nt->version &&
+      g_req_cache.first_req_seq)
+    return;
+  size_t nn = (size_t)(nr > 0 ? nr : 1) * (size_t)(nr > 0 ? nr : 1);
+  free(g_req_cache.first_req_seq);
+  g_req_cache.first_req_seq = sp_xmalloc(sizeof(int) * nn);
+  for (size_t i = 0; i < nn; i++) g_req_cache.first_req_seq[i] = INT_MAX;
+  g_req_cache.r = r;
+  g_req_cache.nt = nt;
+  g_req_cache.builds = r->builds;
+  g_req_cache.nr = nr;
+  g_req_cache.nst = r->nst;
+  g_req_cache.nt_ver = nt->version;
+  if (nr < 2) return;
+
+  /* 1. Build direct adjacency for ANY LoadNode per file, plus `has_open[f]`. */
+  unsigned char *has_open = sp_xcalloc((size_t)nr, 1);
+  unsigned char *any_adj = sp_xcalloc(nn, 1);
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int eld = ld < r->n ? r->at[ld] : -1;
+    if (eld < 0) continue;
+    int cur = r->st[eld].file;
+    if (cur < 0 || cur >= nr) continue;
+    if (prog_load_open(nt, ld)) { has_open[cur] = 1; continue; }
+    int nc = prog_load_ncand(nt, ld);
+    if (nc > 0) {
+      for (int i = 0; i < nc; i++) {
+        int tf = prog_load_cand(nt, ld, i);
+        if (tf >= 0 && tf < nr) any_adj[(size_t)cur * (size_t)nr + (size_t)tf] = 1;
+      }
+    } else {
+      int tf = (int)nt_int(nt, ld, "target_file", -1);
+      if (tf >= 0 && tf < nr) any_adj[(size_t)cur * (size_t)nr + (size_t)tf] = 1;
+    }
+  }
+  /* Compute transitive reachability + open-reachability from each file. */
+  unsigned char *may_reach = sp_xcalloc(nn, 1);
+  unsigned char *reaches_open = sp_xcalloc((size_t)nr, 1);
+  int *q = sp_xmalloc(sizeof(int) * (size_t)nr);
+  for (int s = 0; s < nr; s++) {
+    unsigned char *row = &may_reach[(size_t)s * (size_t)nr];
+    int qh = 0, qt = 0;
+    row[s] = 1;
+    q[qt++] = s;
+    while (qh < qt) {
+      int u = q[qh++];
+      if (has_open[u]) reaches_open[s] = 1;
+      const unsigned char *uadj = &any_adj[(size_t)u * (size_t)nr];
+      for (int v = 0; v < nr; v++) {
+        if (uadj[v] && !row[v]) { row[v] = 1; q[qt++] = v; }
+      }
+    }
+  }
+  free(any_adj);
+  free(has_open);
+
+  /* 2. Build direct unconditional top-level require adjacency + closure. */
+  unsigned char *uadj = sp_xcalloc(nn, 1);
+  for (int f = 0; f < nr; f++) {
+    int st = prog_root_stmts(c, f), m = 0;
+    const int *vs = st >= 0 ? nt_arr(nt, st, "body", &m) : NULL;
+    for (int k = 0; k < m; k++) {
+      int v = vs[k];
+      if (v < 0) continue;
+      if (elab_stmt_has_top_return(nt, v, 0)) break;
+      int tf = elab_static_req_target(nt, v);
+      if (tf < 0) continue;
+      int ev = v < r->n ? r->at[v] : -1;
+      if (ev < 0 || r->st[ev].may || r->st[ev].partial) continue;
+      uadj[(size_t)f * (size_t)nr + (size_t)tf] = 1;
+    }
+  }
+  unsigned char *uncond = sp_xcalloc(nn, 1);
+  for (int s = 0; s < nr; s++) {
+    unsigned char *row = &uncond[(size_t)s * (size_t)nr];
+    int qh = 0, qt = 0;
+    row[s] = 1;
+    q[qt++] = s;
+    while (qh < qt) {
+      int u = q[qh++];
+      const unsigned char *ur = &uadj[(size_t)u * (size_t)nr];
+      for (int v = 0; v < nr; v++) {
+        if (ur[v] && !row[v]) { row[v] = 1; q[qt++] = v; }
+      }
+    }
+  }
+  free(uadj);
+  free(q);
+
+  /* 3. Populate first_req_seq[fb * nr + fa]. */
+  for (int fb = 0; fb < nr; fb++) {
+    int root = nt_root(nt, fb);
+    int eroot = root >= 0 && root < r->n ? r->at[root] : -1;
+    if (eroot < 0) continue;
+    int fb_reg = r->st[eroot].region;
+    int st = prog_root_stmts(c, fb), m = 0;
+    const int *vs = st >= 0 ? nt_arr(nt, st, "body", &m) : NULL;
+    int *row = &g_req_cache.first_req_seq[(size_t)fb * (size_t)nr];
+    for (int k = 0; k < m; k++) {
+      int v = vs[k];
+      int tf = elab_static_req_target(nt, v);
+      if (tf < 0) continue;
+      int ev = v < r->n ? r->at[v] : -1;
+      if (ev < 0 || r->st[ev].region != fb_reg || r->st[ev].may || r->st[ev].partial) continue;
+      if (reaches_open[tf] || may_reach[(size_t)tf * (size_t)nr + (size_t)fb]) continue;
+      const unsigned char *ur = &uncond[(size_t)tf * (size_t)nr];
+      for (int fa = 1; fa < nr; fa++) {
+        if (fa != fb && ur[fa] && ev < row[fa]) row[fa] = ev;
+      }
+    }
+  }
+  free(may_reach);
+  free(reaches_open);
+  free(uncond);
+}
+
+/* Does `eb`'s file unconditionally `require` / `require_relative` `ea`'s file
+   (directly or transitively) at a top-level statement strictly before `eb`,
+   with no require cycle back to `eb`'s file? If so, `ea` is guaranteed to run
+   before `eb` even when the two files sit in separate unplaced regions. */
+static int elab_req_before(Compiler *c, const LoadRecord *r, int ea, int eb) {
+  const NodeTable *nt = c->nt;
+  int fa = r->st[ea].file, fb = r->st[eb].file;
+  int nr = nt_nroots(nt);
+  if (fa <= 0 || fb < 0 || fa == fb || fa >= nr || fb >= nr) return 0;
+  elab_req_cache_ensure(c, r);
+  int req_seq = g_req_cache.first_req_seq[(size_t)fb * (size_t)nr + (size_t)fa];
+  if (req_seq >= eb) return 0;
+  int root = nt_root(nt, fb);
+  int eroot = root >= 0 && root < r->n ? r->at[root] : -1;
+  if (eroot < 0 || r->st[eroot].region != r->st[eb].region) return 0;
+  const int *par = comp_parent_map(c);
+  if (elab_in_pre_or_post_exec(nt, par, r->st[ea].node) || elab_in_pre_or_post_exec(nt, par, r->st[eb].node))
+    return 0;
+  return 1;
+}
+
 /* The record's order of two nodes: by the points of their statements
    (a method body's nodes at its def's), node ids within one statement. */
 int elab_order(Compiler *c, int a, int b) {
@@ -1753,7 +1947,11 @@ int elab_order(Compiler *c, int a, int b) {
   LoadRecord *r = elab_fresh(c);
   int ea = a >= 0 && a < r->n ? r->at[a] : -1, eb = b >= 0 && b < r->n ? r->at[b] : -1;
   if (ea < 0 || eb < 0 || ea == eb) return a < b ? PROG_BEFORE : PROG_AFTER;
-  if (r->st[ea].region != r->st[eb].region) return PROG_UNKNOWN;
+  if (r->st[ea].region != r->st[eb].region) {
+    if (elab_req_before(c, r, ea, eb)) return PROG_BEFORE;
+    if (elab_req_before(c, r, eb, ea)) return PROG_AFTER;
+    return PROG_UNKNOWN;
+  }
   return ea < eb ? PROG_BEFORE : PROG_AFTER;
 }
 
@@ -3815,7 +4013,19 @@ int elab_def_definee(Compiler *c, int node, int *sg) {
 static void lr_def(ElabRec *x, int def, int fc, int fs, int bvis, int may) {
   const NodeTable *nt = x->c->nt;
   int recv = nt_ref(nt, def, "receiver"), sg, cls = lr_definee(fc, fs, &sg);
-  if (recv >= 0) { cls = lr_receiver(x, nt_def_receiver(nt, recv), fc, LR_FS_SCLASS, &sg, LR_LATE | LR_BODY); sg = 1; bvis = BVIS_PUBLIC; }
+  if (recv >= 0) {
+    int dr = nt_def_receiver(nt, recv);
+    cls = lr_receiver(x, dr, fc, LR_FS_SCLASS, &sg, LR_LATE | LR_BODY); sg = 1; bvis = BVIS_PUBLIC;
+    /* (a constant every write of which is a header of one class, which may not have run, `if c then class K; end
+       end`: the def raises NameError where none ran, and defines on that class where one did) */
+    if (cls == LR_UNKNOWN_CLASS && dr >= 0 && nt_kind(nt, dr) == NK_ConstantReadNode) {
+      const char *dn = nt_str(nt, dr, "name");
+      int i = dn ? lr_srcw_next(x->c->lrec, nt, dn, -1, 0) : -1;
+      int h = i >= 0 ? x->c->lrec->srcw[i].node : -1;
+      int one = h >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, h)) ? lr_one_header_class(x->c, dn, h, -1) : -1;
+      if (one >= 0) cls = one;
+    }
+  }
   else if (fs == LR_FS_IEVAL && cls >= 0) lr_def_definee_set(x->r, def, cls, sg);
   int body = nt_int(nt, def, "alias_forwarder", 0) ? nt_ref(nt, def, "body") : -1, n = 0;
   const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
@@ -8497,6 +8707,7 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
    on the class (its singleton method, from its body or through its
    constant) or from its body (a top-level one)? 0 when not, else what it
    may do (LR_OPAQUE_*) */
+static const char *lr_unreopened_builtin_mixin_ref(Compiler *c, int ref);
 static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   const NodeTable *nt = c->nt;
   if (nt_pass_flag(nt, node, NT_PF_EVENT_HOOK)) return 0;   /* (the call of a hook the record fires: it asked for it) */
@@ -9048,6 +9259,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         foreign_all = 0;
         continue;
       }
+      /* (but `include Kernel` in Object's body or at the top level: Kernel is among Object's ancestors already,
+         where CRuby's include changes nothing) */
+      const char *bmix = mod < 0 && !sg && sp_streq(nm, "include") && (cls == LR_MAIN || cls == lr_core(x->r, CORE_OBJECT))
+                         ? lr_unreopened_builtin_mixin_ref(x->c, av[i]) : NULL;
+      if (bmix && sp_streq(bmix, "Kernel")) { foreign_all = 0; continue; }
       if (mod < 0 && mod != LR_LATER) opaque = LR_OPAQUE_DEFINES;
       /* `include M unless include?(M)` (desugar_guarded_include): an ancestor
          already, M is included again by nothing, and its hook does not fire */
@@ -13655,6 +13871,56 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
   r->last_def_write = 0;
   int take = r->collect && h && h->a == -2 - (int)ELAB_CONST;   /* a constant's writes, for elab_class_candidates */
   int at = !late && p.region >= 0 && p.node >= 0 && p.node < r->n && r->at[p.node] == p.seq;
+  if (r->nregion > 1 && !late && p.region >= 0 && !take) {
+    /* Multi-region: entries from different regions are not ordered by h->v[]
+       index, so find the latest unconditional PROG_BEFORE entry via
+       elab_order (which knows cross-region unconditional requires), then
+       check whether any non-shadowed uncertain/may entry remains. */
+    const LrDef *best = NULL;
+    int best_in = 0;
+    for (int pass = 0; pass < 2; pass++) {
+      for (int i = h ? h->n - 1 : -1, j = t ? t->n - 1 : -1; i >= 0 || j >= 0;) {
+        const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
+        const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
+        if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
+        int in = at && !v->body && v->node >= 0 && v->node < r->n && r->at[v->node] == p.seq;
+        int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
+        int other = in && v->node != p.node;
+        if (o == PROG_UNKNOWN && !other) o = lr_version_order(c, vh, v, p, late);
+        else if (other && o == PROG_AFTER && lr_stmt_repeats(r, c->nt, p)) o = PROG_UNKNOWN;
+        int is_may = o == PROG_BEFORE && !in && v->may && !lr_may_dominates(c->lrec, v, p);
+        if (pass == 0) {
+          if (o != PROG_BEFORE || is_may) continue;
+          if (!best) { best = v; best_in = in; continue; }
+          int cmp;
+          if (best->body || v->body) cmp = PROG_UNKNOWN;
+          else if (best_in && in) cmp = lr_run_order(c, best->node, v->node);
+          else if (best_in) cmp = PROG_AFTER;
+          else if (in) cmp = PROG_BEFORE;
+          else cmp = elab_order(c, best->node, v->node);
+          if (cmp == PROG_BEFORE) { best = v; best_in = in; }
+        } else {
+          if (v == best) continue;
+          if (o != PROG_UNKNOWN && o != PROG_BEFORE) continue;
+          if (best && !best->body && !v->body) {
+            int cmp = (best_in && in) ? lr_run_order(c, v->node, best->node)
+                                      : (best_in ? (o == PROG_BEFORE ? PROG_BEFORE : PROG_UNKNOWN)
+                                                 : (in ? PROG_AFTER : elab_order(c, v->node, best->node)));
+            if (cmp == PROG_BEFORE) continue;
+          }
+          unsure = 1;
+          if (out && h && h->a == LR_KEY_CONST && !*out) *out = v;
+        }
+      }
+    }
+    if (best) {
+      if (out) *out = best;
+      r->last_def_write = 1;
+      return unsure ? ELAB_UNKNOWN : ELAB_YES;
+    }
+    r->last_def_write = 0;
+    return unsure ? ELAB_UNKNOWN : ELAB_NO;
+  }
   for (int i = h ? h->n - 1 : -1, j = t ? t->n - 1 : -1; i >= 0 || j >= 0;) {
     const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
     const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
@@ -16630,6 +16896,11 @@ static int lr_alone_after(Compiler *c, const LrHist *h, const LrDef *v, int sure
    run any number of times. h NULL: the first two only. */
 static int lr_version_order(Compiler *c, const LrHist *h, const LrDef *v, LoadPoint p, int late) {
   LoadPoint q = v->body ? (LoadPoint){ -1, -1, -1 } : elab_point_of(c, v->node);
+  if (!late && !v->body && q.region >= 0 && p.region >= 0 && q.region != p.region) {
+    LoadRecord *r = c->lrec;
+    if (elab_req_before(c, r, q.seq, p.seq)) return PROG_BEFORE;
+    if (elab_req_before(c, r, p.seq, q.seq)) return PROG_AFTER;
+  }
   int body = v->body || (q.region > 0 && (late == 1 || p.region != q.region)) ? lr_version_extent(c, h, v) : 0;
   if (!body) return late == 1 ? (q.region == 0 ? PROG_BEFORE : PROG_UNKNOWN) : elab_cmp(q, p);
   LoadRecord *r = c->lrec;
@@ -26421,6 +26692,21 @@ int elab_class_super(Compiler *c, int cls) {
   const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
   return k && k->has_sup && k->sup >= 0 ? k->sup : -1;
 }
+/* See analyze.h */
+int elab_class_super_by_run(Compiler *c, int cls) {
+  const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || !k->has_sup || k->sup >= 0 || k->sup_ref < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int node = k->sup_ref;
+  if (nt_kind(nt, node) != NK_ConstantReadNode || lr_root_read(nt, node)) return 0;
+  const char *nm = lr_written_name(nt, node);
+  const LrDef *d = NULL;
+  int at = lr_anchor(c, node);
+  LoadPoint p = elab_point_of(c, at);
+  if (!nm || p.region < 0 || lr_const_at(c, at, nm, p, &d, LR_KEY_CONST) != ELAB_UNKNOWN) return 0;
+  return d && d->node >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node) &&
+         lr_one_header_class(c, nm, d->node, at) < 0;
+}
 
 int elab_body_visibility_at(Compiler *c, int node) {
   LoadRecord *r = c->lrec;
@@ -28866,19 +29152,25 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
        leaf: `self::NAME` in the holder's block stays a read through the
        class value (desugar_holder_block_self_const), which finds it so */
     if (collide && nested && h->b > 0 && lr_holder_path_write(c, h)) collide = 0;
-    char key[640];
-    if (sgc) snprintf(key, sizeof key, "%s__singleton__%s", es[i].path, h->name);
-    else if (collide && nested) snprintf(key, sizeof key, "%s__%s", es[i].path, h->name);
+    /* The key identifies a slot. Truncating a long leaf can make
+       different constants share storage, even under the same owner. */
+    if (sgc || (collide && nested)) {
+      const char *sep = sgc ? "__singleton__" : "__";
+      size_t len = strlen(es[i].path) + strlen(sep) + strlen(h->name) + 1;
+      es[i].key = sp_xmalloc(len);
+      snprintf(es[i].key, len, "%s%s%s", es[i].path, sep, h->name);
+    }
     /* A loaded library class such as Addrinfo owns its top-level
        name even without a runtime class id. Give its nested namesake
        a private slot. Local__Addrinfo can itself be a Ruby constant
        or the qualified key of a different entity. */
     else if (nested && g1 == g0 + 1 && is_loaded_stdlib_class(h->name)) {
       es[i].sole = 1;
-      snprintf(key, sizeof key, "__const_%d__%s", es[i].h, h->name);
+      size_t len = (size_t)snprintf(NULL, 0, "__const_%d__%s", es[i].h, h->name) + 1;
+      es[i].key = sp_xmalloc(len);
+      snprintf(es[i].key, len, "__const_%d__%s", es[i].h, h->name);
     }
-    else snprintf(key, sizeof key, "%s", h->name);
-    es[i].key = sp_xstrdup(key);
+    else es[i].key = sp_xstrdup(h->name);
   }
   *pne = ne;
   return es;

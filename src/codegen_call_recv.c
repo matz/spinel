@@ -211,6 +211,10 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
      break, `s << yield(1)` beside `g { break 5 }`): boxed, its filler nil */
   int ya = nt_paren_single(c->nt, arg);
   int yield_untyped = ya >= 0 && nt_kind(c->nt, ya) == NK_YieldNode && ty_is_nil_void_or_unknown(repr_as_ty(c, arg));
+  /* (...and a statements value boxed or of no type, `(nil; stub.join("."))` with a stub that only raises: its C
+     value is the box the statements emitter makes, the nil it fills in for a tail that gives none, no String) */
+  yield_untyped |= nt_kind(c->nt, arg) == NK_ParenthesesNode &&
+                   (repr_of(c, arg).kind == RK_BOXED || ty_is_nil_void_or_unknown(repr_as_ty(c, arg)));
   if (repr_as_ty(c, arg) == TY_POLY || yield_untyped) {
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
@@ -8059,6 +8063,16 @@ int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b) {
   /* the Float's boolean operators: `&` is false, `|` and `^` the argument's truth */
   int bool_op = ans ? 0 : sp_streq(nm, "&") ? 1 : 2;
   if (ct != (sp_streq(nm, "!~") ? TY_BOOL : TY_POLY)) return 0;
+  /* (a String's to_a or to_h: its box is nil where the slot holds none) */
+  if (rt == TY_STRING) {
+    if (!ans || argc != 0) return 0;
+    int ts = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", ts);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? %s : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), sp_box_nil()); })",
+               ts, ans, nm, ts);
+    return 1;
+  }
   int tr = ++g_tmp, ta = -1;
   buf_printf(b, "({ %s _t%d = (", oint_ctype(rt), tr);
   emit_oint_expr(c, recv, rt, b);
@@ -15430,7 +15444,19 @@ static int face_fill_in_place(Compiler *c, int id) {
    rooted temp (named in `bx`) when `hold`, is asked of the runtime's own
    predicate `ok`, and a refusal raises the NoMethodError with the empty args.
    Answers the receiver text the unboxing then reads. */
-static const char *emit_face_accept(const char *ok, const char *name, const char *rs, char *bx, size_t n, int hold) {
+/* An argument whose reading runs nothing and cannot raise: a literal or a variable's read */
+static int face_arg_plain(Compiler *c, int a) {
+  switch (nt_kind(c->nt, a)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    case NK_SymbolNode: case NK_StringNode: case NK_RegularExpressionNode:
+    case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
+      return 1;
+    default:
+      return 0;
+  }
+}
+static const char *emit_face_accept(const char *ok, const char *name, const char *rs, char *bx, size_t n, int hold,
+                                    int argc, const char *args) {
   if (hold) {
     int th = ++g_tmp;
     emit_indent(g_pre, g_indent);
@@ -15439,8 +15465,8 @@ static const char *emit_face_accept(const char *ok, const char *name, const char
     rs = bx;
   }
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (!%s(%s)) sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", %s, 0, (sp_RbVal[]){sp_box_nil()}));\n",
-             ok, rs, name, rs);
+  buf_printf(g_pre, "if (!%s(%s)) sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", %s, %d, (sp_RbVal[]){%s}));\n",
+             ok, rs, name, rs, argc, argc > 0 && args ? args : "sp_box_nil()");
   return rs;
 }
 
@@ -15533,17 +15559,26 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      expression is held first. */
   const char *zok = NULL;   /* the accept test to ask ahead of the unboxing, or NULL */
   int zhold = 0;            /* whether the receiver expression must be held for it */
-  { int zargc = 0;
-    call_args(nt, id, &zargc);
-    if (zargc == 0 && !in_switch) {
+  /* A call whose arguments are each a literal or a variable's read raises the same way with them (NoMethodError#args):
+     reading them ahead of the re-entered call, which reads them again, runs nothing twice. */
+  Buf zab; memset(&zab, 0, sizeof zab);
+  int zargc = 0;
+  { const int *zargv = call_args(nt, id, &zargc);
+    int plain = zargc > 0 && zargc <= 4 && nt_ref(nt, id, "block") < 0;
+    for (int i = 0; plain && i < zargc; i++) plain = face_arg_plain(c, zargv[i]);
+    if ((zargc == 0 || plain) && !in_switch) {
       zok = kind == PF_STRING ? "sp_poly_face_str_ok" : kind == PF_ARRAY ? "sp_poly_face_array_ok" :
             kind == PF_HASH ? "sp_poly_face_hash_ok" : kind == PF_ENUM ? "sp_poly_face_enum_ok" : NULL;
       NodeKind rk = nt_kind(nt, recv);
       zhold = !box && !arg_ran_first(recv, 0) &&
               !((nt_is_lvar_or_ivar_read_kind(rk)) && repr_of(c, recv).kind == RK_BOXED);
+      for (int i = 0; zok && i < zargc; i++) {
+        if (i) buf_puts(&zab, ", ");
+        emit_boxed(c, zargv[i], &zab);
+      }
     } }
   /* (an Enumerable face asks it after its own receiver hold, below) */
-  if (zok && kind != PF_ENUM) rs = emit_face_accept(zok, name, rs, bx, sizeof bx, zhold);
+  if (zok && kind != PF_ENUM) rs = emit_face_accept(zok, name, rs, bx, sizeof bx, zhold, zargc, zab.p);
   emit_indent(g_pre, g_indent);
   switch (kind) {
     /* A String mutator's receiver checks a shared handle's frozen flag
@@ -15608,7 +15643,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
         /* the reject's hold is the one the accept test reads; with none, the
            expression is held here */
         if (zok) {
-          const char *ez = emit_face_accept(zok, name, eb.p, bx, sizeof bx, zhold && sp_streq(eb.p, rs));
+          const char *ez = emit_face_accept(zok, name, eb.p, bx, sizeof bx, zhold && sp_streq(eb.p, rs), zargc, zab.p);
           if (ez == bx) { free(eb.p); memset(&eb, 0, sizeof eb); buf_puts(&eb, bx); }
         }
         buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv(%s, \"%s\");", t, eb.p, name);
@@ -15619,6 +15654,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
                  t, rs, name, (flags & PF_MUT) != 0);
       break;
   }
+  free(zab.p);
   free(rb.p);
   int slot = live_read ? view_bind_temp_read(recv, "sp_poly_to_poly_array", box) : view_bind_temp(recv, t);
   TyKind as = ty_poly_face_kind(kind);
@@ -19390,6 +19426,21 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
    by the caller, just as its runtime helper takes them. The sharing rule
    introduces these snapshots; default operands keep their existing holds.
    Hold even plain reads before later arguments can reassign their slots. */
+/* A boxed receiver held in _t<tr> that the face's accept test (ok, the runtime's own predicate) rejects raises the
+   NoMethodError of the call with its arguments, which are bound (held) already: NoMethodError#args, as CRuby's
+   failed call gives them. Ahead of the runtime helper, whose raise has no argument list to name. */
+void emit_face_miss_args(Compiler *c, const char *ok, const char *name, int tr, int argc, const int *argv) {
+  if (argc <= 0) return;
+  Buf ab; memset(&ab, 0, sizeof ab);
+  for (int i = 0; i < argc; i++) {
+    if (i) buf_puts(&ab, ", ");
+    emit_boxed(c, argv[i], &ab);
+  }
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (!%s(_t%d)) sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){%s}));\n",
+             ok, tr, name, tr, argc, ab.p);
+  free(ab.p);
+}
 static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *argv,
                                     const char *name, const char *fn, unsigned int_args, Buf *b) {
   /* The count is of the operands' evaluations: one an outer binding ran
@@ -19405,7 +19456,8 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
   int tr = -1, ta[2] = { -1, -1 }, views[2] = { -1, -1 }, mark = g_argov.n;
   /* chomp's separator takes nil, which strips nothing */
   int nil_ok = sp_streq(fn, "chomp_sep");
-  if (alloc > 1) {
+  /* (a call with arguments holds them: a receiver that is no String raises with them, NoMethodError#args) */
+  if (alloc > 1 || argc > 0) {
     tr = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     for (int i = 0; i < argc; i++) {
       Repr r = repr_of(c, argv[i]);
@@ -19416,6 +19468,7 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
       if (!boxed && r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(argv[i], ta[i]);
       else view_bind_temp(argv[i], ta[i]);
     }
+    emit_face_miss_args(c, "sp_poly_face_str_ok", name, tr, argc, argv);
     int ts = ++g_tmp;
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);\n", ts, tr, name, ts);

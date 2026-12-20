@@ -1649,6 +1649,12 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || recv >= nt->count) return 0;
   NodeKind rk = nt_kind(nt, recv);
+  /* (parentheses: their last statement's, `(nil; h)[:k]`) */
+  if (rk == NK_ParenthesesNode) {
+    int body = nt_ref(nt, recv, "body"), cnt = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
+    return cnt > 0 && depth < 64 && array_src_holds_range(w, c, st[cnt - 1], depth + 1);
+  }
   if (rk == NK_ArrayNode) {
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
@@ -4429,6 +4435,13 @@ int comp_trampoline_kind(Compiler *c, int mi) {
   if (bexpr < 0) return 0;
   const char *bvn = nt_str(nt, bexpr, "name");
   if (!bvn || !sp_streq(bvn, s->blk_param)) return 0;
+  /* (each argument a parameter's read, or one that reads none: a call compiled as the instance_exec binds a
+     parameter's read to the caller's argument, which a read inside an expression (`(nil; x)`, `x + 1`) is not) */
+  int tac = 0; const int *tav = nt_call_args(nt, call, &tac);
+  for (int i = 0; i < tac; i++) {
+    int a = nt_kind(nt, tav[i]) == NK_SplatNode ? nt_ref(nt, tav[i], "expression") : tav[i];
+    if (a >= 0 && nt_kind(nt, a) != NK_LocalVariableReadNode && nt_subtree_has_kind(nt, a, NK_LocalVariableReadNode)) return 0;
+  }
   return kind;
 }
 

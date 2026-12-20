@@ -3134,12 +3134,17 @@ typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIE
    The first arm records whether falling off the chain reaches a builtin. */
 typedef struct {
   CplanInstanceKind kind;
-  int mi, own, version, builtin_fallback, forward_owner1;
+  int mi, own, version, builtin_fallback, nforwards;
   char cell[32];
   const char *selector;  /* a conditional definition within this version */
   int choice;
 } CplanInstanceArm;
-int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
+/* Each body takes a prefix of the same forwarding chain. Callers
+   interested only in the targets may omit owners. Otherwise reuse
+   the buffer across classes and free its items after the last one. */
+typedef struct { int owner, from; char cell[32]; } CplanInstanceForward;
+typedef struct { CplanInstanceForward *items; int cap; } CplanInstanceOwners;
+int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, CplanInstanceOwners *owners);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
 /* The lookup must raise before a reader can evaluate its arguments. */

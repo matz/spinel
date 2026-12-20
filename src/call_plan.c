@@ -14157,7 +14157,7 @@ typedef struct {
   ElabCaptureIncludes includes;
 } InstanceVersions;
 enum { IM_AMBIGUOUS = -4, IM_INCLUDES = -3, IM_FIXED = -2, IM_UNDEF = -1 };
-static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan);
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan, CplanInstanceOwners *owners);
 
 /* Snapshot a changing target before evaluating bind_call's arguments.
    The direct class switch remains available for fixed definitions and
@@ -14169,7 +14169,7 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   InstanceVersions plan;
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
-    int n = instance_versions(c, id, k, sym, &plan);
+    int n = instance_versions(c, id, k, sym, &plan, NULL);
     if (n > 0 || n == IM_UNDEF || n == IM_INCLUDES || n == IM_AMBIGUOUS) return 1;
   }
   return 0;
@@ -14251,6 +14251,14 @@ static unsigned char *capture_parents_behind_mixin(Compiler *c, const char *name
   return behind;
 }
 
+/* A forwarding entry may disappear while its inherited body stays live. */
+static CplanInstanceForward instance_forward(Compiler *c, int owner, const char *name) {
+  CplanInstanceForward f = { .owner = owner };
+  int k = elab_forwarding_cell(c, owner, name, NULL);
+  if (k >= 0) ver_cell_name(k, f.cell);
+  return f;
+}
+
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
   /* A kept block can run after a redefinition. Asking at its source
      point would manufacture an entry for the wrong time. */
@@ -14265,7 +14273,7 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
    IM_UNDEF or IM_FIXED for a known result, IM_INCLUDES for a chain
    with only include guards. Zero leaves the lookup to the ordinary
    path without proving it fixed. */
-static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan) {
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan, CplanInstanceOwners *owners) {
   if (cplan_rt_site(c, cls)) return 0;
   /* A retained lookup can see changes after its first run. Start at
      the earliest reachable call, falling back to the enclosing definition
@@ -14280,8 +14288,17 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Inst
   }
   ElabVersion *vs = plan->vs;
   ElabCaptureIncludes *includes = &plan->includes;
-  *includes = (ElabCaptureIncludes){ .items = plan->gates, .placed = !deferred };
+  *includes = (ElabCaptureIncludes){ .items = plan->gates, .placed = !deferred, .track_forwards = owners != NULL };
   int n = elab_capture_versions(c, cls, sym, p, vs, VER_MAX_ARMS, includes);
+  if (includes->nforwards) {
+    SP_VEC_ENSURE(owners->items, owners->cap, includes->nforwards, 4);
+    for (int i = 0; i < includes->nforwards; i++) {
+      owners->items[i] = instance_forward(c, includes->forwards[i].owner, sym);
+      owners->items[i].from = includes->forwards[i].from;
+    }
+  }
+  free(includes->forwards);
+  includes->forwards = NULL;
   if (includes->ambiguous) return IM_AMBIGUOUS;
   if (!n && (includes->n || includes->later || includes->fixed)) return IM_INCLUDES;
   if (n <= 0) return 0;
@@ -14340,9 +14357,9 @@ static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym, 
   return root ? core_method_vis(root, sym, 1, NULL) != 0 : builtin_id_has_instance_method(class_builtin_parent(c, k), sym);
 }
 
-static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, int absent) {
+static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, int absent, CplanInstanceOwners *owners) {
   InstanceVersions plan;
-  int n = instance_versions(c, id, cls, sym, &plan), m = 0, g = 0;
+  int n = instance_versions(c, id, cls, sym, &plan, owners), m = 0, g = 0, nf = 0;
   if (n == IM_UNDEF) {
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
@@ -14369,7 +14386,8 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     if (absent || d->kind == LR_REMOVE) continue;
     if (m == VER_MAX_ARMS) return 0;
     CplanInstanceArm arm = { .kind = CP_IM_UNDEF, .version = vs[i].n };
-    if (i >= includes.forward_from) arm.forward_owner1 = includes.forward_owner1;
+    while (nf < includes.nforwards && owners->items[nf].from <= i) nf++;
+    arm.nforwards = nf;
     ver_cell_name(vs[i].cell, arm.cell);
     if (c->ver_cell_dropped && (!version_cell_testable(c, arm.cell) ||
         cplan_cell_dropped(c, comp_gvar(c, arm.cell + 1)))) return 0;
@@ -14409,14 +14427,14 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
   return m;
 }
 
-int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
+int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, CplanInstanceOwners *owners) {
   const ClassInfo *ki = &c->classes[cls];
   if (is_builtin_reopen(ki->name) || ki->is_singleton_of) return 0;
   if (id >= 0 && cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), cls)) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
   if (mi >= 0 && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
-    int n = instance_version_arms(c, id, cls, sym, out, 0);
+    int n = instance_version_arms(c, id, cls, sym, out, 0, owners);
     if (n) return n;
   }
   int stopped = cplan_undef_stops(c, id, cls, sym);
@@ -14433,7 +14451,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
        Its fallback may still depend on a later include. */
     out->builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym, NULL);
     if (out->builtin_fallback && id >= 0 && comp_chain_core_answers(c, cls, sym)) {
-      int n = instance_version_arms(c, id, cls, sym, out, 1);
+      int n = instance_version_arms(c, id, cls, sym, out, 1, NULL);
       if (n) return n;
     }
   }
@@ -14454,21 +14472,23 @@ static int instance_targets(Compiler *c, int id, TyKind rt, int **out, unsigned 
   if (!sym) return -1;
   unsigned char *seen = out ? sp_xcalloc((size_t)c->nscopes, 1) : NULL;
   CplanInstanceArm arms[VER_MAX_ARMS];
+  CplanInstanceOwners owners = {0};
   for (int k = 0; k < c->nclasses; k++) {
-    int m = cplan_boxed_instance_arms(c, id, k, sym, arms);
+    int m = cplan_boxed_instance_arms(c, id, k, sym, arms, forwarded ? &owners : NULL);
     for (int j = 0; j < m; j++) {
       if (arms[j].kind != CP_IM_METHOD) continue;
       if (!out) return 1;
       int mi = arms[j].mi;
       /* The same body can occur first under its own name, then behind
          a visibility entry. Record both before deduplicating by function. */
-      if (forwarded && arms[j].forward_owner1) forwarded[mi] = 1;
+      if (forwarded && arms[j].nforwards) forwarded[mi] = 1;
       if (seen[mi]) continue;
       seen[mi] = 1;
       SP_VEC_ENSURE(*out, cap, n + 1, 4);
       (*out)[n++] = mi;
     }
   }
+  free(owners.items);
   /* A class selects only the functions reachable on that receiver.
      A super_method can escape as a different function, including
      another parent's after a second lookup. Keep each function once
@@ -14510,7 +14530,7 @@ int cplan_instance_lookup_closed(Compiler *c, int id) {
    captured owner. Ordinary bind always performs the owner test. */
 int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms) {
   const char *name = c->scopes[mi].name;
-  int n = instance_version_arms(c, id, cls, name, arms, 0);
+  int n = instance_version_arms(c, id, cls, name, arms, 0, NULL);
   if (n) {
     for (int i = 0; i < n; i++) {
       if (arms[i].kind == CP_IM_GUARD || arms[i].kind == CP_IM_BUILTIN) return 0;
@@ -19052,11 +19072,11 @@ static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
     if (!is_descendant(c, k, e->cls) || cls_fact_excludes_class_value(c, recv, k)) continue;
     if (boxed) {
       CplanInstanceArm arms[VER_MAX_ARMS];
-      if (!cplan_boxed_instance_arms(c, id, k, e->name, arms) || arms[0].kind != CP_IM_METHOD) return 0;
+      if (!cplan_boxed_instance_arms(c, id, k, e->name, arms, NULL) || arms[0].kind != CP_IM_METHOD) return 0;
       if (arms[0].cell[0]) continue;
     } else if (class_value_bind_call_target(c, id, k, e->name, NULL) < 0) return 0;
     InstanceVersions plan;
-    if (instance_versions(c, id, k, e->name, &plan) != IM_FIXED) return 0;
+    if (instance_versions(c, id, k, e->name, &plan, NULL) != IM_FIXED) return 0;
   }
   return 1;
 }
@@ -21068,7 +21088,7 @@ static int instance_capture_reads(Compiler *c, int id, int cls, const char *name
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
     if (count <= 0) return 0;
     CplanInstanceArm arms[VER_MAX_ARMS];
-    int n = cplan_boxed_instance_arms(c, id, k, name, arms), j = 0;
+    int n = cplan_boxed_instance_arms(c, id, k, name, arms, NULL), j = 0;
     while (j < n && !sp_streq(arms[j].cell, cell)) j++;
     if (j == n) return 0;
   }
@@ -29830,7 +29850,7 @@ static void instance_capture_cells(Compiler *c, int keep) {
     if (recv < 0 || !sym || !class_recv_may_be_dynamic(c, recv) || !instance_capture_needed(c, id, sym)) continue;
     for (int k = 0; k < c->nclasses; k++) {
       InstanceVersions plan;
-      int n = instance_versions(c, id, k, sym, &plan);
+      int n = instance_versions(c, id, k, sym, &plan, NULL);
       const ElabVersion *vs = plan.vs;
       for (int j = 0; j < n; j++) {
         if (j && vs[j].cell == vs[j - 1].cell) continue;

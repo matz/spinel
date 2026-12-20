@@ -3658,28 +3658,8 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
      arms (#4218). */
   int cls_side = emit_poly_cls_value_prearm(c, id, name, pos_argc, atmp, atmp_ty, T->atmp_h, htmp, kw, tv,
                                             is_setter_val ? -1 : tr, ret, blk_tmp2, b);
-  /* Where no class method of the program's reaches a class value, so no
-     class-side switch answers it, a Class value answers as a typed one
-     does: through the call's Class row (Module#include?), the receiver's
-     temp the row's $T and each argument read from its temp. The bank
-     defines the class tests the rows read. */
-  if (!cls_side && g_cgp.needs_class_machinery && argc == pos_argc && !has_splat_arg && pos_argc <= 4 &&
-      bop_find(TY_CLASS, name, pos_argc, nt_ref(nt, id, "block") >= 0)) {
-    char crt[48];
-    snprintf(crt, sizeof crt, "sp_unbox_class(_t%d)", tv);
-    int slot[4];
-    /* (an argument boxed only in its temp is the class it is; one boxed of itself, a module that may be nil, is
-       the boxed value the row for it reads) */
-    for (int i = 0; i < pos_argc; i++)
-      slot[i] = atmp_ty[i] == TY_POLY && infer_type(c, argv[i]) != TY_POLY ? view_bind_temp_read(argv[i], "sp_unbox_class", atmp[i])
-                                                                          : view_bind_temp(argv[i], atmp[i]);
-    Buf cb; memset(&cb, 0, sizeof cb);
-    if (emit_builtin_op_arm_text(c, id, nt_ref(nt, id, "receiver"), TY_CLASS, name, crt, tv, &cb))
-      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) _t%d = %s%s%s;\nelse ", tv, tr,
-                 ret == TY_POLY ? "sp_box_bool(" : "", cb.p ? cb.p : "0", ret == TY_POLY ? ")" : "");
-    if (pos_argc > 0) view_unbind(slot[0]);
-    free(cb.p);
-  }
+  if (!cls_side && g_cgp.needs_class_machinery && argc == pos_argc && !has_splat_arg)
+    emit_poly_class_row(c, name, T, b);
   /* a boxed Proc/Curry/Method in a slot a user `call`/`[]` shadows (#4395);
      the keyword split binds by name to a user candidate, so skip it. A
      splatted argument is one temp holding an array, not one temp per

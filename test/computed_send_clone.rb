@@ -35,3 +35,28 @@ rescue NoMethodError => e
   p e.class
 end
 p box.send("CLONE".downcase).n
+
+def rename(name)
+  name.replace("clone")
+end
+
+key = "du" + "p"
+other = key
+key = other
+rename(other)
+p box.public_send(key).n
+
+original = "d" + "u"
+alias_name = original.concat("p")
+forwarded = alias_name
+alias_name = forwarded
+original.replace("clone")
+p box.send(alias_name).n
+
+copy_by_name = ->(method_name) do
+  method_name = "du" + "p" if ARGV.size > 99
+  saved = method_name
+  method_name = saved
+  box.send(method_name)
+end
+p copy_by_name.call("clone").n

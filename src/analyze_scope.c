@@ -1076,6 +1076,9 @@ static const char *local_holds_class_ci(Compiler *c, int v, int *out_ci) {
       if (!wn || !sp_streq(wn, ln)) continue;
       int wv = WK[k] == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
       if (WK[k] == NK_LocalVariableWriteNode && local_write_no_class(nt, wv)) continue;
+      /* (a write of the local's own value, `k = k`, holds what the local held) */
+      if (wv >= 0 && nt_kind(nt, wv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, wv, "name"), ln) &&
+          nt_int(nt, wv, "depth", 0) == nt_int(nt, w, "depth", 0)) continue;
       const char *vn = wv >= 0 && nt_kind(nt, wv) == NK_ConstantReadNode ? nt_str(nt, wv, "name") : NULL;
       int wci = vn ? const_node_class_index(c, wv) : -1;
       if (!vn || wci < 0 || (held && held_ci != wci)) return NULL;

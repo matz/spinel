@@ -1,0 +1,9 @@
+"can't modify frozen Class: Sample"
+true
+false
+5
+false
+true
+"can't modify frozen Class: Counter"
+false
+5

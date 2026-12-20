@@ -30796,14 +30796,17 @@ static int ver_cells_put(Compiler *c) {
     all[nz] = w[k];
     all[nz].k = nz;
     all[nz].g = ver_cell_node(c, cell, w[k].stmt, w[k].n);
-    if (w[k].from > 0) {
-      /* A write before the alias preserves the statement's value.
-         Move its frozen check with it so a failed copy changes nothing. */
-      if (!w[k].vis && !w[k].after) {
-        int owner = nt_int(nt, w[k].node, "alias_freeze_owner", 0);
+    /* Preserve the alias statement's value. When a cell precedes it,
+       move the guard to the first write, even for a fixed source. */
+    if (!w[k].after && w[k].node >= 0) {
+      int owner = nt_int(nt, w[k].node, "alias_freeze_owner", 0);
+      if (owner) {
         nt_node_set_int(nt, all[nz].g, "alias_freeze_owner", owner);
+        nt_node_set_int(nt, all[nz].g, "alias_freeze_singleton", nt_int(nt, w[k].node, "alias_freeze_singleton", 0));
         nt_node_set_int(nt, w[k].node, "alias_freeze_owner", 0);
       }
+    }
+    if (w[k].from > 0) {
       /* Snapshot the original's method or visibility where the alias runs. */
       char src[32];
       if (w[k].vis) ver_vis_cell_name(w[k].from - 1, src);

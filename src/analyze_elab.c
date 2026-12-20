@@ -27729,7 +27729,6 @@ static void lr_alias_alternatives(Compiler *c, LrHist *h, int n, const int *scop
   h->v[0].alias_snapshot = LR_ALIAS_CELL;
   h->v[0].may = 1;
   LrDef copy = h->v[0];
-  nt_node_set_int((NodeTable *)c->nt, copy.node, "alias_freeze_owner", h->a + 1);
   for (int j = 0; j < n; j++) {
     if (j) lr_version(c->lrec, h->a, h->b, h->name, copy);
     *out = lr_grow(*out, cap, *k, sizeof **out);
@@ -27757,6 +27756,13 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n) {
       if (d->kind != LR_ALIAS || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
       int source = d->kept_source ? elab_def_scope_of(c, d->kept_source - 1) : d->scope;
       if (!d->body && !d->kept_source) continue;
+      /* Freezing affects installation, independently of whether the
+         source is fixed or selected by a version cell. A singleton
+         method edits the singleton class of the attached owner. */
+      if (d->body && !d->multi) {
+        nt_node_set_int((NodeTable *)c->nt, d->node, "alias_freeze_owner", h->a + 1);
+        if (h->b) nt_node_set_int((NodeTable *)c->nt, d->node, "alias_freeze_singleton", 1);
+      }
       if (d->alias_snapshot == LR_ALIAS_PENDING) {
         int scopes[VER_MAX_ARMS];
         int ns = lr_body_alias_sources(c, h, d, scopes);

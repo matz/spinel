@@ -16024,9 +16024,11 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
   int owner = (int)nt_int(c->nt, id, "alias_freeze_owner", 0) - 1;
   if (owner >= 0) {
     emit_indent(b, indent);
-    buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_frozen_obj(sp_box_class((sp_Class){%d}), "
+    buf_puts(b, "if (sp_class_frozen_id(");
+    buf_printf(b, nt_int(c->nt, id, "alias_freeze_singleton", 0) ? "sp_sclass_id(%d)" : "%d", owner);
+    buf_printf(b, ")) sp_raise_frozen_obj(sp_box_class((sp_Class){%d}), "
                   "(&(\"\\xff\" \"can't modify frozen %s\")[1]));\n",
-               owner, owner, comp_class_is_module(c, &c->classes[owner]) ? "Module" : "Class");
+               owner, comp_class_is_module(c, &c->classes[owner]) ? "Module" : "Class");
   }
   /* a version cell no emitted code reads is not written (ver_cells_settle) */
   if (cplan_cell_write_dropped(c, id)) return;

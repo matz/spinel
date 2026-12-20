@@ -3026,6 +3026,10 @@ spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [promote] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written
+== test/reject/readonly_global_masgn.rb [default] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
+== test/reject/readonly_global_masgn.rb [promote] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
 == test/reject/record_alias_visibility_super.rb [default] rc=1
 spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
 spinel: 1 refusal, nothing written

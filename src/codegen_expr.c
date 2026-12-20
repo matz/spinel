@@ -3947,6 +3947,17 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     return 1;
   }
   if (ty_k == NK_ConstantPathNode) {
+    /* a parent whose value is no class or module (`S::Y` with S = "a"): CRuby's TypeError */
+    {
+      int par = nt_ref(nt, id, "parent");
+      TyKind pt = par >= 0 ? repr_as_ty(c, par) : TY_UNKNOWN;
+      if (!ty_is_untyped(pt) && pt != TY_CLASS && pt != TY_VOID) {
+        buf_puts(b, "(sp_raise_cls(\"TypeError\", sp_sprintf(\"%s is not a class/module\", sp_poly_inspect(");
+        emit_boxed(c, par, b);
+        buf_printf(b, "))), %s)", slot ? "NULL" : default_value_from_compiler(c, repr_as_ty(c, id)));
+        return 1;
+      }
+    }
     /* a private constant read through its scope: CRuby's NameError */
     {
       char pmsg[512];

@@ -1,0 +1,11 @@
+[TypeError, "\"a\" is not a class/module"]
+[TypeError, "\"a\" is not a class/module"]
+[TypeError, "\"s\" is not a class/module"]
+[TypeError, "3 is not a class/module"]
+[TypeError, "\"loc\" is not a class/module"]
+[TypeError, "[1] is not a class/module"]
+[TypeError, "5 is not a class/module"]
+[TypeError, "nil is not a class/module"]
+[TypeError, "{a: 1} is not a class/module"]
+nil
+3

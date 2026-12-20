@@ -23,3 +23,9 @@ end
   copy = [1]
   p copy
 end
+
+# The gathered binder also writes unread posts and defaults that the
+# body subsequently replaces with a different kind of value.
+1r.step(1r) { |*tail, unused| p tail }
+1r.step(1r) { |x, *tail, z| p x, tail, z }
+1r.step(1r) { |x, a: [], b: {}| p a, b; a = b = 1 }

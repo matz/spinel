@@ -224,7 +224,7 @@ module OpenSSL
           if key.nil?
             name = Native.ec_curve_name(curve, 0)
             raise PKeyError, "invalid curve name" if name.empty? || curve.include?("\0")
-            return init_empty(Native.ec_curve_name(curve, 1))
+            return init_empty(name)
           end
           unless key.is_a?(EC)
             type = key.is_a?(RSA) ? "rsaEncryption" : "ED25519"
@@ -440,7 +440,11 @@ module OpenSSL
       def empty_key? = @private_key_bytes.empty? && @public_key_bytes.empty?
 
       def need_private!(what)
-        raise PKeyError, "EVP_PKEY_derive: missing private key" if empty_key? && what == "dh_compute_key"
+        if empty_key?
+          raise PKeyError, "EVP_PKEY_derive: missing private key" if what == "dh_compute_key"
+          raise PKeyError, "EVP_PKEY_sign: missing private key" if what == "dsa_sign_asn1"
+          raise PKeyError, "#{what} needs a private key; this key is empty"
+        end
         raise ECError, "#{what} needs a private key; this one is public only" if public_only?
       end
 

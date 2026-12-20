@@ -21130,6 +21130,7 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
   const char *sym = class_value_instance_method_sym(c, recv);
   if (!sym) return 0;
   for (int k = 0; n && k < c->nclasses; k++) {
+    if (!class_value_bind_call_arm_class(c, recv, k)) continue;
     int mi = class_value_bind_call_target(c, recv, k, sym, NULL);
     if (mi >= 0) *changed |= bind_args_params(c, id, mi, args + 1, n - 1);
   }

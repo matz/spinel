@@ -8181,6 +8181,23 @@ int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, 
   return mi;
 }
 
+/* The class of such a node's receiver (class_value_instance_method_sym)
+   where it is a class constant, else -1 */
+int class_value_bind_call_static_ci(Compiler *c, int cap) {
+  int recv = cap >= 0 && nt_kind(c->nt, cap) == NK_CallNode ? nt_ref(c->nt, cap, "receiver") : -1;
+  if (recv < 0) return -1;
+  return infer_type(c, recv) == TY_CLASS && !class_recv_is_dynamic(c, recv) ? class_recv_static_ci(c, recv) : -1;
+}
+
+/* Whether class k takes an arm of such a bind_call: the class constant's
+   own class alone, any class where the Class value is the run time's
+   (an arm for another class called a method no call reaches, which was
+   never emitted) */
+int class_value_bind_call_arm_class(Compiler *c, int cap, int k) {
+  int sci = class_value_bind_call_static_ci(c, cap);
+  return sci < 0 || k == sci;
+}
+
 /* Whether a bind_call on such a node (class_value_instance_method_sym) meets
    a class it has no arm for: a user class the arms skip, a builtin the
    program reopens with the method, or, for a Class value the run time
@@ -8191,7 +8208,7 @@ int class_value_bind_call_gap(Compiler *c, int node) {
   const char *sym = class_value_instance_method_sym(c, node);
   if (!sym) return 0;
   int recv = nt_ref(c->nt, node, "receiver");
-  int sci = infer_type(c, recv) == TY_CLASS && !class_recv_is_dynamic(c, recv) ? class_recv_static_ci(c, recv) : -1;
+  int sci = class_value_bind_call_static_ci(c, node);
   int armless = 0;
   for (int k = sci >= 0 ? sci : 0; k < (sci >= 0 ? sci + 1 : c->nclasses) && !armless; k++) {
     if (is_builtin_reopen(c->classes[k].name)) armless = call_target(c, node, k, sym, CT_CAPTURE, NULL) >= 0;

@@ -1281,6 +1281,12 @@ NT_INLINE int nt_ref(const NodeTable *nt, int id, const char *key) {
   }
   return nt_ref_d(nt, id, key, sp_field_disc(key));
 }
+/* The node that names a slot. A constant path assignment carries
+   the path on its target, other writes carry the name themselves. */
+static inline int nt_slot_node(const NodeTable *nt, int id) {
+  uint32_t t = nt_kind_traits(nt_kind(nt, id));
+  return (t & NTK_CPATH) && (t & NTK_ASSIGN_W) ? nt_ref(nt, id, "target") : id;
+}
 /* Is `id` a constant reference whose parent chain contains only constant
    references (no computed parent expression such as `(expr)::D`)? */
 static inline int nt_is_static_const_ref(const NodeTable *nt, int id) {

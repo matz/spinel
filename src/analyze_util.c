@@ -1771,9 +1771,7 @@ static int builtin_scope_lacks_member(Compiler *c, int seg) {
    of the name beside it): CRuby's NameError, "private constant K::NAME
    referenced", K the class that holds it. The message is written to `msg`.
    A lexical read (`NAME` in K's body) and const_get read such a constant;
-   only a read through a scope raises. The declaration is taken as made
-   wherever the read stands: a path read ahead of it in the program's run
-   raises too. */
+   only a read through a scope raises. A placed path read ignores later visibility changes. */
 static int const_visibility_names(const NodeTable *nt, int call, const char *nm) {
   int an = 0;
   const int *av = call_args(nt, call, &an);
@@ -1784,6 +1782,7 @@ static int const_visibility_names(const NodeTable *nt, int call, const char *nm)
   }
   return 0;
 }
+static int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_ConstantPathNode || !c->node_cbody) return 0;
@@ -1799,7 +1798,7 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   if (pk == NK_ConstantPathNode && const_path_private(c, par, msg, msg_n)) return 1;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
-  return const_class_private(c, const_node_class_index(c, par), nm, msg, msg_n);
+  return const_class_private_at(c, const_node_class_index(c, par), nm, id, msg, msg_n);
 }
 /* The same for a read of `nm` through class `ci` (a path's scope, or the
    class a value holds): 1, with CRuby's message in `msg`, when the nearest
@@ -1807,24 +1806,38 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
 /* const_class_private's question of one class or module k: 1 when k makes
    nm private (msg set), 0 when k holds nm otherwise (the lookup ends
    there), -1 when the lookup goes on past k */
-static int const_one_private(Compiler *c, int k, const char *nm, const int *calls, int ncalls, char *msg, size_t msg_n) {
+static int const_one_private(Compiler *c, int k, const char *nm, int site, char *msg, size_t msg_n) {
   const NodeTable *nt = c->nt;
   if (k < 0 || k >= c->nclasses) return -1;
-  int priv = 0, pub = 0, holds = 0;
-  for (int i = 0; i < ncalls; i++)
-    if (calls[i] < c->node_cap && c->node_cbody[calls[i]] == k && const_visibility_names(nt, calls[i], nm)) priv = 1;
-  if (priv) {
-    NT_FOREACH_KIND(nt, NK_CallNode, cid) {
-      const char *cn = nt_str(nt, cid, "name");
-      if (cn && sp_streq(cn, "public_constant") && nt_ref(nt, cid, "receiver") < 0 && cid < c->node_cap &&
-          c->node_cbody[cid] == k && const_visibility_names(nt, cid, nm)) pub = 1;
-    }
-    if (!pub) {
-      snprintf(msg, msg_n, "private constant %s::%s referenced", class_ruby_name(c, k), nm);
-      return 1;
-    }
-    return 0;
+  LoadPoint at = elab_point_of(c, site);
+  /* Only a private declaration known to run before this read can
+     supersede an earlier public one. Without that proof (including
+     reads in methods), keep the unordered visibility rule. */
+  int priv = -1, possible = 0;
+  for (int id = an_calls_named_first(c, "private_constant"); id >= 0; id = an_calls_named_next(id)) {
+    if (id >= c->node_cap || c->node_cbody[id] != k || nt_ref(nt, id, "receiver") >= 0 || !const_visibility_names(nt, id, nm)) continue;
+    LoadPoint p = elab_point_of(c, id);
+    int order = elab_cmp(p, at);
+    if (order == PROG_AFTER) continue;
+    possible = 1;
+    if (order != PROG_BEFORE || elab_point_may(c, id) || elab_point_partial(c, id)) continue;
+    if (priv < 0 || elab_cmp(p, elab_point_of(c, priv)) == PROG_AFTER) priv = id;
   }
+  if (possible) {
+    for (int id = an_calls_named_first(c, "public_constant"); id >= 0; id = an_calls_named_next(id)) {
+      if (id >= c->node_cap || c->node_cbody[id] != k || nt_ref(nt, id, "receiver") >= 0 || !const_visibility_names(nt, id, nm)) continue;
+      LoadPoint p = elab_point_of(c, id);
+      if (priv < 0 || (elab_cmp(p, at) != PROG_AFTER &&
+                       elab_cmp(p, elab_point_of(c, priv)) != PROG_BEFORE)) return 0;
+    }
+    snprintf(msg, msg_n, "private constant %s::%s referenced", class_ruby_name(c, k), nm);
+    return 1;
+  }
+  if (site >= 0) {
+    int own = elab_const_own_at(c, k, nm, at, NULL);
+    if (own != ELAB_UNKNOWN) return own == ELAB_YES ? 0 : -1;
+  }
+  int holds = 0;
   /* a nearer class that holds the name answers the read with its own */
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, wid) {
     const char *wn = nt_str(nt, wid, "name");
@@ -1838,36 +1851,33 @@ static int const_one_private(Compiler *c, int k, const char *nm, const int *call
   return holds ? 0 : -1;
 }
 int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n) {
+  return const_class_private_at(c, ci, nm, -1, msg, msg_n);
+}
+static int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n) {
   const NodeTable *nt = c->nt;
   if (!c->node_cbody || !nm) return 0;
-  /* (the program's private_constant calls, read once for a node table: most
-     programs have none, and a path read asks this each time it is emitted) */
-  static const NodeTable *seen_nt;
-  static int ncalls, calls[256];
-  if (seen_nt != nt) {
-    seen_nt = nt; ncalls = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, cid) {
-      const char *cn = nt_str(nt, cid, "name");
-      if (cn && sp_streq(cn, "private_constant") && nt_ref(nt, cid, "receiver") < 0 && ncalls < 256) calls[ncalls++] = cid;
-    }
-  }
   int named = 0;
-  for (int i = 0; i < ncalls && !named; i++) named = const_visibility_names(nt, calls[i], nm);
+  for (int id = an_calls_named_first(c, "private_constant"); id >= 0 && !named; id = an_calls_named_next(id))
+    named = const_visibility_names(nt, id, nm);
   if (!named) return 0;
+  if (site >= 0) {
+    int owner = elab_const_path_owner_at(c, ci, nm, site);
+    if (owner >= 0) return const_one_private(c, owner, nm, site, msg, msg_n) == 1;
+  }
   for (int k = ci, d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++) {
     /* the class's own table, then its prepended modules, then its included
        ones, the last included first, as the constant lookup walks them: a
        constant lives in the class, not in the origin a prepend puts after
        the prepended modules, so its own table comes first */
     const ClassInfo *ki = &c->classes[k];
-    int r = const_one_private(c, k, nm, calls, ncalls, msg, msg_n);
+    int r = const_one_private(c, k, nm, site, msg, msg_n);
     if (r >= 0) return r;
     for (int i = ki->nprepended_mods - 1; i >= 0; i--) {
-      r = const_one_private(c, ki->prepended_mods[i], nm, calls, ncalls, msg, msg_n);
+      r = const_one_private(c, ki->prepended_mods[i], nm, site, msg, msg_n);
       if (r >= 0) return r;
     }
     for (int i = ki->nincluded_mods - 1; i >= 0; i--) {
-      r = const_one_private(c, ki->included_mods[i], nm, calls, ncalls, msg, msg_n);
+      r = const_one_private(c, ki->included_mods[i], nm, site, msg, msg_n);
       if (r >= 0) return r;
     }
   }

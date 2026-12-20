@@ -1248,6 +1248,7 @@ static inline void nt_set_itself_call(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "itself_readback", 1);
   nt_set_ignore_visibility(nt, id, 1);
   nt_mark_builtin_call(nt, id);
+  if (nt_int(nt, id, "bx_copy", -1) >= 0) nt_node_set_int(nt, id, "bx_copy", -1);
 }
 #define NT_HREF_COUNT 6
 extern const char *const NT_HREF_KEYS[NT_HREF_COUNT];

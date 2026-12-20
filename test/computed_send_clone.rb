@@ -34,3 +34,4 @@ begin
 rescue NoMethodError => e
   p e.class
 end
+p box.send("CLONE".downcase).n

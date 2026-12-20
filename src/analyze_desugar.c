@@ -13221,7 +13221,16 @@ static int dsend_may_spell(Compiler *c, int node, const char *name) {
     if (nt_kind(nt, r) == NK_StringNode && (sp_streq(op, "downcase") || sp_streq(op, "upcase"))) {
       const char *lit = sym_or_str_literal(nt, r);
       for (const unsigned char *p = (const unsigned char *)lit; *p; p++) if (*p >= 128) return 1;
-      return !strcasecmp(name, lit);
+      /* Match the result of the operation. In particular, upcase
+         cannot yield a lowercase method name. */
+      int up = sp_streq(op, "upcase");
+      for (; *lit; lit++, name++) {
+        char ch = *lit;
+        if (up && ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+        if (!up && ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+        if (ch != *name) return 0;
+      }
+      return !*name;
     }
     if (!sp_streq(op, "+") && !sp_streq(op, "concat")) return 1;
     const int *av = nt_call_args(nt, node, &n);

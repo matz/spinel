@@ -967,6 +967,40 @@ static const pm_node_t *sp_sym_proc_source(const pm_node_t *e) {
       !sp_name_buf(g_parser, c->name, name, sizeof name) || !is_to_proc_name(name)) return e;
   return c->receiver;
 }
+/* The receiver of `class << e` with the wrappers that change nothing taken off: parentheses and a begin with no
+   rescue, else or ensure around one statement, when that statement is self or a constant (`class <<
+   (begin; self; end)` is `class << self`). Any other e as it is. */
+static const pm_node_t *sp_sclass_plain_expression(const pm_node_t *e) {
+  const pm_node_t *in = e;
+  for (int d = 0; in && d < 64; d++) {
+    const pm_node_t *body;
+    if (PM_NODE_TYPE(in) == PM_PARENTHESES_NODE) body = ((const pm_parentheses_node_t *)in)->body;
+    else if (PM_NODE_TYPE(in) == PM_BEGIN_NODE) {
+      const pm_begin_node_t *bn = (const pm_begin_node_t *)in;
+      if (bn->rescue_clause || bn->else_clause) return e;
+      if (bn->ensure_clause && bn->ensure_clause->statements) {
+        /* (an ensure that runs nothing: nil, true, false or self statements) */
+        const pm_node_list_t *el = &bn->ensure_clause->statements->body;
+        for (size_t i = 0; i < el->size; i++) {
+          pm_node_type_t et = PM_NODE_TYPE(el->nodes[i]);
+          if (et != PM_NIL_NODE && et != PM_TRUE_NODE && et != PM_FALSE_NODE && et != PM_SELF_NODE) return e;
+        }
+      }
+      body = (const pm_node_t *)bn->statements;
+    }
+    else break;
+    if (!body) return e;
+    if (PM_NODE_TYPE(body) == PM_STATEMENTS_NODE) {
+      if (((const pm_statements_node_t *)body)->body.size != 1) return e;
+      body = ((const pm_statements_node_t *)body)->body.nodes[0];
+    }
+    in = body;
+  }
+  if (in && (PM_NODE_TYPE(in) == PM_SELF_NODE || PM_NODE_TYPE(in) == PM_CONSTANT_READ_NODE ||
+             PM_NODE_TYPE(in) == PM_CONSTANT_PATH_NODE)) return in;
+  return e;
+}
+
 /* The name of the Symbol block argument `node` that LW_SYM_PROC_BLOCK lowers
    to `{ |_spx| _spx.name }` (its length, the bytes in *s); 0 for any other
    node. Used read-only by sp_pm_args_fit (SPINEL_LOWER_ROWS_CHECK) to match
@@ -2682,7 +2716,7 @@ static int flatten_node(const pm_node_t *node) {
        so analysis can file its methods on the right singleton class. */
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
-    R("expression", n->expression);
+    R("expression", sp_sclass_plain_expression(n->expression));
     flat_scoped(id, "body", n->body);
     break;
   }

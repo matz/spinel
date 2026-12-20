@@ -3474,6 +3474,12 @@ spinel: 1 refusal, nothing written
 == test/reject/sclass_body_define_singleton_method.rb [promote] rc=1
 spinel: test/reject/sclass_body_define_singleton_method.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/sclass_effect_expression_in_class_body.rb [default] rc=1
+spinel: test/reject/sclass_effect_expression_in_class_body.rb:3: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
+spinel: 1 refusal, nothing written
+== test/reject/sclass_effect_expression_in_class_body.rb [promote] rc=1
+spinel: test/reject/sclass_effect_expression_in_class_body.rb:3: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
+spinel: 1 refusal, nothing written
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

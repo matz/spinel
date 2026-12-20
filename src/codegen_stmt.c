@@ -18038,12 +18038,8 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
        assigns are assigned where it stands (#5996); so are the statements of
        a `class << Const` naming a class or module, as at the top level */
     if (sk == NK_SingletonClassNode) {
-      int sx = nt_ref(nt, stmts[k], "expression");
-      NodeKind sxk = sx >= 0 ? nt_kind(nt, sx) : NK_NilNode;
-      int named = (nt_is_const_ref_kind(sxk)) &&
-                  const_node_class_index(c, sx) >= 0;
-      if (sxk == NK_SelfNode || named || sg_activates_ci(c, stmts[k]) >= 0)
-        emit_stmt_or_defer(c, stmts[k], b, indent);
+      /* (any other receiver, `class << (puts 1; self)`, meets the statement's refusal, as at the top level) */
+      emit_stmt_or_defer(c, stmts[k], b, indent);
       continue;
     }
     /* A receiver-less call in a class body is, by default, a declaration

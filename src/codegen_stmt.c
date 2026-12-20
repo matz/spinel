@@ -13818,7 +13818,7 @@ typedef struct EnsureTarget {
 } EnsureTarget;
 
 static EnsureSlot ensure_return_slot(EnsureCtx *ctx) {
-  if (!ctx->pr_track || same_pr_label(g_cg.fn.method_pr_label, ctx->pr_label))
+  if (same_pr_label(g_cg.fn.method_pr_label, ctx->pr_label))
     return (EnsureSlot){ctx->lid, ctx->has_retval, ctx->retv_ty, ctx->retv_h, ctx->retv_o};
   for (EnsureTarget *t = ctx->targets; t; t = t->next)
     if (same_pr_label(g_cg.fn.method_pr_label, t->home.label)) return t->slot;
@@ -14963,7 +14963,7 @@ void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent) 
   g_eh.ensure[g_cg.fn.ensure_depth++] = (EnsureCtx){
     .lid = eid, .ret_pos = b->len, .has_retval = has_retval, .exc_base = g_cg.fn.exc_frame_depth,
     .retv_ty = g_cg.fn.ret_type, .retv_h = g_cg.fn.ret_handle, .rescue_base = g_cg.fn.rescue_save_depth,
-    .retv_o = g_cg.fn.ret_oint, .pr_track = 1, .pr_label = g_cg.fn.method_pr_label
+    .retv_o = g_cg.fn.ret_oint, .pr_label = g_cg.fn.method_pr_label
   };
 }
 

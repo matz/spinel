@@ -5031,6 +5031,48 @@ static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "sp_poly_recur_pop(_t%d);\n", tm);
 }
 
+/* A filter compacts its Array and an Enumerator closes its generator
+   on every exit. Both wrap the loop in an ensure, so next stays local
+   to the loop. Emit the Array or generator cleanup after popping the frame. */
+static void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
+  emit_indent(b, indent); buf_printf(b, "int _retf%d = 0;\n", eid);
+  emit_redo_region_open(b, eid, indent);
+  emit_indent(b, indent); buf_printf(b, "int _excf%d = 0;\n", eid);
+  emit_indent(b, indent); buf_printf(b, "const char *_excmsg%d = NULL; SP_GC_ROOT_STR(_excmsg%d);\n", eid, eid);
+  emit_indent(b, indent); buf_printf(b, "const char *_exccls%d = NULL;\n", eid);
+  emit_indent(b, indent); buf_printf(b, "void *_excobj%d = NULL; SP_GC_ROOT(_excobj%d);\n", eid, eid);
+  emit_ensure_push(c, eid, ensure_region_has_retval(), b, indent);
+  emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
+  emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
+  emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
+  g_cg.fn.exc_frame_depth++;
+}
+
+static EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
+  g_cg.fn.exc_frame_depth--;
+  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  emit_indent(b, indent); buf_puts(b, "else {\n");
+  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
+  emit_indent(b, indent + 1); buf_puts(b, "if (sp_unwind_kind == SP_UNWIND_NONE) {\n");
+  emit_indent(b, indent + 2);
+  buf_printf(b, "_excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj();\n",
+             eid, eid, eid, eid);
+  emit_indent(b, indent + 1); buf_puts(b, "}\n");
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  EnsureCtx completed = g_eh.ensure[--g_cg.fn.ensure_depth];
+  buf_printf(b, "_ensure%d: ;\n", eid);
+  return completed;
+}
+
+static void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent) {
+  emit_indent(b, indent); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
+  emit_redo_region_close(b, completed, indent);
+  emit_ensure_exit(c, completed, b, indent);
+}
+
 /* The in-place filter loop of select! / filter! / reject! / keep_if /
    delete_if on a hash of any variant, into `b` at `indent`, over the receiver
    text `rs`: the hash in `_t<tr>`, its pair count before the loop in
@@ -5247,7 +5289,6 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   int view = flv && !one_h && !boxed_cell ? view_push_binding(c, block, &binding, bb, bn) : -1;
   int t = ++g_tmp, ti = ++g_tmp, to = ++g_tmp, tw = ++g_tmp, tk = ++g_tmp, tnv = ++g_tmp, te = ++g_tmp;
   int eid = ++g_tmp, tj = ++g_tmp;
-  int has_retval = ensure_region_has_retval();
   /* Over a boxed Array (emit_face_arm), the loop reads, writes and cuts the
      box itself through the boxed accessors, where the receiver here is the
      poly copy the face made: a block that pushes onto the receiver or writes
@@ -5307,31 +5348,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     else if (ty_gc_rootable(c, et)) { buf_printf(b, " _t%d = NULL; ", te); emit_gc_root_tmp(c, et, te, b); buf_puts(b, "\n"); }
     else buf_printf(b, " _t%d = 0;\n", te);
   }
-  /* the region: emit_begin's ensure protocol, less the deferred-next flag
-     no inner region chains to (a `next` in the block targets this loop,
-     which the region encloses) */
-  if (region) {
-    emit_indent(b, indent); buf_printf(b, "int _retf%d = 0;\n", eid);
-    emit_redo_region_open(b, eid, indent);
-    emit_indent(b, indent); buf_printf(b, "int _excf%d = 0;\n", eid);
-    emit_indent(b, indent); buf_printf(b, "const char *_excmsg%d = NULL;\n", eid);
-    emit_indent(b, indent); buf_printf(b, "const char *_exccls%d = NULL;\n", eid);
-    emit_indent(b, indent); buf_printf(b, "void *_excobj%d = NULL;\n", eid);
-    if (has_retval) {
-      emit_indent(b, indent);
-      /* a number slot holding its nil beside the value is the oint */
-      if (oint_kind(g_cg.fn.ret_type) && g_cg.fn.ret_oint) buf_printf(b, "%s _retv%d = %s;\n", oint_ctype(g_cg.fn.ret_type), eid, oint_nil(g_cg.fn.ret_type));
-      else { emit_repr_ctype(c, repr_rendered(c, g_cg.fn.ret_type, g_cg.fn.ret_handle), b); buf_printf(b, " _retv%d = %s;\n", eid, default_value_from_compiler(c, g_cg.fn.ret_type)); }
-    }
-    g_eh.ensure[g_cg.fn.ensure_depth++] = (EnsureCtx){ .lid = eid, .has_retval = has_retval, .exc_base = g_cg.fn.exc_frame_depth,
-                                                    .retv_ty = g_cg.fn.ret_type, .retv_h = g_cg.fn.ret_handle, .rescue_base = g_cg.fn.rescue_save_depth,
-                                                    .retv_o = g_cg.fn.ret_oint };
-    emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-    emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-    emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
-    emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
-    g_cg.fn.exc_frame_depth++;
-  }
+  if (region) emit_walk_ensure_open(c, eid, b, indent);
   int li = indent + region;   /* the loop's own indent */
   emit_indent(b, li);
   buf_printf(b, "for (; _t%d < %s(%s); ({", ti, lenf, lv);
@@ -5420,20 +5437,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     *tr = t; *torig = to; *twp = tw;
     return 1;
   }
-  g_cg.fn.exc_frame_depth--;
-  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-  emit_indent(b, indent); buf_puts(b, "}\n");
-  emit_indent(b, indent); buf_puts(b, "else {\n");
-  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-  emit_indent(b, indent + 1); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
-  emit_indent(b, indent + 1); buf_puts(b, "if (sp_unwind_kind == SP_UNWIND_NONE) {\n");
-  emit_indent(b, indent + 2);
-  buf_printf(b, "_excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj();\n",
-             eid, eid, eid, eid);
-  emit_indent(b, indent + 1); buf_puts(b, "}\n");
-  emit_indent(b, indent); buf_puts(b, "}\n");
-  EnsureCtx completed = g_eh.ensure[--g_cg.fn.ensure_depth];
-  buf_printf(b, "_ensure%d: ;\n", eid);
+  EnsureCtx completed = emit_walk_ensure_cleanup(eid, b, indent);
   /* the ensure body: the elements from the one the block was given on are
      moved down behind the kept ones, and the length is cut */
   emit_indent(b, indent);
@@ -5448,39 +5452,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     if (ote) buf_printf(b, " sp_%sArray_cut(_t%d, _t%d); }\n", kk, t, tw);
     else buf_printf(b, " if (_t%d->len > _t%d) _t%d->len = _t%d; }\n", t, tw, t, tw);
   }
-  emit_indent(b, indent); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
-  emit_redo_region_close(b, &completed, indent);
-  emit_indent(b, indent);
-  if (g_cg.fn.ensure_depth > 0) {
-    EnsureCtx *outer = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-    buf_printf(b, "if (_retf%d) { ", eid);
-    if (has_retval && outer->has_retval) buf_printf(b, "_retv%d = _retv%d; ", outer->lid, eid);
-    buf_printf(b, "_retf%d = 1; ", outer->lid);
-    emit_ensure_chain_pops(b, outer);
-    buf_printf(b, "goto _ensure%d; }\n", outer->lid);
-    emit_indent(b, indent);
-    /* a rescue between this region and the enclosing one is the nearer
-       handler: its frame sits between them, so re-raise there, as the
-       begin..ensure epilogue in codegen_stmt.c does. Handed straight to the
-       enclosing ensure, the rescue never ran and the ensure ran twice. */
-    if (g_cg.fn.exc_frame_depth > outer->exc_base + 1 || outer->catches)
-      buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n",
-                 eid, eid, eid, eid);
-    else
-      buf_printf(b, "if (_excf%d) { _excf%d = 1; _excmsg%d = _excmsg%d; _exccls%d = _exccls%d; _excobj%d = _excobj%d; sp_exc_top--; goto _ensure%d; }\n",
-                 eid, outer->lid, outer->lid, eid, outer->lid, eid, outer->lid, eid, outer->lid);
-  }
-  else {
-    {
-      char g[24]; snprintf(g, sizeof g, "_retf%d", eid);
-      if (emit_frame_unwind(b, 0, g)) { buf_puts(b, "\n"); emit_indent(b, indent); }
-    }
-    if (has_retval && g_cg.fn.ret_type == TY_POLY && proc_ret_slot())
-      buf_printf(b, "if (_retf%d) { %s = _retv%d; return 0; }\n", eid, proc_ret_slot(), eid);
-    else emit_retf_return(eid, has_retval, b);
-    emit_indent(b, indent);
-    buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n", eid, eid, eid, eid);
-  }
+  emit_walk_ensure_finish(c, &completed, b, indent);
   if (view >= 0) view_pop(c, view);
   *tr = t; *torig = to; *twp = tw;
   return 1;
@@ -8514,39 +8486,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
          generator `ensure` blocks run before returning, matching CRuby. */
       int region = !g_exc_abort && g_cg.fn.ensure_depth < MAX_ENSURE_DEPTH;
       int eid = region ? ++g_tmp : 0;
-      int has_retval = region ? ensure_region_has_retval() : 0;
-      if (region) {
-        emit_indent(b, indent + 1); buf_printf(b, "int _retf%d = 0;\n", eid);
-        emit_redo_region_open(b, eid, indent + 1);
-        emit_indent(b, indent + 1); buf_printf(b, "int _excf%d = 0;\n", eid);
-        emit_indent(b, indent + 1); buf_printf(b, "const char *_excmsg%d = NULL; SP_GC_ROOT_STR(_excmsg%d);\n", eid, eid);
-        emit_indent(b, indent + 1); buf_printf(b, "const char *_exccls%d = NULL;\n", eid);
-        emit_indent(b, indent + 1); buf_printf(b, "void *_excobj%d = NULL; SP_GC_ROOT(_excobj%d);\n", eid, eid);
-        if (has_retval) {
-          emit_indent(b, indent + 1);
-          if (oint_kind(g_cg.fn.ret_type) && g_cg.fn.ret_oint) buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_cg.fn.ret_type), eid, oint_nil(g_cg.fn.ret_type));
-          else {
-            emit_repr_ctype(c, repr_rendered(c, g_cg.fn.ret_type, g_cg.fn.ret_handle), b);
-            if (ty_is_object(g_cg.fn.ret_type) && comp_ty_value_obj(c, g_cg.fn.ret_type))
-              buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_cg.fn.ret_type)].c_name);
-            else
-              buf_printf(b, " _retv%d = %s;", eid, default_value_from_compiler(c, g_cg.fn.ret_type));
-          }
-          if (ty_gc_rootable(c, g_cg.fn.ret_type)) {
-            char rn[24]; snprintf(rn, sizeof rn, "_retv%d", eid);
-            buf_puts(b, " "); emit_gc_root_var_h(c, g_cg.fn.ret_type, g_cg.fn.ret_handle, rn, b);
-          }
-          buf_puts(b, "\n");
-        }
-        g_eh.ensure[g_cg.fn.ensure_depth++] = (EnsureCtx){ .lid = eid, .has_retval = has_retval, .exc_base = g_cg.fn.exc_frame_depth,
-                                                        .retv_ty = g_cg.fn.ret_type, .retv_h = g_cg.fn.ret_handle, .rescue_base = g_cg.fn.rescue_save_depth,
-                                                        .retv_o = g_cg.fn.ret_oint };
-        emit_indent(b, indent + 1); buf_puts(b, "sp_exc_check_depth();\n");
-        emit_indent(b, indent + 1); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
-        emit_indent(b, indent + 1); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
-        emit_indent(b, indent + 1); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
-        g_cg.fn.exc_frame_depth++;
-      }
+      if (region) emit_walk_ensure_open(c, eid, b, indent + 1);
       int li = indent + 1 + region;
       emit_indent(b, li);
       buf_puts(b, "for (;;) {\n");
@@ -8632,56 +8572,10 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         if (tres) buf_printf(b, "_t%d = ", tres);
         buf_printf(b, "sp_enum_gsub_walk_finish(&_t%d); }\n", tgw);
       }
-      if (!region) {
-        emit_indent(b, indent + 1);
-        buf_printf(b, "sp_enum_run_close(_t%d, _t%d);\n", te, tf);
-      }
-      else {
-        g_cg.fn.exc_frame_depth--;
-        emit_indent(b, indent + 2); buf_puts(b, "sp_exc_top--;\n");
-        emit_indent(b, indent + 1); buf_puts(b, "}\n");
-        emit_indent(b, indent + 1); buf_puts(b, "else {\n");
-        emit_indent(b, indent + 2); buf_puts(b, "sp_exc_top--;\n");
-        emit_indent(b, indent + 2); buf_puts(b, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
-        emit_indent(b, indent + 2); buf_puts(b, "if (sp_unwind_kind == SP_UNWIND_NONE) {\n");
-        emit_indent(b, indent + 3);
-        buf_printf(b, "_excf%d = 1; _excmsg%d = sp_exc_msg[sp_exc_top]; _exccls%d = sp_exc_cls[sp_exc_top]; _excobj%d = sp_exc_caught_obj();\n",
-                   eid, eid, eid, eid);
-        emit_indent(b, indent + 2); buf_puts(b, "}\n");
-        emit_indent(b, indent + 1); buf_puts(b, "}\n");
-        EnsureCtx completed = g_eh.ensure[--g_cg.fn.ensure_depth];
-        buf_printf(b, "_ensure%d: ;\n", eid);
-        emit_indent(b, indent + 1); buf_printf(b, "sp_enum_run_close(_t%d, _t%d);\n", te, tf);
-        emit_indent(b, indent + 1); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
-        emit_redo_region_close(b, &completed, indent + 1);
-        emit_indent(b, indent + 1);
-        if (g_cg.fn.ensure_depth > 0) {
-          EnsureCtx *outer = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-          buf_printf(b, "if (_retf%d) { ", eid);
-          if (has_retval && outer->has_retval) buf_printf(b, "_retv%d = _retv%d; ", outer->lid, eid);
-          buf_printf(b, "_retf%d = 1; ", outer->lid);
-          emit_ensure_chain_pops(b, outer);
-          buf_printf(b, "goto _ensure%d; }\n", outer->lid);
-          emit_indent(b, indent + 1);
-          if (g_cg.fn.exc_frame_depth > outer->exc_base + 1 || outer->catches)
-            buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n",
-                       eid, eid, eid, eid);
-          else
-            buf_printf(b, "if (_excf%d) { _excf%d = 1; _excmsg%d = _excmsg%d; _exccls%d = _exccls%d; _excobj%d = _excobj%d; sp_exc_top--; goto _ensure%d; }\n",
-                       eid, outer->lid, outer->lid, eid, outer->lid, eid, outer->lid, eid, outer->lid);
-        }
-        else {
-          {
-            char g[24]; snprintf(g, sizeof g, "_retf%d", eid);
-            if (emit_frame_unwind(b, 0, g)) { buf_puts(b, "\n"); emit_indent(b, indent + 1); }
-          }
-          if (has_retval && g_cg.fn.ret_type == TY_POLY && proc_ret_slot())
-            buf_printf(b, "if (_retf%d) { %s = _retv%d; return 0; }\n", eid, proc_ret_slot(), eid);
-          else emit_retf_return(eid, has_retval, b);
-          emit_indent(b, indent + 1);
-          buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n", eid, eid, eid, eid);
-        }
-      }
+      EnsureCtx completed;
+      if (region) completed = emit_walk_ensure_cleanup(eid, b, indent + 1);
+      emit_indent(b, indent + 1); buf_printf(b, "sp_enum_run_close(_t%d, _t%d);\n", te, tf);
+      if (region) emit_walk_ensure_finish(c, &completed, b, indent + 1);
       if (tres) {
         emit_indent(b, indent + 1);
         buf_printf(b, "if (_t%d) _t%d = _t%d ? _t%d : (_t%d && _t%d < _t%d->bsearch_src->len ? _t%d->bsearch_src->data[_t%d] : sp_box_nil());\n",

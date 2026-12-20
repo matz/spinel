@@ -1031,7 +1031,7 @@ void emit_line_directive(Compiler *c, int id, Buf *b);
 typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int retv_h; int rescue_base; int catches;
                  int has_redo;
                  int retv_o;   /* the frame's slot holds its nil beside the value (sp_oint) */
-                 int pr_track; const char *pr_label;
+                 const char *pr_label;
                  size_t ret_pos;   /* where to declare slots for spliced blocks */
                  struct EnsureTarget *targets; } EnsureCtx;
 void emit_redo_region_open(Buf *b, int label, int indent);

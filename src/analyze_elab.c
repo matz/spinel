@@ -12744,7 +12744,7 @@ static int lr_def_from(const LoadRecord *r, int d) {
    kept, only where its typed call target keeps it, blk_kept, which also counts
    a call the record does not know; an END is not one of these), or is kept by
    the record to run at a time the syntax does not tell (LRW_KEPT: LrExt.kept) */
-enum { LRW_LATER, LRW_UNPLACED, LRW_ASSUMED, LRW_KEPT };
+enum { LRW_LATER, LRW_UNPLACED, LRW_ASSUMED, LRW_KEPT, LRW_NOT_AT_ONCE };
 static int lr_in_body(Compiler *c, const int *par, int n, int id, int which, int kept) {
   for (int a = id; a >= 0 && a < n && par[a] >= 0; a = par[a]) {
     const LrExt *e = lr_ext_of(c, par, n, a);
@@ -12762,6 +12762,8 @@ static int lr_in_body(Compiler *c, const int *par, int n, int id, int which, int
     }
     if (which == LRW_LATER) { if (e->runs == ELAB_BLK_LATER) return 1; continue; }
     if (which == LRW_UNPLACED) { if (e->runs != ELAB_BLK_NOW) return 1; continue; }
+    /* (LRW_NOT_AT_ONCE: neither at once for certain nor taken to, ELAB_BLK_ASSUMED) */
+    if (which == LRW_NOT_AT_ONCE) { if (e->runs != ELAB_BLK_NOW && e->runs != ELAB_BLK_ASSUMED) return 1; continue; }
     int marked = (int)nt_int(c->nt, par[a], "blk_kept", 0);
     if (kept && !marked) continue;
     if (e->runs == ELAB_BLK_ASSUMED || (marked && e->runs == ELAB_BLK_UNKNOWN)) return 1;
@@ -27164,7 +27166,14 @@ int elab_conditional_mixin_list(Compiler *c, const LrMixin *m) {
   /* (a block given to a method of the program's is kept, but for one whose method runs it only before it answers,
      lr_target_runs_block: its statement runs in its list, or not at all) */
   if (!s || s->region < 0 || (s->kept && elab_in_unplaced_block(c, m->node)) || !(s->fmay || s->bmay || s->fpartial)) return -1;
-  if (s->fpartial && (s->rep < 0 || elab_in_unplaced_block(c, m->node))) return -1;
+  /* (an iterator's block taken to run at once, `xs.each { include M }` on a receiver the syntax does not type:
+     its statement runs in its list where the block runs, zero times or more, and sets the guard there) */
+  if (s->fpartial && s->rep < 0) return -1;
+  if (s->fpartial) {
+    int pn = 0;
+    const int *pp = elab_node_parents(c, &pn);
+    if (lr_in_body(c, pp, pn, m->node, LRW_NOT_AT_ONCE, 0)) return -1;
+  }
   int list = elab_stmt_list(c, m->node, &frame);
   return list >= 0 && frame == m->open ? list : -1;
 }

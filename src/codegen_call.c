@@ -15625,7 +15625,7 @@ int brk_wrapper_light(Compiler *c, int id) {
   }
   if (recv < 0) return 0;
   /* A conflict Proc throws to the whole call, even on a typed Hash. */
-  if (an_hash_merge_splat(nt, id)) return 0;
+  if (an_hash_merge_source_list(nt, id)) return 0;
   if (is_enum_stream_walk(c, id)) return 0;
   TyKind rt = repr_as_ty(c, recv);
   return ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
@@ -21028,6 +21028,11 @@ static int emit_top_self_gap(Compiler *c, int id, Buf *b) {
   emit_raise_placeholder(c, id, b);
   return 1;
 }
+/* See codegen_internal.h. */
+int emit_self_undef_raise(Compiler *c, int id, Buf *b) {
+  emit_missing_raise(c, id, nt_vcall(c->nt, id) ? CM_NAMEERROR : CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+  return 1;
+}
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
 static int emit_missing_call(Compiler *c, int id, Buf *b) {
@@ -24690,11 +24695,11 @@ static void refuse_call_limits(Compiler *c, int id) {
 void emit_poly_enum_for(Compiler *c, const char *val, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _e%d = %s; (_e%d.tag == SP_TAG_OBJ && (0", t, val, t);
-  /* (the arm for every class a boxed value may be, and the compiler's own `__to_enum_each`: no call's question) */
+  /* (the arm for every class a boxed value may be, and the compiler's own `__to_enum#each`: no call's question) */
   mtab_enter(c);
   for (int k = 0; k < c->nclasses; k++)
     if (c->classes[k].instantiated && call_target(c, -1, k, "each", CT_METHODS | CT_SHARED, NULL) >= 0 &&
-        call_target(c, -1, k, "__to_enum_each", CT_METHODS | CT_SHARED, NULL) < 0)
+        call_target(c, -1, k, "__to_enum#each", CT_METHODS | CT_SHARED, NULL) < 0)
       buf_printf(b, " || _e%d.cls_id == %d", t, k);
   mtab_leave(c);
   buf_printf(b, ")) ? sp_Enumerator_new_from(_e%d) : sp_poly_enum_for_each(_e%d); })", t, t);
@@ -30328,7 +30333,7 @@ static int emit_cext_call(Compiler *c, int id, Buf *b) {
     if (value >= 0) { emit_expr(c, value, b); return 1; }
     int argc = 0, recv = nt_ref(c->nt, id, "receiver");
     const int *argv = call_args(c->nt, id, &argc);
-    return emit_call_reflection_arms(c, id, b, c->nt, "const_get", recv, argc, argv, repr_as_ty(c, recv));
+    return emit_call_reflection_arms(c, id, b, "const_get", recv, argc, argv, repr_as_ty(c, recv));
   }
   if (c->n_cext_extensions && nt_int(c->nt, id, "cext_synthetic", 0)) {
     const char *cn = nt_str(c->nt, id, "name");
@@ -31008,7 +31013,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   if (emit_call_regexp_arms(c, id, b, nt, name, recv, argc, argv, rt, a0)) return;
 
-  if (emit_call_reflection_arms(c, id, b, nt, name, recv, argc, argv, rt)) return;
+  if (emit_call_reflection_arms(c, id, b, name, recv, argc, argv, rt)) return;
 
   if (emit_call_operator_arms(c, id, b, nt, name, recv, argc, argv, rt, a0)) return;
 

@@ -2423,8 +2423,6 @@ int  bsub_op_call(Compiler *c, int id, const char *name);
 /* pf, an op-assign's sp_poly_<op> for `op`, or its sp_poly_bsub_<op> where a
    subclass of String, Array or Hash defines op (bsub_op_call) */
 const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
-int  proc_form_source(Compiler *c, int s);
-int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);
 /* codegen_call.c: a Struct's yielding initialize given a proc it splices (see there) */
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
@@ -3380,6 +3378,7 @@ int emit_op_hash_compact_bang(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_rehash(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_hash_merge_sources(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b);
 /* Stage a fetch operand into g_pre, retaining a String key by its handle. */
@@ -3545,6 +3544,10 @@ int str_each_recv_shares(Compiler *c, int recv);
 int str_each_enum_keeps(Compiler *c, int id);   /* a String iterator's Enumerator holds the handle */
 int str_enum_h_made(Compiler *c);                   /* ...does the program make one anywhere */
 int emit_unresolved_call(Compiler *c, int id, Buf *b);
+/* The raise of a receiverless call on an object self that an undef stops:
+   CRuby's NameError for a bare name, NoMethodError otherwise, naming self
+   as it runs, after the arguments. */
+int emit_self_undef_raise(Compiler *c, int id, Buf *b);
 int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);

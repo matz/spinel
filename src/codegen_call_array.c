@@ -3170,7 +3170,13 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
             emit_index_recv_root(c, rt, id, recv, argv, 2, t, 1, b);
             buf_printf(b, "sp_int _t%d = ", ti); emit_index_after_frozen(c, argv[0], t, rt, 0, b); buf_puts(b, "; ");
             if (rt == TY_POLY_ARRAY) {
-              buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b);
+              /* (the value's own setup here, after the receiver and the index: below) */
+              Buf vpre, vb; memset(&vpre, 0, sizeof vpre); memset(&vb, 0, sizeof vb);
+              Buf *sv_pre = cg_pre_capture(&vpre);
+              emit_boxed(c, argv[1], &vb);
+              cg_pre_restore(sv_pre);
+              buf_drain_to(&vpre, b);
+              buf_printf(b, "sp_RbVal _t%d = ", tv); buf_drain_to(&vb, b);
             }
             else {
               TyKind et = ty_array_elem(rt);
@@ -3182,8 +3188,11 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
               /* the value is held as the element is (a String Array's handle) */
               TyKind held = typed_elem_held(rt);
               int held_h = typed_elem_is_handle(rt);
-              if (voint) buf_puts(b, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, held != TY_UNKNOWN ? held : et, held_h), b);
-              buf_printf(b, " _t%d = ", tv);
+              /* the value's own setup (a `begin` value's statements) runs here, after the receiver and
+                 the index are held, as CRuby runs the right side after them; a statement's prelude ran it
+                 ahead of the receiver read */
+              Buf vpre; memset(&vpre, 0, sizeof vpre);
+              Buf *sv_pre = cg_pre_capture(&vpre);
               Buf vb; memset(&vb, 0, sizeof vb);
               int is_held = 0;
               if (vboxed && et == TY_INT) { buf_puts(&vb, "sp_poly_elem_i("); emit_expr(c, argv[1], &vb); buf_puts(&vb, ")"); }
@@ -3191,9 +3200,15 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
               else if (vboxed && et == TY_FLOAT) { buf_puts(&vb, "sp_poly_elem_f("); emit_expr(c, argv[1], &vb); buf_puts(&vb, ")"); }
               else if (voint) emit_oint_expr(c, argv[1], et, &vb);
               else is_held = emit_typed_elem_coerce(c, argv[1], rt, "an Array element store", &vb);
-              if (voint || is_held) buf_puts(b, vb.p ? vb.p : "");
-              else emit_typed_elem_hold(c, argv[1], rt, vb.p ? vb.p : "", b);
+              Buf hb; memset(&hb, 0, sizeof hb);
+              if (voint || is_held) buf_puts(&hb, vb.p ? vb.p : "");
+              else emit_typed_elem_hold(c, argv[1], rt, vb.p ? vb.p : "", &hb);
               free(vb.p);
+              cg_pre_restore(sv_pre);
+              buf_drain_to(&vpre, b);
+              if (voint) buf_puts(b, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, held != TY_UNKNOWN ? held : et, held_h), b);
+              buf_printf(b, " _t%d = ", tv);
+              buf_drain_to(&hb, b);
               const char *vsfx = nil_store_sfx(c, k, argv[1]);
               buf_printf(b, "; sp_%sArray_set%s(_t%d, _t%d, _t%d); ", k, vsfx[0] ? vsfx : typed_elem_store_sfx(rt), t, ti, tv);
               /* the store answers the value: with its nil where the consumer takes

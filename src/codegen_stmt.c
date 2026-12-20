@@ -20709,12 +20709,40 @@ int emit_class_write_guard(Compiler *c, int cid, Buf *b) {
   return 1;
 }
 
+/* `Hash.new`, `Hash.new(<literal>)` or a bare `Array.new` on a public
+   constant with no runtime visibility check or capacity to run: nothing
+   runs before the check, and held on its own the constructor would not
+   take the slot's type (a StrStrHash's default is lost through a
+   PolyPolyHash). */
+static int slot_typed_constructor(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, v) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  if (!nm || !sp_streq(nm, "new") || nt_ref(nt, v, "block") >= 0) return 0;
+  if (nt_ref(nt, v, "hash_capacity") >= 0) return 0;
+  int hr = nt_ref(nt, v, "receiver");
+  if (hr < 0 || !nt_is_const_ref_kind(nt_kind(nt, hr)) || const_path_is_private(c, hr)) return 0;
+  if (!cplan_builtin_new_fast(c, v, hr) || cplan_const_user(c, v, hr, 0).mi >= 0) return 0;
+  if (an_empty_container_kind(c, v) == 1) return 1;
+  if (const_recv_core_class(c, hr) != CORE_HASH) return 0;
+  int ac; const int *av = nt_call_args(nt, v, &ac);
+  if (ac == 0) return 1;
+  if (ac != 1) return 0;
+  switch (nt_kind(nt, av[0])) {
+  case NK_StringNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode:
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 /* Plain assignment evaluates the operand before checking the receiver.
    Keep the binding through the original store, including its nil bit and
    assigned flag. A literal nil or empty container takes its type there. */
 void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b) {
   NodeKind k = nt_kind(c->nt, v);
-  if (k == NK_NilNode || view_ran_first(v)) return;
+  if (k == NK_NilNode || view_ran_first(v) || slot_typed_constructor(c, v)) return;
   if (k == NK_ArrayNode || nt_is_hash_kind(k)) {
     int n = 0;
     nt_arr(c->nt, v, "elements", &n);

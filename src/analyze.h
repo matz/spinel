@@ -890,7 +890,7 @@ const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf,
    an ID. For a runtime choice, *evals lists the statements that can
    introduce it. elab_next_id_site returns each node or -1 at end. */
 int elab_method_string_name(Compiler *c, int site, int arg, const char *name, int *evals);
-int elab_next_id_site(Compiler *c, int *evals);
+int elab_next_id_site(Compiler *c, int *evals, int *on_success);
 void elab_index_method_id(Compiler *c, const char *name);
 /* Does a Method's maker that reads the method tables (method,
    instance_method and their kin, by a literal name, LR_REFL_MAKER) name

@@ -11,7 +11,7 @@ class Base
   extend Macros
   def self.sfx = "a"
   def self.switch
-    Base.define_singleton_method(:sfx) { "b" }
+    define_singleton_method(:sfx) { "b" }
     1
   end
   def self.with_each = yield(self)

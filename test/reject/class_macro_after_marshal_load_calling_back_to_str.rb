@@ -12,7 +12,7 @@ end
 class Base
   extend Macros
   def self.sfx = "a"
-  def self.flip = Base.define_singleton_method(:sfx) { "b" }
+  def self.flip = define_singleton_method(:sfx) { "b" }
   def self.declare(n) = Store.get
   attribute :title
   attribute :body

@@ -20892,8 +20892,6 @@ static const char *cplan_other_recv_dsm_gap(Compiler *c, int id, char *buf, size
       if (ts->class_id == comp_builtin_class_named(c, bases[b])) return NULL;
   }
   if (!cside && an_user_method_reaches(c, nm, 1)) return NULL;
-  /* (not in a class method of that class itself, `def self.m = K.define_singleton_method(..)` in K: left as it was) */
-  if (hs->is_cmethod && hs->class_id == ci) return NULL;
   /* (in a method body: a def around the call, inside the class or module body it stands in) */
   const int *par = comp_parent_map(c);
   int in_def = 0;

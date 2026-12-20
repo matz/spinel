@@ -14,7 +14,7 @@ class Base
   extend Macros
   def self.sfx = "a"
   def self.declare(n)
-    Base.define_singleton_method(:sfx) { "b" } if n == :body
+    define_singleton_method(:sfx) { "b" } if n == :body
   end
   attribute :title
   attribute :body

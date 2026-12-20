@@ -1122,8 +1122,8 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (!name || recv >= 0 || (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
-  /* (a tail output call, a proc's or a block's last statement, comes here and not through emit_call_stmt: under
-     --defer-refusals its refusal stands at the call all the same) */
+  /* Tail output calls bypass emit_call_stmt_fast_path. Under
+     --defer-refusals their refusal still belongs at the call. */
   refuse_prepass_at_emit(c, id);
   /* a user method shadows the builtin: the enclosing class's own chain first
      (it sits above Kernel), then an explicit undef on that chain, then the
@@ -19754,8 +19754,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
 }
 /* An assignment nested in another's values (`a, *r = x, (b, c = 1, 2; y)`)
    starts with temps of its own and leaves the outer one's registered */
-static int emit_multi_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
-  if (ty_k != NK_MultiWriteNode) return 0;
+static int emit_multi_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   int saved_n = g_masgn_notmps, small[64];
   int *saved = saved_n > 64 ? sp_xmalloc((size_t)saved_n * sizeof saved[0]) : small;
   if (saved_n) memcpy(saved, g_masgn_otmps, (size_t)saved_n * sizeof saved[0]);
@@ -19862,9 +19861,8 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
 }
 
 /* A CallNode statement: the statement-level fast paths ahead of emit_expr (emit_stmt_inner's arms, in their order) */
-static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
+static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   refuse_prepass_at_emit(c, id);
-  if (ty_k != NK_CallNode) return 0;
   {   /* (a mixin a limit refuses, in a method only a computed send calls: its raise) */
     Buf lb; memset(&lb, 0, sizeof lb);
     int late = emit_late_mixin_limit(c, id, &lb);
@@ -20519,21 +20517,6 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
       }
     }
   }
-  emit_indent(b, indent);
-  /* a value nobody reads is never unwrapped: `a[-100]` alone must not raise
-     the TypeError sp_oint_arg carries for a plain read; a call whose value is
-     dropped (an_node_dropped) is emitted for its effect. An assignment to an
-     attribute here is thrown away too, a void method's last statement
-     included (`K.x = nil` in `def self.clear; K.x = nil; end`): it is
-     emitted under the discarded view, so the writer's nil is not unwrapped
-     into a TypeError. */
-  { Repr r = repr_of(c, id);
-    if (r.opt_producer) { buf_puts(b, "(void)("); emit_oint_expr(c, id, r.as_ty, b); buf_puts(b, ")"); }
-    else if (an_node_dropped(c, id)) emit_expr_for_effect(c, id, b);
-    else if (nt_attr_write(nt, id)) { int ve = effect_view_open(c, id); emit_expr(c, id, b); effect_view_close(c, ve); }
-    else emit_expr(c, id, b); }
-  buf_puts(b, ";\n");
-  return 1;
   return 0;
 }
 
@@ -22358,35 +22341,54 @@ static int sclass_body_reaches_user_method(Compiler *c, int sclass_node, const c
   return 0;
 }
 
-static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
-  const NodeTable *nt = c->nt;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) unsupported(c, id, "statement (no type)");
+static void emit_discarded_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+  emit_indent(b, indent);
+  Repr r = repr_of(c, id);
+  /* A dropped optional read still evaluates, without unwrapping nil. */
+  if (r.opt_producer) {
+    if (ty_k == NK_CallNode) buf_puts(b, "(void)(");
+    emit_oint_expr(c, id, r.as_ty, b);
+    if (ty_k == NK_CallNode) buf_puts(b, ")");
+  }
+  else if (an_node_dropped(c, id)) emit_expr_for_effect(c, id, b);
+  else if (ty_k == NK_CallNode && nt_attr_write(c->nt, id)) {
+    int ve = effect_view_open(c, id);
+    emit_expr(c, id, b);
+    effect_view_close(c, ve);
+  }
+  else emit_expr(c, id, b);
+  buf_puts(b, ";\n");
+}
 
+static int emit_parenthesized_jump(Compiler *c, int id, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
   /* A statement in parentheses whose last statement jumps (`(return v) if
      c`, `(break) if i == 3`, a ternary's `(return v)` arm): nothing reads
      the parentheses' value, so its statements run as the statements they
      are. As an expression, the return had no place to be emitted. */
-  if (ty_k == NK_ParenthesesNode) {
-    int pb = nt_ref(nt, id, "body"), pn = 0;
-    const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    /* (...and one ending in a conditional with a super arm, whose arms run as statements: `(c ? super : nil)` in
-       an initialize, whose super has no C value) */
-    NodeKind lk = pn > 0 ? nt_kind(nt, ps[pn - 1]) : NK_NilNode;
-    int super_arm = 0;
-    if (lk == NK_IfNode || lk == NK_UnlessNode) {
-      const char *arms[2] = { "statements", lk == NK_UnlessNode ? "else_clause" : "subsequent" };
-      for (int a = 0; a < 2 && !super_arm; a++) {
-        int v = nt_ref(nt, ps[pn - 1], arms[a]);
-        if (v >= 0 && nt_kind(nt, v) == NK_ElseNode) v = nt_ref(nt, v, "statements");
-        super_arm = v >= 0 && vp_one(nt, v, VPS_NONE, &v) == VP1_NODE && nt_is_super_kind(nt_kind(nt, v));
-      }
-    }
-    if (pn > 0 && (nt_is_jump(nt, ps[pn - 1]) || super_arm)) {
-      for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
-      return;
+  int pb = nt_ref(nt, id, "body"), pn = 0;
+  const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+  /* (...and one ending in a conditional with a super arm, whose arms run as statements: `(c ? super : nil)` in
+     an initialize, whose super has no C value) */
+  NodeKind lk = pn > 0 ? nt_kind(nt, ps[pn - 1]) : NK_NilNode;
+  int super_arm = 0;
+  if (lk == NK_IfNode || lk == NK_UnlessNode) {
+    const char *arms[2] = { "statements", lk == NK_UnlessNode ? "else_clause" : "subsequent" };
+    for (int a = 0; a < 2 && !super_arm; a++) {
+      int v = nt_ref(nt, ps[pn - 1], arms[a]);
+      if (v >= 0 && nt_kind(nt, v) == NK_ElseNode) v = nt_ref(nt, v, "statements");
+      super_arm = v >= 0 && vp_one(nt, v, VPS_NONE, &v) == VP1_NODE && nt_is_super_kind(nt_kind(nt, v));
     }
   }
+  if (pn > 0 && (nt_is_jump(nt, ps[pn - 1]) || super_arm)) {
+    for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
+    return 1;
+  }
+  return 0;
+}
+
+static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+  const NodeTable *nt = c->nt;
 
   /* `y << v` / `y.yield(v)` inside an Enumerator.new generator lowers to a
      Fiber.yield. Intercept here so the statement-level `<<` mutation fast path
@@ -22530,19 +22532,6 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     }
   }
 
-  /* `alias new old` is resolved into the class alias table at analyze time
-     (register_aliases) and generates no runtime code. A bare alias in a class
-     body is skipped by the class-body loop; a statement modifier (`alias a b
-     if cond`) wraps it in an IfNode whose then-branch routes the alias here.
-     register_aliases only records an alias whose modifier condition is statically
-     satisfied, so a constant-false guard creates nothing here and a non-constant
-     guard leaves the name unresolved (it rejects loudly at the use site). The
-     node itself emits no runtime code. */
-  if (ty_k == NK_AliasMethodNode) {
-    if (!emit_alias_absent(c, id, b, indent)) emit_dedit_alias_copy(c, id, b, indent);
-    return;
-  }
-
   if (ty_k == NK_YieldNode) {
     if (g_cg.fn.current_scope_is_lowered) {
       int yargc; const int *yargv = nt_call_args(nt, id, &yargc);
@@ -22576,7 +22565,11 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
 
-  if (emit_call_stmt(c, id, b, indent, nt, ty_k)) return;
+  if (!emit_call_stmt_fast_path(c, id, b, indent, nt)) emit_discarded_stmt(c, id, b, indent, NK_CallNode);
+}
+
+static void emit_local_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+  const NodeTable *nt = c->nt;
   if (ty_k == NK_LocalVariableWriteNode) {
     emit_assign(c, id, b, indent);
     /* `k = Struct.new(...) do ... end`: the block's statements run too */
@@ -22659,6 +22652,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     }
     return;
   }
+}
+
+static void emit_conditional_field_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+  const NodeTable *nt = c->nt;
   if (ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode) {
     int is_or = ty_k == NK_InstanceVariableOrWriteNode;
     int onk = 0, ocid = -1, oiv = -1; char ont[300] = "", opfx[128] = "";   /* an Integer / Float slot's nil test */
@@ -22839,9 +22836,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     buf_puts(b, "(void)"); emit_attr_orw_value(c, &h, tn, apfx, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
     return;
   }
-  if (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, ty_k)) return;
-  if (emit_attr_global_const_write_stmt(c, id, b, indent, nt, ty_k)) return;
-  if (emit_multi_write_stmt(c, id, b, indent, nt, ty_k)) return;
+}
+
+static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+  const NodeTable *nt = c->nt;
   if (ty_k == NK_SingletonClassNode) {
     /* `class << self` / `class << Const`: the inner `def`s were registered as
        class methods during scope analysis and are emitted from the method
@@ -22982,26 +22980,11 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     }
     unsupported(c, id, "singleton class on arbitrary object");
   }
-  if (nt_is_class_or_mod_kind(ty_k)) {
-    emit_class_definition(c, id, b, indent);
-    return;
-  }
-  if (nt_is_super_kind(ty_k)) {
-    if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) emit_brk_wrapped_call(c, id, NULL);
-    else if (!emit_super_inline(c, id, b, indent, 0)) {
-      emit_indent(b, indent); emit_super(c, id, b); buf_puts(b, ";\n");
-    }
-    return;
-  }
-  if (ty_k == NK_IndexOperatorWriteNode) { emit_index_op_write(c, id, b, indent, NULL); return; }
-  if (ty_k == NK_IndexAndWriteNode) { emit_index_and_or_write(c, id, b, indent, 0); return; }
-  if (ty_k == NK_IndexOrWriteNode)  { emit_index_and_or_write(c, id, b, indent, 1); return; }
-  if (ty_k == NK_IfNode)     { emit_if(c, id, b, indent, 0, 0); return; }
-  if (ty_k == NK_UnlessNode) { emit_if(c, id, b, indent, 1, 0); return; }
-  if (nt_is_loop_kind(ty_k)) {
-    emit_control_loop(c, id, b, indent, NULL);
-    return;
-  }
+  else emit_class_definition(c, id, b, indent);
+}
+
+static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+  const NodeTable *nt = c->nt;
   if (ty_k == NK_BreakNode) {
     if (g_cg.loop.ljump_block >= 0 && vp_jump_leaves(nt, g_cg.loop.ljump_block, id)) {
       emit_indent(b, indent);
@@ -23017,7 +23000,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     if (g_cg.loop.brk_ser_var && around && vp_jump_leaves(nt, g_cg.loop.brk_call, id)) {
       CgLoopState in = g_cg.loop;
       g_cg.loop = *around;
-      emit_stmt_node(c, id, b, indent);
+      emit_loop_jump_stmt(c, id, b, indent, ty_k);
       g_cg.loop = in;
       return;
     }
@@ -23265,8 +23248,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     else unsupported(c, id, "retry (outside rescue)");
     return;
   }
-  if (ty_k == NK_CaseNode)      { emit_case(c, id, b, indent); return; }
-  if (ty_k == NK_CaseMatchNode) { emit_case_match(c, id, b, indent, 0, -1); return; }
+}
+
+static void emit_protected_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
+  const NodeTable *nt = c->nt;
   if (ty_k == NK_BeginNode)  { emit_begin(c, id, b, indent, NULL); return; }
   if (ty_k == NK_RescueModifierNode) {
     /* `expr rescue fallback` as a statement: run expr under a setjmp guard,
@@ -23325,31 +23310,72 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent); buf_puts(b, "}\n");
     return;
   }
-  if (ty_k == NK_ReturnNode) { emit_return(c, id, b, indent); return; }
-  if (ty_k == NK_DefNode) {
-    /* `def obj.m` is emitted separately as a method -- but it is also the
-       STATEMENT where the singleton starts existing, and Ruby dates the
-       override from here rather than from the object's construction (#4084).
-       The object carries its parent's cls_id until this line runs. */
-    sg_refused_def(c, id);
-    emit_sg_activate(c, id, nt_ref(c->nt, id, "receiver"), b, indent);
-    return;
-  }
-  if (ty_k == NK_UndefNode)  { emit_body_remove_undef(c, id, b, indent, 0); return; } /* body undef or scan-time */
-  if (ty_k == NK_AliasGlobalVariableNode) { return; } /* resolved at scan time */
-  if (ty_k == NK_PreExecutionNode || ty_k == NK_PostExecutionNode) { return; } /* hoisted separately */
+}
 
-  /* any remaining value expression as a bare statement (its value is used
-     only when this is the last statement of an inlined expr method: one
-     whose value is dropped, an_node_dropped, is emitted for its effect); a
-     number answered with its nil beside it is left as that oint, not
-     unwrapped (a nil would raise for a value nobody reads) */
-  emit_indent(b, indent);
-  { Repr r = repr_of(c, id);
-    if (r.opt_producer) emit_oint_expr(c, id, r.as_ty, b);
-    else if (an_node_dropped(c, id)) emit_expr_for_effect(c, id, b);
-    else emit_expr(c, id, b); }
-  buf_puts(b, ";\n");
+static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  /* A call checks deferred refusals after declaration handling. The
+     other forms below used to reach the same check via the call fast path. */
+  switch (k) {
+  case NK_NONE: unsupported(c, id, "statement (no type)"); return;
+  case NK_CallNode: case NK_YieldNode: emit_invocation_stmt(c, id, b, indent, k); return;
+  case NK_AliasMethodNode:
+    if (!emit_alias_absent(c, id, b, indent)) emit_dedit_alias_copy(c, id, b, indent);
+    return;
+  case NK_ParenthesesNode:
+    if (emit_parenthesized_jump(c, id, b, indent)) return;
+    break;
+  default: break;
+  }
+  refuse_prepass_at_emit(c, id);
+  switch (k) {
+  case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode:
+  case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+    emit_local_write_stmt(c, id, b, indent, k);
+    return;
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+  case NK_CallOrWriteNode: case NK_CallAndWriteNode:
+    emit_conditional_field_stmt(c, id, b, indent, k);
+    return;
+  case NK_MultiWriteNode:
+    if (emit_multi_write_stmt(c, id, b, indent, nt)) return;
+    break;
+  case NK_IndexOperatorWriteNode: emit_index_op_write(c, id, b, indent, NULL); return;
+  case NK_IndexAndWriteNode: case NK_IndexOrWriteNode:
+    emit_index_and_or_write(c, id, b, indent, k == NK_IndexOrWriteNode);
+    return;
+  case NK_SingletonClassNode: case NK_ClassNode: case NK_ModuleNode:
+    emit_class_stmt(c, id, b, indent, k);
+    return;
+  case NK_SuperNode: case NK_ForwardingSuperNode:
+    if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) emit_brk_wrapped_call(c, id, NULL);
+    else if (!emit_super_inline(c, id, b, indent, 0)) {
+      emit_indent(b, indent); emit_super(c, id, b); buf_puts(b, ";\n");
+    }
+    return;
+  case NK_IfNode: case NK_UnlessNode: emit_if(c, id, b, indent, k == NK_UnlessNode, 0); return;
+  case NK_WhileNode: case NK_UntilNode: case NK_ForNode: emit_control_loop(c, id, b, indent, NULL); return;
+  case NK_BreakNode: case NK_NextNode: case NK_RedoNode: case NK_RetryNode:
+    emit_loop_jump_stmt(c, id, b, indent, k);
+    return;
+  case NK_CaseNode: emit_case(c, id, b, indent); return;
+  case NK_CaseMatchNode: emit_case_match(c, id, b, indent, 0, -1); return;
+  case NK_BeginNode: case NK_RescueModifierNode: emit_protected_stmt(c, id, b, indent, k); return;
+  case NK_ReturnNode: emit_return(c, id, b, indent); return;
+  case NK_DefNode:
+    /* An object's singleton override takes effect at its definition. */
+    sg_refused_def(c, id);
+    emit_sg_activate(c, id, nt_ref(nt, id, "receiver"), b, indent);
+    return;
+  case NK_UndefNode: emit_body_remove_undef(c, id, b, indent, 0); return;
+  case NK_AliasGlobalVariableNode: case NK_PreExecutionNode: case NK_PostExecutionNode: return;
+  default:
+    if (nt_is_write_kind(k) && (emit_ivar_cvar_write_stmt(c, id, b, indent, nt, k) ||
+                                emit_attr_global_const_write_stmt(c, id, b, indent, nt, k))) return;
+    break;
+  }
+  emit_discarded_stmt(c, id, b, indent, k);
 }
 
 /* The base receiver of a string append chain: `s << a << b` bottoms out at

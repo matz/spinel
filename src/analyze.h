@@ -1152,6 +1152,7 @@ typedef struct {
   ElabCaptureInclude *items;
   int n, covered;
   int fixed;  /* a builtin answers without a guarded include */
+  int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
 } ElabCaptureIncludes;
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes);

@@ -14143,6 +14143,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
       int dc = -1, mi = ct_def_version(c, cls, sym, 0, d, &dc);
       if (mi < 0 || comp_scope_is_private_helper(c, mi) || comp_scope_copied_away(c, mi)) return 0;
       arm = instance_body(c, id, cls, dc, mi);
+      if (i >= includes.forward_from) arm.forward_owner1 = includes.forward_owner1;
     }
     ver_cell_name(vs[i].cell, arm.cell);
     if (c->ver_cell_dropped && (!version_cell_testable(c, arm.cell) ||

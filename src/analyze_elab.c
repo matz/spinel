@@ -3124,6 +3124,21 @@ static int lr_class_ref_at(Compiler *c, int node, int *core) {
 static int lr_srcw_next(const LoadRecord *cr, const NodeTable *nt, const char *name, int i, int values);
 /* at: the read's anchor, whose lookup no header of another class made surely after it, outside any repeating code,
    can answer (`class H < B` in `module Outer` ahead of `module Outer; class B`), -1 for none */
+static int lr_in_ancestry(Compiler *c, int cls, int sg, int k, LoadPoint p);
+/* Is node at, a bare constant read, outside every class, module and singleton class body, where only Object's
+   constants answer it? */
+static int lr_read_at_top(Compiler *c, int at) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  for (int n = at, d = 0; n >= 0 && n < nt->count && d < 100000; n = par[n], d++)
+    if (n != at && (nt_is_class_or_mod_kind(nt_kind(nt, n)) || nt_kind(nt, n) == NK_SingletonClassNode)) return 0;
+  return at >= 0;
+}
+/* ...and can a top-level read meet a constant of class or module e (another class's header nested in it): e is
+   Object, or the top level or Object mixes in any module (a top-level include may bring e) */
+static int lr_top_read_meets(Compiler *c, int e) {
+  return e < 0 || e >= c->nclasses || e == comp_core_class(c, CORE_OBJECT) || lr_object_has_mixins(c);
+}
 static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -3131,10 +3146,19 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
   if (!name || one < 0 || one >= c->nclasses) return -1;
   int ae = at >= 0 && at < r->n ? r->at[at] : -1;
   LoadPoint pa = ae >= 0 && r->st[ae].rep < 0 ? elab_point_of(c, at) : (LoadPoint){ -1, -1, -1 };
+  int top = -1;   /* (lr_read_at_top, asked once a header of another class is met) */
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node;
     if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
-    if (elab_header_class(c, w, NULL, NULL) == one) continue;
+    int wk = elab_header_class(c, w, NULL, NULL);
+    if (wk == one) continue;
+    /* (a header of a class nested in a module a top-level read does not look into, `module Lhs; class Leaf`, writes
+       another constant than the read's, `if c then class Leaf; end end; Leaf`) */
+    if (wk >= 0 && wk < c->nclasses && !comp_class_in_namespace(c, one) && comp_class_in_namespace(c, wk) &&
+        nt_kind(nt, at) == NK_ConstantReadNode) {
+      if (top < 0) top = lr_read_at_top(c, at);
+      if (top && !lr_top_read_meets(c, c->classes[wk].enclosing_class)) continue;
+    }
     int we = w < r->n ? r->at[w] : -1;
     if (pa.region < 0 || we < 0 || r->st[we].rep >= 0 || elab_cmp(elab_point_of(c, w), pa) != PROG_AFTER) return -1;
   }
@@ -3144,14 +3168,39 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
    (lr_class_of): that class in *cls, with its core class in *core (a core class the table holds no class of
    answers LR_UNKNOWN_CLASS and its slot)? Not where the name is one the top level answers without a write (a
    builtin's) */
-static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int *cls, int *core) {
+/* Is constant write w (a header, or a value's write) one a path read through class or module pc cannot meet: its
+   constant is Object's (a top-level write), or that of a class or module off pc's chain? Not where the record does
+   not say whose it is */
+static int lr_write_off_path(Compiler *c, int w, int pc) {
+  const NodeTable *nt = c->nt;
+  NodeKind wk = nt_kind(nt, w);
+  int own;
+  if (wk == NK_SingletonClassNode) return 0;
+  if (nt_is_class_or_mod_kind(wk)) {
+    int k = elab_header_class(c, w, NULL, NULL);
+    if (k < 0 || k >= c->nclasses) return 0;
+    own = c->classes[k].enclosing_class;
+  }
+  else if (wk == NK_ConstantWriteNode) own = elab_const_write_owner(c, w);
+  else return 0;
+  if (own == -1 || own == comp_core_class(c, CORE_OBJECT) || own == lr_core(c->lrec, CORE_OBJECT)) return 1;
+  if (own < 0 || own >= c->nclasses || own == pc) return 0;
+  LoadPoint none = { -1, -1, -1 };
+  return !lr_in_ancestry(c, pc, 0, own, none);
+}
+static int lr_one_alias_class(Compiler *c, const char *name, const LrDef *d, int *cls, int *core, int pc) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
   int dcore = -1, one = name && !is_toplevel_const_name(name) ? lr_class_of(c, d, &dcore) : LR_UNKNOWN_CLASS;
   if (!((one >= 0 && one < c->nclasses) || (one == LR_UNKNOWN_CLASS && dcore >= 0))) return 0;
+  /* (a path read through a namespace other than Object, `Rhs::Leaf`, looks into that namespace's chain alone, not
+     Object: a write of the name elsewhere, a top-level `class Leaf` or `Leaf = ...` in another module, writes another
+     constant than the read's) */
+  int scoped = pc >= 0 && pc < c->nclasses && pc != comp_core_class(c, CORE_OBJECT) && pc != lr_core(r, CORE_OBJECT);
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node, wcore = -1, wc;
     NodeKind wk = nt_kind(nt, w);
+    if (scoped && lr_write_off_path(c, w, pc)) continue;
     if (nt_is_class_or_mod_kind(wk)) wc = elab_header_class(c, w, NULL, NULL);
     else if (wk == NK_ConstantWriteNode) {
       LrDef tw;
@@ -3228,7 +3277,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && d && d->node >= 0 &&
       nt_kind(nt, d->node) == NK_ConstantWriteNode && (elab_point_may(c, d->node) || elab_point_partial(c, d->node))) {
     int one;
-    if (lr_one_alias_class(c, nm, d, &one, core)) return one;
+    if (lr_one_alias_class(c, nm, d, &one, core, k == NK_ConstantPathNode ? pc : LR_MAIN)) return one;
   }
   /* (a class or module a lambda's body opened, which no point of the walk holds: `Shop::Item`
      after `-> { module Shop; class Item; end; end }.call`, the class its header opened) */
@@ -9090,6 +9139,22 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode, st = self ? *vs : BVIS_PUBLIC;
   /* A class may supply the send or the visibility method itself.
      Neither case installs a visibility word for the named method. */
+  /* (a word the class answers with a class method of its own, `def self.private(name)` for `private :m`, `def
+     self.private_class_method` for `private_class_method :m`: that method's call, no visibility word) */
+  if ((bvis || cvis) && self && !sent && !sg && cls >= 0 &&
+      (nt_int(nt, node, "vis_word_shadow", 0) ||
+       lr_word_overridden(x->c, cls, nm, elab_point_of(x->c, node), NULL, NULL) == ELAB_YES)) {
+    for (int i = 0; i < ac; i++)
+      if (nt_kind(nt, av[i]) == NK_DefNode) lr_def(x, av[i], fc, fs, *vs, may);
+    nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
+    /* (called on self, as `self.private :m` is) */
+    if (recv < 0) {
+      int base = nt->count;
+      nt_node_set_ref((NodeTable *)nt, node, "receiver", nt_new_node((NodeTable *)nt, "SelfNode"));
+      comp_stamp_nodes_from(x->c, base, node);
+    }
+    return;
+  }
   if (cvis && !sg && cls >= 0 && ac >= 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
     if (lr_record_alias_at(x->c, cls, av[0], p)) {
@@ -18793,7 +18858,8 @@ static unsigned lr_unsettled_tables(Compiler *c, int cls, const int *owners, int
   }
   for (int si = 0; (kinds & (ELAB_GAIN_METHODS | ELAB_GAIN_INHERITED) & ~un) && si < c->nscopes; si++) {
     const Scope *sc = &c->scopes[si];
-    if (sc->class_id < 0 || sc->is_cmethod || !sc->name) continue;
+    /* (a method the compiler synthesizes, name_is_synth_method, is no method a listing holds: no reflection's to settle) */
+    if (sc->class_id < 0 || sc->is_cmethod || !sc->name || name_is_synth_method(c, sc->name)) continue;
     int core = lr_core_owner(c, sc->class_id), own = sc->class_id == cls ? (lr_scope_mixed_in(sc) ? 2 : 1) : 0;
     for (int o = 0; o < n && !own; o++) own = owners[o] == sc->class_id ? 2 : 0;
     if (core) un |= ELAB_GAIN_INHERITED;
@@ -21184,6 +21250,22 @@ static int lr_const_at(Compiler *c, int node, const char *name, LoadPoint p, con
   if (o == ELAB_NO && first != LR_MAIN && lr_super(c, first) == LR_UNKNOWN_CLASS) o = lr_const_in(c, LR_MAIN, name, p, late, 1, out, 0, key);
   if (o == ELAB_NO && singleton && lr_singleton_const_written(c, name, 0)) o = ELAB_UNKNOWN;
   return o;
+}
+
+int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site) {
+  LoadPoint p = elab_point_of(c, site);
+  if (cls < 0 || p.region < 0 || !lr_ready(c, p)) return -1;
+  const LrDef *d = NULL;
+  int o = lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST);
+  /* A path target is visited inside its operator write. The write
+     itself cannot supply the value or visibility of that read. */
+  if (d && nt_kind(c->nt, d->node) == NK_ConstantPathOperatorWriteNode &&
+      nt_slot_node(c->nt, d->node) == site) {
+    p = elab_point_of(c, d->node);
+    d = NULL;
+    o = lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST);
+  }
+  return o != ELAB_NO && d ? d->owner : -1;
 }
 
 /* What constant `name` of class owner's own (LR_MAIN: Object's) was
@@ -25866,6 +25948,33 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   return 1;
 }
 
+/* A lone name an edit names (`undef foo`): its NameError where the class has no such method is raised only on a
+   chain of the program's own classes and modules, whose methods the record holds. A Struct's or Data's members, a
+   builtin superclass, and a builtin class or module the program reopens answer names the record does not list. */
+static int lr_edit_plain_chain(Compiler *c, int cls) {
+  for (int a = cls, prev = -1, k = 0; k < lr_chain_bound(c); prev = a, a = lr_super(c, a), k++) {
+    if (a == LR_MAIN) {
+      const LrClass *kc = prev >= 0 ? lr_class(c->lrec, prev) : NULL;
+      return kc && !kc->has_sup;   /* (a superclass written that the record holds no class of: a builtin's) */
+    }
+    if (a < 0 || a >= c->nclasses) return 0;
+    const ClassInfo *ci = &c->classes[a];
+    /* (a class a Struct.new, Data.define or Class.new makes has members and methods its call gives it) */
+    if (ci->is_struct || ci->is_data || ci->def_node < 0 || !nt_is_class_or_mod_kind(nt_kind(c->nt, ci->def_node)) ||
+        is_builtin_reopen(class_ruby_name(c, a)) || builtin_method_table_has(class_ruby_name(c, a))) return 0;
+    if (comp_class_is_module(c, ci)) return a == cls;
+    /* (each mixin a module of the program's with none of its own: a builtin module brings names the record does
+       not list) */
+    LrClass *kc = lr_class(c->lrec, a);
+    for (int m = 0; kc && m < kc->nmix; m++) {
+      int mc = lr_mixin_class(c, &kc->mix[m]);
+      if (mc < 0 || mc >= c->nclasses || is_builtin_reopen(class_ruby_name(c, mc)) || builtin_method_table_has(class_ruby_name(c, mc))) return 0;
+      const LrClass *mk = lr_class(c->lrec, mc);
+      if (mk && mk->nmix) return 0;
+    }
+  }
+  return 0;
+}
 /* A literal edit runs from left to right. Only the successful prefix
    enters the histories, even on a later rebuild. The caller puts the
    NameError after its hooks, so an earlier hook can still raise first. */
@@ -25876,11 +25985,12 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
       !(class_def_opens_frame(nt, frame) || nt_kind(nt, frame) == NK_SingletonClassNode)) return -1;
   int kw = nt_kind(nt, node) == NK_UndefNode, n;
   const int *av = kw ? nt_arr(nt, node, "names", &n) : nt_call_args(nt, node, &n);
-  if (n < 2 && !nt_int(nt, node, "edit_tail", 0)) return -1;
+  if (n < 1) return -1;
   if (lr_body_call_form(nt, node) != (int)kind) return -1;
   lr_record_upto(r, e);
   int f = r->st[e].frame, sg, cls = lr_definee(r->rec->fc[f], r->rec->fs[f], &sg);
   if (cls < 0 || comp_class_anonymous(c, cls)) return -1;
+  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) return -1;
   LoadPoint before = { r->st[e].region, e, -1 };
   if (!lr_builtin_edit(c, kind, node, frame, cls, sg, before)) return -1;
   const LrDef *hook = NULL;
@@ -27735,7 +27845,15 @@ void elab_absent_aliases(Compiler *c) {
          undef or definition. Keep the alias and check the live entry
          where it runs, even if the source exists at the end of load. */
       int guarded = 0;
-      if (!stopped && h->b && h->a >= 0 && elab_runs_later(c, v->node)) {
+      /* (and an alias after an undef that may not have run, `undef_method` under a run-time condition: whether
+         the source is there is the run's to say) */
+      int may_undef = 0;
+      if (!stopped && h->b && h->a >= 0 && !elab_runs_later(c, v->node)) {
+        const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
+        for (int k = 0; src && k < src->n; k++)
+          if (src->v[k].kind == LR_UNDEF && lr_is_version(&src->v[k]) && src->v[k].may) { may_undef = 1; break; }
+      }
+      if (!stopped && h->b && h->a >= 0 && (may_undef || elab_runs_later(c, v->node))) {
         if (lr_prepend_presence(c, h->a, 1, v->target, elab_point_of(c, v->node)) == ELAB_YES) continue;
         const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
         for (int k = 0; src && k < src->n; k++)
@@ -29574,11 +29692,10 @@ static const LrHist *lr_const_cand_mixins(Compiler *c, int cls, const char *name
     int mm = lr_mixin_class(c, m);
     if (mm < 0 || mm == cls) continue;
     /* (a second include of a module an earlier one of the class mixed in for sure changes nothing: the module
-       keeps its place, behind the mixins between them) */
+       keeps its place, behind the mixins between them. A prepend of a module an include mixed in moves it) */
     int again = 0;
     for (int j = 0; j < i && !again; j++)
-      again = (k->mix[j].kind == LR_INCLUDE || k->mix[j].kind == LR_PREPEND) && !k->mix[j].cond &&
-              lr_mixin_class(c, &k->mix[j]) == mm;
+      again = k->mix[j].kind == m->kind && !k->mix[j].cond && !k->mix[j].may && lr_mixin_class(c, &k->mix[j]) == mm;
     if (again) continue;
     const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(mm), name, 0);
     if (h && h->n) { *cmod = m->cond ? mm : -1; return h; }

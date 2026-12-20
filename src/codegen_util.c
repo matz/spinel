@@ -1543,6 +1543,9 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   if (ty_k == NK_CallNode && yield_builtin_method_site_type(c, id, out)) return 1;
   if (ty_k != NK_YieldNode &&
       !(ty_k == NK_CallNode && (blk_param_call(c, id) || ie_forwards_block_tail((Compiler *)c, id)))) return 0;
+  /* (a call of the block parameter whose own block breaks out of it answers
+     the break wrapper's box, emit_brk_wrapped_call: its node's own type) */
+  if (ty_k == NK_CallNode && call_breaks((Compiler *)c, id)) return 0;
   /* a yield pinned to one face kind (emit_face_arm) is read as that kind:
      answering the block's tail here, poly beside another site's block, kept
      the re-entered call on a boxed receiver, and it re-entered the face
@@ -3898,7 +3901,7 @@ void emit_const_flag_set(const LocalVar *lv, const char *key, Buf *b, int indent
 /* The name CRuby shows for the constant node id reads: a path as written, a
    bare name qualified by the class it is written in. A collision-qualified
    key (Outer__Inner) shows its leaf. */
-static void const_read_name(Compiler *c, int id, char *out, size_t cap) {
+void const_read_name(Compiler *c, int id, char *out, size_t cap) {
   const NodeTable *nt = c->nt;
   const char *segs[16]; int n = 0;
   for (int k = id; k >= 0 && n < 16; k = nt_kind(nt, k) == NK_ConstantPathNode ? nt_ref(nt, k, "parent") : -1) {
@@ -5970,25 +5973,9 @@ void emit_str_literal_n(Buf *b, const char *content, size_t len, int frozen) {
     return;
   }
   if (!content || len == 0) { buf_printf(b, "(&(\"%s\")[1])", mk); return; }
-  /* NUL-containing strings: use sp_str_from_bytes with explicit byte count.
-     The heap string it builds is writable (0xfe), so a frozen literal is
-     sealed with sp_str_freeze_val (flips the heap marker to 0xf1 in place). */
-  if (len > strlen(content)) {
-    /* A frozen NUL-containing literal is pinned. Build it once at this
-       call site and reuse it.
-       This avoids re-allocating it on every evaluation -- which, besides the
-       churn, made the literal a GC-triggering sibling that could sweep an
-       unrooted operand mid-expression (e.g. the receiver in
-       `data[8, 8].delete("\0")`, a use-after-free in doom's WAD name parse). */
-    if (frozen) {
-      static int g_binlit_ctr = 0;
-      int id = g_binlit_ctr++;
-      buf_printf(b, "({ static const char *_binlit_%d; _binlit_%d ? _binlit_%d : "
-                    "(_binlit_%d = sp_str_freeze_val(sp_str_from_bytes(\"", id, id, id, id);
-      emit_c_escaped_n(b, content, len);
-      buf_printf(b, "\", %zu))); })", len);
-      return;
-    }
+  /* A call-site frame can be a slice of a longer record. Only examine
+     its bytes. Frozen literals, including binary ones, were interned above. */
+  if (memchr(content, '\0', len)) {
     buf_puts(b, "sp_str_from_bytes(\"");
     emit_c_escaped_n(b, content, len);
     buf_printf(b, "\", %zu)", len);
@@ -6013,7 +6000,7 @@ void emit_str_literal(Buf *b, const char *content) {
    one is built by sp_str_from_bytes. */
 void emit_str_literal_src(Buf *b, const char *content, size_t len, int frozen) {
   static int g_slit_ctr = 0;
-  if (frozen || (content && len > strlen(content))) {
+  if (frozen || (content && memchr(content, '\0', len))) {
     emit_str_literal_n(b, content, len, frozen);
     return;
   }

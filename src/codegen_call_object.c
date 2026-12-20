@@ -4153,8 +4153,7 @@ if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
       if (argc == 1) return emit_object_ivar_get_computed(c, id, NULL, recv, cid, argv[0], b);
       break;
     case IVC_DEFINED_P:
-      if (argc == 1 && repr_of(c, recv).kind != RK_VOBJ)
-        return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
+      if (argc == 1) return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
       break;
     case IVC_SET:
       if (argc == 2) return emit_object_ivar_set_computed(c, id, recv, cid, argv[0], argv[1], b);

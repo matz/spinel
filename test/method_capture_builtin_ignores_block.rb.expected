@@ -1,0 +1,7 @@
+[3, 3, :x, :x, true]
+[4, 4, :size, :size, true]
+[10, 10, :twice, :twice, true]
+[:ok, :x]
+:missing
+[:cok, :y]
+:cmissing

@@ -735,6 +735,8 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
   if (cplan_builtin_call(c, id)) return 1;
   const NodeTable *nt = c->nt;
   const char *cn = nt_str(nt, id, "name");
+  /* A class or module can freeze itself while its body runs. */
+  if (cn && sp_streq(cn, "freeze")) return 1;
   int is_user = cn && call_target(c, id, -1, cn, CT_TOP, NULL) >= 0;
   /* a class_eval family call given a `&blk` runs it: not the reopen a
      literal block of defs is */

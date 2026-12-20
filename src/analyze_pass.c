@@ -23602,10 +23602,9 @@ static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
       *changed |= widen_boxed_hash_sources(c, recv, 0);
   }
   if (scalar_operator_args(c, id, name)) {
-    /* Equality reaches a user method with a boxed operand, but only
+    /* An operator reaches a user method with a boxed operand, but only
        widen methods of classes the receiver is known to hold. */
-    if (recv < 0 || cls_fact_unbounded(c, recv) ||
-        !(sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?"))) return;
+    if (recv < 0 || cls_fact_unbounded(c, recv)) return;
     const ClsSet *held = cls_fact_node(c, recv);
     if (held && !held->all)
       bind_param_candidates(c, id, sp_streq(name, "!=") ? "==" : name, 0, held, targets, changed);

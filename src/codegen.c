@@ -6381,6 +6381,32 @@ static int fi_defaults_reach(Compiler *c, int callee, int target, unsigned char 
   return 0;
 }
 
+/* `x += y` on an object or boxed local or instance variable calls the user's operator from C, and has no
+   CallNode for the walk below to find */
+static int fi_op_write_reaches(Compiler *c, int from, int target, unsigned char *seen,
+                               unsigned char *cand, int depth) {
+  const NodeTable *nt = c->nt;
+  int nids = 0; const int *ids = cg_scope_nodes(c, from, &nids);
+  for (int i = 0; i < nids; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if (k != NK_LocalVariableOperatorWriteNode && k != NK_InstanceVariableOperatorWriteNode) continue;
+    TyKind t = comp_ntype_settled(c, ids[i]);
+    const char *op = nt_str(nt, ids[i], "binary_operator");
+    if (!op || (t != TY_POLY && t != TY_UNKNOWN && !ty_is_object(t))) continue;
+    fi_alias_index(c);
+    for (int si = 0; si < c->nscopes; si++) {
+      Scope *m = &c->scopes[si];
+      if (!m->name) continue;
+      int hit = sp_streq(m->name, op);
+      for (int a = 0; !hit && a < g_fi_nal; a++)
+        hit = sp_streq(g_fi_al_nm[a], op) && call_target(c, ids[i], g_fi_al_cls[a], op, 0, NULL) == si;
+      if (!hit || !cand[si]) continue;
+      if (si == target || fi_reaches(c, si, target, seen, cand, depth + 1)) return 1;
+    }
+  }
+  return 0;
+}
+
 static int fi_reaches(Compiler *c, int from, int target, unsigned char *seen,
                       unsigned char *cand, int depth) {
   if (depth > 64) return 1;                      /* too deep: assume it does */
@@ -6400,7 +6426,7 @@ static int fi_reaches(Compiler *c, int from, int target, unsigned char *seen,
       if (fi_reaches(c, cal[j], target, seen, cand, depth + 1)) return 1;
     }
   }
-  return 0;
+  return fi_op_write_reaches(c, from, target, seen, cand, depth);
 }
 
 /* A body that runs its own loop is not a "small leaf": the call it saves is

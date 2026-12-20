@@ -1781,7 +1781,13 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   int mn2 = cap >= 0 ? cap : method_recv_node(c, recv);
   if (t2 < 0) return 0;
   TyKind ot = repr_as_ty(c, argv[0]);
-  if (!g_bind_owner_tested && bind_owner_mismatch(c, t2, argv[0], ot)) {
+  /* A held visibility entry can bind more narrowly than the inherited
+     function it calls. Test the saved owner after evaluating obj once,
+     keeping the function's original self ABI. */
+  int cls = bind_user_owner(c, t2);
+  int saved_owner = cap >= 0 && source > 0 && cls >= 0 && !c->classes[cls].is_native_class &&
+                    !cplan_rt_site(c, cls) && !method_call_param_shift(c, x->id, t2) && !bam_poly_wrapper(c, t2);
+  if (!saved_owner && !g_bind_owner_tested && bind_owner_mismatch(c, t2, argv[0], ot)) {
     /* obj of another class: CRuby's TypeError, at bind time, whether or
        not the Method is ever called. It was bound and called as one. */
     buf_puts(b, "({ (void)(");
@@ -1805,6 +1811,10 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
       user_own = tc;
       own = bind_owner_name(c, t2);
     } }
+  if (saved_owner) {
+    user_own = cls;
+    own = bind_owner_name(c, t2);
+  }
   int unproven = own != NULL;
   /* The self a bound Method keeps, by the target's own ABI: a synthesized
      wrapper's leading parameter is its receiver slot, while a class-owned
@@ -1886,6 +1896,13 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
        Method is made -- the box is the self the bam_poly wrapper keeps */
     tchk = ++g_tmp;
     emit_root_boxed_node(c, argv[0], tchk, " ", b);
+  }
+  if (saved_owner) {
+    buf_printf(b, "sp_Class _owner%d = sp_class_nil_p(_t%d->owner) ? (sp_Class){%d, NULL} : _t%d->owner; "
+                  "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_a(_t%d, _owner%d)) sp_raise_cls(\"TypeError\", "
+                  "sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_to_s(_owner%d))); ",
+               bt, source, cls, source, tchk, tchk, bt, bt);
+  } else if (unproven) {
     buf_puts(b, "if (!(");
     int ocid = user_own >= 0 ? user_own : comp_builtin_class_named(c, own);
     int ucid = user_own >= 0 ? -1 : bind_user_owner(c, t2);

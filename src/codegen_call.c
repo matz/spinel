@@ -19703,7 +19703,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
        sp_streq(name, "flat_map") || sp_streq(name, "filter_map") ||
        sp_streq(name, "sort_by") || sp_streq(name, "min_by") ||
        sp_streq(name, "max_by") || sp_streq(name, "group_by") ||
-       sp_streq(name, "partition"))) {
+       sp_streq(name, "partition") || sp_streq(name, "minmax_by"))) {
     /* a poly result slot (the default arm of a dispatch whose user arms
        answer other classes, the receiver cast to a Hash there) takes the
        Enumerator boxed (#7279) */

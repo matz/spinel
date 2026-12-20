@@ -6143,7 +6143,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
        answers from those calls -- the counter numbers them as with_index does */
     int single = transform || ((ty_is_array(st) || st == TY_POLY) &&
                  (sp_streq(m, "filter_map") || sp_streq(m, "group_by") || sp_streq(m, "partition") ||
-                  sp_streq(m, "min_by") || sp_streq(m, "max_by") || sp_streq(m, "flat_map") ||
+                  sp_streq(m, "min_by") || sp_streq(m, "max_by") || sp_streq(m, "minmax_by") || sp_streq(m, "flat_map") ||
                   sp_streq(m, "collect_concat") || sp_streq(m, "find") || sp_streq(m, "detect") ||
                   sp_streq(m, "find_index")));
     if (!pair && !single) continue;

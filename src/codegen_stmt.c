@@ -19870,6 +19870,18 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
   return 1;
 }
 
+/* Is call id written in a `class << X` body, outside any def, block or class body nested in it (`class << K; if c
+   then protected :m end; end`)? Its self is X's singleton class there, not main. */
+static int word_in_sclass_body(Compiler *c, int id) {
+  const int *par = comp_parent_map(c);
+  const NodeTable *nt = c->nt;
+  for (int p = par ? par[id] : -1, d = 0; p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_SingletonClassNode) return 1;
+    if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k)) return 0;
+  }
+  return 0;
+}
 /* A CallNode statement: the statement-level fast paths ahead of emit_expr (emit_stmt_inner's arms, in their order) */
 static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   refuse_prepass_at_emit(c, id);
@@ -20025,7 +20037,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
       }
       /* main has no `protected` (a Module's method): the word raises where it runs, and
          the def it may wrap (`protected def m`) is made first, as in CRuby */
-      if (visibility_of_name(nm) == BVIS_PROTECTED && g_cg.self.class_body_id < 0 && cplan_runs_on_main(c, id)) {
+      if (visibility_of_name(nm) == BVIS_PROTECTED && g_cg.self.class_body_id < 0 && cplan_runs_on_main(c, id) &&
+          !word_in_sclass_body(c, id)) {
         /* its arguments run first, in order, as any call's do (a def among them is made at load) */
         emit_args_for_effect(c, id, b, indent);
         emit_indent(b, indent);

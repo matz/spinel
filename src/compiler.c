@@ -5468,8 +5468,11 @@ static int mixin_reaches_from(Compiler *c, int k, int what, const char *name, un
   ClassInfo *ci = &c->classes[k];
   seen[k] = 1;
   if (mixin_here(ci, what, name)) return 1;
-  for (int j = 0; j < ci->nincluded_mods; j++) {
-    int m = ci->included_mods[j];
+  /* A name can also reach a builtin through a prepended program
+     module. Membership and ordered dispatch keep their own rules. */
+  int front = what == MX_ANSWERS ? ci->nprepended_mods : 0;
+  for (int j = 0; j < front + ci->nincluded_mods; j++) {
+    int m = j < front ? ci->prepended_mods[j] : ci->included_mods[j - front];
     /* (a builtin module of the program's classes: Math) */
     if (what == MX_ANSWERS && m >= 0 && m < c->nclasses && c->classes[m].is_builtin_const && builtin_answers_ahead_of(c->classes[m].name, name, NULL)) return 1;
     if (what == MX_NAMED && m >= 0 && m < c->nclasses && c->classes[m].is_builtin_const && sp_streq(c->classes[m].name, name)) return 1;
@@ -5480,7 +5483,7 @@ static int mixin_reaches_from(Compiler *c, int k, int what, const char *name, un
 static int mixin_reaches(Compiler *c, int k, int what, const char *name) {
   const ClassInfo *ci = &c->classes[k];
   /* a class with no includes answers by its own flags, with no set */
-  if (ci->nincluded_mods == 0) return mixin_here(ci, what, name);
+  if (!ci->nincluded_mods && (what != MX_ANSWERS || !ci->nprepended_mods)) return mixin_here(ci, what, name);
   unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
   int r = mixin_reaches_from(c, k, what, name, seen);
   free(seen);

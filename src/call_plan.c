@@ -14140,6 +14140,7 @@ int cplan_instance_bind_call(Compiler *c, int id) {
   return use >= 0 && nt_name_is(c->nt, use, SYM_BIND_CALL);
 }
 
+enum { IM_FIXED = -2, IM_UNDEF = -1 };
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs, ElabCaptureIncludes *includes);
 
 /* Snapshot a changing target before evaluating bind_call's arguments.
@@ -14152,7 +14153,8 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   ElabVersion vs[VER_MAX_ARMS];
   for (int k = 0; k < c->nclasses; k++) {
     if (cls_fact_excludes_class_value(c, recv, k)) continue;
-    if (instance_versions(c, id, k, sym, vs, NULL)) return 1;
+    int n = instance_versions(c, id, k, sym, vs, NULL);
+    if (n > 0 || n == IM_UNDEF) return 1;
   }
   return 0;
 }
@@ -14182,7 +14184,8 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
    lambda or method reading a Class can run on both sides of a change
    even when all instances are constructed after it. Use the record's
    chain in lookup order, only for ordinary class histories. Return
-   -1 for a known undef, 0 to use the ordinary lookup. */
+   IM_UNDEF or IM_FIXED for a known result. Zero leaves the lookup
+   to the ordinary path without proving it fixed. */
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs, ElabCaptureIncludes *includes) {
   if (cplan_rt_site(c, cls)) return 0;
   /* A placed lookup reads at its statement. A deferred one cannot
@@ -14190,13 +14193,14 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Elab
   LoadPoint p = elab_point_of(c, id);
   int deferred = p.region < 0 || elab_in_kept_block(c, id);
   if (deferred) p = elab_point_from(c, id);
+  if (includes) includes->placed = !deferred;
   int n = elab_capture_versions(c, cls, sym, p, vs, VER_MAX_ARMS, includes);
   if (n <= 0) return 0;
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
     const LrDef *at;
     int known = elab_method_at(c, cls, sym, 0, p, &at);
-    if (known == ELAB_YES && (!at || !at->arm1)) return 0;
-    if (known == ELAB_NO && at && at->kind == LR_UNDEF) return -1;
+    if (known == ELAB_YES && (!at || !at->arm1)) return IM_FIXED;
+    if (known == ELAB_NO && at && at->kind == LR_UNDEF) return IM_UNDEF;
   }
   for (int i = 0; i < n; i++) {
     int k = elab_version_owner(c, &vs[i]);
@@ -14227,22 +14231,23 @@ static void instance_body(Compiler *c, int id, int cls, int dc, int mi, CplanIns
 /* A capture that falls through user definitions can still reach a
    builtin mixin or the actual builtin parent, at any visibility. */
 static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym, const ElabCaptureIncludes *includes) {
-  /* Do not count a guarded include again through the final table. */
-  if (includes && includes->n ? includes->fixed : comp_chain_core_answers(c, k, sym)) return 1;
+  /* Do not count a guarded or later include again through the final table. */
+  if (includes && (includes->n || includes->later) ? includes->fixed : comp_chain_core_answers(c, k, sym)) return 1;
   if (comp_class_is_module(c, &c->classes[k])) return 0;
   return builtin_id_has_instance_method(class_builtin_parent(c, k), sym);
 }
 
-static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out) {
+static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, int absent) {
   ElabVersion vs[VER_MAX_ARMS];
   ElabCaptureInclude gates[VER_MAX_ARMS];
   ElabCaptureIncludes includes = { .items = gates };
   int n = instance_versions(c, id, cls, sym, vs, &includes), m = 0, g = 0;
-  if (n < 0) {
+  if (n == IM_UNDEF) {
     *out = (CplanInstanceArm){ .kind = CP_IM_UNDEF };
     return 1;
   }
-  /* A guarded include can come last, with no inherited version. */
+  if (n <= 0) return 0;
+  /* A late include can be last, with no inherited definition behind it. */
   for (int i = 0; i <= n; i++) {
     while (g < includes.n && gates[g].before == i) {
       if (m == VER_MAX_ARMS) return 0;
@@ -14252,7 +14257,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     }
     if (i == n) break;
     const LrDef *d = vs[i].v;
-    if (d->kind == LR_REMOVE) continue;
+    if (absent || d->kind == LR_REMOVE) continue;
     if (m == VER_MAX_ARMS) return 0;
     CplanInstanceArm arm = { .kind = CP_IM_UNDEF, .version = vs[i].n };
     if (i >= includes.forward_from) arm.forward_owner1 = includes.forward_owner1;
@@ -14290,6 +14295,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
       out[m++] = arm;
     }
   }
+  if (!m && absent && includes.later) out[m++] = (CplanInstanceArm){ .kind = CP_IM_ABSENT };
   if (m && !includes.covered) out[0].builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym, &includes);
   return m;
 }
@@ -14301,7 +14307,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
   MethodLookup ml = { .def_class = -1 };
   int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
   if (mi >= 0 && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
-    int n = instance_version_arms(c, id, cls, sym, out);
+    int n = instance_version_arms(c, id, cls, sym, out, 0);
     if (n) return n;
   }
   int stopped = cplan_undef_stops(c, id, cls, sym);
@@ -14313,7 +14319,15 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
     else if (comp_scope_copied_away(c, mi)) out->kind = CP_IM_COPIED;
     else instance_body(c, id, cls, ml.def_class, mi, out);
   }
-  if (out->kind == CP_IM_ABSENT) out->builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym, NULL);
+  if (out->kind == CP_IM_ABSENT) {
+    /* At a placed lookup the method can already be known absent.
+       Its fallback may still depend on a later include. */
+    out->builtin_fallback = boxed_absent_builtin_may_answer(c, cls, sym, NULL);
+    if (out->builtin_fallback && id >= 0 && comp_chain_core_answers(c, cls, sym)) {
+      int n = instance_version_arms(c, id, cls, sym, out, 1);
+      if (n) return n;
+    }
+  }
   return 1;
 }
 
@@ -18642,6 +18656,34 @@ static int ver_bycount_named(Compiler *c, const char *name) {
     if (nt_int(c->nt, c->scopes[s].def_node, "cond_def_bycount", 0)) return 1;
   return 0;
 }
+/* An instance_method on a Class value can already see a conditional
+   override through its history. Every possible receiver below the
+   entry needs either a fixed answer here or a guarded capture. */
+static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
+  const NodeTable *nt = c->nt;
+  if (e->sg || e->cls < 0 || comp_class_is_module(c, &c->classes[e->cls]) ||
+      !nt_name_is(nt, id, SYM_INSTANCE_METHOD)) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  nt_call_args(nt, id, &argc);
+  if (recv < 0 || argc != 1 || !class_recv_may_be_dynamic(c, recv) || method_obj_target_mi(c, id) >= 0) return 0;
+  /* A visibility word can install a forwarding owner. A later undef
+     or removal can itself depend on which override ran. */
+  if (!elab_method_defs_only(c, e->name)) return 0;
+  int boxed = cplan_boxed_instance_name(c, id, "instance_method", comp_ntype(c, recv), argc) != NULL;
+  if (!boxed && !(cplan_instance_bind_call(c, id) && class_value_instance_method_sym(c, id))) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!is_descendant(c, k, e->cls) || cls_fact_excludes_class_value(c, recv, k)) continue;
+    if (boxed) {
+      CplanInstanceArm arms[VER_MAX_ARMS];
+      if (!cplan_boxed_instance_arms(c, id, k, e->name, arms) || arms[0].kind != CP_IM_METHOD) return 0;
+      if (arms[0].cell[0]) continue;
+    } else if (class_value_bind_call_target(c, id, k, e->name, NULL) < 0) return 0;
+    ElabVersion vs[VER_MAX_ARMS];
+    if (instance_versions(c, id, k, e->name, vs, NULL) != IM_FIXED) return 0;
+  }
+  return 1;
+}
+
 static int ver_refl_named(Compiler *c, int id) {
   int args = nt_ref(c->nt, id, "arguments"), an = 0;
   if (!c->nver_refl && !c->nver_refl_priv) return 0;
@@ -18649,8 +18691,8 @@ static int ver_refl_named(Compiler *c, int id) {
   const char *q = an ? method_sym_arg(c, id) : NULL;
   for (int i = 0; an && q && i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
-    if (e->guard == VER_ENTRY_HISTORY && e->scope >= 0 && nt_int(c->nt, c->scopes[e->scope].def_node, "cond_def_refl", 0) && sp_streq(e->name, q))
-      return 1;
+    if (e->guard == VER_ENTRY_HISTORY && e->scope >= 0 && nt_int(c->nt, c->scopes[e->scope].def_node, "cond_def_refl", 0) &&
+        sp_streq(e->name, q) && !instance_reads_entry(c, id, e)) return 1;
   }
   return (an && !q) || ver_bycount_named(c, q);
 }

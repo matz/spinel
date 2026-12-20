@@ -15077,7 +15077,7 @@ static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint 
   return ELAB_UNKNOWN;
 }
 /* the versions of `name` along a chain: the visitor that collects them */
-typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; } LrVers_;
+typedef struct { Compiler *c; const char *name; ElabVersion *out; int n, cap, from_class; const LoadPoint *capture; } LrVers_;
 static int lr_vv_own(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
   const LrHist *h = lr_hist(v->c->lrec, cls, sg, v->name, 0);
@@ -15094,19 +15094,28 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
   (void)elab_class_ref_at(v->c, ref, &core);
   /* (Kernel, which the row of the name answers, ends the versions: nothing behind it is found, where it surely runs) */
   const LrClass *kc = lr_class(v->c->lrec, cls);
+  const LrMixin *include = NULL;
   int sure = 1;
-  for (int j = 0; kc && j < kc->nmix; j++) if (kc->mix[j].ref == ref && elab_mixin_may_not_run(&kc->mix[j])) sure = 0;
+  for (int j = 0; kc && j < kc->nmix; j++) if (kc->mix[j].ref == ref) {
+    if (elab_mixin_may_not_run(&kc->mix[j])) sure = 0;
+    if (kc->mix[j].kind == LR_INCLUDE) include = &kc->mix[j];
+  }
   if (core == CORE_KERNEL && sure && v->name && bop_kernel_answers(v->name, -1, 0)) return LR_W_STOP;
   /* (a builtin module the program does not reopen and that lacks the name holds no version of it: the versions go
      on behind it) */
-  if (lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(v->c, ref), v->name)) return 0;
+  const char *bn = lr_unreopened_builtin_mixin_ref(v->c, ref);
+  if (lr_builtin_mixin_lacks(bn, v->name)) return 0;
   /* (nor is one of its own a version where it is included behind versions the walk already holds: the class's own
      `def ==` stands in front of Comparable's from its def on, and the calls that may run ahead of that def keep the
      table's answer, ct_version) */
-  if (v->n > 0 && lr_unreopened_builtin_mixin_ref(v->c, ref)) {
-    int inc = 0;
-    for (int j = 0; kc && j < kc->nmix; j++) if (kc->mix[j].ref == ref) inc = kc->mix[j].kind == LR_INCLUDE;
-    if (inc) return 0;
+  if (v->n > 0 && bn && include) {
+    /* A capture can see the builtin after a removal. No later
+       ancestor can answer through an include already in effect at
+       the earliest capture, even if its version cell is live. */
+    if (v->capture && v->capture->region >= 0 && core_method_vis(bn, v->name, 1, NULL) > 0 &&
+        lr_mixed_before(v->c, include, *v->capture, 0, elab_mixin_may(v->c, include)) == ELAB_YES)
+      return LR_W_STOP;
+    return 0;
   }
   v->n = -1;
   return LR_W_STOP;
@@ -15116,8 +15125,8 @@ static int lr_vv_builtin(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
   return lr_builtin_singleton_ends(v->c, cls, sg, v->name) ? LR_W_STOP : 0;
 }
-static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
-  LrVers_ v = { c, name, out, 0, cap, 0 };
+static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap, const LoadPoint *capture) {
+  LrVers_ v = { c, name, out, 0, cap, 0, capture };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
   LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
@@ -15126,6 +15135,9 @@ static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, Ela
   if (!sg && lr_object_table(c, cls)) return lr_walk_object(c, &w, &v, 1, 0) < 0 || v.n < 0 ? -1 : v.n;
   v.from_class = 1;
   return lr_walk(c, &w, &v, cls, sg, 0) < 0 || v.n < 0 ? -1 : v.n;
+}
+static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
+  return lr_collect_versions(c, cls, sg, name, out, cap, NULL);
 }
 /* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method
    (no redefinition, body version, conditional def/mixin, undef, remove, or builtin ahead of it), setting its
@@ -15896,6 +15908,10 @@ int elab_stamp_same(ElabStamp a, ElabStamp b) {
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
+}
+int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap) {
+  LoadRecord *r = c->lrec;
+  return r && r->recorded && name && cls >= 0 ? lr_collect_versions(c, cls, 0, name, out, cap, &from) : -1;
 }
 
 /* Can the record answer at p: once it is made, and while the walk records

@@ -14073,13 +14073,13 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
    -1 for a known undef, 0 to use the ordinary lookup. */
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs) {
   if (cplan_rt_site(c, cls)) return 0;
-  int n = elab_chain_versions(c, cls, 0, sym, vs, VER_MAX_ARMS);
-  if (n <= 0) return 0;
   /* A placed lookup reads at its statement. A deferred one cannot
      precede its enclosing definition, but may see every later write. */
   LoadPoint p = elab_point_of(c, id);
   int deferred = p.region < 0 || elab_in_kept_block(c, id);
   if (deferred) p = elab_point_from(c, id);
+  int n = elab_capture_versions(c, cls, sym, p, vs, VER_MAX_ARMS);
+  if (n <= 0) return 0;
   if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
     const LrDef *at;
     int known = elab_method_at(c, cls, sym, 0, p, &at);

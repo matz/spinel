@@ -6180,6 +6180,19 @@ int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   if (framed) elab_plan_leave(c);
   return stop != NULL;
 }
+int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name) {
+  if (!cplan_undef_before(c, site, cls, name) && !cplan_removed_at(c, site, cls, 0, name)) return 0;
+  /* The operator's point precedes the RHS. A definition there can
+     restore the callback before conversion. Leave uncertain histories
+     to the version guard in the bridge. */
+  int framed = elab_plan_enter(c, site);
+  LoadPoint p = elab_point_done(c, site);
+  /* Without a load point the checks above already required a
+     removal that holds across the method's execution window. */
+  int gone = p.region < 0 || elab_method_at(c, cls, name, 0, p, NULL) == ELAB_NO;
+  if (framed) elab_plan_leave(c);
+  return gone;
+}
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml) {
   MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
   *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
@@ -9738,14 +9751,31 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
   out->els = 0;
   return !cplan_cells_fixed(out) && cplan_cells_testable(c, out);
 }
+/* The boxed String#== probe asks for public to_str. Actual String
+   conversions also invoke private and protected methods. The ordinary
+   liveness test has already ruled out an absent version. */
+void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out) {
+  if (presence_cells_of(c, ci, 0, "to_str", core_bit_of_vis(SP_VIS_PUBLIC), 0, VER_FINDS_NONE, 2, out) && out->n) {
+    out->els = out->ans[0];
+    if (cplan_cells_fixed(out) || cplan_cells_testable(c, out)) return;
+  }
+  out->n = 0;
+  out->els = cplan_method_vis(c, -1, ci, "to_str", 0, NULL) == SP_VIS_PUBLIC;
+}
+static int conv_vis_cell(Compiler *c, const char *name, const ElabVersion *v) {
+  return sp_streq(name, "to_str") && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF &&
+         elab_physical_version_vis(c, v) < 0;
+}
 /* The implicit conversions' names, whose cells a bridge row reads (cplan_conv_live_cells) */
 static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_proc", "to_regexp", "to_r", "to_c", NULL };
 static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion *vs, int *nv) {
   *nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);
   if (*nv < 1 || *nv > VER_MAX_ARMS) return 0;
-  /* A boxed String conversion can run before the first definition,
-     even with no explicit call of to_str to open that window. */
-  if (sp_streq(name, "to_str")) return 1;
+  /* An implicit to_str can run before the first explicit call. A
+     single, unconditional definition on the class itself needs no
+     guard if it precedes every possible instance, subclasses included. */
+  if (sp_streq(name, "to_str"))
+    return *nv != 1 || !elab_version_at_creation(c, ci, vs) || conv_vis_cell(c, name, vs);
   for (int j = 0; j < *nv; j++)
     if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) return 1;
   return 0;
@@ -24757,15 +24787,17 @@ int cplan_nil(Compiler *c, int id) {
    (ver_absent_else; the last version, as for the other calls, where that
    keeps the table's answer); *absent tells which, and *finds what that else arm finds
    (ver_else_finds). */
-/* Are defs a and b one def of the source (the same file, line and
-   column)? Copies of one def are one method: any of them answers as the
-   others do. */
+/* Copies of one definition can share a version arm. One attr_reader
+   call can also generate several definitions at the same location.
+   An alias keeps the original name on its def, even when both scopes
+   have the same alias name. */
 static int ver_same_source(const NodeTable *nt, int a, int b) {
   static const char *const at[] = { "node_file", "node_line", "node_col" };
   if (a < 0 || b < 0) return 0;
   for (int i = 0; i < 3; i++)
     if (nt_int(nt, a, at[i], -1) != nt_int(nt, b, at[i], -2)) return 0;
-  return 1;
+  const char *an = nt_str(nt, a, "name"), *bn = nt_str(nt, b, "name");
+  return an == bn || (an && bn && sp_streq(an, bn));
 }
 /* Look through the reason wrapper installed by desugar_method_missing_why.
    Version selection needs the last call even when operands were held.
@@ -26048,7 +26080,13 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   if (mi < 0) return 0;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
   if (!guard_is_conditional(c, to, n) && !guard_vis_runs(c, to, n) &&
-      !guard_behind_finds_none(c, to[n - 1], cls, sg, name)) return 0;
+      !guard_behind_finds_none(c, to[n - 1], cls, sg, name)) {
+    /* Even two fixed visibilities can differ on either side of a late prepend. */
+    if (n < 2) return 0;
+    int last = guard_visibility(c, to[n - 1]), i = 0;
+    while (i < n - 1 && guard_visibility(c, to[i]) == last) i++;
+    if (i == n - 1) return 0;
+  }
   if (!out) return 1;
   DispArm arms[VER_MAX_ARMS];
   memset(out, 0, sizeof *out);
@@ -29050,7 +29088,11 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       ElabVersion cv[VER_MAX_ARMS];
       int nv = 0;
       const char *cn = conv_hook_names[n];
-      if (conv_versions_gone(c, k, cn, cv, &nv)) ver_need_chain_guard(c, k, cn);
+      if (conv_versions_gone(c, k, cn, cv, &nv)) {
+        ver_need_chain_guard(c, k, cn);
+        for (int j = 0; j < nv; j++)
+          if (conv_vis_cell(c, cn, cv + j)) { ver_need_history_vis(c, k, 0, cn); break; }
+      }
       /* (and where an instance may meet more than one version, a redefinition or an ancestor's a remove reveals:
          the chain entry the row calls, as an operator hook's, cplan_hook_entry) */
       if (nv < 2 || nv > VER_MAX_ARMS || comp_class_is_module(c, &c->classes[k])) continue;
@@ -30008,6 +30050,10 @@ void ver_cells_settle(Compiler *c) {
         char cname[32];
         ver_cell_name(vs[j].cell, cname);
         ver_cell_keep(c, cname);
+        if (conv_vis_cell(c, conv_hook_names[n], vs + j)) {
+          ver_vis_cell_name(vs[j].cell, cname);
+          ver_cell_keep(c, cname);
+        }
       }
     }
   /* (cells read and written by versioned body remove_method / undef_method / undef) */
@@ -32320,6 +32366,16 @@ int conv_takes_no_args(Compiler *c, int mi) {
   return 1;
 }
 
+/* Only a missing method permits a generated reader. Even a method
+   the conversion cannot call takes precedence over an inherited reader. */
+static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *reader) {
+  MethodLookup attr = { .def_class = -1 };
+  if (reader && call_attr_target(c, -1, k, name, 0, &attr)) {
+    reader->owner = attr.def_class >= 0 && attr.def_class < c->nclasses ? attr.def_class : k;
+    reader->name = comp_resolve_alias(c, k, name);
+  }
+}
+
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader) {
   if (reader) *reader = (CplanConvReader){ -1, NULL };
   CplanClassHook none = { -1, -1 };
@@ -32330,14 +32386,7 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   MethodLookup ml = { .def_class = -1 };
   int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
   if (tmi < 0) {
-    /* Only a missing method permits a reader, for each conversion the
-       bridge makes, as CRuby calls the reader. A method that the bridge
-       cannot call still takes precedence over an inherited reader. */
-    MethodLookup attr = { .def_class = -1 };
-    if (reader && call_attr_target(c, -1, i, mname, 0, &attr)) {
-      reader->owner = attr.def_class >= 0 && attr.def_class < c->nclasses ? attr.def_class : i;
-      reader->name = comp_resolve_alias(c, i, mname);
-    }
+    conv_reader(c, i, mname, reader);
     return none;
   }
   if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) || c->scopes[tmi].yields) return none;
@@ -32467,12 +32516,16 @@ CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed) {
   return (CplanClassHook){ mi, ml.def_class };
 }
 
-CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only) {
+CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader) {
+  *reader = (CplanConvReader){ -1, NULL };
   if (probe_only) *probe_only = 0;
   CplanClassHook none = { -1, -1 };
   MethodLookup lookup = { .def_class = -1 };
   int mi = call_target(c, -1, k, "to_str", CT_METHODS | CT_SHARED, &lookup);
-  if (mi < 0) return none;
+  if (mi < 0) {
+    conv_reader(c, k, "to_str", reader);
+    return none;
+  }
   int def = lookup.def_class;
   if (!c->scopes[mi].reachable || c->scopes[mi].yields || def < 0) {
     if (probe_only) *probe_only = 1;

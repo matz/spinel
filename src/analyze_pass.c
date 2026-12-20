@@ -3336,7 +3336,7 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
     NK_ClassVariableWriteNode, NK_ConstantWriteNode };
   const NodeTable *nt = c->nt;
   AliasSide *ev = NULL;   /* pairs: ev[2i] the written name, ev[2i+1] the read one */
-  int n = 0, cap = 0, *big = NULL;
+  int changed = 0, n = 0, cap = 0, *big = NULL;
   AliasSlots rs = { 0 };
   TyRef *fd = NULL;   /* fd[q]: the slot written from the call rs.fresh[q] is a value of */
   int nfd = 0, fdcap = 0, *fa = NULL;   /* fa[q]: that call, numbered */
@@ -3408,6 +3408,14 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
         }
         else if ((alias_read_kind(nt_kind(nt, v)) || alias_write_value_kind(nt_kind(nt, v))) && alias_side(c, v, &r))
           alias_slots_add(&rs, &r);
+        /* A parameter has no independent alias slot. If a global keeps
+           its Array, widen at the binding so reverse argument propagation
+           builds the caller's Array with the same representation. */
+        else if (*d.slot == TY_POLY_ARRAY && nt_kind(nt, v) == NK_LocalVariableReadNode &&
+                 (alias_writes[wk] == NK_GlobalVariableWriteNode || alias_writes[wk] == NK_GlobalVariableOrWriteNode ||
+                  alias_writes[wk] == NK_GlobalVariableAndWriteNode) &&
+                 unassigned_param_or_kwarg_read(c, comp_scope_of(c, v), v) >= 0)
+          changed |= widen_arg_array(c, v);
         for (int q = 0; q < rs.n; q++) {
           if (d.slot == rs.v[q].slot) continue;
           if (n == cap) {
@@ -3439,7 +3447,7 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
     }
     free(hs);
   }
-  int changed = 0, prop = 1;
+  int prop = 1;
   for (int sweep = 0; prop; sweep++) {
     prop = 0;
     for (int k = 0; k < n; k++) {

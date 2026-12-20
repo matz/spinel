@@ -710,11 +710,20 @@ static int bm_reopen_skip(void *ud, const char *cls) {
   BmReopenSkip_ *s = ud;
   return elab_reopen_answers(s->c, cls, s->name);
 }
-/* The identity key of the builtin method a synthesized wrapper mi stands for,
-   "Owner#name" (sp_BoundMethod.ident), or NULL for any other target. Each
-   `.method(:sym)` on a builtin receiver has a wrapper of its own, so the
-   wrapper's address cannot say that two Methods are one method: this does. */
-static const char *method_builtin_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
+/* register_attr_versions accepts a 255-byte base, plus a writer
+   suffix. Allow space for the owner and the class-side marker. */
+enum { METHOD_IDENT_CAP = 256 + 64 };
+/* A wrapper's address identifies its declaration, which determines
+   source_location. Repeated accessors for the same slot instead compare
+   by defining class and original reader or writer name, just as builtin
+   wrappers share the identity of their underlying method. */
+static const char *method_wrapper_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
+  if (mi >= 0 && scope_of_accessor(&c->scopes[mi])) {
+    const Scope *m = &c->scopes[mi];
+    const char *name = nt_str(c->nt, m->def_node, "name");
+    if (name && (size_t)snprintf(buf, n, "@attr%d.%d#%s", m->class_id, m->is_cmethod, name) < n) return buf;
+    return NULL;
+  }
   const char *bn, *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
   /* (Class#new on a class of the program, bam_class_new's wrapper: one method, whichever class's Method it is) */
   if (bam_ctor_class(c, mi) >= 0) { snprintf(buf, n, "Class#new"); return buf; }
@@ -1960,11 +1969,11 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   const char *pp = proc_params_arg(method_proc_params(c, t2));
   /* a synthesized __bam_N forwarder is an implementation detail: the name
      the Method reports, and the identity two binds of one method share,
-     are the builtin's own (bam_sym, method_builtin_ident), as the unbound
+     are the builtin's own (bam_sym, method_wrapper_ident), as the unbound
      capture stamps them */
   const char *osym = bam_builtin_sym(c, t2, method_sym_arg(c, mn2));
-  char idb[256];
-  const char *ident = method_builtin_ident(c, mn2, t2, 0, idb, sizeof idb);
+  char idb[METHOD_IDENT_CAP];
+  const char *ident = method_wrapper_ident(c, mn2, t2, 0, idb, sizeof idb);
   /* a held Method's receiver rides in the holder a new one of every bind:
      the Method says so, and == / hash read the receiver inside it */
   int held = bam_poly;
@@ -3949,10 +3958,10 @@ static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
 static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   const char *pp = proc_params_arg(method_proc_params(c, umi));
   /* the same identity key a bound Method of the builtin carries
-     (method_builtin_ident): each capture makes its own wrapper, whose
+     (method_wrapper_ident): each capture makes its own wrapper, whose
      address cannot say that two UnboundMethods are one method */
-  char uidb[256];
-  const char *uident = method_builtin_ident(c, id, umi, 1, uidb, sizeof uidb);
+  char uidb[METHOD_IDENT_CAP];
+  const char *uident = method_wrapper_ident(c, id, umi, 1, uidb, sizeof uidb);
   if (uident) buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   /* a synthesized __bam_N forwarder is an implementation detail: the name
@@ -4610,8 +4619,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (bop) builtin_method_params("Array", sym, &in_c);
     const char *pp = proc_params_arg(mi >= 0 ? method_proc_params(c, mi) : bop && in_c ? PROC_PARAMS_ARITY : PROC_PARAMS_LIST);
     if (mmq >= 0 && (self_rooted || recv < 0)) emit_missing_guard(c, id, mi, mmq, self_rooted ? self_tmp : -1, sym, b);
-    char identbuf[256];
-    const char *ident = method_builtin_ident(c, id, mi, 0, identbuf, sizeof identbuf);
+    char identbuf[METHOD_IDENT_CAP];
+    const char *ident = method_wrapper_ident(c, id, mi, 0, identbuf, sizeof identbuf);
     /* (a typed array's adapter stands for Array's method of that name, which
        CRuby writes in C: it takes the same key, or it would compare and hash
        by its own function against the same Method read back out of a container) */

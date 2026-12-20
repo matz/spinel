@@ -13814,46 +13814,67 @@ static void emit_return_values_for_effect(Compiler *c, const int *a, int n, Buf 
 static int same_pr_label(const char *a, const char *b) {
   return a == b || (a && b && sp_streq(a, b));
 }
-/* (EnsureCtx.oret) a deferred return of the funnel now in force, which is
-   not the one the frame opened under: the frame's exit takes it there */
-static void ensure_note_oret(EnsureCtx *ctx) {
-  if (ctx->oret) return;
-  ctx->oret = 1;
-  ctx->oret_label = g_cg.fn.method_pr_label; ctx->oret_var = g_cg.fn.method_pr_var; ctx->oret_ty = g_cg.fn.ret_type; ctx->oret_h = g_cg.fn.ret_handle;
-  ctx->oret_exc = g_cg.fn.method_pr_exc_depth; ctx->oret_ens = g_cg.fn.method_pr_ensure_depth; ctx->oret_rsc = g_cg.fn.method_pr_rescue_depth;
+/* A protected body can splice blocks from several enclosing methods.
+   Each return needs the destination's representation before cleanup.
+   The ordinary return uses flag 1. Others use their own temporary id. */
+typedef struct {
+  int id, has_value;
+  TyKind ty;
+  int handle, oint;
+} EnsureSlot;
+
+typedef struct EnsureTarget {
+  BlockRetHome home;
+  EnsureSlot slot;
+  struct EnsureTarget *next;
+} EnsureTarget;
+
+static EnsureSlot ensure_return_slot(EnsureCtx *ctx) {
+  if (same_pr_label(g_cg.fn.method_pr_label, ctx->pr_label))
+    return (EnsureSlot){ctx->lid, ctx->has_retval, ctx->retv_ty, ctx->retv_h, ctx->retv_o};
+  for (EnsureTarget *t = ctx->targets; t; t = t->next)
+    if (same_pr_label(g_cg.fn.method_pr_label, t->home.label)) return t->slot;
+  EnsureTarget *t = sp_xmalloc(sizeof *t);
+  t->home = current_return_home();
+  t->slot = (EnsureSlot){++g_tmp, ensure_region_has_retval(), t->home.rt, t->home.rh, t->home.ro};
+  t->next = ctx->targets;
+  ctx->targets = t;
+  return t->slot;
 }
+
 static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int indent) {
   EnsureCtx *ctx = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
+  EnsureSlot slot = ensure_return_slot(ctx);
   emit_indent(b, indent);
   buf_puts(b, "{ ");
   /* a statement-position inline's own return has no result slot to fill
      (the frame's slot is kept for a return of another funnel) */
-  if (ctx->has_retval && !(g_cg.fn.method_pr_label && !g_cg.fn.method_pr_var)) {
+  if (slot.has_value && !(g_cg.fn.method_pr_label && !g_cg.fn.method_pr_var)) {
     if (n > 1) {
       int ta = emit_return_values(c, a, n, "", b);
       /* a frame slot holding other values too takes the Array boxed */
-      buf_printf(b, ctx->retv_ty == TY_POLY ? " _retv%d = sp_box_poly_array(_t%d); " : " _retv%d = _t%d; ",
-                 ctx->lid, ta);
+      buf_printf(b, slot.ty == TY_POLY ? " _retv%d = sp_box_poly_array(_t%d); " : " _retv%d = _t%d; ",
+                 slot.id, ta);
     }
     else if (n > 0) {
-      buf_printf(b, "_retv%d = ", ctx->lid);
+      buf_printf(b, "_retv%d = ", slot.id);
       /* `return yield(c)` at a site that gives no block: the yield raises
          (LocalJumpError), so the value never reaches the slot, which may be
          typed for the other return (`return c if !block_given?`) and
          refused the String the block would answer */
       if (nt_kind(c->nt, a[0]) == NK_YieldNode && g_cg.yield.block_id < 0 && !g_cg.yield.proc_ref) {
         buf_puts(b, "({ (void)("); emit_expr_for_effect(c, a[0], b);
-        buf_printf(b, "); %s; })", default_value_from_compiler(c, ctx->retv_ty));
+        buf_printf(b, "); %s; })", default_value_from_compiler(c, slot.ty));
       }
-      /* the FRAME's slot type, not g_cg.fn.ret_type: see EnsureCtx.retv_ty */
-      else if (ctx->retv_ty == TY_POLY && repr_of(c, a[0]).kind != RK_BOXED) emit_boxed(c, a[0], b);
-      else if (oint_kind(ctx->retv_ty) && ctx->retv_o) emit_oint_expr(c, a[0], ctx->retv_ty, b);
-      else if (ctx->retv_h) emit_string_return_value(c, a[0], b);
+      /* Use the representation of the destination slot. */
+      else if (slot.ty == TY_POLY && repr_of(c, a[0]).kind != RK_BOXED) emit_boxed(c, a[0], b);
+      else if (oint_kind(slot.ty) && slot.oint) emit_oint_expr(c, a[0], slot.ty, b);
+      else if (slot.handle) emit_string_return_value(c, a[0], b);
       else {
         /* a subclass through an ancestor-typed slot, as the flat return
            casts it (#3418, #8204) */
-        emit_obj_upcast_prefix(c, ctx->retv_ty, ret_arg_ntype(c, a[0]), b);
-        emit_coerce(c, a[0], ctx->retv_ty, CO_HOLD, "a return through ensure", b);
+        emit_obj_upcast_prefix(c, slot.ty, ret_arg_ntype(c, a[0]), b);
+        emit_coerce(c, a[0], slot.ty, CO_HOLD, "a return through ensure", b);
       }
       buf_puts(b, "; ");
     }
@@ -13871,9 +13892,7 @@ static void emit_return_deferred(Compiler *c, const int *a, int n, Buf *b, int i
   int pops = g_cg.fn.exc_frame_depth - ctx->exc_base;
   if (pops < 0) pops = 0;
   emit_rescue_pops_to(b, ctx->rescue_base);
-  int other = ctx->pr_track && !same_pr_label(g_cg.fn.method_pr_label, ctx->pr_label);
-  if (other) ensure_note_oret(ctx);
-  buf_printf(b, "_retf%d = %d; ", ctx->lid, other ? 2 : 1);
+  buf_printf(b, "_retf%d = %d; ", ctx->lid, slot.id == ctx->lid ? 1 : slot.id);
   if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
   buf_printf(b, "goto _ensure%d; }\n", ctx->lid);
 }
@@ -14766,71 +14785,65 @@ void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer) {
   emit_rescue_pops_to(b, outer->rescue_base);
 }
 
+static void emit_ensure_slot(Compiler *c, int eid, Buf *b, int indent) {
+  emit_indent(b, indent);
+  if (oint_kind(g_cg.fn.ret_type) && g_cg.fn.ret_oint)
+    buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_cg.fn.ret_type), eid, oint_nil(g_cg.fn.ret_type));
+  else {
+    emit_repr_ctype(c, repr_rendered(c, g_cg.fn.ret_type, g_cg.fn.ret_handle), b);
+    if (ty_is_object(g_cg.fn.ret_type) && comp_ty_value_obj(c, g_cg.fn.ret_type))
+      buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_cg.fn.ret_type)].c_name);
+    else
+      buf_printf(b, " _retv%d = %s;", eid, default_value_from_compiler(c, g_cg.fn.ret_type));
+  }
+  if (g_cg.fn.ret_handle || ty_gc_rootable(c, g_cg.fn.ret_type)) {
+    char rn[24]; snprintf(rn, sizeof rn, "_retv%d", eid);
+    buf_puts(b, " "); emit_gc_root_var_h(c, g_cg.fn.ret_type, g_cg.fn.ret_handle, rn, b);
+  }
+  buf_puts(b, "\n");
+}
+
 /* A deferred return runs only ensures belonging to its method, then pops
    frames down to that method's exit. An inline exit is inside the caller's
    protected regions, which must remain live after the call. */
 static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, TyKind src_ty, int src_h, Buf *b, int indent);
-void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_retval, Buf *b, int indent) {
-  /* a return of another funnel than this frame's (EnsureCtx.oret): taken
-     first, as it would be where it was written */
-  if (self && self->oret) {
-    const char *sl = g_cg.fn.method_pr_label, *sv = g_cg.fn.method_pr_var;
-    TyKind st = g_cg.fn.ret_type; int sth = g_cg.fn.ret_handle;
-    int se = g_cg.fn.method_pr_exc_depth, sn = g_cg.fn.method_pr_ensure_depth, sr = g_cg.fn.method_pr_rescue_depth;
-    g_cg.fn.method_pr_label = self->oret_label; g_cg.fn.method_pr_var = self->oret_var;
-    g_cg.fn.ret_type = self->oret_ty; g_cg.fn.ret_handle = self->oret_h;
-    g_cg.fn.method_pr_exc_depth = self->oret_exc; g_cg.fn.method_pr_ensure_depth = self->oret_ens; g_cg.fn.method_pr_rescue_depth = self->oret_rsc;
-    buf_printf(b, "if (_retf%d == 2) { ", eid);
-    /* the frame's slot is typed for its own funnel (an inlined yielding
-       method's), the other funnel's function for its own: a Symbol slot
-       leaving a method that also returns an Integer is boxed first, under
-       the slot's own name so the exits below read it unchanged */
-    int hconv = has_retval && self->oret_ty == TY_STRING && self->retv_ty == TY_STRING &&
-                self->oret_h != self->retv_h;
-    /* Not into a funnel with no value slot: a statement-position inline's (its type unknown) or a void one's, where `void _rvo` does not build */
-    int conv = hconv || (has_retval && self->oret_ty != self->retv_ty && self->oret_ty != TY_UNKNOWN && !ty_is_nil_or_void(self->oret_ty) &&
-               (self->oret_ty == TY_POLY) != (self->retv_ty == TY_POLY));
-    if (conv) {
-      char rv[24]; snprintf(rv, sizeof rv, "_retv%d", eid);
-      emit_repr_ctype(c, repr_rendered(c, self->oret_ty, self->oret_h), b);
-      buf_printf(b, " _rvo%d = ", eid);
-      if (hconv) buf_printf(b, "%s(%s)", self->oret_h ? "sp_strface_h_bytes" : "sp_strbuf_read", rv);
-      else if (self->oret_ty == TY_POLY) {
-        if (oint_kind(self->retv_ty) && self->retv_o) buf_printf(b, "%s(%s)", oint_box(self->retv_ty), rv);
-        else emit_boxed_repr(c, repr_rendered(c, self->retv_ty, self->retv_h), rv, b);
-      }
-      else emit_unbox_repr(c, repr_rendered(c, self->oret_ty, self->oret_h), rv, b);
-      buf_puts(b, "; { ");
-      emit_repr_ctype(c, repr_rendered(c, self->oret_ty, self->oret_h), b);
-      buf_printf(b, " _retv%d = _rvo%d; ", eid, eid);
+static void emit_ensure_return(Compiler *c, const EnsureCtx *self, Buf *b, int indent) {
+  if (self->targets) {
+    BlockRetHome saved = current_return_home();
+    Buf decl = {0};
+    for (EnsureTarget *t = self->targets; t; ) {
+      set_return_home(t->home);
+      EnsureSlot slot = t->slot;
+      if (slot.has_value) emit_ensure_slot(c, slot.id, &decl, indent);
+      buf_printf(b, "if (_retf%d == %d) { int _retf%d = 1; ", self->lid, slot.id, slot.id);
+      emit_ensure_return_1(c, slot.id, slot.has_value, slot.ty, slot.handle, b, indent);
+      buf_puts(b, "}\n");
+      emit_indent(b, indent);
+      EnsureTarget *done = t;
+      t = t->next;
+      free(done);
     }
-    emit_ensure_return_1(c, eid, has_retval, conv ? self->oret_ty : self->retv_ty,
-                         conv ? self->oret_h : self->retv_h, b, indent);
-    if (conv) buf_puts(b, "}");
-    buf_puts(b, "}\n");
-    emit_indent(b, indent);
-    g_cg.fn.method_pr_label = sl; g_cg.fn.method_pr_var = sv; g_cg.fn.ret_type = st; g_cg.fn.ret_handle = sth;
-    g_cg.fn.method_pr_exc_depth = se; g_cg.fn.method_pr_ensure_depth = sn; g_cg.fn.method_pr_rescue_depth = sr;
+    set_return_home(saved);
+    /* Only the protected body revealed which slots were needed. Keep
+       them rooted alongside the frame's own slot across cleanup. */
+    if (decl.len) buf_insert_at(b, self->ret_pos, decl.p);
+    free(decl.p);
   }
-  emit_ensure_return_1(c, eid, has_retval, self ? self->retv_ty : g_cg.fn.ret_type,
-                       self ? self->retv_h : g_cg.fn.ret_handle, b, indent);
+  emit_ensure_return_1(c, self->lid, self->has_retval, self->retv_ty, self->retv_h, b, indent);
 }
 static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, TyKind src_ty, int src_h, Buf *b, int indent) {
   int base = g_cg.fn.method_pr_label ? g_cg.fn.method_pr_ensure_depth : 0;
   if (g_cg.fn.ensure_depth > base) {
     EnsureCtx *outer = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-    /* handed on: its own flag again, or 2 when the outer frame opened
-       under another funnel than this return's */
-    int other = outer->pr_track && !same_pr_label(g_cg.fn.method_pr_label, outer->pr_label);
-    if (other) ensure_note_oret(outer);
+    EnsureSlot slot = ensure_return_slot(outer);
     buf_printf(b, "if (_retf%d) { ", eid);
-    if (has_retval && outer->has_retval) {
-      if (src_ty == TY_STRING && outer->retv_ty == TY_STRING && src_h != outer->retv_h)
-        buf_printf(b, "_retv%d = %s(_retv%d); ", outer->lid, outer->retv_h ? "sp_strface_h_bytes" : "sp_strbuf_read", eid);
+    if (has_retval && slot.has_value) {
+      if (src_ty == TY_STRING && slot.ty == TY_STRING && src_h != slot.handle)
+        buf_printf(b, "_retv%d = %s(_retv%d); ", slot.id, slot.handle ? "sp_strface_h_bytes" : "sp_strbuf_read", eid);
       else
-        buf_printf(b, "_retv%d = _retv%d; ", outer->lid, eid);
+        buf_printf(b, "_retv%d = _retv%d; ", slot.id, eid);
     }
-    buf_printf(b, "_retf%d = %d; ", outer->lid, other ? 2 : 1);
+    buf_printf(b, "_retf%d = %d; ", outer->lid, slot.id == outer->lid ? 1 : slot.id);
     emit_ensure_chain_pops(b, outer);
     buf_printf(b, "goto _ensure%d; }\n", outer->lid);
     return;
@@ -14954,6 +14967,36 @@ static void emit_ensure_body(Compiler *c, int body, int eid, Buf *b, int indent)
   }
 }
 
+/* Keep a deferred result alive across cleanup, and record the
+   return target at entry. An inlined call can have a different exit
+   from the surrounding C function. */
+void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent) {
+  if (has_retval) emit_ensure_slot(c, eid, b, indent);
+  g_eh.ensure[g_cg.fn.ensure_depth++] = (EnsureCtx){
+    .lid = eid, .ret_pos = b->len, .has_retval = has_retval, .exc_base = g_cg.fn.exc_frame_depth,
+    .retv_ty = g_cg.fn.ret_type, .retv_h = g_cg.fn.ret_handle, .rescue_base = g_cg.fn.rescue_save_depth,
+    .retv_o = g_cg.fn.ret_oint, .pr_label = g_cg.fn.method_pr_label
+  };
+}
+
+/* A pending exception goes to the nearest live rescue. Only hand
+   it straight to the outer ensure when no handler lies between them. */
+void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent) {
+  int eid = completed->lid;
+  emit_indent(b, indent);
+  emit_ensure_return(c, completed, b, indent);
+  EnsureCtx *outer = g_cg.fn.ensure_depth ? &g_eh.ensure[g_cg.fn.ensure_depth - 1] : NULL;
+  emit_indent(b, indent);
+  if (!outer || g_cg.fn.exc_frame_depth > outer->exc_base + 1 || outer->catches) {
+    buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n",
+               eid, eid, eid, eid);
+  }
+  else {
+    buf_printf(b, "if (_excf%d) { _excf%d = 1; _excmsg%d = _excmsg%d; _exccls%d = _exccls%d; _excobj%d = _excobj%d; sp_exc_top--; goto _ensure%d; }\n",
+               eid, outer->lid, outer->lid, eid, outer->lid, eid, outer->lid, eid, outer->lid);
+  }
+}
+
 /* Emit a BeginNode whose body (and else, when ensure is present) provably
    cannot raise or non-locally unwind (an_begin_elides_setjmp). Skips setjmp,
    sp_exc_stack framing, and dead rescue clauses while preserving exact CRuby
@@ -14974,28 +15017,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
     if (g_cg.loop.c_depth > 0) {
       emit_indent(b, indent); buf_printf(b, "int _brkf%d = 0; (void)_brkf%d;\n", eid, eid);
     }
-    if (has_retval) {
-      emit_indent(b, indent);
-      if (oint_kind(g_cg.fn.ret_type) && g_cg.fn.ret_oint)
-        buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_cg.fn.ret_type), eid, oint_nil(g_cg.fn.ret_type));
-      else {
-        emit_repr_ctype(c, repr_rendered(c, g_cg.fn.ret_type, g_cg.fn.ret_handle), b);
-        if (ty_is_object(g_cg.fn.ret_type) && comp_ty_value_obj(c, g_cg.fn.ret_type))
-          buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_cg.fn.ret_type)].c_name);
-        else
-          buf_printf(b, " _retv%d = %s;", eid, default_value_from_compiler(c, g_cg.fn.ret_type));
-      }
-      if (g_cg.fn.ret_handle || ty_gc_rootable(c, g_cg.fn.ret_type)) {
-        char rn[24]; snprintf(rn, sizeof rn, "_retv%d", eid);
-        buf_puts(b, " "); emit_gc_root_var_h(c, g_cg.fn.ret_type, g_cg.fn.ret_handle, rn, b);
-      }
-      buf_puts(b, "\n");
-    }
-    g_eh.ensure[g_cg.fn.ensure_depth++] = (EnsureCtx){
-      .lid = eid, .has_retval = has_retval, .exc_base = g_cg.fn.exc_frame_depth,
-      .retv_ty = g_cg.fn.ret_type, .retv_h = g_cg.fn.ret_handle, .rescue_base = g_cg.fn.rescue_save_depth,
-      .retv_o = g_cg.fn.ret_oint, .pr_track = 1, .pr_label = g_cg.fn.method_pr_label
-    };
+    emit_ensure_push(c, eid, has_retval, b, indent);
     /* Wrap body/else in a block scope so goto _ensure<eid> never jumps past an
        SP_GC_ROOT (__attribute__((cleanup))) declaration in the body. */
     emit_indent(b, indent); buf_puts(b, "{\n");
@@ -15062,7 +15084,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
       buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
     }
     emit_indent(b, indent);
-    emit_ensure_return(c, &self_ctx, eid, has_retval, b, indent);
+    emit_ensure_return(c, &self_ctx, b, indent);
     return;
   }
   if (body >= 0) {
@@ -15156,30 +15178,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     emit_indent(b, indent); buf_printf(b, "const char *_excmsg%d = NULL;\n", eid);
     emit_indent(b, indent); buf_printf(b, "const char *_exccls%d = NULL;\n", eid);
     emit_indent(b, indent); buf_printf(b, "void *_excobj%d = NULL;\n", eid);
-    if (has_retval) {
-      emit_indent(b, indent);
-      /* a number slot holding its nil beside the value is the oint */
-      if (oint_kind(g_cg.fn.ret_type) && g_cg.fn.ret_oint) buf_printf(b, "%s _retv%d = %s;", oint_ctype(g_cg.fn.ret_type), eid, oint_nil(g_cg.fn.ret_type));
-      else {
-      emit_repr_ctype(c, repr_rendered(c, g_cg.fn.ret_type, g_cg.fn.ret_handle), b);
-      /* a by-value object class is a bare struct: default_value's NULL is
-         ill-typed C there */
-      if (ty_is_object(g_cg.fn.ret_type) && comp_ty_value_obj(c, g_cg.fn.ret_type))
-        buf_printf(b, " _retv%d = (sp_%s){0};", eid, c->classes[ty_object_class(g_cg.fn.ret_type)].c_name);
-      else
-        buf_printf(b, " _retv%d = %s;", eid, default_value_from_compiler(c, g_cg.fn.ret_type));
-      }
-      /* the deferred value waits in the slot while the ensure body runs,
-         which may allocate */
-      if (g_cg.fn.ret_handle || ty_gc_rootable(c, g_cg.fn.ret_type)) {
-        char rn[24]; snprintf(rn, sizeof rn, "_retv%d", eid);
-        buf_puts(b, " "); emit_gc_root_var_h(c, g_cg.fn.ret_type, g_cg.fn.ret_handle, rn, b);
-      }
-      buf_puts(b, "\n");
-    }
-    g_eh.ensure[g_cg.fn.ensure_depth++] = (EnsureCtx){ .lid = eid, .has_retval = has_retval, .exc_base = g_cg.fn.exc_frame_depth,
-                                                    .retv_ty = g_cg.fn.ret_type, .retv_h = g_cg.fn.ret_handle, .rescue_base = g_cg.fn.rescue_save_depth,
-                                                    .retv_o = g_cg.fn.ret_oint, .pr_track = 1, .pr_label = g_cg.fn.method_pr_label };
+    emit_ensure_push(c, eid, has_retval, b, indent);
 
     /* retry in the rescue restarts the body; the ensure runs only when the
        begin finally exits (matching CRuby, where an aborted attempt does not
@@ -15397,36 +15396,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       if (fpl > 0) buf_printf(b, "sp_exc_top -= %d; ", fpl);
       buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
     }
-    emit_indent(b, indent);
-    emit_ensure_return(c, &self_ctx, eid, has_retval, b, indent);
-    if (g_cg.fn.ensure_depth > 0) {
-      EnsureCtx *outer = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-      /* Unhandled exception. It belongs to the nearest enclosing HANDLER,
-         which is not always the enclosing ensure: a `begin ... rescue`
-         between the two catches it in Ruby. Handing it straight to the outer
-         ensure walked past that rescue, ran the outer ensure (twice, once
-         here and once on the way out) and killed the program -- what
-         `Dir.chdir(a) { begin; Dir.chdir(b) { raise }; rescue; end }` does,
-         and any value-position begin/ensure nested the same way. An
-         intervening rescue shows up as an exception frame between this level
-         and the outer ensure's own, or the outer frame itself catches:
-         the body's rescue, or the frame around its rescue clauses. Raise
-         into that live frame; otherwise hand off directly to its ensure. */
-      emit_indent(b, indent);
-      if (g_cg.fn.exc_frame_depth > outer->exc_base + 1 || outer->catches) {
-        buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n",
-                   eid, eid, eid, eid);
-      }
-      else {
-        buf_printf(b, "if (_excf%d) { _excf%d = 1; _excmsg%d = _excmsg%d; _exccls%d = _exccls%d; _excobj%d = _excobj%d; sp_exc_top--; goto _ensure%d; }\n",
-                   eid, outer->lid, outer->lid, eid, outer->lid, eid, outer->lid, eid, outer->lid);
-      }
-    }
-    else {
-      /* Unhandled exception: re-raise using the saved class/message. */
-      emit_indent(b, indent);
-      buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n", eid, eid, eid, eid);
-    }
+    emit_ensure_exit(c, &self_ctx, b, indent);
     g_cg.fn.retry_label = ens_saved_retry;
     g_retry_pops = ens_saved_retry_pops;
     return;

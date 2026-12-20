@@ -71,6 +71,58 @@ static const char *const fx_enc_not_ascii[] = { "UTF-16BE", "UTF-16LE", "UTF-32B
    one of the wide encodings. */
 static int fx_enc_ascii_compat(const char *n) { return !fx_enc_in(n, fx_enc_dummy) && !fx_enc_in(n, fx_enc_not_ascii); }
 
+static const char *const fx_enc_special_names[] = { "locale", "external", "filesystem", "internal" };
+
+static const char *fx_enc_special_target(int k) {
+  if (k == 0) return "UTF-8";
+  if (k < 3) return sp_encoding_default_external().v.s;
+  sp_RbVal d = sp_encoding_default_internal();
+  return d.tag == SP_TAG_ENCODING ? d.v.s : NULL;
+}
+
+static sp_RbVal fx_enc_names_of(sp_RbVal e) {
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  const char *n = e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
+  if (!n) return sp_box_poly_array(a);
+  sp_PolyArray_push(a, fx_frozen_cstr(n));
+  for (int i = 0; fx_enc_names[i][0]; i++)
+    if (!strcmp(fx_enc_names[i][1], n) && strcmp(fx_enc_names[i][0], n))
+      sp_PolyArray_push(a, fx_frozen_cstr(fx_enc_names[i][0]));
+  for (int k = 0; k < 4; k++) {
+    const char *t = fx_enc_special_target(k);
+    if (t && !strcmp(t, n)) sp_PolyArray_push(a, fx_frozen_cstr(fx_enc_special_names[k]));
+  }
+  return sp_box_poly_array(a);
+}
+
+static sp_RbVal fx_enc_name_list(void) {
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (int i = 0; fx_enc_names[i][0]; i++) sp_PolyArray_push(a, fx_frozen_cstr(fx_enc_names[i][0]));
+  for (int k = 0; k < 4; k++) sp_PolyArray_push(a, fx_frozen_cstr(fx_enc_special_names[k]));
+  return sp_box_poly_array(a);
+}
+
+static sp_RbVal fx_enc_aliases(void) {
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  SP_GC_ROOT(h);
+  for (int i = 0; fx_enc_names[i][0]; i++) {
+    if (!strcmp(fx_enc_names[i][0], fx_enc_names[i][1])) continue;
+    sp_RbVal k = fx_frozen_cstr(fx_enc_names[i][0]);
+    SP_GC_ROOT_RBVAL(k);
+    sp_PolyPolyHash_set(h, k, fx_frozen_cstr(fx_enc_names[i][1]));
+  }
+  for (int k = 0; k < 4; k++) {
+    const char *t = fx_enc_special_target(k);
+    if (!t) continue;
+    sp_RbVal kn = fx_frozen_cstr(fx_enc_special_names[k]);
+    SP_GC_ROOT_RBVAL(kn);
+    sp_PolyPolyHash_set(h, kn, fx_frozen_cstr(t));
+  }
+  return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+}
+
 /* A method of an Encoding. Answers 1 and sets *out when it handles the
    call. */
 static int fx_encoding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -84,30 +136,10 @@ static int fx_encoding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if (argc) return 0;
   const char *n = r.v.s ? r.v.s : "";
   if (FX_IS("name") || FX_IS("to_s")) { *out = fx_frozen_cstr(n); return 1; }
+  if (FX_IS("names")) { *out = fx_enc_names_of(r); return 1; }
   if (FX_IS("dummy?")) { *out = sp_box_bool(fx_enc_in(n, fx_enc_dummy)); return 1; }
   if (FX_IS("ascii_compatible?")) { *out = sp_box_bool(fx_enc_ascii_compat(n)); return 1; }
   return 0;
-}
-
-/* The default external and internal encodings, as the program set them:
-   the canonical name of the runtime (a static string), NULL for the
-   default (UTF-8 external, nil internal). The runtime converts nothing on
-   a read or a write, so the names only answer the readers. */
-static const char *fx_enc_default_ext, *fx_enc_default_int;
-
-/* Encoding.default_external= and default_internal=: an Encoding or a name,
-   and nil for the internal one. Answers the argument. */
-static sp_RbVal fx_enc_set_default(int internal, sp_RbVal v) {
-  const char **slot = internal ? &fx_enc_default_int : &fx_enc_default_ext;
-  if (v.tag == SP_TAG_NIL) {
-    if (!internal) sp_raise_cls("ArgumentError", "default external can not be nil");
-    *slot = NULL;
-    return v;
-  }
-  sp_RbVal e = sp_encoding_find(v);
-  if (e.tag != SP_TAG_ENCODING) sp_raise_cls("ArgumentError", "unknown encoding name - internal");
-  *slot = e.v.s;
-  return v;
 }
 
 /* The Encoding of a value for Encoding.compatible?: a String's (the
@@ -168,6 +200,37 @@ static sp_RbVal fx_enc_compatible(sp_RbVal a, sp_RbVal b) {
   return sp_box_nil();
 }
 
+/* The special names match without regard to case, as CRuby's setters do. */
+static int fx_enc_name_ieq(const char *a, const char *b) {
+  for (; *a && *b; a++, b++)
+    if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+  return *a == *b;
+}
+
+/* Encoding.default_external= and default_internal=: an Encoding or a name.
+   "internal", "external", "locale" and "filesystem" name the default they
+   stand for, as CRuby 4.0.10 resolves them; "internal" with no default
+   internal set is BINARY. Answers the argument. */
+static sp_RbVal fx_enc_set_default(int internal, sp_RbVal v) {
+  if (sp_rbval_is_string(v)) {
+    const char *n = sp_rbval_string_bytes(v);
+    for (int k = 0; k < 4; k++) {
+      if (!fx_enc_name_ieq(n, fx_enc_special_names[k])) continue;
+      const char *t = fx_enc_special_target(k);
+      if (!t) t = "ASCII-8BIT";
+      sp_RbVal name = fx_new_string((const uint8_t *)t, strlen(t));
+      SP_GC_ROOT_RBVAL(name);
+      sp_RbVal e = sp_encoding_find(name);
+      if (internal) sp_encoding_set_default_internal(e);
+      else sp_encoding_set_default_external(e);
+      return v;
+    }
+  }
+  if (internal) sp_encoding_set_default_internal(v);
+  else sp_encoding_set_default_external(v);
+  return v;
+}
+
 /* A class method of Encoding. Answers 1 and sets *out when it handles the
    call. */
 static int fx_encoding_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -175,14 +238,10 @@ static int fx_encoding_class(const FxClass *k, const char *name, int argc, sp_Rb
   if (FX_IS("compatible?") && argc == 2) { *out = fx_enc_compatible(argv[0], argv[1]); return 1; }
   if (FX_IS("find") && argc == 1) { *out = sp_encoding_find(argv[0]); return 1; }
   if (FX_IS("list") && argc == 0) { *out = sp_box_poly_array(sp_encoding_list()); return 1; }
-  if (FX_IS("default_external") && argc == 0) {
-    *out = sp_box_encoding(fx_enc_default_ext ? (sp_Encoding){ fx_enc_default_ext } : sp_encoding_utf8());
-    return 1;
-  }
-  if (FX_IS("default_internal") && argc == 0) {
-    *out = fx_enc_default_int ? sp_box_encoding((sp_Encoding){ fx_enc_default_int }) : sp_box_nil();
-    return 1;
-  }
+  if (FX_IS("name_list") && argc == 0) { *out = fx_enc_name_list(); return 1; }
+  if (FX_IS("aliases") && argc == 0) { *out = fx_enc_aliases(); return 1; }
+  if (FX_IS("default_external") && argc == 0) { *out = sp_encoding_default_external(); return 1; }
+  if (FX_IS("default_internal") && argc == 0) { *out = sp_encoding_default_internal(); return 1; }
   if (FX_IS("default_external=") && argc == 1) { *out = fx_enc_set_default(0, argv[0]); return 1; }
   if (FX_IS("default_internal=") && argc == 1) { *out = fx_enc_set_default(1, argv[0]); return 1; }
   /* an Encoding is made only by the runtime */

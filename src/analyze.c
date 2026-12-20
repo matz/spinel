@@ -8783,11 +8783,11 @@ static int bsu_own_method(Compiler *c, int id, int k) {
 /* (is call id one bam_split_user_method asks the receiver's classes of?
    A call that binds the builtin's `method` is the split's own else arm, or
    one a desugar wrote for the compiler: either way nothing left to split.) */
-static int bsu_site(Compiler *c, int id, int recv) {
+static int bsu_site(Compiler *c, int id, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (cplan_builtin_call(c, id) || nt_int(nt, id, "user_method_call", 0)) return 0;
   /* (another receiver, `objs[0]`, is read once into a local the split reads: bam_split_user_method) */
-  if (infer_type(c, recv) != TY_POLY) return 0;
+  if ((rt == TY_UNKNOWN ? infer_type(c, recv) : rt) != TY_POLY) return 0;
   int args = nt_ref(nt, id, "arguments"), an = 0;
   nt_arr(nt, args, "arguments", &an);
   return an == 1 && nt_ref(nt, id, "block") < 0;
@@ -8819,7 +8819,7 @@ static void bsu_tab_build(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (!nm || !sp_streq(nm, "method") || recv < 0 || !bsu_site(c, id, recv)) continue;
+    if (!nm || !sp_streq(nm, "method") || recv < 0 || !bsu_site(c, id, recv, TY_UNKNOWN)) continue;
     int nk = 0;
     const int *ks = poly_recv_classes(c, id, &nk);
     if (!ks) { bsu_tab.at[id] = -1; continue; }
@@ -8834,9 +8834,11 @@ static void bsu_tab_build(Compiler *c) {
     bsu_tab.n += nk;
   }
 }
-static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym) {
+/* (rt: the receiver's type, read before the pass's rewrites; each rewrite moves the scopes, and an ask after one
+   inferred the receiver afresh per Method) */
+static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!bsu_site(c, id, recv)) return 0;
+  if (!bsu_site(c, id, recv, rt)) return 0;
   if (bsu_tab.nodes < 0) bsu_tab_build(c);
   if (bsu_tab.none) return 0;
   NodeKind rk = nt_kind(nt, recv);
@@ -10255,7 +10257,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* the builtin's method behind a program method (desugar_builtin_super_method) */
     const char *bsm = nt_str(nt, id, "bsm_owner");
     if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */
-    if (!bsm && !imcap && bam_split_user_method(c, id, recv, sym)) { changed = 1; continue; }
+    if (!bsm && !imcap && bam_split_user_method(c, id, recv, sym, rt_of[q])) { changed = 1; continue; }
     if (!bsm && !imcap && bam_recv_kernel_fn(c, id, recv, sym)) { changed = 1; continue; }
     /* a binary operator method (5.method(:+)) gets a 2-param wrapper below,
        a unary one (5.method(:-@)) the 1-param wrapper of a method that takes

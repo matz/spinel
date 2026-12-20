@@ -20701,6 +20701,20 @@ sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
   w->yields_pair = e->yields_pair;
   return w;
 }
+sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
+  SP_GC_ROOT(e);
+  if (!e) return e;
+  sp_RbVal n = sp_Enumerator_size(e);
+  SP_GC_ROOT_RBVAL(n);
+  sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->src = e;
+  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, n);
+  SP_GC_ROOT(w);
+  w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = meth;
+  w->yields_pair = e->yields_pair;
+  return w;
+}
 void sp_long_range_gen(sp_Fiber *f) {
   sp_long_range_cap *cap = (sp_long_range_cap *)f->user_data;
   for (sp_int v = cap->from;; v += cap->down ? -1 : 1) {

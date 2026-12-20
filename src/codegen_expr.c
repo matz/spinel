@@ -4141,7 +4141,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
          in Own, whose `module Tools` stands under an if beside another class's Tools) */
       if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !comp_const(c, const_key_at(c, id))) {
         int pk = const_node_class_index(c, par_idc);
-        int oc = pk >= 0 && pk < c->nclasses ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
+        /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
+        int oc = pk >= 0 && pk < c->nclasses && nm && const_leaf_on_class_table(c, pk, nm) ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
         if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) {
           LocalVar *ov = &c->consts[oc];
           if (!slot && repr_of_slot(c, ov).handle) {
@@ -7240,7 +7241,13 @@ static void emit_yield_value(Compiler *c, int id, Buf *b) {
 
 static void emit_call_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (is_block_call(c, id)) { emit_spliced_block_value(c, id, b); return; }
+  if (is_block_call(c, id)) {
+    /* (its own block breaking out of it takes the break wrapper, as any
+       call's does: the wrapper splices it in turn) */
+    if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) { emit_brk_wrapped_call(c, id, b); return; }
+    emit_spliced_block_value(c, id, b);
+    return;
+  }
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
      block is spliced, not a value, so the answer is whether this site has
      one (a forwarded real proc answers by its pointer). The read itself

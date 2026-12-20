@@ -9177,6 +9177,22 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode, st = self ? *vs : BVIS_PUBLIC;
   /* A class may supply the send or the visibility method itself.
      Neither case installs a visibility word for the named method. */
+  /* (a word the class answers with a class method of its own, `def self.private(name)` for `private :m`, `def
+     self.private_class_method` for `private_class_method :m`: that method's call, no visibility word) */
+  if ((bvis || cvis) && self && !sent && !sg && cls >= 0 &&
+      (nt_int(nt, node, "vis_word_shadow", 0) ||
+       lr_word_overridden(x->c, cls, nm, elab_point_of(x->c, node), NULL, NULL) == ELAB_YES)) {
+    for (int i = 0; i < ac; i++)
+      if (nt_kind(nt, av[i]) == NK_DefNode) lr_def(x, av[i], fc, fs, *vs, may);
+    nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
+    /* (called on self, as `self.private :m` is) */
+    if (recv < 0) {
+      int base = nt->count;
+      nt_node_set_ref((NodeTable *)nt, node, "receiver", nt_new_node((NodeTable *)nt, "SelfNode"));
+      comp_stamp_nodes_from(x->c, base, node);
+    }
+    return;
+  }
   if (cvis && !sg && cls >= 0 && ac >= 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
     if (lr_record_alias_at(x->c, cls, av[0], p)) {
@@ -27819,7 +27835,15 @@ void elab_absent_aliases(Compiler *c) {
          undef or definition. Keep the alias and check the live entry
          where it runs, even if the source exists at the end of load. */
       int guarded = 0;
-      if (!stopped && h->b && h->a >= 0 && elab_runs_later(c, v->node)) {
+      /* (and an alias after an undef that may not have run, `undef_method` under a run-time condition: whether
+         the source is there is the run's to say) */
+      int may_undef = 0;
+      if (!stopped && h->b && h->a >= 0 && !elab_runs_later(c, v->node)) {
+        const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
+        for (int k = 0; src && k < src->n; k++)
+          if (src->v[k].kind == LR_UNDEF && lr_is_version(&src->v[k]) && src->v[k].may) { may_undef = 1; break; }
+      }
+      if (!stopped && h->b && h->a >= 0 && (may_undef || elab_runs_later(c, v->node))) {
         if (lr_prepend_presence(c, h->a, 1, v->target, elab_point_of(c, v->node)) == ELAB_YES) continue;
         const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
         for (int k = 0; src && k < src->n; k++)
@@ -27868,30 +27892,22 @@ void elab_absent_aliases(Compiler *c) {
   lr_entries_changed(r);
 }
 
-/* The kind of a class side's last version, -1 for none, and whether any
-   version is an accessor (*attr). `c` set: only the versions the load
-   applies at their point (lr_applied 1), and no undef or removal. */
-static int lr_attr_last_kind(Compiler *c, const LrHist *h, int *attr) {
-  int last = -1;
-  *attr = 0;
+/* An instance accessor can replace a method-body alias or be replaced
+   by one, just as with a def. Singleton accessors use the receiver's
+   own class ivar even when inherited (cplan_sg_accessor). */
+static int lr_attr_mixed(Compiler *c, const LrHist *h) {
+  int attr = 0, method = 0, alias = 0;
   for (int j = 0; h && j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (!lr_is_version(v)) continue;
-    if (c && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || lr_applied(c, h, v) != 1)) continue;
-    *attr |= v->kind == LR_READER || v->kind == LR_WRITER;
-    last = v->kind;
+    attr |= v->kind == LR_READER || v->kind == LR_WRITER;
+    method |= v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD;
+    alias |= v->kind == LR_ALIAS && v->body;
+    if (attr && method) return 1;
   }
-  return last;
-}
-
-/* Does a history (either side) mix accessor versions and method versions (a def's or a define_method's), in
-   either order? */
-static int lr_attr_mixed(const LrHist *h) {
-  int attr = 0, def = 0;
-  lr_attr_last_kind(NULL, h, &attr);
-  for (int j = 0; h && j < h->n; j++)
-    def |= lr_is_version(&h->v[j]) && (h->v[j].kind == LR_DEF || h->v[j].kind == LR_DEFINE_METHOD);
-  return attr && def;
+  /* A capture also needs the selected original_name and super_method.
+     Keep its existing check until the entry supplies both. */
+  return attr && alias && !h->b && !elab_method_captured(c, h->name);
 }
 
 /* Is accessor version d one of a statement of a body in a value the record placed (lr_nested_body) that may not run
@@ -27986,7 +28002,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   for (int i = 0; r && r->recorded && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < 0) continue;
-    int mixed = lr_attr_mixed(h);
+    int mixed = lr_attr_mixed(c, h);
     /* (or, on a class side, one whose visibility a method body's word sets: lr_body_word_of) */
     int word = h->b && lr_body_word_of(h);
     /* (or one that holds an accessor under a run-time condition of a class body, whose entry tells by the cells
@@ -28116,7 +28132,7 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n) {
 
 /* See analyze.h. */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e) {
-  return c->lrec && lr_attr_mixed(lr_hist(c->lrec, e->cls, e->sg, e->name, 0));
+  return c->lrec && lr_attr_mixed(c, lr_hist(c->lrec, e->cls, e->sg, e->name, 0));
 }
 
 /* See analyze.h. */
@@ -28170,7 +28186,7 @@ void elab_copy_set_scope(Compiler *c, const ElabEntry *ce, int scope) {
 /* See analyze.h. */
 int elab_attr_lone(Compiler *c, const ElabEntry *e) {
   const LrHist *h = c->lrec ? lr_hist(c->lrec, e->cls, e->sg, e->name, 0) : NULL;
-  return h && !lr_attr_mixed(h) && h->b && lr_body_word_of(h);
+  return h && !lr_attr_mixed(c, h) && h->b && lr_body_word_of(h);
 }
 
 /* See analyze.h. */
@@ -28194,8 +28210,16 @@ int elab_inst_attr_late(Compiler *c, int cls, const char *name) {
 int elab_inst_attr_replaced(Compiler *c, int cls, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && cls >= 0 ? lr_hist(r, cls, 0, name, 0) : NULL;
-  int attr = 0, last = lr_attr_last_kind(c, h, &attr);
-  return attr && last != LR_READER && last != LR_WRITER;
+  if (!h) return 0;
+  /* Only entries applied at their load points count here. */
+  int replaced = 0;
+  for (int j = h->n - 1; j >= 0; j--) {
+    const LrDef *v = &h->v[j];
+    if (!lr_is_version(v) || v->kind == LR_UNDEF || v->kind == LR_REMOVE || lr_applied(c, h, v) != 1) continue;
+    if (v->kind == LR_READER || v->kind == LR_WRITER) return replaced;
+    replaced = 1;
+  }
+  return 0;
 }
 
 /* The node of the last attr_* entry for name on cls's instance side, or of

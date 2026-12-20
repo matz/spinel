@@ -44819,6 +44819,23 @@ static int psb_symbol_proc(Compiler *c, Scope *sc, const char *name, int nv, con
 
 /* Is call `id` an Array's, a Hash's or a String's builtin that takes a block
    operand without calling it? A reopen's own method of the name may call it. */
+/* The element call id's block gets one at a time: a typed Array's receiver of an iterator that yields each element
+   alone; TY_UNKNOWN otherwise */
+static TyKind psb_iter_elem(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  static const char *const one[] = { "map", "collect", "each", "select", "filter", "reject", "flat_map", "collect_concat",
+    "filter_map", "sort_by", "min_by", "max_by", "group_by", "partition", "find", "detect", "find_index", "any?", "all?",
+    "none?", "one?", "count", "sum", "uniq", "take_while", "drop_while", "each_entry", NULL };
+  if (nt_kind(nt, id) != NK_CallNode || nt_call_args(nt, id, &(int){0}) != NULL) return TY_UNKNOWN;
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver"), ok = 0;
+  for (int i = 0; nm && one[i] && !ok; i++) ok = sp_streq(nm, one[i]);
+  if (!ok || r < 0 || an_user_defines_or_reads(c, nm)) return TY_UNKNOWN;
+  TyKind rt = infer_type(c, r);
+  if (!ty_is_array(rt) || rt == TY_POLY_ARRAY) return TY_UNKNOWN;
+  TyKind et = ty_array_elem(rt);
+  return et == TY_POLY ? TY_UNKNOWN : et;
+}
 static int psb_block_unused(Compiler *c, int id) {
   static const char *const N[] = { "push", "append", "unshift", "prepend", "insert", "concat",
                                    "store", "[]=", NULL };
@@ -44932,6 +44949,10 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
         snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
         snprintf(pr2, sizeof pr2, "__svp_r_%s", comp_node_tag(c, lam));
         LocalVar *la = scope_local_intern(sc, pa); if (la) la->is_block_param = 1;
+        /* (the receiver a one-value iterator of a typed Array hands the lambda, `["ab"].map(&rev)`: its element, whose
+           methods the send by the run's name then answers, as a block literal's parameter has) */
+        TyKind pet = psb_iter_elem(c, id);
+        if (la && pet != TY_UNKNOWN) lv_set_type(la, pet);
         LocalVar *lr = scope_local_intern(sc, pr2); if (lr) lr->is_block_param = 1;
         proc_param_syms_intern(c, lam);
         int treq = nt_new_node(nt, "RequiredParameterNode");

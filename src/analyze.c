@@ -47124,6 +47124,7 @@ static int reopen_enum_super(Compiler *c, const Scope *st, const char *mname, in
    with an argument and no block, lazy), which a spread would refuse to compile */
 static int enum_super_counts(const char *name, int *lo, int *hi) {
   if (is_find_alias(name) || sp_streq(name, "lazy")) return 0;
+  if (enum_each_args_name(name)) return 0;   /* (hands any count on to #each, though a Hash's or an Array's each takes none) */
   static const char *const cls[] = { "Hash", "Array", "Range", "Struct", "Enumerator", NULL };
   for (int k = 0; cls[k]; k++) {
     const char *owner = builtin_super_owner(cls[k], name, 0), *lo_exp, *hi_exp;

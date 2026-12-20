@@ -224,6 +224,17 @@ void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   if (inf->mi == mi || (c->scopes[mi].is_proc_form && scope_proc_form_of(c, inf->mi) == mi)) {
     o->flags |= UO_MATCH; return;
   }
+  /* a base method copied away into its subclasses (a Struct base's into each
+     member layout) has no callable arm of its own in a dispatch switch: an arm
+     of a descendant class agrees with inference's base method */
+  if (add && inf->via == UC_INST && inf->mi >= 0 && comp_scope_copied_away(c, inf->mi) &&
+      inf->owner_ci >= 0 && owner_ci >= 0 && is_descendant(c, owner_ci, inf->owner_ci)) {
+    const char *cnm = nt_str(c->nt, id, "name");
+    int tmi = cnm ? call_target(c, id, owner_ci, cnm, 0, NULL) : -1;
+    if (tmi == mi || (tmi >= 0 && c->scopes[mi].is_proc_form && scope_proc_form_of(c, tmi) == mi)) {
+      o->flags |= UO_MATCH; return;
+    }
+  }
   int respec = ucall_respec_ctx(c, id);
   /* A call emitted once per copy resolves in its copy's class: a call on a
      yield's value in its site's class, an implicit-self call of a spliced
@@ -1063,6 +1074,7 @@ static NtWalkAction subtree_may_raise_cb(const NodeTable *nt, int id, int depth,
   /* (a constant's own implied call is the const_missing of a miss) */
   if (nt_kind_is_constant(k)) return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
   if (k == NK_ClassVariableReadNode || nt_implied_calls(nt, id, NULL, 0) > 0) return NT_WALK_STOP;
+  if (k == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return NT_WALK_STOP;
   if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) return NT_WALK_STOP;
   return NT_WALK_CONTINUE;
 }

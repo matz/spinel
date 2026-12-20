@@ -528,7 +528,7 @@ sp_RbVal sp_json_user_call(sp_RbVal v, sp_RbVal st, sp_int depth) {
    gives it none, for the Ruby layer's State walk. The hook is handed that
    walk's State st at its depth, as json's generator calls obj.to_json(state). */
 sp_RbVal sp_json_user_text(sp_RbVal v, sp_RbVal st, sp_int depth) {
-  if (!sp_obj_to_json_fn || !((v.tag == SP_TAG_OBJ && v.v.p) || v.tag == SP_TAG_SYM)) return sp_box_nil();
+  if (!sp_obj_to_json_fn || !((v.tag == SP_TAG_OBJ && v.v.p) || v.tag == SP_TAG_SYM || v.tag == SP_TAG_CLASS)) return sp_box_nil();
   return sp_json_user_hook(v, st, depth);
 }
 
@@ -908,7 +908,7 @@ static void sp_json_val_b(jbuf *b, sp_RbVal v, int depth);
    that does not parse -- leave this frame without coming back to it, so the
    walk moves the buffer to the collector before it calls any of that code. */
 const char *sp_json_val(sp_RbVal v) {
-  if (v.tag != SP_TAG_OBJ && !(v.tag == SP_TAG_SYM && sp_obj_to_json_fn)) return sp_json_scalar(v);
+  if (v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS && !(v.tag == SP_TAG_SYM && sp_obj_to_json_fn)) return sp_json_scalar(v);
   SP_GC_ROOT_RBVAL(v);   /* see sp_json_pretty below */
   char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
   SP_GC_ROOT_STR(b.heap);
@@ -920,7 +920,7 @@ const char *sp_json_val(sp_RbVal v) {
    but the caller's LIMIT (0 for none; past it, ArgumentError "exceed depth
    limit"), and NaN / Infinity written out */
 const char *sp_json_dump(sp_RbVal v, sp_int limit) {
-  if (v.tag != SP_TAG_OBJ && !(v.tag == SP_TAG_SYM && sp_obj_to_json_fn)) return sp_json_scalar_o(v, 1);
+  if (v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS && !(v.tag == SP_TAG_SYM && sp_obj_to_json_fn)) return sp_json_scalar_o(v, 1);
   SP_GC_ROOT_RBVAL(v);
   char stk[JB_STACK_N]; jbuf b; JB_ON_STACK(b, stk);
   b.dump = 1;
@@ -954,6 +954,15 @@ static void sp_json_leaf_b(jbuf *b, sp_RbVal v) {
         if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return; }
       }
       jb_sym(b, (sp_sym)v.v.i); return;
+    case SP_TAG_CLASS:
+      if (sp_obj_to_json_fn) {
+        jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
+        const char *uj = sp_obj_to_json_fn(v, b);
+        if (uj) { jb_gcs(b, uj, (size_t)sp_str_byte_len(uj)); return; }
+      }
+      jb_to_heap(b);
+      sp_json_obj_text_b(b, v);
+      return;
     case SP_TAG_BOOL: if (v.v.b) jb_add(b, "true", 4); else jb_add(b, "false", 5); return;
     case SP_TAG_NIL: jb_add(b, "null", 4); return;
     default: break;
@@ -1153,6 +1162,16 @@ static void sp_json_pretty_val(jbuf *b, sp_RbVal v, int depth) {
        so it renders identically either way. */
     { jb_to_heap(b);
       sp_json_obj_text_b(b, v); }
+    return;
+  }
+  if (v.tag == SP_TAG_CLASS) {
+    if (sp_obj_to_json_fn) {
+      jb_to_heap(b);   /* the user's method may raise, throw, or return past us */
+      const char *uj = sp_obj_to_json_fn(v, b);
+      if (uj) { sp_json_pretty_user(b, uj, depth); return; }
+    }
+    jb_to_heap(b);
+    sp_json_obj_text_b(b, v);
     return;
   }
   /* a leaf into this buffer, as the compact walk writes it, so a String

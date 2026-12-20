@@ -328,6 +328,23 @@ A row of the **other** kind (an `Array.new(0, 0)` row under an
 `Array[Array[Float]]` seed) is a contradiction, and is refused at compile
 time the way a contradicted flat seed is: a seed is trusted, so the emitted
 table would otherwise hand a row of one layout to a reader of the other.
+This holds for every store: `<<`/`push`, `unshift`/`prepend`, `insert` and
+`[]=`. A row the compiler cannot see is of the table's kind counts as one
+of the other kind and is refused as well: a boxed value, or an Array built
+from a row (`t[0].map { ... }`, `t[0].dup`) or taken out of the table
+(`t.pop`).
+
+A row of the table itself is of the table's own kind, so it can be moved
+within the table: read from it (`t[i]`, `first`, `last`) and put back with
+any of those stores, directly or through a local that only ever holds such
+a row. A table of rows has no typed `pop`, `shift` or `delete_at`: a table
+that uses them stays boxed and warns.
+
+```ruby
+r = @columns[i]
+@columns.insert(j, r)
+@columns[0], @columns[1] = @columns[1], @columns[0]
+```
 
 Every other nesting stays `poly_array`: there is no table of string arrays,
 symbol arrays, object arrays, or of tables.
@@ -336,7 +353,7 @@ symbol arrays, object arrays, or of tables.
 
 `obj_Foo_ptr_array` is a request, not a pin. The unboxed object array
 (`sp_PtrArray`) has emitters for only a few operations -- `[]`, `[]=`,
-`push`/`<<`, `pop`, `shift`, `delete_at`, `clear`, `delete`, `include?`,
+`push`/`<<`, `unshift`/`prepend`, `insert`, `pop`, `shift`, `delete_at`, `clear`, `delete`, `include?`,
 `index`, `count`, `length`/`size`, `empty?`, `first`/`last`, and the no-block `min`/`max`/`sort` when `Foo` has `<=>` --
 so the compiler narrows an ivar to it only when every use is one of those,
 from the class's own instance methods or through its `attr_reader` on a

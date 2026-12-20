@@ -49,15 +49,15 @@ static const PolyFace ty_poly_face_tbl[] = {
      narrowing to sp_int truncated a Bignum; they answer by the box's tag now
      (sp_poly_int_*, #4665) */
   {"times", PF_INT, 0, 0, 1}, {"upto", PF_INT, 1, 1, 1}, {"downto", PF_INT, 1, 1, 1},
-  {"step", PF_INT | PF_FLOAT, 0, 2, 1},   /* no limit: the endless Integer walk (the Float arm declines it) */
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL, 0, 2, 1},   /* no limit: the endless Integer walk (the Float arm declines it) */
   /* the blockless form materializes the sequence the way the typed
      emitters do (an Integer or a Float array), boxed since the arms
      disagree, so `.to_a` / `.map` read it as the Enumerator's answer (#4779);
      an Integer or Float Range's step(n) materializes the same way */
-  {"step", PF_INT | PF_FLOAT | PF_RANGE | PF_FRANGE, 1, 2, 0},
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL | PF_RANGE | PF_FRANGE, 1, 2, 0},
   /* with no argument at all, a step of 1 as an Enumerator: a number's
      endless walk, a Range's members (sp_poly_step_noarg) */
-  {"step", PF_INT | PF_FLOAT | PF_RANGE | PF_FRANGE, 0, 0, 0},
+  {"step", PF_INT | PF_FLOAT | PF_RATIONAL | PF_RANGE | PF_FRANGE, 0, 0, 0},
   /* a String Range's blockless step answers an Enumerator, built by its
      own rows: with no row here a boxed one was a NoMethodError */
   {"step", PF_SRANGE, 0, 1, 0},

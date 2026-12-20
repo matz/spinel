@@ -270,6 +270,8 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   takes about a second.
 - `docs/design.md`, section 3.3.22, has the way of the choice and its
   limits.
+- [docs/app_guide.md](docs/app_guide.md) tells how to write an app so
+  that the interpreter runs a small part of it.
 
 `--with-irb` puts IRB in the binary with the interpreter. The binary runs
 the program as before. With `--irb` as its first argument, it loads the
@@ -572,8 +574,9 @@ This section is for work on Fluxpinel itself. Fluxpinel is the directory
 `fluxpinel` of the repository of spinel. Run the commands of this section
 in that directory. A build from a checkout needs git, a C compiler, libffi
 and Ruby for the build tools. `make deps` builds the spinel of the
-repository in place. On macOS, install libffi and OpenSSL with Homebrew
-(`brew install libffi openssl`); the Makefile finds them there.
+repository in place. On macOS, the SDK provides libffi and OpenSSL comes
+from Homebrew (`brew install openssl`); the Makefile finds Homebrew kegs
+(including libffi, if installed) there.
 
 `make deps` then runs `make libs`. `make libs` fetches the libraries of
 `--irb` into `deps/libs`:

@@ -3383,8 +3383,11 @@ int cls_fact_bounded(Compiler *c, int k);
 int cls_fact_excludes(Compiler *c, int recv, int k);
 /* ...or, for a native class (a package's native_struct, whose instances the
    pass follows from their native_new and their bindings' answers), the set
-   names its classes and holds no builtin the core table lacks: an object a
-   binding hands back as a C value is in such a set as one (cf_bv_set). */
+   is known and does not name it. Its native_methods hand an instance back
+   only as their receiver (`:self`) or through the runtime's holder (`:any`),
+   both with its class, so a builtin's answer, however wide, holds none. (A
+   native_func's answer is read as a builtin whatever its spec, a package's
+   own `:any` one too; none hands back a native class's instance.) */
 int cls_fact_excludes_instance(Compiler *c, int recv, int k);
 /* ...and as a Class object: may recv's value not be class k itself (a
    `new` on it then builds no k)? */

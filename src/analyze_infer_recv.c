@@ -702,6 +702,10 @@ int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (at == TY_POLY || at == TY_CLASS) { *out = TY_POLY_POLY_HASH; return 1; }
       { *out = rt; return 1; }
     }
+    /* merge(h1, h2, ...) with no block (a send's arm for that count): the
+       same fold as merge(*hashes) */
+    if (sp_streq(name, "merge") && argc >= 2 && nt_ref(nt, id, "block") < 0 && nt_call_args_plain(nt, id))
+      { *out = TY_POLY_POLY_HASH; return 1; }
     if (sp_streq(name, "merge")) { *out = rt; return 1; }
     /* in-place merge mutates and returns the receiver (its variant is fixed);
        with no argument, unless the program defines a method of that name */

@@ -1,0 +1,6 @@
+2
+[NameError, "undefined local variable or method 'second' for an instance of C", :second]
+[NoMethodError, "undefined method 'second' for an instance of C", :second]
+[NoMethodError, "undefined method 'second' for an instance of C", :second]
+[NameError, "undefined local variable or method 'second' for an instance of C"]
+NameError

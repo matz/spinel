@@ -2389,7 +2389,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
     D0_DISPLAY, D0_HASH
   };
   static const PolyNameArm k_def0[] = {
-    {"__to_enum_each", D0_ENUM_EACH, NULL, 0},
+    {"__to_enum#each", D0_ENUM_EACH, NULL, 0},
     {"upcase", D0_CASE_CONV, NULL, 0}, {"downcase", D0_CASE_CONV, NULL, 0},
     {"capitalize", D0_CASE_CONV, NULL, 0}, {"swapcase", D0_CASE_CONV, NULL, 0},
     {"abs", D0_NUM, "sp_poly_abs", 0}, {"round", D0_NUM, "sp_poly_round", 0},

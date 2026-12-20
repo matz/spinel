@@ -1692,6 +1692,10 @@ int block_tail_is_unresolved(Compiler *c, int node) {
   if (!nm || r < 0) return 0;
   Repr rr2 = repr_of(c, r);
   TyKind rt2 = rr2.as_ty;
+  /* (the builtin tap or itself of one answers that one: `a.nope.tap { }`) */
+  if (rt2 == TY_UNKNOWN && rr2.kind != RK_BOXED && (sp_streq(nm, "tap") || sp_streq(nm, "itself")) &&
+      !diag_user_defines(c, node, nm))
+    return block_tail_is_unresolved(c, r);
   if (rt2 == TY_UNKNOWN || rr2.kind == RK_BOXED) return 0;
   return !diag_user_defines(c, node, nm);
 }
@@ -5377,7 +5381,8 @@ static int cmp_tail_answers_nothing(Compiler *c, int tail, TyKind cmp_ty, int cm
                   sp_streq(nt_str(nt, tail, "name"), "tap"); n++)
     tail = nt_ref(nt, tail, "receiver");
   NodeKind tk = nt_kind(nt, tail);
-  return (tk == NK_CallNode && nt_ref(nt, tail, "block") < 0) || tk == NK_BreakNode || tk == NK_ReturnNode;
+  /* (a call with a block too: `a.nope(b).tap { }` has no value of its own either) */
+  return tk == NK_CallNode || tk == NK_BreakNode || tk == NK_ReturnNode;
 }
 
 /* The sign a sort, min or max comparator block answers for elements `ea`
@@ -15424,6 +15429,18 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
 static void disp_uniform_default(Compiler *c, int cid, int miss_id, const char *name, Scope *m, int defcls,
                                  const char *selfptr, int rtmp, int np, const int *atmp,
                                  Repr slot, Buf *b) {
+  /* (a base method copied into each class below, a Struct subclass's into
+     each member layout, has no function of its own: the base's own
+     instance raises) */
+  if (m && comp_scope_copied_away(c, (int)(m - c->scopes))) {
+    buf_puts(b, " default: sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    emit_c_escaped(b, c->classes[defcls].name);
+    buf_puts(b, "#");
+    emit_c_escaped(b, name);
+    buf_puts(b, " on an instance of the class itself, whose method is compiled for its subclasses, is not supported\"); ");
+    emit_dispatch_miss_default(c, cid, -1, name, selfptr, -1, atmp, np, rtmp, slot, b);
+    return;
+  }
   if (!m) {
     buf_puts(b, " default: ");
     emit_dispatch_miss_default(c, cid, miss_id, name, selfptr, -1, atmp, np, rtmp, slot, b);

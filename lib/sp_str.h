@@ -105,6 +105,7 @@ const char *sp_bytestr(const char *hay, size_t hn, const char *need, size_t nn);
 int sp_utf8_set_has(const uint32_t*cps,size_t n,uint32_t cp);
 uint32_t sp_uc_toupper(uint32_t cp);
 uint32_t sp_uc_tolower(uint32_t cp);
+sp_bool sp_uc_upper_or_title(uint32_t cp);
 /* the kinds of sp_uc_special_of */
 enum { SP_UC_UPPER = 0, SP_UC_LOWER = 1, SP_UC_FOLD = 2, SP_UC_TITLE = 3, SP_UC_SWAP = 4 };
 int sp_uc_special_of(int k, uint32_t cp, uint32_t to[3]);
@@ -122,6 +123,7 @@ const char*sp_str_concat4(const char*a,const char*b,const char*c,const char*d);
 const char*sp_str_concat_arr(const char *const *parts,int n);
 const char*sp_str_inspect(const char*s);
 const char *sp_str_quote_unprintable(const char *s, size_t n, int bin);
+sp_bool sp_const_name_p(const char *s);
 sp_bool sp_sym_plain_name_p(const char *p, sp_bool allow_suffix);
 sp_bool sp_sym_simple_p(const char *n);
 const char *sp_sym_inspect_name(const char *name);

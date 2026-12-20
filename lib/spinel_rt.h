@@ -4553,6 +4553,13 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_poly_recv_i(const char *m, sp_RbVal v) {
    nil year is the conversion TypeError. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_poly_time_field(sp_RbVal v, int i) {
   if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) { if (i == 0) sp_raise_nil_to_int(1); return (i == 1 || i == 2) ? 1 : 0; }
+  /* a String read as the typed String field is: the month by its English
+     name too, any other field in base 10, Integer()'s ArgumentError for
+     anything else */
+  if (sp_rbval_is_string(v)) {
+    const char *s = sp_rbval_string_bytes(v);
+    return i == 1 ? sp_time_month_arg(s ? s : "") : sp_time_str_field(s ? s : "");
+  }
   return sp_poly_to_i(v);
 }
 /* A seconds field split as CRuby splits it: the whole seconds are the
@@ -5266,10 +5273,15 @@ SP_NORETURN SP_COLD static void sp_raise_poly_nomethod0(const char *m, sp_RbVal 
 /* An Enumerable method (sum, inject) given arguments on a boxed Object.new
    or BasicObject.new with no elements of its own: Object has no such
    method, CRuby's NoMethodError with the call's arguments, raised before an
-   argument is converted. Answers v. */
+   argument is converted. Answers v. The same for another builtin with no
+   #each (a Time, a Proc: sp_poly_sizeless_builtin but a Dir and ARGF,
+   which include Enumerable). */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_plain_obj_enum_chk(sp_RbVal v, const char *m, sp_int n, sp_RbVal *args) {
-  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
-      !(v.v.p && ((sp_Object *)v.v.p)->singleton_to_a))
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) {
+    if (!(v.v.p && ((sp_Object *)v.v.p)->singleton_to_a))
+      sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
+  }
+  else if (sp_poly_sizeless_builtin(v) && v.cls_id != SP_BUILTIN_DIR && v.cls_id != SP_BUILTIN_ARGF)
     sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
   return v;
 }
@@ -5301,6 +5313,9 @@ SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   sp_exc_stage_recv(v);
+  /* NoMethodError#args: a helper's call with no argument list of its own staged raises with the empty list, as
+     CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
+  if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
@@ -9812,9 +9827,9 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_thread_tls(sp_RbVal v, const char
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(val);
   sp_thread *t = (sp_thread *)v.v.p;
   sp_sym k = sp_thread_local_key(key);
-  if (has_val) { sp_Thread_tls_set(t, k, val); return val; }
-  if (name[strlen(name) - 1] == '?') return sp_box_bool(sp_Thread_tls_key(t, k));
-  return sp_Thread_tls_get(t, k);
+  if (has_val) { sp_Thread_tvar_set(t, k, val); return val; }
+  if (name[strlen(name) - 1] == '?') return sp_box_bool(sp_Thread_tvar_key(t, k));
+  return sp_Thread_tvar_get(t, k);
 }
 /* Thread#fetch(key[, default]): the fiber-local, the default where the key
    is not set, else CRuby's KeyError */
@@ -9823,6 +9838,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVa
   sp_sym k = sp_thread_local_key(key);
   if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
   if (has_dflt) return dflt;
+  sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
   sp_raise_key_not_found(key);
   return sp_box_nil();
 }
@@ -10842,6 +10858,27 @@ static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static SP_O0_INLINE sp_RbVal sp_sum_result(sp_SumState *s) {
   return s->phase == 1 ? sp_box_float(s->f + s->c) : s->acc;
 }
+/* A synthesized Enumerable helper can enter its block through a Proc.
+   Keep the same sum state as an inline fold, with a lifetime shared by
+   its captures. Only compiler-internal operations see this object. */
+static void sp_enum_sum_scan(void *p) { sp_mark_rbval(((sp_SumState *)p)->acc); }
+static inline sp_RbVal sp_enum_sum_start(sp_RbVal seed) {
+  SP_GC_ROOT_RBVAL(seed);
+  sp_SumState *s = sp_gc_alloc(sizeof *s, NULL, sp_enum_sum_scan);
+  sp_sum_init(s, seed);
+  return sp_box_obj(s, SP_BUILTIN_OBJECT);
+}
+static inline sp_RbVal sp_enum_sum_step(sp_RbVal state, sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(state);
+  SP_GC_ROOT_RBVAL(value);
+  sp_sum_step((sp_SumState *)state.v.p, value);
+  /* The captured state can outlive a newly allocated accumulator. */
+  sp_gc_wb(state.v.p);
+  return sp_box_nil();
+}
+static inline sp_RbVal sp_enum_sum_result(sp_RbVal state) {
+  return sp_sum_result((sp_SumState *)state.v.p);
+}
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);  /* defined below, after sp_enum.h */
 /* The count-taking reads of Array's surface, for a receiver carried in a poly
    slot -- an array read out of a nested Array or Hash answers Array to #class
@@ -10988,6 +11025,7 @@ sp_RbVal sp_poly_fiber_value(sp_RbVal v);
    the signatures must be visible here. */
 sp_thread *sp_Thread_join_timeout(sp_thread *t, double seconds);
 sp_PolyArray *sp_Thread_tls_keys(sp_thread *t);
+sp_PolyArray *sp_Thread_tvar_keys(sp_thread *t);
 
 static SP_O0_INLINE sp_sym sp_thread_local_key(sp_RbVal k) {
   SP_GC_ROOT_RBVAL(k);
@@ -11431,6 +11469,7 @@ sp_PolyArray *sp_PolyPolyHash_values(sp_PolyPolyHash *h);
    A non-hash poly value raises NoMethodError, as CRuby does for keys/values.
    Each typed intermediate is rooted before the converter allocates. */
 sp_PolyArray *sp_poly_keys(sp_RbVal v);
+sp_PolyArray *sp_poly_thread_variables(sp_RbVal v);
 /* What a boxed `x.to_h { |k| }` maps over: a Hash's keys, the one value
    its block of one parameter binds (sp_poly_to_h_subject otherwise). */
 static SP_O0_INLINE sp_RbVal sp_poly_to_h_key_subject(sp_RbVal v) {
@@ -13083,7 +13122,7 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
 sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
                                       sp_RbVal flags);
 /* Socket.const_defined?(name, inherit) of a run-time name (lib/sp_io.c) */
-sp_bool sp_sock_const_defined_val(sp_RbVal name);
+sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit);
 /* Socket.getservbyname / Socket.gethostbyname (lib/sp_io.c) */
 sp_int sp_sock_getservbyname(const char *service, const char *proto);
 sp_PolyArray *sp_sock_gethostbyname(const char *host);
@@ -15440,6 +15479,7 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
 #define SP_ENUM_EWO_OP (-3)    /* an each_with_object Enumerator: the block takes each
                                   item and the memo, and each answers the memo */
 int sp_enum_collector_op(sp_RbVal v);
+sp_RbVal sp_enum_resume_collect(sp_RbVal source, const char *method);
 /* A gsub or gsub! Enumerator's each with a block (sp_enum_collector_op's
    SP_ENUM_GSUB_OP): the substitution, each match replaced by what the block
    answers for it. gsub answers the new String; gsub! changes the receiver

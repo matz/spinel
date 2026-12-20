@@ -1,0 +1,14 @@
+{b: 4}
+{b: 4}
+1
+2
+nil
+4
+1
+1
+2
+nil
+4
+1
+"can't add a new key into hash during iteration"
+{a: 1, b: 2}

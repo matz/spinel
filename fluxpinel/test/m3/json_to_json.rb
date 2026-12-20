@@ -16,7 +16,8 @@ end
 p({ a: 1 }.to_json)
 p({ "k" => [1, nil, "s", 2.5, true, false], b: { c: nil } }.to_json)
 p [1, "x", nil, { a: [] }].to_json
-p "h\"i\n\u00e9\u2028".to_json, 42.to_json, (2**70).to_json, nil.to_json
+# The Bignum is a literal: a host build raises for a power that overflows.
+p "h\"i\n\u00e9\u2028".to_json, 42.to_json, 1180591620717411303424.to_json, nil.to_json
 p 1.5.to_json, true.to_json, false.to_json, :sym.to_json
 p Point.new(1).to_json, [Point.new(2)].to_json, { p: Point.new(3) }.to_json
 p Tagged.new(1).to_json, [Tagged.new(2)].to_json, { t: Tagged.new(3) }.to_json

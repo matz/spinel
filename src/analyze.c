@@ -58724,18 +58724,22 @@ void analyze_program(Compiler *c) {
      constructor the C left out (#10643). */
   {
     int nk = c->nclasses;
-    unsigned char *was = sp_xmalloc((size_t)(nk ? nk : 1) * 3);
+    /* The constructor census must not change which ancestors have
+       dispatch arms after their version cells have been settled. */
+    typedef struct { unsigned char instantiated, inst_below, ctor_site, ctor_reachable; } Census;
+    Census *was = sp_xmalloc((size_t)(nk ? nk : 1) * sizeof *was);
     for (int k = 0; k < nk; k++) {
-      was[3 * k] = (unsigned char)c->classes[k].instantiated;
-      was[3 * k + 1] = (unsigned char)c->classes[k].ctor_site;
-      was[3 * k + 2] = (unsigned char)c->classes[k].ctor_reachable;
+      const ClassInfo *ci = &c->classes[k];
+      was[k] = (Census){ ci->instantiated, ci->inst_below, ci->ctor_site, ci->ctor_reachable };
     }
     compute_instantiated(c, 0);
     for (int k = 0; k < nk; k++) {
-      c->classes[k].ctor_late = c->classes[k].instantiated && !was[3 * k];
-      c->classes[k].instantiated = was[3 * k];
-      c->classes[k].ctor_site = was[3 * k + 1];
-      c->classes[k].ctor_reachable = was[3 * k + 2];
+      ClassInfo *ci = &c->classes[k];
+      ci->ctor_late = ci->instantiated && !was[k].instantiated;
+      ci->instantiated = was[k].instantiated;
+      ci->inst_below = was[k].inst_below;
+      ci->ctor_site = was[k].ctor_site;
+      ci->ctor_reachable = was[k].ctor_reachable;
     }
     free(was);
   }

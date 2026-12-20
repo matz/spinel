@@ -2298,6 +2298,14 @@ int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn) {
   }
   return -1;
 }
+/* Whether emit_reopen_arm_test writes an arm for kmi (a reopening's class
+   method), which the visibility of the class's own does not refuse. */
+int reopen_arm_answers(Compiler *c, int kmi, const char *name) {
+  int rc0 = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (rc0 >= 0 && kmi >= 0 && c->scopes[kmi].class_id == rc0 && reopen_copy_cmethod(c, -1, rc0, name, 0) != kmi)
+    return 1;
+  return kmi == class_reopen_cmethod(c, -1, -1, name);
+}
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls,
                                 const char *raise, Buf *b) {
   /* (the Class reopening's own singleton method, a `def self.x` or a module
@@ -2869,6 +2877,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
       buf_printf(b, " case %d: sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s' called for %s %s\")[1])); break;",
                  ccls8[i], vis == SP_VIS_PRIVATE ? "private" : "protected", name,
                  comp_class_is_module(c, vk) ? "module" : "class", cn ? cn : "?");
+      if (g_plan_check) pa_observe_at(id, PA_VIS, PA_KEY_CLASS_VALUE + ccls8[i], cmi8[i], TY_UNKNOWN, PC_VOID);
       continue;
     }
     if (cexp8[i][0]) {

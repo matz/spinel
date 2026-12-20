@@ -2727,7 +2727,14 @@ int local_write_binds_value(NodeKind k) {
    in its scope assigns the same class constant) resolves to that class index;
    -1 when dynamic. Lets `k = Klass; k.new(...)` and `k.members` dispatch
    statically. */
+/* (the locals whose writes are being read, outermost first: a write that copies one of them, `k = k` or `t = k; k =
+   t`, holds a class the other writes already name, and adds none; -2 where only such writes are found) */
+static int cvs_ci(Compiler *c, int node, const char **held, int nheld);
 int class_var_static_ci(Compiler *c, int node) {
+  int ci = cvs_ci(c, node, NULL, 0);
+  return ci < 0 ? -1 : ci;
+}
+static int cvs_ci(Compiler *c, int node, const char **held, int nheld) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, node);
   /* an inline `Struct.new(...)` / `Data.define(...)` receiver resolves to the
@@ -2738,7 +2745,10 @@ int class_var_static_ci(Compiler *c, int node) {
   const char *vn = nt_str(nt, node, "name");
   if (!vn) return -1;
   Scope *sc = comp_scope_of(c, node);
-  int found = -1;
+  int found = -2;
+  const char *in[10];
+  for (int i = 0; i < nheld; i++) in[i] = held[i];
+  in[nheld] = vn;
   /* the (scope, name) chain: the name-keyed one degenerates on machine-
      generated programs, where one local name recurs in thousands of scopes */
   for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
@@ -2760,11 +2770,14 @@ int class_var_static_ci(Compiler *c, int node) {
         if (c->classes[k].is_anon_struct) { ci = k; break; }
     }
     /* `i = k`, another local of the scope that holds one class, holds it
-       too (a bounded chain: `a = b; b = a` names none) */
-    if (ci < 0 && vk == NK_LocalVariableReadNode && nt_str(nt, val, "name") && !sp_streq(nt_str(nt, val, "name"), vn) &&
-        comp_scope_of(c, val) == sc) {
-      static int depth;
-      if (depth < 8) { depth++; ci = class_var_static_ci(c, val); depth--; }
+       too (a bounded chain) */
+    if (ci < 0 && vk == NK_LocalVariableReadNode && nt_str(nt, val, "name") && comp_scope_of(c, val) == sc) {
+      const char *rn = nt_str(nt, val, "name");
+      int copy = 0;
+      for (int i = 0; i <= nheld && !copy; i++) copy = sp_streq(in[i], rn);
+      if (copy) continue;
+      if (nheld + 1 < 9) ci = cvs_ci(c, val, in, nheld + 1);
+      if (ci == -2) continue;
     }
     if (ci < 0) return -1;                   /* a non-class write: dynamic */
     if (found >= 0 && found != ci) return -1; /* two classes: dynamic */

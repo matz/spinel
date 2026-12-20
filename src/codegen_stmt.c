@@ -23799,8 +23799,13 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     /* a toplevel method's ivar lives on the Toplevel class (`civ_Toplevel_x`) */
     int tl9 = ics9 && ics9->class_id < 0 && g_cg.self.ie_class_id < 0 &&
               g_cg.self.class_body_id < 0 ? c->toplevel_class : -1;
+    /* (...and an instance_eval'd block's on an instance of the program's class, whose self is that instance:
+       the plain form, on the ie class) */
+    int ie9 = g_cg.self.ie_class_id >= 0 && g_cg.self.ie_class_id < c->nclasses && g_cg.self.class_body_id < 0 &&
+              g_cg.self.self && sp_streq(g_cg.self.self_deref, "->") && !comp_class_is_module(c, &c->classes[g_cg.self.ie_class_id]);
+    if (ie9) plain9 = 1, cmeth9 = 0, tl9 = -1;
     if ((plain9 || cmeth9 || tl9 >= 0) && inm9) {
-      int icls9 = tl9 >= 0 ? tl9 : ics9->class_id;
+      int icls9 = ie9 ? g_cg.self.ie_class_id : tl9 >= 0 ? tl9 : ics9->class_id;
       HolderRef h9;
       holder_ivar(c, id, icls9, cmeth9 || tl9 >= 0, &h9);
       int iidx9 = h9.idx;

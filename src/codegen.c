@@ -21355,6 +21355,16 @@ static void emit_super_class_target(Compiler *c, int id, Scope *s, int mi, Buf *
   emit_super_call_tail(c, id, s, mi, takes_cls, b);
 }
 
+/* ...and an instance method of the program's at the end of a singleton chain (a reopening of Class, Module, Object or
+   Kernel, cplan_super_chain_mi), which takes self boxed: the class or module the method runs on */
+static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
+  buf_printf(b, "%s(sp_box_class(", mc_method(c, &c->scopes[mi]));
+  if (cmethod_takes_self_cls(c, s)) buf_puts(b, "_sp_cls");
+  else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
+  buf_puts(b, ")");
+  emit_super_call_tail(c, id, s, mi, 1, b);
+}
+
 static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
   int defcls = c->scopes[mi].class_id;
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
@@ -21597,7 +21607,12 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
      this class under its shadow name */
   const char *cshadow = comp_super_shadow(c, st);
   int cmi = super_plan_mi(c, id);
+  int omi = cmi >= 0 && !c->scopes[cmi].is_cmethod && c->scopes[cmi].class_id >= 0 && repr_self_boxed(c, cmi) ? cmi : -1;
   if (cmi >= 0 && !c->scopes[cmi].is_cmethod) cmi = -1;
+  if (omi >= 0) {
+    emit_super_class_object_target(c, id, s, omi, b);
+    return;
+  }
   if (g_plan_check && cmi >= 0) cplan_served("super");
   cplan_check_missing(c, id, cmi, cshadow ? st->class_id : p, cshadow ? cshadow : uname, 1, "super");
   if (cshadow) uname = cshadow;

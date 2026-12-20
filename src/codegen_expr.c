@@ -7240,7 +7240,13 @@ static void emit_yield_value(Compiler *c, int id, Buf *b) {
 
 static void emit_call_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (is_block_call(c, id)) { emit_spliced_block_value(c, id, b); return; }
+  if (is_block_call(c, id)) {
+    /* (its own block breaking out of it takes the break wrapper, as any
+       call's does: the wrapper splices it in turn) */
+    if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) { emit_brk_wrapped_call(c, id, b); return; }
+    emit_spliced_block_value(c, id, b);
+    return;
+  }
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the
      block is spliced, not a value, so the answer is whether this site has
      one (a forwarded real proc answers by its pointer). The read itself

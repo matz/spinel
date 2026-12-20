@@ -18317,6 +18317,20 @@ int emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, B
   char obj[24], objp[32], syv[24], out[24];
   snprintf(obj, sizeof obj, "_t%d", tv); snprintf(objp, sizeof objp, "_t%d->", tv);
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivd%d", tv);
+  /* (a value object, held by value: its fields by name; nothing else holds one's ivars) */
+  if (repr_of(c, recv).kind == RK_VOBJ) {
+    if (c->classes[cid].computed_ivar_set) return 0;
+    /* (self where the method takes it by pointer, as its initialize does) */
+    int ptr = nt_kind(c->nt, recv) == NK_SelfNode && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
+    snprintf(objp, sizeof objp, ptr ? "_t%d->" : "_t%d.", tv);
+    buf_printf(b, "({ sp_%s %s%s = ", c->classes[cid].c_name, ptr ? "*" : "", obj); emit_expr(c, recv, b);
+    buf_printf(b, "; (void)%s; sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+    emit_ivar_name_check(syv, b);
+    buf_printf(b, "sp_bool %s = FALSE; ", out);
+    emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
+    buf_printf(b, " %s; })", out);
+    return 1;
+  }
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);

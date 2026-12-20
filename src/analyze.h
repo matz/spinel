@@ -2223,6 +2223,8 @@ int method_obj_alias_owner(Compiler *c, int node, int *sg); /* the class an alia
 int method_obj_from_class(Compiler *c, int node);
 const char *class_value_instance_method_sym(Compiler *c, int node); /* instance_method on a run-time class */
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless);
+int class_value_bind_call_static_ci(Compiler *c, int cap);
+int class_value_bind_call_arm_class(Compiler *c, int cap, int k);
 int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
 /* Capture sites that can supply an UnboundMethod. Caller frees *out. */

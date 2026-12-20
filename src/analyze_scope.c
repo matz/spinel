@@ -11732,6 +11732,17 @@ static void unbound_module_methods_away(Compiler *c) {
   free(bound);
 }
 
+/* A kept capture may run before and after the include in the very
+   first class body, even if no instance can exist that early. */
+static int capture_asks_builtin_mixin(Compiler *c, int mod, int first) {
+  if (mod >= -1) return 0;
+  for (int id = first; id >= 0; id = an_calls_named_next(id)) {
+    const char *name = method_sym_arg(c, id);
+    if (name && builtin_id_has_instance_method(mod, name)) return 1;
+  }
+  return 0;
+}
+
 /* An include or prepend of a class's or a module's body that may not run
    where its statement does (under a run-time condition of the body,
    LrMixin.cond; in a rescued `begin` or an iterator's block, may or not
@@ -11747,7 +11758,7 @@ static void unbound_module_methods_away(Compiler *c) {
    condition left out. */
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int captures = an_calls_named_first(c, "instance_method") >= 0;
+  int captures = an_calls_named_first(c, "instance_method");
   int undefs = 0;
   for (int k = 0; k < c->nclasses && !undefs; k++) undefs = c->classes[k].nundefs;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -11765,12 +11776,14 @@ static void mixin_ancestry_cells(Compiler *c) {
       /* A prepend can put Enumerable back ahead of an undef even
          within a class's first opening, after an earlier call. */
       int late = elab_mixin_anc_late(c, ci, m);
-      if (!late && !(undefs && m->kind == LR_PREPEND)) continue;
+      int capture = captures >= 0 && m->kind == LR_INCLUDE;
+      if (!late && !capture && !(undefs && m->kind == LR_PREPEND)) continue;
       int mod = elab_mixin_module(c, m);
       int core = undefs && m->kind == LR_PREPEND && m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref));
-      /* A kept instance_method capture can run on both sides of
-         an include of a builtin module. Reuse its ancestry cell. */
-      if (captures && late && m->kind == LR_INCLUDE && mod < -1) core = 1;
+      if (capture) {
+        core = capture_asks_builtin_mixin(c, mod, captures);
+        if (!late && !core) continue;
+      }
       if (!core && (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
                     (!late && !comp_enum_reaches(c, mod)))) continue;
       int list = elab_conditional_mixin_list(c, m), frame = -1;

@@ -14849,7 +14849,13 @@ int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {
    chain is longer than it can be. tail_end: how much of the singleton tail is read (lr_sg_tail_end, LR_TAIL_N: all). */
 static int lr_hist_versions(Compiler *c, const LrHist *h, ElabVersion *out, int n, int cap);
 enum { LR_W_STOP = 1, LR_W_END = 2 };
+typedef struct LrMixinPath {
+  const LrMixin *edge;
+  struct LrMixinPath *outer;
+  int guarded;
+} LrMixinPath;
 typedef struct LrWalker {
+  LrMixinPath **path;  /* optional: the edges into this owner, lost in a flattened chain */
   int (*own)(void *ud, int cls, int sg);
   int (*mixin)(void *ud, int cls, int ref);
   int (*builtin)(void *ud, int cls, int sg);
@@ -14869,7 +14875,7 @@ static int lr_walk_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, 
 /* mixin i of cls (class record k): nothing where its module is already among the ancestors (CRuby's no-op re-include,
    lr_mixin_dup as lr_search_one asks it), the visitor's unsure step (if it has one) where that is unknown; else its module's chain, or
    the visitor's mixin step for a module the record holds no class of */
-static int lr_walk_mixin_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, LrClass *k, int i, int depth, LrModMemo *seen) {
+static int lr_visit_mixin(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, LrClass *k, int i, int depth, LrModMemo *seen) {
   LrMixin *m = &k->mix[i];
   int dup = lr_mixin_dup(c, cls, sg, k, i), mod, rc;
   if (dup == ELAB_YES) return 0;
@@ -14885,10 +14891,20 @@ static int lr_walk_mixin_m(Compiler *c, const LrWalker *w, void *ud, int cls, in
     if (si < 0) si = lr_memo_put(seen, mk);
     else seen->slots[si].state = LR_MEMO_VISITING;
     rc = lr_walk_m(c, w, ud, mod, 0, depth + 1, seen);
-    seen->slots[si].state = (rc == 0 && (!w->phase || w->phase(ud) == ph)) ? LR_MEMO_DONE : 0;
+    /* A guarded path does not settle a second path to the same module. */
+    int guarded = w->path && (*w->path)->guarded;
+    seen->slots[si].state = (rc == 0 && !guarded && (!w->phase || w->phase(ud) == ph)) ? LR_MEMO_DONE : 0;
     return rc;
   }
   return lr_walk_m(c, w, ud, mod, 0, depth + 1, seen);
+}
+static int lr_walk_mixin_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, LrClass *k, int i, int depth, LrModMemo *seen) {
+  if (!w->path) return lr_visit_mixin(c, w, ud, cls, sg, k, i, depth, seen);
+  LrMixinPath here = { &k->mix[i], *w->path, 0 };
+  *w->path = &here;
+  int rc = lr_visit_mixin(c, w, ud, cls, sg, k, i, depth, seen);
+  *w->path = here.outer;
+  return rc;
 }
 /* the mixins of one kind a class holds, latest first: pass 0 its prepends (a singleton's), 2 its includes (extends) */
 static int lr_walk_mixins_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int pass, int depth, LrModMemo *seen) {
@@ -14904,7 +14920,7 @@ static int lr_walk_one_m(Compiler *c, const LrWalker *w, void *ud, int cls, int 
   int rc;
   NT_WORK();
   if (depth > lr_chain_bound(c) || !lr_class(c->lrec, cls)) return -1;
-  if (!w->skip) {
+  if (!w->skip && !w->path) {
     const LrChain *ch = lr_chain_get(c, cls, sg);
     if (ch && !(w->builtin && !w->builtin_sg && ch->has_core_mod)) {
       int seen0 = seen ? seen->n : 0;
@@ -15116,6 +15132,7 @@ typedef struct {
   int n, cap, from_class;
   const LoadPoint *capture;
   ElabCaptureIncludes *includes;
+  LrMixinPath *path;
 } LrVers_;
 static int lr_vv_own(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
@@ -15136,6 +15153,28 @@ static int lr_vv_own(void *ud, int cls, int sg) {
     if (v->includes) v->includes->covered = 1;
     return LR_W_STOP;
   }
+  return 0;
+}
+/* An inner include that already ran is visible only once every outer
+   include has run too. One path contributes a conjunction at the point
+   where the builtin would shadow the remaining versions. */
+static int lr_capture_builtin_path(LrVers_ *v) {
+  ElabCaptureIncludes *g = v->includes;
+  int start = g ? g->n : 0;
+  for (const LrMixinPath *p = v->path; p; p = p->outer) {
+    const LrMixin *m = p->edge;
+    if (v->capture->region >= 0 &&
+        lr_mixed_before(v->c, m, *v->capture, 0, elab_mixin_may(v->c, m)) == ELAB_YES) continue;
+    if (!g) return 0;
+    int cell = m->node >= 0 ? (int)nt_int(v->c->nt, m->node, "mixin_anc_cell", 0) : 0;
+    if (!cell) continue;
+    if (v->n >= v->cap) { v->n = -1; return LR_W_STOP; }
+    v->cap--;
+    if (g->n > start) g->items[g->n - 1].and_next = 1;
+    g->items[g->n++] = (ElabCaptureInclude){ v->n, cell, 0 };
+  }
+  if (!g || g->n == start) return LR_W_STOP;
+  for (LrMixinPath *p = v->path; p; p = p->outer) p->guarded = 1;
   return 0;
 }
 static int lr_vv_mixin(void *ud, int cls, int ref) {
@@ -15159,20 +15198,7 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
      `def ==` stands in front of Comparable's from its def on, and the calls that may run ahead of that def keep the
      table's answer, ct_version) */
   if (v->n > 0 && bn && include) {
-    /* A capture can see the builtin after a removal. No later
-       ancestor can answer through an include already in effect at
-       the earliest capture, even if its version cell is live. */
-    if (v->capture && core_method_vis(bn, v->name, 1, NULL) > 0) {
-      if (v->capture->region >= 0 &&
-          lr_mixed_before(v->c, include, *v->capture, 0, elab_mixin_may(v->c, include)) == ELAB_YES)
-        return LR_W_STOP;
-      int cell = include->node >= 0 ? (int)nt_int(v->c->nt, include->node, "mixin_anc_cell", 0) : 0;
-      if (cell && v->includes) {
-        if (v->n >= v->cap) { v->n = -1; return LR_W_STOP; }
-        v->cap--;
-        v->includes->items[v->includes->n++] = (ElabCaptureInclude){ v->n, cell };
-      }
-    }
+    if (v->path && core_method_vis(bn, v->name, 1, NULL) > 0) return lr_capture_builtin_path(v);
     return 0;
   }
   v->n = -1;
@@ -15187,7 +15213,8 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
                                const LoadPoint *capture, ElabCaptureIncludes *includes) {
   LrVers_ v = { c, name, out, 0, cap, 0, capture, includes };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
-  LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
+  LrWalker w = { .path = capture ? &v.path : NULL,
+                 .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
   /* (main's top level and Object's reopening are one table, with the
      includes of both behind it: Object's step, asked of either) */

@@ -11735,10 +11735,10 @@ static void unbound_module_methods_away(Compiler *c) {
 /* A kept capture may run before and after the include in the very
    first class body, even if no instance can exist that early. */
 static int capture_asks_builtin_mixin(Compiler *c, int mod, int first) {
-  if (mod >= -1) return 0;
+  if (mod == -1 || mod >= c->nclasses || (mod >= 0 && !comp_class_is_module(c, &c->classes[mod]))) return 0;
   for (int id = first; id >= 0; id = an_calls_named_next(id)) {
     const char *name = method_sym_arg(c, id);
-    if (name && builtin_id_has_instance_method(mod, name)) return 1;
+    if (name && (mod < 0 ? builtin_id_has_instance_method(mod, name) : comp_chain_core_answers(c, mod, name))) return 1;
   }
   return 0;
 }

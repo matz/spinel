@@ -31410,6 +31410,21 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
   }
 }
 /* ...how many it wrote */
+/* Is entry e a variable-like call's twin whose arms read cells its original's entry writes (twin_arms)? Not one
+   whose original has no entry of its own, `if c then def g = 1 end; g; def g = 2` at top level: the twin is then
+   the only reader, and writes the cells itself. */
+static int ver_twin_reads_only(Compiler *c, const struct VerEntry *e) {
+  const NodeTable *nt = c->nt;
+  int dn = c->scopes[e->scope].def_node;
+  if (!nt_int(nt, dn, "twin_arms", 0)) return 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *o = &c->ver_entries[i];
+    if (o != e && o->scope >= 0 && !nt_int(nt, c->scopes[o->scope].def_node, "twin_arms", 0) && o->cls == e->cls &&
+        o->sg == e->sg && o->name && e->name && sp_streq(o->name, e->name))
+      return 1;
+  }
+  return 0;
+}
 static int ver_cells_put(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   ElabVersion vs[VER_MAX_ARMS];
@@ -31427,7 +31442,7 @@ static int ver_cells_put(Compiler *c) {
   for (int i = 0; i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
     if (e->scope < 0 || e->cells == 1) continue;
-    if (nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) { has_twin = 1; continue; }
+    if (ver_twin_reads_only(c, e)) { has_twin = 1; continue; }
     need_put = 1;
     break;
   }
@@ -31441,7 +31456,7 @@ static int ver_cells_put(Compiler *c) {
     if (has_twin)
       for (int i = 0; i < c->nver_entries; i++) {
         struct VerEntry *e = &c->ver_entries[i];
-        if (e->scope >= 0 && e->cells != 1 && nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) e->cells = 1;
+        if (e->scope >= 0 && e->cells != 1 && ver_twin_reads_only(c, e)) e->cells = 1;
       }
     free(rms);
     c->ver_vis_read_new = 0;
@@ -31457,7 +31472,7 @@ static int ver_cells_put(Compiler *c) {
     if (e->scope < 0 || (pass == 0 ? e->cells == 0 : e->cells == 1)) continue;
     int claim_only_ver = pass == 0 && e->cells == 2;
     if (pass == 1) e->cells = 1;
-    if (nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) continue;
+    if (ver_twin_reads_only(c, e)) continue;
     int arms[VER_MAX_ARMS + 1], tests[2 * (VER_MAX_ARMS + 1)];
     int na = e->guard == VER_ENTRY_GUARD || e->guard == VER_ENTRY_LAYER ? ver_entry_targets(c, e->scope, arms, tests) : 0;
     /* (and an arm's own, of the entry over a mixin's versions:

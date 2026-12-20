@@ -12555,6 +12555,9 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
   /* Marker-prefixed message: sp_mark_string reads msg[-1] as the GC marker, so a
      bare rodata literal would be an out-of-bounds read at a section edge. */
   const char *msg = (&("\xff" "iteration reached an end")[1]);
+  /* The caller can hand us a freshly built #result. Both exception
+     allocation and a reopened initialize can collect. */
+  SP_GC_ROOT_RBVAL(result);
   sp_Exception *e = sp_exc_new("StopIteration", msg);
   SP_GC_ROOT(e);
   /* this object is made here, so a program's reopened initialize runs on it
@@ -12563,6 +12566,7 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
     msg = sp_msg_heapify(sp_exc_message(e));
     SP_GC_ROOT_STR(msg);
   }
+  sp_gc_wb(e);
   e->result = result;
   sp_pending_exc_obj = (void *)e;
   sp_raise_cls("StopIteration", msg);

@@ -5185,6 +5185,18 @@ static int lr_mixin_has(Compiler *c, LrMixin *m, int j, const char *nm, int dept
   lr_memo_free(&seen);
   return r;
 }
+/* An included or prepended module can supply the next method.
+   A builtin such as Enumerable need not contribute a version to
+   elab_chain_versions. */
+int elab_mixin_has_method(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !c->lrec->recorded || !name) return 0;
+  LrClass *k = lr_class(c->lrec, cls);
+  for (int i = 0; k && i < k->nmix; i++)
+    if ((k->mix[i].kind == LR_INCLUDE || k->mix[i].kind == LR_PREPEND) &&
+        lr_mixin_has(c, &k->mix[i], cls, name, 1)) return 1;
+  return 0;
+}
+
 /* See analyze.h. */
 int elab_module_has_method(Compiler *c, int mod, const char *nm) {
   if (!c->lrec || !nm || mod < 0 || mod >= c->nclasses) return 0;
@@ -14741,6 +14753,23 @@ static int lr_sg_tail_of(Compiler *c, int cls, int tail[LR_TAIL_N]) {   /* where
   tail[3] = LR_MAIN, tail[4] = lr_core(r, CORE_KERNEL), tail[5] = lr_core(r, CORE_BASIC_OBJECT);
   return cls == LR_MAIN ? 2 : cls >= 0 && comp_class_is_module(c, &c->classes[cls]) ? 1 : 0;
 }
+/* A full parent proof must reach the same tail as the instance
+   lookup walk. Object and main share a table, and Kernel can also
+   contribute mixins. BasicObject descendants skip this segment. */
+int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !c->lrec->recorded || !name || cls < 0) return 1;
+  int depth = 0;
+  for (int k = cls; k >= 0; k = lr_super(c, k)) {
+    if (++depth > lr_chain_bound(c) || elab_mixin_has_method(c, k, name)) return 1;
+  }
+  if (comp_class_is_module(c, &c->classes[cls])) return 0;
+  int tail[LR_TAIL_N], first = lr_sg_tail_of(c, LR_MAIN, tail);
+  if (class_is_blank_slate(c, cls)) first = LR_TAIL_N - 1;   /* BasicObject alone */
+  for (int i = first; i < LR_TAIL_N; i++)
+    if (tail[i] >= LR_MAIN && elab_mixin_has_method(c, tail[i], name)) return 1;
+  return 0;
+}
+
 /* ...for a hook the core defines on Class or Module (is_module_hook_name)
    only up to where Object's begin (tail[2]): theirs stand before Object's,
    and before main's top level's, which a `def inherited` there does not

@@ -58337,11 +58337,24 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
    ensure) standing as a statement of a singleton class body is its
    statements, run in order there, and the passes that read the body's
    declarations (an include, a def) read them in its place. */
+/* So is one in the body of a reopened builtin module (`module Comparable; begin def m = 1 end; end`), whose
+   defs the classes mixing it in take from the body's statements. */
+static int plain_begin_unwrap(NodeTable *nt, int body);
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) {
-    int body = nt_ref(nt, d, "body"), bn = 0;
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
+  NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
+    const char *mn = class_def_bare_name(nt, d);
+    if (mn && is_builtin_module_name(mn)) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+static int plain_begin_unwrap(NodeTable *nt, int body) {
+  int changed = 0;
+  {
+    int bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int i = 0; i < bn; i++) {
       int st = bb[i];
@@ -58364,7 +58377,6 @@ int desugar_sclass_plain_begin(Compiler *c) {
       changed = 1;
     }
   }
-  if (changed) comp_grow_node_arrays(c);
   return changed;
 }
 static int bvw_has_def(const NodeTable *nt, int n) {

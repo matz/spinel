@@ -5272,10 +5272,15 @@ SP_NORETURN SP_COLD static void sp_raise_poly_nomethod0(const char *m, sp_RbVal 
 /* An Enumerable method (sum, inject) given arguments on a boxed Object.new
    or BasicObject.new with no elements of its own: Object has no such
    method, CRuby's NoMethodError with the call's arguments, raised before an
-   argument is converted. Answers v. */
+   argument is converted. Answers v. The same for another builtin with no
+   #each (a Time, a Proc: sp_poly_sizeless_builtin but a Dir and ARGF,
+   which include Enumerable). */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_plain_obj_enum_chk(sp_RbVal v, const char *m, sp_int n, sp_RbVal *args) {
-  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
-      !(v.v.p && ((sp_Object *)v.v.p)->singleton_to_a))
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) {
+    if (!(v.v.p && ((sp_Object *)v.v.p)->singleton_to_a))
+      sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
+  }
+  else if (sp_poly_sizeless_builtin(v) && v.cls_id != SP_BUILTIN_DIR && v.cls_id != SP_BUILTIN_ARGF)
     sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
   return v;
 }

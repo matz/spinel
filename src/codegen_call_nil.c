@@ -855,7 +855,9 @@ static int emit_nil_target_cold(Compiler *c, int id, Buf *b) {
   return ok;
 }
 
-/* A String element read that can miss is tested by the String arms
+/* String#% checks its receiver after building the format arguments.
+   Let it do that for any String receiver, including a nullable local.
+   A String element read that can miss is tested by the String arms
    themselves (recv_may_be_sentinel, emit_scalar_recv_arms), with the same
    NoMethodError, when the call goes through them. The call is emitted
    with its receiver seen as one its own guard may test (VR_NIL_TESTED 3);
@@ -865,7 +867,8 @@ static int emit_nil_target_cold(Compiler *c, int id, Buf *b) {
    as for any call. `stmt` emits it as a statement at `indent`. */
 static int emit_nil_target_own(Compiler *c, int id, Buf *b, int stmt, int indent) {
   int r = nt_ref(c->nt, id, "receiver");
-  if (repr_as_ty(c, r) != TY_STRING || !recv_may_be_sentinel(c, r)) return 0;
+  if (repr_as_ty(c, r) != TY_STRING ||
+      (!recv_may_be_sentinel(c, r) && !is_mod_operator(nt_str(c->nt, id, "name")))) return 0;
   size_t pre0 = g_pre ? g_pre->len : 0;
   int sv_tmp = g_tmp;
   int vt = view_push_nil_tested(c, r, 3);
@@ -974,6 +977,8 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
   }
   /* Object's respond_to_missing?, which nil reaches where the call ignores visibility (cplan_nil): false */
   if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED ? "sp_box_bool(0)" : t == TY_BOOL ? "0" : NULL;
+  /* NilClass#=~ answers nil, whatever the pattern */
+  if (sp_streq(nm, "=~") && an == 1) return tr.kind == RK_BOXED ? "sp_box_nil()" : NULL;
   if (t != TY_BOOL) return NULL;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return "1";
   if ((is_kind_query(nm)) && an == 1) {
@@ -1012,6 +1017,7 @@ int cplan_nil_answer_served(Compiler *c, int id) {
   if (sp_streq(nm, "to_h") && an == 0 && nt_ref(nt, id, "block") < 0)
     return tr.kind == RK_BOXED || (ty_is_hash(t) && ty_hash_cname(t) != NULL);
   if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED || t == TY_BOOL;
+  if (sp_streq(nm, "=~") && an == 1) return tr.kind == RK_BOXED;
   if (t != TY_BOOL) return 0;
   if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && an == 0) return 1;
   if ((is_kind_query(nm)) && an == 1)
@@ -1050,11 +1056,27 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
      its emitter's own way with a NULL receiver, kept as it is, and so has an
      exception's (emit_exc_own_render) */
   TyKind rt = repr_as_ty(c, r);
+  /* (and a String's call of a method a reopening of String defines, `class String; def to_a`: the program's
+     method, called with a NULL self, answered for nil) */
+  int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
+  /* (and a String's, an Array's or a Hash's call of a name its class does not answer and nil does, `n =~ /x/`
+     with n an Array or nil: NoMethodError for the value, nil's answer for nil) */
+  char own[160];
+  int nil_too = 0;
+  if ((rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt)) &&
+      cplan_unrouted(c, id, own, sizeof own, &nil_too) == CU_RAISES && nil_too) {
+    if (!cplan_nil_answer_served(c, id)) return 0;
+  }
+  else if (sk >= 0) {
+    if (call_target(c, id, sk, cplan_call_name(nt, id), 0, NULL) < 0 || !cplan_nil_answer_served(c, id)) return 0;
+  }
+  else {
   if (!ty_is_object(rt) || class_is_exc_subclass(c, ty_object_class(rt)) || !cplan_nil_answer_served(c, id)) return 0;
   /* only where the class answers the name itself: Object's own == (an
      identity), nil? and to_s take a NULL receiver as nil in their emitters
      already (`cur != nil` is the pointer test) */
   if (!class_answers_name(c, id, ty_object_class(rt), cplan_call_name(nt, id))) return 0;
+  }
   Buf hb; memset(&hb, 0, sizeof hb);
   int mark, held;
   char rtext[32] = "";

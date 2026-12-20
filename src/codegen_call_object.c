@@ -2766,6 +2766,21 @@ static int emit_blank_slate_defined_ask(Compiler *c, int id, int recv, int ci, B
   int yes = m && ((call_target(c, -1, ci, m, CT_METHODS, NULL) >= 0 && pr.vis == SP_VIS_PUBLIC) ||
                   call_attr_target(c, -1, ci, m, 0, NULL) || call_attr_target(c, -1, ci, m, CT_ATTR | CT_WRITER, NULL) ||
                   (basicobject_own_method(m) && !is_initialize_name(m) && !is_method_missing_method(m)));
+  /* (a receiver that may hold nil answers by NilClass there) */
+  if (m && repr_of(c, recv).may_nil && !view_nil_tested(c, recv)) {
+    int nil_prog, nil_too = cplan_nil_responds_static(c, id, m, ac, av, &nil_prog);
+    buf_printf(b, "({ void *_bsr%d = (void *)(", id);
+    emit_expr(c, recv, b);
+    buf_printf(b, "); _bsr%d ? %d : ", id, yes);
+    if (nil_prog && nil_too != 2) buf_printf(b, "%d", nil_too);
+    else {
+      buf_puts(b, "sp_poly_responds_builtin(sp_box_nil(), ");
+      emit_str_literal(b, m);
+      buf_puts(b, ")");
+    }
+    buf_puts(b, "; })");
+    return 1;
+  }
   buf_puts(b, "((void)(");
   emit_expr_for_effect(c, recv, b);
   buf_printf(b, "), %d)", yes);

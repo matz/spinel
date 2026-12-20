@@ -735,6 +735,87 @@ static int fx_is_fx_object(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id >= FX_CLS_BASE && v.v.p;
 }
 
+/* X.try_convert(v), as CRuby's rb_check_convert_type makes it: v itself when
+   is holds it, else the answer of v's meth (to_hash, to_ary, to_regexp or
+   to_io), private ones included. A converter that the class lacks is asked
+   of a method_missing as CRuby's rb_check_funcall asks it: a
+   respond_to_missing? that answers false leaves it absent, and a
+   NoMethodError from the method_missing is absent too. nil for an absent
+   converter, and nil stays nil. Another answer is TypeError, which names
+   the class and the answer's class. */
+static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
+/* the IO that IO.try_convert takes: a File::Stat is an IO handle too */
+static int fx_is_io_conv(sp_RbVal v) {
+  return fx_is_io(v) && !sp_poly_io_is_stat(v);
+}
+
+static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
+/* respond_to?(name, include_all) gets both arguments, unless the method of the
+   program takes exactly one, as rb_check_funcall passes them. */
+static int fx_respond_to_two_args(const FxMethod *m) {
+  if (m->kind != FX_M_DEF || !m->def->parameters) return 1;
+  return fx_params_arity(m->def->parameters, 1) != 1;
+}
+
+static int fx_try_convert_missing(sp_RbVal v, const char *meth, sp_RbVal *out) {
+  if (!fx_find_hook(v, "method_missing")) return 0;
+  int explicit = 0;
+  FxMethod *rtm = fx_find_hook(v, "respond_to_missing?");
+  if (rtm) {
+    SP_GC_SAVE();
+    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
+    if (!sp_poly_truthy(fx_invoke(rtm, v, fx_respond_to_two_args(rtm) ? 2 : 1, args))) return 0;
+    explicit = 1;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  if (explicit) {
+    *out = fx_send(v, meth, 0, NULL);
+    return 1;
+  }
+  const int depth = fx_fs()->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    *out = fx_send(v, meth, 0, NULL);
+    sp_exc_top--;
+    return 1;
+  } else {
+    FX_TRY_LANDED(depth);
+    FxCaught c = fx_caught();
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    if (!sp_exc_cls_matches(c.cls, "NoMethodError")) fx_reraise(c);
+    return 0;
+  }
+}
+
+static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
+  if (is(v)) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal r;
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (rt) {
+    SP_GC_SAVE();
+    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
+    if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args))) return sp_box_nil();
+  }
+  if (fx_find_hook(v, meth)) {
+    r = fx_send(v, meth, 0, NULL);
+  } else if (!fx_try_convert_missing(v, meth, &r)) {
+    return sp_box_nil();
+  }
+  if (r.tag == SP_TAG_NIL || is(r)) return r;
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to %s (%s#%s gives %s)", fx_class_of(v)->name, cls,
+                                       fx_class_of(v)->name, meth, sp_poly_class_name(r)));
+  return r;
+}
+
+/* X.try_convert(v): one argument, as CRuby checks it. */
+static int fx_try_convert_call(int argc, sp_RbVal *argv, const char *meth, const char *cls, int (*is)(sp_RbVal),
+                               sp_RbVal *out) {
+  if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+  *out = fx_try_convert_by(argv[0], meth, cls, is);
+  return 1;
+}
+
 /* An object of the kernel of the host build: its class is a FxClass with
    the id of the kernel (host.c), whose methods are the rows of the table
    of --ext-class. */
@@ -3309,6 +3390,16 @@ static int fx_vis_mask(const char *name) {
   return 0;
 }
 
+/* Whether Kernel is among the ancestors of k: a class has it through
+   Object, and a class of BasicObject has not. */
+static int fx_has_kernel(const FxClass *k) {
+  for (const FxClass *c = k; c; c = c->super)
+    if (c == L.object) return 1;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (!strcmp(e->mod->name, "Kernel")) return 1;
+  return 0;
+}
+
 /* method_defined?(name, inherit = true) and its kin. A method of the
    program answers by its visibility. With no such method, a class of the
    program has the methods of Object and Kernel only; any other builtin
@@ -3333,13 +3424,20 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
        protected builtin methods */
     int d = k->native ? -1 : fx_rs_defined(k, n, inherit);
     if (d == 1) return (mask >> FX_VIS_PUBLIC) & 1;
-    if (d < 0 || (mask >> FX_VIS_PRIVATE) & 1)
-      fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
+    if (d < 0) fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
+    /* the private builtin methods of the class and its ancestors, which
+       the table has apart from the public ones, and those of Kernel and
+       BasicObject that a class inherits */
+    if (fx_rs_private_defined(k, n, inherit) || (inherit && !k->is_module && ((fx_kernel_private(n) && fx_has_kernel(k)) || fx_basic_private(n))))
+      return (mask >> FX_VIS_PRIVATE) & 1;
     return 0;
   }
   /* a method of Object or Kernel, which a class inherits and a module
      does not */
-  if (!inherit || k->is_module || !(fx_object_method_name(n) || fx_kernel_private(n))) return 0;
+  if (!inherit || k->is_module) return 0;
+  if (fx_basic_private(n)) return (mask >> FX_VIS_PRIVATE) & 1;
+  if (fx_rs_instance("BasicObject", n)) return (mask >> FX_VIS_PUBLIC) & 1;
+  if (!fx_has_kernel(k) || !(fx_object_method_name(n) || fx_kernel_private(n))) return 0;
   return (mask >> (fx_kernel_private(n) ? FX_VIS_PRIVATE : FX_VIS_PUBLIC)) & 1;
 }
 
@@ -3993,7 +4091,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   int mask = fx_vis_mask(name);
   if (mask && name[strlen(name) - 1] == '?' && (argc == 1 || argc == 2)) {
     int inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    *out = sp_box_bool(fx_method_defined(k, mask, sp_sym_intern(fx_name_arg(argv[0])), inherit));
+    *out = sp_box_bool(fx_method_defined(k, mask, fx_method_name_arg(argv[0], name), inherit));
     return 1;
   }
   if (mask && name[strlen(name) - 1] == 's' && argc <= 1) {

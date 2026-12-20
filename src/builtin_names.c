@@ -3737,6 +3737,28 @@ int is_toplevel_const_name(const char *n) {
          is_builtin_exception_name(n);
 }
 
+/* A String can already have an ID before any program name is seen.
+   Reuse the core constant and method tables. The syntax spellings
+   below are the ones in Symbol.all_symbols on a normal CRuby 4.0.10
+   startup (which leaves "if" and "do" uninterned). */
+int builtin_interned_name(const char *n) {
+  static const char *const syntax_ids[] = {
+    "\"", "#", "&&", "&.", "'", "(", ")", ",", ".", "..", "...", ":", "::", ";", "=", "?", "@",
+    "[", "\\", "]", "{", "||", "}",
+    "__ENCODING__", "__FILE__", "__LINE__", "BEGIN", "END", "alias", "and", "begin", "break",
+    "case", "class", "def", "defined?", "else", "elsif", "end", "ensure", "false", "for", "in",
+    "module", "next", "nil", "not", "or", "redo", "rescue", "retry", "return", "self", "super",
+    "then", "true", "undef", "unless", "until", "when", "while", "yield", NULL
+  };
+  if (n && *n == '$') {
+    /* Remaining IDs in CRuby's global_variables and the lone '$' ID. */
+    static const char *const extra[] = { "$", "$&", "$'", "$`", "$+", "$=", "$-d", "$-v", "$-w", NULL };
+    return is_checked_gvar_name(n) || is_runtime_gvar_name(n + 1) || builtin_name_in(n, extra);
+  }
+  return n && (bn_has(n, BN_TOPLEVEL_CONST_NAME) || core_method_name_any(n) ||
+               core_class_value_name_any(n) || builtin_name_in(n, syntax_ids));
+}
+
 /* A builtin ancestor with no constants of its own (CRuby 4.0's
    `K.constants - Object.constants` is empty): the user's reopenings are all
    it can contribute. Any other builtin ancestor may answer the name itself. */

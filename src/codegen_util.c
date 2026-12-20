@@ -4050,6 +4050,19 @@ int const_path_root_call(const NodeTable *nt, int n) {
   while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
   return p >= 0 && nt_kind(nt, p) == NK_CallNode ? p : -1;
 }
+/* The call at the root of a path that names a class, run as an effect: its value is the path's parent, so one that
+   is no class or module raises CRuby's TypeError. (void)(...) */
+void emit_path_root_effect(Compiler *c, int root, Buf *b) {
+  buf_puts(b, "(void)(");
+  if (repr_as_ty(c, root) == TY_CLASS) emit_expr_for_effect(c, root, b);
+  else {
+    int t = ++g_tmp;
+    buf_printf(b, "{ sp_RbVal _rc%d = ", t);
+    emit_boxed(c, root, b);
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); 0; }", t, t);
+  }
+  buf_puts(b, ")");
+}
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */
 int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
@@ -4062,9 +4075,8 @@ int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
     int root = nt_ref(c->nt, id, "parent");
     if (root >= 0 && nt_kind(c->nt, root) == NK_CallNode) {
       buf_puts(b, n ? "" : "(");
-      buf_puts(b, "(void)(");
-      emit_expr_for_effect(c, root, b);
-      buf_puts(b, "), ");
+      emit_path_root_effect(c, root, b);
+      buf_puts(b, ", ");
       n = 1;
     }
   }
@@ -4145,6 +4157,9 @@ static int const_recv_hold(Compiler *c, int id, Buf *b, int *holds_slot, int stm
     return view_push_const_read(c, r);
   }
   if (r < 0 || nt_kind(nt, r) != NK_ConstantPathNode || view_const_slot(c, r)) return -1;
+  /* (a receiver the call's operands hoisted ahead of them, read once into a
+     temp, is that temp: its scope does not run again) */
+  if (view_value_slot(c, r) >= 0) return -1;
   const char *nm = key_name(c, r);
   HolderRef ch;
   LocalVar *lv = holder_const(c, -1, nm, &ch) ? ch.lv : NULL;
@@ -4294,7 +4309,57 @@ static int const_lit_read(Compiler *c, const LocalVar *lv) {
   Repr s = repr_of_slot(c, lv), l = repr_of(c, lit);
   return s.kind == RK_SCALAR && l.kind == RK_SCALAR && !s.big && !l.big && s.as_ty == l.as_ty ? lit : -1;
 }
+static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
+/* `K::NM` where a superclass of K's holds NM and an include that may not run (`include M if c`) brings an NM of
+   its module's ahead of it: the module's where the run says the include ran. The module's slot, or NULL where
+   the read is no such one or the two slots are held differently. */
+static const LocalVar *const_read_may_mixin_ahead(Compiler *c, int id, const LocalVar *lv, int *pk, int *mm, const char **mk) {
+  const NodeTable *nt = c->nt;
+  if (!lv || view_const_read_done(c, id)) return NULL;
+  /* (a bare NM in a body of K's or a method of it, which no body around it holds: K's ancestry, as K::NM) */
+  if (nt_kind(nt, id) == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, id, "name");
+    *pk = elab_cref_at(c, id);
+    if (*pk < 0) {
+      /* (a method's: the class its def was written in, not a copy's include or subclass) */
+      const Scope *s = comp_scope_of(c, id);
+      int src = s && s->def_node >= 0 ? comp_def_oldest(c, s->def_node) : -1;
+      s = src >= 0 ? &c->scopes[src] : NULL;
+      *pk = s && !s->is_include_copy && !s->is_extend_copy && !s->is_cmethod_copy && !s->origin_module_ci ? s->class_id : -1;
+    }
+    if (*pk < 0 || *pk >= c->nclasses || !nm) return NULL;
+    int kc = -1;
+    const char *sk = const_get_resolve(c, *pk, nm, &kc);
+    if (!sk || !sp_streq(sk, lv->name)) return NULL;
+    return const_may_mixin_ahead_slot(c, *pk, nm, lv, mm, mk);
+  }
+  if (nt_kind(nt, id) != NK_ConstantPathNode) return NULL;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0 || !nt_kind_is_constant(nt_kind(nt, par))) return NULL;
+  *pk = const_node_class_index(c, par);
+  const char *leaf = nt_str(nt, id, "qc_orig_name") ? nt_str(nt, id, "qc_orig_name") : nt_str(nt, id, "name");
+  return const_may_mixin_ahead_slot(c, *pk, leaf, lv, mm, mk);
+}
+/* See compiler.h. */
+const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv, int *mm, const char **mk) {
+  *mm = k >= 0 && lv ? class_const_by_may_mixin_ahead(c, k, nm, mk) : -1;
+  const LocalVar *mv = *mm >= 0 && *mk ? comp_const(c, *mk) : NULL;
+  if (!mv || mv == lv || const_has_flag(mv) || mv->type != lv->type) return NULL;
+  Repr a = repr_of_slot(c, lv), m = repr_of_slot(c, mv);
+  return a.kind == m.kind && a.as_ty == m.as_ty && a.handle == m.handle && a.big == m.big ? mv : NULL;
+}
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
+  int pk = -1, mm = -1;
+  const char *mk = NULL;
+  if (!slot && const_read_may_mixin_ahead(c, id, lv, &pk, &mm, &mk)) {
+    buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : ", pk, mm, mk);
+    emit_const_slot_read_at(c, id, lv, key, slot, own, b);
+    buf_puts(b, ")");
+    return;
+  }
+  emit_const_slot_read_at(c, id, lv, key, slot, own, b);
+}
+static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int lit = slot ? -1 : const_lit_read(c, lv);
   if (!const_has_flag(lv)) {
     /* (a constant only an include that may not run brings: asked of the run) */
@@ -8745,7 +8810,7 @@ const char *res_zero(Compiler *c, TyKind res, int res_o) {
 /* `@x ||= v` / `&&=` at write node `id` (ivar type t, slot text ref): the
    field's nil bit or the oint static decides the test and keeps the bit */
 void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, Buf *b) {
+                         const char *mark, const char *frozen, Buf *b) {
   TyKind t = slot.as_ty;
   /* The nil bit may belong to an inherited instance_eval field. */
   int cid, iv, k = oint_kind(t) ? ivar_node_slot(c, id, &cid, &iv) : 0;
@@ -8757,16 +8822,16 @@ void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v,
     snprintf(pfx, sizeof pfx, "%s%s", g_cg.self.self, g_cg.self.self_deref);
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
     if (want_o) buf_puts(b, "({ (void)(");
-    emit_slot_orw_value(c, slot, ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value(c, slot, ref, v, is_or, nt, cid, iv, pfx, mark, frozen, b);
     if (want_o) buf_printf(b, "); ((%s){ %s, %s != 0 }); })", oint_ctype(t), ref, nt);
   }
   else if (k == 2 && civ_is_oint(c, cid, iv)) {
     snprintf(nt, sizeof nt, "%s.nil", ref);
     if (!want_o) buf_puts(b, "(");
-    emit_slot_orw_value(c, slot, ref, v, is_or, nt, -1, -1, NULL, mark, b);
+    emit_slot_orw_value(c, slot, ref, v, is_or, nt, -1, -1, NULL, mark, frozen, b);
     if (!want_o) buf_puts(b, ").v");
   }
-  else emit_slot_orw_value(c, slot, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
+  else emit_slot_orw_value(c, slot, ref, v, is_or, NULL, -1, -1, NULL, mark, frozen, b);
 }
 /* `obj.x ||= v` through the attribute's field (class cid, ivar iv, receiver
    temp recv such as "_t3", prefix pfx such as "_t3->"). The store is the
@@ -8778,14 +8843,11 @@ void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, cons
   char nt[300];
   Buf fz; memset(&fz, 0, sizeof fz);
   emit_frozen_obj_guard(c, cid, recv, &fz);
-  const char *sv_guard = g_cg.fn.orw_store_guard;
-  g_cg.fn.orw_store_guard = fz.p;
   if (oint_kind(t) && iv >= 0 && ivar_has_nilbit(c, cid, iv)) {
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
-    emit_slot_orw_value(c, h->r, ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value(c, h->r, ref, v, is_or, nt, cid, iv, pfx, mark, fz.p, b);
   }
-  else emit_slot_orw_value(c, h->r, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
-  g_cg.fn.orw_store_guard = sv_guard;
+  else emit_slot_orw_value(c, h->r, ref, v, is_or, NULL, -1, -1, NULL, mark, fz.p, b);
   free(fz.p);
 }
 /* The nil test of ivar iv of class cid behind `ref` ("self->iv_x", the
@@ -9628,6 +9690,11 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   HolderRef ch;
   int ci2 = holder_const_slot(c, id, ck, &ch) ? cp_const_index(c, ch.lv) : -1;
   if (ci2 >= 0) { hit = 1; cp_mark_const_live(ci2, pruned, wl, wl_tail); }
+  /* (and the constant of a module an include that may not run brings ahead, which the read may answer) */
+  int apk = -1, amm = -1;
+  const char *amk = NULL;
+  const LocalVar *amv = ci2 >= 0 ? const_read_may_mixin_ahead(c, id, ch.lv, &apk, &amm, &amk) : NULL;
+  if (amv) cp_mark_const_live(cp_const_index(c, amv), pruned, wl, wl_tail);
   if (k == NK_ConstantPathNode) {
     int par_id = nt_ref(nt, id, "parent");
     int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||

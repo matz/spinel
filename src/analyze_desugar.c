@@ -29473,6 +29473,46 @@ static int cdef_body_sets_visibility(const NodeTable *nt, int st) {
    any def under a condition. An alias is the method as it is when the alias runs, which the copy is; not one
    whose body calls super or __method__ (which an alias answers by the original's name), nor where the body
    changes the default visibility (an alias keeps the original's). Answers whether it made one. */
+/* The superclass's plain def of `on` that `alias n on` under a condition in a top-level class body (v[i]) copies:
+   the class `class D < P` names a top-level P, the bodies of P before the alias define `on` by a plain def under
+   no condition, the last of those; -2 where one of them is conditional or an alias makes the name, -1 for none. Not
+   a body that reads a constant some body of the program assigns (the copy reads constants from D, the original
+   from P), nor where any class between them may define the name (only a direct superclass is followed). */
+static int cdef_reads_assigned_const(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_ConstantReadNode) {
+    const char *cn = nt_str(nt, id, "name");
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (cn && sp_streq(nt_str(nt, w, "name"), cn)) return 1;
+  }
+  if (nt_kind(nt, id) == NK_ConstantPathNode) return 1;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) if (cdef_reads_assigned_const(nt, nt_ref_at(nt, id, i))) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int m = 0; const int *a = nt_arr_at(nt, id, i, &m);
+    for (int j = 0; j < m; j++) if (cdef_reads_assigned_const(nt, a[j])) return 1;
+  }
+  return 0;
+}
+static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, const CondDef *v, int i, const char *on) {
+  (void)c;
+  int cls = v[i].cls;
+  if (cls < 0 || nt_kind(nt, cls) != NK_ClassNode || !v[i].path || strchr(v[i].path + 1, '/')) return -1;
+  int sup = nt_ref(nt, cls, "superclass");
+  const char *sn = sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
+  if (!sn) return -1;
+  char sp[300];
+  snprintf(sp, sizeof sp, "/%s", sn);
+  int d = -1;
+  for (int j = 0; j < i; j++) {
+    if (v[j].cm || strcmp(v[j].path, sp)) continue;
+    int jd = v[j].def, ja = v[j].al, jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
+    if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond ? -2 : (d == -2 ? -2 : jd);
+    else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
+    if (d == -2) return -2;
+  }
+  return d >= 0 && !cdef_reads_assigned_const(nt, d) ? d : (d >= 0 ? -2 : -1);
+}
 static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   (void)c;
   int made = 0;
@@ -29495,6 +29535,9 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
       else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
       if (d == -2) break;
     }
+    /* (none of the class's own: the superclass's, for a top-level class whose superclass is a top-level class of the
+       program the bodies before it define m in under no condition) */
+    if (d == -1 && !v[i].cm && !sgc) d = cdef_cond_alias_super_def(c, nt, v, i, on);
     if (d < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_calls_method_name(nt, d) ||
         cdef_body_sets_visibility(nt, v[i].tst))
       continue;

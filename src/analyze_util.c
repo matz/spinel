@@ -1782,7 +1782,6 @@ static int const_visibility_names(const NodeTable *nt, int call, const char *nm)
   }
   return 0;
 }
-static int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_ConstantPathNode || !c->node_cbody) return 0;
@@ -1803,7 +1802,7 @@ int const_path_private(Compiler *c, int id, char *msg, size_t msg_n) {
 /* The same for a read of `nm` through class `ci` (a path's scope, or the
    class a value holds): 1, with CRuby's message in `msg`, when the nearest
    class of ci's superclass chain that holds nm makes it private. */
-/* const_class_private's question of one class or module k: 1 when k makes
+/* const_class_private_at's question of one class or module k: 1 when k makes
    nm private (msg set), 0 when k holds nm otherwise (the lookup ends
    there), -1 when the lookup goes on past k */
 static int const_one_private(Compiler *c, int k, const char *nm, int site, char *msg, size_t msg_n) {
@@ -1850,10 +1849,7 @@ static int const_one_private(Compiler *c, int k, const char *nm, int site, char 
   }
   return holds ? 0 : -1;
 }
-int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n) {
-  return const_class_private_at(c, ci, nm, -1, msg, msg_n);
-}
-static int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n) {
+int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n) {
   const NodeTable *nt = c->nt;
   if (!c->node_cbody || !nm) return 0;
   int named = 0;

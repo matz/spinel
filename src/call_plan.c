@@ -4014,6 +4014,9 @@ static int cplan_arms_have_fns(Compiler *c, int e, int cap);
    Metadata readers also need the captured target and dispatch kind. */
 /* See call_plan.h. */
 int cplan_method_family(Compiler *c, int mn) {
+  /* A parent captures the same receiver and can likewise hold the
+     parent of any override. Its readers must inspect the saved Method. */
+  if (mn >= 0 && nt_name_is(c->nt, mn, SYM_SUPER_METHOD)) mn = method_receiver_lookup(c, mn);
   int *fc = NULL, *fm = NULL, n = mn >= 0 ? method_obj_self_family(c, mn, &fc, &fm) : 0;
   free(fc); free(fm);
   return n > 0;
@@ -14559,7 +14562,7 @@ const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n) {
    plain step up mi's class's chain to a method the program has a function
    of, or to none with no builtin's behind it; -1 for a builtin's method,
    whose Method no capture made; 0 otherwise (a version layer) */
-static int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
+int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
   const Scope *m = &c->scopes[mi];
   int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], ao = 0;
   int sn = cplan_super_method_arms(c, mi, to, tests, &ao);
@@ -14573,8 +14576,7 @@ static int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
     const int spf = scope_proc_form_of(c, *st);
     return scope_is_emitted(c, spf >= 0 ? spf : *st) && c->scopes[*st].entry == ENTRY_NONE;
   }
-  int alias = comp_alias_def_scope(c, mi);
-  const char *sym = alias ? comp_scope_def_name(c, m) : comp_scope_user_name(m);
+  const char *sym = comp_alias_def_scope(c, mi) ? comp_scope_def_name(c, m) : comp_scope_user_name(m);
   return (c->has_alias_definitions || !m->is_cmethod) && m->class_id >= 0 && sym && !comp_super_bowner(c, m, sym) ? 1 : -1;
 }
 
@@ -14582,6 +14584,7 @@ typedef struct {
   CplanBoxedSuper *arms;
   int n, cap;
   unsigned char *seen;
+  int typed;
 } BoxedSupers;
 
 /* An escaped Method and UnboundMethod can hold the same function.
@@ -14605,7 +14608,10 @@ static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int
      Keep an explicit refusal arm instead of falling through to a
      NoMethodError when only a sibling has a modeled parent. */
   if (ok <= 0 && comp_alias_def_scope(c, mi)) parent = CPLAN_SUPER_UNMODELED;
-  else if (ok <= 0) return ok;
+  else if (!ok || (ok < 0 && !p->typed)) return ok;
+  /* Typed captures end at the last compiled method, including on
+     singleton classes and main. Boxed builtins keep their own path. */
+  else if (ok < 0) parent = CPLAN_ARM_NONE;
   /* A runtime class capture can outlive the class expression. The
      absence of another compiled function does not prove a nil parent:
      a builtin mixin can supply the next method. Binding retains its
@@ -14655,10 +14661,18 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
       int mi = method_obj_target_mi(c, a);
       if (mi < 0) continue;
       const int pf = scope_proc_form_of(c, mi);
-      if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
-      if (c->scopes[mi].entry != ENTRY_NONE || cplan_method_family(c, a) || n >= cap) return -1;
+      if (c->scopes[mi].entry) {
+        if (!cplan_alias_capture(c, mi)) return -1;
+      }
+      else if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
       MethodKind kind = method_expr_kind(c, one >= 0 ? node : a);
       if (kind == MK_UNTOLD) kind = method_expr_kind(c, a);
+      int *cls, *overrides, nf = method_obj_self_family(c, a, &cls, &overrides);
+      free(cls);
+      if (n + nf >= cap) { free(overrides); return -1; }
+      for (int j = 0; j < nf; j++)
+        out[n++] = (BoxedCapture){ a, overrides[j], kind == MK_UNBOUND };
+      free(overrides);
       out[n++] = (BoxedCapture){ a, mi, kind == MK_UNBOUND };
     }
     return n;
@@ -14727,8 +14741,15 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
 
 int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
   BoxedCapture held[VER_MAX_ARMS];
-  int n = boxed_method_held(c, recv, held, VER_MAX_ARMS, 0);
-  BoxedSupers p = { .seen = sp_xcalloc((size_t)c->nscopes, 1) };
+  /* A later step on an override needs the whole family. Preserve
+     the use's binding across intervening bind and unbind calls. */
+  int mn = method_recv_node(c, recv);
+  int origin = mn >= 0 && nt_name_is(c->nt, mn, SYM_SUPER_METHOD) ? method_receiver_lookup(c, recv) : -1;
+  int family = cplan_method_family(c, origin);
+  int n = boxed_method_held(c, family ? origin : recv, held, VER_MAX_ARMS, 0);
+  if (family)
+    for (int i = 0; i < n; i++) held[i].unbound = method_expr_kind(c, recv) == MK_UNBOUND;
+  BoxedSupers p = { .seen = sp_xcalloc((size_t)c->nscopes, 1), .typed = repr_of(c, recv).kind != RK_BOXED };
   if (n > 0) {
     for (int i = 0; i < n; i++)
       if (!boxed_super_add(c, &p, held[i].capture, held[i].mi, held[i].unbound)) {
@@ -14754,7 +14775,30 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
     for (int q = 0; q < 2; q++)
       for (int a = an_calls_named_first(c, makers[q]); a >= 0; a = an_calls_named_next(a)) {
         int mi = is_method_obj_call(c, a) && method_expr_kind(c, a) != MK_UNBOUND ? method_obj_target_mi(c, a) : -1;
-        if (mi < 0 || c->scopes[mi].class_id < 0 || cplan_method_family(c, a)) continue;
+        if (mi < 0) continue;
+        if (bam_poly_wrapper(c, mi)) {
+          /* After the first lookup the Method holds a concrete parent,
+             not the wrapper. Later lookups must use its saved function. */
+          int na;
+          CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
+          for (int j = 0; j < na; j++) {
+            int up;
+            if (arms[j].kind != CP_CARM_METHOD || arms[j].mi < 0 ||
+                cplan_boxed_super_step(c, arms[j].mi, &up) <= 0 || up < 0) continue;
+            boxed_super_add(c, &p, a, up, 0);
+            if (unbinds) boxed_super_add(c, &p, a, up, 1);
+          }
+          free(arms);
+          continue;
+        }
+        if (c->scopes[mi].class_id < 0 && !p.typed) continue;
+        int *cls, *overrides, nf = method_obj_self_family(c, a, &cls, &overrides);
+        for (int j = 0; j < nf; j++) {
+          boxed_super_add(c, &p, a, overrides[j], 0);
+          if (unbinds) boxed_super_add(c, &p, a, overrides[j], 1);
+        }
+        free(cls);
+        free(overrides);
         const int pf = scope_proc_form_of(c, mi);
         if (c->scopes[mi].entry ? !cplan_alias_capture(c, mi) : !scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
         boxed_super_add(c, &p, a, mi, 0);
@@ -26525,6 +26569,15 @@ static int super_method_source(Compiler *c, int mi) {
 }
 static int cplan_alias_capture(Compiler *c, int mi) {
   return mi >= 0 && c->has_alias_definitions && (comp_alias_def_scope(c, mi) || super_method_source(c, mi) != mi);
+}
+
+CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n) {
+  *n = 0;
+  if (mi < 0 || !bam_poly_wrapper(c, mi)) return NULL;
+  int dn = c->scopes[mi].def_node;
+  const char *sym = nt_str(c->nt, dn, "bam_sym");
+  int site = nt_int(c->nt, dn, "bam_site", 0) - 1;
+  return sym && site >= 0 ? cplan_capture_class_arms(c, site, sym, n) : NULL;
 }
 
 /* A container can erase the capture site. Keep the same chain for

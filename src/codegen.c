@@ -22437,7 +22437,7 @@ static int copy_may_reach_class(Compiler *c, int k) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !(sp_streq(nm, "dup") || sp_streq(nm, "clone"))) continue;
+    if (!is_object_copy(nm)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
       const Scope *cs = comp_scope_of(c, id);
@@ -22460,11 +22460,11 @@ static int copy_called_by_name(Compiler *c) {
   for (int pass = 0; pass < 2; pass++)
     NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, id) {
       const char *t = nt_str(nt, id, pass ? "content" : "value");
-      if (t && (sp_streq(t, "dup") || sp_streq(t, "clone"))) return 1;
+      if (is_object_copy(t)) return 1;
     }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) continue;
+    if (!nm || !is_send_family(nm)) continue;
     int n = 0;
     const int *av = nt_call_args(nt, id, &n);
     if (n < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 1;
@@ -31942,6 +31942,118 @@ static void emit_global_marker(Compiler *c, Buf *b, Buf *mk) {
   }
 }
 
+/* A boxed copy needs the same dispatch table at every call site. Find one
+   such call before looking up the hooks, even when no class defines one. */
+static int program_has_boxed_copy(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    if (!is_object_copy(nt_str(c->nt, id, "name"))) continue;
+    int r = nt_ref(c->nt, id, "receiver");
+    if (r >= 0 && repr_of(c, r).kind == RK_BOXED) return 1;
+  }
+  return 0;
+}
+
+/* A super in a reopened Object#dup also calls sp_poly_dup. The checks
+   below are program-wide. Keep the first such site for the diagnostic. */
+static int reopened_dup_super(Compiler *c) {
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(c->nt, pass ? NK_ForwardingSuperNode : NK_SuperNode, id) {
+      const Scope *ss = comp_scope_of(c, id);
+      if (!ss || !ss->name || !sp_streq(ss->name, "dup")) continue;
+      if ((BsuperArm)cplan_user(c, id).bsuper == BSUP_DUP) return id;
+    }
+  return -1;
+}
+
+static void check_reopened_dup(Compiler *c, int id) {
+  int named = copy_called_by_name(c);
+  /* (the copy sp_poly_dup makes has the class of the original, a singleton class's included: a dup would
+     answer the singleton methods) */
+  if (program_has_singleton_class(c))
+    unsupported_feature(c, id, "super in a reopened dup is not supported when an object of the program has singleton methods: the copy would keep them");
+  /* (a copy hook of the reopened Object takes a boxed self, which the hook's dispatch does not hand on) */
+  for (int m = 0; m < c->nscopes; m++) {
+    const Scope *hs = &c->scopes[m];
+    if (hs->def_node >= 0 && !hs->is_cmethod && hs->name && hs->class_id >= 0 && c->classes[hs->class_id].name &&
+        sp_streq(c->classes[hs->class_id].name, "Object") &&
+        is_initialize_hook_name(hs->name) && !is_initialize_name(hs->name))
+      unsupported_feature(c, id, "super in a reopened dup is not supported when Object defines a copy hook: the copy hook would not run");
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    /* (a hook that yields is not one sp_poly_dup runs: refused, not skipped) */
+    int yields = init_copy_hook_yields(c, k);
+    if (!yields && !init_copy_hook_unrun(c, k)) continue;
+    if (!named && !copy_may_reach_class(c, k)) continue;
+    if (yields)
+      unsupported_feature(c, id, "super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run");
+    unsupported_feature(c, id, "super in a reopened dup is not supported when a class's copy hook takes a required argument: the copy hook would not run");
+  }
+}
+
+static int program_needs_copy_hook(Compiler *c) {
+  int id = reopened_dup_super(c);
+  if (id >= 0) check_reopened_dup(c, id);
+  else if (!c->nclasses || !program_has_boxed_copy(c)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    int dc;
+    if (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0) return 1;
+  }
+  return 0;
+}
+
+static int program_needs_aset_hook(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].instantiated && user_aset_scope(c, k, NULL) >= 0) return 1;
+  /* A store with a boxed receiver must also raise for a class without []=. */
+  if (program_has_poly_aset(c))
+    for (int k = 0; k < c->nclasses; k++)
+      if (user_aset_absent(c, k)) return 1;
+  return 0;
+}
+
+static int program_uses_object_range(Compiler *c) {
+  /* a Range with boxed ends (sp_range_new_box) may turn out a Range of objects */
+  for (int i = 0; i < c->nt->count; i++)
+    if (!cg_const_node_pruned(i) &&
+        (repr_as_ty(c, i) == TY_OBJ_RANGE ||
+         (nt_kind(c->nt, i) == NK_RangeNode && repr_of(c, i).kind == RK_BOXED))) return 1;
+  return 0;
+}
+
+static void prepare_program_hooks(Compiler *c) {
+  prepare_obj_cmp_dispatch(c);
+  for (int k = 0; k < c->nclasses && !g_cgp.has_user_binop; k++) g_cgp.has_user_binop = class_has_user_binop(c, k);
+  g_cgp.has_user_aset = program_needs_aset_hook(c);
+  g_cgp.has_user_init_copy = program_needs_copy_hook(c);
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_coerce_arm_scope(c, k, NULL) >= 0) { g_cgp.has_user_coerce = 1; break; }
+  for (int k = 0; k < c->nclasses && !g_cgp.has_user_to_io; k++) g_cgp.has_user_to_io = cplan_to_io_hook(c, -1, -1, k).mi >= 0;
+  /* (a stream the program assigns may hold an object whose write a bare puts reaches) */
+  int stream_assigned = std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr");
+  if (stream_assigned)
+    for (int k = 0; k < c->nclasses && !g_cgp.has_user_write; k++) g_cgp.has_user_write = cplan_write_hook(c, k).mi >= 0;
+  g_cgp.exc_reinit_hook = exc_has_reopen_initialize(c);
+  g_cgp.obj_range_used = c->nclasses && program_uses_object_range(c);
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_succ_hook(c, k).mi >= 0 || (g_cgp.obj_range_used && cplan_range_linear_hook(c, k, NULL))) { g_cgp.has_user_succ = 1; break; }
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_infinite_hook(c, k).mi >= 0) { g_cgp.has_user_infinite = 1; break; }
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_has_obj_hashkey_arm(c, k)) { g_cgp.gen_obj_hashkey = 1; break; }
+  for (int k = 0; k < c->nclasses && !g_cgp.gen_obj_valeq; k++) g_cgp.gen_obj_valeq = class_gen_valeq(c, k);
+
+  /* sp_tu_init is worth emitting only if it would set at least one hook. */
+  g_cgp.re_init_needed = comp_any_computed_ivar_set(c) || g_cgp.uses_symbols || g_cgp.emit_sym_rt || g_cgp.uses_marshal || g_cgp.uses_regex || g_cgp.needs_class_machinery ||
+                     g_cgp.has_user_global_marks || g_bigl.n ||
+                     stream_assigned ||
+                     g_cgp.has_user_cmp || g_cgp.gen_obj_hash || g_cgp.gen_obj_to_h || g_cgp.gen_obj_with || g_cgp.gen_obj_hashkey ||
+                     g_cgp.gen_obj_valeq ||
+                     /* a method or a block can recurse until the stack runs out,
+                        and sp_tu_init installs the guard that reports it: a def
+                        used to bring its Symbol, and with it this, along */
+                     c->nscopes > 1;
+}
+
 char *codegen_program(const NodeTable *nt) {
   char *isa_ext = NULL;  /* sp_poly_is_a's class-value arms, and where they go */
   size_t isa_ext_at = 0;
@@ -32238,82 +32350,7 @@ char *codegen_program(const NodeTable *nt) {
   emit_global_marker(c, &b, &marks);
   free(marks.p);
 
-  prepare_obj_cmp_dispatch(c);
-  for (int k = 0; k < c->nclasses && !g_cgp.has_user_binop; k++) g_cgp.has_user_binop = class_has_user_binop(c, k);
-  for (int k = 0; k < c->nclasses && !g_cgp.has_user_aset; k++)
-    if (c->classes[k].instantiated && user_aset_scope(c, k, NULL) >= 0) g_cgp.has_user_aset = 1;
-  /* (and to raise for a class with none, where a store has a boxed receiver) */
-  if (!g_cgp.has_user_aset && program_has_poly_aset(c))
-    for (int k = 0; k < c->nclasses && !g_cgp.has_user_aset; k++)
-      if (user_aset_absent(c, k)) g_cgp.has_user_aset = 1;
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
-    if (g_cgp.has_user_init_copy) break;
-    int r, dc;
-    const char *dn = nt_str(c->nt, id, "name");
-    if (dn && is_object_copy(dn) &&
-        (r = nt_ref(c->nt, id, "receiver")) >= 0 && repr_of(c, r).kind == RK_BOXED)
-      for (int k = 0; k < c->nclasses && !g_cgp.has_user_init_copy; k++)
-        if (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0) g_cgp.has_user_init_copy = 1;
-  }
-  /* (a super in the reopened Object's dup copies by sp_poly_dup, which runs the class's initialize_copy through the hook) */
-  for (int pass = 0; pass < 2; pass++)
-    NT_FOREACH_KIND(c->nt, pass ? NK_ForwardingSuperNode : NK_SuperNode, id) {
-      const Scope *ss = comp_scope_of(c, id);
-      if (!ss || !ss->name || !sp_streq(ss->name, "dup")) continue;
-      /* (the reopened Object's alone: a class's own dup with a super to a method of the program copies nothing here) */
-      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_DUP) continue;
-      int dc, named = copy_called_by_name(c);
-      /* (the copy sp_poly_dup makes has the class of the original, a singleton class's included: a dup would
-         answer the singleton methods) */
-      if (program_has_singleton_class(c))
-        unsupported_feature(c, id, "super in a reopened dup is not supported when an object of the program has singleton methods: the copy would keep them");
-      /* (a copy hook of the reopened Object takes a boxed self, which the hook's dispatch does not hand on) */
-      for (int m = 0; m < c->nscopes; m++) {
-        const Scope *hs = &c->scopes[m];
-        if (hs->def_node >= 0 && !hs->is_cmethod && hs->name && hs->class_id >= 0 && c->classes[hs->class_id].name &&
-            sp_streq(c->classes[hs->class_id].name, "Object") &&
-            (sp_streq(hs->name, "initialize_copy") || sp_streq(hs->name, "initialize_dup") || sp_streq(hs->name, "initialize_clone")))
-          unsupported_feature(c, id, "super in a reopened dup is not supported when Object defines a copy hook: the copy hook would not run");
-      }
-      for (int k = 0; k < c->nclasses; k++) {
-        /* (a hook that yields is not one sp_poly_dup runs: refused, not skipped) */
-        if (init_copy_hook_yields(c, k) && (named || copy_may_reach_class(c, k)))
-          unsupported_feature(c, id, "super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run");
-        else if (init_copy_hook_unrun(c, k) && (named || copy_may_reach_class(c, k)))
-          unsupported_feature(c, id, "super in a reopened dup is not supported when a class's copy hook takes a required argument: the copy hook would not run");
-        if (!g_cgp.has_user_init_copy && (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0)) g_cgp.has_user_init_copy = 1;
-      }
-    }
-  for (int k = 0; k < c->nclasses; k++)
-    if (class_coerce_arm_scope(c, k, NULL) >= 0) { g_cgp.has_user_coerce = 1; break; }
-  for (int k = 0; k < c->nclasses && !g_cgp.has_user_to_io; k++) g_cgp.has_user_to_io = cplan_to_io_hook(c, -1, -1, k).mi >= 0;
-  /* (a stream the program assigns may hold an object whose write a bare puts reaches) */
-  if (std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr"))
-    for (int k = 0; k < c->nclasses && !g_cgp.has_user_write; k++) g_cgp.has_user_write = cplan_write_hook(c, k).mi >= 0;
-  g_cgp.exc_reinit_hook = exc_has_reopen_initialize(c);
-  /* a Range with boxed ends (sp_range_new_box) may turn out a Range of objects */
-  for (int i = 0; i < c->nt->count && !g_cgp.obj_range_used; i++)
-    if (!cg_const_node_pruned(i) &&
-        (repr_as_ty(c, i) == TY_OBJ_RANGE ||
-         (nt_kind(c->nt, i) == NK_RangeNode && repr_of(c, i).kind == RK_BOXED))) g_cgp.obj_range_used = 1;
-  for (int k = 0; k < c->nclasses; k++)
-    if (cplan_succ_hook(c, k).mi >= 0 || (g_cgp.obj_range_used && cplan_range_linear_hook(c, k, NULL))) { g_cgp.has_user_succ = 1; break; }
-  for (int k = 0; k < c->nclasses; k++)
-    if (cplan_infinite_hook(c, k).mi >= 0) { g_cgp.has_user_infinite = 1; break; }
-  for (int k = 0; k < c->nclasses; k++)
-    if (class_has_obj_hashkey_arm(c, k)) { g_cgp.gen_obj_hashkey = 1; break; }
-  for (int k = 0; k < c->nclasses && !g_cgp.gen_obj_valeq; k++) g_cgp.gen_obj_valeq = class_gen_valeq(c, k);
-
-  /* sp_tu_init is worth emitting only if it would set at least one hook. */
-  g_cgp.re_init_needed = comp_any_computed_ivar_set(c) || g_cgp.uses_symbols || g_cgp.emit_sym_rt || g_cgp.uses_marshal || g_cgp.uses_regex || g_cgp.needs_class_machinery ||
-                     g_cgp.has_user_global_marks || g_bigl.n ||
-                     std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr") ||
-                     g_cgp.has_user_cmp || g_cgp.gen_obj_hash || g_cgp.gen_obj_to_h || g_cgp.gen_obj_with || g_cgp.gen_obj_hashkey ||
-                     g_cgp.gen_obj_valeq ||
-                     /* a method or a block can recurse until the stack runs out,
-                        and sp_tu_init installs the guard that reports it: a def
-                        used to bring its Symbol, and with it this, along */
-                     c->nscopes > 1;
+  prepare_program_hooks(c);
 
   /* the sp_cls_* answers are defined among the dispatches below; a proc body
      that asks one is spliced ahead of them and reads these */

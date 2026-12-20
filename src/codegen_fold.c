@@ -1748,6 +1748,15 @@ void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int t
 }
 #define BP0(c, block) block_param_name((c), (block), 0)
 
+/* Copy the stored element, including a numeric nil bit or a String
+   handle. Both the survivor list and uniq!'s writeback use this form. */
+static void emit_uniq_copy(Buf *b, TyKind rt, const char *kind, int optional, int to, int from, int index) {
+  emit_elem_entry(b, 0, rt, kind, "push", optional ? "_o" : "");
+  buf_printf(b, "(_t%d, ", to);
+  emit_elem_entry(b, 0, rt, kind, optional ? "oget" : "get", "");
+  buf_printf(b, "(_t%d, _t%d));\n", from, index);
+}
+
 int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -1791,11 +1800,13 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     int np = 0; while (block_param_name(c, block, np)) np++;
     int splat = gather || (bare && (rr.elem == TY_POLY || rr.kind == RK_BOXED)) || (rr.elem == TY_POLY && np >= 2 && !block_param_is_multi(c, block, 0));
     /* (a boxed parameter a nested block writes takes the element boxed, bp_elem_read: arm_param_kept_boxed) */
-    int kept_box = rk && (sp_streq(rk, "Int") || sp_streq(rk, "Float") || sp_streq(rk, "Str")) && arm_param_kept_boxed(c, block, &binding);
-    /* (and a parameter of those kinds the block writes, of a slot of its own: the survivor is the element, not it) */
-    int elem_push = kept_box || (rk && (sp_streq(rk, "Int") || sp_streq(rk, "Float") || sp_streq(rk, "Str")) && !splat && !bare &&
-                                 block_param_name(c, block, 0) &&
-                                 subtree_writes_var(c, nt_ref(c->nt, block, "body"), block_param_name(c, block, 0), VW_LOCAL));
+    int numeric = rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY;
+    int typed = numeric || typed_elem_is_handle(rt);
+    int kept_box = typed && arm_param_kept_boxed(c, block, &binding);
+    /* A nested write to the parameter leaves the original element in the Array. */
+    const char *param = block_param_name(c, block, 0);
+    int elem_push = kept_box || (typed && !splat && !bare && param &&
+                                 subtree_writes_var(c, body, param, VW_LOCAL));
     int use_shadow = !splat && binding.changed && et != TY_UNKNOWN && !kept_box;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
@@ -1848,39 +1859,25 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     Buf kb; memset(&kb, 0, sizeof kb); emit_iter_step_tail(c, &st, &kb); g_indent = save;
     emit_indent(g_pre, din); buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tkey, kb.p ? kb.p : "sp_box_nil()"); free(kb.p);
     emit_indent(g_pre, din);
-    int keep_nil = !splat && (bare ? (sp_streq(rk, "Int") || sp_streq(rk, "Float")) : bp_slot_oint(c, block, BP0(c, block), rk));
+    int keep_nil = !splat && (bare ? numeric : bp_slot_oint(c, block, BP0(c, block), rk));
+    buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
     if (splat || (bare && !keep_nil)) {
-      buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) { ", tseen, tkey);
-      if (rk && typed_elem_is_handle(array_kind_ty(rk))) {
+      buf_puts(g_pre, "{ ");
+      if (typed_elem_is_handle(rt)) {
         if (splat) buf_printf(g_pre, "sp_StrArray_push_e(_t%d, sp_strface_h_box(%s)); }\n", tres, es);
         else buf_printf(g_pre, "sp_StrArray_push_e(_t%d, sp_StrArray_get_e(_t%d, _t%d)); }\n", tres, trecv, ti);
       }
       else { emit_kind_push(c, g_pre, rk, tres, es); buf_puts(g_pre, "; }\n"); }
     }
-    else if (bare) {
-      buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
-      emit_elem_entry(g_pre, 0, rt, rk, "push", "_o");
-      buf_printf(g_pre, "(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", tres, rk, trecv, ti);
-    }
-    /* (a parameter the block's nested block may have written holds no longer the element: the element itself) */
-    else if (elem_push) {
-      buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
-      if (sp_streq(rk, "Str")) buf_printf(g_pre, "sp_StrArray_push_e(_t%d, sp_StrArray_get_e(_t%d, _t%d));\n", tres, trecv, ti);
-      else if (keep_nil) buf_printf(g_pre, "sp_%sArray_push_o(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", rk, tres, rk, trecv, ti);
-      else buf_printf(g_pre, "sp_%sArray_push(_t%d, sp_%sArray_get(_t%d, _t%d));\n", rk, tres, rk, trecv, ti);
-    }
-    /* (the parameter may hold the handle or its bytes: the String Array holds the handle) */
-    else if (rk && typed_elem_is_handle(array_kind_ty(rk)) && !keep_nil) {
-      int p0_h = use_shadow ? (et == TY_STRING) : (clv0 && repr_of_slot(c, clv0).handle);
-      int p0_poly = !use_shadow && clv0 && clv0->type == TY_POLY;
-      buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_StrArray_push_e(_t%d, ", tseen, tkey, tres);
-      if (p0_h) buf_printf(g_pre, "lv_%s", p0);
-      else if (p0_poly) buf_printf(g_pre, "sp_strface_h_box(lv_%s)", p0);
-      else buf_printf(g_pre, "sp_strface_h_bytes(lv_%s)", p0);
+    else if (bare || elem_push) emit_uniq_copy(g_pre, rt, rk, keep_nil, tres, trecv, ti);
+    else {
+      emit_elem_entry(g_pre, 0, rt, rk, "push", keep_nil ? "_o" : "");
+      buf_printf(g_pre, "(_t%d, ", tres);
+      if (typed_elem_is_handle(rt) && !(use_shadow ? et == TY_STRING : clv0 && repr_of_slot(c, clv0).handle))
+        buf_printf(g_pre, "%s(lv_%s)", !use_shadow && clv0 && clv0->type == TY_POLY ? "sp_strface_h_box" : "sp_strface_h_bytes", p0);
+      else buf_printf(g_pre, "lv_%s", p0);
       buf_puts(g_pre, ");\n");
     }
-    else buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_%sArray_push%s(_t%d, lv_%s);\n", tseen, tkey, rk,
-                    keep_nil ? "_o" : "", tres, p0);
     if (use_shadow) { din--; emit_indent(g_pre, din); buf_puts(g_pre, "}\n"); }
     if (view >= 0) view_pop(c, view);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
@@ -1894,13 +1891,11 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);\n", trecv, trecv, fcls);
       emit_indent(g_pre, g_indent + 1);
       /* an Integer or Float receiver's nil bits are cut with its length */
-      if (sp_streq(rk, "Int") || sp_streq(rk, "Float")) buf_printf(g_pre, "sp_%sArray_cut(_t%d, 0);", rk, trecv);
+      if (numeric) buf_printf(g_pre, "sp_%sArray_cut(_t%d, 0);", rk, trecv);
       else buf_printf(g_pre, "_t%d->len = 0;", trecv);
       /* (a String Array copies the handles it holds: its `_e` entries) */
-      const char *esfx = typed_elem_store_sfx(rt);
       buf_printf(g_pre, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) ", tm, tm, tn, tm);
-      emit_elem_entry(g_pre, 0, rt, rk, "push", keep_nil ? "_o" : "");
-      buf_printf(g_pre, "(_t%d, sp_%sArray_%s%s(_t%d, _t%d));\n", trecv, rk, keep_nil ? "oget" : "get", keep_nil ? "" : esfx, tres, tm);
+      emit_uniq_copy(g_pre, rt, rk, keep_nil, trecv, tres, tm);
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
       /* the receiver, or nil when nothing was removed */
       char self[16]; snprintf(self, sizeof self, "_t%d", trecv);

@@ -70,6 +70,12 @@ nil flag together. Both come from the receiver when changing the keys
 and from the block when changing the values.
 A builtin key transform uses a general Hash when no typed layout holds
 both the new key and the original value.
+For logical assignment, the typed Hash reads the slot in its own form.
+The store uses the shared runtime entry selector after the right operand
+and the frozen check. Array block forms of `uniq` and `uniq!` use the
+same element copy for selection and writeback, preserving a numeric nil
+flag or a String handle even when the block reassigns its parameter.
+
 Hash key insertion consults the runtime String's frozen state. It retains a
 frozen key and makes a frozen key object for an unfrozen input, including a
 static empty or one-character result. The Hash stores the key's byte view.

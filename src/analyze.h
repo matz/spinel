@@ -382,11 +382,13 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
+  unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
   int capture_scope;   /* Addressable accessor body for instance_method alone. */
   int edit_hook;       /* The hook call for a later name of an attr, removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
+enum { LR_ALIAS_PENDING = 1, LR_ALIAS_CELL };
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */
 typedef struct { int node, body; } LrOpen;
 typedef enum { LR_INCLUDE, LR_EXTEND, LR_PREPEND, LR_SG_PREPEND } LrMixKind;   /* LR_SG_PREPEND: a prepend of the singleton class, ahead of its own methods */
@@ -719,6 +721,8 @@ const char *elab_version_name(Compiler *c, int i);
    main's) history of it hold more than one version, or an alias, which
    names the version it captured? */
 int elab_method_replaced(Compiler *c, const char *name);
+/* Can a call change name without a corresponding history entry? */
+int elab_method_edit_unrecorded(Compiler *c, const char *name);
 /* may the visibility of `name` differ between two points of the load: does
    one of its histories hold a visibility change of it (`private :m`), or
    do the methods its versions give have more than one visibility (a
@@ -1213,6 +1217,9 @@ int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersio
    alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
    the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */
 int elab_alias_vis_source(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap);
+/* The versions whose cell the alias copies when it runs, in the same
+   order as the destination versions. Zero for a fixed copy. */
+int elab_alias_sources(Compiler *c, const ElabVersion *ev, ElabVersion *src, int cap);
 /* ...is the instance-side alias of `name` made at node in class cls one such alias? */
 int elab_alias_vis_runtime(Compiler *c, int cls, const char *name, int node);
 /* ...and whether one of them is the method scope `scope` made of (its def
@@ -1587,7 +1594,7 @@ const ElabSurface *elab_class_surface(Compiler *c, int cls, int sg, int *n);
    (LrDef.scope), and whether a method body makes it (LrDef.body); names
    point into the record. A capture_only accessor leaves ordinary
    calls on their direct slot path. */
-typedef struct { int cls, sg, kind, node; const char *name, *target; int scope, body, capture_only; } ElabEntry;
+typedef struct { int cls, sg, kind, node; const char *name, *target; int scope; unsigned char body, version, capture_only; } ElabEntry;
 /* every class side's entries of the kinds in mask (1 << LrKind), in the
    order the load phase makes them: by class and side, then statement, then
    the argument that names them (a reader before its writer); *n of them,
@@ -1616,10 +1623,11 @@ void elab_absent_aliases(Compiler *c);
    caller frees the array. A dynamic instance_method capture also
    needs the body of each declaration it can meet. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
-/* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
-   program method and whose scope is not yet linked; *n of them, caller frees the array. */
-/* Also returns aliases in kept blocks with one possible source. For
-   these entries body is zero and scope identifies the source to copy. */
+/* Unlinked method-body aliases and aliases in kept blocks. Each positive
+   scope identifies a def to copy. For a run-time copy version is its
+   one-based slot in the destination history. Only a body alias of a
+   fixed target may look it up by name (scope zero).
+   *n entries, caller frees the array. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* Does the history also contain a def that can replace the accessor? */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e);

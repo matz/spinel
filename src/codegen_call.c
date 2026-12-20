@@ -16569,6 +16569,11 @@ int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr) {
   if (!cplan_body_remove_step(c, id, tgts[0], 0, &step)) { free(tgts); return 0; }
   if (expr) buf_puts(b, "({ ");
   if (ntgt == 1) {
+    if (nt_int(c->nt, id, "edit_nested", 0)) {
+      if (!expr) emit_indent(b, indent);
+      emit_frozen_class_guard(c, tgts[0], b);
+      if (!expr) buf_puts(b, "\n");
+    }
     emit_body_remove_steps_for(c, id, tgts[0], b, indent, expr);
   } else {
     if (!expr) emit_indent(b, indent);

@@ -2490,6 +2490,31 @@ static void emit_engine_const_str(Compiler *c, const char *var, const char *lit,
   buf_printf(b, "((const char *)%s.d)", var);
 }
 
+/* Use the statement's checked operator in every context. Capture its
+   result before a sibling expression can overwrite the same slot. */
+static void emit_ivar_operator_value(Compiler *c, int id, Buf *b) {
+  HolderRef h;
+  if (!holder_of_node(c, id, &h)) {
+    unsupported(c, id, "ivar operator assignment without a slot");
+    return;
+  }
+  Buf *out = g_pre ? g_pre : b;
+  int indent = g_pre ? g_indent : 0;
+  if (!g_pre) buf_puts(b, "({\n");
+  emit_stmt(c, id, out, indent);
+  int t = ++g_tmp;
+  emit_indent(out, indent);
+  buf_printf(out, "__auto_type _t%d = ", t);
+  holder_slot_buf(c, &h, out);
+  if (h.cls_slot && h.idx >= 0 && civ_is_oint(c, h.cid, h.idx)) buf_puts(out, ".v");
+  buf_puts(out, "; ");
+  emit_gc_root_tmp_refs_h(c, h.r.as_ty, h.r.handle, t, out);
+  buf_puts(out, "\n");
+  if (h.r.handle) buf_printf(b, "sp_strbuf_read(_t%d)", t);
+  else buf_printf(b, "_t%d", t);
+  if (!g_pre) buf_puts(b, "; })");
+}
+
 /* A write's nil result uses the expression's representation, not its
    receiver's field representation. In a rebound block these can differ:
    a caller's String slot types the result while the receiver stores an
@@ -7847,79 +7872,7 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
   /* MultiWriteNode as expression (emit_masgn_value) */
   if (ty_k == NK_MultiWriteNode) { emit_masgn_value(c, id, b); return; }
 
-  /* ivar OP= as expression: emit the mutation then read back the ivar. */
-  if (ty_k == NK_InstanceVariableOperatorWriteNode) {
-    const char *nm = nt_str(nt, id, "name");
-    /* an instance_eval body's slot is its receiver's (see the statement form) */
-    int sc = g_cg.self.ie_class_id >= 0 ? g_cg.self.ie_class_id : comp_scope_of(c, id)->class_id;
-    char ref[300];
-    Scope *cs = comp_scope_of(c, id);
-    /* the slot is read back as the read of the ivar finds it: a top-level
-       ivar is the Toplevel pseudo-class's file-scope global, where `self`
-       names nothing (`x = (@i += 1)` at the top level, or a min/max block) */
-    int tl = cs && cs->class_id < 0 && g_cg.self.ie_class_id < 0 ? c->toplevel_class : -1;
-    int cls_slot = 0;
-    if (cs && cs->is_cmethod && cs->class_id >= 0) {
-      cls_slot = 1;
-      snprintf(ref, sizeof ref, "civ_%s_%s", c->classes[cs->class_id].name, iv_c(nm + 1));
-    }
-    else if (ivar_class_body_slot(c, id, cs, ref, sizeof ref)) { cls_slot = 1; sc = g_cg.self.class_body_id; }
-    else if (tl >= 0) {
-      cls_slot = 1;
-      snprintf(ref, sizeof ref, "civ_toplevel_%s", iv_c(nm + 1));
-      sc = tl;
-    }
-    else
-      snprintf(ref, sizeof ref, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
-    TyKind svt = TY_UNKNOWN;
-    int svt_h = 0;
-    if (sc >= 0) {
-      HolderRef ivh;
-      holder_ivar(c, id, sc, cls_slot, &ivh);
-      if (ivh.idx >= 0) { svt = ivh.r.as_ty; svt_h = ivh.r.handle; }
-    }
-    const char *sop = nt_str(nt, id, "binary_operator");
-    /* a `+=` on an ivar the rule holds as the shared handle answers the
-       String it built, read from the handle as the ivar's own read is */
-    if (svt_h && sop && is_plus_op(sop)) {
-      if (g_pre) {
-        emit_stmt(c, id, g_pre, g_indent);
-        buf_printf(b, "sp_strbuf_read(%s)", ref);
-      }
-      else {
-        char mk[300];
-        const char *m = ivar_write_mark(c, id, mk, sizeof mk);
-        buf_printf(b, "({ %s = ", ref);
-        emit_strbuf_slot_plus(c, nt_ref(nt, id, "value"), ref, b);
-        buf_printf(b, "; %s%ssp_strbuf_read(%s); })", m ? m : "", m ? " " : "", ref);
-      }
-      return;
-    }
-    if (g_pre) {
-      emit_stmt(c, id, g_pre, g_indent);
-      buf_puts(b, ref);
-      /* an oint static answers its value: an `op=` that returned is never nil */
-      { int ocid, oiv; if (ivar_node_slot(c, id, &ocid, &oiv) == 2 && civ_is_oint(c, ocid, oiv)) buf_puts(b, ".v"); }
-    }
-    else {
-      TyKind vt = svt;
-      int t = ++g_tmp;
-      buf_printf(b, "({ ");
-      emit_storage_ctype(c, vt, b);
-      buf_printf(b, " _t%d; ", t);
-      /* inline the write */
-      const char *op = nt_str(nt, id, "binary_operator");
-      buf_printf(b, "%s %s= ", ref, op ? op : "+");
-      /* a Float slot's operator converts its operand as Float's does, as
-         the statement form (emit_scalar_op_assign) takes it */
-      emit_coerce_into(c, nt_ref(nt, id, "value"), repr_rendered(c, vt, repr_storage_is_handle(vt)), vt == TY_FLOAT ? CO_CONVERT : CO_HOLD,
-                          "the operand of an `op=`", b);
-      char mk[300];
-      const char *m = ivar_write_mark(c, id, mk, sizeof mk);
-      buf_printf(b, "; %s%s_t%d = %s; _t%d; })", m ? m : "", m ? " " : "", t, ref, t);
-    }
-    return;
-  }
+  if (ty_k == NK_InstanceVariableOperatorWriteNode) { emit_ivar_operator_value(c, id, b); return; }
 
   if (ty_k == NK_InterpolatedRegularExpressionNode) {
     /* a dynamic regexp in general value position: the shared pattern emitter

@@ -349,6 +349,8 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b);
 #define ONE_SA_GE ("_e")
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
+/* temp t is declared again in another form: a rewound g_tmp (a trial emission) hands out a number whose mark is stale */
+void one_face_clear(int t);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
 static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
 static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
@@ -1698,6 +1700,7 @@ void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, i
 void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
 void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b);
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
+void emit_frozen_class_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can
    be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.

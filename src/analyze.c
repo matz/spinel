@@ -3044,6 +3044,10 @@ static int dyn_parent_copy(NodeTable *nt, int par) {
     return n;
   }
   if (k == NK_SelfNode) return nt_new_node(nt, "SelfNode");
+  if (k == NK_ConstantReadNode) {   /* a constant holding a value (dyn_value_const) */
+    const char *nm = nt_str(nt, par, "name");
+    return nm ? te_const(nt, nm) : -1;
+  }
   if (k == NK_ConstantPathNode) {   /* m::Nest, the parent of m::Nest::Foo */
     int pp = nt_ref(nt, par, "parent");
     const char *nm = nt_str(nt, par, "name");
@@ -3346,6 +3350,23 @@ static int dyn_arm_copy(Compiler *c, int a) {
   if (mc != CLASS_REF_NONE) comp_node_set_class(c, n, mc);
   return n;
 }
+/* Is the top-level constant read par one that holds a value the program assigns (`Par = (c ? Foo : nil)`), not a
+   class or module the program defines? Its class is known only at run time, as a local's is. */
+static int dyn_value_const(Compiler *c, int par) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, par, "name");
+  if (!nm || const_node_class_index(c, par) >= 0) return 0;
+  for (int q = 0; q < c->nclasses; q++)
+    if (c->classes[q].enclosing_class < 0 && sp_streq(c->classes[q].name, nm)) return 0;
+  int found = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    if (!sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    NodeKind vk = nt_kind(nt, nt_ref(nt, w, "value"));
+    if (nt_kind_is_constant(vk)) return 0;   /* (an alias of a class: read as that class) */
+    found = 1;
+  }
+  return found;
+}
 static void desugar_dyn_parent_class_leaf(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -3367,7 +3388,8 @@ static void desugar_dyn_parent_class_leaf(Compiler *c) {
     int par = nt_ref(nt, id, "parent");
     if (par < 0) continue;
     NodeKind pk = nt_kind(nt, par);
-    if (pk == NK_ConstantReadNode) continue;
+    /* (a constant parent names its class at compile time, unless it holds a value: `Par = (c ? Foo : nil)`) */
+    if (pk == NK_ConstantReadNode && (keep[id] || !dyn_value_const(c, par))) continue;
     if (pk == NK_ConstantPathNode && !dyn_path_value_root(c, par)) continue;
     const char *nm = nt_str(nt, id, "name");
     int nested = 0;

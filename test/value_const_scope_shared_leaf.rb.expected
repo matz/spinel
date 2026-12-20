@@ -1,0 +1,4 @@
+Foo::Helper
+Bar::Helper
+"nil is not a class/module"
+"uninitialized constant String::Helper"

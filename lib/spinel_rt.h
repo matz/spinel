@@ -15775,6 +15775,14 @@ static SP_O0_INLINE sp_RbVal sp_curry_call_poly(sp_Curry *c, sp_int argc, const 
   for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
   return sp_curry_settle(c, NULL);
 }
+/* The same with the call's block, which the application that completes the
+   arguments hands the base */
+static SP_O0_INLINE sp_RbVal sp_curry_call_poly_blk(sp_Curry *c, sp_int argc, const sp_RbVal *args, sp_Proc *blk) {
+  if (!c) return sp_box_nil();
+  SP_GC_ROOT(c); SP_GC_ROOT(blk);
+  for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
+  return sp_curry_settle(c, blk);
+}
 /* The same over the call that entered: its n boxed arguments on the side
    channel, and past its slots in the call's wide store. */
 static SP_O0_INLINE sp_RbVal sp_curry_call_channel(sp_Curry *c, sp_int n, sp_Proc *blk) {

@@ -29812,7 +29812,10 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
      Its history has no def to carry the visibility cell. */
   int call = class_def_record(c->nt, c->classes[h->a].def_node);
   int member = call >= 0 && struct_member_accessor(c, call, h->name);
-  if ((!conditional && !member) || !lr_vis_cellable(c, h, NULL)) return;
+  /* String equality can observe an inherited to_str before and after
+     an unconditional visibility change, without calling it by name. */
+  if (!conditional && !member && !sp_streq(h->name, "to_str")) return;
+  if (!lr_vis_cellable(c, h, NULL)) return;
   if (member) {
     h->forward_owner = h->a;
     h->forwarding = SP_VIS_PUBLIC + 1;

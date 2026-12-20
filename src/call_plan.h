@@ -3802,7 +3802,7 @@ int cplan_class_opens_cmp(Compiler *c, int k);
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */
 int conv_takes_no_args(Compiler *c, int mi);
-/* A Kernel conversion can also reach a generated to_f reader. Its
+/* A conversion can also reach a generated attribute reader. Its
    resolved attribute name and owner identify the field to read. */
 typedef struct { int owner; const char *name; } CplanConvReader;
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader);
@@ -3813,7 +3813,8 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
 int cplan_to_a_method_missing(Compiler *c, int cid);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
-CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only);
+void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
+CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);
 CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);

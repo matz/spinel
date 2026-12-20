@@ -2102,7 +2102,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	for f in sp_map_range sp_map_array sp_from_literal sp_from_map sp_from_push sp_each_literal sp_each_map sp_each_push sp_map_pairs sp_rb_float_pairs sp_strike_cell; do \
 	  body=$$(awk "/^static.* $$f\\(.*\\{\$$/,/^}/" "$$tmp/atd.c"); \
 	  [ -n "$$body" ] || { echo "infer-test: FAIL (array_tuple_destructure: no $$f)"; ok=0; }; \
-	  ! echo "$$body" | grep -v 'sp_gc_frame_hdr' | grep -q -e 'sp_RbVal' -e 'sp_box' || { echo "infer-test: FAIL (array_tuple_destructure: $$f boxes an element of a pair)"; ok=0; }; \
+	  ! echo "$$body" | grep -v 'sp_gc_frame_hdr' | sed 's/sp_nil_recv_raise_args([^;]*;//g' | grep -q -e 'sp_RbVal' -e 'sp_box' || { echo "infer-test: FAIL (array_tuple_destructure: $$f boxes an element of a pair)"; ok=0; }; \
 	done; \
 	! grep -q "^static.* sp_PolyArray \\* sp_targets(" "$$tmp/atd.c" || { echo "infer-test: FAIL (array_tuple_destructure: targets returns a boxed Array of pairs)"; ok=0; }; \
 	$(SPINEL) test/infer/struct_cmethod_bare_new.rb -c --no-line-map -o "$$tmp/sn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (struct_cmethod_bare_new: -c)"; ok=0; }; \

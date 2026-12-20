@@ -4260,6 +4260,16 @@ SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, c
   sp_raise_cls("NameError", msg);
 }
 
+/* A bare Object.new or BasicObject.new held in a box has none of a builtin
+   class's names but its own: the call to one with arguments raises the
+   NoMethodError naming them (sp_poly_plain_obj_miss) */
+SP_COLD int sp_poly_plain_obj_misses(sp_RbVal v, const char *m) {
+  if (v.tag != SP_TAG_OBJ) return 0;
+  if (v.cls_id == SP_BUILTIN_OBJECT) return !sp_str_in_list(m, sp_gen_responds_object);
+  if (v.cls_id == SP_BUILTIN_BASIC_OBJECT) return !sp_str_in_list(m, sp_gen_responds_basicobject);
+  return 0;
+}
+
 SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
   /* The receiver is staged and the arguments are rooted before the list is
      allocated: one that is a temporary (`mk(x).zork`, `5.zork("a" + s)`) is
@@ -5119,6 +5129,13 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
 }
 
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
+  /* nor does a bare Object.new or BasicObject.new: the NoMethodError naming
+     the index, where the read answered nil (here, out of the hot path, as the
+     emitter's guard ahead of each read cost optcarrot's pixel loops) */
+  if (sp_poly_plain_obj_misses(a, "[]")) {
+    sp_RbVal x = sp_box_int(i);
+    sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 1, &x));
+  }
   /* a Range has no #[]: it read as an empty collection's nil */
   if (a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE || a.cls_id == SP_BUILTIN_STR_RANGE))
     sp_raise_poly_nomethod("[]", a);
@@ -5284,6 +5301,9 @@ void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig) {
 }
 
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(recv); idx = sp_arr_res(idx);
+  /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
+     the key, ahead of the arms below that would read it as an index */
+  if (sp_poly_plain_obj_misses(recv, "[]")) sp_raise_nomethod(sp_nomethod_msg_args("[]", recv, 1, &idx));
   if (sp_poly_is_warning(recv)) return sp_box_bool(sp_warning_aref(sp_warning_cat_name(idx)));
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);
@@ -8159,6 +8179,8 @@ static void sp_poly_obj_aref_chk(sp_RbVal v) {
   if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
+  /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
+  if (sp_poly_plain_obj_misses(v, "[]")) { sp_RbVal k = sp_box_sym(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
   if (sp_poly_is_warning(v)) return sp_box_bool(sp_warning_aref(sp_warning_sym_name(key)));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_tls_get((sp_thread *)v.v.p, key);
@@ -8297,6 +8319,8 @@ sp_RbVal sp_poly_delete_at_any(sp_RbVal v, sp_RbVal i) {
 }
 
 sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
+  /* (as sp_poly_get_sym: a bare Object.new has no #[]) */
+  if (sp_poly_plain_obj_misses(v, "[]")) { SP_GC_ROOT_RBVAL(v); sp_RbVal k = sp_box_str_new(key); sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &k)); }
   if (sp_poly_is_warning(v)) { sp_warning_str_cat(); return sp_box_nil(); }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD) {
     SP_GC_ROOT_RBVAL(v);

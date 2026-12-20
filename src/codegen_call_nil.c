@@ -249,10 +249,19 @@ int ivar_nil_guard_policy(Compiler *c, int id, int *recv_out) {
    or for the to_ary that converts an Array operator's operand
    (desugar_array_op_to_ary marks it) CRuby's TypeError for the operand. */
 void nil_recv_raise_text(Compiler *c, int id, char *out, size_t n) {
-  if (nt_str(c->nt, id, "ary_conv"))
+  if (nt_str(c->nt, id, "ary_conv")) {
     snprintf(out, n, "sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Array\")");
-  else
-    snprintf(out, n, "sp_nil_recv_raise(\"%s\")", nt_str(c->nt, id, "name"));
+    return;
+  }
+  /* (with the call's plain arguments, NoMethodError#args, when the text fits) */
+  Buf ab; memset(&ab, 0, sizeof ab);
+  if (emit_nil_recv_args_raise(c, id, nt_str(c->nt, id, "name"), &ab) && ab.p && strlen(ab.p) < n) {
+    snprintf(out, n, "%s", ab.p);
+    free(ab.p);
+    return;
+  }
+  free(ab.p);
+  snprintf(out, n, "sp_nil_recv_raise(\"%s\")", nt_str(c->nt, id, "name"));
 }
 /* An Array call that always raises for its operand (the operand is no Array:
    emit_array_operand_type_error, emit_array_operand_misfit) still dispatches
@@ -318,7 +327,7 @@ void emit_fold_recv_test(Compiler *c, int id, int t, Buf *b) {
    which runs with g_ivar_nil_guarded_id naming it so it is not guarded twice */
 void emit_ivar_nil_guard(Compiler *c, int id, int recv, Buf *b, int indent) {
   emit_indent(b, indent);
-  char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+  char nr[512]; nil_recv_raise_text(c, id, nr, sizeof nr);
   buf_puts(b, "if (("); emit_expr(c, recv, b);
   buf_printf(b, ") == NULL) %s;\n", nr);
 }
@@ -331,7 +340,7 @@ void emit_ivar_nil_guard(Compiler *c, int id, int recv, Buf *b, int indent) {
 int emit_held_nil_guard(Compiler *c, int id, int th, Buf *b) {
   int grecv = -1;
   if (id == g_cg.fn.ivar_nil_guarded_id || !nil_recv_guard(c, id, &grecv)) return 0;
-  char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+  char nr[512]; nil_recv_raise_text(c, id, nr, sizeof nr);
   buf_printf(b, " if (SP_UNLIKELY(!_t%d)) %s;", th, nr);
   return 1;
 }
@@ -799,7 +808,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   /* the to_ary that converts an Array operator's operand raises CRuby's
      TypeError for the operand (nil_recv_raise_text) */
   if (nt_str(nt, id, "ary_conv")) {
-    char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+    char nr[512]; nil_recv_raise_text(c, id, nr, sizeof nr);
     buf_printf(b, "%s;%s", nr, rb.p ? " }" : "");
   }
   /* an ivar tested in its slot raises through sp_nil_recv, which does not
@@ -807,6 +816,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
      (an element read's), which reads the slot again */
   /* (but a name Kernel defines private takes sp_nil_recv_raise, whose
      message is "private method 'puts' called for nil") */
+  /* (a call with plain arguments names them, NoMethodError#args: the raise
+     does not return either) */
+  else if (emit_nil_recv_args_raise(c, id, enum_walk_name(c, id, r, cplan_call_name(nt, id)), b))
+    buf_printf(b, ";%s", rb.p ? " }" : "");
   else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode &&
            !kernel_private_method(enum_walk_name(c, id, r, cplan_call_name(nt, id))))
     buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
@@ -841,12 +854,46 @@ void emit_nil_cold_test(Compiler *c, int id, int r, Buf *b) {
   buf_puts(b, "if (SP_UNLIKELY((");
   emit_expr(c, r, b);
   if (nt_str(c->nt, id, "ary_conv")) {
-    char nr[160]; nil_recv_raise_text(c, id, nr, sizeof nr);
+    char nr[512]; nil_recv_raise_text(c, id, nr, sizeof nr);
     buf_printf(b, ") == NULL)) %s;", nr);
   }
-  else
-    buf_printf(b, ") == NULL)) sp_nil_recv_raise(\"%s\");",
-               c_lit_text(enum_walk_name(c, id, r, cplan_call_name(c->nt, id))));
+  else {
+    buf_puts(b, ") == NULL)) ");
+    if (emit_nil_recv_args_raise(c, id, enum_walk_name(c, id, r, cplan_call_name(c->nt, id)), b)) buf_puts(b, ";");
+    else
+      buf_printf(b, "sp_nil_recv_raise(\"%s\");",
+                 c_lit_text(enum_walk_name(c, id, r, cplan_call_name(c->nt, id))));
+  }
+}
+
+/* The NoMethodError of call id on a nil receiver as CRuby raises it, with the
+   call's arguments (NoMethodError#args), when each is a literal or a
+   variable's read, which reading again runs nothing: written to b and
+   answered 1. Otherwise 0, and the caller's plain raise names none. */
+int emit_nil_recv_args_raise(Compiler *c, int id, const char *name, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (!name || nt_kind(nt, id) != NK_CallNode) return 0;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (argc <= 0 || argc > 4) return 0;
+  for (int i = 0; i < argc; i++) if (!face_arg_plain(c, argv[i])) return 0;
+  Buf ab; memset(&ab, 0, sizeof ab);
+  Buf *sv = g_pre, side; memset(&side, 0, sizeof side);
+  g_pre = &side;
+  for (int i = 0; i < argc; i++) {
+    if (i) buf_puts(&ab, ", ");
+    emit_boxed(c, argv[i], &ab);
+  }
+  g_pre = sv;
+  /* (an argument whose box needs a line of its own ahead is left out: the plain raise) */
+  int ok = !side.p || !side.p[0];
+  if (ok)
+    buf_printf(b, "sp_nil_recv_raise_args(\"%s\", %d, (sp_RbVal[]){%s})",
+               c_lit_text(name), argc, ab.p);
+  free(ab.p); free(side.p);
+  return ok;
 }
 
 /* A read of an array the loop being emitted caches (hc_array) takes its

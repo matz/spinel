@@ -7447,6 +7447,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       buf_puts(b, g_argov.text[i]);
       return;
     }
+  if (ty_k == NK_CallNode) emit_plain_obj_miss_args(c, id, NULL, 0);
 
   if (ty_k == NK_IntegerNode) {
     const char *bigval = nt_str(nt, id, "bigval");

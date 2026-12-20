@@ -3558,6 +3558,12 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b);
 int emit_self_undef_raise(Compiler *c, int id, Buf *b);
 /* the NoMethodError with the call's arguments where a face's accept test rejects a held boxed receiver (codegen_call_recv.c) */
 void emit_face_miss_args(Compiler *c, const char *ok, const char *name, int tr, int argc, const int *argv);
+/* ...and ahead of a builtin name's route, where a boxed variable holds a bare Object.new or BasicObject.new */
+void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent);
+/* An argument whose reading runs nothing and cannot raise: a literal or a variable's read (codegen_call_recv.c) */
+int face_arg_plain(Compiler *c, int a);
+/* The NoMethodError of call id on a nil receiver, naming its plain arguments (codegen_call_nil.c) */
+int emit_nil_recv_args_raise(Compiler *c, int id, const char *name, Buf *b);
 int emit_array_call(Compiler *c, int id, Buf *b);
 int emit_array_splat_mutator(Compiler *c, int id, Buf *b);
 void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *b);

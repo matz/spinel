@@ -5290,6 +5290,19 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_plain_obj_enum_chk(sp_RbVal v, co
     sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
   return v;
 }
+/* ...whether a boxed value that is a bare Object.new or BasicObject.new lacks
+   m, which no class of the program defines: the call with arguments raises
+   naming them, ahead of the builtin's helper, which has no list to name */
+SP_COLD int sp_poly_plain_obj_misses(sp_RbVal v, const char *m);
+static SP_INLINE int sp_poly_plain_obj_miss(sp_RbVal v, const char *m) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
+         sp_poly_plain_obj_misses(v, m);
+}
+/* ...and its raise, naming the n arguments: it does not return */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
+  abort();
+}
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value:
    nil/true/false read as themselves, a class or module as "class <Name>" or
    "module <Name>", anything else as "an instance of <Class>". Only builds the
@@ -5347,6 +5360,11 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
 SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
   sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
+  abort();
+}
+/* ...naming the call's n arguments (NoMethodError#args) */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
   abort();
 }
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own

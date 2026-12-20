@@ -7563,7 +7563,10 @@ static int gc_elide_call_ok(Compiler *c, const char *id, size_t n, const char *l
     "sp_gc_wb", "SP_WBO",
     /* a branch hint; and a call on nil, a raise that leaves the local's live
        range for good */
-    "SP_UNLIKELY", "SP_LIKELY", "sp_nil_recv_raise",
+    "SP_UNLIKELY", "SP_LIKELY", "sp_nil_recv_raise", "sp_nil_recv_raise_args",
+    /* (the same raise for a bare Object.new lacking a builtin's name, and its
+       test: a tag compare, and a name list read) */
+    "sp_poly_plain_obj_miss", "sp_poly_plain_obj_raise",
     /* a Float literal as the runtime spells it (lib/sp_types.h): a constant */
     "SP_FLT", NULL };
   for (int i = 0; KW[i]; i++) if (strlen(KW[i]) == n && !strncmp(id, KW[i], n)) return 1;

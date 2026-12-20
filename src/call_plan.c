@@ -14196,7 +14196,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
   for (int i = 0; i <= n; i++) {
     while (g < includes.n && gates[g].before == i) {
       if (m == VER_MAX_ARMS) return 0;
-      CplanInstanceArm guard = { .kind = CP_IM_BUILTIN, .version = 1 };
+      CplanInstanceArm guard = { .kind = gates[g].and_next ? CP_IM_GUARD : CP_IM_BUILTIN, .version = 1 };
       ver_prepend_cell_name(gates[g++].cell, guard.cell);
       out[m++] = guard;
     }

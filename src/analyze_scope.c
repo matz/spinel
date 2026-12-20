@@ -11101,7 +11101,9 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
         unsupported_feature(c, mx[i].node, "include or prepend in a block given to a method of the class whose use of the "
                                            "block the compiler cannot follow; write it as a statement of the class body "
                                            "(see docs/limitations.md)");
-      if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
+      /* (String's: its reader prepends alone, and its includes, whose copies are guarded as another builtin's are) */
+      if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && mx[i].kind != LR_INCLUDE &&
+                       !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
     }
     else {
       /* (one in a begin of the body, `begin; include C; ensure; end`: the list it stands in, where its cells are
@@ -11537,6 +11539,10 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const char *cn = c->classes[ci].name;
   int core = is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME) || ci == module_reopen_class(c);
   int unplaced = 0, late = core ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
+  /* (a builtin class's reopening's include of a program module under a
+     run-time condition: its copies are guarded by the include's cell) */
+  int cond_core = core && is_builtin_reopen_name(cn) && !is_builtin_module_name(cn) &&
+                  !sp_streq(cn, CLASS_REOPEN_NAME) && ci != module_reopen_class(c);
   int sc = class_def_super(nt, c->classes[ci].def_node);
   NodeKind sk = sc >= 0 ? nt_kind(nt, sc) : NK_NONE;
   if ((nt_is_const_ref_kind(sk)) &&
@@ -11550,7 +11556,7 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        include is late from its body where no reopening makes it so. A
        module's too: its includers' clones of the guarded copies keep the
        include's cell, include_module_methods) */
-    if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0))
+    if (mx[j].conditional && (mx[j].kind == LR_PREPEND || (core && !cond_core) || mod_id < 0))
       continue;
     if (mx[j].conditional && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);

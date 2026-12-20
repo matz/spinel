@@ -31566,6 +31566,10 @@ int cplan_respond_to_runtime_reaches(Compiler *c, int id, TyKind rt) {
 
 int cplan_respond_to_guard_class(Compiler *c, TyKind rt, int cls) {
   int str = comp_core_class(c, CORE_STRING);
+  /* (another builtin class's reopening, whose include under a run-time condition leaves guarded copies: a value of
+     it, or one that may be) */
+  if ((str < 0 || !is_descendant(c, cls, str)) && class_is_builtin_class_reopen(c, cls))
+    return ty_is_untyped(rt) || ty_matches_class(c, rt, class_ruby_name(c, cls), cls, 0) != 0;
   if (str < 0 || !is_descendant(c, cls, str)) return 0;
   if (ty_is_string(rt)) return cls == str;
   return ty_is_untyped(rt) ||

@@ -41508,6 +41508,56 @@ static int rod_reader_def(NodeTable *nt, int like, const char *meth) {
   nt_node_set_ref(nt, d, "receiver", -1);
   return d;
 }
+typedef struct { ANameHash *defs; RodIndex *rx; int *built, n0; } RodWalk;
+/* The readers of statement list `list` of class cls's body `body` over an inherited def, each followed by its def; and
+   those of the lists nested in a statement that runs them in the body's own frame (a begin's, a conditional's arms, a
+   parenthesized group's), where the reader is declared as it is in the body: `begin attr_reader :x end`. 1 on a
+   change. */
+static int rod_list(RodWalk *w, NodeTable *nt, int cls, int body, int list, int depth) {
+  if (list < 0 || depth > 16 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  int n = 0; const int *st = nt_arr(nt, list, "body", &n);
+  int *nb = NULL, nbn = 0, any = 0, changed = 0;
+  for (int k = 0; k < n; k++) {
+    int s = st[k];
+    NodeKind sk = nt_kind(nt, s);
+    /* (the lists nested in it, as the body's own) */
+    if (sk == NK_BeginNode) changed |= rod_list(w, nt, cls, body, nt_ref(nt, s, "statements"), depth + 1);
+    else if (sk == NK_ParenthesesNode) changed |= rod_list(w, nt, cls, body, nt_ref(nt, s, "body"), depth + 1);
+    else if (sk == NK_IfNode || sk == NK_UnlessNode) {
+      /* (each arm, an elsif's too) */
+      for (int a = s, hops = 0; a >= 0 && hops < 64; hops++) {
+        NodeKind ak = nt_kind(nt, a);
+        if (ak == NK_ElseNode) { changed |= rod_list(w, nt, cls, body, nt_ref(nt, a, "statements"), depth + 1); break; }
+        if (ak != NK_IfNode && ak != NK_UnlessNode) break;
+        changed |= rod_list(w, nt, cls, body, nt_ref(nt, a, "statements"), depth + 1);
+        a = nt_ref(nt, a, ak == NK_IfNode ? "subsequent" : "else_clause");
+      }
+    }
+    st = nt_arr(nt, list, "body", &n);   /* the node table may have moved */
+    const char *cn = sk == NK_CallNode && nt_ref(nt, s, "receiver") < 0 ? nt_str(nt, s, "name") : NULL;
+    int ac = 0; const int *av = cn && (is_attr_reader_family(cn) || sp_streq(cn, "attr"))
+                                ? nt_call_args(nt, s, &ac) : NULL;
+    if (!nb) { nb = malloc(sizeof(int) * (size_t)(n + 1)); if (!nb) { fprintf(stderr, "spinel: out of memory\n"); exit(1); } }
+    nb[nbn++] = s;
+    for (int a = 0; a < ac; a++) {
+      const char *meth = sym_or_str_literal(nt, av[a]);
+      if (!meth || !anh_has(w->defs, meth) || rod_body_defs(nt, body, meth)) continue;
+      if (!*w->built) *w->built = rod_index_build(w->rx, nt, w->n0);
+      if (!rod_inherits(w->rx, nt, cls, meth)) continue;
+      char mb[256]; snprintf(mb, sizeof mb, "%s", meth);
+      int d = rod_reader_def(nt, s, mb);
+      if (d < 0) continue;
+      nb = sp_xrealloc(nb, sizeof(int) * (size_t)(n + nbn + 2));
+      nb[nbn++] = d;
+      any = 1;
+      st = nt_arr(nt, list, "body", &n);   /* the node table may have moved */
+      av = nt_call_args(nt, s, &ac);
+    }
+  }
+  if (any) { nt_node_set_arr(nt, list, "body", nb, nbn); changed = 1; }
+  free(nb);
+  return changed;
+}
 int desugar_readers_over_inherited_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -41525,35 +41575,11 @@ int desugar_readers_over_inherited_defs(Compiler *c) {
         if (d >= 0 && nt_ref(nt, d, "receiver") < 0 && nt_str(nt, d, "name")) anh_add(&defs, nt_str(nt, d, "name"));
       }
     }
+  RodWalk w = { &defs, &rx, &built, n0 };
   for (int cls = 0; cls < n0 && defs.n > 0; cls++) {
     if (!class_def_is_class(nt, cls)) continue;
     int body = class_def_body(nt, cls);
-    int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    int *nb = NULL, nbn = 0, any = 0;
-    for (int k = 0; k < n; k++) {
-      int s = st[k];
-      const char *cn = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 ? nt_str(nt, s, "name") : NULL;
-      int ac = 0; const int *av = cn && (is_attr_reader_family(cn) || sp_streq(cn, "attr"))
-                                  ? nt_call_args(nt, s, &ac) : NULL;
-      if (!nb) { nb = malloc(sizeof(int) * (size_t)(n + 1)); if (!nb) { fprintf(stderr, "spinel: out of memory\n"); exit(1); } }
-      nb[nbn++] = s;
-      for (int a = 0; a < ac; a++) {
-        const char *meth = sym_or_str_literal(nt, av[a]);
-        if (!meth || !anh_has(&defs, meth) || rod_body_defs(nt, body, meth)) continue;
-        if (!built) built = rod_index_build(&rx, nt, n0);
-        if (!rod_inherits(&rx, nt, cls, meth)) continue;
-        char mb[256]; snprintf(mb, sizeof mb, "%s", meth);
-        int d = rod_reader_def(nt, s, mb);
-        if (d < 0) continue;
-        nb = sp_xrealloc(nb, sizeof(int) * (size_t)(n + nbn + 2));
-        nb[nbn++] = d;
-        any = 1;
-        st = nt_arr(nt, body, "body", &n);   /* the node table may have moved */
-        av = nt_call_args(nt, s, &ac);
-      }
-    }
-    if (any) { nt_node_set_arr(nt, body, "body", nb, nbn); changed = 1; }
-    free(nb);
+    if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) changed |= rod_list(&w, nt, cls, body, body, 0);
   }
   if (built) rod_index_free(&rx, n0);
   anh_free(&defs);

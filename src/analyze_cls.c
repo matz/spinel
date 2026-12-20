@@ -4909,7 +4909,8 @@ static int cf_const_may_be_nerr(CF *f, int r, int any_const_set) {
 }
 /* Is class k of the program a NameError (NoMethodError's too), or one whose
    superclass may be (a constant the walk cannot name, a value)? may_set:
-   the program may set a constant by name (a const_set, a computed send) */
+   the program may set a constant by name (a const_set, a send of it or of
+   a computed name) */
 static int cf_nameerror_class(Compiler *c, int k, int may_set) {
   for (int guard = 0; k >= 0 && guard < 256; guard++) {
     int sc = class_def_super(c->nt, c->classes[k].def_node);
@@ -4943,8 +4944,10 @@ static void cf_nerr_names(CF *f) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
   /* (a const_set, by its name or a send of the literal one, may give a
-     builtin's name to NameError: such a name is no builtin's then) */
-  int any_const_set = 0;
+     builtin's name to NameError: such a name is no builtin's then; a send
+     of a name the walk cannot read may too, which only the superclass test
+     below takes, as before this a builtin exception superclass's was any) */
+  int any_const_set = 0, dyn_send = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && sp_streq(nm, "const_set")) { any_const_set = 1; break; }
@@ -4952,10 +4955,11 @@ static void cf_nerr_names(CF *f) {
     if (!av || an < 1) continue;
     NodeKind k0 = nt_kind(nt, av[0]);
     const char *sn = k0 == NK_SymbolNode ? nt_str(nt, av[0], "value") : k0 == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (sn && sp_streq(sn, "const_set")) { any_const_set = 1; break; }
+    if (!sn) dyn_send = 1;
+    else if (sp_streq(sn, "const_set")) { any_const_set = 1; break; }
   }
   for (int k = 0; k < c->nclasses; k++)
-    if (!f->mod[k] && cf_nameerror_class(c, k, any_const_set || f->dyn_all)) { cf_all(f, f->nerr_name); return; }
+    if (!f->mod[k] && cf_nameerror_class(c, k, any_const_set || dyn_send || f->dyn_all)) { cf_all(f, f->nerr_name); return; }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;

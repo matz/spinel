@@ -22609,74 +22609,7 @@ static void emit_local_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeK
   }
   if (ty_k == NK_LocalVariableOperatorWriteNode) { emit_op_assign(c, id, b, indent); return; }
   if (ty_k == NK_LocalVariableOrWriteNode || ty_k == NK_LocalVariableAndWriteNode) {
-    int is_or = ty_k == NK_LocalVariableOrWriteNode;
-    const char *nm = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    LocalVar *lv = scope_local(comp_scope_of(c, id), nm);
-    TyKind t = lv ? lv->type : TY_UNKNOWN;
-    /* the local as every other write names it: a captured one lives in its
-       cell (`(*_cell_x)`), an inlined one under its renamed C name */
-    char lhs[300];
-    { Buf lr; memset(&lr, 0, sizeof lr); emit_local_ref(c, id, nm, &lr);
-      snprintf(lhs, sizeof lhs, "%s", lr.p ? lr.p : ""); free(lr.p); }
-    char cond[400];
-    if (t == TY_POLY) {
-      snprintf(cond, sizeof cond, "%ssp_poly_truthy(%s)", is_or ? "!" : "", lhs);
-      emit_orw_guard(c, v, t, cond, lhs, 0, indent, b);
-    }
-    else if (t == TY_BOOL) {
-      snprintf(cond, sizeof cond, "%s%s", is_or ? "!" : "", lhs);
-      emit_orw_guard(c, v, t, cond, lhs, 0, indent, b);
-    }
-    else if (t == TY_SYMBOL) {
-      /* nilable symbol: (sp_sym)-1 is the nil sentinel */
-      snprintf(cond, sizeof cond, "%s %s= (sp_sym)-1", lhs, is_or ? "=" : "!");
-      emit_orw_guard(c, v, t, cond, lhs, 0, indent, b);
-    }
-    else if (!is_or) {
-      /* `x &&= v` assigns only when x is not nil: a slot that can hold nil
-         (a NULL pointer, an oint scalar) tests for it, one that cannot
-         is always truthy and always assigns */
-      Buf rb; memset(&rb, 0, sizeof rb); emit_local_ref(c, id, nm, &rb);
-      Buf nb; memset(&nb, 0, sizeof nb);
-      if (rb.p && local_nil_test(c, lv, rb.p, &nb)) {
-        /* through emit_assign, as `||=` below: a nil or boxed value takes
-           the coercion the plain `x = v` does (nil, not 0) */
-        Buf apre, abody;
-        memset(&apre, 0, sizeof apre); memset(&abody, 0, sizeof abody);
-        CgPre sv_pre = cg_pre_enter(&apre, indent + 1);
-        emit_assign(c, id, &abody, indent + 1);
-        cg_pre_leave(sv_pre);
-        emit_indent(b, indent); buf_printf(b, "if (!(%s)) {\n", nb.p);
-        buf_drain_to(&apre, b);
-        buf_drain_to(&abody, b);
-        emit_indent(b, indent); buf_puts(b, "}\n");
-      }
-      else emit_orw_guard(c, v, t, NULL, lhs, 0, indent, b);
-      free(nb.p); free(rb.p);
-    }
-    else {
-      /* `x ||= v` on a slot that can hold nil: test it. Only a slot with no
-         nil representation at all is the no-op this used to assume for every
-         non-poly type. The assignment goes through emit_assign so it gets the
-         same coercions the plain `x = v` form does, with its statement-shaped
-         setup caught in a local buffer -- routed to g_pre it would run (and
-         its side effects with it) even when the variable is already set. */
-      Buf rb; memset(&rb, 0, sizeof rb); emit_local_ref(c, id, nm, &rb);
-      Buf nb; memset(&nb, 0, sizeof nb);
-      if (rb.p && local_nil_test(c, lv, rb.p, &nb)) {
-        Buf apre, abody;
-        memset(&apre, 0, sizeof apre); memset(&abody, 0, sizeof abody);
-        CgPre sv_pre = cg_pre_enter(&apre, indent + 1);
-        emit_assign(c, id, &abody, indent + 1);
-        cg_pre_leave(sv_pre);
-        emit_indent(b, indent); buf_printf(b, "if (%s) {\n", nb.p);
-        buf_drain_to(&apre, b);
-        buf_drain_to(&abody, b);
-        emit_indent(b, indent); buf_puts(b, "}\n");
-      }
-      free(nb.p); free(rb.p);
-    }
+    emit_local_orw(c, id, 0, indent, b);
     return;
   }
 }

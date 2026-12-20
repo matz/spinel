@@ -1725,10 +1725,7 @@ void emit_unbox_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
    (#3412). */
 void emit_unbox_nilable_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_unbox_nilable_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
-/* `recv.attr ||= v` / `&&=` where the reader or the writer is a real `def`:
-   emits the reader/writer pair as an expression, or answers 0 to leave the
-   caller's direct-ivar shapes alone. See codegen_expr.c. */
-void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
+void emit_local_orw(Compiler *c, int id, int value_form, int indent, Buf *b);
 void emit_global_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_cvar_orw(Compiler *c, int id, int value_form, Buf *b);
 /* niltest is the optional slot's nil flag or the field's nil bit.

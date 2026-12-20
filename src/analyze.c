@@ -13689,6 +13689,50 @@ static int desugar_fork_hook(Compiler *c) {
   return changed;
 }
 
+/* A def whose last statement is `return x` answers x, as the tail x does,
+   and `return a, b` answers the Array [a, b], as `return [a, b]` does. */
+static int desugar_tail_return(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    int body = nt_ref(nt, id, "body");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+    if (bn <= 0 || nt_kind(nt, bb[bn - 1]) != NK_ReturnNode) continue;
+    int ret = bb[bn - 1];
+    int an = 0; const int *av = nt_call_args(nt, ret, &an);
+    if (an < 1) continue;
+    int value = -1;
+    if (an == 1) {
+      NodeKind ak = nt_kind(nt, av[0]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode) continue;
+      value = av[0];
+    } else {
+      int ok = 1;
+      for (int i = 0; i < an && ok; i++) ok = nt_kind(nt, av[i]) != NK_KeywordHashNode;
+      if (!ok) continue;
+      int arr = nt_new_node(nt, "ArrayNode");
+      if (arr < 0) continue;
+      int *els = sp_xmalloc(sizeof(int) * (size_t)an);
+      memcpy(els, av, sizeof(int) * (size_t)an);
+      nt_node_set_arr(nt, arr, "elements", els, an);
+      free(els);
+      nt_node_set_int(nt, arr, "node_line", nt_int(nt, ret, "node_line", 0));
+      nt_node_set_int(nt, arr, "node_file", nt_int(nt, ret, "node_file", 0));
+      int args = nt_ref(nt, ret, "arguments");
+      if (args >= 0) nt_node_set_arr(nt, args, "arguments", &arr, 1);
+      value = arr;
+    }
+    int *list = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(list, bb, sizeof(int) * (size_t)bn);
+    list[bn - 1] = value;
+    nt_node_set_arr(nt, body, "body", list, bn);
+    free(list);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* `Kernel.puts x` / `Kernel.exit(1)` / `Kernel.format(...)`: Kernel's module
    functions are callable with the module as an explicit receiver, and mean
    exactly what the bare call means. Nothing served that receiver, so every one
@@ -52590,6 +52634,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("infer_string_params", infer_string_params(c));
     ch |= AN_PASS("infer_default_param_types", infer_default_param_types(c));
     ch |= AN_PASS("expand_literal_splat_args", expand_literal_splat_args(c));        /* builtin/proc m(*[a,b]) -> m(a, b) */
+    ch |= AN_PASS("desugar_tail_return", desugar_tail_return(c));
     ch |= AN_PASS("desugar_hash_new_capacity", desugar_hash_new_capacity(c));        /* Hash.new(capacity: n) -> Hash.new */
     ch |= AN_PASS("desugar_queue_new_items", desugar_queue_new_items(c));            /* Queue.new(x) -> Queue.new(x.to_a) */
     ch |= AN_PASS("desugar_builtin_new_init_args", desugar_builtin_new_init_args(c));   /* an empty initialize on a builtin: its `new` is the empty value */

@@ -6860,10 +6860,13 @@ static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char 
   if ((n != 0 && n != ELAB_SPAN_ANY) || cls < 0 || cls >= c->nclasses) return 0;
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, id, cls, name, CT_IMPLIED, &ml);
-  if (mi < 0 || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) return 0;
-  int dn = c->scopes[mi].def_node;
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *syn = dn >= 0 ? nt_str(c->nt, dn, "synth") : NULL;
   int synth = syn && sp_streq(syn, "struct");
+  /* (a Struct's member method has no history the versions of the name hold, which another class's def of the name
+     makes the table's answer: the table's method is the member's, there wherever the class is) */
+  if (synth && ml.kind == ML_TABLE) ml = (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = -1 };
+  if (mi < 0 || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) return 0;
   if (!synth && !(n == ELAB_SPAN_ANY && c->classes[cls].is_singleton_of)) return 0;
   *m = ml;
   *vi = mi;

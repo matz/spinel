@@ -491,6 +491,93 @@ void refuse_readonly_global_write(Compiler *c) {
   }
 }
 
+/* Class or module k and its mixins in CRuby's ancestor order (its prepends,
+   itself, its includes, most recent first, each with its own), into out
+   after the n there */
+static int cvar_ancestors(const Compiler *c, int k, int *out, int n, int cap, int depth) {
+  if (k < 0 || k >= c->nclasses || depth > 16) return n;
+  const ClassInfo *ci = &c->classes[k];
+  for (int i = ci->nprepended_mods - 1; i >= 0 && n < cap; i--) n = cvar_ancestors(c, ci->prepended_mods[i], out, n, cap, depth + 1);
+  if (n < cap) out[n++] = k;
+  for (int i = ci->nincluded_mods - 1; i >= 0 && n < cap; i--) n = cvar_ancestors(c, ci->included_mods[i], out, n, cap, depth + 1);
+  return n;
+}
+
+/* The classes and modules up k's ancestors, k first */
+static int cvar_chain(const Compiler *c, int k, int *out, int cap) {
+  int n = 0;
+  for (int p = k, d = 0; p >= 0 && d < c->nclasses; p = c->classes[p].parent, d++) n = cvar_ancestors(c, p, out, n, cap, 0);
+  return n;
+}
+
+typedef struct { int n, *node, *cref; } CvarWrites;
+/* Does class or module k hold a class variable of its own named nm: one of
+   its body's or methods' writes makes it, which none of its ancestors holds
+   for that write to reach instead? (As if every write has run) */
+static int cvar_own_holder(Compiler *c, const CvarWrites *w, int k, const char *nm) {
+  int anc[256], na = cvar_chain(c, k, anc, 256), mine = 0;
+  for (int a = 0; a < na; a++)
+    for (int i = 0; i < w->n; i++) {
+      if (w->cref[i] != anc[a] || !sp_streq(nt_str(c->nt, w->node[i], "name"), nm)) continue;
+      if (anc[a] != k) return 0;
+      mine = 1;
+    }
+  return mine;
+}
+
+/* A class variable whose cref's ancestors hold two of its name (`@@rule` of a
+   superclass and of an included module, each written in its own body): CRuby
+   raises RuntimeError at the access ("class variable @@rule of Olympians is
+   overtaken by Gods"), where here the access reads one of them, so it is
+   refused */
+void refuse_overtaken_class_vars(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  /* the cref each `@@x =` and `@@x ||=` writes in */
+  CvarWrites w = { 0, NULL, NULL };
+  int cap = 0;
+  static const NodeKind wk[] = { NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode };
+  for (int j = 0; j < 2; j++) {
+    int cnt = 0;
+    const int *ids = nt_nodes_of_kind(nt, wk[j], &cnt);
+    cap += cnt;
+    w.node = sp_xrealloc(w.node, sizeof(int) * (size_t)(cap + 1));
+    for (int i = 0; i < cnt; i++) w.node[w.n++] = ids[i];
+  }
+  if (w.n == 0) { free(w.node); return; }
+  w.cref = sp_xmalloc(sizeof(int) * (size_t)w.n);
+  /* (a class below another that holds the name writes that one's: two holders take a module's) */
+  int mods = 0;
+  for (int i = 0; i < w.n; i++) {
+    w.cref[i] = elab_cvar_cref_at(c, w.node[i]);
+    if (w.cref[i] >= 0 && comp_class_is_module(c, &c->classes[w.cref[i]])) mods = 1;
+  }
+  if (!mods) { free(w.node); free(w.cref); return; }
+  static const NodeKind kinds[] = { NK_ClassVariableReadNode, NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode,
+                                    NK_ClassVariableAndWriteNode, NK_ClassVariableOperatorWriteNode };
+  for (size_t kk = 0; kk < sizeof kinds / sizeof kinds[0]; kk++) {
+    int cnt = 0;
+    const int *ids = nt_nodes_of_kind(nt, kinds[kk], &cnt);
+    for (int i = 0; i < cnt; i++) {
+      int id = ids[i];
+      const char *nm = nt_str(nt, id, "name");
+      int k = nm ? elab_cvar_cref_at(c, id) : -2;
+      if (k < 0) continue;
+      int anc[256], na = cvar_chain(c, k, anc, 256), front = -1, target = -1;
+      for (int a = 0; a < na; a++)
+        if (cvar_own_holder(c, &w, anc[a], nm)) {
+          if (front < 0) front = anc[a];
+          target = anc[a];
+        }
+      if (front < 0 || front == target) continue;
+      char msg[512];
+      snprintf(msg, sizeof msg, "class variable %s of %s is overtaken by %s (CRuby raises RuntimeError)",
+               nm, class_ruby_name(c, front), class_ruby_name(c, target));
+      unsupported_feature(c, id, msg);
+    }
+  }
+  free(w.node); free(w.cref);
+}
+
 /* Each node's parent in the tree as it stands (-1 for a root), for
    node_value_used_in_body. The caller frees it. */
 static int *node_parent_map(const NodeTable *nt) {

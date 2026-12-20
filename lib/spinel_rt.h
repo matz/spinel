@@ -5290,6 +5290,19 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_plain_obj_enum_chk(sp_RbVal v, co
     sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, n, args));
   return v;
 }
+/* ...whether a boxed value that is a bare Object.new or BasicObject.new lacks
+   m, which no class of the program defines: the call with arguments raises
+   naming them, ahead of the builtin's helper, which has no list to name */
+SP_COLD int sp_poly_plain_obj_misses(sp_RbVal v, const char *m);
+static SP_INLINE int sp_poly_plain_obj_miss(sp_RbVal v, const char *m) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
+         sp_poly_plain_obj_misses(v, m);
+}
+/* ...and its raise, naming the n arguments: it does not return */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
+  abort();
+}
 /* CRuby-shaped NoMethodError text for an unresolved call on a runtime value:
    nil/true/false read as themselves, a class or module as "class <Name>" or
    "module <Name>", anything else as "an instance of <Class>". Only builds the
@@ -5347,6 +5360,11 @@ SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp
 SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal arg);
 SP_NORETURN SP_COLD SP_NOINLINE static void sp_nil_recv_raise(const char *m) {
   sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
+  abort();
+}
+/* ...naming the call's n arguments (NoMethodError#args) */
+SP_NORETURN SP_COLD SP_NOINLINE static SP_UNUSED void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
   abort();
 }
 /* #succ / #next on a boxed receiver. Every kind that answers them has its own
@@ -6475,6 +6493,13 @@ extern sp_bool sp_cmp_builtin_open;
 #else
 sp_bool sp_cmp_builtin_open = 0;
 #endif
+/* Set at start-up when the program mixes Comparable into Hash: only then
+   has a Hash between? and clamp */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_hash_comparable;
+#else
+sp_bool sp_hash_comparable = 0;
+#endif
 /* The program's exception classes that do so (an exception of one shares
    the builtin exception id): a NULL-ended list, or NULL */
 #ifdef SPINEL_EXT_HOST
@@ -6512,6 +6537,10 @@ static SP_O0_INLINE void sp_poly_recv_ck(sp_RbVal v, const char *op) {
   }
   /* CRuby's NoMethodError, not Comparable's ArgumentError */
   else if (SP_UNLIKELY(sp_poly_lacks_cmp(v))) sp_raise_nomethod(sp_nomethod_msg(op, v));
+  /* a Hash's <, <=, > and >= are its subset tests: it has no between? or clamp */
+  else if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && !sp_hash_comparable &&
+                       (strcmp(op, "between?") == 0 || strcmp(op, "clamp") == 0)))
+    sp_raise_nomethod(sp_nomethod_msg(op, v));
 }
 /* Module#< / <= / > / >= on a boxed class: ordered by the class graph, and a
    non-class operand raises as CRuby does. Two unrelated classes answer nil
@@ -7500,6 +7529,10 @@ static SP_INLINE sp_RbVal sp_arr_store_recv(sp_RbVal v, sp_RbVal val) {
       !sp_typed_fwds(v.v.p)) return v;
   return sp_arr_for_store(v, val);
 }
+static SP_INLINE sp_RbVal sp_yielder_push(sp_RbVal yielder, sp_RbVal value) {
+  sp_Fiber_yield(sp_yield_one(value));
+  return yielder;
+}
 static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_res(b);
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
@@ -7510,7 +7543,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_re
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad("<<", a, b);
   /* a generator's yielder captured by a proc: Fiber.yield on the generator's
      own fiber, which is the one the proc runs on */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) { sp_Fiber_yield(sp_yield_one(b)); return a; }
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) return sp_yielder_push(a, b);
   /* Dispatch by recv cls_id: an IntArray / PolyArray / etc. boxed
      into a poly slot still wants Array#<< (push), not Integer#<<
      (bit-shift). Falls through to bit-shift only when the recv is
@@ -12555,6 +12588,9 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
   /* Marker-prefixed message: sp_mark_string reads msg[-1] as the GC marker, so a
      bare rodata literal would be an out-of-bounds read at a section edge. */
   const char *msg = (&("\xff" "iteration reached an end")[1]);
+  /* The caller can hand us a freshly built #result. Both exception
+     allocation and a reopened initialize can collect. */
+  SP_GC_ROOT_RBVAL(result);
   sp_Exception *e = sp_exc_new("StopIteration", msg);
   SP_GC_ROOT(e);
   /* this object is made here, so a program's reopened initialize runs on it
@@ -12563,6 +12599,7 @@ SP_NORETURN void sp_raise_stop_iteration(sp_RbVal result) {
     msg = sp_msg_heapify(sp_exc_message(e));
     SP_GC_ROOT_STR(msg);
   }
+  sp_gc_wb(e);
   e->result = result;
   sp_pending_exc_obj = (void *)e;
   sp_raise_cls("StopIteration", msg);
@@ -14215,10 +14252,13 @@ sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo);
    any other pairs its items, each step's values packed into one Array. */
 sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo);
 sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo);
-/* What a generator step `y.yield(*xs)` yields: one value for a one-element
-   xs, an empty step for an empty one, a pack of xs's values for more, and a value
-   that is no Array as itself. */
-sp_RbVal sp_yield_splat_pack(sp_RbVal a);
+/* An owned pack built by the generator. Preserve the step's arity
+   without copying it into another Array after splat expansion. */
+static inline sp_RbVal sp_yield_packed_step(sp_PolyArray *step) {
+  if (!step->len) return sp_box_empty_step();
+  if (step->len == 1) return sp_yield_one(step->data[0]);
+  return sp_box_poly_array(step);
+}
 /* What `e.each { }` answers once a walk of a materialized Enumerator ends:
    the collection it was made from, else its items. A generator answers its
    body's value, which the walk reads off the fiber's last resume. */
@@ -14589,6 +14629,8 @@ sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item);
    where it was, as CRuby's internal iteration does. */
 sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e);
 sp_Enumerator *sp_enum_reenum(sp_Enumerator *e);   /* Enumerator#to_enum with no arguments */
+/* a blockless Enumerable call on an Enumerator (`e.select`): a new Enumerator over e's each, as long as e, named meth */
+sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth);
 /* A walker over a generator or endless Enumerator: a fresh enumerator on
    the same source with a fiber and cursor of its own (the source's #next
    position is neither read nor moved), which pulls an item only when the
@@ -15752,6 +15794,14 @@ static SP_O0_INLINE sp_RbVal sp_curry_call_poly(sp_Curry *c, sp_int argc, const 
   SP_GC_ROOT(c);
   for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
   return sp_curry_settle(c, NULL);
+}
+/* The same with the call's block, which the application that completes the
+   arguments hands the base */
+static SP_O0_INLINE sp_RbVal sp_curry_call_poly_blk(sp_Curry *c, sp_int argc, const sp_RbVal *args, sp_Proc *blk) {
+  if (!c) return sp_box_nil();
+  SP_GC_ROOT(c); SP_GC_ROOT(blk);
+  for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
+  return sp_curry_settle(c, blk);
 }
 /* The same over the call that entered: its n boxed arguments on the side
    channel, and past its slots in the call's wide store. */

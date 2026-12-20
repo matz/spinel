@@ -13,6 +13,7 @@
 #include "value_pos.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
+static void emit_poly_clamp2(Compiler *c, int recv, int lo, int hi, Buf *b);
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
    leaves it bare when the node is one (node_is_oint: the dispatcher's
@@ -8549,8 +8550,28 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
   }
   else if ((is_slice_alias(name)) && argc == 2) {
     /* s[start, len] */
-    buf_printf(b, "sp_str_sub_range(%s, ", r);
-    emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+    /* (an operand's statements its emission puts ahead, `@c += 1` on a nilable ivar, run in its place: after
+       the receiver, held first, and the operand before it -- the receiver no operand ordering binds, a
+       parenthesized String's) */
+    Buf hp[2] = {{0}, {0}}, ab[2] = {{0}, {0}};
+    for (int i = 0; i < 2; i++) {
+      Buf *sv = g_pre; g_pre = &hp[i];
+      emit_int_expr(c, argv[i], &ab[i]);
+      g_pre = sv;
+    }
+    if (hp[0].len || hp[1].len) {
+      int tr = ++g_tmp;
+      buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, r, tr);
+      int ta[2];
+      for (int i = 0; i < 2; i++) {
+        buf_drain_to(&hp[i], b);
+        ta[i] = ++g_tmp;
+        buf_printf(b, " sp_int _t%d = %s; ", ta[i], ab[i].p ? ab[i].p : "0");
+      }
+      buf_printf(b, "sp_str_sub_range(_t%d, _t%d, _t%d); })", tr, ta[0], ta[1]);
+    }
+    else buf_printf(b, "sp_str_sub_range(%s, %s, %s)", r, ab[0].p ? ab[0].p : "0", ab[1].p ? ab[1].p : "0");
+    for (int i = 0; i < 2; i++) { free(hp[i].p); free(ab[i].p); }
   }
   else if (ty_is_string(index)) {
     /* s["sub"] -> the substring if present, else nil */
@@ -12719,6 +12740,15 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
     }
   }
 
+  if (recv >= 0 && ty_is_hash(rt) && sp_streq(name, "clamp") && argc == 2 && cplan_hash_comparable(c) &&
+      !user_defines_or_reads(c, name)) {
+    Buf cb = {0};
+    emit_poly_clamp2(c, recv, argv[0], argv[1], &cb);
+    if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
+    else emit_unbox_text(c, repr_as_ty(c, id), cb.p, b);
+    free(cb.p);
+    return 1;
+  }
   /* Comparable#clamp shortcuts on a user object: only when the receiver class
      includes Comparable, does not answer or undef `clamp` itself, and no
      strict subclass answers `clamp` (so subclass overrides dispatch via
@@ -15445,12 +15475,28 @@ static int face_fill_in_place(Compiler *c, int id) {
    predicate `ok`, and a refusal raises the NoMethodError with the empty args.
    Answers the receiver text the unboxing then reads. */
 /* An argument whose reading runs nothing and cannot raise: a literal or a variable's read */
-static int face_arg_plain(Compiler *c, int a) {
+int face_arg_plain(Compiler *c, int a) {
   switch (nt_kind(c->nt, a)) {
     case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
     case NK_SymbolNode: case NK_StringNode: case NK_RegularExpressionNode:
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
       return 1;
+    /* (an Array literal of such: built twice, which no one sees) */
+    case NK_ArrayNode: {
+      int n = 0;
+      const int *el = nt_arr(c->nt, a, "elements", &n);
+      for (int i = 0; i < n; i++) if (!face_arg_plain(c, el[i])) return 0;
+      return 1;
+    }
+    /* (and a Hash literal's) */
+    case NK_HashNode: {
+      int n = 0;
+      const int *el = nt_arr(c->nt, a, "elements", &n);
+      for (int i = 0; i < n; i++)
+        if (nt_kind(c->nt, el[i]) != NK_AssocNode || !face_arg_plain(c, nt_ref(c->nt, el[i], "key")) ||
+            !face_arg_plain(c, nt_ref(c->nt, el[i], "value"))) return 0;
+      return 1;
+    }
     default:
       return 0;
   }
@@ -17402,7 +17448,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
                                !call_is_setter_assign(nt, id), 0, -1, 0, empty_lit, b);
       /* A builtin's setter of the name (Hash#default=) on any other
          receiver: the call without the program's writers, on the receiver
-         and value taken, as the statement's switch does (emit_call_stmt) */
+         and value taken, as the statement's switch does (emit_call_stmt_fast_path) */
       /* (a nil literal is written again, with nothing to run; a number
          that may be nil, held boxed, is read as the oint it holds) */
       Repr avr = repr_of(c, argv[0]);
@@ -20944,6 +20990,106 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
     }
   }
   return 0;
+}
+
+/* The builtin names whose call with arguments on a boxed bare Object.new or
+   BasicObject.new raises the NoMethodError naming the arguments ahead of the
+   builtin's own helper (emit_plain_obj_miss_args): by the class that owns
+   them. Kernel's private names (select, format, ...) are left out, whose
+   NoMethodError is the private call's. */
+static const char *const plain_obj_miss_names[] = {
+  /* Array */
+  "push", "append", "unshift", "prepend", "insert", "delete_at", "fill", "fetch", "dig", "assoc", "rassoc",
+  "take", "drop", "zip", "product", "rotate", "rotate!", "sample", "shuffle", "first", "last", "concat",
+  "include?", "index", "rindex", "find_index", "join", "delete", "count", "sum", "min", "max", "minmax",
+  "values_at", "at", "slice", "slice!", "flatten", "flatten!", "combination", "permutation",
+  "repeated_combination", "repeated_permutation", "pack", "shift", "pop", "cycle", "each_slice",
+  "each_cons", "inject", "reduce", "each_with_object", "member?", "difference", "union", "intersection",
+  "intersect?", "bsearch", "transpose", "min_by", "max_by", "sort_by", "group_by",
+  "[]", "[]=", "<<",
+  /* Hash */
+  "key?", "has_key?", "key", "value?", "has_value?", "fetch_values", "except", "update", "merge", "merge!",
+  "default", "store", "replace", "compare_by_identity", "filter_map", "transform_keys", "transform_values",
+  /* Enumerable */
+  "any?", "all?", "none?", "one?", "find", "detect", "grep", "grep_v", "each_entry", "entries", "to_a", "tally",
+  "find_all", "filter", "reject", "chunk", "slice_when", "chunk_while", "each_with_index", "lazy", "to_h",
+  "minmax_by", "partition", "map", "flat_map",
+  /* Integer, Float, Numeric, Comparable */
+  "round", "div", "pow", "gcd", "lcm", "fdiv", "quo", "coerce", "clamp", "between?", "digits", "ceil", "floor",
+  "truncate", "divmod", "modulo", "remainder", "ceildiv", "upto", "downto", "step", "allbits?", "anybits?",
+  "nobits?", "chr", "+", "-", "*", "/", "%", "**", "<", "<=", ">", ">=", "&", "|", "^", ">>",
+  /* String (the names its own helpers do not raise with the arguments for) */
+  "upcase", "downcase", "capitalize", "swapcase", "split", "scan", "match", "match?", "force_encoding", "byteslice",
+  "sub", "gsub", "sub!", "gsub!", "encode", "squeeze", "squeeze!", "each_line", "lines",
+  NULL
+};
+
+/* A call with arguments, on a boxed variable, of a builtin name no class of the
+   program defines: a bare Object.new or BasicObject.new in the box raises the
+   NoMethodError naming the arguments (NoMethodError#args, as CRuby's failed
+   call), asked ahead of the builtin's route, whose own raise names none. The
+   receiver and the arguments are plain reads, so reading them here runs
+   nothing twice. */
+static int miss_text_reads_vars(const char *s, int own) {
+  if (!s) return 0;
+  for (const char *p = s; *p; p++) {
+    if (p > s && ((p[-1] >= 'a' && p[-1] <= 'z') || (p[-1] >= 'A' && p[-1] <= 'Z') || (p[-1] >= '0' && p[-1] <= '9') || p[-1] == '_')) continue;
+    if (p[0] == '_' && p[1] == 't' && p[2] >= '0' && p[2] <= '9' && atoi(p + 2) <= own) return 0;
+    if (!strncmp(p, "_gcf", 4)) return 0;
+  }
+  return 1;
+}
+void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || (nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode)) return;
+  /* (at, first and last read as the [] they were rewritten to: the name as written) */
+  const char *name = nt_int(nt, id, "was_at", 0) ? "at" : nt_str(nt, id, "written_name") ? nt_str(nt, id, "written_name") : nt_str(nt, id, "name");
+  int listed = 0;
+  for (int i = 0; name && plain_obj_miss_names[i] && !listed; i++) listed = sp_streq(name, plain_obj_miss_names[i]);
+  if (!listed) return;
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (argc <= 0 || argc > 4) return;
+  /* (a one-key read, `x[i]`, `x[:k]`: its runtime read raises for one (the cold arm
+     of sp_poly_arr_get_hash, sp_poly_get_sym, sp_poly_get_str, sp_poly_index_poly)
+     out of line, where a test ahead of every read cost the
+     pixel loops of optcarrot 9% of their instructions) */
+  if (sp_streq(name, "[]") && argc == 1) return;
+  NodeKind rk = nt_kind(nt, recv);
+  if (!nt_is_lvar_or_ivar_read_kind(rk) || repr_of(c, recv).kind != RK_BOXED || comp_recv_type(c, recv) != TY_POLY) return;
+  /* (an Array literal builds in the prelude, which a statement's own line is ahead of) */
+  for (int i = 0; i < argc; i++)
+    if (!face_arg_plain(c, argv[i]) || (to && (nt_kind(nt, argv[i]) == NK_ArrayNode || nt_kind(nt, argv[i]) == NK_HashNode))) return;
+  if (!to && !g_pre) return;
+  if (user_defines_or_reads(c, name) || user_defines_or_reads(c, "method_missing")) return;
+  /* (a call emitted again into the same prelude, as a re-entered emitter
+     does, asks it once; a statement asks it ahead of itself, into to, and
+     its expression then not again) */
+  static int stmt_id = -1, last_id = -1;
+  static Buf *last_pre;
+  static size_t last_off;
+  if (!to && (id == stmt_id || (last_id == id && last_pre == g_pre && g_pre->len > last_off))) return;
+  int own = g_tmp;   /* (temps past it are the arguments' own, built ahead of the line) */
+  Buf rb; memset(&rb, 0, sizeof rb);
+  emit_expr(c, recv, &rb);
+  Buf ab; memset(&ab, 0, sizeof ab);
+  for (int i = 0; i < argc; i++) {
+    if (i) buf_puts(&ab, ", ");
+    emit_boxed(c, argv[i], &ab);
+  }
+  /* (a re-entered emitter reads the receiver or an argument from a temp or
+     a frame slot it binds further in, which the prelude cannot read yet) */
+  if (!miss_text_reads_vars(rb.p, own) || !miss_text_reads_vars(ab.p, own)) { free(rb.p); free(ab.p); return; }
+  if (to) stmt_id = id;
+  else last_id = id, last_pre = g_pre, last_off = g_pre->len;
+  Buf *out = to ? to : g_pre;
+  emit_indent(out, to ? indent : g_indent);
+  buf_printf(out, "if (SP_UNLIKELY(sp_poly_plain_obj_miss(%s, \"%s\"))) "
+                  "sp_poly_plain_obj_raise(\"%s\", %s, %d, (sp_RbVal[]){%s});\n",
+             rb.p, name, name, rb.p, argc, ab.p);
+  free(rb.p);
+  free(ab.p);
 }
 
 int emit_poly_call(Compiler *c, int id, Buf *b) {

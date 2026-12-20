@@ -251,6 +251,11 @@ void sp_re_frame_pop(sp_re_frame *f);
    a proc called after runs in those, as CRuby's keeps its home's svar. */
 sp_re_home_box *sp_re_home(void);
 void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *home);
+/* A block a method that has a frame of its own runs where it yields (the
+   method spliced at its call): the block is its caller's, so it runs in the
+   registers the method's frame `m` holds saved, and its pop writes the
+   block's changes back there. */
+void sp_re_yield_enter(sp_re_frame *f, sp_re_frame *m);
 /* A raise or a throw longjmps past the cleanups that pop the frames of the
    methods it leaves, so it pops them first: every frame pushed inside the
    handler it lands in, the rescue handler at index `idx`, or the catch at

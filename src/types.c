@@ -324,6 +324,10 @@ int ty_is_hash(TyKind t) {
     if (hash_tbl[i].kind == t) return 1;
   return 0;
 }
+int nil_logic_recv_lacks(TyKind t, const char *name) {
+  int op = name && (strcmp(name, "&") == 0 || strcmp(name, "|") == 0 || strcmp(name, "^") == 0);
+  return op && (t == TY_STRING || ty_is_hash(t) || (ty_is_array(t) && strcmp(name, "^") == 0));
+}
 TyKind ty_hash_of(TyKind key, TyKind val) {
   /* Select the Hash by Ruby type. The runtime keeps frozen String
      keys as bytes and stores String values as handles. */

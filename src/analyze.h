@@ -559,6 +559,9 @@ int elab_history_open(Compiler *c, int cls, int sg, const char *name);
 /* ...does cls's own history of `name` hold a visibility word (`private :name`, a section), whose cell
    the run writes? */
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name);
+/* The cell of cls's history of `name` (side sg) whose entries are all visibility words of one visibility (*vis), each
+   placed: a builtin method's that a reopening closes, with no def of its own; -1 for any other history */
+int elab_word_history_cell(Compiler *c, int cls, int sg, const char *name, int *vis);
 /* A conditional forwarding entry and the inherited method its words
    see. Iterate from after = -1 to place the writes of each history. */
 typedef struct {
@@ -902,6 +905,11 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
+   (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
+   hook of the program's and with no method_added hook of the program's, so that no code runs between the class's
+   making and the def */
+int elab_def_with_class(Compiler *c, int def);
 int elab_version_held_row(const LrDef *v, const char *name, int cside);   /* a version recorded under a condition of a name a Kernel row answers, on the instance side */
 /* Whether class cls has Kernel among its ancestors, as the record resolves its chain: KERN_HAS where it does or the
    record cannot tell (a superclass of another expression, a module it cannot name); KERN_LACKS where the chain ends at
@@ -1144,6 +1152,9 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+/* A direct definition in the class's original body, before the header
+   or any earlier statement can run program code. */
+int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */
@@ -1410,6 +1421,7 @@ int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a 
    Object's; below -1 not known) and the name (NULL outside the load
    phase's walk) */
 int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf);
+int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf);
 /* The core slot of the builtin that owns the entity of the header at node,
    written under a builtin the program has not opened (`class
    String::Helper`); -1 for any other header */

@@ -1,0 +1,10 @@
+"private method 'v' called for an instance of D"
+:p
+:p
+"private method 'v' called for an instance of D2"
+:b
+"private method 'v' called for an instance of D3"
+:e
+"private method 'v' called for an instance of E"
+"protected method 'q' called for an instance of F"
+:q

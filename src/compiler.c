@@ -60,6 +60,14 @@ int comp_nil_chain_bottom(const NodeTable *nt, int v) {
   return -1;
 }
 
+/* In @a = @b = nil each target stores the terminal nil using its
+   own representation. The inner slot is never the outer store's input. */
+int comp_ivar_write_value(const NodeTable *nt, int id) {
+  int v = nt_ref(nt, id, "value");
+  int nil = comp_nil_chain_bottom(nt, v);
+  return nil >= 0 ? nil : v;
+}
+
 /* The same chain, ending in any literal whose identity a program cannot
    observe -- a number, a symbol, nil or a boolean. `a = b = 0` writes 0 to
    both, so each target should take it in its OWN slot type; taking the inner
@@ -1986,6 +1994,8 @@ static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver");
     static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
+    /* (Object.new, BasicObject.new: no Integer is made by new) */
+    if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate"))) return VO_STOP_1;
     if (recv < 0 || !nm || !str_in(nm, elem_rd)) return VO_STOP_0;
     if (array_src_holds_non_int(w, c, recv, depth + 1)) return VO_STOP_1;
     if (sp_streq(nm, "fetch")) {

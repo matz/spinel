@@ -967,6 +967,40 @@ static const pm_node_t *sp_sym_proc_source(const pm_node_t *e) {
       !sp_name_buf(g_parser, c->name, name, sizeof name) || !is_to_proc_name(name)) return e;
   return c->receiver;
 }
+/* The receiver of `class << e` with the wrappers that change nothing taken off: parentheses and a begin with no
+   rescue, else or ensure around one statement, when that statement is self or a constant (`class <<
+   (begin; self; end)` is `class << self`). Any other e as it is. */
+static const pm_node_t *sp_sclass_plain_expression(const pm_node_t *e) {
+  const pm_node_t *in = e;
+  for (int d = 0; in && d < 64; d++) {
+    const pm_node_t *body;
+    if (PM_NODE_TYPE(in) == PM_PARENTHESES_NODE) body = ((const pm_parentheses_node_t *)in)->body;
+    else if (PM_NODE_TYPE(in) == PM_BEGIN_NODE) {
+      const pm_begin_node_t *bn = (const pm_begin_node_t *)in;
+      if (bn->rescue_clause || bn->else_clause) return e;
+      if (bn->ensure_clause && bn->ensure_clause->statements) {
+        /* (an ensure that runs nothing: nil, true, false or self statements) */
+        const pm_node_list_t *el = &bn->ensure_clause->statements->body;
+        for (size_t i = 0; i < el->size; i++) {
+          pm_node_type_t et = PM_NODE_TYPE(el->nodes[i]);
+          if (et != PM_NIL_NODE && et != PM_TRUE_NODE && et != PM_FALSE_NODE && et != PM_SELF_NODE) return e;
+        }
+      }
+      body = (const pm_node_t *)bn->statements;
+    }
+    else break;
+    if (!body) return e;
+    if (PM_NODE_TYPE(body) == PM_STATEMENTS_NODE) {
+      if (((const pm_statements_node_t *)body)->body.size != 1) return e;
+      body = ((const pm_statements_node_t *)body)->body.nodes[0];
+    }
+    in = body;
+  }
+  if (in && (PM_NODE_TYPE(in) == PM_SELF_NODE || PM_NODE_TYPE(in) == PM_CONSTANT_READ_NODE ||
+             PM_NODE_TYPE(in) == PM_CONSTANT_PATH_NODE)) return in;
+  return e;
+}
+
 /* The name of the Symbol block argument `node` that LW_SYM_PROC_BLOCK lowers
    to `{ |_spx| _spx.name }` (its length, the bytes in *s); 0 for any other
    node. Used read-only by sp_pm_args_fit (SPINEL_LOWER_ROWS_CHECK) to match
@@ -2682,7 +2716,7 @@ static int flatten_node(const pm_node_t *node) {
        so analysis can file its methods on the right singleton class. */
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
-    R("expression", n->expression);
+    R("expression", sp_sclass_plain_expression(n->expression));
     flat_scoped(id, "body", n->body);
     break;
   }
@@ -7367,10 +7401,15 @@ static char *sp_au_reg_name(const SpGraphSite *st) {
     else if (PM_NODE_TYPE(a) == PM_CLASS_NODE) path = ((const pm_class_node_t *)a)->constant_path;
     else if (PM_NODE_TYPE(a) == PM_SINGLETON_CLASS_NODE) { free(full); return NULL; }
     if (!path) continue;
+    /* (`module ::A::B` names A::B from Object; a relative `module A::B`
+       nested in another reads A lexically, which the name cannot tell) */
+    const pm_node_t *lead = path;
+    while (PM_NODE_TYPE(lead) == PM_CONSTANT_PATH_NODE && ((const pm_constant_path_node_t *)lead)->parent)
+      lead = ((const pm_constant_path_node_t *)lead)->parent;
+    int abs = PM_NODE_TYPE(lead) == PM_CONSTANT_PATH_NODE;
+    if (!abs && *full && PM_NODE_TYPE(path) == PM_CONSTANT_PATH_NODE) { free(full); return NULL; }
     char *t = sp_const_path_text(path);
     if (!t) { free(full); return NULL; }
-    /* (`module ::A` names A from Object) */
-    int abs = PM_NODE_TYPE(path) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)path)->parent;
     char *nx = sp_xmalloc(strlen(full) + strlen(t) + 3);
     sprintf(nx, "%s%s%s", abs ? "" : full, !abs && *full ? "::" : "", t);
     free(full); free(t);
@@ -7381,10 +7420,43 @@ static char *sp_au_reg_name(const SpGraphSite *st) {
   free(full);
   return nx;
 }
+/* Is file t the file of an autoload registration of constant `name`, or
+   of one whose name the analysis cannot tell? (While t loads, by that
+   autoload, another of the same file or a plain require, `defined?` of
+   the constant answers nil.) */
+static int sp_au_file_of(const SpLoadGraph *g, int t, const char *name) {
+  for (int f = 0; f < g->nfile; f++) {
+    const SpGraphFile *r = g->gf[f];
+    for (int i = 0; r && i < r->nsite; i++) {
+      const SpGraphSite *st = &r->site[i];
+      if (!st->au || st->edge < 0 || g->edge[st->edge].to != t) continue;
+      const pm_parser_t *saved = g_parser;
+      g_parser = &r->src.parser;
+      char *nm = sp_au_reg_name(st);
+      g_parser = saved;
+      int hit = !nm || strcmp(nm, name) == 0;
+      free(nm);
+      if (hit) return 1;
+    }
+  }
+  return 0;
+}
+/* Does statement s of file f run inside the load of a file an autoload of
+   constant `name` registers (where `defined?` of it answers nil)? Yes
+   where it cannot tell. */
+static int sp_load_in_autoload_of(const SpLoadGraph *g, int f, int s, const char *name) {
+  enum { CAP = 64 };
+  int fs[CAP], ss[CAP];
+  int n = sp_load_path(g, f, s, fs, ss, CAP);
+  if (!n || n == CAP) return 1;
+  for (int i = 0; i < n; i++) if (sp_au_file_of(g, fs[i], name)) return 1;
+  return 0;
+}
 /* Does require edge e, a `require ... unless defined?(C)`, never run:
    an autoload registration of C runs before it (C is defined from then
-   on, as an autoload's constant is before its file loads)? Not where the
-   program may remove a constant. */
+   on, as an autoload's constant is before its file loads), and it runs
+   inside the load of no file an autoload of C registers (where C is not
+   yet defined)? Not where the program may remove a constant. */
 static int sp_load_guard_skips(const SpLoadGraph *g, int e) {
   const SpLoadEdge *x = &g->edge[e];
   const SpGraphFile *xr = g->gf[x->from];
@@ -7396,14 +7468,15 @@ static int sp_load_guard_skips(const SpLoadGraph *g, int e) {
     const SpGraphFile *r = g->gf[f];
     for (int i = 0; r && i < r->nsite; i++) {
       const SpGraphSite *st = &r->site[i];
-      if (!st->au || st->au_out != AU_OUT_REG || g->edge[st->edge].begin_block) continue;
+      if (!st->au || st->deferred || st->au_out != AU_OUT_REG || g->edge[st->edge].begin_block) continue;
       const pm_parser_t *saved = g_parser;
       g_parser = &r->src.parser;
       char *nm = sp_au_reg_name(st);
       g_parser = saved;
       int hit = nm && strcmp(nm, guard) == 0;
       free(nm);
-      if (hit && sp_load_point_before(g, f, r->stmt_x2 ? st->au_stmt * 2 + 1 : st->au_stmt, x->from, x->stmt)) return 1;
+      if (hit && sp_load_point_before(g, f, r->stmt_x2 ? st->au_stmt * 2 + 1 : st->au_stmt, x->from, x->stmt))
+        return !sp_load_in_autoload_of(g, x->from, x->stmt, guard);
     }
   }
   return 0;

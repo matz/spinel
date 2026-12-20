@@ -980,6 +980,11 @@ no_gsub_enum:
               emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");  /* nil subject: no match */
               free(rp.p); return 1;
             }
+            /* (with a position, as the literal's arm: RLA_MATCH_P_2) */
+            if (argc == 2) {
+              emit_re_subject_at(c, "sp_re_match_p_at", rp.p, argv[0], a0, argv[1], b);
+              free(rp.p); return 1;
+            }
             break;
           case MOP_CASE_EQ:
             if (argc == 1) {

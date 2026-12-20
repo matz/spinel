@@ -362,6 +362,7 @@ int an_range_index(Compiler *c, int n);
 int an_in_def_self(Compiler *c, int n);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
+int yield_in_result_position(Compiler *c, int id);
 int scope_block_given_else_last(Compiler *c, Scope *sc);
 TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et);   /* ...joined with its returns' values */
 /* ...or the begin a def's own rescue makes its body (analyze_util.c). */
@@ -398,7 +399,7 @@ TyKind pinned_guard_unpin_ret(Compiler *c, int mi);
 int join_local_proc_rets(Compiler *c);
 /* Scan a subtree for BreakNode values and return their unified type.
    Stops at DefNode/BlockNode boundaries (inner blocks have their own break scope). */
-TyKind scan_break_type(Compiler *c, int id, int depth);
+TyKind scan_break_type(Compiler *c, int body);
 /* Unify the value types of every `throw <tag>, <val>` inside a catch block.
    A nested inner BlockNode is still scanned because `throw` is dynamic. */
 TyKind scan_throw_type(Compiler *c, const char *tag);
@@ -640,6 +641,9 @@ void elab_walk_rest(Compiler *c, int id, ElabPos pos);
 void elab_walk_site(Compiler *c, int id, const ElabPos *pos);
 int elab_header_entity(Compiler *c, int node, const ElabPos *pos);
 int elab_header_clash(Compiler *c, int node, int *value);
+/* ...a definition of the header's constant that may have run before it (a write under a condition) and holds a
+   literal value, which the header cannot reopen where it has run: its node, -1 for none */
+int elab_header_value_may(Compiler *c, int node);
 void elab_place_path(Compiler *c, int node, int path, const ElabPos *pos);
 int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_t cap, char *rb, size_t rcap);
 char **elab_const_key_map(Compiler *c);

@@ -1990,8 +1990,11 @@ static void sp_sched_spawn_helper(void);
 static int sched_place_unstarted(int wid, sp_thread *t) {
   if (t->home_wid >= 0 || sp_active_workers <= 1) return 0;
   int best = -1, bestn = 0;
+  /* A helper joins sp_active_workers once pthread_create succeeds. We
+     can queue work for it before it publishes its tid and sets active,
+     just as we do for a helper spawned below. Skipping it can leave it
+     idle while two threads share another worker. */
   for (int i = 1; i < sp_active_workers; i++) {   /* worker 0 (main) runs no general thread */
-    if (!g_wslot[i].active) continue;
     /* (nor one in a blocking native call: a thread placed there could not run, and a thread
        left unstarted in a queue is one a steal or main's stranded sweep can still take) */
     if (SP_ATOMIC_LOAD(&g_native_out[i], __ATOMIC_RELAXED) == SP_OUT_NATIVE) continue;
@@ -3052,6 +3055,8 @@ static void sp_thread_report(sp_thread *t) {
 /* Park/wake primitives (defined below; used by join here). */
 static void       sp_sched_block_wl(sp_waitq *waitq, sp_wlock *wl, int defer_inject, sp_mutex *release);
 static int        sched_main_leave_deadlocked_wait(sp_thread *self);
+/* every thread is waiting on another, which CRuby reports with its fatal */
+static void sp_sched_deadlock_raise(void) { sp_raise_cls("fatal", "No live threads left. Deadlock?"); }
 #ifdef SP_THREADS
 static int        sp_sched_block_timeout(sp_waitq *waitq, double deadline, sp_mutex *mutex, sp_wlock *wl, int (*no_wait)(void *), void *no_wait_arg);
 #endif
@@ -3787,7 +3792,7 @@ static void sp_thread_await(sp_thread *t) {
     /* nothing can run and t is alive: a deadlock. A death in progress still
        counts as running, so the pump does not return for nothing while one is. */
     if (!woken && !raised && SP_TH_STATE(t) != SP_TH_DEAD)
-      sp_raise_cls("ThreadError", "deadlock detected: no runnable thread");
+      sp_sched_deadlock_raise();
     /* woken for a #raise a mask holds: t is waited for again */
     wl_lock(&t->join_wl);
     if (SP_TH_STATE(t) == SP_TH_DEAD) { wl_unlock(&t->join_wl); return; }
@@ -4452,8 +4457,13 @@ static int  sp_sched_unpark(sp_thread *t);   /* below */
 /* Kernel#sleep, Thread.stop and Mutex#sleep park here: on a list of their own, with a
    timer unless seconds < 0 (until #wakeup). Answers 1 when Thread#wakeup
    ended the sleep early, 0 when the time ran out, -1 when its timer could
-   not be allocated (the caller raises, after any cleanup of its own). */
-static int sp_sched_sleep_park(double seconds) {
+   not be allocated (the caller raises, after any cleanup of its own).
+   A sleep with no end in Thread.stop or Mutex#sleep waits on the program, as
+   a Queue#pop does, and not on time: it is not counted as a timed wait, so
+   when nothing else can run, main's sleep answers -2, the deadlock CRuby
+   reports, off the list and running again. Kernel#sleep stays a timed wait,
+   which CRuby does not count a deadlock either. */
+static int sp_sched_sleep_park(double seconds, int deadly) {
   if (!g_sysmon_started) {   /* the monitor was not started: plain blocking sleep */
     sp_fiber_fire_inject_if_pending();
     /* nothing else could wake us; a trap delivered meanwhile runs */
@@ -4482,7 +4492,8 @@ static int sp_sched_sleep_park(double seconds) {
     }
     else held = 1;
   }
-  NTIMED_INC();   /* before it stops running */
+  int timed = !(deadly && seconds < 0.0);
+  if (timed) NTIMED_INC();   /* before it stops running */
   SP_TH_SET_STATE(self, SP_TH_BLOCKED);
   SP_ATOMIC_STORE(&self->park, SP_PK_PARKING, __ATOMIC_SEQ_CST);   /* on a list, still on its stack */
   self->woken = 0;
@@ -4506,38 +4517,54 @@ static int sp_sched_sleep_park(double seconds) {
   int woken;
   if (self == &g_main_thread) {
     SCHED_LOCK();
-    sp_sched_pump(NULL, 1);   /* main waits (and pumps at N=1) until the monitor wakes it */
+    int deadlock = 0;
+    for (;;) {
+      sp_sched_pump(NULL, 1);   /* main waits (and pumps at N=1) until the monitor wakes it */
+      if (timed || SP_TH_STATE(self) == SP_TH_RUNNING) break;
+      wl_lock(&self->sleep_wl);
+      deadlock = self->wait_head == &self->sleep_slot;   /* else a wake is on the way */
+      if (deadlock) sleep_unlink(self);
+      wl_unlock(&self->sleep_wl);
+      if (deadlock) {
+        SP_ATOMIC_STORE(&self->park, SP_PK_RUN, __ATOMIC_SEQ_CST);
+        SP_TH_SET_STATE(self, SP_TH_RUNNING);
+        break;
+      }
+    }
     SCHED_UNLOCK();
     SP_ATOMIC_STORE(&self->wait_timer, 0, __ATOMIC_RELEASE);
-    NTIMED_DEC();   /* running again */
+    if (timed) NTIMED_DEC();   /* running again */
+    if (deadlock) return -2;
     woken = self->woken;
     sp_fiber_fire_inject_if_pending();   /* a #raise delivered while sleeping */
   }
   else {
     sp_sched_switch_out();
     SP_ATOMIC_STORE(&self->wait_timer, 0, __ATOMIC_RELEASE);
-    NTIMED_DEC();   /* running again */
+    if (timed) NTIMED_DEC();   /* running again */
     woken = self->woken;
     sp_fiber_fire_inject_if_pending();   /* a #kill/#raise delivered while sleeping */
   }
   return woken;
 }
 
-static void sp_sched_sleep_park_or_raise(double seconds) {
-  if (sp_sched_sleep_park(seconds) < 0) sp_raise_cls("NoMemoryError", "failed to schedule thread timer");
+static void sp_sched_sleep_park_or_raise(double seconds, int deadly) {
+  int r = sp_sched_sleep_park(seconds, deadly);
+  if (r == -2) sp_sched_deadlock_raise();
+  if (r < 0) sp_raise_cls("NoMemoryError", "failed to schedule thread timer");
 }
 
 void sp_sched_sleep(double seconds) {
   if (!(seconds > 0.0)) return;
-  sp_sched_sleep_park_or_raise(seconds);
+  sp_sched_sleep_park_or_raise(seconds, 0);
 }
 
-void sp_sched_sleep_forever(void) { sp_sched_sleep_park_or_raise(-1.0); }
+void sp_sched_sleep_forever(void) { sp_sched_sleep_park_or_raise(-1.0, 0); }
 
 void sp_Thread_stop(void) {
   if (sp_Thread_list_count() <= 1)
     sp_raise_cls("ThreadError", "stopping only thread\n\tnote: use sleep to stop forever");
-  sp_sched_sleep_park_or_raise(-1.0);
+  sp_sched_sleep_park_or_raise(-1.0, 1);
 }
 
 /* #wakeup ends a sleep (Kernel#sleep, Thread.stop, Mutex#sleep) early. A thread
@@ -4583,9 +4610,10 @@ sp_RbVal sp_Mutex_sleep(sp_mutex *m, int has_timeout, double timeout) {
   /* a #raise or #kill is held until we own the mutex again, which the
      contended lock path would otherwise fire before we get it */
   sp_fiber_defer_inject();
-  int woken = sp_sched_sleep_park(timeout);
+  int woken = sp_sched_sleep_park(timeout, 1);
   sp_mutex_relock(m, 1);
   sp_fiber_undefer_inject();
+  if (woken == -2) sp_sched_deadlock_raise();
   if (woken < 0) sp_raise_cls("NoMemoryError", "failed to schedule thread timer");
   sp_fiber_fire_inject_if_pending();
   if (!woken && has_timeout) return sp_box_nil();
@@ -5375,7 +5403,7 @@ static void sp_sched_block_wl(sp_waitq *waitq, sp_wlock *wl, int defer_inject, s
       if (SP_TH_STATE(self) == SP_TH_RUNNING) break;
       if (sched_main_leave_deadlocked_wait(self)) {
         SCHED_UNLOCK();
-        sp_raise_cls("ThreadError", "deadlock detected: all threads blocked");
+        sp_sched_deadlock_raise();
       }
     }
     SCHED_UNLOCK();
@@ -5480,7 +5508,7 @@ static int sp_sched_block_timeout(sp_waitq *waitq, double deadline, sp_mutex *mu
     SCHED_UNLOCK();
     SP_ATOMIC_STORE(&self->wait_timer, 0, __ATOMIC_RELEASE);
     NTIMED_DEC();   /* running again */
-    if (!running) sp_raise_cls("ThreadError", "deadlock detected: all threads blocked");
+    if (!running) sp_sched_deadlock_raise();
     /* a #raise that woke main fires here, or once its mutex is held again */
     if (mutex) sp_fiber_defer_inject();
     else sp_fiber_fire_inject_if_pending();

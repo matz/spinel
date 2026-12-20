@@ -257,6 +257,14 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
   NodeKind rk = nt_kind(nt, recv);
   if (!rty) return 0;
+  /* (`(@x ||= []) << v`: the receiver is the or-write, whose value is the write) */
+  { int orw = nt_paren_single(nt, recv);
+    NodeKind ok = orw >= 0 ? nt_kind(nt, orw) : NK_NONE;
+    if (ok == NK_InstanceVariableOrWriteNode || ok == NK_LocalVariableOrWriteNode) {
+      int v = nt_ref(nt, orw, "value");
+      return v >= 0 && node_is_empty_container(c, v) && an_empty_container_kind(c, v) == 1;
+    }
+  }
   /* `obj.list << x` -- the receiver is a READER. Its array evidence is the
      backing ivar's, in whichever class owns the reader: without it, any
      program that also contains a user `<<` (a bundled csv or a Set-like class
@@ -4370,7 +4378,10 @@ static int recv_hash_or_write(Compiler *c, int recv) {
   NodeKind k = nt_kind(nt, n);
   if (k != NK_InstanceVariableOrWriteNode && k != NK_LocalVariableOrWriteNode) return -1;
   int v = nt_ref(nt, n, "value");
-  if (v < 0 || (nt_kind(nt, v) != NK_HashNode && !ty_is_hash(infer_type(c, v)))) return -1;
+  if (v < 0) return -1;
+  /* (an empty `[]` too, which a push through the or-write fills as `@x ||= []; @x << v` does) */
+  if (node_is_empty_container(c, v) && an_empty_container_kind(c, v) == 1) return n;
+  if (nt_kind(nt, v) != NK_HashNode && !ty_is_hash(infer_type(c, v))) return -1;
   return n;
 }
 
@@ -7661,7 +7672,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     {
       int orw = recv_hash_or_write(c, recv);
       if (orw >= 0 && !(nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_CallNode &&
-                        ty_is_hash(infer_type(c, orw)))) {
+                        (ty_is_hash(infer_type(c, orw)) || ty_is_array(infer_type(c, orw))))) {
         recv = orw;
         rk = nt_kind(nt, orw) == NK_InstanceVariableOrWriteNode ? NK_InstanceVariableReadNode
                                                                 : NK_LocalVariableReadNode;

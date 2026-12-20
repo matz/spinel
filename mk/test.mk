@@ -4045,9 +4045,13 @@ benchmark/%.rb.expected: benchmark/%.rb | $(SPINEL_TIMEOUT)
 
 # Regenerate $@ from the reference Ruby (falling back to a system ruby); $1 is
 # the redirection selecting which stream to capture into $@.tmp. A failing
-# oracle is skipped so a stale snapshot is kept rather than clobbered.
+# oracle is skipped so a stale snapshot is kept rather than clobbered, and so
+# is a test whose first five lines say `# spinel: not-cruby` (tools/gate.rb).
 define regen-snapshot
-@args=""; \
+@if head -n 5 $< | grep -q '^# spinel: not-cruby'; then \
+  echo "regen-expected: $< is not-cruby; keeping $@" >&2; exit 0; \
+fi; \
+args=""; \
 if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \

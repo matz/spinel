@@ -14080,7 +14080,11 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Elab
   LoadPoint p = elab_point_of(c, id);
   int deferred = p.region < 0 || elab_in_kept_block(c, id);
   if (deferred) p = elab_point_from(c, id);
-  if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
+  /* A body definer is allowed only when all its captures read its
+     cell. Even a placed lookup can meet a conditional execution. */
+  int body = 0;
+  for (int i = 0; i < n; i++) body |= vs[i].v->body != 0;
+  if (!body && p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
     const LrDef *at;
     int known = elab_method_at(c, cls, sym, 0, p, &at);
     if (known == ELAB_YES) return 0;
@@ -20436,9 +20440,35 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
    call from the class's other methods where a define_method's or a define_singleton_method's block makes it, and a
    super into it from a subclass's method. (An object's singleton method under cls bars the call in the record,
    lr_body_call_barred.) */
+/* An instance_method on a Class value can be a reader without a
+   single target scope. Require every possible lookup through cls to
+   test the cell which this body changes, including inherited lookups. */
+static int instance_capture_reads(Compiler *c, int id, int cls, const char *name) {
+  const NodeTable *nt = c->nt;
+  if (cls < 0 || !nt_name_is(nt, id, SYM_INSTANCE_METHOD) || comp_class_is_module(c, &c->classes[cls])) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  nt_call_args(nt, id, &argc);
+  if (recv < 0 || !cplan_boxed_instance_name(c, id, "instance_method", comp_ntype(c, recv), argc)) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  int count = elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  char cell[32];
+  if (count > 0) ver_cell_name(vs[0].cell, cell);
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if (cls_fact_excludes_class_value(c, recv, k)) continue;
+    if (count <= 0) return 0;
+    CplanInstanceArm arms[VER_MAX_ARMS];
+    int n = cplan_boxed_instance_arms(c, id, k, name, arms), j = 0;
+    while (j < n && !sp_streq(arms[j].cell, cell)) j++;
+    if (j == n) return 0;
+  }
+  return 1;
+}
+
 /* Does any reachable Method / UnboundMethod maker naming `nm` fail to read
-   the version cells of `(cls, sg, nm)` (for example, a capture on a boxed
-   receiver, a dynamic Class value, or via `send`)? */
+   the version cells of `(cls, sg, nm)` (for example, a capture via `send`)? */
 static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
   for (int r = 0; method_object_maker_names[r]; r++)
     if (an_aliases_name(c, method_object_maker_names[r], NULL)) return 1;
@@ -20472,7 +20502,7 @@ static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
       }
       if (!sp_streq(sym, nm)) continue;
       if (plan.mi < 0) {
-        if (!plan.absent) return 1;
+        if (!plan.absent && (sg || !instance_capture_reads(c, cap, cls, nm))) return 1;
         continue;
       }
       const Scope *tm = &c->scopes[plan.mi];

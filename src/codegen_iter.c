@@ -5954,6 +5954,11 @@ static void iter_hold_built_str_recv(Compiler *c, int recv, const int *argv, int
 
 /* emit_iteration_stmt_body's tap, Array#each_slice, and String#split / scan
    with a block (answers 1 emitted, 0 declined, -1 to go on) */
+/* a begin with an ensure clause (nt_walk_preorder: stops at the first) */
+static NtWalkAction tap_ensure_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_kind(nt, id) == NK_BeginNode && nt_ref(nt, id, "ensure_clause") >= 0 ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
 static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
   uint8_t op = iter_op_of(name);
   /* recv.tap { |p| body } -- run block for side effects, preserve outer var */
@@ -6018,7 +6023,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     if (tap_unbox) use_shadow_t = 0;
     /* tap runs the block once, not in a loop, so a `next` in it has no C loop
        to continue out of: give it one (#3978). */
-    int tap_next = vp_first_jump(nt, body, VJ_NEXT) >= 0;
+    /* (so does an ensure, whose deferred `next` and `break` the body's loop
+       context spells as the C continue and break) */
+    int tap_next = vp_first_jump(nt, body, VJ_NEXT) >= 0 || nt_walk_preorder(nt, body, tap_ensure_cb, NULL);
     const char *sv_tap_nx = g_cg.loop.next_var;
     if (tap_next) g_cg.loop.next_var = NULL;
     if (use_shadow_t && !tap_escapes) {

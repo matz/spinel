@@ -16062,7 +16062,7 @@ sp_RbVal sp_poly_casecmp(sp_RbVal v, sp_RbVal o, int q) {
     bs = sp_sym_to_s((sp_sym)o.v.i);
   }
   else {
-    if (!sp_poly_face_str_ok(v)) sp_raise_poly_nomethod(m, v);
+    if (!sp_poly_face_str_ok(v)) sp_raise_nomethod(sp_nomethod_msg_args(m, v, 1, &o));
     SP_GC_ROOT_RBVAL(v);
     bs = sp_poly_check_str(o);
     if (!bs && !sp_rbval_is_string(o)) return sp_box_nil();
@@ -20010,7 +20010,7 @@ SP_NORETURN void sp_scan_bad_pattern(sp_RbVal pat) {
    so read its bytes after the conversion, on every turn. */
 sp_bool sp_poly_str_affix(sp_RbVal recv, sp_bool prefix, sp_int n, const sp_RbVal *args) {
   if (!sp_rbval_is_string(recv) && recv.tag != SP_TAG_SYM)
-    sp_raise_nomethod(sp_nomethod_msg(prefix ? "start_with?" : "end_with?", recv));
+    sp_raise_nomethod(sp_nomethod_msg_args(prefix ? "start_with?" : "end_with?", recv, n, (sp_RbVal *)args));
   SP_GC_ROOT_RBVAL(recv);
   for (sp_int i = 0; i < n; i++) {
     sp_RbVal arg = args[i];

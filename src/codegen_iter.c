@@ -3244,6 +3244,15 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
       if (want_poly && repr_of(c, bd3[bn3 - 1]).kind != RK_BOXED)
         emit_boxed(c, bd3[bn3 - 1], &tb);
       else if (ywo) emit_oint_expr(c, bd3[bn3 - 1], want_ty, &tb);
+      /* (a boxed tail into a slot of a settled scalar type, a begin over a call no class answers beside a block
+         that yields an Integer: unboxed to it, as the slot reads it) */
+      else if (!want_poly && repr_of(c, bd3[bn3 - 1]).kind == RK_BOXED && nt_kind(nt, bd3[bn3 - 1]) == NK_BeginNode &&
+               is_scalar_ret(want_ty) && !ty_is_nil_void_or_unknown(want_ty)) {
+        Buf eb; memset(&eb, 0, sizeof eb);
+        emit_expr(c, bd3[bn3 - 1], &eb);
+        emit_unbox_text(c, want_ty, eb.p ? eb.p : "sp_box_nil()", &tb);
+        free(eb.p);
+      }
       else emit_expr(c, bd3[bn3 - 1], &tb);
       cg_pre_leave(svp3);
       buf_drain_to(&tb, b);

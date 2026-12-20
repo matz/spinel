@@ -6502,6 +6502,8 @@ static void synth_enum_to_a(Compiler *c) {
        only at run time: Enumerable packs only a yield of several values, so
        the collector takes them all as a rest and packs by the count */
     int ymany = 0, yone = 0, ysplat = 0;
+    /* ...and so are yields of two counts above one, which a fixed count would pad with nil */
+    int ycount = -1, ymixed = 0;
     RangeEachVersions versions;
     cplan_range_each_versions(c, cls[k], &versions);
     for (int v = 0; v < (versions.n ? versions.n : 1); v++) {
@@ -6514,6 +6516,8 @@ static void synth_enum_to_a(Compiler *c) {
           const int *yav = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn2) : NULL;
           if (nt_argv_has_splat(nt, yav, yn2)) ysplat = 1;
           if (versions.n && ymany && yn2 != yarity) ysplat = 1;
+          if (ycount >= 0 && yn2 != ycount) ymixed = 1;
+          ycount = yn2;
           if (yn2 >= 2) ymany = 1; else yone = 1;
           if (yn2 > yarity) yarity = yn2;
         }
@@ -6536,6 +6540,8 @@ static void synth_enum_to_a(Compiler *c) {
           const int *cav = ca2 >= 0 ? nt_arr(nt, ca2, "arguments", &cn2) : NULL;
           if (nt_argv_has_splat(nt, cav, cn2)) ysplat = 1;
           if (versions.n && ymany && cn2 != yarity) ysplat = 1;
+          if (ycount >= 0 && cn2 != ycount) ymixed = 1;
+          ycount = cn2;
           if (cn2 >= 2) ymany = 1; else yone = 1;
           if (cn2 > yarity) yarity = cn2;
         }
@@ -6543,7 +6549,7 @@ static void synth_enum_to_a(Compiler *c) {
     }
     if (yarity > 8) yarity = 8;
     c->classes[cls[k]].enum_yield_arity = yarity;
-    int packed = ysplat || (ymany && yone) || mm_each;
+    int packed = ysplat || (ymany && (yone || ymixed)) || mm_each;
     c->classes[cls[k]].enum_yield_packed = packed;
     if (packed) yarity = 1;
     /* a packed class also gets the values as yielded, for the methods that

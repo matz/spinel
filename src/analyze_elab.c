@@ -28046,22 +28046,50 @@ static int lr_super_capture_def(Compiler *c, const LrDef *d) {
   return lr_plain_capture_def(c, d);
 }
 
-/* A parent entry is shared by all overrides. If an intervening
-   mixin also supplies the name, its guarded copy can be the next
-   owner. The class history alone cannot select that path. */
-static int lr_super_edit_supported(Compiler *c, int cls, int sg, const char *name) {
-  /* Implicit subclasses of a reopened builtin have no explicit
-     parent link for comp_descendants to follow. */
+/* A parent entry is shared by all overrides. Implicit subclasses
+   of a reopened builtin have no explicit link for comp_descendants. */
+static int lr_super_descendants_supported(Compiler *c, int cls, int sg, const char *name) {
   const char *owner = class_ruby_name(c, cls);
   if (is_builtin_reopen(owner) || builtin_method_table_has(owner)) return 0;
-  /* A builtin can answer before the first definition or after removal. */
-  if (cplan_other_answers(c, cls, sg, name, 0)) return 0;
-  if (lr_chain_mixin_has_method(c, cls, sg, name)) return 0;
   int n;
   const int *ds = comp_descendants(c, cls, &n);
   for (int i = 0; i < n; i++)
     if (lr_side_mixin_has_method(c, ds[i], sg, name)) return 0;
   return 1;
+}
+
+static int lr_super_edit_supported(Compiler *c, int cls, int sg, const char *name) {
+  /* A builtin can answer before the first definition or after removal. */
+  if (cplan_other_answers(c, cls, sg, name, 0)) return 0;
+  if (lr_chain_mixin_has_method(c, cls, sg, name)) return 0;
+  return lr_super_descendants_supported(c, cls, sg, name);
+}
+
+/* An unconditional include behind a class's own definitions cannot
+   choose between them. Keep the class history when the module has
+   one fixed method and no other mixin can supply the same name. */
+static int lr_fixed_super_include(Compiler *c, const LrHist *h, int mod) {
+  if (h->b || h->n < 2 || !lr_super_descendants_supported(c, h->a, 0, h->name)) return 0;
+  for (int i = 0; i < h->n; i++)
+    if (!lr_plain_capture_def(c, &h->v[i]) || h->v[i].may || h->v[i].body) return 0;
+  /* A superseded body can be retained even by an unrelated
+     capture. Do not introduce calls or a need for a hidden copy
+     of the module behind the class (a written super). */
+  for (int i = 0; i + 1 < h->n; i++)
+    if (!an_def_value_only(c->nt, h->v[i].node)) return 0;
+  const LrHist *mh = lr_hist(c->lrec, mod, 0, h->name, 0);
+  if (!mh || mh->n != 1 || !mh->v->early || mh->v->may || mh->v->body ||
+      !lr_plain_capture_def(c, mh->v) || elab_mixin_has_method(c, mod, h->name)) return 0;
+  LrClass *k = lr_class(c->lrec, h->a);
+  int found = 0;
+  for (int i = 0; k && i < k->nmix; i++) {
+    LrMixin *m = &k->mix[i];
+    if (elab_mix_on_singleton(m->kind) || !lr_mixin_has(c, m, h->a, h->name, 1)) continue;
+    if (found || m->kind != LR_INCLUDE || elab_mixin_module(c, m) != mod ||
+        elab_mixin_anc_late(c, h->a, m) || !m->early || elab_mixin_may(c, m)) return 0;
+    found = 1;
+  }
+  return found;
 }
 
 /* A Method of an override can reach earlier definitions even if the
@@ -28090,7 +28118,7 @@ void elab_mark_super_captures(Compiler *c) {
       int owner = elab_version_owner(c, &vs[j]);
       const LrDef *v = vs[j].v;
       int edit = v->kind == LR_REMOVE || v->kind == LR_UNDEF;
-      if (owner < 0 || comp_class_is_module(c, &c->classes[owner]) ||
+      if (owner < 0 || (comp_class_is_module(c, &c->classes[owner]) && !lr_fixed_super_include(c, h, owner)) ||
           !(edit ? lr_super_edit_supported(c, owner, h->b, h->name) : lr_super_capture_def(c, v))) {
         changing = 0;
         break;
@@ -28109,7 +28137,8 @@ void elab_mark_super_captures(Compiler *c) {
       if (!j || vs[j].hist != vs[j - 1].hist) accessor = 0;
       /* Removal continues lookup and undef stops it. The entry
          already models both edits, neither has a body to capture. */
-      if (v->kind == LR_REMOVE || v->kind == LR_UNDEF) continue;
+      if (v->kind == LR_REMOVE || v->kind == LR_UNDEF ||
+          comp_class_is_module(c, &c->classes[elab_version_owner(c, &vs[j])])) continue;
       int attr = v->kind == LR_READER || v->kind == LR_WRITER ||
                  (v->kind == LR_DEF && nt_int(c->nt, v->node, "inherited_reader", 0));
       if (attr && !accessor) accessor = v->scope;

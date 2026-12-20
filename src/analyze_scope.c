@@ -11008,6 +11008,17 @@ static int rtm_singleton_reach(Compiler *c) {
    an extend of a module that prepends others brings those right after it,
    the front one last (`include M` where M prepends P acts as `include P, M`).
    *n of them; the caller frees the array. */
+/* Is statement list `list` the statements of a begin of `body` (through begins and their lists alone)? */
+static int par_list_in_body(Compiler *c, int list, int body) {
+  const int *par = comp_parent_map(c);
+  const NodeTable *nt = c->nt;
+  for (int v = list, d = 0; v >= 0 && d < 32; v = par[v], d++) {
+    if (v == body) return 1;
+    NodeKind k = nt_kind(nt, v);
+    if (k != NK_StatementsNode && k != NK_BeginNode) return 0;
+  }
+  return 0;
+}
 static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsigned kinds, int *n) {
   int nmx = 0, nb = 0, k = 0, cap = 0, open = -1;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -11044,9 +11055,11 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
                                            "(see docs/limitations.md)");
       if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
     }
-    else if (string_prepend) {
+    else {
+      /* (one in a begin of the body, `begin; include C; ensure; end`: the list it stands in, where its cells are
+         set; String's prepends all take theirs) */
       int actual = elab_stmt_list(c, mx[i].node, NULL);
-      if (actual >= 0) list = actual;
+      if (actual >= 0 && (string_prepend || (body >= 0 && actual != body && par_list_in_body(c, actual, body)))) list = actual;
     }
     if (mod < 0) mod = -1;
     if (mx[i].kind != LR_PREPEND) np = module_prepend_list(c, mod, pre, 64);

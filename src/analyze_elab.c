@@ -25772,6 +25772,33 @@ int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, in
   return 1;
 }
 
+/* A lone name an edit names (`undef foo`): its NameError where the class has no such method is raised only on a
+   chain of the program's own classes and modules, whose methods the record holds. A Struct's or Data's members, a
+   builtin superclass, and a builtin class or module the program reopens answer names the record does not list. */
+static int lr_edit_plain_chain(Compiler *c, int cls) {
+  for (int a = cls, prev = -1, k = 0; k < lr_chain_bound(c); prev = a, a = lr_super(c, a), k++) {
+    if (a == LR_MAIN) {
+      const LrClass *kc = prev >= 0 ? lr_class(c->lrec, prev) : NULL;
+      return kc && !kc->has_sup;   /* (a superclass written that the record holds no class of: a builtin's) */
+    }
+    if (a < 0 || a >= c->nclasses) return 0;
+    const ClassInfo *ci = &c->classes[a];
+    /* (a class a Struct.new, Data.define or Class.new makes has members and methods its call gives it) */
+    if (ci->is_struct || ci->is_data || ci->def_node < 0 || !nt_is_class_or_mod_kind(nt_kind(c->nt, ci->def_node)) ||
+        is_builtin_reopen(class_ruby_name(c, a)) || builtin_method_table_has(class_ruby_name(c, a))) return 0;
+    if (comp_class_is_module(c, ci)) return a == cls;
+    /* (each mixin a module of the program's with none of its own: a builtin module brings names the record does
+       not list) */
+    LrClass *kc = lr_class(c->lrec, a);
+    for (int m = 0; kc && m < kc->nmix; m++) {
+      int mc = lr_mixin_class(c, &kc->mix[m]);
+      if (mc < 0 || mc >= c->nclasses || is_builtin_reopen(class_ruby_name(c, mc)) || builtin_method_table_has(class_ruby_name(c, mc))) return 0;
+      const LrClass *mk = lr_class(c->lrec, mc);
+      if (mk && mk->nmix) return 0;
+    }
+  }
+  return 0;
+}
 /* A literal edit runs from left to right. Only the successful prefix
    enters the histories, even on a later rebuild. The caller puts the
    NameError after its hooks, so an earlier hook can still raise first. */
@@ -25782,11 +25809,12 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
       !(class_def_opens_frame(nt, frame) || nt_kind(nt, frame) == NK_SingletonClassNode)) return -1;
   int kw = nt_kind(nt, node) == NK_UndefNode, n;
   const int *av = kw ? nt_arr(nt, node, "names", &n) : nt_call_args(nt, node, &n);
-  if (n < 2 && !nt_int(nt, node, "edit_tail", 0)) return -1;
+  if (n < 1) return -1;
   if (lr_body_call_form(nt, node) != (int)kind) return -1;
   lr_record_upto(r, e);
   int f = r->st[e].frame, sg, cls = lr_definee(r->rec->fc[f], r->rec->fs[f], &sg);
   if (cls < 0 || comp_class_anonymous(c, cls)) return -1;
+  if (n < 2 && !nt_int(nt, node, "edit_tail", 0) && !lr_edit_plain_chain(c, cls)) return -1;
   LoadPoint before = { r->st[e].region, e, -1 };
   if (!lr_builtin_edit(c, kind, node, frame, cls, sg, before)) return -1;
   const LrDef *hook = NULL;

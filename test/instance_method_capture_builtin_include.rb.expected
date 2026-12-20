@@ -1,7 +1,8 @@
 Child
 Child
+Parent
+:parent
 :child
 Parent
 :inherited
-Late
-Parent
+:map

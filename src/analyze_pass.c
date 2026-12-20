@@ -31465,8 +31465,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     }
     return ch;
   }
-  /* An empty method body returns nil; if its value is used at all it must
-     be poly (a void C function yields nothing to read). */
+  /* An empty method body returns nil, as a body of `nil` does. */
   int empty_body = sc->body < 0;
   if (sc->body >= 0 && nt_kind(nt, sc->body) == NK_StatementsNode) {
     int bn = 0; nt_arr(nt, sc->body, "body", &bn); if (bn == 0) empty_body = 1;
@@ -31494,7 +31493,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
         tail_unreachable = 1;
     }
   }
-  TyKind r = empty_body ? TY_POLY
+  TyKind r = empty_body ? TY_NIL
            : tail_unreachable ? ret_acc[s]
            : infer_type(c, sc->body);
   /* a bare `Array.new` tail returns the poly array a marked `[]` tail

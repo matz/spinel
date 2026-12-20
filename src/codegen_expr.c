@@ -7531,6 +7531,22 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   view_unwind(mark);
 }
 
+static void emit_integer_lit(const NodeTable *nt, int id, Buf *b) {
+  /* Share one immutable Bignum per distinct literal (#4637). */
+  const char *big = nt_str(nt, id, "bigval");
+  if (big) buf_printf(b, "sp_bigl_get(%d)", bigl_intern(big));
+  else emit_int_lit(b, nt_int(nt, id, "value", 0));
+}
+
+static void emit_float_lit(const NodeTable *nt, int id, Buf *b) {
+  /* SP_FLT chooses the runtime type. Leave INFINITY and NAN as parsed. */
+  const char *v = nt_content(nt, id);
+  if (!v) buf_puts(b, "SP_FLT(0.0)");
+  else if (isdigit((unsigned char)v[0]) || (v[0] == '-' && isdigit((unsigned char)v[1])))
+    buf_printf(b, "SP_FLT(%s)", v);
+  else buf_puts(b, v);
+}
+
 static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int num = nt_ref(nt, id, "numeric");
@@ -7570,7 +7586,38 @@ static void emit_rational_lit(Compiler *c, int id, Buf *b) {
   buf_printf(b, "((sp_Rational){%sLL, %sLL})", rn ? rn : "0", rd ? rd : "1");
 }
 
-static void emit_source_file_lit(Compiler *c, int id, Buf *b) {
+static void emit_string_lit(const NodeTable *nt, int id, int command, Buf *b) {
+  const char *s = nt_str(nt, id, "content");
+  size_t len = s ? nt_str_len(nt, id, "content") : 0;
+  /* A command argument needs no Ruby string identity or freeze pragma. */
+  if (command) emit_str_literal_n(b, s ? s : "", len, 0);
+  else emit_str_literal_src(b, s ? s : "", len, (int)nt_int(nt, id, "fzl", 0));
+}
+
+static void emit_backtick_lit(Compiler *c, int id, NodeKind kind, Buf *b) {
+  buf_puts(b, "sp_backtick(");
+  if (kind == NK_XStringNode) emit_string_lit(c->nt, id, 1, b);
+  else emit_interp(c, id, b);
+  buf_puts(b, ")");
+}
+
+/* Both literal and interpolated symbols can contain embedded NULs. */
+static void emit_symbol_lit(Compiler *c, int id, NodeKind kind, Buf *b) {
+  if (kind == NK_SymbolNode) {
+    const char *s = nt_str(c->nt, id, "value");
+    int sid = comp_sym_intern_n(c, s ? s : "", s ? nt_str_len(c->nt, id, "value") : 0);
+    buf_printf(b, "((sp_sym)%d)", sid);
+  }
+  else {
+    int t = ++g_tmp;
+    buf_printf(b, "({ const char *_t%d = ", t);
+    emit_interp(c, id, b);
+    buf_printf(b, "; sp_sym_intern_n(_t%d, sp_str_byte_len(_t%d)); })", t, t);
+  }
+}
+
+/* Keep the path buffer off each recursive emit_expr_node frame. */
+__attribute__((noinline)) static void emit_source_file_lit(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   /* __FILE__ is a literal of its file: frozen under that file's pragma. */
   char mapped[SP_OUT_PATH_MAX];
@@ -7715,82 +7762,28 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
   const NodeTable *nt = c->nt;
 
   switch (ty_k) {
-  case NK_IntegerNode: {
-    const char *bigval = nt_str(nt, id, "bigval");
-    if (bigval) {
-      /* An Integer is immutable, so one slot per distinct literal serves
-         every use: the string was re-parsed and a Bignum re-allocated at
-         each one, every time the line ran (#4637). */
-      buf_printf(b, "sp_bigl_get(%d)", bigl_intern(bigval));
-      return;
-    }
-    emit_int_lit(b, nt_int(nt, id, "value", 0)); return;
-  }
-  case NK_FloatNode: {
-    /* SP_FLT(x): the runtime decides the type of a Float literal, as it does sp_float's
-       (INFINITY and NAN, which the parser gives for those, are left as they are) */
-    const char *v = nt_content(nt, id);
-    if (!v) v = "SP_FLT(0.0)";
-    if (isdigit((unsigned char)v[0]) || (v[0] == '-' && isdigit((unsigned char)v[1]))) buf_printf(b, "SP_FLT(%s)", v);
-    else buf_puts(b, v);
-    return;
-  }
+  case NK_IntegerNode: emit_integer_lit(nt, id, b); return;
+  case NK_FloatNode: emit_float_lit(nt, id, b); return;
   case NK_ImaginaryNode: emit_imaginary_lit(c, id, b); return;
   case NK_RationalNode: emit_rational_lit(c, id, b); return;
-  case NK_StringNode: {
-    const char *sc = nt_str(nt, id, "content");
-    emit_str_literal_src(b, sc ? sc : "", sc ? nt_str_len(nt, id, "content") : 0,
-                         (int)nt_int(nt, id, "fzl", 0));
-    return;
-  }
+  case NK_StringNode: emit_string_lit(nt, id, 0, b); return;
+  case NK_InterpolatedStringNode: emit_interp(c, id, b); return;
+  case NK_XStringNode:
+  case NK_InterpolatedXStringNode: emit_backtick_lit(c, id, ty_k, b); return;
+  case NK_InterpolatedSymbolNode:
+  case NK_SymbolNode: emit_symbol_lit(c, id, ty_k, b); return;
   case NK_SourceFileNode: emit_source_file_lit(c, id, b); return;
-  case NK_SourceLineNode: {
-    buf_printf(b, "%lld", (long long)nt_int(nt, id, "start_line", 0));
-    return;
-  }
-  case NK_SourceEncodingNode: {
-    buf_puts(b, "sp_box_encoding(sp_encoding_utf8())"); return;
-  }
+  case NK_SourceLineNode: buf_printf(b, "%lld", (long long)nt_int(nt, id, "start_line", 0)); return;
+  case NK_SourceEncodingNode: buf_puts(b, "sp_box_encoding(sp_encoding_utf8())"); return;
   case NK_RegularExpressionNode: {
     int ri = re_lit_index(c, id);
-    if (ri >= 0) buf_printf(b, "%s", re_pat_name(ri));
-    else buf_puts(b, "NULL");
-    return;
-  }
-  case NK_InterpolatedStringNode: emit_interp(c, id, b); return;
-  case NK_XStringNode: {
-    /* backtick content is a command argument, never a user-visible string */
-    const char *sc = nt_str(nt, id, "content");
-    buf_puts(b, "sp_backtick(");
-    emit_str_literal_n(b, sc ? sc : "", sc ? nt_str_len(nt, id, "content") : 0, 0);
-    buf_puts(b, ")");
-    return;
-  }
-  case NK_InterpolatedXStringNode: {
-    buf_puts(b, "sp_backtick(");
-    emit_interp(c, id, b);
-    buf_puts(b, ")");
-    return;
-  }
-  case NK_InterpolatedSymbolNode: {
-    /* Like String#to_sym, intern every byte of the evaluated String. */
-    int t = ++g_tmp;
-    buf_printf(b, "({ const char *_t%d = ", t);
-    emit_interp(c, id, b);
-    buf_printf(b, "; sp_sym_intern_n(_t%d, sp_str_byte_len(_t%d)); })", t, t);
+    buf_puts(b, ri >= 0 ? re_pat_name(ri) : "NULL");
     return;
   }
   case NK_TrueNode: buf_puts(b, "1"); return;
-  case NK_LoadNode: emit_load_call(c, id, b); return;
   case NK_FalseNode:
   case NK_NilNode: buf_puts(b, "0"); return;  /* default in numeric/bool context */
-  case NK_SymbolNode: {
-    /* the node's own byte length: a symbol literal may hold a NUL (#nul) */
-    const char *svl = nt_str(nt, id, "value");
-    int sid = comp_sym_intern_n(c, svl ? svl : "", svl ? nt_str_len(nt, id, "value") : 0);
-    buf_printf(b, "((sp_sym)%d)", sid);
-    return;
-  }
+  case NK_LoadNode: emit_load_call(c, id, b); return;
   case NK_LambdaNode: emit_proc_literal(c, id, b); return;
   case NK_CaseNode: emit_case_expr(c, id, b); return;
   case NK_CaseMatchNode: emit_case_match_value(c, id, b); return;

@@ -13,3 +13,9 @@ e.filename = "t.erb"
 e.lineno = 3
 p e.filename, e.lineno
 p ERB.new("ran\n").run
+Native = :top
+class ErbUtilHost
+  include ERB::Util
+  def self.native_const = Native
+end
+p defined?(ERB::Util::Native), ErbUtilHost.native_const

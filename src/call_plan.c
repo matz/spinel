@@ -7286,6 +7286,9 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);
+    /* (a Struct's member of the name, which no statement of the record makes: the member's reader, there with the
+       class) */
+    if (vi < 0 && ml.kind == ML_NONE && scope_is_struct_synth(c, mi)) { vi = mi; ml.kind = ML_METHOD; }
     /* (a conditional def the record cannot place: the table's dispatch, run where its cell tells a version is defined) */
     int live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi);
     if (vi < 0 || (ml.kind == ML_TABLE && !live) || !cplan_conv_zero_enters(c, vi)) continue;

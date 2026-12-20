@@ -430,7 +430,12 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if (seq && argc == 1 && (FX_IS("each_slice") || FX_IS("each_cons"))) {
     SP_GC_ROOT_RBVAL(r);
     sp_int n = sp_poly_arg_int_chk(argv[0]);
-    *out = sp_box_obj(sp_poly_regroup(r, n, FX_IS("each_cons")), SP_BUILTIN_ENUMERATOR);
+    int cons = FX_IS("each_cons");
+    sp_Enumerator *res = sp_poly_regroup(r, n, cons);
+    SP_GC_ROOT(res);
+    if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p)
+      fx_regroup_size_attach(res, (sp_Enumerator *)r.v.p, n, cons);
+    *out = sp_box_obj(res, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
   if (seq && FX_IS("cycle") && (argc == 0 || argc == 1)) {

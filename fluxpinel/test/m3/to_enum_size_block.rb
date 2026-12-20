@@ -38,3 +38,29 @@ o = Object.new
 p o.to_enum(:foo) { self.equal?(o) }.size
 p [4, 5].to_enum(:each_slice, 2) { |n| 7 + n }.size
 p [4, 5].each_slice(2).size
+
+cnt = 5
+es = Object.new.to_enum(:each) { cnt }
+p [es.with_index.size, es.with_index(10).size, es.each_with_index.size]
+p [es.each_slice(1).size, es.each_slice(2).size, es.each_slice(5).size, es.each_slice(6).size]
+p [es.each_cons(1).size, es.each_cons(2).size, es.each_cons(5).size, es.each_cons(6).size]
+p [es.with_index.each_slice(2).with_index.size, es.each_slice(2).each_cons(2).size]
+cnt = 0
+p [es.with_index.size, es.each_slice(2).size, es.each_cons(2).size]
+cnt = nil
+p [es.with_index.size, es.each_slice(2).size, es.each_cons(2).size]
+cnt = Float::INFINITY
+p [es.with_index.size, es.each_slice(2).size, es.each_cons(2).size]
+cnt = 1000000000000000000000000000000
+p [es.each_slice(2).size, es.each_cons(2).size]
+
+ef = Object.new.to_enum(:find) { 4 }
+p [ef.with_index.size, ef.each_slice(2).size]
+
+en = Enumerator.new(5) { |y| 5.times { |i| y << i } }
+p [en.with_index.size, en.each_slice(2).size, en.each_cons(2).size]
+ep = Enumerator.new(-> { 5 }) { |y| 5.times { |i| y << i } }
+p [ep.with_index.size, ep.each_slice(2).size, ep.each_cons(2).size]
+
+e_nosize = Object.new.to_enum(:each)
+p [e_nosize.with_index.size, e_nosize.each_slice(2).size, e_nosize.each_cons(2).size]

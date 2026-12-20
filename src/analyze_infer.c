@@ -1610,7 +1610,7 @@ static int ie_jump_ty(const NodeTable *nt, int jump, void *ud) {
      infer_type reports for a SplatNode in an array literal; a bare `next`
      yields nil (`[1,2].map { |v| next if v == 1; v }` is [nil, 2]), and so
      does a bare `break`, which leaves a lambda with nil (#8277) */
-  TyKind s = an == 0 ? TY_NIL : nt_kind(nt, av[0]) == NK_SplatNode ? TY_POLY_ARRAY : infer_type(jt->c, av[0]);
+  TyKind s = an == 0 ? TY_NIL : nt_kind(nt, av[0]) == NK_SplatNode ? TY_POLY_ARRAY : an_jump_value_ty(jt->c, av[0]);   /* (an empty `{}` or `[]`: boxed) */
   if (s != TY_UNKNOWN) jt->ty = jt->ty == TY_UNKNOWN ? s : ty_unify(jt->ty, s);
   return 0;
 }

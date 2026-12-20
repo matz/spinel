@@ -1123,6 +1123,8 @@ static int splice_jump_ty(const NodeTable *nt, int jump, void *ud) {
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   /* keep in step with ie_block_break_next_ty */
   TyKind s = an > 0 ? repr_as_ty(st->c, av[0]) : nt_kind(nt, jump) == NK_NextNode ? TY_NIL : TY_UNKNOWN;
+  /* (an empty `{}` or `[]`, of no type of its own, is boxed: an_jump_value_ty) */
+  if (s == TY_UNKNOWN && an > 0 && an_empty_container_kind(st->c, av[0])) s = TY_POLY;
   if (s != TY_UNKNOWN) st->ty = st->ty == TY_UNKNOWN ? s : ty_unify(st->ty, s);
   return 0;
 }

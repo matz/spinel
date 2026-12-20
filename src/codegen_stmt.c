@@ -22387,47 +22387,11 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     }
   }
 
-  /* `y << v` / `y.yield(v)` inside an Enumerator.new generator lowers to a
-     Fiber.yield. Intercept here so the statement-level `<<` mutation fast path
-     does not treat the yielder as an array; emit_expr routes through emit_call's
-     yielder rewrite. */
   if (g_cg.fn.yielder_name && ty_k == NK_CallNode) {
-    int yrcv = nt_ref(nt, id, "receiver");
-    const char *ynm = nt_str(nt, id, "name");
-    /* `y << a << b` chains: `y << a` answers the yielder, so the second push
-       has the first as its receiver. Emit the receiver's push first and then
-       this one, rather than reading the yield's value as a container (#3581).
-       Parentheses around the inner push are transparent. */
-    int ychain = 0;
-    if (yrcv >= 0 && ynm && sp_streq(ynm, "<<")) {
-      int r2 = yrcv;
-      while (r2 >= 0 && nt_kind(nt, r2) == NK_ParenthesesNode) {
-        int pb = nt_ref(nt, r2, "body"); int pn2 = 0;
-        const int *pd = pb >= 0 ? nt_arr(nt, pb, "body", &pn2) : NULL;
-        r2 = (pn2 == 1 && pd) ? pd[0] : -1;
-      }
-      if (r2 >= 0 && nt_kind(nt, r2) == NK_CallNode &&
-          nt_name_is(nt, r2, SYM_LSHIFT)) {
-        int r3 = nt_ref(nt, r2, "receiver");
-        while (r3 >= 0 && nt_kind(nt, r3) == NK_CallNode &&
-               nt_name_is(nt, r3, SYM_LSHIFT))
-          r3 = nt_ref(nt, r3, "receiver");
-        if (r3 >= 0 && nt_kind(nt, r3) == NK_LocalVariableReadNode &&
-            nt_str(nt, r3, "name") && sp_streq(nt_str(nt, r3, "name"), g_cg.fn.yielder_name)) {
-          emit_stmt(c, r2, b, indent);   /* the earlier push(es) in the chain */
-          ychain = 1;
-          yrcv = r3;
-        }
-      }
-    }
-    if (ychain ||
-        (yrcv >= 0 && ynm && (sp_streq(ynm, "<<") || sp_streq(ynm, "yield")) &&
-        nt_kind(nt, yrcv) == NK_LocalVariableReadNode &&
-        nt_str(nt, yrcv, "name") && sp_streq(nt_str(nt, yrcv, "name"), g_cg.fn.yielder_name))) {
-      /* Emit the Fiber.yield directly: re-dispatching `y.yield(v)` through
-         emit_expr would let the yield-keyword inlining intercept it. */
+    Buf call = {0};
+    if (emit_yielder_call(c, id, 0, &call)) {
       emit_indent(b, indent);
-      emit_yielder_yield(c, id, ynm, b);
+      buf_drain_to(&call, b);
       buf_puts(b, ";\n");
       return;
     }

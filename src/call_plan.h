@@ -2549,6 +2549,10 @@ int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's met
    a global, an ivar, an unseen caller) is not. */
 int cplan_nil_written(int why);
 
+/* Direct calls on the active Enumerator.new block parameter. */
+typedef enum { CY_NONE, CY_PUSH, CY_YIELD } YielderCall;
+YielderCall cplan_yielder_call(Compiler *c, int id, const char *param);
+
 /* ---- CB_*: what a call's `&` argument does ----
    A `&fe` argument is bound as written (a Proc, Method, Symbol, Hash, an
    object with to_proc, nil), or cannot become a block and raises TypeError

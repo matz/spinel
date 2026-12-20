@@ -19162,18 +19162,6 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
   return sp_enum_pairs_ewo(sp_box_poly_array(pairs), sp_box_obj(e, SP_BUILTIN_ENUMERATOR), memo);
 }
 
-sp_RbVal sp_yield_splat_pack(sp_RbVal a) { a = sp_arr_res(a);
-  if (a.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(a.cls_id)) return sp_yield_one(a);
-  SP_GC_ROOT_RBVAL(a);
-  sp_int n = sp_poly_length(a);
-  if (n == 0) return sp_box_empty_step();
-  if (n == 1) return sp_yield_one(sp_poly_arr_get(a, 0));
-  sp_PolyArray *r = sp_PolyArray_new_pack();
-  SP_GC_ROOT(r);
-  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, sp_poly_arr_get(a, i));
-  return sp_box_poly_array(r);
-}
-
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);

@@ -613,32 +613,6 @@ int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb) {
   return 1;
 }
 
-void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  buf_puts(b, "sp_Fiber_yield(");
-  /* y.yield(*xs) yields as many values as xs holds */
-  if (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode) {
-    buf_puts(b, "sp_yield_splat_pack(");
-    emit_boxed(c, nt_ref(nt, av[0], "expression"), b);
-    buf_puts(b, ")");
-  }
-  else if (ac == 1) { buf_puts(b, "sp_yield_one("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-  else if (ac > 1) {
-    /* y.yield(a, b, ...) yields an array of the values */
-    int t = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    emit_root_ptr(g_pre, "sp_PolyArray", t, "sp_PolyArray_new_pack()", "\n");
-    for (int k = 0; k < ac; k++) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", t); emit_boxed(c, av[k], g_pre); buf_puts(g_pre, ");\n");
-    }
-    buf_printf(b, "sp_box_poly_array(_t%d)", t);
-  }
-  else buf_puts(b, sp_streq(cn, "yield") ? "sp_box_empty_step()" : "sp_box_nil()");
-  buf_puts(b, ")");
-}
-
 static void buf_grow(Buf *b, size_t need) {
   size_t nc = b->cap ? b->cap * 2 : 256;
   while (nc < need) nc *= 2;

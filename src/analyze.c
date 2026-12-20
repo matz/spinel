@@ -42393,6 +42393,23 @@ int dsend_kwless_fallback(Compiler *c, int id) {
   nt_node_set_arr(nt, an, "arguments", &sp, 1);
   return 1;
 }
+/* Before inference the receiver is known from the generator's parameter.
+   Keep the splat intact for the same direct push the call plan sees. */
+static int direct_yielder_push(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int q = par[id]; q >= 0; q = par[q]) {
+    if (nt_kind(nt, q) == NK_DefNode || nt_kind(nt, q) == NK_LambdaNode) break;
+    if (nt_kind(nt, q) != NK_BlockNode) continue;
+    int gen = par[q];
+    if (nt_kind(nt, gen) != NK_CallNode) continue;
+    int r = nt_ref(nt, gen, "receiver");
+    if (nt_is_const_ref_kind(nt_kind(nt, r)) && is_enumerator_generator(key_name(c, r), nt_str(nt, gen, "name")))
+      return cplan_yielder_call(c, id, block_param_name(c, q, 0)) == CY_PUSH;
+  }
+  return 0;
+}
+
 /* Is call id's block argument the `&` of its def's own block parameter: an
    anonymous `&`, or a read of the parameter's name? */
 static int splat_own_block_param(NodeTable *nt, int id) {
@@ -42447,6 +42464,9 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     const char *cnm = nt_str(nt, id, "name");
     if (!cnm) continue;
     if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
+    /* A yielder checks its own push count after spreading the arguments.
+       The general boxed dispatch falls back to one argument on a miss. */
+    if (nt_name_is(nt, id, SYM_LSHIFT) && direct_yielder_push(c, id)) continue;
     /* Kernel's raise takes no block: a `&b` of the method's own block
        parameter (a Proc or nil, which no to_proc converts) or an anonymous
        `&` is dropped, and the splat spreads as it does without one */
@@ -43609,6 +43629,9 @@ static void desugar_block_arg_order(Compiler *c) {
     if (!is_super && nt_kind(nt, id) != NK_CallNode) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    /* A direct yielder push holds its receiver, spread and block in that
+       order itself. Keep the chain visible to its count check. */
+    if (!is_super && nt_name_is(nt, id, SYM_LSHIFT) && direct_yielder_push(c, id)) continue;
     /* (a builtin `new` that builds its empty value holds every operand in CRuby's order itself: desugar_builtin_new_init_args) */
     int bnf = is_super ? BNF_NONE : cplan_builtin_new_form(c, id);
     if (bnf == BNF_EMPTY || bnf == BNF_RAISE) continue;

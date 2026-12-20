@@ -1683,7 +1683,7 @@ void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b);
 /* The selected receiver type determines both storage and rooting.
    TY_POLY requests a boxed receiver. Close with "; })" when this opens. */
 int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb);
-void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b);
+int emit_yielder_call(Compiler *c, int id, int value, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
 int emit_class_freeze_guard(Compiler *c, int id, Buf *b);

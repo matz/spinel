@@ -8112,6 +8112,13 @@ int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind) {
   return 0;
 }
 
+/* A conditional arm has a distinct internal name. Reflection and super
+   both use the Ruby name of the definition, before any proc-form suffix. */
+const char *comp_def_ruby_name(const Compiler *c, int def_node) {
+  const char *base = nt_str(c->nt, def_node, "cond_base");
+  return base ? base : nt_str(c->nt, def_node, "name");
+}
+
 /* The name `super` resolves under from the scope named `name` whose class's
    parent is `parent`. A yielding method's proc-form clone (make_yield_proc_forms)
    is named "<m>#pf", and its super wants the ancestor's own clone when that
@@ -8135,7 +8142,7 @@ const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_CallNode && strncmp(s->name, "__memo ", 7) == 0)
     return s->name + 7;
   if (!s->name || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return u;
-  const char *dn = nt_str(c->nt, s->def_node, "name");
+  const char *dn = comp_def_ruby_name(c, s->def_node);
   if (!dn) return u;
   size_t dl = strlen(dn);
   size_t n = strlen(u);

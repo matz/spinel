@@ -984,16 +984,19 @@ void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` *
    in module `mod` is gated by method-body `extend` link cells. */
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b);
 typedef struct {
-  const char *self;
+  const char *self, *deref;
   const Scope *scope;
   int depth;
   const char *proc_ref;  /* materialized block, including a known absent block */
 } ArmDflt;
 extern ArmDflt g_arm_dflt;
-static inline ArmDflt arm_dflt_enter(const char *self, const Scope *scope) {
+static inline ArmDflt arm_dflt_enter_with_deref(const char *self, const char *deref, const Scope *scope) {
   ArmDflt sv = g_arm_dflt;
-  g_arm_dflt = (ArmDflt){ self, scope, g_cg.fn.expr_depth, NULL };
+  g_arm_dflt = (ArmDflt){ self, deref, scope, g_cg.fn.expr_depth, NULL };
   return sv;
+}
+static inline ArmDflt arm_dflt_enter(const char *self, const Scope *scope) {
+  return arm_dflt_enter_with_deref(self, "->", scope);
 }
 static inline ArmDflt arm_dflt_proc_enter(const char *self, const Scope *scope, const char *ref) {
   ArmDflt sv = arm_dflt_enter(self, scope);

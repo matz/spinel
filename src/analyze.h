@@ -1144,6 +1144,21 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
    cap. */
 typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* Instance versions reachable at a capture from this point on. A
+   builtin mixin already answering the name ends the search. For one
+   that can run later, record its ancestry cell before the first
+   version it shadows. Together the two lists fit in cap. covered means
+   a user history always stops the search before the builtin fallback. */
+/* Adjacent cells joined by and_next are one path through nested includes. */
+typedef struct { int before, cell, and_next; } ElabCaptureInclude;
+typedef struct {
+  ElabCaptureInclude *items;
+  int n, covered;
+  int fixed;  /* a builtin answers without a guarded include */
+  int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
+} ElabCaptureIncludes;
+int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
+                          ElabCaptureIncludes *includes);
 /* the body whose extent version ev takes (a call may run before that body
    does): the method body that makes it (LrDef.body), or the file root of
    the load region it stands in, where its region's requires order it

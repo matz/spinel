@@ -245,7 +245,7 @@ static const char *method_def_name(Compiler *c, int mi) {
   int dn = c->scopes[mi].def_node;
   if (dn >= 0 && nt_kind(nt, dn) != NK_DefNode && c->scopes[mi].alias_of) return comp_scope_def_name(c, &c->scopes[mi]);
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || bam_builtin_sym(c, mi, NULL)) return NULL;
-  return nt_str(nt, dn, "name");
+  return comp_def_ruby_name(c, dn);
 }
 
 /* A class's name as a Method's rendering writes it */
@@ -4156,15 +4156,15 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
    as a constant's capture does; CRuby's NameError for a class of the program without it, NotImplementedError for
    a builtin class (and for public_instance_method, which no class value takes), and NoMethodError for a value
    that is no class. cplan_boxed_instance_name selects the captures that take this path. */
-/* Might a builtin answer sym for the instances of the program's class k, where the program defines none: a builtin
-   module its chain includes, Object's and Kernel's methods for a class under Object, any builtin's for a class under
-   another builtin (Struct, an exception). Such a capture is no NameError: an UnboundMethod of a builtin method is not
-   modeled. */
-static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym) {
-  if (comp_chain_core_answers(c, k, sym)) return 1;
-  if (comp_class_is_module(c, &c->classes[k])) return 0;
-  if (class_builtin_parent(c, k) != -116) return builtin_method_known_any(sym);
-  return builtin_every_object_answers(sym, 0);
+/* A lookup may reach the same builtin through several classes or
+   versions. Report one refusal per site and defer only the affected
+   arms, so an earlier user method remains callable. */
+static void emit_unmodeled_builtin_capture(Compiler *c, int id, int *reported, Buf *b) {
+  const char *msg = "instance_method of a builtin method on a class held in a variable is not supported";
+  if (!defer_refusals_at(c, id)) unsupported_feature(c, id, msg);
+  if (!*reported && !g_unsup.probe) unsupported_feature_in_place(c, id, msg);
+  *reported = 1;
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s\");", msg);
 }
 static int emit_boxed_class_instance_method(Compiler *c, int id, const char *name, int recv, int argc, Buf *b) {
   if (recv < 0) return 0;
@@ -4184,26 +4184,14 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
                tv, tr, tv, tc, tv, tc);
     emit_class_value_key(c, recv, clv, b);
     buf_puts(b, ") {");
+    int reported = 0;
     for (int k = 0; k < c->nclasses; k++) {
-      CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
-      if (arm.kind == CP_IM_SKIP) continue;
+      CplanInstanceArm arms[VER_MAX_ARMS];
+      int n = cplan_boxed_instance_arms(c, id, k, sym, arms);
+      if (!n) continue;
+      CplanInstanceArm arm = arms[0];
       if (arm.kind == CP_IM_UNTOLD) {
         unsupported_feature(c, id, "a dynamic instance_method capture spanning an undef");
-        continue;
-      }
-      if (arm.kind == CP_IM_ABSENT && boxed_absent_builtin_may_answer(c, k, sym)) {
-        buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a builtin method, on a class held in a variable, is not modeled\"); break;", k, name);
-        continue;
-      }
-      if (arm.kind == CP_IM_ABSENT) {
-        buf_printf(b, " case %d: ", k);
-        buf_printf(b, "sp_exc_stage_recv(_t%d); sp_exc_stage_name(", tv);
-        emit_str_literal(b, sym);
-        buf_puts(b, "); ");
-        buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
-                   comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
-        emit_c_escaped(b, sym);
-        buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d)))); break;", tc);
         continue;
       }
       /* (an entry that tells the versions apart at run time: no one method to bind) */
@@ -4217,11 +4205,51 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
         buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a module's method its includers copied, on a module held in a variable, is not modeled\"); break;", k, name);
         continue;
       }
-      buf_printf(b, " case %d: _t%d = ", k, tr);
-      emit_unbound_capture(c, id, arm.mi, b);
-      buf_puts(b, ";");
-      /* (a class's own method: its owner is the class the value holds, one a Class.new made at run time included) */
-      if (arm.own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+      buf_printf(b, " case %d: ", k);
+      for (int j = 0; j < n; j++) {
+        const CplanInstanceArm *a = &arms[j];
+        if (a->cell[0]) {
+          buf_puts(b, j ? " else if (" : "if (");
+          while (a->kind == CP_IM_GUARD) {
+            emit_cell_match(c, a->cell, a->version, b);
+            buf_puts(b, " && ");
+            a = &arms[++j];
+          }
+          emit_cell_match(c, a->cell, a->version, b);
+          if (a->selector) {
+            buf_puts(b, " && ");
+            emit_cell_match(c, a->selector, a->choice, b);
+          }
+          buf_puts(b, ") { ");
+        }
+        if (a->kind == CP_IM_BUILTIN) emit_unmodeled_builtin_capture(c, id, &reported, b);
+        else if (a->kind == CP_IM_METHOD) {
+          buf_printf(b, "_t%d = ", tr);
+          emit_unbound_capture(c, id, a->mi, b);
+          buf_puts(b, ";");
+          if (a->forward_owner1) buf_printf(b, " _t%d->owner = (sp_Class){%d, NULL};", tr, a->forward_owner1 - 1);
+          else if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+        }
+        if (a->cell[0]) buf_puts(b, " }");
+      }
+      /* An undef stops even a builtin. Falling off the chain after
+         remove_method can still expose a builtin ancestor. */
+      int builtin = arm.builtin_fallback;
+      if (builtin) {
+        if (arm.cell[0]) buf_puts(b, " else ");
+        emit_unmodeled_builtin_capture(c, id, &reported, b);
+      }
+      if (arm.cell[0] || (!builtin && arm.kind != CP_IM_METHOD)) {
+        if (arm.cell[0]) buf_printf(b, " if (!_t%d) { ", tr);
+        buf_printf(b, "sp_exc_stage_recv(_t%d); sp_exc_stage_name(", tv);
+        emit_str_literal(b, sym);
+        buf_puts(b, "); ");
+        buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
+                   comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
+        emit_c_escaped(b, sym);
+        buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d))));", tc);
+        if (arm.cell[0]) buf_puts(b, " }");
+      }
       buf_puts(b, " break;");
     }
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "

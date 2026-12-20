@@ -8127,7 +8127,8 @@ const char *class_value_instance_method_sym(Compiler *c, int node) {
   const char *sym = method_sym_arg(c, node);
   if (recv < 0 || !sym || builtin_object_method_known(sym)) return NULL;
   TyKind rt = infer_type(c, recv);
-  if (rt == TY_POLY || (rt == TY_CLASS && class_recv_is_dynamic(c, recv))) return sym;
+  if (rt == TY_POLY || (rt == TY_CLASS && class_recv_is_dynamic(c, recv)))
+    return cplan_boxed_instance_name(c, node, nm, rt, 1) ? NULL : sym;
   int ci = rt == TY_CLASS ? class_recv_static_ci(c, recv) : -1;
   return ci >= 0 && !is_builtin_reopen(c->classes[ci].name) ? sym : NULL;
 }
@@ -8142,7 +8143,8 @@ int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *s
   int recv = nt_ref(c->nt, id, "receiver");
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
   if (cs && !cs->all && k < c->cls_fact_ncls && !cls_set_has(cs, k + c->cls_fact_ncls)) return -1;
-  return cplan_instance_target(c, id, k, sym, ml);
+  int mi = cplan_instance_target(c, id, k, sym, ml);
+  return cplan_instance_bind_call(c, id) ? cplan_bind_attr_target(c, k, sym, mi, ml) : mi;
 }
 
 /* The instance method that class `ci` binds for such a bind_call, or -1 when
@@ -8152,7 +8154,7 @@ int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *s
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless) {
   if (ci < 0 || ci >= c->nclasses || is_builtin_reopen(c->classes[ci].name)) return -1;
   /* (the method `ci.instance_method(sym)` captures where cap, the call that makes the Method, runs) */
-  MethodLookup mml = { .def_class = -1 }, hml = { .def_class = -1 };
+  MethodLookup mml = { .def_class = -1 };
   int mi = cplan_instance_target(c, cap, ci, sym, &mml);
   /* (an entry that tells the versions apart at run time is a method these arms have no call of, and no survey asks the
      capture's entry for them: the table's method stands for that class, as the arm has always bound it) */
@@ -8161,24 +8163,7 @@ int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, 
     mi = call_target(c, -1, ci, sym, CT_METHODS | CT_SHARED, &mml);
     mtab_leave(c);
   }
-  int mdc = mml.def_class;
-  /* an attr reader or writer declared below any def of the name binds its
-     `__bind x`, a method of the class that declares it
-     (desugar_bind_attr_helpers) */
-  char hn[300], base[256];
-  int hmi = -1;
-  if (snprintf(hn, sizeof hn, "__bind %s", sym) < (int)sizeof hn) {
-    /* (the compiler's own synthesized helper: it names no method of the program's, no call's question) */
-    mtab_enter(c);
-    hmi = call_target(c, -1, ci, hn, CT_METHODS | CT_SHARED, &hml);
-    mtab_leave(c);
-  }
-  int hdc = hml.def_class;
-  MethodLookup aml = { .def_class = -1 };
-  int wr = setter_base_name(sym, base, sizeof base);
-  call_target(c, -1, ci, wr ? base : sym, wr ? CT_WRITER : 0, &aml);
-  int attr = aml.kind == ML_ATTR;
-  if (hmi >= 0 && attr && (mi < 0 || (hdc != mdc && is_descendant(c, hdc, mdc)))) mi = hmi;
+  mi = cplan_bind_attr_target(c, ci, sym, mi, &mml);
   if (mi < 0) return -1;
   const ClassInfo *k = &c->classes[ci];
   Scope *tm = &c->scopes[mi];

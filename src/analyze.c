@@ -12703,6 +12703,7 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   if (line) nt_node_set_int(nt, tp, "node_line", line);
   int stm[2] = { w, tp };
   nt_node_set_arr(nt, body, "body", stm, 2);
+  cplan_symbol_proc_id(c, id, body, w);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);

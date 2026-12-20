@@ -29926,8 +29926,17 @@ int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, cha
   else cell[0] = 0;
   return string;
 }
+/* Symbol#to_proc binds its receiver once before making a lambda.
+   Publish at that boundary, inside the expression's own guard. */
+void cplan_symbol_proc_id(Compiler *c, int id, int body, int bind) {
+  int evals = (int)nt_int(c->nt, id, "method_id_cell", 0);
+  if (!evals) return;
+  char cell[32];
+  ver_eval_cell_name(evals, cell);
+  elab_record_write(c, ver_cell_put(c, cell, body, bind, 1, 1));
+}
 const LocalVar *cplan_ivar_id_write(Compiler *c, int id) {
-  int evals = (int)nt_int(c->nt, id, "ivar_id_cell", 0);
+  int evals = (int)nt_int(c->nt, id, "method_id_cell", 0);
   if (!evals) return NULL;
   char cell[32];
   ver_eval_cell_name(evals, cell);
@@ -30078,7 +30087,7 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
       while ((at = elab_next_id_site(c, &evals, &on_success)) >= 0) {
         if (on_success) {
-          nt_node_set_int((NodeTable *)c->nt, at, "ivar_id_cell", index);
+          nt_node_set_int((NodeTable *)c->nt, at, "method_id_cell", index);
           continue;
         }
         int list = elab_stmt_list(c, at, NULL);

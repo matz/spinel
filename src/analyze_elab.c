@@ -25686,6 +25686,17 @@ void elab_index_method_id(Compiler *c, const char *name) {
           sp_streq(nt_str(c->nt, args[0], "content"), name)) lr_note_id_at(r, name, id, 1);
     }
   }
+  /* A dynamic symbol alone does not intern a method ID. Converting
+     it to a Proc does, even if the resulting Proc is never invoked. */
+  for (int id = an_calls_named_first(c, "to_proc"); id >= 0; id = an_calls_named_next(id)) {
+    const NodeTable *nt = c->nt;
+    int sym = nt_ref(nt, id, "receiver");
+    if (nt_kind(nt, sym) != NK_CallNode || !is_symbol_conversion(nt_str(nt, sym, "name")) ||
+        nt_ref(nt, sym, "arguments") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
+    int str = nt_ref(nt, sym, "receiver");
+    if (nt_kind(nt, str) == NK_StringNode && sp_streq(nt_str(nt, str, "content"), name))
+      lr_note_id_at(r, name, id, 1);
+  }
   char *writer = setter_name_of(name);
   for (int w = 0; w <= 1; w++) {
     const LrVers *x = lr_vers(r, w ? writer : name);

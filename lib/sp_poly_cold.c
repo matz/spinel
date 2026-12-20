@@ -17390,7 +17390,7 @@ sp_RbVal sp_poly_int_powmod(sp_RbVal v, sp_RbVal e, sp_RbVal m) {
   return sp_box_bigint(sp_bigint_powmod(base, ei, mod));
 }
 
-sp_RbVal sp_num_step_chk(sp_RbVal s, int nil_raises) { s = sp_arr_res(s);
+sp_RbVal sp_num_step_chk(sp_RbVal s, int block, int nil_raises) { s = sp_arr_res(s);
   if (s.tag == SP_TAG_INT || s.tag == SP_TAG_FLT) return s;
   if (s.tag == SP_TAG_NIL) {
     if (nil_raises) sp_raise_cls("TypeError", "step must be numeric");
@@ -17402,6 +17402,11 @@ sp_RbVal sp_num_step_chk(sp_RbVal s, int nil_raises) { s = sp_arr_res(s);
     sp_raise_cls("TypeError", s.v.b ? "0 can't be coerced into TrueClass" : "0 can't be coerced into FalseClass");
   if (s.tag != SP_TAG_OBJ) return s;
   if (sp_poly_is_hash_kind(s.cls_id)) sp_raise_cls("TypeError", "no implicit conversion of Integer into Hash");
+  /* A block checks for zero before asking the stride for its direction. */
+  if (block && s.cls_id == SP_BUILTIN_COMPLEX) {
+    if (sp_poly_zero_p(s)) sp_raise_cls("ArgumentError", "step can't be 0");
+    sp_raise_cls("TypeError", "0 can't be coerced into Complex");
+  }
   if (sp_poly_is_array_kind(s.cls_id) || s.cls_id == SP_BUILTIN_RANGE || s.cls_id == SP_BUILTIN_FLOAT_RANGE ||
       s.cls_id == SP_BUILTIN_STR_RANGE || s.cls_id == SP_BUILTIN_TIME_RANGE || s.cls_id == SP_BUILTIN_OBJ_RANGE)
     sp_raise_cls("TypeError", sp_sprintf("0 can't be coerced into %s", sp_poly_class_name(s)));

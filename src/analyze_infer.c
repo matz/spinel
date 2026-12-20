@@ -8322,7 +8322,7 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
     for (int sk = 0; sk < sc; sk++)
       if (infer_type(c, sv[sk]) == TY_BIGINT) { *out = TY_POLY_ARRAY; return 1; }
     /* and so does an Integer's Rational limit or step */
-    if (rt == TY_INT && an_step_rat_bound(c, id, 1)) { *out = TY_POLY_ARRAY; return 1; }
+    if (rt == TY_INT && an_int_step_boxed(c, id, 1)) { *out = TY_POLY_ARRAY; return 1; }
     if ((ty_is_int_or_float(rt)) && (sc == 0 || nt_kind(nt, sv[0]) == NK_NilNode)) { *out = TY_ENUMERATOR; return 1; }
     if (rt == TY_INT && !isf && infer_type(c, sv[0]) == TY_POLY) { *out = TY_ENUMERATOR; return 1; }
     { *out = isf ? TY_FLOAT_ARRAY : TY_INT_ARRAY; return 1; }
@@ -16715,6 +16715,14 @@ static int an_rat_operand(Compiler *c, int n, int infer) {
   return t == TY_RATIONAL || (t == TY_POLY && an_rat_value(c, n));
 }
 
+/* A runtime limit can be nil. Converting it to Float before the
+   walk has checked for an open end would raise instead. */
+int an_float_step_dynamic_limit(Compiler *c, int id) {
+  int n;
+  const int *av = nt_call_args(c->nt, id, &n);
+  return n > 0 && comp_ntype(c, av[0]) == TY_POLY;
+}
+
 /* An Integer's step(limit[, step]) with a Rational limit or step and no
    Float among them: it walks the boxed sequence a Rational receiver walks,
    so `1.step(3, 1r/2)` yields 1, (3/2), (2/1), ... In the Integer loop the
@@ -16726,16 +16734,16 @@ static int an_rat_operand(Compiler *c, int n, int infer) {
    Integer loop cut 1.5 to 1 and 0.5 to 0. Under --int-overflow=promote
    too: an Integer local boxed there is still typed an Integer, so only a
    value of no known kind walks boxed. A nil limit (no end) with such a
-   step and a block walks boxed as well, endlessly: the endless Integer
-   loop cut the step as the bounded one did. */
-int an_step_rat_bound(Compiler *c, int id, int infer) {
+   step and a block walks boxed too, as does a Rational or wide stride
+   with no limit. */
+int an_int_step_boxed(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
   int sc; const int *sv = nt_call_args(nt, id, &sc);
   if (sc < 1 || sc > 2) return 0;
   int bn = nt_ref(nt, id, "block");
   int blk = bn >= 0 && nt_kind(nt, bn) == NK_BlockNode;
-  if (nt_kind(nt, sv[0]) == NK_NilNode &&
-      !(blk && sc == 2 && (infer ? infer_type(c, sv[1]) : comp_ntype(c, sv[1])) == TY_POLY)) return 0;
+  int open = nt_kind(nt, sv[0]) == NK_NilNode;
+  if (open && !blk) return 0;
   TyKind limit = TY_UNKNOWN, stride = sc == 1 ? TY_INT : TY_UNKNOWN;
   int rat = 0, flt = 0, poly = 0;
   for (int k = 0; k < sc; k++) {
@@ -16747,6 +16755,9 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
     else if (an_rat_operand(c, sv[k], infer)) rat = 1;
     else if (t == TY_POLY) poly = 1;
   }
+  /* Without a limit only the machine Integer pair stays Integer.
+     The boxed walk converts a Rational or a wide stride to Float. */
+  if (open && stride == TY_BIGINT) return 1;
   /* With an Integer stride and a block, an infinite Float limit yields
      Integers and a finite one yields Floats. Let the boxed walk decide
      at run time unless the literal is finite (1e400 parses as INFINITY). */
@@ -16759,22 +16770,6 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
      nil one there is an endless Enumerator, and it takes a boxed step) */
   if (!blk && poly && !rat && limit == TY_POLY) return 0;
   return poly || (rat && !flt);
-}
-
-/* `i.step(limit, s) { |v| }` with an Integer i and s and a Float limit that
-   is not a finite literal: an infinite limit in the step's direction walks
-   Integers, as CRuby's int_step does, and any other one walks Floats, so
-   the block's value is boxed (emit at the Float walk). */
-int an_step_int_float_limit(Compiler *c, int id, int infer) {
-  const NodeTable *nt = c->nt;
-  int sc; const int *sv = nt_call_args(nt, id, &sc);
-  int bn = nt_ref(nt, id, "block");
-  if (sc < 1 || sc > 2 || bn < 0 || nt_kind(nt, bn) != NK_BlockNode) return 0;
-  int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || (infer ? infer_type(c, recv) : comp_ntype(c, recv)) != TY_INT) return 0;
-  if ((infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_FLOAT || nt_kind(nt, sv[0]) == NK_FloatNode) return 0;
-  if (sc == 2 && (infer ? infer_type(c, sv[1]) : comp_ntype(c, sv[1])) != TY_INT) return 0;
-  return 1;
 }
 
 /* An Integer Range's step(r) with a Rational r (a literal's bounds both

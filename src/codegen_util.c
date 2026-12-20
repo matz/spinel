@@ -613,32 +613,6 @@ int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb) {
   return 1;
 }
 
-void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  buf_puts(b, "sp_Fiber_yield(");
-  /* y.yield(*xs) yields as many values as xs holds */
-  if (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode) {
-    buf_puts(b, "sp_yield_splat_pack(");
-    emit_boxed(c, nt_ref(nt, av[0], "expression"), b);
-    buf_puts(b, ")");
-  }
-  else if (ac == 1) { buf_puts(b, "sp_yield_one("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-  else if (ac > 1) {
-    /* y.yield(a, b, ...) yields an array of the values */
-    int t = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    emit_root_ptr(g_pre, "sp_PolyArray", t, "sp_PolyArray_new_pack()", "\n");
-    for (int k = 0; k < ac; k++) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", t); emit_boxed(c, av[k], g_pre); buf_puts(g_pre, ");\n");
-    }
-    buf_printf(b, "sp_box_poly_array(_t%d)", t);
-  }
-  else buf_puts(b, sp_streq(cn, "yield") ? "sp_box_empty_step()" : "sp_box_nil()");
-  buf_puts(b, ")");
-}
-
 static void buf_grow(Buf *b, size_t need) {
   size_t nc = b->cap ? b->cap * 2 : 256;
   while (nc < need) nc *= 2;
@@ -2563,6 +2537,20 @@ const char *nil_value(TyKind t) {
   return tr ? tr->nil : NULL;
 }
 
+/* Conditional and operator writes read the slot. A previous assignment
+   may not have run or its frozen check may have raised. */
+static int cvar_has_read_modify_write(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!nm) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassVariableOperatorWriteNode, id)
+    if (sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassVariableAndWriteNode, id)
+    if (sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_ClassVariableOrWriteNode, id)
+    if (sp_streq(nt_str(nt, id, "name"), nm)) return 1;
+  return 0;
+}
+
 /* Does the program ask whether class variable `nm` ("@@x") is set yet --
    `defined?(@@x)`, `class_variable_defined?(:@@x)`, or
    `class_variable_get(:@@x)`, which raises while it is not? Only such a
@@ -2571,6 +2559,7 @@ const char *nil_value(TyKind t) {
 int cvar_defined_probed(Compiler *c, const char *nm) {
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
+  if (cvar_has_read_modify_write(c, nm)) return 1;
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
     if (kk == NK_NONE) continue;
@@ -2595,10 +2584,9 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   return 0;
 }
 
-/* Does the program remove class variable `nm` ("@@x") anywhere
-   (`remove_class_variable(:@@x)`)? A read of it then asks its __set flag
-   and raises CRuby's NameError where it is unset. */
-int cvar_removed_somewhere(Compiler *c, const char *nm) {
+/* An unassigned or removed variable raises NameError on read. */
+int cvar_may_be_unset(Compiler *c, const char *nm) {
+  if (cvar_has_read_modify_write(c, nm)) return 1;
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
   for (int k = an_calls_named_first(c, "remove_class_variable"); k >= 0; k = an_calls_named_next(k)) {
@@ -3595,11 +3583,11 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   NodeKind k = nt_kind(c->nt, recv);
   if (!repr_var_read_kind(k) || (repr_static_read_kind(k) && sb_shadowed_reader(c, recv))) return 0;
   if (!holder_of_node(c, recv, &h) || !h.r.handle) return 0;
-  if (h.kind == HK_CVAR && cvar_removed_somewhere(c, h.name)) {
+  if (h.kind == HK_CVAR && cvar_may_be_unset(c, h.name)) {
     if (h.cid < 0) return 0;
     if (!b) return 1;
     buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, h.name + 2);
-    emit_cvar_name_error(c, h.cid, h.name, b);
+    emit_cvar_name_error(c, holder_cvar_class(c, recv, g_cg.self.class_body_id), h.name, b);
     buf_puts(b, "), ");
     holder_slot_buf(c, &h, b);
     buf_puts(b, ")");
@@ -8812,30 +8800,66 @@ const char *res_zero(Compiler *c, TyKind res, int res_o) {
 
 /* `@x ||= v` / `&&=` at write node `id` (ivar type t, slot text ref): the
    field's nil bit or the oint static decides the test and keeps the bit */
-void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, const char *frozen, Buf *b) {
+static void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
+                                int value_form, const char *mark, const char *frozen, Buf *b) {
   TyKind t = slot.as_ty;
   /* The nil bit may belong to an inherited instance_eval field. */
   int cid, iv, k = oint_kind(t) ? ivar_node_slot(c, id, &cid, &iv) : 0;
   char pfx[128], nt[300];
   /* the expression's form (node_is_oint): the field beside its bit, or the
      oint static, where the value can be nil; the value otherwise */
-  int want_o = oint_kind(t) && repr_opt_producer(c, id);
+  int want_o = value_form && oint_kind(t) && repr_opt_producer(c, id);
   if (k == 1 && ivar_has_nilbit(c, cid, iv)) {
     snprintf(pfx, sizeof pfx, "%s%s", g_cg.self.self, g_cg.self.self_deref);
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
     if (want_o) buf_puts(b, "({ (void)(");
-    emit_slot_orw_value(c, slot, ref, v, is_or, nt, cid, iv, pfx, mark, frozen, b);
+    emit_slot_orw_value(c, slot, ref, v, is_or, value_form, nt, cid, iv, pfx, mark, frozen, 0, b);
     if (want_o) buf_printf(b, "); ((%s){ %s, %s != 0 }); })", oint_ctype(t), ref, nt);
   }
   else if (k == 2 && civ_is_oint(c, cid, iv)) {
     snprintf(nt, sizeof nt, "%s.nil", ref);
-    if (!want_o) buf_puts(b, "(");
-    emit_slot_orw_value(c, slot, ref, v, is_or, nt, -1, -1, NULL, mark, frozen, b);
-    if (!want_o) buf_puts(b, ").v");
+    if (value_form && !want_o) buf_puts(b, "(");
+    emit_slot_orw_value(c, slot, ref, v, is_or, value_form, nt, -1, -1, NULL, mark, frozen, 0, b);
+    if (value_form && !want_o) buf_puts(b, ").v");
   }
-  else emit_slot_orw_value(c, slot, ref, v, is_or, NULL, -1, -1, NULL, mark, frozen, b);
+  else emit_slot_orw_value(c, slot, ref, v, is_or, value_form, NULL, -1, -1, NULL, mark, frozen, 0, b);
 }
+/* Both forms use the same holder and take the frozen check only on a
+   write. A statement records its assigned mark in emit_ivar_write_marks. */
+void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b) {
+  HolderRef h;
+  if (!holder_of_node(c, id, &h)) { unsupported(c, id, "conditional ivar write without a slot"); return; }
+  int v = nt_ref(c->nt, id, "value"), is_or = nt_kind(c->nt, id) == NK_InstanceVariableOrWriteNode;
+  Buf guard = {0};
+  if (!h.cls_slot) emit_frozen_obj_guard(c, h.cid, g_cg.self.self ? g_cg.self.self : "self", &guard);
+  else if (h.cid != c->toplevel_class) emit_class_write_guard(c, h.cid, &guard);
+
+  /* A nil-only field can have no storage. Its or-write still evaluates
+     the RHS and attempts the store. Its and-write reads nil. */
+  if (h.idx < 0 && !h.cls_slot && repr_as_ty(c, v) == TY_NIL && !ivar_slot_below(c, h.cid, h.name)) {
+    if (!is_or) {
+      if (value_form) emit_slot_nil_read(c, repr_as_ty(c, id), b);
+      else buf_puts(b, "0");
+    }
+    else if (!guard.len) emit_expr(c, v, b);
+    else {
+      int t = ++g_tmp;
+      buf_printf(b, "({ __auto_type _t%d = ", t);
+      emit_expr(c, v, b);
+      buf_printf(b, "; %s_t%d; })", guard.p, t);
+    }
+  }
+  else {
+    char mk[300];
+    const char *mark = value_form && is_or ? ivar_write_mark(c, id, mk, sizeof mk) : NULL;
+    Buf ref = {0};
+    holder_slot_buf(c, &h, &ref);
+    emit_ivar_orw_value(c, id, h.r, ref.p, v, is_or, value_form, mark, guard.p, b);
+    free(ref.p);
+  }
+  free(guard.p);
+}
+
 /* `obj.x ||= v` through the attribute's field (class cid, ivar iv, receiver
    temp recv such as "_t3", prefix pfx such as "_t3->"). The store is the
    writer's `@x = v`: a frozen receiver refuses it, where the store runs. */
@@ -8848,24 +8872,11 @@ void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, cons
   emit_frozen_obj_guard(c, cid, recv, &fz);
   if (oint_kind(t) && iv >= 0 && ivar_has_nilbit(c, cid, iv)) {
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
-    emit_slot_orw_value(c, h->r, ref, v, is_or, nt, cid, iv, pfx, mark, fz.p, b);
+    emit_slot_orw_value(c, h->r, ref, v, is_or, 1, nt, cid, iv, pfx, mark, fz.p, 0, b);
   }
-  else emit_slot_orw_value(c, h->r, ref, v, is_or, NULL, -1, -1, NULL, mark, fz.p, b);
+  else emit_slot_orw_value(c, h->r, ref, v, is_or, 1, NULL, -1, -1, NULL, mark, fz.p, 0, b);
   free(fz.p);
 }
-/* The nil test of ivar iv of class cid behind `ref` ("self->iv_x", the
-   field) for an or-write statement: the bit, the oint's flag, or NULL */
-int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap) {
-  int k = ivar_node_slot(c, id, cid, iv);
-  if (k == 1 && ivar_has_nilbit(c, *cid, *iv)) {
-    snprintf(pfx, pcap, "%s%s", g_cg.self.self, g_cg.self.self_deref);
-    ivar_nilbit_test(c, *cid, *iv, pfx, out, cap);
-    return 1;
-  }
-  if (k == 2 && civ_is_oint(c, *cid, *iv)) { snprintf(out, cap, "%s.nil", ref); return 2; }
-  return 0;
-}
-
 /* set while a value is emitted only for its effects (`p` of a nil-typed
    call): a nil read there is no unwrap */
 void emit_slot_nil_read(Compiler *c, TyKind t, Buf *b) {

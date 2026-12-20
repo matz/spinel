@@ -2300,6 +2300,14 @@ int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn) {
   }
   return -1;
 }
+/* Whether emit_reopen_arm_test writes an arm for kmi (a reopening's class
+   method), which the visibility of the class's own does not refuse. */
+int reopen_arm_answers(Compiler *c, int kmi, const char *name) {
+  int rc0 = comp_core_class(c, CORE_CLASS_REOPEN);
+  if (rc0 >= 0 && kmi >= 0 && c->scopes[kmi].class_id == rc0 && reopen_copy_cmethod(c, -1, rc0, name, 0) != kmi)
+    return 1;
+  return kmi == class_reopen_cmethod(c, -1, -1, name);
+}
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls,
                                 const char *raise, Buf *b) {
   /* (the Class reopening's own singleton method, a `def self.x` or a module
@@ -2862,6 +2870,33 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   for (int i = 0; i < nc8; i++) {
     int rarm8 = emit_reopen_arm_test(c, cmi8[i], name, rcls8, rraise8, b);
     rdef8 |= rarm8 == 1;
+    /* a private or protected class method the call may not reach from here raises, as a call on the class does
+       (emit_poly_cls_sg_case_arm) */
+    if (!rarm8 && !cplan_cmethod_visible(c, id, ccls8[i], name)) {
+      ClassInfo *vk = &c->classes[ccls8[i]];
+      int vis = cplan_method_vis(c, id, ccls8[i], name, CPV_CMETHOD, NULL);
+      const char *cn = class_ruby_name(c, ccls8[i]) ? class_ruby_name(c, ccls8[i]) : vk->name;
+      /* (the receiver and, when each argument has its own temporary, the arguments, staged as the direct
+         refusal stages them: emit_cmethod_vis_refusal) */
+      int stage_args = (argc == 0 || atmp) && !(kw && kw->kwh >= 0) &&
+                       !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+      buf_printf(b, " case %d: sp_raise_cls(\"NoMethodError\", %s((&(\"\\xff\" \"%s method '%s' called for %s %s\")[1]), _t%d",
+                 ccls8[i], stage_args ? "sp_stage_recv_args_msg" : "sp_stage_recv_msg",
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", name,
+                 comp_class_is_module(c, vk) ? "module" : "class", cn ? cn : "?", tv);
+      if (stage_args) {
+        buf_printf(b, ", %d, (sp_RbVal[]){", argc);
+        for (int k = 0; k < argc; k++) {
+          char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[k]);
+          if (k) buf_puts(b, ", ");
+          emit_boxed_repr(c, repr_rendered(c, atmp_ty[k], atmp_h && atmp_h[k]), tn, b);
+        }
+        buf_puts(b, argc ? "}" : "sp_box_nil()}");
+      }
+      buf_puts(b, ")); break;");
+      if (g_plan_check) pa_observe_at(id, PA_VIS, PA_KEY_CLASS_VALUE + ccls8[i], cmi8[i], TY_UNKNOWN, PC_VOID);
+      continue;
+    }
     if (cexp8[i][0]) {
       if (!rarm8) buf_printf(b, " case %d: ", ccls8[i]);
       emit_poly_arity_raise(b, cexp8[i]);
@@ -3310,9 +3345,31 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
   if (nm) n = add_listed_const(out, shown, n, nm, sh);
   return n;
 }
+/* The class-definition nodes (class_def_kinds), in id order, kept while the table's kinds and count stand. */
+static int *cdn_ids, cdn_n, cdn_cap, cdn_count = -1;
+static const NodeTable *cdn_nt;
+static unsigned cdn_kv, cdn_cv;
+static int cdn_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
+static const int *class_def_nodes(const NodeTable *nt, int *n) {
+  if (cdn_nt != nt || cdn_count != nt->count || cdn_kv != nt->kind_retype_ver || cdn_cv != nt->const_ver) {
+    cdn_n = 0;
+    int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+    for (int dh = 0; dh < ndk; dh++)
+      NT_FOREACH_KIND(nt, dk[dh], id) {
+        if (cdn_n == cdn_cap) cdn_ids = sp_xrealloc(cdn_ids, sizeof *cdn_ids * (size_t)(cdn_cap = cdn_cap ? cdn_cap * 2 : 256));
+        cdn_ids[cdn_n++] = id;
+      }
+    qsort(cdn_ids, (size_t)cdn_n, sizeof *cdn_ids, cdn_cmp);
+    cdn_nt = nt; cdn_count = nt->count; cdn_kv = nt->kind_retype_ver; cdn_cv = nt->const_ver;
+  }
+  *n = cdn_n;
+  return cdn_ids;
+}
 static int class_body_constants(Compiler *c, int ci, const char **out, const char **shown, int max, int n) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count && n < max; id++) {
+  int nd = 0; const int *defs = class_def_nodes(nt, &nd);
+  for (int d = 0; d < nd && n < max; d++) {
+    int id = defs[d];
     /* a body's constants are the class's where it opens a constant scope (a
        Class.new block's are its cref's, never the class's) */
     if (!class_def_opens_cref(nt, id)) continue;
@@ -3395,7 +3452,9 @@ static int class_own_constants(Compiler *c, int ci, const char **out, const char
 static int *class_module_refs(Compiler *c, int ci, const char *kw, int *count) {
   const NodeTable *nt = c->nt;
   int n = 0, cap = 0, *out = NULL;
-  for (int id = 0; id < nt->count; id++) {
+  int nd = 0; const int *defs = class_def_nodes(nt, &nd);
+  for (int d = 0; d < nd; d++) {
+    int id = defs[d];
     if (!class_def_opens_frame(nt, id)) continue;
     if (elab_header_class(c, id, NULL, NULL) != ci) continue;
     int body = class_def_body(nt, id);
@@ -16609,6 +16668,18 @@ int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *
     return 1;
   }
   cplan_presence_list_free(&l);
+  /* a builtin's value whose method a conditional include copies: the include's cell, after the receiver runs */
+  int bgi = ci < 0 && recv >= 0 ? cplan_builtin_guarded_include(c, rt, qm) : -1;
+  if (bgi >= 0 && cplan_presence_cells(c, id, bgi, 0, qm, all ? 7 : 1, &cs) && cplan_cells_testable(c, &cs)) {
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_puts(b, boxed ? "sp_box_bool(({ (void)(" : "({ (void)(");
+    emit_expr_for_effect(c, recv, b);
+    if (argc >= 2) { buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[1], b); }
+    buf_puts(b, "); ");
+    emit_class_cells_answer(c, &cs, cs.els, b);
+    buf_puts(b, boxed ? "; }))" : "; })");
+    return 1;
+  }
   if (ci < 0 || !cplan_cmethod_presence(c, id, ci, qm, all ? 7 : 1, 0, &cs) || !cplan_cells_testable(c, &cs)) return 0;
   int els = cs.els || cplan_class_builtin_responds(c, ci, qm) || (all && class_object_private_method(qm, comp_class_is_module(c, &c->classes[ci])));
   buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool" : "");
@@ -28405,40 +28476,84 @@ int emit_spread_args(Compiler *c, const int *argv, int argc) {
   return emit_spread_args_into(c, argv, argc, NULL);
 }
 
-/* kwflag: a C int set to 2 when a trailing keyword-splat-only hash is pushed */
-int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag) {
+/* Append operands in order, writing each prelude before its item. A
+   generator builds directly into its step's pack. A trailing keyword
+   splat that contributes a Hash sets the optional kwflag to 2. */
+static void emit_argument_items(Compiler *c, const int *argv, int argc, int ta, const char *kwflag) {
   const NodeTable *nt = c->nt;
+  for (int k = 0; k < argc; k++) {
+    Buf ab = {0};
+    if (emit_poly_concat_splat(c, ta, argv[k], &ab)) {
+      emit_indent(g_pre, g_indent);
+      buf_drain_to(&ab, g_pre);
+      buf_puts(g_pre, "\n");
+      continue;
+    }
+    emit_boxed(c, argv[k], &ab);
+    emit_indent(g_pre, g_indent);
+    if (kwh_only_spreads(nt, argv[k]))
+      buf_printf(g_pre, "{ sp_RbVal _kh = %s; if (sp_poly_length(_kh) > 0) { sp_PolyArray_push(_t%d, _kh);%s%s%s } }\n",
+                 ab.p ? ab.p : "sp_box_nil()", ta,
+                 kwflag && k == argc - 1 ? " " : "", kwflag && k == argc - 1 ? kwflag : "",
+                 kwflag && k == argc - 1 ? " = 2;" : "");
+    else
+      buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", ta, ab.p ? ab.p : "sp_box_nil()");
+    free(ab.p);
+  }
+}
+
+int emit_spread_args_into(Compiler *c, const int *argv, int argc, const char *kwflag) {
   g_cgp.needs_proc_poly_argslot = 1;
   int ta = ++g_tmp;
   emit_indent(g_pre, g_indent);
   emit_root_new(g_pre, "sp_PolyArray", ta, "\n");
-  for (int k = 0; k < argc; k++) {
-    Buf ab; memset(&ab, 0, sizeof ab);
-    NodeKind ak = nt_kind(nt, argv[k]);
-    if (ak == NK_SplatNode) {
-      int sx = nt_ref(nt, argv[k], "expression");
-      if (sx >= 0) emit_boxed(c, sx, &ab);
-      int ts = ++g_tmp, ti = ++g_tmp;
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "{ sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);"
-                        " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
-                        " sp_PolyArray_push(_t%d, _t%d->data[_t%d]); }\n",
-                 ts, ab.p ? ab.p : "sp_box_nil()", ts, ti, ti, ts, ti, ta, ts, ti);
-    }
-    else {
-      emit_boxed(c, argv[k], &ab);
-      emit_indent(g_pre, g_indent);
-      if (kwh_only_spreads(nt, argv[k]))
-        buf_printf(g_pre, "{ sp_RbVal _kh = %s; if (sp_poly_length(_kh) > 0) { sp_PolyArray_push(_t%d, _kh);%s%s%s } }\n",
-                   ab.p ? ab.p : "sp_box_nil()", ta,
-                   kwflag && k == argc - 1 ? " " : "", kwflag && k == argc - 1 ? kwflag : "",
-                   kwflag && k == argc - 1 ? " = 2;" : "");
-      else
-        buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", ta, ab.p ? ab.p : "sp_box_nil()");
-    }
-    free(ab.p);
-  }
+  emit_argument_items(c, argv, argc, ta, kwflag);
   return ta;
+}
+
+/* A push answers the yielder itself. Once the first push has that
+   value, further calls in a chain use ordinary boxed dispatch. */
+int emit_yielder_call(Compiler *c, int id, int value, Buf *b) {
+  const NodeTable *nt = c->nt;
+  YielderCall call = cplan_yielder_call(c, id, g_cg.fn.yielder_name);
+  if (call == CY_NONE) return 0;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  int blk = nt_ref(nt, id, "block");
+  int fe = nt_kind(nt, blk) == NK_BlockArgumentNode && np_block_node != id ? nt_ref(nt, blk, "expression") : -1;
+  int spread = call_args_need_spread(nt, av, ac);
+  int push = call == CY_PUSH;
+  int recv = nt_ref(nt, id, "receiver");
+  int chain = nt_kind(nt, nt_paren_single(nt, recv)) == NK_CallNode;
+  int y = push && (value || chain || !g_cg.fn.yielder_name) ? hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1) : -1;
+  if (fe < 0 && ac == 1 && !spread) {
+    if (y >= 0) buf_printf(b, "sp_yielder_push(_t%d, ", y);
+    else buf_puts(b, "sp_Fiber_yield(sp_yield_one(");
+    emit_boxed(c, av[0], b);
+    buf_puts(b, y >= 0 ? ")" : "))");
+    return 1;
+  }
+  if (!push && fe < 0 && ac == 0) {
+    buf_puts(b, "sp_Fiber_yield(sp_box_empty_step())");
+    return 1;
+  }
+  /* A block argument converts after the positional arguments, before
+     arity is checked. Keep the pack live across that conversion. */
+  int t = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  emit_root_ptr(g_pre, "sp_PolyArray", t, "sp_PolyArray_new_pack()", "\n");
+  emit_argument_items(c, av, ac, t, NULL);
+  if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, id, fe, g_pre);
+  if (push) {
+    char count[40];
+    snprintf(count, sizeof count, "_t%d->len", t);
+    buf_puts(b, "({ ");
+    emit_arity_check(b, count, 1, 1, NULL);
+    if (y >= 0) buf_printf(b, "; sp_yielder_push(_t%d, _t%d->data[0]); })", y, t);
+    else buf_printf(b, "; sp_Fiber_yield(sp_yield_one(_t%d->data[0])); })", t);
+  }
+  else if (spread || ac <= 1) buf_printf(b, "sp_Fiber_yield(sp_yield_packed_step(_t%d))", t);
+  else buf_printf(b, "sp_Fiber_yield(sp_box_poly_array(_t%d))", t);
+  return 1;
 }
 
 /* The role each argument takes: the separator, the limit, or a lone
@@ -30957,18 +31072,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     emit_brk_wrapped_call(c, id, b);
     return;
   }
-  /* Inside an Enumerator.new { |y| ... } generator, `y << v` and `y.yield(v)` on
-     the yielder lower to a Fiber.yield (the generator runs on a fiber). */
-  if (g_cg.fn.yielder_name) {
-    int rcv = nt_ref(nt, id, "receiver");
-    const char *cn = nt_str(nt, id, "name");
-    if (rcv >= 0 && cn && (sp_streq(cn, "<<") || sp_streq(cn, "yield")) &&
-        nt_kind(nt, rcv) == NK_LocalVariableReadNode &&
-        nt_str(nt, rcv, "name") && sp_streq(nt_str(nt, rcv, "name"), g_cg.fn.yielder_name)) {
-      emit_yielder_yield(c, id, cn, b);
-      return;
-    }
-  }
+  if ((g_cg.fn.yielder_name || nt_name_is(nt, id, SYM_LSHIFT)) && emit_yielder_call(c, id, 1, b)) return;
   /* Enumerating a float-begin range raises like CRuby ("can't iterate from
      Float"): the int-backed sp_Range would otherwise silently truncate and
      walk integers. `step` legitimately iterates from a Float, and tap/then

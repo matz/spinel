@@ -749,7 +749,7 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     }
     free(ob.p); free(op.p);
     if (hstr) ran_first_bind_read(node[i], t);
-    else if (ko) view_bind_temp_o(node[i], t);
+    else if (ko) view_bind_temp_form(node[i], t, 1);
     else {
       int slot = view_bind_temp(node[i], t);
       if (rooted) view_hold(slot);

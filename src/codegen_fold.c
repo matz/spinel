@@ -11318,8 +11318,7 @@ int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root) {
 int hold_and_bind_pre(Compiler *c, int node, int root) {
   Repr r = repr_of(c, node);
   int t = hold_operand_pre_repr(c, node, r, ++g_tmp, root);
-  if (r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(node, t);
-  else view_bind_temp(node, t);
+  view_bind_temp_form(node, t, r.kind == RK_OPT && oint_kind(r.as_ty));
   return t;
 }
 
@@ -14470,7 +14469,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(at), ht, hb.p ? hb.p : oint_nil(at));
         free(hb.p);
-        view_bind_temp_o(argv[k], ht);
+        view_bind_temp_form(argv[k], ht, 1);
         continue;
       }
       if (at == TY_STRING) emit_strbuf_handle_of(c, argv[k], &hb);

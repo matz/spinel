@@ -28264,7 +28264,13 @@ static int lr_attr_placed_may(Compiler *c, const LrDef *d) {
 
 /* (an accessor's version under a run-time condition of a class body, lr_applied 2) */
 static int lr_cond_accessor(Compiler *c, const LrHist *h, const LrDef *d) {
-  return (d->kind == LR_READER || d->kind == LR_WRITER) && !d->body && lr_applied(c, h, d) == 2;
+  if ((d->kind != LR_READER && d->kind != LR_WRITER) || d->body) return 0;
+  int a = lr_applied(c, h, d);
+  /* (and one in an iterator's block of the class body, which may run no time: `ARGV.each { attr_reader :v }`) */
+  if (a == 2) return 1;
+  if (a != 0 || d->absent || d->unplaced) return 0;
+  const LrStmt *s = lr_stmt_of(c->lrec, d->node);
+  return s && s->blk && (s->unsure || s->skip);
 }
 /* An unconditional accessor also needs a version cell if a later
    guarded undef may leave it live. Presence and calls must agree. */

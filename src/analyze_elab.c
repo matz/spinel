@@ -28618,19 +28618,25 @@ static LrKeyEnt *lr_key_entities(Compiler *c, int *pne) {
        leaf: `self::NAME` in the holder's block stays a read through the
        class value (desugar_holder_block_self_const), which finds it so */
     if (collide && nested && h->b > 0 && lr_holder_path_write(c, h)) collide = 0;
-    char key[640];
-    if (sgc) snprintf(key, sizeof key, "%s__singleton__%s", es[i].path, h->name);
-    else if (collide && nested) snprintf(key, sizeof key, "%s__%s", es[i].path, h->name);
+    /* The key identifies a slot. Truncating a long leaf can make
+       different constants share storage, even under the same owner. */
+    if (sgc || (collide && nested)) {
+      const char *sep = sgc ? "__singleton__" : "__";
+      size_t len = strlen(es[i].path) + strlen(sep) + strlen(h->name) + 1;
+      es[i].key = sp_xmalloc(len);
+      snprintf(es[i].key, len, "%s%s%s", es[i].path, sep, h->name);
+    }
     /* A loaded library class such as Addrinfo owns its top-level
        name even without a runtime class id. Give its nested namesake
        a private slot. Local__Addrinfo can itself be a Ruby constant
        or the qualified key of a different entity. */
     else if (nested && g1 == g0 + 1 && is_loaded_stdlib_class(h->name)) {
       es[i].sole = 1;
-      snprintf(key, sizeof key, "__const_%d__%s", es[i].h, h->name);
+      size_t len = (size_t)snprintf(NULL, 0, "__const_%d__%s", es[i].h, h->name) + 1;
+      es[i].key = sp_xmalloc(len);
+      snprintf(es[i].key, len, "__const_%d__%s", es[i].h, h->name);
     }
-    else snprintf(key, sizeof key, "%s", h->name);
-    es[i].key = sp_xstrdup(key);
+    else es[i].key = sp_xstrdup(h->name);
   }
   *pne = ne;
   return es;

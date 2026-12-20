@@ -4905,7 +4905,7 @@ static int cf_const_may_be_nerr(CF *f, int r, int any_const_set) {
   int k = const_node_class_index(c, r);
   if (k >= 0) return cf_nameerror_class(c, k);
   if (any_const_set || f->dyn_all || cf_entry_has(f, CF_K_CONSTW, cf_const_key(cn))) return 1;
-  return !is_builtin_class_name(cn) && !is_builtin_module_name(cn);
+  return !is_builtin_class_name(cn) && !is_builtin_module_name(cn) && !is_builtin_exception_name(cn);
 }
 /* Is class k of the program a NameError (NoMethodError's too), or one whose
    superclass may be (a constant the walk cannot name, a value)? */
@@ -4923,7 +4923,7 @@ static int cf_nameerror_class(Compiler *c, int k) {
     if (!sn || sp_streq(sn, "NameError") || sp_streq(sn, "NoMethodError")) return 1;
     int next = c->classes[k].parent;
     if (next < 0) next = const_node_class_index(c, sc);
-    if (next < 0) return !is_builtin_class_name(sn);
+    if (next < 0) return !is_builtin_class_name(sn) && !is_builtin_exception_name(sn);
     if (next == k) break;
     k = next;
   }

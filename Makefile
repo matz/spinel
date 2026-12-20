@@ -1540,6 +1540,11 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_IntArray \* sp_Restore_s_apply(sp_Table \* lv_table, sp_IntArray \* lv_names)' "$$tmp/pcn.c" || { echo "infer-test: FAIL (a call naming a keyword a method lacks bound its positional parameters)"; ok=0; }; \
 	$(SPINEL) test/poly_dispatch_type_receiver_classes.rb -c --no-line-map -o "$$tmp/pdt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (poly_dispatch_type_receiver_classes: -c)"; ok=0; }; \
 	grep -q 'sp_int sp_as_int(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_oint sp_count(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_int sp_area_of(sp_int lv_i) {' "$$tmp/pdt.c" || { echo "infer-test: FAIL (a boxed call was typed from a class its receiver never holds)"; ok=0; }; \
+	for sup in LoadError NoMemoryError SystemCallError SystemStackError; do \
+	  sed "s/^class NotFound < LoadError; end/class NotFound < $$sup; end/" test/exception_superclass_name_answer.rb > "$$tmp/esn.rb"; \
+	  $(SPINEL) "$$tmp/esn.rb" -c --no-line-map -o "$$tmp/esn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (exception_superclass_name_answer under $$sup: -c)"; ok=0; }; \
+	  grep -q 'sp_int sp_width(sp_Exception \* lv_e)' "$$tmp/esn.c" || { echo "infer-test: FAIL (a class under $$sup counted as a NameError, and a rescued NameError's name answered any value)"; ok=0; }; \
+	done; \
 	$(SPINEL) -e 'def run = 0' -e 'p run' -c --no-line-map -o "$$tmp/dfn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (a statement def: -c)"; ok=0; }; \
 	grep -q 'SP_TU_NO_POLY_RENDER' "$$tmp/dfn.c" || { echo "infer-test: FAIL (a statement def made its name a Symbol of the program)"; ok=0; }; \
 	$(SPINEL) test/no_poly_values_unrun_code.rb -c --no-line-map -o "$$tmp/npu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (no_poly_values_unrun_code: -c)"; ok=0; }; \

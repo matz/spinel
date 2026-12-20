@@ -23290,8 +23290,15 @@ static int class_has_obj_hashkey_arm(Compiler *c, int k) {
 /* Field-wise Struct/Data hash, eql?, and == bodies shared between pure
    value classes and classes whose user override is guarded by version cells. */
 static void emit_struct_hash_body(Compiler *c, ClassInfo *ci, Buf *b) {
-  buf_printf(b, "sp_%s *o = (sp_%s *)p; uint64_t _h = 1469598103934665603ULL;\n",
-             ci->c_name, ci->c_name);
+  /* the class is part of the hash, as CRuby's rb_struct_hash starts from
+     rb_hash(rb_obj_class(s)): Struct.new(:x).new(1) and Struct.new(:y).new(1)
+     are unequal and must not share a hash. The class Ruby sees: an instance
+     with a singleton method is of a synthesized subclass here, and hashes as
+     its Struct class, as CRuby's rb_obj_class answers. The typed inline hash
+     (emit_struct_recv_call) salts with sp_struct_hash_salt of the object's
+     runtime class, which answers the same for this class, so the two agree. */
+  buf_printf(b, "sp_%s *o = (sp_%s *)p; uint64_t _h = (1469598103934665603ULL ^ (uint64_t)%d) * 1099511628211ULL;\n",
+             ci->c_name, ci->c_name, singleton_visible_ci(c, ci->idx));
   for (int i = 0; i < ci->nmembers; i++) {
     char fe[128]; snprintf(fe, sizeof fe, "o->iv_%s", iv_c(ci->ivars[i] + 1));
     Buf bx; memset(&bx, 0, sizeof bx); emit_member_boxed_text(c, ci, i, "o->", fe, &bx);
@@ -23690,6 +23697,20 @@ static void emit_regex_section(Compiler *c, Buf *b) {
                 "static sp_bool sp_gen_obj_eql(int cls_id, void *a, void *b_);\n");
   if (g_cgp.gen_obj_valeq)
     buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
+  /* the class a Struct's or Data's hash is salted with, from the object's
+     runtime class id: the class Ruby sees, so a synthesized singleton
+     subclass hashes as its parent (singleton_visible_ci). The typed inline
+     hash reads it off the object, which an inherited method typed for the
+     parent needs; the boxed hash body of each class (emit_struct_hash_body)
+     uses the same answer for its class. */
+  buf_puts(b, "static inline SP_UNUSED sp_int sp_struct_hash_salt(sp_int cid) {\n  switch (cid) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (!(ci->is_struct || ci->is_data)) continue;
+    int vis = singleton_visible_ci(c, k);
+    if (vis != k) buf_printf(b, "  case %d: return %d;\n", k, vis);
+  }
+  buf_puts(b, "  default: return cid;\n  }\n}\n");
   /* sp_tu_init (once sp_re_init, from the days it only compiled the regex
      literals): the generated TU's startup, installing into the runtime the
      hooks this program needs and compiling its regex literals. Emitted, and

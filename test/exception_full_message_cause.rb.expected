@@ -1,0 +1,54 @@
+F:15:in 'Object#outer': last (RuntimeError)
+	from F:18:in '<main>'
+F:10:in 'Object#mid': intermediate (RuntimeError)
+	from F:13:in 'Object#outer'
+	from F:18:in '<main>'
+F:6:in 'Object#inner': origin (RuntimeError)
+	from F:8:in 'Object#mid'
+	from F:13:in 'Object#outer'
+	from F:18:in '<main>'
+---- bottom
+Traceback (most recent call last):
+	3: from F:18:in '<main>'
+	2: from F:13:in 'Object#outer'
+	1: from F:8:in 'Object#mid'
+F:6:in 'Object#inner': origin (RuntimeError)
+	2: from F:18:in '<main>'
+	1: from F:13:in 'Object#outer'
+F:10:in 'Object#mid': intermediate (RuntimeError)
+	1: from F:18:in '<main>'
+F:15:in 'Object#outer': last (RuntimeError)
+---- highlight
+"F:15:in 'Object#outer': \e[1mlast (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\tfrom F:18:in '<main>'\nF:10:in 'Object#mid': \e[1mintermediate (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\tfrom F:13:in 'Object#outer'\n\tfrom F:18:in '<main>'\nF:6:in 'Object#inner': \e[1morigin (\e[1;4mRuntimeError\e[m\e[1m)\e[m\n\tfrom F:8:in 'Object#mid'\n\tfrom F:13:in 'Object#outer'\n\tfrom F:18:in '<main>'\n"
+---- no backtrace on the cause
+F:36:in '<main>': Some runtime error (RuntimeError)
+F:39:in 'full_message': Some other runtime error (RuntimeError)
+---- no cause
+F:42:in '<main>': alone (RuntimeError)
+Traceback (most recent call last):
+F:42:in '<main>': alone (RuntimeError)
+---- never raised
+F:N:in 'full_message': fresh (RuntimeError)
+Traceback (most recent call last):
+F:59:in '<main>': count 3 (Counting)
+F:61:in '<main>': count 2 (Counting)
+F:64:in '<main>': count 1 (Counting)
+71
+71
+F:96:in 'block in <main>': outer (RuntimeError)
+	from F:91:in 'Array#each'
+	from F:91:in '<main>'
+F:94:in 'block in <main>': tamper (Tamper)
+	from F:91:in 'Array#each'
+	from F:91:in '<main>'
+Traceback (most recent call last):
+	2: from F:91:in '<main>'
+	1: from F:91:in 'Array#each'
+F:94:in 'block in <main>': tamper (Tamper)
+	2: from F:91:in '<main>'
+	1: from F:91:in 'Array#each'
+F:96:in 'block in <main>': outer (RuntimeError)
+3
+["RuntimeError", "Relink", "RuntimeError"]
+"replacement"
+1

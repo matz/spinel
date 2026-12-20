@@ -1268,18 +1268,16 @@ const char *sp_exc_cat(int n, ...) {
 }
 /* "<Class>: <msg>" and "<msg> (<Class>)": the class display can allocate.
    Keep the message bytes the caller computed live until the copy. */
-/* Exception#full_message, as CRuby's error printer writes it: the first
-   frame, the detailed message (bold where highlighted) and a `from` line for
-   each frame after it (a release build's backtrace is its raise point's frame
+/* One exception's own part of a full_message: the first frame, the
+   detailed message (bold where highlighted) and a `from` line for each
+   frame after it (a release build's backtrace is its raise point's frame
    alone). An exception never raised has no frame, and the first line is the
    place the call stands, `site` (`file:line:in 'full_message'`), where there
-   is one. order :bottom lists the frames last first under a Traceback
-   heading. highlight < 0 is CRuby's default: whether stderr is a terminal. */
-const char *sp_exc_full_render(volatile sp_Exception *ve, const char *msg,
-                               const sp_raise_site_t *site, int highlight, int bottom) {
-  sp_Exception *e = (sp_Exception *)ve;
+   is one. bottom lists the frames first, last first and numbered, and the
+   message line after them. */
+static const char *sp_exc_render_one(sp_Exception *e, const char *msg,
+                                     const sp_raise_site_t *site, int highlight, int bottom) {
   SP_GC_ROOT(e); SP_GC_ROOT_STR(msg);
-  if (highlight < 0) highlight = isatty(2) ? 1 : 0;
   sp_StrArray *bt = e ? sp_exc_backtrace(e) : NULL;
   SP_GC_ROOT(bt);
   const char *head = NULL;
@@ -1292,20 +1290,132 @@ const char *sp_exc_full_render(volatile sp_Exception *ve, const char *msg,
   sp_int nf = head && bt && bt->len > 0 && sp_StrArray_get(bt, 0) ? bt->len : 0;
   const char *r = head ? sp_exc_cat(4, head, SPL(": "), d, SPL("\n")) : sp_exc_cat(2, d, SPL("\n"));
   SP_GC_ROOT_STR(r);
-  if (!bottom) {
-    for (sp_int i = 1; i < nf; i++)
-      if (sp_StrArray_get(bt, i)) r = sp_exc_cat(4, r, SPL("\tfrom "), sp_StrArray_get(bt, i), SPL("\n"));
-    return r;
-  }
-  const char *o = highlight ? SPL("\033[1mTraceback\033[m (most recent call last):\n")
-                            : SPL("Traceback (most recent call last):\n");
-  SP_GC_ROOT_STR(o);
+  /* the frame lines, counted then copied once as sp_exc_cat copies, so a
+     long backtrace costs its length: "\tfrom F\n" each in order after the
+     message line, or numbered last-first before it in :bottom */
   int width = 1;
-  for (sp_int n = nf - 1; n >= 10; n /= 10) width++;
-  for (sp_int i = nf - 1; i >= 1; i--)
-    if (sp_StrArray_get(bt, i))
-      o = sp_exc_cat(3, o, sp_sprintf("\t%*lld: from ", width, (long long)i), sp_exc_cat(2, sp_StrArray_get(bt, i), SPL("\n")));
-  return sp_exc_cat(2, o, r);
+  if (bottom) for (sp_int n = nf - 1; n >= 10; n /= 10) width++;
+  char num[32];
+  size_t rl = sp_str_byte_len(r), total = rl;
+  for (sp_int i = 1; i < nf; i++) {
+    const char *f = sp_StrArray_get(bt, i);
+    if (!f) continue;
+    size_t pl = bottom ? (size_t)snprintf(num, sizeof num, "\t%*lld: from ", width, (long long)i) : 6;
+    total += pl + sp_str_byte_len(f) + 1;
+  }
+  char *out = sp_str_alloc_nogc(total), *w = out;
+  if (!bottom) { memcpy(w, r, rl); w += rl; }
+  for (sp_int k = 1; k < nf; k++) {
+    sp_int i = bottom ? nf - k : k;
+    const char *f = sp_StrArray_get(bt, i);
+    if (!f) continue;
+    if (bottom) { int pl = snprintf(num, sizeof num, "\t%*lld: from ", width, (long long)i); memcpy(w, num, (size_t)pl); w += pl; }
+    else { memcpy(w, "\tfrom ", 6); w += 6; }
+    size_t fl = sp_str_byte_len(f);
+    memcpy(w, f, fl); w += fl;
+    *w++ = '\n';
+  }
+  if (bottom) { memcpy(w, r, rl); w += rl; }
+  return out;
+}
+/* The message a cause renders with: the program's #message where it has
+   one (sp_user_exc_message_fn), else the runtime's; the hook answers NULL
+   for a class that overrides nothing */
+static const char *sp_exc_cause_message(sp_Exception *c) {
+  const char *m = sp_user_exc_message_fn ? sp_user_exc_message_fn(c) : NULL;
+  return m ? m : sp_exc_message(c);
+}
+/* The exceptions shown so far, the exception itself first, CRuby's
+   shown_causes set, each with its rendered part: a GC object that marks its
+   members, since a cause's #message runs between steps and may relink the
+   chain, so neither the links nor the members' liveness can be relied on
+   from one step to the next. The parts are joined once at the end, so a
+   long chain costs its output's length, not its square. */
+typedef struct { sp_Exception *e; const char *part; } sp_exc_shown_entry;
+typedef struct { sp_int n, cap; sp_exc_shown_entry v[]; } sp_exc_shown_t;
+static void sp_exc_shown_scan(void *p) {
+  sp_exc_shown_t *s = (sp_exc_shown_t *)p;
+  for (sp_int i = 0; i < s->n; i++) {
+    if (s->v[i].e) sp_gc_mark(s->v[i].e);
+    if (s->v[i].part) sp_mark_string(s->v[i].part);
+  }
+}
+static sp_exc_shown_t *sp_exc_shown_new(sp_int cap) {
+  sp_exc_shown_t *s = (sp_exc_shown_t *)sp_gc_alloc(sizeof *s + (size_t)cap * sizeof(sp_exc_shown_entry), NULL, sp_exc_shown_scan);
+  s->cap = cap;
+  return s;
+}
+static int sp_exc_shown_has(const sp_exc_shown_t *s, const sp_Exception *c) {
+  for (sp_int i = 0; i < s->n; i++) if (s->v[i].e == c) return 1;
+  return 0;
+}
+/* s and c are the caller's roots; the set may be old (it is rooted across
+   collections) and what it stores is not, so each store takes the barrier */
+static sp_exc_shown_t *sp_exc_shown_add(sp_exc_shown_t *s, sp_Exception *c) {
+  if (s->n == s->cap) {
+    sp_exc_shown_t *g = sp_exc_shown_new(s->cap * 2);
+    g->n = s->n;
+    memcpy(g->v, s->v, (size_t)s->n * sizeof(sp_exc_shown_entry));
+    s = g;
+  }
+  sp_gc_wb((void *)s);
+  s->v[s->n].e = c;
+  s->v[s->n].part = NULL;
+  s->n++;
+  return s;
+}
+static void sp_exc_shown_set_part(sp_exc_shown_t *s, sp_int i, const char *part) {
+  sp_gc_wb((void *)s);
+  s->v[i].part = part;
+}
+/* The parts joined once, after head: in the normal order the exception's
+   own first, then the causes nearest-first; in :bottom the causes
+   deepest-first, then the exception's own. As sp_exc_cat, by byte length
+   with no collection between the count and the copy. */
+static const char *sp_exc_shown_join(const sp_exc_shown_t *s, const char *head, int bottom) {
+  size_t total = head ? sp_str_byte_len(head) : 0;
+  for (sp_int i = 0; i < s->n; i++) total += sp_str_byte_len(s->v[i].part);
+  char *r = sp_str_alloc_nogc(total), *w = r;
+  if (head) { size_t l = sp_str_byte_len(head); memcpy(w, head, l); w += l; }
+  for (sp_int k = 0; k < s->n; k++) {
+    sp_int i = !bottom ? k : (k + 1 < s->n ? s->n - 1 - k : 0);
+    size_t l = sp_str_byte_len(s->v[i].part);
+    memcpy(w, s->v[i].part, l); w += l;
+  }
+  return r;
+}
+/* Exception#full_message, as CRuby's error printer writes it: the
+   exception's own part (sp_exc_render_one), then each cause of its chain
+   the same way, the nearest first, as CRuby's show_cause lists them; a cause
+   met before ends the chain, as its shown_causes set does, and nothing else
+   does. order :bottom puts a Traceback heading first and reverses the whole:
+   the deepest cause's frames and message first, the exception's own last.
+   The exception's own part is rendered first and the causes' messages
+   asked for nearest-first, as CRuby reads them before it recurses, so a
+   #message that counts its calls, or that changes the exception, has the
+   same effect in either order. highlight < 0 is CRuby's default: whether
+   stderr is a terminal. */
+const char *sp_exc_full_render(volatile sp_Exception *ve, const char *msg,
+                               const sp_raise_site_t *site, int highlight, int bottom) {
+  sp_Exception *e = (sp_Exception *)ve;   /* NULL for a nil $! */
+  SP_GC_ROOT(e); SP_GC_ROOT_STR(msg);
+  if (highlight < 0) highlight = isatty(2) ? 1 : 0;
+  sp_exc_shown_t *shown = sp_exc_shown_new(8);
+  SP_GC_ROOT(shown);
+  shown = sp_exc_shown_add(shown, e);
+  /* the exception's own part, rendered before any cause's #message runs,
+     as CRuby reads its message and backtrace first */
+  sp_exc_shown_set_part(shown, 0, sp_exc_render_one(e, msg, site, highlight, bottom));
+  sp_Exception *c = e ? e->cause : NULL;
+  SP_GC_ROOT(c);
+  for (; c && !sp_exc_shown_has(shown, c); c = c->cause) {
+    shown = sp_exc_shown_add(shown, c);
+    const char *cm = sp_exc_cause_message(c); SP_GC_ROOT_STR(cm);
+    sp_exc_shown_set_part(shown, shown->n - 1, sp_exc_render_one(c, cm, site, highlight, bottom));
+  }
+  if (!bottom) return sp_exc_shown_join(shown, NULL, 0);
+  return sp_exc_shown_join(shown, highlight ? SPL("\033[1mTraceback\033[m (most recent call last):\n")
+                                            : SPL("Traceback (most recent call last):\n"), 1);
 }
 const char *sp_exc_full_text(volatile sp_Exception *ve, const char *msg) {
   return sp_exc_full_render(ve, msg, NULL, -1, 0);

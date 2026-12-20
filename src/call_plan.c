@@ -5218,6 +5218,21 @@ static int guard_is_conditional(Compiler *c, const int *to, int n) {
   for (int k = 0; k < n; k++) if (c->scopes[to[k]].mixin_conditional) return 1;
   return 0;
 }
+/* ...or whether an arm is class cls's guarded copy of a module that an include under a run-time condition brings
+   (the class's list of modules leaves such an include out, class_note_included_mod): a presence reader there tests
+   the include's cell, the copy standing in front of the method behind it only where the include ran */
+static int guard_cond_include(Compiler *c, int cls, const int *to, int n) {
+  if (cls < 0 || cls >= c->nclasses) return 0;
+  const ClassInfo *k = &c->classes[cls];
+  for (int a = 0; a < n - 1; a++) {
+    const Scope *s = &c->scopes[to[a]];
+    int mod = s->origin_module_ci - 1, listed = 0;
+    if (!s->is_include_copy || s->is_prepend_copy || !s->mixin_guarded || s->class_id != cls || mod < 0) continue;
+    for (int m = 0; m < k->nincluded_mods && !listed; m++) listed = k->included_mods[m] == mod;
+    if (!listed) return 1;
+  }
+  return 0;
+}
 /* ...whether an arm of to[] takes a visibility only the run tells (guard_version_vis) */
 static int guard_vis_runs(Compiler *c, const int *to, int n) {
   for (int k = 0, cell; k < n - 1; k++) if (guard_version_vis(c, to[k], &cell) < 0) return 1;
@@ -26738,7 +26753,7 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
   int mi = conditional_guard_method_side(c, cls, sg, name);
   if (mi < 0) return 0;
   int to[VER_MAX_ARMS + 1], n = guard_chain(c, mi, to, NULL, NULL);
-  if (!guard_is_conditional(c, to, n) && !guard_vis_runs(c, to, n) &&
+  if (!guard_is_conditional(c, to, n) && !guard_vis_runs(c, to, n) && !guard_cond_include(c, cls, to, n) &&
       !guard_behind_finds_none(c, to[n - 1], cls, sg, name)) {
     /* Even two fixed visibilities can differ on either side of a late prepend. */
     if (n < 2) return 0;

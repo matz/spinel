@@ -1,5 +1,10 @@
 # A Kernel function called with no receiver in a `class << self` body runs
 # where it stands, beside the declarations the body makes.
+class UnrelatedLogger
+  def warn(*a) = puts("unrelated #{a.inspect}")
+end
+
+$fmt = "%04d\n"
 class K
   class << self
     attr_accessor :conf
@@ -7,6 +12,8 @@ class K
     srand(7)
     limit = Integer("4")
     printf("%d\n", limit)
+    printf($fmt, ($fmt = "%d\n"; 1))
+    warn
     warn "warned" if limit > 9
     loop { break }
     catch(:done) { throw :done }

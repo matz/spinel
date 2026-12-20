@@ -14,32 +14,6 @@
 #include "implicit_calls.h"
 
 /* a Regexp literal's match / match? / ===, the match family on a String, gsub, and String#% */
-/* The text emit_boxed gives an Integer or a Float is most often one box
-   call around the value, `FN(X)`. Where `text` has that shape its X is cut
-   out in place and FN is answered; NULL for any other shape. A yield's
-   Integer that is never nil is boxed by sp_box_int_nn. */
-static const char *boxed_number_value(char *text, TyKind at, char **val) {
-  const char *fns[3] = { ty_box_fn(at), ty_box_nil_fn(at), at == TY_INT ? "sp_box_int_nn" : NULL };
-  size_t len = text ? strlen(text) : 0;
-  for (int i = 0; i < 3; i++) {
-    size_t n = fns[i] ? strlen(fns[i]) : 0, k = n;
-    int depth = 0;
-    if (!n || len < n + 2 || strncmp(text, fns[i], n) || text[n] != '(' || text[len - 1] != ')') continue;
-    /* the call's own parenthesis has to be the one the text ends on */
-    for (; k < len; k++) {
-      char ch = text[k];
-      if (ch == '"' || ch == '\'') { for (k++; k < len && text[k] != ch; k++) if (text[k] == '\\') k++; }
-      else if (ch == '(') depth++;
-      else if (ch == ')' && --depth == 0) break;
-    }
-    if (k != len - 1) continue;
-    text[len - 1] = 0;
-    *val = text + n + 1;
-    return fns[i];
-  }
-  return NULL;
-}
-
 /* Does a Regexp matcher's operand convert at run time (sp_re_operand)? A
    String or nil goes in as it is, and an object whose class has a #to_str
    converts at compile time (emit_str_expr_nilable calls it); everything else
@@ -1044,38 +1018,26 @@ no_gsub_enum:
         at == TY_CLASS ||
         /* (a Hash the literal path above did not take -- a format only the run knows, or one with no named
            reference: the formatter reads its named references from the one argument, as format(f, h) does) */
-        ty_is_hash(at) || at == TY_RANGE || at == TY_REGEX) {
+        ty_is_hash(at) || ty_is_range(at) || at == TY_REGEX) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
       if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
-      /* the one-element list is held by `_fa` alone while an argument that
-         allocates is built (`"%5s|" % ("q" + i.to_s)`); one that already
-         ran into a temp was built before the list, which the walk of the
-         argument (subtree_is_pure_read) answers. Not asked of a statement
-         left alone, and that walk last */
-      int runs = !(!fend && str_format_left_alone(c, recv, argv[0])) &&
-                 operand_may_allocate(c, argv[0]) && !subtree_is_pure_read(c, argv[0]);
-      /* a number needs no holding: its value is taken ahead of the list
-         (`"%5d|" % sq(i)`) and boxed there by the call emit_boxed wrote */
-      if (runs && (ty_is_int_or_float(at))) {
-        Buf vb; memset(&vb, 0, sizeof vb);
-        emit_boxed(c, argv[0], &vb);
-        char *val = NULL;
-        const char *fn = vb.p ? boxed_number_value(vb.p, at, &val) : NULL;
-        /* a value that can be nil is boxed from its oint / ofloat, so the
-           temp holding it has that type */
-        const char *vty = at == TY_INT ? "sp_int" : "sp_float";
-        if (fn && fn == ty_box_nil_fn(at)) vty = at == TY_INT ? "sp_oint" : "sp_ofloat";
-        if (fn)
-          buf_printf(b, ", ({ %s _fv = %s; sp_PolyArray *_fa = sp_PolyArray_new(); sp_PolyArray_push(_fa, %s(_fv)); _fa; })%s",
-                     vty, val, fn, fend ? fend : ")");
-        else
-          buf_printf(b, ", ({ sp_PolyArray *_fa = sp_PolyArray_new(); SP_GC_ROOT(_fa); sp_PolyArray_push(_fa, %s); _fa; })%s",
-                     vb.p ? vb.p : "sp_box_nil()", fend ? fend : ")");
-        free(vb.p);
-        return 1;
+      /* Boxing a value such as a Range can allocate even for a pure read.
+         Take an immediate before creating the list. Otherwise keep the list
+         live across evaluation and boxing of the argument. */
+      int runs = boxed_operand_allocates_beside(c, argv[0]);
+      int first = runs && !repr_box_holds_heap(c, argv[0]);
+      buf_puts(b, ", ({ ");
+      if (first) {
+        buf_puts(b, "sp_RbVal _fv = ");
+        emit_boxed(c, argv[0], b);
+        buf_puts(b, "; ");
       }
-      buf_printf(b, ", ({ sp_PolyArray *_fa = sp_PolyArray_new(); %ssp_PolyArray_push(_fa, ", runs ? "SP_GC_ROOT(_fa); " : "");
-      emit_boxed(c, argv[0], b); buf_printf(b, "); _fa; })%s", fend ? fend : ")");
+      buf_puts(b, "sp_PolyArray *_fa = sp_PolyArray_new(); ");
+      if (runs && !first) buf_puts(b, "SP_GC_ROOT(_fa); ");
+      buf_puts(b, "sp_PolyArray_push(_fa, ");
+      if (first) buf_puts(b, "_fv");
+      else emit_boxed(c, argv[0], b);
+      buf_printf(b, "); _fa; })%s", fend ? fend : ")");
       return 1;
     }
   }

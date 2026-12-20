@@ -465,9 +465,6 @@ const char *str_format_fn(Compiler *c, int recv);
 /* the same for a format string the codegen holds (NULL: the full body) */
 const char *str_format_fn_lit(const char *fmt);
 const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b);
-/* That last case: the format is a call's answer and `arg` runs code, so the
-   whole `recv % arg` is emitted as it was before the format was held. */
-int str_format_left_alone(Compiler *c, int recv, int arg);
 int reopen_yields_container(Compiler *c, Scope *m);
 int emit_str_format_untyped_array(Compiler *c, int recv, int a0n, int fck, Buf *b);
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b);

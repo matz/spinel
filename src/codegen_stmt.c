@@ -26165,7 +26165,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
          push and append are an Array's (sp_poly_push_stmt) */
       int shl = sp_streq(name, "<<");
       if (argc == 1 && operand_allocates_beside(c, recv) &&
-          (operand_allocates_beside(c, argv[0]) || repr_box_allocates(c, repr_of(c, argv[0])))) {
+          boxed_operand_allocates_beside(c, argv[0])) {
         Buf *saved_pre = g_pre;
         emit_indent(b, indent);
         buf_puts(b, "{ ");

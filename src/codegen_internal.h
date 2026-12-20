@@ -291,6 +291,8 @@ int range_boxes_new(TyKind t);
    what builds nothing: a pure read (subtree_is_pure_read: a typed Array's
    element, a plain field). */
 int operand_allocates_beside(Compiler *c, int v);
+/* Include allocations made by boxing the result itself. */
+int boxed_operand_allocates_beside(Compiler *c, int v);
 /* Is `v` a String slot's read the renderer can spell (strbuf_slot_has)? */
 int string_slot_read(Compiler *c, int v);
 int sb_shadowed_reader(const Compiler *c, int node);

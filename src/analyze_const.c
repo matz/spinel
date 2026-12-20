@@ -818,6 +818,18 @@ ConstReadEffect an_const_read_effect(Compiler *c, int id) {
     mm = pk >= 0 ? class_const_by_may_mixin(c, pk, leaf) : -1;
     if (mm >= 0) mg = pk + 1;
   }
+  /* (a bare read in a top-level class's body or method, whose lexical scope is the class alone: its ancestry, where
+     an include that may not run brings the name, as `K::NAME` is; not a name the top level holds, which the read
+     finds through Object either way) */
+  else if (k == NK_ConstantReadNode && lv && !const_has_flag(lv)) {
+    const Scope *s = comp_scope_of(c, id);
+    int pk = s ? s->class_id : -1;
+    const char *leaf = nt_str(c->nt, id, "name");
+    if (pk >= 0 && pk < c->nclasses && c->classes[pk].enclosing_class < 0 && leaf && !const_value_path_top(c, leaf)) {
+      mm = class_const_by_may_mixin(c, pk, leaf);
+      if (mm >= 0) mg = pk + 1;
+    }
+  }
   return (ConstReadEffect){ const_has_flag(lv) && (k != NK_ConstantPathNode || const_path_reaches_leaf_const(c, id)) ? lv : NULL,
                            cp, mg, mm };
 }

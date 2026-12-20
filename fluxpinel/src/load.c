@@ -1069,6 +1069,21 @@ static int fx_lib_exists(const char *name) {
   return fx_lib_in(name, builtin) || fx_gem_lib_find(name) != NULL;
 }
 
+/* The classes of mod_name::names[i] that the runtime has (lib/sp_exc.c), set
+   as constants of the module of the package, which a program reads
+   (`rescue JSON::ParserError`). The module of the program is left alone. */
+static void fx_pkg_exc_consts(const char *mod_name, const char *const *names) {
+  sp_RbVal mv;
+  if (!fx_const_scoped_peek(L.object, sp_sym_intern(mod_name), &mv) || mv.tag != SP_TAG_CLASS) return;
+  FxClass *mod = fx_class_value(mv);
+  for (int i = 0; mod && names[i]; i++) {
+    sp_sym sym = sp_sym_intern(names[i]);
+    if (fx_const_find(mod, sym, 0)) continue;
+    FxClass *b = fx_builtin(sp_sprintf("%s::%s", mod_name, names[i]));
+    if (b) fx_const_set(mod, sym, fx_class_box(b));
+  }
+}
+
 /* require "name" of a library: first a file in $LOAD_PATH, as ruby finds
    it, then as spinel_parse.c resolves it:
    - packages/<first>/<name>.rb, the package of the first segment of the
@@ -1126,6 +1141,9 @@ static sp_RbVal fx_require_lib(const char *name) {
     if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
     if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
+    /* json, strscan: the error classes the runtime raises by name, as constants of the package's module */
+    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
+    if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
     if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/json.rb"), NULL);
     if (!ran || pre) return sp_box_bool(0);

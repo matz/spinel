@@ -27,6 +27,10 @@ check.("a known gap the boxed lists hold fails", found == ["IO#getc: in KNOWN_GA
 found = BoxedMethodsCheck.problems(ops, rt, { "IO" => %w[pid], "Thread" => %w[name], "Mutex" => %w[lock] })
 check.("a known gap with no row fails", found == ["Mutex#lock: in KNOWN_GAPS and in no row"])
 check.("names starting with __ are skipped", !BoxedMethodsCheck.row_names(ops).fetch("IO").include?("__sp_internal"))
+thread_rt = rt + 'static const char *const threadm[] = { "name", "thread_variables", NULL };'
+thread_ops = ops + '{ TY_THREAD, "thread_variables", 0, 0 },'
+check.("Thread's own boxed list covers its typed rows",
+       BoxedMethodsCheck.problems(thread_ops, thread_rt, { "IO" => %w[pid] }).empty?)
 check.("the repository passes", BoxedMethodsCheck.run.zero?)
 
 puts "boxed_methods_check_test: #{checks} checks passed"

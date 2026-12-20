@@ -686,6 +686,11 @@ static int sce_map_shape(const NodeTable *nt, int v, const char **pv_out, int *e
   return 1;
 }
 static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name);
+/* The compiler whose pass of this file is running (set by its entries, sce_enter): core_class_prepended
+   reads the calls by name from its index (a walk of every call per loop over a table, or per read of a
+   constant table, grew as the loops times the calls) */
+static Compiler *g_sce_c;
+static Compiler *sce_enter(Compiler *c) { Compiler *was = g_sce_c; g_sce_c = c; return was; }
 static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
   for (int id = x->upto; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -702,7 +707,9 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
       int cn = 0; const int *cs = nt_arr(nt, id, "conditions", &cn);
       for (int j = 0; j < cn; j++) {
         int e = nt_kind(nt, cs[j]) == NK_SplatNode ? nt_ref(nt, cs[j], "expression") : -1;
-        if (e >= 0 && nt_kind(nt, e) == NK_ConstantReadNode && nt_str(nt, e, "name")) x->ro[sce_consts_slot(x, nt_str(nt, e, "name"))]++;
+        if (e < 0 || nt_kind(nt, e) != NK_ConstantReadNode || !nt_str(nt, e, "name")) continue;
+        int i = sce_consts_slot(x, nt_str(nt, e, "name"));   /* first: it may move the columns */
+        x->ro[i]++;
       }
       continue;
     }
@@ -2705,7 +2712,14 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   nt_subtree_blank(nt, blk);
   return 1;
 }
+static int dmu_unroll_loops_run(Compiler *c, int want);
 static int dmu_unroll_loops(Compiler *c, int want) {
+  Compiler *was = sce_enter(c);
+  int r = dmu_unroll_loops_run(c, want);
+  g_sce_c = was;
+  return r;
+}
+static int dmu_unroll_loops_run(Compiler *c, int want) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   /* (asked of the table as the pass finds it: a loop a round unlinked has
@@ -2822,50 +2836,61 @@ static int sce_defines_in(const NodeTable *nt, int s, const char *name) {
   }
   return 0;
 }
+/* Does call id put a module ahead of builtin class cls's own methods (core_class_prepended)? */
+static int ccp_call_ahead(const NodeTable *nt, const int *par, int id, const char *cls) {
+  const char *m = nt_str(nt, id, "name");
+  /* (`cls.send(:prepend, M)` and its kin) */
+  if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *sm = an >= 1 ? sce_lit_name(nt, av[0]) : NULL;
+    if (!sm || (!sp_streq(sm, "prepend") && !sp_streq(sm, "refine"))) return 0;
+    int rv = nt_ref(nt, id, "receiver");
+    const char *rn = rv >= 0 && (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode) ? nt_str(nt, rv, "name") : NULL;
+    if (!rn || sp_streq(rn, cls)) return 1;
+    return 0;
+  }
+  if (!m || (!sp_streq(m, "prepend") && !sp_streq(m, "refine"))) return 0;
+  int rv = nt_ref(nt, id, "receiver");
+  /* (a receiverless or self prepend: in a block, `Array.class_eval { prepend
+     M }`, its self is not told here; else in cls's body, at any depth) */
+  if (sp_streq(m, "prepend") && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) {
+    for (int q = par[id]; q >= 0; q = par[q]) {
+      NodeKind qk = nt_kind(nt, q);
+      if (nt_is_block_kind(qk) || qk == NK_SingletonClassNode) return 1;
+      if (qk == NK_ClassNode || qk == NK_ModuleNode) {
+        const char *on = dmu_owner_name(nt, q);
+        if (!on || sp_streq(on, cls)) return 1;
+        break;
+      }
+    }
+    return 0;
+  }
+  if (sp_streq(m, "refine")) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    const char *rn = an >= 1 && (nt_kind(nt, av[0]) == NK_ConstantReadNode || nt_kind(nt, av[0]) == NK_ConstantPathNode) ?
+                     nt_str(nt, av[0], "name") : NULL;
+    if (rn && sp_streq(rn, cls)) return 1;
+    return 0;
+  }
+  if (rv >= 0) {
+    const char *rn = nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode ? nt_str(nt, rv, "name") : NULL;
+    if (rn && sp_streq(rn, cls)) return 1;
+  }
+  return 0;
+}
 /* Does the program put a module ahead of builtin class cls's own methods:
    a `prepend` in a body of cls, `cls.prepend(M)`, or `refine cls`? (Any
    of its methods may be the module's then.) */
 static int core_class_prepended(const NodeTable *nt, const char *cls) {
   const int *par = nt_parents((NodeTable *)nt);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *m = nt_str(nt, id, "name");
-    /* (`cls.send(:prepend, M)` and its kin) */
-    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
-      int an = 0; const int *av = nt_call_args(nt, id, &an);
-      const char *sm = an >= 1 ? sce_lit_name(nt, av[0]) : NULL;
-      if (!sm || (!sp_streq(sm, "prepend") && !sp_streq(sm, "refine"))) continue;
-      int rv = nt_ref(nt, id, "receiver");
-      const char *rn = rv >= 0 && (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode) ? nt_str(nt, rv, "name") : NULL;
-      if (!rn || sp_streq(rn, cls)) return 1;
-      continue;
-    }
-    if (!m || (!sp_streq(m, "prepend") && !sp_streq(m, "refine"))) continue;
-    int rv = nt_ref(nt, id, "receiver");
-    /* (a receiverless or self prepend: in a block, `Array.class_eval { prepend
-       M }`, its self is not told here; else in cls's body, at any depth) */
-    if (sp_streq(m, "prepend") && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) {
-      for (int q = par[id]; q >= 0; q = par[q]) {
-        NodeKind qk = nt_kind(nt, q);
-        if (nt_is_block_kind(qk) || qk == NK_SingletonClassNode) return 1;
-        if (qk == NK_ClassNode || qk == NK_ModuleNode) {
-          const char *on = dmu_owner_name(nt, q);
-          if (!on || sp_streq(on, cls)) return 1;
-          break;
-        }
-      }
-      continue;
-    }
-    if (sp_streq(m, "refine")) {
-      int an = 0; const int *av = nt_call_args(nt, id, &an);
-      const char *rn = an >= 1 && (nt_kind(nt, av[0]) == NK_ConstantReadNode || nt_kind(nt, av[0]) == NK_ConstantPathNode) ?
-                       nt_str(nt, av[0], "name") : NULL;
-      if (rn && sp_streq(rn, cls)) return 1;
-      continue;
-    }
-    if (rv >= 0) {
-      const char *rn = nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode ? nt_str(nt, rv, "name") : NULL;
-      if (rn && sp_streq(rn, cls)) return 1;
-    }
+  if (g_sce_c && g_sce_c->nt == nt) {
+    static const char *const N[] = { "send", "__send__", "public_send", "prepend", "refine" };
+    for (int q = 0; q < 5; q++)
+      for (int id = an_calls_named_first(g_sce_c, N[q]); id >= 0; id = an_calls_named_next(id))
+        if (ccp_call_ahead(nt, par, id, cls)) return 1;
+  }
+  else {
+    NT_FOREACH_KIND(nt, NK_CallNode, id) if (ccp_call_ahead(nt, par, id, cls)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
     int cp = nt_ref(nt, k, "constant_path");
@@ -2982,7 +3007,14 @@ static int attr_each_expand(NodeTable *nt, SceConsts *x, int body, int i, int st
   free(nb);
   return 1;
 }
+static int desugar_attr_const_splat_run(Compiler *c);
 int desugar_attr_const_splat(Compiler *c) {
+  Compiler *was = sce_enter(c);
+  int r = desugar_attr_const_splat_run(c);
+  g_sce_c = was;
+  return r;
+}
+static int desugar_attr_const_splat_run(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   SceConsts consts = {0};
@@ -3903,7 +3935,14 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
    with the steps run so far (host_lower_now). Every text written in the
    body is grafted here (the step ahead of the walk reads their defs and
    grafts none: declare_class_eval_texts). */
+static int sce_walk_frame_run(Compiler *c, HostStep *h, int frame);
 int sce_walk_frame(Compiler *c, HostStep *h, int frame) {
+  Compiler *was = sce_enter(c);
+  int r = sce_walk_frame_run(c, h, frame);
+  g_sce_c = was;
+  return r;
+}
+static int sce_walk_frame_run(Compiler *c, HostStep *h, int frame) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind k = nt_kind(nt, frame);
   if (!h || (!nt_is_class_or_mod_kind(k))) return 0;
@@ -3937,7 +3976,14 @@ int sce_walk_frame(Compiler *c, HostStep *h, int frame) {
    its defs give the class (sce_declare), which the folds ahead of the walk
    ask about (desugar_engine_branches, desugar_def_unless_method_defined, the
    method_defined? fold of a builtin's reopening). The tree is not changed. */
+static int declare_class_eval_texts_run(Compiler *c, HostStep *h);
 int declare_class_eval_texts(Compiler *c, HostStep *h) {
+  Compiler *was = sce_enter(c);
+  int r = declare_class_eval_texts_run(c, h);
+  g_sce_c = was;
+  return r;
+}
+static int declare_class_eval_texts_run(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   sce_pending_clear();
@@ -3963,7 +4009,14 @@ int declare_class_eval_texts(Compiler *c, HostStep *h) {
    module body among them was grafted with the program's: a hook's body,
    a method's, defines none, and a class_eval block the splice unwraps and
    the block a Class.new body was made of were the program's. */
+static int sce_span_run(Compiler *c, HostStep *h, int owner, int body, int at, int n, const char *locals, const char *gone);
 int sce_span(Compiler *c, HostStep *h, int owner, int body, int at, int n, const char *locals, const char *gone) {
+  Compiler *was = sce_enter(c);
+  int r = sce_span_run(c, h, owner, body, at, n, locals, gone);
+  g_sce_c = was;
+  return r;
+}
+static int sce_span_run(Compiler *c, HostStep *h, int owner, int body, int at, int n, const char *locals, const char *gone) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   if (class_def_opens_frame(nt, owner)) n = sce_body(c, h, owner, body, at, n, locals, gone, &changed);
@@ -3979,7 +4032,14 @@ int sce_span(Compiler *c, HostStep *h, int owner, int body, int at, int n, const
    would not take the same text written at the site (or, for a line argument
    that adds with an Integer#+ the record shows changed at `at`, as the
    written one does not ask); nothing is placed. */
+static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *text, int site, LoadPoint at, int **out, int *n);
 int sce_graft_text(Compiler *c, HostStep *h, int owner, const char *text, int site, LoadPoint at, int **out, int *n) {
+  Compiler *was = sce_enter(c);
+  int r = sce_graft_text_run(c, h, owner, text, site, at, out, n);
+  g_sce_c = was;
+  return r;
+}
+static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *text, int site, LoadPoint at, int **out, int *n) {
   const NodeTable *nt = c->nt;
   struct SceFacts *f = sce_facts(h);
   const int *av = NULL;

@@ -30,7 +30,7 @@ module BoxedMethodsCheck
   # (consolem: io/console's names, in a program that requires it)
   IO_LISTS = %w[iom iom_b statm statm_b filem filem_b basicm basicm_b ipm ipm_b
                 udpm udpm_b unixm unixm_b serverm serverm_b socketm socketm_b consolem].freeze
-  CLASS_LISTS = { "IO" => IO_LISTS, "Queue" => %w[queuem] }.freeze
+  CLASS_LISTS = { "IO" => IO_LISTS, "Queue" => %w[queuem], "Thread" => %w[threadm] }.freeze
 
   KNOWN_GAPS = {
     # typed-only IO names (sp_io_responds's iom_t, filem_t, statm_t)
@@ -40,13 +40,7 @@ module BoxedMethodsCheck
             # them for Array, Hash, Range and Enumerator only
             %w[chain tally zip chunk collect each_with_object grep grep_v inject map
                reduce to_h to_set],
-    # Thread, Mutex and ConditionVariable have no boxed respond_to? list
-    # yet (boxcar items 50, 67 and 29)
-    "Thread" => %w[value join kill exit terminate raise wakeup run alive? stop?
-                   report_on_exception report_on_exception= abort_on_exception abort_on_exception=
-                   status name name= priority
-                   priority= [] []= key? fetch thread_variable_get thread_variable_set
-                   thread_variable? keys],
+    # Mutex and ConditionVariable gaps (boxcar items 67 and 29)
     "Mutex" => %w[lock unlock try_lock locked? owned? mon_owned? synchronize sleep
                   enter mon_enter exit mon_exit try_enter mon_try_enter try_mon_enter
                   mon_locked?],

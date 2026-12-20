@@ -40,3 +40,18 @@ rescue RuntimeError => e
   p e.message
 end
 p m
+
+# A stored enumerator has the same deletion and insertion boundaries.
+[false, true].each do |collide|
+  h = {a: 1, b: 2}
+  walk = h.transform_keys!
+  begin
+    h.update(*[{a: 3}]) do
+      walk.each { |key| p key; collide ? :b : key }
+      5
+    end
+  rescue RuntimeError => e
+    p e.message
+  end
+  p h
+end

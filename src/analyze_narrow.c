@@ -959,20 +959,31 @@ static int nb_find_write_stmt(const NodeTable *nt, int root, int w_id, int *out_
 
 static int nb_write_source_int_or_wait(Compiler *c, int val, int depth);
 
-/* A call of the program's own method (or methods) whose every value is such a source: a
-   wrapper `def write_piece(b) = @io.write_nonblock(b, exception: false)`. */
-/* Is `name` a method the program defines with `def` alone? An attr_*, a Struct or Data member, an alias,
-   a define_method or a method_missing can answer the call with a value no def's leaf shows. */
-static int nb_name_def_only(Compiler *c, const char *name) {
-  const NodeTable *nt = c->nt;
-  for (int i = 0; i < c->nscopes; i++) {
-    const Scope *ms = &c->scopes[i];
-    if (ms->name && ms->def_node >= 0 && sp_streq(ms->name, "method_missing")) return 0;
-  }
+/* The names an attr_*, a Struct or Data member, an alias or a define_method may define, read in one walk
+   of the program; `any` when one of them has a name the source does not show. They are read from kinds,
+   names, refs and argument lists alone, so they stand until one of those is edited (every edit but an int
+   field's: NodeTable.int_edits). */
+static struct {
+  ANameHash names;
+  int any;
+  const NodeTable *nt;
+  int count;
+  unsigned version;
+  unsigned long edits;
+} g_nb_other;
+static void nb_other_names_fill(const NodeTable *nt) {
+  if (g_nb_other.nt == nt && g_nb_other.count == nt->count && g_nb_other.version == nt->version &&
+      g_nb_other.edits == nt->edits - nt->int_edits)
+    return;
+  anh_free(&g_nb_other.names);
+  memset(&g_nb_other, 0, sizeof g_nb_other);
+  g_nb_other.nt = nt; g_nb_other.count = nt->count; g_nb_other.version = nt->version;
+  g_nb_other.edits = nt->edits - nt->int_edits;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
     int nn = nt_ref(nt, id, "new_name");
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (!v || sp_streq(v, name)) return 0;
+    if (!v) { g_nb_other.any = 1; return; }
+    anh_add(&g_nb_other.names, v);
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
@@ -986,12 +997,30 @@ static int nb_name_def_only(Compiler *c, const char *name) {
       if (ak != NK_SymbolNode && ak != NK_StringNode) continue;
       const char *v = nt_str(nt, av[a], "value");
       if (!v) v = nt_str(nt, av[a], "unescaped");
-      if (v ? sp_streq(v, name) : ak == NK_SymbolNode) return 0;
+      if (v) anh_add(&g_nb_other.names, v);
+      else if (ak == NK_SymbolNode) { g_nb_other.any = 1; return; }
     }
   }
-  return 1;
 }
 
+/* The first scope from s on, of those named `name`, that a def makes, or -1. */
+static int nb_def_scope_from(Compiler *c, const char *name, int s) {
+  while (s >= 0 && c->scopes[s].def_node < 0) s = an_scopes_named_next(c, name, s);
+  return s;
+}
+
+/* Is `name` a method the program defines with `def` alone? An attr_*, a Struct or Data member, an alias,
+   a define_method or a method_missing can answer the call with a value no def's leaf shows. The defs are
+   asked first: most calls are of a name the program defines nowhere (`e = method(:m)`). */
+static int nb_name_def_only(Compiler *c, const char *name) {
+  if (nb_def_scope_from(c, name, an_scopes_named_first(c, name)) < 0) return 0;
+  if (nb_def_scope_from(c, "method_missing", an_scopes_named_first(c, "method_missing")) >= 0) return 0;
+  nb_other_names_fill(c->nt);
+  return !g_nb_other.any && !anh_has(&g_nb_other.names, name);
+}
+
+/* A call of the program's own method (or methods) whose every value is such a source: a
+   wrapper `def write_piece(b) = @io.write_nonblock(b, exception: false)`. */
 static int nb_wrapper_source(Compiler *c, int val, int depth) {
   enum { NB_LEAVES = 8 };
   if (depth >= 3) return 0;

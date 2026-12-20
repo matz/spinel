@@ -97,6 +97,25 @@ plain = +"b"
   p kept.class, kept.equal?(key), kept.equal?(plain), kept.frozen?
 end
 
+# ...and is stored as it was when a later to_ary changes it
+class Renamer
+  def initialize(key) = @key = key
+  def to_ary
+    @key.replace("b")
+    ["b", 2]
+  end
+end
+kept = Key.new("a")
+[Elements.new([kept, 1], Renamer.new(kept)), 0].each { |o| p o.to_h.size unless o.is_a?(Integer) }
+
+# a Hash of Symbol keys is used as one
+[OwnToA.new, 0].each do |o|
+  next if o.is_a?(Integer)
+  h = o.to_h
+  h[:c] = 3
+  p h[:a], h.key?(:b), h.map { |k, v| [k, v] }, h.merge({ d: 4 }), h == { a: 1, b: 2, c: 3 }, h.transform_values { |v| v * 2 }
+end
+
 # the result is a new Array, and survives a collection
 many = [Pairs.new(3000), 1].first
 list = many.entries

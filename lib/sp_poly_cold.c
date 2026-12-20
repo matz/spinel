@@ -2587,8 +2587,7 @@ static sp_RbVal sp_poly_pair_copy(sp_RbVal e) {
   sp_PolyArray *p = sp_PolyArray_new(); SP_GC_ROOT(p);
   sp_RbVal k = sp_poly_arr_get(e, 0); SP_GC_ROOT_RBVAL(k);
   const char *bytes = sp_rbval_string_bytes(k);
-  /* (a String subclass's instance is stored as it is, sp_PolyPolyHash_set) */
-  if (bytes && !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan) k = sp_box_str_new(sp_hash_key_str(bytes));
+  if (bytes) k = sp_box_str_new(sp_hash_key_str(bytes));
   sp_PolyArray_push(p, k);
   sp_PolyArray_push(p, sp_poly_arr_get(e, 1));
   return sp_box_poly_array(p);
@@ -2600,13 +2599,14 @@ static int sp_srange_to_h_first(const char *member, void *found) {
   return 1;
 }
 
-/* The pairs a program Enumerable's #each yields for #to_h, each checked in
-   Enumerable#to_h's words (an Array's name the index); nil for another value */
-static sp_RbVal sp_obj_each_pairs(sp_RbVal v) {
+/* Enumerable#to_h of a program object: the Hash of the pairs its #each yields, or nil for another value. Each pair
+   is converted, checked in Enumerable#to_h's words (an Array's name the index) and stored before the next, so a
+   later element's to_ary changes neither it nor its key */
+static sp_RbVal sp_obj_each_to_h(sp_RbVal v) {
   sp_RbVal a = sp_obj_each_elems(v);
   if (a.tag != SP_TAG_OBJ) return a;
   SP_GC_ROOT_RBVAL(a);
-  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
   for (sp_int i = 0; i < sp_poly_length(a); i++) {
     sp_RbVal e = sp_poly_pair_to_ary(sp_poly_arr_get(a, i)); SP_GC_ROOT_RBVAL(e);
     if (!(e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)))
@@ -2614,9 +2614,9 @@ static sp_RbVal sp_obj_each_pairs(sp_RbVal v) {
                                            e.tag == SP_TAG_NIL ? "nil" : e.tag == SP_TAG_BOOL ? (e.v.b ? "true" : "false") : sp_poly_class_name(e)));
     if (sp_poly_length(e) != 2)
       sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)sp_poly_length(e)));
-    sp_PolyArray_push(out, sp_poly_pair_copy(e));   /* (a later element's to_ary may change this pair) */
+    sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
   }
-  return sp_box_poly_array(out);
+  return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
 sp_RbVal sp_poly_to_h_m(sp_RbVal v)
@@ -2713,8 +2713,8 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
                                      : "wrong element type String (expected array)");
     return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
   }
-  sp_RbVal ea = sp_obj_each_pairs(v);   /* a program Enumerable: the pairs its #each yields */
-  if (ea.tag == SP_TAG_OBJ) return sp_poly_to_h_m(ea);
+  sp_RbVal eh = sp_obj_each_to_h(v);
+  if (eh.tag == SP_TAG_OBJ) return eh;
   return sp_raise_nomethod(sp_nomethod_msg("to_h", v));  /* "for true", "for an instance of String", as CRuby words it */
 }
 
@@ -11894,8 +11894,8 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
     }
     return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
   }
-  sp_RbVal ea = sp_obj_each_pairs(v);   /* a program Enumerable: the pairs its #each yields */
-  if (ea.tag == SP_TAG_OBJ) return sp_poly_to_h_val(ea);
+  sp_RbVal eh = sp_obj_each_to_h(v);
+  if (eh.tag == SP_TAG_OBJ) return eh;
   sp_raise_nomethod(sp_nomethod_msg("to_h", v));
   return sp_box_nil();
 }

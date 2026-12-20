@@ -53,6 +53,13 @@ String
 false
 false
 true
+2
+1
+true
+[[:a, 1], [:b, 2], [:c, 3]]
+{a: 1, b: 2, c: 3, d: 4}
+true
+{a: 2, b: 4, c: 6}
 3000
 ["k2999", 2999]
 3000

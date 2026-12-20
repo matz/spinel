@@ -26411,6 +26411,21 @@ int elab_class_super(Compiler *c, int cls) {
   const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
   return k && k->has_sup && k->sup >= 0 ? k->sup : -1;
 }
+/* See analyze.h */
+int elab_class_super_by_run(Compiler *c, int cls) {
+  const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || !k->has_sup || k->sup >= 0 || k->sup_ref < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int node = k->sup_ref;
+  if (nt_kind(nt, node) != NK_ConstantReadNode || lr_root_read(nt, node)) return 0;
+  const char *nm = lr_written_name(nt, node);
+  const LrDef *d = NULL;
+  int at = lr_anchor(c, node);
+  LoadPoint p = elab_point_of(c, at);
+  if (!nm || p.region < 0 || lr_const_at(c, at, nm, p, &d, LR_KEY_CONST) != ELAB_UNKNOWN) return 0;
+  return d && d->node >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node) &&
+         lr_one_header_class(c, nm, d->node, at) < 0;
+}
 
 int elab_body_visibility_at(Compiler *c, int node) {
   LoadRecord *r = c->lrec;

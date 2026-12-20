@@ -3826,6 +3826,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/superclass_lexical_cond_header.rb [default] rc=1
+spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_lexical_cond_header.rb [promote] rc=1
+spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_mismatch.rb [default] rc=1
 spinel: test/reject/superclass_mismatch.rb:13: superclass mismatch for class Thing (B here, A at line 10)
 == test/reject/superclass_mismatch.rb [promote] rc=1

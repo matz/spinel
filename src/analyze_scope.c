@@ -9800,6 +9800,8 @@ int class_super_index(Compiler *c, int i, int *wr) {
   NodeKind sk = nt_kind(nt, sc);
   if (!nt_is_const_ref_kind(sk)) return -1;
   int p = elab_class_super(c, i);
+  /* (a name whose class the run picks, `class Foo < Foo` where an enclosing module's Foo is opened under an if) */
+  if (p < 0 && elab_class_super_by_run(c, i)) { *wr = -1; return -2; }
   if (p < 0) p = const_node_class_index(c, sc);
   if (p < 0 && !builtin_value_superclass(c, sc)) p = superclass_alias_target(c, nt_str(nt, sc, "name"), 0, wr);
   return p;

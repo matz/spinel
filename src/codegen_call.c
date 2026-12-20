@@ -15438,13 +15438,21 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
     MethodLookup coerce_ml = { .def_class = -1 };
     int coerce_mi = cplan_implied_target(c, id, argv[0], acls, "coerce", 0, &coerce_ml);
     int op_mi = call_target(c, id, acls, name, 0, &ml);
-    if (coerce_mi >= 0 && op_mi >= 0) {
+    if (coerce_mi >= 0 && op_mi >= 0 && conv_takes_one_arg(c, coerce_mi)) {
       int tp = ++g_tmp;
-      buf_printf(b, "({ sp_PolyArray *_t%d = %s(", tp, mc_method(c, &c->scopes[coerce_mi]));
-      emit_expr(c, argv[0], b);          /* the coercing object = coerce's self */
-      buf_puts(b, ", ");
-      emit_boxed(c, recv, b);            /* the numeric receiver, boxed as `other` */
-      buf_printf(b, "); SP_GC_ROOT(_t%d); ", tp);
+      /* the coercing object is coerce's self; the numeric receiver, boxed,
+         its `other`, and a parameter after that takes its default
+         (conv_takes_one_arg admits none that reads self) */
+      Buf selfb = expr_buf(c, argv[0]), other = {0}, apre = {0}, args = {0};
+      emit_boxed(c, recv, &other);
+      const char *ot = other.p ? other.p : "sp_box_nil()";
+      char raise[640] = {0};
+      emit_arm_args_text(c, coerce_mi, selfb.p, &ot, 1, &apre, &args, NULL, raise, sizeof raise);
+      buf_puts(b, "({ ");
+      buf_drain_to(&apre, b);
+      buf_printf(b, "sp_PolyArray *_t%d = %s(%s%s); SP_GC_ROOT(_t%d); ", tp,
+                 mc_method(c, &c->scopes[coerce_mi]), selfb.p ? selfb.p : "", args.p ? args.p : "", tp);
+      free(selfb.p); free(other.p); free(args.p);
       /* a = pair[0] (the coercing class); dispatch a.<op>(b). */
       buf_printf(b, "%s((sp_%s *)_t%d->data[0].v.p, ",
                  mc_method(c, &c->scopes[op_mi]), c->classes[ml.def_class].c_name, tp);
@@ -27568,7 +27576,7 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
 }
 
 /* 1 if this operand is a user object whose class defines a #coerce with a
-   usable SHAPE (one parameter, no rest). Deliberately not class_coerce_emittable:
+   usable SHAPE (conv_takes_one_arg). Deliberately not class_coerce_emittable:
    that asks whether the coerce dispatch will carry an arm for the class, which
    depends on reachability -- and reachability is computed long after the type
    fixpoint that has to answer this same question. Asking the shape keeps the

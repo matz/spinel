@@ -20980,6 +20980,10 @@ static const char *const plain_obj_miss_names[] = {
   /* Hash */
   "key?", "has_key?", "key", "value?", "has_value?", "fetch_values", "except", "update", "merge", "merge!",
   "default", "store", "replace", "compare_by_identity", "filter_map", "transform_keys", "transform_values",
+  /* Enumerable */
+  "any?", "all?", "none?", "one?", "find", "detect", "grep", "grep_v", "each_entry", "entries", "to_a", "tally",
+  "find_all", "filter", "reject", "chunk", "slice_when", "chunk_while", "each_with_index", "lazy", "to_h",
+  "minmax_by", "partition", "map", "flat_map",
   NULL
 };
 

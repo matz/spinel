@@ -23556,9 +23556,11 @@ static void emit_struct_eql_body(Compiler *c, ClassInfo *ci, Buf *b) {
     char fa[128], fb[128];
     snprintf(fa, sizeof fa, "_a->iv_%s", iv);
     snprintf(fb, sizeof fb, "_b->iv_%s", iv);
-    int ih = repr_storage_is_handle(ci->ivar_types[i]);
-    emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[i], ih), fa, &ea);
-    emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[i], ih), fb, &eb);
+    /* box through the member's nil bit, as the hash and == bodies do: an
+       Integer or Float member holding nil stores 0 beside a set bit, and
+       boxing the slot alone would make S.new(nil) eql? to S.new(0) */
+    emit_member_boxed_text(c, ci, i, "_a->", fa, &ea);
+    emit_member_boxed_text(c, ci, i, "_b->", fb, &eb);
     if (i) buf_puts(b, " && ");
     emit_member_cmp_text(c, ci, i, "sp_poly_eql_strict", ea.p ? ea.p : fa, eb.p ? eb.p : fb, b);
     free(ea.p); free(eb.p);

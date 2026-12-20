@@ -311,6 +311,11 @@ StringIO retains its backing String. A read into a supplied buffer
 retains the converted destination through length conversion and
 publishes its bytes and encoding on that object.
 
+For a write through a constant alias, look up the alias slot and the
+resolved target slot with `holder_const_slot`. If the alias slot has a
+presence flag and the target slot is missing or different, check that
+flag before evaluating the right-hand side.
+
 The load record's rows are described in [load-model.md](load-model.md):
 what the record holds, what its answers mean, and what keeps it cheap for
 a pass that edits the tree.

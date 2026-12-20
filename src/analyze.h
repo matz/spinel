@@ -1154,6 +1154,9 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
    a user history always stops the search before the builtin fallback. */
 /* Adjacent cells joined by and_next are one path through nested includes. */
 typedef struct { int before, cell, and_next, absent; } ElabCaptureInclude;
+/* A visibility entry owns inherited versions starting at from, until
+   removal exposes the next entry. Recorded in lookup order. */
+typedef struct { int from, owner; } ElabCaptureForward;
 typedef struct {
   ElabCaptureInclude *items;
   int n, covered;
@@ -1161,7 +1164,8 @@ typedef struct {
   int placed;  /* the capture runs at this point, not at a later call */
   int later;   /* a builtin include is still ahead of the capture */
   int fixed;   /* a builtin answers without a guarded include */
-  int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
+  ElabCaptureForward *forwards;
+  int nforwards, cforwards, track_forwards;  /* caller frees forwards when requested */
 } ElabCaptureIncludes;
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes);

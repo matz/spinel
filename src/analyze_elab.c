@@ -15160,6 +15160,14 @@ typedef struct {
   ElabCaptureIncludes *includes;
   LrMixinPath *path;
 } LrVers_;
+static void lr_vv_forward(LrVers_ *v, int cls) {
+  ElabCaptureIncludes *g = v->includes;
+  if (!g || !g->track_forwards) return;
+  /* Visibility changes contribute owners, not method versions. A long
+     chain must not exhaust the arm budget before reaching its body. */
+  SP_VEC_ENSURE(g->forwards, g->cforwards, g->nforwards + 1, 4);
+  g->forwards[g->nforwards++] = (ElabCaptureForward){ v->n, cls };
+}
 static int lr_vv_own(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
   const LrHist *h = lr_hist(v->c->lrec, cls, sg, v->name, 0);
@@ -15170,6 +15178,8 @@ static int lr_vv_own(void *ud, int cls, int sg) {
   int start = v->n;
   v->n = lr_hist_versions(v->c, h, v->out, v->n, v->cap);
   if (v->n < 0) return LR_W_STOP;
+  int forwarding = !sg && h && h->forwarding && h->forward_owner != cls;
+  if (forwarding) lr_vv_forward(v, cls);
   /* A definition present when the capture can first run shields every
      later ancestor until a removal. An undef also stops lookup. */
   if (v->capture && v->capture->region >= 0 && h && cls >= 0 && cls < v->c->nclasses &&
@@ -15180,10 +15190,7 @@ static int lr_vv_own(void *ud, int cls, int sg) {
        to an ancestor. Only a live body in this history hides that ancestor. */
     const LrDef *d = NULL;
     int body = lr_own(v->c, h, NULL, *v->capture, 0, 0, &d);
-    if (body == ELAB_NO && v->includes && !v->includes->forward_owner1) {
-      v->includes->forward_owner1 = cls + 1;
-      v->includes->forward_from = v->n;
-    }
+    if (body == ELAB_NO && !forwarding) lr_vv_forward(v, cls);
     if (body != ELAB_YES || !d || !lr_is_version(d) || lr_may_not_have_run(v->c, d, *v->capture)) return 0;
     if (v->includes) v->includes->covered = 1;
     return LR_W_STOP;
@@ -30230,11 +30237,15 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
 
 /* A conditional change can leave a local forwarding entry even after
    a later word restores the inherited visibility. Track that distinction
-   when a class has only visibility words and the inherited method is stable. */
+   for visibility words on a stable inherited method, up to a removal. */
 static void lr_forwarding_words(Compiler *c, LrHist *h) {
   if (h->a < 0 || h->a >= c->nclasses || h->b || !h->n || h->v[0].kind != LR_VIS) return;
+  /* A trailing remove clears this same entry cell. Keep the visibility
+     writes that established the forwarding entry before it. */
+  int removed = h->v[h->n - 1].kind == LR_REMOVE;
+  int words = h->n - removed;
   int conditional = 0;
-  for (int i = 0; i < h->n; i++) {
+  for (int i = 0; i < words; i++) {
     const LrDef *v = &h->v[i];
     if (v->kind != LR_VIS || v->cut || v->absent || v->body || v->unplaced || v->gate) return;
     conditional |= v->may;
@@ -30243,9 +30254,10 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
      Its history has no def to carry the visibility cell. */
   int call = class_def_record(c->nt, c->classes[h->a].def_node);
   int member = call >= 0 && struct_member_accessor(c, call, h->name);
-  /* String equality can observe an inherited to_str before and after
-     an unconditional visibility change, without calling it by name. */
-  if (!conditional && !member && !sp_streq(h->name, "to_str")) return;
+  /* A removal needs a cell even when the visibility was unconditional.
+     String equality can observe an inherited to_str across that change. */
+  if (removed && member) return;
+  if (!conditional && !member && !removed && !sp_streq(h->name, "to_str")) return;
   if (!lr_vis_cellable(c, h, NULL)) return;
   if (member) {
     h->forward_owner = h->a;
@@ -30255,13 +30267,13 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
   int owner;
   int base = lr_word_inherited_vis(c, h, h->v[0].node, &owner);
   if (base < 0) return;
-  for (int i = 1; i < h->n; i++) {
+  for (int i = 1; i < words; i++) {
     int next;
     if (lr_word_inherited_vis(c, h, h->v[i].node, &next) != base || next != owner) return;
   }
   h->forward_owner = owner;
   int inherited = ELAB_YES;
-  for (int i = 0; i < h->n; i++) {
+  for (int i = 0; i < words; i++) {
     LrDef *v = &h->v[i];
     if (v->vis != base && inherited != ELAB_NO) {
       inherited = v->may ? ELAB_UNKNOWN : ELAB_NO;
@@ -30272,7 +30284,8 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
 }
 static int lr_forwarding_cell(const LoadRecord *r, const LrHist *h, ElabForwarding *out) {
   if (!h || !h->forwarding) return -1;
-  if (out) *out = (ElabForwarding){ h->v, h->name, h->n, h->forwarding - 1, h->a, h->forward_owner };
+  int words = h->n - (h->v[h->n - 1].kind == LR_REMOVE);
+  if (out) *out = (ElabForwarding){ h->v, h->name, words, h->forwarding - 1, h->a, h->forward_owner };
   return (int)(h - r->hist);
 }
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {

@@ -15142,15 +15142,22 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
        ancestor can answer through an include already in effect at
        the earliest capture, even if its version cell is live. */
     if (v->capture && core_method_vis(bn, v->name, 1, NULL) > 0) {
-      if (v->capture->region >= 0 &&
-          lr_mixed_before(v->c, include, *v->capture, 0, elab_mixin_may(v->c, include)) == ELAB_YES)
+      int at = v->capture->region < 0 ? ELAB_UNKNOWN :
+               lr_mixed_before(v->c, include, *v->capture, 0, elab_mixin_may(v->c, include));
+      if (at == ELAB_YES) {
+        if (v->includes) v->includes->fixed = 1;
         return LR_W_STOP;
+      }
+      if (at == ELAB_NO && v->includes && v->includes->placed) {
+        v->includes->later = 1;
+        return 0;
+      }
       int cell = include->node >= 0 ? (int)nt_int(v->c->nt, include->node, "mixin_anc_cell", 0) : 0;
       if (cell && v->includes) {
         if (v->n >= v->cap) { v->n = -1; return LR_W_STOP; }
         v->cap--;
         v->includes->items[v->includes->n++] = (ElabCaptureInclude){ v->n, cell };
-      }
+      } else if (v->includes) v->includes->fixed = 1;
     }
     return 0;
   }

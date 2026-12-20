@@ -19712,7 +19712,9 @@ static int super_nomethod_args(Compiler *c, int id, Scope *s, Buf *o) {
   int ct = ++g_tmp;
   emit_root_new(o, "sp_PolyArray", ct, " ");
   for (int i = 0; i < an; i++) {
+    /* (an anonymous `*` too, whose operand is the method's rest: emit_splat_operand_array reads it) */
     int op = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+    if (op < 0 && nt_kind(nt, av[i]) == NK_SplatNode) op = av[i];
     /* (each argument's setup lines here, ahead of the next one's: the arguments run in their order) */
     Buf pre; memset(&pre, 0, sizeof pre);
     Buf val; memset(&val, 0, sizeof val);
@@ -21840,11 +21842,16 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
          reports the call as an ordinary missing method) */
       Buf ab; memset(&ab, 0, sizeof ab);
       int args = super_nomethod_args(c, id, s, &ab);
+      /* (the block argument runs after the others, ahead of the raise, as at the instance side) */
+      Buf eb; memset(&eb, 0, sizeof eb);
+      emit_super_blockarg_effect(c, id, &eb);
       if (args >= 0)
-        buf_printf(b, "(sp_raise_super_nomethod_args(%s, \"%s\", ({ %s_t%d; }), %d), %s)", rc, uname, ab.p, args,
-                   def_takes_forwarding(c->nt, s->def_node) && def_lead_count(c, s->def_node) == 0, tail);
+        buf_printf(b, "(sp_raise_super_nomethod_args(%s, \"%s\", ({ %s%s_t%d; }), %d), %s)", rc, uname, ab.p, eb.p ? eb.p : "",
+                   args, def_takes_forwarding(c->nt, s->def_node) && def_lead_count(c, s->def_node) == 0, tail);
+      else if (eb.p)
+        buf_printf(b, "(({ %s0; }), sp_raise_super_nomethod(%s, \"%s\"), %s)", eb.p, rc, uname, tail);
       else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, uname, tail);
-      free(ab.p);
+      free(ab.p); free(eb.p);
     }
     return;
   }

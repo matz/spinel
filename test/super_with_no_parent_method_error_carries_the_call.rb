@@ -89,3 +89,23 @@ end
     p e.args
   end
 end
+
+# an anonymous rest passed on whole
+class AnonRestSuper
+  def m(*) = super(*)
+end
+begin
+  AnonRestSuper.new.m(1, 2)
+rescue NoMethodError => e
+  p e.args
+end
+
+# a class method's block argument runs ahead of the raise
+class BlockArgSuper
+  def self.k = super(1, &(puts "block arg"; nil))
+end
+begin
+  BlockArgSuper.k
+rescue NoMethodError => e
+  p e.args
+end

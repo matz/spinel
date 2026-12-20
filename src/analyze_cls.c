@@ -2334,6 +2334,29 @@ static void cf_all_params_at(CF *f, int mi, int line) {
   if (m->blk_param && m->blk_param[0]) cf_add_set_at(f, cf_lv_in(f, mi, m->blk_param), CF_ALL, line);
 }
 #define cf_all_params(f, mi) cf_all_params_at((f), (mi), __LINE__)
+/* The parameters of a method the host calls (an --ext-entry or --ext-class
+   method): what the host holds, except where the parameter's C slot is a
+   number or a bool. An Integer, Float or bool seed on such a parameter
+   never gives way (param_seed_holds keeps a host's Integer, and the other
+   rules are a container's), and --ext-class's sp_ext_send converts each
+   argument to the slot's type, so whoever calls the method, the parameter
+   holds that builtin and nothing else */
+static void cf_host_params_at(CF *f, int mi, int line) {
+  Scope *m = &f->c->scopes[mi];
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    TyKind t = lv && lv->ext_abi && lv->rbs_seeded && !lv->rbs_nilable ? lv->rbs_type : TY_UNKNOWN;
+    /* (under --int-overflow=promote an Integer's slot is a boxed sp_RbVal
+       the entry does not check, so it holds what the host passes) */
+    if (t == TY_INT && g_promote_mode) t = TY_UNKNOWN;
+    if (t != TY_INT && t != TY_FLOAT && t != TY_BOOL) { cf_add_set_at(f, cf_param_el(f, mi, i), CF_ALL, line); continue; }
+    unsigned long long bk[CLS_BK_WORDS] = { 0 };
+    if (t == TY_BOOL) { cf_bk_bit(bk, CORE_TRUECLASS); cf_bk_bit(bk, CORE_FALSECLASS); }
+    else cf_bk_bit(bk, t == TY_INT ? CORE_INTEGER : CORE_FLOAT);
+    cf_add_set_at(f, cf_param_el(f, mi, i), cf_bset_mask(f, 1, 0, 0, bk), line);
+  }
+  if (m->blk_param && m->blk_param[0]) cf_add_set_at(f, cf_lv_in(f, mi, m->blk_param), CF_ALL, line);
+}
 /* Exception's `exception` hands its keywords to initialize as a positional
    Hash, whatever else initialize takes, as exc_ctor_spell_new spells it */
 static void cf_exc_ctor_kw(CF *f, const int *argv, int argc) {
@@ -7468,7 +7491,8 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
            90003 a module_function, 90004 an opaque or dynamic name, 90005 a
            proc form, a lowered yield or a synthesized scope, 90006 the rest
            (a C extension's stub, or an --ext-entry or --ext-class method,
-           which the host calls with whatever it holds) */
+           which the host calls with whatever it holds, but for a
+           parameter whose C slot is a number or a bool: cf_host_params_at) */
         /* (ahead of a dynamic name: the host's call is not a send the walk
            sees, which cf_dsend_wake would wait for) */
         int sd_host = s->is_ext_entry || s->is_ext_method ||
@@ -7489,6 +7513,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
             if (s->blk_param && s->blk_param[0]) cf_add_set(&f, cf_lv_in(&f, mi, s->blk_param), cf_proc_set(&f));
             cf_edge(&f, f.ret_el[mi], f.dynarg);   /* (a memo handed back, a value sent on) */
           }
+          else if (sd_host && why == 90006) cf_host_params_at(&f, mi, why);
           else cf_all_params_at(&f, mi, why);
         }
       }

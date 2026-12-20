@@ -3594,6 +3594,7 @@ int comp_scope_may_run(Compiler *c, int s);
 int comp_scope_only_miscalled(const Compiler *c, int s);
 int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
+const char *comp_def_ruby_name(const Compiler *c, int def_node);
 const char *comp_scope_def_name(Compiler *c, const Scope *s);
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */

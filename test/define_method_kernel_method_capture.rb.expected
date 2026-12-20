@@ -1,0 +1,10 @@
+[:x, 5, 5]
+[:twice, 10, 5]
+14
+4
+42
+NameError
+:secret
+1
+1
+"wrong number of arguments (given 0, expected 1)"

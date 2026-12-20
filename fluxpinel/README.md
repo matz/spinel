@@ -290,6 +290,8 @@ irb(main):001> Formula.value("6 * 7")
   on a machine with no Ruby.
 - The arguments after `--irb` are options of IRB.
 - The binary is about 3.5 MB larger.
+- A binary with the interpreter links libssl, libcrypto, libffi, libz
+  and libzstd as shared libraries, with or without IRB.
 - The option takes a program that spinel refuses. For a program that
   spinel compiles, the command fails: such a binary has no interpreter.
 

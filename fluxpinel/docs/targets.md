@@ -115,7 +115,11 @@ The second cause is the size of the data that stays in use.
 - An Array of the interpreter uses 16 bytes for each element. A typed
   Array of compiled code uses 8 bytes.
 
-## 4. The tests of Spinel that spinel refuses
+## 4. The tests of Spinel
+
+`make regress` runs the tests of Spinel with the interpreter alone. The
+list of the tests that give the same output as CRuby has 12,763 tests
+(2026-12-17, d0fb732e8c).
 
 `spinel` refuses 691 tests of Spinel. `xpin compile` makes each of them
 a binary where the interpreter runs all of the app. For 521 of them,

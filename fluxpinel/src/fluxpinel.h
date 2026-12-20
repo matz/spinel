@@ -804,6 +804,7 @@ static void fx_bt_builtin_exit(int *d);
 static int fx_rs_instance(const char *cls, const char *mn);
 static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_private(const char *cls, const char *mn);
+static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit);
 static void fx_rs_private_names(sp_PolyArray *a, const char *cls);
 static int fx_rs_defined(const FxClass *k, const char *mn, int inherit);
 static void fx_rs_own_names(sp_PolyArray *a, const char *cls);

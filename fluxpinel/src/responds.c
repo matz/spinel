@@ -175,7 +175,12 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
   if (k->cls_id < 0) {
     const FxRespondRow *row = fx_rs_row(k->name);
     if (!row) return -1;
-    return inherit ? fx_rs_instance(k->name, mn) : fx_rs_has(row->inst, row->feat_inst, mn);
+    if (!inherit) return fx_rs_has(row->inst, row->feat_inst, mn);
+    if (fx_rs_instance(k->name, mn)) return 1;
+    /* the modules that the program included in the class or prepended to it */
+    for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+      if (e->mod != k && e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
+    return 0;
   }
   if (!inherit) return 0;
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
@@ -183,6 +188,26 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
   const FxClass *b = fx_rs_builtin_of(k);
   if (!b) return 0;
   return fx_rs_row(b->name) ? fx_rs_instance(b->name, mn) : -1;
+}
+
+/* Whether the instances of k have the private method mn as a builtin
+   method of CRuby, as fx_rs_defined does for a public one. */
+static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit) {
+  if (k->cls_id < 0) {
+    const FxRespondRow *row = fx_rs_row(k->name);
+    if (!row) return 0;
+    if (!inherit) return fx_rs_in(row->priv, mn);
+    if (fx_rs_private(k->name, mn)) return 1;
+    /* the modules that the program included in the class or prepended to it */
+    for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+      if (e->mod != k && e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_private(e->mod->name, mn)) return 1;
+    return 0;
+  }
+  if (!inherit) return 0;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_private(e->mod->name, mn)) return 1;
+  const FxClass *b = fx_rs_builtin_of(k);
+  return b && fx_rs_private(b->name, mn);
 }
 
 /* Whether r has the public method mn as a builtin method of CRuby. A

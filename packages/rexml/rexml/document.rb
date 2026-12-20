@@ -84,6 +84,9 @@ module REXML
 
   # How REXML's Text writes and reads references.
   module Entities
+    INVALID_RAW_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/
+    NAME_RE = /\A#{NAME_STR}\z/
+
     def self.normalize(input)
       copy = input.to_s
       copy = copy.gsub("&", "&amp;") if copy.include?("&")
@@ -127,34 +130,38 @@ module REXML
 
     # Text.check: what a raw (parsed) string may hold.
     def self.check(string)
-      string.each_char do |ch|
-        raise "Illegal character #{ch.inspect} in raw string #{string.inspect}" unless valid_char?(ch.ord)
+      if !string.valid_encoding? || (string.encoding != Encoding::UTF_8 && !string.ascii_only?) || string.match?(INVALID_RAW_CHAR_RE)
+        string.each_char do |ch|
+          raise "Illegal character #{ch.inspect} in raw string #{string.inspect}" unless valid_char?(ch.ord)
+        end
       end
+      lt = string.byteindex("<")
       pos = 0
-      while (index = string.index(/<|&/, pos))
-        if string[index] == "<"
+      while (amp = string.byteindex("&", pos))
+        if lt && lt < amp
           raise "Illegal character \"<\" in raw string #{string.inspect}"
         end
-        end_index = string.index(/[^\s];/, index + 1)
-        raise "Illegal character \"&\" in raw string #{string.inspect}" if end_index.nil?
-        value = string[index + 1, end_index - index]
+        semi = string.byteindex(";", amp + 1)
+        raise "Illegal character \"&\" in raw string #{string.inspect}" if semi.nil? || semi == amp + 1
+        value = string.byteslice(amp + 1, semi - amp - 1)
         raise "Illegal character \"&\" in raw string #{string.inspect}" if value.match?(/\s/)
-        if value[0] == "#"
-          ref = value[1, value.length - 1]
+        if value.getbyte(0) == 35
+          ref = value.byteslice(1, value.bytesize - 1)
           unless ref.match?(/\A(\d+|x[0-9a-fA-F]+)\z/)
-            if ref[0] == "x" || ref[ref.length - 1] == "x"
+            if ref.getbyte(0) == 120 || ref.getbyte(ref.bytesize - 1) == 120
               raise "Illegal character \"&\" in raw string #{string.inspect}"
             else
               raise "Illegal character #{string.inspect} in raw string #{string.inspect}"
             end
           end
-          code = ref[0] == "x" ? ref[1, ref.length - 1].to_i(16) : ref.to_i
+          code = ref.getbyte(0) == 120 ? ref.byteslice(1, ref.bytesize - 1).to_i(16) : ref.to_i
           raise "Illegal character #{string.inspect} in raw string #{string.inspect}" unless valid_char?(code)
-        elsif !value.match?(/\A#{NAME_STR}\z/)
+        elsif !value.match?(NAME_RE)
           raise "Illegal character \"&\" in raw string #{string.inspect}"
         end
-        pos = end_index + 1
+        pos = semi + 1
       end
+      raise "Illegal character \"<\" in raw string #{string.inspect}" if lt
       string
     end
   end
@@ -241,7 +248,8 @@ module REXML
     def clone = Text.new(self, true)
 
     def <<(to_append)
-      @string = @string + to_append.gsub(/\r\n?/, "\n")
+      @string = @string.dup if @string.frozen?
+      @string << (to_append.include?("\r") ? to_append.gsub(/\r\n?/, "\n") : to_append)
       @normalized = nil
       self
     end

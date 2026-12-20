@@ -12031,36 +12031,344 @@ static int pre_nt_name_cmp(const void *a, const void *b) {
   return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+/* Is `leaf` in the sorted name array `set`? */
+static int pre_nt_const_assigned(const char **set, int count, const char *leaf) {
+  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, pre_nt_name_cmp) != NULL;
+}
+
+static int pre_nt_is_safe_ctor(NodeTable *nt, int val) {
+  if (val < 0 || nt_kind(nt, val) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, val, "name");
+  const char *rn = pre_nt_const_name(nt, nt_ref(nt, val, "receiver"), 1);
+  if (cn && rn && sp_streq(cn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module"))) return 1;
+  if (cn && rn && sp_streq(cn, "define") && sp_streq(rn, "Data")) return 1;
+  return 0;
+}
+
+static int pre_nt_is_nonclass_literal(NodeTable *nt, int val) {
+  if (val < 0) return 0;
+  switch (nt_kind(nt, val)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode:
+    case NK_TrueNode: case NK_FalseNode: case NK_NilNode: case NK_RegularExpressionNode:
+    case NK_LambdaNode:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/* Format a static constant reference (`Foo`, `A::B`, `::A::B`) as `"A::B"`
+   and set `*rooted` to 1 when it begins with `::`. Returns 0 if any parent is
+   dynamic or the path exceeds `cap`. */
+static int pre_nt_const_path_str(NodeTable *nt, int id, char *buf, size_t cap, int *rooted) {
+  const char *segs[32];
+  int n = 0;
+  *rooted = 0;
+  while (id >= 0) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ConstantReadNode) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || n >= 32) return 0;
+      segs[n++] = nm;
+      break;
+    }
+    if (k == NK_ConstantPathNode) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || n >= 32) return 0;
+      segs[n++] = nm;
+      int par = nt_ref(nt, id, "parent");
+      if (par < 0) { *rooted = 1; break; }
+      id = par;
+      continue;
+    }
+    return 0;
+  }
+  if (n == 0) return 0;
+  size_t pos = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    size_t sl = strlen(segs[i]);
+    if (pos + (pos ? 2 : 0) + sl + 1 > cap) return 0;
+    if (pos) { buf[pos++] = ':'; buf[pos++] = ':'; }
+    memcpy(buf + pos, segs[i], sl);
+    pos += sl;
+  }
+  buf[pos] = '\0';
+  return 1;
+}
+
+/* Build the enclosing class/module namespace of `id` (e.g. `"ActiveSupport"`
+   or `""` at top level). If `uncond_only` is set, returns 0 when `id` stands
+   under any control flow, def, block, lambda, or singleton class. */
+static int pre_nt_enclosing_scope(NodeTable *nt, int id, int uncond_only, char *buf, size_t cap) {
+  const int *par = nt_parents(nt);
+  if (!par || id < 0 || id >= nt->count) return 0;
+  char parts[16][256];
+  int np = 0;
+  for (int prev = id, p = par[id]; p >= 0; prev = p, p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ProgramNode || pk == NK_StatementsNode) continue;
+    if (pk == NK_SingletonClassNode) return 0;
+    if (nt_is_class_or_mod_kind(pk) && prev == class_def_body(nt, p)) {
+      int cp = class_def_path(nt, p);
+      int rooted = 0;
+      char pbuf[256];
+      if (!pre_nt_const_path_str(nt, cp, pbuf, sizeof pbuf, &rooted)) return 0;
+      if (sp_streq(pbuf, "Object") && (rooted || mo_def_is_toplevel(nt, p))) {
+        if (rooted) break;
+        continue;
+      }
+      if (np >= 16) return 0;
+      snprintf(parts[np++], sizeof parts[0], "%s", pbuf);
+      if (rooted) break;
+      continue;
+    }
+    if (uncond_only) return 0;
+    if (nt_is_class_or_mod_kind(pk)) return 0;
+  }
+  size_t pos = 0;
+  buf[0] = '\0';
+  for (int i = np - 1; i >= 0; i--) {
+    size_t sl = strlen(parts[i]);
+    if (pos + (pos ? 2 : 0) + sl + 1 > cap) return 0;
+    if (pos) { buf[pos++] = ':'; buf[pos++] = ':'; }
+    memcpy(buf + pos, parts[i], sl);
+    pos += sl;
+  }
+  buf[pos] = '\0';
+  return 1;
+}
+
+static int pre_nt_join_path(const char *scope, const char *rel, int rooted, char *buf, size_t cap) {
+  if (rooted || !scope || !*scope) {
+    if (strlen(rel) + 1 > cap) return 0;
+    strcpy(buf, rel);
+    return 1;
+  }
+  size_t sl = strlen(scope), rl = strlen(rel);
+  if (sl + 2 + rl + 1 > cap) return 0;
+  memcpy(buf, scope, sl);
+  buf[sl] = ':'; buf[sl + 1] = ':';
+  memcpy(buf + sl + 2, rel, rl + 1);
+  return 1;
+}
+
+/* Does any `::`-separated segment of `path` name a core op owner or a constant
+   in `set` (the constants that may alias a core op owner)? */
+static int pre_nt_path_has_bad_seg(const char *path, const char **set, int nset) {
+  if (!path || !*path) return 1;
+  for (const char *p = path; *p; ) {
+    const char *sep = strstr(p, "::");
+    size_t len = sep ? (size_t)(sep - p) : strlen(p);
+    if (len == 0 || len >= 128) return 1;
+    if (sp_pre_is_core_op_owner(p, len)) return 1;
+    char seg[128];
+    memcpy(seg, p, len);
+    seg[len] = '\0';
+    if (pre_nt_const_assigned(set, nset, seg)) return 1;
+    if (!sep) break;
+    p = sep + 2;
+  }
+  return 0;
+}
+
+typedef struct {
+  const char *wn;
+  char *scope;
+  char *lhs;
+  char *rhs;
+  int rooted;
+  int grounded;
+} PreNtAlias;
+
+static int pre_nt_str_in_sorted(char *const *arr, int n, const char *s) {
+  if (!s || n <= 0) return 0;
+  int lo = 0, hi = n - 1;
+  while (lo <= hi) {
+    int mid = lo + (hi - lo) / 2;
+    int c = strcmp(arr[mid], s);
+    if (c == 0) return 1;
+    if (c < 0) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return 0;
+}
+
+static int pre_nt_is_declared_head(const char *cand, char *const *roots, int nroots,
+                                   const PreNtAlias *aliases, int naliases) {
+  if (pre_nt_str_in_sorted(roots, nroots, cand)) return 1;
+  for (int i = 0; i < naliases; i++)
+    if (aliases[i].lhs && sp_streq(aliases[i].lhs, cand)) return 1;
+  return 0;
+}
+
+static int pre_nt_alias_rhs_grounded(const PreNtAlias *a, char *const *roots, int nroots,
+                                     const PreNtAlias *aliases, int naliases,
+                                     const char **set, int nset) {
+  char cand[512];
+  if (a->rooted) {
+    if (pre_nt_path_has_bad_seg(a->rhs, set, nset)) return 0;
+    if (pre_nt_str_in_sorted(roots, nroots, a->rhs)) return 1;
+    for (int i = 0; i < naliases; i++)
+      if (aliases[i].grounded && aliases[i].lhs && sp_streq(aliases[i].lhs, a->rhs)) return 1;
+    return 0;
+  }
+  /* Walk lexical scopes from innermost (`a->scope`) outward to top-level. */
+  const char *first_sep = strstr(a->rhs, "::");
+  size_t first_len = first_sep ? (size_t)(first_sep - a->rhs) : strlen(a->rhs);
+  char scope_buf[512];
+  snprintf(scope_buf, sizeof scope_buf, "%s", a->scope);
+  for (;;) {
+    if (pre_nt_join_path(scope_buf, a->rhs, 0, cand, sizeof cand) &&
+        !pre_nt_path_has_bad_seg(cand, set, nset)) {
+      if (pre_nt_str_in_sorted(roots, nroots, cand)) return 1;
+      for (int i = 0; i < naliases; i++)
+        if (aliases[i].grounded && aliases[i].lhs && sp_streq(aliases[i].lhs, cand)) return 1;
+    }
+    if (!scope_buf[0]) break;
+    /* If `scope_buf::first_seg` is declared in this scope, Ruby stops outer lookup there. */
+    char head_buf[512];
+    if (first_len < sizeof head_buf) {
+      char fseg[256];
+      if (first_len < sizeof fseg) {
+        memcpy(fseg, a->rhs, first_len);
+        fseg[first_len] = '\0';
+        if (pre_nt_join_path(scope_buf, fseg, 0, head_buf, sizeof head_buf) &&
+            pre_nt_is_declared_head(head_buf, roots, nroots, aliases, naliases))
+          return 0;
+      }
+    }
+    char *last = NULL;
+    for (char *q = scope_buf; (q = strstr(q, "::")) != NULL; q += 2) last = q;
+    if (last) *last = '\0';
+    else scope_buf[0] = '\0';
+  }
+  return 0;
+}
+
 /* The constants written by an assignment (`Target = String`, a multiple
-   assignment, `||=`), sorted by name: each may be String. A `class Target`
-   or `module Target` header writes a class of the program, and so does
-   `Point = Struct.new(...)`, `Class.new`, `Module.new` or `Data.define`.
-   Built once per scan: a program has one class body per class. */
+   assignment, `||=`) that may alias a core op owner, sorted by name. A
+   `class Target` or `module Target` header writes a class of the program, as
+   do `Point = Struct.new(...)`, `Class.new`, `Module.new`, `Data.define`,
+   pure non-class literals, and constant aliases grounded in a declared
+   program class/module (e.g. `HashWithIndifferentAccess = ActiveSupport::HashWithIndifferentAccess`).
+   Built once per scan. */
 static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
   const char **set = NULL;
   int n = 0, cap = 0;
+  char **roots = NULL;
+  int nroots = 0, croots = 0;
+  PreNtAlias *aliases = NULL;
+  int naliases = 0, caliases = 0;
+
   for (int id = 0; id < n0; id++) {
-    if (nt_is_class_or_mod_kind(nt_kind(nt, id))) continue;
+    if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
+      continue;
+    NodeKind k = nt_kind(nt, id);
+    if (nt_is_class_or_mod_kind(k)) {
+      char scope[256], rel[256], full[512];
+      int rooted = 0;
+      if (pre_nt_enclosing_scope(nt, id, 1, scope, sizeof scope) &&
+          pre_nt_const_path_str(nt, class_def_path(nt, id), rel, sizeof rel, &rooted) &&
+          pre_nt_join_path(scope, rel, rooted, full, sizeof full)) {
+        if (nroots == croots) { croots = croots ? croots * 2 : 32; roots = sp_xrealloc(roots, (size_t)croots * sizeof *roots); }
+        roots[nroots++] = sp_xstrdup(full);
+      }
+      continue;
+    }
+    if (k == NK_CallNode) {
+      int ac = 0, via = 0;
+      const int *av = call_args(nt, id, &ac);
+      const char *nm = call_sent_name(nt, id, &via);
+      if (nm && is_const_set_name(nm) && ac > via) {
+        const char *cn = vis_arg_name(nt, av[via]);
+        int varg = ac > via + 1 ? av[via + 1] : -1;
+        if (cn && !pre_nt_is_safe_ctor(nt, varg) && !pre_nt_is_nonclass_literal(nt, varg)) {
+          if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
+          set[n++] = cn;
+        }
+      }
+      continue;
+    }
     const char *wn = engine_written(nt, id);
     if (!wn) continue;
-    int val = nt_ref(nt, id, "value");
-    if (val >= 0 && nt_kind(nt, val) == NK_CallNode) {
-      const char *cn = nt_str(nt, val, "name");
-      const char *rn = pre_nt_const_name(nt, nt_ref(nt, val, "receiver"), 1);
-      if (cn && rn && sp_streq(cn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module"))) continue;
-      if (cn && rn && sp_streq(cn, "define") && sp_streq(rn, "Data")) continue;
+    int direct_write = (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode ||
+                        k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode ||
+                        k == NK_ConstantAndWriteNode || k == NK_ConstantPathAndWriteNode);
+    int val = direct_write ? nt_ref(nt, id, "value") : -1;
+    if (direct_write && pre_nt_is_safe_ctor(nt, val)) {
+      char scope[256], rel[256], full[512];
+      int rooted = 0, ok = 0;
+      if (pre_nt_enclosing_scope(nt, id, 1, scope, sizeof scope)) {
+        int t = nt_ref(nt, id, "target");
+        if (t >= 0) ok = pre_nt_const_path_str(nt, t, rel, sizeof rel, &rooted);
+        else { snprintf(rel, sizeof rel, "%s", wn); ok = 1; }
+        if (ok && pre_nt_join_path(scope, rel, rooted, full, sizeof full)) {
+          if (nroots == croots) { croots = croots ? croots * 2 : 32; roots = sp_xrealloc(roots, (size_t)croots * sizeof *roots); }
+          roots[nroots++] = sp_xstrdup(full);
+        }
+      }
+      continue;
+    }
+    if (direct_write && pre_nt_is_nonclass_literal(nt, val)) continue;
+    if (direct_write && val >= 0 && (nt_kind(nt, val) == NK_ConstantReadNode || nt_kind(nt, val) == NK_ConstantPathNode)) {
+      char scope[256], rhs[256], rel[256], lhs[512];
+      int rhs_rooted = 0, lhs_rooted = 0, lhs_ok = 0;
+      if (pre_nt_const_path_str(nt, val, rhs, sizeof rhs, &rhs_rooted) &&
+          pre_nt_enclosing_scope(nt, id, 0, scope, sizeof scope)) {
+        int t = nt_ref(nt, id, "target");
+        if (t >= 0) lhs_ok = pre_nt_const_path_str(nt, t, rel, sizeof rel, &lhs_rooted);
+        else { snprintf(rel, sizeof rel, "%s", wn); lhs_ok = 1; }
+        if (lhs_ok && pre_nt_join_path(scope, rel, lhs_rooted, lhs, sizeof lhs)) {
+          if (naliases == caliases) { caliases = caliases ? caliases * 2 : 16; aliases = sp_xrealloc(aliases, (size_t)caliases * sizeof *aliases); }
+          aliases[naliases++] = (PreNtAlias){ wn, sp_xstrdup(scope), sp_xstrdup(lhs), sp_xstrdup(rhs), rhs_rooted, 0 };
+          continue;
+        }
+      }
     }
     if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
     set[n++] = wn;
   }
+
+  if (nroots > 1) qsort(roots, (size_t)nroots, sizeof *roots, pre_nt_name_cmp);
+  for (;;) {
+    if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
+    for (int i = 0; i < naliases; i++) aliases[i].grounded = 0;
+    for (int prog = 1; prog; ) {
+      prog = 0;
+      for (int i = 0; i < naliases; i++) {
+        if (aliases[i].grounded) continue;
+        if (pre_nt_const_assigned(set, n, aliases[i].wn)) continue;
+        if (pre_nt_path_has_bad_seg(aliases[i].rhs, set, n)) continue;
+        if (pre_nt_alias_rhs_grounded(&aliases[i], roots, nroots, aliases, naliases, set, n)) {
+          aliases[i].grounded = 1;
+          prog = 1;
+        }
+      }
+    }
+    int grew = 0;
+    for (int i = 0; i < naliases; i++) {
+      if (aliases[i].grounded) continue;
+      if (!pre_nt_const_assigned(set, n, aliases[i].wn)) {
+        if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
+        set[n++] = aliases[i].wn;
+        grew = 1;
+      }
+    }
+    if (!grew) break;
+  }
+
+  for (int i = 0; i < nroots; i++) free(roots[i]);
+  free(roots);
+  for (int i = 0; i < naliases; i++) {
+    free(aliases[i].scope);
+    free(aliases[i].lhs);
+    free(aliases[i].rhs);
+  }
+  free(aliases);
+
   if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
   *count = n;
   return set;
-}
-
-/* Is the constant `leaf` in the set pre_nt_assigned_consts built? */
-static int pre_nt_const_assigned(const char **set, int count, const char *leaf) {
-  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, pre_nt_name_cmp) != NULL;
 }
 
 /* Does a define_method, alias_method, undef_method or remove_method call

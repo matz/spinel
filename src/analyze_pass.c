@@ -9741,6 +9741,28 @@ int infer_write_types(Compiler *c) {
     if (!nm) continue;
     changed |= iwt_local_take(c, &pins, scope_local(comp_scope_of(c, id), nm), newt, nt_ref(nt, id, "value"));
   }
+  /* A `Hash.new(default)` written beside a typed Hash (`e = Hash.new("d")`
+     with `e = { "k" => 1 }` on another path): the default is a value the
+     hash answers, so it is part of the value type, as a global's or a
+     constant's slot takes it (slot_hash_variant_from_writes). Without it the
+     default was cast into the Integer slot's constructor. (After the writes:
+     the slot is derived again each round, the typed write maybe last.) */
+  for (int wi = 0; wi < iwt_cache.n; wi++) {
+    int id = iwt_cache.ids[wi];
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode || id >= c->node_cap || c->lw_joined[id] != TY_UNKNOWN) continue;
+    const char *nm = nt_str(nt, id, "name");
+    LocalVar *wlv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+    if (wlv && !wlv->is_param && ty_is_hash(wlv->type) && wlv->type != TY_POLY_POLY_HASH) {
+      int dn = hash_new_default_arg(c, nt_ref(nt, id, "value"));
+      TyKind dt = dn >= 0 ? hash_default_value_ty(c, dn) : TY_UNKNOWN;
+      if (dt != TY_UNKNOWN) {
+        TyKind kt = ty_hash_key(wlv->type), vt = ty_unify(ty_hash_val(wlv->type), dt);
+        TyKind want = ty_hash_of(kt, vt);
+        if (!ty_is_hash(want)) want = (kt == TY_STRING) ? TY_STR_POLY_HASH : (kt == TY_SYMBOL) ? TY_SYM_POLY_HASH : TY_POLY_POLY_HASH;
+        if (want != wlv->type) changed |= iwt_local_take(c, &pins, wlv, want, nt_ref(nt, id, "value"));
+      }
+    }
+  }
 
   /* Second targeted pass for `x = recv.instance_eval/exec { ... }` (and
      trampoline calls): the call's value is the block's last expression, which

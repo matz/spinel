@@ -42,3 +42,42 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# a predicate that looks at the singleton class's methods sees it as it
+# stands at the include, before a later def
+class Late
+  class << self
+    include CondM if Late.respond_to?(:late)
+    def late = 1
+  end
+end
+p Late.respond_to?(:hi)
+
+# a constant the singleton class body sets is the one the predicate reads
+class ConstK
+  FLAG = true
+  class << self
+    FLAG = false
+    include CondM if FLAG
+  end
+end
+p ConstK.respond_to?(:hi)
+
+# a class with its own singleton `extend` does not have it called
+class OwnExt
+  def self.extend(*) = puts("own extend")
+  class << self
+    include CondM if ARGV.empty?
+  end
+end
+p OwnExt.hi
+
+# the class body's value stays its last statement's
+v = class ValK
+  class << self
+    include CondM if ARGV.empty?
+    def own = :own
+  end
+  :tail
+end
+p v, ValK.hi

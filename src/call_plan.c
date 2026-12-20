@@ -4323,10 +4323,15 @@ static int ct_versioned_string_reader(Compiler *c, int cls, int sg, const char *
   return !sg && cls >= 0 && cls == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(name);
 }
 
+/* These records identify a compiled body by the defining node itself. */
+static int ct_def_by_node(const LrDef *d) {
+  return d->kind == LR_DEF || (d->kind == LR_DEFINE_METHOD && d->scope > 0);
+}
+
 static int ct_def_version(Compiler *c, int rcls, const char *name, int sg, const LrDef *d, int *dc) {
   int cls = rcls;
   while (d) {
-    if (d->kind == LR_DEF || (d->kind == LR_DEFINE_METHOD && d->scope > 0)) return comp_method_version(c, rcls, name, sg, d->node, dc);
+    if (ct_def_by_node(d)) return comp_method_version(c, rcls, name, sg, d->node, dc);
     if ((d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS) && d->scope > 0)
       return comp_method_version(c, rcls, name, sg, c->scopes[d->scope].def_node, dc);
     /* a module_function copy: the module's singleton method made of the def
@@ -14195,7 +14200,7 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Inst
     if (k < 0 || comp_class_is_module(c, &c->classes[k]) || d->may == LR_MAY_IN) return 0;
     if (d->kind == LR_READER || d->kind == LR_WRITER) {
       if (!cplan_instance_bind_call(c, id)) return 0;
-    } else if (d->kind != LR_DEF && d->kind != LR_UNDEF && d->kind != LR_REMOVE) return 0;
+    } else if (!ct_def_by_node(d) && d->kind != LR_UNDEF && d->kind != LR_REMOVE) return 0;
   }
   return n;
 }

@@ -5930,6 +5930,13 @@ static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max
   }
 }
 
+/* Does blockless call id pull an Enumerator until its answer is known, under the setjmp a StopIteration longjmps to
+   (emit_enum_find_expr's include?, member? and quantifiers; its forms with a block hold a BlockNode)? */
+static int fi_pulls_enumerator(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver");
+  return nm && recv >= 0 && (is_membership_alias(nm) || is_quantifier(nm)) && repr_as_ty(c, recv) == TY_ENUMERATOR;
+}
 /* Anything in this subtree that the emitter lowers through setjmp, or that
    reaches a user method through a route fi_callees cannot enumerate. */
 static int fi_body_unforceable(Compiler *c, int id, int depth) {
@@ -5945,6 +5952,9 @@ static int fi_body_unforceable(Compiler *c, int id, int depth) {
     case NK_SuperNode: case NK_ForwardingSuperNode:
       if (cplan_core_hook(c, id)) break;
       return 1;
+    case NK_CallNode:
+      if (fi_pulls_enumerator(c, id)) return 1;
+      break;
     default: break;
   }
   int nr = nt_num_refs(nt, id);

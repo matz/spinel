@@ -479,7 +479,23 @@ int emit_op_array_slice_bang_range(Compiler *c, const BopCtx *x, Buf *b) {
    Array has. Both sides are evaluated first, as CRuby does; a boolean's class
    is read at run time. A boxed operand keeps the runtime check, and a user
    object its #to_ary path, as concat's arm leaves them (codegen_call_recv.c). */
+static int emit_array_operand_type_error_1(Compiler *c, const BopCtx *x, Buf *b);
+/* ...where the receiver, a variable an Array or nil is in, holds nil: NilClass's `&`, `|` and `^` answer by the
+   operand's truth (`n & true` is false), and only an Array receiver raises */
 static int emit_array_operand_type_error(Compiler *c, const BopCtx *x, Buf *b) {
+  int argc;
+  const int *argv = call_args(c->nt, x->id, &argc);
+  if (argc != 1 || !conv_to_ary_misfit(c, repr_as_ty(c, argv[0]))) return 0;
+  if (x->argv || x->id < 0 || nt_kind(c->nt, x->id) != NK_CallNode) return emit_array_operand_type_error_1(c, x, b);
+  Buf rb; memset(&rb, 0, sizeof rb);
+  if (!emit_array_operand_type_error_1(c, x, &rb)) { free(rb.p); return 0; }
+  int open = emit_nil_logic_open(c, x->id, b);
+  buf_puts(b, rb.p);
+  if (open) buf_puts(b, ")");
+  free(rb.p);
+  return 1;
+}
+static int emit_array_operand_type_error_1(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   if (argc != 1) return 0;

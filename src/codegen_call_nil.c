@@ -281,6 +281,35 @@ int emit_fold_recv_hold(Compiler *c, int id, int recv, Buf *b) {
   emit_ctype(c, rt, b); buf_printf(b, " _t%d = (", t); emit_expr(c, recv, b); buf_puts(b, "); ");
   return t;
 }
+/* A logic operator (`&`, `|`, `^`) on a variable an Array, a Hash or nil is in, which call id's emission answers
+   for the Array or Hash alone (a TypeError for its operand, a NoMethodError for `^`): where the variable holds nil,
+   NilClass's method answers by the operand's truth (`n & true` is false, `n | 1` true). Opens
+   `((<recv>) == NULL ? <nil's answer> : ` ahead of that emission, which the caller then closes with `)`; 0, writing
+   nothing, for any other call. The operand is emitted in both arms, so only one with no effect is taken. */
+int emit_nil_logic_open(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  if (!nm || (!sp_streq(nm, "&") && !sp_streq(nm, "|") && !sp_streq(nm, "^")) || recv < 0 || argc != 1 ||
+      nt_ref(nt, id, "block") >= 0 || nt_kind(nt, argv[0]) == NK_SplatNode || subtree_has_side_effect(c, argv[0]))
+    return 0;
+  NodeKind rk = nt_kind(nt, nt_paren_single(nt, recv));
+  TyKind rt = repr_as_ty(c, recv), arty = repr_as_ty(c, id);
+  if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) || repr_of(c, recv).kind == RK_BOXED ||
+      !(ty_is_array(rt) || ty_is_hash(rt)) || (arty != TY_POLY && arty != TY_BOOL) ||
+      (arty == TY_POLY && repr_of(c, id).kind != RK_BOXED))
+    return 0;
+  int tv = ++g_tmp;
+  buf_puts(b, "(("); emit_expr(c, recv, b);
+  buf_printf(b, ") == NULL ? ({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_puts(b, "; ");
+  char ans[64];
+  if (sp_streq(nm, "&")) snprintf(ans, sizeof ans, "((void)_t%d, 0)", tv);
+  else snprintf(ans, sizeof ans, "sp_poly_truthy(_t%d)", tv);
+  if (arty == TY_POLY) buf_printf(b, "sp_box_bool(%s); }) : ", ans);
+  else buf_printf(b, "(sp_bool)%s; }) : ", ans);
+  return 1;
+}
 void emit_fold_recv_test(Compiler *c, int id, int t, Buf *b) {
   if (t) buf_printf(b, "if (_t%d == NULL) sp_nil_recv_raise(\"%s\"); ",
                     t, nt_str(c->nt, id, "name"));

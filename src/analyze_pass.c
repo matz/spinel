@@ -13113,6 +13113,16 @@ static int literal_rows_read(Compiler *c, int v, int apply) {
   return apply ? ch : 1;
 }
 
+/* A conditional may be boxed at the join instead of in its arms.
+   Lift the join only if all its Arrays are fresh and liftable. */
+static int lift_array_join(Compiler *c, int v, int first) {
+  int whole = nt_paren_single(c->nt, v);
+  if (whole < 0 || whole >= c->node_cap || nt_paren_single(c->nt, first) == whole ||
+      !c->box_lift_arr || c->box_lift_arr[whole] || !row_fresh(c, v, RF_NIL | RF_LIFT)) return 0;
+  c->box_lift_arr[whole] = 1;
+  return 1;
+}
+
 /* The one step for a value a write leaves in an ivar's slot, whatever the
    write's kind (slot_write_walk): followed as array_src_walk follows it,
    pinned, since the slot's store converts a new Array of a typed kind,
@@ -13132,12 +13142,7 @@ static int slot_value_walk(Compiler *c, Scope *ws, int v, AttrArgWalk *w) {
   int wl[16];
   int nl = value_leaves_ex(c, v, wl, 0, 16, VL_NIL);
   if (nl < 0) return 1;
-  /* (a conditional of such Arrays, as its arms are, row_fresh) */
-  int whole = nt_paren_single(nt, v);
-  if (!is_hash && w->apply && nl > 0 && nt_paren_single(nt, wl[0]) != whole && whole < c->node_cap &&
-      !c->box_lift_arr[whole] && row_fresh(c, v, RF_NIL | RF_LIFT)) {
-    c->box_lift_arr[whole] = 1; w->ch = 1;
-  }
+  if (!is_hash && w->apply && nl > 0) w->ch |= lift_array_join(c, v, wl[0]);
   for (int i = 0; i < nl; i++) {
     int a = nt_paren_single(nt, wl[i]);
     if (nt_kind(nt, a) == NK_NilNode) continue;
@@ -14062,14 +14067,21 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
       /* each arm of a branch it is written; one that reads the local back
          (`x = m(x) ? x : y`) is this slot's own array */
       int wl[16];
-      int nl = value_leaves(c, nt_ref(nt, w, "value"), wl, 0, 16);
+      int rhs = nt_ref(nt, w, "value");
+      int nl = value_leaves(c, rhs, wl, 0, 16);
       if (nl <= 0) return 0;
+      if (lv->is_param && apply) ch |= lift_array_join(c, rhs, wl[0]);
       for (int i = 0; i < nl; i++) {
-        if (nt_kind(nt, wl[i]) == NK_LocalVariableReadNode && comp_scope_of(c, wl[i]) == sc &&
-            sp_streq(nt_str(nt, wl[i], "name"), nm)) continue;
-        /* A local can pin a fresh result at its store. A reassigned
-           parameter may be boxed and needs a widened producer. */
-        int got = array_src_walk(c, wl[i], !lv->is_param, apply, st, depth + 1);
+        int a = nt_paren_single(nt, wl[i]);
+        if (nt_kind(nt, a) == NK_LocalVariableReadNode && comp_scope_of(c, a) == sc &&
+            sp_streq(nt_str(nt, a, "name"), nm)) continue;
+        /* A local pins a fresh result at its store. A reassigned
+           parameter may box it first, just as an ivar can. */
+        if (lv->is_param && box_liftable_array(c, a)) {
+          if (apply && !c->box_lift_arr[a]) { c->box_lift_arr[a] = 1; ch = 1; }
+          continue;
+        }
+        int got = array_src_walk(c, a, !lv->is_param, apply, st, depth + 1);
         if (!apply && !got) return 0;
         ch |= got;
       }

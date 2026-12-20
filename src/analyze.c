@@ -5775,14 +5775,14 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
    which the call is renamed onto (desugar_enum_method_recv). */
 enum { ES_SELECT, ES_REJECT, ES_MAP, ES_EACH_SLICE, ES_EACH_CONS, ES_INJECT, ES_SUM, ES_SUM_INIT,
        ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_MINMAX, ES_RANGE_FIRST, ES_SUM_OBJECT,
-       ES_SUM_VALUES, ES_SUM_VALUES_INIT, ES_SUM_VALUES_OBJECT, ES_N };
+       ES_SUM_VALUES, ES_SUM_VALUES_INIT, ES_SUM_VALUES_OBJECT, ES_EACH_WITH_INDEX, ES_N };
 static const char *const enum_stream_helper_names[ES_N] = {
   "__enum_s_select", "__enum_s_reject", "__enum_s_map", "__enum_s_each_slice", "__enum_s_each_cons",
   "__enum_s_inject", "__enum_s_sum", "__enum_s_sum_init", "__enum_s_sort_by", "__enum_s_each_entry",
   "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max", "__enum_s_minmax", "__enum_s_range_first", "__enum_s_sum_object",
-  "__enum_s_sum_values", "__enum_s_sum_values_init", "__enum_s_sum_values_object" };
+  "__enum_s_sum_values", "__enum_s_sum_values_init", "__enum_s_sum_values_object", "__enum_s_each_with_index" };
 /* The arguments the helper of each kind takes */
-static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1 };
+static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0 };
 /* The names served, with their kinds; a name may serve two kinds by its
    argument count (sum, sum(init)). inject and reduce with no argument, and
    the methods builtins/enumerable.rb defines, walk #each there
@@ -5833,14 +5833,30 @@ static int enum_packed_walk_wanted(Compiler *c) {
 static const char *const enum_each_args_names[] = {
   "to_a", "entries", "to_h", "each_entry", "each_with_index", "reverse_each", NULL };
 static int enum_each_args_name(const char *nm) { return nm && str_in(nm, enum_each_args_names); }
-/* whether a call of one of them passes an argument */
-static int enum_each_args_wanted(Compiler *c) {
+/* The streaming helper (synth_enum_stream) that serves the block form of
+   one of them given arguments, which it hands to #each: the block runs as
+   each element is yielded (each_entry, each_with_index, to_h); -1 for one
+   that has none (to_a, entries and reverse_each collect the elements first
+   in CRuby too) */
+static int enum_each_args_stream_kind(const char *nm) {
+  return !nm ? -1 : sp_streq(nm, "each_entry") ? ES_EACH_ENTRY : sp_streq(nm, "to_h") ? ES_TO_H :
+         sp_streq(nm, "each_with_index") ? ES_EACH_WITH_INDEX : -1;
+}
+/* Whether a call of one of them passes an argument (the collector that
+   forwards them, __enum_to_a_args); *fwd, a bit per ES_* kind, the
+   streaming helpers such calls with a block literal take */
+static int enum_each_args_wanted(Compiler *c, int *fwd) {
+  int any = 0;
+  *fwd = 0;
   for (int i = 0; enum_each_args_names[i]; i++)
     for (int id = an_calls_named_first(c, enum_each_args_names[i]); id >= 0; id = an_calls_named_next(id)) {
       int an = 0; call_args(c->nt, id, &an);
-      if (an > 0) return 1;
+      if (an == 0) continue;
+      any = 1;
+      int blk = nt_ref(c->nt, id, "block"), kind = enum_each_args_stream_kind(enum_each_args_names[i]);
+      if (kind >= 0 && blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) *fwd |= 1 << kind;
     }
-  return 0;
+  return any;
 }
 /* The helpers a call of the program asks for, a bit per ES_* kind: a call
    of one of the names with a block and the helper's argument count */
@@ -5918,6 +5934,28 @@ static int es_elem(NodeTable *nt, int yarity, int packed, int raw) {
     return args;
   }
   return yarity == 1 ? reads[0] : ast_array(nt, reads, yarity);
+}
+/* `*__enum_args, **__enum_kw`: the arguments a helper that takes them for
+   #each hands on to it, and the parameters that take them */
+static int es_fwd_args(NodeTable *nt) {
+  int fa[2];
+  fa[0] = nt_new_node(nt, "SplatNode");
+  nt_node_set_ref(nt, fa[0], "expression", te_lvread(nt, "__enum_args"));
+  int dsplat = nt_new_node(nt, "AssocSplatNode");
+  nt_node_set_ref(nt, dsplat, "value", te_lvread(nt, "__enum_kw"));
+  fa[1] = nt_new_node(nt, "KeywordHashNode");
+  nt_node_set_arr(nt, fa[1], "elements", &dsplat, 1);
+  return ast_args(nt, fa, 2);
+}
+static int es_fwd_params(NodeTable *nt) {
+  int rest = nt_new_node(nt, "RestParameterNode");
+  nt_node_set_str(nt, rest, "name", "__enum_args");
+  int krest = nt_new_node(nt, "KeywordRestParameterNode");
+  nt_node_set_str(nt, krest, "name", "__enum_kw");
+  int params = nt_new_node(nt, "ParametersNode");
+  nt_node_set_ref(nt, params, "rest", rest);
+  nt_node_set_ref(nt, params, "keyword_rest", krest);
+  return params;
 }
 static int es_yield(NodeTable *nt, int args) {
   int y = nt_new_node(nt, "YieldNode");
@@ -6029,12 +6067,18 @@ static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int v_name
   out[n++] = es_if(nt, cmp, &take, 1);
   return n;
 }
-static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want, const RangeEachVersions *versions) {
+static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want, int want_fwd,
+                              const RangeEachVersions *versions) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (c->classes[ci].is_struct) return;   /* a Struct's own select and map, not Enumerable's */
+  /* (fwd: the variant that takes arguments for #each and hands them on,
+     `<helper>_args(*__enum_args, **__enum_kw)`, enum_each_args_wanted) */
+  for (int fwd = 0; fwd <= 1; fwd++)
   for (int helper = 0; helper < ES_N; helper++) {
-    if (!(want & (1 << helper))) continue;
-    const char *hname = enum_stream_helper_names[helper];
+    if (!((fwd ? want_fwd : want) & (1 << helper))) continue;
+    char hbuf[64];
+    snprintf(hbuf, sizeof hbuf, fwd ? "%s_args" : "%s", enum_stream_helper_names[helper]);
+    const char *hname = hbuf;
     /* The same fold consumes either the element or its block result.
        Separate methods keep the blockless path free of a yield. */
     int kind = helper == ES_SUM_VALUES ? ES_SUM : helper == ES_SUM_VALUES_INIT ? ES_SUM_INIT :
@@ -6044,7 +6088,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     int nbase = nt->count;
     int st[8], nst = 0, bst[8], nbst = 0;
     int takes_n = enum_stream_nargs[kind];
-    int answers_self = kind == ES_EACH_SLICE || kind == ES_EACH_CONS || kind == ES_EACH_ENTRY;
+    int answers_self = kind == ES_EACH_SLICE || kind == ES_EACH_CONS || kind == ES_EACH_ENTRY || kind == ES_EACH_WITH_INDEX;
     if (kind == ES_EACH_SLICE || kind == ES_EACH_CONS)
       st[nst++] = es_size_check(nt, "<=", kind == ES_EACH_SLICE ? "invalid slice size" : "invalid size");
     if (kind == ES_INJECT || kind == ES_SUM_OBJECT) st[nst++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_n"));
@@ -6063,6 +6107,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       st[nst++] = te_lvwrite(nt, "__enum_z", te_call(nt, te_lvread(nt, "__enum_n"), "to_a", -1, -1));
       st[nst++] = te_lvwrite(nt, "__enum_i", nt_new_int(nt, 0));
     }
+    else if (kind == ES_EACH_WITH_INDEX) st[nst++] = te_lvwrite(nt, "__enum_i", nt_new_int(nt, 0));
     else if (kind != ES_EACH_ENTRY) st[nst++] = te_lvwrite(nt, "__enum_acc", ast_array(nt, NULL, 0));
     if (kind == ES_SORT_BY) st[nst++] = te_lvwrite(nt, "__enum_k", ast_array(nt, NULL, 0));
     if (kind == ES_UNIQ) st[nst++] = te_lvwrite(nt, "__enum_h", nt_new_node(nt, "HashNode"));
@@ -6136,6 +6181,11 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     }
     else if (kind == ES_EACH_ENTRY)
       bst[nbst++] = es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0)));
+    else if (kind == ES_EACH_WITH_INDEX) {
+      int ya[2] = { es_elem(nt, yarity, packed, 0), te_lvread(nt, "__enum_i") };
+      bst[nbst++] = es_yield(nt, ast_args(nt, ya, 2));
+      bst[nbst++] = te_lvwrite(nt, "__enum_i", te_call(nt, te_lvread(nt, "__enum_i"), "+", te_args1(nt, nt_new_int(nt, 1)), -1));
+    }
     else if (kind == ES_UNIQ) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
       bst[nbst++] = te_lvwrite(nt, "__enum_k", es_yield(nt, es_elem(nt, yarity, packed, 1)));
@@ -6173,7 +6223,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", es_block_params(nt, yarity, packed));
     nt_node_set_ref(nt, blk, "body", ast_stmts(nt, bst, nbst));
-    st[nst++] = cplan_range_each_call(c, versions, te_call(nt, -1, "each", -1, blk));
+    st[nst++] = cplan_range_each_call(c, versions, te_call(nt, -1, "each", fwd ? es_fwd_args(nt) : -1, blk));
     if (kind == ES_EACH_SLICE) {
       int y = es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_acc")));
       st[nst++] = es_if(nt, es_acc_size_is(nt, ">", nt_new_int(nt, 0)), &y, 1);
@@ -6207,7 +6257,8 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     nt_node_set_str(nt, def, "name", hname);
     nt_node_set_ref(nt, def, "body", body);
     nt_node_set_int(nt, def, "enum_stream", 1);   /* hidden from reflection (name_is_synth_method) */
-    if (takes_n) {
+    if (fwd) nt_node_set_ref(nt, def, "parameters", es_fwd_params(nt));
+    else if (takes_n) {
       int np = nt_new_node(nt, "RequiredParameterNode");
       nt_node_set_str(nt, np, "name", "__enum_n");
       int params = nt_new_node(nt, "ParametersNode");
@@ -6220,7 +6271,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     { ms->body = body; comp_touch_scope(ms->idx); }
     ms->yields = !direct && kind != ES_RANGE_FIRST;
     int ms_idx = c->nscopes - 1;
-    if (takes_n) collect_def_params(c, def, ms);
+    if (takes_n || fwd) collect_def_params(c, def, ms);
     /* (the locals the body writes, as register_locals, which already ran,
        would have named them) */
     for (int j = nbase; j < nt->count; j++)
@@ -6250,7 +6301,7 @@ static void synth_enum_to_a(Compiler *c) {
   int *eachdef = sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
   int ncls = 0;
   int want = enum_stream_wanted(c);
-  int want_args = enum_each_args_wanted(c);
+  int want_fwd = 0, want_args = enum_each_args_wanted(c, &want_fwd);
   int want_packed = enum_packed_walk_wanted(c);
   for (int s = 0; s < c->nscopes; s++) {
     Scope *m = &c->scopes[s];
@@ -6419,24 +6470,10 @@ static void synth_enum_to_a(Compiler *c) {
       nt_node_set_ref(nt, eachcall, "block", blk);
       int def = eachdef[k];
       if (fwd) {
-        int fa[2];
-        fa[0] = nt_new_node(nt, "SplatNode");
-        nt_node_set_ref(nt, fa[0], "expression", te_lvread(nt, "__enum_args"));
-        int dsplat = nt_new_node(nt, "AssocSplatNode");
-        nt_node_set_ref(nt, dsplat, "value", te_lvread(nt, "__enum_kw"));
-        fa[1] = nt_new_node(nt, "KeywordHashNode");
-        nt_node_set_arr(nt, fa[1], "elements", &dsplat, 1);
-        nt_node_set_ref(nt, eachcall, "arguments", ast_args(nt, fa, 2));
-        int rest = nt_new_node(nt, "RestParameterNode");
-        nt_node_set_str(nt, rest, "name", "__enum_args");
-        int krest = nt_new_node(nt, "KeywordRestParameterNode");
-        nt_node_set_str(nt, krest, "name", "__enum_kw");
-        int dparams = nt_new_node(nt, "ParametersNode");
-        nt_node_set_ref(nt, dparams, "rest", rest);
-        nt_node_set_ref(nt, dparams, "keyword_rest", krest);
+        nt_node_set_ref(nt, eachcall, "arguments", es_fwd_args(nt));
         def = nt_new_node(nt, "DefNode");
         nt_node_set_str(nt, def, "name", "__enum_to_a_args");
-        nt_node_set_ref(nt, def, "parameters", dparams);
+        nt_node_set_ref(nt, def, "parameters", es_fwd_params(nt));
       }
       int accr2 = ast_lvar_read(nt, "__enum_acc");
       int body = nt_new_node(nt, "StatementsNode");
@@ -6471,7 +6508,7 @@ static void synth_enum_to_a(Compiler *c) {
         if (n == 1) helpers |= (1 << ES_SUM_VALUES_INIT) | (1 << ES_SUM_VALUES_OBJECT);
       }
     }
-    synth_enum_stream(c, cls[k], yarity, packed, helpers, &versions);
+    synth_enum_stream(c, cls[k], yarity, packed, helpers, want_fwd, &versions);
     free(versions.arms);
   }
   free(cls); free(eachdef);
@@ -16485,6 +16522,18 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
       if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) continue;
       if (!comp_enum_answers_first(c, id, ocid, qn)) continue;   /* the class's own */
+      /* (one given arguments for #each takes self for its receiver, and the
+         redirect below hands them on, as for an explicit receiver) */
+      int ian = 0; call_args(nt, id, &ian);
+      if (ian > 0 && enum_each_args_name(qn) && call_target(c, id, ocid, "__enum_to_a_args", CT_METHODS, NULL) >= 0) {
+        int sn = nt_new_node(nt, "SelfNode");
+        if (sn < 0) continue;
+        nt_set_self_receiver(nt, id, sn);
+        comp_grow_node_arrays(c);
+        c->nscope[sn] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
       if (!c->classes[ocid].is_struct && enum_stream_rename(c, id, ocid)) { changed = 1; continue; }
       /* (the walk of builtins/enumerable.rb takes self for its receiver) */
       if (enum_stream_builtin_walk(c, id, ocid)) {
@@ -16919,6 +16968,20 @@ static int desugar_enum_method_recv(Compiler *c) {
       nt_node_set_int(nt, id, "enum_self_result", recv);
     /* the arguments of one that hands them to #each go to the collector
        that forwards them: `obj.to_a(3)` reads `obj.__enum_to_a_args(3).to_a` */
+    /* ...and the block form of each_entry, each_with_index or to_h, the
+       helper that runs the block as each element is yielded */
+    if (qargc > 0 && enum_each_args_stream_kind(qn) >= 0 && nt_ref(nt, id, "block") >= 0 &&
+        nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) {
+      char hn[64];
+      snprintf(hn, sizeof hn, "%s_args", enum_stream_helper_names[enum_each_args_stream_kind(qn)]);
+      if (call_target(c, id, cid, hn, CT_METHODS, NULL) >= 0) {
+        nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));
+        nt_node_set_str(nt, id, "name", hn);
+        nt_set_ignore_visibility(nt, id, 1);
+        changed = 1;
+        continue;
+      }
+    }
     if (qargc > 0 && enum_each_args_name(qn) &&
         call_target(c, id, cid, "__enum_to_a_args", CT_METHODS, NULL) >= 0) {
       if (an_interpose_recv_call(c, id, "__enum_to_a_args", nt_ref(nt, id, "arguments")) < 0) continue;

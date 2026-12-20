@@ -7375,20 +7375,131 @@ static void emit_call_value(Compiler *c, int id, Buf *b) {
    holds, a write takes the value's handle (the row's hold) and stores that one, and the
    expression answers its bytes: the String the Array holds, so a consumer that takes the
    bytes face reaches the stored String, as the Hash's form below does */
-static void emit_index_or_str_array(Compiler *c, int id, int ir, int idx, int iv, TyKind irt, int is_or, int ta, int tb, int tc, Buf *b) {
-  buf_puts(b, "({ ");
-  emit_captured_init(c, CE_EXPR, ir, "sp_StrArray *", ta, b);
-  { int ops[2] = { idx, iv }; emit_index_recv_root(c, irt, id, ir, ops, 2, ta, 1, b); }
-  emit_captured_init(c, CE_INT, idx, "sp_int", tb, b);
-  buf_printf(b, "sp_String *_t%d = sp_StrArray_get_e(_t%d, _t%d);", tc, ta, tb);
-  buf_printf(b, " if (%s_t%d) { ", is_or ? "!" : "", tc);
+static void emit_guarded_string_assign(Compiler *c, int v, TyKind rt, int tc, Buf *b) {
   Buf pre = {0}, rvb = {0}, *svp = cg_pre_capture(&pre);
-  emit_typed_elem_value(c, iv, irt, &rvb);
+  emit_typed_elem_value(c, v, rt, &rvb);
   cg_pre_restore(svp);
   buf_drain_to(&pre, b);
   buf_printf(b, "_t%d = %s", tc, rvb.p ? rvb.p : "(sp_String *)NULL");
   free(rvb.p);
-  buf_puts(b, "; "); emit_array_entry(b, "Str", "set"); buf_printf(b, "(_t%d, _t%d, _t%d); } sp_strbuf_read(_t%d); })", ta, tb, tc, tc);
+}
+
+static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKind rt,
+                                    int ta, int tb, int tc, const IndexWriteKey *key, Buf *b) {
+  const char *hn = ty_hash_cname(rt);
+  TyKind vt = ty_hash_val(rt);
+  if (vt == TY_POLY) {
+    buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, _t%d);", tc, hn, ta, tb);
+    buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or ? "!" : "", tc);
+    emit_guarded_poly_slot_assign(c, v, tc, b);
+    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
+    buf_printf(b, " sp_%sHash_set(_t%d, _t%d, _t%d); } _t%d; })", hn, ta, tb, tc, tc);
+  }
+  else if (oint_kind(vt)) {
+    /* an Integer or Float slot is read with its nil (a miss, a nil
+       default) and tested on it; the store takes the plain value (a nil
+       value widened the hash to poly), and the expression answers the
+       slot: its oint where the consumer takes one, else the value */
+    buf_printf(b, "%s _t%d = sp_%sHash_oget%s(_t%d, %s);", oint_ctype(vt), tc, hn, key->suffix, ta, key->read);
+    buf_printf(b, " if (%s_t%d.nil) { ", is_or ? "" : "!", tc);
+    { Buf vpre = {0}, rvb = {0}, *svp = cg_pre_capture(&vpre);
+      emit_expr(c, v, &rvb);
+      cg_pre_restore(svp);
+      buf_drain_to(&vpre, b);
+      buf_printf(b, "_t%d = %s(%s);", tc, oint_of(vt), (rvb.p && rvb.p[0]) ? rvb.p : "0");
+      free(rvb.p); }
+    buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
+    buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d.v); } ", hn, ta, key->store, tc);
+    if (repr_opt_producer(c, id)) buf_printf(b, "_t%d; })", tc);
+    else buf_printf(b, "%s(_t%d); })", oint_arg(vt), tc);
+  }
+  else if (typed_elem_is_handle(rt)) {
+    /* a String value is the handle the Hash holds (elem_held): the slot
+       is read as that handle, a miss takes the value's (emit_typed_elem_hold),
+       which the Hash stores, and the expression answers its bytes */
+    buf_printf(b, "sp_String *_t%d = sp_%sHash_get%s%s(_t%d, %s);", tc, hn, key->suffix, typed_elem_store_sfx(rt), ta, key->read);
+    buf_printf(b, " if (%s_t%d) { ", is_or ? "!" : "", tc);
+    emit_guarded_string_assign(c, v, rt, tc, b);
+    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
+    buf_printf(b, " sp_%sHash_set%s(_t%d, %s, _t%d); } sp_strbuf_read(_t%d); })", hn, typed_elem_store_sfx(rt), ta, key->store, tc, tc);
+  }
+  else {
+    buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s);", c_bytes_type_name(vt), tc, hn, key->suffix, ta, key->read);
+    buf_puts(b, " if (");
+    emit_slot_nil_test(c, vt, tc, is_or, b);
+    buf_puts(b, ") { ");
+    emit_guarded_slot_assign(c, v, tc, b);
+    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta, ta, hash_box_cls(rt));
+    buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d); } _t%d; })", hn, ta, key->store, tc, tc);
+  }
+}
+
+/* Boxed Array elements and dynamically typed receivers differ only in
+   how the key selects the getter and setter. */
+static void emit_logical_boxed_value(Compiler *c, int v, int is_or, int ta, int tb, int tc,
+                                      const char *get, const char *set, Buf *b) {
+  buf_printf(b, "sp_RbVal _t%d = %s(_t%d, _t%d);", tc, get, ta, tb);
+  buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or ? "!" : "", tc);
+  emit_guarded_poly_slot_assign(c, v, tc, b);
+  buf_printf(b, "; %s(_t%d, _t%d, _t%d); } _t%d; })", set, ta, tb, tc, tc);
+}
+
+static void emit_index_logical_value(Compiler *c, int id, int is_or, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), v = nt_ref(nt, id, "value");
+  int argc;
+  const int *args = nt_call_args(nt, id, &argc);
+  if (argc != 1 || recv < 0 || v < 0) { unsupported(c, id, "index-or/and-write (expr)"); return; }
+  int idx = args[0];
+  Repr r = repr_of(c, recv);
+  TyKind rt = r.as_ty, et = r.elem;
+  int ta = ++g_tmp, tb = ++g_tmp, tc = ++g_tmp;
+  buf_puts(b, "({ ");
+  if (et == TY_POLY || ty_is_int_or_float(et) || et == TY_STRING) {
+    emit_index_write_operands(c, id, recv, idx, v, rt, ta, tb, NULL, b);
+    if (et == TY_POLY)
+      emit_logical_boxed_value(c, v, is_or, ta, tb, tc, "sp_PolyArray_get", "sp_PolyArray_set", b);
+    else if (et == TY_STRING) {
+      buf_printf(b, "sp_String *_t%d = sp_StrArray_get_e(_t%d, _t%d);", tc, ta, tb);
+      buf_printf(b, " if (%s_t%d) { ", is_or ? "!" : "", tc);
+      emit_guarded_string_assign(c, v, rt, tc, b);
+      buf_puts(b, "; "); emit_array_entry(b, "Str", "set");
+      buf_printf(b, "(_t%d, _t%d, _t%d); } sp_strbuf_read(_t%d); })", ta, tb, tc, tc);
+    }
+    else {
+      const char *k = et == TY_INT ? "Int" : "Float";
+      buf_printf(b, "%s _t%d = sp_%sArray_oget(_t%d, _t%d);", oint_ctype(et), tc, k, ta, tb);
+      buf_printf(b, " if (%s_t%d.nil) { ", is_or ? "" : "!", tc);
+      emit_guarded_oint_slot_assign(c, v, et, tc, b);
+      buf_printf(b, "; sp_%sArray_oset(_t%d, _t%d, _t%d); } _t%d%s; })", k, ta, tb, tc, tc, repr_opt_producer(c, id) ? "" : ".v");
+    }
+  }
+  else if (ty_is_hash(rt)) {
+    if (!ty_hash_cname(rt)) { unsupported(c, id, "index-or/and-write (expr, unknown hash)"); return; }
+    IndexWriteKey key;
+    emit_index_write_operands(c, id, recv, idx, v, rt, ta, tb, &key, b);
+    emit_logical_hash_value(c, id, v, is_or, rt, ta, tb, tc, &key, b);
+  }
+  else if (rt == TY_POLY) {
+    TyKind kt = repr_as_ty(c, idx);
+    emit_captured_init(c, CE_BOXED, recv, "sp_RbVal", ta, b);
+    buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", ta);
+    if (kt == TY_INT && !poly_int_key_boxed(c, idx)) {
+      emit_captured_init(c, CE_INT, idx, "sp_int", tb, b);
+      emit_logical_boxed_value(c, v, is_or, ta, tb, tc, "sp_poly_arr_get_hash", "sp_poly_arr_set_hash", b);
+    }
+    else if (kt == TY_STRING) {
+      emit_captured_init(c, CE_EXPR, idx, "const char *", tb, b);
+      buf_printf(b, "SP_GC_ROOT_STR(_t%d); ", tb);
+      emit_logical_boxed_value(c, v, is_or, ta, tb, tc, "sp_poly_get_str", "sp_poly_set_str", b);
+    }
+    else {
+      emit_captured_init(c, CE_BOXED, idx, "sp_RbVal", tb, b);
+      buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tb);
+      emit_logical_boxed_value(c, v, is_or, ta, tb, tc, "sp_poly_index_poly", "sp_poly_set_poly", b);
+    }
+  }
+  else unsupported(c, id, "index-or/and-write (expr, unsupported recv type)");
 }
 
 /* MultiWriteNode as expression: execute the destructuring (side effect),
@@ -7792,158 +7903,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
        ty_k == NK_IndexOperatorWriteNode) && emit_index_string_write_expr(c, id, b))
     return;
   if (ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode) {
-    int is_or2 = ty_k == NK_IndexOrWriteNode;
-    int ir = nt_ref(nt, id, "receiver");
-    int ia = nt_ref(nt, id, "arguments");
-    int iv = nt_ref(nt, id, "value");
-    int iac = 0; const int *iav = ia >= 0 ? nt_arr(nt, ia, "arguments", &iac) : NULL;
-    if (iac != 1 || ir < 0 || iv < 0) { unsupported(c, id, "index-or/and-write (expr)"); return; }
-    Repr irr = repr_of(c, ir);
-    TyKind irt = irr.as_ty;
-    int ta2 = ++g_tmp, tb2 = ++g_tmp, tc2 = ++g_tmp;
-    if (irr.elem == TY_POLY) {
-      buf_puts(b, "({ ");
-      emit_captured_init(c, CE_EXPR, ir, "sp_PolyArray *", ta2, b);
-      { int ops[2] = { iav[0], iv }; emit_index_recv_root(c, irt, id, ir, ops, 2, ta2, 1, b); }
-      emit_captured_init(c, CE_INT, iav[0], "sp_int", tb2, b);
-      buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d);", tc2, ta2, tb2);
-      buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or2 ? "!" : "", tc2);
-      emit_guarded_poly_slot_assign(c, iv, tc2, b);
-      buf_printf(b, "; sp_PolyArray_set(_t%d, _t%d, _t%d); } _t%d; })", ta2, tb2, tc2, tc2);
-    }
-    else if (ty_is_int_or_float(irr.elem)) {
-      /* the element is read with its nil; the value written is its oint
-         (a nil value sets the element's bit) and the expression's value is
-         the element's plain scalar */
-      const char *k = irr.elem == TY_INT ? "Int" : "Float";
-      TyKind et = irr.elem;
-      buf_puts(b, "({ ");
-      emit_captured_init(c, CE_EXPR, ir, irr.elem == TY_INT ? "sp_IntArray *" : "sp_FloatArray *", ta2, b);
-      { int ops[2] = { iav[0], iv }; emit_index_recv_root(c, irt, id, ir, ops, 2, ta2, 1, b); }
-      emit_captured_init(c, CE_INT, iav[0], "sp_int", tb2, b);
-      buf_printf(b, "%s _t%d = sp_%sArray_oget(_t%d, _t%d);", oint_ctype(et), tc2, k, ta2, tb2);
-      buf_printf(b, " if (%s_t%d.nil) { ", is_or2 ? "" : "!", tc2);
-      emit_guarded_oint_slot_assign(c, iv, et, tc2, b);
-      buf_printf(b, "; sp_%sArray_oset(_t%d, _t%d, _t%d); } _t%d%s; })", k, ta2, tb2, tc2, tc2, repr_opt_producer(c, id) ? "" : ".v");
-    }
-    else if (irr.elem == TY_STRING) emit_index_or_str_array(c, id, ir, iav[0], iv, irt, is_or2, ta2, tb2, tc2, b);
-    else if (ty_is_hash(irt)) {
-      const char *hn = ty_hash_cname(irt);
-      TyKind kt = ty_hash_key(irt);
-      TyKind vt = ty_hash_val(irt);
-      if (!hn) { unsupported(c, id, "index-or/and-write (expr, unknown hash)"); return; }
-      /* (the key, when it can allocate, is rooted below, as the statement form does) */
-      buf_puts(b, "({ ");
-      emit_captured_init(c, CE_EXPR, ir, c_type_name(irt), ta2, b);
-      { int ops[2] = { iav[0], iv }; emit_index_recv_root(c, irt, id, ir, ops, 2, ta2, 0, b); }
-      /* a key that may be nil or of another class: held boxed, the read
-         misses on it and the store converts it (hash_opw_okey) */
-      int ok = hash_opw_okey(c, iav[0], irt);
-      char rk[96], sk[64], tbn[24];
-      snprintf(tbn, sizeof tbn, "_t%d", tb2);
-      if (ok) {
-        emit_captured_init(c, CE_BOXED, iav[0], "sp_RbVal", tb2, b);
-        if (operand_may_allocate(c, iav[0]) || hash_key_box_beside_alloc(c, TY_POLY, iav[0], iv)) { emit_gc_root_tmp(c, TY_POLY, tb2, b); buf_puts(b, " "); }
-        Buf okb; memset(&okb, 0, sizeof okb); emit_opw_okey_read(tbn, &okb);
-        snprintf(rk, sizeof rk, "%s", okb.p ? okb.p : "sp_oint_nil()"); free(okb.p);
-        snprintf(sk, sizeof sk, "sp_poly_hkey_i(_t%d)", tb2);
-      }
-      else {
-        Buf kpre = {0}, kv = {0}, *svp = cg_pre_capture(&kpre);
-        emit_hash_key(c, iav[0], kt, &kv);
-        cg_pre_restore(svp);
-        buf_drain_to(&kpre, b);
-        buf_printf(b, "%s _t%d = %s; ", c_bytes_type_name(kt), tb2, (kv.p && kv.p[0]) ? kv.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
-        free(kv.p);
-        if ((operand_may_allocate(c, iav[0]) || hash_key_box_beside_alloc(c, kt, iav[0], iv)) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb2, b); buf_puts(b, " "); }
-        snprintf(rk, sizeof rk, "_t%d", tb2); snprintf(sk, sizeof sk, "_t%d", tb2);
-      }
-      const char *rs = ok ? "_okey" : "";
-      if (vt == TY_POLY) {
-        buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, _t%d);", tc2, hn, ta2, tb2);
-        buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or2 ? "!" : "", tc2);
-        emit_guarded_poly_slot_assign(c, iv, tc2, b);
-        buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta2, ta2, hash_box_cls(irt));
-        buf_printf(b, " sp_%sHash_set(_t%d, _t%d, _t%d); } _t%d; })", hn, ta2, tb2, tc2, tc2);
-      }
-      else if (oint_kind(vt)) {
-        /* an Integer or Float slot is read with its nil (a miss, a nil
-           default) and tested on it; the store takes the plain value (a nil
-           value widened the hash to poly), and the expression answers the
-           slot: its oint where the consumer takes one, else the value */
-        buf_printf(b, "%s _t%d = sp_%sHash_oget%s(_t%d, %s);", oint_ctype(vt), tc2, hn, rs, ta2, rk);
-        buf_printf(b, " if (%s_t%d.nil) { ", is_or2 ? "" : "!", tc2);
-        { Buf vpre = {0}, rvb = {0}, *svp = cg_pre_capture(&vpre);
-          emit_expr(c, iv, &rvb);
-          cg_pre_restore(svp);
-          buf_drain_to(&vpre, b);
-          buf_printf(b, "_t%d = %s(%s);", tc2, oint_of(vt), (rvb.p && rvb.p[0]) ? rvb.p : "0");
-          free(rvb.p); }
-        buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta2, ta2, hash_box_cls(irt));
-        buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d.v); } ", hn, ta2, sk, tc2);
-        if (repr_opt_producer(c, id)) buf_printf(b, "_t%d; })", tc2);
-        else buf_printf(b, "%s(_t%d); })", oint_arg(vt), tc2);
-      }
-      else if (typed_elem_is_handle(irt)) {
-        /* a String value is the handle the Hash holds (elem_held): the slot
-           is read as that handle, a miss takes the value's (emit_typed_elem_hold),
-           which the Hash stores, and the expression answers its bytes */
-        buf_printf(b, "sp_String *_t%d = sp_%sHash_get%s%s(_t%d, %s);", tc2, hn, rs, typed_elem_store_sfx(irt), ta2, rk);
-        buf_printf(b, " if (%s_t%d) { ", is_or2 ? "!" : "", tc2);
-        Buf vpre = {0}, rvb = {0}, *svp = cg_pre_capture(&vpre);
-        emit_typed_elem_value(c, iv, irt, &rvb);
-        cg_pre_restore(svp);
-        buf_drain_to(&vpre, b);
-        buf_printf(b, "_t%d = %s", tc2, rvb.p ? rvb.p : "(sp_String *)NULL");
-        free(rvb.p);
-        buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta2, ta2, hash_box_cls(irt));
-        buf_printf(b, " sp_%sHash_set%s(_t%d, %s, _t%d); } sp_strbuf_read(_t%d); })", hn, typed_elem_store_sfx(irt), ta2, sk, tc2, tc2);
-      }
-      else {
-        buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s);", c_bytes_type_name(vt), tc2, hn, rs, ta2, rk);
-        buf_puts(b, " if (");
-        emit_slot_nil_test(c, vt, tc2, is_or2, b);
-        buf_puts(b, ") { ");
-        emit_guarded_slot_assign(c, iv, tc2, b);
-        buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", ta2, ta2, hash_box_cls(irt));
-        buf_printf(b, " sp_%sHash_set(_t%d, %s, _t%d); } _t%d; })", hn, ta2, sk, tc2, tc2);
-      }
-    }
-    else if (irt == TY_POLY) {
-      /* TY_POLY receiver: dispatch via sp_poly_get/set based on key type */
-      TyKind kt2 = repr_as_ty(c, iav[0]);
-      if (kt2 == TY_INT && poly_int_key_boxed(c, iav[0])) kt2 = TY_POLY;   /* its nil rides boxed */
-      buf_puts(b, "({ ");
-      emit_captured_init(c, CE_BOXED, ir, "sp_RbVal", ta2, b);
-      buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", ta2);
-      if (kt2 == TY_INT) {
-        emit_captured_init(c, CE_INT, iav[0], "sp_int", tb2, b);
-        buf_printf(b, "sp_RbVal _t%d = sp_poly_arr_get_hash(_t%d, _t%d);", tc2, ta2, tb2);
-        buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or2 ? "!" : "", tc2);
-        emit_guarded_poly_slot_assign(c, iv, tc2, b);
-        buf_printf(b, "; sp_poly_arr_set_hash(_t%d, _t%d, _t%d); } _t%d; })", ta2, tb2, tc2, tc2);
-      }
-      else if (kt2 == TY_STRING) {
-        emit_captured_init(c, CE_EXPR, iav[0], "const char *", tb2, b);
-        buf_printf(b, "SP_GC_ROOT_STR(_t%d); ", tb2);
-        buf_printf(b, "sp_RbVal _t%d = sp_poly_get_str(_t%d, _t%d);", tc2, ta2, tb2);
-        buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or2 ? "!" : "", tc2);
-        emit_guarded_poly_slot_assign(c, iv, tc2, b);
-        buf_printf(b, "; sp_poly_set_str(_t%d, _t%d, _t%d); } _t%d; })", ta2, tb2, tc2, tc2);
-      }
-      else {
-        /* poly key fallback: box the key, look up polymorphically, set via poly */
-        emit_captured_init(c, CE_BOXED, iav[0], "sp_RbVal", tb2, b);
-        buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tb2);
-        buf_printf(b, "sp_RbVal _t%d = sp_poly_index_poly(_t%d, _t%d);", tc2, ta2, tb2);
-        buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or2 ? "!" : "", tc2);
-        emit_guarded_poly_slot_assign(c, iv, tc2, b);
-        buf_printf(b, "; sp_poly_set_poly(_t%d, _t%d, _t%d); } _t%d; })", ta2, tb2, tc2, tc2);
-      }
-    }
-    else {
-      unsupported(c, id, "index-or/and-write (expr, unsupported recv type)");
-    }
+    emit_index_logical_value(c, id, ty_k == NK_IndexOrWriteNode, b);
     return;
   }
   if (ty_k == NK_YieldNode) { emit_yield_value(c, id, b); return; }

@@ -36389,9 +36389,13 @@ static int bs_bind_dynamic(BsB *b, const BsShape *s, const char *ary, int copy_d
   return n;
 }
 
-/* Prepend the statements pro[0..np) to the block's body. */
+/* Prepend the statements pro[0..np) to the block's body. They bind the
+   parameters, as the call's own binding does, so a `redo` re-runs the body
+   after them (block_param_rebind_len): before them, it evaluated a
+   default again (`|a, b = 7| b += 1; redo` set b back to 7). */
 static int bs_prepend(BsB *b, int blk, const int *pro, int np) {
   NodeTable *nt = b->nt;
+  for (int i = 0; i < np; i++) if (pro[i] >= 0) nt_node_set_int(nt, pro[i], "bs_prologue", 1);
   int body = nt_ref(nt, blk, "body");
   int on = 0;
   const int *old = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &on) : NULL;

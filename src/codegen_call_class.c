@@ -6301,6 +6301,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (crt == TY_CLASS) {
       int oci = class_recv_static_ci(c, recv);
       own_op = oci >= 0 && cplan_cmethod_target(c, id, oci, name, 0) >= 0;
+      /* (a class value no static class names, a call's or a paren's: any class's own operator may be the one
+         asked, which the class-method dispatch's arms tell apart) */
+      for (int si = 0; oci < 0 && !own_op && si < c->nscopes; si++)
+        own_op = c->scopes[si].is_cmethod && c->scopes[si].class_id >= 0 && c->scopes[si].name &&
+                 sp_streq(c->scopes[si].name, name);
     }
     if (!own_op && ((crt == TY_CLASS && cat != TY_CLASS) || (crr.kind == RK_BOXED && cat == TY_CLASS))) {
       int op = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 :
@@ -7109,6 +7114,14 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                          slot9 == TY_POLY ? "sp_box_poly_array(" : "", tk9, slot9 == TY_POLY ? ")" : "");
             else
               buf_printf(b, " default: _t%d = sp_cls_keyword_init_p(sp_box_class(_t%d)); break;", tr9, tk9);
+          }
+          /* Module#< / <= / > / >= / <=> for a class without its own operator, as sp_class_op_rv answers a
+             boxed operand: the tri-state answer, TypeError for a non-class operand (nil for <=>) */
+          else if (!rdef9 && argc == 1 && slot9 == TY_POLY && !splat9 && (is_cmp_op(name) || sp_streq(name, "<=>"))) {
+            int op9 = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 : sp_streq(name, ">") ? 2 : sp_streq(name, ">=") ? 3 : 4;
+            buf_printf(b, " default: _t%d = sp_class_op_rv(sp_box_class(_t%d), ", tr9, tk9);
+            emit_boxed(c, argv[0], b);
+            buf_printf(b, ", %d); break;", op9);
           }
           else if (!rdef9 && argc <= 4 && cls_value_row_default(c, id, recv, name, argc, argv, argt9, tk9, tr9, slot9, b)) {}
           else if (!rdef9 && cls_value_object_default(c, fallback, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b)) {}

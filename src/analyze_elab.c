@@ -3743,7 +3743,7 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
       bvis != BVIS_MODULE_FUNCTION) {
     LrHist *h = lr_hist(x->r, cls, 0, name, 0);
     int j = h->n - 1;
-    if (!j || h->v[j - 1].kind == LR_VIS) {
+    if (!j || h->v[j - 1].kind == LR_VIS || h->v[j - 1].kind == LR_REMOVE) {
       lr_word_entry(x->c, h, j);
       lr_settle_add(x->r, SET_VIS, node, cls, 0, 0, j, h->name);
     }
@@ -15684,6 +15684,16 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_YES : o;
 }
+/* Unlike a call, remove_method only sees entries in the owner's table.
+   A visibility change can install one. A prepend or an undef cannot. */
+int elab_removable_at(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
+  const LrDef *d = NULL;
+  int unsure = 0;
+  int o = lr_search_own(c, cls, sg, name, p, p.region < 0, sg ? 0 : LR_ENTRY_VIS, &d, &unsure, 0);
+  if (unsure || (d && lr_may_not_have_run(c, d, p))) return ELAB_UNKNOWN;
+  return o == LR_STOP ? ELAB_NO : o;
+}
 /* An original singleton entry survives only if no program version
    displaced it. lr_own also returns ELAB_NO for a removal, but leaves
    the removal in v: lookup must then continue into the ancestors. */
@@ -24789,6 +24799,21 @@ static int lr_undef_prefix(Compiler *c, int node, int e, int frame, int *checked
   return fail;
 }
 
+/* A visibility change calls method_added only when it installs a new
+   forwarding entry. Where a partial body or a generated class leaves
+   ownership uncertain, keep the ordinary visibility check. */
+static int lr_word_adds_method(Compiler *c, const LrEvent *v, LoadPoint before, LoadPoint after) {
+  if (v->sg) return 0;
+  int old = elab_own_method_bits_at(c, v->cls, v->name, before);
+  if (old > 0) return 0;
+  if (old == 0) {
+    int now = elab_own_method_bits_at(c, v->cls, v->name, after);
+    if (now >= 0) return now != 0;
+  }
+  int was = elab_method_vis_at(c, v->cls, v->name, 0, before);
+  return was >= 0 && was != v->vis && elab_own_method_at(c, v->cls, v->name, after) == ELAB_NO;
+}
+
 /* The hook calls for the versions statement list[j] added, spliced after it:
    `C.method_added(:name)`, or `C.__send__(:singleton_method_added, :name)`
    (BasicObject's: a send reaches a top-level def of the name), for each hook
@@ -24852,18 +24877,13 @@ int elab_fire_after(Compiler *c, int list, int j) {
     /* (a run-time site's body method, cn_rt_body, is the compiler's: no hook sees it) */
     int live = body && v->stmt == e && lr_form_leads(nt, node, v->node) && !nt_int(nt, v->node, "rt_body_def", 0) &&
                lr_hook_live(c, v->cls, hook, p, &d);
-    /* a visibility word gives the class an entry of its own, and calls the
-       hook, only for a method it does not hold itself and whose visibility
-       it changes */
-    if (live && v->kind == LR_VIS) {
-      int was = elab_method_vis_at(c, v->cls, v->name, 0, (LoadPoint){ p.region, e, -1 });
-      live = !v->sg && elab_own_method_at(c, v->cls, v->name, p) == ELAB_NO && was >= 0 && was != v->vis;
-    }
+    LoadPoint before = { p.region, e, -1 };
+    if (live && v->kind == LR_VIS)
+      live = !lr_event_repeats(r, first, i, e) && lr_word_adds_method(c, v, before, p);
     /* an undef of a name that is not defined raises NameError, and fires
        nothing: one the record shows undefined already (`undef a` a second
        time) or finds nowhere, unless the core defines it */
     if (live && v->kind == LR_UNDEF && !checked) {
-      LoadPoint before = { p.region, e, -1 };
       int unsure = 0;
       live = !dead && !lr_event_repeats(r, first, i, e) &&
              lr_search_one(c, v->cls, v->sg, v->name, -1, before, p.region < 0, 0, NULL, 0, &unsure, LR_SHADOW) != LR_STOP &&
@@ -24874,8 +24894,8 @@ int elab_fire_after(Compiler *c, int list, int j) {
        nothing, for a name the class does not hold itself (one it inherits,
        one removed or undefined already). One under a condition may be held. */
     if (live && v->kind == LR_REMOVE) {
-      int own = lr_own(c, lr_hist(r, v->cls, v->sg, v->name, 0), NULL, (LoadPoint){ p.region, e, -1 }, p.region < 0, 0, NULL);
-      live = !dead && !lr_event_repeats(r, first, i, e) && (own == ELAB_YES || own == ELAB_UNKNOWN);
+      int own = elab_removable_at(c, v->cls, v->sg, v->name, before);
+      live = !dead && !lr_event_repeats(r, first, i, e) && own != ELAB_NO;
       dead |= !live;
     }
     int recv = live ? lr_hook_recv(c, host) : -2;
@@ -29117,7 +29137,7 @@ static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner) {
 }
 static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   LrDef *v = &h->v[j];
-  if (j && h->v[j - 1].inherited != ELAB_YES) {
+  if (j && h->v[j - 1].kind != LR_REMOVE && h->v[j - 1].inherited != ELAB_YES) {
     const LrDef *prev = &h->v[j - 1];
     v->inherited = prev->may ? ELAB_UNKNOWN : prev->inherited;
     return;
@@ -29799,8 +29819,6 @@ int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p) {
   int o = lr_search_own(c, cls, 0, m, p, 0, 0, &d, &unsure, 0);
   if (o == ELAB_UNKNOWN || unsure) return -1;
   if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
-  if (o == ELAB_NO && d && d->kind == LR_REMOVE)
-    return lr_may_not_have_run(c, d, p) ? -1 : 0;
   if (o == ELAB_YES) {
     if (!lr_md_def_sure(c, d, p)) return -1;
     const LrDef *vd = NULL;
@@ -29822,7 +29840,11 @@ int elab_own_method_bits_at(Compiler *c, int cls, const char *m, LoadPoint p) {
     if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) return -1;
     return core_bit_of_vis(vd->vis);
   }
-  if (cls >= 0 && (c->classes[cls].is_native_class || c->classes[cls].nsub_root > 0 || lr_record_root(c, cls))) return -1;
+  /* A word after a removal may already have installed another entry. */
+  if (d && d->kind == LR_REMOVE) return lr_may_not_have_run(c, d, p) ? -1 : 0;
+  /* Only the builder installs members here. In C < Struct.new(:foo),
+     the anonymous parent owns foo until C changes its visibility. */
+  if (cls >= 0 && (c->classes[cls].is_native_class || c->classes[cls].nsub_root > 0 || lr_record_class(c, cls))) return -1;
   if (cls >= 0 && (lr_core_reopening(c, cls) || cls == comp_core_class(c, CORE_CLASS_REOPEN))) {
     const char *bn = cls == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[cls].name;
     if (!core_class_ancestors(bn)) return -1;

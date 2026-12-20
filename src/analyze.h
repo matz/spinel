@@ -503,6 +503,8 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may st
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_class_remove_builtin(Compiler *c, int node, int cls);
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Does this side have an entry that remove_method can take at p? */
+int elab_removable_at(Compiler *c, int cls, int sg, const char *name, LoadPoint p);
 /* The method_defined? family at p, as for a class-body guard. -1 where
    the load record cannot decide the answer. */
 int elab_method_query_at(Compiler *c, int cls, const char *m, int mask, int inherit, LoadPoint p);

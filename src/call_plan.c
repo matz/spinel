@@ -29490,7 +29490,10 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, Cpla
   if (io_family_class(c, cls)) return versioned_remove_step(c, id, cls, 0, 1, name, out);
   int framed = elab_plan_enter(c, id), own = ELAB_UNKNOWN;
   LoadPoint p = elab_point_of(c, id);
-  if (p.region >= 0 && !elab_in_unplaced_block(c, id)) own = elab_own_method_at(c, cls, name, p);
+  if (p.region >= 0 && !elab_in_unplaced_block(c, id)) {
+    own = elab_removable_at(c, cls, 0, name, p);
+    if (own == ELAB_UNKNOWN) own = elab_own_method_at(c, cls, name, p);
+  }
   if (framed) elab_plan_leave(c);
   *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
   return own == ELAB_NO;

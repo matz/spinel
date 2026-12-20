@@ -5513,6 +5513,9 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
   unsigned char removed = 0;
   for (int k = 0; k < n; k++) {
     any |= elab_version_extent(c, &vs[k]) != 0 || elab_version_held_row(vs[k].v, name, sg);
+    /* A callback may run inside the statement, just as a method
+       body can expose different versions to one call site. */
+    any |= vs[k].v->ordered_remove;
     if (vs[k].v->kind == LR_REMOVE) removed = 1;
   }
   int bh = -1;
@@ -9001,21 +9004,23 @@ int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const cha
 }
 
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out);
-/* Do presence readers of builtin cls's class method `name` read its versions' cells (cplan_cmethod_presence): a
-   builtin's class side the program defines the name on, every version on the chain cls's own singleton's (not a
-   superclass's, nor one of the instance methods of Module and Object the chain goes on into), each a def or an undef
-   of the visibility it records, which a visibility word (`private :name`, `private_class_method`) changes in its
-   cell where it runs (VerGuard.vis). Not a remove, which leaves CRuby no builtin singleton method behind the defs,
-   nor a module_function's copy or an alias, whose versions do not record the singleton's own visibility: the
-   entry answers those */
+/* Read a singleton table directly when all versions belong to it:
+   a builtin reopening, or a program class whose removal can stop
+   between callbacks. An alias, a copied entry or another owner
+   requires the normal dispatch lookup. */
 static int ver_cside_reads(Compiler *c, int cls, const char *name) {
   ElabVersion vs[VER_MAX_ARMS], own[VER_MAX_ARMS];
-  if (cls < 0 || cls >= c->nclasses || !c->classes[cls].is_builtin_const) return 0;
+  if (cls < 0 || cls >= c->nclasses) return 0;
+  int builtin = c->classes[cls].is_builtin_const;
+  if (!builtin && !elab_method_replaced(c, name)) return 0;
   int nv = elab_chain_versions(c, cls, 1, name, vs, VER_MAX_ARMS);
   if (nv <= 0 || elab_history_versions(c, cls, 1, name, own, VER_MAX_ARMS) != nv) return 0;
-  for (int i = 0; i < nv; i++)
-    if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_UNDEF) return 0;
-  return 1;
+  int ordered = 0;
+  for (int i = 0; i < nv; i++) {
+    if (!builtin && vs[i].v->ordered_remove) ordered = 1;
+    else if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_UNDEF) return 0;
+  }
+  return builtin || ordered;
 }
 /* Does presence reader id ask the version cells of cls's class method name:
    one the record cannot order there (on a builtin's class side, one before
@@ -29439,12 +29444,12 @@ static int ver_is_body_remove_node(Compiler *c, int id, int *cls, int *sg, int *
   } else if (k != NK_UndefNode) {
     return 0;
   }
-  /* A class-body undef with an uncertain operand needs the same
+  /* A class-body edit with an uncertain operand needs the same
      ordered checks and writes as a method-body edit, on a fixed owner. */
-  int owner = nt_int(nt, id, "undef_dynamic", 0);
+  int owner = nt_int(nt, id, "edit_dynamic", 0);
   if (owner) {
     *cls = owner - 1;
-    *sg = nt_int(nt, id, "undef_sg", 0);
+    *sg = nt_int(nt, id, "edit_sg", 0);
   } else if (elab_body_call_version(c, id, cls, sg) < 0) return 0;
   if (is_remove) *is_remove = rm;
   return 1;
@@ -29473,7 +29478,7 @@ static int ver_collect_body_removes(Compiler *c, int **out) {
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap) {
   int cls = -1, sg = 0;
   if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) return 0;
-  if (nt_int(c->nt, id, "undef_dynamic", 0)) {
+  if (nt_int(c->nt, id, "edit_dynamic", 0)) {
     if (cap > 0) tgts[0] = cls;
     return 1;
   }
@@ -29502,9 +29507,12 @@ static int remove_mixin_cells(Compiler *c, int cls, int owner, int *cells) {
   }
   return count;
 }
-static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, const char *nm, CplanBodyRemove *out) {
+static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, int arg, CplanBodyRemove *out) {
+  const char *nm = vis_arg_name(c->nt, arg);
+  if (!nm) return 0;
   memset(out, 0, sizeof *out);
   out->name = nm;
+  out->string_name = rm && elab_remove_string_name(c, arg, nm);
   out->cls = cls;
   out->sg = sg;
   out->is_remove = rm;
@@ -29563,15 +29571,16 @@ int cplan_body_remove_step(Compiler *c, int id, int cls_override, int k, CplanBo
   int cls = -1, sg = 0, rm = 0;
   if (!ver_is_body_remove_node(c, id, &cls, &sg, &rm)) return 0;
   if (cls_override >= 0) cls = cls_override;
-  char b[ELAB_FORM_NAME_CAP];
-  const char *nm = elab_call_form_name(c->nt, id, k, b, sizeof b, NULL);
-  if (!nm) return 0;
-  return versioned_remove_step(c, id, cls, sg, rm, nm, out);
+  int n;
+  const int *av = nt_kind(c->nt, id) == NK_UndefNode ? nt_arr(c->nt, id, "names", &n) : nt_call_args(c->nt, id, &n);
+  return k >= 0 && k < n && versioned_remove_step(c, id, cls, sg, rm, av[k], out);
 }
 /* A class-body removal runs one name at a time. A NameError on one
    name leaves previous edits in force and subsequent slots untouched. */
-int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out) {
-  if (io_family_class(c, cls)) return versioned_remove_step(c, id, cls, 0, 1, name, out);
+int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemove *out) {
+  if (io_family_class(c, cls)) return versioned_remove_step(c, id, cls, 0, 1, arg, out);
+  const char *name = vis_arg_name(c->nt, arg);
+  if (!name) return 0;
   int framed = elab_plan_enter(c, id), own = ELAB_UNKNOWN;
   LoadPoint p = elab_point_of(c, id);
   if (p.region >= 0 && !elab_in_unplaced_block(c, id)) {
@@ -29579,8 +29588,9 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, Cpla
     if (own == ELAB_UNKNOWN) own = elab_own_method_at(c, cls, name, p);
   }
   if (framed) elab_plan_leave(c);
-  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
-  return own == ELAB_NO;
+  if (own != ELAB_NO) return 0;
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_remove_string_name(c, arg, name) };
+  return 1;
 }
 /* A definition and an undef write the same version cell. Test only
    the undef versions, so a later definition restores the source. */
@@ -29910,7 +29920,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   /* (a body remove_method / undef_method / undef checks presence and writes
      its cell in order at emission time, emit_body_remove_undef) */
   if ((v->v->body && (v->v->kind == LR_REMOVE || v->v->kind == LR_UNDEF)) ||
-      nt_int(nt, v->v->node, "undef_dynamic", 0) || ver_io_class_remove(c, par, v)) {
+      nt_int(nt, v->v->node, "edit_dynamic", 0) || ver_io_class_remove(c, par, v)) {
     if (v->cell >= *nh) *nh = v->cell + 1;
     return;
   }
@@ -29920,8 +29930,8 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
      version's; an undef has no visibility to write) */
   int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, node, -2 - v->cell);
   /* A hook may restore the method between two occurrences of the same
-     name. Deduplicate at the publication site, not the enclosing undef. */
-  int hook = v->v->undef_hook;
+     name. Deduplicate at the publication site, not the enclosing edit. */
+  int hook = v->v->edit_hook;
   int anchored = hook && par[hook] == par[st];
   int cw = ver_cell_once(cells, anchored ? hook : node, v->cell);
   if (!cw && !vw) return;
@@ -29941,7 +29951,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
     int only = elab_version_by_class(c, v);
     VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
-    /* Publish a later undef immediately before its own callback. */
+    /* Publish a later edit immediately before its own callback. */
     if (anchored) x.stmt = hook, x.after = 0;
     /* A deferred alias without a single copyable source checks for
        undef at the statement itself. Publish both destination cells

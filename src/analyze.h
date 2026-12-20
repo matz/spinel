@@ -378,7 +378,8 @@ typedef struct {
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
-  int undef_hook;       /* The method_undefined call for a later name of the same undef, or 0.
+  unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
+  int edit_hook;       /* The hook call for a later name of the same removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
@@ -879,6 +880,8 @@ int elab_runs_with_body(Compiler *c, int node, int body);
    *writer (where set) says whether it is a writer */
 enum { ELAB_FORM_NAME_CAP = 256 };
 const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf, size_t nb, int *writer);
+/* Should a failed removal report the argument as a String rather than a Symbol? */
+int elab_remove_string_name(Compiler *c, int arg, const char *name);
 /* Does a Method's maker that reads the method tables (method,
    instance_method and their kin, by a literal name, LR_REFL_MAKER) name
    `name`? */

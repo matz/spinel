@@ -16382,12 +16382,11 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
   buf_puts(b, "if (!(");
   emit_guarded_cells_answer(c, &step->present, step->prepend, b);
   if (step->is_remove) {
-    buf_puts(b, ")) sp_raise_cls(\"NameError\", \"");
-    buf_puts(b, "method '");
-    emit_c_escaped(b, step->name);
-    buf_puts(b, step->sg ? "' not defined in #<Class:" : "' not defined in ");
-    emit_c_escaped(b, cn);
-    buf_puts(b, step->sg ? ">\");" : "\");");
+    buf_printf(b, ")) sp_raise_remove_absent(%d, %d, ", step->cls, step->sg);
+    emit_str_literal(b, step->name);
+    buf_puts(b, ", ");
+    emit_str_literal(b, cn);
+    buf_printf(b, ", %d);", step->string_name);
   } else {
     /* The error names the singleton class but exposes its attached
        class as NameError#receiver. */

@@ -15,3 +15,5 @@ private method 'sg' called for an instance of VisJ
 true
 private method 'pm' called for an instance of VisL
 7
+true
+NoMethodError

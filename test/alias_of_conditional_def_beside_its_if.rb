@@ -79,3 +79,20 @@ class VisL
 end
 begin; p VisL.new.pm; rescue NoMethodError => e; puts e.message; end
 p VisL.new.send(:pm)
+
+# an alias of a conditional initialize is private, as initialize is
+class InitAlias
+  if ARGV.empty?
+    def initialize; @a = 1; end
+  else
+    def initialize; @a = 2; end
+  end
+  alias init2 initialize
+end
+p InitAlias.private_method_defined?(:init2)
+begin
+  InitAlias.new.init2
+  p :called
+rescue NoMethodError => e
+  p e.class
+end

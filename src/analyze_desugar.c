@@ -29272,8 +29272,10 @@ static int cdef_alias_src_vis(const NodeTable *nt, const CondDef *g0, const Cond
     int arm = 0;
     for (const CondDef *x = g0; x <= g; x++) arm |= x->top == b[i];
     if (arm) {
-      if (src && src != sect) return 0;
-      src = sect;
+      /* (a def of initialize and kin is private in any section) */
+      int dv = is_implicitly_private_name(base) ? BVIS_PRIVATE : sect;
+      if (src && src != dv) return 0;
+      src = dv;
       last |= b[i] == g->top;
       continue;
     }

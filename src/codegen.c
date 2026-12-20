@@ -23727,8 +23727,10 @@ static int class_is_hashonly_key(Compiler *c, int k) {
    field-wise eql? (sp_poly_eql_strict). #2660 */
 static int class_is_valuekey(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
+  /* (a == of the class's own is no matter here: Struct#hash and
+     Struct#eql? never consult it, as CRuby's rb_struct_hash and
+     rb_struct_eql read the members themselves) */
   return ci->instantiated && (ci->is_struct || ci->is_data) &&
-         cplan_op_hook(c, k, "==", 1).mi < 0 &&
          cplan_op_hook(c, k, "eql?", 1).mi < 0 &&
          cplan_op_hook(c, k, "hash", 0).mi < 0;
 }
@@ -23740,7 +23742,6 @@ static int class_is_valuekey(Compiler *c, int k) {
 static int class_is_value_eql(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
   return ci->instantiated && (ci->is_struct || ci->is_data) &&
-         cplan_op_hook(c, k, "==", 1).mi < 0 &&
          cplan_op_hook(c, k, "eql?", 1).mi < 0;
 }
 

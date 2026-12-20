@@ -789,6 +789,9 @@ static int const_node_class_ref_compute(Compiler *c, int id) {
      (a header under a run-time condition, read after it): that class */
   if (r == -2) {
     int one = elab_class_ref_one(c, id);
+    /* (a copy's read is its source's: a Kernel method's copy in Object reads as the def in Kernel's body does) */
+    for (int src = nt_clone_source(nt, id), d = 0; one < 0 && src >= 0 && d < 8; src = nt_clone_source(nt, src), d++)
+      one = elab_class_ref_one(c, src);
     if (one >= 0) return one;
   }
   int k = const_node_class_index_tree(c, id);

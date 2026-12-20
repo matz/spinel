@@ -18277,6 +18277,24 @@ static void emit_blank_slate_rt(Compiler *c, Buf *b) {
    out of the method leaves the flag cleared, the state outside a pp.) */
 static const char *ppu_open(Compiler *c) { return pp_prints_by_rt(c) ? "SP_PP_USER(" : ""; }
 static const char *ppu_close(Compiler *c) { return pp_prints_by_rt(c) ? ")" : ""; }
+/* A live definition may still be behind a conditional dispatcher or
+   a mixin that the class has not included yet. A conversion probe
+   must report absence before calling such a dispatcher. */
+static void emit_to_str_presence(Compiler *c, int k, int mi, Buf *b) {
+  const char *absent = "{ *found = 0; return sp_box_nil(); }";
+  emit_conv_row_live(c, k, "to_str", absent, b);
+  CplanCells cells;
+  if (cplan_guarded_presence(c, k, "to_str", 0, &cells) && cplan_cells_testable(c, &cells)) {
+    buf_puts(b, "if (!");
+    emit_guarded_presence(c, &cells, b);
+    buf_printf(b, ") %s ", absent);
+  }
+  if (cplan_conditional_entry_selector(c, mi)) {
+    buf_puts(b, "if (!");
+    emit_implied_entry_test(c, mi, 0, b);
+    buf_printf(b, ") %s ", absent);
+  }
+}
 /* String's implicit conversion accepts any zero-argument Ruby call,
    including one whose arguments all have defaults. A String subclass is
    already a String. Judge every other object's actual return once. */
@@ -18296,7 +18314,7 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
        String#== asks before it calls the operand's ==; the probe calls
        nothing, so a #to_str this bridge cannot call still answers it) */
     buf_printf(b, "    case %d: { ", k);
-    emit_conv_row_live(c, k, "to_str", "{ *found = 0; return sp_box_nil(); }", b);
+    emit_to_str_presence(c, k, probe_only ? -1 : h.mi, b);
     if (probe_only) {
       buf_puts(b, "if (!p) return sp_box_bool(1); *found = 0; return sp_box_nil(); }\n");
       continue;

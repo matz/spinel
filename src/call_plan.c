@@ -9697,6 +9697,9 @@ static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str
 static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion *vs, int *nv) {
   *nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);
   if (*nv < 1 || *nv > VER_MAX_ARMS) return 0;
+  /* A boxed String conversion can run before the first definition,
+     even with no explicit call of to_str to open that window. */
+  if (sp_streq(name, "to_str")) return 1;
   for (int j = 0; j < *nv; j++)
     if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) return 1;
   return 0;
@@ -29836,6 +29839,9 @@ void ver_cells_settle(Compiler *c) {
     for (int n = 0; conv_hook_names[n]; n++) {
       ElabVersion vs[VER_MAX_ARMS];
       int nv = 0;
+      /* A class with no possible instance has no String conversion arm.
+         An instantiated subclass keeps the cells of its whole chain. */
+      if (!c->classes[k].instantiated && !c->classes[k].inst_below && sp_streq(conv_hook_names[n], "to_str")) continue;
       if (!conv_versions_gone(c, k, conv_hook_names[n], vs, &nv)) continue;
       for (int j = 0; j < nv; j++) {
         char cname[32];

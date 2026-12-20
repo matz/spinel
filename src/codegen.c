@@ -27158,11 +27158,6 @@ typedef struct EmitUnitState {
   Buf *pre;
   int indent, nren;
   int open_defaults;
-  /* the frozen-receiver guard an ivar's `||=` holds around its value
-     (g_orw_store_guard): a refusal inside the value skipped the restore,
-     and a global's `||=` emitted after it took the guard, naming a `self`
-     the top level has none of */
-  const char *orw_store_guard;
   int move_depth;   /* instance_exec scope moves (comp_scope_move_unwind) */
   ViewMark views;
   MtabMark mt;      /* --method-table-check's frame and brackets (mtab_unwind) */
@@ -27194,7 +27189,6 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->indent = g_indent;
   s->nren = g_ren.n;
   s->open_defaults = g_cg.fn.open_defaults;
-  s->orw_store_guard = g_cg.fn.orw_store_guard;
 }
 
 static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
@@ -27211,7 +27205,6 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   g_indent = s->indent;
   g_ren.n = s->nren;
   g_cg.fn.open_defaults = s->open_defaults;
-  g_cg.fn.orw_store_guard = s->orw_store_guard;
 }
 /* A probe's snapshot of the emitter state, for a probe that may be
    abandoned by a longjmp partway through a loop or a nested body. */

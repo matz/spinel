@@ -2277,6 +2277,21 @@ static void emit_container_new_arm(Compiler *c, int id, int ci, const BuiltinNew
 }
 
 int emit_inherited_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int rt2, Buf *b) {
+  /* (a subclass of Range with no initialize of its own: Range#initialize's ends, as a static `R.new(1, 2)` takes
+     them, its arity error past them) */
+  if (argc && comp_ary_is_range(c, ci) && !c->classes[ci].is_value_type && class_has_ctor(&c->classes[ci]) &&
+      cplan_new_arm_initialize(c, id, ci) < 0) {
+    const char *cn = c->classes[ci].c_name;
+    int t = ++g_tmp;
+    buf_printf(b, "case %d: { sp_%s *_t%d = sp_%s__alloc(); SP_GC_ROOT(_t%d); ", ci, cn, t, cn, t);
+    buf_printf(b, "sp_rangesub_initialize((void *)_t%d, %d, _t%d, ", t, argc, atmp[0]);
+    if (argc > 1) buf_printf(b, "_t%d, ", atmp[1]); else buf_puts(b, "sp_box_nil(), ");
+    if (argc > 2) buf_printf(b, "_t%d); ", atmp[2]); else buf_puts(b, "sp_box_bool(0)); ");
+    buf_printf(b, "_t%d = sp_box_obj(_t%d, ", rt2, t);
+    arysub_box_id(c, ty_object(ci), b);
+    buf_puts(b, "); } break; ");
+    return 1;
+  }
   const BuiltinNew *base = (argc || ctor_blk_tmp_of(id) >= 0) ? inherited_container(c, id, ci) : NULL;
   if (!base && !class_is_exc_subclass(c, ci)) return 0;
   Buf av = {0};

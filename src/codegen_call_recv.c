@@ -20576,13 +20576,20 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
          program's own with a method or a class method of the name wins via poly
          dispatch, and a cycle on Object, which answers for every receiver the
          dispatch does not, keeps its universal fallback. */
+      /* (a countless one the call boxes: a yield's, where the analysis typed the call poly for a site whose block
+         answers more than one kind, yield_recv_builtin_every_site) */
+      int boxed_cycle = argc == 0 && repr_of(c, id).as_ty == TY_POLY && repr_of(c, id).kind == RK_BOXED;
       if (rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
           ((argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) ||
-           (argc == 0 && repr_of(c, id).as_ty == TY_ENUMERATOR))) {
+           (argc == 0 && (repr_of(c, id).as_ty == TY_ENUMERATOR || boxed_cycle)))) {
         int has_user = cplan_core_method(c, id, CORE_OBJECT, name) >= 0 ||
                        (!g_arm.builtin_arm && cplan_poly_user_answer(c, id, name, argc));
         if (!has_user && argc == 0) {
-          buf_puts(b, "sp_poly_cycle("); emit_boxed(c, recv, b); buf_puts(b, ")");
+          Buf cb; memset(&cb, 0, sizeof cb);
+          buf_puts(&cb, "sp_poly_cycle("); emit_boxed(c, recv, &cb); buf_puts(&cb, ")");
+          if (boxed_cycle) emit_boxed_text(c, TY_ENUMERATOR, cb.p, b);
+          else buf_puts(b, cb.p);
+          free(cb.p);
           return 1;
         }
         if (!has_user) {

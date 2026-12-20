@@ -3141,7 +3141,9 @@ int cplan_instance_lookup_closed(Compiler *c, int id);
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
-typedef struct { int mi, capture; } CplanHeldMethod;
+typedef struct { int mi, capture, forwarded; } CplanHeldMethod;
+/* The prefix through mi, if it can be the receiver's current entry. */
+int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms);
 void cplan_record_held_methods(Compiler *c);
 const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n);
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an

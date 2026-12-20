@@ -25753,8 +25753,13 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
     /* An accessor nested in an argument list installs its name at
        the call. A frame's literal IDs still precede its first call. */
     if (order == PROG_SAME && first != site && nt_kind(c->nt, first) == NK_CallNode &&
-        is_attr_name(nt_str(c->nt, first, "name")))
+        is_attr_name(nt_str(c->nt, first, "name"))) {
       order = lr_run_order(c, first, site);
+      if (order == PROG_AFTER && lr_stmt_repeats(r, c->nt, at)) order = PROG_UNKNOWN;
+    }
+    /* A later statement in the same loop may already have run on
+       an earlier iteration. The ID cell records whether it did. */
+    else if (order == PROG_AFTER && lr_runs_again(c, first, at)) order = PROG_UNKNOWN;
     if (order == PROG_AFTER) continue;
     if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;
     else if (order == PROG_BEFORE || order == PROG_SAME) return 0;

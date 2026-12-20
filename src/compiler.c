@@ -4429,6 +4429,13 @@ int comp_trampoline_kind(Compiler *c, int mi) {
   if (bexpr < 0) return 0;
   const char *bvn = nt_str(nt, bexpr, "name");
   if (!bvn || !sp_streq(bvn, s->blk_param)) return 0;
+  /* (each argument a parameter's read, or one that reads none: a call compiled as the instance_exec binds a
+     parameter's read to the caller's argument, which a read inside an expression (`(nil; x)`, `x + 1`) is not) */
+  int tac = 0; const int *tav = nt_call_args(nt, call, &tac);
+  for (int i = 0; i < tac; i++) {
+    int a = nt_kind(nt, tav[i]) == NK_SplatNode ? nt_ref(nt, tav[i], "expression") : tav[i];
+    if (a >= 0 && nt_kind(nt, a) != NK_LocalVariableReadNode && nt_subtree_has_kind(nt, a, NK_LocalVariableReadNode)) return 0;
+  }
   return kind;
 }
 

@@ -496,7 +496,6 @@ typedef struct {
   const char   *retry_label;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
-  const char   *orw_store_guard;
   int           raise_cz;          /* raise's explicit cause temp (codegen_call_exception.c) */
   const unsigned char *poly_new_only; /* classes admitted for boxed `new` arms (emit_call_new_arms) */
   int           poly_new_only_id;
@@ -1714,14 +1713,16 @@ void emit_unbox_nilable_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
    emits the reader/writer pair as an expression, or answers 0 to leave the
    caller's direct-ivar shapes alone. See codegen_expr.c. */
 void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
+void emit_global_orw(Compiler *c, int id, int value_form, Buf *b);
 /* niltest is the optional slot's nil flag or the field's nil bit.
-   A field also carries its class, index and prefix for the bit update. */
+   A field also carries its class, index and prefix for the bit update.
+   The frozen guard belongs to this store alone, never to a nested RHS. */
 void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
-                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, Buf *b);
+                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, const char *frozen, Buf *b);
 /* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
    `mark` as emit_slot_orw_value's */
 void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, Buf *b);
+                         const char *mark, const char *frozen, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);

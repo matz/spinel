@@ -22248,47 +22248,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     return 1;
   }
   if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {
-    int is_or = ty_k == NK_GlobalVariableOrWriteNode;
-    HolderRef gh;
-    if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &gh)) return 1;
-    LocalVar *lv = gh.lv;
-    const char *rn = lv->name;
-    int v = nt_ref(nt, id, "value");
-    /* The slot's own truthiness, not C's: an int-typed global holds nil as
-       its oint's flag, so a plain `if (!gv_x)` read a never-assigned global
-       as truthy and `$x ||= v` stopped firing once the slot started at nil
-       (#4248). This is also closer to Ruby than the zero test it replaces --
-       `$x = 0; $x ||= 5` leaves 0, where the C test fired. */
-    if (gh.r.handle) {
-      /* a global holding the shared handle, as an ivar's slot (#6765) */
-      char gref[256];
-      snprintf(gref, sizeof gref, "gv_%s", rn);
-      emit_indent(b, indent);
-      emit_strbuf_orw_guard(c, gref, v, is_or, NULL, b);
-      buf_puts(b, "\n");
-      return 1;
-    }
-    { char gref[256];
-      snprintf(gref, sizeof gref, "gv_%s", rn);
-      emit_indent(b, indent);
-      buf_puts(b, "if (");
-      if (!is_or) { /* &&= runs when the slot is truthy */ }
-      else buf_puts(b, "!(");
-      switch (lv->type) {
-      /* an oint global is truthy when not nil; a plain one always */
-      case TY_INT: case TY_FLOAT: buf_printf(b, gh.r.kind == RK_OPT ? "!%s.nil" : "(%s, 1)", gref); break;
-      case TY_POLY:  buf_printf(b, "sp_poly_truthy(%s)", gref); break;
-      case TY_CLASS: buf_printf(b, "!sp_class_nil_p(%s)", gref); break;
-      default:       buf_puts(b, gref); break;
-      }
-      if (is_or) buf_puts(b, ")");
-      buf_printf(b, ") { gv_%s = ", rn);
-      /* a poly slot boxes the value, as the plain write does: `$g ||= nil`
-         into a global that also holds a bool assigned the bare C 0 */
-      if (lv->type == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, b);
-      else if (gh.r.kind == RK_OPT) emit_oint_expr(c, v, lv->type, b);
-      else { emit_coerce_into(c, v, gh.r, CO_HOLD, "a global variable's `||=` or `&&=`", b); }
-      buf_puts(b, "; }\n"); }
+    emit_indent(b, indent);
+    buf_puts(b, "(void)");
+    emit_global_orw(c, id, 0, b);
+    buf_puts(b, ";\n");
     return 1;
   }
   return 0;
@@ -22747,12 +22710,9 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       emit_indent(b, indent);
       if (ivt2_h) emit_strbuf_orw_guard(c, ref2, v, is_or, frozen.p, b);
       else {
-        const char *saved = g_cg.fn.orw_store_guard;
-        g_cg.fn.orw_store_guard = frozen.p;
         buf_puts(b, "(void)");
-        emit_slot_orw_value(c, ivh2.r, ref2, v, is_or, NULL, -1, -1, NULL, NULL, b);
+        emit_slot_orw_value(c, ivh2.r, ref2, v, is_or, NULL, -1, -1, NULL, NULL, frozen.p, b);
         buf_puts(b, ";");
-        g_cg.fn.orw_store_guard = saved;
       }
       buf_puts(b, "\n");
       free(frozen.p);

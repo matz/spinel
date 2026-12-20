@@ -2674,7 +2674,9 @@ static int alias_read_kind(NodeKind k) {
 /* Is k a write whose value, read in value position, is the object it
    stored (`@a = @b = []`): its target is then an alias too? */
 static int alias_write_value_kind(NodeKind k) {
-  return k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_ClassVariableWriteNode;
+  return k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+         k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
+         k == NK_ClassVariableWriteNode;
 }
 
 static int value_leaves_ex(Compiler *c, int n, int *out, int nout, int cap, int opts);
@@ -3320,6 +3322,9 @@ static int alias_vp_expands(NodeKind k) {
 static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
+    /* The taken branch stores an alias. The expression reads that same
+       slot even when it short-circuits. */
+    NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
     NK_ClassVariableWriteNode, NK_ConstantWriteNode };
   const NodeTable *nt = c->nt;
   AliasSide *ev = NULL;   /* pairs: ev[2i] the written name, ev[2i+1] the read one */

@@ -444,29 +444,17 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b);
 int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b);
 void emit_top_recv_effect(Compiler *c, int recv);
-/* `fmt % args` where the format is a String made where it is written (an
-   interpolation, a call's result) and the arguments allocate: nothing holds
-   the format while they are built, and C does not say which of the two is
-   built first. Opens the call with the format in a rooted temp ahead of the
-   arguments, `({ const char *_tN = fmt; SP_GC_ROOT_STR(_tN);
-   sp_str_format_polyarr(_tN`, with the nil check where `fck` names the
-   temp, and answers the text that closes it after the arguments. NULL, with
-   nothing written, for a format something else holds while the arguments
-   are built (a literal, a read that cannot allocate, a read out of a slot)
-   and whose building allocates nothing that could collect the arguments'
-   list made ahead of it (`(Object.new; "%d") % [42]` is held),
-   and for a call's answer beside an argument `arg` that runs code: that
-   code may append to the String the call answered, which a temp read
-   ahead of it would miss. The caller then emits the call as before. */
 /* Record the format this call needs and return the unit's formatter.
    Only a unit whose formats are all known to exclude float conversions
    can leave the float parser and printer out of the link. */
 const char *str_format_fn(Compiler *c, int recv);
 /* the same for a format string the codegen holds (NULL: the full body) */
 const char *str_format_fn_lit(const char *fmt);
-const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b);
+/* Reserve a String handle across code that may mutate the format, or
+   just its bytes when only the lifetime of the buffer is at issue. */
+typedef enum { FMT_DIRECT, FMT_BYTES, FMT_HANDLE } FormatHold;
+FormatHold str_format_hold(Compiler *c, int recv, int arg);
 int reopen_yields_container(Compiler *c, Scope *m);
-int emit_str_format_untyped_array(Compiler *c, int recv, int a0n, int fck, Buf *b);
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b);
 int parse_named_format(const char *fmt, Buf *rew, const char **names, int *name_len, int maxn);
 void emit_gvar_lastline_boxed(Compiler *c, Buf *b);

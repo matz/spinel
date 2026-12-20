@@ -855,7 +855,9 @@ static int emit_nil_target_cold(Compiler *c, int id, Buf *b) {
   return ok;
 }
 
-/* A String element read that can miss is tested by the String arms
+/* String#% checks its receiver after building the format arguments.
+   Let it do that for any String receiver, including a nullable local.
+   A String element read that can miss is tested by the String arms
    themselves (recv_may_be_sentinel, emit_scalar_recv_arms), with the same
    NoMethodError, when the call goes through them. The call is emitted
    with its receiver seen as one its own guard may test (VR_NIL_TESTED 3);
@@ -865,7 +867,8 @@ static int emit_nil_target_cold(Compiler *c, int id, Buf *b) {
    as for any call. `stmt` emits it as a statement at `indent`. */
 static int emit_nil_target_own(Compiler *c, int id, Buf *b, int stmt, int indent) {
   int r = nt_ref(c->nt, id, "receiver");
-  if (repr_as_ty(c, r) != TY_STRING || !recv_may_be_sentinel(c, r)) return 0;
+  if (repr_as_ty(c, r) != TY_STRING ||
+      (!recv_may_be_sentinel(c, r) && !is_mod_operator(nt_str(c->nt, id, "name")))) return 0;
   size_t pre0 = g_pre ? g_pre->len : 0;
   int sv_tmp = g_tmp;
   int vt = view_push_nil_tested(c, r, 3);

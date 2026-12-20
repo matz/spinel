@@ -4024,12 +4024,32 @@ int emit_undefined_const_test(Compiler *c, int id, TyKind result, Buf *b) {
   return 1;
 }
 
+/* The call at the root of constant path n (`own(x)` of `own(x)::Inner::B`) or -1: a path that names a class is a
+   static value and does not run the call under it */
+int const_path_root_call(const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_ConstantPathNode) return -1;
+  int p = n;
+  while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode ? p : -1;
+}
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */
 int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
   NodeKind k = nt_kind(c->nt, id);
   if (!nt_kind_is_constant(k) || view_const_read_done(c, id)) return 0;
   int n = k == NK_ConstantPathNode ? emit_const_read_prefix(c, nt_ref(c->nt, id, "parent"), b) : 0;
+  /* a call at the root of the path (`own(x)::Inner` in `own(x)::Inner::VALUE`): the path is a static value, so the
+     call runs here, ahead of the read */
+  if (k == NK_ConstantPathNode) {
+    int root = nt_ref(c->nt, id, "parent");
+    if (root >= 0 && nt_kind(c->nt, root) == NK_CallNode) {
+      buf_puts(b, n ? "" : "(");
+      buf_puts(b, "(void)(");
+      emit_expr_for_effect(c, root, b);
+      buf_puts(b, "), ");
+      n = 1;
+    }
+  }
   ConstReadEffect ce = an_const_read_effect(c, id);
   if (!an_const_effect_runs_nothing(ce)) {
     if (!n) buf_puts(b, "(");

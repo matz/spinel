@@ -22083,6 +22083,12 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     int v = nt_ref(nt, id, "value");
     int crecv = nt_ref(nt, tgt, "parent");
     int recv_t = cpath_recv_dynamic(c, crecv, cv->type == TY_CLASS) ? emit_cpath_recv_hold(c, crecv) : -1;
+    /* (a call at the root of a path that names a class, `own(x)::Inner::B = v`, runs ahead of the value) */
+    if (recv_t < 0 && crecv >= 0 && const_path_root_call(nt, crecv) >= 0) {
+      emit_indent(b, indent);
+      emit_expr_for_effect(c, const_path_root_call(nt, crecv), b);
+      buf_puts(b, ";\n");
+    }
     /* (a class a header may not have made yet, `if c then class Leaf; end end; Leaf::SIZE = 6`: its read raises
        NameError where none ran, ahead of the value) */
     if (recv_t < 0 && crecv >= 0 && nt_kind(nt, crecv) == NK_ConstantReadNode && an_const_read_effect(c, crecv).class_presence) {

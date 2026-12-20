@@ -5185,6 +5185,18 @@ static int lr_mixin_has(Compiler *c, LrMixin *m, int j, const char *nm, int dept
   lr_memo_free(&seen);
   return r;
 }
+/* An included or prepended module can supply the next method.
+   A builtin such as Enumerable need not contribute a version to
+   elab_chain_versions. */
+int elab_mixin_has_method(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !c->lrec->recorded || !name) return 0;
+  LrClass *k = lr_class(c->lrec, cls);
+  for (int i = 0; k && i < k->nmix; i++)
+    if ((k->mix[i].kind == LR_INCLUDE || k->mix[i].kind == LR_PREPEND) &&
+        lr_mixin_has(c, &k->mix[i], cls, name, 1)) return 1;
+  return 0;
+}
+
 /* See analyze.h. */
 int elab_module_has_method(Compiler *c, int mod, const char *nm) {
   if (!c->lrec || !nm || mod < 0 || mod >= c->nclasses) return 0;
@@ -14741,6 +14753,23 @@ static int lr_sg_tail_of(Compiler *c, int cls, int tail[LR_TAIL_N]) {   /* where
   tail[3] = LR_MAIN, tail[4] = lr_core(r, CORE_KERNEL), tail[5] = lr_core(r, CORE_BASIC_OBJECT);
   return cls == LR_MAIN ? 2 : cls >= 0 && comp_class_is_module(c, &c->classes[cls]) ? 1 : 0;
 }
+/* A full parent proof must reach the same tail as the instance
+   lookup walk. Object and main share a table, and Kernel can also
+   contribute mixins. BasicObject descendants skip this segment. */
+int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !c->lrec->recorded || !name || cls < 0) return 1;
+  int depth = 0;
+  for (int k = cls; k >= 0; k = lr_super(c, k)) {
+    if (++depth > lr_chain_bound(c) || elab_mixin_has_method(c, k, name)) return 1;
+  }
+  if (comp_class_is_module(c, &c->classes[cls])) return 0;
+  int tail[LR_TAIL_N], first = lr_sg_tail_of(c, LR_MAIN, tail);
+  if (class_is_blank_slate(c, cls)) first = LR_TAIL_N - 1;   /* BasicObject alone */
+  for (int i = first; i < LR_TAIL_N; i++)
+    if (tail[i] >= LR_MAIN && elab_mixin_has_method(c, tail[i], name)) return 1;
+  return 0;
+}
+
 /* ...for a hook the core defines on Class or Module (is_module_hook_name)
    only up to where Object's begin (tail[2]): theirs stand before Object's,
    and before main's top level's, which a `def inherited` there does not
@@ -27902,30 +27931,22 @@ void elab_absent_aliases(Compiler *c) {
   lr_entries_changed(r);
 }
 
-/* The kind of a class side's last version, -1 for none, and whether any
-   version is an accessor (*attr). `c` set: only the versions the load
-   applies at their point (lr_applied 1), and no undef or removal. */
-static int lr_attr_last_kind(Compiler *c, const LrHist *h, int *attr) {
-  int last = -1;
-  *attr = 0;
+/* An instance accessor can replace a method-body alias or be replaced
+   by one, just as with a def. Singleton accessors use the receiver's
+   own class ivar even when inherited (cplan_sg_accessor). */
+static int lr_attr_mixed(Compiler *c, const LrHist *h) {
+  int attr = 0, method = 0, alias = 0;
   for (int j = 0; h && j < h->n; j++) {
     const LrDef *v = &h->v[j];
     if (!lr_is_version(v)) continue;
-    if (c && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || lr_applied(c, h, v) != 1)) continue;
-    *attr |= v->kind == LR_READER || v->kind == LR_WRITER;
-    last = v->kind;
+    attr |= v->kind == LR_READER || v->kind == LR_WRITER;
+    method |= v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD;
+    alias |= v->kind == LR_ALIAS && v->body;
+    if (attr && method) return 1;
   }
-  return last;
-}
-
-/* Does a history (either side) mix accessor versions and method versions (a def's or a define_method's), in
-   either order? */
-static int lr_attr_mixed(const LrHist *h) {
-  int attr = 0, def = 0;
-  lr_attr_last_kind(NULL, h, &attr);
-  for (int j = 0; h && j < h->n; j++)
-    def |= lr_is_version(&h->v[j]) && (h->v[j].kind == LR_DEF || h->v[j].kind == LR_DEFINE_METHOD);
-  return attr && def;
+  /* A capture also needs the selected original_name and super_method.
+     Keep its existing check until the entry supplies both. */
+  return attr && alias && !h->b && !elab_method_captured(c, h->name);
 }
 
 /* Is accessor version d one of a statement of a body in a value the record placed (lr_nested_body) that may not run
@@ -28020,7 +28041,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   for (int i = 0; r && r->recorded && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < 0) continue;
-    int mixed = lr_attr_mixed(h);
+    int mixed = lr_attr_mixed(c, h);
     /* (or, on a class side, one whose visibility a method body's word sets: lr_body_word_of) */
     int word = h->b && lr_body_word_of(h);
     /* (or one that holds an accessor under a run-time condition of a class body, whose entry tells by the cells
@@ -28081,7 +28102,7 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n) {
 
 /* See analyze.h. */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e) {
-  return c->lrec && lr_attr_mixed(lr_hist(c->lrec, e->cls, e->sg, e->name, 0));
+  return c->lrec && lr_attr_mixed(c, lr_hist(c->lrec, e->cls, e->sg, e->name, 0));
 }
 
 /* See analyze.h. */
@@ -28134,7 +28155,7 @@ void elab_copy_set_scope(Compiler *c, const ElabEntry *ce, int scope) {
 /* See analyze.h. */
 int elab_attr_lone(Compiler *c, const ElabEntry *e) {
   const LrHist *h = c->lrec ? lr_hist(c->lrec, e->cls, e->sg, e->name, 0) : NULL;
-  return h && !lr_attr_mixed(h) && h->b && lr_body_word_of(h);
+  return h && !lr_attr_mixed(c, h) && h->b && lr_body_word_of(h);
 }
 
 /* See analyze.h. */
@@ -28158,8 +28179,16 @@ int elab_inst_attr_late(Compiler *c, int cls, const char *name) {
 int elab_inst_attr_replaced(Compiler *c, int cls, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && cls >= 0 ? lr_hist(r, cls, 0, name, 0) : NULL;
-  int attr = 0, last = lr_attr_last_kind(c, h, &attr);
-  return attr && last != LR_READER && last != LR_WRITER;
+  if (!h) return 0;
+  /* Only entries applied at their load points count here. */
+  int replaced = 0;
+  for (int j = h->n - 1; j >= 0; j--) {
+    const LrDef *v = &h->v[j];
+    if (!lr_is_version(v) || v->kind == LR_UNDEF || v->kind == LR_REMOVE || lr_applied(c, h, v) != 1) continue;
+    if (v->kind == LR_READER || v->kind == LR_WRITER) return replaced;
+    replaced = 1;
+  }
+  return 0;
 }
 
 /* The node of the last attr_* entry for name on cls's instance side, or of

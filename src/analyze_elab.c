@@ -25507,6 +25507,10 @@ void elab_index_method_id(Compiler *c, const char *name) {
         /* A visibility modifier can wrap the definition. */
         const LrStmt *s = lr_stmt_of(r, d->node);
         if (s) lr_note_id(r, name, s->node);
+        /* An accessor in a method body runs at the call itself. It has
+           no load statement and must not intern the name at the def. */
+        else if (d->body && d->node >= 0 && (d->kind == LR_READER || d->kind == LR_WRITER))
+          lr_note_id(r, name, d->node);
       }
   }
   free(writer);

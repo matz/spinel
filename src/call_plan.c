@@ -29802,6 +29802,12 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
       while ((at = elab_next_id_site(c, &evals)) >= 0) {
         int list = elab_stmt_list(c, at, NULL);
+        if (list < 0) {
+          int np;
+          const int *par = elab_node_parents(c, &np);
+          if (at >= np || (at = ver_write_stmt(c, c->nt, par, at)) < 0) continue;
+          list = par[at];
+        }
         if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
       }
       args = nt_call_args(c->nt, id, &argc);

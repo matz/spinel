@@ -1,0 +1,20 @@
+[1, [2, 3]]
+[1, 2]
+true
+["a", "b"]
+[[]]
+"wrong number of arguments (given 0, expected 1)"
+[1]
+"wrong number of arguments (given 2, expected 1)"
+:first
+:second
+"wrong number of arguments (given 2, expected 1)"
+[[1, false, 3]]
+[[1, 2]]
+:arg
+:block
+[:arg]
+TypeError
+ArgumentError
+[1, 2]
+ArgumentError

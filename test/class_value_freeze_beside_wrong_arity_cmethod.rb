@@ -21,7 +21,7 @@ end
 
 class Holder
   def initialize(value)
-    @value = value.dup.freeze
+    @value = value.freeze
   end
 
   def value

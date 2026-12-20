@@ -3000,6 +3000,12 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg);
 static inline int sp_poly_is_user_obj(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id >= 0;
 }
+/* The elements a program object's #each yields, where its class reaches
+   Enumerable (sp_obj_each_a): an Array, or nil for any other value. */
+static SP_O0_INLINE sp_RbVal sp_obj_each_elems(sp_RbVal v) {
+  sp_RbVal a = sp_poly_is_user_obj(v) && v.v.p && sp_obj_each_a_fn ? sp_obj_each_a_fn(v) : sp_box_nil();
+  return a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? a : sp_box_nil();
+}
 /* The array a program object's Enumerable methods walk: the elements its
    #each yields, or what its #to_a answers when it has none of those (a
    Struct). nil when neither hook answers an array. */
@@ -7529,6 +7535,10 @@ static SP_INLINE sp_RbVal sp_arr_store_recv(sp_RbVal v, sp_RbVal val) {
       !sp_typed_fwds(v.v.p)) return v;
   return sp_arr_for_store(v, val);
 }
+static SP_INLINE sp_RbVal sp_yielder_push(sp_RbVal yielder, sp_RbVal value) {
+  sp_Fiber_yield(sp_yield_one(value));
+  return yielder;
+}
 static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_res(b);
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
@@ -7539,7 +7549,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_re
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad("<<", a, b);
   /* a generator's yielder captured by a proc: Fiber.yield on the generator's
      own fiber, which is the one the proc runs on */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) { sp_Fiber_yield(sp_yield_one(b)); return a; }
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) return sp_yielder_push(a, b);
   /* Dispatch by recv cls_id: an IntArray / PolyArray / etc. boxed
      into a poly slot still wants Array#<< (push), not Integer#<<
      (bit-shift). Falls through to bit-shift only when the recv is
@@ -9955,7 +9965,7 @@ static inline int sp_poly_freeze_own_p(sp_RbVal v) {
          (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_QUEUE));
 }
 static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
-  int immutable = v.tag != SP_TAG_OBJ;
+  int immutable = v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS;
   if (immutable) {
     if (fz == 0)
       sp_raise_cls("ArgumentError", sp_sprintf("can't unfreeze %s", sp_poly_class_name(v)));
@@ -14248,10 +14258,13 @@ sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo);
    any other pairs its items, each step's values packed into one Array. */
 sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo);
 sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo);
-/* What a generator step `y.yield(*xs)` yields: one value for a one-element
-   xs, an empty step for an empty one, a pack of xs's values for more, and a value
-   that is no Array as itself. */
-sp_RbVal sp_yield_splat_pack(sp_RbVal a);
+/* An owned pack built by the generator. Preserve the step's arity
+   without copying it into another Array after splat expansion. */
+static inline sp_RbVal sp_yield_packed_step(sp_PolyArray *step) {
+  if (!step->len) return sp_box_empty_step();
+  if (step->len == 1) return sp_yield_one(step->data[0]);
+  return sp_box_poly_array(step);
+}
 /* What `e.each { }` answers once a walk of a materialized Enumerator ends:
    the collection it was made from, else its items. A generator answers its
    body's value, which the walk reads off the fiber's last resume. */
@@ -14622,6 +14635,8 @@ sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item);
    where it was, as CRuby's internal iteration does. */
 sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e);
 sp_Enumerator *sp_enum_reenum(sp_Enumerator *e);   /* Enumerator#to_enum with no arguments */
+/* a blockless Enumerable call on an Enumerator (`e.select`): a new Enumerator over e's each, as long as e, named meth */
+sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth);
 /* A walker over a generator or endless Enumerator: a fresh enumerator on
    the same source with a fiber and cursor of its own (the source's #next
    position is neither read nor moved), which pulls an item only when the

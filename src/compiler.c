@@ -60,6 +60,14 @@ int comp_nil_chain_bottom(const NodeTable *nt, int v) {
   return -1;
 }
 
+/* In @a = @b = nil each target stores the terminal nil using its
+   own representation. The inner slot is never the outer store's input. */
+int comp_ivar_write_value(const NodeTable *nt, int id) {
+  int v = nt_ref(nt, id, "value");
+  int nil = comp_nil_chain_bottom(nt, v);
+  return nil >= 0 ? nil : v;
+}
+
 /* The same chain, ending in any literal whose identity a program cannot
    observe -- a number, a symbol, nil or a boolean. `a = b = 0` writes 0 to
    both, so each target should take it in its OWN slot type; taking the inner
@@ -5460,8 +5468,11 @@ static int mixin_reaches_from(Compiler *c, int k, int what, const char *name, un
   ClassInfo *ci = &c->classes[k];
   seen[k] = 1;
   if (mixin_here(ci, what, name)) return 1;
-  for (int j = 0; j < ci->nincluded_mods; j++) {
-    int m = ci->included_mods[j];
+  /* A name can also reach a builtin through a prepended program
+     module. Membership and ordered dispatch keep their own rules. */
+  int front = what == MX_ANSWERS ? ci->nprepended_mods : 0;
+  for (int j = 0; j < front + ci->nincluded_mods; j++) {
+    int m = j < front ? ci->prepended_mods[j] : ci->included_mods[j - front];
     /* (a builtin module of the program's classes: Math) */
     if (what == MX_ANSWERS && m >= 0 && m < c->nclasses && c->classes[m].is_builtin_const && builtin_answers_ahead_of(c->classes[m].name, name, NULL)) return 1;
     if (what == MX_NAMED && m >= 0 && m < c->nclasses && c->classes[m].is_builtin_const && sp_streq(c->classes[m].name, name)) return 1;
@@ -5472,7 +5483,7 @@ static int mixin_reaches_from(Compiler *c, int k, int what, const char *name, un
 static int mixin_reaches(Compiler *c, int k, int what, const char *name) {
   const ClassInfo *ci = &c->classes[k];
   /* a class with no includes answers by its own flags, with no set */
-  if (ci->nincluded_mods == 0) return mixin_here(ci, what, name);
+  if (!ci->nincluded_mods && (what != MX_ANSWERS || !ci->nprepended_mods)) return mixin_here(ci, what, name);
   unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
   int r = mixin_reaches_from(c, k, what, name, seen);
   free(seen);
@@ -8104,6 +8115,13 @@ int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind) {
   return 0;
 }
 
+/* A conditional arm has a distinct internal name. Reflection and super
+   both use the Ruby name of the definition, before any proc-form suffix. */
+const char *comp_def_ruby_name(const Compiler *c, int def_node) {
+  const char *base = nt_str(c->nt, def_node, "cond_base");
+  return base ? base : nt_str(c->nt, def_node, "name");
+}
+
 /* The name `super` resolves under from the scope named `name` whose class's
    parent is `parent`. A yielding method's proc-form clone (make_yield_proc_forms)
    is named "<m>#pf", and its super wants the ancestor's own clone when that
@@ -8127,7 +8145,7 @@ const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_CallNode && strncmp(s->name, "__memo ", 7) == 0)
     return s->name + 7;
   if (!s->name || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return u;
-  const char *dn = nt_str(c->nt, s->def_node, "name");
+  const char *dn = comp_def_ruby_name(c, s->def_node);
   if (!dn) return u;
   size_t dl = strlen(dn);
   size_t n = strlen(u);

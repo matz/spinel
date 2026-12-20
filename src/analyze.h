@@ -764,6 +764,9 @@ int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int des
    method body or a block that is no version of it), whose change no query
    at a point sees? */
 int elab_method_vis_unplaced(Compiler *c, const char *name);
+/* Are all changes of name recorded defs, with no visibility words,
+   aliases, removals or edits missing from the record? */
+int elab_method_defs_only(Compiler *c, const char *name);
 /* Does module mod have instance method nm where its module_function looks the name up, as rb_mod_modfunc does: an
    entry the record holds of the name (a def, an alias, an attribute, a define_method) on the module or a module it
    includes, or on Object, Kernel or a module Object includes, where CRuby's lookup falls back to; or a builtin
@@ -1144,6 +1147,24 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
    cap. */
 typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* Instance versions reachable at a capture from this point on. A
+   builtin mixin already answering the name ends the search. For one
+   that can run later, record its ancestry cell before the first
+   version it shadows. Together the two lists fit in cap. covered means
+   a user history always stops the search before the builtin fallback. */
+/* Adjacent cells joined by and_next are one path through nested includes. */
+typedef struct { int before, cell, and_next, absent; } ElabCaptureInclude;
+typedef struct {
+  ElabCaptureInclude *items;
+  int n, covered;
+  int ambiguous;  /* include order depends on an unrepresented history */
+  int placed;  /* the capture runs at this point, not at a later call */
+  int later;   /* a builtin include is still ahead of the capture */
+  int fixed;   /* a builtin answers without a guarded include */
+  int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
+} ElabCaptureIncludes;
+int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
+                          ElabCaptureIncludes *includes);
 /* the body whose extent version ev takes (a call may run before that body
    does): the method body that makes it (LrDef.body), or the file root of
    the load region it stands in, where its region's requires order it
@@ -1152,6 +1173,9 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+/* A direct definition in the class's original body, before the header
+   or any earlier statement can run program code. */
+int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */

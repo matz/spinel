@@ -44,12 +44,37 @@ class PrivSrc
     private def m = 1
   end
   if ARGV.empty?
-    alias n m
+    alias pn m
   end
+  def via_n = pn
 end
+p PrivSrc.new.via_n
 begin
-  PrivSrc.new.n
+  PrivSrc.new.pn
   puts "public"
 rescue NoMethodError
   puts "NoMethodError"
 end
+
+# ...and so does a superclass's private source
+class PrivSup
+  begin
+    private def m = 2
+  ensure
+    nil
+  end
+end
+class PrivSub < PrivSup
+  if ARGV.empty?
+    alias sn m
+  end
+  def via_n = sn
+end
+p PrivSub.new.via_n
+begin
+  PrivSub.new.sn
+  puts "public"
+rescue NoMethodError
+  puts "NoMethodError"
+end
+

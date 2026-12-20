@@ -1248,7 +1248,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
   /* (the source Method's key: two unbinds of one builtin method stay one
      method. Read before the copy is allocated: the allocation may collect the
      source, which nothing here roots.) */
-  buf_printf(b, "; const char *_i%d = _t%d->ident; ", tvu, tvu);
+  buf_printf(b, "; const char *_i%d = sp_bm_unbind_ident(_t%d); ", tvu, tvu);
   if (!nh) emit_unbind_copy(c, mnu, tmu, tvu, b);
   for (int i = 0; i < nh; i++) {
     if (i < nh - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tvu, mc_method(c, &c->scopes[held[i]]));

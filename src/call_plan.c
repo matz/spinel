@@ -14143,11 +14143,17 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
    path without proving it fixed. */
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan) {
   if (cplan_rt_site(c, cls)) return 0;
-  /* A placed lookup reads at its statement. A deferred one cannot
-     precede its enclosing definition, but may see every later write. */
+  /* A retained lookup can see changes after its first run. Start at
+     the earliest reachable call, falling back to the enclosing definition
+     when the record cannot establish a live window. */
   LoadPoint p = elab_point_of(c, id);
   int deferred = p.region < 0 || elab_in_kept_block(c, id);
-  if (deferred) p = elab_point_from(c, id);
+  if (deferred) {
+    p = elab_point_from(c, id);
+    ElabWindow w;
+    if (elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(w.from, p) == PROG_AFTER)
+      p = w.from;
+  }
   ElabVersion *vs = plan->vs;
   ElabCaptureIncludes *includes = &plan->includes;
   *includes = (ElabCaptureIncludes){ .items = plan->gates, .placed = !deferred };

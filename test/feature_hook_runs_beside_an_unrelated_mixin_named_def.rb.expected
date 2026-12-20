@@ -1,0 +1,9 @@
+own Target
+sup Target
+ext Target
+pre Target
+[Pre, Target, Sup, Object]
+"pre hi from Sup"
+"other include 1"
+"other extend 2"
+"other prepend 3"

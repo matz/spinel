@@ -367,3 +367,42 @@ const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const cha
   SP_HEAP_UNLOCK();
   return hit;
 }
+
+/* spinel_rt.h's Symbol name cache (sp_sym_name_cache). */
+sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id) {
+  /* Even counted static spellings must enter the encoding-aware
+     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
+  if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
+  SP_HEAP_LOCK();
+  sp_String *hit = id < c->cap ? c->tab[id] : NULL;
+  SP_HEAP_UNLOCK();
+  if (hit) return hit;
+  const char *nm = sp_sym_to_s_frozen(id);
+  /* The symbol table already caches by id. Do not populate the static
+     address cache for every symbol in the program. */
+  sp_String *f = sp_String_new_shared(sp_fstr_dedup(t, lits, nm, sp_str_ascii_only(nm)));
+  SP_GC_ROOT(f);
+  SP_HEAP_LOCK();
+  if (id >= c->cap) {
+    sp_int nc = c->cap ? c->cap : 64;
+    while (nc <= id) nc *= 2;
+    sp_String **nt = (sp_String **)realloc(c->tab, sizeof *nt * (size_t)nc);
+    if (!nt) {
+      SP_HEAP_UNLOCK();
+      sp_raise_cls("NoMemoryError", "failed to grow the Symbol name cache");
+      return NULL;
+    }
+    for (sp_int i = c->cap; i < nc; i++) nt[i] = NULL;
+    c->tab = nt; c->cap = nc;
+  }
+  if (c->tab[id]) f = c->tab[id];   /* another thread's first */
+  else c->tab[id] = f;
+  SP_HEAP_UNLOCK();
+  return f;
+}
+void sp_sym_name_cache_mark(sp_sym_name_cache *c) {
+  sp_String **tab = c->tab;
+  sp_int cap = c->cap;
+  for (sp_int i = 0; i < cap; i++)
+    if (tab[i]) sp_gc_mark(tab[i]);
+}

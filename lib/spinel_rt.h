@@ -1181,50 +1181,18 @@ static inline const char *sp_str_uminus_val(const char *s) {
   return sp_fstr_intern(&sp_fstr_tab, &sp_fzl_lits, sp_String_cstr(owner));
 }
 /* Typed Symbol#name keeps one frozen String per Symbol. The generated
-   unit owns this cache; the bytes reader preserves its canonical handle's
-   counted payload. Native and boxed names share this owner. */
-static sp_String **sp_sym_name_tab = NULL;
-static sp_int sp_sym_name_cap = 0;
+   unit owns this cache, as its Symbol ids are its own; lib/sp_string.c
+   compiles the code that fills it. The bytes reader preserves its
+   canonical handle's counted payload. Native and boxed names share this
+   owner. */
+static sp_sym_name_cache sp_sym_name_tab;
 static SP_O0_INLINE SP_UNUSED sp_String *sp_sym_name_handle(sp_sym id)
 {
-  /* Even counted static spellings must enter the encoding-aware
-     frozen String table. sp_sym_to_s_frozen preserves embedded NULs. */
-  if (id < 0) return sp_String_new_shared(sp_sym_to_s_frozen(id));
-  SP_HEAP_LOCK();
-  sp_String *hit = id < sp_sym_name_cap ? sp_sym_name_tab[id] : NULL;
-  SP_HEAP_UNLOCK();
-  if (hit) return hit;
-  const char *nm = sp_sym_to_s_frozen(id);
-  /* The symbol table already caches by id. Do not populate the static
-     address cache for every symbol in the program. */
-  sp_String *f = sp_String_new_shared(sp_str_dedup_as(nm, sp_str_ascii_only(nm)));
-  SP_GC_ROOT(f);
-  SP_HEAP_LOCK();
-  if (id >= sp_sym_name_cap) {
-    sp_int nc = sp_sym_name_cap ? sp_sym_name_cap : 64;
-    while (nc <= id) nc *= 2;
-    sp_String **t = (sp_String **)realloc(sp_sym_name_tab, sizeof *t * (size_t)nc);
-    if (!t) {
-      SP_HEAP_UNLOCK();
-      sp_raise_cls("NoMemoryError", "failed to grow the Symbol name cache");
-      return NULL;
-    }
-    for (sp_int i = sp_sym_name_cap; i < nc; i++) t[i] = NULL;
-    sp_sym_name_tab = t; sp_sym_name_cap = nc;
-  }
-  if (sp_sym_name_tab[id]) f = sp_sym_name_tab[id];   /* another thread's first */
-  else sp_sym_name_tab[id] = f;
-  SP_HEAP_UNLOCK();
-  return f;
+  return sp_sym_name_handle_in(&sp_sym_name_tab, &sp_fstr_tab, &sp_fzl_lits, id);
 }
 static SP_O0_INLINE SP_UNUSED const char *sp_sym_name_str(sp_sym id)
 {
   return sp_String_cstr(sp_sym_name_handle(id));
-}
-static SP_O0_INLINE void sp_mark_sym_names(void)
-{
-  for (sp_int i = 0; i < sp_sym_name_cap; i++)
-    if (sp_sym_name_tab[i]) sp_gc_mark(sp_sym_name_tab[i]);
 }
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 /* The cold extension runtime reads this unit's canonical Symbol name. */
@@ -1538,7 +1506,7 @@ SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
   SP_GLB_PHASE("globals:fstrings");
   sp_fstr_mark(&sp_fstr_tab);
   SP_GLB_PHASE("globals:symbol-names");
-  sp_mark_sym_names();
+  sp_sym_name_cache_mark(&sp_sym_name_tab);
   SP_GLB_PHASE("globals:exceptions");
   sp_mark_in_flight_exceptions();
   SP_GLB_PHASE("globals:proc-homes");

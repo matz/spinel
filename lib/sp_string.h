@@ -596,4 +596,10 @@ const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char
 /* The entry of f's bytes and encoding, f itself entered when there is none. */
 const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const char *f);
 void sp_fstr_mark(sp_fstr_table *t);
+/* Typed Symbol#name's cache of one frozen String per Symbol, one per
+   generated unit as its Symbol ids are (spinel_rt.h owns and marks it),
+   filled here through the unit's frozen-string table. */
+typedef struct { sp_String **tab; sp_int cap; } sp_sym_name_cache;
+sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id);
+void sp_sym_name_cache_mark(sp_sym_name_cache *c);
 #endif /* SP_STRING_H */

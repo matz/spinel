@@ -56354,6 +56354,28 @@ static int imm_def_body(const NodeTable *nt, int st) {
   if (st < 0 || nt_kind(nt, st) != NK_DefNode || nt_ref(nt, st, "receiver") >= 0) return -1;
   return nt_ref(nt, st, "body");
 }
+/* a class body statement st's instance method defs, those in a `begin` or a branch of the body's statements
+   (`begin def go = include M end`) too */
+static int imm_stmt(NodeTable *nt, int st, int depth) {
+  if (st < 0 || depth > 16) return 0;
+  NodeKind k = nt_kind(nt, st);
+  if (k != NK_BeginNode && k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_RescueNode &&
+      k != NK_EnsureNode && k != NK_StatementsNode)
+    return imm_walk(nt, imm_def_body(nt, st));
+  int changed = 0, nr = nt_num_refs(nt, st), refs[16];
+  if (nr > 16) nr = 16;
+  for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, st, j);
+  for (int j = 0; j < nr; j++) changed |= imm_stmt(nt, refs[j], depth + 1);
+  for (int j = 0; j < nt_num_arrs(nt, st); j++) {
+    int an = 0;
+    const int *a = nt_arr_at(nt, st, j, &an);
+    int *ids = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
+    if (an) memcpy(ids, a, sizeof(int) * (size_t)an);
+    for (int q = 0; q < an; q++) changed |= imm_stmt(nt, ids[q], depth + 1);
+    free(ids);
+  }
+  return changed;
+}
 /* `self.extend M` as a statement of a class or module body is `extend M`: self there is the class or module */
 int desugar_self_extend_stmts(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -56388,7 +56410,7 @@ int desugar_instance_method_mixins(Compiler *c) {
     const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     int *sts = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
     if (bn) memcpy(sts, bs, sizeof(int) * (size_t)bn);
-    for (int k = 0; k < bn; k++) changed |= imm_walk(nt, imm_def_body(nt, sts[k]));
+    for (int k = 0; k < bn; k++) changed |= imm_stmt(nt, sts[k], 0);
     free(sts);
   }
   return changed;

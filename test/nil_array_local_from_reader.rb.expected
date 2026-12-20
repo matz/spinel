@@ -1,0 +1,49 @@
+undefined method '<<' for nil
+undefined method 'push' for nil
+undefined method '[]' for nil
+undefined method 'first' for nil
+undefined method 'first' for nil
+undefined method 'last' for nil
+undefined method 'map' for nil
+private method 'select' called for nil
+undefined method 'join' for nil
+undefined method 'reverse' for nil
+undefined method 'index' for nil
+undefined method 'clear' for nil
+undefined method 'size' for nil
+undefined method 'each' for nil
+undefined method 'sum' for nil
+undefined method '<<' for nil
+undefined method 'size' for nil
+undefined method 'first' for nil
+undefined method 'sum' for nil
+true
+[]
+"nil"
+nil
+0
+"none"
+["x", "y", "z"]
+"x"
+"z"
+"x"
+"xyz"
+["z", "y", "x"]
+1
+3
+[1, 2, 3]
+6
+3
+"xz"
+"x"
+6
+to_a
+undefined method 'push' for nil
+make_block
+undefined method 'first' for nil
+make_block
+undefined method 'any?' for nil
+to_a
+make_block
+["x", "y", "z", "p", "q"]
+true

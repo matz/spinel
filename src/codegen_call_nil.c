@@ -508,6 +508,17 @@ static int emit_nil_target_route(Compiler *c, int id, int r, Buf *b, const char 
    node[0..n) are the bound ones. */
 static void emit_nil_target_rest(Compiler *c, int v, const int *node, int n, Buf *b) {
   const NodeTable *nt = c->nt;
+  /* (a splat of a boxed value converts it, `x.push(*s)`: a to_a of the program's runs ahead of the raise) */
+  if (v >= 0 && nt_kind(nt, v) == NK_SplatNode) {
+    int e = nt_ref(nt, v, "expression");
+    if (e >= 0 && repr_of(c, e).kind == RK_BOXED) {
+      Buf sb; memset(&sb, 0, sizeof sb);
+      emit_boxed(c, e, &sb);
+      buf_printf(b, "(void)sp_splat_to_array(%s); ", sb.p ? sb.p : "sp_box_nil()");
+      free(sb.p);
+      return;
+    }
+  }
   if (v < 0 || !subtree_has_side_effect(c, v)) return;
   for (int i = 0; i < n; i++) if (node[i] == v) return;
   NodeKind k = nt_kind(nt, v);
@@ -750,6 +761,9 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   for (int i = 0; i < an; i++) emit_nil_target_rest(c, av[i], node, n, &rb);
+  /* (and a `&` block argument that runs code, `x.first(&make)`, after them) */
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) emit_nil_target_rest(c, nt_ref(nt, blk, "expression"), node, n, &rb);
   if (rb.p) buf_printf(b, "{ %s", rb.p);
   /* inside a Ruby-defined builtin (`r.count { }` is `__enum_count(r)`), the
      walk of its own receiver is reported under that method's name */

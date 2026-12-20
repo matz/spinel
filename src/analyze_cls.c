@@ -5392,6 +5392,8 @@ static void cf_call(CF *f, int v) {
         if (comp_native_method_find(c, s->class_id, nm, argc, 0) >= 0) { cf_native_answer(f, v, self_el, s->class_id, nm, argc); bound = 1; }
         for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0; i = cls_set_next(&f->pool[dsi], i))
           if (i < c->nclasses && i != s->class_id && comp_native_method_find(c, i, nm, argc, 0) >= 0) { cf_native_answer(f, v, self_el, i, nm, argc); bound = 1; }
+        /* (a Kernel call that never returns has no value here either, as below) */
+        if (!bound && whole && cplan_kernel_diverges(c, v, -1, -1)) { cf_runtime_sees(f, self_el, argv, argc, blk); return; }
         if (bound || whole) {
           if (!bound) cf_all(f, v);
           if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);

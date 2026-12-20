@@ -15530,9 +15530,13 @@ static int demr_pure_pattern(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   switch (nt_kind(nt, n)) {
   case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_RegularExpressionNode:
-  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_ConstantReadNode:
   case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
     return 1;
+  case NK_ConstantPathNode: {
+    int p = nt_ref(nt, n, "parent");
+    return p < 0 || demr_pure_pattern(nt, p);
+  }
   case NK_RangeNode: {
     int lo = nt_ref(nt, n, "left"), hi = nt_ref(nt, n, "right");
     return (lo < 0 || demr_pure_pattern(nt, lo)) && (hi < 0 || demr_pure_pattern(nt, hi));
@@ -15546,6 +15550,30 @@ static int demr_slice_args_pure(const NodeTable *nt, int id) {
   int an = 0;
   const int *av = nt_call_args(nt, id, &an);
   return an == 1 && demr_pure_pattern(nt, av[0]);
+}
+
+/* A single pattern that can run code (a call, or a constant path under one): the route holds it ahead of the
+   snapshot, as CRuby evaluates it before the lazy read. */
+static int demr_hold_slice_arg(Compiler *c, int id);
+/* A path of two or more segments under a call (`f(x)::A::V`): the read of it is folded to the constant's value
+   and the call under it is not emitted, so holding the pattern would not run it. */
+static int demr_deep_path_under_call(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  if (nt_kind(nt, n) == NK_RangeNode)
+    return demr_deep_path_under_call(nt, nt_ref(nt, n, "left")) || demr_deep_path_under_call(nt, nt_ref(nt, n, "right"));
+  if (nt_kind(nt, n) != NK_ConstantPathNode) return 0;
+  int p = nt_ref(nt, n, "parent");
+  if (p < 0 || nt_kind(nt, p) != NK_ConstantPathNode) return 0;
+  while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
+  return p >= 0 && !nt_kind_is_constant(nt_kind(nt, p));
+}
+static int demr_slice_arg_holdable(const NodeTable *nt, int id) {
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (an != 1) return 0;
+  NodeKind k = nt_kind(nt, av[0]);
+  return k != NK_SplatNode && k != NK_KeywordHashNode && k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode &&
+         !demr_deep_path_under_call(nt, av[0]);
 }
 
 /* An Enumerator that ends: a String's each_line, each_char or each_byte, and the blockless each of an Array, a
@@ -15906,6 +15934,23 @@ int an_range_uses_each(Compiler *c, int id, const char *name) {
   if (sp_streq(name, "first")) return argc == 1;
   if (sp_streq(name, "count") || sp_streq(name, "min")) return block || argc == 1;
   return block && (sp_streq(name, "max") || sp_streq(name, "minmax"));
+}
+
+/* Run the pattern of slice_before or slice_after ahead of the receiver, which a lazy Enumerator only reads later:
+   the receiver becomes `(held = pattern; receiver)`, and the call reads the local. */
+static int demr_hold_slice_arg(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an = nt_ref(nt, id, "arguments"), n = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  if (n != 1) return 0;
+  int base = nt->count, pre[2], np = 0, pat = av[0];
+  int rd = sd_hold(c, nt, comp_scope_of(c, id), id, "ugo", 0, pat, pre, &np);
+  nt_replace_child(nt, an, pat, rd);
+  pre[np] = nt_ref(nt, id, "receiver");
+  nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, pre, np + 1)));
+  comp_grow_node_arrays(c);
+  for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
+  return 1;
 }
 
 /* Materialization can run arbitrary Ruby. Stage the receiver first, then
@@ -16439,7 +16484,8 @@ static int desugar_enum_method_recv(Compiler *c) {
          own; delegating through to_a gives the Array forms, which are wired
          (#3604) */
       int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm) &&
-                         (nm[0] != 's' || (demr_finite_enum_source(c, nt, recv) && demr_slice_args_pure(nt, id)));
+                         (nm[0] != 's' || (demr_finite_enum_source(c, nt, recv) &&
+                          (demr_slice_args_pure(nt, id) || demr_slice_arg_holdable(nt, id))));
       /* (a blockless window of a window, `a.each_slice(2).each_cons(2)`,
          regroups the windows the receiver yields: no chain arm reads it; nor
          does one read a window or a cycle of the [element, index] pairs,
@@ -16479,6 +16525,9 @@ static int desugar_enum_method_recv(Compiler *c) {
             nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name") &&
             (sp_streq(nt_str(nt, recv, "name"), "gsub") || sp_streq(nt_str(nt, recv, "name"), "gsub!")))
           continue;
+        /* (slice_before and slice_after read the pattern before they read the source: hold the receiver and the
+           pattern ahead of the snapshot the to_a hop takes) */
+        if (enum_regroup && nm[0] == 's' && !demr_slice_args_pure(nt, id) && !demr_hold_slice_arg(c, id)) continue;
         int wrap = an_interpose_recv_call(c, id, "to_a", -1);
         if (wrap < 0) continue;
         /* When the call answers its receiving Enumerator (or regroups one via

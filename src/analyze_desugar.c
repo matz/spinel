@@ -47686,8 +47686,7 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
     for (int i = 0; i < ncallv; i++) {
       int cn = 0;
       (void)nt_call_args(nt, callv[i], &cn);
-      if (cn == 0 && nt_ref(nt, callv[i], "block") < 0 && nt_ref(nt, callv[i], "receiver") >= 0 &&
-          nil_split_may_nil(c, callv[i], depth + 1)) return 1;
+      if (cn == 0 && nt_ref(nt, callv[i], "block") < 0 && nil_split_may_nil(c, callv[i], depth + 1)) return 1;
     }
   }
   if (k == NK_InstanceVariableReadNode) {
@@ -47708,6 +47707,29 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
       char ivn[128];
       snprintf(ivn, sizeof ivn, "@%s", cn);
       if (nil_split_ivar_may_nil(c, cls, ivn, depth)) return 1;
+    }
+    /* a reader the program writes out, `def wr = @wr`, of the class or of a subclass that overrides it
+       (`def wr = nil`): the last statement of its body */
+    int seen[8], nseen = 0;
+    /* (a boxed receiver: the reader of each class that has one) */
+    int boxed = cls < 0 && rt == TY_POLY;
+    for (int k = 0; cn && (cls >= 0 || boxed) && depth <= 2 && k < c->nclasses; k++) {
+      if (boxed ? comp_class_is_module(c, &c->classes[k]) : (k != cls && !is_descendant(c, k, cls))) continue;
+      int mi = call_target(c, n, k, cn, 0, NULL);
+      if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0 || c->scopes[mi].nparams != 0) continue;
+      int dup = 0;
+      for (int i = 0; i < nseen; i++) dup |= seen[i] == mi;
+      if (dup || nseen >= 8) continue;
+      seen[nseen++] = mi;
+      int body = c->scopes[mi].body, last = body;
+      if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) {
+        int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+        last = bn > 0 ? bs[bn - 1] : -1;
+      }
+      if (last < 0) return 1;
+      NodeKind lk = nt_kind(nt, last);
+      if (lk == NK_NilNode) return 1;
+      if (lk == NK_InstanceVariableReadNode && nil_split_may_nil(c, last, depth + 1)) return 1;
     }
   }
   return mm_value_may_be_nil(c, n);

@@ -21200,21 +21200,27 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
        an incomplete struct. Route it through the bigint helpers, promoting an
        int operand at the boundary like every other bigint slot. */
     if (wide) {
-      const char *fn = sp_streq(op, "+") ? "sp_bigint_add"
-                     : sp_streq(op, "-") ? "sp_bigint_sub" : "sp_bigint_mul";
       int v = nt_ref(nt, id, "value"), t = ++g_tmp;
-      Buf rhs = {0};
       if (repr_of(c, v).kind == RK_BOXED || ty_is_nil_or_void(repr_as_ty(c, v))) {
-        buf_puts(&rhs, "sp_poly_as_bigint_or_nil(");
-        emit_boxed(c, v, &rhs);
-        buf_puts(&rhs, ")");
+        /* Let the boxed operator check the operand before narrowing the
+           result for storage. Converting the operand turns non-numbers
+           into zero. The receiver is already captured and rooted. */
+        char work[24];
+        snprintf(work, sizeof work, "_t%d", t);
+        buf_printf(b, "sp_RbVal %s = sp_box_bigint_or_nil(%s); SP_GC_ROOT_RBVAL(%s); ", work, ref, work);
+        emit_poly_op_assign(c, work, op, v, 0, b);
+        buf_printf(b, " %s = sp_poly_as_bigint_or_nil(%s);\n", ref, work);
+      } else {
+        const char *fn = sp_streq(op, "+") ? "sp_bigint_add"
+                       : sp_streq(op, "-") ? "sp_bigint_sub" : "sp_bigint_mul";
+        Buf rhs = {0};
+        emit_bigint_operand_ext(c, v, &rhs);
+        buf_printf(b, "sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, rhs.p, t);
+        free(rhs.p);
+        buf_printf(b, "if (!%s) sp_nil_recv(\"%s\"); ", ref, op);
+        buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Integer\"); ", t);
+        buf_printf(b, "%s = %s(%s, _t%d);\n", ref, fn, ref, t);
       }
-      else emit_bigint_operand_ext(c, v, &rhs);
-      buf_printf(b, "sp_Bigint *_t%d = %s; ", t, rhs.p);
-      free(rhs.p);
-      buf_printf(b, "if (!%s) sp_nil_recv(\"%s\"); ", ref, op);
-      buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Integer\"); ", t);
-      buf_printf(b, "%s = %s(%s, _t%d);\n", ref, fn, ref, t);
     }
     /* `@t += n` / `@t -= n` on a Time slot: the same arm the local form
        takes (a Time is a struct; the raw C operator below cannot add to it) */

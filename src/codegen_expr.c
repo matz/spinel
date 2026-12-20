@@ -2546,6 +2546,10 @@ static void emit_ivar_write_result(Compiler *c, int id, int value, TyKind slot,
   /* the slot's oint where the write answers one (node_is_oint): the field
      beside its nil bit, or the oint static as it is */
   if (oint_kind(wt) && repr_opt_producer(c, id)) {
+    if (slot == TY_POLY) {
+      buf_printf(b, "%s(%s); })", oint_unbox(wt), ref);
+      return;
+    }
     int wcid, wiv, wk = ivar_node_slot(c, id, &wcid, &wiv);
     if (wk == 1) {
       char pfx[128], bt[160];
@@ -2948,7 +2952,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       else emit_int_expr(c, v, b);
       buf_puts(b, "; ");
       buf_printf(b, "%s = ", ref2e);
-      int mark = opt ? view_bind_temp_o(v, t) : view_bind_temp(v, t);
+      int mark = view_bind_temp_form(v, t, opt);
       emit_bigint_operand_ext(c, v, b);
       view_unbind(mark);
       emit_ivar_write_result(c, id, v, TY_INT, tmp, b);

@@ -29666,8 +29666,12 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
        undef at the statement itself. Publish both destination cells
        only on the normal continuation of that check. */
     if (v->v->kind == LR_ALIAS && nt_str(nt, node, "alias_source")) x.after = 1;
-    if (cw) ver_write_add(wp, nwp, x);
-    if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+    /* The dispatcher runs after the conditional even when no arm
+       ran. Only the selected arm below installs a method. */
+    if (!v->v->arm1 || !nt_int(nt, node, "cond_lone_disp", 0)) {
+      if (cw) ver_write_add(wp, nwp, x);
+      if (vw) x.n = v->v->vis, x.vis = 1, x.from = from, ver_write_add(wp, nwp, x);
+    }
     if (v->cell >= *nh) *nh = v->cell + 1;
     if (from > *nh) *nh = from;
   }

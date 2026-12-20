@@ -9314,7 +9314,21 @@ static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int 
   if (nt_kind(nt, node) == NK_AliasMethodNode)
     lr_method(x, cls, sg, nn >= 0 ? vis_arg_name(nt, nn) : NULL, node, LR_ALIAS, bvis, may, on >= 0 ? vis_arg_name(nt, on) : NULL);
   const int *v = nt_kind(nt, node) == NK_UndefNode ? nt_arr(nt, node, "names", &n) : NULL;
-  for (int i = 0; i < n; i++) lr_method(x, cls, sg, vis_arg_name(nt, v[i]), node, LR_UNDEF, bvis, may, NULL);
+  /* A rescued failure can leave a later definition live. Preserve
+     that alternative only for a concrete entry in this table. A
+     prior undef, an inherited builtin and an unresolved conditional
+     definition do not supply such an entry. */
+  int partial = n && x->r->st[x->cur].partial && nt_int(nt, node, "undef_dynamic", 0);
+  for (int i = 0; i < n; i++) {
+    const char *name = vis_arg_name(nt, v[i]);
+    int guarded = 0;
+    if (partial && i && name) {
+      const LrHist *h = lr_hist(x->r, cls, sg, name, 0);
+      const LrDef *d = h && h->n ? &h->v[h->n - 1] : NULL;
+      guarded = d && d->kind == LR_DEF && !d->may && !d->body && !d->unplaced && !d->absent && !d->arm1;
+    }
+    lr_method(x, cls, sg, name, node, LR_UNDEF, bvis, guarded ? LR_MAY_IN : may, NULL);
+  }
 }
 
 

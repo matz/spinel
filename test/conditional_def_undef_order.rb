@@ -1,0 +1,49 @@
+# A dispatcher with no selected branch has not defined the name.
+class Absent
+  if ARGV.any?
+    def first = 1
+  end
+  def last = 2
+end
+begin
+  class Absent
+    undef_method :first, :last
+  end
+rescue NameError => e
+  p e.name, e.receiver
+end
+p Absent.new.respond_to?(:last)
+
+class Present
+  if ARGV.empty?
+    def first = 3
+  end
+  def last = 4
+end
+begin
+  class Present
+    undef first, last
+  end
+rescue NameError => e
+  p e.name, e.receiver
+end
+p Present.new.respond_to?(:last)
+
+# A successful prefix does not make the checked name optional.
+class Other
+  def item = 5
+end
+class Checked
+  def start = 6
+  if ARGV.empty?
+    def item = 7
+  end
+end
+begin
+  class Checked
+    undef_method :start, :item
+  end
+rescue NameError => e
+  p e.name
+end
+p Checked.new.respond_to?(:item)

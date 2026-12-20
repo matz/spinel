@@ -23213,6 +23213,21 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   case NK_ParenthesesNode:
     if (emit_parenthesized_jump(c, id, b, indent)) return;
+    /* a conditional in parentheses, a statement before others of its list,
+       answers nothing anyone reads: it runs as a statement (`(o.send(
+       :initialize, v) if c)`, whose call answers no value, was held as a
+       value of the call's type). (A last statement may be the value of the
+       statement expression it closes.) */
+    { int pb = nt_ref(nt, id, "body"), pn = 0;
+      const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+      int up = comp_parent_map(c)[id], un = 0;
+      const int *uv = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? nt_arr(nt, up, "body", &un) : NULL;
+      int before_others = 0;
+      for (int q = 0; q + 1 < un && !before_others; q++) before_others = uv[q] == id;
+      if (before_others && pn == 1 && (nt_kind(nt, pv[0]) == NK_IfNode || nt_kind(nt, pv[0]) == NK_UnlessNode)) {
+        emit_stmts(c, pb, b, indent);
+        return;
+      } }
     break;
   default: break;
   }

@@ -1144,6 +1144,11 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     char rvbuf[32]; snprintf(rvbuf, sizeof rvbuf, "_t%d", rtag);
     /* the callee's nullable Integer / Float answer is its oint */
     Repr result = repr_result_slot(c, id, rt, rt_h, m);
+    /* (also where no route reads the method's value, an_unread_returns, and this site does all the same, as a
+       break's wrapper takes the no-break answer: the body's tail is what it is) */
+    if (result.kind != RK_OPT && oint_kind(rt) && m && m->ret_unread && m->ret_nullable_int && rt == m->ret) {
+      result.kind = RK_OPT; result.opt_producer = 1; result.may_nil = 1;
+    }
     int ro = result.kind == RK_OPT;
     emit_indent(b, din); emit_result_ctype(c, result, b);
     /* a value-type object is a struct, whose zero is `{0}`, not NULL */
@@ -1187,7 +1192,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
        the callee's slot took */
     int co = oint_kind(rt) && repr_opt_producer(c, id);
     emit_indent(b, din);
-    if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
+    /* (a value no route reads, which a break's wrapper takes all the same: its nil is no operand) */
+    if (ro && !co && m->ret_unread && rt == m->ret) buf_printf(b, "_t%d.v;\n", rtag);
+    else if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
     else if (!ro && co) buf_printf(b, "%s(_t%d);\n", oint_of(rt), rtag);
     else if (rt_h && call_handle_read_as_bytes(c, id))
       buf_printf(b, "sp_strbuf_read(_t%d);\n", rtag);

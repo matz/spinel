@@ -5774,6 +5774,30 @@ static int enum_stream_kind(const char *nm, int argc) {
       return enum_stream_rows[i].kind;
   return -1;
 }
+/* The block forms builtins/enumerable.rb walks #each for, with the argument
+   counts its definitions take (enum_stream_builtin_walk). packs: the method
+   sees a yield of several values as one element, the Array of them. */
+static const struct { const char *name; int lo, hi, packs; } enum_walk_rows[] = {
+  { "each_with_object", 1, 1, 1 }, { "partition", 0, 0, 1 }, { "group_by", 0, 0, 1 },
+  { "min_by", 0, 1, 1 }, { "max_by", 0, 1, 1 }, { "minmax_by", 0, 0, 1 }, { "minmax", 0, 0, 0 },
+  { "filter_map", 0, 0, 0 }, { "flat_map", 0, 0, 0 }, { "collect_concat", 0, 0, 0 },
+  { "count", 0, 0, 0 }, { "any?", 0, 0, 0 }, { "all?", 0, 0, 0 }, { "none?", 0, 0, 0 }, { "one?", 0, 0, 0 },
+  { "cycle", 0, 1, 1 }, { "drop_while", 0, 0, 1 }, { "inject", 0, 0, 1 }, { "reduce", 0, 0, 1 },
+  { NULL, 0, 0, 0 } };
+static int enum_walk_row(const char *nm) {
+  for (int i = 0; nm && enum_walk_rows[i].name; i++) if (sp_streq(nm, enum_walk_rows[i].name)) return i;
+  return -1;
+}
+/* Whether the program calls one that packs with a block: a class whose #each
+   yields several values at once then takes the each_entry helper */
+static int enum_packed_walk_wanted(Compiler *c) {
+  for (int i = 0; enum_walk_rows[i].name; i++) {
+    if (!enum_walk_rows[i].packs) continue;
+    for (int id = an_calls_named_first(c, enum_walk_rows[i].name); id >= 0; id = an_calls_named_next(id))
+      if (nt_kind(c->nt, nt_ref(c->nt, id, "block")) == NK_BlockNode) return 1;
+  }
+  return 0;
+}
 /* Enumerable's methods that hand their arguments to #each (CRuby's
    enum_to_a, enum_to_h, enum_each_entry, enum_each_with_index,
    enum_reverse_each): `obj.to_a(3)` runs `obj.each(3)` */
@@ -6198,6 +6222,7 @@ static void synth_enum_to_a(Compiler *c) {
   int ncls = 0;
   int want = enum_stream_wanted(c);
   int want_args = enum_each_args_wanted(c);
+  int want_packed = enum_packed_walk_wanted(c);
   for (int s = 0; s < c->nscopes; s++) {
     Scope *m = &c->scopes[s];
     if (!m->name || m->is_cmethod || m->class_id < 0) continue;
@@ -6406,6 +6431,7 @@ static void synth_enum_to_a(Compiler *c) {
       walk_scope(c, body, ms_idx, cls[k]);
     }
     int helpers = want;
+    if (want_packed && (packed || yarity > 1)) helpers |= 1 << ES_EACH_ENTRY;
     if (cls[k] == comp_core_class(c, CORE_RANGE)) {
       if (an_calls_named_first(c, "first") >= 0) helpers |= 1 << ES_RANGE_FIRST;
       for (int id = an_calls_named_first(c, "sum"); id >= 0; id = an_calls_named_next(id)) {
@@ -16268,38 +16294,73 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
 }
 /* A block form whose builtins/enumerable.rb definition walks the receiver
    with its own #each (desugar_builtin_enum_calls takes the call onto it), on
-   an object of class cid whose #each yields one value: the call stays as
-   written for that rewrite, where the element array ran #each to its end
-   before the first block call. Only the forms the definition covers: a
-   literal block and the definition's argument counts. */
+   an object of class cid: the call stays as written for that rewrite, where
+   the element array ran #each to its end before the first block call. The
+   definition's walk takes one value from #each. Where the class's yields
+   several, a method that packs them into one element (enum_walk_rows, packs)
+   walks them packed (enum_copy_each_packed); the others, whose block takes
+   the values as yielded, stay off the walk. Only the forms the definition
+   covers: a literal block and the definition's argument counts. */
 static int enum_stream_builtin_walk(Compiler *c, int id, int cid) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const struct { const char *name; int lo, hi; } rows[] = {
-    { "each_with_object", 1, 1 }, { "partition", 0, 0 }, { "group_by", 0, 0 },
-    { "min_by", 0, 1 }, { "max_by", 0, 1 }, { "minmax_by", 0, 0 }, { "minmax", 0, 0 },
-    { "filter_map", 0, 0 }, { "flat_map", 0, 0 }, { "collect_concat", 0, 0 },
-    { "count", 0, 0 }, { "any?", 0, 0 }, { "all?", 0, 0 }, { "none?", 0, 0 }, { "one?", 0, 0 },
-    { "cycle", 0, 1 }, { "drop_while", 0, 0 }, { "inject", 0, 0 }, { "reduce", 0, 0 },
-    { NULL, 0, 0 } };
   const char *nm = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nt_str(nt, id, "name");
-  int row = -1;
-  for (int i = 0; nm && rows[i].name; i++) if (sp_streq(nm, rows[i].name)) { row = i; break; }
+  int row = enum_walk_row(nm);
   if (row < 0 || builtin_enum_name_index(nt_str(nt, id, "name")) < 0) return 0;
   int blk = nt_ref(nt, id, "block");
   int pass = nt_kind(nt, blk) == NK_BlockArgumentNode && cid == comp_core_class(c, CORE_RANGE);
   if (blk < 0 || (!pass && nt_kind(nt, blk) != NK_BlockNode) || nt_int(nt, id, "enum_super", 0)) return 0;
   int an = 0; const int *av = call_args(nt, id, &an);
-  if (an < rows[row].lo || an > rows[row].hi || nt_argv_has_splat(nt, av, an)) return 0;
+  if (an < enum_walk_rows[row].lo || an > enum_walk_rows[row].hi || nt_argv_has_splat(nt, av, an)) return 0;
   for (int i = 0; i < an; i++)
     if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
   if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_struct) return 0;
-  if (!enum_each_yields_one(c, id, cid)) return 0;
+  /* (a reopened Range's methods hand a block no Array: its #each of several values stays off too) */
+  if (!enum_each_yields_one(c, id, cid) &&
+      !(enum_walk_rows[row].packs && cid != comp_core_class(c, CORE_RANGE) && enum_stream_serves(c, id, cid, enum_stream_helper_names[ES_EACH_ENTRY]))) return 0;
   if (pass) {
     int ready = an_stream_block_pass(c, id, blk);
     if (ready <= 0) return ready;
   }
   nt_node_set_int(nt, id, "enum_stream_walk", 1);   /* (desugar_builtin_enum_calls) */
   return 1;
+}
+/* Is call id in the builtins/enumerable.rb copy of a method that sees a
+   yield of several values as one element (enum_walk_rows)? */
+static int enum_copy_packs(const NodeTable *nt, int id) {
+  /* (a helper the definition walks through, __nmin_by, is a copy in it) */
+  for (int copy = (int)nt_int(nt, id, "enum_in_copy", -1); copy >= 0; copy = (int)nt_int(nt, copy, "enum_in_copy", -1)) {
+    if (nt_int(nt, copy, "enum_own_def", 0) || nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) return 0;   /* the program's own method */
+    int bi = (int)nt_int(nt, copy, "enum_bi", -1);
+    const char *nm = bi >= 0 && bi < sp_builtin_enum_names_n ? sp_builtin_enum_names[bi] : NULL;
+    if (!nm) return 0;
+    int row = enum_walk_row(nm);
+    if (row >= 0) return enum_walk_rows[row].packs;
+    if (strncmp(nm, "__", 2) != 0) return 0;
+  }
+  return 0;
+}
+/* The #each a builtins/enumerable.rb copy runs on an object whose #each yields
+   several values at once: the copy's block takes one element, so the walk
+   goes through the class's each_entry helper, which packs them as it yields
+   (enum_stream_builtin_walk). 1 if any did. */
+static int enum_copy_each_packed(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *hname = enum_stream_helper_names[ES_EACH_ENTRY];
+  int changed = 0;
+  for (int id = an_calls_named_first(c, "each"), next; id >= 0; id = next) {
+    next = an_calls_named_next(id);
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || !enum_copy_packs(nt, id) ||
+        nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) continue;
+    TyKind rt = infer_type(c, recv);
+    int cid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    if (cid < 0 || !enum_stream_serves(c, id, cid, hname) || enum_each_yields_one(c, id, cid)) continue;
+    nt_node_set_str(nt, id, "enum_stream_from", "each");
+    nt_node_set_str(nt, id, "name", hname);
+    nt_set_ignore_visibility(nt, id, 1);
+    changed = 1;
+  }
+  return changed;
 }
 /* A call renamed onto a streaming helper whose receiver a later round
    widened past the class (`CSV.parse(text).map { }`, a Table or an Array):
@@ -16334,7 +16395,7 @@ static int enum_stream_unrename(Compiler *c) {
 
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = enum_stream_unrename(c);
+  int changed = enum_stream_unrename(c) | enum_copy_each_packed(c);
   int n0 = nt->count;
   ANameHash *enum_user_names = NULL;
   int ncands = 0;

@@ -1698,6 +1698,7 @@ void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, i
 void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
 void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b);
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
+void emit_frozen_class_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can
    be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.

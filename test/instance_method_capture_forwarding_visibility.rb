@@ -14,6 +14,12 @@ k = ARGV.empty? ? C : A
 read = -> { k.instance_method(:foo) }
 other = -> { k.instance_method(:bar) }
 saved = read.call
+begin
+  p saved.bind(A.new).owner
+rescue TypeError => e
+  p e.message
+end
+p saved.bind(C.new).call
 p saved.owner, saved.bind_call(C.new), other.call.owner
 class B
   def foo = :child

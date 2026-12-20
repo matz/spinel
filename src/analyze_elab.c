@@ -9114,6 +9114,19 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
 
 static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard, int *replacement);
 
+static const char *lr_event_hook(LrKind kind, int sg);
+
+/* A single literal edit in a branch or an iterator the load walk
+   places once. Keep the write on the statement even when the iterator
+   always runs, so a lookup before the block sees the earlier method. */
+static int lr_nested_edit(ElabRec *x, int node, int frame, LrKind kind, const char *nm) {
+  const NodeTable *nt = x->c->nt;
+  if (x->unplaced || nt_kind(nt, frame) != NK_ClassNode || lr_body_call_form(nt, node) != (int)kind) return 0;
+  const LrStmt *site = &x->r->st[x->cur];
+  return site->node == node && site->up != site->frame && (site->may || site->blk) &&
+         !site->unsure && site->rep < 0 && !lr_named(x->c, nm) && !lr_named(x->c, lr_event_hook(kind, 0));
+}
+
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -9410,7 +9423,12 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
            module includers read the live slot even for the first name. */
         int guarded = nt_int(nt, node, "ordered_remove", 0) && x->r->st[x->cur].partial &&
                       (i || sg || nt_int(nt, node, "edit_tail", 0) || comp_class_is_module(x->c, &x->c->classes[cls]));
-        lr_method(x, cls, sg, an_, node, is_undef_method_name(nm) ? LR_UNDEF : LR_REMOVE, *vs, guarded ? LR_MAY_IN : may, NULL);
+        LrKind kind = is_undef_method_name(nm) ? LR_UNDEF : LR_REMOVE;
+        if (!nested && ac == 1 && cls >= 0 && cls == fc && !sg && lr_nested_edit(x, node, fnode, kind, nm)) {
+          nt_node_set_int((NodeTable *)nt, node, "edit_nested", cls + 1);
+          may = 1;
+        }
+        lr_method(x, cls, sg, an_, node, kind, *vs, guarded ? LR_MAY_IN : may, NULL);
       }
     }
   }
@@ -10012,7 +10030,6 @@ static int lr_jumps(const NodeTable *nt, int node) { return lr_jumps_in(nt, node
    name's history the same way, in the order the body runs them (the
    nodes', which lr_last_before reads). */
 static int lr_hist_has_node(LoadRecord *r, int cls, const char *name, int node);
-static const char *lr_event_hook(LrKind kind, int sg);
 static int lr_hook_call(Compiler *c, int like, int recv, const char *hook, int arg, const char *argname);
 static int lr_made(NodeTable *nt, int like, const char *ty);
 /* The hook CRuby calls each time a body runs def, where the
@@ -12939,7 +12956,7 @@ int elab_method_defs_only(Compiler *c, const char *name) {
   for (int i = x->first; i >= 0; i = r->hist[i].nlink)
     for (int j = 0; j < r->hist[i].n; j++)
       if (r->hist[i].v[j].kind != LR_DEF) return 0;
-  return !lr_unrecorded_change(c, name, x, 1);
+  return !elab_method_edit_unrecorded(c, name);
 }
 
 /* See analyze.h. */
@@ -12953,6 +12970,10 @@ int elab_method_vis_unplaced(Compiler *c, const char *name) {
   /* (or one the record holds no entry of: a word in a method body or a block it does not place that is no version,
      `class << self; public :m; end` in a body, a section there) */
   return lr_unrecorded_change(c, name, x, 0);
+}
+int elab_method_edit_unrecorded(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  return !r || !r->recorded || lr_unrecorded_change(c, name, lr_vers(r, name), 1);
 }
 static const LrDef *lr_alias_vis_source(Compiler *c, const LrHist *h, const LrDef *v, const LrHist **oh, int *unmapped);
 /* See analyze.h. */
@@ -27343,7 +27364,7 @@ int elab_inherited_word_vis(Compiler *c, int cls, const char *name, int node) {
     vis = v->vis;
   }
   /* Repeating the inherited visibility alone creates no entry. */
-  return changed && !lr_unrecorded_change(c, name, lr_vers(r, name), 1) ? vis : -1;
+  return changed && !elab_method_edit_unrecorded(c, name) ? vis : -1;
 }
 
 /* See analyze.h. */

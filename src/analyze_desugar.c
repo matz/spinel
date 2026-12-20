@@ -58572,6 +58572,83 @@ static int ceb_tail_stmt_ok(const NodeTable *nt, int st) {
                   sp_streq(dn, "attr") || sp_streq(dn, "include") || sp_streq(dn, "prepend") || sp_streq(dn, "extend") ||
                   sp_streq(dn, "remove_method") || sp_streq(dn, "undef_method")));
 }
+/* `K.class_eval { defs }` whose value a statement of a class or module body (or the top level) reads first of all
+   it computes (`(K.class_eval { def a = 1 }).tap { }`, `x = K.class_eval { .. }`, `p(K.class_eval { .. })`): the call
+   becomes a statement of its own ahead of that statement, which reads the Symbol of the block's last def in its
+   place, as the call answers. The reopening the call makes is then a statement of the body, where a class nested
+   in a module is found by the name the body reads (a value-position call there defined nothing). */
+static int cevh_first(const NodeTable *nt, int st, int call) {
+  int at = st;
+  for (int d = 0; d < 16 && at >= 0; d++) {
+    if (at == call) return 1;
+    NodeKind k = nt_kind(nt, at);
+    if (k == NK_CallNode) {
+      int rv = nt_ref(nt, at, "receiver"), an = 0;
+      const int *av = nt_call_args(nt, at, &an);
+      at = rv >= 0 ? rv : an > 0 ? av[0] : -1;
+    }
+    else if (k == NK_ParenthesesNode) {
+      int b = nt_ref(nt, at, "body"), bn = 0;
+      const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      at = bb && bn == 1 ? bb[0] : -1;
+    }
+    else if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_ConstantWriteNode ||
+             k == NK_GlobalVariableWriteNode) at = nt_ref(nt, at, "value");
+    else return 0;
+  }
+  return 0;
+}
+int desugar_class_eval_value_hoist(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  const int *par = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || !is_class_eval_family(nt_str(nt, id, "name"))) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), an = 0;
+    (void)nt_call_args(nt, id, &an);
+    if (an || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) continue;
+    int body = nt_ref(nt, blk, "body"), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn < 1) continue;
+    int defs = 1;
+    for (int i = 0; i < bn && defs; i++) defs = nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0;
+    if (!defs || !nt_str(nt, bb[bn - 1], "name")) continue;
+    if (!par) par = nt_parents(nt);
+    if (!par) break;
+    /* (the statement it stands in, of a class or module body, or the top level's) */
+    int st = id, list = -1;
+    for (int d = 0; d < 16 && st >= 0 && par[st] >= 0; d++) {
+      if (nt_kind(nt, par[st]) == NK_StatementsNode &&
+          !(par[par[st]] >= 0 && nt_kind(nt, par[par[st]]) == NK_ParenthesesNode)) { list = par[st]; break; }
+      st = par[st];
+    }
+    if (list < 0 || st == id) continue;
+    int owner = par[list];
+    if (owner < 0 || !(nt_is_class_or_mod_kind(nt_kind(nt, owner)) || nt_kind(nt, owner) == NK_ProgramNode)) continue;
+    if (!cevh_first(nt, st, id)) continue;
+    int ln = 0;
+    const int *lb = nt_arr(nt, list, "body", &ln);
+    int at = -1;
+    for (int i = 0; i < ln; i++) if (lb[i] == st) at = i;
+    int sy = at >= 0 ? nt_new_node(nt, "SymbolNode") : -1;
+    if (sy < 0) continue;
+    nt_node_set_str(nt, sy, "value", nt_str(nt, bb[bn - 1], "name"));
+    nt_copy_loc(nt, sy, id);
+    nt_replace_child(nt, par[id], id, sy);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(ln + 1));
+    lb = nt_arr(nt, list, "body", &ln);
+    memcpy(nb, lb, sizeof(int) * (size_t)at);
+    nb[at] = id;
+    memcpy(nb + at + 1, lb + at, sizeof(int) * (size_t)(ln - at));
+    nt_node_set_arr(nt, list, "body", nb, ln + 1);
+    free(nb);
+    par = nt_parents(nt);
+    changed = 1;
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 int desugar_class_eval_value_tail(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

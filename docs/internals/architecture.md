@@ -363,6 +363,12 @@ A bare `raise` uses the runtime's innermost handled exception. An
 from the surrounding rescue. The emitter does not save a separate
 class or message for the lexical rescue clause.
 
+A `redo` or `retry` target records its label and the depths of the
+exception, rescue and ensure stacks. Only the rescue clauses install
+their begin's retry target. A nested begin's body can still retry the
+enclosing rescue. The jump runs intervening ensure clauses in order
+and leaves the target begin's own ensure for its eventual exit.
+
 ## Views
 
 The analysis decides one answer per node: its type, its representation flags,

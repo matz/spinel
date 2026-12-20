@@ -2144,10 +2144,9 @@ static void emit_jump_expr(Compiler *c, int id, NodeKind kind, Buf *b) {
 
 /* Keep the jump inline so preceding expressions in (work; retry) run. */
 static void emit_retry_expr(Compiler *c, int id, Buf *b) {
-  if (!g_cg.fn.retry_label) { unsupported(c, id, "retry (outside rescue)"); return; }
   buf_puts(b, "({ ");
-  emit_retry_unwind(b);
-  buf_printf(b, "goto %s; 0; })", g_cg.fn.retry_label);
+  emit_retry_jump(c, id, b);
+  buf_puts(b, " 0; })");
 }
 
 /* The method definition is emitted separately. A singleton definition

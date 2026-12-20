@@ -14590,23 +14590,38 @@ int rescue_chain_catches(Compiler *c, int rc, const char *const *above, int bare
   return 0;
 }
 
-/* exception frames a retry leaves on its way back to the body: the frame
-   the rescue clauses of a begin with an ensure run in */
-static int g_retry_pops;
-/* the frame and rescue-handler depths the rescue clauses of the begin a
-   retry restarts start at: what a retry crosses beyond them (a modifier
-   rescue's guard or fallback, an inner begin) is left too (#8274) */
-static int g_retry_frame_base, g_retry_rescue_base;
-void emit_retry_unwind(Buf *b) {
-  int pops = g_retry_pops + g_cg.fn.exc_frame_depth - g_retry_frame_base;
-  if (g_cg.fn.rescue_save_depth > g_retry_rescue_base) emit_rescue_pops_to(b, g_retry_rescue_base);
-  else if (g_cg.fn.rescue_save_depth > 0) buf_puts(b, "sp_rescue_sp--; ");
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
+/* The body starts here. Only its rescue clauses can retry it. */
+static CgRestart retry_target(Compiler *c, int rescue, int eid, Buf *b) {
+  if (rescue < 0 || vp_first_jump(c->nt, rescue, VJ_RETRY) < 0) return (CgRestart){0};
+  int label = eid ? eid : ++g_tmp;
+  buf_printf(b, "_retry_%d:;\n", label);
+  return restart_target(label);
+}
+
+/* A dynamic rescue class runs only after a raise, and only if the
+   preceding classes missed. Its prelude belongs inside that test. */
+static void emit_rescue_match(Compiler *c, int operand, int splat, int rc, Buf *b) {
+  Buf pre = {0}, value = {0}, *saved = cg_pre_capture(&pre);
+  emit_boxed(c, operand, &value);
+  cg_pre_restore(saved);
+  /* A nested rescue reuses the exception slot. The materialized object
+     can own a copy of the message, so keep the original bytes as well. */
+  char msg[32];
+  snprintf(msg, sizeof msg, "_rmsg_%d", rc);
+  buf_puts(b, "({ ");
+  emit_gc_root_var(c, TY_STRING, msg, b);
+  buf_printf(b, " sp_Exception *_caught = sp_exc_match_begin(_rcls_%d, _rmsg_%d); "
+                "int _pushed SP_CLEANUP(sp_rescue_pop_if_pushed) = 1; ", rc, rc);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "sp_bool _matched = sp_exc_matches_%s(_rcls_%d, ", splat ? "splat" : "operand", rc);
+  buf_drain_to(&value, b);
+  buf_printf(b, "); sp_exc_match_end(_caught, _rcls_%d, _rmsg_%d); _matched; })", rc, rc);
 }
 
 /* Emit one rescue clause (and its `subsequent` chain) inside the handler
    branch. Frame counter `fr` makes the saved cls/msg vars unique. */
-void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar) {
+static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar,
+                        CgRestart retry) {
   const NodeTable *nt = c->nt;
   int nexc = 0;
   const int *exc = nt_arr(nt, id, "exceptions", &nexc);
@@ -14629,6 +14644,10 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
     return;
   }
 
+  /* A retry in the class expression already belongs to this clause,
+     before the matching exception has been pushed. */
+  CgRestart saved_retry = g_cg.fn.retry;
+  g_cg.fn.retry = retry;
   /* type-match condition: an explicit StandardError-ish type is treated as a
      catch-all; otherwise exact class-name (hierarchy-aware) match. A BARE
      rescue (no types) is NOT unconditional: CRuby matches only StandardError
@@ -14665,9 +14684,7 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
         if (sx >= 0) {
           if (!first) buf_puts(b, " || ");
           first = 0;
-          buf_printf(b, "sp_exc_matches_splat(_rcls_%d, ", rc);
-          emit_boxed(c, sx, b);
-          buf_puts(b, ")");
+          emit_rescue_match(c, sx, 1, rc, b);
           continue;
         }
       }
@@ -14685,9 +14702,7 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
       if (!rescue_operand_is_class_name(c, exc[i])) {
         if (!first) buf_puts(b, " || ");
         first = 0;
-        buf_printf(b, "sp_exc_matches_operand(_rcls_%d, ", rc);
-        emit_boxed(c, exc[i], b);
-        buf_puts(b, ")");
+        emit_rescue_match(c, exc[i], 0, rc, b);
         continue;
       }
       if (!nt_is_const_ref_kind(en_k)) continue;
@@ -14959,7 +14974,7 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
     buf_puts(b, "}\n");
     emit_indent(b, indent);
     buf_puts(b, "else {\n");
-    if (sub >= 0) emit_rescue(c, sub, b, indent + 1, fr, resultvar);
+    if (sub >= 0) emit_rescue(c, sub, b, indent + 1, fr, resultvar, retry);
     else {
       /* re-stage the carried object so a pass-through keeps ivars and the
          SystemExit status (#1415, #2761) */
@@ -14971,6 +14986,7 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
     emit_indent(b, indent);
     buf_puts(b, "}\n");
   }
+  g_cg.fn.retry = saved_retry;
 }
 
 /* A deferred return or exception handed on to the enclosing ensure `outer`:
@@ -15215,7 +15231,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
     int has_retval = ensure_region_has_retval();
     emit_indent(b, indent); buf_printf(b, "int _retf%d = 0;\n", eid);
     emit_indent(b, indent); buf_printf(b, "int _nxtf%d = 0; (void)_nxtf%d;\n", eid, eid);
-    emit_redo_region_open(b, eid, indent);
+    emit_restart_region_open(b, eid, indent);
     if (g_cg.loop.c_depth > 0) {
       emit_indent(b, indent); buf_printf(b, "int _brkf%d = 0; (void)_brkf%d;\n", eid, eid);
     }
@@ -15253,7 +15269,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
     buf_printf(b, "_ensure%d: {\n", eid);
     emit_ensure_body(c, ensure_stmts, eid, b, indent);
     emit_indent(b, indent); buf_puts(b, "}\n");
-    emit_redo_region_close(b, &self_ctx, indent);
+    emit_restart_region_close(b, &self_ctx, indent);
     if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
       EnsureCtx *outer2 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
       emit_indent(b, indent);
@@ -15368,7 +15384,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     int has_retval = ensure_region_has_retval();
     emit_indent(b, indent); buf_printf(b, "int _retf%d = 0;\n", eid);
     emit_indent(b, indent); buf_printf(b, "int _nxtf%d = 0; (void)_nxtf%d;\n", eid, eid);
-    emit_redo_region_open(b, eid, indent);
+    emit_restart_region_open(b, eid, indent);
     /* only a region opened inside a C loop can be left by a loop's break */
     if (g_cg.loop.c_depth > 0) {
       emit_indent(b, indent); buf_printf(b, "int _brkf%d = 0; (void)_brkf%d;\n", eid, eid);
@@ -15385,16 +15401,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     /* retry in the rescue restarts the body; the ensure runs only when the
        begin finally exits (matching CRuby, where an aborted attempt does not
        run it). Same label mechanism as the no-ensure path below. */
-    int ens_has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
-    char ens_retry_label[32]; ens_retry_label[0] = 0;
-    const char *ens_saved_retry = g_cg.fn.retry_label;
-    if (ens_has_retry) {
-      snprintf(ens_retry_label, sizeof ens_retry_label, "_retry_%d", eid);
-      buf_printf(b, "%s:;\n", ens_retry_label);
-      g_cg.fn.retry_label = ens_retry_label;
-    }
-    int ens_saved_retry_pops = g_retry_pops;
-    if (ens_has_retry) g_retry_pops = 0;
+    CgRestart retry = retry_target(c, rescue, eid, b);
     emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
     emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
     emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
@@ -15456,13 +15463,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       emit_indent(b, indent + 3); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
       g_cg.fn.exc_frame_depth++;
       g_eh.ensure[g_cg.fn.ensure_depth - 1].catches = 1;
-      int sv_retry_pops = g_retry_pops;
-      if (ens_has_retry) g_retry_pops++;
-      { int sv_rfb = g_retry_frame_base, sv_rrb = g_retry_rescue_base;
-        g_retry_frame_base = g_cg.fn.exc_frame_depth; g_retry_rescue_base = g_cg.fn.rescue_save_depth;
-        emit_rescue(c, rescue, b, indent + 4, fr, resultvar);
-        g_retry_frame_base = sv_rfb; g_retry_rescue_base = sv_rrb; }
-      g_retry_pops = sv_retry_pops;
+      emit_rescue(c, rescue, b, indent + 4, fr, resultvar, retry);
       g_eh.ensure[g_cg.fn.ensure_depth - 1].catches = 0;
       g_cg.fn.exc_frame_depth--;
       emit_indent(b, indent + 4); buf_puts(b, "sp_exc_top--;\n");
@@ -15531,8 +15532,8 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     /* ...and $! in the body is that exception, as CRuby's is while an
        ensure runs for one */
     emit_indent(b, indent);
-    buf_printf(b, "int _rsp%d SP_CLEANUP(sp_rescue_sp_restore) = sp_rescue_sp; if (_excf%d) sp_rescue_push(sp_inflight_cause);\n",
-               eid, eid);
+    buf_printf(b, "int _rsp%d SP_CLEANUP(sp_rescue_pop_if_pushed) = _excf%d; if (_rsp%d) sp_rescue_push(sp_inflight_cause);\n",
+               eid, eid, eid);
     emit_ensure_body(c, ensure_stmts, eid, b, indent);
     emit_indent(b, indent);
     buf_puts(b, "}\n");
@@ -15551,7 +15552,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
        deferred-return / re-raise propagation below). */
     emit_indent(b, indent);
     buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
-    emit_redo_region_close(b, &self_ctx, indent);
+    emit_restart_region_close(b, &self_ctx, indent);
 
     /* a deferred `next`: chain to the enclosing ensure when that region is
        still inside the loop, else run the C continue here */
@@ -15594,23 +15595,13 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
       buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
     }
     emit_ensure_exit(c, &self_ctx, b, indent);
-    g_cg.fn.retry_label = ens_saved_retry;
-    g_retry_pops = ens_saved_retry_pops;
     return;
   }
 
   /* No ensure (or ensure depth limit reached): original structure.
      When the rescue handler contains `retry`, wrap with a goto label so retry
      can restart the body. */
-  int has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
-  int rl = has_retry ? ++g_tmp : -1;
-  char retry_label[32]; retry_label[0] = 0;
-  if (has_retry) snprintf(retry_label, sizeof retry_label, "_retry_%d", rl);
-  if (has_retry) buf_printf(b, "%s:;\n", retry_label);
-  const char *saved_retry = g_cg.fn.retry_label;
-  if (has_retry) g_cg.fn.retry_label = retry_label;
-  int saved_retry_pops = g_retry_pops;
-  if (has_retry) g_retry_pops = 0;
+  CgRestart retry = retry_target(c, rescue, 0, b);
 
   emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
   emit_indent(b, indent); buf_puts(b, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
@@ -15661,10 +15652,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     emit_indent(b, indent + 2);
     buf_puts(b, "if (strcmp((const char *)sp_last_exc_cls, \"FiberKillSignal\") == 0) sp_raise_cls(\"FiberKillSignal\", sp_exc_msg[sp_exc_top]);\n");
     emit_indent(b, indent + 2); buf_puts(b, "else {\n");
-    { int sv_rfb = g_retry_frame_base, sv_rrb = g_retry_rescue_base;
-      g_retry_frame_base = g_cg.fn.exc_frame_depth; g_retry_rescue_base = g_cg.fn.rescue_save_depth;
-      emit_rescue(c, rescue, b, indent + 3, fr, resultvar);
-      g_retry_frame_base = sv_rfb; g_retry_rescue_base = sv_rrb; }
+    emit_rescue(c, rescue, b, indent + 3, fr, resultvar, retry);
     emit_indent(b, indent + 2); buf_puts(b, "}\n");
     emit_indent(b, indent + 1); buf_puts(b, "}\n");
   }
@@ -15681,8 +15669,6 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
   }
   emit_indent(b, indent + 1); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
   emit_indent(b, indent); buf_puts(b, "}\n");
-  g_cg.fn.retry_label = saved_retry;
-  g_retry_pops = saved_retry_pops;
 }
 
 /* Wrap a line-emitting statement so any expression preludes are flushed
@@ -23209,14 +23195,9 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
     return;
   }
   if (ty_k == NK_RetryNode) {
-    if (g_cg.fn.retry_label) {
-      emit_indent(b, indent);
-      /* leaving this rescue body back to its begin: pop its handler (exactly the
-         innermost rescue save). */
-      emit_retry_unwind(b);
-      buf_printf(b, "goto %s;\n", g_cg.fn.retry_label);
-    }
-    else unsupported(c, id, "retry (outside rescue)");
+    emit_indent(b, indent);
+    emit_retry_jump(c, id, b);
+    buf_puts(b, "\n");
     return;
   }
 }

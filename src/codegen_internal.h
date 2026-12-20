@@ -461,6 +461,9 @@ typedef struct {
    and temporary travel together across nested dispatches and rollback. */
 typedef struct { int call, tmp; } CgCtorBlock;
 
+/* A redo or retry returns to the frame depths at its label. */
+typedef struct { int label, exc_base, rescue_base, ensure_base; } CgRestart;
+
 typedef struct {
   TyKind        ret_type;
   int           ret_handle;
@@ -495,7 +498,7 @@ typedef struct {
   int           rescue_save_depth;
   int           ensure_depth;
   int           redo_depth;
-  const char   *retry_label;
+  CgRestart     retry;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
   int           raise_cz;          /* raise's explicit cause temp (codegen_call_exception.c) */
@@ -915,19 +918,18 @@ extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codeg
    read of a nested block run on a receiver of its own class (ie_class_of),
    which reads that object's slot. */
 int ie_nil_ivar_read(Compiler *c, int node);
-/* When inside a rescue handler that can `retry`, holds the goto label for the
-   retry target (just before `sp_exc_top++`). NULL otherwise. */
 /* Redo label stack: each enclosing loop that contains a `redo` pushes a fresh
    C label id; a RedoNode emits `goto _redo_<top>` to re-run the current
    iteration without re-testing the guard or advancing the iterator.
    `pending` is a redo label the next emit_stmts of a block body places after
    its setup (0 when none is pending); `owner` is the body each label serves. */
 typedef struct {
-  int stack[64];
+  CgRestart stack[64];
   int owner[64];
   int pending;
 } CgRedoState;
 extern CgRedoState g_redo;
+CgRestart restart_target(int label);
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
 int block_of_body(Compiler *c, int body);
@@ -1041,13 +1043,13 @@ void emit_line_directive(Compiler *c, int id, Buf *b);
    g_ret_type at the store site therefore asked the wrong function whether to
    box, and a String went into an sp_RbVal slot unboxed. */
 typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int retv_h; int rescue_base; int catches;
-                 int has_redo;
+                 int has_redo, has_retry;
                  int retv_o;   /* the frame's slot holds its nil beside the value (sp_oint) */
                  const char *pr_label;
                  size_t ret_pos;   /* where to declare slots for spliced blocks */
                  struct EnsureTarget *targets; } EnsureCtx;
-void emit_redo_region_open(Buf *b, int label, int indent);
-void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
+void emit_restart_region_open(Buf *b, int label, int indent);
+void emit_restart_region_close(Buf *b, const EnsureCtx *region, int indent);
 
 /* One entry per rescue body currently being emitted. exc_base records
    g_exc_frame_depth at that body's entry so a non-local exit can tell which
@@ -1065,8 +1067,8 @@ extern CgEnsureStacks g_eh;
    (deferred return), both are wrapped in `if (guard) { ... }`. Returns 1 if it
    emitted anything. */
 void emit_rescue_pops_to(Buf *b, int rescue_base);
-/* A retry's pops back to the body of the begin it restarts (codegen_stmt.c) */
-void emit_retry_unwind(Buf *b);
+/* Unwind the rescue frames and jump back to the begin that retry restarts. */
+void emit_retry_jump(Compiler *c, int id, Buf *b);
 /* The pops of a deferred return handed on to an enclosing ensure (codegen_stmt.c) */
 void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer);
 void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
@@ -3796,7 +3798,6 @@ void emit_iter_step_lead(Compiler *c, int body, int n, Buf *b, int indent);   /*
 void emit_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
 void emit_block_lead(Compiler *c, int body, int n, Buf *b, int indent);
 void emit_spliced_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
-void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar);
 void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar);
 void emit_with_prelude(Compiler *c, int id, Buf *b, int indent, void (*inner)(Compiler *, int, Buf *, int));
 void emit_stmt(Compiler *c, int id, Buf *b, int indent);

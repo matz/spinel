@@ -30170,6 +30170,14 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
       const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
       while ((at = elab_next_id_site(c, &evals, &in_call)) >= 0) {
+        if (in_call == ID_AT_CIV_SETTER) {
+          /* Entry follows RHS evaluation and precedes the store's
+             frozen check, including when the same setter runs again. */
+          int list = nt_ref(c->nt, at, "body"), n;
+          const int *stmts = nt_arr(c->nt, list, "body", &n);
+          if (n) elab_record_write(c, ver_cell_put(c, cell, list, stmts[0], 0, 1));
+          continue;
+        }
         if (in_call == ID_AT_COMPUTED_IVAR) {
           struct CplanMemo *m = cplan_memo(c);
           SP_VEC_ENSURE(m->ivar_ids, m->civar_ids, m->nivar_ids + 1, 4);

@@ -28025,7 +28025,7 @@ int desugar_define_method_captures_at(Compiler *c, LowerCtx *lc, int id) {
    same path a `&blk` does (mirrors __anon_kwrest for `**`). */
 /* `define_method(:m) { |a, k: 1, **kw| ... }` in a class body or at the top level ->
    `def m(a, k: 1, **kw) ... end`, and `define_singleton_method` -> `def
-   self.m`. A defined method takes its keywords, rest, post and block
+   self.m`, at a file's top level too (main's). A defined method takes its keywords, rest, post and block
    parameters as a method does, and the call sites and the method's own
    binding of them read a DefNode's parameters; the define_method scope
    registers only its required and optional positionals. Blocks with only
@@ -28042,6 +28042,9 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
   int single = cn && sp_streq(cn, "define_singleton_method") && ck != NK_SingletonClassNode &&
                (recv < 0 || nt_kind(nt, recv) == NK_SelfNode);
   if (!cn || (!single && (!sp_streq(cn, "define_method") || recv >= 0))) return 0;
+  /* (nor main's builtin define_singleton_method where the program defines
+     its own, which runs instead) */
+  if (ck == NK_ProgramNode && single && an_own_dsm_on_main(c)) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
   const char *mname = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
@@ -28083,8 +28086,8 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
     int *nb = malloc(sizeof(int) * (size_t)bn);
     if (!nb) return 0;
     memcpy(nb, bv, sizeof(int) * (size_t)bn);
-    /* (main's define_method defines a public method, where a top-level def is private) */
-    nb[i] = ck == NK_ProgramNode ? ast_call_args(nt, -1, "public", &def, 1) : def;
+    /* (main's define_method defines a public method, where a top-level def is private; a `def self.` is main's own) */
+    nb[i] = ck == NK_ProgramNode && !single ? ast_call_args(nt, -1, "public", &def, 1) : def;
     nt_node_set_arr(nt, body, "body", nb, bn);
     free(nb);
   }

@@ -41,4 +41,12 @@ def make_beg = Class.new { if BegFlag.empty?; begin; end; else; 2; end; def k = 
 beg_a = make_beg
 BegFlag << 1
 beg_b = make_beg
-p beg_a.new.k, beg_b.new.k
+p beg_a == beg_b, beg_a.new.k, beg_b.new.k
+
+# a rescue clause's exception class is no declaration either
+ResFlag = []
+def make_res = Class.new { if ResFlag.empty?; begin; rescue StandardError; end; else; 2; end; def r = :r }
+res_a = make_res
+ResFlag << 1
+res_b = make_res
+p res_a == res_b, res_a.new.r, res_b.new.r

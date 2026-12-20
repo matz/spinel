@@ -761,6 +761,9 @@ int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int des
    method body or a block that is no version of it), whose change no query
    at a point sees? */
 int elab_method_vis_unplaced(Compiler *c, const char *name);
+/* Are all changes of name recorded defs, with no visibility words,
+   aliases, removals or edits missing from the record? */
+int elab_method_defs_only(Compiler *c, const char *name);
 /* Does module mod have instance method nm where its module_function looks the name up, as rb_mod_modfunc does: an
    entry the record holds of the name (a def, an alias, an attribute, a define_method) on the module or a module it
    includes, or on Object, Kernel or a module Object includes, where CRuby's lookup falls back to; or a builtin

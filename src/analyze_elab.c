@@ -12838,6 +12838,17 @@ static int lr_unrecorded_change(Compiler *c, const char *name, const LrVers *x, 
   return seen;
 }
 /* See analyze.h. */
+int elab_method_defs_only(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
+  if (!x) return 0;
+  for (int i = x->first; i >= 0; i = r->hist[i].nlink)
+    for (int j = 0; j < r->hist[i].n; j++)
+      if (r->hist[i].v[j].kind != LR_DEF) return 0;
+  return !lr_unrecorded_change(c, name, x, 1);
+}
+
+/* See analyze.h. */
 int elab_method_vis_unplaced(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;

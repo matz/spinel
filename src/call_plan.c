@@ -14117,6 +14117,21 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
   return call_target(c, site, cls, sym, CT_CAPTURE, ml);
 }
 
+static int instance_fixed_at(Compiler *c, int id, int cls, const char *sym) {
+  /* A placed lookup reads at its statement. A deferred one cannot
+     precede its enclosing definition, but may see every later write. */
+  LoadPoint p = elab_point_of(c, id);
+  int deferred = p.region < 0 || elab_in_kept_block(c, id);
+  if (deferred) p = elab_point_from(c, id);
+  if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
+    const LrDef *at;
+    int known = elab_method_at(c, cls, sym, 0, p, &at);
+    if (known == ELAB_YES && (!at || !at->arm1)) return 1;
+    if (known == ELAB_NO && at && at->kind == LR_UNDEF) return -1;
+  }
+  return 0;
+}
+
 /* Unlike a call on an instance, a capture needs no construction. A
    lambda or method reading a Class can run on both sides of a change
    even when all instances are constructed after it. Use the record's
@@ -14126,17 +14141,8 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Elab
   if (cplan_rt_site(c, cls)) return 0;
   int n = elab_chain_versions(c, cls, 0, sym, vs, VER_MAX_ARMS);
   if (n <= 0) return 0;
-  /* A placed lookup reads at its statement. A deferred one cannot
-     precede its enclosing definition, but may see every later write. */
-  LoadPoint p = elab_point_of(c, id);
-  int deferred = p.region < 0 || elab_in_kept_block(c, id);
-  if (deferred) p = elab_point_from(c, id);
-  if (p.region >= 0 && (!deferred || !elab_method_recorded_after(c, cls, sym, p))) {
-    const LrDef *at;
-    int known = elab_method_at(c, cls, sym, 0, p, &at);
-    if (known == ELAB_YES && (!at || !at->arm1)) return 0;
-    if (known == ELAB_NO && at && at->kind == LR_UNDEF) return -1;
-  }
+  int fixed = instance_fixed_at(c, id, cls, sym);
+  if (fixed) return fixed < 0 ? -1 : 0;
   for (int i = 0; i < n; i++) {
     int k = elab_version_owner(c, &vs[i]);
     const LrDef *d = vs[i].v;
@@ -18527,6 +18533,33 @@ static int ver_bycount_named(Compiler *c, const char *name) {
     if (nt_int(c->nt, c->scopes[s].def_node, "cond_def_bycount", 0)) return 1;
   return 0;
 }
+/* An instance_method on a Class value can already see a conditional
+   override through its history. Every possible receiver below the
+   entry needs either a fixed answer here or a guarded capture. */
+static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
+  const NodeTable *nt = c->nt;
+  if (e->sg || e->cls < 0 || comp_class_is_module(c, &c->classes[e->cls]) ||
+      !nt_name_is(nt, id, SYM_INSTANCE_METHOD)) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  nt_call_args(nt, id, &argc);
+  if (recv < 0 || argc != 1 || !class_recv_may_be_dynamic(c, recv) || method_obj_target_mi(c, id) >= 0) return 0;
+  /* A visibility word can install a forwarding owner. A later undef
+     or removal can itself depend on which override ran. */
+  if (!elab_method_defs_only(c, e->name)) return 0;
+  int boxed = cplan_boxed_instance_name(c, id, "instance_method", comp_ntype(c, recv), argc) != NULL;
+  if (!boxed && !(cplan_instance_bind_call(c, id) && class_value_instance_method_sym(c, id))) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!is_descendant(c, k, e->cls) || cls_fact_excludes_class_value(c, recv, k)) continue;
+    if (boxed) {
+      CplanInstanceArm arms[VER_MAX_ARMS];
+      if (!cplan_boxed_instance_arms(c, id, k, e->name, arms) || arms[0].kind != CP_IM_METHOD) return 0;
+      if (arms[0].cell[0]) continue;
+    } else if (class_value_bind_call_target(c, id, k, e->name, NULL) < 0) return 0;
+    if (instance_fixed_at(c, id, k, e->name) <= 0) return 0;
+  }
+  return 1;
+}
+
 static int ver_refl_named(Compiler *c, int id) {
   int args = nt_ref(c->nt, id, "arguments"), an = 0;
   if (!c->nver_refl && !c->nver_refl_priv) return 0;
@@ -18534,8 +18567,8 @@ static int ver_refl_named(Compiler *c, int id) {
   const char *q = an ? method_sym_arg(c, id) : NULL;
   for (int i = 0; an && q && i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
-    if (e->guard == VER_ENTRY_HISTORY && e->scope >= 0 && nt_int(c->nt, c->scopes[e->scope].def_node, "cond_def_refl", 0) && sp_streq(e->name, q))
-      return 1;
+    if (e->guard == VER_ENTRY_HISTORY && e->scope >= 0 && nt_int(c->nt, c->scopes[e->scope].def_node, "cond_def_refl", 0) &&
+        sp_streq(e->name, q) && !instance_reads_entry(c, id, e)) return 1;
   }
   return (an && !q) || ver_bycount_named(c, q);
 }

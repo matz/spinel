@@ -1687,6 +1687,7 @@ void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
 int emit_class_freeze_guard(Compiler *c, int id, Buf *b);
+int emit_class_write_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can
    be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.
@@ -1721,15 +1722,11 @@ void emit_global_orw(Compiler *c, int id, int value_form, Buf *b);
 /* niltest is the optional slot's nil flag or the field's nil bit.
    A field also carries its class, index and prefix for the bit update.
    The frozen guard belongs to this store alone, never to a nested RHS. */
-void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
+void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or, int value_form,
                          const char *niltest, int cid, int iv, const char *pfx, const char *mark, const char *frozen, Buf *b);
-/* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
-   `mark` as emit_slot_orw_value's */
-void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, const char *frozen, Buf *b);
+void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
-int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without

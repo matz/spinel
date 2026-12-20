@@ -1642,7 +1642,7 @@ static void emit_strbuf_orw_share_value(Compiler *c, const char *ref, int v, int
 /* niltest is the optional slot's nil flag or the field's nil bit.
    A field also carries its class, index and prefix for the bit update.
    The frozen guard belongs to this store alone, never to a nested RHS. */
-void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
+void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or, int value_form,
                          const char *niltest, int cid, int iv, const char *pfx, const char *mark, const char *frozen, Buf *b) {
   TyKind t = slot.as_ty;
   if (!is_or) mark = NULL;
@@ -1692,8 +1692,11 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
     else if (t == TY_BIGINT && vr.as_ty == TY_FLOAT) {
       buf_puts(&vval, "sp_bigint_new_int("); emit_int_expr(c, v, &vval); buf_puts(&vval, ")");
     }
-    /* a typed array into a general Array slot is rebuilt as one, as a plain
-       write does */
+    /* Keep the ordinary store check for array statements. Rebuilding
+       a typed array when analysis could not align the layouts silently
+       replaces a shared array with an independent copy. */
+    else if (t == TY_POLY_ARRAY && !value_form)
+      emit_coerce(c, v, t, CO_HOLD, "a variable's `||=` or `&&=`", &vval);
     else if (emit_array_into_poly_slot(c, t, v, &vval)) { }
     else if (seeded_array_kind_mismatch(t, vr.as_ty))
       emit_array_store_value(c, t, v, &vval);   /* a seed-pinned kind converts */
@@ -1757,17 +1760,8 @@ void emit_global_orw(Compiler *c, int id, int value_form, Buf *b) {
   int v = nt_ref(nt, id, "value");
   Buf ref = {0}, test = {0};
   holder_slot_buf(c, &gh, &ref);
-  /* Keep the ordinary global store check for array statements. If alias
-     propagation could not align the layouts, rebuilding the RHS here
-     would silently replace a shared array with an independent copy. */
-  if (!value_form && gh.r.as_ty == TY_POLY_ARRAY) {
-    buf_printf(&test, "%s%s", is_or ? "!" : "", ref.p);
-    emit_orw_guard(c, v, TY_POLY_ARRAY, test.p, ref.p, 1, 0, b);
-  }
-  else {
-    if (gh.r.kind == RK_OPT) buf_printf(&test, "%s.nil", ref.p);
-    emit_slot_orw_value(c, gh.r, ref.p, v, is_or, test.p, -1, -1, NULL, NULL, NULL, b);
-  }
+  if (gh.r.kind == RK_OPT) buf_printf(&test, "%s.nil", ref.p);
+  emit_slot_orw_value(c, gh.r, ref.p, v, is_or, value_form, test.p, -1, -1, NULL, NULL, NULL, b);
   free(test.p);
   free(ref.p);
 }
@@ -2927,71 +2921,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     return 1;
   }
   if (ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode) {
-    int is_or = ty_k == NK_InstanceVariableOrWriteNode;
-    const char *nm = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    Scope *cws3 = comp_scope_of(c, id);
-    int cid3 = cws3 ? cws3->class_id : -1;
-    if (cid3 < 0 && g_cg.self.class_body_id >= 0) cid3 = g_cg.self.class_body_id;
-    /* a toplevel method's ivar is the Toplevel pseudo-class global, as in
-       the statement form */
-    int tl3 = cid3 < 0 && g_cg.self.ie_class_id < 0 && cws3 && !cws3->is_cmethod;
-    if (tl3) cid3 = c->toplevel_class;
-    HolderRef ivh3 = { .idx = -1, .r.as_ty = TY_UNKNOWN };
-    /* inside an instance_eval/exec block the slot is the receiver's, as the
-       plain write above reads it: the enclosing method's class has no such
-       ivar, or one of another type */
-    int tcid3 = ie_class_of(c, id) >= 0 ? ie_class_of(c, id) :
-                cws3 && cws3->class_id < 0 && !cws3->is_cmethod && g_cg.self.ie_class_id >= 0 ? g_cg.self.ie_class_id : cid3;
-    char ref3[300];
-    int cls_slot3 = 0;
-    if (cws3 && cws3->is_cmethod && cid3 >= 0) {
-      cls_slot3 = 1;
-      snprintf(ref3, sizeof ref3, "civ_%s_%s", c->classes[cid3].name, iv_c(nm + 1));
-    }
-    else if (ivar_class_body_slot(c, id, cws3, ref3, sizeof ref3)) {
-      cls_slot3 = 1;
-    }
-    else if (tl3 && cid3 >= 0) {
-      cls_slot3 = 1;
-      snprintf(ref3, sizeof ref3, "civ_toplevel_%s", iv_c(nm + 1));
-    }
-    else
-      snprintf(ref3, sizeof ref3, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
-    if (ie_class_of(c, id) >= 0) cls_slot3 = 0;
-    if (tcid3 >= 0) {
-      holder_ivar(c, id, tcid3, cls_slot3, &ivh3);
-      /* an ivar only nil is written to has no slot, here or in a subclass
-         the method can run on: it is nil, so `||=` answers the value it runs
-         (the nil it writes, a frozen receiver refusing the write) and `&&=`
-         answers nil without running it. Read as a field, the C named a
-         member the struct does not have.
-         (register_locals now gives `@x ||= v` a slot, so this is mostly the `&&=` form) */
-      /* (an instance method's only: a class body's ivar is the class's, its
-         storage a civ_ static) */
-      if (ivh3.idx < 0 && cws3 && cws3->class_id >= 0 && !cws3->is_cmethod && !tl3 && repr_as_ty(c, v) == TY_NIL &&
-               !ivar_slot_below(c, tcid3, nm)) {
-        if (!is_or) { emit_slot_nil_read(c, repr_as_ty(c, id), b); return 1; }
-        Buf fz; memset(&fz, 0, sizeof fz);
-        emit_frozen_obj_guard(c, tcid3, g_cg.self.self ? g_cg.self.self : "self", &fz);
-        if (!fz.p) { emit_expr(c, v, b); return 1; }
-        int t = ++g_tmp;
-        buf_printf(b, "({ __auto_type _t%d = ", t);
-        emit_expr(c, v, b);
-        buf_printf(b, "; %s_t%d; })", fz.p, t);
-        free(fz.p);
-        return 1;
-      }
-    }
-    char mk3[300];
-    const char *m3 = ivar_write_mark(c, id, mk3, sizeof mk3);
-    /* boxed where the slot holds the rule's handle (the handle mark): the
-       handle itself */
-    /* the store into an object's own slot is a write like `@x = v`'s: a frozen receiver refuses it, where it runs */
-    Buf fz; memset(&fz, 0, sizeof fz);
-    if (tcid3 >= 0 && strncmp(ref3, "civ_", 4) != 0) emit_frozen_obj_guard(c, tcid3, g_cg.self.self ? g_cg.self.self : "self", &fz);
-    emit_ivar_orw_value(c, id, ivh3.r, ref3, v, is_or, m3, fz.p, b);
-    free(fz.p);
+    emit_ivar_orw(c, id, 1, b);
     return 1;
   }
   if (ty_k == NK_LocalVariableOrWriteNode || ty_k == NK_LocalVariableAndWriteNode) {

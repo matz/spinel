@@ -10476,6 +10476,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
         int bid = builtin_class_id(c->classes[k].name);
         if (!bid || !builtin_id_has_instance_method(bid, sym)) continue;
         rt = infer_builtin_self(c, k);
+        /* a builtin class with no value of its own kind keeps none in an object struct of its name either (no
+           sp_Struct, no sp_Regexp): a Regexp's receiver is the regex value, and a Struct's an instance of a class
+           Struct.new made, whatever its class -- boxed. `Struct.instance_method(:size)` declared its wrapper's
+           receiver an sp_Struct * and the C did not compile. */
+        if (rt == ty_object(k)) rt = sp_streq(c->classes[k].name, "Regexp") ? TY_REGEX : TY_POLY;
         /* a module's instance method binds any object, its receiver kept as
            the object it is (a facade type like sp_Kernel* would lose its
            class: Kernel.instance_method(:is_a?).bind(3) ran the builtin on a

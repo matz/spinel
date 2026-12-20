@@ -691,13 +691,18 @@ static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   return q;
 }
 
-/* The writes whose value is placed where the write stands: a plain or operator write's,
-   and, with *may set, the value of `||=` and `&&=`, which may not run. */
+/* Place the RHS at the write. Logical writes can skip it, and an
+   operator write must read its target first. An absent class variable
+   or constant raises there, before any definition in the RHS runs. */
 int elab_write_value_kind(NodeKind k, int *may) {
   uint32_t t = nt_kind_traits(k);
   *may = 0;
   if (!(t & NTK_NAMED_SLOT)) return 0;
-  if (t & (NTK_PLAIN_W | NTK_OP_W)) return 1;
+  if (t & NTK_PLAIN_W) return 1;
+  if (t & NTK_OP_W) {
+    *may = (t & (NTK_CVAR | NTK_CONST_SLOT)) != 0;
+    return 1;
+  }
   if (t & NTK_LOGICAL_W) { *may = 1; return 1; }
   return 0;
 }

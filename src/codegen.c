@@ -23949,24 +23949,24 @@ static void emit_user_to_io_dispatch(Compiler *c, Buf *b) {
     int mi = h.mi, defcls = h.def_class;
     Scope *m = &c->scopes[mi];
     const char *dcn = c->classes[defcls].c_name;
-    /* Non-yielding &block: the prototype includes a sp_Proc * parameter
-       (see emit_method_signature), so the dispatch must pass NULL for it. */
-    int has_blk = m->blk_param && m->blk_param[0];
-    if (m->ret == TY_IO) {
-      buf_printf(b, "    case %d: return sp_%s_to_io(%s(sp_%s *)v.v.p%s);\n",
-                 k,
-                 dcn, c->classes[defcls].is_value_type ? "*" : "", dcn,
-                 has_blk ? ", NULL" : "");
-    }
-    else {
+    char self[160];
+    snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "", dcn);
+    /* the defaults of a to_io whose parameters all have them, and NULL for
+       a non-yielding &block (emit_method_signature gives it a slot) */
+    Buf pre = {0}, args = {0};
+    char raise[640] = {0};
+    emit_arm_args_text(c, mi, self, NULL, 0, &pre, &args, NULL, raise, sizeof raise);
+    buf_printf(b, "    case %d: { ", k);
+    buf_drain_to(&pre, b);
+    if (m->ret == TY_IO)
+      buf_printf(b, "return sp_%s_to_io(%s%s); }\n", dcn, self, args.p ? args.p : "");
+    else
       /* poly/unknown: the #to_io body boxes; unwrap via the poly->file path
          so a non-IO answer falls through to the caller's TypeError instead
          of a segfault. */
-      buf_printf(b, "    case %d: { sp_RbVal _r = sp_%s_to_io(%s(sp_%s *)v.v.p%s); return (sp_File *)sp_poly_to_file(_r); }\n",
-                 k,
-                 dcn, c->classes[defcls].is_value_type ? "*" : "", dcn,
-                 has_blk ? ", NULL" : "");
-    }
+      buf_printf(b, "sp_RbVal _r = sp_%s_to_io(%s%s); return (sp_File *)sp_poly_to_file(_r); }\n",
+                 dcn, self, args.p ? args.p : "");
+    free(args.p);
   }
   buf_puts(b, "    default: break;\n  }\n  return NULL;\n}\n");
 }

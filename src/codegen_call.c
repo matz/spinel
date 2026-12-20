@@ -21515,6 +21515,14 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (!literal) proc = emit_enum_proc_temp(c, blk, &expr);
   emit_boxed(c, recv, &rb);
   emit_poly_iter_recv_reject(c, id, name, &rb, &expr, 0);
+  /* (nil has none of these but to_a and to_h: its NoMethodError after the block argument's to_proc) */
+  if (!literal && !window && rt == TY_POLY && !nt_safe_nav(nt, id) && !sp_streq(name, "to_a") && !sp_streq(name, "to_h")) {
+    int tn = ++g_tmp;
+    emit_root_rbval(&expr, tn, rb.p ? rb.p : "sp_box_nil()", " ");
+    buf_printf(&expr, "if (SP_UNLIKELY(_t%d.tag == SP_TAG_NIL)) sp_raise_poly_nomethod(\"%s\", _t%d); ", tn, name, tn);
+    free(rb.p); memset(&rb, 0, sizeof rb);
+    buf_printf(&rb, "_t%d", tn);
+  }
   const char *value = rb.p ? rb.p : "sp_box_nil()";
   if (window) emit_enum_window_proc(c, name, value, argv[0], proc, &expr);
   else if (g_spread_blk_arm && argc == 1 && sp_streq(name, "transform_keys")) {

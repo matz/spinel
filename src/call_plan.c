@@ -14085,6 +14085,60 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
   return (use < 0 || !is_bind_call(nt_str(c->nt, use, "name"))) && method_obj_target_mi(c, id) < 0 ? sym : NULL;
 }
 
+static int held_bind_used(Compiler *c) {
+  return an_calls_named_first(c, "bind") >= 0 || an_calls_named_first(c, "bind_call") >= 0;
+}
+
+/* A capture fixes the starting function. For a plain class chain the
+   load record must also agree with each step super_method can take.
+   In particular, a module can intervene between two class definitions.
+   With next, prove one step for binding. Without it, prove the whole
+   chain for a lookup that can keep asking for the next parent. */
+static int instance_capture_chain(Compiler *c, int mi, const char *name, int *next) {
+  ElabVersion vs[VER_MAX_ARMS];
+  const Scope *s = &c->scopes[mi];
+  if (!name || s->class_id < 0 || s->is_cmethod) return 0;
+  if (!next)
+    for (int k = s->class_id; k >= 0; k = c->classes[k].parent)
+      if (elab_mixin_has_method(c, k, name)) return 0;
+  int n = elab_chain_versions(c, s->class_id, 0, name, vs, VER_MAX_ARMS);
+  if (n <= 0) return 0;
+  /* A lone accessor can have a synthesized body with a different
+     node. Its parent is still absent. */
+  if (n == 1) return !next && cplan_super_method_target(c, mi) < 0;
+  if (vs[0].v->node != s->def_node) return 0;
+  for (int i = 1; i < n; i++) {
+    const LrDef *d = vs[i].v;
+    if (vs[i - 1].hist == vs[i].hist || (i + 1 < n && vs[i].hist == vs[i + 1].hist) ||
+        d->kind != LR_DEF) return 0;
+    /* Dispatch is shared by function. A later capture must not let an
+       earlier lookup (even on a sibling) see a future definition. */
+    for (int site = an_calls_named_first(c, "super_method"); site >= 0; site = an_calls_named_next(site))
+      if (!elab_def_before_call(c, site, d->node)) return 0;
+    mi = cplan_super_method_target(c, mi);
+    if (mi < 0 || c->scopes[mi].entry != ENTRY_NONE || c->scopes[mi].def_node != d->node) return 0;
+    if (next) {
+      int pf = scope_proc_form_of(c, mi);
+      *next = pf >= 0 ? pf : mi;
+      return 1;
+    }
+  }
+  return !next && cplan_super_method_target(c, mi) < 0;
+}
+
+/* Binding dispatch is shared across capture sites. A sibling may
+   reach the same parent function only by skipping a mixin. Mark
+   those ancestors once before extending the set of callable targets. */
+static unsigned char *capture_parents_behind_mixin(Compiler *c, const char *name) {
+  unsigned char *behind = NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!elab_mixin_has_method(c, k, name)) continue;
+    if (!behind) behind = sp_xcalloc((size_t)c->nclasses, 1);
+    for (int a = k; a >= 0 && !behind[a]; a = c->classes[a].parent) behind[a] = 1;
+  }
+  return behind;
+}
+
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
   /* A kept block can run after a redefinition. Asking at its source
      point would manufacture an entry for the wrong time. */
@@ -14140,6 +14194,23 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
     SP_VEC_ENSURE(*out, cap, n + 1, 4);
     (*out)[n++] = arm.mi;
   }
+  /* A class selects only the functions reachable on that receiver.
+     A super_method can escape as a different function, including
+     another parent's after a second lookup. Keep each function once
+     for reachability, parameter inference and held dispatch. */
+  if (n && an_calls_named_first(c, "super_method") >= 0 && held_bind_used(c)) {
+    unsigned char *behind = capture_parents_behind_mixin(c, sym);
+    for (int i = 0; i < n; i++) {
+      int parent;
+      if (!instance_capture_chain(c, (*out)[i], sym, &parent) || seen[parent]) continue;
+      int owner = c->scopes[parent].class_id;
+      if (owner < 0 || (behind && behind[owner])) continue;
+      seen[parent] = 1;
+      SP_VEC_ENSURE(*out, cap, n + 1, 4);
+      (*out)[n++] = parent;
+    }
+    free(behind);
+  }
   free(seen);
   return n;
 }
@@ -14170,7 +14241,8 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
    boxed class holds exactly the function its capture arm selected,
    including the proc form of a method that takes a block. */
 void cplan_record_held_methods(Compiler *c) {
-  if (an_calls_named_first(c, "bind") < 0 && an_calls_named_first(c, "bind_call") < 0) return;
+  int bind = held_bind_used(c);
+  if (!bind && an_calls_named_first(c, "super_method") < 0) return;
   int *ids = NULL;
   int n = an_unbound_method_captures(c, &ids);
   if (!n) { free(ids); return; }
@@ -14178,20 +14250,26 @@ void cplan_record_held_methods(Compiler *c) {
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
   for (int i = 0; i < n; i++) {
     int id = ids[i], mi = method_obj_target_mi(c, id);
-    int *overrides;
-    int nf = an_unbound_alternatives(c, id, &overrides);
-    for (int j = 0; j < nf; j++) held_method_add(c, m, seen, overrides[j], id);
-    free(overrides);
-    if (mi >= 0) {
-      int to[2 * (VER_MAX_ARMS + 1)];
-      int count = cplan_method_held(c, mi, id, to);
-      for (int j = 0; j < count; j++) held_method_add(c, m, seen, to[j], id);
-      continue;
+    if (bind) {
+      int *overrides;
+      int nf = an_unbound_alternatives(c, id, &overrides);
+      for (int j = 0; j < nf; j++) held_method_add(c, m, seen, overrides[j], id);
+      free(overrides);
+      if (mi >= 0) {
+        int to[2 * (VER_MAX_ARMS + 1)];
+        int count = cplan_method_held(c, mi, id, to);
+        for (int j = 0; j < count; j++) held_method_add(c, m, seen, to[j], id);
+        continue;
+      }
     }
+    else if (mi >= 0 || !is_instance_method_name(nt_str(c->nt, id, "name"))) continue;
     int recv = nt_ref(c->nt, id, "receiver"), *targets;
     if (recv < 0) continue;
     int count = cplan_instance_targets(c, id, repr_of(c, recv).as_ty, &targets);
-    for (int j = 0; j < count; j++) held_method_add(c, m, seen, targets[j], id);
+    /* A boxed class may be queried even if no bind ever consumes it. */
+    for (int j = 0; j < count; j++)
+      if (bind || instance_capture_chain(c, targets[j], method_sym_arg(c, id), NULL))
+        held_method_add(c, m, seen, targets[j], id);
     free(targets);
   }
   free(seen);

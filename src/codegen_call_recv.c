@@ -211,6 +211,10 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
      break, `s << yield(1)` beside `g { break 5 }`): boxed, its filler nil */
   int ya = nt_paren_single(c->nt, arg);
   int yield_untyped = ya >= 0 && nt_kind(c->nt, ya) == NK_YieldNode && ty_is_nil_void_or_unknown(repr_as_ty(c, arg));
+  /* (...and a statements value boxed or of no type, `(nil; stub.join("."))` with a stub that only raises: its C
+     value is the box the statements emitter makes, the nil it fills in for a tail that gives none, no String) */
+  yield_untyped |= nt_kind(c->nt, arg) == NK_ParenthesesNode &&
+                   (repr_of(c, arg).kind == RK_BOXED || ty_is_nil_void_or_unknown(repr_as_ty(c, arg)));
   if (repr_as_ty(c, arg) == TY_POLY || yield_untyped) {
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);

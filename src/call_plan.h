@@ -3098,7 +3098,7 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml);
-typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
+typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_BUILTIN, CP_IM_METHOD } CplanInstanceKind;
 /* In lookup order. A nonempty cell selects this arm at capture time.
    An undef stops lookup, a remove falls through to the next owner. */
 typedef struct { CplanInstanceKind kind; int mi, own, version; char cell[32]; } CplanInstanceArm;

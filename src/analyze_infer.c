@@ -16288,9 +16288,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           if (spread_ty != TY_UNKNOWN && spread_ty != sh) spread_mixed = 1;
           spread_ty = sh;
         }
-        else if (sh == TY_POLY) {
-          /* a poly spread source (a hash reached through a poly binding) merges
-             at runtime into a fully-poly hash. */
+        else if (sh == TY_POLY || (ty_is_unknown_or_void(sh) && nk == NK_KeywordHashNode &&
+                 nt_kind(nt, comp_parent_map(c)[id]) == NK_ArrayNode)) {
+          /* A keyword spread in an Array also takes the boxed merge when
+             its operand has no result type (raise or an unresolved call).
+             The operand still runs at this element, if reached. */
           kt = ty_unify(kt, TY_POLY);
           vt = ty_unify(vt, TY_POLY);
         }

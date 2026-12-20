@@ -16557,7 +16557,9 @@ static int desugar_enum_method_recv(Compiler *c) {
             break;
           root = nt_ref(nt, root, "receiver");
         }
-        if (root >= 0 && root != recv && infer_type(c, root) == TY_POLY) recv_is_index_enum = recv_is_slice_enum = 0;
+        /* (nor over an Enumerator the program holds, `e = a.each; e.with_index.inject(0) { }`) */
+        TyKind roott = root >= 0 && root != recv ? infer_type(c, root) : TY_UNKNOWN;
+        if (roott == TY_POLY || roott == TY_ENUMERATOR) recv_is_index_enum = recv_is_slice_enum = 0;
       }
       /* Blockless Enumerable terminals a materialized enumerator does not lower
          natively (unlike to_a/next/peek/size/first/take/with_index) also delegate

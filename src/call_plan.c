@@ -13873,6 +13873,11 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
   int skip = 0;
   const char *w = vis_word_call(nt, id, &skip);
   int cm = class_method_vis_of_name(w) != 0, mfw = !cm && visibility_of_name(w) == BVIS_MODULE_FUNCTION;
+  /* (a word of a `class << self` body names the class's own methods: emit_vis_word_absent_x hands its class) */
+  if (!cm && !mfw) {
+    int lv = 0;
+    if (elab_word_singleton(c, id, &lv) == vcid && vcid >= 0 && lv == 1) cm = 1;
+  }
   int mod = vcid >= 0 && comp_class_is_module(c, &c->classes[vcid]);
   /* (a word in a `class << self` body names the class side's methods, as a class-method word does) */
   if (!cm && !mfw && visibility_of_name(w)) {
@@ -16771,9 +16776,16 @@ static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fre
     const BuiltinOp *op = comp_super_kernel_row(c, s, name, id);
     return cplan_handle_emitter(op) ? op : NULL;
   }
-  if (k != NK_CallNode || cplan_pinned_vis(c, id) ||
-      call_is_setter_assign(nt, id) || call_plain_argc(c, id) < 0) return NULL;
+  if (k != NK_CallNode || cplan_pinned_vis(c, id) || call_is_setter_assign(nt, id)) return NULL;
   const char *name = view_call_name(c, id);
+  if (call_plain_argc(c, id) < 0) {
+    /* Kernel.String takes a lone keyword hash as its positional argument,
+       including in a computed send. Its emitter still returns a handle. */
+    int argc;
+    const int *argv = call_args(nt, id, &argc);
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_KeywordHashNode ||
+        !name || !sp_streq(name, "String")) return NULL;
+  }
   int recv = nt_ref(nt, id, "receiver");
   int kernel = recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind");
   if (kernel) {
@@ -31873,6 +31885,17 @@ int cplan_builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm) {
          builtin_singleton(n, qm, BSG_CHAIN).undefines && call_target(c, -1, k, qm, CT_CMETHOD, NULL) < 0;
 }
 
+/* See call_plan.h. */
+int cplan_builtin_guarded_include(Compiler *c, TyKind rt, const char *qm) {
+  if (!qm || ty_is_object(rt) || ty_is_untyped(rt) || rt == TY_CLASS || !builtin_class_of_type(rt)) return -1;
+  int core = core_of_type(rt), bci = core >= 0 ? comp_core_class(c, core) : -1;
+  if (bci < 0) return -1;
+  for (int s = an_scopes_named_first(c, qm); s >= 0; s = an_scopes_named_next(c, qm, s)) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id == bci && !m->is_cmethod && m->mixin_guarded) return bci;
+  }
+  return -1;
+}
 CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                        int argc, const int *argv, int force_ia) {
   const NodeTable *nt = c->nt;
@@ -31898,6 +31921,20 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     } }
   /* a class's own class method whose answer the version cells hold */
   if (cplan_respond_to_has_cells(c, id, rt, qm, argc, argv)) return rto;
+  /* (a builtin's method a conditional include copies: the include's cell holds the answer) */
+  { int bgi = recv >= 0 ? cplan_builtin_guarded_include(c, rt, qm) : -1;
+    if (bgi >= 0) {
+      CplanCells gcs;
+      int all = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode;
+      if (cplan_presence_cells(c, id, bgi, 0, qm, all ? 7 : 1, &gcs) && cplan_cells_testable(c, &gcs)) return rto;
+      /* (where the record proves no copy live yet, ahead of the include, and the builtin has none of the name) */
+      MethodLookup gml = { .def_class = -1 };
+      if (call_target(c, id, bgi, qm, CT_REACH, &gml) < 0 && !builtin_method_known(c->classes[bgi].name, qm) &&
+          !object_private_method_name(qm) && foldable) {
+        rto.ans = 0;
+        return rto;
+      }
+    } }
   if (name_is_synth_method(c, qm)) { resolved = 1; yes = 0; }
   int init_pub = 0;
   if ((is_initialize_family(qm)) && recv >= 0 && ty_is_object(rt)) {

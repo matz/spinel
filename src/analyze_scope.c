@@ -11292,6 +11292,16 @@ static int rtm_singleton_reach(Compiler *c) {
    an extend of a module that prepends others brings those right after it,
    the front one last (`include M` where M prepends P acts as `include P, M`).
    *n of them; the caller frees the array. */
+/* Is a conditional include of module mod into ci, a reopened builtin class, guarded by a cell as a program class's
+   is (`class Integer; include Flag if c; end`)? Where mod is a program module (not a builtin one, which has no
+   copies) and ci an ordinary builtin class: not Class's or Module's reopening, whose copies every class takes. */
+static int core_cond_include_guarded(Compiler *c, int ci, int mod) {
+  if (ci < 0 || mod < 0 || mod >= c->nclasses || c->classes[mod].is_builtin_const ||
+      !comp_class_is_module(c, &c->classes[mod])) return 0;
+  const char *cn = c->classes[ci].name;
+  return cn && is_builtin_reopen_name(cn) && !is_builtin_module_name(cn) && !sp_streq(cn, CLASS_REOPEN_NAME) &&
+         ci != module_reopen_class(c) && !comp_class_is_module(c, &c->classes[ci]);
+}
 /* Is statement list `list` the statements of a begin of `body` (through begins and their lists alone)? */
 static int par_list_in_body(Compiler *c, int list, int body) {
   const int *par = comp_parent_map(c);
@@ -11337,7 +11347,10 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
         unsupported_feature(c, mx[i].node, "include or prepend in a block given to a method of the class whose use of the "
                                            "block the compiler cannot follow; write it as a statement of the class body "
                                            "(see docs/limitations.md)");
-      if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)))) continue;
+      /* (String's conditional prepend only where string_reader_prepend takes it; an include of a program module
+         is guarded as any builtin class's is, process_include_body) */
+      if (list < 0 || (ci == comp_core_class(c, CORE_STRING) && !(string_prepend && string_reader_prepend(c, ci, mod)) &&
+                       !(mx[i].kind == LR_INCLUDE && core_cond_include_guarded(c, ci, mod)))) continue;
     }
     else {
       /* (one in a begin of the body, `begin; include C; ensure; end`: the list it stands in, where its cells are
@@ -11786,7 +11799,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        include is late from its body where no reopening makes it so. A
        module's too: its includers' clones of the guarded copies keep the
        include's cell, include_module_methods) */
-    if (mx[j].conditional && (mx[j].kind == LR_PREPEND || core || mod_id < 0))
+    /* (a builtin class's conditional include of a program module is guarded too: its copies are the class's
+       methods a guard entry holds, core_cond_include_guarded) */
+    if (mx[j].conditional && (mx[j].kind == LR_PREPEND || (core && !core_cond_include_guarded(c, ci, mod_id)) || mod_id < 0))
       continue;
     if (mx[j].conditional && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);

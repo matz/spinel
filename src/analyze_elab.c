@@ -14025,12 +14025,42 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
 /* May node's statement, which comes after p, also run before p: is it in
    a body around p that runs again (lr_repeat_holds), or in the body of a
    loop whose condition p is? */
+/* Is statement e a call whose block runs once at most, `1.times`, `tap`, `[x].each` (lr_block_count): a statement of
+   the block's body runs no time after a later one of it */
+static int lr_rep_runs_once(Compiler *c, int e) {
+  const NodeTable *nt = c->nt;
+  int call = c->lrec->st[e].node;
+  if (nt_kind(nt, call) != NK_CallNode || nt_kind(nt, nt_ref(nt, call, "block")) != NK_BlockNode || nt_safe_nav(nt, call))
+    return 0;
+  int runs = elab_block_when(c, call, 0), sure;
+  if (runs == ELAB_BLK_LATER || runs == ELAB_BLK_UNKNOWN) return 0;
+  int cnt = lr_block_count(c, call, runs == ELAB_BLK_NOW, &sure);
+  if (cnt != LR_CNT_ONCE && cnt != LR_CNT_ZERO) return 0;
+  /* (a redo of the block's own runs its body again) */
+  int blk = nt_ref(nt, call, "block"), n;
+  const int *par = elab_node_parents(c, &n);
+  NT_FOREACH_KIND(nt, NK_RedoNode, id) {
+    for (int q = id < n ? par[id] : -1; q >= 0 && q < n; q = par[q]) {
+      NodeKind k = nt_kind(nt, q);
+      if (nt_is_block_kind(k)) { if (q == blk) return 0; break; }
+      if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_DefNode) break;
+    }
+  }
+  return 1;
+}
 static int lr_runs_again(Compiler *c, int node, LoadPoint p) {
   LoadRecord *r = c->lrec;
   LoadPoint q = elab_point_of(c, node);
   if (p.region < 0 || elab_cmp(p, q) != PROG_BEFORE) return 0;
   NodeKind k = nt_kind(c->nt, r->st[p.seq].node);
-  return ((nt_is_while_or_until_kind(k)) && q.seq <= r->st[p.seq].last) || lr_repeat_holds(r, c->nt, p, q.seq);
+  if (nt_is_while_or_until_kind(k) && q.seq <= r->st[p.seq].last) return 1;
+  /* (lr_repeat_holds, past the blocks that run once) */
+  for (int e = r->st[p.seq].rep; e >= 0; e = r->st[e].rep)
+    if (q.seq <= r->st[e].last && !lr_rep_runs_once(c, e)) return 1;
+  for (int e = r->st[p.seq].up; e >= 0; e = r->st[e].up)
+    if (nt_kind(c->nt, r->st[e].node) == NK_BeginNode && nt_ref(c->nt, r->st[e].node, "rescue_clause") >= 0 &&
+        q.seq <= r->st[e].last) return 1;
+  return 0;
 }
 /* ...for an entry of history h (past its visibility versions with
    skip_vis) */
@@ -21942,8 +21972,35 @@ static int lr_hook_body_def(Compiler *c, int cls, const char *hook) {
   }
   return 0;
 }
+/* May an arm (`hook#__condN`) of a conditional def of cls's hook have run at p? The dispatcher the name becomes
+   stands at the last arm, which the walk has not reached at a mixin between the arms. A call of the name there
+   reaches the arm that ran through the dispatcher, whose hook arm with none run is the core's no-op (super). */
+static int lr_hook_arm_ran(Compiler *c, int cls, const char *hook, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  if (!is_module_hook_name(hook)) return 0;
+  size_t hl = strlen(hook);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !nt_int(nt, d, "cond_arm", 0) || mf_arm_base_len(dn) != (int)hl || strncmp(dn, hook, hl) != 0) continue;
+    /* (a singleton arm only, `def self.` or in `class << self`: an instance arm a module extended with gives
+       dispatches with no fallback when none ran) */
+    int rv = nt_ref(nt, d, "receiver"), sg = rv >= 0 && nt_kind(nt, rv) == NK_SelfNode, n;
+    if (rv < 0) {
+      const int *par = elab_node_parents(c, &n);
+      for (int q = d < n ? par[d] : -1; q >= 0 && q < n; q = par[q]) {
+        NodeKind k = nt_kind(nt, q);
+        if (k == NK_SingletonClassNode) { int ex = nt_ref(nt, q, "expression"); sg = ex >= 0 && nt_kind(nt, ex) == NK_SelfNode; break; }
+        if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_BlockNode || k == NK_LambdaNode) break;
+      }
+    }
+    if (!sg) continue;
+    if (elab_cmp(elab_point_of(c, d), p) == PROG_BEFORE && elab_method_at(c, cls, dn, 1, p, NULL) != ELAB_NO) return 1;
+  }
+  return 0;
+}
 static int lr_hook_live(Compiler *c, int cls, const char *hook, LoadPoint p, const LrDef **d) {
   if (elab_method_at(c, cls, hook, 1, p, d) != ELAB_NO || lr_hook_body_def(c, cls, hook)) return 1;
+  if (lr_hook_arm_ran(c, cls, hook, p)) return 1;
   if (!lr_defines(c->lrec, hook)) return 0;
   for (int a = cls, i = 0; a >= 0 && i < lr_chain_bound(c); a = lr_super(c, a), i++)
     if (elab_opaque_before(c, a, p) != ELAB_NO && lr_opaque_may_define(c, a)) return 1;

@@ -1901,6 +1901,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        hash exclusion below is for freeze/dup/clone, which need real
        handling on the reference types */
     if (argc0 == 0 && is_itself_name(name)) { emit_expr_as_value_of(c, recv, id, b); return 1; }
+    /* a Class or Module's dup and clone are a new anonymous class or module
+       with the receiver's methods, which a compiled program cannot make */
+    if (is_dup_clone && recv_t == TY_CLASS && recv_tr.kind != RK_BOXED)
+      unsupported_feature(c, id, "dup or clone of a Class or Module (a new anonymous copy of it)");
     /* a Time is a reference: dup and clone answer a new Time, which a later
        localtime / utc changes apart from the receiver */
     if (is_dup_clone && recv_t == TY_TIME && recv_tr.kind != RK_BOXED) {

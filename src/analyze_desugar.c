@@ -17110,7 +17110,17 @@ int desugar_enum_no_each_call(Compiler *c) {
          specialize its memo for Array, Hash and Range receivers. */
       if (blk >= 0 && sp_streq(nm, "each_with_object")) continue;
       if (form == ENE_LAZY || !an_written_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0 ||
-          nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE || infer_type(c, recv) != TY_POLY) continue;
+          nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_NONE) continue;
+      TyKind rtt = infer_type(c, recv);
+      /* (an instance of a program class whose subclass has an each: the class's own instances, told apart by
+         instance_of?, are the ones with no each) */
+      if (ty_is_object(rtt)) {
+        int one[1] = { ty_object_class(rtt) };
+        nq = ene_poly_classes(c, id, one, 1, q, 8);
+        if (nq == 0) continue;
+      }
+      else if (rtt != TY_POLY) continue;
+      else {
       if (ncand < 0) {
         ncand = 0;
         for (int k = 0; k < c->nclasses && ncand < 16; k++) {
@@ -17124,6 +17134,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       if (ncand == 0) continue;
       nq = ene_poly_classes(c, id, cand, ncand, q, 8);
       if (nq == 0) continue;
+      }
     }
     /* (lazy is fused into the call that forces it: the chain keeps its call, on the Enumerator) */
     if (form == ENE_LAZY && subtree_has_side_effect(c, recv)) continue;
@@ -48316,9 +48327,12 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode) continue;
     }
     TyKind rt = infer_type(c, recv);
+    /* (and a String's call of a method a reopening of String defines: its answer for a String, nil's for nil) */
+    int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
+    if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0) continue;
     /* (a Bignum is held by its pointer too, whose NULL is the nil: the call of Integer's method would take it) */
-    if (!ty_is_object(rt) && rt != TY_BIGINT) continue;
-    int k = rt == TY_BIGINT ? comp_core_class(c, CORE_INTEGER) : ty_object_class(rt);
+    if (!ty_is_object(rt) && rt != TY_BIGINT && sk < 0) continue;
+    int k = sk >= 0 ? sk : rt == TY_BIGINT ? comp_core_class(c, CORE_INTEGER) : ty_object_class(rt);
     if (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k)) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     int splat = 0;

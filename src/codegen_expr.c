@@ -1558,13 +1558,8 @@ void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const cha
   free(vpre.p); free(vval.p);
 }
 
-/* The guarded store of `REF ||= v` / `REF &&= v` on a shared-handle String
-   slot: the RHS goes in as a handle (an alias by handle, anything else
-   freshly wrapped), its setup spliced inside the guard. */
-/* What the store of an object's own slot runs first, where the store is taken (the frozen guard `@x = v` takes),
-   set by the ivar's value form around the slot's store (emit_ivar_orw_value, the shared-handle forms); NULL for any other slot. */
-/* Evaluate a String or boxed RHS before testing whether the object accepts
-   the store. The caller has already selected the assigning branch. */
+/* Only a taken write evaluates the RHS. A static store already includes
+   the assignment and has no operand effects (emit_static_slot_store). */
 static void emit_conditional_slot_store(const char *ref, const char *value, int fixed, const char *frozen, Buf *b) {
   if (fixed) buf_printf(b, "%s%s;", frozen ? frozen : "", value);
   else if (frozen) {
@@ -1679,15 +1674,24 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
     if (!fixed) emit_boxed(c, v, &vval);
     if (!vval.p) buf_puts(&vval, "sp_box_nil()");
   }
-  else {
-    /* an empty `[]`/`{}` takes the slot's variant; its own inferred one
-       comes from reads elsewhere, not from this slot (#4111) */
+  /* An empty literal takes its kind from the destination (#4111). */
+  else if (!emit_empty_literal_as(c, v, t, &vval)) {
+    /* Evaluate the operand in its own representation. Checks and
+       conversions for storage, including a field's nil bit, happen
+       only after the receiver accepts the write. */
+    int mark_rhs = g_argov.n;
     Repr vr = repr_of(c, v);
-    if (t == TY_BIGINT && !vr.big && ty_is_numeric(vr.as_ty)) {
-      /* an Integer into a Bignum slot is promoted, as a plain ivar write does */
-      if (!emit_bigint_lit(c, v, &vval)) { buf_puts(&vval, "sp_bigint_new_int("); emit_int_expr(c, v, &vval); buf_puts(&vval, ")"); }
+    /* An unresolved operand has no type for a hold. Its raise needs the
+       destination's unreachable placeholder below. */
+    if (frozen && !vr.untyped) {
+      if (nt_kind(c->nt, v) != NK_NilNode) hold_and_bind_pre(c, v, 1);
+      buf_puts(&vpre, frozen);
+      frozen = NULL;
     }
-    else if (emit_empty_literal_as(c, v, t, &vval)) { }
+    if (t == TY_BIGINT && vr.as_ty == TY_INT) emit_bigint_operand_ext(c, v, &vval);
+    else if (t == TY_BIGINT && vr.as_ty == TY_FLOAT) {
+      buf_puts(&vval, "sp_bigint_new_int("); emit_int_expr(c, v, &vval); buf_puts(&vval, ")");
+    }
     /* a typed array into a general Array slot is rebuilt as one, as a plain
        write does */
     else if (emit_array_into_poly_slot(c, t, v, &vval)) { }
@@ -1698,6 +1702,7 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
     else if (oint_kind(t) && cid >= 0) emit_ivar_value_nilbit(c, cid, iv, pfx, v, &vval);
     else if (oint_kind(t) && niltest) emit_oint_expr(c, v, t, &vval);
     else emit_coerce(c, v, t, CO_HOLD, "a variable's `||=` or `&&=`", &vval);
+    view_unbind(mark_rhs);
     if (pointer && t != TY_STRING) {
       /* an unresolved-call RHS (`@x ||= recv.map{...}` where recv typed
          poly/unknown) is a raise-all returning sp_RbVal; into a pointer-backed
@@ -1736,11 +1741,7 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
     buf_puts(b, ") { ");
   }
   buf_drain_to(&vpre, b);
-  if (t == TY_POLY) emit_conditional_slot_store(ref, vval.p, fixed, frozen, b);
-  else {
-    if (frozen) buf_puts(b, frozen);
-    buf_printf(b, "%s = %s;", ref, vval.p ? vval.p : "");
-  }
+  emit_conditional_slot_store(ref, vval.p, fixed, frozen, b);
   if (conditional) buf_puts(b, " }");
   buf_printf(b, " %s%s%s; })", mark ? mark : "", mark ? " " : "", ref);
   free(vval.p);

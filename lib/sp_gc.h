@@ -799,6 +799,41 @@ extern void (*sp_json_hpair_fn)(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
 extern sp_RbVal (*sp_json_mk_hash_fn)(void);
 extern sp_sym (*sp_json_sym_intern_fn)(const char *);  /* symbolize_names key interner (TU-installed) */
 extern sp_sym (*sp_sym_intern_n_fn)(const char *, size_t);  /* counted symbol interner (TU-installed) */
+/* A unit's symbol table. Its first `base` ids are the names the compiler
+   saw, in names[] and laid out in htab (mask hmask; NULL when there are
+   none); the ids after them are the pool of Symbols minted at run time
+   (String#to_sym, :"#{interp}"). The generated TU owns the table and its
+   first blocks, sized by SP_DYN_SYMS_MAX: each unit of an extension host has
+   its own, as its ids are its own. The code that finds and adds a name is
+   lib/sp_cold.c's, compiled once rather than in every program. syms holds n
+   names in a block of cap; ix is the open-addressing index over it (ix[0] the
+   mask, then two words a slot: pool index + 1 and the hash), ix0 the TU's
+   static first index, which is never freed. */
+#ifdef SP_THREADS
+#include <pthread.h>
+#endif
+typedef struct sp_DsymTab {
+  const char *const *names;
+  const uint64_t *htab;
+  uint32_t hmask;
+  int base;
+  const char **syms;
+  int cap, n;
+  uint32_t *ix, *ix0;
+#ifdef SP_THREADS
+  pthread_mutex_t mu;   /* taken by an add; a lookup takes none */
+#endif
+} sp_DsymTab;
+#ifdef SP_THREADS
+#define SP_DSYM_TAB_INIT(names, htab, hmask, base, syms0, ix0) \
+  { (names), (htab), (hmask), (base), (syms0), SP_DYN_SYMS_MAX, 0, (ix0), (ix0), PTHREAD_MUTEX_INITIALIZER }
+#else
+#define SP_DSYM_TAB_INIT(names, htab, hmask, base, syms0, ix0) \
+  { (names), (htab), (hmask), (base), (syms0), SP_DYN_SYMS_MAX, 0, (ix0), (ix0) }
+#endif
+/* The Symbol named by s[0,n), added to the pool when new. */
+sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n);
+void sp_dsym_mark(sp_DsymTab *t);
 extern void (*sp_json_hash_set_fn)(sp_RbVal, const char *, sp_RbVal);
 /* symbolize_names: the parsed tree with every Hash re-keyed by Symbol
    (the generated TU owns the Symbol-keyed hash type). */

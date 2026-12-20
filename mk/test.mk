@@ -1948,7 +1948,7 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-gcnone.XXXXXX); ok=1; \
 	$(SPINEL) --gc=none test/gc_none_alloc.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
-	  for s in sp_mark_user_globals sp_gc_mark_globals_hook sp_mark_dyn_syms; do \
+	  for s in sp_mark_user_globals sp_gc_mark_globals_hook sp_dsym_mark; do \
 	    grep -qw "$$s" "$$tmp/t.c" && { echo "gc-none-test: FAIL ($$s is still in the C)"; ok=0; }; \
 	  done; \
 	fi; \

@@ -491,6 +491,93 @@ void refuse_readonly_global_write(Compiler *c) {
   }
 }
 
+/* Class or module k and its mixins in CRuby's ancestor order (its prepends,
+   itself, its includes, most recent first, each with its own), into out
+   after the n there */
+static int cvar_ancestors(const Compiler *c, int k, int *out, int n, int cap, int depth) {
+  if (k < 0 || k >= c->nclasses || depth > 16) return n;
+  const ClassInfo *ci = &c->classes[k];
+  for (int i = ci->nprepended_mods - 1; i >= 0 && n < cap; i--) n = cvar_ancestors(c, ci->prepended_mods[i], out, n, cap, depth + 1);
+  if (n < cap) out[n++] = k;
+  for (int i = ci->nincluded_mods - 1; i >= 0 && n < cap; i--) n = cvar_ancestors(c, ci->included_mods[i], out, n, cap, depth + 1);
+  return n;
+}
+
+/* The classes and modules up k's ancestors, k first */
+static int cvar_chain(const Compiler *c, int k, int *out, int cap) {
+  int n = 0;
+  for (int p = k, d = 0; p >= 0 && d < c->nclasses; p = c->classes[p].parent, d++) n = cvar_ancestors(c, p, out, n, cap, 0);
+  return n;
+}
+
+typedef struct { int n, *node, *cref; } CvarWrites;
+/* Does class or module k hold a class variable of its own named nm: one of
+   its body's or methods' writes makes it, which none of its ancestors holds
+   for that write to reach instead? (As if every write has run) */
+static int cvar_own_holder(Compiler *c, const CvarWrites *w, int k, const char *nm) {
+  int anc[256], na = cvar_chain(c, k, anc, 256), mine = 0;
+  for (int a = 0; a < na; a++)
+    for (int i = 0; i < w->n; i++) {
+      if (w->cref[i] != anc[a] || !sp_streq(nt_str(c->nt, w->node[i], "name"), nm)) continue;
+      if (anc[a] != k) return 0;
+      mine = 1;
+    }
+  return mine;
+}
+
+/* A class variable whose cref's ancestors hold two of its name (`@@rule` of a
+   superclass and of an included module, each written in its own body): CRuby
+   raises RuntimeError at the access ("class variable @@rule of Olympians is
+   overtaken by Gods"), where here the access reads one of them, so it is
+   refused */
+void refuse_overtaken_class_vars(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  /* the cref each `@@x =` and `@@x ||=` writes in */
+  CvarWrites w = { 0, NULL, NULL };
+  int cap = 0;
+  static const NodeKind wk[] = { NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode };
+  for (int j = 0; j < 2; j++) {
+    int cnt = 0;
+    const int *ids = nt_nodes_of_kind(nt, wk[j], &cnt);
+    cap += cnt;
+    w.node = sp_xrealloc(w.node, sizeof(int) * (size_t)(cap + 1));
+    for (int i = 0; i < cnt; i++) w.node[w.n++] = ids[i];
+  }
+  if (w.n == 0) { free(w.node); return; }
+  w.cref = sp_xmalloc(sizeof(int) * (size_t)w.n);
+  /* (a class below another that holds the name writes that one's: two holders take a module's) */
+  int mods = 0;
+  for (int i = 0; i < w.n; i++) {
+    w.cref[i] = elab_cvar_cref_at(c, w.node[i]);
+    if (w.cref[i] >= 0 && comp_class_is_module(c, &c->classes[w.cref[i]])) mods = 1;
+  }
+  if (!mods) { free(w.node); free(w.cref); return; }
+  static const NodeKind kinds[] = { NK_ClassVariableReadNode, NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode,
+                                    NK_ClassVariableAndWriteNode, NK_ClassVariableOperatorWriteNode };
+  for (size_t kk = 0; kk < sizeof kinds / sizeof kinds[0]; kk++) {
+    int cnt = 0;
+    const int *ids = nt_nodes_of_kind(nt, kinds[kk], &cnt);
+    for (int i = 0; i < cnt; i++) {
+      int id = ids[i];
+      const char *nm = nt_str(nt, id, "name");
+      int k = nm ? elab_cvar_cref_at(c, id) : -2;
+      if (k < 0) continue;
+      int anc[256], na = cvar_chain(c, k, anc, 256), front = -1, target = -1;
+      for (int a = 0; a < na; a++)
+        if (cvar_own_holder(c, &w, anc[a], nm)) {
+          if (front < 0) front = anc[a];
+          target = anc[a];
+        }
+      if (front < 0 || front == target) continue;
+      char msg[512];
+      snprintf(msg, sizeof msg, "class variable %s of %s is overtaken by %s (CRuby raises RuntimeError)",
+               nm, class_ruby_name(c, front), class_ruby_name(c, target));
+      unsupported_feature(c, id, msg);
+    }
+  }
+  free(w.node); free(w.cref);
+}
+
 /* Each node's parent in the tree as it stands (-1 for a root), for
    node_value_used_in_body. The caller frees it. */
 static int *node_parent_map(const NodeTable *nt) {
@@ -6358,7 +6445,14 @@ void register_sg_civ_after_extends(Compiler *c) {
       const char *base = j < k->nsg_readers ? k->sg_readers[j] : k->sg_writers[j - k->nsg_readers];
       char ivname[260];
       snprintf(ivname, sizeof ivname, "@%s", base);
-      if (!comp_is_sg_civ(k, base) && cmethod_names_ivar(c, i, ivname)) comp_add_sg_civ(k, base);
+      if (comp_is_sg_civ(k, base)) continue;
+      /* (also a class method an ancestor defines, which the class runs on itself: `1.times { attr_accessor :x }`
+         in the parent's `class << self` makes `def self.x = @x` there, and a bare `x` in the parent's class method
+         run on this class reaches that; this class's own accessor is the same `@x`) */
+      for (int a = i, g = 0; a >= 0 && a < c->nclasses && g < 256; a = c->classes[a].parent, g++) {
+        if (cmethod_names_ivar(c, a, ivname)) { comp_add_sg_civ(&c->classes[i], base); break; }
+        if (a == c->classes[a].parent) break;
+      }
     }
   }
 }
@@ -8582,6 +8676,17 @@ void register_ffi_decls(Compiler *c) {
       /* ffi_callback :name, [arg_specs], ret_spec -- declares a C
          function-pointer type usable as an ffi_func arg spec. */
       if (sp_streq(dname, "ffi_callback") || sp_streq(dname, "callback")) {
+        /* a trailing `package_only: true` (Spinel's own): see FfiCallback.package_only */
+        int package_only = 0;
+        if (nt_argv_kwh(nt, args, an) >= 0) {
+          int kn = 0; const int *kel = nt_arr(nt, args[an - 1], "elements", &kn);
+          for (int ki = 0; ki < kn; ki++) {
+            int kk = nt_ref(nt, kel[ki], "key"), kv = nt_ref(nt, kel[ki], "value");
+            const char *ks = kk >= 0 ? ffi_arg_str(nt, kk) : NULL;
+            if (ks && sp_streq(ks, "package_only") && kv >= 0 && nt_kind(nt, kv) == NK_TrueNode) package_only = 1;
+          }
+          an--;
+        }
         if (an < 3) continue;
         const char *cbname = ffi_arg_str(nt, args[0]);
         NodeKind arr_k = nt_kind(nt, args[1]);
@@ -8603,6 +8708,8 @@ void register_ffi_decls(Compiler *c) {
         c->ffi_callbacks[ci].nargs     = en;
         c->ffi_callbacks[ci].ret_spec  = sp_xstrdup(ret_spec);
         c->ffi_callbacks[ci].in_package = ffi_decl_in_package(c, s);
+        /* (a program's own callback is not taken at its word: it is active, as before) */
+        c->ffi_callbacks[ci].package_only = package_only && c->ffi_callbacks[ci].in_package;
         continue;
       }
 
@@ -8680,41 +8787,43 @@ void register_ffi_decls(Compiler *c) {
    inside a bundled package (such as OpenSSL::AlpnCallback) is active once a
    reachable call invokes an ffi_func taking a callback parameter. When active,
    reject `offload: true` declarations because an offloaded call runs on
-   another OS thread where a callback from C cannot run Ruby. */
+   another OS thread where a callback from C cannot run Ruby. A package's
+   callback declared `package_only: true` is called back only inside that
+   package's own calls (OpenSSL's ALPN and SNI callbacks, inside its
+   handshake), which never run on an offload thread, so it refuses only an
+   offload a package declares. Without it, `ctx.set_params`, which reaches
+   servername_cb= and so the SNI callback's registration, refused the
+   program's own offloaded sqlite3 calls beside Net::SMTP. */
 void ffi_check_active_callbacks(Compiler *c) {
   c->has_active_ffi_callback = 0;
-  if (c->n_ffi_callbacks > 0) {
-    for (int ci = 0; ci < c->n_ffi_callbacks; ci++) {
-      if (!c->ffi_callbacks[ci].in_package) {
-        c->has_active_ffi_callback = 1;
-        break;
+  int all = 0, pkg = 0;   /* an active callback that refuses every offload, one that refuses a package's */
+  for (int ci = 0; ci < c->n_ffi_callbacks && !all; ci++)
+    if (!c->ffi_callbacks[ci].in_package) all = 1;
+  if (!all && c->n_ffi_callbacks > 0) {
+    const NodeTable *nt = c->nt;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      Scope *encl = comp_scope_of(c, id);
+      if (encl && !encl->reachable) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0) continue;
+      if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+      const char *rcmod = key_name(c, recv);
+      const char *name = nt_str(nt, id, "name");
+      if (!rcmod || !name) continue;
+      int fi = ffi_find_func(c, rcmod, name);
+      if (fi < 0) continue;
+      for (int ai = 0; ai < c->ffi_funcs[fi].nargs; ai++) {
+        int cb = ffi_find_callback(c, rcmod, c->ffi_funcs[fi].args[ai]);
+        if (cb < 0) continue;
+        if (c->ffi_callbacks[cb].package_only) pkg = 1;
+        else all = 1;
       }
-    }
-    if (!c->has_active_ffi_callback) {
-      const NodeTable *nt = c->nt;
-      NT_FOREACH_KIND(nt, NK_CallNode, id) {
-        Scope *encl = comp_scope_of(c, id);
-        if (encl && !encl->reachable) continue;
-        int recv = nt_ref(nt, id, "receiver");
-        if (recv < 0) continue;
-        if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
-        const char *rcmod = key_name(c, recv);
-        const char *name = nt_str(nt, id, "name");
-        if (!rcmod || !name) continue;
-        int fi = ffi_find_func(c, rcmod, name);
-        if (fi < 0) continue;
-        for (int ai = 0; ai < c->ffi_funcs[fi].nargs; ai++) {
-          if (ffi_find_callback(c, rcmod, c->ffi_funcs[fi].args[ai]) >= 0) {
-            c->has_active_ffi_callback = 1;
-            break;
-          }
-        }
-        if (c->has_active_ffi_callback) break;
-      }
+      if (all) break;
     }
   }
+  c->has_active_ffi_callback = all || pkg;
   for (int fi = 0; c->has_active_ffi_callback && fi < c->n_ffi_funcs; fi++)
-    if (c->ffi_funcs[fi].offload)
+    if (c->ffi_funcs[fi].offload && (all || ffi_decl_in_package(c, c->ffi_funcs[fi].offload - 1)))
       ffi_decl_error(c, c->ffi_funcs[fi].offload - 1, "`offload: true` in a program with an ffi_callback is not supported: "
                      "the C function runs on another OS thread, where a callback cannot run Ruby");
 }
@@ -15429,6 +15538,17 @@ void inherit_members(Compiler *c) {
        the parent's pin disagrees with the child's */
     char *own_pin = (char *)sp_xcalloc((size_t)(oldn > 0 ? oldn : 1), 1);
     for (int k = 0; k < oldn && own_pin; k++) own_pin[k] = class_ivar_pinned(ci, old[k]) ? 1 : 0;
+    /* a Struct class under a class that is none (`class X < Struct`, whose
+       X.new(:a) makes the Struct), where X's ivars are a class method's
+       alone: the members stay ivars[0..nmembers), X's slots after them, and
+       X's struct has no field (check_class_layout_prefix) */
+    int pc_inst = 0;
+    for (int k = 0; k < pc->nivars && !pc_inst; k++) pc_inst = comp_ivar_on(pc, k, IVS_INST);
+    if (ci->is_struct && !pc->is_struct && !pc_inst)
+      for (int k = 0; k < ci->nmembers && k < oldn; k++) {
+        int idx = comp_ivar_intern(ci, old[k], old_sd[k]);
+        ivar_set_type(ci, idx, oldt[k]);
+      }
     for (int k = 0; k < pc->nivars; k++) {
       int idx = comp_ivar_intern(ci, pc->ivars[k], pc->ivar_side[k]);
       ivar_set_type(ci, idx, pc->ivar_types[k]);

@@ -165,6 +165,7 @@ void an_const_presence(Compiler *c);
    every read (analyze_const.c). */
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
+int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site);
 /* mixin_guard: 1 + the class of a path `K::NM` whose NM only an include that may not run brings,
    mixin_mod that include's module: the read asks whether it ran */
 typedef struct { const LocalVar *presence; int class_presence; int mixin_guard, mixin_mod; } ConstReadEffect;
@@ -264,6 +265,7 @@ const int *elab_node_parents(Compiler *c, int *n);
 /* refine.c: stamp every node with the refinements in force where it is written (a program with a `using` or a
    `refine` only), and the environment of node id (an index into Compiler.rf_envs, 0 for none) */
 void rf_stamp(Compiler *c);
+void rf_drop_unactivated(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
@@ -773,6 +775,10 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+/* Can a module included or prepended by cls supply name through its chain? */
+int elab_mixin_has_method(Compiler *c, int cls, const char *name);
+/* Include the full superclass chain and implicit Object tail. */
+int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name);
 /* The class whose singleton class a visibility word at id acts on (a `class << self` body's, in a class or a
    module, as lr_word_side reads its self), and in *levels how many singleton classes deep (2 in a `class << self`
    body inside another); -1 where its self is no singleton class or the record cannot tell */
@@ -1491,6 +1497,7 @@ int class_def_is_class(const NodeTable *nt, int def_node);   /* written as `clas
 int class_def_opens_frame(const NodeTable *nt, int def_node);   /* self and definee are the class */
 int class_def_opens_cref(const NodeTable *nt, int def_node);   /* its constants are a scope of their own */
 int program_writes_const_in(Compiler *c, const char *pn, const char *nm);   /* in a body of pn, or `pn::nm = v` */
+int const_leaf_on_class_table(Compiler *c, int k, const char *nm);   /* a write puts the leaf nm on class k's own table */
 void const_pairs_free(Compiler *c);   /* the pairs program_writes_const_in kept (analyze_util.c) */
 /* what a class builder's call (Class.new, Module.new) makes, as the
    builders' lowering noted it ahead of the walk (elab_builder_note); a copy
@@ -2203,6 +2210,8 @@ int block_param_multi_count(Compiler *c, int block, int idx);
 /* Returns the name of the leaf_idx-th leaf inside the MultiTargetNode at requireds[idx]. */
 const char *block_param_multi_leaf(Compiler *c, int block, int idx, int leaf_idx);
 
+NodeKind block_arg_bool_literal(Compiler *c, int e); /* NK_NONE unless all known leaves agree */
+
 /* Bound-Method (`method(:sym)`) resolution, shared with codegen. */
 const char *method_sym_arg(Compiler *c, int node);   /* :sym arg name, or NULL */
 int is_method_obj_call(Compiler *c, int node);        /* is node a method(:sym) call? */
@@ -2223,6 +2232,8 @@ int method_obj_alias_owner(Compiler *c, int node, int *sg); /* the class an alia
 int method_obj_from_class(Compiler *c, int node);
 const char *class_value_instance_method_sym(Compiler *c, int node); /* instance_method on a run-time class */
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless);
+int class_value_bind_call_static_ci(Compiler *c, int cap);
+int class_value_bind_call_arm_class(Compiler *c, int cap, int k);
 int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
 /* Capture sites that can supply an UnboundMethod. Caller frees *out. */

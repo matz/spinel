@@ -8063,6 +8063,16 @@ int emit_nullable_scalar_nil_only(Compiler *c, int id, Buf *b) {
   /* the Float's boolean operators: `&` is false, `|` and `^` the argument's truth */
   int bool_op = ans ? 0 : sp_streq(nm, "&") ? 1 : 2;
   if (ct != (sp_streq(nm, "!~") ? TY_BOOL : TY_POLY)) return 0;
+  /* (a String's to_a or to_h: its box is nil where the slot holds none) */
+  if (rt == TY_STRING) {
+    if (!ans || argc != 0) return 0;
+    int ts = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", ts);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? %s : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), sp_box_nil()); })",
+               ts, ans, nm, ts);
+    return 1;
+  }
   int tr = ++g_tmp, ta = -1;
   buf_printf(b, "({ %s _t%d = (", oint_ctype(rt), tr);
   emit_oint_expr(c, recv, rt, b);

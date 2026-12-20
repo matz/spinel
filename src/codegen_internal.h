@@ -617,7 +617,9 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
    MAX_ARG_OVERRIDE and falls back when there is none; the table always
    holds that many past its fill (argov_reserve). */
 #define MAX_ARG_OVERRIDE 64
-#define ARGOV_TEXT_LEN 160
+/* (room for a text naming two locals of the longest name the compiler takes,
+   SP_NAME_MAX, with their prefixes and a call around them) */
+#define ARGOV_TEXT_LEN 640
 /* Per slot: ARGOV_OINT, the bound text is an oint (view_bind_o); ARGOV_RAN,
    it is a temp the binder assigned before the binding is read
    (view_bind_temp; view_ran_first asks it); ARGOV_HELD, that temp is rooted

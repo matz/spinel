@@ -18989,7 +18989,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         /* an Integer or Float element with its nil: into the field's bit,
            or refused for a plain field */
         if (ck && oint_kind(ivt) && ivar_read_slot_is_oint(c, lefts[i])) {
-          char og[200], ipfx[300]; snprintf(og, sizeof og, "%s(%s, \"%s\")", ck, get_expr, ivnm);
+          char og[SP_NAMES_BUF], ipfx[300]; snprintf(og, sizeof og, "%s(%s, \"%s\")", ck, get_expr, ivnm);
           (void)ipfx;
           emit_ivar_lhs_otext(c, iv_h.cid, iv_rt, ivnm, iv_lhs, og, b);
         }

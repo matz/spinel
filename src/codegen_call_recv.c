@@ -10714,7 +10714,7 @@ int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char
   char dst_pfx[32]; snprintf(dst_pfx, sizeof dst_pfx, "_t%d->", tn);
   for (int j = 0; j < sc->nmembers; j++) {
     if (!nb_t || !nb_t[j]) continue;
-    char nf[32], dst[128]; snprintf(nf, sizeof nf, "_t%d.nil", nb_t[j]);
+    char nf[32], dst[SP_NAMES_BUF]; snprintf(nf, sizeof nf, "_t%d.nil", nb_t[j]);
     ivar_nilbit_assign(c, scid, j, dst_pfx, nf, dst, sizeof dst);
     buf_printf(b, " %s;", dst);
   }
@@ -11068,7 +11068,7 @@ static void emit_data_with_in_order(Compiler *c, int id, ClassInfo *sc, int t, i
   }
   for (int i = 0; i < sc->nmembers; i++) {
     if (!onil[i]) continue;
-    char tobj[32], nf[32], dst[128];
+    char tobj[32], nf[32], dst[SP_NAMES_BUF];
     snprintf(tobj, sizeof tobj, "_t%d->", tn);
     snprintf(nf, sizeof nf, "_t%d.nil", onil[i]);
     ivar_nilbit_assign(c, scid, i, tobj, nf, dst, sizeof dst);
@@ -11694,7 +11694,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     if (!raw_alloc) buf_puts(b, ");");
     for (int i = 0; i < sc->nmembers; i++) {
       if (!ivar_has_nilbit(c, scid, i)) continue;
-      char tobj[32], dst[128], src[128];
+      char tobj[32], dst[SP_NAMES_BUF], src[SP_NAMES_BUF];
       snprintf(tobj, sizeof tobj, "_t%d->", tn);
       if (onil[i]) {
         char nf[32]; snprintf(nf, sizeof nf, "_t%d.nil", onil[i]);

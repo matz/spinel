@@ -25586,7 +25586,7 @@ int desugar_block_capture_wrap(Compiler *c) {
     /* The wrapper's params get FRESH names and the body's references are
        renamed to them: the scope table is shared per-name, so celling the
        original name would also derail the outer loop's own plain binding. */
-    char wn[4][96];
+    char wn[4][SP_NAMES_BUF];
     int wreqs[4], wreads[4]; int ok = 1;
     for (int k = 0; k < rn && ok; k++) {
       snprintf(wn[k], sizeof wn[k], "__cap_%s_%s", comp_node_tag(c, id), pn[k]);

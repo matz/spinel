@@ -12560,7 +12560,7 @@ static int desugar_lazy_nilable_local(Compiler *c) {
     }
     int wpar = bad ? -1 : lnl_parent(nt, w);
     if (bad || wpar < 0) { free(rd); free(tp); free(fc); continue; }
-    char flag[96]; snprintf(flag, sizeof flag, "__lzn_%s_%s", vn, comp_node_tag(c, w));
+    char flag[SP_NAMES_BUF]; snprintf(flag, sizeof flag, "__lzn_%s_%s", vn, comp_node_tag(c, w));
     if (!scope_local_intern(sc, flag)) { free(rd); free(tp); free(fc); continue; }
     long long line = nt_int(nt, w, "node_line", 0), file = nt_int(nt, w, "node_file", 0);
     int base = nt->count;
@@ -49281,12 +49281,11 @@ static void poly_ivar_set_reference(Compiler *c, int id, int recv) {
   }
 }
 
-/* A name longer than this is refused (reject_overlong_names). The compiler
+/* A name longer than SP_NAME_MAX (types.h) is refused. The compiler
    composes names into buffers of fixed size in many places, and a name past
    them was cut short without a word: an attribute of 256 characters answered
    NoMethodError, one of 299 a TypeError. Up to this length every such place
    holds the name whole. */
-#define SP_NAME_MAX 240
 static void reject_overlong_name(Compiler *c, int id, const char *what, const char *nm, size_t len) {
   char msg[512];
   snprintf(msg, sizeof msg, "a %s of more than %d characters (`%.40s...`, %zu characters) is not supported: the "

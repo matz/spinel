@@ -8636,7 +8636,7 @@ static int cfj_local_key(Compiler *c, int v, const char *nm, char *out, size_t c
 static int cfj_opw_reads_unfollowed(Compiler *c) {
   const NodeTable *nt = c->nt;
   SpStrSet opw = {0}, opwn = {0}, seen = {0}, decl = {0};
-  char key[192];
+  char key[SP_NAMES_BUF];
   int any = 0;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);

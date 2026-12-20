@@ -526,6 +526,11 @@ void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
      SP_NAME(wn); const char *w = sp_namef(&wn, "%s=", base);
    A second sp_namef on the same SpName replaces the first. */
 typedef struct { char *heap; char sb[256]; } SpName;
+/* The longest name the compiler takes (reject_overlong_names refuses a
+   longer one), and a fixed buffer with room for a C text that composes a
+   few such names with their prefixes (`((sp_C *)_cap)->c_x`, `__cap_T_x`). */
+#define SP_NAME_MAX 240
+#define SP_NAMES_BUF 1024
 void sp_name_drop(SpName *n);
 const char *sp_namef(SpName *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #define SP_NAME(v) SpName v __attribute__((cleanup(sp_name_drop))) = { .heap = NULL }

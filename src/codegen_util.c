@@ -2811,7 +2811,7 @@ void emit_param_cell_publish(Compiler *c, int blk, const char *pname, Buf *b, in
   if (!plv || !plv->is_cell) return;
   const char *prn = rename_local(pname);
   if (cg_is_captured(prn)) return;
-  char pcell_buf[160];
+  char pcell_buf[SP_NAMES_BUF];
   emit_fresh_cell(c, plv, cell_var_name(prn, pcell_buf, sizeof pcell_buf), b, indent);
   emit_indent(b, indent);
   if (plv->type == TY_PROC)
@@ -2828,7 +2828,7 @@ void emit_param_cell_fresh(Compiler *c, int blk, const char *pname, Buf *b, int 
   if (!plv || !plv->is_cell) return;
   const char *prn = rename_local(pname);
   if (cg_is_captured(prn)) return;
-  char pcell_buf[160];
+  char pcell_buf[SP_NAMES_BUF];
   emit_fresh_cell(c, plv, cell_var_name(prn, pcell_buf, sizeof pcell_buf), b, indent);
 }
 void emit_block_locals_reset(Compiler *c, int blk, Buf *b, int indent) {
@@ -2867,7 +2867,7 @@ void emit_block_locals_reset(Compiler *c, int blk, Buf *b, int indent) {
              parameter is bound anew by every iteration too, and one shared
              cell had every proc a `&blk` callee stored answer the last
              value the parameter took (#4462). */
-          char pcell_buf[160];
+          char pcell_buf[SP_NAMES_BUF];
           emit_fresh_cell(c, plv, cell_var_name(prn, pcell_buf, sizeof pcell_buf), b, indent);
           emit_indent(b, indent);
           if (plv->type == TY_PROC)
@@ -2898,7 +2898,7 @@ void emit_block_locals_reset(Compiler *c, int blk, Buf *b, int indent) {
            slot is also the right per-iteration semantics: a proc created in
            this iteration copies the slot at creation, so it keeps this
            iteration's binding. */
-        char cellv_buf[160];
+        char cellv_buf[SP_NAMES_BUF];
         const char *cellv = cell_var_name(rn2, cellv_buf, sizeof cellv_buf);
         emit_fresh_cell(c, lv, cellv, b, indent);
       }
@@ -8743,7 +8743,7 @@ void emit_ivar_value_nilbit(Compiler *c, int cid, int iv, const char *obj, int v
     }
     else if (r.as_ty == TY_UNKNOWN) { buf_printf(b, "%s(", oint_unbox(t)); emit_expr(c, v, b); buf_puts(b, ")"); }
     else emit_oint_expr(c, v, t, b);
-    char nf[32], ba[200];
+    char nf[32], ba[SP_NAMES_BUF];
     snprintf(nf, sizeof nf, "_t%d.nil", to);
     ivar_nilbit_assign(c, cid, iv, obj, nf, ba, sizeof ba);
     buf_printf(b, "; %s; _t%d.v; })", ba, to);
@@ -8771,7 +8771,7 @@ void emit_ivar_write_nilbit(Compiler *c, int wid, int cid, int iv, const char *o
 void emit_ivar_text_nilbit(Compiler *c, int cid, int iv, const char *obj, const char *otext, Buf *b) {
   TyKind t = c->classes[cid].ivar_types[iv];
   int to = ++g_tmp;
-  char nf[32], ba[200];
+  char nf[32], ba[SP_NAMES_BUF];
   snprintf(nf, sizeof nf, "_t%d.nil", to);
   ivar_nilbit_assign(c, cid, iv, obj, nf, ba, sizeof ba);
   buf_printf(b, "({ %s _t%d = %s; %s; _t%d.v; })", oint_ctype(t), to, otext, ba, to);

@@ -54598,7 +54598,7 @@ int desugar_reader_index_write(Compiler *c) {
     if (!rn || !sc || sc->class_id < 0) continue;
     const char *iv = rdw_reader_ivar(c, recv, sc->class_id, sc->is_cmethod, rn);
     if (!iv) continue;
-    char ivn[128]; snprintf(ivn, sizeof ivn, "%s", iv);
+    char ivn[SP_NAMES_BUF]; snprintf(ivn, sizeof ivn, "%s", iv);
     int args = nt_ref(nt, id, "arguments");
     if (args < 0 || rdw_writes_ivar(nt, args, ivn)) continue;
     int ivr = nt_new_node(nt, "InstanceVariableReadNode");

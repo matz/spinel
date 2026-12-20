@@ -6822,7 +6822,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* an element of a pointer array is held by the shadow alone once the
        block takes it out of the array, and the block can allocate */
     if (sp_streq(k, "Ptr") && ty_gc_rootable(c, et_elem)) {
-      char sn[200]; snprintf(sn, sizeof sn, "lv_%s", p0);
+      char sn[SP_NAMES_BUF]; snprintf(sn, sizeof sn, "lv_%s", p0);
       emit_indent(g_pre, innerIndent); emit_gc_root_var(c, et_elem, sn, g_pre); buf_puts(g_pre, "\n");
     }
   }
@@ -12825,7 +12825,7 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
   /* (an Enumerable copy's receiver slot is in `given` and in the
      parameters, and out of the count CRuby reports) */
   int rs = arity_recv_slot(c, m);
-  char gs[256];
+  char gs[SP_NAMES_BUF];
   snprintf(gs, sizeof gs, rs ? "(%s) - 1" : "%s", given);
   if (method_is_sym_proc(c, m))
     buf_printf(g_pre, "if ((%s) == 0) sp_raise_cls(\"ArgumentError\", \"no receiver given\");\n", given);
@@ -14922,7 +14922,7 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     return;
   }
   const char *cn = c->classes[kd].c_name;
-  char arm_self[160];
+  char arm_self[SP_NAMES_BUF];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
   CgPre sv_pre = cg_pre_enter(apre, 0);
   ArmDflt sv_arm = arm_dflt_enter(arm_self, s);

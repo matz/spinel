@@ -3144,7 +3144,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        read as its sp_oint pairs the value with its bit; an oint static read
        as a plain scalar is its `.v`. */
     int want_o = g_oint_read; g_oint_read = 0;
-    char pfx[128]; pfx[0] = 0;
+    char pfx[SP_NAMES_BUF]; pfx[0] = 0;
     int is_static = 0, is_nil = 0;
     Buf ref; memset(&ref, 0, sizeof ref);
     /* which object the read names is holder_ivar_side's answer: the class's

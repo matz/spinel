@@ -172,6 +172,24 @@ static int fx_identical_stat(sp_RbVal v, struct stat *st) {
   return stat(path, st) == 0;
 }
 
+/* The size of the file that File.size?, File.zero? and File.empty? ask
+   about: a path, or an open IO taken by its descriptor (fstat), or a path
+   in the binary (FX_EMBED). Answers -1 for a file that is not there. */
+static long long fx_file_size_of(sp_RbVal v) {
+  struct stat st;
+  if (fx_is_io(v)) return fstat((int)sp_poly_arg_int_chk(fx_send(v, "fileno", 0, NULL)), &st) == 0 ? (long long)st.st_size : -1;
+  const char *path = sp_poly_arg_path(v);
+  SP_GC_ROOT_STR(path);
+  sp_file_path_check(path);
+  if (fx_path_embedded(path)) {
+    const char *clean = fx_path_clean(path);
+    size_t len = 0;
+    if (fx_embed_bytes(clean, &len) != NULL) return (long long)len;
+    if (fx_embed_dir(clean)) return 0;
+  }
+  return stat(path, &st) == 0 ? (long long)st.st_size : -1;
+}
+
 static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (FX_IS("join")) { *out = sp_box_str_new(sp_file_join_vals(argv, argc)); return 1; }
   /* File.readlines(path[, sep[, limit]], chomp:): the lines as IO#readlines
@@ -313,6 +331,13 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
     *out = sp_box_int(sp_file_truncate(path, sp_poly_arg_int_chk(argv[1])));
+    return 1;
+  }
+  if (FX_IS("size?") || FX_IS("zero?") || FX_IS("empty?")) {
+    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    long long n = fx_file_size_of(argv[0]);
+    if (FX_IS("size?")) *out = n > 0 ? sp_box_int((sp_int)n) : sp_box_nil();
+    else *out = sp_box_bool(n == 0);
     return 1;
   }
   static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
@@ -1433,7 +1458,7 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
   static const char *const names[] = { "open", "new", "foreach", "readlines", "join", "delete", "unlink",
                                        "write", "binwrite", "read", "binread",
                                        "exist?", "directory?", "file?", "symlink?", "chardev?", "blockdev?", "pipe?",
-                                       "socket?", "size", "basename", "dirname",
+                                       "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname",
                                        "extname", "readable?", "writable?", "executable?", "mtime", "atime",
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
                                        "absolute_path?", NULL };

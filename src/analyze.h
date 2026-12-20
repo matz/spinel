@@ -1418,6 +1418,7 @@ int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a 
    Object's; below -1 not known) and the name (NULL outside the load
    phase's walk) */
 int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf);
+int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf);
 /* The core slot of the builtin that owns the entity of the header at node,
    written under a builtin the program has not opened (`class
    String::Helper`); -1 for any other header */

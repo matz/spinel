@@ -3225,6 +3225,13 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     int one;
     if (lr_one_alias_class(c, nm, d, &one, core)) return one;
   }
+  /* (a class or module a lambda's body opened, which no point of the walk holds: `Shop::Item`
+     after `-> { module Shop; class Item; end; end }.call`, the class its header opened) */
+  if (o == ELAB_NO && nm && !lr_root_read(nt, node)) {
+    int own = k == NK_ConstantPathNode ? pc : at >= 0 && at < c->lrec->n && c->lrec->at[at] >= 0 ? lr_cref(c, c->lrec->at[at]) : LR_UNKNOWN_CLASS;
+    int u = own >= LR_MAIN ? elab_unplaced_header_class(c, own, nm) : -1;
+    if (u >= 0) return u;
+  }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
     int slot = builtin_core_class_slot(nm);
@@ -21104,6 +21111,22 @@ void elab_unplaced_headers_check(Compiler *c) {
   for (int i = 0; i < g_nunplaced_hdr; i++) { free(g_unplaced_hdr[i].ns); free(g_unplaced_hdr[i].leaf); }
   free(g_unplaced_hdr); g_unplaced_hdr = NULL; g_nunplaced_hdr = g_cunplaced_hdr = 0;
 }
+/* The class a class or module header at no point of its own (in a lambda's body, which
+   the walk does not place) opened as owner's constant leaf, -1 for none */
+int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r || !r->walk || !leaf) return -1;
+  for (int i = 0; i < r->nhdr; i++) {
+    const LrHeader *o = &r->hdr[i];
+    if (o->cls < 0 || o->cls >= c->nclasses || o->owner != owner || !o->leaf || !sp_streq(o->leaf, leaf) ||
+        !nt_is_class_or_mod_kind(nt_kind(nt, o->node)) || o->node >= r->n || r->at[o->node] < 0 ||
+        r->st[r->at[o->node]].node == o->node)
+      continue;
+    return o->cls;
+  }
+  return -1;
+}
 int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -21123,6 +21146,19 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   h->leaf = sp_xstrdup(lr_written_name(nt, cp));
   int pcore = -1;
   h->owner = k == NK_ConstantReadNode ? lr_cref(c, r->at[node]) : par < 0 ? LR_MAIN : lr_class_ref_at(c, par, &pcore);
+  /* (a header in a body the walk does not place, `-> { module Shop; class Item; end; end }`:
+     its statement is the lambda's, whose frame is the top level; the class it names
+     Item in is the header around it in that body) */
+  if (k == NK_ConstantReadNode && h->owner == LR_MAIN) {
+    const int *pm = comp_parent_map(c);
+    int lex = elab_lexical_header(nt, pm, node), st = r->at[node] >= 0 ? r->st[r->at[node]].node : -1;
+    int inside = 0;
+    for (int a = lex; a >= 0 && st >= 0 && !inside; a = pm[a]) inside = a == st;
+    if (inside && lex != st) {
+      int lc = elab_header_class(c, lex, NULL, NULL);
+      if (lc >= 0) h->owner = lc;
+    }
+  }
   /* (a path through a builtin the program does not reopen, `module
      Comparable::Ext::Group`: the class of the program its Ruby name names) */
   /* (a builtin the program has not opened, written by its own name: the
@@ -21166,6 +21202,14 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
     h->verdict = lr_entity_own_at(c, lr_bown(c->classes[h->owner].core_slot), h->leaf, elab_point_of(c, node), &d);
   h->found = d ? d->node : -1;
   h->want = d ? lr_class_of(c, d, NULL) : h->verdict == ELAB_NO ? LR_NEW : LR_UNKNOWN_CLASS;
+  /* (a nested header of the name an opening at no point of its own made in the same
+     owner, `class Shop::Item` after `-> { module Shop; class Item; end; end }.call`:
+     the record cannot tell that the opening ran, and it reopens that class, as a
+     top-level header reopens the class of its name such an opening made) */
+  if (h->want == LR_NEW && h->owner >= 0 && h->leaf) {
+    int u = elab_unplaced_header_class(c, h->owner, h->leaf);
+    if (u >= 0) h->want = u;
+  }
   /* Object's constant of a builtin's name the program has not written yet
      is the builtin's: the header reopens it, at the top level or in
      `class Object` */

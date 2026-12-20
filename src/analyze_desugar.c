@@ -2084,11 +2084,16 @@ static int me_runs_after(Compiler *c, int a, int at, int *once) {
   return *once && !elab_runs_before(c, a, at);
 }
 /* does any body of the class/module named `leaf` (outside skip) define instance method `m` where the node `at` runs
-   (-1: anywhere in the program)? */
+   (-1: anywhere in the program)? 1 yes, 0 no, -1 not known: each def is after `at` in the program's order where `at`
+   stands outside a method body, in a block that may run at once or later (`x.tap { }` before the record can tell) */
+/* (set where a def was passed over as one that runs after the point, or counted as one that ran before it: the
+   answer is the point's, not the final table's, and the fold that reads it does not put the name among those the
+   final tables answer, def_asked) */
+static int me_order_skipped;
 static int me_body_defines(Compiler *c, const char *leaf, const char *m, int skip, int at) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
-  int once = -1;
+  int once = -1, unsure = 0;
   int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
   for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
     if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
@@ -2099,10 +2104,17 @@ static int me_body_defines(Compiler *c, const char *leaf, const char *m, int ski
     for (int i = 0; i < bn; i++) {
       int rv = nt_ref(nt, bb[i], "receiver");
       /* a def the load record proves runs after the point asked is not there yet; one it cannot order counts */
-      if ((((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && me_stmt_defines(nt, bb[i], m)) || sce_pending_stmt_defines(nt, bb[i], m)) &&
-          !(me_runs_after(c, bb[i], at, &once) || ((at < 0 || !nt_within(par, at, id)) && me_runs_after(c, id, at, &once)))) return 1;
+      if (!(((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && me_stmt_defines(nt, bb[i], m)) || sce_pending_stmt_defines(nt, bb[i], m)))
+        continue;
+      int outside = at < 0 || !nt_within(par, at, id);
+      if (me_runs_after(c, bb[i], at, &once) || (outside && me_runs_after(c, id, at, &once))) { me_order_skipped = 1; continue; }
+      if (at >= 0 && outside && elab_order(c, id, at) == PROG_AFTER && !elab_in_method_body(c, at)) { unsure = 1; continue; }
+      /* (one that ran before the point is there by the point's order too) */
+      if (at >= 0 && elab_order(c, outside ? id : bb[i], at) == PROG_BEFORE) me_order_skipped = 1;
+      return 1;
     }
   }
+  if (unsure) return -1;
   return 0;
 }
 static const char *me_const_leaf(Compiler *c, int n) {
@@ -2162,7 +2174,8 @@ static int me_static_pred(Compiler *c, int pred) {
     NodeKind ak = nt_kind(nt, av[0]);
     const char *m = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
     if (!m) return -1;
-    return me_body_defines(c, leaf, m, -1, pred) ? 1 : 0;
+    int d = me_body_defines(c, leaf, m, -1, pred);
+    return d < 0 ? -1 : d;
   }
   return -1;
 }
@@ -10683,7 +10696,9 @@ static int engine_body_class_node(NodeTable *nt, int stmt) {
 static int me_record_defines(Compiler *c, const char *cls, const char *m, int in, int *is_data, const EngineAbsIx *ix);
 static int engine_method_absent(Compiler *c, const char *cls, const char *m, int in, int depth, const EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (builtin_method_known(cls, m) || me_body_defines(c, cls, m, in, in)) return 0;
+  if (builtin_method_known(cls, m)) return 0;
+  int bd = me_body_defines(c, cls, m, in, in);
+  if (bd) return bd > 0 ? 0 : -1;
   /* a Struct's or Data's members, the defs in its block, and the methods
      Struct or Data gives every instance (each, with ...) */
   int data = 0, rec = me_record_defines(c, cls, m, in, &data, ix);
@@ -11063,7 +11078,8 @@ static int me_record_defines(Compiler *c, const char *cls, const char *m, int in
    class here, or one the program does not define. */
 static int engine_method_own_absent(Compiler *c, const char *cls, const char *m, int in, const EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (me_body_defines(c, cls, m, in, in)) return 0;
+  int bd = me_body_defines(c, cls, m, in, in);
+  if (bd) return bd > 0 ? 0 : -1;
   /* (a Struct's or Data's members and the defs in its block are its own) */
   if (me_record_defines(c, cls, m, in, NULL, ix) > 0) return 0;
   if (is_builtin_class_name(cls) || is_builtin_module_name(cls) || builtin_class_id(cls)) return -1;
@@ -11129,6 +11145,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
       }
     }
     if (cls && m) engine_abs_ix_ensure(c, ix);
+    me_order_skipped = 0;
     int a = !cls || !m ? -1 : own ? engine_method_own_absent(c, cls, m, in, ix) :
             builtin_object_method_known(m) ? 0 : engine_method_absent(c, cls, m, in, 0, ix);
     /* (a def elsewhere could reach the class through a mixin; not asked of the own bodies alone) */
@@ -11146,7 +11163,9 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
         if (hit) return -1;
       }
     }
-    if (a >= 0) comp_def_asked_add(c, m);
+    /* (an answer the point's order gave, an absence before a def that runs later or a def that ran before it, is
+       the point's: other readers of the name keep theirs) */
+    if (a >= 0 && !me_order_skipped) comp_def_asked_add(c, m);
     return a;
   }
   /* `L::X.instance_method(:m)` of a module the program defines with that
@@ -11159,7 +11178,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
                       ? nt_str(nt, r, "name") : NULL;
     const char *m = ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
     return cls && m && !is_builtin_class_name(cls) && !is_builtin_module_name(cls) &&
-           me_body_defines(c, cls, m, in, in) ? 0 : -1;
+           me_body_defines(c, cls, m, in, in) > 0 ? 0 : -1;
   }
   /* Socket.const_defined?(:X) / defined?(Socket::X): the constants every
      platform defines are there; the rest only the run time knows */

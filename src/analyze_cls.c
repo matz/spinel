@@ -7397,9 +7397,13 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   for (int mi = 1; mi < c->nscopes; mi++) {
     Scope *s = &c->scopes[mi];
     f.has_super[mi] = (unsigned char)(s->body >= 0 && sup[mi]);
-    /* a rest parameter is an Array and a keyword rest a Hash, built around the arguments */
-    if (s->rest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->rest_idx), cf_bset(&f, 0, 0, 0, CORE_ARRAY));
-    if (s->kwrest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->kwrest_idx), cf_bset(&f, 0, 0, 0, CORE_HASH));
+    /* a rest parameter is an Array and a keyword rest a Hash, built around the
+       arguments: the set a literal of either has (NK_ArrayNode). With the
+       builtin class alone and no bv, a call that a held Class object K answers
+       too (`o[:r]` as `K[...]`, `o.values` beside a `def self.values`) was not
+       taken for the container's own as well, and no element was read */
+    if (s->rest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->rest_idx), cf_bv_nil_set(&f, CORE_ARRAY));
+    if (s->kwrest_idx >= 0) cf_add_set(&f, cf_param_el(&f, mi, s->kwrest_idx), cf_bv_nil_set(&f, CORE_HASH));
     if (!s->name || f.dead[mi]) continue;
     /* a method named like a call the analysis does not follow (`bind`,
        `send`, ...): such a call binds nothing, so its parameters are left
@@ -8992,7 +8996,7 @@ int cls_fact_excludes_instance(Compiler *c, int recv, int k) {
   if (!ci->is_native_class || comp_class_is_module(c, ci)) return 0;
   /* (a receiver no value reaches excludes none, as in cls_fact_excludes) */
   if (s->n == 0 && !s->bv && !s->os && !cls_bk_any(s)) return 0;
-  if (s->all || s->os || cls_bk_has(s, CLS_BK_OTHER)) return 0;
+  if (s->all || s->os) return 0;
   return !cls_set_has(s, k);
 }
 /* See compiler.h. */

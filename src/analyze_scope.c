@@ -5835,6 +5835,27 @@ static int body_assigns_civ(Compiler *c, int ci, const char *ivname) {
     for (int k = 0; k < n; k++)
       if (body_stmt_assigns_civ(c, c->nt, st[k], ivname)) return 1;
   }
+  /* ...or inside a statement whose value is read (`y = (@x = 9)`,
+     `(@x = 9).tap { }`): a write whose way up to the body crosses no
+     def, class, module or block, whose self is another */
+  static const NodeKind kinds[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+                                    NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
+  const NodeTable *nt = c->nt;
+  const int *par = NULL;
+  for (size_t q = 0; q < sizeof kinds / sizeof kinds[0]; q++)
+    NT_FOREACH_KIND(nt, kinds[q], id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !sp_streq(nm, ivname)) continue;
+      if (!par) par = comp_parent_map(c);
+      for (int up = par[id], hops = 0; up >= 0 && hops < 64; up = par[up], hops++) {
+        NodeKind uk = nt_kind(nt, up);
+        if (uk == NK_DefNode || uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode ||
+            uk == NK_BlockNode || uk == NK_LambdaNode || uk == NK_ProgramNode) break;
+        int hit = 0;
+        for (int b = 0; b < nb && !hit; b++) hit = o[b].body == up;
+        if (hit) return 1;
+      }
+    }
   return 0;
 }
 
@@ -10976,6 +10997,20 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
     }
     v[k++] = (BodyMix){ mx[i].node, mx[i].ref, mod, mx[i].kind, list, !mx[i].applied, mx[i].body };
     for (int q = np - 1; q >= 0; q--) v[k++] = (BodyMix){ mx[i].node, -1, pre[q], mx[i].kind, list, !mx[i].applied, mx[i].body };
+    /* (...and one the module prepends under a condition its body decides (`prepend P if c`): brought as a
+       conditional include of P whose cell is set where the module's prepend runs, in the list it runs in) */
+    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && mx[i].applied && mod >= 0 &&
+        comp_class_is_module(c, &c->classes[mod])) {
+      int cnm = 0;
+      const LrMixin *cm = elab_class_mixins(c, mod, &cnm);
+      for (int q = 0; q < cnm; q++) {
+        if (cm[q].kind != LR_PREPEND || cm[q].applied || cm[q].body > 0) continue;
+        int pm = elab_mixin_module(c, &cm[q]), cl = pm >= 0 && pm != mod ? elab_conditional_mixin_list(c, &cm[q]) : -1;
+        if (cl < 0) continue;
+        if (k + 1 > cap) { cap = (k + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)cap); }
+        v[k++] = (BodyMix){ cm[q].node, -1, pm, mx[i].kind, cl, 1, 0 };
+      }
+    }
   }
   *n = k;
   return v;

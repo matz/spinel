@@ -2742,6 +2742,12 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       if (repr_of(c, v).kind == RK_BOXED) {
         buf_puts(b, "sp_poly_as_bigint("); emit_expr(c, v, b); buf_puts(b, ")");
       }
+      /* a nil is the slot's NULL, as the statement form writes it: made a
+         Bignum of 0, `x = (if c then v = nil ... end)` answered 0 */
+      else if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
+      else if (ty_is_nil_or_void(repr_as_ty(c, v))) { buf_puts(b, "((void)("); emit_expr(c, v, b); buf_puts(b, "), (sp_Bigint *)NULL)"); }
+      /* ...and an Integer that can be nil carries it through (emit_bigint_operand) */
+      else if (repr_as_ty(c, v) == TY_INT && repr_has_opt(c, v)) emit_bigint_operand(c, v, b);
       else if (!emit_bigint_lit(c, v, b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, v, b); buf_puts(b, ")"); }
     }
     /* poly RHS into a scalar/string slot: the same unbox the statement form
@@ -4661,7 +4667,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   emit_class_value_key(c, par, tkn, b); buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
     if (k == obj_k) continue;
-    int ci2 = const_path_value_const(c, k, nm, cands, ncands);
+    int ci2 = const_path_value_const(c, k, nm, cands, ncands), vc = -1;
     if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) {
       buf_printf(b, " case %d: if (cst_%s__set) _t%d_r = ", k, c->consts[ci2].name, tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
@@ -4670,7 +4676,12 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
       buf_printf(b, " case %d: if (cst_%s) _t%d_r = ", k, c->consts[ci2].name, tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
-    else if (ci2 >= 0 || const_path_value_class(c, k, nm) >= 0) {
+    else if (ci2 < 0 && (vc = const_path_value_class(c, k, nm)) >= 0 && an_class_presence_is_read(c, vc)) {
+      /* (a class opened where the run decides: its presence flag) */
+      buf_printf(b, " case %d: if (sp_class_present_%d) _t%d_r = ", k, vc, tk);
+      emit_defined_label(b, "constant"); buf_puts(b, "; break;");
+    }
+    else if (ci2 >= 0 || vc >= 0) {
       buf_printf(b, " case %d: _t%d_r = ", k, tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
@@ -4862,6 +4873,8 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
     else if (nt_kind_is_constant(vk) &&
              effect.class_presence) {
       int reads[16], n = comp_defined_reads(c, id, reads, 16);
+      /* (a path through a value, `M.m::B`: the value's class picks the answer) */
+      if (n < 1 && vk == NK_ConstantPathNode && defined_value_path(c, v, b)) return 1;
       buf_puts(b, "(");
       for (int k = 0; k < n; k++) {
         if (k) buf_puts(b, " && ");
@@ -4869,6 +4882,12 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       }
       if (n < 1) buf_puts(b, "0");
       buf_puts(b, " ? "); emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
+      return 1;
+    }
+    else if (nt_kind_is_constant(vk) && effect.mixin_guard && !effect.presence) {
+      /* (a constant only an include that may not run brings: found where it ran) */
+      buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? ", effect.mixin_guard - 1, effect.mixin_mod);
+      emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
     }
     else if (vk == NK_ConstantReadNode) {
@@ -7361,6 +7380,18 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
        which the target and the value both take (masgn_el_lift_from) */
     TyKind lift = i >= 0 ? masgn_el_lift_from(c, id, i) : TY_UNKNOWN;
     Buf vb; memset(&vb, 0, sizeof vb);
+    /* an Integer or Float that can be nil is held with its nil (its
+       oint), which its reads take as they take the value itself: read
+       plain, a nil raised TypeError where the statement form stores it */
+    if (lift == TY_UNKNOWN && oint_kind(vt) && repr_has_opt(c, v)) {
+      emit_oint_expr(c, v, vt, &vb);
+      int t = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(vt), t, vb.p ? vb.p : "");
+      view_bind_temp_o(v, t);
+      free(vb.p);
+      continue;
+    }
     if (lift != TY_UNKNOWN) emit_array_lifted(c, v, lift, &vb);
     else emit_expr_face(c, v, vt, &vb);   /* (one representation: in the temp's face) */
     if (lift != TY_UNKNOWN) vt = TY_POLY_ARRAY;

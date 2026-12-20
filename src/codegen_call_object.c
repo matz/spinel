@@ -1856,9 +1856,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          a reopened builtin's super does not reach the builtin method yet. */
       !(!cplan_builtin_call(c, id) && ty_is_object(repr_as_ty(c, recv)) &&
         (call_answers(c, -1, ty_object_class(repr_as_ty(c, recv)), name, 0, &ml))) &&
-      !(!cplan_builtin_call(c, id) && repr_as_ty(c, recv) == TY_CLASS && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
-        const_node_class_index(c, recv) >= 0 &&
-        call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0) &&
+      /* (a class known where the call is -- a constant, or self for freeze, dup and clone -- whose own class
+         method of the name answers; a class body's `itself` is still taken for the class) */
+      !(!cplan_builtin_call(c, id) && repr_as_ty(c, recv) == TY_CLASS &&
+        (!is_itself_name(name) || nt_is_const_ref_kind(nt_kind(nt, recv))) &&
+        class_recv_user_cmethod(c, id, recv, name) >= 0) &&
       !(!cplan_builtin_call(c, id) && argc == 0 && repr_of(c, recv).kind == RK_BOXED && user_defines_or_reads(c, name) &&
         (!is_itself_name(name) || !user_defines_calls_super(c, name))) &&
       /* main is an Object: a method Object's chain holds (a module

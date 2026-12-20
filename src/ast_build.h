@@ -108,6 +108,16 @@ static inline int ast_call(NodeTable *nt, int recv, const char *name, int args_i
   return id;
 }
 
+/* A compiler-created closure must not dispatch to a user-defined
+   lambda method. Calls written by the program retain normal lookup. */
+static inline int ast_builtin_lambda(NodeTable *nt, int block) {
+  int id = ast_call(nt, -1, "lambda", -1);
+  if (id < 0) return -1;
+  nt_mark_builtin_call(nt, id);
+  nt_node_set_ref(nt, id, "block", block);
+  return id;
+}
+
 static inline int ast_call_args(NodeTable *nt, int recv, const char *name,
                                 const int *argv, int argc) {
   int id = ast_call(nt, recv, name, -1);

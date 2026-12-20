@@ -226,7 +226,7 @@ class Date
         h[:min]    = m[6].to_i
         h[:sec]    = m[7].to_i if m[7]
         h[:zone]   = m[8]
-        h[:offset] = fast_zone_offset(m[8])
+        h[:offset] = sp_zone_to_diff(m[8])
       end
       h
     end
@@ -506,7 +506,7 @@ class Date
           return {
             wday: wday, mday: m[2].to_i, mon: mon, year: m[4].to_i,
             hour: m[5].to_i, min: m[6].to_i, sec: m[7].to_i,
-            zone: zone, offset: fast_zone_offset(zone)
+            zone: zone, offset: sp_zone_to_diff(zone)
           }
         end
       end
@@ -630,7 +630,7 @@ class Date
       # (String() answers the zone itself; it tells the compiler what the
       # hash's value is)
       if h[:zone] && !h.key?(:offset)
-        h[:offset] = fast_zone_offset(String(h[:zone]))
+        h[:offset] = sp_zone_to_diff(String(h[:zone]))
       end
 
       h
@@ -836,38 +836,11 @@ class Date
     def parse_zone_and_offset(zone_str, hash)
       return unless zone_str
       hash[:zone] = zone_str
-      hash[:offset] = fast_zone_offset(zone_str)
+      hash[:offset] = sp_zone_to_diff(zone_str)
     end
 
     def parse_sec_fraction(frac_str)
       Rational(frac_str.to_i, 10 ** frac_str.length)
-    end
-
-    # Fast zone offset calculation for common patterns.
-    # Handles: Z/z, +HH:MM/-HH:MM, +HHMM/-HHMM, short named zones.
-    # Falls back to sp_zone_to_diff for complex cases.
-    def fast_zone_offset(zone_str)
-      len = zone_str.length
-
-      # Z/z
-      return 0 if len == 1 && (zone_str[0] == 'Z' || zone_str[0] == 'z')
-
-      if zone_str[0] == '+' || zone_str[0] == '-'
-        sc = StringScanner.new(zone_str.dup)
-        if sc.scan(/([+-])(\d{2}):?(\d{2})\z/)
-          sign = sc[1] == '-' ? -1 : 1
-          return sign * (sc[2].to_i * 3600 + sc[3].to_i * 60)
-        end
-      end
-
-      # Short named zones: gmt, utc, est, etc.
-      if len <= 3
-        off = sp_zone_lookup(zone_str.downcase)
-        return off if off
-      end
-
-      # Fall back to full parser
-      sp_zone_to_diff(zone_str)
     end
 
     # ------------------------------------------------------------------
@@ -1356,7 +1329,7 @@ class Date
             end
             if off_s
               off_s = "+#{off_s}" unless off_s.start_with?('+') || off_s.start_with?('-')
-              h[:offset] = fast_zone_offset(off_s)
+              h[:offset] = sp_zone_to_diff(off_s)
             end
           else
             h[:zone] = zone

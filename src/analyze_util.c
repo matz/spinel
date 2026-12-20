@@ -463,7 +463,7 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
    k that may not run whose constants hold nm, where k's ancestry as it
    stands for sure holds no such constant: the one whose run decides
    whether `K::NM` finds it. -1 for none, or for more than one. */
-int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
+static int class_const_by_may_mixin_at(Compiler *c, int k, const char *nm, int depth) {
   if (k < 0 || k >= c->nclasses || !nm || c->classes[k].is_builtin_const || c->classes[k].is_native_class) return -1;
   int sub = -1;
   g_cmhc_sure = 1;
@@ -479,7 +479,17 @@ int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
     if (mod >= 0) return -1;
     mod = m;
   }
+  /* (a module that holds the name only through its own include that may not run: that include's module decides) */
+  if (mod >= 0 && depth < 8) {
+    g_cmhc_sure = 1;
+    int msure = class_may_have_const(c, mod, nm, &sub, 1);
+    g_cmhc_sure = 0;
+    if (!msure) return class_const_by_may_mixin_at(c, mod, nm, depth + 1);
+  }
   return mod;
+}
+int class_const_by_may_mixin(Compiler *c, int k, const char *nm) {
+  return class_const_by_may_mixin_at(c, k, nm, 0);
 }
 /* See compiler.h. */
 int class_lacks_const(Compiler *c, int k, const char *nm) {
@@ -3291,9 +3301,19 @@ int lazy_method_chain(Compiler *c, int call) {
   int body = c->scopes[m].body;
   if (body < 0) return -1;
   int n = 0; const int *st = nt_arr(nt, body, "body", &n);
-  if (n != 1 || !st) return -1;
-  if (!chain_is_lazy_valued(c, st[0])) return -1;
-  return lazy_chain_self_free(c, st[0], 0) ? st[0] : -1;
+  if (!st || n < 1 || n > 2) return -1;
+  int ch = st[n - 1];
+  /* (a body that writes the chain to a local and answers the write, `x = src.lazy`, or the local after
+     it, `x = src.lazy; x`, answers the chain) */
+  if (n == 2) {
+    const char *wn = nt_kind(nt, st[0]) == NK_LocalVariableWriteNode ? nt_str(nt, st[0], "name") : NULL;
+    const char *rn = nt_kind(nt, ch) == NK_LocalVariableReadNode ? nt_str(nt, ch, "name") : NULL;
+    if (!wn || !rn || !sp_streq(wn, rn)) return -1;
+    ch = st[0];
+  }
+  if (nt_kind(nt, ch) == NK_LocalVariableWriteNode) ch = nt_ref(nt, ch, "value");
+  if (!chain_is_lazy_valued(c, ch)) return -1;
+  return lazy_chain_self_free(c, ch, 0) ? ch : -1;
 }
 int lazy_resolve_chain(Compiler *c, int n) {
   int a = lazy_alias_chain(c, n);
@@ -7637,19 +7657,6 @@ int name_is_synth_method(Compiler *c, const char *m) {
     for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si))
       if (dm_names_scope(c, si, m)) return 0;
     return 1;
-  }
-  /* `__to_enum_<m>`, the Enumerator generator for `to_enum(:m)`
-     (synth_to_enum_generators): it shares the DefNode of the method it
-     wraps, which a user method of that name never does */
-  if (strncmp(m, "__to_enum_", 10) == 0) {
-    for (int si = 0; si < c->nscopes; si++) {
-      Scope *s = &c->scopes[si];
-      if (!s->name || !sp_streq(s->name, m) || s->def_node < 0) continue;
-      for (int sj = 0; sj < c->nscopes; sj++)
-        if (c->scopes[sj].name && sp_streq(c->scopes[sj].name, m + 10) &&
-            c->scopes[sj].def_node == s->def_node) return 1;
-    }
-    return 0;
   }
   /* `__bam_<id>`: synthesized wrapper for a builtin/accessor Method object
      (desugar_builtin_method_obj), known by the bam_sym mark on its DefNode */

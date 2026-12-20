@@ -8,3 +8,22 @@ true
 "wrong constant name A::"
 "wrong constant name Not-a-name"
 [false, false]
+false
+false
+false
+"wrong constant name éa"
+"wrong constant name 猫"
+false
+false
+false
+true
+true
+NameError
+"wrong constant name Socket::::SOL_SOCKET"
+false
+TypeError
+"Socket::SOL_SOCKET::X does not refer to class/module"
+"wrong constant name Socket::SOL_SOCKET"
+false
+false
+"invalid symbol in encoding UTF-8 :\"A\\xFF\""

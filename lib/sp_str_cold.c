@@ -342,6 +342,31 @@ static const char *sp_str_inspect_x(const char *s, int xctl) {
 const char*sp_str_inspect(const char*s){return sp_str_inspect_x(s,s&&sp_str_is_binary(s));}
 /* A Symbol with an ASCII name is US-ASCII in CRuby: :"a\x00" */
 static const char*sp_sym_name_quote(const char*n){return sp_str_inspect_x(n,n&&(sp_str_is_binary(n)||sp_str_ascii_only(n)));}
+static int sp_ident_continue(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+         (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
+}
+
+/* A constant identifier must be a valid symbol before its spelling
+   is checked. A binary string admits any byte, with ASCII initials. */
+sp_bool sp_const_name_p(const char *s) {
+  if (!sp_str_valid_encoding(s))
+    sp_raise_cls("EncodingError", sp_str_concat(SPL("invalid symbol in encoding UTF-8 :"), sp_str_inspect(s)));
+  size_t len = sp_str_byte_len(s);
+  if (!len) return FALSE;
+  size_t i = 1;
+  if ((unsigned char)s[0] < 0x80) {
+    if (s[0] < 'A' || s[0] > 'Z') return FALSE;
+  } else {
+    if (sp_str_is_binary(s)) return FALSE;
+    uint32_t cp;
+    i = sp_utf8_decode(s, &cp);
+    if (!sp_uc_upper_or_title(cp)) return FALSE;
+  }
+  for (; i < len; i++) if (!sp_ident_continue((unsigned char)s[i])) return FALSE;
+  return TRUE;
+}
+
 /* A symbol prints without quotes when its name is a plain identifier (an
    @ivar / @@cvar / $gvar, or a bare name optionally ending in ? ! =) or a
    known operator method name; otherwise it is quoted like a string: :"a b". */
@@ -353,8 +378,7 @@ sp_bool sp_sym_plain_name_p(const char *p, sp_bool allow_suffix) {
   unsigned char c = (unsigned char)*p;
   if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80)) return FALSE;
   for (p++; (c = (unsigned char)*p) != '\0'; p++)
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9') || c == '_' || c >= 0x80)) break;
+    if (!sp_ident_continue(c)) break;
   if (allow_suffix && (*p == '?' || *p == '!' || *p == '=')) p++;
   return *p == '\0';
 }

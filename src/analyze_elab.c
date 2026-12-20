@@ -15092,8 +15092,19 @@ static int lr_vv_own(void *ud, int cls, int sg) {
      defs, which the desugar puts in Object's history and main's, are
      Kernel's, read once with main's, lr_table_twin) */
   if (v->from_class && !sg && cls >= 0 && cls == lr_core(v->c->lrec, CORE_OBJECT) && lr_kernel_only(v->c, h)) return 0;
+  int start = v->n;
   v->n = lr_hist_versions(v->c, h, v->out, v->n, v->cap);
-  return v->n < 0 ? LR_W_STOP : 0;
+  if (v->n < 0) return LR_W_STOP;
+  /* A definition present when the capture can first run shields every
+     later ancestor until a removal. An undef also stops lookup. */
+  if (v->capture && v->capture->region >= 0 && start < v->n && cls >= 0 && cls < v->c->nclasses &&
+      !comp_class_is_module(v->c, &v->c->classes[cls]) &&
+      elab_removable_at(v->c, cls, sg, v->name, *v->capture) == ELAB_YES) {
+    for (int i = start; i < v->n; i++) if (v->out[i].v->kind == LR_REMOVE) return 0;
+    if (v->includes) v->includes->covered = 1;
+    return LR_W_STOP;
+  }
+  return 0;
 }
 static int lr_vv_mixin(void *ud, int cls, int ref) {
   LrVers_ *v = ud;

@@ -10974,9 +10974,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
        builtin's yield lane. The body branches on it,
        `__bam_b ? __bam_r.m(..., &__bam_b) : __bam_r.m(...)`, so the
        no-block lane stays the plain call it always was. A Kernel
-       function's body above (kfn_else) keeps its own shape. */
+       function's body above (kfn_else) keeps its own shape. A Method
+       capture's builtin (`method`, `instance_method`, ...) takes no block
+       and ignores one, so its body is the one call: the two lanes were the
+       same run-time-name capture of every method twice (a large program's
+       `Kernel.instance_method(:method)` wrapper kept 135 MB of C). */
     if (unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
-    int bcall = body < 0 ? nt_clone_subtree(nt, call) : -1;
+    int blockless = is_method_object_name(sym) || is_instance_method_name(sym) || sp_streq(sym, "singleton_method");
+    int bcall = body < 0 && !blockless ? nt_clone_subtree(nt, call) : -1;
     if (bcall >= 0) {
       nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
       /* (a call written after desugar_builtins: the block form of an

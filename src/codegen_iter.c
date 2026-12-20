@@ -8410,6 +8410,298 @@ int is_enum_stream_walk(Compiler *c, int id) {
   return er >= 0 && repr_as_ty(c, er) == TY_ENUMERATOR;
 }
 
+/* A collector's each runs the block as a proc on its source. A
+   generator needs the reply at each yield, and each_with_object
+   needs to keep the item and memo together. Both use the else arm. */
+static void emit_stream_collector(Compiler *c, int block, int te, int tres, Buf *b, int indent) {
+  int top = ++g_tmp, tproc = ++g_tmp;
+  Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+  emit_indent(b, indent);
+  buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
+  emit_indent(b, indent);
+  emit_collector_test(b, top, 1);
+  buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
+  if (tres) buf_printf(b, "_t%d = ", tres);
+  buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);
+  emit_indent(b, indent); buf_puts(b, "else {\n");
+  free(pb.p);
+}
+
+static void emit_stream_block(Compiler *c, int id, int recv, int block, int ewi_walk,
+                              int te, int tv, int ti2, int tbv, Buf *b, int indent) {
+  Scope *bsc = comp_scope_of(c, block);
+  int body = nt_ref(c->nt, block, "body");
+  /* one parameter binds the element; two autosplat an array element,
+     or for each_with_index take the element and its index */
+  const char *qs[2] = { block_param_name(c, block, 0), block_param_name(c, block, 1) };
+  /* a lone `|x|` / `|*r|` over an Enumerator yielding two values
+     (desugar's enum_hop_yield_view) */
+  const char *view = ewi_walk ? NULL : nt_str(c->nt, recv, "enum_yield_view");
+  int enum_item_step = 0, enum_empty_tmp = 0;
+  if (!ewi_walk && !qs[1] && !view && builtin_yield_self_pair(c, id, &enum_item_step) == TY_ENUMERATOR && enum_item_step) {
+    enum_empty_tmp = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", enum_empty_tmp, tv);
+  }
+  for (int k = 0; k < 2; k++) {
+    if (!qs[k]) continue;
+    LocalVar *lvq = bsc ? scope_local(bsc, qs[k]) : NULL;
+    if (!lvq) continue;
+    char vx[128];
+    if (view && sp_streq(view, "first"))
+      snprintf(vx, sizeof vx, "sp_yielded_first(_t%d->yields_pair, _t%d)", te, tv);
+    else if (view)
+      snprintf(vx, sizeof vx, "sp_box_poly_array(sp_yielded_args(_t%d->yields_pair, _t%d))", te, tv);
+    else if (ewi_walk && k == 1) snprintf(vx, sizeof vx, "sp_box_int(_t%d - 1)", ti2);
+    else if (qs[1] && !ewi_walk) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, %d)", tv, k);
+    else if (enum_empty_tmp > 0 && k == 0)
+      snprintf(vx, sizeof vx, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d->yields_pair, _t%d))",
+               enum_empty_tmp, te, tv);
+    else snprintf(vx, sizeof vx, "_t%d", tv);
+    emit_indent(b, indent);
+    buf_printf(b, "lv_%s = ", rename_local(qs[k]));
+    if (ty_is_untyped(lvq->type)) buf_puts(b, vx);
+    else { Repr rq = repr_of_slot(c, lvq); emit_unbox_repr(c, rq, vx, b); }
+    buf_puts(b, ";\n");
+  }
+  if (body >= 0) {
+    char dst[24]; snprintf(dst, sizeof dst, "_t%d", tbv);
+    CgPre sv_pre = cg_pre_enter(b, indent);
+    int sv_es = g_cg.loop.enum_item_empty_tmp;
+    g_cg.loop.enum_item_empty_tmp = enum_empty_tmp;
+    emit_block_value_into(c, block, dst, 1, BV_DEST_DEFAULT, indent);
+    g_cg.loop.enum_item_empty_tmp = sv_es;
+    cg_pre_leave(sv_pre);
+  }
+}
+
+/* `e.each { }` on an Enumerator, as a statement: the analysis routed it
+   through a `to_a` it marked, which never ends for an endless or generator
+   Enumerator ([1, 2].cycle, Enumerator.new { loop { } }). Pull the elements
+   one at a time instead, from a walk of its own (the Enumerator's #next
+   cursor is not touched), so a `break` in the block ends it. */
+static int emit_enum_stream_walk(Compiler *c, int id, int recv, int block, int ewi_walk, Buf *b, int indent) {
+  int er = nt_ref(c->nt, recv, "receiver");
+  int tres = g_enum_walk_res; g_enum_walk_res = 0;
+  int te = ++g_tmp, tf = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp, ti2 = ++g_tmp, tbv = ++g_tmp;
+  Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, er, &rb);
+  emit_indent(b, indent);
+  buf_printf(b, "{ sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d);\n", te, rb.p ? rb.p : "NULL", te);
+  free(rb.p);
+  int coll = !ewi_walk && an_each_collector_arm(c, id);
+  if (coll) emit_stream_collector(c, block, te, tres, b, indent + 1);
+  /* a gsub or gsub! Enumerator's substitution, walked match by match with the block's values
+     (sp_enum_gsub_walk_next, as with_index walks it): each's block is the replacement's, where a
+     Ruby-written builtin (each_with_object's) runs it. Only a program that calls gsub has the walk. */
+  int tgw = (an_calls_named_first(c, "gsub") >= 0 || an_calls_named_first(c, "gsub!") >= 0) ? ++g_tmp : 0;
+  int tga = tgw ? ++g_tmp : 0, tgp = tgw ? ++g_tmp : 0, tgd = tgw ? ++g_tmp : 0;
+  if (tgw) {
+    emit_indent(b, indent + 1);
+    buf_printf(b, "sp_GsubWalk _t%d; sp_enum_gsub_walk_init(&_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d.pat); SP_GC_ROOT_STR(_t%d.s); SP_GC_ROOT(_t%d.out);\n",
+               tgw, tgw, te, tgw, tgw, tgw);
+    emit_indent(b, indent + 1);
+    buf_printf(b, "sp_PolyArray *_t%d = _t%d.e ? sp_PolyArray_new() : NULL; SP_GC_ROOT(_t%d); int _t%d = 0, _t%d = 0;\n",
+               tga, tgw, tga, tgp, tgd);
+  }
+  /* the walk starts here and reads a copy of its own
+     (sp_enum_walk) */
+  int live_walk = str_enum_h_made(c);
+  int tbw = live_walk ? ++g_tmp : 0;
+  if (live_walk) {
+    emit_indent(b, indent + 1);
+    buf_printf(b, "_t%d = sp_enum_walk(_t%d); sp_bool _t%d = _t%d ? _t%d->str_bytewise : 0;\n", te, te, tbw, te, te);
+  }
+  emit_indent(b, indent + 1);
+  buf_printf(b, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d);\n",
+             te, te, tf, te, tf);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "sp_int _t%d = 0, _t%d = 0; sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", ti, ti2, tv, tv);
+  /* a bsearch Enumerator (Array#bsearch without a block) visits the
+     elements its block's answers lead to, as its proc walk does
+     (sp_enum_bsearch_each_proc): [lo, hi] and the element last given */
+  int tlo = ++g_tmp, thi = ++g_tmp, tmid = ++g_tmp, tbs = ++g_tmp, tsat = ++g_tmp, tbf = tres ? ++g_tmp : 0;
+  emit_indent(b, indent + 1);
+  buf_printf(b, "sp_bool _t%d = _t%d && _t%d->is_bsearch && _t%d->bsearch_src, _t%d = 0",
+             tbs, te, te, te, tsat);
+  if (tbf) buf_printf(b, ", _t%d = 0", tbf);
+  buf_printf(b, "; sp_int _t%d = 0, _t%d = _t%d ? _t%d->bsearch_src->len : 0, _t%d = -1;\n",
+             tlo, thi, tbs, te, tmid);
+  /* the block's value, which the generator's `y.yield` answers when the
+     fiber resumes */
+  emit_indent(b, indent + 1);
+  emit_root_rbval(b, tbv, NULL, "\n");
+  /* An early exit (`break`, `return`, `raise`, `throw`) leaves a generator
+     source fiber suspended. Close the run in an ensure region so any
+     generator `ensure` blocks run before returning, matching CRuby. */
+  int region = !g_exc_abort && g_cg.fn.ensure_depth < MAX_ENSURE_DEPTH;
+  int eid = region ? ++g_tmp : 0;
+  if (region) emit_walk_ensure_open(c, eid, b, indent + 1);
+  int li = indent + 1 + region;
+  emit_indent(b, li);
+  buf_puts(b, "for (;;) {\n");
+  emit_indent(b, li + 1);
+  /* (the match before's block value goes in ahead of the next search) */
+  if (tgw) {
+    buf_printf(b, "if (SP_UNLIKELY(_t%d.e != NULL)) { if (_t%d) sp_enum_gsub_walk_put(&_t%d, _t%d); _t%d = 1; "
+                  "if (!sp_enum_gsub_walk_next(&_t%d, _t%d)) { _t%d = 1; break; } _t%d = sp_PolyArray_get(_t%d, sp_PolyArray_length(_t%d) - 1); }\n",
+               tgw, tgp, tgw, tbv, tgp, tgw, tga, tgd, tv, tga, tga);
+    emit_indent(b, li + 1);
+    buf_puts(b, "else ");
+  }
+  /* The live String byte walk and bsearch each have a separate cursor. */
+  if (live_walk) {
+    buf_printf(b, "if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n",
+               tbw, te, ti, tv, ti);
+    emit_indent(b, li + 1);
+    buf_puts(b, "else ");
+  }
+  buf_printf(b, "if (_t%d) { if (_t%d >= 0 && sp_enum_bsearch_narrow(&_t%d, &_t%d, _t%d, _t%d, &_t%d)) { ",
+             tbs, tmid, tlo, thi, tmid, tbv, tsat);
+  if (tbf) buf_printf(b, "_t%d = 1; ", tbf);
+  buf_printf(b, "break; } if (_t%d >= _t%d) break; _t%d = _t%d + (_t%d - _t%d) / 2; _t%d = _t%d->bsearch_src->data[_t%d]; }\n",
+             tlo, thi, tmid, tlo, thi, tlo, tv, te, tmid);
+  emit_indent(b, li + 1);
+  if (tres)
+    buf_printf(b, "else { sp_EnumRunStep step = sp_enum_run_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d);"
+                  " if (step != SP_ENUM_RUN_YIELD) { if (step == SP_ENUM_RUN_RETURN) _t%d = _t%d; break; } }\n",
+               te, tf, ti, tbv, tv, tres, tv);
+  else
+    buf_printf(b, "else if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d) != SP_ENUM_RUN_YIELD) break;\n",
+               te, tf, ti, tbv, tv);
+  emit_indent(b, li + 1);
+  buf_printf(b, "_t%d++;\n", ti2);   /* the element's index, for each_with_index */
+  emit_stream_block(c, id, recv, block, ewi_walk, te, tv, ti2, tbv, b, li + 1);
+  emit_indent(b, li);
+  buf_puts(b, "}\n");
+  /* (a substitution walked to its end: gsub! changes the receiver, and each answers what gsub answers) */
+  if (tgw) {
+    emit_indent(b, li);
+    buf_printf(b, "if (_t%d) { ", tgd);
+    if (tres) buf_printf(b, "_t%d = ", tres);
+    buf_printf(b, "sp_enum_gsub_walk_finish(&_t%d); }\n", tgw);
+  }
+  EnsureCtx completed;
+  if (region) completed = emit_walk_ensure_cleanup(eid, b, indent + 1);
+  emit_indent(b, indent + 1); buf_printf(b, "sp_enum_run_close(_t%d, _t%d);\n", te, tf);
+  if (region) emit_walk_ensure_finish(c, &completed, b, indent + 1);
+  if (tres) {
+    emit_indent(b, indent + 1);
+    buf_printf(b, "if (_t%d) _t%d = _t%d ? _t%d : (_t%d && _t%d < _t%d->bsearch_src->len ? _t%d->bsearch_src->data[_t%d] : sp_box_nil());\n",
+               tbs, tres, tbf, tv, tsat, tlo, te, te, tlo);
+    emit_indent(b, indent + 1);
+    buf_printf(b, "else if (!_t%d || !_t%d->gen) _t%d = sp_enum_walk_result(_t%d);\n", te, te, tres, te);
+    /* an arithmetic sequence's each_with_index answers what the step
+       call with a block does, its receiver */
+    if (ewi_walk) {
+      emit_indent(b, indent + 1);
+      buf_printf(b, "else if (_t%d->is_aseq) _t%d = sp_aseq_receiver(_t%d);\n", te, tres, te);
+    }
+  }
+  if (coll) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
+  emit_indent(b, indent);
+  buf_puts(b, "}\n");
+  return 1;
+}
+
+/* Dispatch a real callable through the Enumerable driver. A user
+   class that owns the name gets first refusal in the caller. */
+static int emit_forwarded_iteration(Compiler *c, int id, int irecv, const char *inm, int rfb, Buf *b, int indent) {
+  if (!iter_fwd_proc_to_driver(c, id)) return 0;
+  const char *pen = poly_enum_op_for(inm);
+  Buf pb0; memset(&pb0, 0, sizeof pb0);
+  if (!emit_forwarded_proc_arg(c, rfb, &pb0)) { free(pb0.p); return 0; }
+  int tp0 = ++g_tmp;
+  emit_indent(b, indent);
+  emit_root_ptr(b, "sp_Proc", tp0, pb0.p, "\n");
+  free(pb0.p);
+  Buf rb0; memset(&rb0, 0, sizeof rb0); emit_boxed(c, irecv, &rb0);
+  /* a Class value in the slot (`@k.each(&pr)`, each a method of K's
+     singleton class): the class-side arms of the poly dispatch take it
+     with the proc, where the driver walked no elements and answered
+     nothing (#12861) */
+  int clsw = 0, sv_cls_skip = g_cg.fn.cls_tag_skip;
+  { int ncc = 0; comp_cmethod_candidates(c, inm, &ncc);
+    if (ncc > 0 && g_cg.fn.cls_tag_skip != id) {
+      int tv = ++g_tmp, trc = ++g_tmp;
+      Buf pb; memset(&pb, 0, sizeof pb);
+      if (emit_poly_cls_value_prearm(c, id, inm, 0, NULL, NULL, NULL, NULL, NULL, tv, trc, TY_POLY, tp0, &pb)) {
+        emit_indent(b, indent);
+        buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_box_nil(); (void)_t%d;\n",
+                   tv, rb0.p ? rb0.p : "sp_box_nil()", tv, trc, trc);
+        free(rb0.p); memset(&rb0, 0, sizeof rb0); buf_printf(&rb0, "_t%d", tv);
+        emit_indent(b, indent); buf_puts(b, pb.p ? pb.p : ""); buf_puts(b, "{\n");
+        clsw = 1;
+      }
+      free(pb.p);
+    }
+  }
+  /* a Class value no class method of the name answers (`@n = N;
+     @n.each(&pr)`): CRuby's NoMethodError, where the driver walked
+     nothing. Written only where the receiver's class fact holds a
+     Class value, so a slot that cannot hold one keeps its C. */
+  if (!clsw) {
+    const ClsSet *cs = cls_fact_node(c, irecv);
+    if (cs && !cs->all && cls_set_next(cs, c->cls_fact_ncls - 1) >= 0) {
+      int tv = ++g_tmp;
+      emit_indent(b, indent);
+      emit_root_rbval(b, tv, rb0.p, "\n");
+      emit_indent(b, indent);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));\n", tv, inm, tv);
+      free(rb0.p); memset(&rb0, 0, sizeof rb0); buf_printf(&rb0, "_t%d", tv);
+    }
+  }
+  /* a class with no Enumerable raises before the proc is handed on */
+  emit_poly_iter_recv_reject(c, id, inm, &rb0, b, indent);
+  emit_indent(b, indent);
+  buf_printf(b, "(void)sp_poly_enum_proc(%s, %s, _t%d);\n", rb0.p ? rb0.p : "sp_box_nil()", pen, tp0);
+  free(rb0.p);
+  if (clsw) { emit_indent(b, indent); buf_puts(b, "}\n"); g_cg.fn.cls_tag_skip = sv_cls_skip; }
+  return 1;
+}
+
+static int emit_kernel_loop_stmt(Compiler *c, int id, int block, Buf *b, int indent) {
+  int lbody = kernel_loop_body(c, id, block);
+  /* a body nothing in which can raise StopIteration is a plain C loop: no
+     handler to open, and its locals stay out of memory */
+  if (!loop_may_stop(c, id)) {
+    emit_indent(b, indent); buf_puts(b, "for (;;) {\n");
+    emit_kernel_loop_body(c, lbody, b, indent + 1);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    return 1;
+  }
+  /* Kernel#loop rescues StopIteration to terminate normally (e.g. an external
+     Enumerator's #next at the end). Wrap the loop in a setjmp handler; a
+     StopIteration falls through, any other exception re-raises. */
+  int gcl = ++g_tmp;
+  emit_indent(b, indent); buf_printf(b, "int _gcb%d = sp_gc_nroots; (void)_gcb%d;\n", gcl, gcl);
+  emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
+  emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
+  emit_indent(b, indent + 1); buf_puts(b, "for (;;) {\n");
+  /* The frame this loop opened is live for its body: a `return` from inside
+     has to pop it on the way out, like any begin/rescue frame. Without the
+     accounting the handler stack grew by one per call and eventually wrote
+     past its end (#3781). */
+  g_cg.fn.exc_frame_depth++;
+  emit_kernel_loop_body(c, lbody, b, indent + 2);
+  g_cg.fn.exc_frame_depth--;
+  emit_indent(b, indent + 1); buf_puts(b, "}\n");
+  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  emit_indent(b, indent); buf_puts(b, "else {\n");
+  emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
+  emit_indent(b, indent + 1); buf_printf(b, "sp_gc_nroots = _gcb%d;\n", gcl);
+  /* a non-local unwind (throw / valued break) lands here only because this
+     frame sits between the thrower and its target -- pass it through, like
+     every begin/rescue handler does. */
+  emit_indent(b, indent + 1);
+  buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
+  emit_indent(b, indent + 1);
+  buf_puts(b, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  return 1;
+}
+
 /* The Float range Range#step walks in Floats. A literal whose begin
    arrives boxed is an Integer in one call and a Float in another: walked
    from its ends as written, it never builds the Integer Range that cannot
@@ -8643,325 +8935,19 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   if (g_arm.each_inline != id && poly_block_call_needs_dispatch(c, id))
     return each_split_applies(c, id) ? emit_each_split(c, id, 0, b, indent) : 0;
 
-  /* `e.each { }` on an Enumerator, as a statement: the analysis routed it
-     through a `to_a` it marked, which never ends for an endless or generator
-     Enumerator ([1, 2].cycle, Enumerator.new { loop { } }). Pull the elements
-     one at a time instead, from a walk of its own (the Enumerator's #next
-     cursor is not touched), so a `break` in the block ends it. */
   uint8_t op = iter_op_of(name);
-  int ewi_walk = (op == ITER_OP_EACH_WITH_INDEX);
-  if (is_enum_stream_walk(c, id)) {
-    int er = nt_ref(nt, recv, "receiver");
-    {
-      int tres = g_enum_walk_res; g_enum_walk_res = 0;
-      const char *q0 = block_param_name(c, block, 0), *q1 = block_param_name(c, block, 1);
-      Scope *bsc = comp_scope_of(c, block);
-      int body = nt_ref(nt, block, "body");
-      int te = ++g_tmp, tf = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp, ti2 = ++g_tmp, tbv = ++g_tmp;
-      Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, er, &rb);
-      emit_indent(b, indent);
-      buf_printf(b, "{ sp_Enumerator *_t%d = %s; SP_GC_ROOT(_t%d);\n", te, rb.p ? rb.p : "NULL", te);
-      free(rb.p);
-      /* a blockless collector's Enumerator (`a.map`, `a.select!`) answers
-         what the collector answers with the block, which the walk below
-         does not compute: as on a boxed receiver (iter_ewi_zip_poly_arms),
-         its each hands the block as a proc to the collector run on the
-         Enumerator's source (sp_enum_collector_each). A generator keeps
-         the walk, which feeds it the block's values, and so does an
-         each_with_object one: the walk takes each element and the memo as
-         one step and answers the memo (sp_enum_walk_result), where the
-         proc call spreads them, so a one-parameter block (the walk in
-         builtins/enumerator.rb's `__enumw_map`) lost the memo. Only a
-         program that makes such an Enumerator has the arm, and analysis
-         celled the block's captures for it. */
-      int coll = !ewi_walk && an_each_collector_arm(c, id);
-      if (coll) {
-        int top = ++g_tmp, tproc = ++g_tmp;
-        Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
-        emit_indent(b, indent + 1);
-        buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
-        emit_indent(b, indent + 1);
-        emit_collector_test(b, top, 1);
-        buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
-        if (tres) buf_printf(b, "_t%d = ", tres);
-        buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);
-        emit_indent(b, indent + 1); buf_puts(b, "else {\n");
-        free(pb.p);
-      }
-      /* a gsub or gsub! Enumerator's substitution, walked match by match with the block's values
-         (sp_enum_gsub_walk_next, as with_index walks it): each's block is the replacement's, where a
-         Ruby-written builtin (each_with_object's) runs it. Only a program that calls gsub has the walk. */
-      int tgw = (an_calls_named_first(c, "gsub") >= 0 || an_calls_named_first(c, "gsub!") >= 0) ? ++g_tmp : 0;
-      int tga = tgw ? ++g_tmp : 0, tgp = tgw ? ++g_tmp : 0, tgd = tgw ? ++g_tmp : 0;
-      if (tgw) {
-        emit_indent(b, indent + 1);
-        buf_printf(b, "sp_GsubWalk _t%d; sp_enum_gsub_walk_init(&_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d.pat); SP_GC_ROOT_STR(_t%d.s); SP_GC_ROOT(_t%d.out);\n",
-                   tgw, tgw, te, tgw, tgw, tgw);
-        emit_indent(b, indent + 1);
-        buf_printf(b, "sp_PolyArray *_t%d = _t%d.e ? sp_PolyArray_new() : NULL; SP_GC_ROOT(_t%d); int _t%d = 0, _t%d = 0;\n",
-                   tga, tgw, tga, tgp, tgd);
-      }
-      /* the walk starts here and reads a copy of its own
-         (sp_enum_walk) */
-      int live_walk = str_enum_h_made(c);
-      int tbw = live_walk ? ++g_tmp : 0;
-      if (live_walk) {
-        emit_indent(b, indent + 1);
-        buf_printf(b, "_t%d = sp_enum_walk(_t%d); sp_bool _t%d = _t%d ? _t%d->str_bytewise : 0;\n", te, te, tbw, te, te);
-      }
-      emit_indent(b, indent + 1);
-      buf_printf(b, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d);\n",
-                 te, te, tf, te, tf);
-      emit_indent(b, indent + 1);
-      buf_printf(b, "sp_int _t%d = 0, _t%d = 0; sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", ti, ti2, tv, tv);
-      /* a bsearch Enumerator (Array#bsearch without a block) visits the
-         elements its block's answers lead to, as its proc walk does
-         (sp_enum_bsearch_each_proc): [lo, hi] and the element last given */
-      int tlo = ++g_tmp, thi = ++g_tmp, tmid = ++g_tmp, tbs = ++g_tmp, tsat = ++g_tmp, tbf = tres ? ++g_tmp : 0;
-      emit_indent(b, indent + 1);
-      buf_printf(b, "sp_bool _t%d = _t%d && _t%d->is_bsearch && _t%d->bsearch_src, _t%d = 0",
-                 tbs, te, te, te, tsat);
-      if (tbf) buf_printf(b, ", _t%d = 0", tbf);
-      buf_printf(b, "; sp_int _t%d = 0, _t%d = _t%d ? _t%d->bsearch_src->len : 0, _t%d = -1;\n",
-                 tlo, thi, tbs, te, tmid);
-      /* the block's value, which the generator's `y.yield` answers when the
-         fiber resumes */
-      emit_indent(b, indent + 1);
-      emit_root_rbval(b, tbv, NULL, "\n");
-      /* An early exit (`break`, `return`, `raise`, `throw`) leaves a generator
-         source fiber suspended. Close the run in an ensure region so any
-         generator `ensure` blocks run before returning, matching CRuby. */
-      int region = !g_exc_abort && g_cg.fn.ensure_depth < MAX_ENSURE_DEPTH;
-      int eid = region ? ++g_tmp : 0;
-      if (region) emit_walk_ensure_open(c, eid, b, indent + 1);
-      int li = indent + 1 + region;
-      emit_indent(b, li);
-      buf_puts(b, "for (;;) {\n");
-      emit_indent(b, li + 1);
-      /* (the match before's block value goes in ahead of the next search) */
-      if (tgw) {
-        buf_printf(b, "if (SP_UNLIKELY(_t%d.e != NULL)) { if (_t%d) sp_enum_gsub_walk_put(&_t%d, _t%d); _t%d = 1; "
-                      "if (!sp_enum_gsub_walk_next(&_t%d, _t%d)) { _t%d = 1; break; } _t%d = sp_PolyArray_get(_t%d, sp_PolyArray_length(_t%d) - 1); }\n",
-                   tgw, tgp, tgw, tbv, tgp, tgw, tga, tgd, tv, tga, tga);
-        emit_indent(b, li + 1);
-        buf_puts(b, "else ");
-      }
-      /* The live String byte walk and bsearch each have a separate cursor. */
-      if (live_walk) {
-        buf_printf(b, "if (SP_UNLIKELY(_t%d)) { if (!sp_enum_str_byte_at(_t%d, _t%d, &_t%d)) break; _t%d++; }\n",
-                   tbw, te, ti, tv, ti);
-        emit_indent(b, li + 1);
-        buf_puts(b, "else ");
-      }
-      buf_printf(b, "if (_t%d) { if (_t%d >= 0 && sp_enum_bsearch_narrow(&_t%d, &_t%d, _t%d, _t%d, &_t%d)) { ",
-                 tbs, tmid, tlo, thi, tmid, tbv, tsat);
-      if (tbf) buf_printf(b, "_t%d = 1; ", tbf);
-      buf_printf(b, "break; } if (_t%d >= _t%d) break; _t%d = _t%d + (_t%d - _t%d) / 2; _t%d = _t%d->bsearch_src->data[_t%d]; }\n",
-                 tlo, thi, tmid, tlo, thi, tlo, tv, te, tmid);
-      emit_indent(b, li + 1);
-      if (tres)
-        buf_printf(b, "else { sp_EnumRunStep step = sp_enum_run_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d);"
-                      " if (step != SP_ENUM_RUN_YIELD) { if (step == SP_ENUM_RUN_RETURN) _t%d = _t%d; break; } }\n",
-                   te, tf, ti, tbv, tv, tres, tv);
-      else
-        buf_printf(b, "else if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d) != SP_ENUM_RUN_YIELD) break;\n",
-                   te, tf, ti, tbv, tv);
-      emit_indent(b, li + 1);
-      buf_printf(b, "_t%d++;\n", ti2);   /* the element's index, for each_with_index */
-      /* one parameter binds the element; two autosplat an array element,
-         or for each_with_index take the element and its index */
-      const char *qs[2] = { q0, q1 };
-      /* a lone `|x|` / `|*r|` over an Enumerator yielding two values
-         (desugar's enum_hop_yield_view) */
-      const char *view = ewi_walk ? NULL : nt_str(nt, recv, "enum_yield_view");
-      int enum_item_step = 0, enum_empty_tmp = 0;
-      if (!ewi_walk && !q1 && !view && builtin_yield_self_pair(c, id, &enum_item_step) == TY_ENUMERATOR && enum_item_step) {
-        enum_empty_tmp = ++g_tmp;
-        emit_indent(b, indent + 2);
-        buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", enum_empty_tmp, tv);
-      }
-      for (int k = 0; k < 2; k++) {
-        if (!qs[k]) continue;
-        LocalVar *lvq = bsc ? scope_local(bsc, qs[k]) : NULL;
-        if (!lvq) continue;
-        char vx[128];
-        if (view && sp_streq(view, "first"))
-          snprintf(vx, sizeof vx, "sp_yielded_first(_t%d->yields_pair, _t%d)", te, tv);
-        else if (view)
-          snprintf(vx, sizeof vx, "sp_box_poly_array(sp_yielded_args(_t%d->yields_pair, _t%d))", te, tv);
-        else if (ewi_walk && k == 1) snprintf(vx, sizeof vx, "sp_box_int(_t%d - 1)", ti2);
-        else if (q1 && !ewi_walk) snprintf(vx, sizeof vx, "sp_poly_massign_get(_t%d, %d)", tv, k);
-        else if (enum_empty_tmp > 0 && k == 0)
-          snprintf(vx, sizeof vx, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d->yields_pair, _t%d))",
-                   enum_empty_tmp, te, tv);
-        else snprintf(vx, sizeof vx, "_t%d", tv);
-        emit_indent(b, li + 1);
-        buf_printf(b, "lv_%s = ", rename_local(qs[k]));
-        if (ty_is_untyped(lvq->type)) buf_puts(b, vx);
-        else { Repr rq = repr_of_slot(c, lvq); emit_unbox_repr(c, rq, vx, b); }
-        buf_puts(b, ";\n");
-      }
-      if (body >= 0) {
-        char dst[24]; snprintf(dst, sizeof dst, "_t%d", tbv);
-        CgPre sv_pre = cg_pre_enter(b, li + 1);
-        int sv_es = g_cg.loop.enum_item_empty_tmp;
-        g_cg.loop.enum_item_empty_tmp = enum_empty_tmp;
-        emit_block_value_into(c, block, dst, 1, BV_DEST_DEFAULT, li + 1);
-        g_cg.loop.enum_item_empty_tmp = sv_es;
-        cg_pre_leave(sv_pre);
-      }
-      emit_indent(b, li);
-      buf_puts(b, "}\n");
-      /* (a substitution walked to its end: gsub! changes the receiver, and each answers what gsub answers) */
-      if (tgw) {
-        emit_indent(b, li);
-        buf_printf(b, "if (_t%d) { ", tgd);
-        if (tres) buf_printf(b, "_t%d = ", tres);
-        buf_printf(b, "sp_enum_gsub_walk_finish(&_t%d); }\n", tgw);
-      }
-      EnsureCtx completed;
-      if (region) completed = emit_walk_ensure_cleanup(eid, b, indent + 1);
-      emit_indent(b, indent + 1); buf_printf(b, "sp_enum_run_close(_t%d, _t%d);\n", te, tf);
-      if (region) emit_walk_ensure_finish(c, &completed, b, indent + 1);
-      if (tres) {
-        emit_indent(b, indent + 1);
-        buf_printf(b, "if (_t%d) _t%d = _t%d ? _t%d : (_t%d && _t%d < _t%d->bsearch_src->len ? _t%d->bsearch_src->data[_t%d] : sp_box_nil());\n",
-                   tbs, tres, tbf, tv, tsat, tlo, te, te, tlo);
-        emit_indent(b, indent + 1);
-        buf_printf(b, "else if (!_t%d || !_t%d->gen) _t%d = sp_enum_walk_result(_t%d);\n", te, te, tres, te);
-        /* an arithmetic sequence's each_with_index answers what the step
-           call with a block does, its receiver */
-        if (ewi_walk) {
-          emit_indent(b, indent + 1);
-          buf_printf(b, "else if (_t%d->is_aseq) _t%d = sp_aseq_receiver(_t%d);\n", te, tres, te);
-        }
-      }
-      if (coll) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
-      emit_indent(b, indent);
-      buf_puts(b, "}\n");
-      return 1;
-    }
+  if (is_enum_stream_walk(c, id))
+    return emit_enum_stream_walk(c, id, recv, block, op == ITER_OP_EACH_WITH_INDEX, b, indent);
+
+  int rfb = resolve_forwarded_block(c, block);
+  if (rfb < 0 || nt_kind(nt, rfb) == NK_BlockArgumentNode)
+    return emit_forwarded_iteration(c, id, recv, name, rfb, b, indent);
+  /* An inlined anonymous & uses the caller's literal block (#4618). */
+  if (rfb != block) {
+    block = rfb;
+    g_fwd_splice_body = nt_ref(nt, block, "body");
   }
-
-  /* `xs.each(&h)` forwards a real callable: there is no block body to splice,
-     and the loops below would run with an empty one -- silently doing nothing.
-     On a receiver only known at run time, hand the proc to the enumerable
-     driver; anything else declines to a path that can drive it. (The poly
-     dispatch above takes precedence: a user class owning the name has to see
-     the call, and its own `each` is not a container walk.) */
-  { int rfb = resolve_forwarded_block(c, block);
-    if (rfb < 0 || (nt_kind(nt, rfb) == NK_BlockArgumentNode)) {
-      const char *inm = nt_str(nt, id, "name");
-      int irecv = nt_ref(nt, id, "receiver");
-      const char *pen = inm ? poly_enum_op_for(inm) : NULL;
-      if (iter_fwd_proc_to_driver(c, id)) {
-        Buf pb0; memset(&pb0, 0, sizeof pb0);
-        if (!emit_forwarded_proc_arg(c, rfb, &pb0)) { free(pb0.p); return 0; }
-        int tp0 = ++g_tmp;
-        emit_indent(b, indent);
-        emit_root_ptr(b, "sp_Proc", tp0, pb0.p, "\n");
-        free(pb0.p);
-        Buf rb0; memset(&rb0, 0, sizeof rb0); emit_boxed(c, irecv, &rb0);
-        /* a Class value in the slot (`@k.each(&pr)`, each a method of K's
-           singleton class): the class-side arms of the poly dispatch take it
-           with the proc, where the driver walked no elements and answered
-           nothing (#12861) */
-        int clsw = 0, sv_cls_skip = g_cg.fn.cls_tag_skip;
-        { int ncc = 0; comp_cmethod_candidates(c, inm, &ncc);
-          if (ncc > 0 && g_cg.fn.cls_tag_skip != id) {
-            int tv = ++g_tmp, trc = ++g_tmp;
-            Buf pb; memset(&pb, 0, sizeof pb);
-            if (emit_poly_cls_value_prearm(c, id, inm, 0, NULL, NULL, NULL, NULL, NULL, tv, trc, TY_POLY, tp0, &pb)) {
-              emit_indent(b, indent);
-              buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_box_nil(); (void)_t%d;\n",
-                         tv, rb0.p ? rb0.p : "sp_box_nil()", tv, trc, trc);
-              free(rb0.p); memset(&rb0, 0, sizeof rb0); buf_printf(&rb0, "_t%d", tv);
-              emit_indent(b, indent); buf_puts(b, pb.p ? pb.p : ""); buf_puts(b, "{\n");
-              clsw = 1;
-            }
-            free(pb.p);
-          }
-        }
-        /* a Class value no class method of the name answers (`@n = N;
-           @n.each(&pr)`): CRuby's NoMethodError, where the driver walked
-           nothing. Written only where the receiver's class fact holds a
-           Class value, so a slot that cannot hold one keeps its C. */
-        if (!clsw) {
-          const ClsSet *cs = cls_fact_node(c, irecv);
-          int has_cv = 0;
-          for (int m = cs && !cs->all ? cls_set_next(cs, c->cls_fact_ncls - 1) : -1; m >= 0 && !has_cv; m = cls_set_next(cs, m))
-            has_cv = 1;
-          if (has_cv) {
-            int tv = ++g_tmp;
-            emit_indent(b, indent);
-            emit_root_rbval(b, tv, rb0.p, "\n");
-            emit_indent(b, indent);
-            buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));\n", tv, inm, tv);
-            free(rb0.p); memset(&rb0, 0, sizeof rb0); buf_printf(&rb0, "_t%d", tv);
-          }
-        }
-        /* a class with no Enumerable raises before the proc is handed on */
-        emit_poly_iter_recv_reject(c, id, inm, &rb0, b, indent);
-        emit_indent(b, indent);
-        buf_printf(b, "(void)sp_poly_enum_proc(%s, %s, _t%d);\n", rb0.p ? rb0.p : "sp_box_nil()", pen, tp0);
-        free(rb0.p);
-        if (clsw) { emit_indent(b, indent); buf_puts(b, "}\n"); g_cg.fn.cls_tag_skip = sv_cls_skip; }
-        return 1;
-      }
-      return 0;
-    }
-    /* An anonymous `&` inside an inlined body resolved to the CALLER's
-       literal block: the loops below read the block's params and body off
-       `block`, so it has to be that node, not the BlockArgumentNode -- with
-       the latter every loop ran with an empty body, silently doing nothing
-       (`def each(&) = @items.each(&)`, #4618). A named `&blk` never reached
-       this because desugar_value_callable_forwards rewrote it first. */
-    if (rfb != block) { block = rfb; g_fwd_splice_body = nt_ref(nt, rfb, "body"); } }
-
-
-  /* loop { ... } -- infinite loop, exited by break */
-  if (cplan_kernel_loop(c, id)) {
-    int lbody = kernel_loop_body(c, id, block);
-    /* a body nothing in which can raise StopIteration is a plain C loop: no
-       handler to open, and its locals stay out of memory */
-    if (!loop_may_stop(c, id)) {
-      emit_indent(b, indent); buf_puts(b, "for (;;) {\n");
-      emit_kernel_loop_body(c, lbody, b, indent + 1);
-      emit_indent(b, indent); buf_puts(b, "}\n");
-      return 1;
-    }
-    /* Kernel#loop rescues StopIteration to terminate normally (e.g. an external
-       Enumerator's #next at the end). Wrap the loop in a setjmp handler; a
-       StopIteration falls through, any other exception re-raises. */
-    int gcl = ++g_tmp;
-    emit_indent(b, indent); buf_printf(b, "int _gcb%d = sp_gc_nroots; (void)_gcb%d;\n", gcl, gcl);
-    emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-    emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
-    emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
-    emit_indent(b, indent + 1); buf_puts(b, "for (;;) {\n");
-    /* The frame this loop opened is live for its body: a `return` from inside
-       has to pop it on the way out, like any begin/rescue frame. Without the
-       accounting the handler stack grew by one per call and eventually wrote
-       past its end (#3781). */
-    g_cg.fn.exc_frame_depth++;
-    emit_kernel_loop_body(c, lbody, b, indent + 2);
-    g_cg.fn.exc_frame_depth--;
-    emit_indent(b, indent + 1); buf_puts(b, "}\n");
-    emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    emit_indent(b, indent); buf_puts(b, "else {\n");
-    emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-    emit_indent(b, indent + 1); buf_printf(b, "sp_gc_nroots = _gcb%d;\n", gcl);
-    /* a non-local unwind (throw / valued break) lands here only because this
-       frame sits between the thrower and its target -- pass it through, like
-       every begin/rescue handler does. */
-    emit_indent(b, indent + 1);
-    buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
-    emit_indent(b, indent + 1);
-    buf_puts(b, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return 1;
-  }
+  if (cplan_kernel_loop(c, id)) return emit_kernel_loop_stmt(c, id, block, b, indent);
 
   if (recv < 0) return 0;
   int body = nt_ref(nt, block, "body");

@@ -9177,6 +9177,22 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode, st = self ? *vs : BVIS_PUBLIC;
   /* A class may supply the send or the visibility method itself.
      Neither case installs a visibility word for the named method. */
+  /* (a word the class answers with a class method of its own, `def self.private(name)` for `private :m`, `def
+     self.private_class_method` for `private_class_method :m`: that method's call, no visibility word) */
+  if ((bvis || cvis) && self && !sent && !sg && cls >= 0 &&
+      (nt_int(nt, node, "vis_word_shadow", 0) ||
+       lr_word_overridden(x->c, cls, nm, elab_point_of(x->c, node), NULL, NULL) == ELAB_YES)) {
+    for (int i = 0; i < ac; i++)
+      if (nt_kind(nt, av[i]) == NK_DefNode) lr_def(x, av[i], fc, fs, *vs, may);
+    nt_node_set_int((NodeTable *)nt, node, "vis_word_shadow", 1);
+    /* (called on self, as `self.private :m` is) */
+    if (recv < 0) {
+      int base = nt->count;
+      nt_node_set_ref((NodeTable *)nt, node, "receiver", nt_new_node((NodeTable *)nt, "SelfNode"));
+      comp_stamp_nodes_from(x->c, base, node);
+    }
+    return;
+  }
   if (cvis && !sg && cls >= 0 && ac >= 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
     if (lr_record_alias_at(x->c, cls, av[0], p)) {
@@ -27819,7 +27835,15 @@ void elab_absent_aliases(Compiler *c) {
          undef or definition. Keep the alias and check the live entry
          where it runs, even if the source exists at the end of load. */
       int guarded = 0;
-      if (!stopped && h->b && h->a >= 0 && elab_runs_later(c, v->node)) {
+      /* (and an alias after an undef that may not have run, `undef_method` under a run-time condition: whether
+         the source is there is the run's to say) */
+      int may_undef = 0;
+      if (!stopped && h->b && h->a >= 0 && !elab_runs_later(c, v->node)) {
+        const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
+        for (int k = 0; src && k < src->n; k++)
+          if (src->v[k].kind == LR_UNDEF && lr_is_version(&src->v[k]) && src->v[k].may) { may_undef = 1; break; }
+      }
+      if (!stopped && h->b && h->a >= 0 && (may_undef || elab_runs_later(c, v->node))) {
         if (lr_prepend_presence(c, h->a, 1, v->target, elab_point_of(c, v->node)) == ELAB_YES) continue;
         const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
         for (int k = 0; src && k < src->n; k++)

@@ -120,6 +120,33 @@ static int ivar_recv_class_id(Compiler *c, int recv) {
    with the `.each` desugar_int_enum_with_index interposes or not? Its `<<`
    is the shift: read as a push, before that desugar gave the block its
    element type, it typed the parameter an Array. */
+/* The first parameter of the block of an Integer's or a Bignum's own count
+   walk (`k.times { |i| }`, upto, downto): an Integer, whose `<<` is a shift.
+   A Bignum's walk leaves the parameter untyped, and `i << 1` took it as an
+   Array's push. */
+static int int_walk_block_param(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  const int *par = rn ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int blk = par[recv];
+  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
+    NodeKind k = nt_kind(nt, blk);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
+    blk = par[blk];
+  }
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  int cr = nt_ref(nt, call, "receiver");
+  if (!cn || cr < 0 || !(sp_streq(cn, "times") || sp_streq(cn, "upto") || sp_streq(cn, "downto"))) return 0;
+  const char *p0 = block_param_name(c, blk, 0);
+  if (!p0 || !sp_streq(p0, rn)) return 0;
+  TyKind rt = infer_type(c, cr);
+  return (rt == TY_INT || rt == TY_BIGINT) && !an_user_defines_or_reads(c, cn);
+}
+
 static int int_enum_block_param(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
@@ -7022,7 +7049,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
          receiver is a shift, so don't promote its slot to an array. push/append
          take any number of arguments; every one of them is element evidence. */
-      if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv))) return 0;
+      if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv) ||
+                                   int_walk_block_param(c, recv))) return 0;
       /* nor, while the fixpoint runs, a local whose writes are all still
          untyped: a String's `<<` too (the second stage still takes it) */
       if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;
@@ -21130,6 +21158,7 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
   const char *sym = class_value_instance_method_sym(c, recv);
   if (!sym) return 0;
   for (int k = 0; n && k < c->nclasses; k++) {
+    if (!class_value_bind_call_arm_class(c, recv, k)) continue;
     int mi = class_value_bind_call_target(c, recv, k, sym, NULL);
     if (mi >= 0) *changed |= bind_args_params(c, id, mi, args + 1, n - 1);
   }

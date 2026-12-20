@@ -41165,6 +41165,18 @@ static int decl_stmt_literal(const NodeTable *nt, int s) {
   for (int i = 0; i < n; i++) if (!decl_stmt_literal(nt, el[i])) return 0;
   return 1;
 }
+/* Does statement s, one that only declares, declare anything: a def, alias, undef or constant in it (an empty
+   `begin; end` declares nothing) */
+static int decl_stmt_makes_any(const NodeTable *nt, int s) {
+  if (s < 0) return 0;
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode || k == NK_ConstantWriteNode ||
+      nt_int(nt, s, "rt_body_call", 0)) return 1;
+  if (k != NK_BeginNode && k != NK_StatementsNode && k != NK_RescueNode && k != NK_IfNode && k != NK_UnlessNode &&
+      k != NK_ElseNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, s); nt_child_next(nt, &_ci, &_ch); ) if (decl_stmt_makes_any(nt, _ch)) return 1; }
+  return 0;
+}
 /* A branch body of a conditional def: declarations, and literals the
    branch's value drops (`else 0`). *has counts the declarations. */
 static int branch_only_declares(const NodeTable *nt, int body, const ANameHash *defnames, int *has) {
@@ -41173,7 +41185,7 @@ static int branch_only_declares(const NodeTable *nt, int body, const ANameHash *
   for (int i = 0; i < n; i++) {
     if (decl_stmt_literal(nt, st[i])) continue;
     if (!nt_int(nt, st[i], "rt_body_call", 0) && !stmt_only_declares(nt, st[i], defnames)) return 0;
-    (*has)++;
+    if (decl_stmt_makes_any(nt, st[i])) (*has)++;
   }
   return 1;
 }
@@ -42594,9 +42606,15 @@ static int cn_branch_record(NodeTable *nt, int s) {
   static int seq;
   char bn[48];
   snprintf(bn, sizeof bn, "$__cn_branch%d", ++seq);
-  int preds[32], np = 0;
+  /* (every condition of the chain, however long) */
+  int cap = 0;
+  for (int cur = s; cur >= 0 && (nt_kind(nt, cur) == NK_IfNode || nt_kind(nt, cur) == NK_UnlessNode); cap++) {
+    int nx = nt_ref(nt, cur, nt_kind(nt, cur) == NK_UnlessNode ? "else_clause" : "subsequent");
+    cur = nx >= 0 && nt_kind(nt, nx) == NK_ElseNode ? -1 : nx;
+  }
+  int *preds = malloc(sizeof(int) * (size_t)(cap > 0 ? cap : 1)), np = 0;
   const char *dn = NULL;
-  for (int cur = s; cur >= 0 && np < 32 && (nt_kind(nt, cur) == NK_IfNode || nt_kind(nt, cur) == NK_UnlessNode); ) {
+  for (int cur = s; cur >= 0 && np < cap && (nt_kind(nt, cur) == NK_IfNode || nt_kind(nt, cur) == NK_UnlessNode); ) {
     int un = nt_kind(nt, cur) == NK_UnlessNode, sb = nt_ref(nt, cur, "statements"), m = 0;
     const int *ss = sb >= 0 ? nt_arr(nt, sb, "body", &m) : NULL;
     for (int j = 0; j < m && !dn; j++) if (nt_kind(nt, ss[j]) == NK_DefNode) dn = nt_str(nt, ss[j], "name");
@@ -42636,6 +42654,7 @@ static int cn_branch_record(NodeTable *nt, int s) {
   nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, rs));
   nt_node_set_ref(nt, ifn, "subsequent", -1);
   for (int k = 0; k < np; k++) nt_node_set_int(nt, preds[k], "node_line", nt_int(nt, s, "node_line", 0));
+  free(preds);
   nt_node_set_int(nt, ifn, "node_line", nt_int(nt, s, "node_line", 0));
   nt_node_set_int(nt, ifn, "node_file", nt_int(nt, s, "node_file", 0));
   return ifn;

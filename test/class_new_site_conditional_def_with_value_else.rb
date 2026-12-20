@@ -34,3 +34,11 @@ def make_trailing = Class.new { def hi = 3; $made_lit << new; nil }
 tr_x = make_trailing
 tr_y = make_trailing
 p tr_x == tr_y, $made_lit.size, tr_x.new.hi
+
+# an empty begin declares nothing: the condition runs again at each evaluation
+BegFlag = []
+def make_beg = Class.new { if BegFlag.empty?; begin; end; else; 2; end; def k = :k }
+beg_a = make_beg
+BegFlag << 1
+beg_b = make_beg
+p beg_a.new.k, beg_b.new.k

@@ -3309,6 +3309,16 @@ static int fx_vis_mask(const char *name) {
   return 0;
 }
 
+/* Whether Kernel is among the ancestors of k: a class has it through
+   Object, and a class of BasicObject has not. */
+static int fx_has_kernel(const FxClass *k) {
+  for (const FxClass *c = k; c; c = c->super)
+    if (c == L.object) return 1;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (!strcmp(e->mod->name, "Kernel")) return 1;
+  return 0;
+}
+
 /* method_defined?(name, inherit = true) and its kin. A method of the
    program answers by its visibility. With no such method, a class of the
    program has the methods of Object and Kernel only; any other builtin
@@ -3333,13 +3343,20 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
        protected builtin methods */
     int d = k->native ? -1 : fx_rs_defined(k, n, inherit);
     if (d == 1) return (mask >> FX_VIS_PUBLIC) & 1;
-    if (d < 0 || (mask >> FX_VIS_PRIVATE) & 1)
-      fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
+    if (d < 0) fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
+    /* the private builtin methods of the class and its ancestors, which
+       the table has apart from the public ones, and those of Kernel and
+       BasicObject that a class inherits */
+    if (fx_rs_private_defined(k, n, inherit) || (inherit && !k->is_module && ((fx_kernel_private(n) && fx_has_kernel(k)) || fx_basic_private(n))))
+      return (mask >> FX_VIS_PRIVATE) & 1;
     return 0;
   }
   /* a method of Object or Kernel, which a class inherits and a module
      does not */
-  if (!inherit || k->is_module || !(fx_object_method_name(n) || fx_kernel_private(n))) return 0;
+  if (!inherit || k->is_module) return 0;
+  if (fx_basic_private(n)) return (mask >> FX_VIS_PRIVATE) & 1;
+  if (fx_rs_instance("BasicObject", n)) return (mask >> FX_VIS_PUBLIC) & 1;
+  if (!fx_has_kernel(k) || !(fx_object_method_name(n) || fx_kernel_private(n))) return 0;
   return (mask >> (fx_kernel_private(n) ? FX_VIS_PRIVATE : FX_VIS_PUBLIC)) & 1;
 }
 
@@ -3993,7 +4010,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   int mask = fx_vis_mask(name);
   if (mask && name[strlen(name) - 1] == '?' && (argc == 1 || argc == 2)) {
     int inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    *out = sp_box_bool(fx_method_defined(k, mask, sp_sym_intern(fx_name_arg(argv[0])), inherit));
+    *out = sp_box_bool(fx_method_defined(k, mask, fx_method_name_arg(argv[0], name), inherit));
     return 1;
   }
   if (mask && name[strlen(name) - 1] == 's' && argc <= 1) {

@@ -27823,6 +27823,13 @@ static void cdef_value_classes(const NodeTable *nt, int b, CondDef x, CdefQ *q) 
     b = k == NK_ElseNode ? -1 : nt_ref(nt, b, k == NK_IfNode ? "subsequent" : "else_clause");
   }
 }
+/* Is statement list st the branch of an if or unless with no else (`(def m = 1) if c`), not of one with another
+   branch beside it (`c ? (def m = 1) : nil`)? */
+static int cdef_modifier_branch(const NodeTable *nt, int st) {
+  NT_FOREACH_KIND(nt, NK_IfNode, n) if (nt_ref(nt, n, "statements") == st) return nt_ref(nt, n, "subsequent") < 0;
+  NT_FOREACH_KIND(nt, NK_UnlessNode, n) if (nt_ref(nt, n, "statements") == st) return nt_ref(nt, n, "else_clause") < 0;
+  return 0;
+}
 static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefOpens *opens, int mark_reopen, CdefQ *q) {
   NodeKind k = nt_kind(nt, id);
   char *own = NULL;
@@ -27898,7 +27905,8 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
        is, which an alias chain around it reads (cdef_may_bind); the def takes the parentheses' place in the branch,
        whose value it is; in a class of the program, not a builtin's reopening, whose bare branch def the walk
        does not follow as well) */
-    else if (x.here && x.st >= 0 && pn == 1 && nt_kind(nt, ps[0]) == NK_DefNode && x.cls >= 0 && !cdef_builtin_class(c, x.cls)) {
+    else if (x.here && x.st >= 0 && pn == 1 && nt_kind(nt, ps[0]) == NK_DefNode && x.cls >= 0 && !cdef_builtin_class(c, x.cls) &&
+             cdef_modifier_branch(nt, x.st)) {
       int sn = 0; const int *ss = nt_arr(nt, x.st, "body", &sn);
       for (int i = 0; i < sn; i++)
         if (ss[i] == id) {

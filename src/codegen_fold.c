@@ -1796,7 +1796,13 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     char es[64]; typed_elem_getf(es, sizeof es, rt, rk, "_t%d, _t%d", trecv, ti);
     int np = 0; while (block_param_name(c, block, np)) np++;
     int splat = gather || (bare && (rr.elem == TY_POLY || rr.kind == RK_BOXED)) || (rr.elem == TY_POLY && np >= 2 && !block_param_is_multi(c, block, 0));
-    int use_shadow = !splat && binding.changed && et != TY_UNKNOWN;
+    /* (a boxed parameter a nested block writes takes the element boxed, bp_elem_read: arm_param_kept_boxed) */
+    int kept_box = rk && (sp_streq(rk, "Int") || sp_streq(rk, "Float") || sp_streq(rk, "Str")) && arm_param_kept_boxed(c, block, &binding);
+    /* (and a parameter of those kinds the block writes, of a slot of its own: the survivor is the element, not it) */
+    int elem_push = kept_box || (rk && (sp_streq(rk, "Int") || sp_streq(rk, "Float") || sp_streq(rk, "Str")) && !splat && !bare &&
+                                 block_param_name(c, block, 0) &&
+                                 subtree_writes_var(c, nt_ref(c->nt, block, "body"), block_param_name(c, block, 0), VW_LOCAL));
+    int use_shadow = !splat && binding.changed && et != TY_UNKNOWN && !kept_box;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
     emit_ctype(c, rt, g_pre);
@@ -1861,6 +1867,13 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
       emit_elem_entry(g_pre, 0, rt, rk, "push", "_o");
       buf_printf(g_pre, "(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", tres, rk, trecv, ti);
+    }
+    /* (a parameter the block's nested block may have written holds no longer the element: the element itself) */
+    else if (elem_push) {
+      buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
+      if (sp_streq(rk, "Str")) buf_printf(g_pre, "sp_StrArray_push_e(_t%d, sp_StrArray_get_e(_t%d, _t%d));\n", tres, trecv, ti);
+      else if (keep_nil) buf_printf(g_pre, "sp_%sArray_push_o(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", rk, tres, rk, trecv, ti);
+      else buf_printf(g_pre, "sp_%sArray_push(_t%d, sp_%sArray_get(_t%d, _t%d));\n", rk, tres, rk, trecv, ti);
     }
     /* (the parameter may hold the handle or its bytes: the String Array holds the handle) */
     else if (rk && typed_elem_is_handle(array_kind_ty(rk)) && !keep_nil) {
@@ -5016,8 +5029,15 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   const int *block_stmts = block_body >= 0 ? nt_arr(nt, block_body, "body", &block_n) : NULL;
   ArmBinding binding = {0};
   int fold_view = -1;
+  /* (a boxed element parameter a nested block writes keeps its slot, and takes the element boxed) */
+  int vo_box = 0;
   if (block >= 0) {
     binding = indexed_terminal_binding(c, block, elem_t);
+    if (elem_t != TY_POLY && arm_param_kept_boxed(c, block, &binding)) {
+      vo_box = 1;
+      binding.type[0] = TY_POLY;
+      binding.changed = binding.slot[1] && binding.saved[1] != binding.type[1];
+    }
     fold_view = view_push_binding(c, block, &binding, block_stmts, block_n);
   }
   LocalVar *li = binding.slot[1];
@@ -5060,7 +5080,13 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   }
   if (block >= 0) {
     emit_indent(g_pre, din);
-    if (bp_slot_oint(c, block, vo, k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
+    if (vo_box) {
+      char src[96]; typed_elem_getf(src, sizeof src, rt, k, "_t%d, _t%d", ta, ti);
+      buf_printf(g_pre, "lv_%s = ", rename_local(vo));
+      Buf bx = {0}; emit_boxed_elem_read(c, elem_t, src, &bx); buf_puts(g_pre, bx.p ? bx.p : src); free(bx.p);
+      buf_puts(g_pre, ";\n");
+    }
+    else if (bp_slot_oint(c, block, vo, k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(elem_t), rename_local(vo), k, ta, ti);
     else { emit_storage_ctype(c, elem_t, g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", rename_local(vo), k, typed_elem_store_sfx(rt), ta, ti); }
     emit_indent(g_pre, din);
     emit_int_block_local(g_pre, li, rename_local(io), tidx);

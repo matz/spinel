@@ -14611,6 +14611,19 @@ static char *ivar_field_ctype(Compiler *c, TyKind t) {
    Exception subclasses are laid out after the sp_Exception header, so only
    an ancestor on the same side of that line is compared. */
 static void check_class_layout_prefix(Compiler *c) {
+  /* a `super` in an instance method of a `class X < Struct` base: the
+     method runs in the Struct classes X.new makes, whose copy of it found
+     X's own method above them */
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    int k = sc->class_id;
+    if (sc->is_cmethod || k < 0 || c->classes[k].is_struct || !scope_calls_super(c, s)) continue;
+    int bid = class_builtin_superclass(c, k);
+    if (bid != -145 && bid != -146) continue;
+    for (int d = 0; d < c->nclasses; d++)
+      if (d != k && c->classes[d].is_struct && is_descendant(c, d, k))
+        unsupported_feature(c, sc->def_node, "super in a method of a `class X < Struct` base is not supported");
+  }
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || is_builtin_reopen(ci->name)) continue;
@@ -14619,6 +14632,16 @@ static void check_class_layout_prefix(Compiler *c) {
       ClassInfo *pc = &c->classes[a];
       if (pc->is_native_class || is_builtin_reopen(pc->name)) continue;
       if (class_is_exc_subclass(c, a) != is_exc) continue;
+      /* a `class X < Struct` base above the Struct X.new(:a) makes: its
+         struct has no field when its ivars are a class method's, and an
+         instance variable of X's would take a member's slot */
+      int bid = ci->is_struct && !pc->is_struct ? class_builtin_superclass(c, a) : 0;
+      if (bid == -145 || bid == -146) {
+        for (int k = 0; k < pc->nivars; k++)
+          if (comp_ivar_on(pc, k, IVS_INST))
+            unsupported_feature(c, pc->def_node, "an instance variable in a method of a `class X < Struct` base, under the Struct that X.new makes");
+        continue;
+      }
       if (pc->nivars > ci->nivars) {
         fprintf(stderr, "spinel: class layout: %s has %d ivars but its ancestor %s has %d\n",
                 ci->name, ci->nivars, pc->name, pc->nivars);

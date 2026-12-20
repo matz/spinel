@@ -1082,9 +1082,8 @@ static int value_jump_away(Compiler *c, int r) {
   int j = vp_value_jump(c->nt, r);
   return j >= 0 && !(nt_kind(c->nt, j) == NK_NextNode && next_is_block_value(c, j)) ? j : -1;
 }
-/* The value a jump's expression form ends in (emit_next_expr; the break and
-   return arm of emit_expr_node): never reached, at the jump's own type, a placeholder
-   for the C type of the expression. */
+/* The unreachable value in emit_jump_expr gives the surrounding C
+   expression the jump's own type. */
 static const char *jump_placeholder(Compiler *c, int j) {
   const NodeTable *nt = c->nt;
   const char *dv = NULL;
@@ -2080,31 +2079,46 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
 
 static void emit_expr_node(Compiler *c, int id, Buf *b);
 
-/* `next v` in value position -- the tail of a proc/block body, as in
-   `proc { next 5 }`. Leaving the block with a value IS the body's value
-   there, so the expression is just v (a bare `next` yields nil). The
-   early-exit forms are handled by the statement emitter (#3026).
-
-   A `next` an expression holds anywhere else -- `x = (c ? (next 5) : 7)`,
-   `c && (next)` ahead of more statements, an argument, an element -- leaves
-   the block from there: the statement emitter's lowering inside a statement
-   expression, which a `continue`, a `return` or a `goto` may leave. The
-   value after it is never reached and gives the expression the C type it
-   had. Answers 0 for a tail `next` with several values, which the caller
-   refuses as before. */
-static int emit_next_expr(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int nvc; const int *nv = nt_call_args(nt, id, &nvc);
-  if (!next_is_block_value(c, id)) {
-    buf_puts(b, "({\n");
-    emit_stmt(c, id, b, g_indent + 1);
-    emit_indent(b, g_indent + 1);
-    buf_printf(b, "%s; })", jump_placeholder(c, id));
-    return 1;
+/* At the tail of a block, next supplies the value directly. The other
+   jumps leave through the statement emitter. The unreachable placeholder
+   gives the enclosing C expression its type (#3026). */
+static void emit_jump_expr(Compiler *c, int id, NodeKind kind, Buf *b) {
+  if (kind == NK_NextNode && next_is_block_value(c, id)) {
+    int n;
+    const int *args = nt_call_args(c->nt, id, &n);
+    if (n == 1) emit_expr(c, args[0], b);
+    else if (!n) buf_puts(b, "sp_box_nil()");
+    else unsupported(c, id, "expression");
+    return;
   }
-  if (nvc == 1) { emit_expr(c, nv[0], b); return 1; }
-  if (nvc == 0) { buf_puts(b, "sp_box_nil()"); return 1; }
-  return 0;
+  buf_puts(b, "({\n");
+  emit_stmt(c, id, b, g_indent + 1);
+  emit_indent(b, g_indent + 1);
+  buf_printf(b, "%s; })", jump_placeholder(c, id));
+}
+
+/* Keep the jump inline so preceding expressions in (work; retry) run. */
+static void emit_retry_expr(Compiler *c, int id, Buf *b) {
+  if (!g_cg.fn.retry_label) { unsupported(c, id, "retry (outside rescue)"); return; }
+  buf_puts(b, "({ ");
+  emit_retry_unwind(b);
+  buf_printf(b, "goto %s; 0; })", g_cg.fn.retry_label);
+}
+
+/* The method definition is emitted separately. A singleton definition
+   also activates the method on its receiver before yielding its name. */
+static void emit_def_expr(Compiler *c, int id, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  int ci = sg_activates_ci(c, id), recv = nt_ref(c->nt, id, "receiver");
+  sg_refused_def(c, id);
+  int activate = ci >= 0 && recv >= 0;
+  if (activate) {
+    buf_puts(b, "((void)"); emit_sg_frozen_check(c, ci, id, recv, b);
+    buf_puts(b, ", ((void)(("); emit_sg_recv(c, id, recv, b);
+    buf_printf(b, ")->cls_id = %d)), ", ci);
+  }
+  buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, name ? name : ""));
+  if (activate) buf_puts(b, ")");
 }
 
 /* How many expressions enclose the one being emitted: a call nested in an
@@ -6287,7 +6301,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        answer the left, which is the only value the chain can produce (#3777).
        A return or a break in parentheses is the same jump:
        `(v = h[k]) || (return "none")`. A `next` in parentheses is an
-       expression that leaves the block by itself (emit_next_expr). */
+       expression that leaves the block by itself (emit_jump_expr). */
     int jump = right >= 0 ? nt_paren_single(nt, right) : -1;
     if (jump >= 0 && jump != right && nt_kind(nt, jump) == NK_NextNode) jump = right;
     if (jump >= 0 &&
@@ -8112,19 +8126,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     if (emit_regex_pat_to_buf(c, id, b)) return;
   }
   if (ty_k == NK_DefNode) {
-    /* a def in value position: the definition emits separately; the
-       expression's value is the method-name symbol. A `def obj.m` is also
-       where obj's singleton method starts (emit_sg_activate). */
-    const char *dn = nt_str(nt, id, "name");
-    int sgci = sg_activates_ci(c, id), dr = nt_ref(nt, id, "receiver");
-    sg_refused_def(c, id);
-    if (sgci >= 0 && dr >= 0) {
-      buf_puts(b, "((void)"); emit_sg_frozen_check(c, sgci, id, dr, b);
-      buf_puts(b, ", ((void)(("); emit_sg_recv(c, id, dr, b);
-      buf_printf(b, ")->cls_id = %d)), (sp_sym)%d)", sgci, comp_sym_intern(c, dn ? dn : ""));
-      return;
-    }
-    buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, dn ? dn : ""));
+    emit_def_expr(c, id, b);
     return;
   }
   if (ty_k == NK_CallOrWriteNode || ty_k == NK_CallAndWriteNode) {
@@ -8268,34 +8270,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     }
   }
 
-  /* retry in value position (e.g. the tail of a parenthesized group): the
-     jump back to its begin makes the value dead -- emit the goto as a
-     prelude statement, exactly like the statement form. */
-  if (ty_k == NK_RetryNode) {
-    if (g_cg.fn.retry_label) {
-      /* inline, not a g_pre prelude: statements sequenced before the retry in
-         the same group (e.g. `(c = false; retry)`) must run first. GCC/clang
-         permit a goto out of a statement expression; the dead 0 satisfies the
-         value slot. */
-      buf_puts(b, "({ ");
-      emit_retry_unwind(b);
-      buf_printf(b, "goto %s; 0; })", g_cg.fn.retry_label);
-    }
-    else unsupported(c, id, "retry (outside rescue)");
-    return;
-  }
-  if (ty_k == NK_NextNode && emit_next_expr(c, id, b)) return;
-  /* a `break` an expression holds -- the arm of a value-position if, as in
-     `a.map { |x| if c then break 0 else x end }` -- leaves the iteration
-     from there, by the statement emitter's lowering inside a statement
-     expression (as emit_next_expr does for `next`). The value after it is
-     never reached and gives the expression the C type it had. A `return`
-     there (a comparator block's tail) leaves the method the same way. */
-  if (ty_k == NK_BreakNode || ty_k == NK_ReturnNode) {
-    buf_puts(b, "({\n");
-    emit_stmt(c, id, b, g_indent + 1);
-    emit_indent(b, g_indent + 1);
-    buf_printf(b, "%s; })", jump_placeholder(c, id));
+  if (ty_k == NK_RetryNode) { emit_retry_expr(c, id, b); return; }
+  if (ty_k == NK_NextNode || ty_k == NK_BreakNode || ty_k == NK_ReturnNode) {
+    emit_jump_expr(c, id, ty_k, b);
     return;
   }
   if (ty_k == NK_UndefNode) {

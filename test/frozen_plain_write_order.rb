@@ -55,3 +55,25 @@ class Chain
   end
 end
 Chain.new.run
+
+# A nil chain clears each slot in its own representation. Inner assignments
+# still take effect when the receiver rejects the outer write.
+class Ledger
+  def clear
+    @name = "old"
+    @count = 9
+    p (@name = @count = nil)
+    p @name, @count
+    @count = 3
+    p (@count = @name = nil)
+    @name = "kept"
+    value = 42
+    self.freeze
+    begin
+      @name = value = nil
+    rescue FrozenError
+      p value, @name
+    end
+  end
+end
+Ledger.new.clear

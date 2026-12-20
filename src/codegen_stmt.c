@@ -20602,15 +20602,20 @@ void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b) {
 int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b) {
   int plain = k == NK_InstanceVariableWriteNode || k == NK_ClassVariableWriteNode;
   if (!plain && k != NK_InstanceVariableOperatorWriteNode && k != NK_ClassVariableOperatorWriteNode) return 0;
+  int rhs = nt_ref(c->nt, id, "value");
+  int v = k == NK_InstanceVariableWriteNode ? comp_ivar_write_value(c->nt, id) : rhs;
+  /* Execute a nil chain once, even when the outer store needs no guard. */
+  int chain = v != rhs;
+  if (chain) emit_stmt_inner(c, rhs, b, 0);
   HolderRef h;
-  if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) return 0;
+  if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) return chain;
   Buf guard = {0};
   if (h.kind == HK_IVAR && !h.cls_slot) {
     if (plain) emit_frozen_obj_guard(c, h.cid, g_cg.self.self ? g_cg.self.self : "self", &guard);
   }
   else if (h.cid != c->toplevel_class) emit_class_write_guard(c, h.cid, &guard);
-  if (!guard.p) return 0;
-  if (plain) hold_write_operand(c, nt_ref(c->nt, id, "value"), h.r.as_ty, b);
+  if (!guard.p) return chain;
+  if (plain) hold_write_operand(c, v, h.r.as_ty, b);
   buf_drain_to(&guard, b);
   return 1;
 }
@@ -20618,13 +20623,7 @@ int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b) {
 static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_InstanceVariableWriteNode) {
     const char *nm = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    /* `@a = @b = nil`: emit the inner writes as their own statements (each
-       target renders nil for its own slot type), then write nil here too. */
-    {
-      int ncb = comp_nil_chain_bottom(nt, v);
-      if (ncb >= 0) { emit_stmt_inner(c, v, b, indent); v = ncb; }
-    }
+    int v = comp_ivar_write_value(nt, id);
     Scope *cws = comp_scope_of(c, id);
     int cls_slot = 0;
     /* Ivar write inside instance_eval block: access ivar via receiver pointer. */

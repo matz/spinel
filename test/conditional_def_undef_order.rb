@@ -54,6 +54,9 @@ class Repeated
     def first = 1
   end
   def last = 2
+  # Neither visibility change replaces the local definition.
+  private :last
+  public :last
 end
 begin
   class Repeated

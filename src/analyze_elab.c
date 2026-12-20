@@ -9307,6 +9307,20 @@ static void lr_value_write(Compiler *c, int e) {
   }
 }
 
+/* A rescued failure can leave a later local definition live. Visibility
+   changes do not replace the definition. Stop at the first other edit,
+   including a prior undef, so a removed entry cannot reappear. */
+static int lr_undef_guarded(const LrHist *h, int node) {
+  for (int i = h ? h->n - 1 : -1; i >= 0; i--) {
+    const LrDef *d = &h->v[i];
+    if (d->kind == LR_VIS) continue;
+    /* A repeated operand shares its first occurrence's guard. */
+    if (d->kind == LR_UNDEF && d->node == node) return d->may == LR_MAY_IN;
+    return d->kind == LR_DEF && !d->may && !d->body && !d->unplaced && !d->absent && !d->arm1;
+  }
+  return 0;
+}
+
 /* An alias or undef statement's entries, on class side (cls, sg) */
 static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int may) {
   const NodeTable *nt = x->c->nt;
@@ -9314,22 +9328,10 @@ static void lr_alias_undef(ElabRec *x, int node, int cls, int sg, int bvis, int 
   if (nt_kind(nt, node) == NK_AliasMethodNode)
     lr_method(x, cls, sg, nn >= 0 ? vis_arg_name(nt, nn) : NULL, node, LR_ALIAS, bvis, may, on >= 0 ? vis_arg_name(nt, on) : NULL);
   const int *v = nt_kind(nt, node) == NK_UndefNode ? nt_arr(nt, node, "names", &n) : NULL;
-  /* A rescued failure can leave a later definition live. Preserve
-     that alternative only for a concrete entry in this table. A
-     prior undef, an inherited builtin and an unresolved conditional
-     definition do not supply such an entry. */
   int partial = n && x->r->st[x->cur].partial && nt_int(nt, node, "undef_dynamic", 0);
   for (int i = 0; i < n; i++) {
     const char *name = vis_arg_name(nt, v[i]);
-    int guarded = 0;
-    if (partial && i && name) {
-      const LrHist *h = lr_hist(x->r, cls, sg, name, 0);
-      const LrDef *d = h && h->n ? &h->v[h->n - 1] : NULL;
-      /* A repeated operand has the same prerequisite as its first
-         occurrence. An undef in another statement is a separate edit. */
-      if (d && d->kind == LR_UNDEF && d->node == node) guarded = d->may == LR_MAY_IN;
-      else guarded = d && d->kind == LR_DEF && !d->may && !d->body && !d->unplaced && !d->absent && !d->arm1;
-    }
+    int guarded = partial && i && name && lr_undef_guarded(lr_hist(x->r, cls, sg, name, 0), node);
     lr_method(x, cls, sg, name, node, LR_UNDEF, bvis, guarded ? LR_MAY_IN : may, NULL);
   }
 }

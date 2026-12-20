@@ -134,6 +134,24 @@ static int fx_object_method_name(const char *name);
    keeps it private. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name);
 static FxEntry *fx_entry_up(const FxEntry *e);
+static FxClass *fx_builtin(const char *name);
+
+/* Whether mod is among the ancestors of k, and not only by a bare entry. */
+static int fx_class_includes_mod(const FxClass *k, const FxClass *mod) {
+  for (const FxEntry *e = k->chain; e; e = fx_entry_up(e))
+    if (e->mod == mod && !e->bare) return 1;
+  return 0;
+}
+
+/* The to_h that a builtin entry of name in k answers, as data_to_h records
+   it: Enumerable's when k is a Data that includes Enumerable now, Data's
+   when it does not yet; 0 for any other method. */
+static unsigned char fx_data_to_h_choice(const FxClass *k, int singleton, const char *name) {
+  const FxClass *rk = singleton ? NULL : fx_record_of(k);
+  if (!rk || rk->record != FX_REC_DATA || strcmp(name, "to_h")) return 0;
+  return fx_class_includes_mod(k, fx_builtin("Enumerable")) ? FX_DATA_TO_H_ENUM : FX_DATA_TO_H_DATA;
+}
+
 static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   FxMethod *m = singleton ? fx_find_smethod(k, from) : fx_find_method(k, from);
   FxMethod *c;
@@ -151,6 +169,9 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
        private one of Kernel */
     for (const FxEntry *e = singleton ? NULL : k->chain; e && c->vis == FX_VIS_PRIVATE; e = fx_entry_up(e))
       if (!e->bare && fx_builtin_module_has(e->mod, from)) c->vis = FX_VIS_PUBLIC;
+    /* to_h of a Data answers Enumerable's when the class includes Enumerable
+       now, and Data's when it did not include it yet; the alias keeps that */
+    c->data_to_h = fx_data_to_h_choice(k, singleton, n);
   }
   c->name = to;
   c->orig = m && m->orig ? m->orig : from;
@@ -3499,6 +3520,7 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
       sp_raise_cls("TypeError", sp_sprintf("bind argument must be a subclass of %s", bo->name));
     c = fx_method_new(FX_M_BUILTIN, name, NULL, 0, k);
     c->builtin = mv->name;
+    c->data_to_h = fx_data_to_h_choice(k, singleton, sp_sym_to_s(mv->name));
     c->vis = FX_VIS_PUBLIC;
   }
   c->name = name;

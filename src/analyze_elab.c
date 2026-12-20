@@ -27735,7 +27735,15 @@ void elab_absent_aliases(Compiler *c) {
          undef or definition. Keep the alias and check the live entry
          where it runs, even if the source exists at the end of load. */
       int guarded = 0;
-      if (!stopped && h->b && h->a >= 0 && elab_runs_later(c, v->node)) {
+      /* (and an alias after an undef that may not have run, `undef_method` under a run-time condition: whether
+         the source is there is the run's to say) */
+      int may_undef = 0;
+      if (!stopped && h->b && h->a >= 0 && !elab_runs_later(c, v->node)) {
+        const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
+        for (int k = 0; src && k < src->n; k++)
+          if (src->v[k].kind == LR_UNDEF && lr_is_version(&src->v[k]) && src->v[k].may) { may_undef = 1; break; }
+      }
+      if (!stopped && h->b && h->a >= 0 && (may_undef || elab_runs_later(c, v->node))) {
         if (lr_prepend_presence(c, h->a, 1, v->target, elab_point_of(c, v->node)) == ELAB_YES) continue;
         const LrHist *src = lr_hist(r, h->a, 1, v->target, 0);
         for (int k = 0; src && k < src->n; k++)

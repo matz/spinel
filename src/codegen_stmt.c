@@ -22445,7 +22445,7 @@ static int emit_parenthesized_jump(Compiler *c, int id, Buf *b, int indent) {
       super_arm = v >= 0 && vp_one(nt, v, VPS_NONE, &v) == VP1_NODE && nt_is_super_kind(nt_kind(nt, v));
     }
   }
-  if (pn > 0 && (nt_is_jump(nt, ps[pn - 1]) || super_arm)) {
+  if (pn > 0 && (vp_value_jump(nt, pb) >= 0 || super_arm)) {
     for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
     return 1;
   }
@@ -23306,6 +23306,15 @@ int stmts_diverge(Compiler *c, int stmts) {
   return cplan_diverges(c, last, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
 }
 
+/* An ensure can replace a pending jump, but it cannot turn that jump
+   into a fallthrough value. A rescue or else can supply its own value. */
+int begin_diverges(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "rescue_clause") >= 0 || nt_ref(nt, id, "else_clause") >= 0) return 0;
+  int body = nt_ref(nt, id, "statements");
+  return vp_value_jump(nt, body) >= 0 || stmts_diverge(c, body);
+}
+
 /* Every arm of a `case` leaves the function, so the case yields no value.
    An else clause is required: without one a no-match falls through with nil,
    which is a value the arms' divergence says nothing about. */
@@ -23443,13 +23452,10 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   if (k == NK_BeginNode) {
     /* begin/rescue value -> a temp, assigned in both branches, then tail */
     TyKind rt = repr_as_ty(c, id);
-    /* a begin/ensure whose body always returns or raises, with no rescue or
-       else to answer a value: its value is unreachable (read as poly), and
-       unboxing it into a class-typed slot asked for a class check the
-       program has no other use of (sp_poly_unbox_cls, left undefined). The
-       statement form, as a tail case whose arms all diverge takes. */
-    if (rt == TY_POLY && nt_ref(nt, id, "rescue_clause") < 0 && nt_ref(nt, id, "else_clause") < 0 &&
-        stmts_diverge(c, nt_ref(nt, id, "statements"))) {
+    /* A jump or raise leaves no value to copy from the boxed begin
+       temporary into the caller's slot. The statement form still runs
+       the ensure and allows it to replace a pending jump. */
+    if (rt == TY_POLY && begin_diverges(c, id)) {
       emit_begin(c, id, b, indent, NULL);
       return;
     }

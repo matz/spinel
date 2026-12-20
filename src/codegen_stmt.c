@@ -18040,6 +18040,18 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
           const int *args = nt_call_args(nt, stmts[k], &argc);
           for (int j = 0; j < argc; j++) emit_dedit_redef(c, args[j], b, indent);
         }
+        /* (a call at the root of a mixin's path, `include own(x)::Inner::Deep`, runs where the include does) */
+        if (cn && (is_include_name(cn) || is_prepend_name(cn) || is_extend_name(cn))) {
+          int argc;
+          const int *args = nt_call_args(nt, stmts[k], &argc);
+          for (int j = 0; j < argc; j++) {
+            int root = const_path_root_call(nt, args[j]);
+            if (root < 0) continue;
+            emit_indent(b, indent);
+            emit_path_root_effect(c, root, b);
+            buf_puts(b, ";\n");
+          }
+        }
         emit_const_visibility_missing(c, stmts[k], ci, b, indent);
         /* (a word that takes a name the run's cells decide tests it where it runs, as one in a begin does) */
         Buf wb; memset(&wb, 0, sizeof wb);
@@ -22072,7 +22084,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     /* (a call at the root of a path that names a class, `own(x)::Inner::B = v`, runs ahead of the value) */
     if (recv_t < 0 && crecv >= 0 && const_path_root_call(nt, crecv) >= 0) {
       emit_indent(b, indent);
-      emit_expr_for_effect(c, const_path_root_call(nt, crecv), b);
+      emit_path_root_effect(c, const_path_root_call(nt, crecv), b);
       buf_puts(b, ";\n");
     }
     /* (a class a header may not have made yet, `if c then class Leaf; end end; Leaf::SIZE = 6`: its read raises

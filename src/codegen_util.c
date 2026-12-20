@@ -4050,6 +4050,19 @@ int const_path_root_call(const NodeTable *nt, int n) {
   while (p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode) p = nt_ref(nt, p, "parent");
   return p >= 0 && nt_kind(nt, p) == NK_CallNode ? p : -1;
 }
+/* The call at the root of a path that names a class, run as an effect: its value is the path's parent, so one that
+   is no class or module raises CRuby's TypeError. (void)(...) */
+void emit_path_root_effect(Compiler *c, int root, Buf *b) {
+  buf_puts(b, "(void)(");
+  if (repr_as_ty(c, root) == TY_CLASS) emit_expr_for_effect(c, root, b);
+  else {
+    int t = ++g_tmp;
+    buf_printf(b, "{ sp_RbVal _rc%d = ", t);
+    emit_boxed(c, root, b);
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); 0; }", t, t);
+  }
+  buf_puts(b, ")");
+}
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */
 int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
@@ -4062,9 +4075,8 @@ int emit_const_read_prefix(Compiler *c, int id, Buf *b) {
     int root = nt_ref(c->nt, id, "parent");
     if (root >= 0 && nt_kind(c->nt, root) == NK_CallNode) {
       buf_puts(b, n ? "" : "(");
-      buf_puts(b, "(void)(");
-      emit_expr_for_effect(c, root, b);
-      buf_puts(b, "), ");
+      emit_path_root_effect(c, root, b);
+      buf_puts(b, ", ");
       n = 1;
     }
   }

@@ -1050,11 +1050,19 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
      its emitter's own way with a NULL receiver, kept as it is, and so has an
      exception's (emit_exc_own_render) */
   TyKind rt = repr_as_ty(c, r);
+  /* (and a String's call of a method a reopening of String defines, `class String; def to_a`: the program's
+     method, called with a NULL self, answered for nil) */
+  int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
+  if (sk >= 0) {
+    if (call_target(c, id, sk, cplan_call_name(nt, id), 0, NULL) < 0 || !cplan_nil_answer_served(c, id)) return 0;
+  }
+  else {
   if (!ty_is_object(rt) || class_is_exc_subclass(c, ty_object_class(rt)) || !cplan_nil_answer_served(c, id)) return 0;
   /* only where the class answers the name itself: Object's own == (an
      identity), nil? and to_s take a NULL receiver as nil in their emitters
      already (`cur != nil` is the pointer test) */
   if (!class_answers_name(c, id, ty_object_class(rt), cplan_call_name(nt, id))) return 0;
+  }
   Buf hb; memset(&hb, 0, sizeof hb);
   int mark, held;
   char rtext[32] = "";

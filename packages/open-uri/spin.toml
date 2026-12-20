@@ -1,0 +1,5 @@
+[package]
+name = "open-uri"
+
+# Pre-installed spin package: ships with the compiler, versioned with it.
+# Plain Ruby over uri, net/http, stringio, tempfile, and time.

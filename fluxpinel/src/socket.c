@@ -145,10 +145,18 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
        (Errno::ECONNREFUSED "Connection refused - connect(2) for ..."), and
        an unresolved host its SocketError */
     FX_UNLOCKED_ROOT(f = sp_sock_tcp_server(host, port), SP_GC_ROOT(f));
-  } else if (is_new && !strcmp(cn, "TCPSocket") && argc == 2) {
+  } else if (is_new && !strcmp(cn, "TCPSocket") &&
+             (argc == 2 || (argc == 3 && fx_is_kwhash(argv[2])))) {
     const char *host = sp_poly_arg_str_chk(argv[0]);
     sp_int port = sp_poly_arg_int_chk(argv[1]);
-    FX_UNLOCKED_ROOT(f = sp_sock_tcp_client(host, port), SP_GC_ROOT(f));
+    if (argc == 3) {
+      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[2]);
+      sp_RbVal tv = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("connect_timeout")));
+      sp_float secs = tv.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(tv);
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_timeout(host, port, secs), SP_GC_ROOT(f));
+    } else {
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_client(host, port), SP_GC_ROOT(f));
+    }
   } else if (is_new && !strcmp(cn, "UNIXServer") && argc == 1) {
     f = sp_sock_unix_server(sp_poly_arg_str_chk(argv[0]));
   } else if (is_new && !strcmp(cn, "UNIXSocket") && argc == 1) {

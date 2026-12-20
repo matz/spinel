@@ -3000,6 +3000,12 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg);
 static inline int sp_poly_is_user_obj(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id >= 0;
 }
+/* The elements a program object's #each yields, where its class reaches
+   Enumerable (sp_obj_each_a): an Array, or nil for any other value. */
+static SP_O0_INLINE sp_RbVal sp_obj_each_elems(sp_RbVal v) {
+  sp_RbVal a = sp_poly_is_user_obj(v) && v.v.p && sp_obj_each_a_fn ? sp_obj_each_a_fn(v) : sp_box_nil();
+  return a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? a : sp_box_nil();
+}
 /* The array a program object's Enumerable methods walk: the elements its
    #each yields, or what its #to_a answers when it has none of those (a
    Struct). nil when neither hook answers an array. */

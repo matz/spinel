@@ -10065,15 +10065,17 @@ void resolve_inherited_aliases(Compiler *c) {
     for (int a = 0; a < cls->naliases; a++) {
       if (!cls->alias_node || cls->alias_node[a] < 0) continue;
       const char *od = cls->alias_old[a];
+      int sg = cls->alias_sg && cls->alias_sg[a];
       int later = 0, own = 0;
       for (int si = 1; si < c->nscopes; si++) {
         Scope *sc = &c->scopes[si];
-        if (sc->class_id != ci || sc->is_cmethod || !sc->name || !sp_streq(sc->name, od)) continue;
+        if (sc->class_id != ci || !sc->is_cmethod != !sg || !sc->name || !sp_streq(sc->name, od)) continue;
         if (sc->def_node >= 0 && prog_cmp_run(c, sc->def_node, cls->alias_node[a], cls->alias_node[a], "the alias reading") < 0) { own = 1; break; }
         later = 1;
       }
       for (int b = 0; !own && !later && b < cls->naliases; b++)
-        if (b != a && cls->alias_node[b] >= 0 && sp_streq(cls->alias_new[b], od) &&
+        if (b != a && cls->alias_node[b] >= 0 && !(cls->alias_sg && cls->alias_sg[b]) == !sg &&
+            sp_streq(cls->alias_new[b], od) &&
             prog_cmp_run(c, cls->alias_node[b], cls->alias_node[a], cls->alias_node[a], "the alias reading") > 0) later = 1;
       if (own) continue;
       inherited_alias_vis(c, ci, a);

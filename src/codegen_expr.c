@@ -6963,39 +6963,80 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
-/* Whether emitting `tail` under the active native-handle request yields an
-   sp_String * handle (walking through nested parenthesized tails the same
-   way logic_value_handle_node does). */
-static int paren_tail_wants_handle(Compiler *c, int tail) {
-  int u = tail;
-  while (u >= 0) {
-    NodeKind uk = nt_kind(c->nt, u);
-    if (uk == NK_ParenthesesNode) { u = nt_ref(c->nt, u, "body"); continue; }
-    if (uk == NK_StatementsNode) {
-      int bn = 0; const int *bb = nt_arr(c->nt, u, "body", &bn);
-      if (bn <= 0) return 0;
-      u = bb[bn - 1];
-      continue;
+/* A parenthesized sequence answers its last expression. Across inlined
+   copies, the sequence may need a box even when this tail is concrete. */
+static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
+  Repr r = repr_of(c, tail);
+  TyKind t = r.as_ty;
+  if (result.kind == RK_BOXED && r.kind != RK_BOXED) {
+    /* The boxed emitter knows the current call site's block result.
+       The type cached on a yield may describe a different inline copy. */
+    if (!ty_is_unknown_or_void(t) || (t == TY_UNKNOWN && an_empty_container_kind(c, tail))) {
+      emit_boxed(c, tail, b);
+      return TY_POLY;
     }
-    break;
   }
-  return u >= 0 && native_handle_wanted(c, u);
+  if (result.opt_producer) emit_oint_expr(c, tail, result.as_ty, b);
+  else emit_expr(c, tail, b);
+  return t;
 }
 
-/* The tail of a multi-statement `(a; b)`, and the type its C value has. An
-   empty `[]` / `{}` tail of a sequence the analysis typed poly is built
-   boxed: its own type reads UNKNOWN, and the raw IntArray / StrPolyHash it
-   emits for that was dropped by the consumer's box. */
-static TyKind emit_paren_tail(Compiler *c, int paren, int tail, Buf *b) {
-  TyKind tt = repr_as_ty(c, tail);
-  if (tt == TY_UNKNOWN && repr_of(c, paren).kind == RK_BOXED && an_empty_container_kind(c, tail)) {
-    emit_boxed(c, tail, b);
-    return TY_POLY;
+/* Once the tail has hoisted setup, hold its value until the surrounding
+   expression consumes it, including across allocating siblings. */
+static void emit_paren_result(Compiler *c, int tail, Repr result, TyKind t, const char *value, Buf *b) {
+  emit_indent(g_pre, g_indent);
+  if (!is_scalar_ret(t) || ty_is_nil_void_or_unknown(t)) {
+    buf_printf(g_pre, "(void)(%s);\n", value);
+    buf_puts(b, "sp_box_nil()");
+    return;
   }
-  if (oint_kind(tt) && repr_opt_producer(c, paren)) emit_oint_expr(c, tail, tt, b);
-  else emit_expr(c, tail, b);
-  return tt;
+  int tmp = ++g_tmp, leaf = -1;
+  int handle = t == TY_STRING && vp_one(c->nt, tail, VPS_NONE | VP_PARENS_ONLY, &leaf) == VP1_NODE &&
+               native_handle_wanted(c, leaf);
+  int optional = oint_kind(t) && result.opt_producer;
+  if (optional) buf_puts(g_pre, oint_ctype(t));
+  else emit_repr_ctype(c, repr_rendered(c, t, handle), g_pre);
+  buf_printf(g_pre, " _t%d = %s;\n", tmp, value);
+  if (!optional && (t == TY_POLY || ty_gc_holds_refs(c, t))) {
+    emit_indent(g_pre, g_indent);
+    emit_gc_root_tmp_refs_h(c, t, handle, tmp, g_pre);
+    buf_puts(g_pre, "\n");
+    emit_rooted_pre_result(b, tmp);
+  }
+  else buf_printf(b, "_t%d", tmp);
 }
+
+static void emit_paren_value(Compiler *c, int id, Buf *b) {
+  int body = nt_ref(c->nt, id, "body"), n = 0;
+  const int *stmts = body >= 0 ? nt_arr(c->nt, body, "body", &n) : NULL;
+  if (!n) { buf_puts(b, "sp_box_nil()"); return; }
+  int tail = stmts[n - 1];
+  Repr result = repr_of(c, id);
+  if (n == 1) {
+    buf_puts(b, "(");
+    emit_paren_tail(c, result, tail, b);
+    buf_puts(b, ")");
+    return;
+  }
+
+  /* Keep the tail's setup after the leading statements. Declarations of
+     held temps have no effects and can stay in the enclosing prelude. */
+  Buf pre = {0}, value = {0};
+  Buf *save = cg_pre_capture(&pre);
+  TyKind t = emit_paren_tail(c, result, tail, &value);
+  cg_pre_restore(save);
+  if (g_pre && prelude_is_held_decls(pre.p)) buf_drain_to(&pre, g_pre);
+  int hoist = g_pre && pre.len;
+  Buf *out = hoist ? g_pre : b;
+  if (!hoist) buf_puts(b, "({ ");
+  for (int j = 0; j < n - 1; j++) emit_stmt(c, stmts[j], out, hoist ? g_indent : 0);
+  buf_drain_to(&pre, out);
+  const char *text = value.p ? value.p : "0";
+  if (hoist) emit_paren_result(c, tail, result, t, text, b);
+  else buf_printf(b, "%s; })", text);
+  free(value.p);
+}
+
 static int g_ie_rself_raw;
 static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (!g_ie_rself_raw && nt_int(c->nt, id, "ie_rself", 0)) {
@@ -7739,105 +7780,7 @@ static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
   if (emit_ivar_cvar_gvar_expr(c, id, b, nt, ty_k)) return;
   if (emit_constant_expr(c, id, b, nt, ty_k, 0)) return;
   if (emit_defined_expr(c, id, b, nt, ty_k)) return;
-  if (ty_k == NK_ParenthesesNode) {
-    int body = nt_ref(nt, id, "body");
-    int n = 0;
-    const int *bd = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n == 0) { buf_puts(b, "sp_box_nil()"); return; }
-    /* The paren's value is its tail's, and a consumer that sees this node
-       typed POLY (the union of what several inline copies of the same
-       parenthesized body answer) is handed the tail's own C value: a
-       `const char *` went into an sp_RbVal slot unboxed and the C build
-       stopped (Dir.chdir's block splice, one copy per call site). Box the
-       tail where the node's own type says the consumer expects a box. */
-    if (repr_of(c, id).kind == RK_BOXED) {
-      Repr pttr = repr_of(c, bd[n - 1]);
-      TyKind ptt = pttr.as_ty;
-      /* (a tail typed nil here, a `blk.call` whose block at this site
-         answers nil, is run for its effect and the box is nil's: its C
-         value is a bare 0) */
-      if (pttr.kind != RK_BOXED && !ty_is_unknown_or_void(ptt)) {
-        Buf inner; memset(&inner, 0, sizeof inner);
-        if (n == 1) { buf_puts(&inner, "("); emit_expr(c, bd[0], &inner); buf_puts(&inner, ")"); }
-        else {
-          buf_puts(&inner, "({ ");
-          for (int j = 0; j < n - 1; j++) emit_stmt(c, bd[j], &inner, 0);
-          emit_expr(c, bd[n - 1], &inner);
-          buf_puts(&inner, "; })");
-        }
-        if (ptt == TY_NIL) buf_printf(b, "((void)%s, sp_box_nil())", inner.p ? inner.p : "0");
-        else emit_boxed_text(c, ptt, inner.p ? inner.p : "0", b);
-        free(inner.p);
-        return;
-      }
-    }
-    if (n == 1) {
-      /* the paren's value is its tail's, oint and all */
-      Repr r = repr_of(c, id);
-      buf_puts(b, "(");
-      if (r.opt_producer) emit_oint_expr(c, bd[0], r.as_ty, b); else emit_expr(c, bd[0], b);
-      buf_puts(b, ")");
-      return;
-    }
-    /* Multi-stmt parens: `(s1; s2; expr)` -- run leading stmts, then the
-       value. The tail's emission may hoist statements into g_pre (an
-       instance_exec splice, a constructed receiver): the shared prelude is
-       flushed BEFORE the statement containing this paren, which would run
-       the tail's hoisted code ahead of the leading statements. When the tail
-       hoists, hoist the leading statements ahead of it too, preserving
-       intra-paren order. */
-    {
-      Buf cap = {0}, vb = {0};
-      Buf *sv_pre = g_pre; g_pre = &cap;
-      TyKind pvt = emit_paren_tail(c, id, bd[n - 1], &vb);
-      g_pre = sv_pre;
-      /* A prelude of nothing but held temps, declared NULL and rooted and
-         assigned where the value is built, runs no code of the tail: it
-         goes ahead as it is and the sequence stays in place. */
-      int held_only = prelude_is_held_decls(cap.p);
-      if (held_only) buf_puts(g_pre, cap.p);
-      if (!(cap.p && cap.p[0]) || held_only) {
-        buf_puts(b, "({ ");
-        for (int j = 0; j < n - 1; j++) {
-          emit_stmt(c, bd[j], b, 0);
-        }
-        buf_puts(b, vb.p ? vb.p : "0");
-        buf_puts(b, "; })");
-      }
-      else {
-        for (int j = 0; j < n - 1; j++) emit_stmt(c, bd[j], g_pre, g_indent);
-        buf_puts(g_pre, cap.p);
-        if (is_scalar_ret(pvt) && !ty_is_nil_void_or_unknown(pvt)) {
-          int tpv = ++g_tmp;
-          int pvh = (pvt == TY_STRING) && paren_tail_wants_handle(c, bd[n - 1]);
-          emit_indent(g_pre, g_indent);
-          /* the tail answered its oint (emit_paren_tail): the temp holds it */
-          if (oint_kind(pvt) && repr_opt_producer(c, id)) buf_puts(g_pre, oint_ctype(pvt));
-          else emit_repr_ctype(c, repr_rendered(c, pvt, pvh), g_pre);
-          buf_printf(g_pre, " _t%d = %s;\n", tpv, vb.p ? vb.p : "0");
-          /* (a heap value in the temp is held by nothing else while the
-             operands beside the parentheses run, and one that allocates
-             collected it: `[(f; Q.new), Q.new]`) */
-          if (!(oint_kind(pvt) && repr_opt_producer(c, id)) && (pvt == TY_POLY || ty_gc_holds_refs(c, pvt))) {
-            char tnm[32]; snprintf(tnm, sizeof tnm, "_t%d", tpv);
-            emit_indent(g_pre, g_indent);
-            emit_gc_root_var_refs_h(c, pvt, pvh, tnm, g_pre);
-            buf_puts(g_pre, "\n");
-            emit_rooted_pre_result(b, tpv);
-          }
-          else buf_printf(b, "_t%d", tpv);
-        }
-        else {
-          /* no usable scalar value: run the tail for effect, yield nil */
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "(void)(%s);\n", vb.p ? vb.p : "0");
-          buf_puts(b, "sp_box_nil()");
-        }
-      }
-      free(cap.p); free(vb.p);
-    }
-    return;
-  }
+  if (ty_k == NK_ParenthesesNode) { emit_paren_value(c, id, b); return; }
   if (emit_array_hash_literal_expr(c, id, b, nt, ty_k, -1)) return;
   if (emit_if_expr(c, id, b, nt, ty_k)) return;
   if (nt_is_super_kind(ty_k) && upl_call_site(c, id)) {

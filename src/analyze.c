@@ -37174,6 +37174,34 @@ static int obj_nil_arg(Compiler *c, int a) {
   LocalVar *al = as && an ? scope_local(as, an) : NULL;
   return al && al->is_param && al->obj_nilable;
 }
+/* Is every write of local `name` of scope s a nil, or a read of another local of s that holds only that (`t = x;
+   x = t`)? 1 when so and one of them writes nil, 0 when another value is written, 2 for copies alone */
+static int local_holds_nil_or_copies(Compiler *c, Scope *s, const char *name, int depth) {
+  const NodeTable *nt = c->nt;
+  static const char *chain[6];   /* (the locals being asked: a copy back into one of them adds nothing) */
+  if (!s || !name || depth > 4) return 0;
+  for (int i = 0; i < depth; i++) if (sp_streq(chain[i], name)) return 2;
+  chain[depth] = name;
+  int nil = 0, seen = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableOrWriteNode, w)
+    if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableAndWriteNode, w)
+    if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, name) || comp_scope_of(c, w) != s) continue;
+    int v = nt_ref(nt, w, "value");
+    seen = 1;
+    if (v >= 0 && nt_kind(nt, v) == NK_NilNode) { nil = 1; continue; }
+    const char *vn = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+    if (!vn || comp_scope_of(c, v) != s) return 0;
+    if (sp_streq(vn, name)) continue;
+    int r = local_holds_nil_or_copies(c, s, vn, depth + 1);
+    if (!r) return 0;
+    if (r == 1) nil = 1;
+  }
+  return !seen ? 0 : nil ? 1 : 2;
+}
 int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -37218,6 +37246,11 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
     /* a strict parameter's nil raises at the call: its slot stays plain */
     if (param_strict(c, mi, k, NULL, NULL)) continue;
     if (nullable_int_value(c, a) || arg_reads_nil_default_param(c, a)) { p->nullable_int = 1; changed = 1; continue; }
+    /* (a boxed argument the parameter's type took no class from, a local that only ever holds nil copied out and
+       back: its nil is the parameter's, as a nil-only local's is) */
+    if (infer_type(c, a) == TY_POLY && nt_kind(c->nt, a) == NK_LocalVariableReadNode &&
+        local_holds_nil_or_copies(c, comp_scope_of(c, a), nt_str(c->nt, a, "name"), 0) == 1)
+      { p->nullable_int = 1; changed = 1; continue; }
     /* an ivar that can be read before anything assigned it, or a parameter
        already carrying one: boxing the parameter has to answer nil (#5085) */
     if (!p->box_nullable && box_nullable_arg(c, a)) { p->box_nullable = 1; changed = 1; }

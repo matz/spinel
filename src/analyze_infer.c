@@ -13262,6 +13262,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
         const_node_class_index(c, recv) >= 0 &&
         call_target(c, id, const_node_class_index(c, recv), name, CT_CMETHOD, NULL) >= 0))
     return infer_type(c, recv);
+  /* Object#initialize_copy and its kin on a boxed receiver no class of the program answers for: the receiver
+     (an object of the program's), or the miss (emit_unresolved_call) */
+  if (recv >= 0 && argc == 1 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "initialize_copy") || sp_streq(name, "initialize_dup") || sp_streq(name, "initialize_clone")) &&
+      !an_user_defines_or_reads(c, "initialize_copy") && !an_user_defines_or_reads(c, name))
+    return TY_POLY;
 
   if (recv >= 0 && argc == 1) {
     TyKind special = infer_binary_result(c, id, name, recv, rt, argv[0], a0);

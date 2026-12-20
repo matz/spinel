@@ -22591,8 +22591,25 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         buf_puts(b, rr.kind == RK_BOXED ? "sp_box_bool(0); })" : "0; })");
         return 1;
       }
+      /* (Object#initialize_copy and its kin on a boxed value, one read out of an Array, where no class of the
+         program defines its own: an object of the program's answers itself, as the direct call's arm has it
+         (emit_call_object_override_arms); any other value misses as before. The receiver runs nothing, so the miss
+         reads it again; the argument runs in either arm, once) */
+      int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 && grt == TY_POLY &&
+                  (is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) &&
+                  sp_streq(dflt, "sp_box_nil()") && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+                  !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm) &&
+                  !subtree_has_side_effect(c, recv);
+      if (icopy) {
+        int tr = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+        buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr);
+        emit_expr_for_effect(c, argv[0], b);
+        buf_printf(b, "), _t%d) : ", tr);
+      }
       if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
       else buf_puts(b, dflt);
+      if (icopy) buf_puts(b, "; })");
       return 1;
     }
   }

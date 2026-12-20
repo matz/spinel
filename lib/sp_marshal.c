@@ -1131,8 +1131,16 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
       r->pos += (size_t)n;
       sp_RbVal k = mk_nil();
       int mod = 0;
-      if (!sp_marshal_v.cls_of_name || !sp_marshal_v.cls_of_name(cn, &k, &mod))
-        mar_raise("ArgumentError", sp_sprintf("undefined class/module %s", cn));
+      if (!sp_marshal_v.cls_of_name || !sp_marshal_v.cls_of_name(cn, &k, &mod)) {
+        /* (CRuby names the path up to the first segment that names nothing, with the `::` after it) */
+        const char *e = cn;
+        while ((e = strstr(e, "::")) != NULL) {
+          const char *pre = sp_str_from_bytes(cn, (size_t)(e - cn));
+          if (!sp_marshal_v.cls_of_name || !sp_marshal_v.cls_of_name(pre, &k, &mod)) break;
+          e += 2;
+        }
+        mar_raise("ArgumentError", sp_sprintf("undefined class/module %.*s", (int)(e ? e - cn + 2 : (long)strlen(cn)), cn));
+      }
       if (t == 'c' && mod) mar_raise("ArgumentError", sp_sprintf("%s does not refer to class", cn));
       if (t == 'm' && !mod) mar_raise("ArgumentError", sp_sprintf("%s does not refer to module", cn));
       return r->objs[id] = k;

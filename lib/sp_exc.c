@@ -68,6 +68,12 @@ int sp_builtin_class_id_of(const char *n) {
     if (!strcmp(n, SP_BCLS_NAME(sp_bcls_slot[h] - 1))) return sp_bcls_rows[sp_bcls_slot[h] - 1].id;
   return -1;
 }
+/* The table's own copy of builtin name n, one with no class id included (File::Constants), NULL for none */
+const char *sp_builtin_class_name_of(const char *n) {
+  for (int i = 0; i < SP_BCLS_NROWS; i++)
+    if (!strcmp(n, SP_BCLS_NAME(i))) return SP_BCLS_NAME(i);
+  return NULL;
+}
 
 /* Check if exception class name `raised` is the same as or a subclass of
    `target`, using both the built-in hierarchy and the user hierarchy callback. */

@@ -18981,8 +18981,9 @@ static void emit_marshal_class_hooks(Compiler *c, Buf *b) {
               "  sp_int id = sp_builtin_id_of_name(n);\n");
   buf_printf(b, "  for (int i = 0; id == SP_CLASS_NIL_ID && i < %d; i++){const char *s = sp_class_name_or_nil((sp_Class){i, NULL}); if (s && !strcmp(s, n)) id = i;}\n",
              c->nclasses);
-  buf_puts(b, "  if (id == SP_CLASS_NIL_ID) return 0;\n"
-              "  sp_Class c = {id, NULL};\n"
+  buf_puts(b, "  const char *bn = id == SP_CLASS_NIL_ID ? sp_builtin_class_name_of(n) : NULL;\n"
+              "  if (id == SP_CLASS_NIL_ID && !bn) return 0;\n"
+              "  sp_Class c = {bn ? -1 : id, bn};\n"
               "  *mod = sp_class_is_module_val(c);\n"
               "  *out = sp_box_class(c);\n"
               "  return 1;\n}\n");

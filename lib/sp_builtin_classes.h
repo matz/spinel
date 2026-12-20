@@ -153,4 +153,5 @@ enum {
    switches (a new, a class method) arm on. Looked up through a hash of the
    rows built on first use (lib/sp_poly_cold.c). */
 int sp_builtin_class_id_of(const char *n);
+const char *sp_builtin_class_name_of(const char *n);
 #endif

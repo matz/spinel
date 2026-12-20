@@ -8029,8 +8029,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     else {
       Repr br = repr_of(c, id);
       TyKind bt = br.as_ty;
-      buf_printf(b, "((void)sp_nil_recv_raise(\"%s\"), %s)",
-                 blockless_block_param_call_name(c, id),
+      buf_puts(b, "({ ");
+      emit_missing_block_call(c, id, b);
+      buf_printf(b, "%s; })",
                  (br.kind == RK_BOXED || ty_is_nil_void_or_unknown(bt))
                    ? "sp_box_nil()" : oint_kind(bt) && repr_opt_producer(c, id) ? oint_nil(bt) : default_value_from_compiler(c, bt));
     }

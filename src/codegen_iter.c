@@ -1290,6 +1290,19 @@ const char *blockless_block_param_call_name(Compiler *c, int id) {
   return is_aref_name(nm) ? "[]" : wn ? wn : "call";
 }
 
+/* A missing &block is a nil receiver. Use the ordinary missing-method
+   path so argument effects and NoMethodError#args agree in both forms. */
+void emit_missing_block_call(Compiler *c, int id, Buf *b) {
+  const char *name = blockless_block_param_call_name(c, id);
+  if (nt_ref(c->nt, id, "arguments") < 0 && nt_ref(c->nt, id, "block") < 0) {
+    buf_printf(b, "sp_nil_recv_raise(\"%s\"); ", name);
+    return;
+  }
+  int tr = ++g_tmp;
+  buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tr);
+  emit_held_receiver_nomethod(c, id, name, 0, tr, b);
+}
+
 /* The call of a block proc `ref` with the yielded args. A splat, or a
    trailing `**h` that passes nothing when empty, makes the count dynamic:
    the args are collected into an array and spread at run time. */

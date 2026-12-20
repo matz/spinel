@@ -20097,8 +20097,9 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
     if (g_cg.yield.proc_ref) emit_yield_proc_call(c, id, TY_VOID, b, indent, 0);
     else if (!nt_safe_nav(nt, id)) {
       emit_indent(b, indent);
-      buf_printf(b, "sp_nil_recv_raise(\"%s\");\n",
-                 blockless_block_param_call_name(c, id));
+      buf_puts(b, "{ ");
+      emit_missing_block_call(c, id, b);
+      buf_puts(b, " }\n");
     }
     return 1;
   }

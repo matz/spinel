@@ -3708,6 +3708,7 @@ int is_block_call(Compiler *c, int id);
 int yield_hands_no_value(Compiler *c, int node);
 int is_blockless_block_param_call(Compiler *c, int id);
 const char *blockless_block_param_call_name(Compiler *c, int id);
+void emit_missing_block_call(Compiler *c, int id, Buf *b);
 void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty, int want_h, int want_oint);
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty);
 typedef struct BiRen {

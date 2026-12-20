@@ -20578,6 +20578,14 @@ int program_freezes_class(Compiler *c) {
   }
   return val;
 }
+int emit_class_write_guard(Compiler *c, int cid, Buf *b) {
+  if (cid < 0 || cid >= c->nclasses || !program_freezes_class(c)) return 0;
+  const char *fn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
+  buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); ",
+             cid, comp_class_is_module(c, &c->classes[cid]) ? "Module" : "Class", fn ? fn : "?");
+  return 1;
+}
+
 /* The check a class-level variable write makes where the program freezes a
    class: `if (sp_class_frozen_id(N)) sp_raise_cls(FrozenError ...);` for the
    class a class-method ivar write or a class variable write belongs to.
@@ -20586,21 +20594,15 @@ int emit_class_freeze_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   int cid = -1;
-  if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-      k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode) {
+  if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOperatorWriteNode) {
     Scope *cs = comp_scope_of(c, id);
     if (cs && cs->is_cmethod && cs->class_id >= 0) cid = cs->class_id;
   }
-  else if (k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode ||
-           k == NK_ClassVariableAndWriteNode || k == NK_ClassVariableOperatorWriteNode) {
+  else if (k == NK_ClassVariableWriteNode || k == NK_ClassVariableOperatorWriteNode) {
     HolderRef h;
     if (holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) cid = h.cid;
   }
-  if (cid < 0 || cid >= c->nclasses || !program_freezes_class(c)) return 0;
-  const char *fn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
-  buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); ",
-             cid, comp_class_is_module(c, &c->classes[cid]) ? "Module" : "Class", fn ? fn : "?");
-  return 1;
+  return emit_class_write_guard(c, cid, b);
 }
 static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   { Buf g; memset(&g, 0, sizeof g);
@@ -20878,46 +20880,10 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     return 1;
   }
   if (ty_k == NK_ClassVariableOrWriteNode || ty_k == NK_ClassVariableAndWriteNode) {
-    int is_or = ty_k == NK_ClassVariableOrWriteNode;
-    const char *nm = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    HolderRef h;
-    if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) { unsupported(c, id, is_or ? "class variable or-write (no class scope)" : "class variable and-write (no class scope)"); return 1; }
-    if (!is_or && cvar_holder_unset(c, &h)) {
-      emit_indent(b, indent); buf_puts(b, "(void)"); emit_cvar_undeclared_raise(c, id, &h, b); buf_puts(b, ";\n");
-      return 1;
-    }
-    int sc = h.cid;
-    Buf ref; memset(&ref, 0, sizeof ref);
-    holder_slot_buf(c, &h, &ref);
-    TyKind ot = h.idx >= 0 ? c->classes[sc].cvar_types[h.idx] : TY_UNKNOWN;
     emit_indent(b, indent);
-    /* a class variable holding the shared handle, as a
-       global's slot (#6765) */
-    if (h.r.handle) {
-      emit_strbuf_orw_guard(c, ref.p, v, is_or, NULL, b);
-      free(ref.p);
-      buf_puts(b, " ");
-      /* `||=` leaves the class variable defined whether or not it stored;
-         `&&=` stores only into one that holds a String, so already set --
-         flagging it after the guard called an unset one defined */
-      if (is_or) emit_cvar_set_flag(c, sc, nm, 0, b);
-      buf_puts(b, "\n");
-      return 1;
-    }
-    /* a boxed slot (one written nil and a bool, #4884) tests and stores as
-       the value form does */
-    buf_puts(b, is_or ? "if (!" : "if ");
-    emit_slot_truthy(ot, ref.p, b);
-    buf_printf(b, is_or ? ") { %s = " : " { %s = ", ref.p);
-    free(ref.p);
-    if (ot == TY_POLY) emit_boxed(c, v, b);
-    /* an oint static takes the value with its nil */
-    else if (oint_kind(ot) && cvar_is_oint(c, sc, h.idx)) emit_oint_expr(c, v, ot, b);
-    else emit_coerce(c, v, ot, CO_HOLD, "a class variable's `||=` or `&&=`", b);
-    buf_puts(b, "; ");
-    emit_cvar_set_flag(c, sc, nm, 0, b);
-    buf_puts(b, "}\n");
+    buf_puts(b, "(void)(");
+    emit_cvar_orw(c, id, 0, b);
+    buf_puts(b, ");\n");
     return 1;
   }
   if (ty_k == NK_InstanceVariableOperatorWriteNode) {
@@ -22681,140 +22647,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (ty_k == NK_InstanceVariableOrWriteNode || ty_k == NK_InstanceVariableAndWriteNode) {
-    int is_or = ty_k == NK_InstanceVariableOrWriteNode;
-    int onk = 0, ocid = -1, oiv = -1; char ont[300] = "", opfx[128] = "";   /* an Integer / Float slot's nil test */
-    const char *nm = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    Scope *cws2 = comp_scope_of(c, id);
-    /* Resolve the slot's storage location + type. A top-level method's ivar
-       lives in the Toplevel pseudo-class global (`civ_Toplevel_x`) and a
-       class/module body's in `civ_<Class>_x` -- mirror the plain-write handler,
-       else a top-level `@x ||= v` renders no store and the assignment is lost. */
-    int sc2 = cws2 ? cws2->class_id : -1;
-    if (sc2 < 0 && g_cg.self.class_body_id >= 0) sc2 = g_cg.self.class_body_id;
-    if (sc2 < 0) sc2 = c->toplevel_class;
-    /* inside an instance_eval/exec block the slot is the receiver's, as the
-       plain write reads it */
-    if (ie_class_of(c, id) >= 0) sc2 = ie_class_of(c, id);
-    else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_cg.self.ie_class_id >= 0) sc2 = g_cg.self.ie_class_id;
-    int cls_slot2 = ie_class_of(c, id) >= 0 ? 0 :
-                    (cws2 && cws2->is_cmethod && cws2->class_id >= 0) ||
-                    (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_cg.self.ie_class_id < 0 && (g_cg.self.class_body_id >= 0 || sc2 >= 0));
-    TyKind ivt2 = TY_UNKNOWN;
-    int ivt2_h = 0;
-    HolderRef ivh2 = { .idx = -1 };
-    if (sc2 >= 0) {
-      holder_ivar(c, id, sc2, cls_slot2, &ivh2);
-      if (ivh2.idx >= 0) {
-        ivt2 = ivh2.r.as_ty;
-        ivt2_h = ivh2.r.handle;
-      }
-      /* an ivar only nil is written to has no slot, here or below: it is
-         nil, so `||=` runs its value (a frozen receiver refusing the write)
-         and `&&=` runs nothing (emit_expr_node's value form says the same)
-         (register_locals now gives `@x ||= v` a slot, so this is mostly the
-         `&&=` form) */
-      else if (cws2 && cws2->class_id >= 0 && !cws2->is_cmethod && sc2 != c->toplevel_class &&
-               repr_of(c, v).as_ty == TY_NIL && !ivar_slot_below(c, sc2, nm)) {
-        if (is_or) {
-          emit_indent(b, indent);
-          buf_puts(b, "(void)(");
-          emit_expr(c, v, b);
-          buf_puts(b, "); ");
-          emit_frozen_obj_guard(c, sc2, g_cg.self.self ? g_cg.self.self : "self", b);
-          buf_puts(b, "\n");
-        }
-        return;
-      }
-    }
-    char ref2[300];
-    if (cws2 && cws2->is_cmethod && cws2->class_id >= 0)
-      snprintf(ref2, sizeof ref2, "civ_%s_%s", c->classes[cws2->class_id].name, iv_c(nm + 1));
-    else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_cg.self.ie_class_id >= 0)
-      snprintf(ref2, sizeof ref2, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
-    else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && g_cg.self.class_body_id >= 0)
-      snprintf(ref2, sizeof ref2, "civ_%s_%s", c->classes[g_cg.self.class_body_id].name, iv_c(nm + 1));
-    else if (cws2 && cws2->class_id < 0 && !cws2->is_cmethod && sc2 >= 0)
-      snprintf(ref2, sizeof ref2, "civ_toplevel_%s", iv_c(nm + 1));
-    else
-      snprintf(ref2, sizeof ref2, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
-    if (ivt2_h || ivt2 == TY_POLY) {
-      Buf frozen = {0};
-      if (sc2 >= 0 && strncmp(ref2, "civ_", 4) != 0)
-        emit_frozen_obj_guard(c, sc2, g_cg.self.self ? g_cg.self.self : "self", &frozen);
-      emit_indent(b, indent);
-      if (ivt2_h) emit_strbuf_orw_guard(c, ref2, v, is_or, frozen.p, b);
-      else {
-        buf_puts(b, "(void)");
-        emit_slot_orw_value(c, ivh2.r, ref2, v, is_or, NULL, -1, -1, NULL, NULL, frozen.p, b);
-        buf_puts(b, ";");
-      }
-      buf_puts(b, "\n");
-      free(frozen.p);
-      return;
-    }
-    /* The RHS is rendered with its setup captured and spliced inside the
-       guard, so a composite RHS (a hash literal's fills, a block-taking
-       call's loop) runs only when the assignment is taken; see the
-       expression form in codegen_expr.c (#4513). */
-    Buf vpre = {0}, vval = {0};
-    char cond2[400]; cond2[0] = 0;
-    int emitted_lit = 0;
-    {
-      Buf *saved_pre = g_pre; g_pre = &vpre;
-      if (ty_is_object(ivt2) || ty_is_array(ivt2) || ty_is_hash(ivt2) ||
-               ivt2 == TY_FIBER || ivt2 == TY_THREAD || ivt2 == TY_QUEUE || ivt2 == TY_MUTEX || ivt2 == TY_CONDVAR || ivt2 == TY_PROC || ivt2 == TY_IO ||
-               ivt2 == TY_MATCHDATA || ivt2 == TY_EXCEPTION || ivt2 == TY_REGEX) {
-        emitted_lit = emit_empty_literal_as(c, v, ivt2, &vval);
-        if (emitted_lit) { }
-        else if (seeded_array_kind_mismatch(ivt2, repr_of(c, v).as_ty))
-          emit_array_store_value(c, ivt2, v, &vval);   /* a seed-pinned kind converts */
-        else emit_coerce(c, v, ivt2, CO_HOLD, "an instance variable's `||=` or `&&=`", &vval);
-      }
-      else if (ivt2 == TY_BIGINT && repr_of(c, v).as_ty != TY_BIGINT && ty_is_numeric(repr_of(c, v).as_ty)) {
-        if (!emit_bigint_lit(c, v, &vval)) { buf_puts(&vval, "sp_bigint_new_int("); emit_int_expr(c, v, &vval); buf_puts(&vval, ")"); }
-      }
-      /* an Integer or Float slot holding its nil: the bit kept in step, or the oint */
-      else if (oint_kind(ivt2) && (onk = ivar_orw_niltest(c, id, ref2, ont, sizeof ont, &ocid, &oiv, opfx, sizeof opfx)) == 1)
-        emit_ivar_value_nilbit(c, ocid, oiv, opfx, v, &vval);
-      else if (oint_kind(ivt2) && onk == 2) emit_oint_expr(c, v, ivt2, &vval);
-      else emit_coerce(c, v, ivt2, CO_HOLD, "an instance variable's `||=` or `&&=`", &vval);
-      g_pre = saved_pre;
-    }
-    switch (ivt2) {
-    case TY_BOOL: case TY_STRING: snprintf(cond2, sizeof cond2, "%s%s", is_or ? "!" : "", ref2); break;
-    /* an Integer or Float: its nil bit or oint flag; a plain one is never nil */
-    case TY_INT: case TY_FLOAT:
-      if (!onk) onk = ivar_orw_niltest(c, id, ref2, ont, sizeof ont, &ocid, &oiv, opfx, sizeof opfx);
-      if (onk) snprintf(cond2, sizeof cond2, "%s%s", is_or ? "" : "!", ont);
-      else snprintf(cond2, sizeof cond2, "%s", is_or ? "0" : "1");
-      break;
-    case TY_SYMBOL: snprintf(cond2, sizeof cond2, "%s %s= (sp_sym)-1", ref2, is_or ? "=" : "!"); break;   /* nilable symbol: (sp_sym)-1 is the nil sentinel */
-    case TY_CLASS: snprintf(cond2, sizeof cond2, "%ssp_class_nil_p(%s)", is_or ? "" : "!", ref2); break;
-    default: break;
-    }
-    /* a pointer-backed ivar (fiber/proc/object/array/hash/...) reads falsy
-       when NULL, so `@x ||= v` is `if (!@x) @x = v` (e.g. PPU's
-       `@fiber ||= Fiber.new { ... }`). Without this the init was dropped. */
-    if (ty_is_object(ivt2) || ty_is_array(ivt2) || ty_is_hash(ivt2) || ivt2 == TY_BIGINT ||
-        ivt2 == TY_FIBER || ivt2 == TY_THREAD || ivt2 == TY_QUEUE || ivt2 == TY_MUTEX || ivt2 == TY_CONDVAR || ivt2 == TY_PROC || ivt2 == TY_IO ||
-        ivt2 == TY_MATCHDATA || ivt2 == TY_EXCEPTION || ivt2 == TY_REGEX)
-      snprintf(cond2, sizeof cond2, "%s%s", is_or ? "!" : "", ref2);
-    /* the store into an object's own slot is a write like `@x = v`'s: a frozen receiver refuses it, where it runs */
-    int obj_slot = sc2 >= 0 && strncmp(ref2, "civ_", 4) != 0;
-    if (cond2[0]) {
-      emit_indent(b, indent);
-      buf_printf(b, "if (%s) { ", cond2);
-      if (vpre.p) buf_puts(b, vpre.p);
-      if (obj_slot) emit_frozen_obj_guard(c, sc2, g_cg.self.self ? g_cg.self.self : "self", b);
-      buf_printf(b, "%s = %s; }\n", ref2, vval.p ? vval.p : "");
-    }
-    else if (!is_or) {
-      emit_indent(b, indent);
-      if (obj_slot) emit_frozen_obj_guard(c, sc2, g_cg.self.self ? g_cg.self.self : "self", b);
-      buf_printf(b, "%s = ", ref2);
-      emit_coerce(c, v, ivt2, CO_HOLD, "an instance variable's `||=` or `&&=`", b); buf_puts(b, ";\n");
-    }
+    emit_indent(b, indent);
+    buf_puts(b, "(void)(");
+    emit_ivar_orw(c, id, 0, b);
+    buf_puts(b, ");\n");
     return;
   }
   if (ty_k == NK_CallOrWriteNode || ty_k == NK_CallAndWriteNode) {
@@ -24822,7 +24658,7 @@ int hash_store_hold_boxed_key(Compiler *c, TyKind rt, int key, int value) {
 int hash_key_removed_cvar(Compiler *c, int key) {
   int ku = nt_paren_single(c->nt, key);
   return ku >= 0 && nt_kind(c->nt, ku) == NK_ClassVariableReadNode &&
-         cvar_removed_somewhere(c, nt_str(c->nt, ku, "name"));
+         cvar_may_be_unset(c, nt_str(c->nt, ku, "name"));
 }
 
 /* Whether a Hash#[]= / Hash#store must stage receiver and key ahead of value

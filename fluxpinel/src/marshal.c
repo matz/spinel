@@ -32,7 +32,17 @@ static long fx_marshal_nivars(const FxClass *c, const FxObject *o) {
 
 static void fx_marshal_ivars(sp_mar_buf *b, const FxClass *c, const FxObject *o, long n) {
   (void)n;
-  for (long i = 0; i < fx_marshal_slots(c, o); i++) {
+  long lim = fx_marshal_slots(c, o);
+  if (o->iv && o->iv_order) {
+    for (sp_int j = 0; j < o->iv_order->len; j++) {
+      long i = (long)o->iv_order->data[o->iv_order->start + j];
+      if (i < 0 || i >= lim || fx_ivar_gone(o->iv->data[i])) continue;
+      sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
+      sp_mar_w(b, o->iv->data[i]);
+    }
+    return;
+  }
+  for (long i = 0; i < lim; i++) {
     if (fx_ivar_gone(o->iv->data[i])) continue;
     sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
     sp_mar_w(b, o->iv->data[i]);

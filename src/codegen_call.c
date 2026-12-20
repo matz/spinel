@@ -2700,15 +2700,16 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   return t != NULL;
 }
 /* The NotImplementedError of a class-value arm whose list the plan does not
-   tell for class k (PolyArm.untold), in a slot of type ret, into out, with
-   the compile-time warning of the call (warn_unrouted_call) */
-static void cls_value_untold_arm(Compiler *c, int id, int k, TyKind ret, Buf *out) {
+   tell for class k (PolyArm.untold, which says why), in a slot of type ret,
+   into out, with the compile-time warning of the call (warn_unrouted_call) */
+static void cls_value_untold_arm(Compiler *c, int id, int k, int why, TyKind ret, Buf *out) {
   const char *cn = class_ruby_name(c, k), *nm = nt_str(c->nt, id, "name");
+  const char *by = why == CU_MIXIN ? "a mixin" : "a definition";
   char what[200], msg[400];
-  snprintf(what, sizeof what, "%s of a class held in a value, whose methods a mixin that may not have run changes,", nm);
+  snprintf(what, sizeof what, "%s of a class held in a value, whose methods %s that may not have run changes,", nm, by);
   warn_unrouted_call(c, id, what);
-  snprintf(msg, sizeof msg, "spinel: %s of %s held in a value, whose methods a mixin that may not have run changes, "
-           "is not supported", nm, cn ? cn : c->classes[k].name);
+  snprintf(msg, sizeof msg, "spinel: %s of %s held in a value, whose methods %s that may not have run changes, "
+           "is not supported", nm, cn ? cn : c->classes[k].name, by);
   if (ret != TY_POLY) buf_puts(out, "(");
   buf_puts(out, "sp_raise_unrouted(\"NotImplementedError\", \"");
   emit_c_escaped(out, msg);
@@ -2728,7 +2729,7 @@ static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, 
     if (k < 0) continue;
     Buf ab; memset(&ab, 0, sizeof ab);
     int ok = cls_value_known_arm(c, id, k, a->unsettled, tv, ret, &ab);
-    if (!ok && a->untold) { free(ab.p); memset(&ab, 0, sizeof ab); cls_value_untold_arm(c, id, k, ret, &ab); ok = 1; }
+    if (!ok && a->untold) { free(ab.p); memset(&ab, 0, sizeof ab); cls_value_untold_arm(c, id, k, a->untold, ret, &ab); ok = 1; }
     if (ok) {
       if (tagged) buf_printf(b, "_t%d.tag == SP_TAG_CLASS && ", tv);
       emit_cls_value_test(c, k, tv, b);

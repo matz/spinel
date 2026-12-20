@@ -2028,12 +2028,15 @@ typedef struct {
                                call (ELAB_GAIN_*, elab_class_unsettled),
                                which an emitter reading it cannot answer from */
   unsigned char untold;     /* a class-value trial arm's: its class's method
-                               list reads what a mixin that may not have run
-                               changes (cpoly_cls_value_untold); where the
-                               emission drops the arm, it raises
-                               NotImplementedError for that class */
+                               list reads what the record leaves unsettled
+                               before the call (cpoly_cls_value_untold:
+                               CU_MIXIN, a mixin that may not have run;
+                               CU_DEF, any other change); where the emission
+                               drops the arm, it raises NotImplementedError
+                               for that class */
   int mi;               /* the user method scope, or -1 */
 } PolyArm;
+enum { CU_MIXIN = 1, CU_DEF = 2 };   /* PolyArm.untold */
 
 /* the switch's `default:` arm (any receiver no class arm took) */
 #define PA_KEY_DEFAULT 0x7fff

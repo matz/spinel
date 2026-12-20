@@ -14047,7 +14047,16 @@ static int lr_frame_holds(const LoadRecord *r, int node, LoadPoint p) {
   return 0;
 }
 static int lr_may_dominates(const LoadRecord *r, const LrDef *v, LoadPoint p) {
-  return v->may != LR_MAY_IN && (lr_stmt_dominates(r, v->node, p) || lr_frame_holds(r, v->node, p));
+  if (v->may == LR_MAY_IN) return 0;
+  if (lr_stmt_dominates(r, v->node, p) || lr_frame_holds(r, v->node, p)) return 1;
+  /* (or one that runs whole whenever the body around it does, `alias include a1` in a `class << self` of the
+     body p is in: the header of that body has run before p, and the statement with it) */
+  const LrStmt *sv = lr_stmt_of(r, v->node);
+  for (int hops = 0; sv && sv->region >= 0 && !sv->fmay && !sv->fpartial && sv->frame >= 0 && sv->frame < r->nst && hops < 64; hops++) {
+    sv = &r->st[sv->frame];
+    if (lr_stmt_dominates(r, sv->node, p) || lr_frame_holds(r, sv->node, p)) return 1;
+  }
+  return 0;
 }
 
 /* Does child x of node p run before its child y? Two elements of one

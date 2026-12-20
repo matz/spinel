@@ -7246,6 +7246,11 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
               buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d)%s;\n", rename_local(pname2),
                          str_handle_face_open(pjh), tsub, pj, str_handle_face_close(pjh));
             }
+            /* (a parameter whose slot is boxed, `|x, i| i << 2.5`, takes its element boxed) */
+            else if ((sp_streq(inner_k, "Int") || sp_streq(inner_k, "Float")) &&
+                     repr_of_slot(c, blk_s ? scope_local(blk_s, pname2) : NULL).kind == RK_BOXED)
+              buf_printf(b, "lv_%s = %s(sp_%sArray_oget(_t%d, %d));\n", rename_local(pname2),
+                         oint_box(sp_streq(inner_k, "Int") ? TY_INT : TY_FLOAT), inner_k, tsub, pj);
             else
             buf_printf(b, "lv_%s = sp_%sArray_%s(_t%d, %d);\n",
                        rename_local(pname2), inner_k, oj ? "oget" : "get", tsub, pj);

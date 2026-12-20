@@ -33942,8 +33942,26 @@ static void bi_promote(Compiler *c, int write_id, const char *lname) {
    Bignum slot holds an Integer alone, so the accumulator stays untyped and
    the value goes on as CRuby's does (a String from the object's own `|`
    raises NoMethodError at the next `<<`). */
+/* (a call on a String literal of a method a reopening of String defines whose body is an Integer literal,
+   `class String; def ord = 1152921504606846976; end` read as `"a".ord`: an Integer, no object) */
+static int bi_operand_int_lit_method(Compiler *c, int other) {
+  const NodeTable *nt = c->nt;
+  int id = nt_paren_single(nt, other);
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return 0;
+  int recv = nt_paren_single(nt, nt_ref(nt, id, "receiver")), an;
+  (void)nt_call_args(nt, id, &an);
+  const char *nm = nt_str(nt, id, "name");
+  if (an || !nm || recv < 0 || nt_kind(nt, recv) != NK_StringNode) return 0;
+  int sk = comp_core_class(c, CORE_STRING);
+  int mi = sk >= 0 ? call_target(c, id, sk, nm, 0, NULL) : -1;
+  int def = mi >= 0 ? c->scopes[mi].def_node : -1;
+  int body = def >= 0 ? nt_ref(nt, def, "body") : -1, n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  return n == 1 && nt_kind(nt, st[0]) == NK_IntegerNode;
+}
 static int bi_radix_operand_coerces(Compiler *c, int other) {
-  return other >= 0 && !bi_builtin_byte_read(c, "coerce") && bi_addend_bits(c, other, 0) >= 64;
+  return other >= 0 && !bi_builtin_byte_read(c, "coerce") && bi_addend_bits(c, other, 0) >= 64 &&
+         !bi_operand_int_lit_method(c, other);
 }
 
 static int bi_loop_body(const NodeTable *nt, int id);

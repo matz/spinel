@@ -120,6 +120,33 @@ static int ivar_recv_class_id(Compiler *c, int recv) {
    with the `.each` desugar_int_enum_with_index interposes or not? Its `<<`
    is the shift: read as a push, before that desugar gave the block its
    element type, it typed the parameter an Array. */
+/* The first parameter of the block of an Integer's or a Bignum's own count
+   walk (`k.times { |i| }`, upto, downto): an Integer, whose `<<` is a shift.
+   A Bignum's walk leaves the parameter untyped, and `i << 1` took it as an
+   Array's push. */
+static int int_walk_block_param(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  const int *par = rn ? comp_parent_map(c) : NULL;
+  if (!par) return 0;
+  int blk = par[recv];
+  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
+    NodeKind k = nt_kind(nt, blk);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
+    blk = par[blk];
+  }
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  int cr = nt_ref(nt, call, "receiver");
+  if (!cn || cr < 0 || !(sp_streq(cn, "times") || sp_streq(cn, "upto") || sp_streq(cn, "downto"))) return 0;
+  const char *p0 = block_param_name(c, blk, 0);
+  if (!p0 || !sp_streq(p0, rn)) return 0;
+  TyKind rt = infer_type(c, cr);
+  return (rt == TY_INT || rt == TY_BIGINT) && !an_user_defines_or_reads(c, cn);
+}
+
 static int int_enum_block_param(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
@@ -2679,6 +2706,11 @@ static int alias_read_kind(NodeKind k) {
          k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode || k == NK_ConstantReadNode;
 }
 
+static int conditional_field_write(NodeKind k) {
+  return k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
+         k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode;
+}
+
 /* Is k a write whose value, read in value position, is the object it
    stored (`@a = @b = []`): its target is then an alias too? */
 static int alias_write_value_kind(NodeKind k) {
@@ -3330,13 +3362,13 @@ static int alias_vp_expands(NodeKind k) {
 static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
-    /* The taken branch stores an alias. The expression reads that same
-       slot even when it short-circuits. */
     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
-    NK_ClassVariableWriteNode, NK_ConstantWriteNode };
+    NK_ClassVariableWriteNode, NK_ConstantWriteNode,
+    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode,
+    NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode };
   const NodeTable *nt = c->nt;
   AliasSide *ev = NULL;   /* pairs: ev[2i] the written name, ev[2i+1] the read one */
-  int n = 0, cap = 0, *big = NULL;
+  int changed = 0, n = 0, cap = 0, *big = NULL;
   AliasSlots rs = { 0 };
   TyRef *fd = NULL;   /* fd[q]: the slot written from the call rs.fresh[q] is a value of */
   int nfd = 0, fdcap = 0, *fa = NULL;   /* fa[q]: that call, numbered */
@@ -3353,6 +3385,13 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
       if (!alias_side(c, id, &d)) continue;
       int val = nt_ref(nt, id, "value");
       if (val < 0) continue;
+      /* A taken field write aliases a direct RHS read. A multi-arm RHS
+         may also build a fresh container. Linking just its reads would
+         leave the fresh arm and the field with incompatible layouts. */
+      if (conditional_field_write(alias_writes[wk])) {
+        val = nt_paren_single(nt, val);
+        if (!alias_read_kind(nt_kind(nt, val))) continue;
+      }
       int arms_s[16], *arms = arms_s, na;
       NodeKind vk = nt_kind(nt, val);
       if (vk == NK_CallNode || alias_read_kind(vk) || alias_write_value_kind(vk)) {
@@ -3408,6 +3447,14 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
         }
         else if ((alias_read_kind(nt_kind(nt, v)) || alias_write_value_kind(nt_kind(nt, v))) && alias_side(c, v, &r))
           alias_slots_add(&rs, &r);
+        /* A parameter has no independent alias slot. If a global keeps
+           its Array, widen at the binding so reverse argument propagation
+           builds the caller's Array with the same representation. */
+        else if (*d.slot == TY_POLY_ARRAY && nt_kind(nt, v) == NK_LocalVariableReadNode &&
+                 (alias_writes[wk] == NK_GlobalVariableWriteNode || alias_writes[wk] == NK_GlobalVariableOrWriteNode ||
+                  alias_writes[wk] == NK_GlobalVariableAndWriteNode) &&
+                 unassigned_param_or_kwarg_read(c, comp_scope_of(c, v), v) >= 0)
+          changed |= widen_arg_array(c, v);
         for (int q = 0; q < rs.n; q++) {
           if (d.slot == rs.v[q].slot) continue;
           if (n == cap) {
@@ -3439,7 +3486,7 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
     }
     free(hs);
   }
-  int changed = 0, prop = 1;
+  int prop = 1;
   for (int sweep = 0; prop; sweep++) {
     prop = 0;
     for (int k = 0; k < n; k++) {
@@ -3456,7 +3503,13 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
             wk != NK_ConstantWriteNode) continue;
         widen_named_hash_literals(c, w->node, top);
       }
-      ty_ref_set(c, w->slot, top);
+      /* An Array stored through this local can itself alias another
+         name. Widen it at the source before the local loses its type. */
+      if (top == TY_POLY_ARRAY && w->local && conditional_field_write(nt_kind(nt, d->node))) {
+        changed |= widen_arg_array(c, w->node);
+        if (*w->slot != top) continue;
+      }
+      else ty_ref_set(c, w->slot, top);
       prop = 1;
       if (w->local) continue;
       changed = 1;
@@ -6996,7 +7049,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       /* `<<` is ambiguous (Array#push vs Integer#<< shift): a numeric-assigned
          receiver is a shift, so don't promote its slot to an array. push/append
          take any number of arguments; every one of them is element evidence. */
-      if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv))) return 0;
+      if (sp_streq(name, "<<") && (recv_has_scalar_numeric_write(c, recv) || int_enum_block_param(c, recv) ||
+                                   int_walk_block_param(c, recv))) return 0;
       /* nor, while the fixpoint runs, a local whose writes are all still
          untyped: a String's `<<` too (the second stage still takes it) */
       if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;
@@ -13097,6 +13151,16 @@ static int literal_rows_read(Compiler *c, int v, int apply) {
   return apply ? ch : 1;
 }
 
+/* A conditional may be boxed at the join instead of in its arms.
+   Lift the join only if all its Arrays are fresh and liftable. */
+static int lift_array_join(Compiler *c, int v, int first) {
+  int whole = nt_paren_single(c->nt, v);
+  if (whole < 0 || whole >= c->node_cap || nt_paren_single(c->nt, first) == whole ||
+      !c->box_lift_arr || c->box_lift_arr[whole] || !row_fresh(c, v, RF_NIL | RF_LIFT)) return 0;
+  c->box_lift_arr[whole] = 1;
+  return 1;
+}
+
 /* The one step for a value a write leaves in an ivar's slot, whatever the
    write's kind (slot_write_walk): followed as array_src_walk follows it,
    pinned, since the slot's store converts a new Array of a typed kind,
@@ -13116,12 +13180,7 @@ static int slot_value_walk(Compiler *c, Scope *ws, int v, AttrArgWalk *w) {
   int wl[16];
   int nl = value_leaves_ex(c, v, wl, 0, 16, VL_NIL);
   if (nl < 0) return 1;
-  /* (a conditional of such Arrays, as its arms are, row_fresh) */
-  int whole = nt_paren_single(nt, v);
-  if (!is_hash && w->apply && nl > 0 && nt_paren_single(nt, wl[0]) != whole && whole < c->node_cap &&
-      !c->box_lift_arr[whole] && row_fresh(c, v, RF_NIL | RF_LIFT)) {
-    c->box_lift_arr[whole] = 1; w->ch = 1;
-  }
+  if (!is_hash && w->apply && nl > 0) w->ch |= lift_array_join(c, v, wl[0]);
   for (int i = 0; i < nl; i++) {
     int a = nt_paren_single(nt, wl[i]);
     if (nt_kind(nt, a) == NK_NilNode) continue;
@@ -14011,22 +14070,24 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
     int rows = literal_rows_read(c, v, apply);
     if (rows >= 0) return rows;
   }
-  /* a builtin that answers its receiver: the receiver's array is the value */
-  if (k == NK_CallNode && array_answers_receiver(c, v))
-    return array_src_walk(c, nt_ref(nt, v, "receiver"), pinned, apply, st, depth + 1);
+  /* Builtins that return an existing Array preserve its identity. */
+  if (k == NK_CallNode) {
+    if (array_answers_receiver(c, v))
+      return array_src_walk(c, nt_ref(nt, v, "receiver"), pinned, apply, st, depth + 1);
+    int src = comp_arysub_kernel_array(c, v);
+    if (src >= 0 && ty_is_array(infer_type(c, src)))
+      return array_src_walk(c, src, pinned, apply, st, depth + 1);
+  }
   /* `x = y = v`: the inner write's local is the value */
   if (k == NK_LocalVariableReadNode || k == NK_LocalVariableWriteNode) {
     const char *nm = nt_str(nt, v, "name");
     Scope *sc = nm ? comp_scope_of(c, v) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
     if (!lv || lv->is_block_param) return 0;
-    if (lv->is_param) {
-      if (lv->rbs_seeded || st->no_params) return 0;
-      if (!apply) return 1;
-      lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
-      return 1;
-    }
-    int saw = 0, ch = 0, sc_idx = (int)(sc - c->scopes);
+    /* A parameter has an incoming value and may also be reassigned.
+       Walk its local writes before widening the incoming argument. */
+    if (lv->is_param && (lv->rbs_seeded || st->no_params)) return 0;
+    int saw = lv->is_param, ch = 0, sc_idx = (int)(sc - c->scopes);
     /* a target of a multiple assignment takes its element of the right
        side, which its store converts as a plain write's does: walked as a
        write's value is (masgn_target_walk) */
@@ -14039,22 +14100,36 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
       ch |= tw.ch; saw = 1;
     }
     for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode && nt_kind(nt, w) != NK_LocalVariableOrWriteNode) return 0;
+      NodeKind wk = nt_kind(nt, w);
+      if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode) return 0;
       /* each arm of a branch it is written; one that reads the local back
          (`x = m(x) ? x : y`) is this slot's own array */
       int wl[16];
-      int nl = value_leaves(c, nt_ref(nt, w, "value"), wl, 0, 16);
+      int rhs = nt_ref(nt, w, "value");
+      int nl = value_leaves(c, rhs, wl, 0, 16);
       if (nl <= 0) return 0;
+      if (lv->is_param && apply) ch |= lift_array_join(c, rhs, wl[0]);
       for (int i = 0; i < nl; i++) {
-        if (nt_kind(nt, wl[i]) == NK_LocalVariableReadNode && comp_scope_of(c, wl[i]) == sc &&
-            sp_streq(nt_str(nt, wl[i], "name"), nm)) continue;
-        int got = array_src_walk(c, wl[i], 1, apply, st, depth + 1);
+        int a = nt_paren_single(nt, wl[i]);
+        if (nt_kind(nt, a) == NK_LocalVariableReadNode && comp_scope_of(c, a) == sc &&
+            sp_streq(nt_str(nt, a, "name"), nm)) continue;
+        /* A local pins a fresh result at its store. A reassigned
+           parameter may box it first, just as an ivar can. */
+        if (lv->is_param && box_liftable_array(c, a)) {
+          if (apply && !c->box_lift_arr[a]) { c->box_lift_arr[a] = 1; ch = 1; }
+          continue;
+        }
+        int got = array_src_walk(c, a, !lv->is_param, apply, st, depth + 1);
         if (!apply && !got) return 0;
         ch |= got;
       }
       saw = 1;
     }
     if (!saw || !apply) return saw;
+    if (lv->is_param) {
+      lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
+      return 1;
+    }
     if (!lv->poly_array_pin || lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); lv->poly_array_pin = 1; ch = 1; }
     return ch;
   }
@@ -21083,6 +21158,7 @@ static int bind_unbound_invocation(Compiler *c, int id, int recv, const char *na
   const char *sym = class_value_instance_method_sym(c, recv);
   if (!sym) return 0;
   for (int k = 0; n && k < c->nclasses; k++) {
+    if (!class_value_bind_call_arm_class(c, recv, k)) continue;
     int mi = class_value_bind_call_target(c, recv, k, sym, NULL);
     if (mi >= 0) *changed |= bind_args_params(c, id, mi, args + 1, n - 1);
   }
@@ -29028,6 +29104,16 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       if (bp_widen(bs, vp, TY_POLY)) changed = 1;
       if (bp_widen(bs, ip, TY_POLY)) changed = 1;
       return changed | 2;
+    }
+    /* an Enumerator's or a Range's pairs, which the generic Enumerator
+       hands boxed: the element boxed, the index an Integer. Untyped here,
+       each took only the type a write in the block gave it, so the pair's
+       own value was converted into that (an Integer index read as 0.0) */
+    if ((chain_at == TY_ENUMERATOR || chain_at == TY_RANGE || chain_at == TY_FLOAT_RANGE || chain_at == TY_STR_RANGE) &&
+        !block_param_is_multi(c, block, 0) && vp && ip) {
+      Scope *bs = comp_scope_of(c, block);
+      if (bp_widen(bs, vp, TY_POLY)) changed = 1;
+      if (bp_widen(bs, ip, TY_INT)) changed = 1;
     }
   }
 

@@ -17448,7 +17448,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
                                !call_is_setter_assign(nt, id), 0, -1, 0, empty_lit, b);
       /* A builtin's setter of the name (Hash#default=) on any other
          receiver: the call without the program's writers, on the receiver
-         and value taken, as the statement's switch does (emit_call_stmt) */
+         and value taken, as the statement's switch does (emit_call_stmt_fast_path) */
       /* (a nil literal is written again, with nothing to run; a number
          that may be nil, held boxed, is read as the oint it holds) */
       Repr avr = repr_of(c, argv[0]);
@@ -18317,6 +18317,20 @@ int emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, B
   char obj[24], objp[32], syv[24], out[24];
   snprintf(obj, sizeof obj, "_t%d", tv); snprintf(objp, sizeof objp, "_t%d->", tv);
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivd%d", tv);
+  /* (a value object, held by value: its fields by name; nothing else holds one's ivars) */
+  if (repr_of(c, recv).kind == RK_VOBJ) {
+    if (c->classes[cid].computed_ivar_set) return 0;
+    /* (self where the method takes it by pointer, as its initialize does) */
+    int ptr = nt_kind(c->nt, recv) == NK_SelfNode && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
+    snprintf(objp, sizeof objp, ptr ? "_t%d->" : "_t%d.", tv);
+    buf_printf(b, "({ sp_%s %s%s = ", c->classes[cid].c_name, ptr ? "*" : "", obj); emit_expr(c, recv, b);
+    buf_printf(b, "; (void)%s; sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+    emit_ivar_name_check(syv, b);
+    buf_printf(b, "sp_bool %s = FALSE; ", out);
+    emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
+    buf_printf(b, " %s; })", out);
+    return 1;
+  }
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
@@ -20584,13 +20598,20 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
          program's own with a method or a class method of the name wins via poly
          dispatch, and a cycle on Object, which answers for every receiver the
          dispatch does not, keeps its universal fallback. */
+      /* (a countless one the call boxes: a yield's, where the analysis typed the call poly for a site whose block
+         answers more than one kind, yield_recv_builtin_every_site) */
+      int boxed_cycle = argc == 0 && repr_of(c, id).as_ty == TY_POLY && repr_of(c, id).kind == RK_BOXED;
       if (rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
           ((argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) ||
-           (argc == 0 && repr_of(c, id).as_ty == TY_ENUMERATOR))) {
+           (argc == 0 && (repr_of(c, id).as_ty == TY_ENUMERATOR || boxed_cycle)))) {
         int has_user = cplan_core_method(c, id, CORE_OBJECT, name) >= 0 ||
                        (!g_arm.builtin_arm && cplan_poly_user_answer(c, id, name, argc));
         if (!has_user && argc == 0) {
-          buf_puts(b, "sp_poly_cycle("); emit_boxed(c, recv, b); buf_puts(b, ")");
+          Buf cb; memset(&cb, 0, sizeof cb);
+          buf_puts(&cb, "sp_poly_cycle("); emit_boxed(c, recv, &cb); buf_puts(&cb, ")");
+          if (boxed_cycle) emit_boxed_text(c, TY_ENUMERATOR, cb.p, b);
+          else buf_puts(b, cb.p);
+          free(cb.p);
           return 1;
         }
         if (!has_user) {

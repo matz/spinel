@@ -147,7 +147,7 @@ int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n);
 int const_path_is_private(Compiler *c, int id);
-int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n);
+int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */
@@ -399,7 +399,7 @@ TyKind pinned_guard_unpin_ret(Compiler *c, int mi);
 int join_local_proc_rets(Compiler *c);
 /* Scan a subtree for BreakNode values and return their unified type.
    Stops at DefNode/BlockNode boundaries (inner blocks have their own break scope). */
-TyKind scan_break_type(Compiler *c, int id, int depth);
+TyKind scan_break_type(Compiler *c, int body);
 /* Unify the value types of every `throw <tag>, <val>` inside a catch block.
    A nested inner BlockNode is still scanned because `throw` is dynamic. */
 TyKind scan_throw_type(Compiler *c, const char *tag);
@@ -1092,6 +1092,7 @@ int desugar_index_op_write_user(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);
+int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
 int revert_widened_builtin_scalar_calls(Compiler *c);
@@ -1632,6 +1633,7 @@ int desugar_program_name_op_write(Compiler *c);
 int desugar_gets_sets_lastline(Compiler *c);
 int desugar_lastline_frame_local(Compiler *c);
 int desugar_argv_global(Compiler *c);
+void desugar_readonly_gvar_write(Compiler *c);
 int desugar_match_nil_to_s(Compiler *c);
 int desugar_match_last_line(Compiler *c);
 int desugar_print_last_line(Compiler *c);
@@ -1701,6 +1703,7 @@ int desugar_builtin_alias_calls(Compiler *c);
 int desugar_core_initialize_calls(Compiler *c);
 int desugar_random_number_calls(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
+int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
@@ -1866,6 +1869,7 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
+void refuse_overtaken_class_vars(Compiler *c);
 void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */

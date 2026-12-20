@@ -165,6 +165,7 @@ void an_const_presence(Compiler *c);
    every read (analyze_const.c). */
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
+int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site);
 /* mixin_guard: 1 + the class of a path `K::NM` whose NM only an include that may not run brings,
    mixin_mod that include's module: the read asks whether it ran */
 typedef struct { const LocalVar *presence; int class_presence; int mixin_guard, mixin_mod; } ConstReadEffect;
@@ -264,6 +265,7 @@ const int *elab_node_parents(Compiler *c, int *n);
 /* refine.c: stamp every node with the refinements in force where it is written (a program with a `using` or a
    `refine` only), and the environment of node id (an index into Compiler.rf_envs, 0 for none) */
 void rf_stamp(Compiler *c);
+void rf_drop_unactivated(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
@@ -764,6 +766,9 @@ int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int des
    method body or a block that is no version of it), whose change no query
    at a point sees? */
 int elab_method_vis_unplaced(Compiler *c, const char *name);
+/* Are all changes of name recorded defs, with no visibility words,
+   aliases, removals or edits missing from the record? */
+int elab_method_defs_only(Compiler *c, const char *name);
 /* Does module mod have instance method nm where its module_function looks the name up, as rb_mod_modfunc does: an
    entry the record holds of the name (a def, an alias, an attribute, a define_method) on the module or a module it
    includes, or on Object, Kernel or a module Object includes, where CRuby's lookup falls back to; or a builtin
@@ -1146,6 +1151,24 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
    cap. */
 typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
+/* Instance versions reachable at a capture from this point on. A
+   builtin mixin already answering the name ends the search. For one
+   that can run later, record its ancestry cell before the first
+   version it shadows. Together the two lists fit in cap. covered means
+   a user history always stops the search before the builtin fallback. */
+/* Adjacent cells joined by and_next are one path through nested includes. */
+typedef struct { int before, cell, and_next, absent; } ElabCaptureInclude;
+typedef struct {
+  ElabCaptureInclude *items;
+  int n, covered;
+  int ambiguous;  /* include order depends on an unrepresented history */
+  int placed;  /* the capture runs at this point, not at a later call */
+  int later;   /* a builtin include is still ahead of the capture */
+  int fixed;   /* a builtin answers without a guarded include */
+  int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
+} ElabCaptureIncludes;
+int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
+                          ElabCaptureIncludes *includes);
 /* the body whose extent version ev takes (a call may run before that body
    does): the method body that makes it (LrDef.body), or the file root of
    the load region it stands in, where its region's requires order it
@@ -1154,6 +1177,9 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+/* A direct definition in the class's original body, before the header
+   or any earlier statement can run program code. */
+int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_version_owner(Compiler *c, const ElabVersion *ev);   /* the class or module owning this history */
 /* Does class cls on side sg hold a multi-target body version (LrDef.multi > 1)
    for name, whose scope belongs to a superclass? */
@@ -2177,6 +2203,8 @@ int block_param_multi_count(Compiler *c, int block, int idx);
 /* Returns the name of the leaf_idx-th leaf inside the MultiTargetNode at requireds[idx]. */
 const char *block_param_multi_leaf(Compiler *c, int block, int idx, int leaf_idx);
 
+NodeKind block_arg_bool_literal(Compiler *c, int e); /* NK_NONE unless all known leaves agree */
+
 /* Bound-Method (`method(:sym)`) resolution, shared with codegen. */
 const char *method_sym_arg(Compiler *c, int node);   /* :sym arg name, or NULL */
 int is_method_obj_call(Compiler *c, int node);        /* is node a method(:sym) call? */
@@ -2197,6 +2225,8 @@ int method_obj_alias_owner(Compiler *c, int node, int *sg); /* the class an alia
 int method_obj_from_class(Compiler *c, int node);
 const char *class_value_instance_method_sym(Compiler *c, int node); /* instance_method on a run-time class */
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless);
+int class_value_bind_call_static_ci(Compiler *c, int cap);
+int class_value_bind_call_arm_class(Compiler *c, int cap, int k);
 int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
 /* Capture sites that can supply an UnboundMethod. Caller frees *out. */

@@ -1901,6 +1901,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        hash exclusion below is for freeze/dup/clone, which need real
        handling on the reference types */
     if (argc0 == 0 && is_itself_name(name)) { emit_expr_as_value_of(c, recv, id, b); return 1; }
+    /* a Class or Module's dup and clone are a new anonymous class or module
+       with the receiver's methods, which a compiled program cannot make */
+    if (is_dup_clone && recv_t == TY_CLASS && recv_tr.kind != RK_BOXED)
+      unsupported_feature(c, id, "dup or clone of a Class or Module (a new anonymous copy of it)");
     /* a Time is a reference: dup and clone answer a new Time, which a later
        localtime / utc changes apart from the receiver */
     if (is_dup_clone && recv_t == TY_TIME && recv_tr.kind != RK_BOXED) {
@@ -2928,6 +2932,14 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     if (eqr >= 0 && eqn && is_equal_name(eqn) && eqc == 1 && eqv &&
         repr_as_ty(c, eqr) == TY_FLOAT && repr_as_ty(c, eqv[0]) == TY_FLOAT) {
       int t1 = ++g_tmp, t2 = ++g_tmp;
+      /* (a Float that may be nil, `q = nil` before a later `q ||= 1.5`: nil is the same object only as nil) */
+      if (repr_of(c, eqr).kind == RK_OPT || repr_of(c, eqv[0]).kind == RK_OPT) {
+        buf_printf(b, "({ sp_ofloat _t%d = ", t1); emit_oint_expr(c, eqr, TY_FLOAT, b);
+        buf_printf(b, "; sp_ofloat _t%d = ", t2); emit_oint_expr(c, eqv[0], TY_FLOAT, b);
+        buf_printf(b, "; (sp_bool)((_t%d.nil || _t%d.nil) ? (_t%d.nil && _t%d.nil) : memcmp(&_t%d.v, &_t%d.v, sizeof _t%d.v) == 0); })",
+                   t1, t2, t1, t2, t1, t2, t1);
+        return 1;
+      }
       buf_printf(b, "({ sp_float _t%d = ", t1); emit_expr(c, eqr, b);
       buf_printf(b, "; sp_float _t%d = ", t2); emit_expr(c, eqv[0], b);
       buf_printf(b, "; (sp_bool)(memcmp(&_t%d, &_t%d, sizeof _t%d) == 0); })", t1, t2, t1);
@@ -4141,8 +4153,7 @@ if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
       if (argc == 1) return emit_object_ivar_get_computed(c, id, NULL, recv, cid, argv[0], b);
       break;
     case IVC_DEFINED_P:
-      if (argc == 1 && repr_of(c, recv).kind != RK_VOBJ)
-        return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
+      if (argc == 1) return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
       break;
     case IVC_SET:
       if (argc == 2) return emit_object_ivar_set_computed(c, id, recv, cid, argv[0], argv[1], b);

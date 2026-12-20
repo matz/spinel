@@ -1,0 +1,14 @@
+:right
+FrozenError
+5
+:right
+FrozenError
+"old"
+:divide
+ZeroDivisionError
+5
+:add
+FrozenError
+4
+NoMethodError
+"before!"

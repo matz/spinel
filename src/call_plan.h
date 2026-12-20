@@ -2561,6 +2561,14 @@ int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's met
    a global, an ivar, an unseen caller) is not. */
 int cplan_nil_written(int why);
 
+/* Only the builtin Enumerator.new hands a yielder to its block. */
+int cplan_core_generator(Compiler *c, int gen);
+
+/* Direct calls on the active Enumerator.new block parameter. Without
+   an active parameter, classify only pushes needing argument handling. */
+typedef enum { CY_NONE, CY_PUSH, CY_YIELD } YielderCall;
+YielderCall cplan_yielder_call(Compiler *c, int id, const char *param);
+
 /* ---- CB_*: what a call's `&` argument does ----
    A `&fe` argument is bound as written (a Proc, Method, Symbol, Hash, an
    object with to_proc, nil), or cannot become a block and raises TypeError
@@ -2625,6 +2633,9 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
+/* A conversion runs after the operator's argument. Can the load
+   record rule it out for the whole evaluation? */
+int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name);
 /* Require the selected singleton definition to be live when a kept alias runs. */
 int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, int def);
 /* A cell test for an undef on String. A clear cell reaches the original
@@ -3107,14 +3118,30 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
    value outside the bounded class-value walk. Pass the receiver type in the current
    view. A statically resolved capture takes precedence. */
 const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc);
+/* An immediate bind_call can use an addressable accessor body on
+   either path. Replace the lookup only when the accessor wins. */
+int cplan_instance_bind_call(Compiler *c, int id);
+int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml);
-typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
-typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
-CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
+typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_GUARD, CP_IM_BUILTIN, CP_IM_METHOD } CplanInstanceKind;
+/* In lookup order. A nonempty cell selects this arm at capture time.
+   CP_IM_GUARD adds a required cell to the following builtin arm.
+   An undef stops lookup, a remove falls through to the next owner.
+   The first arm records whether falling off the chain reaches a builtin. */
+typedef struct {
+  CplanInstanceKind kind;
+  int mi, own, version, builtin_fallback, forward_owner1;
+  char cell[32];
+  const char *selector;  /* a conditional definition within this version */
+  int choice;
+} CplanInstanceArm;
+int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
+/* The lookup must raise before a reader can evaluate its arguments. */
+int cplan_instance_lookup_closed(Compiler *c, int id);
 /* Does this scope have a function once reachability has settled? */
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
@@ -3208,6 +3235,9 @@ int cplan_sg_slot_call(Compiler *c, int id, int ci, const char *name, int mi);
    any other receiver, an instance's, and for a call of another shape
    (respond_to_cells_shape). */
 int cplan_presence_class(Compiler *c, int id);
+/* The builtin class of values of type rt where a conditional include of a program module copies its method qm
+   (guarded by the include's cell); -1 otherwise */
+int cplan_builtin_guarded_include(Compiler *c, TyKind rt, const char *qm);
 /* The version cells that answer whether class cls has its class method
    `name` where respond_to? call id runs: the cells of the version entry a
    call of the name there would take, where the record cannot order the
@@ -3818,7 +3848,7 @@ int cplan_hash_comparable(Compiler *c);
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
    and `to_json` protocol hooks. */
 int conv_takes_no_args(Compiler *c, int mi);
-/* A Kernel conversion can also reach a generated to_f reader. Its
+/* A conversion can also reach a generated attribute reader. Its
    resolved attribute name and owner identify the field to read. */
 typedef struct { int owner; const char *name; } CplanConvReader;
 CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape, CplanConvReader *reader);
@@ -3829,7 +3859,8 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
 int cplan_to_a_method_missing(Compiler *c, int cid);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
-CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only);
+void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
+CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);
 CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);

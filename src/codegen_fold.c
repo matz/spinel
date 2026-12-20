@@ -1507,9 +1507,11 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else %s\n", left);
   }
-  else if (repr_of(c, bb[bn - 1]).kind == RK_BOXED || fa_t == TY_RATIONAL || fa_t == TY_BIGINT) {
+  else if (repr_of(c, bb[bn - 1]).kind == RK_BOXED || (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN)) {
     /* (a Rational or a Bignum answer is a number: boxed, it takes the same
-       check) */
+       check; so does an answer of a kind the search does not take, which
+       may still be nil, `"a" if c`: the check raises CRuby's TypeError for
+       what is not nil) */
     if (repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
       free(cb.p); cb = bx;
@@ -1527,14 +1529,6 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (_t%d) _t%d = sp_oint_of(_t%d);\n", tsa, tres, tmid);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (_t%d) %s else %s\n", tsm, left, right);
-  }
-  else if (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN) {
-    /* an answer of no kind the search takes: CRuby's TypeError */
-    Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_raise_cls(\"TypeError\", sp_sprintf(SPL(\"wrong argument type %%s (must be numeric, true, false or nil)\"), "
-                      "sp_poly_class_name(%s)));\n", bx.p ? bx.p : "sp_box_nil()");
-    free(bx.p);
   }
   else {
     emit_indent(g_pre, g_indent + 1);
@@ -5900,8 +5894,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
        its own lowering writes `dest` where it carries a value. So is one
        whose value never comes (`(c and next 9; throw :t)`): a throw's C value
        is a boxed nil, which a typed `dest` does not take. */
-    int is_cf = (tk == NK_NextNode || tk == NK_BreakNode ||
-                 tk == NK_ReturnNode || tk == NK_RedoNode) ||
+    int is_cf = nt_is_jump(nt, tail) || (tk == NK_BeginNode && begin_diverges(c, tail)) ||
                 cplan_diverges(c, tail, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
     if (is_cf) emit_stmt(c, tail, g_pre, bi);
     else {
@@ -9319,7 +9312,7 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
     return;
   }
   const char *sv_arm = g_arm_dflt.self;
-  DefaultSelf sv_sb = default_self_bind(g_arm_dflt.self, "->", m->class_id);
+  DefaultSelf sv_sb = default_self_bind(g_arm_dflt.self, g_arm_dflt.deref, m->class_id);
   g_arm_dflt.self = NULL;
   /* Only omitted expressions belong to the callee. A yield here uses
      the same proc as the body, even if the caller has its own block. */

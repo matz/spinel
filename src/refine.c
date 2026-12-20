@@ -18,6 +18,7 @@
 #include "compiler.h"
 #include "analyze.h"
 #include "builtin_names.h"
+#include "analyze_internal.h"
 
 /* a call of `name` on self with no explicit receiver other than self */
 static int rf_self_call(const NodeTable *nt, int id, const char *name) {
@@ -112,6 +113,326 @@ static void rf_dump(Compiler *c) {
     int e = rf_env_of(c, id);
     const char *nm = nt_str(nt, id, "name");
     if (e > 0 && nm) fprintf(stderr, "spinel-rf: call %s line %d env %d\n", nm, (int)nt_int(nt, id, "node_line", 0), e);
+  }
+}
+
+/* Is `refine` call `id`, a statement of a module's body, one whose value
+   nothing reads: one a statement follows, or the last of a body whose own
+   value is dropped (climbing through a module or class that is the last
+   statement of the body around it)? */
+static int rf_refine_dropped(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  for (int node = id, depth = 0; node >= 0 && depth < 64; depth++) {
+    int st = par[node], sn = 0;
+    const int *ss = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &sn) : NULL;
+    if (!ss) return 0;
+    if (ss[sn - 1] != node) return 1;
+    int owner = par[st];
+    if (owner < 0) return 0;
+    NodeKind ok = nt_kind(nt, owner);
+    if (ok == NK_ProgramNode) return 1;   /* (nothing reads a file's value) */
+    if ((ok != NK_ModuleNode && ok != NK_ClassNode) || nt_ref(nt, owner, "body") != st) return 0;
+    if (an_value_dropped(c, par, owner)) return 1;
+    node = owner;
+  }
+  return 0;
+}
+/* Is node id in the body of the innermost def around it (a method, which no `using` may run in)? */
+static int rf_in_def(const NodeTable *nt, const int *par, int id) {
+  /* (its body: a receiver, `def (expr).m`, and a parameter's default run elsewhere) */
+  for (int from = id, q = par[id], g = 0; q >= 0 && g < 100000; from = q, q = par[q], g++)
+    if (nt_kind(nt, q) == NK_DefNode) return nt_ref(nt, q, "body") == from;
+  return 0;
+}
+/* does node write local nm (a def has its own) */
+static int rf_writes_local(const NodeTable *nt, int node, const char *nm) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOrWriteNode ||
+       k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode) && sp_streq(nt_str(nt, node, "name"), nm))
+    return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) if (rf_writes_local(nt, ch, nm)) return 1;
+  return 0;
+}
+/* the classes and modules a module's own `refine` call is looked up on
+   besides its singleton class and what it extends */
+static int rf_core_lookup_name(const char *n) {
+  static const char *const N[] = { "Module", "Object", "Kernel", "BasicObject", "Class", "Refinement", NULL };
+  for (int i = 0; n && N[i]; i++) if (sp_streq(n, N[i])) return 1;
+  return 0;
+}
+/* Does call `id` (an include, extend, prepend or definer on self) run on
+   one of those: its receiver one by name, or, receiverless, written in the
+   body of one (`class Object`), in a singleton class body, or in a block
+   that may run with another self (class_exec, instance_eval and kin) */
+/* Is node r a read of the first parameter of the mixin or inheritance hook
+   it is written in (`def self.included(mod); mod.extend(X)`): the class or
+   module that took the mixin, a core one only by a mixin rf_core_target
+   asks of itself -- where the program calls no hook by name
+   (rf_hook_called) */
+static int rf_hook_param(const NodeTable *nt, const int *par, int r) {
+  const char *rn = nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+  if (!rn || nt_int(nt, r, "depth", 0) != 0) return 0;
+  for (int q = par[r], g = 0; q >= 0 && g < 100000; q = par[q], g++) {
+    NodeKind k = nt_kind(nt, q);
+    if (nt_is_block_kind(k)) return 0;
+    if (k != NK_DefNode) continue;
+    const char *dn = nt_str(nt, q, "name");
+    static const char *const H[] = { "included", "extended", "prepended", "inherited", NULL };
+    int hook = 0;
+    for (int i = 0; dn && H[i]; i++) hook |= sp_streq(dn, H[i]);
+    int ps = nt_ref(nt, q, "parameters"), rn0 = 0;
+    const int *rq = hook && ps >= 0 ? nt_arr(nt, ps, "requireds", &rn0) : NULL;
+    return rq && rn0 >= 1 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode && sp_streq(nt_str(nt, rq[0], "name"), rn) &&
+           !rf_writes_local(nt, nt_ref(nt, q, "body"), rn);
+  }
+  return 0;
+}
+/* Does the program call a mixin or inheritance hook by name (`H.included(Module)`,
+   `send(:included, ..)`): then a hook's parameter may be any module */
+static int rf_hook_called(const NodeTable *nt) {
+  static const char *const H[] = { "included", "extended", "prepended", "inherited", "append_features", "extend_object",
+                                   "prepend_features", NULL };
+  static const NodeKind K[] = { NK_CallNode, NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, K[q], id) {
+      const char *n = nt_str(nt, id, q == 0 ? "name" : q == 1 ? "value" : "content");
+      for (int i = 0; n && H[i]; i++) if (sp_streq(n, H[i])) return 1;
+    }
+  return 0;
+}
+static int rf_core_target(const NodeTable *nt, const int *par, int id, int mixin) {
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+    /* (a hook's parameter takes a mixin rf_core_target asks of itself;
+       a method defined on it may be one a refine call finds, as a hook
+       may be called with any module) */
+    if (mixin && rf_hook_param(nt, par, r) && !rf_hook_called(nt)) return 0;
+    return !(nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode) || rf_core_lookup_name(nt_str(nt, r, "name"));
+  }
+  for (int q = par[id], from = id, g = 0; q >= 0 && g < 100000; from = q, q = par[q], g++) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_SingletonClassNode) return 1;
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, q, "constant_path");
+      if (cp >= 0 && rf_core_lookup_name(nt_str(nt, cp, "name"))) return 1;
+    }
+    if (k == NK_BlockNode) {
+      int call = par[q];
+      const char *cm = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == q ? nt_str(nt, call, "name") : NULL;
+      if (cm && is_eval_exec_family(cm)) return 1;
+    }
+    (void)from;
+  }
+  return 0;
+}
+/* May a define_method or alias_method of a computed name define a method
+   a module's `refine` call finds: one on its singleton side (rf_core_target).
+   On self in a def or a class body it defines an instance method of that
+   class's, which a refine call never looks up unless the class is one of
+   those */
+static int rf_definer_may_reach(const NodeTable *nt, const int *par, int id) { return rf_core_target(nt, par, id, 0); }
+/* Is a name the program spells one that could activate a refinement, or ask
+   of one: `using` itself (also sent, `send(:using, M)`, or taken as a
+   Method), and the readers of refinements and their modules */
+static int rf_activating_name(const char *n) {
+  static const char *const N[] = { "using", "refinements", "used_modules", "used_refinements", "import_methods", NULL };
+  for (int i = 0; n && N[i]; i++) if (sp_streq(n, N[i])) return 1;
+  return 0;
+}
+
+/* `refine X do ... end` whose block only defines methods (def m, no
+   receiver to run): run with no
+   `using`, it has no effect but defining them on the refinement (a block
+   that calls, prints or raises does that when `refine` runs) */
+static int rf_quiet_refine(const NodeTable *nt, int id) {
+  int b = nt_ref(nt, id, "block"), body = b >= 0 ? nt_ref(nt, b, "body") : -1;
+  if (b < 0 || nt_ref(nt, b, "parameters") >= 0) return 0;
+  if (body < 0) return 1;
+  /* (a def on a receiver, `def (expr).m`, runs the receiver) */
+  if (nt_kind(nt, body) == NK_DefNode) return nt_ref(nt, body, "receiver") < 0;
+  if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int n = 0; const int *ss = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) if (nt_kind(nt, ss[i]) != NK_DefNode || nt_ref(nt, ss[i], "receiver") >= 0) return 0;
+  return 1;
+}
+/* the name of constant node `id` written or opened, NULL for another node */
+static const char *rf_const_leaf(const NodeTable *nt, int id) {
+  switch (nt_kind(nt, id)) {
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
+  case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+    return nt_str(nt, id, "name");
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode: {
+    int t = nt_ref(nt, id, "target");
+    return t >= 0 ? nt_str(nt, t, "name") : NULL;
+  }
+  default: return NULL;
+  }
+}
+/* how many class or module bodies open a constant of leaf name nm, and
+   whether any other write gives one a value (-1): a constant write, or a
+   `const_set` of the name */
+static int rf_openings(const NodeTable *nt, const char *nm) {
+  int n = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, id, "constant_path");
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (cn && sp_streq(cn, nm)) n++;
+      continue;
+    }
+    const char *wn = rf_const_leaf(nt, id);
+    if (wn && sp_streq(wn, nm)) return -1;
+    /* (`const_set(:X, ..)`: a computed name's keeps the pass off altogether) */
+    if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "const_set")) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      NodeKind ak = an >= 1 ? nt_kind(nt, av[0]) : NK_NilNode;
+      const char *cn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (cn && (sp_streq(cn, nm) || (strlen(cn) > strlen(nm) + 2 && sp_streq(cn + strlen(cn) - strlen(nm), nm) &&
+                                      cn[strlen(cn) - strlen(nm) - 1] == ':')))
+        return -1;
+    }
+  }
+  return n;
+}
+/* Does constant read `arg`, `X` or `::X`, name a Class or a Module
+   (Module#refine raises TypeError for another value): a core one, or one
+   the program opens with `class` or `module` and gives a value no other
+   way */
+static int rf_module_target(const NodeTable *nt, int arg) {
+  /* (`X` or `::X`: a path through another scope runs its parent, `(expr)::X`,
+     or asks it, whose const_missing may answer anything) */
+  if (nt_kind(nt, arg) == NK_ConstantPathNode && nt_ref(nt, arg, "parent") >= 0) return 0;
+  const char *nm = nt_str(nt, arg, "name");
+  if (!nm) return 0;
+  int n = rf_openings(nt, nm);
+  if (n < 0) return 0;
+  return n > 0 || is_builtin_class_name(nm) || is_builtin_module_name(nm);
+}
+/* Is refine `id`, a statement of body `st` of module `owner`, run on a
+   module nothing can have frozen (FrozenError): the one opening of its
+   name, given a value no other way, and no core module's, and only refines this pass drops
+   (or constant reads) before it in the body */
+static int rf_fresh_module(const NodeTable *nt, const int *par, int st, int id, int owner) {
+  int cp = nt_ref(nt, owner, "constant_path");
+  const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  /* (a core one is reopened, not made: `Kernel.freeze` may have run before) */
+  if (!mn || rf_openings(nt, mn) != 1 || is_builtin_class_name(mn) || is_builtin_module_name(mn)) return 0;
+  /* (run once: in the bodies of modules, classes and files alone, no loop,
+     block, def or branch around it that may run it again) */
+  for (int q = owner, g = 0; g < 100000; g++) {
+    int up = par[q];
+    if (up < 0) break;
+    NodeKind uk = nt_kind(nt, up);
+    if (uk == NK_ProgramNode) break;
+    if (uk != NK_StatementsNode && uk != NK_ModuleNode && uk != NK_ClassNode) return 0;
+    q = up;
+  }
+  int n = 0; const int *ss = nt_arr(nt, st, "body", &n);
+  for (int i = 0; i < n && ss[i] != id; i++) {
+    /* (a constant read, as an earlier refine this pass dropped is now) */
+    if (nt_kind(nt, ss[i]) == NK_ConstantReadNode ||
+        (nt_kind(nt, ss[i]) == NK_ConstantPathNode && nt_ref(nt, ss[i], "parent") < 0)) continue;
+    if (!rf_is_refine(nt, ss[i]) || nt_ref(nt, ss[i], "receiver") >= 0 || !rf_quiet_refine(nt, ss[i])) return 0;
+    int an = 0; const int *av = nt_call_args(nt, ss[i], &an);
+    if (an != 1 || !rf_module_target(nt, av[0])) return 0;
+  }
+  return 1;
+}
+/* A refinement nothing activates has no effect in CRuby: `refine X do ...
+   end` in a module's body defines its methods on a refinement that only a
+   `using` of the module makes any call reach. So in a program that names
+   no `using` -- written, sent or taken as a Method, nor asked of by
+   `refinements`, `used_modules` or `import_methods`, nor reached through
+   `Refinement` or `ObjectSpace` (a refinement's `target` needs one), nor reached
+   by a `send` of a name the source does not tell outside a def's body
+   (a `using` a method runs raises), text a `class_eval` or `module_eval`
+   runs, or a `refine` of its own -- such a statement whose value
+   nothing reads -- its block only defines methods (rf_quiet_refine), X a
+   Class or Module (rf_module_target), the module one nothing can have
+   frozen (rf_fresh_module), and no `method_added` or `const_added` hook
+   to see it run, nor a method of a computed name or a mixin that a refine
+   call may find (rf_core_target) -- is a read of X, and its block leaves
+   the program. The defs
+   in it would otherwise be taken as the module's own. */
+void rf_drop_unactivated(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    if (is_refine_name(nm)) any = 1;
+    else if (rf_activating_name(nm)) return;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    /* (one in a def's body may not: CRuby raises for a `using` a method
+       runs, main's or a module's, sent or not) */
+    if ((sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) &&
+        (an < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) &&
+        !rf_in_def(nt, par, id))
+      return;
+    /* (text a class_eval or module_eval runs is grafted into the program, a
+       `using` among it; a String `eval` or `instance_eval` is refused where
+       a call may run it) */
+    if ((sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && an >= 1) return;
+    /* (a file `load` runs again would open its module again) */
+    if (sp_streq(nm, "load") && nt_ref(nt, id, "receiver") < 0) return;
+    /* (a method defined or aliased under a name the source does not tell
+       may be a `refine` of the program's own; a constant set so may be
+       the target or the module) */
+    int computed = an < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode);
+    if (computed && (sp_streq(nm, "define_singleton_method") || sp_streq(nm, "const_set"))) return;
+    if (computed && (sp_streq(nm, "define_method") || sp_streq(nm, "alias_method")) && rf_definer_may_reach(nt, par, id)) return;
+    /* (a module mixed into one a module's `refine` call looks up on, or
+       extended onto one, whose methods then run with it as self: the
+       module's own singleton class takes none before its first statement,
+       the refine, runs -- rf_fresh_module) */
+    if ((sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "extend")) && rf_core_target(nt, par, id, 1)) return;
+  }
+  if (!any) return;
+  static const NodeKind LIT[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, LIT[q], id) {
+      const char *v = nt_str(nt, id, q ? "content" : "value");
+      /* (`send(:using, M)`, `send(:refine, X) { }`, `const_get(:Refinement)`;
+         a hook defined or aliased by its literal name, `define_method(:method_added)`) */
+      if (v && (rf_activating_name(v) || sp_streq(v, "refine") || sp_streq(v, "Refinement") || sp_streq(v, "ObjectSpace") ||
+                sp_streq(v, "method_added") || sp_streq(v, "const_added") || sp_streq(v, "const_missing"))) return;
+    }
+  /* (and a hook that would see the refine run: a `method_added` its defs
+     call on the refinement, a `const_added` that sees the module made, a
+     `const_missing` that may answer the target) */
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (is_refine_name(nm) || rf_activating_name(nm) || sp_streq(nm, "const_added") || sp_streq(nm, "const_missing") ||
+               (sp_streq(nm, "method_added") && nt_ref(nt, id, "receiver") < 0)))
+      return;
+  }
+  /* (a Refinement reached another way: the class itself, or every object) */
+  static const NodeKind CK[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, CK[q], id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (nm && (sp_streq(nm, "Refinement") || sp_streq(nm, "ObjectSpace"))) return;
+    }
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !rf_is_refine(nt, id) || nt_ref(nt, id, "receiver") >= 0) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an != 1 || (nt_kind(nt, av[0]) != NK_ConstantReadNode && nt_kind(nt, av[0]) != NK_ConstantPathNode)) continue;
+    /* (a module's body: Class#refine and main's raise NoMethodError) */
+    int st = par[id], owner = st >= 0 ? par[st] : -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || owner < 0 || nt_kind(nt, owner) != NK_ModuleNode ||
+        nt_ref(nt, owner, "body") != st || !rf_refine_dropped(c, par, id)) continue;
+    if (!rf_quiet_refine(nt, id) || !rf_module_target(nt, av[0]) || !rf_fresh_module(nt, par, st, id, owner)) continue;
+    int arg = av[0];
+    nt_replace_child(nt, st, id, arg);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_subtree_blank(nt, id);
+    par = comp_parent_map(c);
   }
 }
 

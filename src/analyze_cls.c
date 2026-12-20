@@ -2334,6 +2334,29 @@ static void cf_all_params_at(CF *f, int mi, int line) {
   if (m->blk_param && m->blk_param[0]) cf_add_set_at(f, cf_lv_in(f, mi, m->blk_param), CF_ALL, line);
 }
 #define cf_all_params(f, mi) cf_all_params_at((f), (mi), __LINE__)
+/* The parameters of a method the host calls (an --ext-entry or --ext-class
+   method): what the host holds, except where the parameter's C slot is a
+   number or a bool. An Integer, Float or bool seed on such a parameter
+   never gives way (param_seed_holds keeps a host's Integer, and the other
+   rules are a container's), and --ext-class's sp_ext_send converts each
+   argument to the slot's type, so whoever calls the method, the parameter
+   holds that builtin and nothing else */
+static void cf_host_params_at(CF *f, int mi, int line) {
+  Scope *m = &f->c->scopes[mi];
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
+    TyKind t = lv && lv->ext_abi && lv->rbs_seeded && !lv->rbs_nilable ? lv->rbs_type : TY_UNKNOWN;
+    /* (under --int-overflow=promote an Integer's slot is a boxed sp_RbVal
+       the entry does not check, so it holds what the host passes) */
+    if (t == TY_INT && g_promote_mode) t = TY_UNKNOWN;
+    if (t != TY_INT && t != TY_FLOAT && t != TY_BOOL) { cf_add_set_at(f, cf_param_el(f, mi, i), CF_ALL, line); continue; }
+    unsigned long long bk[CLS_BK_WORDS] = { 0 };
+    if (t == TY_BOOL) { cf_bk_bit(bk, CORE_TRUECLASS); cf_bk_bit(bk, CORE_FALSECLASS); }
+    else cf_bk_bit(bk, t == TY_INT ? CORE_INTEGER : CORE_FLOAT);
+    cf_add_set_at(f, cf_param_el(f, mi, i), cf_bset_mask(f, 1, 0, 0, bk), line);
+  }
+  if (m->blk_param && m->blk_param[0]) cf_add_set_at(f, cf_lv_in(f, mi, m->blk_param), CF_ALL, line);
+}
 /* Exception's `exception` hands its keywords to initialize as a positional
    Hash, whatever else initialize takes, as exc_ctor_spell_new spells it */
 static void cf_exc_ctor_kw(CF *f, const int *argv, int argc) {
@@ -3059,6 +3082,18 @@ static int cf_array_elem_param(CF *f, int v, int recv_el, const char *nm) {
   }
   return 0;
 }
+/* what a builtin is handed, the runtime has seen: it may hand it to a
+   method it calls back (rvis, a protocol method's parameters) */
+static void cf_runtime_sees(CF *f, int recv_el, const int *argv, int argc, int blk) {
+  const NodeTable *nt = f->nt;
+  if (f->rvis < 0) return;
+  if (recv_el >= 0) cf_edge(f, recv_el, f->rvis);
+  for (int i = 0; i < argc; i++) cf_edge(f, argv[i], f->rvis);
+  /* and what its block answers (sort_by compares the keys, uniq hashes them) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_edge(f, blk, f->rvis);
+  else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0)
+    cf_edge(f, nt_ref(nt, blk, "expression"), f->rvis);
+}
 static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc, int blk, const char *nm) {
   const NodeTable *nt = f->nt;
   /* a builtin that answers a Proc: a conversion, a currying, a Hash's
@@ -3069,16 +3104,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
         ((sp_streq(nm, ">>") || sp_streq(nm, "<<")) && rs != CF_EMPTY && (rs == CF_ALL || f->pool[rs].pr)))
       cf_add_set(f, v, cf_proc_set(f));
   }
-  /* what a builtin is handed, the runtime has seen: it may hand it to a
-     method it calls back (rvis, a protocol method's parameters) */
-  if (f->rvis >= 0) {
-    if (recv_el >= 0) cf_edge(f, recv_el, f->rvis);
-    for (int i = 0; i < argc; i++) cf_edge(f, argv[i], f->rvis);
-    /* and what its block answers (sort_by compares the keys, uniq hashes them) */
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_edge(f, blk, f->rvis);
-    else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0)
-      cf_edge(f, nt_ref(nt, blk, "expression"), f->rvis);
-  }
+  cf_runtime_sees(f, recv_el, argv, argc, blk);
   /* a Hash's first, shift, find, max_by, ... answer one of its pairs (BOPF_PAIR) */
   if (v >= 0 && nm && bop_answers_pair(BOP_ANY_HASH, nm, argc, blk >= 0)) cf_hash_pair(f, v, recv_el);
   /* Exception#cause is the exception being handled when this one was
@@ -4896,20 +4922,22 @@ static void cf_byname_values(CF *f, const char *nm, int v, int readers, int blk)
    a builtin class or module but these two whose name the program writes no
    constant of (`module N; String = NameError; end` makes N::String one); any
    other may (`Base = NameError`, `Made = Class.new(NameError)`) */
-static int cf_nameerror_class(Compiler *c, int k);
+static int cf_nameerror_class(Compiler *c, int k, int may_set);
 static int cf_const_may_be_nerr(CF *f, int r, int any_const_set) {
   Compiler *c = f->c;
   const char *cn = key_name(c, r);
   if (!cn) return 1;
   if (sp_streq(cn, "NameError") || sp_streq(cn, "NoMethodError")) return 1;
   int k = const_node_class_index(c, r);
-  if (k >= 0) return cf_nameerror_class(c, k);
+  if (k >= 0) return cf_nameerror_class(c, k, any_const_set || f->dyn_all);
   if (any_const_set || f->dyn_all || cf_entry_has(f, CF_K_CONSTW, cf_const_key(cn))) return 1;
-  return !is_builtin_class_name(cn) && !is_builtin_module_name(cn);
+  return !is_builtin_class_name(cn) && !is_builtin_module_name(cn) && !is_builtin_exception_name(cn);
 }
 /* Is class k of the program a NameError (NoMethodError's too), or one whose
-   superclass may be (a constant the walk cannot name, a value)? */
-static int cf_nameerror_class(Compiler *c, int k) {
+   superclass may be (a constant the walk cannot name, a value)? may_set:
+   the program may set a constant by name (a const_set, a send of it or of
+   a computed name) */
+static int cf_nameerror_class(Compiler *c, int k, int may_set) {
   for (int guard = 0; k >= 0 && guard < 256; guard++) {
     int sc = class_def_super(c->nt, c->classes[k].def_node);
     if (sc < 0) return 0;
@@ -4923,7 +4951,10 @@ static int cf_nameerror_class(Compiler *c, int k) {
     if (!sn || sp_streq(sn, "NameError") || sp_streq(sn, "NoMethodError")) return 1;
     int next = c->classes[k].parent;
     if (next < 0) next = const_node_class_index(c, sc);
-    if (next < 0) return !is_builtin_class_name(sn);
+    /* (a builtin exception name the program writes or may set,
+       `LoadError = NameError`, may be a NameError still) */
+    if (next < 0) return !is_builtin_class_name(sn) &&
+                         (!is_builtin_exception_name(sn) || may_set || elab_source_writes_const(c, sn, 0));
     if (next == k) break;
     k = next;
   }
@@ -4938,12 +4969,30 @@ static int cf_nameerror_class(Compiler *c, int k) {
 static void cf_nerr_names(CF *f) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
+  /* (a const_set, by its name or a send of the literal one, may give a
+     builtin's name to NameError: such a name is no builtin's then; a send
+     of a name the walk cannot read may too, which only the superclass test
+     below takes, as before this a builtin exception superclass's was any) */
+  int any_const_set = 0, dyn_send = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "const_set")) { any_const_set = 1; break; }
+    int an; const int *av = nm && is_send_family(nm) ? nt_call_args(nt, id, &an) : NULL;
+    if (!av) continue;
+    /* (the name sent, past the names of sends it sends: `public_send(:send,
+       name, ..)`) */
+    const char *sn = NULL;
+    for (int j = 0; j < an; j++) {
+      NodeKind kj = nt_kind(nt, av[j]);
+      sn = kj == NK_SymbolNode ? nt_str(nt, av[j], "value") : kj == NK_StringNode ? nt_str(nt, av[j], "content") : NULL;
+      if (!sn || !is_send_family(sn)) break;
+    }
+    if (an < 1) continue;
+    if (!sn || is_send_family(sn)) dyn_send = 1;
+    else if (sp_streq(sn, "const_set")) { any_const_set = 1; break; }
+  }
   for (int k = 0; k < c->nclasses; k++)
-    if (!f->mod[k] && cf_nameerror_class(c, k)) { cf_all(f, f->nerr_name); return; }
-  /* (a const_set may give a builtin's name to NameError: such a name is no
-     builtin's then) */
-  int any_const_set = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (sp_streq(nt_str(nt, id, "name"), "const_set")) { any_const_set = 1; break; }
+    if (!f->mod[k] && cf_nameerror_class(c, k, any_const_set || dyn_send || f->dyn_all)) { cf_all(f, f->nerr_name); return; }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
@@ -5389,6 +5438,8 @@ static void cf_call(CF *f, int v) {
         if (comp_native_method_find(c, s->class_id, nm, argc, 0) >= 0) { cf_native_answer(f, v, self_el, s->class_id, nm, argc); bound = 1; }
         for (int i = cls_set_next(&f->pool[dsi], -1); i >= 0; i = cls_set_next(&f->pool[dsi], i))
           if (i < c->nclasses && i != s->class_id && comp_native_method_find(c, i, nm, argc, 0) >= 0) { cf_native_answer(f, v, self_el, i, nm, argc); bound = 1; }
+        /* (a Kernel call that never returns has no value here either, as below) */
+        if (!bound && whole && cplan_kernel_diverges(c, v, -1, -1)) { cf_runtime_sees(f, self_el, argv, argc, blk); return; }
         if (bound || whole) {
           if (!bound) cf_all(f, v);
           if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);
@@ -5451,6 +5502,13 @@ static void cf_call(CF *f, int v) {
       for (int q = 0; q < ni; q++)
         for (int p = 0; p < c->scopes[ms[q]].nparams; p++) cf_add_set(f, cf_param_el(f, ms[q], p), cf_bk_any(f));
     }
+    /* a Kernel call that never returns (raise, fail, exit, abort, throw:
+       the plan's cplan_kernel_diverges) has no value: what it is handed the
+       runtime still sees, but it answers nothing. Read as a builtin's
+       answer, an abstract `def make = raise NotImplementedError` answered
+       a builtin value for every subclass's caller, and a call on it took
+       the contents of every Array the walk merged with it */
+    if (cplan_kernel_diverges(c, v, -1, -1)) { cf_runtime_sees(f, cf_self_recv(f, v, si, nm), argv, argc, blk); return; }
     /* self is the receiver (`def seal = freeze` answers self, a bare
        `each` in an Array subclass iterates self) */
     cf_builtin_rule(f, v, cf_self_recv(f, v, si, nm), argv, argc, blk, nm);
@@ -7472,7 +7530,8 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
            90003 a module_function, 90004 an opaque or dynamic name, 90005 a
            proc form, a lowered yield or a synthesized scope, 90006 the rest
            (a C extension's stub, or an --ext-entry or --ext-class method,
-           which the host calls with whatever it holds) */
+           which the host calls with whatever it holds, but for a
+           parameter whose C slot is a number or a bool: cf_host_params_at) */
         /* (ahead of a dynamic name: the host's call is not a send the walk
            sees, which cf_dsend_wake would wait for) */
         int sd_host = s->is_ext_entry || s->is_ext_method ||
@@ -7493,6 +7552,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
             if (s->blk_param && s->blk_param[0]) cf_add_set(&f, cf_lv_in(&f, mi, s->blk_param), cf_proc_set(&f));
             cf_edge(&f, f.ret_el[mi], f.dynarg);   /* (a memo handed back, a value sent on) */
           }
+          else if (sd_host && why == 90006) cf_host_params_at(&f, mi, why);
           else cf_all_params_at(&f, mi, why);
         }
       }

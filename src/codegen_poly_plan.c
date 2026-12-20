@@ -2250,6 +2250,14 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
   }
 }
 
+/* The Array part of a push dispatch. A user-defined << may accept
+   any count, so even a call without arguments can reach this arm. */
+static void poly_array_push_cases(Buf *b) {
+  if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_PUSH, -1, TY_UNKNOWN, PC_SAME);
+  buf_puts(b, " case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_SYM_ARRAY: case SP_BUILTIN_STR_ARRAY:"
+              " case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:");
+}
+
 /* The builtin `case` arms a zero-argument poly dispatch writes after its
    class arms: a container's length, clear and empty?, a container read
    re-entered as the builtin it is, a Hash's compare_by_identity?. */
@@ -2270,6 +2278,10 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
   const char *bclose = (ret == TY_POLY || lso) ? ")" : "";
   const char *ebopen = (ret == TY_POLY) ? "sp_box_bool(" : "";
   const char *ebclose = (ret == TY_POLY) ? ")" : "";
+  if (sp_streq(name, "<<")) {
+    poly_array_push_cases(b);
+    buf_puts(b, " sp_raise_arity(0, 1, 1, NULL); break;");
+  }
   /* built-in array receivers reaching a length-like poly dispatch */
   if (is_count_alias(name)) {
     emit_builtin_len_cases(b, tr, tv, bopen, bclose);
@@ -2748,6 +2760,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       buf_puts(b, "; break;");
       break;
     case N0_ENUM_TO_A: {
+      if (ret != TY_POLY && ret != TY_POLY_ARRAY) break;   /* (no such case in the plan, cpoly_family's) */
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_N_ENUM_TO_A, -1, TY_UNKNOWN, PC_SAME);
       char av[80];
       snprintf(av, sizeof av, "sp_poly_to_a_arr(_t%d)", tv);
@@ -4237,25 +4250,29 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     buf_puts(b, " break;");
   }
   if (is_push) {
-    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_PUSH, -1, TY_UNKNOWN, PC_SAME);
+    poly_array_push_cases(b);
     /* The value is a builtin array: append each (boxed) arg via sp_poly_shl,
        which dispatches on the array kind, or a list whose count only the
        run knows via sp_poly_push_n. `push`/`<<`/`append` return the
        receiver, so yield it when the result is used (chained). */
-    buf_puts(b, " case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:");
     /* Queue's timed push (an_queue_timeout_arg): an Array's push takes the
        keywords as one more element, its << one argument only */
     int q_timed = (cop == CN_PUSH || cop == CN_SHL) && splat_a < 0 && kw && kw->kwall < 0 &&
                   kw->kwn == 1 && an_queue_timeout_arg(nt, id) >= 0;
-    if (q_timed && name[0] == '<')
-      buf_printf(b, " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 1)\");", argc);
+    /* A user-defined << can accept any count. Once this arm has
+       selected Array, check its single argument before mutating it. */
     if (poly_case_values_counted_at_run(c, T, kw)) {
       buf_puts(b, " {");
       int tl = poly_case_value_list(c, T, kw, b);
-      buf_printf(b, " sp_poly_push_n(_t%d, _t%d); }", tv, tl);
+      if (cop == CN_SHL)
+        buf_printf(b, " sp_arity_check(_t%d->len, 1, 1, NULL); sp_poly_shl(_t%d, _t%d->data[0]); }", tl, tv, tl);
+      else
+        buf_printf(b, " sp_poly_push_n(_t%d, _t%d); }", tv, tl);
     }
+    else if (cop == CN_SHL && argc != 1)
+      buf_printf(b, " sp_raise_arity(%d, 1, 1, NULL);", argc);
     else
-      for (int a = 0; a < argc && !(q_timed && name[0] == '<'); a++) {
+      for (int a = 0; a < argc; a++) {
         Buf ab; memset(&ab, 0, sizeof ab);
         int kb = poly_case_arg_boxed(c, T, kw, a, &ab, b);
         buf_printf(b, " sp_poly_shl(_t%d, %s);", tv, ab.p);

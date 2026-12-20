@@ -3098,7 +3098,7 @@ int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int stat
   Repr ix = repr_of(c, idx);
   int converts = ix.as_ty != TY_INT || ix.kind == RK_BOXED || node_may_be_nil(c, idx);
   if (!converts && !(statement && operand_allocates_beside(c, idx) &&
-                     (operand_allocates_beside(c, value) || repr_box_allocates(c, repr_of(c, value)))))
+                     boxed_operand_allocates_beside(c, value)))
     return 0;
 
   buf_puts(b, "({ ");

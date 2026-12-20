@@ -86,8 +86,9 @@ static void wrn_build(Compiler *c) {
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_NONE) continue;
-    int is_local = k == NK_LocalVariableWriteNode;
-    if (!is_local && k != NK_InstanceVariableWriteNode) continue;
+    /* (an or-write too: `@x ||= []` can be a slot's one Array write) */
+    int is_local = k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode;
+    if (!is_local && k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableOrWriteNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int scopeidx = is_local ? (int)(comp_scope_of(c, id) - c->scopes) : -1;
@@ -289,15 +290,15 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
   if (!rnm) return 0;
   Scope *rscope = is_local ? comp_scope_of(c, recv) : NULL;
   int rcls = is_ivar ? ivar_recv_class_id(c, recv) : -1;
-  const char *wkind = is_ivar ? "InstanceVariableWriteNode" : "LocalVariableWriteNode";
+  NodeKind wkind = is_ivar ? NK_InstanceVariableWriteNode : NK_LocalVariableWriteNode;
+  NodeKind okind = is_ivar ? NK_InstanceVariableOrWriteNode : NK_LocalVariableOrWriteNode;
   /* Same index, same query shape as recv_has_scalar_numeric_write above. */
   if (wrn_nt != nt || wrn_ntc != nt->count) wrn_build(c);
   if (!wrn_buckets) return 0;
   int qscope = is_local ? (int)(rscope - c->scopes) : -1;
   unsigned b = wrn_key(rnm, qscope) % (unsigned)wrn_buckets;
   for (int id = wrn_head[b]; id >= 0; id = wrn_next[id]) {
-    const char *ty = nt_type(nt, id);
-    if (!ty || !sp_streq(ty, wkind)) continue;
+    if (nt_kind(nt, id) != wkind && nt_kind(nt, id) != okind) continue;
     const char *wnm = nt_str(nt, id, "name");
     if (!wnm || !sp_streq(wnm, rnm)) continue;
     if (is_local && comp_scope_of(c, id) != rscope) continue;

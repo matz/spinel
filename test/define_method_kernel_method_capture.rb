@@ -32,3 +32,9 @@ begin
 rescue NameError => e
   p e.class, e.name
 end
+p Pt.instance_method(:grab).arity, Grab.instance_method(:pgrab).arity
+begin
+  Pt.new(1).grab
+rescue ArgumentError => e
+  p e.message
+end

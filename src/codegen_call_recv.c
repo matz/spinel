@@ -15458,6 +15458,15 @@ int face_arg_plain(Compiler *c, int a) {
       for (int i = 0; i < n; i++) if (!face_arg_plain(c, el[i])) return 0;
       return 1;
     }
+    /* (and a Hash literal's) */
+    case NK_HashNode: {
+      int n = 0;
+      const int *el = nt_arr(c->nt, a, "elements", &n);
+      for (int i = 0; i < n; i++)
+        if (nt_kind(c->nt, el[i]) != NK_AssocNode || !face_arg_plain(c, nt_ref(c->nt, el[i], "key")) ||
+            !face_arg_plain(c, nt_ref(c->nt, el[i], "value"))) return 0;
+      return 1;
+    }
     default:
       return 0;
   }
@@ -20968,6 +20977,9 @@ static const char *const plain_obj_miss_names[] = {
   "each_cons", "inject", "reduce", "each_with_object", "member?", "difference", "union", "intersection",
   "intersect?", "bsearch", "transpose", "min_by", "max_by", "sort_by", "group_by",
   "[]", "[]=", "<<",
+  /* Hash */
+  "key?", "has_key?", "key", "value?", "has_value?", "fetch_values", "except", "update", "merge", "merge!",
+  "default", "store", "replace", "compare_by_identity", "filter_map", "transform_keys", "transform_values",
   NULL
 };
 
@@ -21007,7 +21019,7 @@ void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent) {
   if (!nt_is_lvar_or_ivar_read_kind(rk) || repr_of(c, recv).kind != RK_BOXED || comp_recv_type(c, recv) != TY_POLY) return;
   /* (an Array literal builds in the prelude, which a statement's own line is ahead of) */
   for (int i = 0; i < argc; i++)
-    if (!face_arg_plain(c, argv[i]) || (to && nt_kind(nt, argv[i]) == NK_ArrayNode)) return;
+    if (!face_arg_plain(c, argv[i]) || (to && (nt_kind(nt, argv[i]) == NK_ArrayNode || nt_kind(nt, argv[i]) == NK_HashNode))) return;
   if (!to && !g_pre) return;
   if (user_defines_or_reads(c, name) || user_defines_or_reads(c, "method_missing")) return;
   /* (a call emitted again into the same prelude, as a re-entered emitter

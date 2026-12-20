@@ -1,0 +1,25 @@
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+["Object#[][0]", "Object#[][\"k\"]", "Object#[][:a]"]
+[1, TypeError, TypeError]
+[:z, :s, nil]
+["s", nil, TypeError]
+["s", nil, TypeError]
+[[0, 0], ["k", 0], [:a, 0]]
+"Object#[][0, 1]"
+"Object#[][0, 1]"
+"Object#[][0, 1]"
+"Object#[][0, 1]"
+[1]
+"s"
+"Object#fetch(0)"
+"Object#fetch(0)"
+"Object#fetch(0)"
+2

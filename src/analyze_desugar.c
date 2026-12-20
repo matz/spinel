@@ -2723,7 +2723,8 @@ static void kr_self_calls(NodeTable *nt, int node, const char *const *names, int
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_module_body_kind(k)) return;
-  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0) {
+  /* (not Kernel's own function a dispatcher's else arm calls bare, nt_set_kernel_fn_call) */
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && !nt_int(nt, node, "kernel_mod_call", 0)) {
     const char *nm = nt_str(nt, node, "name");
     for (int i = 0; nm && i < nn; i++)
       if (sp_streq(nm, names[i])) {
@@ -30189,9 +30190,24 @@ int desugar_conditional_defs(Compiler *c) {
        the builtin's method answers, as it does ahead of an unconditional def */
     /* (one that takes a block keeps the raise: the builtin's answer beside the arms' typed their yields by it) */
     int bclass = !g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && builtin_method_known(cn, base);
+    /* (so too a Kernel function's name, `def format` at the top level or in a reopened Kernel or Object: where no
+       arm ran, Kernel's, a call without a receiver) */
+    /* (not one that reads the caller's block or frame, which the dispatcher has not: proc, lambda, loop ...) */
+    static const char *const kfn_frame[] = { "proc", "lambda", "loop", "catch", "at_exit", "trap", "fork",
+                                             "binding", "block_given?", "iterator?", "caller", "caller_locations",
+                                             "__method__", "__callee__", "__dir__", "local_variables", NULL };
+    int kfn_ok = 1;
+    for (int q = 0; kfn_frame[q]; q++) if (sp_streq(base, kfn_frame[q])) kfn_ok = 0;
+    int kfn = kfn_ok && !g[0].cm && !blk && is_object_method_name(base) &&
+              (!cn || sp_streq(cn, "Kernel") || sp_streq(cn, "Object"));
     if (bclass && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       nt_mark_builtin_call(nt, els);
+    }
+    else if (kfn) {
+      els = disp_forward_call(nt, base, ar, blk);
+      nt_mark_builtin_call(nt, els);
+      nt_set_kernel_fn_call(nt, els);
     }
     else if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
     /* (an instance method of a module runs on an object of a class that has it: the message names that object; so

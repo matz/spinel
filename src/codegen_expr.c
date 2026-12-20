@@ -4318,7 +4318,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       if (_cpidx >= 0) {
         /* (a parent that is an expression, `own(x)::Inner`, runs first) */
         int runs = par_idc >= 0 && !nt_kind_is_constant(par_tyc_k) && par_tyc_k != NK_SelfNode;
-        if (runs) { buf_puts(b, "((void)("); emit_expr_for_effect(c, par_idc, b); buf_puts(b, "), "); }
+        if (runs) { buf_puts(b, "("); emit_path_root_effect(c, par_idc, b); buf_puts(b, ", "); }
         emit_const_read_open(c, id, NULL, b);
         buf_printf(b, "((sp_Class){%d})", _cpidx);
         emit_const_read_close(c, id, NULL, b);

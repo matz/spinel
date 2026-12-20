@@ -382,6 +382,7 @@ typedef struct {
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
+  unsigned char alias_snapshot; /* A body alias needs the def live at its run points. */
   int edit_hook;       /* The hook call for a later name of the same removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
@@ -1613,10 +1614,10 @@ void elab_absent_aliases(Compiler *c);
    caller frees the array. Any other accessor of a history no def is in
    stays its class's slot or field alone. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
-/* Method-body alias / alias_method versions (LrDef.body > 0) whose target resolved to a fixed
-   program method and whose scope is not yet linked; *n of them, caller frees the array. */
-/* Also returns aliases in kept blocks with one possible source. For
-   these entries body is zero and scope identifies the source to copy. */
+/* Unlinked method-body aliases and aliases in kept blocks with one
+   possible source. A positive scope identifies the def to copy. Only a
+   body alias of a fixed target may look it up by name (scope zero).
+   *n entries, caller frees the array. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
 /* ...is entry e of them one of a history that mixes accessors and defs (a
    def replaces it: Scope.attr_version), not a body's accessor alone, whose

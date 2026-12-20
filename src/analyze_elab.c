@@ -10201,10 +10201,10 @@ static int lr_body_extend_targets(Compiler *c, const int *par, int n, int id, in
   *mod = m;
   return ntgt;
 }
-typedef struct { int id, body, cls, sg, vis, fixed; unsigned char multi; const char *nm, *target; } LrBodyAl;
+enum { LR_AL_NONE, LR_AL_FIXED, LR_AL_SNAPSHOT };
+typedef struct { int id, body, cls, sg, vis, source; unsigned char multi; const char *nm, *target; } LrBodyAl;
 typedef struct { int cls, sg, mod, ref; LrMixKind kind; } LrBodyMix;
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, int sub_cls, const char *target,
-                                      const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix, int *bvis);
+static void lr_body_alias_resolve(Compiler *c, LrBodyAl *a, const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix);
 static void lr_body_versions(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -10360,21 +10360,24 @@ static void lr_body_aliases(Compiler *c) {
     }
   }
   free(tgts); free(kids);
-  for (int i = 0; i < nal; i++)
-    al[i].fixed = lr_body_alias_target_fixed(c, al[i].cls, al[i].sg, al[i].body, al[i].multi == 2 ? al[i].cls : -1,
-                                             al[i].target, al, nal, bmix, nbmix, &al[i].vis);
-  int al_absent = 0;
+  for (int i = 0; i < nal; i++) lr_body_alias_resolve(c, &al[i], al, nal, bmix, nbmix);
+  int changed = 0;
   for (int i = 0; i < nal; i++) {
     ElabRec x = { c, r, .unplaced = 1, .body = al[i].body, .multi = al[i].multi };
     lr_method(&x, al[i].cls, al[i].sg, al[i].nm, al[i].id, LR_ALIAS, al[i].vis,
-              al[i].multi || !lr_runs_with_body(nt, par, r->n, al[i].id, al[i].body), al[i].fixed ? al[i].target : NULL);
-    if (!al[i].fixed) {
-      LrHist *mh = lr_hist(r, al[i].cls, al[i].sg, al[i].nm, 0);
-      for (int j = mh ? mh->n - 1 : -1; j >= 0; j--)
-        if (mh->v[j].node == al[i].id && mh->v[j].body) { mh->v[j].absent = 1; al_absent = 1; break; }
+              al[i].multi || !lr_runs_with_body(nt, par, r->n, al[i].id, al[i].body), al[i].source ? al[i].target : NULL);
+    if (al[i].source == LR_AL_FIXED) continue;
+    LrHist *mh = lr_hist(r, al[i].cls, al[i].sg, al[i].nm, 0);
+    for (int j = mh ? mh->n - 1 : -1; j >= 0; j--) {
+      LrDef *d = &mh->v[j];
+      if (d->node != al[i].id || !d->body) continue;
+      d->absent = al[i].source == LR_AL_NONE;
+      d->alias_snapshot = al[i].source == LR_AL_SNAPSHOT;
+      changed = 1;
+      break;
     }
   }
-  if (al_absent) lr_entries_changed(r);
+  if (changed) lr_entries_changed(r);
   free(bmix);
   free(al);
 }
@@ -11555,17 +11558,36 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
   LoadRecord *r = c->lrec;
   return !r || !(r->recorded || r->walk) || (lr_defines(r, name) && lr_between_redefines_as(c, name, &stmt, 0, 1, 1, 0));
 }
-/* ...a body's copy's (LrDef.body): the def CRuby's module_function finds where the word runs, the last def of the
-   name ahead of the word in the statement list that holds it, unless a statement between them may run another body's def
-   of the name (lr_between_redefines: then the live one, as below), else the one def of cls's instance history live at
-   the word's run points: at the one statement a body that runs once runs on (LrExt.from), else over each stretch of
-   the body's window (elab_call_window, lr_span's every); none where they may meet two or more, or no def: the copy
-   then has no one body, which mf_copy_entries refuses */
+/* The single def a copy in a body can see. A body called once takes its call's
+   point. Otherwise the same def must be live throughout its window, including
+   stretches that have no other calls. */
+static int lr_body_copy_target(Compiler *c, int cls, int sg, const LrDef *v) {
+  lr_run_points(c);
+  LoadRecord *r = c->lrec;
+  int o = lr_ext_around(r, c->nt, lr_par(c, 0), r->n, v->node);
+  const LrExt *e = o >= 0 ? &r->ext[o] : NULL;
+  const LrDef *d[2] = { NULL, NULL };
+  ElabWindow w;
+  int nd = 0;
+  /* The arguments, or an earlier operand of the same statement, can
+     redefine the source before the call. Keep the call node for lr_run_order. */
+  if (e && e->count == LR_CNT_ONCE && e->bind >= 0 && e->from >= 0 && e->from < LR_POST && e->from < r->nst)
+    nd = elab_method_at(c, cls, v->target, sg, (LoadPoint){ r->st[e->from].region, e->from, e->bind }, &d[0]) == ELAB_YES;
+  else if (elab_call_window(c, v->node, &w) == ELAB_YES && !w.never) {
+    nd = lr_span(c, cls, v->target, sg, &w, d, 2, NULL, 1);
+    /* The span samples after the first statement's changes. Without
+       a call point, a def in that statement can still follow the copy. */
+    if (nd == 1 && d[0] && !elab_def_before_window(c, &w, d[0]->node)) return 0;
+  }
+  return nd == 1 && d[0] && d[0]->kind == LR_DEF ? d[0]->scope : 0;
+}
+/* A module_function may also copy a def just made in the same statement list,
+   unless an intervening statement may redefine it. */
 static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   const int *par = lr_par(c, 0);
-  int st = v->node, bn = 0, sc = 0, nd = 0;
+  int st = v->node, bn = 0, sc = 0;
   while (st >= 0 && st < c->lrec->n && par[st] >= 0 && nt_kind(nt, par[st]) != NK_StatementsNode) st = par[st];
   const int *bb = st >= 0 && par[st] >= 0 ? nt_arr(nt, par[st], "body", &bn) : NULL;
   int from = 0, upto = 0;
@@ -11574,17 +11596,7 @@ static int lr_body_copy_scope(Compiler *c, int cls, const LrDef *v) {
     if (nt_kind(nt, bb[j]) == NK_DefNode && nt_ref(nt, bb[j], "receiver") < 0 && sp_streq(nt_str(nt, bb[j], "name"), v->target))
       sc = lr_def_scope(c->lrec, bb[j]), from = j + 1;
   if (sc && !lr_between_redefines(c, v->target, bb, from, upto)) return sc;
-  sc = 0;
-  ElabWindow w;
-  const LrDef *d[2] = { NULL, NULL };
-  lr_run_points(c);
-  int o = lr_ext_around(r, nt, par, r->n, v->node);
-  const LrExt *e = o >= 0 ? &r->ext[o] : NULL;
-  if (e && e->count == LR_CNT_ONCE && e->from >= 0 && e->from < LR_POST && e->from < r->nst)
-    nd = elab_method_at(c, cls, v->target, 0, (LoadPoint){ r->st[e->from].region, e->from, -1 }, &d[0]) == ELAB_YES;
-  else if (elab_call_window(c, v->node, &w) == ELAB_YES && !w.never)
-    nd = lr_span(c, cls, v->target, 0, &w, d, 2, NULL, 1);
-  return nd == 1 && d[0] && d[0]->kind == LR_DEF ? d[0]->scope : 0;
+  return lr_body_copy_target(c, cls, 0, v);
 }
 /* Each alias or copy captures its target on the chain of the class that
    defined it, at that point, even when a subclass inherits the alias. */
@@ -15460,13 +15472,12 @@ static int lr_collect_versions(Compiler *c, int cls, int sg, const char *name, E
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   return lr_collect_versions(c, cls, sg, name, out, cap, NULL, NULL);
 }
-/* Whether a method-body `alias` / `alias_method` target on `(cls, sg)` resolves to a single fixed user method
-   (no redefinition, body version, conditional def/mixin, undef, remove, or builtin ahead of it), setting its
-   visibility in `*bvis`. */
+/* Check the target's owner and visibility while building the record. For
+   repeated defs the choice of body waits until run points are available. */
 typedef struct {
   Compiler *c;
   LoadPoint bp;
-  int sub_cls;
+  const LrBodyAl *alias;
   const char *target;
   const LrBodyAl *al;
   int nal;
@@ -15595,6 +15606,12 @@ static int lr_baf_anc_before_sub(Compiler *c, LoadPoint bp, int cls, int sub_cls
 static int lr_baf_bvis(int vis) {
   return vis == SP_VIS_PRIVATE ? BVIS_PRIVATE : vis == SP_VIS_PROTECTED ? BVIS_PROTECTED : BVIS_PUBLIC;
 }
+/* A conditional dispatcher can change its answer after the copy. Only a
+   plain def has a body that can be saved by scope alone. */
+static int lr_baf_plain_def(Compiler *c, const LrDef *d) {
+  return d->kind == LR_DEF && d->scope > 0 && !d->arm1 &&
+         !nt_int(c->nt, d->node, "cond_dispatch", 0) && !nt_int(c->nt, d->node, "cond_arm", 0);
+}
 static int lr_baf_own(void *ud, int cls, int sg) {
   LrBaf *b = ud;
   if (b->ambig || lr_baf_bmix_check(b, cls, sg, 1)) return LR_W_STOP;
@@ -15609,7 +15626,8 @@ static int lr_baf_own(void *ud, int cls, int sg) {
     const LrHist *mh = lr_hist(r, LR_MAIN, 0, b->target, 0);
     if (mh && mh->n) { b->ambig = 1; return LR_W_STOP; }
   }
-  int ndef = 0, vis = SP_VIS_PUBLIC;
+  int source = LR_AL_FIXED, vis = SP_VIS_PUBLIC;
+  int sub_cls = b->alias->multi == 2 ? b->alias->cls : -1;
   const LrDef *def = NULL;
   for (int j = 0; j < h->n; j++) {
     const LrDef *v = &h->v[j];
@@ -15617,22 +15635,32 @@ static int lr_baf_own(void *ud, int cls, int sg) {
     if (v->kind == LR_VIS) {
       /* A later visibility change (`private :source`) may run after the body alias executes,
          so only accept a no-op LR_VIS that preserves the target's existing visibility. */
-      if (!ndef || v->vis != vis) { b->ambig = 1; return LR_W_STOP; }
+      if (!def || v->vis != vis) { b->ambig = 1; return LR_W_STOP; }
       continue;
     }
-    ndef++;
+    if (def) {
+      /* The first def guarantees presence. Replacements on the same side
+         must preserve visibility, which the alias records here. */
+      if (cls != b->alias->cls || sg != b->alias->sg || v->vis != vis ||
+          !lr_baf_plain_def(b->c, def) || !lr_baf_plain_def(b->c, v)) {
+        b->ambig = 1;
+        return LR_W_STOP;
+      }
+      source = LR_AL_SNAPSHOT;
+      continue;
+    }
     def = v;
     vis = v->vis;
   }
-  if (ndef != 1 || !def ||
+  if (!def ||
       (def->kind != LR_DEF && def->kind != LR_DEFINE_METHOD && def->kind != LR_ALIAS) ||
       ((def->kind == LR_DEF || def->kind == LR_DEFINE_METHOD) && def->scope <= 0) ||
       !(lr_baf_before(b->c, b->bp, def->node) ||
-        lr_baf_anc_before_sub(b->c, b->bp, cls, b->sub_cls, def->node))) {
+        lr_baf_anc_before_sub(b->c, b->bp, cls, sub_cls, def->node))) {
     b->ambig = 1;
     return LR_W_STOP;
   }
-  b->found = 1;
+  b->found = source;
   b->bvis = lr_baf_bvis(vis);
   return LR_W_STOP;
 }
@@ -15673,15 +15701,16 @@ static int lr_baf_core(void *ud, int core) {
   }
   return 0;
 }
-static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, int sub_cls, const char *target,
-                                      const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix, int *bvis) {
-  LrBaf b = { c, elab_point_of(c, body), sub_cls, target, al, nal, bmix, nbmix, 0, 0, BVIS_PUBLIC, NULL, 0 };
-  LrWalker w = { .own = lr_baf_own, .mixin = lr_baf_mixin, .builtin = lr_baf_builtin, .core = lr_baf_core, .unsure = lr_baf_mixin, .tail_end = lr_sg_tail_end(target), .skip = lr_baf_skip };
+static void lr_body_alias_resolve(Compiler *c, LrBodyAl *a, const LrBodyAl *al, int nal, const LrBodyMix *bmix, int nbmix) {
+  int cls = a->cls, sg = a->sg;
+  LrBaf b = { .c = c, .bp = elab_point_of(c, a->body), .alias = a, .target = a->target,
+              .al = al, .nal = nal, .bmix = bmix, .nbmix = nbmix };
+  LrWalker w = { .own = lr_baf_own, .mixin = lr_baf_mixin, .builtin = lr_baf_builtin, .core = lr_baf_core, .unsure = lr_baf_mixin, .tail_end = lr_sg_tail_end(a->target), .skip = lr_baf_skip };
   int rc = !sg && lr_object_table(c, cls) ? lr_walk_object(c, &w, &b, 1, 0) : lr_walk(c, &w, &b, cls, sg, 0);
   free(b.mod_state);
-  if (rc < 0 || b.ambig || !b.found) return 0;
-  if (bvis) *bvis = b.bvis;
-  return 1;
+  if (rc < 0 || b.ambig || !b.found) return;
+  a->source = b.found;
+  a->vis = b.bvis;
 }
 /* The program's reopening of builtin class or module name: its record
    class, LR_UNKNOWN_CLASS for one the record holds no class of */
@@ -27974,6 +28003,21 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   return out;
 }
 
+/* A snapshot of one scope is enough for a new name and a single owner.
+   A competing destination may have its own visibility or accessor, and
+   a mixin behind the source can supply a different super to each version. */
+static int lr_body_alias_snapshot(Compiler *c, const LrHist *h, const LrDef *d) {
+  int cls = h->a, sg = h->b;
+  const char *name = h->name;
+  if (h->n != 1 || d->multi || cplan_other_answers(c, cls, sg, name, 0)) return 0;
+  ElabVersion only;
+  if (elab_chain_versions(c, cls, sg, name, &only, 1) != 1 || only.v != d) return 0;
+  const LrChain *ch = lr_chain_get(c, cls, sg);
+  int pos;
+  if (!ch || lr_chain_holders(c, ch, d->target, &pos, 1, 0) != 1) return 0;
+  return lr_body_copy_target(c, cls, sg, d);
+}
+
 /* See analyze.h. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -27987,6 +28031,11 @@ ElabEntry *elab_body_aliases(Compiler *c, int *n) {
       if (d->kind != LR_ALIAS || !d->target || d->scope > 0 || d->absent || d->unplaced) continue;
       int source = d->kept_source ? elab_def_scope_of(c, d->kept_source - 1) : d->scope;
       if (!d->body && !d->kept_source) continue;
+      if (d->alias_snapshot) {
+        source = lr_body_alias_snapshot(c, h, d);
+        h = &r->hist[i];   /* the lookup can grow r->hist */
+        if (source <= 0) continue;   /* no unique body, never copy the final definition */
+      }
       if (!d->body && source <= 0) {
         unsupported_feature(c, d->node, "saved singleton alias has no source definition");
         continue;

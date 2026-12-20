@@ -29159,6 +29159,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   char selfp[96];
   if (cid < 0) selfp[0] = 0;
   else if (boxed_self) snprintf(selfp, sizeof selfp, "_t%d", to);
+  else if (tm_abi.self_kind == SA_SELF_VOBJ) snprintf(selfp, sizeof selfp, "(*(sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
   else snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
   ArmDflt sv_arm = arm_dflt_enter(selfp, tm);
   Buf call; memset(&call, 0, sizeof call);

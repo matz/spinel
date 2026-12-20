@@ -109,6 +109,7 @@ src/analyze.c:oa_copy_name
 src/codegen.c:builtin_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
+src/call_plan.c:cplan_bind_attr_helper
 src/call_plan.c:cplan_to_ary_entries
 src/call_plan.c:cplan_value_to_ary
 src/codegen.c:emit_kconv_bridge

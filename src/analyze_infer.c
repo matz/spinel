@@ -10200,7 +10200,13 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   /* Klass.instance_method(:m) -> an (unbound) method object; #bind re-binds
      (#2676); bare in a class method, the class's own (method_obj_lookup) */
   if (sp_streq(name, "instance_method") && method_sym_arg(c, id) != NULL &&
-      method_obj_target_mi(c, id) >= 0) { *out = TY_METHOD; return 1; }
+      (method_obj_target_mi(c, id) >= 0 ||
+       (recv >= 0 && cplan_instance_bind_call(c, id) && cplan_boxed_instance_name(c, id, name, rt, argc)))) {
+    /* The immediate receiver is an UnboundMethod even when the class
+       switch picks its body. An unrelated bind_call cannot own it. */
+    *out = TY_METHOD;
+    return 1;
+  }
   /* Method#receiver is the bound receiver (#2701) */
   if (recv >= 0 && rt == TY_METHOD && argc == 0 && sp_streq(name, "receiver")) {
     int mn = method_receiver_lookup(c, recv);

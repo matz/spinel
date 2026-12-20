@@ -14040,23 +14040,74 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
   return m->origin_module_ci ? m->origin_module_ci - 1 : m->class_id;
 }
 
+static int cplan_bind_attr_helper(Compiler *c, int ci, const char *sym, MethodLookup *ml) {
+  char hn[300];
+  int hmi = -1;
+  if (snprintf(hn, sizeof hn, "__bind %s", sym) < (int)sizeof hn) {
+    /* (the compiler's own synthesized helper: it names no method of the program's, no call's question) */
+    mtab_enter(c);
+    hmi = call_target(c, -1, ci, hn, CT_METHODS | CT_SHARED, ml);
+    mtab_leave(c);
+  }
+  return hmi;
+}
+
+/* Both the direct switch and a capture made for immediate bind_call
+   must be able to bind a generated accessor on another class. */
+int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml) {
+  int mdc = ml->def_class;
+  MethodLookup hml = { .def_class = -1 };
+  /* an attr reader or writer declared below any def of the name binds its
+     `__bind x`, a method of the class that declares it
+     (desugar_bind_attr_helpers) */
+  char base[256];
+  int hmi = cplan_bind_attr_helper(c, ci, sym, &hml);
+  if (hmi < 0) return mi;
+  int hdc = hml.def_class;
+  MethodLookup aml = { .def_class = -1 };
+  int wr = setter_base_name(sym, base, sizeof base);
+  call_target(c, -1, ci, wr ? base : sym, wr ? CT_WRITER : 0, &aml);
+  if (aml.kind == ML_ATTR && (mi < 0 || (hdc == mdc ? ml->kind == ML_ENTRY : is_descendant(c, hdc, mdc)))) {
+    *ml = hml;
+    return hmi;
+  }
+  return mi;
+}
+
+int cplan_instance_bind_call(Compiler *c, int id) {
+  int use = comp_recv_parent(c, id);
+  return use >= 0 && nt_name_is(c->nt, use, SYM_BIND_CALL);
+}
+
+static int instance_versions(Compiler *c, int id, int cls, const char *sym, ElabVersion *vs);
+
+/* Snapshot a changing target before evaluating bind_call's arguments.
+   The direct class switch remains available for fixed definitions and
+   the generated attribute helpers. */
+static int instance_capture_needed(Compiler *c, int id, const char *sym) {
+  if (!cplan_instance_bind_call(c, id)) return 1;
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || !class_recv_may_be_dynamic(c, recv) || cplan_class_value_may_be_rt(c, recv)) return 0;
+  ElabVersion vs[VER_MAX_ARMS];
+  for (int k = 0; k < c->nclasses; k++) {
+    if (cls_fact_excludes_class_value(c, recv, k)) continue;
+    if (instance_versions(c, id, k, sym, vs)) return 1;
+  }
+  return 0;
+}
+
 const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc) {
   if ((rt != TY_POLY && rt != TY_CLASS) || argc != 1 || !is_instance_method_name(name)) return NULL;
   const char *sym = method_sym_arg(c, id);
   if (!sym || an_user_defines_method(c, name)) return NULL;
   if (rt == TY_CLASS) {
-    /* An immediate bind_call has its own switch, which also handles
-       generated accessors. Only materialize a capture that escapes it. */
     if (is_public_method_lookup(name) || !class_recv_is_dynamic(c, nt_ref(c->nt, id, "receiver")) ||
         comp_name_answered(c, name, 1) || !comp_name_answered(c, sym, 0)) return NULL;
-    int use = comp_recv_parent(c, id);
-    return use >= 0 && is_bind_call(nt_str(c->nt, use, "name")) ? NULL : sym;
+    return instance_capture_needed(c, id, sym) ? sym : NULL;
   }
-  /* (a receiver the walk bounds to class values: an immediate bind_call has its own switch, and the capture of
-     the one target it names takes its own path, method_obj_target_mi; any other capture takes the switch) */
-  if (!poly_recv_class_values(c, id)) return sym;
-  int use = comp_recv_parent(c, id);
-  return (use < 0 || !is_bind_call(nt_str(c->nt, use, "name"))) && method_obj_target_mi(c, id) < 0 ? sym : NULL;
+  if (!instance_capture_needed(c, id, sym)) return NULL;
+  /* A single target named by the bounded walk takes its own path. */
+  return !poly_recv_class_values(c, id) || method_obj_target_mi(c, id) < 0 ? sym : NULL;
 }
 
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
@@ -14092,8 +14143,10 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Elab
     /* A conditional dispatcher is a forwarding method, not the
        particular body (or arity) the user captures. */
     if (d->kind == LR_DEF && (nt_int(c->nt, d->node, "cond_dispatch", 0) || nt_int(c->nt, d->node, "cond_lone_disp", 0))) return 0;
-    if (k < 0 || comp_class_is_module(c, &c->classes[k]) || d->may == LR_MAY_IN ||
-        (d->kind != LR_DEF && d->kind != LR_UNDEF && d->kind != LR_REMOVE)) return 0;
+    if (k < 0 || comp_class_is_module(c, &c->classes[k]) || d->may == LR_MAY_IN) return 0;
+    if (d->kind == LR_READER || d->kind == LR_WRITER) {
+      if (!cplan_instance_bind_call(c, id)) return 0;
+    } else if (d->kind != LR_DEF && d->kind != LR_UNDEF && d->kind != LR_REMOVE) return 0;
   }
   return n;
 }
@@ -14120,8 +14173,14 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     const LrDef *d = vs[i].v;
     if (d->kind == LR_REMOVE) continue;
     CplanInstanceArm arm = { .kind = CP_IM_UNDEF };
-    if (d->kind == LR_DEF) {
-      int dc = -1, mi = ct_def_version(c, cls, sym, 0, d, &dc);
+    if (d->kind != LR_UNDEF) {
+      int dc = -1, mi;
+      if (d->kind == LR_READER || d->kind == LR_WRITER) {
+        MethodLookup attr = { .def_class = -1 };
+        dc = elab_version_owner(c, &vs[i]);
+        mi = cplan_bind_attr_helper(c, dc, sym, &attr);
+        if (attr.def_class != dc) return 0;
+      } else mi = ct_def_version(c, cls, sym, 0, d, &dc);
       if (mi < 0 || comp_scope_is_private_helper(c, mi) || comp_scope_copied_away(c, mi)) return 0;
       arm = instance_body(c, id, cls, dc, mi);
     }
@@ -29058,10 +29117,8 @@ static void ver_cell_keep(Compiler *c, const char *name);
 static void instance_capture_cells(Compiler *c, int keep) {
   for (int id = an_calls_named_first(c, "instance_method"); id >= 0; id = an_calls_named_next(id)) {
     const char *sym = method_sym_arg(c, id);
-    int use = comp_recv_parent(c, id);
     int recv = nt_ref(c->nt, id, "receiver");
-    if (recv < 0 || !sym || !class_recv_may_be_dynamic(c, recv) ||
-        (use >= 0 && is_bind_call(nt_str(c->nt, use, "name")))) continue;
+    if (recv < 0 || !sym || !class_recv_may_be_dynamic(c, recv) || !instance_capture_needed(c, id, sym)) continue;
     for (int k = 0; k < c->nclasses; k++) {
       ElabVersion vs[VER_MAX_ARMS];
       int n = instance_versions(c, id, k, sym, vs);

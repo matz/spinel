@@ -50,3 +50,12 @@ p "".each_line.slice_after(/x/).to_a
 n = 6
 p (1..n).each.slice_after(3).to_a
 p (1..n).each.slice_before(Integer).to_a.size
+
+module SlicePat
+  VALUE = 2
+  module Inner
+    VALUE = 3
+  end
+end
+p [1, 2, 3].each.slice_after(SlicePat::VALUE).to_a
+p [1, 2, 3].each.slice_before(::SlicePat::Inner::VALUE).to_a

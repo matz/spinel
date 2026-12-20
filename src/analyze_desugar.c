@@ -27285,7 +27285,7 @@ static int fwd_super_only_builtin(FwdCtx *fx, int def, const char *name) {
 /* (or whose `...` reaches nothing but bare supers, `(super if c)`: each hands on the slots as they came) */
 static int fwd_word_bare_supers(const NodeTable *nt, int def) {
   int nsub = 0, supers = 0, ok = 1;
-  int *sub = nt_subtree_ids(nt, &def, 1, &nsub);
+  int *sub = nt_subtree_ids((NodeTable *)nt, &def, 1, &nsub);
   for (int i = 0; i < nsub && ok; i++) {
     int x = sub[i];
     if (x == def) continue;

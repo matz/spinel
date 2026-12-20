@@ -44698,6 +44698,29 @@ static int class_eval_proc_local_inline(NodeTable *nt, int id, const int *parent
   return 0;
 }
 
+/* Is there a def in a block the program may hand on as a Proc: a lambda
+   literal's, or the block of a `proc`, `lambda` or `Proc.new`, or of a call
+   of a name the program defines, whose method may take it as its &block? */
+static int def_in_proc_block(const NodeTable *nt, int n0, const int *parent) {
+  for (int d = 0; d < n0; d++) {
+    if (nt_kind(nt, d) != NK_DefNode) continue;
+    for (int p = parent[d]; p >= 0; p = parent[p]) {
+      NodeKind k = nt_kind(nt, p);
+      if (k == NK_LambdaNode) return 1;
+      if (k == NK_BlockNode) {
+        int call = parent[p];
+        const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+        int r = cn ? nt_ref(nt, call, "receiver") : -1;
+        if (cn && (sp_streq(cn, "proc") || sp_streq(cn, "lambda") || program_defines_name(nt, n0, cn) ||
+                   (sp_streq(cn, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Proc"))))
+          return 1;
+      }
+      if (k == NK_DefNode || nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode) break;
+    }
+  }
+  return 0;
+}
+
 /* The same calls given a Proc (`&block`, `&pr`) rather than a literal
    block, where self is a class or a module: in a `def self.m`, or a def of
    a `class << self` body, outside any block there, or on a constant. The
@@ -44752,6 +44775,15 @@ int desugar_self_eval_block_args(Compiler *c) {
     } else if (cls && an == 0) {
       if (!parent) parent = an_parent_map(nt);
       if (parent && class_eval_proc_local_inline(nt, id, parent)) { changed = 1; continue; }
+    }
+    /* (a def in the Proc is K's method in CRuby; spinel defines it where the
+       block is written) */
+    if (cls && !parent) parent = an_parent_map(nt);
+    if (cls && parent && def_in_proc_block(nt, n0, parent)) {
+      char msg[200];
+      snprintf(msg, sizeof msg, "a %s given a Proc (`&b`) in a program with a def in a block that may become one: "
+               "the def would not land in the class; pass a literal block instead", nm);
+      unsupported_feature_collect(c, id, msg);
     }
     if (cls) nt_node_set_str(nt, id, "name", is_class_exec_name(nm) ? "instance_exec" : "instance_eval");
     changed = 1;

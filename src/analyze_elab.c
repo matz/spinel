@@ -28755,6 +28755,21 @@ static int lr_def_early(Compiler *c, int cls, int sg, const LrDef *v) {
   if (comp_class_is_module(c, &c->classes[cls])) return r->st[s->frame].node == c->classes[cls].def_node;
   return !elab_class_live_at(c, cls, sg, elab_point_of(c, v->node));
 }
+/* An aliased constructor can create an object before the first
+   construction lr_rta recognizes. Use the statements' run counts as
+   well, including any inherited hook on the header itself. */
+int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
+  const LrDef *v = ev->v;
+  if (!v->early || v->may || (v->kind != LR_DEF && v->kind != LR_READER) ||
+      elab_version_owner(c, ev) != cls) return 0;
+  LoadRecord *r = elab_fresh(c);
+  lr_run_points(c);
+  const LrStmt *s = lr_stmt_of(r, v->node);
+  if (!s || s->frame < 0 || s->node != v->node || s->partial) return 0;
+  const LrStmt *head = &r->st[s->frame];
+  return head->node == c->classes[cls].def_node && nt_kind(c->nt, head->node) == NK_ClassNode &&
+         head->nrun == s->nrun;
+}
 /* Each mixin's and each method version's early bit (LrMixin.early, LrDef.early), once, as the record is made: from the map's
    conditions of a statement (elab_point_may) and lr_rta's first instances, facts of the load phase as the record
    holds it, whatever later passes make of the calls that make an object (a `send(:new)` counts as the `new` it

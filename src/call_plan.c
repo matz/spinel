@@ -9734,9 +9734,11 @@ static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str
 static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion *vs, int *nv) {
   *nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);
   if (*nv < 1 || *nv > VER_MAX_ARMS) return 0;
-  /* A boxed String conversion can run before the first definition,
-     even with no explicit call of to_str to open that window. */
-  if (sp_streq(name, "to_str")) return 1;
+  /* An implicit to_str can run before the first explicit call. A
+     single, unconditional definition on the class itself needs no
+     guard if it precedes every possible instance, subclasses included. */
+  if (sp_streq(name, "to_str"))
+    return *nv != 1 || !elab_version_at_creation(c, ci, vs) || conv_vis_cell(c, name, vs);
   for (int j = 0; j < *nv; j++)
     if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) return 1;
   return 0;

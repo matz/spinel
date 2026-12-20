@@ -3920,7 +3920,7 @@ static int ivar_sub_declares(Compiler *c, int cid, const char *sym) {
   return 0;
 }
 
-int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
+static int emit_object_ivar_operation(Compiler *c, int id, const char *name, int recv, TyKind rt,
                           int cid, int argc, const int *argv, Buf *b) {
   enum { IVC_NONE = 0, IVC_GET, IVC_SET, IVC_DEFINED_P };
   static const ObjNameOp ivc_ops[] = {
@@ -4147,4 +4147,22 @@ if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
     }
   }
   return 0;
+}
+
+int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
+                          int cid, int argc, const int *argv, Buf *b) {
+  const LocalVar *g = nt_name_is(c->nt, id, SYM_INSTANCE_VARIABLE_SET) ? cplan_ivar_id_write(c, id) : NULL;
+  if (!g) return emit_object_ivar_operation(c, id, name, recv, rt, cid, argc, argv, b);
+  /* Publish after the arguments and store succeed. The write cannot
+     allocate and the expression still returns the stored value. */
+  size_t start = b->len;
+  int t = ++g_tmp;
+  buf_printf(b, "({ __auto_type _t%d = (", t);
+  if (!emit_object_ivar_operation(c, id, name, recv, rt, cid, argc, argv, b)) {
+    buf_erase(b, start, b->len - start);
+    return 0;
+  }
+  buf_printf(b, repr_of_slot(c, g).kind == RK_BOXED ? "); gv_%s = sp_box_int(1LL); _t%d; })" :
+                                                     "); gv_%s = 1LL; _t%d; })", g->name, t);
+  return 1;
 }

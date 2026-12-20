@@ -219,7 +219,7 @@ struct LoadRecord {
   struct LrClass *cls; int ncls, ccls;
   SpStrSet literal_ids;  /* identifiers and literal Symbols compiled with the source */
   SpStrIntMap eval_ids;  /* name -> statements that intern it */
-  struct LrEvalId { int first, next; } *eval_sites;
+  struct LrEvalId { int first, next, on_success; } *eval_sites;
   int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
@@ -25613,14 +25613,18 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
   return 1;
 }
 
-static void lr_note_id(LoadRecord *r, const char *id, int first) {
+static void lr_note_id_at(LoadRecord *r, const char *id, int first, int on_success) {
   if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); return; }
   if (sp_strset_has(&r->literal_ids, id)) return;
   int prev = sp_strint_get(&r->eval_ids, id, -1);
   if (prev >= 0 && r->eval_sites[prev].first == first) return;
   SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
-  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev };
+  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev, on_success };
   sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
+}
+
+static void lr_note_id(LoadRecord *r, const char *id, int first) {
+  lr_note_id_at(r, id, first, 0);
 }
 
 /* The parser also interns ordinary short Strings, so pool membership
@@ -25630,7 +25634,7 @@ static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *pa
   for (int i = 0; i < nt->count; i++) {
     int sym = nt_kind(nt, i) == NK_SymbolNode;
     if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
-    const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
+    const char *id = sym ? nt_str(nt, i, "value") : nt_wname(nt, i);
     if (!id) continue;
     lr_note_id(r, id, first);
     /* Assignment interns both names. A plain setter declaration
@@ -25672,6 +25676,16 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
 void elab_index_method_id(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !*name || builtin_interned_name(name) || sp_strset_has(&r->literal_ids, name)) return;
+  /* A reflective ivar write also interns its literal spelling. Its
+     argument may raise, so only the completed builtin publishes it. */
+  if (ivar_name_ok(name)) {
+    for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+      int argc;
+      const int *args = nt_call_args(c->nt, id, &argc);
+      if (argc == 2 && nt_kind(c->nt, args[0]) == NK_StringNode &&
+          sp_streq(nt_str(c->nt, args[0], "content"), name)) lr_note_id_at(r, name, id, 1);
+    }
+  }
   char *writer = setter_name_of(name);
   for (int w = 0; w <= 1; w++) {
     const LrVers *x = lr_vers(r, w ? writer : name);
@@ -25682,14 +25696,19 @@ void elab_index_method_id(Compiler *c, const char *name) {
         /* A visibility modifier can wrap the definition. */
         const LrStmt *s = lr_stmt_of(r, d->node);
         if (s) lr_note_id(r, name, s->node);
+        /* An accessor in a method body runs at the call itself. It has
+           no load statement and must not intern the name at the def. */
+        else if (d->body && d->node >= 0 && (d->kind == LR_READER || d->kind == LR_WRITER))
+          lr_note_id(r, name, d->node);
       }
   }
   free(writer);
 }
 
-int elab_next_id_site(Compiler *c, int *evals) {
+int elab_next_id_site(Compiler *c, int *evals, int *on_success) {
   if (!*evals) return -1;
   const struct LrEvalId *site = &c->lrec->eval_sites[*evals - 1];
+  *on_success = site->on_success;
   *evals = site->next + 1;
   return site->first;
 }
@@ -25710,6 +25729,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   int uncertain = 0;
   for (int j = i; j >= 0; j = r->eval_sites[j].next) {
     int first = r->eval_sites[j].first;
+    if (r->eval_sites[j].on_success) { if (evals) uncertain = 1; continue; }
     int order = elab_cmp(elab_point_of(c, first), at);
     if (order == PROG_AFTER) continue;
     if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;

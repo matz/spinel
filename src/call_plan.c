@@ -29926,6 +29926,13 @@ int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, cha
   else cell[0] = 0;
   return string;
 }
+const LocalVar *cplan_ivar_id_write(Compiler *c, int id) {
+  int evals = (int)nt_int(c->nt, id, "ivar_id_cell", 0);
+  if (!evals) return NULL;
+  char cell[32];
+  ver_eval_cell_name(evals, cell);
+  return comp_gvar(c, cell + 1);
+}
 static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, int arg, CplanBodyRemove *out) {
   const char *nm = vis_arg_name(c->nt, arg);
   if (!nm) return 0;
@@ -30065,11 +30072,22 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
       char cell[32];
       ver_eval_cell_name(evals, cell);
       if (keep) { ver_cell_keep(c, cell); continue; }
+      int index = evals, on_success;
       int top = prog_root_stmts(c, 0), ntop = 0, at;
       const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
-      while ((at = elab_next_id_site(c, &evals)) >= 0) {
+      while ((at = elab_next_id_site(c, &evals, &on_success)) >= 0) {
+        if (on_success) {
+          nt_node_set_int((NodeTable *)c->nt, at, "ivar_id_cell", index);
+          continue;
+        }
         int list = elab_stmt_list(c, at, NULL);
+        if (list < 0) {
+          int np;
+          const int *par = elab_node_parents(c, &np);
+          if (at >= np || (at = ver_write_stmt(c, c->nt, par, at)) < 0) continue;
+          list = par[at];
+        }
         if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
       }
       args = nt_call_args(c->nt, id, &argc);

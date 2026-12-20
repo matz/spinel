@@ -3516,6 +3516,7 @@ void one_face_mark(int t, int node) {
   g_one_face_node[t] = node + 1;
 }
 int one_face_is(int t, int node) { return t >= 0 && t < g_one_face_cap && g_one_face_node[t] == node + 1; }
+void one_face_clear(int t) { if (t >= 0 && t < g_one_face_cap) g_one_face_node[t] = 0; }
 static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   HolderRef h;
   /* an element of a String Array of handles is a slot of the Array */

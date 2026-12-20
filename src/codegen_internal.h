@@ -349,6 +349,8 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b);
 #define ONE_SA_GE ("_e")
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
+/* temp t is declared again in another form: a rewound g_tmp (a trial emission) hands out a number whose mark is stale */
+void one_face_clear(int t);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
 static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
 static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }

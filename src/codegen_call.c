@@ -29887,6 +29887,12 @@ int method_obj_of_native_func(Compiler *c, int recv, const char *sym) {
   const char *rcn = nt_str(nt, recv, "name");
   return rcn && sym && comp_native_find(c, rcn, sym) >= 0;
 }
+/* Does the program define a class method `name` (`def self.name`, `class << X; def name`)? */
+static int user_cmethod_named(Compiler *c, const char *name) {
+  int n = 0;
+  comp_cmethod_candidates(c, name, &n);
+  return n > 0;
+}
 int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, Buf *b) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || (!nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
@@ -29908,7 +29914,30 @@ int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, 
                                            "Warning", "ARGF", "ObjectSpace", NULL };
   int builtin = rci >= 0 || is_builtin_class_name(rcn) || is_builtin_module_name(rcn) ||
                 is_builtin_exception_name(rcn);
-  for (int k = 0; !builtin && RECV_ONLY[k]; k++) builtin = sp_streq(rcn, RECV_ONLY[k]);
+  int recv_only = 0;
+  for (int k = 0; RECV_ONLY[k]; k++) recv_only |= sp_streq(rcn, RECV_ONLY[k]);
+  builtin |= recv_only;
+  /* A builtin class answers no class method of a name no builtin's or library's class method row holds, no
+     Object, Kernel, Module or Class method is, and the program defines no method of, nor answers by
+     respond_to_missing?: the capture raises CRuby's NameError where it runs (`String.method(:minmax)`) */
+  if (builtin && !recv_only && sym && (is_builtin_class_name(rcn) || is_builtin_exception_name(rcn)) &&
+      !is_builtin_module_name(rcn) && !builtin_cmethod_name_any(sym) && !is_object_method_name(sym) &&
+      !builtin_object_method_known(sym) && !builtin_module_method_known(sym) && core_method_vis("Class", sym, 1, NULL) <= 0 &&
+      !an_user_defines_method(c, sym) && !an_user_defines_method(c, RESPOND_TO_MISSING_NAME) &&
+      !user_cmethod_named(c, sym) && !user_cmethod_named(c, RESPOND_TO_MISSING_NAME)) {
+    /* (CRuby's receiver is the class's singleton class) */
+    buf_puts(b, "({ sp_Class _mor = ");
+    emit_expr(c, recv, b);
+    buf_puts(b, "; sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(_mor.cls_id), NULL})); sp_exc_stage_name(");
+    emit_str_literal(b, sym);
+    buf_puts(b, "); sp_raise_cls(\"NameError\", ");
+    Buf msg = {0};
+    buf_printf(&msg, "undefined method '%s' for class '#<Class:%s>'", sym, rcn);
+    emit_str_literal(b, msg.p);
+    free(msg.p);
+    buf_puts(b, "); (sp_BoundMethod *)0; })");
+    return 1;
+  }
   if (builtin) {
     char msg[512];
     snprintf(msg, sizeof msg,

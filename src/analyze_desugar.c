@@ -44970,6 +44970,16 @@ static int scg_stmts_define(const NodeTable *nt, int body, const char *cname, in
       if (e >= 0 && nt_kind(nt, e) == NK_ElseNode && scg_stmts_define(nt, nt_ref(nt, e, "statements"), cname, depth + 1)) return 1;
       continue;
     }
+    /* (a `begin ... end` of the body: its statements, its else and its ensure run there too) */
+    if (sk == NK_BeginNode) {
+      if (scg_stmts_define(nt, nt_ref(nt, st[k], "statements"), cname, depth + 1)) return 1;
+      static const char *const tails[] = { "else_clause", "ensure_clause" };
+      for (int t = 0; t < 2; t++) {
+        int e = nt_ref(nt, st[k], tails[t]);
+        if (e >= 0 && scg_stmts_define(nt, nt_ref(nt, e, "statements"), cname, depth + 1)) return 1;
+      }
+      continue;
+    }
     const char *cn = NULL;
     if (sk == NK_ConstantWriteNode || sk == NK_ConstantOrWriteNode) cn = nt_str(nt, st[k], "name");
     else if (class_def_is_class(nt, st[k]) || class_def_is_module(nt, st[k])) {

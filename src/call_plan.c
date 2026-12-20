@@ -9469,7 +9469,7 @@ static int exc_subclass_inherits_gated_acc(Compiler *c, int cid, const char *qm)
       if (sp_streq(builtin_ancestor_at(par, i), owners[o])) return 1;
   return 0;
 }
-static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m);
+static int cplan_reflection_vis(Compiler *c, int node, int ci, const char *m, int inherit);
 /* A method supplied by a root reopening or a top-level def lives
    beyond the implicit end of a user class's method table. Builtin
    methods without a program definition use their own presence rules. */
@@ -9561,7 +9561,7 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
   if (!found) return (is_method_missing_method(qm) || (object_private_method_name(qm) && !class_is_blank_slate(c, cid))) &&
                      !root_reopen_defines(c, id, qm) ? SP_VIS_PRIVATE : -1;
   /* (a class body's word after the def: the visibility the record has where the reader runs) */
-  int wv = cplan_body_word_vis(c, id, cid, qm);
+  int wv = cplan_reflection_vis(c, id, cid, qm, 1);
   return wv >= 0 ? wv : pr.vis;
 }
 
@@ -14653,17 +14653,15 @@ int cplan_builtin_method_vis(Compiler *c, int node, int ci, const char *cls, con
   }
   return bv;
 }
-/* (a visibility word a method body runs gives the table no visibility: the one the record has for m on ci where
-   reflection call node runs, as presence_at asks it, elab_method_body_word; -1 where no body word names m or the
-   record cannot tell there) */
-static int cplan_body_word_vis(Compiler *c, int node, int ci, const char *m) {
+/* Visibility at a reflection site, or -1 to use the table. A removal
+   can expose a different declaration even when no later word changes it. */
+static int cplan_reflection_vis(Compiler *c, int node, int ci, const char *m, int inherit) {
   if (node < 0 || ci < 0) return -1;
   if (elab_method_body_word(c, m, 0)) return elab_method_vis_at(c, ci, m, 0, elab_point_of(c, node));
-  /* (...and a class body's word after the def, `private :a` in a reopening, that follows the reflection: where it
-     runs at its point of the load, the visibility the record has there; the table's, the last word's, where no
-     change follows) */
   if (!elab_method_vis_varies(c, m) || elab_method_vis_unplaced(c, m) || elab_runs_later(c, node) || elab_in_kept_block(c, node))
     return -1;
+  if (inherit && ver_chain_slot(c, ci, 0, m)->removed)
+    return elab_method_vis_at(c, ci, m, 0, elab_point_of(c, node));
   /* (asked of the class that declares it too: a mixin's word is no entry of the includer's superclass chain) */
   int at = -1;
   mtab_enter(c);
@@ -14681,7 +14679,7 @@ int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int i
   int v = cplan_object_entry_vis(c, node, ci, m);
   if (v >= 0) return v;
   if ((v = elab_inherited_word_vis(c, ci, m, node)) >= 0) return v;
-  if ((v = cplan_body_word_vis(c, node, ci, m)) >= 0) return v;
+  if ((v = cplan_reflection_vis(c, node, ci, m, inherit)) >= 0) return v;
   mtab_enter(c);
   v = inherit ? comp_method_vis_in_chain(c, ci, m) : comp_method_vis(&c->classes[ci], m);
   mtab_leave(c);
@@ -22837,7 +22835,7 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
 
 /* See call_plan.h. */
 int cplan_own_list_vis(Compiler *c, int id, int cls, const char *name, int vis) {
-  int v = cplan_body_word_vis(c, id, cls, name);
+  int v = cplan_reflection_vis(c, id, cls, name, 0);
   return v >= 0 ? v : vis;
 }
 /* See call_plan.h. */

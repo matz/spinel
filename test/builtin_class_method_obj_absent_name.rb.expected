@@ -1,0 +1,5 @@
+NameError
+undefined method 'minmax' for class '#<Class:String>'
+:minmax
+undefined method 'no_such_thing' for class '#<Class:Integer>'
+"ok"

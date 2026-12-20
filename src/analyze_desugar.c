@@ -42166,6 +42166,11 @@ static int cbv_leaves(const NodeTable *nt, int s, CbvLeaves *l) {
   if (!ok) { free(l->ids); free(l->nils); }
   return ok;
 }
+/* A class or module body whose last statement is a constant's write (`class K; X = 1; end`): its value is the
+   constant's, read after the definition through the body's own path (`K::X`) */
+static int cbv_const_last(const NodeTable *nt, int id, int s) {
+  return nt_is_class_or_mod_kind(nt_kind(nt, id)) && nt_kind(nt, s) == NK_ConstantWriteNode && nt_ref(nt, id, "constant_path") >= 0;
+}
 static int cbv_valued(const NodeTable *nt, int id, int nested) {
   int b, s = cbv_last(nt, id, &b);
   if (s < -1) return 0;
@@ -42173,7 +42178,7 @@ static int cbv_valued(const NodeTable *nt, int id, int nested) {
     NodeKind ek = nt_kind(nt, nt_ref(nt, id, "expression"));
     return !nested && (ek == NK_SelfNode || ek == NK_ConstantReadNode || ek == NK_ConstantPathNode);
   }
-  if (s < 0 || nt_kind(nt, s) == NK_DefNode) return 1;
+  if (s < 0 || nt_kind(nt, s) == NK_DefNode || (!nested && cbv_const_last(nt, id, s))) return 1;
   if (cbv_body_def(nt, s)) return cbv_valued(nt, s, 1);
   CbvLeaves l;
   int ok = cbv_leaves(nt, s, &l);
@@ -42194,6 +42199,12 @@ static int cbv_value(Compiler *c, const int *par, int id) {
     int call = fwd_new_call(nt, nt_clone_subtree(nt, ex), "singleton_class", -1);
     nt_set_ignore_visibility(nt, call, nt_kind(nt, ex) == NK_SelfNode);
     return call;
+  }
+  if (cbv_const_last(nt, id, s)) {
+    int r = fwd_new_node_like(nt, id, "ConstantPathNode");
+    nt_node_set_ref(nt, r, "parent", nt_clone_subtree(nt, nt_ref(nt, id, "constant_path")));
+    nt_node_set_str(nt, r, "name", nt_str(nt, s, "name"));
+    return r;
   }
   if (nt_kind(nt, s) == NK_DefNode) {
     int sym = fwd_new_node_like(nt, id, "SymbolNode");
@@ -42282,9 +42293,27 @@ static int cbv_hides_directive(const NodeTable *nt, int p, int id) {
     if (!cbv_directive(nt, st[i]) && cbv_buried_directive(nt, st[i])) return 1;
   return 0;
 }
+/* Does the definition stand where a constant its body ends in is read after it (cbv_const_last): through
+   statement lists, parentheses and an if's or unless's branches, in a block's or a lambda's body or as the value
+   of a write that is a statement? The load walk does not place a definition elsewhere (an argument, an operand, a
+   begin's value), whose constants no read then finds. */
+static int cbv_const_placed(const NodeTable *nt, const int *par, int id) {
+  int p = par[id], may;
+  while (p >= 0) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_block_kind(k)) return 1;
+    if (elab_write_value_kind(k, &may)) return par[p] >= 0 && nt_kind(nt, par[p]) == NK_StatementsNode;
+    if (k != NK_StatementsNode && k != NK_ParenthesesNode && !nt_is_cond_kind(k) && k != NK_ElseNode) return 0;
+    p = par[p];
+  }
+  return 0;
+}
 int desugar_class_body_values_left(Compiler *c, LowerCtx *lc, int id) {
   const int *par = lower_parents(c, lc);
-  return par[id] >= 0 && cbv_valued(c->nt, id, 0) && cbv_taken(c, par, id) && !cbv_hides_directive(c->nt, par[id], id);
+  const NodeTable *nt = c->nt;
+  int b, s = par[id] >= 0 ? cbv_last(nt, id, &b) : -1;
+  if (s >= 0 && cbv_const_last(nt, id, s) && !cbv_const_placed(nt, par, id)) return 0;
+  return par[id] >= 0 && cbv_valued(nt, id, 0) && cbv_taken(c, par, id) && !cbv_hides_directive(nt, par[id], id);
 }
 int desugar_class_body_values_at(Compiler *c, LowerCtx *lc, int id) {
   if (!desugar_class_body_values_left(c, lc, id)) return 0;

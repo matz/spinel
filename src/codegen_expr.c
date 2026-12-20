@@ -8305,6 +8305,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     }
     return;
   }
+  /* (a class or module body whose value is taken keeps its form where the value cannot leave it: desugar_class_body_values) */
+  if (nt_is_class_or_mod_kind(ty_k))
+    unsupported_feature(c, id, "the value of a class or module definition whose body ends in a statement its value "
+                               "cannot be taken from: a write other than a constant's (`v = class K; @x = 1; end`), "
+                               "a declaration (`attr_reader`, `alias`, `private`), a body with `rescue`, or a constant's "
+                               "write in a definition nested in another's body or standing as an argument or an operand "
+                               "(`p(class K; X = 1; end)`)");
 
   unsupported(c, id, "expression");
 }

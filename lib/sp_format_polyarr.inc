@@ -221,6 +221,11 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       /* a String argument converts the way Integer() does, so unparseable text
          is an ArgumentError rather than a silent zero (#3554) */
       else if (text) lv = (long long)sp_str_to_i_strict(text);
+      /* a user object converts through its #to_int, then #to_str or #to_i, as Integer() does */
+      else if (sp_poly_is_user_obj(v)) {
+        SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
+        lv = (long long)sp_poly_Integer_ex(v, 0, 1).v;
+      }
       /* Anything else is not a number at all, and formatting it as 0 was a
          quiet wrong answer where CRuby refuses (#4010). Same wording and same
          value spelling as Integer() uses. */

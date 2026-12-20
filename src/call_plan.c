@@ -24715,15 +24715,17 @@ int cplan_nil(Compiler *c, int id) {
    (ver_absent_else; the last version, as for the other calls, where that
    keeps the table's answer); *absent tells which, and *finds what that else arm finds
    (ver_else_finds). */
-/* Are defs a and b one def of the source (the same file, line and
-   column)? Copies of one def are one method: any of them answers as the
-   others do. */
+/* Copies of one definition can share a version arm. One attr_reader
+   call can also generate several definitions at the same location.
+   An alias keeps the original name on its def, even when both scopes
+   have the same alias name. */
 static int ver_same_source(const NodeTable *nt, int a, int b) {
   static const char *const at[] = { "node_file", "node_line", "node_col" };
   if (a < 0 || b < 0) return 0;
   for (int i = 0; i < 3; i++)
     if (nt_int(nt, a, at[i], -1) != nt_int(nt, b, at[i], -2)) return 0;
-  return 1;
+  const char *an = nt_str(nt, a, "name"), *bn = nt_str(nt, b, "name");
+  return an == bn || (an && bn && sp_streq(an, bn));
 }
 /* Look through the reason wrapper installed by desugar_method_missing_why.
    Version selection needs the last call even when operands were held.

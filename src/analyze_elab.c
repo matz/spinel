@@ -15431,6 +15431,16 @@ static int lr_ready(Compiler *c, LoadPoint p) {
   return r && (r->recorded || (r->walk && p.region >= 0 && p.seq <= r->frontier));
 }
 
+/* A prepend can hide the removed entry, and an alias's target can
+   survive it. Look only at the named slot, including later words. */
+int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (p.region < 0 || !lr_ready(c, p) || !name) return 0;
+  const LrDef *d = NULL;
+  int unsure = 0;
+  int o = lr_search_own(c, cls, 0, name, p, 0, 1, &d, &unsure, 0);
+  return !unsure && o == ELAB_NO && d && d->kind == LR_REMOVE && !lr_may_not_have_run(c, d, p);
+}
+
 const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return NULL;
   const LrDef *d = NULL;

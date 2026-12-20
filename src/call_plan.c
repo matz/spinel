@@ -9701,12 +9701,25 @@ typedef struct {
   int mask;
   CplanPresList *out;
 } PresListClassCtx;
+/* A method list or predicate can still see an alias target or a
+   prepend copy after the class's own slot has been removed. Only a
+   proven removal overrides the reader's ordinary answer. */
+static int reflection_own_removed(Compiler *c, int id, int cls, unsigned side, const char *name) {
+  if (!(side & CT_OWN) || (side & (CT_CMETHOD | CT_TOP)) || id < 0 || cls < 0 || cls >= c->nclasses) return 0;
+  const ClassInfo *k = &c->classes[cls];
+  if (!k->nremoves || !name_list_has(k->removes, k->nremoves, name)) return 0;
+  int framed = elab_plan_enter(c, id);
+  int gone = !elab_in_unplaced_block(c, id) && elab_own_removed_at(c, cls, name, elab_point_of(c, id));
+  if (framed) elab_plan_leave(c);
+  return gone;
+}
 /* The answer specific to the call site, or -1 to consult the ordinary
    method table. Both constant receivers and class values use this lookup. */
 static int class_presence_answer(Compiler *c, int id, int k, const char *qm, unsigned side, int mask,
                                  PresenceKind pk, const CplanPresence *pr, CplanCells *cs) {
   if (pk == PR_CELLS && cplan_list_cells(c, id, k, side, qm, mask, cs))
     return cplan_cells_fixed(cs) ? cs->els : cplan_cells_testable(c, cs) ? PRA_CELLS : -1;
+  if (reflection_own_removed(c, id, k, side, qm)) return PRA_NO;
   /* A later definition in the table cannot answer here. An unlistable
      mixin can also prove absence when the call runs at this point alone.
      Either way, first rule out an inherited builtin. */
@@ -10911,7 +10924,7 @@ int cplan_object_include_method(Compiler *c, const char *name) {
 }
 /* See call_plan.h. */
 int cplan_removed_at(Compiler *c, int id, int cls, unsigned side, const char *name) {
-  return ct_removed_at(c, id, cls, name, side);
+  return ct_removed_at(c, id, cls, name, side) || reflection_own_removed(c, id, cls, side, name);
 }
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;

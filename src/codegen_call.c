@@ -3310,9 +3310,31 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
   if (nm) n = add_listed_const(out, shown, n, nm, sh);
   return n;
 }
+/* The class-definition nodes (class_def_kinds), in id order, kept while the table's kinds and count stand. */
+static int *cdn_ids, cdn_n, cdn_cap, cdn_count = -1;
+static const NodeTable *cdn_nt;
+static unsigned cdn_kv, cdn_cv;
+static int cdn_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
+static const int *class_def_nodes(const NodeTable *nt, int *n) {
+  if (cdn_nt != nt || cdn_count != nt->count || cdn_kv != nt->kind_retype_ver || cdn_cv != nt->const_ver) {
+    cdn_n = 0;
+    int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+    for (int dh = 0; dh < ndk; dh++)
+      NT_FOREACH_KIND(nt, dk[dh], id) {
+        if (cdn_n == cdn_cap) cdn_ids = sp_xrealloc(cdn_ids, sizeof *cdn_ids * (size_t)(cdn_cap = cdn_cap ? cdn_cap * 2 : 256));
+        cdn_ids[cdn_n++] = id;
+      }
+    qsort(cdn_ids, (size_t)cdn_n, sizeof *cdn_ids, cdn_cmp);
+    cdn_nt = nt; cdn_count = nt->count; cdn_kv = nt->kind_retype_ver; cdn_cv = nt->const_ver;
+  }
+  *n = cdn_n;
+  return cdn_ids;
+}
 static int class_body_constants(Compiler *c, int ci, const char **out, const char **shown, int max, int n) {
   const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count && n < max; id++) {
+  int nd = 0; const int *defs = class_def_nodes(nt, &nd);
+  for (int d = 0; d < nd && n < max; d++) {
+    int id = defs[d];
     /* a body's constants are the class's where it opens a constant scope (a
        Class.new block's are its cref's, never the class's) */
     if (!class_def_opens_cref(nt, id)) continue;
@@ -3395,7 +3417,9 @@ static int class_own_constants(Compiler *c, int ci, const char **out, const char
 static int *class_module_refs(Compiler *c, int ci, const char *kw, int *count) {
   const NodeTable *nt = c->nt;
   int n = 0, cap = 0, *out = NULL;
-  for (int id = 0; id < nt->count; id++) {
+  int nd = 0; const int *defs = class_def_nodes(nt, &nd);
+  for (int d = 0; d < nd; d++) {
+    int id = defs[d];
     if (!class_def_opens_frame(nt, id)) continue;
     if (elab_header_class(c, id, NULL, NULL) != ci) continue;
     int body = class_def_body(nt, id);

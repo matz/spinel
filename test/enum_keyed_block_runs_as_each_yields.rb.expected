@@ -1,0 +1,40 @@
+<1>34<2>12<3>56 min_by: [1, 2]
+<1>34<2>12<3>56 max_by: [5, 6]
+<1>34<2>12<3>56 minmax_by: [[1, 2], [5, 6]]
+<1>34<2>12<3>56 min_by(2): [[1, 2], [3, 4]]
+<1>34<2>12<3>56 max_by(2): [[5, 6], [3, 4]]
+<1><2>[3, 4][1, 2]<3>[3, 4, 1, 2][5, 6] inject: [3, 4, 1, 2, 5, 6]
+<1><2>[3, 4][1, 2]<3>[1, 2][5, 6] reduce: [5, 6]
+<1>34<2>12<3>56 group_by: {true => [[3, 4], [1, 2], [5, 6]]}
+<1>34<2>12<3>56 partition: [[[3, 4], [5, 6]], [[1, 2]]]
+<1>34<2>12<3>56 each_with_object: [4, 2, 6]
+<1>34<2>12<3>56341256 cycle: nil
+<1>34<2>12<3> drop_while: [[1, 2], [5, 6]]
+<1>[3, 4]<2>[1, 2]<3>[5, 6] one parameter: {2 => [[3, 4], [1, 2], [5, 6]]}
+<1> min_by break: 7
+<1><2> max_by break: 3
+<1> minmax_by break: :out
+<1><2> inject break: [[3, 4], [1, 2]]
+<1> group_by break: :out
+<1> partition break: :out
+<1> min_by raise: RuntimeError: at 3
+<1><2> group_by raise: RuntimeError: at 2
+<1><2> min_by unordered: ArgumentError: comparison of String with 3 failed
+<1><2><3> next: [[[1, 2]], [[3, 4], [5, 6]]]
+<1><2><3> return: [5, 6]
+<1>3<2>1<3>5 self: [1, 2]
+<1><2><3> self.: {true => [[3, 4], [5, 6]], false => [[1, 2]]}
+<1>b<2>a hash min_by: [:a, 1]
+<1>b<2>a hash minmax_by: [[:a, 1], [:b, 2]]
+<1><2>[:b, 2][:a, 1] hash inject: [:b, 2, :a, 1]
+<1> hash group_by break: :b
+<1>b<2>a hash partition: [[[:b, 2]], [[:a, 1]]]
+<1>[3, 4]<2>nil<3>5<4>[6, 7] mixed group_by: {Array => [[3, 4], [6, 7]], NilClass => [nil], Integer => [5]}
+<1>[3, 4]<2>nil<3>5<4>[6, 7] mixed partition: [[[3, 4], 5, [6, 7]], [nil]]
+<1>[3, 4]<2>nil<3>5<4>[6, 7] mixed min_by: nil
+<1><2>nil<3>5<4>[6, 7] mixed inject: [6, 7]
+<1>34<2>nilnil<3>5nil<4>67 mixed two: {4 => [[3, 4]], nil => [nil, 5], 7 => [[6, 7]]}
+<1<3<4 splat max_by: [4, 5, 6]
+<< splat partition break: []
+ empty: [nil, nil, {}]
+<1><2><3> own firsts: [3, 1, 5]

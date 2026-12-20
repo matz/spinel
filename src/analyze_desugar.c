@@ -58978,6 +58978,111 @@ static int plain_begin_unwrap(NodeTable *nt, int body) {
   }
   return changed;
 }
+/* `module M; def un(s) = ..; alias un2 un; end` where M is included under a run-time condition
+   (`include M if c`): the alias is a copy of the def it names, made where the alias stands,
+
+     alias un2 un  ->  def un2(s) = ..   (a copy of un's def)
+
+   so the include's guarded copies carry it as they carry un (a conditional include leaves M out of the class's
+   list of modules, which an unguarded alias is looked up through). Only for a def of M's own body before the
+   alias, the alias's names literal, and a body with no super or __method__, which an alias answers by the
+   original's name. */
+static int cia_conditional_include_of(const NodeTable *nt, const int *par, const char *mn) {
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    int id = v[i], an = 0;
+    if (nt_ref(nt, id, "receiver") >= 0 || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "include")) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    int hit = 0;
+    for (int a = 0; a < an && !hit; a++)
+      hit = nt_kind(nt, av[a]) == NK_ConstantReadNode && nt_str(nt, av[a], "name") && sp_streq(nt_str(nt, av[a], "name"), mn);
+    if (!hit) continue;
+    int p = par[id], gp = p >= 0 ? par[p] : -1;
+    if (!(p >= 0 && nt_kind(nt, p) == NK_StatementsNode && gp >= 0 &&
+          (nt_is_class_or_mod_kind(nt_kind(nt, gp)) || nt_kind(nt, gp) == NK_SingletonClassNode)))
+      return 1;
+  }
+  return 0;
+}
+static const char *cia_lit(const NodeTable *nt, int n) {
+  if (n < 0) return NULL;
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* (an alias statement, `alias nw od` or a bare `alias_method :nw, :od`: its literal names, else 0) */
+static int cia_alias(const NodeTable *nt, int st, const char **nw, const char **od) {
+  *nw = *od = NULL;
+  if (nt_kind(nt, st) == NK_AliasMethodNode) {
+    *nw = cia_lit(nt, nt_ref(nt, st, "new_name"));
+    *od = cia_lit(nt, nt_ref(nt, st, "old_name"));
+  }
+  else if (nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0 &&
+           nt_str(nt, st, "name") && sp_streq(nt_str(nt, st, "name"), "alias_method")) {
+    int an = 0;
+    const int *av = nt_call_args(nt, st, &an);
+    if (an == 2) { *nw = cia_lit(nt, av[0]); *od = cia_lit(nt, av[1]); }
+  }
+  return *nw && *od;
+}
+static NtWalkAction cia_unsafe_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  const char *n = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode ||
+      (n && (sp_streq(n, "__method__") || sp_streq(n, "__callee__") || sp_streq(n, "binding")))) {
+    *(int *)ud = 1;
+    return NT_WALK_STOP;
+  }
+  return NT_WALK_CONTINUE;
+}
+int desugar_cond_include_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  const int *par = NULL;
+  for (int d = 0; d < n0; d++) {
+    if (nt_kind(nt, d) != NK_ModuleNode) continue;
+    const char *mn = class_def_bare_name(nt, d);
+    int body = nt_ref(nt, d, "body"), bn = 0;
+    const int *bb = mn && body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    int has_alias = 0;
+    const char *anw, *aod;
+    for (int i = 0; i < bn && !has_alias; i++) has_alias = cia_alias(nt, bb[i], &anw, &aod);
+    if (!has_alias) continue;
+    if (!par) par = nt_parents(nt);
+    if (!par || !cia_conditional_include_of(nt, par, mn)) continue;
+    for (int i = 0; i < bn; i++) {
+      int al = bb[i];
+      const char *nw, *od;
+      if (!cia_alias(nt, al, &nw, &od) || sp_streq(nw, od)) continue;
+      int src = -1;
+      for (int j = 0; j < i; j++)
+        if (nt_kind(nt, bb[j]) == NK_DefNode && nt_ref(nt, bb[j], "receiver") < 0 && nt_str(nt, bb[j], "name") &&
+            sp_streq(nt_str(nt, bb[j], "name"), od)) src = bb[j];
+      if (src < 0) continue;
+      /* (nor where a visibility word stands ahead of the alias, whose copy takes the original's visibility at the
+         alias, nor a statement other than a def or an alias) */
+      int plain = 1;
+      for (int j = 0; j < i && plain; j++) {
+        const char *jn, *jo;
+        plain = nt_kind(nt, bb[j]) == NK_DefNode || cia_alias(nt, bb[j], &jn, &jo);
+      }
+      if (!plain) continue;
+      int unsafe = 0;
+      nt_walk_preorder(nt, src, cia_unsafe_cb, &unsafe);
+      if (unsafe) continue;
+      int cp = nt_clone_subtree(nt, src);
+      if (cp < 0) continue;
+      nt_node_set_str(nt, cp, "name", nw);
+      nt_copy_loc(nt, cp, al);
+      nt_replace_child(nt, body, al, cp);
+      bb = nt_arr(nt, body, "body", &bn);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 static int bvw_has_def(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   if (nt_kind(nt, n) == NK_DefNode) return 1;

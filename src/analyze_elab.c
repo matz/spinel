@@ -3282,6 +3282,14 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
     if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
     o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
   }
+  /* (a bare read in a class or module body where a lambda's body there opened the
+     name, `module Retry; -> { class Options; end }.call; X = Options`: the lexical
+     scope's own class, which no point of the walk holds, comes before an outer one) */
+  if (k == NK_ConstantReadNode && !lr_root_read(nt, node) && at >= 0 && at < c->lrec->n && c->lrec->at[at] >= 0) {
+    int cr = lr_cref(c, c->lrec->at[at]);
+    int u = cr >= 0 ? elab_unplaced_header_class(c, cr, nm) : -1;
+    if (u >= 0 && (o != ELAB_YES || !d || d->owner != cr)) return u;
+  }
   if (o == ELAB_YES) return lr_class_of(c, d, core);
   /* (a header the lookup finds that may not have run, of the one class or module every write of the name makes: the
      read raises NameError where none ran, and is that class where one did, `if c then class Leaf; end end; Leaf`; or
@@ -3772,6 +3780,14 @@ static int lr_class_named(Compiler *c, ElabNames *nx, int node, int depth, int c
   return o == LR_LATER ? LR_UNKNOWN_CLASS : o;
 }
 int elab_class_named(Compiler *c, ElabNames *nx, int node) {
+  /* (a bare read in a class or module body of a name a lambda's body there opened,
+     which the walk places after the read: that class, ahead of an outer one) */
+  if (c->lrec && nt_kind(c->nt, node) == NK_ConstantReadNode && !lr_root_read(c->nt, node)) {
+    int lex = elab_lexical_header(c->nt, comp_parent_map(c), node);
+    int cr = lex >= 0 ? elab_header_class(c, lex, NULL, NULL) : -1;
+    int u = cr >= 0 ? elab_unplaced_header_class(c, cr, lr_written_name(c->nt, node)) : -1;
+    if (u >= 0) return u;
+  }
   int ci = c->lrec ? lr_class_named(c, nx, node, 0, 0) : LR_UNKNOWN_CLASS;
   return ci >= 0 ? ci : -1;
 }
@@ -21707,12 +21723,17 @@ void elab_unplaced_headers_check(Compiler *c) {
 int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
   const LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
-  if (!r || !r->walk || !leaf) return -1;
+  if (!r || !leaf) return -1;
   for (int i = 0; i < r->nhdr; i++) {
     const LrHeader *o = &r->hdr[i];
     if (o->cls < 0 || o->cls >= c->nclasses || o->owner != owner || !o->leaf || !sp_streq(o->leaf, leaf) ||
         !nt_is_class_or_mod_kind(nt_kind(nt, o->node)) || o->node >= r->n || r->at[o->node] < 0 ||
         r->st[r->at[o->node]].node == o->node)
+      continue;
+    /* (only a lambda called where it is made, `-> { ... }.call`: one kept for later
+       may not have run where the name is read) */
+    int st = r->st[r->at[o->node]].node, rv = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
+    if (rv < 0 || nt_kind(nt, rv) != NK_LambdaNode || !nt_str(nt, st, "name") || !sp_streq(nt_str(nt, st, "name"), "call"))
       continue;
     return o->cls;
   }
@@ -21800,6 +21821,15 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   if (h->want == LR_NEW && h->owner >= 0 && h->leaf) {
     int u = elab_unplaced_header_class(c, h->owner, h->leaf);
     if (u >= 0) h->want = u;
+  }
+  /* (...and a header itself at no point of its own, in a lambda's body in a class or
+     module body, of a name no write the record holds gives its owner: `module Retry;
+     -> { class Options; end }.call` opens Retry::Options, the earlier such opening's
+     class or a new one, never a top-level Options its name finds) */
+  if (h->want == LR_UNKNOWN_CLASS && !d && h->owner >= 0 && h->owner < c->nclasses &&
+      h->owner != comp_core_class(c, CORE_OBJECT) && h->leaf && r->at[node] >= 0 && r->st[r->at[node]].node != node) {
+    int u = elab_unplaced_header_class(c, h->owner, h->leaf);
+    h->want = u >= 0 ? u : LR_NEW;
   }
   /* Object's constant of a builtin's name the program has not written yet
      is the builtin's: the header reopens it, at the top level or in

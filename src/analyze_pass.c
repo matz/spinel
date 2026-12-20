@@ -30253,9 +30253,7 @@ int infer_block_params(Compiler *c) {
     if (sp_streq(name, "step") && rt == TY_POLY && p0) pt = TY_POLY;
     /* an Integer's Rational limit or step yields boxed Rational/Integer
        values, as a Rational receiver's walk does */
-    else if (sp_streq(name, "step") && rt == TY_INT && an_step_rat_bound(c, id, 1)) pt = TY_POLY;
-    /* ...and an Integer's Float limit that may be infinite: Integers or Floats */
-    else if (sp_streq(name, "step") && rt == TY_INT && an_step_int_float_limit(c, id, 1)) pt = TY_POLY;
+    else if (sp_streq(name, "step") && rt == TY_INT && an_int_step_boxed(c, id, 1)) pt = TY_POLY;
     else if (sp_streq(name, "step") && (ty_is_int_or_float(rt))) {
       /* a float receiver or float limit/step yields floats */
       int args = nt_ref(nt, id, "arguments");

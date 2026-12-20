@@ -3779,6 +3779,14 @@ static SP_O0_INLINE SP_UNUSED sp_oint sp_io_gets_args(sp_PolyArray *a, const cha
    silently: Complex([Complex(1, 2)][0], 1) built (0+1i). An explicit #to_f
    follows each class's own method instead (sp_poly_to_f_meth). */
 sp_float sp_poly_Float(sp_RbVal v);
+/* Implicit Float conversion rejects Strings and booleans. Callers
+   handle nil first (an open step limit, or an invalid FFI argument). */
+static SP_O0_INLINE SP_UNUSED sp_float sp_implicit_float(sp_RbVal v) {
+  if (SP_UNLIKELY(sp_rbval_is_string(v))) sp_raise_cls("TypeError", "no implicit conversion to float from string");
+  if (SP_UNLIKELY(v.tag == SP_TAG_BOOL))
+    sp_raise_cls("TypeError", v.v.b ? "no implicit conversion to float from true" : "no implicit conversion to float from false");
+  return sp_poly_Float(v);
+}
 static SP_O0_INLINE sp_float sp_poly_to_f(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return v.v.f;
   if (v.tag == SP_TAG_INT) return (sp_float)v.v.i;
@@ -4638,10 +4646,7 @@ static SP_O0_INLINE SP_UNUSED uint64_t sp_ffi_u64_of(sp_RbVal v) {
 static SP_O0_INLINE SP_UNUSED sp_int sp_ffi_int_of_i(sp_oint v) { if (SP_UNLIKELY(v.nil)) sp_ffi_nil_int_raise(); return v.v; }
 static SP_O0_INLINE SP_UNUSED sp_float sp_ffi_dbl_of(sp_RbVal v) {
   if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_ffi_nil_dbl_raise();
-  if (SP_UNLIKELY(sp_rbval_is_string(v))) sp_raise_cls("TypeError", "no implicit conversion to float from string");
-  if (SP_UNLIKELY(v.tag == SP_TAG_BOOL))
-    sp_raise_cls("TypeError", v.v.b ? "no implicit conversion to float from true" : "no implicit conversion to float from false");
-  return sp_poly_Float(v);
+  return sp_implicit_float(v);
 }
 static SP_O0_INLINE SP_UNUSED sp_float sp_ffi_dbl_of_f(sp_ofloat v) { if (SP_UNLIKELY(v.nil)) sp_ffi_nil_dbl_raise(); return v.v; }
 /* A :bool slot (a C int/_Bool) from a boxed value: true and false as 1 and 0,
@@ -5795,9 +5800,10 @@ static SP_O0_INLINE sp_RbVal sp_poly_int_ceildiv(sp_RbVal v, sp_RbVal d) {
    is the failed comparison's ArgumentError, a Hash its to_hash TypeError,
    and an Array, a Range, true or false (no `>`) the coercion's TypeError.
    nil is the default step 1, or, as a positional step with a block,
-   `nil_raises`, CRuby's "step must be numeric". Any other value passes on
+   `nil_raises`, CRuby's "step must be numeric". Only a block requires
+   the upfront comparison of a Complex stride. Any other value passes on
    unchanged to the walk's own conversion. */
-sp_RbVal sp_num_step_chk(sp_RbVal s, int nil_raises);
+sp_RbVal sp_num_step_chk(sp_RbVal s, int block, int nil_raises);
 /* allbits? / anybits? / nobits? on a boxed receiver: an Integer pair tests
    in the word; a Bignum on either side tests in the Bignum, where a negative
    receiver is sign-extended past the mask exactly as CRuby's is (`-1` covers
@@ -6665,6 +6671,14 @@ static inline void sp_range_step_num_chk(sp_RbVal s) {
    Comparable ArgumentError. Backs the object <,<=,>,>=,between? emitters when
    the user `<=>` can return nil (a TY_INT `<=>` keeps the inline fast path). */
 sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b);
+/* A NaN stride is nonzero and the Float count yields no elements.
+   Comparing it with <=> instead would raise before computing the count. */
+static inline int sp_numeric_step_up(sp_RbVal unit) {
+  sp_int sign = unit.tag == SP_TAG_FLT ? (unit.v.f == 0 ? 0 : unit.v.f > 0 ? 1 : -1)
+                                      : sp_poly_cmp_ck(unit, sp_box_int(0));
+  if (!sign) sp_raise_cls("ArgumentError", "step can't be 0");
+  return sign > 0;
+}
 
 /* Comparable#==: identity is equal; a nil `<=>` makes it false, never an
    error (CRuby cmp_equal). */

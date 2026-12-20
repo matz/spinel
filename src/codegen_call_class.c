@@ -7525,7 +7525,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           }
         }
         if (can_arms && !cp.is_value) {
-          int nsub = 0, plain = pure_args;
+          /* arguments with an effect (`new((Object.new; s))`) run once,
+             ahead, into the temps every arm reads */
+          int nsub = 0, plain = pure_args || (nt_ref(nt, id, "block") < 0 && g_pre);
           for (int k = 0; plain && k < c->nclasses; k++) {
             if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
                 !cplan_cmethod_may_run_on(c, encl, k)) continue;
@@ -7540,6 +7542,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             nsub++;
           }
           if (plain && nsub > 0) {
+            int sv_argov = g_argov.n;
+            if (!pure_args) emit_args_in_source_order(c, argv, argc, g_pre);
             buf_puts(b, "(");
             for (int k = 0; k < c->nclasses; k++) {
               if (k == new_cls || !is_descendant(c, k, new_cls) || !class_has_ctor(&c->classes[k]) ||
@@ -7564,6 +7568,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             }
             emit_bare_new_arm(c, id, new_cls, &cp, 1, 0, 1, skey, scls, ncls->c_name, argc, argv, b);
             buf_puts(b, ")");
+            view_unbind(sv_argov);
             return 1;
           }
         }

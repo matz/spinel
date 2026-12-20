@@ -1,0 +1,13 @@
+4
+nil
+:out
+ensure
+7
+[2, 2, 6]
+6
+9
+ensure
+1
+6
+"uncaught throw :q"
+:live

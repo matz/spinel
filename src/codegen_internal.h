@@ -893,6 +893,7 @@ int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs);
 void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int node);
 /* When emitting class/module body statements, the class index (-1 outside). */
 int emit_self_class_body(Compiler *c, int id);
+void emit_class_frozen_call(Compiler *c, int id, int recv, int body, int freeze, Buf *b);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
 extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codegen_util.c) */

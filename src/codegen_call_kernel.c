@@ -1144,13 +1144,30 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0) return 0;
     Scope *s = comp_scope_of(c, id);
     int scid = s ? s->class_id : -1;
+    int body = emit_self_class_body(c, id);
+    if (body >= 0 || (scid >= 0 && s->is_cmethod)) {
+      int levels;
+      if (body >= 0 && elab_word_singleton(c, id, &levels) >= 0) {
+        unsupported(c, id, "the receiver of freeze or frozen? is a singleton class");
+        return 1;
+      }
+      if (cplan_has_method(c, id, body >= 0 ? body : scid, name, CT_CMETHOD)) return 0;
+      emit_class_frozen_call(c, id, -1, body, op == KINT_FREEZE, b);
+      return 1;
+    }
     if (scid >= 0 && !cplan_has_method(c, id, scid, name, 0)) {
-      if (!s->is_cmethod && !c->classes[scid].is_value_type) {
+      if (!c->classes[scid].is_value_type) {
+        int arg = nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode;
+        if (arg) {
+          buf_puts(b, "({ ");
+          emit_ignored_block_arg(c, id, b);
+        }
         if (op == KINT_FREEZE)
           buf_printf(b, "((sp_%s *)sp_gc_freeze((void *)%s))",
                      c->classes[scid].c_name, g_cg.self.self ? g_cg.self.self : "self");
         else
           buf_printf(b, "sp_gc_is_frozen((void *)%s)", g_cg.self.self ? g_cg.self.self : "self");
+        if (arg) buf_puts(b, "; })");
         return 1;
       }
       if (op == KINT_FREEZE) {

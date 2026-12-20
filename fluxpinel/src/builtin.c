@@ -1191,6 +1191,7 @@ static int fx_enum_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal
 static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                               sp_RbVal *out) {
   if (strcmp(name, "slice_before") && strcmp(name, "slice_after")) return 0;
+  SP_GC_ROOT_RBVAL(recv);
   sp_RbVal a = recv;
   /* (a call that its arguments make an error raises it before the receiver is read: the prelude's method of
      an empty Array answers it) */
@@ -1200,7 +1201,9 @@ static int fx_slice_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
     return fx_prelude_call(a, name, argc, argv, blk, out);
   }
   if (fx_is_array(recv)) {
-  } else if (fx_is_range(recv)) {
+  } else if (fx_is_range(recv) ||
+             (recv.tag == SP_TAG_OBJ && recv.v.p &&
+              (recv.cls_id == SP_BUILTIN_STR_RANGE || recv.cls_id == SP_BUILTIN_OBJ_RANGE))) {
     if (fx_send(recv, "end", 0, NULL).tag == SP_TAG_NIL) return 0;
     a = fx_send(recv, "to_a", 0, NULL);
   } else if (fx_is_hash(recv) || (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)) {

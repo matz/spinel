@@ -24505,13 +24505,6 @@ static int format_arg_is_inert(Compiler *c, int a, int depth) {
   }
   return !format_arg_calls_own(c, a) && subtree_is_pure_read(c, a);
 }
-/* The format is a call's answer and `arg` runs code, so the
-   whole `recv % arg` is emitted as it was before the format was held. */
-static int str_format_left_alone(Compiler *c, int recv, int arg) {
-  int r = nt_paren_single(c->nt, recv);
-  return r >= 0 && !format_ran_first(recv, r) && !format_is_held(c, r) && !format_is_own_made(c, r) &&
-         !format_arg_is_inert(c, arg, 0);
-}
 static int format_needs_float(const char *f) {
   if (!f) return 1;
   for (const char *p = f; *p; p++) {
@@ -24548,55 +24541,19 @@ const char *str_format_fn(Compiler *c, int recv) {
   if (f && memchr(f, 0, nt_str_len(c->nt, r, "content"))) f = NULL;
   return str_format_fn_lit(f);
 }
-/* See codegen_call_arms.h. */
-/* Does building the format run code that allocates, though what it answers
-   is held (`(Object.new; "%d")`, a choice whose arms are held)? The
-   arguments, converted to the list the formatter reads (an Array literal,
-   a typed Array made poly), may be built ahead of it, and nothing roots
-   that list while the format runs. */
-static int format_build_allocates(Compiler *c, int r) {
-  return !format_value_held(c, r) && !subtree_is_pure_read(c, r);
-}
-const char *emit_str_format_held(Compiler *c, int recv, int arg, int fck, Buf *b) {
+FormatHold str_format_hold(Compiler *c, int recv, int arg) {
   int r = nt_paren_single(c->nt, recv);
-  if (r < 0 || format_ran_first(recv, r) ||
-      (format_is_held(c, r) && !format_build_allocates(c, r)) ||
-      str_format_left_alone(c, recv, arg)) return NULL;
-  int t = fck >= 0 ? fck : ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = (", t);
-  emit_expr(c, recv, b);
-  buf_puts(b, ")");
-  if (fck >= 0) buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\")", t);
-  buf_printf(b, "; SP_GC_ROOT(_t%d); %s(_t%d", t, str_format_fn(c, recv), t);
-  return "); })";
-}
-/* String#% whose operand has no type yet: `[]` and a bare `Array.new`. Only
-   these literal shapes are taken: emit_boxed answers nil for any other untyped
-   node, which would format silently wrong, and `{}` would answer "" for `%c`.
-   The receiver gets the nil check when fck names its temporary. Returns 1 when
-   it emitted the call. */
-int emit_str_format_untyped_array(Compiler *c, int recv, int a0n, int fck, Buf *b) {
-  const NodeTable *nt = c->nt;
-  NodeKind ak0 = nt_kind(nt, a0n);
-  int lit = ak0 == NK_ArrayNode;
-  if (!lit && ak0 == NK_CallNode && nt_name_is(nt, a0n, SYM_NEW) &&
-      nt_ref(nt, a0n, "block") < 0) {
-    int nr = nt_ref(nt, a0n, "receiver"), nac = 0;
-    call_args(nt, a0n, &nac);
-    lit = nr >= 0 && nt_kind(nt, nr) == NK_ConstantReadNode &&
-          nt_name_is(nt, nr, SYM_ARRAY) && nac == 0;
-  }
-  if (!lit) return 0;
-  const char *fend = emit_str_format_held(c, recv, a0n, fck, b);
-  if (fend) {}
-  else if (fck >= 0) {
-    buf_printf(b, "%s(({ const char *_t%d = ", str_format_fn(c, recv), fck);
-    emit_expr(c, recv, b);
-    buf_printf(b, "; if (!_t%d) sp_nil_recv(\"%%\"); _t%d; })", fck, fck);
-  }
-  else { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
-  buf_puts(b, ", sp_format_args("); emit_boxed(c, a0n, b); buf_printf(b, ")%s", fend ? fend : ")");
-  return 1;
+  if (r < 0 || nt_kind(c->nt, r) == NK_StringNode) return FMT_DIRECT;
+  /* A later argument can rebind a slot, or append to the String it held.
+     Keep that object and read its bytes only after the argument has run. */
+  if (!format_ran_first(arg, nt_paren_single(c->nt, arg)) &&
+      !format_arg_is_inert(c, arg, 0) && !format_is_own_made(c, r))
+    return FMT_HANDLE;
+  if (format_ran_first(recv, r)) return FMT_DIRECT;
+  /* Even an already held String may take an allocation to produce, as
+     in (Object.new; "%d"). Build it before the unrooted argument list. */
+  return format_is_held(c, r) && (format_value_held(c, r) || subtree_is_pure_read(c, r))
+         ? FMT_DIRECT : FMT_BYTES;
 }
 void emit_call_body(Compiler *c, int id, Buf *b);
 

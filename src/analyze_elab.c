@@ -883,11 +883,14 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
       q.kind = EP_SPINE;
       if (runs == ELAB_BLK_UNKNOWN) q.may = q.fmay = q.kept = 1;
       if (elab_opens_frame(nt, p)) { q.frame = pp->e; q.fmay = q.fpartial = q.bmay = q.blk = q.skip = q.unsure = 0; if (q.rescued) q.rescued = 2; break; }
-      q.partial = q.fpartial = q.blk = 1; q.rep = pp->e;   /* an iterator's: zero times, or several */
+      q.blk = 1;
       /* (by its row's run count: surely no time skips its body, not surely once makes it unsure, a `&.` call's too) */
       int sure, cnt = lr_block_count(c, p, runs == ELAB_BLK_NOW, &sure);
       if (cnt == LR_CNT_ZERO) q.skip = 1;
       else if (!sure || nt_safe_nav(nt, p)) q.unsure = 1;
+      /* an iterator's: zero times, or several; one surely run once that no jump leaves early or repeats runs its
+         body whole where its statement runs */
+      if (cnt != LR_CNT_ONCE || q.unsure || lr_jumps(nt, nt_ref(nt, ch, "body"))) { q.partial = q.fpartial = 1; q.rep = pp->e; }
       break;
     }
     default: {

@@ -14204,11 +14204,17 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
    path without proving it fixed. */
 static int instance_versions(Compiler *c, int id, int cls, const char *sym, InstanceVersions *plan) {
   if (cplan_rt_site(c, cls)) return 0;
-  /* A placed lookup reads at its statement. A deferred one cannot
-     precede its enclosing definition, but may see every later write. */
+  /* A retained lookup can see changes after its first run. Start at
+     the earliest reachable call, falling back to the enclosing definition
+     when the record cannot establish a live window. */
   LoadPoint p = elab_point_of(c, id);
   int deferred = p.region < 0 || elab_in_kept_block(c, id);
-  if (deferred) p = elab_point_from(c, id);
+  if (deferred) {
+    p = elab_point_from(c, id);
+    ElabWindow w;
+    if (elab_call_window(c, id, &w) == ELAB_YES && !w.never && elab_cmp(w.from, p) == PROG_AFTER)
+      p = w.from;
+  }
   ElabVersion *vs = plan->vs;
   ElabCaptureIncludes *includes = &plan->includes;
   *includes = (ElabCaptureIncludes){ .items = plan->gates, .placed = !deferred };
@@ -14367,23 +14373,26 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
   return 1;
 }
 
-/* Use the capture switch's exact targets for parameter binding,
-   reachability and held dispatch. A class can inherit another arm. */
-int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
-  *out = NULL;
+/* Share the capture switch's exact targets with parameter binding,
+   reachability and held dispatch. Distinguish a different lookup (-1)
+   from a switch with no possible body (0). A presence query needs
+   only the first body and no deduplication table. */
+static int instance_targets(Compiler *c, int id, TyKind rt, int **out) {
   const char *name = nt_str(c->nt, id, "name");
-  if (!is_instance_method_name(name) || is_public_method_lookup(name)) return 0;
+  if (!is_instance_method_name(name) || is_public_method_lookup(name)) return -1;
   int argc, n = 0, cap = 0;
   nt_call_args(c->nt, id, &argc);
   const char *sym = cplan_boxed_instance_name(c, id, name, rt, argc);
-  if (!sym) return 0;
-  unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
+  if (!sym) return -1;
+  unsigned char *seen = out ? sp_xcalloc((size_t)c->nscopes, 1) : NULL;
   CplanInstanceArm arms[VER_MAX_ARMS];
   for (int k = 0; k < c->nclasses; k++) {
     int m = cplan_boxed_instance_arms(c, id, k, sym, arms);
     for (int j = 0; j < m; j++) {
+      if (arms[j].kind != CP_IM_METHOD) continue;
+      if (!out) return 1;
       int mi = arms[j].mi;
-      if (arms[j].kind != CP_IM_METHOD || seen[mi]) continue;
+      if (seen[mi]) continue;
       seen[mi] = 1;
       SP_VEC_ENSURE(*out, cap, n + 1, 4);
       (*out)[n++] = mi;
@@ -14391,6 +14400,22 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
   }
   free(seen);
   return n;
+}
+
+int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
+  *out = NULL;
+  int n = instance_targets(c, id, rt, out);
+  return n < 0 ? 0 : n;
+}
+
+int cplan_instance_lookup_closed(Compiler *c, int id) {
+  if (nt_int(c->nt, id, "public_capture", 0)) {
+    int closed = cplan_method_call(c, id).closed;
+    return closed && closed != CP_CLOSED_RUN;
+  }
+  if (!cplan_instance_bind_call(c, id) || nt_safe_nav(c->nt, id) || method_obj_target_mi(c, id) >= 0) return 0;
+  int recv = nt_ref(c->nt, id, "receiver");
+  return recv >= 0 && instance_targets(c, id, repr_of(c, recv).as_ty, NULL) == 0;
 }
 
 /* A held method needs an addressable function. Use the same rule for

@@ -20574,8 +20574,7 @@ int emit_class_freeze_guard(Compiler *c, int id, Buf *b) {
     Scope *cs = comp_scope_of(c, id);
     if (cs && cs->is_cmethod && cs->class_id >= 0) cid = cs->class_id;
   }
-  else if (k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode ||
-           k == NK_ClassVariableAndWriteNode || k == NK_ClassVariableOperatorWriteNode) {
+  else if (k == NK_ClassVariableWriteNode || k == NK_ClassVariableOperatorWriteNode) {
     HolderRef h;
     if (holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) cid = h.cid;
   }
@@ -20857,46 +20856,10 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     return 1;
   }
   if (ty_k == NK_ClassVariableOrWriteNode || ty_k == NK_ClassVariableAndWriteNode) {
-    int is_or = ty_k == NK_ClassVariableOrWriteNode;
-    const char *nm = nt_str(nt, id, "name");
-    int v = nt_ref(nt, id, "value");
-    HolderRef h;
-    if (!holder_of_node_in(c, id, g_cg.self.class_body_id, &h)) { unsupported(c, id, is_or ? "class variable or-write (no class scope)" : "class variable and-write (no class scope)"); return 1; }
-    if (!is_or && cvar_holder_unset(c, &h)) {
-      emit_indent(b, indent); buf_puts(b, "(void)"); emit_cvar_undeclared_raise(c, id, &h, b); buf_puts(b, ";\n");
-      return 1;
-    }
-    int sc = h.cid;
-    Buf ref; memset(&ref, 0, sizeof ref);
-    holder_slot_buf(c, &h, &ref);
-    TyKind ot = h.idx >= 0 ? c->classes[sc].cvar_types[h.idx] : TY_UNKNOWN;
     emit_indent(b, indent);
-    /* a class variable holding the shared handle, as a
-       global's slot (#6765) */
-    if (h.r.handle) {
-      emit_strbuf_orw_guard(c, ref.p, v, is_or, NULL, b);
-      free(ref.p);
-      buf_puts(b, " ");
-      /* `||=` leaves the class variable defined whether or not it stored;
-         `&&=` stores only into one that holds a String, so already set --
-         flagging it after the guard called an unset one defined */
-      if (is_or) emit_cvar_set_flag(c, sc, nm, 0, b);
-      buf_puts(b, "\n");
-      return 1;
-    }
-    /* a boxed slot (one written nil and a bool, #4884) tests and stores as
-       the value form does */
-    buf_puts(b, is_or ? "if (!" : "if ");
-    emit_slot_truthy(ot, ref.p, b);
-    buf_printf(b, is_or ? ") { %s = " : " { %s = ", ref.p);
-    free(ref.p);
-    if (ot == TY_POLY) emit_boxed(c, v, b);
-    /* an oint static takes the value with its nil */
-    else if (oint_kind(ot) && cvar_is_oint(c, sc, h.idx)) emit_oint_expr(c, v, ot, b);
-    else emit_coerce(c, v, ot, CO_HOLD, "a class variable's `||=` or `&&=`", b);
-    buf_puts(b, "; ");
-    emit_cvar_set_flag(c, sc, nm, 0, b);
-    buf_puts(b, "}\n");
+    buf_puts(b, "(void)(");
+    emit_cvar_orw(c, id, 0, b);
+    buf_puts(b, ");\n");
     return 1;
   }
   if (ty_k == NK_InstanceVariableOperatorWriteNode) {
@@ -24668,7 +24631,7 @@ int hash_store_hold_boxed_key(Compiler *c, TyKind rt, int key, int value) {
 int hash_key_removed_cvar(Compiler *c, int key) {
   int ku = nt_paren_single(c->nt, key);
   return ku >= 0 && nt_kind(c->nt, ku) == NK_ClassVariableReadNode &&
-         cvar_removed_somewhere(c, nt_str(c->nt, ku, "name"));
+         cvar_may_be_unset(c, nt_str(c->nt, ku, "name"));
 }
 
 /* Whether a Hash#[]= / Hash#store must stage receiver and key ahead of value

@@ -2680,7 +2680,8 @@ static int alias_read_kind(NodeKind k) {
 }
 
 static int conditional_field_write(NodeKind k) {
-  return k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
+  return k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode ||
+         k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode;
 }
 
 /* Is k a write whose value, read in value position, is the object it
@@ -3336,7 +3337,8 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
     NK_ClassVariableWriteNode, NK_ConstantWriteNode,
-    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode };
+    NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode,
+    NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode };
   const NodeTable *nt = c->nt;
   AliasSide *ev = NULL;   /* pairs: ev[2i] the written name, ev[2i+1] the read one */
   int n = 0, cap = 0, *big = NULL;

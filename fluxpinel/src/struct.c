@@ -67,14 +67,20 @@ static FxClass *fx_record_define(FxFrame *f, int kind, FxClass *super, int argc,
     sp_RbVal ki = fx_send(argv[--argc], "[]", 1, &key);
     if (kind == FX_REC_STRUCT && ki.tag != SP_TAG_NIL) kw_init = sp_poly_truthy(ki) ? 1 : -1;
   }
-  if (kind == FX_REC_STRUCT && argc > 0 && fx_is_string(argv[0]))
+  int anon = 0;
+  if (kind == FX_REC_STRUCT && argc > 0 && argv[0].tag == SP_TAG_NIL) {
+    argv++;
+    argc--;
+    anon = 1;
+  }
+  if (kind == FX_REC_STRUCT && !anon && argc > 0 && fx_is_string(argv[0]))
     fx_gap("Struct.new with a class name");
   sp_sym *members = malloc(sizeof *members * (size_t)(argc > 0 ? argc : 1));
   for (int i = 0; i < argc; i++) {
     sp_RbVal a = argv[i];
     if (a.tag == SP_TAG_SYM) members[i] = (sp_sym)a.v.i;
     else if (fx_is_string(a)) members[i] = sp_sym_intern(sp_poly_recv_s(a, "new"));
-    else if (kind == FX_REC_STRUCT && i == 0)
+    else if (kind == FX_REC_STRUCT && !anon && i == 0)
       sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(a)));
     else sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(a)));
     for (int j = 0; j < i; j++)

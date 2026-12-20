@@ -7191,7 +7191,7 @@ static int emit_hash_update(Compiler *c, int id, int recv, TyKind rt, const char
     buf_printf(b, " _t%d; })", tr);
     return 1;
   }
-  if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode)
+  if (nt_args_has_splat(nt, nt_ref(nt, id, "arguments")))
     return emit_hash_merge_sources(c, id, recv, rt, b);
   if (rt == TY_POLY_POLY_HASH && (block < 0 || nt_kind(nt, block) == NK_BlockArgumentNode)) {
     for (int i = 0; i < argc; i++) {
@@ -7874,6 +7874,8 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
     return emit_hash_value_query(c, id, recv, argv[0], rt, name, hn, b);
   if (is_hash_merge_bang(name))
     return emit_hash_update(c, id, recv, rt, name, argc, argv, b);
+  if (sp_streq(name, "merge") && nt_args_has_splat(nt, nt_ref(nt, id, "arguments")))
+    return emit_hash_merge_sources(c, id, recv, rt, b);
   if (argc == 1 && sp_streq(name, "merge"))
     return emit_hash_merge(c, id, recv, argv[0], rt, hn, b);
   /* merge(h1, h2, ...) as written in a send's arm for that count: the

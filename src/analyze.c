@@ -6743,6 +6743,8 @@ static int hash_merge_fold(Compiler *c, int id, int typed) {
   int recv = nt_ref(nt, id, "receiver");
   int an; const int *av0 = nt_call_args(nt, id, &an);
   if (!nm || recv < 0 || an < 2 || an > 64) return 0;
+  /* A splat must expand before any source is merged. */
+  if (nt_args_has_splat(nt, nt_ref(nt, id, "arguments"))) return 0;
   const char *mname = sp_streq(nm, "merge!") ? "merge!" : "merge";
   int base = nt->count;
   int av[64];
@@ -7490,7 +7492,9 @@ static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val, int walk) {
   int ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, ifn, "predicate", te_call(nt, te_lvread(nt, w->n), "key?", te_args1(nt, tf_walk_old(nt, w)), -1));
   int el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, te_call(nt, te_lvread(nt, w->h), "delete", te_args1(nt, tf_walk_old(nt, w)), -1)));
+  int drop = te_call(nt, te_lvread(nt, w->h), "delete", te_args1(nt, tf_walk_old(nt, w)), -1);
+  nt_node_set_int(nt, drop, "tf_remove", 1);
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, drop));
   nt_node_set_ref(nt, ifn, "subsequent", el);
   int nv = te_call(nt, te_lvread(nt, w->v), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
   int st[4] = {

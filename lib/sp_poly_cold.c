@@ -746,6 +746,99 @@ const char *sp_poly_cold_class_to_s(sp_Class c) {
   if (c.name) return c.name;
   return sp_class_name_fn ? sp_class_name_fn(c) : sp_str_empty;
 }
+/* The superclass of a builtin class (spinel_rt.h), the simplified Ruby class
+   hierarchy every program shares. */
+sp_Class sp_builtin_superclass(sp_Class c) {
+  sp_sclass_unmodeled(c);
+  /* nil has no superclass: stay nil rather than falling to the Object default,
+     which would resurrect a terminated chain into a cycle (#2654) */
+  if (sp_class_nil_p(c)) return SP_CLASS_NIL;
+  /* A class carried by NAME (a rescued exception's #class) has no builtin
+     cls_id to switch on; resolve its superclass through the exception
+     hierarchy rather than defaulting to Object (#3031). */
+  if (c.name) {
+    const char *p = sp_exc_parent_of_name(c.name);
+    if (p) {
+      sp_int id = sp_builtin_id_of_name(p);
+      return id != SP_CLASS_NIL_ID ? ((sp_Class){id, NULL}) : ((sp_Class){-1, p});
+    }
+  }
+  /* A builtin class carried by NAME (`Rational(3, 4).class` is
+     {-1, "Rational"}) has its builtin's superclass, not the Object
+     default: switch on the builtin's id. */
+  if (c.name && c.cls_id < 0) {
+    sp_int id = sp_builtin_id_of_name(c.name);
+    if (id != SP_CLASS_NIL_ID) c = ((sp_Class){id, NULL});
+  }
+  switch (c.cls_id) {
+  /* Integer, Float, Complex, Rational -> Numeric -> Object */
+  case -100: case -101: case -131: case -142: return ((sp_Class){-113});
+  /* Numeric, String, Array, Hash, Range, Symbol, Time -> Object */
+  case -102: case -103: case -104: case -105: case -106: case -107: case -113: return ((sp_Class){-116});
+  /* Exception -> Object */
+  case -122: return ((sp_Class){-116});
+  /* StandardError, ScriptError -> Exception */
+  case -123: case -141: return ((sp_Class){-122});
+  /* TypeError, ArgumentError, NameError, StopIteration, RuntimeError,
+     IndexError, RangeError, ZeroDivisionError, IOError, LocalJumpError
+     -> StandardError */
+  case -124: case -125: case -126: case -127:
+  case -132: case -134: case -136: case -138: case -139: return ((sp_Class){-123});
+  /* StopIteration -> IndexError (#2760) */
+  case -129: return ((sp_Class){-132});
+  /* KeyError -> IndexError; FloatDomainError -> RangeError; FrozenError ->
+     RuntimeError; NotImplementedError -> ScriptError */
+  case -133: return ((sp_Class){-132});
+  case -135: return ((sp_Class){-134});
+  case -137: return ((sp_Class){-124});
+  case -140: return ((sp_Class){-141});
+  /* NoMethodError -> NameError */
+  case -128: return ((sp_Class){-127});
+  /* the rarer exception subclasses (#2768):
+     RegexpError, EncodingError, ThreadError, FiberError,
+     NoMatchingPatternError, Math::DomainError -> StandardError */
+  case -149: case -150: case -153: case -154: case -157: case -160: return ((sp_Class){-123});
+  /* SyntaxError -> ScriptError; SecurityError, SignalException -> Exception */
+  case -147: return ((sp_Class){-141});
+  case -148: case -151: case -161: return ((sp_Class){-122});
+  /* Interrupt -> SignalException; ClosedQueueError -> StopIteration;
+     UncaughtThrowError -> ArgumentError; NoMatchingPatternKeyError ->
+     NoMatchingPatternError; EOFError -> IOError */
+  case -152: return ((sp_Class){-151});
+  case -155: return ((sp_Class){-129});
+  case -156: return ((sp_Class){-126});
+  case -158: return ((sp_Class){-157});
+  case -159: return ((sp_Class){-138});
+  /* NilClass, TrueClass, FalseClass, Proc, Struct, Data -> Object */
+  case -110: case -111: case -112: case -118: case -145: case -146: return ((sp_Class){-116});
+  /* Module -> Object, Class -> Module */
+  case -108: return ((sp_Class){-116});
+  case -109: return ((sp_Class){-108});
+  /* File, IO -> Object (a socket's chain terminates through IO) */
+  case -120: return ((sp_Class){-116});
+  case -121: return ((sp_Class){-120});
+  /* Dir -> Object */
+  case -165: return ((sp_Class){-116});
+  /* the socket chain, as CRuby's:
+     TCPServer -> TCPSocket -> IPSocket -> BasicSocket -> IO,
+     UDPSocket -> IPSocket, UNIXServer -> UNIXSocket -> BasicSocket,
+     Socket -> BasicSocket */
+  case -166: return ((sp_Class){-120});
+  case -167: case -171: case -173: return ((sp_Class){-166});
+  case -168: case -170: return ((sp_Class){-167});
+  case -169: return ((sp_Class){-168});
+  case -172: return ((sp_Class){-171});
+  /* Thread / Mutex / Queue / ConditionVariable / Fiber -> Object, and
+     SizedQueue -> Queue as CRuby has it */
+  case -174: case -175: case -176: case -178: case -179: return ((sp_Class){-116});
+  case -177: return ((sp_Class){-176});
+  /* Object -> BasicObject */
+  case -116: return ((sp_Class){-117});
+  /* BasicObject: the hierarchy root -- its superclass is nil (#2654) */
+  case -117: return SP_CLASS_NIL;
+  default: return ((sp_Class){-116});
+  }
+}
 /* The class name a default #to_s / #inspect prints for a user object: the
    display form of a Class.new class when the program installed one, else its name. */
 static const char *sp_poly_obj_class_display(sp_RbVal v) {

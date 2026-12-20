@@ -1986,6 +1986,10 @@ static inline void sp_sclass_unmodeled(sp_Class c) {
   if (sp_class_sclass_p(c))
     sp_raise_cls("NotImplementedError", "spinel: the ancestry of a singleton class is not modeled");
 }
+/* The superclass of a builtin class, by its id or its name; nil for
+   BasicObject's and Object for an id it does not know (lib/sp_poly_cold.c).
+   The generated class-chain walks step through it past a program's classes. */
+sp_Class sp_builtin_superclass(sp_Class c);
 /* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
    a strcmp. Out of line, it is compiled once per program instead of at each
    of the dozens of places sp_class_eq inlines into (the ancestors walk behind

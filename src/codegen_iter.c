@@ -310,8 +310,7 @@ BlockRetHome block_ret_home_enter(int block, int saved_block) {
   /* only an inline's funnel (the inliners name it `_yretN`); otherwise the
      block's return is the real function's, as before */
   if (g_cg.fn.method_pr_label && strncmp(g_cg.fn.method_pr_label, "_yret", 5) == 0) {
-    h.label = g_cg.fn.method_pr_label; h.var = g_cg.fn.method_pr_var; h.rt = g_cg.fn.ret_type; h.rh = g_cg.fn.ret_handle; h.ro = g_cg.fn.ret_oint;
-    h.exc = g_cg.fn.method_pr_exc_depth; h.ens = g_cg.fn.method_pr_ensure_depth; h.rsc = g_cg.fn.method_pr_rescue_depth; h.set = 1;
+    h = current_return_home();
   }
   g_blk_ret_home[block] = h;
   old.set |= 2;   /* a slot to give back */
@@ -1152,7 +1151,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     const char *sv_rv = g_cg.fn.res.var; g_cg.fn.res.var = rvbuf;
     int sp = g_cg.fn.res.poly; g_cg.fn.res.poly = (rr.kind == RK_BOXED);
     int sv_ro = g_cg.fn.res.oint; g_cg.fn.res.oint = ro;
-    int sv_rro = g_cg.fn.ret_oint; g_cg.fn.ret_oint = ro;
+    int sv_rro = g_cg.fn.ret_oint;
     /* g_result_ty is the slot type a tail statement reads to pick its own
        nil (a bare `nil` feeding a nullable Integer/Float slot,
        #4692-class): every OTHER place that sets g_result_var (begin/rescue)
@@ -1163,6 +1162,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     TyKind sv_rty = g_cg.fn.res.ty; int sv_rh = g_cg.fn.res.handle;
     g_cg.fn.res.ty = rt; g_cg.fn.res.handle = rt_h;
     if (m_has_ret) {
+      /* Only a new return target changes the return representation.
+         A yield-only inline still returns through its caller's slot. */
+      g_cg.fn.ret_oint = ro;
       snprintf(inl_lbl, sizeof inl_lbl, "_yret%d", tag);
       g_cg.fn.method_pr_label = inl_lbl; g_cg.fn.method_pr_var = rvbuf; g_cg.fn.ret_type = rt; g_cg.fn.ret_handle = rt_h;
       g_cg.fn.method_pr_exc_depth = g_cg.fn.exc_frame_depth; g_cg.fn.method_pr_rescue_depth = g_cg.fn.rescue_save_depth;
@@ -2917,10 +2919,8 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
   /* ... unless the block was written in a method body that is itself
      spliced: its `return` leaves that inline */
   { const BlockRetHome *h = block_ret_home(blk);
-    if (h) {
-      g_cg.fn.method_pr_label = h->label; g_cg.fn.method_pr_var = h->var; g_cg.fn.ret_type = h->rt; g_cg.fn.ret_handle = h->rh; g_cg.fn.ret_oint = h->ro;
-      g_cg.fn.method_pr_exc_depth = h->exc; g_cg.fn.method_pr_ensure_depth = h->ens; g_cg.fn.method_pr_rescue_depth = h->rsc;
-    } }
+    if (h) set_return_home(*h);
+  }
   /* likewise, the block body's `self` and emitting-class are the CALLER's */
   if (g_cg.yield.self_fallback) {
     g_cg.self.self = g_cg.yield.self_fallback;

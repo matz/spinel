@@ -485,14 +485,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_printf(b, "int _nxtf%d = 0; (void)_nxtf%d; void *_excobj%d = NULL; ", eid, eid, eid);
       emit_redo_region_open(b, eid, 0);
       if (g_cg.loop.c_depth > 0) buf_printf(b, "int _brkf%d = 0; (void)_brkf%d; ", eid, eid);
-      if (has_retval) {
-        /* a number slot holding its nil beside the value is the oint */
-        if (oint_kind(g_cg.fn.ret_type) && g_cg.fn.ret_oint) buf_printf(b, "%s _retv%d = %s; ", oint_ctype(g_cg.fn.ret_type), eid, oint_nil(g_cg.fn.ret_type));
-        else { emit_repr_ctype(c, repr_rendered(c, g_cg.fn.ret_type, g_cg.fn.ret_handle), b); buf_printf(b, " _retv%d = %s; ", eid, default_value_from_compiler(c, g_cg.fn.ret_type)); }
-      }
-      g_eh.ensure[g_cg.fn.ensure_depth++] = (EnsureCtx){ .lid = eid, .has_retval = has_retval, .exc_base = g_cg.fn.exc_frame_depth,
-                                                      .retv_ty = g_cg.fn.ret_type, .retv_h = g_cg.fn.ret_handle, .rescue_base = g_cg.fn.rescue_save_depth,
-                                                      .retv_o = g_cg.fn.ret_oint, .pr_track = 1, .pr_label = g_cg.fn.method_pr_label };
+      emit_ensure_push(c, eid, has_retval, b, 0);
       buf_puts(b, "sp_exc_check_depth(); sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; ");
       buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) { ");
       g_cg.fn.exc_frame_depth++;
@@ -597,27 +590,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (fpl > 0) buf_printf(b, "sp_exc_top -= %d; ", fpl);
         buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; } ", eid);
       }
-      /* the deferred return, as a begin..ensure hands it on (codegen_stmt.c): to an
-         enclosing ensure of the method, else out through the method's exit, which
-         for a yielding method spliced at its call is the splice's, not the caller's */
-      emit_ensure_return(c, &region, eid, has_retval, b, 0);
-      if (g_cg.fn.ensure_depth > 0) {
-        /* nested inside another begin..ensure / synchronize: hand the unhandled
-           exception to the enclosing ensure. */
-        EnsureCtx *outer = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-        /* An intervening rescue owns the exception after the unlock, as
-           in the begin..ensure epilogue. Its still-live frame distinguishes
-           it from a direct handoff to the enclosing ensure. */
-        if (g_cg.fn.exc_frame_depth > outer->exc_base + 1 || outer->catches)
-          buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); } ",
-                     eid, eid, eid, eid);
-        else
-          buf_printf(b, "if (_excf%d) { _excf%d = 1; _excmsg%d = _excmsg%d; _exccls%d = _exccls%d; _excobj%d = _excobj%d; sp_exc_top--; goto _ensure%d; } ",
-                     eid, outer->lid, outer->lid, eid, outer->lid, eid, outer->lid, eid, outer->lid);
-      }
-      else {
-        buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); } ", eid, eid, eid, eid);
-      }
+      emit_ensure_exit(c, &region, b, 0);
     }
     if (scalar) buf_printf(b, "_t%d; })", rv);
     else buf_puts(b, "0; })");

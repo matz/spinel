@@ -841,6 +841,8 @@ int yield_target_cur(void);
    the block is spliced (codegen_iter.c): enter when the splice makes the
    block current, leave with what enter answered when it is done. */
 typedef struct { const char *label, *var; TyKind rt; int rh, ro, exc, ens, rsc, set; } BlockRetHome;
+BlockRetHome current_return_home(void);
+void set_return_home(BlockRetHome home);
 BlockRetHome block_ret_home_enter(int block, int saved_block);
 /* The whole block context an inline runs its callee's body under: the block
    current and what its splice binds, the one level out, the forwarded proc
@@ -1029,13 +1031,9 @@ void emit_line_directive(Compiler *c, int id, Buf *b);
 typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int retv_h; int rescue_base; int catches;
                  int has_redo;
                  int retv_o;   /* the frame's slot holds its nil beside the value (sp_oint) */
-                 /* the return funnel a `return` written where the frame opens takes
-                    (g_method_pr_label then); a deferred return that takes another one
-                    (a block spliced into an inlined method returns from the method the
-                    block was written in) is flagged 2 and taken there after the
-                    ensure, through the funnel it was written under (#9511) */
                  int pr_track; const char *pr_label;
-                 int oret; const char *oret_label, *oret_var; TyKind oret_ty; int oret_h; int oret_exc, oret_ens, oret_rsc; } EnsureCtx;
+                 size_t ret_pos;   /* where to declare slots for spliced blocks */
+                 struct EnsureTarget *targets; } EnsureCtx;
 void emit_redo_region_open(Buf *b, int label, int indent);
 void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
 
@@ -1059,9 +1057,8 @@ void emit_rescue_pops_to(Buf *b, int rescue_base);
 void emit_retry_unwind(Buf *b);
 /* The pops of a deferred return handed on to an enclosing ensure (codegen_stmt.c) */
 void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer);
-/* A deferred return leaving an ensure frame: handed to the method's enclosing ensure, else out through
-   the method's exit (codegen_stmt.c) */
-void emit_ensure_return(Compiler *c, const EnsureCtx *self, int eid, int has_retval, Buf *b, int indent);
+void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
+void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
 int emit_frame_unwind(Buf *b, int pop_base, const char *guard);
 int rescues_crossed(int pop_base);

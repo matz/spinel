@@ -2387,7 +2387,9 @@ void compute_reachable(Compiler *c, int typed) {
      counts, and the program is marked as one that converts at all. Float
      formatting directives also call a user object's #to_f (a def or a
      define_method of it in the program) implicitly; format, sprintf, printf
-     and a String's % keep that conversion and its bridge. */
+     and a String's % keep that conversion and its bridge. Their Integer
+     directives (%d and its kin) convert as Integer() does, through a user
+     object's #to_int or #to_i, the same bridge. */
   {
     int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_kenc = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0, has_dkey = 0;
     NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
@@ -2415,6 +2417,10 @@ void compute_reachable(Compiler *c, int typed) {
                sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
       else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
       else if (sp_streq(nm, "Complex")) has_kcpx = 1;
+      if (!has_kint && (is_format_alias(nm) || is_printf_name(nm) ||
+                        (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
+          (SN_FIRST("to_int") >= 0 || an_prog_names_method("to_int") ||
+           SN_FIRST("to_i") >= 0 || an_prog_names_method("to_i"))) has_kint = 1;
     }
     /* a Numeric of the program's own converts through its #to_f wherever a
        Float argument is taken (Math.sqrt(big_decimal)): the same bridge */

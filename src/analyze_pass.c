@@ -32687,7 +32687,8 @@ static const int *cr_hook_entry_scopes(Compiler *c, const char *name, int ar, in
   return g_cr_hook_sc[ix];
 }
 static void cr_mark_hook_entries(Compiler *c, const char *name, char ***out, int *n, int *cap) {
-  int ar = cplan_hook_op_arity(name);
+  /* The String conversion bridge also invokes its chain entry. */
+  int ar = sp_streq(name, "to_str") ? 0 : cplan_hook_op_arity(name);
   if (ar < 0) return;
   int ns = 0;
   const int *scs = cr_hook_entry_scopes(c, name, ar, &ns);

@@ -131,8 +131,8 @@ typedef struct {
   sp_bool str_bytewise;                  /* ...a walk reads the byte at its cursor: each_byte, and
                                             each_codepoint over bytes that were ASCII when laid
                                             out, which CRuby walks as bytes */
-  sp_bool str_tail;                      /* allocated as an sp_EnumStr: a live one, or a walk
-                                            copy of one */
+  sp_bool str_tail;                      /* allocated as an sp_EnumStr: a live one, a walk
+                                            copy of one, or one over an Array */
   sp_bool is_aseq;                       /* built by a blockless Numeric#step, Range#step or
                                             Range#%: gen_cap is its sp_ArithSeq (lib/sp_poly_cold.c),
                                             and #class reports Enumerator::ArithmeticSequence
@@ -265,9 +265,11 @@ typedef struct {
                                             #next reads its byte from: set while the run steps,
                                             NULL before it, after a #peek it has not taken and at
                                             its end */
-  sp_RbVal ary;                          /* the Array a blockless each, reverse_each,
-                                            each_with_index, each_slice or each_cons over it
-                                            lays its items out from (has_ary) */
+  sp_RbVal ary;                          /* the Array a blockless walk over it (each,
+                                            reverse_each, map, select and the other names
+                                            that walk as each does, each_with_index,
+                                            each_slice, each_cons) lays its items out from
+                                            (has_ary) */
   sp_PolyArray *ary_snap;                /* ...the elements they were laid out from */
   sp_int ary_arg;                        /* ...the offset or the group size */
   unsigned char ary_kind;                /* ...SP_ENUM_ARY_* */
@@ -280,6 +282,9 @@ static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {
 
 enum { SP_ENUM_STR_CHAR, SP_ENUM_STR_LINE, SP_ENUM_STR_BYTE, SP_ENUM_STR_CODEPOINT, SP_ENUM_STR_GRAPHEME };
 enum { SP_ENUM_DER_PAIRS, SP_ENUM_DER_SLICES, SP_ENUM_DER_CONS };
+/* (the pairs, slices and windows of an Enumerator over an Array are laid
+   out as a derived one's are, by sp_enum_der_items, so their kinds are the
+   same numbers; has_ary tells the two apart) */
 enum { SP_ENUM_ARY_PAIRS = SP_ENUM_DER_PAIRS, SP_ENUM_ARY_SLICES = SP_ENUM_DER_SLICES,
        SP_ENUM_ARY_CONS = SP_ENUM_DER_CONS, SP_ENUM_ARY_EACH, SP_ENUM_ARY_REV };
 /* An Enumerator over the Array arr (boxed) that reads it as it is walked:
@@ -292,6 +297,8 @@ sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, con
    in *out when it is an each or reverse_each over an Array, 0 for the
    materialized paths to answer */
 sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out);
+/* ...the #size of one over an Array, from its length now */
+sp_int sp_enum_ary_size(sp_Enumerator *e);
 /* The items of an Enumerator over a String handle, or of one built on such
    an Enumerator, laid out again from the String as it is now
    (lib/sp_cold.c) */

@@ -34,3 +34,26 @@ p w.size, w.to_a
 p s.size, s.to_a
 p k.size, k.to_a
 p i.to_a
+
+# #rewind steps the Array as it is then, and #size counts it now
+n = [1, 2, 3]
+r = n.each
+p r.next
+n.shift
+r.rewind
+p r.next, r.size
+n.clear
+p r.size
+o = []
+q = o.each_slice(2)
+o.push(1, 2, 3)
+p q.size, q.to_a
+
+# a receiver whose type is not known when it is compiled reads it too
+x = [1, 2]
+x = :s if ARGV.size > 99
+xe = x.each
+xr = x.reverse_each
+xs = x.each_slice(2)
+x << 3
+p xe.to_a, xr.to_a, xe.size, xs.to_a

@@ -9116,6 +9116,18 @@ sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m) {
   return e;
 }
 
+/* The length and the element i of a boxed Array as they are now, which an
+   Enumerator over it reads as it is walked (sp_enum_ary_new) */
+sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_arr_len(a); }
+sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) { return sp_poly_arr_get(sp_arr_res(a), i); }
+static sp_bool sp_enum_ary_recv(sp_RbVal arr) {
+  return arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id) && arr.v.p;
+}
+sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
+  if (sp_enum_ary_recv(arr))
+    return sp_enum_ary_new(arr, rev ? SP_ENUM_ARY_REV : SP_ENUM_ARY_EACH, 0, rev ? SPL("reverse_each") : SPL("each"));
+  return rev ? sp_Enumerator_new_from_rev(arr) : sp_Enumerator_new_from(arr);
+}
 /* A blockless each, each_entry or reverse_each on a boxed receiver: the
    Enumerator over the members sp_poly_enum_chk reads, which hands a Range
    of the program's objects on as its member Array, so its missing size is
@@ -9132,6 +9144,12 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
     return sp_Enumerator_new_from_rev(v);
   /* a Float Range's walk raises when it is walked, not when it is made */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
+  /* an Array's is read as it is walked (sp_enum_ary_new) */
+  if (sp_enum_ary_recv(v)) {
+    sp_Enumerator *e = sp_enum_ary_each(v, strcmp(m, "reverse_each") == 0);
+    if (strcmp(m, "each_entry") == 0) e->meth = SPL("each_entry");
+    return e;
+  }
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
   /* (each_entry walks as each does, and inspects under its own name) */
@@ -9139,18 +9157,6 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   return sp_enum_src_size(e, v);
 }
 
-/* The length and the element i of a boxed Array as they are now, which an
-   Enumerator over it reads as it is walked (sp_enum_ary_new) */
-sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_arr_len(a); }
-sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) { return sp_poly_arr_get(sp_arr_res(a), i); }
-static sp_bool sp_enum_ary_recv(sp_RbVal arr) {
-  return arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id) && arr.v.p;
-}
-sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
-  if (sp_enum_ary_recv(arr))
-    return sp_enum_ary_new(arr, rev ? SP_ENUM_ARY_REV : SP_ENUM_ARY_EACH, 0, rev ? SPL("reverse_each") : SPL("each"));
-  return rev ? sp_Enumerator_new_from_rev(arr) : sp_Enumerator_new_from(arr);
-}
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
   if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
@@ -15352,6 +15358,8 @@ static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_b
       sp_Enumerator *r = sp_Enumerator_regroup((sp_Enumerator *)g.v.p, n, cons);
       return r ? sp_enum_with_src(r, v, r->meth) : r;
     } }
+  /* an Array's are laid out from it as it is walked (sp_enum_ary_new) */
+  if (!lazy && sp_enum_ary_recv(v)) return cons ? sp_Enumerator_new_cons(v, n) : sp_Enumerator_new_slices(v, n);
   sp_RbVal a = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE ? v
              : sp_box_poly_array(sp_poly_to_a_arr_as(v, cons ? "each_cons" : "each_slice", 0));
   sp_Enumerator *e;

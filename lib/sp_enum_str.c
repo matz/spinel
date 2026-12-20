@@ -228,12 +228,14 @@ static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, 
   return a;
 }
 /* The Enumerator of a blockless each, reverse_each, each_with_index,
-   each_slice or each_cons over an Array holds the Array, as CRuby's does,
+   each_slice or each_cons over an Array (and of a blockless map, select or
+   another name that walks as each does) holds the Array, as CRuby's does,
    and reads it when it is walked, not when it is made. Its items are laid
    out at once, as any materialized Enumerator's are, from the elements
-   kept with them (ary_snap), and laid out again when a walk starts
-   (sp_enum_prepare_run, sp_enum_walk), its #size is asked or a #next run
-   starts and the Array no longer holds those elements. */
+   kept with them (ary_snap), and laid out again when a walk or a #next run
+   starts (sp_enum_prepare_run, sp_enum_walk) and the Array no longer holds
+   those elements; its #size counts from the Array's length
+   (sp_enum_ary_size). */
 sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, const char *meth) {
   SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT_STR(meth);
   sp_PolyArray *snap = sp_enum_items_from(arr);
@@ -254,6 +256,7 @@ static sp_bool sp_enum_ary_same(sp_RbVal a, sp_RbVal b) {
   return a.tag == b.tag && a.cls_id == b.cls_id && a.v.i == b.v.i;
 }
 void sp_enum_ary_sync(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
   if (!t->has_ary) return;
   sp_PolyArray *s = t->ary_snap;
@@ -263,12 +266,21 @@ void sp_enum_ary_sync(sp_Enumerator *e) {
     while (i < len && sp_enum_ary_same(s->data[i], sp_enum_ary_at(t->ary, i))) i++;
     if (i == len) return;
   }
-  SP_GC_ROOT(e);
   sp_PolyArray *snap = sp_enum_items_from(t->ary);
   SP_GC_ROOT(snap);
   sp_PolyArray *items = sp_enum_ary_layout(snap, t->ary_kind, t->ary_arg);
   sp_gc_wb((void *)e);
   t->ary_snap = snap; e->items = items;
+}
+/* The #size of an Enumerator over an Array, from the Array's length now,
+   as CRuby's size functions count it: the elements, or the slices or
+   windows they make */
+sp_int sp_enum_ary_size(sp_Enumerator *e) {
+  sp_EnumStr *t = sp_enum_str(e);
+  sp_int len = sp_enum_ary_len(t->ary), n = t->ary_arg;
+  if (t->ary_kind == SP_ENUM_ARY_SLICES) return (len + n - 1) / n;
+  if (t->ary_kind == SP_ENUM_ARY_CONS) return len >= n ? len - n + 1 : 0;
+  return len;
 }
 /* A #next run over an Array, as CRuby's each and reverse_each step from
    their Fiber: each reads the element at its cursor while the cursor is

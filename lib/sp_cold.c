@@ -5938,7 +5938,6 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     SP_GC_ROOT(e);
     const char *m = off ? sp_sprintf("with_index(%lld)", (long long)off) : SPL("with_index");
     sp_Enumerator *r = sp_enum_ary_new(sp_enum_str(e)->ary, SP_ENUM_ARY_PAIRS, off, m);
-    sp_gc_wb((void *)r);
     r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return sp_enum_inherit_size(r, e);
   }
@@ -7269,8 +7268,8 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   }
   /* over a String handle, the String's count now */
   if (SP_UNLIKELY(e->live)) return sp_enum_live_size(e);
-  /* ...and over an Array, its items laid out from it as it is now */
-  if (SP_UNLIKELY(e->str_tail)) sp_enum_ary_sync(e);
+  /* ...and over an Array, counted from its length now */
+  if (SP_UNLIKELY(e->str_tail) && sp_enum_str(e)->has_ary) return sp_box_int(sp_enum_ary_size(e));
   if (e->items) return sp_box_int(e->items->len);
   if (e->size.tag == SP_TAG_OBJ && e->size.cls_id == SP_BUILTIN_PROC) {
     (void)sp_proc_call((sp_Proc *)e->size.v.p, 0, NULL);

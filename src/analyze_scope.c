@@ -513,25 +513,31 @@ static int cvar_chain(const Compiler *c, int k, int *out, int cap) {
 typedef struct { int n, *node, *cref; } CvarWrites;
 /* Does class or module k hold a class variable of its own named nm: one of
    its body's or methods' writes makes it, which none of its ancestors holds
-   for that write to reach instead? (As if every write has run) */
+   for that write to reach instead? (As if every write has run, but a module
+   the record knows is mixed in after the write does not take it) */
 static int cvar_own_holder(Compiler *c, const CvarWrites *w, int k, const char *nm) {
-  int anc[256], na = cvar_chain(c, k, anc, 256), mine = 0;
-  for (int a = 0; a < na; a++)
-    for (int i = 0; i < w->n; i++) {
-      if (w->cref[i] != anc[a] || !sp_streq(nt_str(c->nt, w->node[i], "name"), nm)) continue;
-      if (anc[a] != k) return 0;
-      mine = 1;
-    }
-  return mine;
+  int anc[256], na = cvar_chain(c, k, anc, 256);
+  for (int i = 0; i < w->n; i++) {
+    if (w->cref[i] != k || !sp_streq(nt_str(c->nt, w->node[i], "name"), nm)) continue;
+    int taken = 0;
+    for (int a = 0; a < na && !taken; a++)
+      for (int j = 0; j < w->n && !taken; j++)
+        if (anc[a] != k && w->cref[j] == anc[a] && sp_streq(nt_str(c->nt, w->node[j], "name"), nm))
+          taken = !comp_class_is_module(c, &c->classes[anc[a]]) ||
+                  elab_mixed_at(c, k, 0, anc[a], elab_point_of(c, w->node[i])) != ELAB_NO;
+    if (!taken) return 1;
+  }
+  return 0;
 }
 
 /* A class variable whose cref's ancestors hold two of its name (`@@rule` of a
    superclass and of an included module, each written in its own body): CRuby
    raises RuntimeError at the access ("class variable @@rule of Olympians is
-   overtaken by Gods"), where here the access reads one of them, so it is
-   refused */
-void refuse_overtaken_class_vars(Compiler *c) {
-  const NodeTable *nt = c->nt;
+   overtaken by Gods") once both are set. The access is marked with the two
+   holders (cvo_front, cvo_target, each the class id + 1), whose set flags
+   it asks where it runs (emit_cvar_overtaken_check) */
+void mark_overtaken_class_vars(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
   /* the cref each `@@x =` and `@@x ||=` writes in */
   CvarWrites w = { 0, NULL, NULL };
   int cap = 0;
@@ -569,10 +575,8 @@ void refuse_overtaken_class_vars(Compiler *c) {
           target = anc[a];
         }
       if (front < 0 || front == target) continue;
-      char msg[512];
-      snprintf(msg, sizeof msg, "class variable %s of %s is overtaken by %s (CRuby raises RuntimeError)",
-               nm, class_ruby_name(c, front), class_ruby_name(c, target));
-      unsupported_feature(c, id, msg);
+      nt_node_set_int(nt, id, "cvo_front", front + 1);
+      nt_node_set_int(nt, id, "cvo_target", target + 1);
     }
   }
   free(w.node); free(w.cref);

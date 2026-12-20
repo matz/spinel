@@ -2237,6 +2237,7 @@ void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
 int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads a gvdef_<g> flag */
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
+int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b);
 int cvar_may_be_unset(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);

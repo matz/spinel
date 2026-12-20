@@ -51756,7 +51756,7 @@ static void an_phase_class_structure(Compiler *c) {
   register_builtin_bare_new(c);
   AN_STEP_V("register_prepends", register_prepends(c));
   refuse_cond_core_mixins(c);   /* ...once the classes' chains are known */
-  refuse_overtaken_class_vars(c);   /* ...and the mixins a class variable is looked up through */
+  mark_overtaken_class_vars(c);   /* ...and the mixins a class variable is looked up through */
   noarg_link_singleton_defs(c);   /* def o.to_s(a = 1) -> its class's `__noarg to_s` */
   /* (the classes, their attrs and mixins are registered: a read of an ivar
      nothing sets becomes the nil it always answers) */

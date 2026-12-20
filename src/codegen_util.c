@@ -2566,6 +2566,11 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
     if (kk == NK_NONE) continue;
+    /* an access two holders may overtake asks both holders' flags */
+    if (nt_is_cvar_kind(kk)) {
+      if (nt_int(nt, k, "cvo_front", 0) && sp_streq(nt_str(nt, k, "name"), nm)) return 1;
+      continue;
+    }
     if (kk == NK_DefinedNode) {
       int v = nt_ref(nt, k, "value");
       NodeKind vk = nt_kind(nt, v);
@@ -2698,6 +2703,23 @@ void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b) {
   buf_printf(b, "sp_raise_cls(\"NameError\", (sp_exc_stage_recv(sp_box_class((sp_Class){%d})), "
                 "sp_exc_stage_name(\"%s\"), \"uninitialized class variable %s in %s\"))",
              cid, nm, nm, class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name);
+}
+
+/* CRuby's RuntimeError for an access mark_overtaken_class_vars marked,
+   where both holders of its class variable are set: the condition and the
+   raise, `(<both set> ? (sp_raise_cls(...), 0) : 0)`. Nothing for an
+   unmarked node. */
+int emit_cvar_overtaken_check(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int f = (int)nt_int(nt, id, "cvo_front", 0) - 1, t = (int)nt_int(nt, id, "cvo_target", 0) - 1;
+  const char *nm = nt_str(nt, id, "name");
+  if (f < 0 || t < 0 || f >= c->nclasses || t >= c->nclasses || !nm) return 0;
+  const char *fn = class_ruby_name(c, f), *tn = class_ruby_name(c, t);
+  buf_printf(b, "((cvar_%s_%s__set && cvar_%s_%s__set) ? (sp_raise_cls(\"RuntimeError\", "
+                "\"class variable %s of %s is overtaken by %s\"), 0) : 0)",
+             c->classes[f].name, nm + 2, c->classes[t].name, nm + 2, nm,
+             fn ? fn : c->classes[f].name, tn ? tn : c->classes[t].name);
+  return 1;
 }
 
 /* The flag set after the store, in value position: `(cvar = rhs` + this +
@@ -3522,6 +3544,24 @@ int one_face_is(int t, int node) { return t >= 0 && t < g_one_face_cap && g_one_
 void one_face_clear(int t) { if (t >= 0 && t < g_one_face_cap) g_one_face_node[t] = 0; }
 static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   HolderRef h;
+  /* a class variable read two holders may overtake: its slot behind CRuby's
+     RuntimeError, where both are set (`(*(check, &slot))`, still the slot) */
+  { static int cvo_in = -1;
+    if (b && recv >= 0 && recv != cvo_in && nt_kind(c->nt, recv) == NK_ClassVariableReadNode &&
+        nt_int(c->nt, recv, "cvo_front", 0)) {
+      Buf in = {0};
+      int sv = cvo_in;
+      cvo_in = recv;
+      int fit = strbuf_slot_into(c, recv, &in);
+      cvo_in = sv;
+      if (fit && in.p) {
+        buf_puts(b, "(*(");
+        emit_cvar_overtaken_check(c, recv, b);
+        buf_printf(b, ", &(%s)))", in.p);
+      }
+      free(in.p);
+      return fit;
+    } }
   /* an element of a String Array of handles is a slot of the Array */
   if (repr_string_element_slot(c, recv)) {
     if (!b) return 1;

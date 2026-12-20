@@ -2320,7 +2320,11 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   if (cast) buf_printf(ob, "((%s)(", c_type_name(ot));
   else if (wrap_arg) g_ck = (CgCheckOp){ id, NULL, 0 };
   MtabMark mt_was = mtab_push(c, id);
+  /* a class variable two holders may overtake: CRuby's RuntimeError first, where both are set */
+  int cvo = nt_is_cvar_kind(ok) && ok != NK_ClassVariableReadNode && nt_int(c->nt, id, "cvo_front", 0);
+  if (cvo) { buf_puts(ob, "("); emit_cvar_overtaken_check(c, id, ob); buf_puts(ob, ", "); }
   emit_bound_or_node(c, id, ok, slot, ob);
+  if (cvo) buf_puts(ob, ")");
   mtab_pop(c, mt_was);
   if (cast) buf_puts(ob, "))");
   else {
@@ -3201,6 +3205,22 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(ref.p);
     return 1;
   }
+  /* a class variable two holders may overtake: CRuby's RuntimeError first, where both are set */
+  { static int cvo_in = -1;
+    if (ty_k == NK_ClassVariableReadNode && id != cvo_in && nt_int(nt, id, "cvo_front", 0)) {
+      Buf rd = {0};
+      int sv = cvo_in;
+      cvo_in = id;
+      int r = emit_ivar_cvar_gvar_expr(c, id, &rd, nt, ty_k);
+      cvo_in = sv;
+      if (r) {
+        buf_puts(b, "(");
+        emit_cvar_overtaken_check(c, id, b);
+        buf_printf(b, ", %s)", rd.p ? rd.p : "");
+      }
+      free(rd.p);
+      return r;
+    } }
   if (ty_k == NK_ClassVariableReadNode) {
     HolderRef h;
     int held = holder_of_node_in(c, id, g_cg.self.class_body_id, &h);

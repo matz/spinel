@@ -5248,6 +5248,7 @@ static int sg_binding(Compiler *c, int id, int recv, int *bk, const char **rn, S
 }
 
 static void ensure_module_attr_defs(Compiler *c, int mod_id);
+static void ensure_module_alias_defs(Compiler *c, int mod_id);
 static void class_note_included_mod(Compiler *c, int ci, int mod_ci) {
   ClassInfo *cif = &c->classes[ci];
   for (int m = 0; m < cif->nincluded_mods; m++)
@@ -11880,7 +11881,7 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     int *cells = guard ? sp_xcalloc((size_t)c->nclasses, sizeof(int)) : NULL;
     /* (a conditional include's copies are the module's method scopes, guarded by the include's cell: its attributes
        are no member of the class's table, register_include_attrs, but methods of the module to copy, as an extend's) */
-    if (mx[j].conditional) ensure_module_attr_defs(c, mod_id);
+    if (mx[j].conditional) ensure_module_attr_defs(c, mod_id), ensure_module_alias_defs(c, mod_id);
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
     include_module_methods(c, ci, mod_id, guard, plain, cells, mx[j].stmt);
@@ -12770,6 +12771,59 @@ static void ensure_module_attr_defs(Compiler *c, int mod_id) {
       }
       mod = &c->classes[mod_id];
     }
+  }
+}
+/* Does the def at n read its own name or reach past itself (super, __method__), so that a copy under another name
+   would not answer as the alias does? */
+static int alias_def_names_itself(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && sp_streq(nt_str(nt, n, "name"), "__method__")) return 1;
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (alias_def_names_itself(nt, ch)) return 1; }
+  return 0;
+}
+/* A module's `alias new old` for a conditional include: the include's copies are the module's method scopes, guarded
+   by its cell, while an alias is an entry of the class's table (register_include_attrs) that no cell guards; so a
+   copy of old's def under the new name, as the alias makes it. Only where the copy answers as the alias does: one
+   instance def of the name in the module, before the alias, a statement of a module body, no super or __method__
+   in it, and no method of the new name in the module. */
+static void ensure_module_alias_defs(Compiler *c, int mod_id) {
+  if (mod_id < 0 || mod_id >= c->nclasses || !c->classes[mod_id].naliases) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int a = 0; a < c->classes[mod_id].naliases; a++) {
+    ClassInfo *mod = &c->classes[mod_id];
+    if ((mod->alias_sg && mod->alias_sg[a]) || !mod->alias_node) continue;
+    int an = mod->alias_node[a];
+    const char *nw = mod->alias_new[a], *root = module_alias_root(mod, mod->alias_old[a]);
+    if (an < 0 || !nw || !root || sp_streq(nw, root) || comp_method_in_class(c, mod_id, nw) >= 0) continue;
+    int src = -1, ndefs = 0;
+    for (int i = 0; i < c->nscopes; i++)
+      if (c->scopes[i].class_id == mod_id && !c->scopes[i].is_cmethod && c->scopes[i].name &&
+          sp_streq(c->scopes[i].name, root))
+        ndefs++, src = i;
+    if (ndefs != 1) continue;
+    int dn = c->scopes[src].def_node;
+    if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || dn > an || alias_def_names_itself(nt, dn)) continue;
+    int stmt = 0;
+    NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
+      int b = nt_ref(nt, d, "body"), bn = 0;
+      const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      int sa = 0, sd = 0;
+      for (int i = 0; i < bn; i++) sa |= bs[i] == an, sd |= bs[i] == dn;
+      if (sa && sd) { stmt = 1; break; }
+    }
+    if (!stmt) continue;
+    int cp = nt_clone_subtree(nt, dn);
+    if (cp < 0) continue;
+    nt_node_set_str(nt, cp, "name", nw);
+    static const char *const pos[] = { "node_line", "node_file", "node_col" };
+    for (int k = 0; k < 3; k++) nt_node_set_int(nt, cp, pos[k], nt_int(nt, an, pos[k], 0));
+    comp_grow_node_arrays(c);
+    int psc = (dn < c->node_cap && c->nscope[dn] >= 0) ? c->nscope[dn] : 0;
+    int e = c->nscopes;
+    walk_scope(c, cp, psc, mod_id);
+    if (e < c->nscopes && c->scopes[e].def_node == cp) c->scopes[e].is_transplanted_source = 1;
   }
 }
 static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int prepend, int plain, int *cells, int body_ext) {

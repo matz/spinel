@@ -4225,7 +4225,8 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
           buf_printf(b, "_t%d = ", tr);
           emit_unbound_capture(c, id, a->mi, b);
           buf_puts(b, ";");
-          if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+          if (a->forward_owner1) buf_printf(b, " _t%d->owner = (sp_Class){%d, NULL};", tr, a->forward_owner1 - 1);
+          else if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
         }
         if (a->cell[0]) buf_puts(b, " }");
       }

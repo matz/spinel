@@ -3109,7 +3109,7 @@ typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIE
    The first arm records whether falling off the chain reaches a builtin. */
 typedef struct {
   CplanInstanceKind kind;
-  int mi, own, version, builtin_fallback;
+  int mi, own, version, builtin_fallback, forward_owner1;
   char cell[32];
   const char *selector;  /* a conditional definition within this version */
   int choice;

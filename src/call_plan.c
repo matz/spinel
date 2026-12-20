@@ -14202,7 +14202,7 @@ static int boxed_absent_builtin_may_answer(Compiler *c, int k, const char *sym, 
   if ((!includes || includes->fixed || (!includes->n && !includes->later)) && comp_chain_core_answers(c, k, sym)) return 1;
   if (comp_class_is_module(c, &c->classes[k])) return 0;
   const char *root = comp_super_builtin_root(c, k, NULL);
-  return root ? core_method_vis(root, sym, 1, NULL) != 0 : builtin_method_known_any(sym);
+  return root ? core_method_vis(root, sym, 1, NULL) != 0 : builtin_id_has_instance_method(class_builtin_parent(c, k), sym);
 }
 
 static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, int absent) {
@@ -14230,6 +14230,7 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
     if (absent || d->kind == LR_REMOVE) continue;
     if (m == VER_MAX_ARMS) return 0;
     CplanInstanceArm arm = { .kind = CP_IM_UNDEF, .version = vs[i].n };
+    if (i >= includes.forward_from) arm.forward_owner1 = includes.forward_owner1;
     ver_cell_name(vs[i].cell, arm.cell);
     if (c->ver_cell_dropped && (!version_cell_testable(c, arm.cell) ||
         cplan_cell_dropped(c, comp_gvar(c, arm.cell + 1)))) return 0;

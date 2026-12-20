@@ -687,17 +687,22 @@ static ElabPos elab_value_pos(const NodeTable *nt, int v, ElabPos q) {
   NodeKind k = nt_kind(nt, v);
   /* (and an if or unless whose value is written, `x = (if c ... end)`: its branches may not run, as a statement's) */
   if (k == NK_CallNode || k == NK_RescueModifierNode || k == NK_LoadNode || k == NK_ParenthesesNode ||
-      k == NK_IfNode || k == NK_UnlessNode) q.kind = EP_SPINE;
+      k == NK_BeginNode || k == NK_IfNode || k == NK_UnlessNode) q.kind = EP_SPINE;
   return q;
 }
 
-/* The writes whose value is placed where the write stands: a plain write's,
-   and, with *may set, the value of `||=` and `&&=`, which may not run. */
+/* Place the RHS at the write. Logical writes can skip it, and an
+   operator write must read its target first. An absent class variable
+   or constant raises there, before any definition in the RHS runs. */
 int elab_write_value_kind(NodeKind k, int *may) {
   uint32_t t = nt_kind_traits(k);
   *may = 0;
   if (!(t & NTK_NAMED_SLOT)) return 0;
   if (t & NTK_PLAIN_W) return 1;
+  if (t & NTK_OP_W) {
+    *may = (t & (NTK_CVAR | NTK_CONST_SLOT)) != 0;
+    return 1;
+  }
   if (t & NTK_LOGICAL_W) { *may = 1; return 1; }
   return 0;
 }
@@ -3224,6 +3229,13 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
       nt_kind(nt, d->node) == NK_ConstantWriteNode && (elab_point_may(c, d->node) || elab_point_partial(c, d->node))) {
     int one;
     if (lr_one_alias_class(c, nm, d, &one, core)) return one;
+  }
+  /* (a class or module a lambda's body opened, which no point of the walk holds: `Shop::Item`
+     after `-> { module Shop; class Item; end; end }.call`, the class its header opened) */
+  if (o == ELAB_NO && nm && !lr_root_read(nt, node)) {
+    int own = k == NK_ConstantPathNode ? pc : at >= 0 && at < c->lrec->n && c->lrec->at[at] >= 0 ? lr_cref(c, c->lrec->at[at]) : LR_UNKNOWN_CLASS;
+    int u = own >= LR_MAIN ? elab_unplaced_header_class(c, own, nm) : -1;
+    if (u >= 0) return u;
   }
   /* a name Object does not hold from the program: a core class's, module's, or exception's */
   if (o == ELAB_NO && pc == LR_MAIN && (is_builtin_class_name(nm) || is_builtin_module_const_name(nm) || is_builtin_exception_name(nm))) {
@@ -12427,6 +12439,9 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a
      call takes the face entry, ct_face_for, whichever readers answer from the table) */
   if (cside && lr_body_word_of(h)) return 1;
+  /* (respond_to_missing?, which respond_to? asks where it runs: its entry answers Kernel's false where none is
+     made yet, ver_named_kind, whatever reader answers from the table) */
+  if (!cside && sp_streq(x->name, RESPOND_TO_MISSING_NAME)) return 1;
   int extent = lr_version_extent(c, h, fv) || lr_body_word_of(h) || lr_version_may_lack(c, h, fv);
   /* (defs beside an open history: their calls take the open history's entry, whose super reaches the layer over
      the defs' cells, or the chain's, and a reader of the name reads those entries' cells, presence_cells, or takes
@@ -12630,8 +12645,10 @@ static void lr_late_make(Compiler *c) {
     }
   }
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
-    const char *nm[3];
+    const char *nm[4];
     int nn = call_node_names(c, id, nm);
+    /* (a respond_to? asks respond_to_missing? where it runs, desugar_respond_to_missing) */
+    if (nn > 0 && nm[0] && is_respond_to_name(nm[0])) nm[nn++] = RESPOND_TO_MISSING_NAME;
     /* (a presence reader of a literal name, which the plan's presence answers by the cells as a call of the name
        does, meets the history where it runs as such a call would: lr_late_asked) */
     int pa = 0, pac = 0, pk = -1;
@@ -15833,6 +15850,15 @@ int elab_method_vis_gated(Compiler *c, const char *name) {
   return x->vgate == 2;
 }
 
+int elab_word_history_cell(Compiler *c, int cls, int sg, const char *name, int *vis) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
+  if (!h || !h->n || lr_table_twin(c, h)) return -1;
+  for (int j = 0; j < h->n; j++)
+    if (h->v[j].kind != LR_VIS || h->v[j].unplaced || h->v[j].absent || h->v[j].vis != h->v[0].vis) return -1;
+  *vis = h->v[0].vis;
+  return (int)(h - r->hist);
+}
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
@@ -21210,6 +21236,22 @@ void elab_unplaced_headers_check(Compiler *c) {
   for (int i = 0; i < g_nunplaced_hdr; i++) { free(g_unplaced_hdr[i].ns); free(g_unplaced_hdr[i].leaf); }
   free(g_unplaced_hdr); g_unplaced_hdr = NULL; g_nunplaced_hdr = g_cunplaced_hdr = 0;
 }
+/* The class a class or module header at no point of its own (in a lambda's body, which
+   the walk does not place) opened as owner's constant leaf, -1 for none */
+int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r || !r->walk || !leaf) return -1;
+  for (int i = 0; i < r->nhdr; i++) {
+    const LrHeader *o = &r->hdr[i];
+    if (o->cls < 0 || o->cls >= c->nclasses || o->owner != owner || !o->leaf || !sp_streq(o->leaf, leaf) ||
+        !nt_is_class_or_mod_kind(nt_kind(nt, o->node)) || o->node >= r->n || r->at[o->node] < 0 ||
+        r->st[r->at[o->node]].node == o->node)
+      continue;
+    return o->cls;
+  }
+  return -1;
+}
 int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -21229,6 +21271,19 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   h->leaf = sp_xstrdup(lr_written_name(nt, cp));
   int pcore = -1;
   h->owner = k == NK_ConstantReadNode ? lr_cref(c, r->at[node]) : par < 0 ? LR_MAIN : lr_class_ref_at(c, par, &pcore);
+  /* (a header in a body the walk does not place, `-> { module Shop; class Item; end; end }`:
+     its statement is the lambda's, whose frame is the top level; the class it names
+     Item in is the header around it in that body) */
+  if (k == NK_ConstantReadNode && h->owner == LR_MAIN) {
+    const int *pm = comp_parent_map(c);
+    int lex = elab_lexical_header(nt, pm, node), st = r->at[node] >= 0 ? r->st[r->at[node]].node : -1;
+    int inside = 0;
+    for (int a = lex; a >= 0 && st >= 0 && !inside; a = pm[a]) inside = a == st;
+    if (inside && lex != st) {
+      int lc = elab_header_class(c, lex, NULL, NULL);
+      if (lc >= 0) h->owner = lc;
+    }
+  }
   /* (a path through a builtin the program does not reopen, `module
      Comparable::Ext::Group`: the class of the program its Ruby name names) */
   /* (a builtin the program has not opened, written by its own name: the
@@ -21272,6 +21327,14 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
     h->verdict = lr_entity_own_at(c, lr_bown(c->classes[h->owner].core_slot), h->leaf, elab_point_of(c, node), &d);
   h->found = d ? d->node : -1;
   h->want = d ? lr_class_of(c, d, NULL) : h->verdict == ELAB_NO ? LR_NEW : LR_UNKNOWN_CLASS;
+  /* (a nested header of the name an opening at no point of its own made in the same
+     owner, `class Shop::Item` after `-> { module Shop; class Item; end; end }.call`:
+     the record cannot tell that the opening ran, and it reopens that class, as a
+     top-level header reopens the class of its name such an opening made) */
+  if (h->want == LR_NEW && h->owner >= 0 && h->leaf) {
+    int u = elab_unplaced_header_class(c, h->owner, h->leaf);
+    if (u >= 0) h->want = u;
+  }
   /* Object's constant of a builtin's name the program has not written yet
      is the builtin's: the header reopens it, at the top level or in
      `class Object` */
@@ -21322,6 +21385,27 @@ int elab_header_clash(Compiler *c, int node, int *value) {
   if (!nt_is_class_or_mod_kind(fk) || h->want < 0 || h->want >= c->nclasses) return -1;
   int is_mod = comp_class_is_module(c, &c->classes[h->want]);
   return (hk == NK_ModuleNode) != is_mod ? fd : -1;
+}
+/* See analyze_internal.h. */
+int elab_header_value_may(Compiler *c, int node) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r || !r->walk) return -1;
+  NodeKind hk = nt_kind(nt, node);
+  if (hk != NK_ClassNode && hk != NK_ModuleNode) return -1;
+  LrHeader *h = lr_header(r, node, 0);
+  if (!h || h->found < 0 || h->verdict != ELAB_UNKNOWN || nt_kind(nt, h->found) != NK_ConstantWriteNode) return -1;
+  int fd = h->found, v = nt_ref(nt, fd, "value");
+  /* (a write that may run, standing before the header) */
+  if (!elab_point_may(c, fd) || elab_cmp(elab_point_done(c, fd), elab_point_from(c, node)) != PROG_BEFORE) return -1;
+  switch (v >= 0 ? nt_kind(nt, v) : NK_NilNode) {
+    case NK_NilNode: case NK_TrueNode: case NK_IntegerNode: case NK_FloatNode:
+    case NK_StringNode: case NK_InterpolatedStringNode:
+    case NK_SymbolNode: case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+    case NK_RegularExpressionNode:
+      return fd;
+    default: return -1;
+  }
 }
 
 /* ...and, as the walk reaches a class builder's write `node` (`X =
@@ -25094,8 +25178,11 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
        the hook left unspliced would not run its body at all) */
     if (hb >= 0 && param && !r->feat.param_writable && lr_feat_stmt_write_then_super(nt, hb, param))
       unsupported_feature(c, node, "a mixin hook that assigns to its parameter ahead of its super");
+    /* (not a method of the name only an instance of a plain class answers, `class Other; def include(m)`: no
+       class's self, where the mixin and the copy run, reaches it) */
     if (mn0 != 1 || (!sole && elab_method_at(c, v->mod, v->name, 1, p, NULL) != ELAB_YES) ||
-        (mxn && lr_defines(c->lrec, mxn)) || (mcn && lr_defines(c->lrec, mcn)) ||
+        (mxn && lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) ||
+        (mcn && lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) ||
         (ext_hook && v->cls == v->mod) ||
         !param || !lone || total != 1 || !(self_hook || sclass_hook || ext_hook) || nt_int(nt, dn, "cond_lone_disp", 0) ||
         !(body_splice || wrap_splice) || is_builder ||
@@ -28959,6 +29046,21 @@ static int lr_def_early(Compiler *c, int cls, int sg, const LrDef *v) {
   if (comp_class_is_module(c, &c->classes[cls])) return r->st[s->frame].node == c->classes[cls].def_node;
   return !elab_class_live_at(c, cls, sg, elab_point_of(c, v->node));
 }
+/* An aliased constructor can create an object before the first
+   construction lr_rta recognizes. Use the statements' run counts as
+   well, including any inherited hook on the header itself. */
+int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
+  const LrDef *v = ev->v;
+  if (!v->early || v->may || (v->kind != LR_DEF && v->kind != LR_READER) ||
+      elab_version_owner(c, ev) != cls) return 0;
+  LoadRecord *r = elab_fresh(c);
+  lr_run_points(c);
+  const LrStmt *s = lr_stmt_of(r, v->node);
+  if (!s || s->frame < 0 || s->node != v->node || s->partial) return 0;
+  const LrStmt *head = &r->st[s->frame];
+  return head->node == c->classes[cls].def_node && nt_kind(c->nt, head->node) == NK_ClassNode &&
+         head->nrun == s->nrun;
+}
 /* Each mixin's and each method version's early bit (LrMixin.early, LrDef.early), once, as the record is made: from the map's
    conditions of a statement (elab_point_may) and lr_rta's first instances, facts of the load phase as the record
    holds it, whatever later passes make of the calls that make an object (a `send(:new)` counts as the `new` it
@@ -30023,7 +30125,10 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
      Its history has no def to carry the visibility cell. */
   int call = class_def_record(c->nt, c->classes[h->a].def_node);
   int member = call >= 0 && struct_member_accessor(c, call, h->name);
-  if ((!conditional && !member) || !lr_vis_cellable(c, h, NULL)) return;
+  /* String equality can observe an inherited to_str before and after
+     an unconditional visibility change, without calling it by name. */
+  if (!conditional && !member && !sp_streq(h->name, "to_str")) return;
+  if (!lr_vis_cellable(c, h, NULL)) return;
   if (member) {
     h->forward_owner = h->a;
     h->forwarding = SP_VIS_PUBLIC + 1;

@@ -178,6 +178,69 @@ module OpenSSL
       def hash_old = Native.x509_name_hash(@der, 1)
     end
 
+    # The store context a verify_callback is given, as CRuby's
+    # X509::StoreContext has it during that call: the certificate being
+    # verified, its error and depth, and the chain built so far. It reads the
+    # verification record its callback is in, so it is good only until the
+    # callback returns: after that every reader and error= raise, as CRuby's
+    # do ("STORE_CTX is out of scope!").
+    class StoreContext
+      # The record address lives in a one-element array, which copies of this
+      # object share, so expiry reaches every copy and does not depend on
+      # whether the wrapper is frozen.
+      def initialize(slot = 0)
+        @life = [slot]
+      end
+
+      def initialize_copy(_other)
+        raise NoMethodError, "undefined method 'initialize_copy' for an instance of OpenSSL::X509::StoreContext"
+      end
+
+      def __expire
+        @life[0] = 0
+        nil
+      end
+
+      def __slot
+        raise RuntimeError, "STORE_CTX is out of scope!" if @life[0] == 0
+        @life[0]
+      end
+
+      def error
+        Native.vstore_error(__slot)
+      end
+
+      def error=(code)
+        Native.vstore_set_error(__slot, code)
+      end
+
+      def error_string
+        Native.vstore_error_string(__slot)
+      end
+
+      def error_depth
+        Native.vstore_depth(__slot)
+      end
+
+      def current_cert
+        der = Native.vstore_cert_der(__slot)
+        der.empty? ? nil : Certificate.new(der)
+      end
+
+      def chain
+        slot = __slot
+        n = Native.vstore_chain_len(slot)
+        return nil if n == 0
+        certs = []
+        i = 0
+        while i < n
+          certs << Certificate.new(Native.vstore_chain_der(slot, i))
+          i += 1
+        end
+        certs
+      end
+    end
+
     class Certificate
       # Every certificate in a PEM string, in order: for a fullchain.pem, the
       # leaf and then the certificates that issued it. A DER string holds one

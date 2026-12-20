@@ -1850,6 +1850,10 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/const_set_left_in_body.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 2 refusals, nothing written
+== test/reject/const_value_maybe_not_a_module_path.rb [default] rc=1
+spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
+== test/reject/const_value_maybe_not_a_module_path.rb [promote] rc=1
+spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
 == test/reject/const_value_not_a_class.rb [default] rc=1
 spinel: test/reject/const_value_not_a_class.rb:5: A is not a class: it is assigned a value on line 5, and declared with class on line 7
 == test/reject/const_value_not_a_class.rb [promote] rc=1
@@ -2238,6 +2242,12 @@ spinel: test/reject/define_singleton_method_extended_replaces_itself.rb:8: Modul
 spinel: test/reject/define_singleton_method_inherited_env_removed.rb:7: Module#define_singleton_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/define_singleton_method_inherited_env_removed.rb [promote] rc=1
 spinel: test/reject/define_singleton_method_inherited_env_removed.rb:7: Module#define_singleton_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/define_singleton_method_override_calling_super.rb [default] rc=1
+spinel: test/reject/define_singleton_method_override_calling_super.rb:13: undefined method 'w' for a Class: no class in the program defines a class method 'w' (NoMethodError)
+spinel: 1 refusal, nothing written
+== test/reject/define_singleton_method_override_calling_super.rb [promote] rc=1
+spinel: test/reject/define_singleton_method_override_calling_super.rb:13: undefined method 'w' for a Class: no class in the program defines a class method 'w' (NoMethodError)
+spinel: 1 refusal, nothing written
 == test/reject/defined_class_method_guard_else_arm.rb [default] rc=1
 spinel: test/reject/defined_class_method_guard_else_arm.rb:14: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
 spinel: 1 refusal, nothing written
@@ -3463,6 +3473,12 @@ spinel: test/reject/sclass_body_define_singleton_method.rb:5: Object#define_sing
 spinel: 1 refusal, nothing written
 == test/reject/sclass_body_define_singleton_method.rb [promote] rc=1
 spinel: test/reject/sclass_body_define_singleton_method.rb:5: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/sclass_effect_expression_in_class_body.rb [default] rc=1
+spinel: test/reject/sclass_effect_expression_in_class_body.rb:3: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
+spinel: 1 refusal, nothing written
+== test/reject/sclass_effect_expression_in_class_body.rb [promote] rc=1
+spinel: test/reject/sclass_effect_expression_in_class_body.rb:3: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
 spinel: 1 refusal, nothing written
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)

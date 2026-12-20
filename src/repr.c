@@ -180,7 +180,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
        the answer; the `||=` / `&&=` / `op=` value forms answer by the
        analysis (default) */
     if (!ivar_read_slot_is_oint(c, node)) return 0;
-    int wcid, wiv, v = nt_ref(nt, node, "value");
+    int wcid, wiv, v = comp_ivar_write_value(nt, node);
     if (ivar_node_slot(c, node, &wcid, &wiv) == 1 && v >= 0 && nt_kind(nt, v) != NK_NilNode &&
         !ivar_value_carries_nil(c, c->classes[wcid].ivar_types[wiv], v)) return 0;
     return 1;

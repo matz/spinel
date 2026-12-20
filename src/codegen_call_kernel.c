@@ -11,6 +11,58 @@
 #include "implicit_calls.h"
 #include "codegen_call_arms.h"
 
+/* block_given?'s answer where call or node id stands, as a C condition: an
+   inlined yielding method's block, a lowered one's __yblk__ parameter, a
+   proc form's block, or a real function's named &blk (defined?(yield) asks
+   the same) */
+void emit_block_given_test(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* block_given? asks about the innermost method. An inlined yielding method
+     (g_block_id >= 0) statically has a block, so fold to 1 even when the
+     enclosing method is lowered; only a genuinely lowered scope inspects its
+     runtime __yblk__ parameter. */
+  if (g_cg.yield.block_id >= 0 && nt_int(nt, g_cg.yield.block_id, "fwd_yield", 0)) {
+    /* the literal a forwarded `&b` became: ask about the enclosing
+       method's block (see static_block_given_cond) */
+    /* a proc form's own block, NULL where its caller gave none
+       (fwd_yield_proc_form_block) */
+    if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref_fallback);
+    else if (g_cg.yield.fallback >= 0 || g_cg.yield.proc_ref_fallback) buf_puts(b, "1");
+    else if (g_cg.yield.lowered_fallback) {
+      const char *sv = g_cg.fn.lowered_blk_name; g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
+      buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
+      g_cg.fn.lowered_blk_name = sv;
+    }
+    else buf_puts(b, "0");
+  }
+  else if (g_cg.yield.block_id >= 0) {
+    buf_puts(b, "1");
+  }
+  else if (g_cg.fn.current_scope_is_lowered) {
+    buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
+  }
+  /* A proc form receives its block as a parameter, so the question is a
+     runtime one about that parameter -- folding to 0 answered `false` inside
+     a method the caller had plainly given a block to (#3399). */
+  else if (g_cg.yield.proc_ref) {
+    buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref);
+  }
+  /* a real function that keeps its named &blk (see blk_param_escapes):
+     the block is its parameter, present exactly when it is not NULL */
+  else if (comp_scope_of(c, id) && comp_scope_of(c, id)->blk_param &&
+           comp_scope_of(c, id)->blk_param[0] && !comp_scope_of(c, id)->yields) {
+    /* through emit_local_ref: in a block the parameter may be a captured
+       cell, not the method's own lv_ */
+    Buf lb; memset(&lb, 0, sizeof lb);
+    emit_local_ref(c, id, comp_scope_of(c, id)->blk_param, &lb);
+    buf_printf(b, "(%s != NULL)", lb.p ? lb.p : "NULL");
+    free(lb.p);
+  }
+  else {
+    buf_puts(b, "0");
+  }
+}
+
 /* Table-driven Kernel / ENV method dispatch. */
 typedef struct {
   const char *method;
@@ -1168,50 +1220,7 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
        method the block is the `__yblk__` proc parameter, which is non-NULL
        exactly when the caller passed a block, so test it directly. */
     if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
-    /* block_given? asks about the innermost method. An inlined yielding method
-       (g_block_id >= 0) statically has a block, so fold to 1 even when the
-       enclosing method is lowered; only a genuinely lowered scope inspects its
-       runtime __yblk__ parameter. */
-    if (g_cg.yield.block_id >= 0 && nt_int(nt, g_cg.yield.block_id, "fwd_yield", 0)) {
-      /* the literal a forwarded `&b` became: ask about the enclosing
-         method's block (see static_block_given_cond) */
-      /* a proc form's own block, NULL where its caller gave none
-         (fwd_yield_proc_form_block) */
-      if (fwd_yield_proc_form_block(c)) buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref_fallback);
-      else if (g_cg.yield.fallback >= 0 || g_cg.yield.proc_ref_fallback) buf_puts(b, "1");
-      else if (g_cg.yield.lowered_fallback) {
-        const char *sv = g_cg.fn.lowered_blk_name; g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
-        buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
-        g_cg.fn.lowered_blk_name = sv;
-      }
-      else buf_puts(b, "0");
-    }
-    else if (g_cg.yield.block_id >= 0) {
-      buf_puts(b, "1");
-    }
-    else if (g_cg.fn.current_scope_is_lowered) {
-      buf_puts(b, "("); emit_yblk_ref(b); buf_puts(b, " != NULL)");
-    }
-    /* A proc form receives its block as a parameter, so the question is a
-       runtime one about that parameter -- folding to 0 answered `false` inside
-       a method the caller had plainly given a block to (#3399). */
-    else if (g_cg.yield.proc_ref) {
-      buf_printf(b, "(%s != NULL)", g_cg.yield.proc_ref);
-    }
-    /* a real function that keeps its named &blk (see blk_param_escapes):
-       the block is its parameter, present exactly when it is not NULL */
-    else if (comp_scope_of(c, id) && comp_scope_of(c, id)->blk_param &&
-             comp_scope_of(c, id)->blk_param[0] && !comp_scope_of(c, id)->yields) {
-      /* through emit_local_ref: in a block the parameter may be a captured
-         cell, not the method's own lv_ */
-      Buf lb; memset(&lb, 0, sizeof lb);
-      emit_local_ref(c, id, comp_scope_of(c, id)->blk_param, &lb);
-      buf_printf(b, "(%s != NULL)", lb.p ? lb.p : "NULL");
-      free(lb.p);
-    }
-    else {
-      buf_puts(b, "0");
-    }
+    emit_block_given_test(c, id, b);
     return 1;
 
   default: return 0;

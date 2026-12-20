@@ -1200,6 +1200,7 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
 #define NT_PF_SG_UNTRACED_REFUSED (UINT64_C(1) << 11)
 #define NT_PF_MASGN_EV            (UINT64_C(1) << 12)
 #define NT_PF_DIR_AREF            (UINT64_C(1) << 13)  /* a Dir.glob call written as Dir[] */
+#define NT_PF_YIELDER_WAIT        (UINT64_C(1) << 14)  /* recheck << after constructor registration */
 void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */
@@ -1248,6 +1249,7 @@ static inline void nt_set_itself_call(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "itself_readback", 1);
   nt_set_ignore_visibility(nt, id, 1);
   nt_mark_builtin_call(nt, id);
+  if (nt_int(nt, id, "bx_copy", -1) >= 0) nt_node_set_int(nt, id, "bx_copy", -1);
 }
 #define NT_HREF_COUNT 6
 extern const char *const NT_HREF_KEYS[NT_HREF_COUNT];

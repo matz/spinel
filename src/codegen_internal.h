@@ -198,7 +198,6 @@ int holder_static_handle_buf(Compiler *c, int node, Buf *b);
 void emit_strbuf_param_bind_h(Compiler *c, const LocalVar *pv, TyKind want, int want_h, const char *src, Buf *b);
 void emit_strbuf_param_bind(Compiler *c, const LocalVar *pv, TyKind want, const char *src, Buf *b);
 /* `REF ||= v` / `REF &&= v` on a shared-handle String slot (codegen_expr.c) */
-void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const char *frozen, Buf *b);
 /* The value a write hands a shared-handle String slot `lv` (codegen_stmt.c) */
 void emit_strbuf_value(Compiler *c, int v, Buf *b);
 /* The handle such a slot takes from value v: its own, or a new one */
@@ -1138,6 +1137,7 @@ extern CgRegexTable g_re;
    bare `raise` / `throw`? A splice of it into a value position has to supply a
    value of its own, because the C statement expression is then void. */
 int stmts_diverge(Compiler *c, int stmts);
+int begin_diverges(Compiler *c, int id);
 /* Distinct out-of-int64 integer literals, shared per TU (see codegen_util.c). */
 typedef struct { char **val; int n, cap; } CgBiglTable;
 extern CgBiglTable g_bigl;
@@ -1694,11 +1694,16 @@ void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b);
 /* The selected receiver type determines both storage and rooting.
    TY_POLY requests a boxed receiver. Close with "; })" when this opens. */
 int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb);
-void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b);
+int emit_yielder_call(Compiler *c, int id, int value, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
+int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b);
+void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, int receiver,
+                           const char *self, int argc, const int *argv, Buf *b);
+void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
+void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b);
+int emit_class_write_guard(Compiler *c, int cid, Buf *b);
 void emit_frozen_class_guard(Compiler *c, int cid, Buf *b);
-int emit_class_freeze_guard(Compiler *c, int id, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can
    be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.
@@ -1725,23 +1730,17 @@ void emit_unbox_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
    (#3412). */
 void emit_unbox_nilable_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_unbox_nilable_repr(Compiler *c, Repr dest, const char *expr, Buf *b);
-/* `recv.attr ||= v` / `&&=` where the reader or the writer is a real `def`:
-   emits the reader/writer pair as an expression, or answers 0 to leave the
-   caller's direct-ivar shapes alone. See codegen_expr.c. */
-void emit_orw_guard(Compiler *c, int v, TyKind slot, const char *cond, const char *lhs, int value_form, int indent, Buf *b);
+void emit_local_orw(Compiler *c, int id, int value_form, int indent, Buf *b);
 void emit_global_orw(Compiler *c, int id, int value_form, Buf *b);
+void emit_cvar_orw(Compiler *c, int id, int value_form, Buf *b);
 /* niltest is the optional slot's nil flag or the field's nil bit.
    A field also carries its class, index and prefix for the bit update.
    The frozen guard belongs to this store alone, never to a nested RHS. */
-void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or,
-                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, const char *frozen, Buf *b);
-/* `@x ||= v` at write node id; `obj.x ||= v` through the field (codegen_util.c);
-   `mark` as emit_slot_orw_value's */
-void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
-                         const char *mark, const char *frozen, Buf *b);
+void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_or, int value_form,
+                         const char *niltest, int cid, int iv, const char *pfx, const char *mark, const char *frozen, int is_cvar, Buf *b);
+void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
-int ivar_orw_niltest(Compiler *c, int id, const char *ref, char *out, size_t cap, int *cid, int *iv, char *pfx, size_t pcap);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
 int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
@@ -1794,6 +1793,11 @@ void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *
 void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
 void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame);
 void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
+/* The `$~` frame of the spliced method literal block `blk` was passed to, as
+   its tag + 1 (0: the method has none, so the block already runs in its
+   caller's registers) */
+int inline_block_re_frame(int blk);
+int subtree_touches_match_regs(Compiler *c, int id);
 /* a deferred frame emit_inline_bind_params pushes once the arguments have run (-3 for none) */
 extern int g_bind_frame_blk;
 int subtree_performs_match(Compiler *c, int id);
@@ -2239,7 +2243,7 @@ void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
 int gvar_defined_probed(Compiler *c, const char *canon);   /* defined?($g) reads a gvdef_<g> flag */
 char *gvar_set_flags(Compiler *c, int id);              /* the gvdef_ flags write `id` sets, or NULL */
 void emit_cvar_name_error(Compiler *c, int cid, const char *nm, Buf *b);
-int cvar_removed_somewhere(Compiler *c, const char *nm);
+int cvar_may_be_unset(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
 /* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
@@ -2865,6 +2869,7 @@ void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call
    only reads or the arguments run nothing; 0 where both act. Nothing for one checked ahead already
    (emit_call_non_proc_block). */
 int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
+void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);

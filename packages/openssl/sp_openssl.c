@@ -827,6 +827,144 @@ static int sp_ssl_verify_chain(X509_STORE_CTX *sctx, void *arg) {
   return X509_verify_cert(sctx);
 }
 
+/* ---- SSLContext#verify_callback ----
+
+   OpenSSL calls the per-certificate verify callback for each certificate of
+   the chain with preverify_ok and the store context, and the answer it
+   gives is that certificate's result, whatever preverify_ok said. CRuby's
+   ossl_ssl_verify_callback does the same: a truthy answer accepts the
+   certificate, and a falsy one rejects it, with X509_V_ERR_CERT_REJECTED
+   where the certificate had passed. The Ruby side is reached through a
+   dispatcher given the token of the connection (a token of 0 is no
+   callback) and the address of a call record on this C stack. The record
+   holds the store context, preverify_ok and the answer, and the accessors
+   below read it by that address, so a callback that yields to another fiber
+   reads its own record. The record is valid only while its callback runs. */
+
+typedef struct {
+  X509_STORE_CTX *store;
+  int             ok;
+  int             result;
+} sp_ssl_vcall;
+
+static void (*sp_ssl_verify_dispatcher)(int64_t, int64_t);
+static int sp_ssl_verify_idx = -1;
+static SP_THREAD_LOCAL unsigned char *sp_ssl_vder;
+
+void sp_ssl_set_verify_dispatcher(void (*f)(int64_t, int64_t)) {
+  SP_ATOMIC_STORE(&sp_ssl_verify_dispatcher, f, __ATOMIC_RELEASE);
+}
+
+static int sp_ssl_verify_index(void) {
+  int idx = SP_ATOMIC_LOAD(&sp_ssl_verify_idx, __ATOMIC_ACQUIRE);
+  if (idx < 0) {
+    int fresh = SSL_CTX_get_ex_new_index(0, NULL, NULL, NULL, NULL);
+    int none = -1;
+    if (SP_ATOMIC_CAS(&sp_ssl_verify_idx, &none, fresh, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) idx = fresh;
+    else idx = SP_ATOMIC_LOAD(&sp_ssl_verify_idx, __ATOMIC_ACQUIRE);
+  }
+  return idx;
+}
+
+typedef struct {
+  void    (*fn)(int64_t, int64_t);
+  int64_t   token;
+  int64_t   slot;
+} sp_ssl_verify_call;
+
+static void sp_ssl_verify_trampoline(void *p) {
+  sp_ssl_verify_call *a = (sp_ssl_verify_call *)p;
+  a->fn(a->token, a->slot);
+}
+
+static int sp_ssl_verify_cb(int ok, X509_STORE_CTX *sctx) {
+  SSL *ssl = X509_STORE_CTX_get_ex_data(sctx, SSL_get_ex_data_X509_STORE_CTX_idx());
+  SSL_CTX *ctx = ssl ? SSL_get_SSL_CTX(ssl) : NULL;
+  int64_t token = ctx ? (int64_t)(intptr_t)SSL_CTX_get_ex_data(ctx, sp_ssl_verify_index()) : 0;
+  if (token == 0) return ok;
+  void (*dispatcher)(int64_t, int64_t) = SP_ATOMIC_LOAD(&sp_ssl_verify_dispatcher, __ATOMIC_ACQUIRE);
+  if (!dispatcher) {
+    if (ok) X509_STORE_CTX_set_error(sctx, X509_V_ERR_CERT_REJECTED);
+    return 0;
+  }
+  sp_ssl_vcall st = { sctx, ok, 0 };
+  sp_ssl_verify_call call = { dispatcher, token, (int64_t)(intptr_t)&st };
+  sp_exc_guard_state exit_state;
+  memset(&exit_state, 0, sizeof exit_state);
+  int exited = sp_exc_call_guarded(sp_ssl_verify_trampoline, &call, &exit_state);
+  if (!exited && st.result) {
+    if (X509_STORE_CTX_get_error(sctx) != X509_V_OK) X509_STORE_CTX_set_error(sctx, X509_V_OK);
+    return 1;
+  }
+  if (ok) X509_STORE_CTX_set_error(sctx, X509_V_ERR_CERT_REJECTED);
+  return 0;
+}
+
+/* The call record at address s, or NULL for a record that is no longer live */
+static sp_ssl_vcall *sp_ssl_vcall_at(sp_int s) {
+  return s ? (sp_ssl_vcall *)(intptr_t)s : NULL;
+}
+
+sp_int sp_ssl_vstore_ok(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? st->ok : 0;
+}
+
+sp_int sp_ssl_vstore_error(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? X509_STORE_CTX_get_error(st->store) : 0;
+}
+
+void sp_ssl_vstore_set_error(sp_int s, sp_int e) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  if (st) X509_STORE_CTX_set_error(st->store, (int)e);
+}
+
+const char *sp_ssl_vstore_error_string(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return X509_verify_cert_error_string(st ? X509_STORE_CTX_get_error(st->store) : 0);
+}
+
+sp_int sp_ssl_vstore_depth(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return st ? X509_STORE_CTX_get_error_depth(st->store) : 0;
+}
+
+static const char *sp_ssl_vstore_der_out(X509 *x) {
+  int n = x ? i2d_X509(x, NULL) : 0;
+  if (n <= 0) { sp_ffi_bin_len = 0; return ""; }
+  unsigned char *buf = realloc(sp_ssl_vder, (size_t)n);
+  if (!buf) { sp_ffi_bin_len = 0; return ""; }
+  sp_ssl_vder = buf;
+  unsigned char *q = buf;
+  if (i2d_X509(x, &q) != n) { sp_ffi_bin_len = 0; return ""; }
+  sp_ffi_bin_len = n;
+  return (const char *)buf;
+}
+
+const char *sp_ssl_vstore_cert_der(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  return sp_ssl_vstore_der_out(st ? X509_STORE_CTX_get_current_cert(st->store) : NULL);
+}
+
+sp_int sp_ssl_vstore_chain_len(sp_int s) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  STACK_OF(X509) *chain = st ? X509_STORE_CTX_get0_chain(st->store) : NULL;
+  return chain ? sk_X509_num(chain) : 0;
+}
+
+const char *sp_ssl_vstore_chain_der(sp_int s, sp_int i) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  STACK_OF(X509) *chain = st ? X509_STORE_CTX_get0_chain(st->store) : NULL;
+  if (!chain || i < 0 || i >= sk_X509_num(chain)) { sp_ffi_bin_len = 0; return ""; }
+  return sp_ssl_vstore_der_out(sk_X509_value(chain, (int)i));
+}
+
+void sp_ssl_vstore_set_result(sp_int s, sp_int r) {
+  sp_ssl_vcall *st = sp_ssl_vcall_at(s);
+  if (st) st->result = r ? 1 : 0;
+}
+
 #if !defined(_WIN32)
 typedef struct {
   int     exists;
@@ -1085,6 +1223,8 @@ static int sp_ssl_tune(SSL_CTX *ctx, const char *tuning, char **file, char **pat
           SSL_CTX_set_options(ctx, (uint64_t)strtoull(val, NULL, 10));
           break;
         case 't': SSL_CTX_set_timeout(ctx, strtol(val, NULL, 10)); break;
+        case 'd': SSL_CTX_set_verify_depth(ctx, (int)strtol(val, NULL, 10)); break;
+        case 'v': SSL_CTX_set_ex_data(ctx, sp_ssl_verify_index(), (void *)(intptr_t)strtoll(val, NULL, 10)); break;
         case 'm': SSL_CTX_set_session_cache_mode(ctx, strtol(val, NULL, 10)); break;
         case 'f': free(*file); *file = sp_ssl_unhex(val, NULL); break;
         case 'p': free(*path); *path = sp_ssl_unhex(val, NULL); break;
@@ -1230,7 +1370,7 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
         return -1;
       }
     }
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, sp_ssl_verify_cb);
   } else {
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
   }
@@ -4124,7 +4264,7 @@ static SSL_CTX *sp_ssl_build_server_ctx(const char *chain, const char *curve, co
   if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return NULL; }
   char *ca_file = NULL, *ca_path = NULL;
   if (!sp_ssl_tune(ctx, tuning, &ca_file, &ca_path)) { SSL_CTX_free(ctx); return NULL; }
-  SSL_CTX_set_verify(ctx, (int)verify, NULL);
+  SSL_CTX_set_verify(ctx, (int)verify, sp_ssl_verify_cb);
   if (cert_store.tag != SP_TAG_NIL) {
     sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
     if (store && store->store) SSL_CTX_set1_cert_store(ctx, store->store);

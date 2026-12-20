@@ -1,0 +1,12 @@
+depth=nil: client=connected server=accepted
+depth=0: client=error OpenSSL::SSL::SSLError server=error OpenSSL::SSL::SSLError
+depth=1: client=connected server=accepted
+depth=2: client=connected server=accepted
+server callback accepts: client=connected server=accepted
+[[true, 0, "/CN=root"], [true, 0, "/CN=inter"], [true, 0, "/CN=localhost"]]
+server callback refuses: client=connected server=error OpenSSL::SSL::SSLError
+[0]
+client throw: client=error OpenSSL::SSL::SSLError server=error OpenSSL::SSL::SSLError
+nested: client=connected server=accepted
+[[true, 0], [true, 0], [true, 0], [true, 0], [true, 0], [true, 0]]
+[[true, 0], [true, 0], [true, 0], "connected", [true, 0], [true, 0], [true, 0], "connected", [true, 0], [true, 0], [true, 0], "connected"]

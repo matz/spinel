@@ -1076,6 +1076,9 @@ static const char *local_holds_class_ci(Compiler *c, int v, int *out_ci) {
       if (!wn || !sp_streq(wn, ln)) continue;
       int wv = WK[k] == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
       if (WK[k] == NK_LocalVariableWriteNode && local_write_no_class(nt, wv)) continue;
+      /* (a write of the local's own value, `k = k`, holds what the local held) */
+      if (wv >= 0 && nt_kind(nt, wv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, wv, "name"), ln) &&
+          nt_int(nt, wv, "depth", 0) == nt_int(nt, w, "depth", 0)) continue;
       const char *vn = wv >= 0 && nt_kind(nt, wv) == NK_ConstantReadNode ? nt_str(nt, wv, "name") : NULL;
       int wci = vn ? const_node_class_index(c, wv) : -1;
       if (!vn || wci < 0 || (held && held_ci != wci)) return NULL;
@@ -2274,7 +2277,18 @@ static int header_reopen_raises(Compiler *c, int id) {
   }
   else if (nt_kind(nt, cp) == NK_ConstantPathNode && const_path_private(c, cp, msg, sizeof msg))
     cls = "NameError";
-  else return 0;
+  else {
+    /* (a value the constant may hold where the header stands: refused, as a bare header's is,
+       check_class_redeclarations) */
+    int mw = nt_kind(nt, cp) == NK_ConstantPathNode ? elab_header_value_may(c, id) : -1;
+    if (mw >= 0) {
+      const char *kw = nt_kind(nt, id) == NK_ModuleNode ? "module" : "class";
+      snprintf(msg, sizeof msg, "%s is not a %s: it is assigned a value on line %lld, and declared with %s on line %lld",
+               leaf, kw, nt_int(nt, mw, "node_line", 0), kw, nt_int(nt, id, "node_line", 0));
+      unsupported_feature(c, mw, msg);
+    }
+    return 0;
+  }
   long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   nt_subtree_blank(nt, cp);
   if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));
@@ -2335,6 +2349,240 @@ static int class_superclass_missing(Compiler *c, int id) {
    builder's class (`class A::B`) is a body of its own. */
 static int class_cref(Compiler *c, int cls, int cblock) {
   return cls >= 0 && cblock ? c->classes[cls].enclosing_class : cls;
+}
+
+/* The last segment of a constant's name */
+static const char *dsm_leaf(const char *n) {
+  const char *l = n ? strrchr(n, ':') : NULL;
+  return l ? l + 1 : n;
+}
+/* Is class cls, or a class up its chain, one named leaf? A class whose
+   superclass the walk has not linked yet goes on by the one its header
+   names (`class Sub < Base`) */
+static int dsm_chain_named(Compiler *c, int cls, const char *leaf) {
+  for (int a = cls, h = 0; leaf && a >= 0 && a < c->nclasses && h <= c->nclasses; h++) {
+    const char *al = dsm_leaf(c->classes[a].name);
+    if (al && sp_streq(al, leaf)) return 1;
+    int next = c->classes[a].parent;
+    if (next < 0 && c->classes[a].def_node >= 0) {
+      int sc = class_def_super(c->nt, c->classes[a].def_node);
+      const char *sl = sc >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, sc)) ? dsm_leaf(const_key_at(c, sc)) : NULL;
+      if (sl && sp_streq(sl, leaf)) return 1;
+      for (int j = 0; sl && j < c->nclasses; j++) {
+        const char *jl = dsm_leaf(c->classes[j].name);
+        if (j != a && jl && sp_streq(jl, sl)) { next = j; break; }
+      }
+    }
+    a = next;
+  }
+  return 0;
+}
+/* Does node a stand before node b in the source, so that, both at a file's
+   or a class body's level, a runs first? One of another file may have run
+   either way, and counts as before. */
+static int dsm_node_before(const NodeTable *nt, int a, int b) {
+  if (nt_int(nt, a, "node_file", 0) != nt_int(nt, b, "node_file", 0)) return 1;
+  long la = nt_int(nt, a, "node_line", 0), lb = nt_int(nt, b, "node_line", 0);
+  return la != lb ? la < lb : nt_int(nt, a, "node_col", 0) < nt_int(nt, b, "node_col", 0);
+}
+/* Is the class named leaf cls or one up its chain, or with down one below
+   it (a method body's self is the class or a subclass)? */
+static int dsm_names_related(Compiler *c, const char *leaf, int cls, int down) {
+  if (!leaf || dsm_chain_named(c, cls, leaf)) return 1;
+  if (!down) return 0;
+  const char *cl = dsm_leaf(c->classes[cls].name);
+  for (int a = 0; cl && a < c->nclasses; a++) {
+    const char *al = dsm_leaf(c->classes[a].name);
+    if (al && sp_streq(al, leaf) && dsm_chain_named(c, a, cl)) return 1;
+  }
+  return 0;
+}
+/* Does the program extend the module named leaf onto cls or a class up
+   its chain, whose singleton methods cls answers (`extend M` in its body,
+   `K.extend(M)`, or of a module that includes it)? By name: a module
+   defined after the walk's point has no class yet.
+   The walk, ahead of register_extends, reads the calls: one whose self a
+   method's body holds, or whose receiver or module is computed, may be
+   any, and counts. With call >= 0 (a call run where the walk is, at a
+   class body's or the top level) only an extend before it has happened;
+   with call < 0 (a method body's, run later) any has, and a class below
+   cls counts too, a subclass the method's self may be. */
+/* Does module a, by name, bring module leaf: is it leaf, or does its body
+   include or prepend one that does (`module Outer; include Inner; end`)?
+   A computed module may be any; past depth the chain is taken to. */
+static int dsm_module_brings(Compiler *c, const int *par, const char *a, const char *leaf, int depth) {
+  if (!a || sp_streq(a, leaf) || depth > 8) return 1;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, e) {
+    const char *en = nt_str(nt, e, "name");
+    if (!en || !(sp_streq(en, "include") || sp_streq(en, "prepend"))) continue;
+    int rv = nt_ref(nt, e, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) continue;
+    int h = par[e];
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode &&
+           nt_kind(nt, h) != NK_SingletonClassNode && nt_kind(nt, h) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, h)))
+      h = par[h];
+    if (h < 0 || nt_kind(nt, h) != NK_ModuleNode) continue;
+    const char *hl = dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path")));
+    if (!hl || !sp_streq(hl, a)) continue;
+    int an; const int *av = nt_call_args(nt, e, &an);
+    for (int i = 0; i < an; i++) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 1;
+      const char *x = dsm_leaf(const_key_at(c, av[i]));
+      if (!x || sp_streq(x, a)) { if (!x) return 1; continue; }
+      if (dsm_module_brings(c, par, x, leaf, depth + 1)) return 1;
+    }
+  }
+  return 0;
+}
+static int dsm_module_extended(Compiler *c, const char *leaf, int cls, int call) {
+  const NodeTable *nt = c->nt;
+  if (!leaf) return 1;
+  const int *par = comp_parent_map(c);
+  NT_FOREACH_KIND(nt, NK_CallNode, e) {
+    const char *en = nt_str(nt, e, "name");
+    if (!en || !sp_streq(en, "extend")) continue;
+    if (call >= 0 && !dsm_node_before(nt, e, call)) continue;
+    int an; const int *av = nt_call_args(nt, e, &an);
+    int names = 0;
+    for (int i = 0; i < an && !names; i++) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) names = 1;
+      else {
+        const char *al = dsm_leaf(const_key_at(c, av[i]));
+        if (dsm_module_brings(c, par, al, leaf, 0)) names = 1;
+      }
+    }
+    if (!names) continue;
+    /* (the receiver: a constant's class, or self, the class whose body the call stands in) */
+    int rv = nt_ref(nt, e, "receiver");
+    if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      if (dsm_names_related(c, dsm_leaf(const_key_at(c, rv)), cls, call < 0)) return 1;
+      continue;
+    }
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 1;
+    int h = par[e];
+    while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode &&
+           nt_kind(nt, h) != NK_SingletonClassNode && nt_kind(nt, h) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, h)))
+      h = par[h];
+    if (h < 0) continue;   /* (main's own: no class's) */
+    if (nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode) return 1;
+    if (dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))), cls, call < 0)) return 1;
+  }
+  return 0;
+}
+/* Does an alias or a definer, rather than a def, make a method named
+   define_singleton_method (`alias_method`, `alias`, `define_method`, an
+   attr, directly or through a send of one)? It has no scope the walk can
+   scan. Only the name the call defines counts, as for the user-method
+   index (umk_call): an alias_method's new name, a definer's first
+   argument, an attr's each. */
+static int dsm_name_made_without_def(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const char *nm = "define_singleton_method";
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (v && sp_streq(v, nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    int used = 0;
+    const char *dn = call_sent_name(nt, k, &used);
+    if (!dn || !(is_alias_method_name(dn) || is_define_method_name(dn) || is_attr_name(dn))) continue;
+    int an; const int *av = nt_call_args(nt, k, &an);
+    for (int i = used; i < an && (i == used || is_attr_name(dn)); i++) {
+      const char *v = vis_arg_name(nt, av[i]);
+      if (v && sp_streq(v, nm)) return 1;
+    }
+  }
+  return 0;
+}
+/* Can a def of define_singleton_method at node d, wherever the program
+   has it, answer the call on class cls or a subclass (a method body's
+   self, run once the program has defined what it does)? A class method of
+   such a class (`def self.` in its body, a def in its `class << self`), an
+   instance method of Module, Class, Object, BasicObject, Kernel or the top
+   level, or of a module extended onto such a class. A def the walk cannot
+   place (in a method body, a block, a computed singleton) may be any. */
+static int dsm_def_reaches_class(Compiler *c, const NodeTable *nt, const int *par, int d, int cls) {
+  int h = par[d];
+  while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode &&
+         nt_kind(nt, h) != NK_SingletonClassNode) {
+    if (nt_kind(nt, h) == NK_DefNode || nt_is_block_kind(nt_kind(nt, h))) return 1;
+    h = par[h];
+  }
+  int rv = nt_ref(nt, d, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, rv))) return 1;
+    return dsm_names_related(c, dsm_leaf(const_key_at(c, rv)), cls, 1);
+  }
+  if (h < 0) return rv < 0;   /* (a top-level def, Object's; a `def self.` there is main's alone) */
+  NodeKind hk = nt_kind(nt, h);
+  const char *hl = hk != NK_SingletonClassNode ? dsm_leaf(const_key_at(c, nt_ref(nt, h, "constant_path"))) : NULL;
+  if (hk == NK_SingletonClassNode) {
+    int ex = nt_ref(nt, h, "expression");
+    if (ex >= 0 && nt_kind(nt, ex) == NK_SelfNode) {
+      int g = par[h];
+      while (g >= 0 && nt_kind(nt, g) != NK_ClassNode && nt_kind(nt, g) != NK_ModuleNode) g = par[g];
+      if (g < 0) return 0;   /* (main's) */
+      return dsm_names_related(c, dsm_leaf(const_key_at(c, nt_ref(nt, g, "constant_path"))), cls, 1);
+    }
+    if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) return dsm_names_related(c, dsm_leaf(const_key_at(c, ex)), cls, 1);
+    return 1;
+  }
+  if (rv >= 0) return dsm_names_related(c, hl, cls, 1);   /* (`def self.` in a class or a module body) */
+  if (!hl || is_module_const_name(hl) || is_class_const_name(hl) || is_object_base_name(hl) || sp_streq(hl, "Kernel"))
+    return 1;
+  if (hk != NK_ModuleNode) return 0;   /* (an instance method of an ordinary class) */
+  return dsm_module_extended(c, hl, cls, -1);
+}
+/* Does a define_singleton_method of the program's own answer the call of
+   that name the walk is at, in place of Kernel's, whose method the walk
+   would register? The program's runs instead, and defines what it does.
+   Where the call runs as the walk reaches it (a class body, the top
+   level), the method that answers is one defined by then: for a class or
+   module cls (class_side), a class method of cls or a class up its chain,
+   or an instance method of Module, Class, Object, Kernel, BasicObject, the
+   top level, or a module extended onto cls or its chain before the call;
+   one defined later answers no call before it. In a class method's body,
+   which runs later, any def the program has that reaches cls or a
+   subclass, the method's self (dsm_def_reaches_class); in a module's, and
+   for an object's or main's singleton, any the program has that a call of
+   its self could reach (an_user_method_reaches). Either way, so too where
+   an alias or a definer makes the name, which has no scope here. */
+static int own_dsm_answers(Compiler *c, int scope_idx, int call, int cls, int class_side) {
+  const char *nm = "define_singleton_method";
+  if (!an_user_method_reaches(c, nm, class_side)) return 0;
+  if (!class_side || cls < 0 || cls >= c->nclasses) return 1;
+  int now = prog_is_top_scope(c, &c->scopes[scope_idx]);
+  if (!now) {
+    /* (a module's method runs on whatever extends it, which the walk has not linked) */
+    if (comp_class_is_module(c, &c->classes[cls])) return 1;
+    const NodeTable *nt = c->nt;
+    const int *par = comp_parent_map(c);
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (dn && sp_streq(dn, nm) && dsm_def_reaches_class(c, nt, par, d, cls)) return 1;
+    }
+    return dsm_name_made_without_def(c);
+  }
+  for (int si = an_scopes_named_first(c, nm); si >= 0; si = an_scopes_named_next(c, nm, si)) {
+    const Scope *sc = &c->scopes[si];
+    int k = sc->class_id;
+    if (k < 0 || k >= c->nclasses) {
+      if (!sc->is_cmethod) return 1;   /* (a top-level def, Object's; a `def self.` there is main's alone) */
+      continue;
+    }
+    const ClassInfo *ki = &c->classes[k];
+    if (sc->is_cmethod) {
+      if (k == cls || dsm_names_related(c, dsm_leaf(ki->name), cls, !now)) return 1;
+      continue;
+    }
+    if (is_module_const_name(ki->name) || is_class_const_name(ki->name) || is_object_base_name(ki->name) ||
+        (ki->name && sp_streq(ki->name, "Kernel")))
+      return 1;
+    if (comp_class_is_module(c, ki) && dsm_module_extended(c, dsm_leaf(ki->name), cls, now ? call : -1)) return 1;
+  }
+  return dsm_name_made_without_def(c);
 }
 
 /* Is node `recv` a read of a parameter of the method it stands in? A block
@@ -2627,7 +2875,8 @@ static int hook_base_eval_block(Compiler *c, int b) {
    its large frame is not kept at each level of a deep tree: a chain of 4600
    calls overflowed an 8 MiB stack on Linux. */
 /* `obj.define_singleton_method(:m) { |a, k: 1| ... }` -> `def obj.m(a, k: 1) ... end`, in place, and a class body's
-   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`. Call sites bind keywords from a DefNode's parameters,
+   `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`, and main's, in a branch, a `begin`, an iterator's
+   block or a value too, -> `public(def m(k:) ... end)`. Call sites bind keywords from a DefNode's parameters,
    which a define_method scope has not: it dropped them, so the body read each as nil. A body's own statement on self is
    a def by now (desugar_define_method_keywords). A block that reads a local of the code around it is no def, and is
    left as it is; so is one on a method's parameter, which no scope is made of (walk_scope_enter). */
@@ -2646,8 +2895,10 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
                    : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   if (!name) return;
+  int top = !dsm && recv < 0 && w->direct < 0 && w->cls < 0 && w->proc < 0 &&
+            prog_is_top_scope(c, &c->scopes[w->scope]);
   if (rk == NK_SelfNode) {
-    if (w->direct < 0) return;
+    if (w->direct < 0 && !top) return;
   }
   else if (!dsm || recv_is_method_param(c, recv, w->scope) ||
            !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
@@ -2660,13 +2911,22 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
     recv = av[0];
     nt_node_reset_keep_loc(nt, recv, "SelfNode");
   }
-  nt_node_reset_keep_loc(nt, id, "DefNode");
-  nt_node_set_str(nt, id, "name", mname);
-  nt_node_set_ref(nt, id, "receiver", dsm ? recv : -1);
-  nt_node_set_ref(nt, id, "parameters", pn);
-  nt_node_set_ref(nt, id, "body", body);
+  /* (main's define_method defines a public method, where a top-level def is private; the def takes the name's node) */
+  int def = id;
+  if (top) {
+    int args = nt_ref(nt, id, "arguments");
+    def = av[0];
+    nt_node_reset_keep_loc(nt, id, "CallNode");
+    nt_node_set_str(nt, id, "name", "public");
+    nt_node_set_ref(nt, id, "arguments", args);
+  }
+  nt_node_reset_keep_loc(nt, def, "DefNode");
+  nt_node_set_str(nt, def, "name", mname);
+  nt_node_set_ref(nt, def, "receiver", dsm ? recv : -1);
+  nt_node_set_ref(nt, def, "parameters", pn);
+  nt_node_set_ref(nt, def, "body", body);
   method_body_next_to_return(nt, body);
-  nt_rekey_scope(nt, id, blk, id);   /* the block's own variables are the def's: plain names */
+  nt_rekey_scope(nt, def, blk, def);   /* the block's own variables are the def's: plain names */
   nt_node_reset(nt, blk, "NilNode");
   free(mname);
 }
@@ -3020,6 +3280,8 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
       else if (dsm_rk == NK_SelfNode) dm_cls = class_id;
       else dm_cls = -1;
       dm_ok = dm_cls >= 0 || dm_cls == -2;
+      int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
+      if (own_answers) dm_ok = 0;
       if (dm_cls == -2) {
         singleton_reopen_mark(c, id, dm_recv, class_id);
         dm_cls = -1;
@@ -3032,7 +3294,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
          reattach the scope, and left at the top level it answers a bare call
          and `respond_to?` at main, where CRuby defines the method on the
          receiver at run time (`def self.included(base)` in a hook). */
-      if (!dm_ok && dm_recv >= 0 && !recv_is_method_param(c, dm_recv, scope_idx) &&
+      if (!dm_ok && !own_answers && dm_recv >= 0 && !recv_is_method_param(c, dm_recv, scope_idx) &&
           (dsm_rk == NK_ConstantReadNode || dsm_rk == NK_LocalVariableReadNode ||
            dsm_rk == NK_InstanceVariableReadNode || dsm_rk == NK_ClassVariableReadNode ||
            dsm_rk == NK_GlobalVariableReadNode)) {

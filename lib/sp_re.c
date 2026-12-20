@@ -291,8 +291,7 @@ void sp_re_frame_pop(sp_re_frame *f) {
 static uint64_t sp_re_eff(const sp_re_frame *f) {
   return !f ? 0 : f->kind != 0 ? f->home : f->serial;
 }
-sp_re_home_box *sp_re_home(void) {
-  sp_re_frame *x = (sp_re_frame *)sp_re_frame_top;
+static sp_re_home_box *sp_re_box_of(sp_re_frame *x) {
   if (!x) return NULL;
   /* (a proc's frame stands for its home, whose box it holds) */
   if (x->kind == 0 && !x->box) {
@@ -301,6 +300,15 @@ sp_re_home_box *sp_re_home(void) {
     x->box = h;
   }
   return x->box;
+}
+sp_re_home_box *sp_re_home(void) { return sp_re_box_of((sp_re_frame *)sp_re_frame_top); }
+void sp_re_yield_enter(sp_re_frame *f, sp_re_frame *m) {
+  sp_re_frame_push(f);
+  f->kind = 1;
+  f->home = sp_re_eff(m->prev);
+  f->lex = m;
+  f->box = sp_re_box_of(m->prev);
+  sp_re_load_from(m);
 }
 void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *hb) {
   uint64_t home = hb ? hb->serial : 0;

@@ -109,6 +109,19 @@ module OpenSSL
     native_func :sni_name,     [:int],                :cbinstr, "sp_ssl_sni_name"
     native_func :sni_keep,     [:int],                :int,     "sp_ssl_sni_keep"
     native_func :sni_switch,   [:int, :string, :string, :string, :int, :any, :int, :int, :int, :string], :int, "sp_ssl_sni_switch"
+    # The store context of a verify_callback call, read through the address of
+    # the call record the dispatcher is given (see StoreContext): preverify_ok,
+    # error, error string, depth, current certificate and chain as DER, and the
+    # answer the callback gives.
+    native_func :vstore_ok,           [:int],        :int,     "sp_ssl_vstore_ok"
+    native_func :vstore_error,        [:int],        :int,     "sp_ssl_vstore_error"
+    native_func :vstore_set_error,    [:int, :int],  :void,    "sp_ssl_vstore_set_error"
+    native_func :vstore_error_string, [:int],        :string,  "sp_ssl_vstore_error_string"
+    native_func :vstore_depth,        [:int],        :int,     "sp_ssl_vstore_depth"
+    native_func :vstore_cert_der,     [:int],        :cbinstr, "sp_ssl_vstore_cert_der"
+    native_func :vstore_chain_len,    [:int],        :int,     "sp_ssl_vstore_chain_len"
+    native_func :vstore_chain_der,    [:int, :int],  :cbinstr, "sp_ssl_vstore_chain_der"
+    native_func :vstore_set_result,   [:int, :int],  :void,    "sp_ssl_vstore_set_result"
     native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
     native_func :proto_check,  [:int, :int],                      :int, "sp_ssl_proto_check"
     # The last argument of connect_nb and accept_nb is the context's
@@ -216,10 +229,12 @@ module OpenSSL
       #include <stdint.h>
       void sp_ssl_set_alpn_dispatcher(void (*)(int64_t, int64_t));
       void sp_ssl_set_sni_dispatcher(void (*)(int64_t, int64_t));
+      void sp_ssl_set_verify_dispatcher(void (*)(int64_t, int64_t));
     C
     ffi_callback :alpn_dispatch_fn, [:int64, :int64], :void
     ffi_func :sp_ssl_set_alpn_dispatcher, [:alpn_dispatch_fn], :void
     ffi_func :sp_ssl_set_sni_dispatcher, [:alpn_dispatch_fn], :void
+    ffi_func :sp_ssl_set_verify_dispatcher, [:alpn_dispatch_fn], :void
   end
 
   # CRuby's: the version text of the library the program runs with.
@@ -301,6 +316,8 @@ module OpenSSL
       attr_accessor :ca_path
       attr_accessor :timeout
       attr_accessor :session_id_context
+      attr_reader :verify_callback
+      attr_accessor :verify_depth
 
       SESSION_CACHE_OFF = 0
       SESSION_CACHE_CLIENT = 1
@@ -333,6 +350,8 @@ module OpenSSL
         @ca_path = nil
         @timeout = nil
         @session_id_context = nil
+        @verify_callback = nil
+        @verify_depth = nil
         self.ssl_version = version unless version.nil?
       end
 
@@ -403,6 +422,13 @@ module OpenSSL
 
       # CRuby's NUM2LONG: an Integer as is, a Float truncated, anything else
       # a TypeError.
+      # CRuby converts a value handed to a C int with NUM2INT, which raises
+      # RangeError for one outside the int range (at SSLSocket.new).
+      def self.c_int_arg(value)
+        return value if value >= -2147483648 && value <= 2147483647
+        raise RangeError, "integer #{value} #{value > 0 ? "too big" : "too small"} to convert to 'int'"
+      end
+
       def self.integer_arg(value)
         return value if value.is_a?(Integer)
         return value.to_i if value.is_a?(Float)
@@ -459,6 +485,7 @@ module OpenSSL
         t += "o:#{@options}\n" unless @options.nil?
         t += "m:#{@session_cache_mode}\n" unless @session_cache_mode.nil?
         t += "t:#{SSLContext.integer_arg(@timeout)}\n" unless @timeout.nil?
+        t += "d:#{SSLContext.c_int_arg(SSLContext.integer_arg(@verify_depth))}\n" unless @verify_depth.nil?
         t += "f:#{SSLContext.string_arg(@ca_file).unpack1("H*")}\n" unless @ca_file.nil?
         t += "p:#{SSLContext.string_arg(@ca_path).unpack1("H*")}\n" unless @ca_path.nil?
         unless @session_id_context.nil?
@@ -489,6 +516,12 @@ module OpenSSL
         check_frozen
         AlpnCallback.sp_ssl_set_sni_dispatcher(SSL.method(:sni_dispatch)) if cb
         @servername_cb = cb
+      end
+
+      def verify_callback=(cb)
+        check_frozen
+        AlpnCallback.sp_ssl_set_verify_dispatcher(SSL.method(:verify_dispatch)) if cb
+        @verify_callback = cb
       end
 
       def verify_mode=(mode)
@@ -540,6 +573,10 @@ module OpenSSL
               self.alpn_protocols = params[:alpn_protocols]
             elsif name == :servername_cb
               self.servername_cb = params[:servername_cb]
+            elsif name == :verify_depth
+              self.verify_depth = params[:verify_depth]
+            elsif name == :verify_callback
+              self.verify_callback = params[:verify_callback]
             end
           end
         end
@@ -745,6 +782,20 @@ module OpenSSL
       nil
     end
 
+    # The answer is left at 0, a rejection, unless the callback returns a
+    # truthy value (see SSLSocket#__verify_select).
+    def self.verify_dispatch(token, slot)
+      sock = nil
+      begin
+        sock = ALPN_LOCK.synchronize { ALPN_SOCKETS[token] }
+        return nil unless sock
+        sock.__verify_select(slot)
+      rescue Exception
+        Native.vstore_set_result(slot, 0)
+      end
+      nil
+    end
+
     class SSLSocket
       # Not an IO: an ordinary object with the buffered surface mixed in and
       # the handle behind #to_io, exactly as CRuby has it.
@@ -762,6 +813,7 @@ module OpenSSL
         @io = io
         @context = context.nil? ? SSLContext.new : context
         @context.setup
+        SSLContext.c_int_arg(SSLContext.integer_arg(@context.verify_depth)) unless @context.verify_depth.nil?
         @handle = -1
         @hostname = nil
         @hostname_bytes = ""
@@ -899,6 +951,7 @@ module OpenSSL
         end
         case Native.want
         when 0
+          clear_alpn_token
           self
         when 1
           return :wait_readable unless exception
@@ -1134,6 +1187,21 @@ module OpenSSL
         nil
       end
 
+      # CRuby's ossl_ssl_verify_callback: the callback gets preverify_ok and
+      # the store context, and its truthy answer accepts the certificate.
+      def __verify_select(slot)
+        cb = @context.verify_callback
+        return unless cb
+        ok = Native.vstore_ok(slot) == 1
+        store = X509::StoreContext.new(slot)
+        begin
+          r = cb.call(ok, store)
+        ensure
+          store.__expire
+        end
+        Native.vstore_set_result(slot, r ? 1 : 0)
+      end
+
       def __sni_select(slot, name)
         @alpn_slot = slot
         begin
@@ -1157,7 +1225,7 @@ module OpenSSL
             if Native.sni_switch(slot, chain, curve, key_bytes,
                                  chosen.accept_verify_mode, chosen.cert_store,
                                  chosen.proto_min, chosen.proto_max, alpn_tok,
-                                 chosen.tuning) == 1
+                                 chosen.verify_callback.nil? || @alpn_token == 0 ? chosen.tuning : chosen.tuning + "v:#{@alpn_token}\n") == 1
               @context = chosen
             else
               raise SSLError, "SSL_accept returned an error: #{Native.last_error}"
@@ -1195,13 +1263,25 @@ module OpenSSL
             verify_host = live
           end
         end
-        h = Native.connect_nb(@io.fileno, @hostname_bytes, verify_host,
-                              verify, verify_hostname,
-                              @context.cert_store, @context.own_chain,
-                              key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
-                              @context.proto_min, @context.proto_max,
-                              @context.alpn_protos_bytes, @context.tuning)
+        clear_alpn_token
+        base_tuning = @context.tuning
+        h = -1
+        begin
+          @alpn_token = @context.verify_callback.nil? ? 0 : SSL.alpn_register(self)
+          tuning = base_tuning
+          tuning += "v:#{@alpn_token}\n" if @alpn_token != 0
+          h = Native.connect_nb(@io.fileno, @hostname_bytes, verify_host,
+                                verify, verify_hostname,
+                                @context.cert_store, @context.own_chain,
+                                key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
+                                @context.proto_min, @context.proto_max,
+                                @context.alpn_protos_bytes, tuning)
+        rescue Exception
+          clear_alpn_token
+          raise
+        end
         if h < 0
+          clear_alpn_token
           raise SSLError, "SSL_connect returned an error: #{Native.last_error}"
         end
         @handle = h
@@ -1218,17 +1298,26 @@ module OpenSSL
         clear_alpn_token
         need_alpn = !@context.alpn_select_cb.nil?
         need_sni = !@context.servername_cb.nil?
-        @alpn_token = (need_alpn || need_sni) ? SSL.alpn_register(self) : 0
-        alpn_tok = need_alpn ? @alpn_token : 0
-        sni_tok = need_sni ? @alpn_token : 0
+        need_verify = !@context.verify_callback.nil? || need_sni
+        base_tuning = @context.tuning
         h = -1
         begin
-          h = Native.accept_nb(fd, chain, curve, key_bytes,
-                               @context.accept_verify_mode, @context.cert_store,
-                               @context.proto_min, @context.proto_max, alpn_tok, sni_tok,
-                               @context.tuning)
-        ensure
-          clear_alpn_token if h < 0
+          @alpn_token = (need_alpn || need_sni || need_verify) ? SSL.alpn_register(self) : 0
+          alpn_tok = need_alpn ? @alpn_token : 0
+          sni_tok = need_sni ? @alpn_token : 0
+          tuning = base_tuning
+          tuning += "v:#{@alpn_token}\n" unless @context.verify_callback.nil?
+          begin
+            h = Native.accept_nb(fd, chain, curve, key_bytes,
+                                 @context.accept_verify_mode, @context.cert_store,
+                                 @context.proto_min, @context.proto_max, alpn_tok, sni_tok,
+                                 tuning)
+          ensure
+            clear_alpn_token if h < 0
+          end
+        rescue Exception
+          clear_alpn_token
+          raise
         end
         if h < 0
           reason = Native.last_error
@@ -1309,34 +1398,43 @@ module OpenSSL
         # set it: a loop back-edge is a preemption point, and a thread can
         # resume on another worker.
         want = Native.want
-        until want == 0
-          if want == 1
-            IO.select([@io])
-          elsif want == 2
-            IO.select(nil, [@io])
-          else
-            reason = Native.last_error
-            err = @alpn_error
-            @alpn_error = nil
-            clear_alpn_token
-            if @handle >= 0
-              Native.discard(@handle)
-              @handle = -1
-            end
-            raise err, cause: err.cause if err
-            raise SSLError, "#{what} returned an error: #{reason}"
-          end
-          cont_ok = false
-          begin
-            Native.handshake_cont(@handle)
-            cont_ok = true
-          ensure
-            unless cont_ok
+        begin
+          until want == 0
+            if want == 1
+              IO.select([@io])
+            elsif want == 2
+              IO.select(nil, [@io])
+            else
+              reason = Native.last_error
+              err = @alpn_error
+              @alpn_error = nil
               clear_alpn_token
-              @handle = -1
+              if @handle >= 0
+                Native.discard(@handle)
+                @handle = -1
+              end
+              raise err, cause: err.cause if err
+              raise SSLError, "#{what} returned an error: #{reason}"
             end
+            cont_ok = false
+            begin
+              Native.handshake_cont(@handle)
+              cont_ok = true
+            ensure
+              unless cont_ok
+                clear_alpn_token
+                @handle = -1
+              end
+            end
+              want = Native.want
+            end
+        rescue Exception
+          clear_alpn_token
+          if @handle >= 0
+            Native.discard(@handle)
+            @handle = -1
           end
-          want = Native.want
+          raise
         end
         clear_alpn_token
         self

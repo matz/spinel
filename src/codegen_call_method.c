@@ -1312,7 +1312,7 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
   const char *pp = proc_params_arg(method_proc_params(c, pmip));
   int definition = emit_method_definition(c, pmip, 0, !sup_unb, b);
-  int keep_class = c->has_alias_definitions && !sup_unb && c->scopes[pmip].is_cmethod && taken >= 0;
+  int keep_class = c->has_alias_definitions && !sup_unb && c->scopes[pmip].is_cmethod && (taken >= 0 || !self);
   if (keep_class) buf_puts(b, "sp_bm_set_self_class(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_puts(b, sup_unb ? "sp_bm_set_unbound(" : "");
@@ -1339,7 +1339,8 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
     emit_bm_abi_args(b, _rbb, _ab, _s, _fx, _rs, _ab ? _rt : _prt, _pa, _pf, _th, _tmin, _tmax); }
   if (sup_unb) buf_puts(b, ")");
   if (pp) buf_printf(b, ", %s)", pp);
-  if (keep_class) buf_printf(b, ", ((sp_Class){%d, NULL}))", taken);
+  if (keep_class && taken < 0) buf_printf(b, ", sp_bm_self_class(_t%d))", tvp);
+  else if (keep_class) buf_printf(b, ", ((sp_Class){%d, NULL}))", taken);
   if (definition) buf_puts(b, ")");
 }
 static void emit_super_method_value(Compiler *c, int recv, int tvp, int pmip, int sup_unb, Buf *b) {
@@ -1607,6 +1608,8 @@ static int emit_boxed_super_method(Compiler *c, int recv, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_BoundMethod *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD ? (sp_BoundMethod *)_t%d.v.p : NULL; "
                 "sp_box_nullable_obj((void *)(",
              tv, tvp, tv, tv, tv);
+  /* One function arm can cover captures on several subclasses. Only
+     the value at this use can establish the receiver for the parent. */
   for (int i = 0; i < n; i++) {
     buf_printf(b, "_t%d && %s_t%d->unbound && _t%d->fn == (sp_int)(uintptr_t)&%s ? ",
                tvp, arm[i].unbound ? "" : "!", tvp, tvp, mc_method(c, &c->scopes[arm[i].fn]));
@@ -1615,10 +1618,10 @@ static int emit_boxed_super_method(Compiler *c, int recv, Buf *b) {
       buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: super_method of a dynamic instance_method capture with an unresolved parent is not modeled\"), (sp_BoundMethod *)NULL)");
     else if (c->scopes[arm[i].parent].entry) {
       CplanClassArm a = { .kind = CP_CARM_ENTRY, .mi = arm[i].parent };
-      SuperCapture sc = { arm[i].capture, tvp, arm[i].unbound };
+      SuperCapture sc = { recv, tvp, arm[i].unbound };
       emit_arm_value(c, -1, &a, emit_super_capture_arm, &sc, b);
     }
-    else emit_super_method_value(c, arm[i].capture, tvp, arm[i].parent, arm[i].unbound, b);
+    else emit_super_method_value(c, recv, tvp, arm[i].parent, arm[i].unbound, b);
     buf_puts(b, " : ");
   }
   buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"super_method\", _t%d)), (sp_BoundMethod *)NULL)), SP_BUILTIN_METHOD); })", tv);

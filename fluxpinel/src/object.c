@@ -2567,8 +2567,10 @@ static const char *fx_obj_to_json(sp_RbVal v, void *w) {
     if (k) m = fx_find_method(k, to_json);
   }
   if (!m || m->vis != FX_VIS_PUBLIC || fx_json_shim_method(m)) return NULL;
-  /* (a String, Array or Hash of the runtime, which json writes itself) */
-  if (k && !fx_is_fx_object(v) && v.tag == SP_TAG_OBJ && (sp_rbval_is_string(v) || fx_is_array_class(k) || fx_is_hash_class(k)))
+  /* (a plain String, Array or Hash of the runtime, which json writes itself;
+     fx_is_array_class and fx_is_hash_class match subclasses of Array and Hash) */
+  if (k && !fx_is_fx_object(v) && v.tag == SP_TAG_OBJ &&
+      (k == fx_builtin("String") || k == fx_builtin("Array") || k == fx_builtin("Hash")))
     return NULL;
   /* (an instance of a subclass of Array, Hash or String, which the walk
      hands over under the id of its class: the method takes it under the

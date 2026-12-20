@@ -3241,7 +3241,8 @@ CplanAliasUndef cplan_alias_undef(Compiler *c, int id);
    whether this is remove_method (1) or undef / undef_method (0). */
 typedef struct {
   const char *name;
-  int cls, sg, is_remove;
+  int cls, sg, is_remove, string_name;
+  char eval_cell[32];   /* when set, string_name holds only while this cell is zero */
   CplanCells present;
   int prepend[VER_MAX_ARMS];   /* a module version is visible only after this prepend */
   const LocalVar *write_gvar;
@@ -3249,7 +3250,7 @@ typedef struct {
   const LocalVar *retire_builtin;
 } CplanBodyRemove;
 /* A class-body name needing a presence check or a runtime edit. */
-int cplan_class_remove_step(Compiler *c, int id, int cls, const char *name, CplanBodyRemove *out);
+int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemove *out);
 int cplan_body_remove_targets(Compiler *c, int id, int *tgts, int cap);
 int cplan_body_remove_step(Compiler *c, int id, int cls, int k, CplanBodyRemove *out);
 int cplan_env_per_class_ok(Compiler *c, int id);

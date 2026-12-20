@@ -5773,6 +5773,21 @@ static int enum_stream_kind(const char *nm, int argc) {
       return enum_stream_rows[i].kind;
   return -1;
 }
+/* Enumerable's methods that hand their arguments to #each (CRuby's
+   enum_to_a, enum_to_h, enum_each_entry, enum_each_with_index,
+   enum_reverse_each): `obj.to_a(3)` runs `obj.each(3)` */
+static const char *const enum_each_args_names[] = {
+  "to_a", "entries", "to_h", "each_entry", "each_with_index", "reverse_each", NULL };
+static int enum_each_args_name(const char *nm) { return nm && str_in(nm, enum_each_args_names); }
+/* whether a call of one of them passes an argument */
+static int enum_each_args_wanted(Compiler *c) {
+  for (int i = 0; enum_each_args_names[i]; i++)
+    for (int id = an_calls_named_first(c, enum_each_args_names[i]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0; call_args(c->nt, id, &an);
+      if (an > 0) return 1;
+    }
+  return 0;
+}
 /* The helpers a call of the program asks for, a bit per ES_* kind: a call
    of one of the names with a block and the helper's argument count */
 static int enum_stream_wanted(Compiler *c) {
@@ -6181,6 +6196,7 @@ static void synth_enum_to_a(Compiler *c) {
   int *eachdef = sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
   int ncls = 0;
   int want = enum_stream_wanted(c);
+  int want_args = enum_each_args_wanted(c);
   for (int s = 0; s < c->nscopes; s++) {
     Scope *m = &c->scopes[s];
     if (!m->name || m->is_cmethod || m->class_id < 0) continue;
@@ -6283,7 +6299,12 @@ static void synth_enum_to_a(Compiler *c) {
     if (packed) yarity = 1;
     /* a packed class also gets the values as yielded, for the methods that
        hand them to their block as yielded (map, flat_map, `for`) */
-    for (int raw = 0; raw <= packed; raw++) {
+    /* ...and, where the program passes arguments to an Enumerable method
+       that hands them to #each (enum_each_args_wanted), a collector that
+       forwards them: __enum_to_a_args(*__enum_args, **__enum_kw) */
+    for (int v = 0; v < 3; v++) {
+      int raw = v == 1, fwd = v == 2;
+      if ((raw && !packed) || (fwd && !want_args)) continue;
       int arr = ast_array(nt, NULL, 0);
       int accw = ast_lvar_write(nt, "__enum_acc", arr);
       char enames[8][16];
@@ -6341,16 +6362,38 @@ static void synth_enum_to_a(Compiler *c) {
       int eachcall = nt_new_node(nt, "CallNode");
       nt_node_set_str(nt, eachcall, "name", "each");
       nt_node_set_ref(nt, eachcall, "block", blk);
+      int def = eachdef[k];
+      if (fwd) {
+        int fa[2];
+        fa[0] = nt_new_node(nt, "SplatNode");
+        nt_node_set_ref(nt, fa[0], "expression", te_lvread(nt, "__enum_args"));
+        int dsplat = nt_new_node(nt, "AssocSplatNode");
+        nt_node_set_ref(nt, dsplat, "value", te_lvread(nt, "__enum_kw"));
+        fa[1] = nt_new_node(nt, "KeywordHashNode");
+        nt_node_set_arr(nt, fa[1], "elements", &dsplat, 1);
+        nt_node_set_ref(nt, eachcall, "arguments", ast_args(nt, fa, 2));
+        int rest = nt_new_node(nt, "RestParameterNode");
+        nt_node_set_str(nt, rest, "name", "__enum_args");
+        int krest = nt_new_node(nt, "KeywordRestParameterNode");
+        nt_node_set_str(nt, krest, "name", "__enum_kw");
+        int dparams = nt_new_node(nt, "ParametersNode");
+        nt_node_set_ref(nt, dparams, "rest", rest);
+        nt_node_set_ref(nt, dparams, "keyword_rest", krest);
+        def = nt_new_node(nt, "DefNode");
+        nt_node_set_str(nt, def, "name", "__enum_to_a_args");
+        nt_node_set_ref(nt, def, "parameters", dparams);
+      }
       int accr2 = ast_lvar_read(nt, "__enum_acc");
       int body = nt_new_node(nt, "StatementsNode");
       int stmts[3] = { accw, cplan_range_each_call(c, &versions, eachcall), accr2 };
       nt_node_set_arr(nt, body, "body", stmts, 3);
 
-      Scope *ms = comp_scope_new(c, raw ? "__enum_to_a_raw" : "__enum_to_a", eachdef[k]);
+      Scope *ms = comp_scope_new(c, fwd ? "__enum_to_a_args" : raw ? "__enum_to_a_raw" : "__enum_to_a", def);
       elab_names_add(c, ms->name);   /* a call of it runs the program's #each */
       { ms->class_id = cls[k]; comp_touch_scope_shape(c, ms->idx); }
       { ms->body = body; comp_touch_scope(ms->idx); }
       int ms_idx = c->nscopes - 1;
+      if (fwd) { nt_node_set_ref(nt, def, "body", body); collect_def_params(c, def, ms); }
       /* register_locals already ran (before synthesis), so intern this scope's
          locals here; types are filled in by the inference fixpoint that follows. */
       scope_local_intern(ms, "__enum_acc");
@@ -16673,8 +16716,10 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* ...but for a class whose method_missing answers each (synth_enum_to_a), which has no own #each to
        walk: there the redirect, answering the receiver as the block form does */
     int cid = ty_object_class(rt);
-    int ewi_mm = 0;
-    if (sp_streq(nm, "each_with_index")) {
+    int ewi_mm = 0, qargc = 0;
+    call_args(nt, id, &qargc);
+    /* (one given arguments for #each takes the collector that forwards them, below) */
+    if (sp_streq(nm, "each_with_index") && qargc == 0) {
       if (cid < 0 || cid >= c->nclasses || call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 ||
           call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
       ewi_mm = 1;
@@ -16747,6 +16792,18 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (nt_ref(nt, id, "block") >= 0 &&
         (is_each_window(nm) || ewi_mm))
       nt_node_set_int(nt, id, "enum_self_result", recv);
+    /* the arguments of one that hands them to #each go to the collector
+       that forwards them: `obj.to_a(3)` reads `obj.__enum_to_a_args(3).to_a` */
+    if (qargc > 0 && enum_each_args_name(qn) &&
+        call_target(c, id, cid, "__enum_to_a_args", CT_METHODS, NULL) >= 0) {
+      if (an_interpose_recv_call(c, id, "__enum_to_a_args", nt_ref(nt, id, "arguments")) < 0) continue;
+      nt_node_set_ref(nt, id, "arguments", -1);
+      /* (a block form of the iterators answers the receiver) */
+      if (nt_ref(nt, id, "block") >= 0 && !sp_streq(qn, "to_a") && !sp_streq(qn, "entries") && !sp_streq(qn, "to_h"))
+        nt_node_set_int(nt, id, "enum_self_result", recv);
+      changed = 1;
+      continue;
+    }
     const char *matn = enum_source_helper(c, id, cid, nm);
     if (an_interpose_recv_call(c, id, matn, -1) >= 0) changed = 1;
   }
@@ -58511,12 +58568,14 @@ static void an_private_ivar_names(Compiler *c) {
 }
 void analyze_program(Compiler *c) {
   g_join_c = c;
+  /* Capture source IDs before a Symbol block becomes a named call. */
+  elab_note_removal_ids(c);
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
-     `super` in Hash/Array subclasses on the NodeTable before any analysis
-     pass inspects the AST, so written-name/symbol tracking and pruning see
+     `super` in Hash/Array subclasses on the NodeTable before registration,
+     so written-name/symbol tracking and pruning see
      the lowered block/call shapes directly while keeping spinel_parse.c
      strictly read-only on Prism. The same rows also stay registered at the
      top of an_phase_desugar_register so class_eval splices lower too. */

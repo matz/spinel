@@ -1,0 +1,21 @@
+:left
+true
+true
+:middle
+false
+true
+"halt"
+false
+3
+:item
+:item
+2
+:one
+"method 'missing' not defined in #<Class:Factory>"
+:missing
+true
+false
+2
+:removed
+:first
+2

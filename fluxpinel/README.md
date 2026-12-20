@@ -272,6 +272,8 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   limits.
 - [docs/app_guide.md](docs/app_guide.md) tells how to write an app so
   that the interpreter runs a small part of it.
+- [docs/targets.md](docs/targets.md) has the results and the numbers
+  of the target apps.
 
 `--with-irb` puts IRB in the binary with the interpreter. The binary runs
 the program as before. With `--irb` as its first argument, it loads the
@@ -288,6 +290,8 @@ irb(main):001> Formula.value("6 * 7")
   on a machine with no Ruby.
 - The arguments after `--irb` are options of IRB.
 - The binary is about 3.5 MB larger.
+- A binary with the interpreter links libssl, libcrypto, libffi, libz
+  and libzstd as shared libraries, with or without IRB.
 - The option takes a program that spinel refuses. For a program that
   spinel compiles, the command fails: such a binary has no interpreter.
 

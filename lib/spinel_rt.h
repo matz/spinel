@@ -14145,6 +14145,10 @@ void sp_big_step_cap_scan(void *p);
 sp_RbVal sp_poly_upto_enum_m(sp_RbVal r, sp_RbVal lim, int up, const sp_PolyModeOps *ops);
 static inline sp_RbVal sp_poly_upto_enum(sp_RbVal r, sp_RbVal lim, int up) { return sp_poly_upto_enum_m(r, lim, up, sp_poly_mode_ops()); }
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr);
+/* A blockless each or reverse_each (rev): over an Array, an Enumerator that
+   reads the Array as it is walked (sp_enum_ary_new); any other receiver's
+   laid out now (sp_Enumerator_new_from, _rev) */
+sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev);
 /* Wrap an already-built poly array as an Enumerator, taking ownership of it
    (no re-snapshot). Lets callers that already hold a fresh array skip the
    sp_enum_items_from copy in sp_Enumerator_new_from. */

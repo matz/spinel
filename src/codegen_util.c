@@ -4277,7 +4277,57 @@ static int const_lit_read(Compiler *c, const LocalVar *lv) {
   Repr s = repr_of_slot(c, lv), l = repr_of(c, lit);
   return s.kind == RK_SCALAR && l.kind == RK_SCALAR && !s.big && !l.big && s.as_ty == l.as_ty ? lit : -1;
 }
+static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
+/* `K::NM` where a superclass of K's holds NM and an include that may not run (`include M if c`) brings an NM of
+   its module's ahead of it: the module's where the run says the include ran. The module's slot, or NULL where
+   the read is no such one or the two slots are held differently. */
+static const LocalVar *const_read_may_mixin_ahead(Compiler *c, int id, const LocalVar *lv, int *pk, int *mm, const char **mk) {
+  const NodeTable *nt = c->nt;
+  if (!lv || view_const_read_done(c, id)) return NULL;
+  /* (a bare NM in a body of K's or a method of it, which no body around it holds: K's ancestry, as K::NM) */
+  if (nt_kind(nt, id) == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, id, "name");
+    *pk = elab_cref_at(c, id);
+    if (*pk < 0) {
+      /* (a method's: the class its def was written in, not a copy's include or subclass) */
+      const Scope *s = comp_scope_of(c, id);
+      int src = s && s->def_node >= 0 ? comp_def_oldest(c, s->def_node) : -1;
+      s = src >= 0 ? &c->scopes[src] : NULL;
+      *pk = s && !s->is_include_copy && !s->is_extend_copy && !s->is_cmethod_copy && !s->origin_module_ci ? s->class_id : -1;
+    }
+    if (*pk < 0 || *pk >= c->nclasses || !nm) return NULL;
+    int kc = -1;
+    const char *sk = const_get_resolve(c, *pk, nm, &kc);
+    if (!sk || !sp_streq(sk, lv->name)) return NULL;
+    return const_may_mixin_ahead_slot(c, *pk, nm, lv, mm, mk);
+  }
+  if (nt_kind(nt, id) != NK_ConstantPathNode) return NULL;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0 || !nt_kind_is_constant(nt_kind(nt, par))) return NULL;
+  *pk = const_node_class_index(c, par);
+  const char *leaf = nt_str(nt, id, "qc_orig_name") ? nt_str(nt, id, "qc_orig_name") : nt_str(nt, id, "name");
+  return const_may_mixin_ahead_slot(c, *pk, leaf, lv, mm, mk);
+}
+/* See compiler.h. */
+const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv, int *mm, const char **mk) {
+  *mm = k >= 0 && lv ? class_const_by_may_mixin_ahead(c, k, nm, mk) : -1;
+  const LocalVar *mv = *mm >= 0 && *mk ? comp_const(c, *mk) : NULL;
+  if (!mv || mv == lv || const_has_flag(mv) || mv->type != lv->type) return NULL;
+  Repr a = repr_of_slot(c, lv), m = repr_of_slot(c, mv);
+  return a.kind == m.kind && a.as_ty == m.as_ty && a.handle == m.handle && a.big == m.big ? mv : NULL;
+}
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
+  int pk = -1, mm = -1;
+  const char *mk = NULL;
+  if (!slot && const_read_may_mixin_ahead(c, id, lv, &pk, &mm, &mk)) {
+    buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : ", pk, mm, mk);
+    emit_const_slot_read_at(c, id, lv, key, slot, own, b);
+    buf_puts(b, ")");
+    return;
+  }
+  emit_const_slot_read_at(c, id, lv, key, slot, own, b);
+}
+static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int lit = slot ? -1 : const_lit_read(c, lv);
   if (!const_has_flag(lv)) {
     /* (a constant only an include that may not run brings: asked of the run) */
@@ -9611,6 +9661,11 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   HolderRef ch;
   int ci2 = holder_const_slot(c, id, ck, &ch) ? cp_const_index(c, ch.lv) : -1;
   if (ci2 >= 0) { hit = 1; cp_mark_const_live(ci2, pruned, wl, wl_tail); }
+  /* (and the constant of a module an include that may not run brings ahead, which the read may answer) */
+  int apk = -1, amm = -1;
+  const char *amk = NULL;
+  const LocalVar *amv = ci2 >= 0 ? const_read_may_mixin_ahead(c, id, ch.lv, &apk, &amm, &amk) : NULL;
+  if (amv) cp_mark_const_live(cp_const_index(c, amv), pruned, wl, wl_tail);
   if (k == NK_ConstantPathNode) {
     int par_id = nt_ref(nt, id, "parent");
     int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||

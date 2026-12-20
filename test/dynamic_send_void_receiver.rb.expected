@@ -1,0 +1,6 @@
+false
+[:abstract, "no logger"]
+false
+[]
+[:direct, [:recv], "direct"]
+[false, true, false]

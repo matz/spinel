@@ -29250,6 +29250,13 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       if (!bp) break;
       LocalVar *lv = scope_local_intern(bs, bp); lv->is_block_param = 1;
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, deflt); changed = 1; }
+      /* (an escaping literal's parameter a block inside it assigns, which keeps it from the parameter's own
+         slot (the desugar's P_ split): typed by that write alone, it read the boxed argument a caller out of
+         sight passes as the written kind, `instance_exec(5, &obj)` with obj.to_proc's literal a segfault) */
+      else if (deflt == TY_POLY && lv->type != TY_POLY && nt_kind(nt, block) == NK_BlockNode &&
+               subtree_writes_var(c, nt_ref(nt, block, "body"), bp, VW_LOCAL)) {
+        lv_set_type(lv, TY_POLY); changed = 1;
+      }
     }
     return changed | 2;
   }

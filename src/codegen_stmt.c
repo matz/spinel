@@ -2104,9 +2104,12 @@ int strbuf_seq_nil_tail(Compiler *c, int v) {
   return 0;
 }
 /* The slot's nil for sequence v (strbuf_seq_nil_tail): the statements
-   before the nil run first, in order, as an expression. */
+   before the nil run first, in order, as an expression. A sequence bound
+   (a call's nil head ran it ahead of its test, `h.r = (puts "w"; nil)`
+   with an h that may be nil) has run: it is the slot's nil alone. */
 void emit_strbuf_seq_nil(Compiler *c, int v, Buf *b) {
   const NodeTable *nt = c->nt;
+  if (view_value_slot(c, v) >= 0) { buf_puts(b, "(sp_String *)NULL"); return; }
   Buf pre; memset(&pre, 0, sizeof pre);
   for (int u = v; u >= 0 && nt_kind(nt, u) == NK_ParenthesesNode;) {
     int body = nt_ref(nt, u, "body");
@@ -17892,19 +17895,17 @@ static void emit_class_removes(Compiler *c, int ci, int call, Buf *b, int indent
                     "sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a symbol nor a string\", sp_poly_inspect(_t%d))); }\n", t, t, t);
       continue;
     }
-    const char *m = nt_str(nt, argv[a], ak == NK_SymbolNode ? "value" : "unescaped");
-    if (!m) continue;
     CplanBodyRemove step;
-    if (cplan_class_remove_step(c, call, ci, m, &step)) emit_remove_step(c, &step, b, indent, 0);
+    if (cplan_class_remove_step(c, call, ci, argv[a], &step)) emit_remove_step(c, &step, b, indent, 0);
   }
 }
-/* Is call id a remove_method or undef_method the record holds as a version of a body (elab_body_call_version): a
-   statement of a class or singleton class body that runs in a lambda, a block or a method, which writes its version's
-   cells where it runs rather than standing as the body's declaration? */
+/* A method body edit or a class declaration requiring ordered
+   runtime checks writes its own cells as each name succeeds. */
 static int body_edit_version(Compiler *c, int id) {
   const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
-  int cls = -1, sg = 0;
-  return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) && elab_body_call_version(c, id, &cls, &sg) >= 0;
+  int target;
+  return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) &&
+         cplan_body_remove_targets(c, id, &target, 1) > 0;
 }
 /* The statement list of a class body with rescue, else or ensure clauses
    (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,
@@ -22405,7 +22406,19 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   if (ty_k == NK_ParenthesesNode) {
     int pb = nt_ref(nt, id, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    if (pn > 0 && nt_is_jump(nt, ps[pn - 1])) {
+    /* (...and one ending in a conditional with a super arm, whose arms run as statements: `(c ? super : nil)` in
+       an initialize, whose super has no C value) */
+    NodeKind lk = pn > 0 ? nt_kind(nt, ps[pn - 1]) : NK_NilNode;
+    int super_arm = 0;
+    if (lk == NK_IfNode || lk == NK_UnlessNode) {
+      const char *arms[2] = { "statements", lk == NK_UnlessNode ? "else_clause" : "subsequent" };
+      for (int a = 0; a < 2 && !super_arm; a++) {
+        int v = nt_ref(nt, ps[pn - 1], arms[a]);
+        if (v >= 0 && nt_kind(nt, v) == NK_ElseNode) v = nt_ref(nt, v, "statements");
+        super_arm = v >= 0 && vp_one(nt, v, VPS_NONE, &v) == VP1_NODE && nt_is_super_kind(nt_kind(nt, v));
+      }
+    }
+    if (pn > 0 && (nt_is_jump(nt, ps[pn - 1]) || super_arm)) {
       for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
       return;
     }

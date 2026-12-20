@@ -37791,6 +37791,11 @@ static void conv_reader(Compiler *c, int k, const char *name, CplanConvReader *r
   }
 }
 
+/* See call_plan.h. */
+int conv_hook_is_mm(Compiler *c, int mi) {
+  return mi >= 0 && c->scopes[mi].name && strncmp(c->scopes[mi].name, "__mmc ", 6) == 0;
+}
+
 /* A method that a call passing one positional argument binds with nothing
    more, as the numeric coerce protocol calls #coerce with the other operand:
    the first parameter is a positional one, and each after it is one that
@@ -37819,7 +37824,16 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
   int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
   if (tmi < 0) {
     conv_reader(c, i, mname, reader);
-    return none;
+    /* (a reader of the name answers it, not a method_missing) */
+    MethodLookup attr = { .def_class = -1 };
+    if (call_attr_target(c, -1, i, mname, 0, &attr)) return none;
+    /* (else the method that calls a method_missing of the program for it, desugar_conv_method_missing) */
+    char hn[64];
+    snprintf(hn, sizeof hn, "__mmc %s", mname);
+    MethodLookup hl = { .def_class = -1 };
+    int hmi = call_target(c, -1, i, hn, CT_METHODS | CT_SHARED, &hl);
+    if (hmi < 0 || hl.def_class < 0 || !c->scopes[hmi].reachable) return none;
+    return (CplanClassHook){ hmi, hl.def_class };
   }
   if (ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) || c->scopes[tmi].yields) return none;
   if (!any_shape && c->scopes[tmi].ret != want && c->scopes[tmi].ret != TY_POLY) return none;

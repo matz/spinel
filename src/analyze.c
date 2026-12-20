@@ -13059,6 +13059,67 @@ static int desugar_missing_method_obj(Compiler *c) {
   return changed;
 }
 
+/* The conversions a run-time conversion makes through the bridge (sp_obj_conv_sw, emit_conv_bridge) that a
+   method_missing of the program may answer, as CRuby's rb_check_funcall calls it */
+static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_r", "to_c", NULL };
+/* An object of a program class k whose own method_missing stands where k has no method of a conversion's name
+   (nor an attribute reader of it): CRuby's rb_check_funcall calls method_missing for the conversion, unless a
+   respond_to_missing? of the program answers false (no conversion), and takes a NoMethodError out of it as no
+   conversion where the program has no respond_to_missing?. A method of k stands for that call, whose answer
+   :__mmc_none is no conversion, the bridge's row for none:
+     def `__mmc to_int` = respond_to_missing?(:to_int, true) ? method_missing(:to_int) : :__mmc_none
+     def `__mmc to_int` = begin; method_missing(:to_int); rescue NoMethodError; :__mmc_none; end
+   It is as live as the conversion's name is (synth_stands_for); the bridge calls it where the class has no
+   method of the name (cplan_conv_bridge_hook). */
+static int desugar_conv_method_missing(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, nsc = c->nscopes;
+  for (int s = 0; s < nsc; s++) {
+    const Scope *mm = &c->scopes[s];
+    int k = mm->class_id;
+    if (!mm->name || !sp_streq(mm->name, METHOD_MISSING_NAME) || mm->is_cmethod || mm->def_node < 0 ||
+        k < 0 || k >= c->nclasses) continue;
+    ClassInfo *ci = &c->classes[k];
+    if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || comp_class_is_module(c, ci)) continue;
+    int builtin = 0;
+    for (int r = k; r >= 0 && !builtin; r = c->classes[r].parent) builtin = is_builtin_reopen(c->classes[r].name);
+    if (builtin) continue;
+    int rtm = call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0;
+    for (int w = 0; conv_mm_names[w]; w++) {
+      const char *x = conv_mm_names[w];
+      char hname[64];
+      snprintf(hname, sizeof hname, "__mmc %s", x);
+      MethodLookup attr = { .def_class = -1 };
+      if (call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr)) continue;
+      /* (the helper this pass made in an earlier round) */
+      if (call_target(c, -1, k, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
+      comp_sym_intern(c, x);
+      comp_sym_intern(c, "__mmc_none");
+      int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE), none = nt_new_node(nt, "SymbolNode");
+      nt_node_set_str(nt, none, "value", "__mmc_none");
+      int body;
+      if (rtm) {
+        int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
+        nt_node_set_str(nt, qs, "value", x);
+        int qv[2] = { qs, nt_new_node(nt, "TrueNode") };
+        nt_node_set_arr(nt, qa, "arguments", qv, 2);
+        int ask = te_call(nt, -1, RESPOND_TO_MISSING_NAME, qa, -1), el = nt_new_node(nt, "ElseNode");
+        body = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, body, "predicate", ask);
+        nt_node_set_ref(nt, body, "statements", te_stmts1(nt, call));
+        nt_node_set_ref(nt, el, "statements", te_stmts1(nt, none));
+        nt_node_set_ref(nt, body, "subsequent", el);
+      }
+      else body = disp_rescue_no_method(c, call, none);
+      int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
+      synth_def_scope(c, k, hname, def, 0);
+      mm = &c->scopes[s];
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 /* An under-supplied call (`m(1)` against `def m(a, b)`) raises ArgumentError
    at runtime (args_raise), so the missing params never carry a real value --
    but with NO other call site they also never receive a type, the body can't
@@ -59742,6 +59803,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_builtin_super_method", desugar_builtin_super_method(c));  /* m.super_method behind a builtin -> its capture */
     ch |= AN_PASS("desugar_builtin_method_obj", desugar_builtin_method_obj(c));       /* builtin recv.method(:sym) -> wrapper def */
     ch |= AN_PASS("desugar_missing_method_obj", desugar_missing_method_obj(c));       /* respond_to_missing? recv.method(:sym) -> method_missing wrapper */
+    ch |= AN_PASS("desugar_conv_method_missing", desugar_conv_method_missing(c));     /* a conversion method_missing answers -> `__mmc to_int` */
     ch |= AN_PASS("desugar_class_body_bare_new", desugar_class_body_bare_new(c));      /* class body `new(x)` -> `Klass.new(x)` */
     ch |= AN_PASS("desugar_bare_class_self_calls", desugar_bare_class_self_calls(c));    /* cmethod `const_get(:K)` -> `self.const_get(:K)` */
     ch |= AN_PASS("desugar_bare_sg_reader_calls", desugar_bare_sg_reader_calls(c));

@@ -3395,16 +3395,16 @@ void register_module_functions(Compiler *c) {
   }
 }
 
-/* Method name carried by a `private`/`public`/`protected` symbol/string arg. */
+/* Only complete names can be looked up in C-string method tables.
+   A literal with an embedded NUL must retain its Ruby byte length. */
 const char *vis_arg_name(const NodeTable *nt, int arg) {
   NodeKind ak = nt_kind(nt, arg);
-  if (ak == NK_NONE) return NULL;
-  if (ak == NK_SymbolNode) return nt_str(nt, arg, "value");
-  if (ak == NK_StringNode) {
-    const char *s = nt_str(nt, arg, "content");
-    return s ? s : nt_str(nt, arg, "unescaped");
-  }
-  return NULL;
+  const char *key;
+  if (ak == NK_SymbolNode) key = "value";
+  else if (ak == NK_StringNode) key = nt_str(nt, arg, "content") ? "content" : "unescaped";
+  else return NULL;
+  const char *s = nt_str(nt, arg, key);
+  return s && nt_str_len(nt, arg, key) == strlen(s) ? s : NULL;
 }
 
 static int vis_order_cmp(const void *a, const void *b) {
@@ -4443,31 +4443,51 @@ static void refuse_struct_string_name(Compiler *c, int val) {
   exit(1);
 }
 
-/* The member names of record call `val` as register_struct_members reads
-   them (a Symbol, a String after the first argument, a name the compiler
-   computes, a splat of a list it reads), without "@": into out (at most
-   cap), their count. A name it cannot read is left out; the registration
-   refuses it. */
-int struct_member_names(Compiler *c, int val, const char **out, int cap) {
+/* The member names contributed by one record argument, as registration
+   reads it. A leading String names a Struct, not its first member. */
+static int struct_arg_members(Compiler *c, int arg, int first_struct, const char **names) {
   const NodeTable *nt = c->nt;
-  int an; const int *argv = nt_call_args(nt, val, &an);
-  int data = class_def_record_is_data(nt, val), n = 0;
+  NodeKind k = nt_kind(nt, arg);
+  if (k == NK_KeywordHashNode || (first_struct && k == NK_NilNode)) return 0;
+  if (k == NK_SplatNode) {
+    int se = nt_ref(nt, arg, "expression");
+    return se >= 0 ? resolve_symbol_list(c, se, names, 128, 0) : -1;
+  }
+  int str = 0;
+  names[0] = resolve_member_symbol(c, arg, &str);
+  return names[0] && !(first_struct && str);
+}
+
+/* Names registration cannot read are left for it to refuse. */
+int struct_member_names(Compiler *c, int val, const char **out, int cap) {
+  int an; const int *argv = nt_call_args(c->nt, val, &an);
+  int data = class_def_record_is_data(c->nt, val), n = 0;
   for (int a = 0; a < an && n < cap; a++) {
-    NodeKind k = nt_kind(nt, argv[a]);
-    if (k == NK_KeywordHashNode) continue;
-    if (k == NK_SplatNode) {
-      int se = nt_ref(nt, argv[a], "expression");
-      const char *syms[128];
-      int en = se >= 0 ? resolve_symbol_list(c, se, syms, 128, 0) : -1;
-      for (int e = 0; e < en && n < cap; e++) if (syms[e]) out[n++] = syms[e];
-      continue;
-    }
-    if (a == 0 && !data && k == NK_NilNode) continue;
-    int str = 0;
-    const char *m = resolve_member_symbol(c, argv[a], &str);
-    if (m && !(str && a == 0 && !data)) out[n++] = m;
+    const char *names[128];
+    int count = struct_arg_members(c, argv[a], !a && !data, names);
+    for (int i = 0; i < count && n < cap; i++) if (names[i]) out[n++] = names[i];
   }
   return n;
+}
+
+/* The builder installs its accessors before running the block. The load
+   record can ask before register_struct_members has filled the class. */
+int struct_member_accessor(Compiler *c, int val, const char *name) {
+  int an; const int *argv = nt_call_args(c->nt, val, &an);
+  int data = class_def_record_is_data(c->nt, val);
+  size_t len = strlen(name);
+  int writer = !data && is_writer_name(name);
+  for (int a = 0; a < an; a++) {
+    const char *names[128];
+    int count = struct_arg_members(c, argv[a], !a && !data, names);
+    for (int i = 0; i < count; i++) {
+      if (!names[i]) continue;
+      /* A reader can itself end in '=', as with Struct.new(:[]=). */
+      if (sp_streq(names[i], name)) return 1;
+      if (writer && strlen(names[i]) == len - 1 && !memcmp(name, names[i], len - 1)) return 1;
+    }
+  }
+  return 0;
 }
 
 void register_struct_members(Compiler *c, ClassInfo *cls, int val) {

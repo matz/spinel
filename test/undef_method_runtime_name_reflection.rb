@@ -28,3 +28,11 @@ p Kid.method_defined?(:alpha, true), Kid.method_defined?(:alpha, false)
 Base.drop(names[1])
 p Base.instance_methods(false).sort, Kid.method_defined?(:beta)
 p [b, k].map { |x| x.respond_to?(:beta) }
+
+# An unknown String leaves the edit log alone. Look up both existing
+# entries and fresh names after the edits above.
+flag = ARGV.empty?
+p Kid.method_defined?(+"alpha", flag)
+p Base.method_defined?(+"alpha", flag)
+p Base.method_defined?(+"beta", flag)
+20.times { |i| raise if Kid.method_defined?("missing_#{i}", flag) }

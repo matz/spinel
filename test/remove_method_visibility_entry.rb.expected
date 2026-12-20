@@ -1,0 +1,13 @@
+[:added, :run]
+true
+[:removed, :run]
+false
+1
+[:added, :run]
+true
+[:removed, :run]
+false
+"method 'run' not defined in Same"
+:act
+:key
+:changed

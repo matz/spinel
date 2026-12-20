@@ -10622,17 +10622,16 @@ static SP_O0_INLINE const char *sp_kw_key_name(sp_RbVal k) {
   return NULL;
 }
 static SP_O0_INLINE const char *sp_poly_to_name(sp_RbVal k) {
-  const char *n = sp_kw_key_name(k);
-  /* an object of the program with #to_str is converted through it, as
-     rb_check_id does; its answer is checked as an argument's is */
-  if (!n && k.tag == SP_TAG_OBJ && k.cls_id >= 0 && k.v.p && sp_obj_to_str_fn) {
-    int found = 0;
-    SP_GC_ROOT_RBVAL(k);
-    sp_RbVal r = sp_obj_to_str_fn((int)k.cls_id, k.v.p, &found);
-    if (found) return sp_obj_to_str_answer(r, sp_poly_class_name(k));
+  if (k.tag == SP_TAG_SYM) return sp_sym_to_s_frozen((sp_sym)k.v.i);
+  SP_GC_ROOT_RBVAL(k);
+  sp_RbVal str = sp_poly_check_str_box(k);
+  if (!sp_poly_nil_p(str)) {
+    SP_GC_ROOT_RBVAL(str);
+    const char *bytes = sp_strface_b_box(str);
+    return bytes ? bytes : sp_obj_to_str_answer(str, sp_poly_class_name(k));
   }
-  if (!n) sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
-  return n;
+  sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(k)));
+  return sp_str_empty;
 }
 /* The order an object's ivars were first assigned in. A class whose
    assignment order can differ between its objects keeps, beside each ivar,

@@ -666,6 +666,7 @@ void register_struct_members(Compiler *c, ClassInfo *cls, int val);
 /* The member names a splat's list resolves to (`Struct.new(*KEYS)`), or -1 */
 int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int depth);
 int struct_member_names(Compiler *c, int val, const char **out, int cap);   /* a record call's member names, as registered */
+int struct_member_accessor(Compiler *c, int val, const char *name);
 void register_structs(Compiler *c);
 void register_singleton_defs(Compiler *c);
 void register_attr_versions(Compiler *c);

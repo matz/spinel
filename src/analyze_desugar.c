@@ -2910,6 +2910,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
         int cl = nt_clone_subtree(nt, d);
         if (cl >= 0) {
           if (visibility_of_name(vm) == BVIS_MODULE_FUNCTION) nt_node_set_str(nt, cl, "name", "private");
+          nt_node_set_int(nt, cl, "kernel_word_copy", 1);
           objd[nobj++] = cl;
         }
       }
@@ -10973,8 +10974,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
        too, false the class's own bodies alone, as CRuby does */
     int own = ac == 2 && nt_kind(nt, av[1]) == NK_FalseNode;
     int ok = ac == 1 || own || (ac == 2 && nt_kind(nt, av[1]) == NK_TrueNode);
-    const char *m = !ok ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                    nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    const char *m = ok ? vis_arg_name(nt, av[0]) : NULL;
     /* Class/module body and top-level *_method_defined? guards are handled by
        desugar_def_unless_method_defined (in execution order for builtins, or
        deferred to elab_fold_md_guard for user classes/modules). Top-level

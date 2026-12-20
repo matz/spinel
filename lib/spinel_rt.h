@@ -15487,6 +15487,20 @@ static SP_O0_INLINE sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w
 }
 
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth);
+/* What chunk does with an element, given the key its block answers (CRuby's
+   chunk_ii): nil and :_separator drop the element and end the run, :_alone
+   makes a run of the one element, and any other Symbol beginning with an
+   underscore is reserved. */
+typedef enum { SP_CHUNK_KEY, SP_CHUNK_DROP, SP_CHUNK_ALONE } sp_ChunkKeyRole;
+static inline sp_ChunkKeyRole sp_chunk_key_role(sp_RbVal key) {
+  if (key.tag == SP_TAG_NIL) return SP_CHUNK_DROP;
+  if (key.tag != SP_TAG_SYM) return SP_CHUNK_KEY;
+  const char *name = sp_sym_to_s((sp_sym)key.v.i);
+  if (!name || name[0] != '_') return SP_CHUNK_KEY;
+  if (!strcmp(name, "_separator")) return SP_CHUNK_DROP;
+  if (!strcmp(name, "_alone")) return SP_CHUNK_ALONE;
+  sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
+}
 static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);
 /* any?, all? and none? test what the block answers, or, given no block
    (a send handing on a method's `&b` that holds nil), the item itself */

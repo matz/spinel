@@ -2647,7 +2647,12 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
 
 /* an element store in expression position, answering the stored value: Fiber[:k] = v, and h[k] = v / a[i] = v */
 int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
-  if (!is_index_assign(name) || argc != 2 || recv < 0) return 0;
+  /* (and a Hash's store, which the analysis leaves as written where it carries a `&` argument, `h.store(k, v, &f)`,
+     where no reopening owns the name and no edit anywhere hides it: the argument runs ahead of the store below) */
+  int hash_store = name && sp_streq(name, "store") && ty_is_hash(rt) && recv >= 0 &&
+                   nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode &&
+                   an_reopen_owner(c, id, CORE_HASH) < 0 && !elab_method_may_be_hidden(c, name, 0);
+  if ((!is_index_assign(name) && !hash_store) || argc != 2 || recv < 0) return 0;
   /* Fiber[:k] = v (expression form) */
   if (fiber_storage_recv(c, nt, recv)) {
     Repr fvtr = repr_of(c, argv[1]);
@@ -2714,7 +2719,13 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
            statement form roots them. */
         int tr = -1, tk = -1;
         TyKind held_key = TY_UNKNOWN;
-        if (hash_store_must_hold(c, rt, recv, argv[0], argv[1]) || op_order_of(c, id)) {
+        /* (a store's `&` argument runs after the key and the value, ahead of the store: the key is held when it
+           runs code) */
+        int sblk = hash_store ? nt_ref(c->nt, id, "block") : -1;
+        if (sblk >= 0 && nt_kind(c->nt, sblk) != NK_BlockArgumentNode) sblk = -1;
+        int sfe = sblk >= 0 ? nt_ref(c->nt, sblk, "expression") : -1;
+        if (hash_store_must_hold(c, rt, recv, argv[0], argv[1]) || op_order_of(c, id) ||
+            (sfe >= 0 && !order_operand_inert(c, id, sfe, 0))) {
           tr = ++g_tmp; tk = ++g_tmp;
           emit_captured_init(c, CE_EXPR, recv, c_type_name(rt), tr, b);
           emit_index_recv_root(c, rt, id, recv, argv, 2, tr, 0, b);
@@ -2757,6 +2768,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (!voset && !vboxo && !vpolyo) {
           emit_gc_root_tmp_h(c, decl_type, vheld, tv, b); buf_puts(b, " ");
         }
+        if (sblk >= 0) { emit_block_arg_check_staged(c, id, b); buf_puts(b, " "); }
         buf_puts(b, "if (sp_gc_is_frozen("); emit_node_or_tmp(c, recv, tr, b);
         buf_puts(b, ")) sp_raise_frozen_hash_at("); emit_node_or_tmp(c, recv, tr, b); buf_printf(b, ", %s); ", hash_box_cls(rt));
         buf_printf(b, "sp_%sHash_%s%s(", hn, voset || vboxo ? "oset" : "set", voset || vboxo ? "" : typed_elem_store_sfx(rt));

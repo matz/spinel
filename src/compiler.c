@@ -1649,6 +1649,12 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || recv >= nt->count) return 0;
   NodeKind rk = nt_kind(nt, recv);
+  /* (parentheses: their last statement's, `(nil; h)[:k]`) */
+  if (rk == NK_ParenthesesNode) {
+    int body = nt_ref(nt, recv, "body"), cnt = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
+    return cnt > 0 && depth < 64 && array_src_holds_range(w, c, st[cnt - 1], depth + 1);
+  }
   if (rk == NK_ArrayNode) {
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);

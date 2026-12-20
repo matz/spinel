@@ -28836,6 +28836,16 @@ static void mark_empty_hash_const_writes(Compiler *c) {
 static unsigned eh_local_hash(const Scope *rs, const char *name) {
   return sp_strhash(name) ^ (unsigned)((uintptr_t)rs >> 4) * 2654435761u;
 }
+/* The local read a receiver is, through parentheses whose value is their last statement (`(nil; h).each_entry`),
+   or -1 */
+static int eh_recv_local(const NodeTable *nt, int r) {
+  for (int d = 0; r >= 0 && d < 16 && nt_kind(nt, r) == NK_ParenthesesNode; d++) {
+    int b = nt_ref(nt, r, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    r = n > 0 ? st[n - 1] : -1;
+  }
+  return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? r : -1;
+}
 
 static void mark_empty_hash_enum_locals(Compiler *c) {
   if (!c->empty_hash_recv) return;
@@ -28864,8 +28874,8 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
     int hit = 0;
     for (int k = 0; enum_names[k] && !hit; k++) if (sp_streq(nm, enum_names[k])) hit = 1;
     if (!hit) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    int recv = eh_recv_local(nt, nt_ref(nt, id, "receiver"));
+    if (recv < 0) continue;
     const char *lname = nt_str(nt, recv, "name");
     Scope *rs = lname ? comp_scope_of(c, recv) : NULL;
     if (!rs) continue;
@@ -28918,8 +28928,8 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
   if (!any) { free(tab); free(cands); return; }
   /* Pass 3: disqualify candidates that have any key operation. */
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    int r2 = nt_ref(nt, w, "receiver");
-    if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
+    int r2 = eh_recv_local(nt, nt_ref(nt, w, "receiver"));
+    if (r2 < 0) continue;
     const char *rn = nt_str(nt, r2, "name");
     const char *cn = rn ? nt_str(nt, w, "name") : NULL;
     if (!cn) continue;
@@ -28937,8 +28947,8 @@ static void mark_empty_hash_enum_locals(Compiler *c) {
   static const NodeKind idx_kinds[] = { NK_IndexOrWriteNode, NK_IndexAndWriteNode, NK_IndexOperatorWriteNode };
   for (int ki = 0; ki < 3; ki++) {
     NT_FOREACH_KIND(nt, idx_kinds[ki], w) {
-      int r2 = nt_ref(nt, w, "receiver");
-      if (r2 < 0 || nt_kind(nt, r2) != NK_LocalVariableReadNode) continue;
+      int r2 = eh_recv_local(nt, nt_ref(nt, w, "receiver"));
+      if (r2 < 0) continue;
       const char *rn = nt_str(nt, r2, "name");
       if (!rn) continue;
       Scope *rs = comp_scope_of(c, r2);
@@ -33950,9 +33960,13 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt) {
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   if (nt_safe_nav(nt, id)) return 0;
-  if (!ty_is_int_or_float(rt)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  /* (a String's to_a and to_h, which String lacks too: a String slot can hold nil, its NULL, the emitter's test;
+     String's own & | ^ on nil are emit_unresolved_call's) */
+  if (rt == TY_STRING)
+    return argc == 0 && (sp_streq(nm, "to_a") || sp_streq(nm, "to_h")) && !an_builtin_reopen_answers(c, id, nm, recv, rt, 0);
+  if (!ty_is_int_or_float(rt)) return 0;
   int hit = argc == 0 ? (sp_streq(nm, "to_a") || sp_streq(nm, "to_h"))
           : argc == 1 ? (is_match_operator(nm) ||
                          (rt == TY_FLOAT && is_bit_op(nm)))
@@ -33971,7 +33985,9 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt) {
    comp_ntype answers that site's type. The two answers must be one. */
 int nullable_scalar_nil_only_call(Compiler *c, int id) {
   int recv = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
-  return recv >= 0 && scalar_nil_only_call(c, id, comp_ntype_settled(c, recv)) && nullable_int_value(c, recv);
+  if (recv < 0) return 0;
+  TyKind rt = comp_ntype_settled(c, recv);
+  return scalar_nil_only_call(c, id, rt) && (rt == TY_STRING || nullable_int_value(c, recv));
 }
 
 /* Can this expression leave nil in an int slot? */
@@ -37158,6 +37174,34 @@ static int obj_nil_arg(Compiler *c, int a) {
   LocalVar *al = as && an ? scope_local(as, an) : NULL;
   return al && al->is_param && al->obj_nilable;
 }
+/* Is every write of local `name` of scope s a nil, or a read of another local of s that holds only that (`t = x;
+   x = t`)? 1 when so and one of them writes nil, 0 when another value is written, 2 for copies alone */
+static int local_holds_nil_or_copies(Compiler *c, Scope *s, const char *name, int depth) {
+  const NodeTable *nt = c->nt;
+  static const char *chain[6];   /* (the locals being asked: a copy back into one of them adds nothing) */
+  if (!s || !name || depth > 4) return 0;
+  for (int i = 0; i < depth; i++) if (sp_streq(chain[i], name)) return 2;
+  chain[depth] = name;
+  int nil = 0, seen = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableOrWriteNode, w)
+    if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableAndWriteNode, w)
+    if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), name)) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, name) || comp_scope_of(c, w) != s) continue;
+    int v = nt_ref(nt, w, "value");
+    seen = 1;
+    if (v >= 0 && nt_kind(nt, v) == NK_NilNode) { nil = 1; continue; }
+    const char *vn = v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode ? nt_str(nt, v, "name") : NULL;
+    if (!vn || comp_scope_of(c, v) != s) return 0;
+    if (sp_streq(vn, name)) continue;
+    int r = local_holds_nil_or_copies(c, s, vn, depth + 1);
+    if (!r) return 0;
+    if (r == 1) nil = 1;
+  }
+  return !seen ? 0 : nil ? 1 : 2;
+}
 int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -37202,6 +37246,11 @@ int mark_nullable_params_of_args(Compiler *c, const int *av, int an, int mi) {
     /* a strict parameter's nil raises at the call: its slot stays plain */
     if (param_strict(c, mi, k, NULL, NULL)) continue;
     if (nullable_int_value(c, a) || arg_reads_nil_default_param(c, a)) { p->nullable_int = 1; changed = 1; continue; }
+    /* (a boxed argument the parameter's type took no class from, a local that only ever holds nil copied out and
+       back: its nil is the parameter's, as a nil-only local's is) */
+    if (infer_type(c, a) == TY_POLY && nt_kind(c->nt, a) == NK_LocalVariableReadNode &&
+        local_holds_nil_or_copies(c, comp_scope_of(c, a), nt_str(c->nt, a, "name"), 0) == 1)
+      { p->nullable_int = 1; changed = 1; continue; }
     /* an ivar that can be read before anything assigned it, or a parameter
        already carrying one: boxing the parameter has to answer nil (#5085) */
     if (!p->box_nullable && box_nullable_arg(c, a)) { p->box_nullable = 1; changed = 1; }
@@ -44326,6 +44375,15 @@ static int psb_mut_cmp(const void *a, const void *b) {
   if (r) return r;
   return x->call < y->call ? -1 : x->call > y->call;
 }
+/* (a mutation's receiver through parentheses: their last statement, `(nil; b).fill { :pred }`) */
+static int psb_recv_tail(const NodeTable *nt, int rv) {
+  for (int hop = 0; rv >= 0 && nt_kind(nt, rv) == NK_ParenthesesNode && hop < 16; hop++) {
+    int body = nt_ref(nt, rv, "body"), cnt = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
+    rv = cnt > 0 ? st[cnt - 1] : -1;
+  }
+  return rv;
+}
 static void psb_mutation_calls(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_pmu_nt == nt && g_pmu_ver == nt->version && g_pmu_count == nt->count && g_pmu_edits == nt->edits) return;
@@ -44335,7 +44393,7 @@ static void psb_mutation_calls(Compiler *c) {
                                        "concat", "replace", "merge!", "update" };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++)
     for (int call = an_calls_named_first(c, names[i]); call >= 0; call = an_calls_named_next(call)) {
-      int rv = nt_ref(nt, call, "receiver");
+      int rv = psb_recv_tail(nt, nt_ref(nt, call, "receiver"));
       NodeKind rk = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
       if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) continue;
       const char *rn = nt_str(nt, rv, "name");
@@ -44375,7 +44433,7 @@ static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, i
   for (int ci = 0; ci < n; ci++) calls[ci] = g_pmu[lo + ci].call;   /* (psb_collect may ask again and rebuild the list) */
   for (int ci = 0; ci < n; ci++) {
     int call = calls[ci];
-    int rv = nt_ref(nt, call, "receiver");
+    int rv = psb_recv_tail(nt, nt_ref(nt, call, "receiver"));
     if (rv < 0 || (int)nt_kind(nt, rv) != recv_kind) continue;
     const char *rn = nt_str(nt, rv, "name");
     if (!rn || !sp_streq(rn, vn)) continue;

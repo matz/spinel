@@ -42,6 +42,14 @@ ArmBinding element_binding(Compiler *c, int block, int recv) {
   return iteration_binding(c, block, r.as_ty == TY_RANGE ? TY_INT : r.elem);
 }
 
+/* (analyze.h) `|x| ARGV.each { x = 5 }`: the write lands in the parameter's slot, which takes the value boxed, as
+   hash_block_binding keeps a written value parameter */
+int arm_param_kept_boxed(Compiler *c, int block, const ArmBinding *b) {
+  const char *p0 = b->slot[0] ? block_param_name(c, block, 0) : NULL;
+  return p0 && b->saved[0] == TY_POLY && b->type[0] != TY_POLY && b->type[0] != TY_UNKNOWN &&
+         subtree_writes_var(c, nt_ref(c->nt, block, "body"), p0, VW_LOCAL);
+}
+
 /* Pushes through the parameter can give [].tap its array kind. Both
    inference and materialization need the original, unrenamed slot. */
 LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv) {

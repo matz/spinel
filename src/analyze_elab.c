@@ -4013,7 +4013,19 @@ int elab_def_definee(Compiler *c, int node, int *sg) {
 static void lr_def(ElabRec *x, int def, int fc, int fs, int bvis, int may) {
   const NodeTable *nt = x->c->nt;
   int recv = nt_ref(nt, def, "receiver"), sg, cls = lr_definee(fc, fs, &sg);
-  if (recv >= 0) { cls = lr_receiver(x, nt_def_receiver(nt, recv), fc, LR_FS_SCLASS, &sg, LR_LATE | LR_BODY); sg = 1; bvis = BVIS_PUBLIC; }
+  if (recv >= 0) {
+    int dr = nt_def_receiver(nt, recv);
+    cls = lr_receiver(x, dr, fc, LR_FS_SCLASS, &sg, LR_LATE | LR_BODY); sg = 1; bvis = BVIS_PUBLIC;
+    /* (a constant every write of which is a header of one class, which may not have run, `if c then class K; end
+       end`: the def raises NameError where none ran, and defines on that class where one did) */
+    if (cls == LR_UNKNOWN_CLASS && dr >= 0 && nt_kind(nt, dr) == NK_ConstantReadNode) {
+      const char *dn = nt_str(nt, dr, "name");
+      int i = dn ? lr_srcw_next(x->c->lrec, nt, dn, -1, 0) : -1;
+      int h = i >= 0 ? x->c->lrec->srcw[i].node : -1;
+      int one = h >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, h)) ? lr_one_header_class(x->c, dn, h, -1) : -1;
+      if (one >= 0) cls = one;
+    }
+  }
   else if (fs == LR_FS_IEVAL && cls >= 0) lr_def_definee_set(x->r, def, cls, sg);
   int body = nt_int(nt, def, "alias_forwarder", 0) ? nt_ref(nt, def, "body") : -1, n = 0;
   const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
@@ -26663,6 +26675,21 @@ int elab_const_ref_at(Compiler *c, int ref, int site, const char **miss, int *ow
 int elab_class_super(Compiler *c, int cls) {
   const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
   return k && k->has_sup && k->sup >= 0 ? k->sup : -1;
+}
+/* See analyze.h */
+int elab_class_super_by_run(Compiler *c, int cls) {
+  const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || !k->has_sup || k->sup >= 0 || k->sup_ref < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int node = k->sup_ref;
+  if (nt_kind(nt, node) != NK_ConstantReadNode || lr_root_read(nt, node)) return 0;
+  const char *nm = lr_written_name(nt, node);
+  const LrDef *d = NULL;
+  int at = lr_anchor(c, node);
+  LoadPoint p = elab_point_of(c, at);
+  if (!nm || p.region < 0 || lr_const_at(c, at, nm, p, &d, LR_KEY_CONST) != ELAB_UNKNOWN) return 0;
+  return d && d->node >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node) &&
+         lr_one_header_class(c, nm, d->node, at) < 0;
 }
 
 int elab_body_visibility_at(Compiler *c, int node) {

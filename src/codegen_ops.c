@@ -757,6 +757,12 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
       (cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
        cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)))
     return 0;
+  /* (...and a block-carrying one the plan gives a top-level def, `def sleep(n, &b)` called `sleep(2) { }`: the
+     def's, which the call arm emits as for any name) */
+  if (recv < 0 && nt_ref(c->nt, id, "block") >= 0 && !nt_int(c->nt, id, "end_once", 0)) {
+    CallPlan up = cplan_user(c, id);
+    if (up.mi >= 0 && up.mi < c->nscopes && c->scopes[up.mi].class_id < 0 && !c->scopes[up.mi].is_cmethod) return 0;
+  }
   /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
      first where it runs something */
   int send = recv >= 0 && cplan_send_kernel_fn(c, id);

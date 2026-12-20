@@ -217,7 +217,10 @@ struct LoadRecord {
      after the walk (an object's singleton class, which its extends and
      defs fill) has methods the record never saw, and no entry (lr_class). */
   struct LrClass *cls; int ncls, ccls;
-  SpStrSet literal_ids;  /* identifiers and literal Symbols for a failed removal by String */
+  SpStrSet literal_ids;  /* identifiers and literal Symbols compiled with the source */
+  SpStrIntMap eval_ids;  /* name -> grafts whose text supplies it */
+  struct LrEvalId { int first, next; } *eval_sites;
+  int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
   LrSite *accs; int naccs, caccs;       /* ...and its attr forms' readers and writers (a writer's name with its =), sorted by name, at the form */
@@ -24945,39 +24948,63 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
 
 /* The parser also interns ordinary short Strings, so pool membership
    alone cannot distinguish a String from an identifier. */
-static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *par) {
-  SpStrSet *ids = &lr_get(c)->literal_ids;
+static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *par, int first) {
+  LoadRecord *r = lr_get(c);
   for (int i = 0; i < nt->count; i++) {
     int sym = nt_kind(nt, i) == NK_SymbolNode;
     if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
     const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
-    if (id) sp_strset_add_copy(ids, id, 64);
+    if (!id) continue;
+    if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); continue; }
+    if (sp_strset_has(&r->literal_ids, id)) continue;
+    int prev = sp_strint_get(&r->eval_ids, id, -1);
+    if (prev >= 0 && r->eval_sites[prev].first == first) continue;
+    SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
+    r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev };
+    sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
   }
 }
 
-/* A method need never run for its literals to have IDs. Capture them
-   before pruning, only for programs that remove a method by String. */
+/* A method need never run for its literals to have IDs. A text eval
+   can introduce the only removal, so capture the source before lowering
+   in that case too. A synthetic call name is not a source identifier. */
 void elab_note_removal_ids(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (!nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1)) return;
-  for (int id = an_calls_named_first(c, "remove_method"); id >= 0; id = an_calls_named_next(id)) {
-    int n = 0;
-    const int *args = nt_call_args(nt, id, &n);
-    for (int i = 0; i < n; i++)
-      if (nt_kind(nt, args[i]) == NK_StringNode) { lr_index_literal_ids(c, c->nt, comp_parent_map(c)); return; }
+  if (nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1) ||
+      nt_sym_lookup(nt, "class_eval", sizeof "class_eval" - 1) ||
+      nt_sym_lookup(nt, "module_eval", sizeof "module_eval" - 1))
+    lr_index_literal_ids(c, nt, comp_parent_map(c), -1);
+}
+
+/* The walk grafts a whole frame in advance. The text is compiled
+   when its first statement is reached, including that statement's
+   own literals. The node stays valid when a splice moves its position. */
+void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
+  lr_index_literal_ids(c, text, nt_parents(text), first);
+}
+
+int elab_remove_string_name(Compiler *c, int site, int arg, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) ||
+      sp_strset_has(&r->literal_ids, name)) return 0;
+  int i = sp_strint_get(&r->eval_ids, name, -1);
+  int defined = lr_defines(r, name);
+  if (i < 0 && !defined) return 1;
+  LoadPoint at = elab_point_of(c, site);
+  for (; i >= 0; i = r->eval_sites[i].next) {
+    int order = elab_cmp(elab_point_of(c, r->eval_sites[i].first), at);
+    if (order == PROG_BEFORE || order == PROG_SAME) return 0;
   }
-}
-
-/* Index the parsed text at the graft, before its literals can be
-   lowered. Re-scanning the program would include synthetic names. */
-void elab_note_eval_ids(Compiler *c, NodeTable *text) {
-  if (c->lrec && c->lrec->literal_ids.cap) lr_index_literal_ids(c, text, nt_parents(text));
-}
-
-int elab_remove_string_name(Compiler *c, int arg, const char *name) {
-  if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) || lr_defines(c->lrec, name)) return 0;
-  if (!c->lrec->literal_ids.cap) lr_index_literal_ids(c, c->nt, comp_parent_map(c));   /* a call introduced by a rewrite */
-  return !sp_strset_has(&c->lrec->literal_ids, name);
+  /* A writer or define_method can introduce a spelling absent from
+     the source IDs. Only earlier definitions count: the inventory of
+     names also includes texts the walk has yet to graft. */
+  const LrVers *x = defined ? lr_vers(r, name) : NULL;
+  for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
+    for (int j = 0; j < r->hist[h].n; j++) {
+      const LrDef *d = &r->hist[h].v[j];
+      if (d->kind < LR_UNDEF && lr_is_version(d) && elab_cmp(elab_point_of(c, d->node), at) == PROG_BEFORE) return 0;
+    }
+  return 1;
 }
 
 /* A literal edit runs from left to right. Only the successful prefix
@@ -25025,7 +25052,7 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   if (recv == -2) { *checked = 0; return -1; }
   int base = nt->count;
   const char *name = vis_arg_name(nt, av[count]);
-  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_remove_string_name(c, av[count], name))
+  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_remove_string_name(c, node, av[count], name))
                                : disp_raise_undef_absent(c, cls, recv, name);
   for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, node);
   if (!count) nt_node_reset_keep_loc(nt, node, "NilNode");
@@ -27993,6 +28020,8 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nrefl_maker; i++) free(r->refl_maker[i]);
   free(r->refl_cell); free(r->refl_capt); free(r->refl_maker);
   sp_strset_free_owned(&r->literal_ids);
+  sp_strint_free_owned(&r->eval_ids);
+  free(r->eval_sites);
   free(r->names); free(r->cb_names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->hc_names); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
   anh_free(&r->path_w_names);
   free(r->sghist_head); free(r->sghist_next);

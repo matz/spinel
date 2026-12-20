@@ -10,3 +10,5 @@
 "compound_removal_name_xyz"
 "eval_removal_name_xyz"
 :eval_removal_name_xyz
+"later_def_eval_xyz"
+:writer_source_xyz=

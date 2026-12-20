@@ -85,21 +85,40 @@ rescue NameError => e
   p e.name
 end
 
-# A graft supplies its literal when the text is compiled, even if the
-# method is never called. It cannot change an earlier error.
+# The frame is grafted at once, but only the second removal has
+# reached the eval that compiles the Symbol.
+class Names
+  begin
+    remove_method "eval_removal_name_xyz", :last
+  rescue NameError => e
+    p e.name
+  end
+  class_eval("def eval_body = :eval_removal_name_xyz")
+  begin
+    remove_method "eval_removal_name_xyz", :last
+  rescue NameError => e
+    p e.name
+  end
+end
+
+# The inventory of definitions includes future evals. A generated
+# writer, on the other hand, has an ID once its declaration runs.
+class Source
+  attr_writer :writer_source_xyz
+end
 begin
   class Names
-    remove_method "eval_removal_name_xyz", :last
+    remove_method "later_def_eval_xyz", :last
   end
 rescue NameError => e
   p e.name
 end
 class Names
-  class_eval("def eval_body = :eval_removal_name_xyz")
+  class_eval("def later_def_eval_xyz = 1")
 end
 begin
   class Names
-    remove_method "eval_removal_name_xyz", :last
+    remove_method "writer_source_xyz=", :last
   end
 rescue NameError => e
   p e.name

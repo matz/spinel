@@ -29512,7 +29512,7 @@ static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, i
   if (!nm) return 0;
   memset(out, 0, sizeof *out);
   out->name = nm;
-  out->string_name = rm && elab_remove_string_name(c, arg, nm);
+  out->string_name = rm && elab_remove_string_name(c, id, arg, nm);
   out->cls = cls;
   out->sg = sg;
   out->is_remove = rm;
@@ -29589,7 +29589,7 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemo
   }
   if (framed) elab_plan_leave(c);
   if (own != ELAB_NO) return 0;
-  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_remove_string_name(c, arg, name) };
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_remove_string_name(c, id, arg, name) };
   return 1;
 }
 /* A definition and an undef write the same version cell. Test only

@@ -4883,7 +4883,7 @@ static NtWalkAction scan_break_type_cb(const NodeTable *nt, int id, int d, void 
       int vargc = 0; const int *vargs = nt_arr(nt, v, "arguments", &vargc);
       /* `break a, b` and `break *x` leave with the Array they build */
       if (vargc > 1 || (vargc == 1 && nt_kind(nt, vargs[0]) == NK_SplatNode)) t = TY_POLY_ARRAY;
-      else if (vargc > 0) t = infer_type(u->c, vargs[0]);
+      else if (vargc > 0) t = an_jump_value_ty(u->c, vargs[0]);
     }
     if (t != TY_UNKNOWN) u->result = ty_unify(u->result, t);
     return NT_WALK_SKIP;
@@ -4916,7 +4916,7 @@ TyKind scan_throw_type(Compiler *c, const char *tag) {
     if (tk == NK_SymbolNode) tnm = nt_str(nt, vargs[0], "value");
     else if (tk == NK_StringNode) tnm = nt_str(nt, vargs[0], "unescaped");
     if (tag && tnm && !sp_streq(tnm, tag)) continue;
-    TyKind t = vargc >= 2 ? infer_type(c, vargs[1]) : TY_NIL;
+    TyKind t = vargc >= 2 ? an_jump_value_ty(c, vargs[1]) : TY_NIL;
     if (t != TY_UNKNOWN) result = ty_unify(result, t);
   }
   return result;
@@ -7374,7 +7374,12 @@ static TyKind proc_interior_return_ty(Compiler *c, int node, int lam) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, node);
   if (ty_k == NK_NONE) return TY_UNKNOWN;
-  if (ty_k == NK_ReturnNode) return return_node_type(c, node);
+  if (ty_k == NK_ReturnNode) {
+    TyKind t = return_node_type(c, node);
+    int n = 0, args = nt_ref(nt, node, "arguments");
+    const int *a = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+    return t == TY_UNKNOWN && n == 1 ? an_jump_value_ty(c, a[0]) : t;
+  }
   /* A nested def/class/module/lambda owns its own returns; stop there. A plain
      block is return-transparent -- a `return` lexically inside a `do..end`
      block returns non-locally from the enclosing proc/lambda, so its type must

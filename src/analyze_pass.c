@@ -9212,7 +9212,7 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
     Scope *s = comp_scope_of(c, id);
     LocalVar *cur = nm ? scope_local(s, nm) : NULL;
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN;
-    newt = ty_unify(ct, infer_type(c, nt_ref(nt, id, "value")));
+    newt = an_unify_value(c, ct, nt_ref(nt, id, "value"));
   }
   /* A void value assigned in value position (`v = always_raising_method`)
      is nil-ish: type the slot poly so it is declarable. The RHS call is

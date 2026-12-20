@@ -5682,7 +5682,7 @@ else {
           buf_printf(g_pre, "sp_%sHash_update(_t%d, %s);\n", hn, t, sb.p ? sb.p : "");
           free(sb.p);
         }
-        else if ((shr.kind == RK_BOXED || shn) && poly_poly) {
+        else if ((shr.kind == RK_BOXED || ty_is_unknown_or_void(sh) || shn) && poly_poly) {
           /* a poly spread source, or a hash of another variant, into a
              poly-poly literal: its boxed (key,value) pairs set at run time
              (any hash variant). nil spreads nothing, and anything else

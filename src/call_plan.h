@@ -1254,6 +1254,10 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid);
    answer: self may be a class under ci. ml may be NULL; its def_class is
    the class that holds the method, as comp_method_in_chain gives it. */
 int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLookup *ml);
+/* A reopened Object#dup can reach a copy hook through an indirect name
+   or through a receiver whose settled class can include cls. */
+int cplan_copy_called_by_name(Compiler *c);
+int cplan_copy_may_reach_class(Compiler *c, int cls);
 /* Callable copy hook, including the proc form when the hook can yield.
    Pass NULL for a path that calls initialize_copy directly. */
 int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls);

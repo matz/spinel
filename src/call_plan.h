@@ -3241,6 +3241,7 @@ CplanAliasUndef cplan_alias_undef(Compiler *c, int id);
 typedef struct {
   const char *name;
   int cls, sg, is_remove, string_name;
+  char eval_cell[32];   /* when set, string_name holds only while this cell is zero */
   CplanCells present;
   int prepend[VER_MAX_ARMS];   /* a module version is visible only after this prepend */
   const LocalVar *write_gvar;

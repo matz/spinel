@@ -29507,12 +29507,17 @@ static int remove_mixin_cells(Compiler *c, int cls, int owner, int *cells) {
   }
   return count;
 }
+static void ver_eval_cell_name(int evals, char cell[32]) {
+  snprintf(cell, 32, "$__spinel_eval_%d", evals);
+}
 static int versioned_remove_step(Compiler *c, int id, int cls, int sg, int rm, int arg, CplanBodyRemove *out) {
   const char *nm = vis_arg_name(c->nt, arg);
   if (!nm) return 0;
   memset(out, 0, sizeof *out);
   out->name = nm;
-  out->string_name = rm && elab_remove_string_name(c, id, arg, nm);
+  int evals = 0;
+  out->string_name = rm && elab_remove_string_name(c, id, arg, nm, &evals);
+  if (evals) ver_eval_cell_name(evals, out->eval_cell);
   out->cls = cls;
   out->sg = sg;
   out->is_remove = rm;
@@ -29589,7 +29594,7 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemo
   }
   if (framed) elab_plan_leave(c);
   if (own != ELAB_NO) return 0;
-  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_remove_string_name(c, id, arg, name) };
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_remove_string_name(c, id, arg, name, NULL) };
   return 1;
 }
 /* A definition and an undef write the same version cell. Test only
@@ -29622,6 +29627,37 @@ static void ver_alias_cell(Compiler *c, int id, int keep) {
     if (plan.n) ver_cell_keep(c, plan.cell);
     free(plan.values);
   }
+}
+
+/* A method body can run on both sides of the very same eval. Share one
+   monotonic cell per observed spelling, written on entry to any text
+   that interns it, before even the first statement can raise. */
+static void ver_eval_cells(Compiler *c, int keep) {
+  SpStrSet seen = {0};
+  for (int id = an_calls_named_first(c, "remove_method"); id >= 0; id = an_calls_named_next(id)) {
+    int cls, sg, argc;
+    if (!ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
+    const int *args = nt_call_args(c->nt, id, &argc);
+    for (int k = 0; k < argc; k++) {
+      int arg = args[k], evals;
+      if (nt_kind(c->nt, arg) != NK_StringNode) continue;
+      const char *name = vis_arg_name(c->nt, arg);
+      if (!name || !elab_remove_string_name(c, id, arg, name, &evals) || !evals ||
+          !sp_strset_add_ref(&seen, name, 16)) continue;
+      char cell[32];
+      ver_eval_cell_name(evals, cell);
+      if (keep) { ver_cell_keep(c, cell); continue; }
+      int top = prog_root_stmts(c, 0), ntop = 0, at;
+      const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
+      if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
+      while ((at = elab_next_id_eval(c, &evals)) >= 0) {
+        int list = elab_stmt_list(c, at, NULL);
+        if (list >= 0) elab_record_write(c, ver_cell_put(c, cell, list, at, 0, 1));
+      }
+      args = nt_call_args(c->nt, id, &argc);
+    }
+  }
+  sp_strset_free_refs(&seen);
 }
 
 static void ver_alias_cells(Compiler *c, int keep) {
@@ -29740,6 +29776,7 @@ void ver_cells_settle(Compiler *c) {
   for (int i = 0; i < c->ngvars; i++) any |= c->ver_cell_dropped[i] = c->gvars[i].ver_cell;
   if (any) ver_forwarding_cells(c, 1);
   if (any) ver_alias_cells(c, 1);
+  if (any) ver_eval_cells(c, 1);
   if (any) ver_io_edit_cells(c, 1);
   if (any) ver_enum_edit_cells(c, 1);
   /* (the entries a Method's maker captures, ver_maker_entries: their reads count as the C's though no call reaches
@@ -29986,6 +30023,7 @@ void ver_cells_write(Compiler *c) {
   ver_io_edit_cells(c, 0);
   ver_enum_edit_cells(c, 0);
   ver_alias_cells(c, 0);
+  ver_eval_cells(c, 0);
   /* (the Kernel cells the include calls write, as globals before the types are derived) */
   ver_kern_sites(c);
   for (int k = 0; k < c->nver_kern_after; k++) (void)ver_kern_cell(c, c->ver_kern_after[k].cls);

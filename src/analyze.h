@@ -881,8 +881,11 @@ int elab_runs_with_body(Compiler *c, int node, int body);
    *writer (where set) says whether it is a writer */
 enum { ELAB_FORM_NAME_CAP = 256 };
 const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf, size_t nb, int *writer);
-/* Should a failed removal report the argument as a String rather than a Symbol? */
-int elab_remove_string_name(Compiler *c, int site, int arg, const char *name);
+/* A failed removal reports a String until the spelling has an ID. For a
+   deferred call, *evals receives the list of texts that can supply one.
+   elab_next_id_eval returns the next text's first statement, -1 at end. */
+int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, int *evals);
+int elab_next_id_eval(Compiler *c, int *evals);
 /* Does a Method's maker that reads the method tables (method,
    instance_method and their kin, by a literal name, LR_REFL_MAKER) name
    `name`? */

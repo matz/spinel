@@ -1044,6 +1044,9 @@ int elab_walk_replace(Compiler *c, int old, int with) {
   r->st[k].node = with;
   r->at[with] = k;
   r->at[old] = -2;
+  /* A text is compiled on entry even if the walk replaces its first form. */
+  for (int i = 0; i < r->neval_sites; i++)
+    if (r->eval_sites[i].first == old) r->eval_sites[i].first = with;
   r->placed++;
   return 1;
 }
@@ -24983,7 +24986,15 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
   lr_index_literal_ids(c, text, nt_parents(text), first);
 }
 
-int elab_remove_string_name(Compiler *c, int site, int arg, const char *name) {
+int elab_next_id_eval(Compiler *c, int *evals) {
+  if (!*evals) return -1;
+  const struct LrEvalId *site = &c->lrec->eval_sites[*evals - 1];
+  *evals = site->next + 1;
+  return site->first;
+}
+
+int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, int *evals) {
+  if (evals) *evals = 0;
   LoadRecord *r = c->lrec;
   if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) ||
       sp_strset_has(&r->literal_ids, name)) return 0;
@@ -24991,6 +25002,10 @@ int elab_remove_string_name(Compiler *c, int site, int arg, const char *name) {
   int defined = lr_defines(r, name);
   if (i < 0 && !defined) return 1;
   LoadPoint at = elab_point_of(c, site);
+  if (at.region < 0) {
+    if (evals) *evals = i + 1;
+    return 1;
+  }
   for (; i >= 0; i = r->eval_sites[i].next) {
     int order = elab_cmp(elab_point_of(c, r->eval_sites[i].first), at);
     if (order == PROG_BEFORE || order == PROG_SAME) return 0;
@@ -25052,7 +25067,7 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   if (recv == -2) { *checked = 0; return -1; }
   int base = nt->count;
   const char *name = vis_arg_name(nt, av[count]);
-  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_remove_string_name(c, node, av[count], name))
+  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_remove_string_name(c, node, av[count], name, NULL))
                                : disp_raise_undef_absent(c, cls, recv, name);
   for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, node);
   if (!count) nt_node_reset_keep_loc(nt, node, "NilNode");

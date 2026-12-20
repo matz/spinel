@@ -16386,7 +16386,10 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
     emit_str_literal(b, step->name);
     buf_puts(b, ", ");
     emit_str_literal(b, cn);
-    buf_printf(b, ", %d);", step->string_name);
+    buf_puts(b, ", ");
+    if (step->eval_cell[0]) emit_cell_match(c, step->eval_cell, 0, b);
+    else buf_printf(b, "%d", step->string_name);
+    buf_puts(b, ");");
   } else {
     /* The error names the singleton class but exposes its attached
        class as NameError#receiver. */

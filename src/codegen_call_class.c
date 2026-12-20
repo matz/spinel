@@ -6301,6 +6301,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (crt == TY_CLASS) {
       int oci = class_recv_static_ci(c, recv);
       own_op = oci >= 0 && cplan_cmethod_target(c, id, oci, name, 0) >= 0;
+      /* (a class value no constant names, a call's or a parenthesized expression's: any class of the program
+         that defines the operator may be it) */
+      for (int k = 0; oci < 0 && !own_op && !subtree_has_side_effect(c, argv[0]) && k < c->nclasses; k++)
+        own_op = cplan_cmethod_target(c, id, k, name, 0) >= 0;
     }
     if (!own_op && ((crt == TY_CLASS && cat != TY_CLASS) || (crr.kind == RK_BOXED && cat == TY_CLASS))) {
       int op = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 :
@@ -7161,6 +7165,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             }
             buf_puts(b, "; break;");
             view_unbind(sv_vr);
+          }
+          /* (Module#< and its kin for a class that defines none of its own, as sp_class_op_rv answers where no class
+             does: the operand runs nothing, so it is read again) */
+          else if (!rdef9 && argc == 1 && slot9 == TY_POLY && (is_cmp_op(name) || sp_streq(name, "<=>")) &&
+                   !subtree_has_side_effect(c, argv[0])) {
+            int op = sp_streq(name, "<") ? 0 : sp_streq(name, "<=") ? 1 : sp_streq(name, ">") ? 2 : sp_streq(name, ">=") ? 3 : 4;
+            buf_printf(b, " default: _t%d = sp_class_op_rv(sp_box_class(_t%d), ", tr9, tk9);
+            emit_boxed(c, argv[0], b);
+            buf_printf(b, ", %d); break;", op);
           }
           else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9);
           if (slot9_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && !repr_native_call_handle(c, id))

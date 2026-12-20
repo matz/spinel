@@ -26585,12 +26585,13 @@ static int super_method_source(Compiler *c, int mi) {
   int from = capture_entry_source(c, mi);
   return from ? from : mi;
 }
-int cplan_super_method_next(Compiler *c, const int *to, int n, int i) {
-  int mi = to[i++];
-  if (comp_capture_def_scope(c, mi)) {
-    while (i < n && comp_capture_def_scope(c, to[i]) &&
-           c->scopes[to[i]].class_id == c->scopes[mi].class_id) i++;
-  }
+int cplan_super_method_next(Compiler *c, const int *tests, int n, int i) {
+  /* All versions of this owner test the same cell, including an
+     intervening undef which has no function to compare by owner. */
+  int t = tests[2 * i++];
+  int cell = t >= 0 ? nt_int(c->nt, t, "ver_hist", 0) : 0;
+  if (cell)
+    while (i < n && tests[2 * i] >= 0 && nt_int(c->nt, tests[2 * i], "ver_hist", 0) == cell) i++;
   return i;
 }
 int cplan_versioned_capture(Compiler *c, int mi) {

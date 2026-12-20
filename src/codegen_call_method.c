@@ -1496,10 +1496,18 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
     emit_held_method_open(c, recv, tvp, "super_method", b);
     buf_printf(b, "sp_BoundMethod *_t%d = NULL; int _t%d = 0;\n", tr, own);
     for (int i = 0; i < n; i++) {
-      if (to[i] == CPLAN_ARM_NONE) continue;
       const int *t = &tests[2 * i];
+      if (to[i] == CPLAN_ARM_NONE) {
+        /* A live undef after the captured owner ends lookup at nil. */
+        if (t[0] >= 0 || t[1] >= 0) {
+          buf_printf(b, "if (!_t%d && _t%d && _t%d <= %d && (", tr, own, own, i);
+          emit_arm_cells_test(c, t, b);
+          buf_printf(b, ")) _t%d = %d;\n", own, n);
+        }
+        continue;
+      }
       const int pf = scope_proc_form_of(c, to[i]), fm = pf >= 0 ? pf : to[i];
-      int next = cplan_super_method_next(c, to, n, i);
+      int next = cplan_super_method_next(c, tests, n, i);
       buf_printf(b, "if (!_t%d) { if (!_t%d) { if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = %d; } else if (_t%d <= %d) ",
                  tr, own, tvp, mc_method(c, &c->scopes[fm]), own, next, own, i);
       if (t[0] >= 0 || t[1] >= 0) {

@@ -5211,16 +5211,18 @@ static int lr_mixin_has(Compiler *c, LrMixin *m, int j, const char *nm, int dept
   lr_memo_free(&seen);
   return r;
 }
+static int lr_side_mixin_has_method(Compiler *c, int cls, int sg, const char *name) {
+  LrClass *k = lr_class(c->lrec, cls);
+  for (int i = 0; k && i < k->nmix; i++)
+    if (elab_mix_on_singleton(k->mix[i].kind) == sg && lr_mixin_has(c, &k->mix[i], cls, name, 1)) return 1;
+  return 0;
+}
+
 /* An included or prepended module can supply the next method.
    A builtin such as Enumerable need not contribute a version to
    elab_chain_versions. */
 int elab_mixin_has_method(Compiler *c, int cls, const char *name) {
-  if (!c->lrec || !c->lrec->recorded || !name) return 0;
-  LrClass *k = lr_class(c->lrec, cls);
-  for (int i = 0; k && i < k->nmix; i++)
-    if ((k->mix[i].kind == LR_INCLUDE || k->mix[i].kind == LR_PREPEND) &&
-        lr_mixin_has(c, &k->mix[i], cls, name, 1)) return 1;
-  return 0;
+  return c->lrec && c->lrec->recorded && name && lr_side_mixin_has_method(c, cls, 0, name);
 }
 
 /* See analyze.h. */
@@ -14791,21 +14793,25 @@ static int lr_sg_tail_of(Compiler *c, int cls, int tail[LR_TAIL_N]) {   /* where
   tail[3] = LR_MAIN, tail[4] = lr_core(r, CORE_KERNEL), tail[5] = lr_core(r, CORE_BASIC_OBJECT);
   return cls == LR_MAIN ? 2 : cls >= 0 && comp_class_is_module(c, &c->classes[cls]) ? 1 : 0;
 }
-/* A full parent proof must reach the same tail as the instance
-   lookup walk. Object and main share a table, and Kernel can also
-   contribute mixins. BasicObject descendants skip this segment. */
-int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name) {
+/* Follow the lookup side through the explicit ancestors. Both
+   chains end in instance tables, starting at Class for a class's
+   singleton and Object for ordinary instances. */
+static int lr_chain_mixin_has_method(Compiler *c, int cls, int sg, const char *name) {
   if (!c->lrec || !c->lrec->recorded || !name || cls < 0) return 1;
   int depth = 0;
   for (int k = cls; k >= 0; k = lr_super(c, k)) {
-    if (++depth > lr_chain_bound(c) || elab_mixin_has_method(c, k, name)) return 1;
+    if (++depth > lr_chain_bound(c) || lr_side_mixin_has_method(c, k, sg, name)) return 1;
   }
-  if (comp_class_is_module(c, &c->classes[cls])) return 0;
-  int tail[LR_TAIL_N], first = lr_sg_tail_of(c, LR_MAIN, tail);
-  if (class_is_blank_slate(c, cls)) first = LR_TAIL_N - 1;   /* BasicObject alone */
+  if (!sg && comp_class_is_module(c, &c->classes[cls])) return 0;
+  int tail[LR_TAIL_N], first = lr_sg_tail_of(c, sg ? cls : LR_MAIN, tail);
+  if (!sg && class_is_blank_slate(c, cls)) first = LR_TAIL_N - 1;   /* BasicObject alone */
   for (int i = first; i < LR_TAIL_N; i++)
     if (tail[i] >= LR_MAIN && elab_mixin_has_method(c, tail[i], name)) return 1;
   return 0;
+}
+
+int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name) {
+  return lr_chain_mixin_has_method(c, cls, 0, name);
 }
 
 /* ...for a hook the core defines on Class or Module (is_module_hook_name)
@@ -28048,6 +28054,24 @@ static int lr_super_capture_def(Compiler *c, const LrDef *d) {
   return lr_plain_capture_def(c, d);
 }
 
+/* A parent entry is shared by all overrides. If an intervening
+   mixin also supplies the name, its guarded copy can be the next
+   owner. The class history alone cannot select that path. */
+static int lr_super_edit_supported(Compiler *c, int cls, int sg, const char *name) {
+  /* Implicit subclasses of a reopened builtin have no explicit
+     parent link for comp_descendants to follow. */
+  const char *owner = class_ruby_name(c, cls);
+  if (is_builtin_reopen(owner) || builtin_method_table_has(owner)) return 0;
+  /* A builtin can answer before the first definition or after removal. */
+  if (cplan_other_answers(c, cls, sg, name, 0)) return 0;
+  if (lr_chain_mixin_has_method(c, cls, sg, name)) return 0;
+  int n;
+  const int *ds = comp_descendants(c, cls, &n);
+  for (int i = 0; i < n; i++)
+    if (lr_side_mixin_has_method(c, ds[i], sg, name)) return 0;
+  return 1;
+}
+
 /* A Method of an override can reach earlier definitions even if the
    program never calls the parent class by name. */
 void elab_mark_super_captures(Compiler *c) {
@@ -28065,7 +28089,10 @@ void elab_mark_super_captures(Compiler *c) {
     int changing = late && n > 1;
     for (int j = 0; j < n; j++) {
       int owner = elab_version_owner(c, &vs[j]);
-      if (owner < 0 || comp_class_is_module(c, &c->classes[owner]) || !lr_super_capture_def(c, vs[j].v)) {
+      const LrDef *v = vs[j].v;
+      int edit = v->kind == LR_REMOVE || v->kind == LR_UNDEF;
+      if (owner < 0 || comp_class_is_module(c, &c->classes[owner]) ||
+          !(edit ? lr_super_edit_supported(c, owner, h->b, h->name) : lr_super_capture_def(c, v))) {
         changing = 0;
         break;
       }
@@ -28080,6 +28107,9 @@ void elab_mark_super_captures(Compiler *c) {
       /* Reinstalling the same reader or writer on one owner leaves
          Method equality unchanged. Each site keeps its own location. */
       if (!j || vs[j].hist != vs[j - 1].hist) accessor = 0;
+      /* Removal continues lookup and undef stops it. The entry
+         already models both edits, neither has a body to capture. */
+      if (v->kind == LR_REMOVE || v->kind == LR_UNDEF) continue;
       int attr = v->kind == LR_READER || v->kind == LR_WRITER ||
                  (v->kind == LR_DEF && nt_int(c->nt, v->node, "inherited_reader", 0));
       if (attr && !accessor) accessor = v->scope;

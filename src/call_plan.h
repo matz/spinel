@@ -3135,6 +3135,8 @@ typedef struct {
 int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
+/* The lookup must raise before a reader can evaluate its arguments. */
+int cplan_instance_lookup_closed(Compiler *c, int id);
 /* Does this scope have a function once reachability has settled? */
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
@@ -3228,6 +3230,9 @@ int cplan_sg_slot_call(Compiler *c, int id, int ci, const char *name, int mi);
    any other receiver, an instance's, and for a call of another shape
    (respond_to_cells_shape). */
 int cplan_presence_class(Compiler *c, int id);
+/* The builtin class of values of type rt where a conditional include of a program module copies its method qm
+   (guarded by the include's cell); -1 otherwise */
+int cplan_builtin_guarded_include(Compiler *c, TyKind rt, const char *qm);
 /* The version cells that answer whether class cls has its class method
    `name` where respond_to? call id runs: the cells of the version entry a
    call of the name there would take, where the record cannot order the

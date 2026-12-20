@@ -1155,11 +1155,14 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
    version it shadows. Together the two lists fit in cap. covered means
    a user history always stops the search before the builtin fallback. */
 /* Adjacent cells joined by and_next are one path through nested includes. */
-typedef struct { int before, cell, and_next; } ElabCaptureInclude;
+typedef struct { int before, cell, and_next, absent; } ElabCaptureInclude;
 typedef struct {
   ElabCaptureInclude *items;
   int n, covered;
-  int fixed;  /* a builtin answers without a guarded include */
+  int ambiguous;  /* include order depends on an unrepresented history */
+  int placed;  /* the capture runs at this point, not at a later call */
+  int later;   /* a builtin include is still ahead of the capture */
+  int fixed;   /* a builtin answers without a guarded include */
   int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
 } ElabCaptureIncludes;
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,

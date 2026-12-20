@@ -3117,6 +3117,8 @@ typedef struct {
 int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
+/* The lookup must raise before a reader can evaluate its arguments. */
+int cplan_instance_lookup_closed(Compiler *c, int id);
 /* Does this scope have a function once reachability has settled? */
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture

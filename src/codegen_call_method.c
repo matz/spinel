@@ -1401,15 +1401,13 @@ static int emit_poly_capture_super_method(Compiler *c, int recv, Buf *b) {
 static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to);
 static void emit_held_method_nil_test(int tr, const char *reader, Buf *b);
 /* Direct readers can skip building a Method, including a copy or a
-   super_method. A failed public lookup must still raise before the
+   super_method. A failed lookup must still raise before the
    reader's arguments. Stop at a variable: its capture has already run. */
 static int emit_closed_instance_lookup(Compiler *c, int id, int recv, Buf *b) {
   const NodeTable *nt = c->nt;
   while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode) {
     const char *name = nt_str(nt, recv, "name");
-    if (is_instance_method_name(name) && nt_int(nt, recv, "public_capture", 0)) {
-      int closed = cplan_method_call(c, recv).closed;
-      if (!closed || closed == CP_CLOSED_RUN) return 0;
+    if (is_instance_method_name(name) && cplan_instance_lookup_closed(c, recv)) {
       buf_puts(b, "({ (void)(");
       emit_expr_for_effect(c, recv, b);
       buf_puts(b, "); ");
@@ -4358,11 +4356,11 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
      statically-known instance-method target, call it directly with obj as
      self (#3246), the arguments after obj bound as bind(obj).call binds
      them (emit_bind_call). */
-  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD && argc >= 1 &&
-      mop == MOBJ_OP_BIND_CALL) {
+  if (recv >= 0 && repr_of(c, recv).as_ty == TY_METHOD && mop == MOBJ_OP_BIND_CALL) {
+    if (emit_closed_instance_lookup(c, id, recv, b)) return 1;
+    if (argc < 1) return 0;
     CallPlan plan = cplan_method_call(c, id);
     int t2 = plan.mi;
-    if (emit_closed_instance_lookup(c, id, recv, b)) return 1;
     if (plan.dispatch != CP_SWITCH && emit_bind_call_target(c, id, recv, t2, argv, argc, b)) return 1;
     /* ...and where no direct call fits (a boxed receiver's wrapper, whose
        obj rides a holder; an obj the record cannot prove an instance of the

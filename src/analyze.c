@@ -20433,21 +20433,12 @@ static const char *bw_enum_copy_call(Compiler *c, int cl, int n, int *argc, int 
   *hb = blk >= 0;
   return bw_enum_copy_of(c, t[0]);
 }
-/* Is the call `gen` the core Enumerator's generator (`Enumerator.new { }`):
-   its constant names the core class, not a program's own Enumerator? */
-static int bw_core_generator(Compiler *c, int gen) {
-  const NodeTable *nt = c->nt;
-  int gr = gen >= 0 && nt_kind(nt, gen) == NK_CallNode ? nt_ref(nt, gen, "receiver") : -1;
-  return gr >= 0 && nt_kind(nt, gr) == NK_ConstantReadNode &&
-         is_enumerator_generator(nt_str(nt, gr, "name"), nt_str(nt, gen, "name")) &&
-         const_recv_core_class(c, gr) == CORE_ENUMERATOR && bw_builtin_call(c, gen);
-}
 /* Does the builtin call `cl` throw its block's value away: its iterator
    row answers the receiver (each and its kin), or it is an Enumerator's
    generator? */
 static int bw_block_value_dropped(Compiler *c, int cl) {
   if (!bw_builtin_call(c, cl)) return 0;
-  if (bw_core_generator(c, cl)) return 1;
+  if (cplan_core_generator(c, cl)) return 1;
   int argc, hb;
   TyKind rt = bw_call_rt(c, cl, &argc, &hb);
   /* (an Enumerator's walk answers what made it: `map.each_with_index`
@@ -20869,7 +20860,7 @@ static int bw_yielder_call(Compiler *c, const int *par, int cl) {
       continue;
     int gen = par[q];
     if (gen < 0 || nt_kind(nt, gen) != NK_CallNode || nt_ref(nt, gen, "block") != q) return -1;
-    if (!bw_core_generator(c, gen)) return -1;
+    if (!cplan_core_generator(c, gen) || !bw_builtin_call(c, gen)) return -1;
     /* (the yielder written in the block: some other value) */
     for (int v = 0; v < nt->count && v < c->node_cap; v++) {
       NodeKind vk = nt_kind(nt, v);
@@ -42546,6 +42537,17 @@ static int splat_own_block_param(NodeTable *nt, int id) {
   return bn && *bn && nt_kind(nt, ex) == NK_LocalVariableReadNode && nt_int(nt, ex, "depth", 0) == 0 &&
          sp_streq(nt_str(nt, ex, "name"), bn);
 }
+/* A reopened Enumerator may supply new through an alias or extend.
+   Keep the arguments intact until those methods are registered. The
+   mark follows copies of the call into a mixin's includers. */
+static int keep_yielder_args(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_pass_flag(nt, id, NT_PF_YIELDER_WAIT)) return 1;
+  if (cplan_yielder_call(c, id, NULL) != CY_PUSH) return 0;
+  if (comp_class_c_name_exists(c, "Enumerator")) nt_pass_flag_set(nt, id, NT_PF_YIELDER_WAIT);
+  return 1;
+}
+
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
@@ -42578,6 +42580,9 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     const char *cnm = nt_str(nt, id, "name");
     if (!cnm) continue;
     if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
+    /* A yielder checks its own push count after spreading the arguments.
+       The general boxed dispatch falls back to one argument on a miss. */
+    if (nt_name_is(nt, id, SYM_LSHIFT) && keep_yielder_args(c, id)) continue;
     /* Kernel's raise takes no block: a `&b` of the method's own block
        parameter (a Proc or nil, which no to_proc converts) or an anonymous
        `&` is dropped, and the splat spreads as it does without one */
@@ -43731,10 +43736,9 @@ static void bo_hold_ref(BoHoist *h, int node, const char *key, int effect, int l
    that only reads is held too when the block expression may change what it
    reads (bo_read_rebound): Ruby read it first. The original node becomes
    the parentheses, keeping its id, line and scope. */
-static void desugar_block_arg_order(Compiler *c) {
+static void desugar_block_arg_order(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
+  for (int id = from; id < count; id++) {
     /* a `super(a, &s)` too, where an argument rebinds s (below) */
     int is_super = nt_kind(nt, id) == NK_SuperNode;
     if (!is_super && nt_kind(nt, id) != NK_CallNode) continue;
@@ -43743,6 +43747,10 @@ static void desugar_block_arg_order(Compiler *c) {
     /* (a builtin `new` that builds its empty value holds every operand in CRuby's order itself: desugar_builtin_new_init_args) */
     int bnf = is_super ? BNF_NONE : cplan_builtin_new_form(c, id);
     if (bnf == BNF_EMPTY || bnf == BNF_RAISE) continue;
+    /* A direct yielder push holds its receiver, spread and block in that
+       order itself. Keep the chain visible to its count check. */
+    int push = !is_super && nt_name_is(nt, id, SYM_LSHIFT);
+    if (push && keep_yielder_args(c, id)) continue;
     int be = nt_ref(nt, blk, "expression");
     int pb = nt_kind(nt, be) == NK_ParenthesesNode ? nt_ref(nt, be, "body") : -1;
     int pn = 0; const int *ps = pb >= 0 ? nt_arr(nt, pb, "body", &pn) : NULL;
@@ -43791,7 +43799,9 @@ static void desugar_block_arg_order(Compiler *c) {
        an effectful block argument at the lookup even for a constant
        receiver and a literal name. */
     int lookup = !is_super && is_instance_method_name(nt_str(nt, id, "name"));
-    if (!plain || (!ahead && !seq && !rebound && !lookup)) continue;
+    /* An ordinary << can lower to a mutation that ignores the block.
+       Evaluate its block operand even when the argument is inert. */
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
@@ -43884,6 +43894,20 @@ static void desugar_block_arg_order(Compiler *c) {
     nt_node_reset_keep_loc(nt, site, "ParenthesesNode");
     nt_node_set_ref(nt, site, "body", stmts);
     comp_stamp_nodes_from(c, first, site);
+  }
+}
+
+/* A user constructor can yield any receiver. Give its calls the
+   ordinary splat and block lowering in the same order as other calls. */
+static void resolve_yielder_args(Compiler *c) {
+  if (!comp_class_c_name_exists(c, "Enumerator")) return;
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_pass_flag(nt, id, NT_PF_YIELDER_WAIT)) continue;
+    nt_pass_flag_clear(nt, id, NT_PF_YIELDER_WAIT);
+    if (cplan_yielder_call(c, id, NULL) == CY_PUSH) continue;
+    expand_static_splat_args(c, id, id + 1);
+    desugar_block_arg_order(c, id, id + 1);
   }
 }
 
@@ -50754,7 +50778,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* Ordering asks an_const_read_may_raise. Even a resolved class can
      raise NameError until its header runs, so presence must be known
      before moving a block expression across its receiver or arguments. */
-  AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
+  AN_STEP_V("desugar_block_arg_order", desugar_block_arg_order(c, 0, c->nt->count));   /* recv.m(a, &expr): receiver, args, then the block (#4992) */
   an_work_step(c, "build_node_class_map", comp_build_node_class_map);
 }
 
@@ -58841,6 +58865,7 @@ void analyze_program(Compiler *c) {
   elab_note_const_writes(c);   /* before any pass drops or rewrites one (lr_const_seen) */
   AN_PHASE("desugar_register", an_phase_desugar_register(c));
   AN_PHASE("class_structure", an_phase_class_structure(c));
+  AN_STEP_V("resolve_yielder_args", resolve_yielder_args(c));
   if (c->n_cext_extensions) { AN_STEP_V("register_cext_layouts", register_cext_layouts(c)); inherit_cext_layouts(c); }
   AN_PHASE("block_inline", an_phase_block_inline(c));
   AN_PHASE("pre_fixpoint", an_phase_pre_fixpoint(c));

@@ -7529,6 +7529,10 @@ static SP_INLINE sp_RbVal sp_arr_store_recv(sp_RbVal v, sp_RbVal val) {
       !sp_typed_fwds(v.v.p)) return v;
   return sp_arr_for_store(v, val);
 }
+static SP_INLINE sp_RbVal sp_yielder_push(sp_RbVal yielder, sp_RbVal value) {
+  sp_Fiber_yield(sp_yield_one(value));
+  return yielder;
+}
 static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_res(b);
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
@@ -7539,7 +7543,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_re
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad("<<", a, b);
   /* a generator's yielder captured by a proc: Fiber.yield on the generator's
      own fiber, which is the one the proc runs on */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) { sp_Fiber_yield(sp_yield_one(b)); return a; }
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_YIELDER) return sp_yielder_push(a, b);
   /* Dispatch by recv cls_id: an IntArray / PolyArray / etc. boxed
      into a poly slot still wants Array#<< (push), not Integer#<<
      (bit-shift). Falls through to bit-shift only when the recv is
@@ -14248,10 +14252,13 @@ sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo);
    any other pairs its items, each step's values packed into one Array. */
 sp_Enumerator *sp_Enumerator_with_object_gen(sp_Enumerator *e, sp_RbVal memo);
 sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo);
-/* What a generator step `y.yield(*xs)` yields: one value for a one-element
-   xs, an empty step for an empty one, a pack of xs's values for more, and a value
-   that is no Array as itself. */
-sp_RbVal sp_yield_splat_pack(sp_RbVal a);
+/* An owned pack built by the generator. Preserve the step's arity
+   without copying it into another Array after splat expansion. */
+static inline sp_RbVal sp_yield_packed_step(sp_PolyArray *step) {
+  if (!step->len) return sp_box_empty_step();
+  if (step->len == 1) return sp_yield_one(step->data[0]);
+  return sp_box_poly_array(step);
+}
 /* What `e.each { }` answers once a walk of a materialized Enumerator ends:
    the collection it was made from, else its items. A generator answers its
    body's value, which the walk reads off the fiber's last resume. */

@@ -3328,6 +3328,24 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
     }
     return n;
   }
+  /* a lambda's body in the class body, called where it is made, writes the class's
+     constants too: `-> { Y = 2 }.call` */
+  if (sk == NK_CallNode && depth < 16) {
+    int rv = nt_ref(nt, x, "receiver");
+    const char *cn = nt_str(nt, x, "name");
+    if (rv >= 0 && nt_kind(nt, rv) == NK_LambdaNode && cn && sp_streq(cn, "call"))
+      n = class_stmts_constants(c, nt_ref(nt, rv, "body"), out, shown, max, n, depth + 1);
+    int blk = nt_ref(nt, x, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+      n = class_stmts_constants(c, nt_ref(nt, blk, "body"), out, shown, max, n, depth + 1);
+    return n;
+  }
+  if (sk == NK_LocalVariableWriteNode && depth < 16) {
+    int v = nt_ref(nt, x, "value");
+    if (v >= 0 && nt_kind(nt, v) == NK_LambdaNode)
+      n = class_stmts_constants(c, nt_ref(nt, v, "body"), out, shown, max, n, depth + 1);
+    return n;
+  }
   const char *nm = NULL, *sh = NULL;
   if (sk == NK_ConstantWriteNode) listed_value_const(c, x, &nm, &sh);
   /* A nested class or module IS a constant of the enclosing one, and the

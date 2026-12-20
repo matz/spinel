@@ -52308,6 +52308,10 @@ static void an_phase_infer_fixpoint(Compiler *c) {
        (needs the receiver kind, so it runs inside the fixpoint). */
     if (AN_PASS("desugar_enumerable_via_to_a", desugar_enumerable_via_to_a(c))) ch |= AN_PASS("infer_write_types", infer_write_types(c));
     AN_PASS_V("narrow_locals_from_arrays", narrow_locals_from_arrays(c));
+    /* A write_nonblock result's guarded reads take Integer in the round, as the
+       table narrowing above does: a parameter bound from the poly local on the
+       round the call is first seen only ever widens. */
+    if (AN_PASS("narrow_nonblock_guards", narrow_nonblock_guards(c))) ch |= AN_PASS("infer_write_types", infer_write_types(c));
     /* the binding settles a forwarding chain within the round
        (infer_param_types_settle); the re-runs after the fixpoint, which
        reset slots on purpose, bind once as before */
@@ -53710,8 +53714,16 @@ static void an_phase_post_fixpoint(Compiler *c) {
      RHS chains through a now-typed ivar (e.g. @h[bank][idx] where @h was
      just promoted from UNKNOWN to POLY) get their types resolved. */
   AN_STEP_V("infer_write_types", infer_write_types(c));
-  if (nb_narrowed)
+  if (nb_narrowed) {
     for (int iter = 0; iter < 4; iter++) if (!infer_write_types(c)) break;
+    /* a read that took Integer on an earlier round and no longer does (its receiver was
+       widened after the round) reaches its callee's parameter as the poly it is */
+    for (int iter = 0; iter < 4; iter++) {
+      int ch = infer_param_types_settle(c);
+      ch |= infer_write_types(c);
+      if (!ch) break;
+    }
+  }
   /* recompute returns: a method returning such a param is now poly */
   for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
   /* ...and a global or constant written from such a return or local: `C = m`

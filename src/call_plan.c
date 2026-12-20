@@ -30081,12 +30081,12 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
       char cell[32];
       ver_eval_cell_name(evals, cell);
       if (keep) { ver_cell_keep(c, cell); continue; }
-      int index = evals, on_success;
+      int index = evals, in_call;
       int top = prog_root_stmts(c, 0), ntop = 0, at;
       const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
-      while ((at = elab_next_id_site(c, &evals, &on_success)) >= 0) {
-        if (on_success) {
+      while ((at = elab_next_id_site(c, &evals, &in_call)) >= 0) {
+        if (in_call) {
           nt_node_set_int((NodeTable *)c->nt, at, "method_id_cell", index);
           continue;
         }

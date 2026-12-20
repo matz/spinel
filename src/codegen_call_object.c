@@ -3789,13 +3789,22 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
   else buf_printf(b, "_t%d; })", tv);
 }
 
+/* CRuby interns a valid name after evaluating both arguments, before
+   checking whether the receiver accepts the write. */
+void emit_ivar_set_id(Compiler *c, int id, Buf *b) {
+  const LocalVar *g = cplan_ivar_id_write(c, id);
+  if (g) buf_printf(b, repr_of_slot(c, g).kind == RK_BOXED ? "gv_%s = sp_box_int(1LL); " : "gv_%s = 1LL; ", g->name);
+}
+
 static int emit_data_ivar_set(Compiler *c, int id, int recv, int value, int cid, Buf *b) {
   const char *dn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   int td = ++g_tmp;
   buf_puts(b, "({ "); td = hold_operand(c, recv, TY_POLY, 1, td, 1, " ", b);
   buf_puts(b, "(void)(");
   emit_boxed(c, value, b);
-  buf_printf(b, "); sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); ", td, dn);
+  buf_puts(b, "); ");
+  emit_ivar_set_id(c, id, b);
+  buf_printf(b, "sp_raise_frozen_obj(_t%d, (&(\"\\xff\" \"can't modify frozen %s\")[1])); ", td, dn);
   Repr rp = repr_of(c, id);
   TyKind rt9 = rp.as_ty;
   buf_printf(b, "%s; })", rp.kind == RK_BOXED || rp.kind == RK_NONE ? "sp_box_nil()" : default_value(rt9));
@@ -3861,6 +3870,7 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   snprintf(obj, sizeof obj, "_t%d", tr);
   snprintf(val, sizeof val, "_t%d", tv);
   emit_gc_root_var_h(c, mt, mt_h, val, b);
+  emit_ivar_set_id(c, id, b);
   emit_frozen_obj_guard(c, cid, obj, b);
   char mk[300];
   const char *mark = ivar_set_mark(c, cid, sym, obj, "->", mk, sizeof mk);
@@ -3920,7 +3930,7 @@ static int ivar_sub_declares(Compiler *c, int cid, const char *sym) {
   return 0;
 }
 
-static int emit_object_ivar_operation(Compiler *c, int id, const char *name, int recv, TyKind rt,
+int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
                           int cid, int argc, const int *argv, Buf *b) {
   enum { IVC_NONE = 0, IVC_GET, IVC_SET, IVC_DEFINED_P };
   static const ObjNameOp ivc_ops[] = {
@@ -3968,37 +3978,11 @@ static int emit_object_ivar_operation(Compiler *c, int id, const char *name, int
       int mt_h = repr_storage_is_handle(mt);
       const char *acc = is_val && !ptr_self ? "." : "->";
       if (is_set) {
-        if (mt_h || ivar_set_kind(c, cid, sym) == 3) {
+        /* A frozen check and ID publication both need the value held
+           before the store. Share reflection's operand ordering. */
+        if (mt_h || ivar_set_kind(c, cid, sym) == 3 || (!is_val && c->classes[cid].freeze_observed) ||
+            cplan_ivar_id_write(c, id)) {
           emit_reflect_ivar_set(c, id, recv, argv[1], cid, sym, mt, is_val, ptr_self, b);
-          return 1;
-        }
-        /* the write is a mutation like any other: a frozen receiver raises
-           FrozenError rather than taking it (#3872) */
-        if (!is_val && c->classes[cid].freeze_observed) {
-          int tf9 = ++g_tmp;
-          buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tf9);
-          emit_ivar_set_recv(c, recv, cid, tf9, recv_lvalue, b);
-          char selft[32]; snprintf(selft, sizeof selft, "_t%d", tf9);
-          emit_frozen_obj_guard(c, cid, selft, b);
-          if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
-            char objp[40]; snprintf(objp, sizeof objp, "_t%d->", tf9);
-            buf_printf(b, "%siv_%s = ", objp, iv_c(c->classes[cid].ivars[mi] + 1));
-            emit_ivar_value_nilbit(c, cid, mi, objp, argv[1], b);
-            emit_nilbit_store_answer(c, id, cid, mi, objp, b);
-            return 1;
-          }
-          /* the value is built before the store: the barrier the
-             write-barrier pass puts on the store goes ahead of it, and a
-             collection the value's allocation runs would clear that record
-             before the young value lands in the old holder */
-          int tv9 = ++g_tmp;
-          buf_printf(b, "__typeof__(_t%d->iv_%s) _t%d = ", tf9, iv_c(sym + 1), tv9);
-          if (mt == TY_POLY) emit_boxed(c, argv[1], b);
-          else if (nt_kind(nt, argv[1]) == NK_NilNode && nil_value(mt)) buf_puts(b, nil_value(mt));
-          else if (emit_array_into_poly_slot(c, mt, argv[1], b)) { }
-          else emit_coerce(c, argv[1], mt, CO_HOLD, "an instance variable write", b);
-          buf_printf(b, "; _t%d->iv_%s = _t%d; ", tf9, iv_c(sym + 1), tv9);
-          buf_puts(b, "})");
           return 1;
         }
         if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi) && (!is_val || ptr_self)) {
@@ -4101,7 +4085,9 @@ static int emit_object_ivar_operation(Compiler *c, int id, const char *name, int
         char val[24]; snprintf(val, sizeof val, "_t%d", ts);
         buf_puts(b, "({ "); int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
         buf_printf(b, "sp_RbVal %s = ", val); emit_boxed(c, argv[1], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", val, tr, sym, val);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(%s); ", val);
+        emit_ivar_set_id(c, id, b);
+        buf_printf(b, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), %s); ", tr, sym, val);
         if (rp.kind == RK_BOXED || rp.kind == RK_NONE) buf_puts(b, val);
         else if (oint_kind(rp.as_ty)) { oint_open(c, id, rp.as_ty, b); buf_printf(b, "%s(%s)", oint_unbox(rp.as_ty), val); oint_close(c, id, b); }
         else emit_unbox_text(c, rp.as_ty, val, b);
@@ -4147,22 +4133,4 @@ if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
     }
   }
   return 0;
-}
-
-int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
-                          int cid, int argc, const int *argv, Buf *b) {
-  const LocalVar *g = nt_name_is(c->nt, id, SYM_INSTANCE_VARIABLE_SET) ? cplan_ivar_id_write(c, id) : NULL;
-  if (!g) return emit_object_ivar_operation(c, id, name, recv, rt, cid, argc, argv, b);
-  /* Publish after the arguments and store succeed. The write cannot
-     allocate and the expression still returns the stored value. */
-  size_t start = b->len;
-  int t = ++g_tmp;
-  buf_printf(b, "({ __auto_type _t%d = (", t);
-  if (!emit_object_ivar_operation(c, id, name, recv, rt, cid, argc, argv, b)) {
-    buf_erase(b, start, b->len - start);
-    return 0;
-  }
-  buf_printf(b, repr_of_slot(c, g).kind == RK_BOXED ? "); gv_%s = sp_box_int(1LL); _t%d; })" :
-                                                     "); gv_%s = 1LL; _t%d; })", g->name, t);
-  return 1;
 }

@@ -21181,8 +21181,11 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     Buf guard = {0};
     if (!h.cls_slot) emit_frozen_obj_guard(c, h.cid, g_cg.self.self ? g_cg.self.self : "self", &guard);
     else if (h.cid != c->toplevel_class) emit_class_write_guard(c, h.cid, &guard);
+    /* A wide Integer lives behind a pointer. Keep the receiver through
+       RHS evaluation, which may reassign the same slot and collect it. */
+    int wide = vt == TY_BIGINT && op && is_add_sub_mul(op);
     char tmp[24];
-    if (guard.len) {
+    if (guard.len || wide) {
       Buf *pre = g_pre ? g_pre : b;
       int t = ++g_tmp;
       snprintf(tmp, sizeof tmp, "_t%d", t);
@@ -21196,12 +21199,22 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
     /* A bigint ivar has no C operator: `@n += 1` emitted pointer arithmetic on
        an incomplete struct. Route it through the bigint helpers, promoting an
        int operand at the boundary like every other bigint slot. */
-    if (vt == TY_BIGINT && op && is_add_sub_mul(op)) {
+    if (wide) {
       const char *fn = sp_streq(op, "+") ? "sp_bigint_add"
                      : sp_streq(op, "-") ? "sp_bigint_sub" : "sp_bigint_mul";
-      buf_printf(b, "%s = %s(%s, ", ref, fn, ref);
-      emit_bigint_operand_ext(c, nt_ref(nt, id, "value"), b);
-      buf_puts(b, ");\n");
+      int v = nt_ref(nt, id, "value"), t = ++g_tmp;
+      Buf rhs = {0};
+      if (repr_of(c, v).kind == RK_BOXED || ty_is_nil_or_void(repr_as_ty(c, v))) {
+        buf_puts(&rhs, "sp_poly_as_bigint_or_nil(");
+        emit_boxed(c, v, &rhs);
+        buf_puts(&rhs, ")");
+      }
+      else emit_bigint_operand_ext(c, v, &rhs);
+      buf_printf(b, "sp_Bigint *_t%d = %s; ", t, rhs.p);
+      free(rhs.p);
+      buf_printf(b, "if (!%s) sp_nil_recv(\"%s\"); ", ref, op);
+      buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Integer\"); ", t);
+      buf_printf(b, "%s = %s(%s, _t%d);\n", ref, fn, ref, t);
     }
     /* `@t += n` / `@t -= n` on a Time slot: the same arm the local form
        takes (a Time is a struct; the raw C operator below cannot add to it) */
@@ -21442,9 +21455,9 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       buf_puts(b, ";\n");
     }
   ivar_op_done:
-    if (guard.len) {
+    if (guard.len || wide) {
       emit_indent(b, indent);
-      buf_printf(b, "%s%s = %s;\n", guard.p, slot.p, ref);
+      buf_printf(b, "%s%s = %s;\n", guard.p ? guard.p : "", slot.p, ref);
     }
     free(guard.p);
     free(slot.p);

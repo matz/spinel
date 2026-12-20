@@ -2938,6 +2938,22 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         v_empty_hash2 = (nt_arr(nt, v, "elements", &hen2), hen2 == 0);
     }
     buf_puts(b, "({ ");
+    /* A top-level assignment can have a narrower result than its slot.
+       Widen only for the store and return the operand evaluated once. */
+    if (ivt2 == TY_BIGINT && repr_as_ty(c, id) == TY_INT && repr_as_ty(c, v) == TY_INT) {
+      int t = ++g_tmp, opt = repr_opt_producer(c, id);
+      char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", t);
+      buf_printf(b, "%s %s = ", opt ? "sp_oint" : "sp_int", tmp);
+      if (opt) emit_oint_expr(c, v, TY_INT, b);
+      else emit_int_expr(c, v, b);
+      buf_puts(b, "; ");
+      buf_printf(b, "%s = ", ref2e);
+      int mark = opt ? view_bind_temp_o(v, t) : view_bind_temp(v, t);
+      emit_bigint_operand_ext(c, v, b);
+      view_unbind(mark);
+      emit_ivar_write_result(c, id, v, TY_INT, tmp, b);
+      return 1;
+    }
     if (!cls_slot && emit_static_slot_store(c, repr_rendered(c, ivt2, ivt2_h), ref2e, v, b)) {
       emit_ivar_write_result(c, id, v, ivt2, ref2e, b);
       return 1;

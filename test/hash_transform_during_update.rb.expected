@@ -1,0 +1,14 @@
+{b: 4}
+:a
+"can't add a new key into hash during iteration"
+{b: 2}
+FrozenError
+:a
+:b
+{b: 2}
+:a
+"can't add a new key into hash during iteration"
+{b: 2}
+:a
+:b
+{b: 2}

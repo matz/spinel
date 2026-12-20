@@ -10767,9 +10767,10 @@ int kw_splat_user_may_convert(Compiler *c) {
   return comp_name_answered(c, "method_missing", 0);
 }
 
-/* See codegen_internal.h. */
+/* Either hook in sp_kw_splat_conv can replace even a borrowed operand
+   with a fresh Hash. Use the same class hook test as the dispatcher. */
 static int kw_splat_user_to_hash(Compiler *c) {
-  return comp_name_answered(c, "to_hash", 0);
+  return comp_name_answered(c, "to_hash", 0) || prog_has_cls_user_display(c, "to_hash");
 }
 
 /* Can the `**` operand `node`, of the settled kind `t`, be nil at run time? */
@@ -11807,13 +11808,9 @@ int emit_ds_hash_materialize(Compiler *c, Scope *m, int kwh, TyKind *out_type) {
         Buf hb; memset(&hb, 0, sizeof hb);
         emit_expr(c, inner2, &hb);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", ds_hash_tmp, hb.p ? hb.p : "sp_box_nil()");
-        /* as above; and a user object's #to_hash answers a new Hash, which
-           the temp holds alone once converted */
-        if (arg_wants_root(c, TY_POLY, inner2) || kw_splat_user_to_hash(c)) {
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", ds_hash_tmp);
-        }
+        if (arg_wants_root(c, TY_POLY, inner2) || kw_splat_user_to_hash(c))
+          emit_root_rbval(g_pre, ds_hash_tmp, hb.p, "\n");
+        else buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", ds_hash_tmp, hb.p ? hb.p : "sp_box_nil()");
         free(hb.p);
         ds_operand_reads_temp(c, inner2, ds_hash_tmp);
         /* the keywords bound, checked and collected are the converted

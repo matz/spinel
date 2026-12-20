@@ -2915,6 +2915,9 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_HASH, "shift",            0,   0, BF_NONE,     TY_POLY,        BOPE_HASH_SHIFT, NULL, 0, 0, BOPF_MAY_NIL | BOPF_PAIR },  /* the first pair, or nil */
   { BOP_ANY_HASH, "replace",          1,   1, BF_ANY,      BOPR_HASH_REPLACE, BOPE_HASH_REPLACE, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN },
   { BOP_ANY_HASH, "default=",         1,   1, BF_ANY,      BOPR_ARG0,      BOPE_HASH_SET_DEFAULT },  /* the assigned value */
+  { BOP_ANY_HASH, "merge",            2, 127, BF_REQUIRED, TY_POLY_POLY_HASH, BOPE_HASH_MERGE_SOURCES, NULL, 0, 0, BOPF_COPY_CLASS | BOPF_ARGS_BUILTIN | BOPF_ARGV },
+  { BOP_ANY_HASH, "merge!",           2, 127, BF_REQUIRED, BOPR_SELF,      BOPE_HASH_MERGE_SOURCES, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN | BOPF_ARGV },
+  { BOP_ANY_HASH, "update",           2, 127, BF_REQUIRED, BOPR_SELF,      BOPE_HASH_MERGE_SOURCES, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN | BOPF_ARGV },
   { BOP_ANY_HASH, "merge!",           2, 127, BF_NONE,     BOPR_SELF,      BOPE_HASH_MERGE_BANG_MANY, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN },  /* #2431 */
   { BOP_ANY_HASH, "update",           2, 127, BF_NONE,     BOPR_SELF,      BOPE_HASH_MERGE_BANG_MANY, NULL, 0, 0, BOPF_SELF | BOPF_ARGS_BUILTIN },
   /* the conversions */

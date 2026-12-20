@@ -5928,7 +5928,8 @@ static int es_size_check(NodeTable *nt, const char *op, const char *msg) {
                  each { k = yield(e); if !h.key?(k) then h[k] = true; acc << v end }; acc
      zip(n)      z = n.to_a; i = 0; each { yield([v, z[i]]); i = i + 1 }; nil
      min, max    f = false; acc = nil
-                 each { if f then acc = v if yield(v, acc) < 0 (max: > 0)
+                 each { if f then acc = v if yield(v, acc) < 0 (max: > 0;
+                                  a nil answer raises, es_keep_if)
                         else acc = v; f = true end }; acc
      minmax      as min, with k the greatest beside acc; [acc, k] (for an #each
                  that yields one value, builtins/enumerable.rb's own walk)
@@ -5952,26 +5953,25 @@ static int es_block1(NodeTable *nt, const char *pname, int body) {
 static int es_push(NodeTable *nt, const char *acc, int v) {
   return te_call(nt, te_lvread(nt, acc), "<<", te_args1(nt, v), -1);
 }
-/* `acc = __enum_v if yield(__enum_v, acc) <op> 0`, into out; 1, the number
-   of statements. Checked, the answer is held first, and a nil one raises as
-   the Array's comparison of the two does:
+/* `acc = __enum_v if yield(__enum_v, acc) <op> 0`, into out, and the number
+   of statements. The answer is held first: a nil one raises as the Array's
+   comparison of the two does, whose message names the second by value. That
+   is acc for min and max, and v for minmax (v_named), as in CRuby.
      __enum_c = yield(__enum_v, acc)
-     [__enum_v, acc].min { nil } if __enum_c.nil?
-     acc = __enum_v if __enum_c <op> 0                  (3 statements) */
-static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int checked, int *out) {
+     [acc, __enum_v].min { nil } if nil.equal?(__enum_c)       (v_named: [__enum_v, acc])
+     acc = __enum_v if __enum_c <op> 0 */
+static int es_keep_if(NodeTable *nt, const char *acc, const char *op, int v_named, int *out) {
   int n = 0, ya[2] = { te_lvread(nt, "__enum_v"), te_lvread(nt, acc) };
-  int ans = es_yield(nt, ast_args(nt, ya, 2));
-  if (checked) {
-    out[n++] = te_lvwrite(nt, "__enum_c", ans);
-    int pair[2] = { te_lvread(nt, "__enum_v"), te_lvread(nt, acc) };
-    int blk = nt_new_node(nt, "BlockNode");
-    nt_node_set_ref(nt, blk, "body", te_stmts1(nt, nt_new_node(nt, "NilNode")));
-    int fail = te_call(nt, ast_array(nt, pair, 2), "min", -1, blk);
-    nt_mark_builtin_call(nt, fail);   /* never a program's Array#min */
-    out[n++] = es_if(nt, te_call(nt, te_lvread(nt, "__enum_c"), "nil?", -1, -1), &fail, 1);
-    ans = te_lvread(nt, "__enum_c");
-  }
-  int cmp = te_call(nt, ans, op, te_args1(nt, nt_new_int(nt, 0)), -1);
+  out[n++] = te_lvwrite(nt, "__enum_c", es_yield(nt, ast_args(nt, ya, 2)));
+  int pair[2] = { te_lvread(nt, v_named ? "__enum_v" : acc), te_lvread(nt, v_named ? acc : "__enum_v") };
+  int blk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, blk, "body", te_stmts1(nt, nt_new_node(nt, "NilNode")));
+  int fail = te_call(nt, ast_array(nt, pair, 2), "min", -1, blk);
+  nt_mark_builtin_call(nt, fail);   /* never a program's Array#min */
+  /* (asked of nil, not of the answer, which may have a nil? of its own) */
+  int is_nil = te_call(nt, nt_new_node(nt, "NilNode"), "equal?", te_args1(nt, te_lvread(nt, "__enum_c")), -1);
+  out[n++] = es_if(nt, is_nil, &fail, 1);
+  int cmp = te_call(nt, te_lvread(nt, "__enum_c"), op, te_args1(nt, nt_new_int(nt, 0)), -1);
   int take = te_lvwrite(nt, acc, te_lvread(nt, "__enum_v"));
   out[n++] = es_if(nt, cmp, &take, 1);
   return n;

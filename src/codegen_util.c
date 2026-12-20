@@ -4289,6 +4289,19 @@ static int const_lit_read(Compiler *c, const LocalVar *lv) {
   return s.kind == RK_SCALAR && l.kind == RK_SCALAR && !s.big && !l.big && s.as_ty == l.as_ty ? lit : -1;
 }
 static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
+/* The top level's constant a bare read `id` of a class's own slot lv goes on to while the class has not assigned
+   it yet (a lambda the class body runs before its `V = 2`), held as lv is; NULL for none */
+static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const LocalVar *lv) {
+  if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode || !const_has_flag(lv)) return NULL;
+  const char *leaf = nt_str(c->nt, id, "name");
+  /* (only a top-level class's own, `D__V`: a class nested in a module would go on to the module's) */
+  const char *sep = strstr(lv->name, "__");
+  if (!sep || strstr(sep + 2, "__")) return NULL;
+  const LocalVar *tv = leaf && !sp_streq(lv->name, leaf) ? comp_const(c, leaf) : NULL;
+  if (!tv || tv == lv || tv->type != lv->type) return NULL;
+  Repr a = repr_of_slot(c, lv), t = repr_of_slot(c, tv);
+  return a.kind == t.kind && a.as_ty == t.as_ty && a.handle == t.handle && a.big == t.big ? tv : NULL;
+}
 /* `K::NM` where a superclass of K's holds NM and an include that may not run (`include M if c`) brings an NM of
    its module's ahead of it: the module's where the run says the include ran. The module's slot, or NULL where
    the read is no such one or the two slots are held differently. */
@@ -4330,6 +4343,17 @@ const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, c
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int pk = -1, mm = -1;
   const char *mk = NULL;
+  /* A bare `V` that names a class's own V the class body may not have assigned yet (a lambda the body runs
+     before `V = 2`): CRuby's lookup goes on to the top level's V while the class's is unset */
+  const LocalVar *tv = !slot && const_recv_held(c, id) < 0 ? const_read_unset_fallback(c, id, lv) : NULL;
+  if (tv) {
+    buf_printf(b, "(cst_%s__set ? ", lv->name);
+    emit_const_slot_read_at(c, id, lv, key, 0, own, b);
+    buf_puts(b, " : ");
+    emit_const_slot_read_at(c, id, tv, tv->name, 0, own, b);
+    buf_puts(b, ")");
+    return;
+  }
   if (!slot && const_read_may_mixin_ahead(c, id, lv, &pk, &mm, &mk)) {
     buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : ", pk, mm, mk);
     emit_const_slot_read_at(c, id, lv, key, slot, own, b);
@@ -9674,6 +9698,9 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   const char *amk = NULL;
   const LocalVar *amv = ci2 >= 0 ? const_read_may_mixin_ahead(c, id, ch.lv, &apk, &amm, &amk) : NULL;
   if (amv) cp_mark_const_live(cp_const_index(c, amv), pruned, wl, wl_tail);
+  /* (and the top level's the read goes on to while the class's is unset) */
+  const LocalVar *ufv = ci2 >= 0 ? const_read_unset_fallback(c, id, ch.lv) : NULL;
+  if (ufv && cp_const_index(c, ufv) >= 0) cp_mark_const_live(cp_const_index(c, ufv), pruned, wl, wl_tail);
   if (k == NK_ConstantPathNode) {
     int par_id = nt_ref(nt, id, "parent");
     int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||

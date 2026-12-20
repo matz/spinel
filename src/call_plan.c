@@ -24468,6 +24468,17 @@ static const char *cplan_block_no_proc_class(Compiler *c, int blk, int fe) {
   return ft == TY_BOOL ? "" : conv_cls_name_of(c, ft);
 }
 
+int cplan_core_generator(Compiler *c, int gen) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, gen) != NK_CallNode || !nt_name_is(nt, gen, SYM_NEW)) return 0;
+  int recv = nt_ref(nt, gen, "receiver");
+  if (!nt_is_const_ref_kind(nt_kind(nt, recv)) ||
+      !is_enumerator_generator(key_name(c, recv), nt_str(nt, gen, "name")) ||
+      const_recv_core_class(c, recv) != CORE_ENUMERATOR) return 0;
+  int ci = const_node_class_index(c, recv);
+  return ci < 0 || cplan_user_new(c, gen, ci) < 0;
+}
+
 /* Before inference, and inside a separate emission frame (a Fiber
    capturing the yielder), find the generator that binds the parameter.
    Block parameters have already been renamed apart. A lambda can capture
@@ -24479,10 +24490,7 @@ static const char *yielder_param(Compiler *c, int id) {
     if (nt_kind(nt, q) == NK_DefNode) break;
     if (nt_kind(nt, q) != NK_BlockNode) continue;
     int gen = par[q];
-    if (nt_kind(nt, gen) != NK_CallNode) continue;
-    int r = nt_ref(nt, gen, "receiver");
-    if (nt_is_const_ref_kind(nt_kind(nt, r)) && is_enumerator_generator(key_name(c, r), nt_str(nt, gen, "name")))
-      return block_param_name(c, q, 0);
+    if (cplan_core_generator(c, gen)) return block_param_name(c, q, 0);
   }
   return NULL;
 }

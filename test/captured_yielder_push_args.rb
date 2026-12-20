@@ -30,3 +30,17 @@ p Enumerator.new { |y|
   y << :done
 }.to_a
 p items
+
+# An unrelated reopening does not replace the generator inside a method.
+class Enumerator
+  def unrelated = nil
+end
+
+def generate(items)
+  p Enumerator.new { |y| y.<<(*items) }.to_a
+rescue ArgumentError
+  p :bad
+end
+
+generate([1, 2])
+generate([3])

@@ -2549,6 +2549,9 @@ int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's met
    a global, an ivar, an unseen caller) is not. */
 int cplan_nil_written(int why);
 
+/* Only the builtin Enumerator.new hands a yielder to its block. */
+int cplan_core_generator(Compiler *c, int gen);
+
 /* Direct calls on the active Enumerator.new block parameter. Without
    an active parameter, classify only pushes needing argument handling. */
 typedef enum { CY_NONE, CY_PUSH, CY_YIELD } YielderCall;

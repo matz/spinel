@@ -28008,9 +28008,20 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   return out;
 }
 
-void elab_mark_capture_def(Compiler *c, int mi) {
-  nt_node_set_int((NodeTable *)c->nt, c->scopes[mi].def_node, "capture_def_scope", mi);
+static void lr_capture_definition(Compiler *c, int mi, int definition) {
+  nt_node_set_int((NodeTable *)c->nt, c->scopes[mi].def_node, "capture_def_scope", definition);
   c->has_capture_definitions = 1;
+}
+
+void elab_mark_capture_def(Compiler *c, int mi) {
+  lr_capture_definition(c, mi, mi);
+}
+
+/* Parent lookup can reuse a linked block or accessor body. An alias
+   snapshot has separate constraints on copying the defining scope. */
+static int lr_super_capture_def(Compiler *c, const LrDef *d) {
+  if (d->kind == LR_DEFINE_METHOD || d->kind == LR_READER || d->kind == LR_WRITER) return d->scope > 0;
+  return lr_plain_capture_def(c, d);
 }
 
 /* A Method of an override can reach earlier definitions even if the
@@ -28030,7 +28041,7 @@ void elab_mark_super_captures(Compiler *c) {
     int changing = late && n > 1;
     for (int j = 0; j < n; j++) {
       int owner = elab_version_owner(c, &vs[j]);
-      if (owner < 0 || comp_class_is_module(c, &c->classes[owner]) || !lr_plain_capture_def(c, vs[j].v)) {
+      if (owner < 0 || comp_class_is_module(c, &c->classes[owner]) || !lr_super_capture_def(c, vs[j].v)) {
         changing = 0;
         break;
       }
@@ -28039,10 +28050,18 @@ void elab_mark_super_captures(Compiler *c) {
     if (!changing) continue;
     /* A single definition already installed before the override is
        a fixed step. A later one needs its own presence test. */
+    int accessor = 0;
     for (int j = 0; j < n; j++) {
+      const LrDef *v = vs[j].v;
+      /* Reinstalling the same reader or writer on one owner leaves
+         Method equality unchanged. Each site keeps its own location. */
+      if (!j || vs[j].hist != vs[j - 1].hist) accessor = 0;
+      int attr = v->kind == LR_READER || v->kind == LR_WRITER ||
+                 (v->kind == LR_DEF && nt_int(c->nt, v->node, "inherited_reader", 0));
+      if (attr && !accessor) accessor = v->scope;
       if ((!j && late) || (j && vs[j].hist == vs[j - 1].hist) || (j + 1 < n && vs[j].hist == vs[j + 1].hist) ||
           (j && !elab_def_before_call(c, vs[j - 1].v->node, vs[j].v->node)))
-        elab_mark_capture_def(c, vs[j].v->scope);
+        lr_capture_definition(c, v->scope, attr ? accessor : v->scope);
     }
   }
 }

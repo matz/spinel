@@ -1334,10 +1334,13 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
      runtime read the class of the receiver, and take an instance for an
      object of the program, so they run on that plain String. */
   /* A block call on an instance of a subclass of String runs on a plain String of its bytes. The methods that
-     answer the receiver answer the instance. gsub and scan raise when the block changes the receiver. */
+     answer the receiver answer the instance. gsub and scan raise when the block changes the receiver. A method of
+     Object that gives the receiver to its block gives the instance. */
   if (blk && fx_strsub_of(recv)) {
     size_t nl = strlen(name);
-    if (name[nl - 1] != '!') {
+    int object = !strcmp(name, "tap") || !strcmp(name, "then") || !strcmp(name, "yield_self") ||
+                 !strcmp(name, "instance_eval") || !strcmp(name, "instance_exec");
+    if (name[nl - 1] != '!' && !object) {
       int self_ret = !strcmp(name, "each_line") || !strcmp(name, "each_char") || !strcmp(name, "each_byte") ||
                      !strcmp(name, "each_codepoint") || !strcmp(name, "each_grapheme_cluster") || !strcmp(name, "upto") ||
                      !strcmp(name, "scan");

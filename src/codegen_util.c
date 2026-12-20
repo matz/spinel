@@ -7159,20 +7159,6 @@ int scope_written(Compiler *c, const Scope *s) {
 int scope_entry_unwritten(Compiler *c, const Scope *s) {
   return s && s->entry != ENTRY_NONE && !scope_written(c, s);
 }
-/* The method proc form `s` was cloned from, or -1. */
-int proc_form_source(Compiler *c, int s) {
-  const Scope *pf = &c->scopes[s];
-  return pf->is_proc_form ? pf->pf_source - 1 : -1;
-}
-/* Is `new` call `id`, which runs yielding initialize `initm`, a step of a
-   cycle of constructors (mark_ctor_cycles)? Its own scope, or the method a
-   clone holding it was made from, is on the same cycle as initm. */
-int ctor_site_on_cycle(Compiler *c, int id, int initm) {
-  if (initm < 0 || initm >= c->nscopes || !c->scopes[initm].ctor_cycle) return 0;
-  int s = id >= 0 && id < c->nt->count ? c->nscope[id] : -1;
-  if (s >= 0 && s < c->nscopes && c->scopes[s].is_proc_form) s = proc_form_source(c, s);
-  return s >= 0 && s < c->nscopes && c->scopes[s].ctor_cycle == c->scopes[initm].ctor_cycle;
-}
 int scope_needs_proc_form(Compiler *c, int s) {
   int pf = scope_proc_form_of(c, s);
   return pf >= 0 && proc_form_live(c, pf);   /* a clone that is not emitted is not called */

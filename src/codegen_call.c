@@ -15624,6 +15624,8 @@ int brk_wrapper_light(Compiler *c, int id) {
     return m->body >= 0 && brk_block_direct_only(c, nt, m->body, 0);
   }
   if (recv < 0) return 0;
+  /* A conflict Proc throws to the whole call, even on a typed Hash. */
+  if (an_hash_merge_source_list(nt, id)) return 0;
   if (is_enum_stream_walk(c, id)) return 0;
   TyKind rt = repr_as_ty(c, recv);
   return ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) ||
@@ -21508,31 +21510,10 @@ static void emit_call_reboxed(Compiler *c, int id, int recv, Buf *b) {
 static int emit_merge_bang_blk_boxed(Compiler *c, int id, int recv, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  int argc; const int *argv = call_args(nt, id, &argc);
-  if (!name || !is_hash_merge_bang(name) || argc < 1 || nt_argv_has_splat(nt, argv, argc) ||
-      nt_ref(nt, id, "block") < 0) return 0;
-  int mblk = poly_call_blk_proc(c, id, -1);
-  if (mblk < 0) return 0;
-  int tm = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", tm);
-  if (recv >= 0) emit_boxed(c, recv, b);
-  else emit_call_self_boxed(c, id, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tm);
-  /* each argument's own temp: an argument's emission may take temps of its
-     own (a nested call) */
-  int *tas = sp_xmalloc(sizeof(int) * (size_t)argc);
-  for (int a = 0; a < argc; a++) {
-    int ta = ++g_tmp;
-    tas[a] = ta;
-    buf_puts(b, " "); emit_root_boxed_node(c, argv[a], ta, "", b);
-  }
-  buf_puts(b, " ");
-  for (int a = 0; a < argc; a++) buf_puts(b, "sp_poly_hash_merge_blk(");
-  buf_printf(b, "_t%d", tm);
-  for (int a = 0; a < argc; a++) buf_printf(b, ", _t%d, _t%d, \"%s\")", tas[a], mblk, name);
-  free(tas);
-  buf_puts(b, "; })");
-  return 1;
+  if (!is_hash_merge_bang(name) || nt_ref(nt, id, "block") < 0) return 0;
+  int argc; call_args(nt, id, &argc);
+  if (!argc) return 0;
+  return emit_hash_merge_sources(c, id, recv, TY_POLY, b);
 }
 /* Is call id's self the boxed self of a method of a reopened Hash (the
    reopening's own method, or one a module it includes gives it)? */

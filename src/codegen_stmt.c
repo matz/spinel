@@ -8387,8 +8387,8 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
          one: a Struct's is by member value, a Comparable's comes from its
          <=>, and a boxed compare reaches both (`when ORIGIN` against a
          Point). The pointer compare below answered identity for all. */
-      TyKind ct = repr_of(c, cond).as_ty;
       Repr cr = repr_of(c, cond);
+      TyKind ct = cr.as_ty;
       /* a Bignum subject against a Rational pattern, or the reverse: ==
          by value (emit_bigint_rational_cmp_tail), the pattern evaluated
          and held first */
@@ -8407,11 +8407,16 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         }
         buf_puts(b, " })");
       }
-      /* a Rational against an Integer, a Float or a Rational (`case 1 when 0r`): == by value, through
-         the boxes (a C == between the struct and the number did not build) */
-      else if ((pt == TY_RATIONAL || ct == TY_RATIONAL) && cr.kind != RK_BOXED &&
-               (pt == TY_INT || pt == TY_FLOAT || pt == TY_RATIONAL) &&
-               (ct == TY_INT || ct == TY_FLOAT || ct == TY_RATIONAL)) {
+      /* Compare two native Rationals directly. Boxing both in a C argument
+         list left the first allocation unrooted across the second. */
+      else if (ct == TY_RATIONAL && cr.kind != RK_BOXED && pt == TY_RATIONAL) {
+        buf_puts(b, "sp_rational_eq(");
+        emit_expr(c, cond, b);
+        buf_printf(b, ", %s)", sref2);
+      }
+      else if (cr.kind != RK_BOXED &&
+               ((pt == TY_RATIONAL && ty_is_int_or_float(ct)) ||
+                (ct == TY_RATIONAL && ty_is_int_or_float(pt)))) {
         buf_puts(b, "sp_poly_eq(");
         emit_boxed(c, cond, b);
         buf_puts(b, ", ");
@@ -8425,6 +8430,13 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         buf_puts(b, ", ");
         emit_boxed_text(c, pt, sref2, b);
         buf_puts(b, ")");
+      }
+      /* A native Rational pattern cannot equal a nonnumeric builtin.
+         Still run a computed pattern for its effects. */
+      else if (ct == TY_RATIONAL && cr.kind != RK_BOXED) {
+        buf_puts(b, "((void)(");
+        emit_expr_for_effect(c, cond, b);
+        buf_puts(b, "), 0)");
       }
       /* an Integer subject against a Float pattern, or the reverse, is
          equal exactly, as == is (#7505); a literal within 2^53 keeps the
@@ -9303,9 +9315,9 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
              matching the scrutinee selects this branch (value equality;
              a Class/Regexp element inside a splat is not #===-dispatched). */
           else if (cnk == NK_SplatNode) emit_when_splat_test(c, conds[j], t, pt, b);
-          /* RationalNode: `when 0r` -- matches integer iff denominator==1 */
-          else
-          if (cnk == NK_RationalNode) {
+          /* Only an Integer subject can use the integer literal shortcut.
+             Other subjects use the same value comparison as case expressions. */
+          else if (cnk == NK_RationalNode && pt == TY_INT) {
             const char *rnum = nt_str(nt, conds[j], "rat_num");
             const char *rden = nt_str(nt, conds[j], "rat_den");
             /* a part past sp_int is no sp_int's value, and atoll would

@@ -25112,8 +25112,9 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
     /* (an entry def is the compiler's, `*__condr, **__condk` its
        parameters: the slots of the versions it calls are the program's) */
     if (scope_is_made_entry(c, s)) continue;
-    /* (a method no call reaches has no function in the C) */
-    if (!scope_written(c, s)) continue;
+    /* (a method no call reaches has no function in the C, and neither has
+       one copied into its users: the copies' slots are the program's) */
+    if (!scope_written(c, s) || comp_scope_copied_away(c, si)) continue;
     if (!scope_sig_degraded(c, s) || scope_code_left_out(c, si)) continue;
     if (g_ws_pass != WS_ALL && (g_ws_pass == WS_LATE) != scope_splices_decide(c, si)) continue;
     int dln = (int)nt_int(nt, s->def_node, "node_line", 0);

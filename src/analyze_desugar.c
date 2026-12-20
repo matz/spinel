@@ -256,6 +256,62 @@ static void bcv_nil_guard(Compiler *c, int id, int recv, int cr) {
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
 }
+/* A call on a local the program writes a class and other values to (`k = Row; ... k = 5 if c`), of a name that one
+   class with no subclass has only as a singleton alias of a builtin's class method (`class << Row; alias saved []`),
+   made ahead of the call: `k.equal?(Row) ? Row.saved(args) : k.saved(args)`, the first arm the constant's call that
+   binds the alias, the second the call as written. 1 when rewritten. */
+static int bcv_alias_guard(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!c->has_cm_builtin_alias || !c->has_record || nt_int(nt, id, "bcv_kept", 0) || nt_safe_nav(nt, id) ||
+      nt_ref(nt, id, "block") >= 0)
+    return 0;
+  const char *nm = call_node_own_name(nt, id);
+  if (!nm) return 0;
+  int ci = -1, an = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    int a = cplan_record_index_alias_node(c, k, nm);
+    if (a < 0) continue;
+    if (ci >= 0) return 0;
+    ci = k; an = a;
+  }
+  if (ci < 0 || !c->classes[ci].name) return 0;
+  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].parent == ci) return 0;
+  if (nt_int(nt, an, "record_alias_stop", 0) || nt_int(nt, an, "record_alias_prior", 0) ||
+      elab_cmp(elab_point_of(c, an), elab_point_of(c, id)) != PROG_BEFORE)
+    return 0;
+  Scope *sc = comp_scope_of(c, recv);
+  LocalVar *lv = sc ? scope_local(sc, nt_str(nt, recv, "name")) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param) return 0;
+  int n; const int *av = nt_call_args(nt, id, &n);
+  for (int i = 0; i < n; i++)
+    if (!bcv_plain_arg(nt, av[i], 0)) return 0;
+  int par = nt_parents(nt)[id];
+  if (par < 0) return 0;
+  int base = nt->count;
+  int kept = nt_clone_subtree(nt, id);
+  nt_node_set_int(nt, kept, "bcv_kept", 1);
+  int kr = nt_new_local_of(nt, "LocalVariableReadNode", recv);
+  int cls = ast_const_read(nt, c->classes[ci].name);
+  int eq = ast_call(nt, kr, "equal?", ast_args(nt, &cls, 1));
+  nt_mark_builtin_call(nt, eq);
+  int cr = ast_const_read(nt, c->classes[ci].name);
+  nt_node_set_ref(nt, id, "receiver", cr);
+  int kst = ast_stmts(nt, &kept, 1);
+  int kel = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, kel, "statements", kst);
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", eq);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &id, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", kel);
+  int paren = ast_paren(nt, ast_stmts(nt, &ifn, 1));
+  nt_replace_child(nt, par, id, paren);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  comp_node_set_class(c, cls, ci);
+  comp_node_set_class(c, cr, ci);
+  an_lower_record_index_alias(c, id, ci, an);
+  return 1;
+}
 /* The meet of two facts: unknown gives way to a class, and two classes,
    or dynamic, are dynamic. */
 static const char *bcv_meet(const char *a, int aci, const char *b, int bci, const char *dyn, int *out_ci) {
@@ -372,6 +428,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !nt_str(nt, recv, "name")) continue;
       int l = bcv_local(&t, nt_str(nt, recv, "name"), comp_scope_of(c, recv), 0);
       const char *cn = l >= 0 ? t.fact[l] : NULL;
+      if (cn == dyn && bcv_alias_guard(c, id, recv)) { changed = 1; continue; }
       if (!cn || cn == dyn) continue;
       if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv)) continue;
       /* Folding a local to its class can bind an alias that has not run.

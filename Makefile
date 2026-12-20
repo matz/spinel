@@ -3783,6 +3783,12 @@ INCLUDE_COPIES_LIMIT ?= 2.8
 # costs over the same stores without it 1.11x at N=1000 and 1.23x at 2000
 # (growth 1.10, as master); walking the local's writes per store grew it 1.85.
 DISPATCH_TABLE_LOCAL_LIMIT ?= 1.4
+# N writes of one local, each the value of a call of another of the
+# program's N methods (test/scale/own_method_writes.sh), compiled to C at
+# N=400 and N=800: whether a called name is one def alone defines walked the
+# whole program per write, 2.76x; 2.03x with the names other forms define
+# read once (nb_other_names_fill).
+OWN_METHOD_WRITES_LIMIT ?= 2.2
 # N methods that each test their own block parameter as an if's condition
 # (test/scale/block_conditions.sh), compiled to C at N=200 and N=400: the
 # work of that program less the work of the same methods testing an
@@ -4190,6 +4196,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	dtb=$$(sw -c -o "$$tmp/dt2.c" "$$tmp/dt2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	dpa=$$(sw -c -o "$$tmp/dp1.c" "$$tmp/dp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	dpb=$$(sw -c -o "$$tmp/dp2.c" "$$tmp/dp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen own_method_writes 400 om4.rb; gen own_method_writes 800 om8.rb; \
+	oma=$$(sw -c -o "$$tmp/om4.c" "$$tmp/om4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	omb=$$(sw -c -o "$$tmp/om8.c" "$$tmp/om8.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen block_conditions 200 bc2.rb; gen block_conditions 400 bc4.rb; \
 	gen block_conditions "200 plain" bp2.rb; gen block_conditions "400 plain" bp4.rb; \
 	bca=$$(sw -c -o "$$tmp/bc2.c" "$$tmp/bc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4430,6 +4439,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  r = (nb / tb) / (na / ta); \
 	  printf "scale-test: dispatch-table local overhead at 2x the stores grows %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each store of a local into a dispatch table walked the local's every write: see table_local_int_returning)"; exit 1; }; \
+	awk -v a="$$oma" -v b="$$omb" -v lim="$(OWN_METHOD_WRITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: own-method write work at 2x the writes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (each write of a local from a method of the program walked every call for what may define the name: see nb_name_def_only)"; exit 1; }; \
 	awk -v na="$$bca" -v nb="$$bcb" -v ta="$$bpa" -v tb="$$bpb" -v lim="$(BLOCK_CONDITIONS_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
 	  if (a <= 0 || b <= 0) { printf "scale-test: FAIL (the block conditions cost no more than the plain ones, %d - %d and %d - %d: the difference measures nothing; see test/scale/block_conditions.sh)\n", na, ta, nb, tb; exit 2 } \
 	  r = b / a; \

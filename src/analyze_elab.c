@@ -24917,10 +24917,14 @@ static int lr_edit_tail(NodeTable *nt, int node, LrKind kind) {
    only if CRuby emits it, even in a branch the program never takes.
    Array, Hash and regexp conditions still compile both arms. */
 static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
-  /* A bare Symbol predicate folds away. Parentheses and compound
-     predicates still compile the Symbol as a value. */
+  /* A bare Symbol in branch position folds away. The operands of
+     && and || inherit that position, but parentheses need a value. */
+  int term = id;
+  for (int n = nt->count; n && nt_is_logical_op_kind(nt_kind(nt, par[term])); n--) term = par[term];
+  NodeKind pred_parent = nt_kind(nt, par[term]);
+  if ((nt_is_cond_kind(pred_parent) || nt_is_while_or_until_kind(pred_parent)) &&
+      nt_ref(nt, par[term], "predicate") == term) return 0;
   NodeKind parent = nt_kind(nt, par[id]);
-  if ((nt_is_cond_kind(parent) || nt_is_while_or_until_kind(parent)) && nt_ref(nt, par[id], "predicate") == id) return 0;
   VpUp up;
   if (parent == NK_StatementsNode && vp_climb(nt, par, id, VPS_IF | VPS_UNLESS | VPS_BEGIN, &up) == VPU_DROPPED) return 0;
   int budget = nt->count;
@@ -24941,10 +24945,8 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
 
 /* The parser also interns ordinary short Strings, so pool membership
    alone cannot distinguish a String from an identifier. */
-static void lr_index_literal_ids(Compiler *c) {
-  const NodeTable *nt = c->nt;
+static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *par) {
   SpStrSet *ids = &lr_get(c)->literal_ids;
-  const int *par = comp_parent_map(c);
   for (int i = 0; i < nt->count; i++) {
     int sym = nt_kind(nt, i) == NK_SymbolNode;
     if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
@@ -24962,13 +24964,19 @@ void elab_note_removal_ids(Compiler *c) {
     int n = 0;
     const int *args = nt_call_args(nt, id, &n);
     for (int i = 0; i < n; i++)
-      if (nt_kind(nt, args[i]) == NK_StringNode) { lr_index_literal_ids(c); return; }
+      if (nt_kind(nt, args[i]) == NK_StringNode) { lr_index_literal_ids(c, c->nt, comp_parent_map(c)); return; }
   }
+}
+
+/* Index the parsed text at the graft, before its literals can be
+   lowered. Re-scanning the program would include synthetic names. */
+void elab_note_eval_ids(Compiler *c, NodeTable *text) {
+  if (c->lrec && c->lrec->literal_ids.cap) lr_index_literal_ids(c, text, nt_parents(text));
 }
 
 int elab_remove_string_name(Compiler *c, int arg, const char *name) {
   if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) || lr_defines(c->lrec, name)) return 0;
-  if (!c->lrec->literal_ids.cap) lr_index_literal_ids(c);   /* a call introduced by a rewrite */
+  if (!c->lrec->literal_ids.cap) lr_index_literal_ids(c, c->nt, comp_parent_map(c));   /* a call introduced by a rewrite */
   return !sp_strset_has(&c->lrec->literal_ids, name);
 }
 

@@ -607,6 +607,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
       free(itext);
     }
   }
+  if (ok) elab_note_eval_ids(c, tmp);
   free(in);
   sce_scope_free(&w.own);
   nt_free(tmp);

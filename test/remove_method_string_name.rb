@@ -72,3 +72,35 @@ rescue NameError => e
   p e.name
 end
 p keep, Names.new.last
+
+# A logical predicate still branches directly on its operands.
+if :compound_removal_name_xyz && true
+  1
+end
+begin
+  class Names
+    remove_method "compound_removal_name_xyz", :last
+  end
+rescue NameError => e
+  p e.name
+end
+
+# A graft supplies its literal when the text is compiled, even if the
+# method is never called. It cannot change an earlier error.
+begin
+  class Names
+    remove_method "eval_removal_name_xyz", :last
+  end
+rescue NameError => e
+  p e.name
+end
+class Names
+  class_eval("def eval_body = :eval_removal_name_xyz")
+end
+begin
+  class Names
+    remove_method "eval_removal_name_xyz", :last
+  end
+rescue NameError => e
+  p e.name
+end

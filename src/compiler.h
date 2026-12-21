@@ -2831,6 +2831,9 @@ int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const cha
 /* ...that module's slot (its class in *mm, its key in *mk) where it is held as lv, the one the lookup without it
    finds, is: a read chooses between the two by the run (codegen_util.c); NULL for none */
 const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv, int *mm, const char **mk);
+/* K::NM where an included module ahead of NM's sure holder assigns NM under a condition: that module's slot, the
+   sure holder's in *sure (NULL for none such) */
+const LocalVar *const_flagged_mixin_pair(Compiler *c, int k, const char *nm, const LocalVar **sure);
 /* analyze_util.c: does class k or one above it reach the runtime's exception class nm (a module that includes
    Errno reaches Errno::ENOENT), its qualified name in out (when not NULL) */
 int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on);

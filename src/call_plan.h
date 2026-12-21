@@ -1049,10 +1049,10 @@ CallPlan cplan_user_fresh(Compiler *c, int id);
    for the emission (struct_conv_to_h_taken) */
 extern int g_cplan_inferring;
 /* Does call id bind the builtin's own method of its name, whatever the program
-   defines? A call a desugar wrote for the compiler's own use, or an alias that
-   captured the builtin (nt_mark_builtin_call). It reads the node's record only,
-   no types and no resolution, so every phase may ask it. The plan of such a
-   call is empty. */
+   defines? A call a desugar wrote for the compiler's own use, an alias that
+   captured the builtin (nt_mark_builtin_call), or the builtin transform
+   under a String bang during emission. Reads the node and active view
+   without resolving types or methods. The plan of such a call is empty. */
 int cplan_builtin_call(const Compiler *c, int id);
 /* Does a class of the program give `name` (at `argc`) an arm of a boxed
    receiver's dispatch, a def or a reader? Then a boxed call of it runs the

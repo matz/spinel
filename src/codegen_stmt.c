@@ -25728,57 +25728,35 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
       }
     }
   }
-  /* arg-taking in-place bangs (gsub!/sub!/tr!/delete!/slice!): transform and
-     reassign, reusing the non-bang expression emitters by temporarily
-     renaming the node. Statement position only, like the other bangs (the
-     nil-when-unchanged return is not modeled). slice! removes the matched
-     span: the string form deletes the first occurrence, the (i, len) form
-     splices the span out. */
-  if ((ty_is_string(rt)) && argc >= 1) {
-    int assignable2 = str_mut_recv_assignable(c, recv);
-    if (sb_shadowed_reader(c, recv)) assignable2 = 1;   /* the reader shim's shadow */
-    const char *abase = NULL;
-    /* gsub!(pattern) with no block edits nothing: it is an Enumerator, an
-       expression like any other */
-    if (sp_streq(name, "gsub!") && argc == 1 && nt_ref(nt, id, "block") < 0) return 0;
-    if      (sp_streq(name, "gsub!"))   abase = "gsub";
-    else if (sp_streq(name, "sub!"))    abase = "sub";
-    else if (sp_streq(name, "tr!"))     abase = "tr";
-    else if (sp_streq(name, "delete!")) abase = "delete";
-    /* Block-form gsub!/sub! stay on the expression path so it enforces the
-       string-modified check across the block. */
-    if (abase && (abase[0] == 'g' || abase[0] == 's') && nt_ref(nt, id, "block") >= 0) return 0;
-    if (abase) {
-      /* shared-mutable local: transform + replace the buffer in place (#3227) */
-      Buf srefA; memset(&srefA, 0, sizeof srefA);
-      if (strbuf_slot_text(c, recv, &srefA)) {
-        int tbA = ++g_tmp;
-        char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", abase);
-        emit_indent(b, indent);
-        /* (a substitution's answer has the encoding its receiver and
-           replacement share, which the receiver takes with the bytes; tr!
-           and delete! leave it the receiver's) */
-        int sub_enc = sp_streq(abase, "gsub") || sp_streq(abase, "sub");
-        buf_printf(b, "{ sp_String *_t%d = %s; sp_String_set_bin%s(_t%d, ",
-                   tbA, srefA.p, sub_enc ? "_enc" : "", tbA);
-        free(srefA.p);
-        emit_expr(c, id, b);
-        /* the transform reads the handle's bytes; set_bin takes its answer back */
-        buf_puts(b, "); }\n");
-        nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-        return 1;
-      }
-    }
-    if (abase && assignable2) {
-      emit_indent(b, indent); buf_puts(b, "sp_str_check_mutable("); emit_expr(c, recv, b); buf_puts(b, ");\n");
-      char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", abase);
+  /* Block substitutions use the value emitter's modification check.
+     A one-argument gsub! without a block only builds an Enumerator. */
+  if (ty_is_string(rt) && argc >= 1 && is_str_statement_transform(name)) {
+    int sub = is_substitution_bang(name);
+    if (sub && (nt_ref(nt, id, "block") >= 0 || repr_as_ty(c, id) == TY_ENUMERATOR)) return 0;
+    StrTransform transform = {0};
+    /* shared-mutable local: transform + replace the buffer in place (#3227) */
+    Buf srefA; memset(&srefA, 0, sizeof srefA);
+    if (strbuf_slot_text(c, recv, &srefA)) {
+      int tbA = ++g_tmp;
       emit_indent(b, indent);
-      emit_recv_lvalue(c, recv, b); buf_puts(b, " = ");
-      emit_expr(c, id, b);
-      buf_puts(b, ";\n");
-      nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
+      /* (a substitution's answer has the encoding its receiver and
+         replacement share, which the receiver takes with the bytes; tr!
+         and delete! leave it the receiver's) */
+      buf_printf(b, "{ sp_String *_t%d = %s; sp_String_set_bin%s(_t%d, ",
+                 tbA, srefA.p, sub ? "_enc" : "", tbA);
+      free(srefA.p);
+      emit_str_transform(c, id, name, &transform, 0, b);
+      /* the transform reads the handle's bytes; set_bin takes its answer back */
+      buf_puts(b, "); }\n");
       return 1;
     }
+    if (!str_mut_recv_assignable(c, recv) && !sb_shadowed_reader(c, recv)) return -1;
+    emit_indent(b, indent); buf_puts(b, "sp_str_check_mutable("); emit_expr(c, recv, b); buf_puts(b, ");\n");
+    emit_indent(b, indent);
+    emit_recv_lvalue(c, recv, b); buf_puts(b, " = ");
+    emit_str_transform(c, id, name, &transform, 0, b);
+    buf_puts(b, ";\n");
+    return 1;
   }
   return -1;
 }
@@ -25898,6 +25876,10 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
      that plan. Other receiver families keep their own admission. */
   if (ty_is_array(rt) && sp_streq(name, "concat") && cplan_user(c, id).dispatch != CP_NONE) return 0;
   if ((ty_is_array(rt) || ty_is_hash(rt)) && cplan_user(c, id).via == UC_REOPEN) return 0;
+  /* Dispatch a discarded bang to the program only when its definition
+     is live here. A later reopening alone does not own this execution. */
+  if (ty_is_string(rt) && ty_str_typed_bang_flags(name) && cplan_user(c, id).via == UC_REOPEN &&
+      cplan_builtin_reopen_def(c, id, "String", name, "String") >= 0) return 0;
   /* a `&.` String mutator's guard, unless the receiver is a shim's shadow
      (sb_shadowed_reader): the shim took the receiver and tested it, and the
      guard read the shadow ahead of the statement, before the shim declared it */

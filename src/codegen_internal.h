@@ -1186,13 +1186,6 @@ static inline void cg_prog_flags_reset(void) {
   g_cgp.tu_poly_values = 1;
 }
 
-/* A sub! / gsub! beside which, or in whose receiver, argument or block, a
-   sub of another call may run (sub_bang_reenters): the bang arm names its
-   call here. Its plain form enters the runtime through the `_own` wrapper,
-   and a block form (emit_gsub_block_expr) answers with the C local that
-   says whether its loop found a match. */
-typedef struct { int id, tm, chk_id, tsb, tob, tsml; } CgSubBang;
-extern CgSubBang g_sub_bang;
 /* #9222: the program polls for a delivered signal at its safe points (a
    method on a call cycle, a loop that may not end or that no loop of its
    function encloses): one that sets a trap runs the trap's proc there
@@ -3097,9 +3090,17 @@ const char *view_call_name(Compiler *c, int node);
 int view_push_class_is(Compiler *c, int node, int ci);
 int view_class_is(Compiler *c, int node, unsigned reads);
 unsigned view_class_is_read(int tok);
-/* A call re-entered after its enclosing emitter tested the receiver. */
-int view_push_call_nil_tested(Compiler *c, int id);
-int view_call_nil_tested(Compiler *c, int id);
+/* A String bang's builtin transform borrows its wrapper's receiver.
+   A substitution block publishes its own match temp back to that wrapper. */
+typedef struct {
+  char plain[64];
+  int nil_tested, own_match, matched;
+  int handle, bytes, length;
+} StrTransform;
+int view_push_str_transform(Compiler *c, int id, StrTransform *t);
+StrTransform *view_str_transform(const Compiler *c, int id);
+int view_own_match(const Compiler *c, int id);
+void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, int boxed, Buf *b);
 /* an element write whose index the header cache's joint guard tested
    (view_range_tested answers RANGE_TESTED_INDEX, or 0), and with
    RANGE_TESTED_OPND its right-hand side's nil too */
@@ -3112,9 +3113,7 @@ int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);
 int view_depth(void);
-/* view_depth() less the call-nil-tested marks (view_push_call_nil_tested) on
-   calls other than id: such a mark is read for its own call alone
-   (view_call_nil_tested), so it changes nothing asked of id */
+/* A transform changes the call itself, not its operands. */
 int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);

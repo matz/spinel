@@ -2038,7 +2038,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   if (!name || (!sp_streq(name, "gsub") && !sp_streq(name, "sub"))) return 0;
   int once = sp_streq(name, "sub");
   int recv = nt_ref(nt, id, "receiver");
@@ -2082,7 +2082,8 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* sub! / gsub! asks whether a match was found. The runtime flag cannot say
      it for a block form whose block runs a sub! or gsub! of its own: that
      one clears the flag between this match and the answer. A C local does. */
-  int tsm = g_sub_bang.id == id ? ++g_tmp : 0;
+  StrTransform *transform = view_str_transform(c, id);
+  int tsm = transform && transform->own_match ? ++g_tmp : 0;
   /* a poly value is unboxed through sp_poly_recv_s to the same `const char *`
      the typed String receiver emits directly; one that is no String is
      CRuby's NoMethodError, where its #to_s rendering was substituted */
@@ -2146,24 +2147,24 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = (sp_int)sp_str_byte_len(_t%d);\n", tnl, tnd);
   }
-  if (trv && g_sub_bang.chk_id == id) {
+  if (trv && transform && transform->handle) {
     /* Refresh the bang wrapper's modification baseline after pattern evaluation
        (including implicit #to_str conversion in polypat) so pattern-induced
        receiver mutations are part of the pre-loop baseline while mutations
        inside the block still raise RuntimeError("string modified"). */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "_t%d = sp_String_cstr(_t%d); _t%d = sp_str_byte_len(_t%d);\n",
-               g_sub_bang.tob, g_sub_bang.tsb, g_sub_bang.tsml, g_sub_bang.tob);
+               transform->bytes, transform->handle, transform->length, transform->bytes);
   }
   emit_indent(g_pre, g_indent);
   if (trv) {
-    if (g_sub_bang.id == id)
+    if (tsm)
       buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", ts, trv);
     else
       buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", ts, trv);
   }
   else {
-    if (g_sub_bang.id == id)
+    if (tsm)
       buf_printf(g_pre, "const char *_t%d = %s;\n", ts, rb.p ? rb.p : "sp_str_empty");
     else
       buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s);\n", ts, rb.p ? rb.p : "sp_str_empty");
@@ -2286,10 +2287,10 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   { char rf[24]; snprintf(rf, sizeof rf, "_t%d", tout); emit_str_append_text(c, !st.slot && gvt == TY_STRING ? bb[bn - 1] : -1, g_pre, rf, vb.p ? vb.p : "\"\""); }
   buf_puts(g_pre, ";\n"); free(vb.p);
-  if (!once && g_sub_bang.chk_id == id) {
+  if (!once && transform && transform->handle) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
-               g_sub_bang.tsb, g_sub_bang.tob, g_sub_bang.tsb, g_sub_bang.tsml);
+               transform->handle, transform->bytes, transform->handle, transform->length);
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
@@ -2308,7 +2309,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (sp_str_is_binary(_t%d) && !_t%d->binary) { _t%d->binary = 1; sp_fd_publish(_t%d); }\n", ts, tout, tout, tout);
   buf_printf(b, "_t%d->data", tout);
-  if (tsm) g_sub_bang.tm = tsm;
+  if (tsm) transform->matched = tsm;
   return 1;
 }
 

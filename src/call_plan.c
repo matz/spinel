@@ -378,7 +378,7 @@ int cplan_root_switch(Compiler *c, int id, int scls) {
 
 /* See call_plan.h. */
 int cplan_builtin_call(const Compiler *c, int id) {
-  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) != 0;
+  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) || view_str_transform(c, id);
 }
 
 /* The answer per name and arity, kept as user_defines_or_reads keeps its
@@ -22404,9 +22404,8 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
 
 /* See call_plan.h. Kept, as cplan_refuse's plans are, for a call read as
    itself, under the name it had when it was walked, while no type has been
-   edited since; a bang's plain form, re-entered with the call marked
-   nil-tested (view_push_call_nil_tested), reads its receivers as themselves
-   still (view_depth_beside). */
+   edited since; a bang's plain transform still reads its operands as
+   themselves (view_depth_beside). */
 static int cplan_limits_ctx(Compiler *c, int id) {
   return id >= 0 && id < c->node_cap && c->io_builtin_node != id && cplan_plain_ctx_views(view_depth_beside(c, id));
 }
@@ -25587,7 +25586,8 @@ int cplan_nil(Compiler *c, int id) {
   /* the typed String bang emitter tests a receiver it does not write back
      into a variable itself (sp_nil_recv), and marks the plain form it emits
      for it: a second test here would only repeat that one */
-  if (view_call_nil_tested(c, id)) return CN_NONE;
+  const StrTransform *transform = view_str_transform(c, id);
+  if (transform && transform->nil_tested) return CN_NONE;
   if (rt == TY_STRING && ty_str_typed_bang_flags(nm) && comp_ntype(c, id) != TY_ENUMERATOR &&
       !str_mut_var_recv(c, r) && !sb_shadowed_reader(c, r))
     return CN_NONE;

@@ -18381,7 +18381,7 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0) return 0;
   size_t ln = strlen(name);
@@ -18396,7 +18396,7 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   if (rt != TY_STRING && rt != TY_SYMBOL) return 0;
   int argc; const int *av = nt_call_args(nt, id, &argc);
   /* a block is ignored, as CRuby ignores it, and checks the options all the same */
-  if (argc == 0 || (user_defines_or_reads(c, name) && !(sp_streq(name, "upcase") && cplan_builtin_call(c, id)))) return 0;
+  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name))) return 0;
   if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
   int down = sp_streq(base, "downcase");
   if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT)) {
@@ -23158,10 +23158,9 @@ static int plain_block_pass_is_plain(const NodeTable *nt, int e) {
    or `&`, and a read or a call of a name is what a `&` parameter's name
    may be on. The one string it writes on a node that stands is a call's
    name, between two spellings of a builtin and back after the re-entry:
-   `===` and `==`, `<=>` and `==`, `slice` and `[]`, `[]` and `new`,
-   `find_all` and `select`, `each_grapheme_cluster` and `each_char`, and a
-   String's bang method (ty_str_typed_bang_flags) and its plain name. The
-   arguments and the block it swaps are a setter's and those of a splatted
+   `slice` and `[]`, `[]` and `new`, `find_all` and `select`, and
+   `each_grapheme_cluster` and `each_char`. The arguments and the block it
+   swaps are a setter's and those of a splatted
    universal_object_method; the receiver, a `slice!`'s. None of these is a
    node or a name the walks read, so the table's `version`, which each such
    edit bumps, is not asked. A new place in the emitter that adds a node or

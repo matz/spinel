@@ -549,6 +549,12 @@ static int nc_node(Compiler *c, int n);
 static int nc_slot_ty(Compiler *c, TyKind t) {
   return poll_scalar_ty(t) || (ty_is_object(t) && !comp_ty_value_obj(c, t));
 }
+/* No-collection checks compare the declared slot before codegen has
+   chosen an optional scalar form. Keep this a slot-only lookup. */
+static TyKind nc_ivar_type(Compiler *c, int cid, const char *name) {
+  HolderRef h;
+  return holder_ivar_slot(c, cid, name, IVS_INST | IVS_CLASS, &h) ? c->classes[cid].ivar_types[h.idx] : TY_UNKNOWN;
+}
 /* A value of node n of such a kind, or nil. (Its representation is not
    asked: an Integer or Float that holds its nil beside it is unwrapped with
    a raise and boxed with none, and asked this early the answer is kept for
@@ -568,10 +574,7 @@ static int nc_val(Compiler *c, int n) {
   }
   if (nt_kind(nt, n) == NK_InstanceVariableReadNode) {
     Scope *sc = nm ? comp_scope_of(c, n) : NULL;
-    if (!sc || sc->class_id < 0 || sc->class_id >= c->nclasses) return 0;
-    ClassInfo *ci = &c->classes[sc->class_id];
-    int iv = comp_ivar_index(ci, nm);
-    return iv >= 0 && ci->ivar_types[iv] == t;
+    return sc && nc_ivar_type(c, sc->class_id, nm) == t;
   }
   return 1;
 }
@@ -626,8 +629,7 @@ static int nc_call(Compiler *c, int n) {
     char base[256], ivn[260];
     if (an == 1 && setter_base_name(nm, base, sizeof base) && comp_is_writer(ci, base)) {
       snprintf(ivn, sizeof ivn, "@%s", base);
-      int iv = comp_ivar_index(ci, ivn);
-      return iv >= 0 && nc_same_slot(c, ci->ivar_types[iv], comp_ntype_settled(c, av[0]));
+      return nc_same_slot(c, nc_ivar_type(c, cid, ivn), comp_ntype_settled(c, av[0]));
     }
     return 0;
   }
@@ -668,10 +670,8 @@ static int nc_node(Compiler *c, int n) {
     Scope *sc = comp_scope_of(c, n);
     const char *nm = nt_str(nt, n, "name");
     int v = nt_ref(nt, n, "value");
-    if (!sc || !nm || v < 0 || sc->class_id < 0 || sc->class_id >= c->nclasses) return 0;
-    ClassInfo *ci = &c->classes[sc->class_id];
-    int iv = comp_ivar_index(ci, nm);
-    return iv >= 0 && nc_same_slot(c, ci->ivar_types[iv], comp_ntype_settled(c, v)) && nc_node(c, v) && nc_val(c, v);
+    return sc && v >= 0 && nc_same_slot(c, nc_ivar_type(c, sc->class_id, nm), comp_ntype_settled(c, v)) &&
+           nc_node(c, v) && nc_val(c, v);
   }
   case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
   case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_ArgumentsNode:
@@ -13205,6 +13205,14 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     buf_printf(pb, "(argc > %d) ? sp_poly_as_strbuf(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
     rooted = 1;
     buf_printf(pb, "    SP_GC_ROOT(lv_%s);\n", p);
+  }
+  else if (pt == TY_BIGINT) {
+    /* A Bignum parameter (one a write in the body widened, `n = 1 << 70`)
+       may be handed an Integer, whose sp_int slot is no pointer: the boxed
+       channel the call publishes carries either, read as a Bignum */
+    char ref[48];
+    g_cgp.needs_proc_poly_argslot = 1;
+    buf_printf(pb, "(argc > %d) ? sp_poly_as_bigint_or_nil(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
   }
   else if (proc_slot_is_ptr(pt)) {
     buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);

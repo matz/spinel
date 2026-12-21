@@ -14372,10 +14372,10 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
      runs code, takes the same path for the order alone
      (call_defaults_ordered). */
   if ((splat_idx < 0 || splat_all) &&
-      m->nparams <= 64 && call_defaults_ordered(c, m, &L)) {
+      m->nparams <= ORDERED_BIND_MAX && call_defaults_ordered(c, m, &L)) {
     int uid = ++g_tmp;
     int ren_base = g_ren.n;
-    char tmpnames[64][64];
+    char tmpnames[ORDERED_BIND_MAX][64];
     for (int i = 0; i < m->nparams; i++) {
       LocalVar *plv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
       TyKind pt = plv ? plv->type : TY_POLY;

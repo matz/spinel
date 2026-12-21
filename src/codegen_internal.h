@@ -148,6 +148,9 @@ const char *raise_fn(const char *fn);
    super and constructor splices) call the method's function instead, and
    one whose proc form no call runs (pf_unrun) splices anyway. */
 #define MAX_RENAME 128
+/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
+   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+#define ORDERED_BIND_MAX 64
 typedef struct {
   Buf *from;
   Buf *to;

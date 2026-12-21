@@ -889,11 +889,11 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     /* a proc value drives the yields; the site's own block is not this one */
     block = !fwd_encl && (fwd_yield_proc || block_arg_typed_nil(c, id)) ? -1 : g_cg.yield.block_id;
   }
-  /* (past the budget the call runs the method's proc form, unless no call was found to run that clone and it is not
-     written (pf_settle_blk_cell_clones): then the splice is the only code there is, and the table grows to hold it) */
+  /* (past the budget the call runs the method's proc form; where that clone is not written -- none was made, or no
+     call was found to run it (pf_settle_blk_cell_clones) -- the splice is the only code there is, and the table grows
+     to hold it) */
   int pfm = scope_proc_form_of(c, mi);
-  int pf_unwritten = pfm >= 0 && c->scopes[pfm].pf_unrun;
-  if (g_ren.n + m->nlocals >= MAX_RENAME && !pf_unwritten) { free(yprocbuf.p); return 0; }
+  if (g_ren.n + m->nlocals >= MAX_RENAME && pfm >= 0 && proc_form_live(c, pfm)) { free(yprocbuf.p); return 0; }
   /* Pre-check: every body local must have an emittable type. Bail BEFORE
      writing anything (a mid-emit bail would leave an unbalanced `{`). */
   for (int i = 0; i < m->nlocals; i++) {

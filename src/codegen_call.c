@@ -27324,6 +27324,15 @@ int declare_default_locals(Compiler *c, Scope *m, int dnode) {
   return base;
 }
 
+/* Would the call bind more parameters in order than the binder holds? A call binding the arguments at the call site
+   (emit_args_filled, emit_bound_method_call's direct form) aliases each parameter to a call-local so a default that
+   reads an earlier parameter resolves there; past ORDERED_BIND_MAX parameters the binder makes no aliases and the
+   default would name the undeclared `lv_<name>` (a C build failure), so it is declined. Only a frame whose defaults
+   read an earlier parameter is at risk. (A Method#to_proc trampoline binds every parameter itself, at any width.) */
+static int callee_params_past_binder(Compiler *c, Scope *tm) {
+  return tm && tm->pnames && tm->nparams > ORDERED_BIND_MAX && default_refs_earlier_param(c, tm);
+}
+
 /* Root a codegen temp by name after it has been assigned. Both bound-Method
    call routes evaluate a callee default (or an earlier argument) into a plain
    C local, and the NEXT parameter's evaluation -- a fresh String/Array default,
@@ -29017,9 +29026,11 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   int tret_h = tm_abi.ret.handle;
   int is_void = tm_abi.ret_void;
   /* A default that WRITES a method-scope local the body READS cannot be
-     answered from the call site (default_writes_body_local): the direct call
-     refuses it at C compile time; a Method call raises when it runs. */
-  if (default_writes_body_local(c, tm)) {
+     answered from the call site (default_writes_body_local), nor one binding
+     more parameters than the binder holds (callee_params_past_binder): the
+     direct call refuses both at C compile time; a Method call raises when it
+     runs. */
+  if (default_writes_body_local(c, tm) || callee_params_past_binder(c, tm)) {
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'call' for an instance of Method\"), %s)",
                (!is_void && tret_h) ? "NULL" : default_value_from_compiler(c, is_void ? repr_as_ty(c, id) : tret));
     return;

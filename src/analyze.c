@@ -33141,11 +33141,44 @@ int make_yield_proc_forms(Compiler *c) {
   return made;
 }
 
+/* May default `node` read self: hold self, an instance or class variable, super, a yield, or a call with no receiver
+   (a loose superset of what reopen_self_defaults reads, which answers a receiverless call by the class's methods:
+   `defined?(x)`, `rand` or `format` keep the clone here, as master writes it)? */
+static int pf_default_may_read_self(const NodeTable *nt, int node, int depth) {
+  if (node < 0) return 0;
+  if (depth > 60) return 1;
+  switch (nt_kind(nt, node)) {
+  case NK_NONE: return 0;
+  case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_YieldNode:
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableAndWriteNode:
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
+  case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableAndWriteNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
+    return 1;
+  case NK_CallNode:
+    if (nt_ref(nt, node, "receiver") < 0) return 1;
+    break;
+  default: break;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++)
+    if (pf_default_may_read_self(nt, nt_ref_at(nt, node, i), depth + 1)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
+    int an = 0; const int *ids = nt_arr_at(nt, node, i, &an);
+    for (int j = 0; j < an; j++)
+      if (pf_default_may_read_self(nt, ids[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+
 /* Does every splice of src's method go through, so that no call falls back to its proc form? A splice declines a
-   body local of a type it cannot hold (emit_inline_call_x), and a call that enters its own splice again (a cycle of
-   calls by name, back to src) calls the clone; the rename budget it passes by when the clone is unwritten. Any
-   other scope on the way that the walk cannot follow by name answers no. */
+   method whose defaults read self (pf_default_may_read_self keeps the clone for any that may), a body local of a type it cannot
+   hold (emit_inline_call_x), and a call that enters its own splice again (a cycle of calls by name, back to src)
+   calls the clone; the rename budget it passes by when the clone is unwritten. Any other scope on the way that the
+   walk cannot follow by name answers no. */
 static int pf_splice_holds(Compiler *c, const Scope *src) {
+  /* (a default that may read self: a splice declines it where the receiver has no handle, reopen_self_defaults) */
+  for (int i = 0; i < src->nparams; i++)
+    if (src->pdefault && pf_default_may_read_self(c->nt, src->pdefault[i], 0)) return 0;
   for (int i = 0; i < src->nlocals; i++) {
     const LocalVar *lv = &src->locals[i];
     if (src->blk_param && lv->name && sp_streq(lv->name, src->blk_param)) continue;

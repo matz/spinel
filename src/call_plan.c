@@ -15136,7 +15136,54 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
     m->cheld = m->cheld ? 2 * m->cheld : 8;
     m->held = sp_xrealloc(m->held, (size_t)m->cheld * sizeof *m->held);
   }
-  m->held[m->nheld++] = (CplanHeldMethod){ mi, capture, 0 };
+  m->held[m->nheld++] = (CplanHeldMethod){ .mi = mi, .capture = capture };
+}
+
+/* The table alone can name a later installation. Prove a fixed
+   definition where the Method was obtained, before it was unbound. */
+int cplan_singleton_capture_fixed(Compiler *c, int mn, int mi) {
+  const Scope *s = &c->scopes[mi];
+  int src = s->is_proc_form ? proc_form_source(c, mi) : mi;
+  if (src < 0 || !c->scopes[src].name) return 0;
+  return cplan_window_version(c, mn, s->class_id, c->scopes[src].name, 1, 1) == src;
+}
+
+/* A singleton method binds to its attached object or a subclass. An
+   alias can change that owner without changing the function. A saved
+   parent may hold any of the entry's concrete definitions. */
+int cplan_singleton_bind_targets(Compiler *c, const CallPlan *p, CplanHeldMethod *out) {
+  /* Only entries whose capture stores a concrete function can be
+     dispatched by function. */
+  if (p->mi < 0 || p->method_node < 0) return 0;
+  if (p->dispatch == CP_SWITCH) {
+    if (!cplan_versioned_capture(c, p->mi)) return 0;
+  }
+  else if (!cplan_singleton_capture_fixed(c, p->method_node, p->mi)) return 0;
+  int mn = p->method_node;
+  const char *name = NULL;
+  if (nt_name_is(c->nt, mn, SYM_SUPER_METHOD)) {
+    int origin = method_receiver_lookup(c, mn);
+    name = origin >= 0 ? method_sym_arg(c, origin) : NULL;
+    /* Even a same-name alias can add a step to the parent chain. */
+    if (!name || an_aliases_name(c, name, NULL)) return 0;
+  }
+  int to[2 * (VER_MAX_ARMS + 1)];
+  to[0] = p->mi;
+  int n = p->dispatch == CP_SWITCH ? cplan_method_held(c, p->mi, mn, to) : 1;
+  for (int i = 0; i < n; i++) {
+    int sg, mi = to[i];
+    const char *builtin;
+    if (mi < 0 || !c->scopes[mi].is_cmethod || !scope_is_emitted(c, mi)) return 0;
+    int owner = cplan_method_owner(c, mn, mi, 0, &sg, &builtin);
+    if (!sg || owner < 0 || c->classes[owner].is_builtin_const || cplan_rt_site(c, owner)) return 0;
+    int src = proc_form_source(c, mi);
+    const Scope *body = &c->scopes[src >= 0 ? src : mi];
+    const char *defined = comp_scope_def_name(c, body);
+    if (name && (!defined || !sp_streq(name, defined))) return 0;
+    if (!an_singleton_bind_shared(c, body)) return 0;
+    out[i] = (CplanHeldMethod){ .mi = mi, .capture = mn, .singleton_ci = owner + 1 };
+  }
+  return n;
 }
 
 /* Collect once after representation settles, before any emitter opens

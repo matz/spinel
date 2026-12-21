@@ -551,7 +551,7 @@ void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const
 void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b);
 void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *sym, const int *argv, int argc, Buf *b);
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b);
-int emit_bind_call_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b);
+int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, const int *argv, int argc, Buf *b);
 /* The arms of method mi, a dispatcher of defs a run-time condition chooses, that a Method captured of it may hold
    (each taking and answering as mi does), in arms[], each one's cell test in preds[]; 0 for any other method
    (codegen_call_method.c) */

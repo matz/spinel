@@ -3259,7 +3259,12 @@ int cplan_instance_lookup_closed(Compiler *c, int id);
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
-typedef struct { int mi, capture, forwarded; } CplanHeldMethod;
+typedef struct { int mi, capture, forwarded, singleton_ci; } CplanHeldMethod;
+/* Is mi the singleton definition installed throughout capture mn? */
+int cplan_singleton_capture_fixed(Compiler *c, int mn, int mi);
+/* The concrete functions a typed singleton bind_call may hold, with
+   their attached class indices plus one. Space for 2*(VER_MAX_ARMS+1). */
+int cplan_singleton_bind_targets(Compiler *c, const CallPlan *p, CplanHeldMethod *out);
 /* The prefix through mi, if it can be the receiver's current entry. */
 int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms);
 void cplan_record_held_methods(Compiler *c);

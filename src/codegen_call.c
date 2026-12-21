@@ -29830,13 +29830,27 @@ static Repr emit_bind_call_slot(Compiler *c, int id, int tr, Buf *b) {
   return slot;
 }
 
+/* Class values use their attached class's parent chain. Module
+   inclusion does not let the includee bind a module's singleton method. */
+static void emit_singleton_bind_check(Compiler *c, int owner, int obj, int to, Buf *b) {
+  int nd;
+  const int *ds = comp_descendants(c, owner, &nd);
+  char cls[40];
+  snprintf(cls, sizeof cls, "sp_unbox_class(_t%d)", to);
+  buf_printf(b, "switch (_t%d.tag == SP_TAG_CLASS ? ", to);
+  emit_class_value_key(c, obj, cls, b);
+  buf_printf(b, " : -1) { case %d: ", owner);
+  for (int k = 0; k < nd; k++) buf_printf(b, "case %d: ", ds[k]);
+  buf_puts(b, "break; default: sp_raise_cls(\"TypeError\", \"singleton method called for a different object\"); } ");
+}
+
 /* One target's arm of emit_bind_call_boxed: obj (the boxed `_t<to>`) must be
    an instance of the target's owner, of a subclass of it, else CRuby's
    TypeError; then the target runs with it as self, the arguments after obj
    bound as emit_bind_call binds them, and its answer goes to `_t<tr>`, a slot
    of `slot`'s type. */
 static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv, int argc,
-                               int to, int tr, Repr slot, const char *kv, const char *blk, Buf *b) {
+                               int to, int tr, Repr slot, const char *kv, int singleton_ci, const char *blk, Buf *b) {
   Scope *tm = &c->scopes[target];
   ScopeAbi tm_abi = repr_scope_abi(c, target);
   int cid = tm->class_id;
@@ -29844,7 +29858,8 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   /* (a reopening of Object takes self boxed: every value is an instance but
      an object of a class under BasicObject only) */
   const int boxed_self = tm_abi.self_kind == SA_SELF_BOXED;
-  if (cid < 0) {
+  if (singleton_ci) emit_singleton_bind_check(c, singleton_ci - 1, argv[0], to, b);
+  else if (cid < 0) {
     /* A builtin wrapper takes the object as its first explicit argument.
        Use the same owner check as bind before converting that argument. */
     char obj[32]; snprintf(obj, sizeof obj, "_t%d", to);
@@ -29886,22 +29901,27 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
                     "sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_display(%s))); ", kv, to, kv, kv);
   }
   char selfp[96];
-  if (cid < 0) selfp[0] = 0;
+  if (singleton_ci) snprintf(selfp, sizeof selfp, "sp_unbox_class(_t%d)", to);
+  else if (cid < 0) selfp[0] = 0;
   else if (boxed_self) snprintf(selfp, sizeof selfp, "_t%d", to);
   else if (tm_abi.self_kind == SA_SELF_VOBJ) snprintf(selfp, sizeof selfp, "(*(sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
   else snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
-  ArmDflt sv_arm = arm_dflt_enter_with_deref(selfp, tm_abi.self_kind == SA_SELF_VOBJ ? "." : "->", tm);
+  ArmDflt sv_arm = singleton_ci ? arm_dflt_proc_enter(selfp, tm, blk)
+                         : arm_dflt_enter_with_deref(selfp, tm_abi.self_kind == SA_SELF_VOBJ ? "." : "->", tm);
   Buf call; memset(&call, 0, sizeof call);
   buf_puts(&call, mc_method(c, tm));
-  buf_printf(&call, "(%s", selfp);
+  buf_puts(&call, "(");
+  const char *lead = "";
+  if (singleton_ci) lead = emit_cmethod_class_value_arg(c, target, selfp, &call);
+  else if (cid >= 0) { buf_puts(&call, selfp); lead = ", "; }
   /* what the binding puts ahead of the call (a splat's gather, a `**`
      merge) is this arm's alone */
   Buf apre; memset(&apre, 0, sizeof apre);
   Buf *sv_pre = g_pre; g_pre = &apre;
   int skip = cid >= 0;
-  emit_args_filled_argv(c, target, argv + skip, argc - skip, nt_ref(c->nt, id, "arguments"), skip ? ", " : "", &call);
+  emit_args_filled_argv(c, target, argv + skip, argc - skip, nt_ref(c->nt, id, "arguments"), lead, &call);
   /* (the call's block, to a method that takes one by its proc form, as emit_bind_call passes it) */
-  if (tm->blk_param && tm->blk_param[0] && !tm->yields) buf_printf(&call, ", %s", blk);
+  if (tm_abi.has_blk_param) buf_printf(&call, "%s%s", *lead || tm->nparams ? ", " : "", blk);
   g_pre = sv_pre;
   arm_dflt_leave(sv_arm);
   buf_puts(&call, ")");
@@ -29975,7 +29995,7 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   emit_root_rbval(b, to, ob.p, " ");
   free(ob.p);
   Repr slot = emit_bind_call_slot(c, id, tr, b);
-  if (target >= 0) emit_bind_call_arm(c, id, target, argv, argc, to, tr, slot, kn >= 0 ? tkn : NULL, blk, b);
+  if (target >= 0) emit_bind_call_arm(c, id, target, argv, argc, to, tr, slot, kn >= 0 ? tkn : NULL, 0, blk, b);
   else {
     buf_puts(b, "switch ("); emit_class_value_key(c, kn, tkn, b); buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++) {
@@ -29983,7 +30003,7 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
       int tmi = class_value_bind_call_target(c, lookup, k, sym, NULL);
       if (tmi < 0) continue;
       buf_printf(b, " case %d: { ", k);
-      emit_bind_call_arm(c, id, tmi, argv, argc, to, tr, slot, tkn, blk, b);
+      emit_bind_call_arm(c, id, tmi, argv, argc, to, tr, slot, tkn, 0, blk, b);
       buf_puts(b, " } break;");
     }
     buf_puts(b, " } ");
@@ -29996,15 +30016,8 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
    Snapshot the receiver before the arguments, then check the unbound flag
    and dispatch by function. Each arm checks its owner's receiver type.
    A builtin with no compiled arm raises NotImplementedError. */
-int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
-  if (recv < 0 || argc < 1 || nt_kind(c->nt, argv[0]) == NK_SplatNode) return 0;
-  Repr r = repr_of(c, recv);
-  if (r.kind == RK_BOXED) {
-    if (an_user_defines_method(c, "bind_call")) return 0;
-  }
-  else if (r.as_ty != TY_METHOD || cplan_method_call(c, id).mi >= 0) return 0;
-  int nheld;
-  const CplanHeldMethod *targets = cplan_held_methods(c, &nheld);
+static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv, int argc,
+                                  const CplanHeldMethod *targets, int nheld, Buf *b) {
   if (!nheld) return 0;
   int tu = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tu, " ", b);
@@ -30025,8 +30038,10 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   Repr slot = emit_bind_call_slot(c, id, tr, b);
   char owner[80];
   snprintf(owner, sizeof owner, "((sp_BoundMethod *)_t%d.v.p)->owner", tu);
+  int dispatch = nheld > 1 || !targets[0].singleton_ci;
   for (int i = 0; i < nheld; i++) {
-    buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
+    if (dispatch)
+      buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
     if (targets[i].forwarded) {
       int mi = targets[i].mi;
       buf_printf(b, "if (!(sp_poly_is_a(_t%d, %s)", to, owner);
@@ -30045,24 +30060,45 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
       }
       buf_printf(b, ")) sp_raise_cls(\"TypeError\", sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_to_s(%s))); ", owner);
     }
-    emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, blk, b);
-    buf_puts(b, " }\nelse ");
+    emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, targets[i].singleton_ci, blk, b);
+    if (dispatch) buf_puts(b, " }\nelse ");
   }
-  buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
+  if (dispatch)
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
   buf_printf(b, "_t%d; })", tr);
   view_unwind(args_mark);
   return 1;
 }
 
-/* `um.bind_call(obj, args...)` whose UnboundMethod has instance method
-   `target` (-1 for none): a direct call on an obj of a known class
+int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
+  if (recv < 0 || argc < 1 || nt_kind(c->nt, argv[0]) == NK_SplatNode) return 0;
+  Repr r = repr_of(c, recv);
+  if (r.kind == RK_BOXED) {
+    if (an_user_defines_method(c, "bind_call")) return 0;
+  }
+  else if (r.as_ty != TY_METHOD || cplan_method_call(c, id).mi >= 0) return 0;
+  int nheld;
+  const CplanHeldMethod *targets = cplan_held_methods(c, &nheld);
+  return emit_bind_call_methods(c, id, recv, argv, argc, targets, nheld, b);
+}
+
+/* `um.bind_call(obj, args...)` on a known capture. A singleton method
+   uses the saved function and a class receiver. For an instance method,
+   use a direct call on an obj of a known class
    (emit_bind_call), or on a boxed obj, its class checked at run time, where
    the class um is looked up on binds that target too (emit_bind_call_boxed),
    as it is where a site class owns the target (cplan_bind_call_rt_owner).
    Returns 0, emitting nothing, for any other call. */
 static int emit_bind_call_program_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b);
-int emit_bind_call_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b) {
-  if (target < 0 || c->scopes[target].is_cmethod) return 0;
+int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, const int *argv, int argc, Buf *b) {
+  if (plan->via == UC_CMETH) {
+    if (nt_kind(c->nt, argv[0]) == NK_SplatNode) return 0;
+    CplanHeldMethod targets[2 * (VER_MAX_ARMS + 1)];
+    int n = cplan_singleton_bind_targets(c, plan, targets);
+    return emit_bind_call_methods(c, id, recv, argv, argc, targets, n, b);
+  }
+  int target = plan->mi;
+  if (target < 0 || plan->dispatch == CP_SWITCH) return 0;
   /* a __bam_ wrapper's scope sits at the top level, but the argument binds
      to the instance type its first parameter takes: the direct call is the
      wrapper's own, obj checked against the owner it stands for

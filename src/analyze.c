@@ -32817,6 +32817,17 @@ static char *pf_entry_arm_versions(Compiler *c, int n0) {
     for (int k = 0; k < n; k++)
       if (to[k] >= 0 && to[k] < n0 && c->scopes[to[k]].yields) mark[to[k]] = 1;
   }
+  /* A class method selected at capture can predate the final
+     definition. Its saved function must call its own block wrapper. */
+  if (an_calls_named_first(c, "unbind") >= 0 && an_calls_named_first(c, "bind_call") >= 0) {
+    int *captures;
+    int n = an_unbound_method_captures(c, &captures);
+    for (int k = 0; k < n; k++) {
+      int mi = method_obj_target_mi(c, captures[k]);
+      if (mi >= 0 && mi < n0 && c->scopes[mi].is_cmethod && c->scopes[mi].yields) mark[mi] = 1;
+    }
+    free(captures);
+  }
   return mark;
 }
 /* The initialize versions that run by a proc form of their own, marked in

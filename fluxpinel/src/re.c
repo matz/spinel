@@ -740,7 +740,7 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (FX_IS("split") && (argc == 1 || (argc == 2 && argv[1].tag == SP_TAG_INT))) {
     sp_StrArray *a = sp_re_split_limit(pat, s, argc == 2 ? argv[1].v.i : 0);
-    *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   if ((FX_IS("[]") || FX_IS("slice")) && (argc == 1 || argc == 2)) {

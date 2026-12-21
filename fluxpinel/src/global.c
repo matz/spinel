@@ -980,7 +980,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
       if (!s) break;
       fx_strs_push(lines, s);
     }
-    *out = sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   if (FX_IS("sync=") && argc == 1) {
@@ -1070,7 +1070,7 @@ static int fx_argf_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     SP_GC_ROOT(a);
     for (const char *s; (s = fx_argf_gets(sep, limit, chomp)) != NULL;) fx_strs_push(a, s);
     if (FX_IS("readlines") || FX_IS("to_a")) {
-      *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+      *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     sp_RbVal items = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);

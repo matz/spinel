@@ -2037,7 +2037,7 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     if (locs) { *out = fx_locations_build(f->fs, f->fs->depth, (int)start, len); return 1; }
     sp_StrArray *a = fx_bt_build(f->fs, f->fs->depth, (int)start);
     if (len >= 0 && a->len > len) a->len = len;
-    *out = sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY);
+    *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
     return 1;
   }
   if (!strcmp(name, "trap")) {

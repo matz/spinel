@@ -21766,32 +21766,32 @@ void elab_unplaced_headers_check(Compiler *c) {
 }
 /* The class a class or module header at no point of its own (in a lambda's body, which
    the walk does not place) opened as owner's constant leaf, -1 for none */
-/* Is some class or module header of the tree in a lambda's body? elab_unplaced_header_class takes only
-   such a header (the statement that holds it calls the lambda), and is asked of every bare constant read
-   in a class or module body: without one, it answers no header without reading each of them, which made
-   the reads times the headers. Kept for the table as it is. */
-static int elab_header_in_lambda(const Compiler *c) {
+/* Does the tree hold a call of a lambda where it is made (`-> { ... }.call`)? elab_unplaced_header_class
+   takes only a header whose statement is such a call, and is asked of every bare constant read in a class
+   or module body: without one, it answers no header without reading each of them, which made the reads
+   times the headers. Read from the calls themselves, not up a header's parents: a node a desugaring left
+   hung nowhere may hold a header's subtree too, and the parent map may name it. Kept for the table as
+   it is. */
+static int elab_tree_calls_lambda(const Compiler *c) {
   static const NodeTable *k_nt;
   static unsigned long k_ver;
   static int k_count = -1, k_ans;
   const NodeTable *nt = c->nt;
   unsigned long ver = nt->edits + nt->version;
   if (k_nt == nt && k_ver == ver && k_count == nt->count) return k_ans;
-  const int *par = comp_parent_map((Compiler *)c);
   int ans = 0;
-  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
-  for (int q = 0; q < 2 && !ans; q++)
-    NT_FOREACH_KIND(nt, kinds[q], h) {
-      for (int p = par[h]; p >= 0 && !ans; p = par[p]) ans = nt_kind(nt, p) == NK_LambdaNode;
-      if (ans) break;
-    }
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    int rv = nt_ref(nt, n, "receiver");
+    const char *nm = nt_str(nt, n, "name");
+    if (rv >= 0 && nt_kind(nt, rv) == NK_LambdaNode && nm && sp_streq(nm, "call")) { ans = 1; break; }
+  }
   k_nt = nt; k_ver = ver; k_count = nt->count; k_ans = ans;
   return ans;
 }
 int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
   const LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
-  if (!r || !leaf || !elab_header_in_lambda(c)) return -1;
+  if (!r || !leaf || !elab_tree_calls_lambda(c)) return -1;
   for (int i = 0; i < r->nhdr; i++) {
     const LrHeader *o = &r->hdr[i];
     if (o->cls < 0 || o->cls >= c->nclasses || o->owner != owner || !o->leaf || !sp_streq(o->leaf, leaf) ||

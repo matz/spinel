@@ -501,6 +501,7 @@ class Set
   end
 
   def map
+    return enum_for(:map) { size } unless block_given?
     r = []
     _i = 0
     while _i < @data.size

@@ -22743,7 +22743,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
     if (mi >= 0 && c->classes[k].is_struct && !c->classes[k].is_data && g_cgp.gen_obj_struct_values &&
         ret == TY_POLY && nt_ref(c->nt, id, "block") < 0 &&
         nt_str(c->nt, c->scopes[mi].def_node, "synth") &&
-        (is_each_or_pair(name))) {
+        (is_each_or_pair(name) || sp_streq(name, "each_with_index"))) {
       cpoly_add(p, &cap, PA_SYNTH_ENUM, k, mi, TY_ENUMERATOR, PC_SAME);
       continue;
     }

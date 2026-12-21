@@ -4,8 +4,9 @@
 # reopen then took a closed descriptor (Errno::EBADF, and the handle was
 # left closed) or a number the next open had been given. Now the reopen
 # takes other's file or raises IOError for the closed stream, as CRuby's
-# does. The race does not come every time; a thousand rounds met it a few
-# dozen times before the fix.
+# does, and other's buffered output is flushed under the same use. The
+# race does not come every time; a thousand rounds met it hundreds of
+# times before the fix.
 ENV["SPINEL_WORKERS"] ||= "2"
 require "tmpdir"
 
@@ -33,4 +34,14 @@ Dir.mktmpdir do |dir|
   end
   puts "bad: #{bad.size}"
   bad.first(3).each { |b| puts b }
+
+  # what other buffered reaches its file before the reopen takes its
+  # descriptor, as CRuby's reopen flushes it
+  f = File.open(src, "r")
+  other = File.open(dst, "w")
+  other.write("buffered")
+  f.reopen(other)
+  f.close
+  other.close
+  puts "flushed: #{File.read(dst)}"
 end

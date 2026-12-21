@@ -6747,7 +6747,6 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
   fflush(f->fp);
-  fflush(other->fp);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));
   /* and the other's side, as CRuby's reopen takes its mode: STDIN moved
      onto a file open for writing writes to it. A socket's stream reads and
@@ -6766,6 +6765,10 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   const char *opath = other->path ? other->path : "";
   FILE *ofp = sp_io_hold(other);
   if (!ofp) sp_raise_cls("IOError", "stream closed in another thread");
+  /* (its buffered output too: unheld, the stream could be one a close had
+     already released, sp_io_retire; flushed after the side check, which
+     raises with no use taken, as CRuby's flushes after its own) */
+  fflush(ofp);
   if ((ofl & O_ACCMODE) != (nfl & O_ACCMODE)) {
     int take = dup(fileno(ofp)), e = errno;
     sp_io_release(other);

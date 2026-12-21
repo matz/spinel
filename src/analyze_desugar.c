@@ -18822,6 +18822,21 @@ int desugar_to_h_block(Compiler *c) {
     if (mapcall < 0) continue;
     nt_node_set_ref(nt, mapcall, "block", blk);
     nt_node_set_ref(nt, id, "block", -1);              /* and no longer carries the block */
+    /* a pair that is no pair is refused with Enumerable#to_h's words, which
+       name no index, where Array#to_h's name the element's (#NT_PF_TO_H_PAIRS) */
+    /* (an Array's blockless each, read through its to_a hop (enum_hop,
+       desugar_enum_method_recv) or typed as the Array it walks, is an
+       Enumerator at run time, whose to_h is Enumerable's) */
+    { int rc = nt_paren_single(nt, recv);
+      int hop = rc >= 0 && nt_kind(nt, rc) == NK_CallNode && (nt_str(nt, rc, "enum_hop") || nt_int(nt, rc, "made_to_a", 0));
+      const char *rn = rc >= 0 && nt_kind(nt, rc) == NK_CallNode && nt_ref(nt, rc, "block") < 0 &&
+                       nt_ref(nt, rc, "arguments") < 0 ? nt_str(nt, rc, "name") : NULL;
+      /* (by name only where no class of the program defines it: a program's
+         own each may answer the Array itself) */
+      if (rn && an_user_defines_method(c, rn)) rn = NULL;
+      int each_enum = hop || (rn && (sp_streq(rn, "each") || sp_streq(rn, "each_entry") || sp_streq(rn, "each_with_index") ||
+                                     sp_streq(rn, "map") || sp_streq(rn, "collect") || sp_streq(rn, "lazy")));
+      if (!ty_is_array(rt) || each_enum) nt_pass_flag_set(nt, id, NT_PF_TO_H_PAIRS); }
     comp_stamp_scope_from(c, base, id); /* new nodes share the scope */
     changed = 1;
   }

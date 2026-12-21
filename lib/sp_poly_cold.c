@@ -11955,6 +11955,26 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
   sp_raise_nomethod(sp_nomethod_msg("to_h", v));
   return sp_box_nil();
 }
+/* The pairs a block-form to_h of a Hash, a Range or an Enumerator mapped
+   (desugar_to_h_block's map{}.to_h, NT_PF_TO_H_PAIRS), as a Hash: a pair
+   that is no pair is refused with Enumerable#to_h's words, which name no
+   index and say nil, true and false as themselves, where Array#to_h's name
+   the element's index (sp_poly_to_h_val). */
+sp_RbVal sp_poly_to_h_pairs_val(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_h_val(v);
+  SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *a = sp_poly_to_a_arr(v); SP_GC_ROOT(a);
+  sp_PolyPolyHash *out = sp_PolyPolyHash_new(); SP_GC_ROOT(out);
+  for (sp_int i = 0; a && i < a->len; i++) {
+    sp_RbVal e = sp_poly_pair_to_ary(a->data[i]); SP_GC_ROOT_RBVAL(e);
+    if (e.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(e.cls_id))
+      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_convert_src_name(e)));
+    if (sp_poly_length(e) != 2)
+      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)sp_poly_length(e)));
+    sp_PolyPolyHash_set(out, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
+  }
+  return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
+}
 
 sp_SymPolyHash *sp_poly_as_sym_hash(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_SYM_POLY_HASH)

@@ -26,11 +26,6 @@ SpBuildModes g_mode;
 /* Post-convergence bind pass: lets an empty array-literal argument fill a
    parameter that stayed UNKNOWN through the fixpoint (see bind_call_params);
    applied only after convergence so any concrete kind wins first. */
-/* Set for the one pass that decides, on the settled types, the container
-   seeds a box reached while the fixpoint ran: a parameter's, a return's and
-   an ivar's (LocalVar.rbs_box_held, Scope.ret_rbs_box_held,
-   ClassInfo.ivar_box_held; an_settle_seed_boxes). */
-int g_seed_box_settled = 0;
 /* Set while the type fixpoint iterates: a pass that would otherwise GUESS a
    type from ambiguous or not-yet-arrived evidence must instead leave the slot
    at UNKNOWN (bottom) and wait. "Not yet known" is not "could be anything",
@@ -46,7 +41,7 @@ int g_infer_optimistic = 0;
    the conservative phase before a type-test arm can be discarded. */
 int g_infer_write_round = 0;
 int g_fixpoint_rounds = 0;
-static int g_fixpoint_total_rounds;
+int g_fixpoint_total_rounds = 0;
 static int g_fixpoint_capped = 0;   /* the round cap stopped the fixpoint short of settling */
 
 /* Defined in codegen.c (linked into the same binary). Used to specialize a
@@ -53003,12 +52998,12 @@ static int an_settle_seed_boxes(Compiler *c) {
   int *pins = (int *)sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   for (int k = 0; k < c->nclasses; k++) pins[k] = c->classes[k].n_rbs_pin_ivars;
   int nclasses = c->nclasses;
-  g_seed_box_settled = 1;
+  c->an.seed_box_settled = 1;
   infer_param_types(c);
   infer_default_param_types(c);
   infer_ivar_types(c);
   infer_return_types(c);
-  g_seed_box_settled = 0;
+  c->an.seed_box_settled = 0;
   int dropped = 0;
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
@@ -53443,18 +53438,19 @@ static int an_latch_range_self_boxed(Compiler *c) {
 }
 
 static int lower_pty_spawn_block(Compiler *c);
-static void an_phase_infer_fixpoint(Compiler *c) {
-  unsigned nt_ver0 = 0;
-  unsigned long nt_edits0 = 0;
-  for (int fp_outer = 0;; fp_outer++) {
-  g_fixpoint_rounds = 0;
-  g_fixpoint_capped = 0;
+/* The monotone inference + desugar fixpoint rounds (and proc-form/type clones
+   between them). Shared by an_phase_infer_fixpoint (optimistic=1) and
+   an_phase_post_fixpoint's late RBS seed settlement (optimistic=0, starting
+   pf_round 0 directly in the settled stage while keeping pf_round >= 1
+   optimistic so newly cloned bodies settle cleanly). */
+static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   /* (ahead of the rebinding marks: a literal's stamped self is a self read
      of the block it is nested in, which an instance_exec may run) */
-  if (fp_outer == 0 || c->nt->version != nt_ver0 || c->nt->edits != nt_edits0) {
+  if (!c->an.pbs_ran || c->nt->version != c->an.pbs_nt_ver || c->nt->edits != c->an.pbs_nt_edits) {
     AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
-    nt_ver0 = c->nt->version;
-    nt_edits0 = c->nt->edits;
+    c->an.pbs_ran = 1;
+    c->an.pbs_nt_ver = c->nt->version;
+    c->an.pbs_nt_edits = c->nt->edits;
   }
   AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
   /* Two rounds. The proc-form clones are made between them: knowing which
@@ -53475,7 +53471,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     int ts = AN_STEP("make_type_clones", make_type_clones(c));
     if (!pf && !ts) break;
   }
-  g_infer_optimistic = 1; comp_touch_global();   /* (a mode inference reads) */
+  g_infer_optimistic = (optimistic || pf_round >= 1) ? 1 : 0; comp_touch_global();   /* (a mode inference reads) */
   c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   int backstop_ran = 0;
@@ -53783,6 +53779,13 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   free(rc.seen); free(rc.seen_at);
   g_infer_optimistic = 0; comp_touch_global();   /* (a mode inference reads) */
   }
+}
+
+static void an_phase_infer_fixpoint(Compiler *c) {
+  g_fixpoint_rounds = 0;
+  g_fixpoint_capped = 0;
+  for (;;) {
+  an_fixpoint_pf_rounds(c, 1);
 
   /* Optimistic re-narrow: the monotonic fixpoint locks a slot to poly the
      first time it sees a transient poly (a value read before its type settled,
@@ -54564,7 +54567,146 @@ static void patch_ivar_ntypes(Compiler *c, const IvarNtypePatch *ps, int n,
   free(cls_hit);
 }
 
-static void an_phase_post_fixpoint(Compiler *c) {
+static void an_post_fixpoint_hash_backprop(Compiler *c) {
+  int hb_changed = 0;
+  int cap = 0, *stack = NULL;
+  IvarNtypePatch *hb_ps = NULL;
+  int nhb = 0, chb = 0;
+  NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
+    const char *nm = nt_str(c->nt, id, "name");
+    LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+    if (!lv || lv->type != TY_POLY_POLY_HASH) continue;
+    int v = nt_ref(c->nt, id, "value");
+    if (v < 0) continue;
+    /* DFS the value subtree for ivar reads (covers ternary/if arms);
+       stop at nested defs. The worklist grows: a fixed 250 dropped the
+       children past it, and an ivar read there was missed. */
+    if (!stack) {
+      cap = 256;
+      stack = sp_xmalloc(sizeof(int) * (size_t)cap);
+    }
+    int sp = 0;
+    stack[sp++] = v;
+    while (sp > 0) {
+      int nid = stack[--sp];
+      const char *t2 = nt_type(c->nt, nid);
+      NodeKind t2_k = nt_kind(c->nt, nid);
+      if (!t2 || t2_k == NK_DefNode) continue;
+      if (t2_k == NK_InstanceVariableReadNode) {
+        Scope *sc2 = comp_scope_of(c, nid);
+        int ci2 = sc2 ? sc2->class_id : -1;
+        const char *ivn = nt_str(c->nt, nid, "name");
+        if (ci2 >= 0 && ivn) {
+          int ix = comp_ivar_index(&c->classes[ci2], ivn);
+          if (ix >= 0 && !class_ivar_pinned(&c->classes[ci2], ivn) &&
+              (c->classes[ci2].ivar_types[ix] == TY_STR_POLY_HASH ||
+               c->classes[ci2].ivar_types[ix] == TY_SYM_POLY_HASH)) {
+            ivar_set_type(&c->classes[ci2], ix, TY_POLY_POLY_HASH);
+            hb_changed = 1;
+            SP_VEC_ENSURE(hb_ps, chb, nhb + 1, 16);
+            hb_ps[nhb++] = (IvarNtypePatch){ ci2, c->classes[ci2].ivars[ix] };
+          }
+        }
+      }
+      int nr2 = nt_num_refs(c->nt, nid);
+      int na2 = nt_num_arrs(c->nt, nid);
+      int more = nr2;
+      for (int i2 = 0; i2 < na2; i2++) { int nn2 = 0; nt_arr_at(c->nt, nid, i2, &nn2); more += nn2; }
+      if (sp + more > cap) {
+        while (sp + more > cap) cap *= 2;
+        stack = sp_xrealloc(stack, sizeof(int) * (size_t)cap);
+      }
+      for (int i2 = 0; i2 < nr2; i2++) { int ch2 = nt_ref_at(c->nt, nid, i2); if (ch2 >= 0) stack[sp++] = ch2; }
+      for (int i2 = 0; i2 < na2; i2++) { int nn2 = 0; const int *ids2 = nt_arr_at(c->nt, nid, i2, &nn2); for (int k2 = 0; k2 < nn2; k2++) if (ids2[k2] >= 0) stack[sp++] = ids2[k2]; }
+    }
+  }
+  free(stack);
+  /* patch the node-type cache for every read/write of widened ivars in one
+     batched pass so codegen agrees (mirrors the UNKNOWN backstop above) */
+  static const NodeKind hb_kinds[3] = {
+    NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode };
+  patch_ivar_ntypes(c, hb_ps, nhb, hb_kinds, 3, TY_POLY_POLY_HASH);
+  free(hb_ps);
+  if (hb_changed) {
+    for (int iter = 0; iter < 16; iter++) {
+      int ch = 0;
+      ch |= infer_param_types_settle(c);
+      ch |= infer_return_types(c);
+      ch |= infer_write_types(c);
+      if (!ch) break;
+    }
+  }
+}
+
+static void an_phase_post_fixpoint_unify_overrides(Compiler *c) {
+  for (;;) {
+    int pass_ch = 0;
+    for (int s1 = 1; s1 < c->nscopes; s1++) {
+      Scope *sc1 = &c->scopes[s1];
+      if (sc1->class_id < 0 || !sc1->name || sc1->is_cmethod || sc1->nparams == 0) continue;
+      /* initialize is never virtually dispatched (always via ClassName.new), so
+         each override may have fully independent param types. */
+      if (sp_streq(sc1->name, "initialize")) continue;
+      for (int s2 = an_scopes_named_next(c, sc1->name, s1); s2 >= 0; s2 = an_scopes_named_next(c, sc1->name, s2)) {
+        Scope *sc2 = &c->scopes[s2];
+        if (sc2->class_id < 0 || !sc2->name || sc2->is_cmethod || sc2->nparams == 0) continue;
+        if (!sp_streq(sc1->name, sc2->name)) continue;
+        /* check ancestor relationship: one class must be an ancestor of the other */
+        int c1 = sc1->class_id, c2 = sc2->class_id;
+        int related = 0;
+        for (int k = c1; k >= 0; k = c->classes[k].parent) if (k == c2) { related = 1; break; }
+        if (!related)
+          for (int k = c2; k >= 0; k = c->classes[k].parent) if (k == c1) { related = 1; break; }
+        if (!related) continue;
+        int np = sc1->nparams < sc2->nparams ? sc1->nparams : sc2->nparams;
+        for (int k = 0; k < np; k++) {
+          /* a rest collects its arguments into an array whatever the other
+             method has in that slot (#4871), and a **kwrest its keywords into
+             a hash */
+          if (k == sc1->rest_idx || k == sc2->rest_idx ||
+              k == sc1->kwrest_idx || k == sc2->kwrest_idx) continue;
+          LocalVar *p1 = scope_local(sc1, sc1->pnames[k]);
+          LocalVar *p2 = scope_local(sc2, sc2->pnames[k]);
+          if (!p1 || !p2) continue;
+          if (p1->type != p2->type && (p1->type == TY_POLY || p2->type == TY_POLY)) {
+            lv_set_type(p1, TY_POLY);
+            lv_set_type(p2, TY_POLY);
+            pass_ch = 1;
+          }
+        }
+        /* Also unify return types: if one member returns poly and another void/nil,
+           make both return poly so the dispatch statement-expression can capture
+           a scalar result from any arm. */
+        if (sc1->ret != sc2->ret && (sc1->ret == TY_POLY || sc2->ret == TY_POLY)) {
+          scope_set_ret(sc1, TY_POLY);
+          scope_set_ret(sc2, TY_POLY);
+          pass_ch = 1;
+        }
+      }
+    }
+    if (!pass_ch) break;
+  }
+}
+
+static void an_post_fixpoint_body_param_prop(Compiler *c, int force) {
+  if (!(infer_hash_params(c) | infer_array_params(c) | infer_params_from_ivar_hash_ops(c) | force)) return;
+  for (int iter = 0; iter < 16; iter++) {
+    int ch = 0;
+    ch |= infer_param_types_settle(c);
+    ch |= infer_return_types(c);
+    /* Re-run write-type inference so locals whose types derive from
+       function return types (e.g. `x = f([])` after `f`'s param was
+       promoted from UNKNOWN to POLY_ARRAY) get updated. */
+    ch |= infer_write_types(c);
+    /* ...and a global or constant written from such an ivar: `$g = @v`
+       merged the ivar's UNKNOWN or nil during the fixpoint and kept its
+       scalar slot, which the boxed ivar cannot be assigned to. */
+    ch |= infer_global_const_types(c);
+    if (!ch) break;
+  }
+}
+
+static int an_post_fixpoint_backstops(Compiler *c) {
   /* Backstop: a constant bound to an EMPTY array literal has no element type to
      read off the literal, and nothing else in the program need ever narrow it
      (`DISPATCH = []` filled only through `DISPATCH[op] = args`, whose value type
@@ -54893,6 +55035,68 @@ static void an_phase_post_fixpoint(Compiler *c) {
     patch_ivar_ntypes(c, ar_ps, nar, ar_kinds, 5, TY_POLY);
     free(ar_ps);
   }
+  return ivar_backstop_changed;
+}
+
+static void an_phase_post_fixpoint(Compiler *c) {
+  /* Phase 1: Backstops, post-backstop propagation, hash-variant backprop,
+     override family unification, and late RBS seed settlement.
+     A box the backstops make (e.g. an ivar holding an empty `{}` nothing
+     typed) reaches a container or Integer seed only now, after the main
+     fixpoint judged the seeds. Dropping a seed only widens slots, so settle
+     through an_fixpoint_pf_rounds(c, 0) (sharing the full fixpoint pass list
+     without re-running re-narrow, which would clear the backstop-typed slots). */
+  for (;;) {
+    int ivar_backstop_changed = an_post_fixpoint_backstops(c);
+    /* Post-backstop: re-run write type inference so multi-write locals whose
+       RHS chains through a now-typed ivar (e.g. @h[bank][idx] where @h was
+       just promoted from UNKNOWN to POLY) get their types resolved. */
+    AN_STEP_V("infer_write_types", infer_write_types(c));
+    /* recompute returns: a method returning such a param is now poly */
+    for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
+    /* ...and a global or constant written from such a return or local: `C = m`
+       where m returns `["a", h]` with h an empty `{}` the backstop above typed
+       joined the String Array of the fixpoint, which the returned general
+       Array cannot be stored in. */
+    infer_global_const_types(c);
+
+    /* Post-fixpoint body-usage inference: type any param still TY_UNKNOWN
+       from how it is used inside the method body (hash subscript patterns,
+       array-specific calls). Runs after the main fixpoint so caller-side
+       types always win; the mini-loop propagates the new types.
+       Also re-runs after the ivar backstops above widened an UNKNOWN slot
+       to poly: reads of such an ivar inferred UNKNOWN during the fixpoint,
+       leaving params bound from them untyped (and the method dropped,
+       turning its call sites into undefined references). */
+    an_post_fixpoint_body_param_prop(c, ivar_backstop_changed);
+
+    /* Post-fixpoint: hash-variant back-propagation. A local that unified to
+       TY_POLY_POLY_HASH (e.g. a subscript write with a poly key widened it)
+       while the ivars feeding it stayed Str/Sym-keyed leaves the emitted C
+       with a PolyPolyHash* local pointing at a StrPolyHash object -- every
+       write through it then runs PolyPolyHash_set against the wrong struct
+       layout and corrupts the heap (doom's Animations#update
+       `translation = ... ? @texture_translation : @flat_translation`, which
+       shredded neighboring framebuffer memory into nils). Widen such source
+       ivars to the local's variant and re-run inference. */
+    an_post_fixpoint_hash_backprop(c);
+
+    /* Post-fixpoint: unify param and return types across method override
+       families. When an override widens a param to TY_POLY but the parent (or
+       sibling) keeps it scalar, the generated C signatures disagree and
+       virtual dispatch can't call both with the same arg temps. */
+    an_phase_post_fixpoint_unify_overrides(c);
+
+    if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) break;
+    do {
+      an_fixpoint_pf_rounds(c, 0);
+    } while (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c)));
+  }
+
+  /* Phase 2: Occurrence-typing read-site narrowings (c->nilnarrow). Run once
+     all backstops, late RBS seed drops, and any clones they created have
+     settled so no c->nilnarrow entry can go stale from a later seed widening. */
+  unsigned long te0 = comp_ty_edits;
   /* `return .. if p.nil?` early-return guards: reads of the guarded poly
      param after the guard take its non-nil type (#1661). Post-fixpoint so
      param and argument types are final; before the return recompute below so
@@ -54906,201 +55110,33 @@ static void an_phase_post_fixpoint(Compiler *c) {
   /* `rescue K => e` where a second arm binds the same name: reads inside an
      arm take that arm's class (#4343). */
   narrow_rescue_arm_reads(c);
+  int narrowed = (comp_ty_edits != te0);
   /* `written = io.write_nonblock(..., exception: false)` followed by a guard
      ruling out `:wait_writable` (or proving `Integer`): reads after the guard
      are provably `TY_INT` and unbox at the read site. */
   int nb_narrowed = narrow_nonblock_guards(c);
-  /* Post-backstop: re-run write type inference so multi-write locals whose
-     RHS chains through a now-typed ivar (e.g. @h[bank][idx] where @h was
-     just promoted from UNKNOWN to POLY) get their types resolved. */
-  AN_STEP_V("infer_write_types", infer_write_types(c));
-  if (nb_narrowed) {
-    for (int iter = 0; iter < 4; iter++) if (!infer_write_types(c)) break;
-    /* a read that took Integer on an earlier round and no longer does (its receiver was
-       widened after the round) reaches its callee's parameter as the poly it is */
-    for (int iter = 0; iter < 4; iter++) {
-      int ch = infer_param_types_settle(c);
-      ch |= infer_write_types(c);
-      if (!ch) break;
-    }
-  }
-  /* recompute returns: a method returning such a param is now poly */
-  for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
-  /* ...and a global or constant written from such a return or local: `C = m`
-     where m returns `["a", h]` with h an empty `{}` the backstop above typed
-     joined the String Array of the fixpoint, which the returned general
-     Array cannot be stored in. */
-  infer_global_const_types(c);
-
-  /* Post-fixpoint body-usage inference: type any param still TY_UNKNOWN
-     from how it is used inside the method body (hash subscript patterns,
-     array-specific calls). Runs after the main fixpoint so caller-side
-     types always win; the mini-loop below propagates the new types.
-     Also re-runs after the ivar backstops above widened an UNKNOWN slot
-     to poly: reads of such an ivar inferred UNKNOWN during the fixpoint,
-     leaving params bound from them untyped (and the method dropped,
-     turning its call sites into undefined references). */
-  if (infer_hash_params(c) | infer_array_params(c) | infer_params_from_ivar_hash_ops(c) |
-      ivar_backstop_changed) {
-    for (int iter = 0; iter < 16; iter++) {
-      int ch = 0;
-      ch |= infer_param_types_settle(c);
-      ch |= infer_return_types(c);
-      /* Re-run write-type inference so locals whose types derive from
-         function return types (e.g. `x = f([])` after `f`'s param was
-         promoted from UNKNOWN to POLY_ARRAY) get updated. */
-      ch |= infer_write_types(c);
-      /* ...and a global or constant written from such an ivar: `$g = @v`
-         merged the ivar's UNKNOWN or nil during the fixpoint and kept its
-         scalar slot, which the boxed ivar cannot be assigned to. */
-      ch |= infer_global_const_types(c);
-      if (!ch) break;
-    }
-  }
-
-  /* Post-fixpoint: hash-variant back-propagation. A local that unified to
-     TY_POLY_POLY_HASH (e.g. a subscript write with a poly key widened it)
-     while the ivars feeding it stayed Str/Sym-keyed leaves the emitted C
-     with a PolyPolyHash* local pointing at a StrPolyHash object -- every
-     write through it then runs PolyPolyHash_set against the wrong struct
-     layout and corrupts the heap (doom's Animations#update
-     `translation = ... ? @texture_translation : @flat_translation`, which
-     shredded neighboring framebuffer memory into nils). Widen such source
-     ivars to the local's variant and re-run inference. */
-  {
-    int hb_changed = 0;
-    int cap = 0, *stack = NULL;
-    IvarNtypePatch *hb_ps = NULL;
-    int nhb = 0, chb = 0;
-    NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
-      const char *nm = nt_str(c->nt, id, "name");
-      LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
-      if (!lv || lv->type != TY_POLY_POLY_HASH) continue;
-      int v = nt_ref(c->nt, id, "value");
-      if (v < 0) continue;
-      /* DFS the value subtree for ivar reads (covers ternary/if arms);
-         stop at nested defs. The worklist grows: a fixed 250 dropped the
-         children past it, and an ivar read there was missed. */
-      if (!stack) {
-        cap = 256;
-        stack = sp_xmalloc(sizeof(int) * (size_t)cap);
-      }
-      int sp = 0;
-      stack[sp++] = v;
-      while (sp > 0) {
-        int nid = stack[--sp];
-        const char *t2 = nt_type(c->nt, nid);
-        NodeKind t2_k = nt_kind(c->nt, nid);
-        if (!t2 || t2_k == NK_DefNode) continue;
-        if (t2_k == NK_InstanceVariableReadNode) {
-          Scope *sc2 = comp_scope_of(c, nid);
-          int ci2 = sc2 ? sc2->class_id : -1;
-          const char *ivn = nt_str(c->nt, nid, "name");
-          if (ci2 >= 0 && ivn) {
-            int ix = comp_ivar_index(&c->classes[ci2], ivn);
-            if (ix >= 0 && !class_ivar_pinned(&c->classes[ci2], ivn) &&
-                (c->classes[ci2].ivar_types[ix] == TY_STR_POLY_HASH ||
-                 c->classes[ci2].ivar_types[ix] == TY_SYM_POLY_HASH)) {
-              ivar_set_type(&c->classes[ci2], ix, TY_POLY_POLY_HASH);
-              hb_changed = 1;
-              SP_VEC_ENSURE(hb_ps, chb, nhb + 1, 16);
-              hb_ps[nhb++] = (IvarNtypePatch){ ci2, c->classes[ci2].ivars[ix] };
-            }
-          }
-        }
-        int nr2 = nt_num_refs(c->nt, nid);
-        int na2 = nt_num_arrs(c->nt, nid);
-        int more = nr2;
-        for (int i2 = 0; i2 < na2; i2++) { int nn2 = 0; nt_arr_at(c->nt, nid, i2, &nn2); more += nn2; }
-        if (sp + more > cap) {
-          while (sp + more > cap) cap *= 2;
-          stack = sp_xrealloc(stack, sizeof(int) * (size_t)cap);
-        }
-        for (int i2 = 0; i2 < nr2; i2++) { int ch2 = nt_ref_at(c->nt, nid, i2); if (ch2 >= 0) stack[sp++] = ch2; }
-        for (int i2 = 0; i2 < na2; i2++) { int nn2 = 0; const int *ids2 = nt_arr_at(c->nt, nid, i2, &nn2); for (int k2 = 0; k2 < nn2; k2++) if (ids2[k2] >= 0) stack[sp++] = ids2[k2]; }
-      }
-    }
-    free(stack);
-    /* patch the node-type cache for every read/write of widened ivars in one
-       batched pass so codegen agrees (mirrors the UNKNOWN backstop above) */
-    static const NodeKind hb_kinds[3] = {
-      NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode };
-    patch_ivar_ntypes(c, hb_ps, nhb, hb_kinds, 3, TY_POLY_POLY_HASH);
-    free(hb_ps);
-    if (hb_changed) {
-      for (int iter = 0; iter < 16; iter++) {
-        int ch = 0;
-        ch |= infer_param_types_settle(c);
-        ch |= infer_return_types(c);
+  if (narrowed || nb_narrowed) {
+    AN_STEP_V("infer_write_types", infer_write_types(c));
+    if (nb_narrowed) {
+      for (int iter = 0; iter < 4; iter++) if (!infer_write_types(c)) break;
+      /* a read that took Integer on an earlier round and no longer does (its receiver was
+         widened after the round) reaches its callee's parameter as the poly it is */
+      for (int iter = 0; iter < 4; iter++) {
+        int ch = infer_param_types_settle(c);
         ch |= infer_write_types(c);
         if (!ch) break;
       }
     }
-  }
-
-  /* Post-fixpoint: unify param types across method override families.
-     When an override widens a param to TY_POLY but the parent (or
-     sibling) keeps it scalar, the generated C signatures disagree and
-     virtual dispatch can't call both with the same arg temps. Walk all
-     scope pairs that are overrides of the same instance method in a
-     parent-child class pair and widen any differing slot to TY_POLY. */
-  for (int s1 = 1; s1 < c->nscopes; s1++) {
-    Scope *sc1 = &c->scopes[s1];
-    if (sc1->class_id < 0 || !sc1->name || sc1->is_cmethod || sc1->nparams == 0) continue;
-    /* initialize is never virtually dispatched (always via ClassName.new), so
-       each override may have fully independent param types. */
-    if (sp_streq(sc1->name, "initialize")) continue;
-    for (int s2 = an_scopes_named_next(c, sc1->name, s1); s2 >= 0; s2 = an_scopes_named_next(c, sc1->name, s2)) {
-      Scope *sc2 = &c->scopes[s2];
-      if (sc2->class_id < 0 || !sc2->name || sc2->is_cmethod || sc2->nparams == 0) continue;
-      if (!sp_streq(sc1->name, sc2->name)) continue;
-      /* check ancestor relationship: one class must be an ancestor of the other */
-      int c1 = sc1->class_id, c2 = sc2->class_id;
-      int related = 0;
-      for (int k = c1; k >= 0; k = c->classes[k].parent) if (k == c2) { related = 1; break; }
-      if (!related)
-        for (int k = c2; k >= 0; k = c->classes[k].parent) if (k == c1) { related = 1; break; }
-      if (!related) continue;
-      int np = sc1->nparams < sc2->nparams ? sc1->nparams : sc2->nparams;
-      for (int k = 0; k < np; k++) {
-        /* a rest collects its arguments into an array whatever the other
-           method has in that slot (#4871), and a **kwrest its keywords into
-           a hash */
-        if (k == sc1->rest_idx || k == sc2->rest_idx ||
-            k == sc1->kwrest_idx || k == sc2->kwrest_idx) continue;
-        LocalVar *p1 = scope_local(sc1, sc1->pnames[k]);
-        LocalVar *p2 = scope_local(sc2, sc2->pnames[k]);
-        if (!p1 || !p2) continue;
-        if (p1->type != p2->type && (p1->type == TY_POLY || p2->type == TY_POLY)) {
-          lv_set_type(p1, TY_POLY);
-          lv_set_type(p2, TY_POLY);
-        }
-      }
-      /* Also unify return types: if one member returns poly and another void/nil,
-         make both return poly so the dispatch statement-expression can capture
-         a scalar result from any arm. */
-      if (sc1->ret != sc2->ret && (sc1->ret == TY_POLY || sc2->ret == TY_POLY)) {
-        scope_set_ret(sc1, TY_POLY);
-        scope_set_ret(sc2, TY_POLY);
-      }
-    }
+    for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
+    infer_global_const_types(c);
+    an_post_fixpoint_body_param_prop(c, 0);
+    an_post_fixpoint_hash_backprop(c);
+    an_phase_post_fixpoint_unify_overrides(c);
   }
 
   /* Promote loop-multiplication variables to bigint */
   detect_bigint_loop_vars(c);
   AN_STEP_V("propagate_bigint_cascade", propagate_bigint_cascade(c));
-  /* A box the backstops above made (an ivar holding an empty `{}` nothing
-     typed) reaches a container seed only now, after the fixpoint judged
-     the seeds: judge it on these types, as there, so the parameter takes
-     the caller's object and not a copy of it. The fixpoint run again
-     types the slots from their writes once more, and a slot only a
-     backstop above typed (an ivar holding an empty `{}`, one only an
-     attr_writer names) is left untyped by it: the backstops run again on
-     its types, as after the first. */
-  if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) {
-    an_phase_infer_fixpoint(c);
-    an_phase_post_fixpoint(c);
-  }
 }
 
 /* The yielding methods that can call themselves through other yielding

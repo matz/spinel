@@ -441,21 +441,21 @@ static int seed_int_box_gives_way(TyKind seed, TyKind val) {
    slot to the Bignum slot as it widens one with no seed, and the pin stays,
    now on that slot. Held, the write was refused: no conversion keeps a
    Bignum in the 64-bit slot. */
-int class_ivar_pin_holds(ClassInfo *ci, const char *name, TyKind vt) {
+int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt) {
   if (!class_ivar_pinned(ci, name)) return 0;
   int iv = comp_ivar_index(ci, name);
   if (iv < 0) return 1;
   if (ci->ivar_types[iv] == TY_INT && vt == TY_BIGINT) return 0;
   int form = seed_form_gives_way(ci->ivar_types[iv], vt);
   if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt)) return 1;
-  if (!form && !g_seed_box_settled) { ci->ivar_box_held = 1; return 1; }
+  if (!form && !c->an.seed_box_settled) { ci->ivar_box_held = 1; return 1; }
   class_unpin_ivar(ci, name);
   ivar_set_type(ci, iv, TY_UNKNOWN);
   return 0;
 }
 
 /* The same for a parameter's seed against an argument of `at`. */
-int param_seed_holds(LocalVar *lv, TyKind at) {
+int param_seed_holds(Compiler *c, LocalVar *lv, TyKind at) {
   if (!lv->rbs_seeded) return 0;
   /* (a box handed to a container seed is the caller's object: unboxed into
      the seed's form it would be a copy the method changes in vain) */
@@ -465,7 +465,7 @@ int param_seed_holds(LocalVar *lv, TyKind at) {
   /* (only a box the settled types still hand it: one seen mid-fixpoint may be
      a transient, and a seed it dropped never came back -- the parameter
      re-derived from the same transient and stayed boxed) */
-  if (!form && !g_seed_box_settled) { lv->rbs_box_held = 1; return 1; }
+  if (!form && !c->an.seed_box_settled) { lv->rbs_box_held = 1; return 1; }
   lv->rbs_seeded = 0;
   lv->rbs_type = TY_UNKNOWN;
   lv_set_type(lv, TY_UNKNOWN);
@@ -488,14 +488,14 @@ int param_seed_takes_bigint(LocalVar *lv, TyKind at) {
 
 /* And a return's against the value its body answers; a box, again, only on
    the settled types. */
-int ret_seed_holds(Scope *s, TyKind r) {
+int ret_seed_holds(Compiler *c, Scope *s, TyKind r) {
   if (!s->ret_rbs_seeded) return 0;
   int symkey = seed_symkey_box_gives_way(s->ret, r);
   int boxed = seed_box_gives_way(s->ret, r) || symkey;
   int form = seed_form_gives_way(s->ret, r);
   int intbox = !s->is_ext_entry && !s->is_ext_method && seed_int_box_gives_way(s->ret, r);
   if (!form && !boxed && !intbox) return 1;
-  if (!form && !symkey && !g_seed_box_settled) { s->ret_rbs_box_held = 1; return 1; }
+  if (!form && !symkey && !c->an.seed_box_settled) { s->ret_rbs_box_held = 1; return 1; }
   /* The box the body answers keeps its form, which only the run time knows,
      but the seed still says what it is: a Hash, or an Array. A yielding
      method can be spliced into its caller, past the check that makes it so. */

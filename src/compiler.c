@@ -757,6 +757,7 @@ void comp_free(Compiler *c) {
   codegen_poly_plan_caches_free(c);
   analyze_cls_caches_free(c);
   analyze_util_caches_free(c);
+  an_new_call_idx_free(c);
   codegen_stmt_caches_free();
   ysa_free();
   free(c->ts_site);

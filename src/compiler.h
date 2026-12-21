@@ -2432,6 +2432,14 @@ typedef struct {
      pass-level mode flags). */
   struct {
     int final_bind_pass;
+    /* Set for the one pass that decides, on the settled types, the container
+       seeds a box reached while the fixpoint ran: a parameter's, a return's and
+       an ivar's (LocalVar.rbs_box_held, Scope.ret_rbs_box_held,
+       ClassInfo.ivar_box_held; an_settle_seed_boxes). */
+    int seed_box_settled;
+    int pbs_ran;
+    unsigned pbs_nt_ver;
+    unsigned long pbs_nt_edits;
     int infer_ignore_brk;
     int ret_no_new_poly;
     int ivn_entries_hold;
@@ -2452,6 +2460,7 @@ typedef struct {
     int yvt_mi_init;
     int yvt_mi_init_mi;
   } an;
+  void *new_call_idx;           /* lazy class-bucketed index of `new`/`super` init calls (analyze_pass.c) */
   int repr_sealed;              /* set by repr_seal() once analysis is final */
   struct Repr *node_repr;       /* lazily materialized plain Repr per node (repr_seal) */
   unsigned *node_repr_ver;      /* node_repr_epoch when node_repr[i] was computed (0 = empty) */
@@ -2497,6 +2506,7 @@ void codegen_call_caches_free(const Compiler *c);  /* codegen_call.c */
 void codegen_poly_plan_caches_free(const Compiler *c); /* codegen_poly_plan.c */
 void analyze_cls_caches_free(const Compiler *c);   /* analyze_cls.c */
 void analyze_util_caches_free(const Compiler *c);  /* analyze_util.c */
+void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
 void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
 /* Is `name` one of the n strings in `list`? (0 for a NULL name) */
 int name_list_has(char **list, int n, const char *name);

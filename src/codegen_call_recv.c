@@ -14217,15 +14217,23 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
         buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
         buf_puts(b, "; ");
         if (hold) { emit_gc_root_tmp_refs(c, rt, tr, b); buf_puts(b, " "); }
-        /* (a shared String's handle is a String too: its contents) */
+        /* (a String, or a Symbol in a Range of Symbols, is a member by
+           succession and anything else is not one, but an open Range
+           raises its TypeError first either way: sp_srange_include_poly) */
         buf_printf(b, "sp_RbVal _a%d = ", tr); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; (sp_bool)(sp_rbval_is_string(_a%d) &&"
-                      " %s(_t%d, sp_rbval_string_bytes(_a%d))); })", tr, fn, tr, tr);
+        /* (=== compares a String with the ends, and is false for the rest) */
+        if (sp_streq(name, "==="))
+          buf_printf(b, "; (sp_bool)(sp_rbval_is_string(_a%d) && %s(_t%d, sp_rbval_string_bytes(_a%d))); })", tr, fn, tr, tr);
+        else buf_printf(b, "; sp_srange_include_poly(_t%d, _a%d); })", tr, tr);
         return 1;
       }
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-      buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
-      buf_puts(b, "); 0; })"); return 1;
+      /* (an argument of another kind is no member, after the open Range's
+         TypeError: sp_srange_include with no String) */
+      buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
+      buf_puts(b, "; ");
+      if (hold) { emit_gc_root_tmp_refs(c, rt, tr, b); buf_puts(b, " "); }
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_printf(b, "); %s(_t%d, NULL); })", fn, tr); return 1;
     }
     case SR_NIL_P:
       /* nil? is false for every Range */

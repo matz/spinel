@@ -9309,6 +9309,10 @@ sp_Enumerator *sp_srange_step_enum(sp_RbVal src, sp_RbVal stride, const char *op
   SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(stride);
   sp_StrRange sr = sp_srange_value(src.v.p);
   int sym = sr.sym;
+  /* a beginless Range has nothing to step from: CRuby's range_step raises
+     at the call, whatever the stride, where the walk's "can't iterate from
+     NilClass" is each's */
+  if (!sr.first) sp_raise_cls("ArgumentError", "#step for non-numeric beginless ranges is meaningless");
   if (sp_rbval_is_string(stride)) {
     sp_Enumerator *e;
     /* a Symbol has no + to add the step with */
@@ -20820,6 +20824,9 @@ static int sp_srange_step_within(sp_StrRange r, const char *cur) {
 const char *sp_srange_step_open(sp_StrRange r, sp_RbVal stride) {
   SP_GC_ROOT_SRANGE(r); SP_GC_ROOT_RBVAL(stride);
   const char *first = sp_srange_first(r);
+  /* (the block form of step: CRuby's message for a beginless Range, before
+     it looks at the stride) */
+  if (!first) sp_raise_cls("ArgumentError", "#step iteration for beginless ranges is meaningless");
   if (sp_rbval_is_string(stride)) {
     if (r.sym) sp_raise_cls("NoMethodError", "undefined method '+' for an instance of Symbol");
     if (!first) sp_raise_cls("TypeError", "can't iterate from NilClass");

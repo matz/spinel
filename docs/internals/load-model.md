@@ -1077,6 +1077,15 @@ layer is made once, whatever reaches it:
   last method it is nil, and the entry's Method readers raise CRuby's
   NoMethodError for nil there (`emit_held_method_open`).
 
+For repeated plain definitions, the override and its parent can be
+captured at different times. `elab_mark_super_captures` retains the
+definitions that a later lookup can reach. `cplan_super_method_target`
+selects the parent entry, whose cells are read when `super_method` runs.
+The returned Method keeps that function even after another definition
+runs. Its own parent lookup skips the other versions on the same owner.
+A loop walking the chain and a Method stored in a container use the same
+plan keyed by the saved function and binding.
+
 An open history's entry (`ver_named_make`) whose else arm's `super` reaches
 such a layer, where a lone def a later statement makes in a module behind it
 is late, ends where that layer's lookup ends. Its readers read both: a

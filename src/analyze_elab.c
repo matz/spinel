@@ -41,6 +41,7 @@
    statement order (elab_sort_key). */
 
 #include "analyze_internal.h"
+#include "ast_build.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "sp_strtab.h"
@@ -29850,7 +29851,7 @@ static int lr_class_by_written_path_at(Compiler *c, ElabNames *nx, int p, int re
    mixin first as CRuby's lookup meets them; *cmod the module (a class
    index) when the mixin is a conditional one (`include M if flag`), which
    the run may not have made, else -1. NULL where none holds it. */
-static const LrHist *lr_const_cand_mixins(Compiler *c, int cls, const char *name, int *cmod) {
+static const LrHist *lr_const_cand_mixins(Compiler *c, int cls, const char *name, int *cmod, int *own) {
   LoadRecord *r = c->lrec;
   LrClass *k = cls >= LR_MAIN ? lr_class(r, cls) : NULL;
   for (int i = k ? k->nmix - 1 : -1; i >= 0; i--) {
@@ -29865,16 +29866,18 @@ static const LrHist *lr_const_cand_mixins(Compiler *c, int cls, const char *name
       again = k->mix[j].kind == m->kind && !k->mix[j].cond && !k->mix[j].may && lr_mixin_class(c, &k->mix[j]) == mm;
     if (again) continue;
     const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(mm), name, 0);
-    if (h && h->n) { *cmod = m->cond ? mm : -1; return h; }
+    if (h && h->n) { *cmod = m->cond ? mm : -1; *own = mm; return h; }
   }
   return NULL;
 }
 
-static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const char *name, int *cmod, int *ccls) {
+static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const char *name, int *cmod, int *ccls,
+                                   int *alt) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
   const LrHist *h;
   *cmod = *ccls = -1;
+  *alt = LR_UNKNOWN_CLASS;
   if (!name) return NULL;
   if (nt_kind(nt, node) == NK_ConstantPathNode && !lr_root_read(nt, node)) {
     int par = nt_ref(nt, node, "parent"), pc = par >= 0 ? lr_class_ref_at(c, par, NULL) : LR_MAIN;
@@ -29908,23 +29911,94 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
      the read then asks at run time whether the class holds the module,
      *cmod; with a later one, that one is read, as before) */
   const LrHist *ch = NULL;
-  int cm = -1, m;
-  if (first != LR_MAIN && (h = lr_const_cand_mixins(c, first, name, &m))) {
+  int cm = -1, m, own = -1;
+  if (first != LR_MAIN && (h = lr_const_cand_mixins(c, first, name, &m, &own))) {
     if (m < 0) return h;
     ch = h; cm = m;
   }
+  /* (a later holder of the name the lookup meets where the conditional mixin's module is not in the class: *alt, the
+     holder's class, LR_MAIN for Object's own constant; the read then asks at run time which one it is) */
+#define LR_CAND_LATER(hh, o) do { if (ch && first != LR_MAIN) { *cmod = cm; *ccls = first; *alt = (o); return ch; } return (hh); } while (0)
+  int obj = lr_core(r, CORE_OBJECT), objseen = first == obj;
   for (int cls = first == LR_MAIN ? LR_UNKNOWN_CLASS : lr_super(c, first), d = 0; cls >= 0 && d < 64; cls = lr_super(c, cls), d++) {
-    if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0)) && h->n) return h;
-    if ((h = lr_const_cand_mixins(c, cls, name, &m))) {
-      if (m < 0 || ch) return h;
+    if (cls == obj) objseen = 1;
+    if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0)) && h->n) LR_CAND_LATER(h, cls);
+    if ((h = lr_const_cand_mixins(c, cls, name, &m, &own))) {
+      if (m < 0) LR_CAND_LATER(h, own);
+      if (ch) return h;
       ch = h; cm = m;
     }
   }
-  if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n) return h;
-  if ((h = lr_const_cand_mixins(c, LR_MAIN, name, &m)) && (m < 0 || ch)) return h;
-  if (!ch && h) { ch = h; cm = m; }
+  /* (Object's own mixins, a top-level `include` among them, where the chain above did not reach Object's class: a
+     class with no superclass written) */
+  if (!objseen && obj >= 0 && first != LR_MAIN && (h = lr_const_cand_mixins(c, obj, name, &m, &own))) {
+    if (m < 0) LR_CAND_LATER(h, own);
+    if (ch) return h;
+    ch = h; cm = m;
+  }
+  if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n) LR_CAND_LATER(h, LR_MAIN);
+  if ((h = lr_const_cand_mixins(c, LR_MAIN, name, &m, &own))) {
+    if (m < 0) LR_CAND_LATER(h, own);
+    if (ch) return h;
+    ch = h; cm = m;
+  }
+#undef LR_CAND_LATER
   if (ch && first != LR_MAIN) { *cmod = cm; *ccls = first; }
   return ch;
+}
+
+/* A root-anchored constant path for Ruby path `path` (`A::B::X` -> `::A::B::X`); -1 where it is no plain path */
+static int lr_root_path(NodeTable *nt, const char *path) {
+  char buf[600];
+  if (!path || !path[0] || strlen(path) >= sizeof buf || strchr(path, '#') || strchr(path, '<') || strchr(path, ' ')) return -1;
+  snprintf(buf, sizeof buf, "%s", path);
+  int par = -1;
+  for (char *seg = buf, *nx; seg; seg = nx) {
+    nx = strstr(seg, "::");
+    if (nx) { *nx = 0; nx += 2; }
+    if (!seg[0]) return -1;
+    int n = nt_new_node(nt, "ConstantPathNode");
+    nt_node_set_str(nt, n, "name", seg);
+    nt_node_set_ref(nt, n, "parent", par);
+    par = n;
+  }
+  return par;
+}
+/* ...for class cls's (LR_MAIN: Object's own) constant name, or the class itself where name is NULL */
+static int lr_root_class_path(Compiler *c, int cls, const char *name) {
+  char path[600];
+  const char *rn = cls >= 0 && cls < c->nclasses ? class_ruby_name(c, cls) : NULL;
+  if (cls >= 0 && !rn) return -1;
+  if (cls < 0 && cls != LR_MAIN) return -1;
+  if (rn && name) snprintf(path, sizeof path, "%s::%s", rn, name);
+  else snprintf(path, sizeof path, "%s", rn ? rn : name ? name : "");
+  return lr_root_path((NodeTable *)c->nt, path);
+}
+/* A constant read `id` a conditional mixin's module (cmod) may answer in class ccls, which a later holder (alt) answers
+   where the run did not mix the module in (lr_const_cand): `include Units if c` in Converter, the top level's
+   `include Metric`. The read becomes the choice CRuby's lookup makes at run time:
+     (::Converter.include?(::Units) ? ::Units::Scale : ::Metric::Scale) */
+static void lr_cond_mixin_choice(Compiler *c, int id, int cmod, int ccls, int alt) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || nt_kind(nt, id) != NK_ConstantReadNode) return;
+  char name[256];
+  snprintf(name, sizeof name, "%s", nm);
+  int n0 = nt->count;
+  int then_v = lr_root_class_path(c, cmod, name), else_v = lr_root_class_path(c, alt, name);
+  int rcv = lr_root_class_path(c, ccls, NULL), arg = lr_root_class_path(c, cmod, NULL);
+  if (then_v < 0 || else_v < 0 || rcv < 0 || arg < 0) return;
+  int pred = ast_call(nt, rcv, "include?", ast_args(nt, &arg, 1));
+  nt_mark_builtin_call(nt, pred);
+  int el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &else_v, 1));
+  int th = ast_stmts(nt, &then_v, 1);
+  comp_grow_node_arrays(c);
+  comp_stamp_nodes_from(c, n0, id);
+  nt_node_reset_keep_loc(nt, id, "IfNode");
+  nt_node_set_ref(nt, id, "predicate", pred);
+  nt_node_set_ref(nt, id, "statements", th);
+  nt_node_set_ref(nt, id, "subsequent", el);
 }
 
 /* The record's constant entities, sorted by leaf and then owner path, each
@@ -30037,6 +30111,7 @@ void elab_const_keys(Compiler *c) {
   unsigned char *skip = sp_xcalloc((size_t)nt->count + 1, 1);
   int *rent = sp_xcalloc((size_t)nt->count + 1, sizeof *rent);   /* by read: the entity + 1 it names */
   int *ra = NULL, nra = 0, cra = 0;   /* root-anchored ::X reads of colliding leaves to normalize */
+  int *chv = NULL, nchv = 0, cchv = 0;   /* (read, module, class, later holder): reads lr_cond_mixin_choice rewrites */
   if (!ent || !skip || !rent) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) {
     int pa = nt_ref(nt, id, "parent");
@@ -30078,9 +30153,16 @@ void elab_const_keys(Compiler *c) {
       if (o != ELAB_YES || !d) {
         /* a read the record cannot bind yet names the entity the lookup
            meets first (lr_const_cand) */
-        int cmod = -1, ccls = -1;
-        const LrHist *ch = lr_const_cand(c, &nx, id, nm, &cmod, &ccls);
+        int cmod = -1, ccls = -1, alt = LR_UNKNOWN_CLASS;
+        const LrHist *ch = lr_const_cand(c, &nx, id, nm, &cmod, &ccls, &alt);
         int hi = ch ? hist_to_ent[(int)(ch - r->hist)] - 1 : -1;
+        /* (...and where a later holder answers when the class does not hold the module, the read is the choice
+           between the two, lr_cond_mixin_choice) */
+        if (cmod >= 0 && ccls >= 0 && alt != LR_UNKNOWN_CLASS && k == NK_ConstantReadNode) {
+          SP_VEC_ENSURE(chv, cchv, nchv + 4, 16);
+          chv[nchv++] = id; chv[nchv++] = cmod; chv[nchv++] = ccls; chv[nchv++] = alt;
+          continue;
+        }
         if (hi >= 0 && !es[hi].cls_ent && es[hi].key) {
           rent[id] = hi + 1;
           /* (a module a conditional include or prepend brings: the read
@@ -30147,6 +30229,9 @@ void elab_const_keys(Compiler *c) {
   elab_names_end(&nx);
   for (int i = 0; i < ne; i++) { free(es[i].path); free(es[i].key); }
   free(es);
+  /* (the reads a conditional mixin may answer, rewritten last: the node maps above are sized to the table before) */
+  for (int i = 0; i + 3 < nchv; i += 4) lr_cond_mixin_choice(c, chv[i], chv[i + 1], chv[i + 2], chv[i + 3]);
+  free(chv);
 }
 
 /* Does a descendant of class cls write leaf `name` as its own value

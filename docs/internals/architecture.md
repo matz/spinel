@@ -311,6 +311,17 @@ StringIO retains its backing String. A read into a supplied buffer
 retains the converted destination through length conversion and
 publishes its bytes and encoding on that object.
 
+For a constant read with a fallback, resolve each key to a slot with
+`holder_const_slot`. Emission can select between two distinct slots
+directly when their declared types and stored representations match.
+This applies to a top-level fallback, a conditional include and a
+conditional assignment in an included module.
+
+For a write through a constant alias, look up the alias slot and the
+resolved target slot with `holder_const_slot`. If the alias slot has a
+presence flag and the target slot is missing or different, check that
+flag before evaluating the right-hand side.
+
 The load record's rows are described in [load-model.md](load-model.md):
 what the record holds, what its answers mean, and what keeps it cheap for
 a pass that edits the tree.
@@ -327,6 +338,21 @@ answers one of two questions, and both have a layer:
 Reads of the second kind are many today and go as the plan and the rows
 take over each emitter. A read stays only where the type is itself the
 data, such as a class name in a diagnostic.
+
+For value comparisons, the call plan selects ordinary equality,
+inequality or strict member equality. It checks singleton overrides and
+Comparable before choosing the Struct whose members to compare. For a
+boxed receiver compared with nil, it selects a nil test, a program
+object hook or the numeric hook that also handles objects. The renderer
+uses that choice once, including when the argument has side effects.
+
+For a direct call to a reopened numeric comparison, a receiver that
+can be nil retains its nil flag until dispatch. When the method returns
+a boolean or a boxed value, the plan can select the builtin NilClass
+comparison for the nil branch. The emitter holds the receiver and then
+the argument once, so nested comparisons grow linearly. Keyword
+arguments run in source order before binding. When the call uses
+a proc form, both branches take the call site's representation.
 
 Native integer Range predicates hold the receiver as a value and use the
 runtime comparisons that also serve boxed Ranges. Constructing the boxed

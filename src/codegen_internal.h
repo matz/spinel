@@ -349,6 +349,8 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b);
 #define ONE_SA_GE ("_e")
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
+/* temp t is declared again in another form: a rewound g_tmp (a trial emission) hands out a number whose mark is stale */
+void one_face_clear(int t);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
 static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
 static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
@@ -1512,6 +1514,7 @@ void emit_args_run(Compiler *c, const int *argv, int argc);
 /* A positional list ending in a KeywordHashNode before &expr. The
    initializer can read the operands or the literal itself. */
 void emit_kw_arg_first(Compiler *c, int elem, int snapshot);
+void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block);
 void emit_held_keyword_hash(Compiler *c, int id, int block);
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block);
 /* The bare temp an argument that ran first is held in, -1 when it is not one. */
@@ -1698,6 +1701,7 @@ void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, i
 void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
 void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b);
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
+void emit_frozen_class_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can
    be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.
@@ -3211,6 +3215,8 @@ void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
+/* Newest binding of this exact node, or -1. Valid until the view changes. */
+int view_slot_for(int node);
 /* Visible binding of an expression or its parenthesized value. */
 int view_value_slot(Compiler *c, int v);
 /* The bindings of method m's own nodes, out of sight while the copy of m's
@@ -3362,6 +3368,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_method_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b);
@@ -3561,6 +3568,7 @@ int str_each_recv_shares(Compiler *c, int recv);
 int str_each_enum_keeps(Compiler *c, int id);   /* a String iterator's Enumerator holds the handle */
 int str_enum_h_made(Compiler *c);                   /* ...does the program make one anywhere */
 int emit_unresolved_call(Compiler *c, int id, Buf *b);
+void refuse_top_def_on_other_self(Compiler *c, int id, const char *name);
 /* The raise of a receiverless call on an object self that an undef stops:
    CRuby's NameError for a bare name, NoMethodError otherwise, naming self
    as it runs, after the arguments. */
@@ -3639,6 +3647,8 @@ int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the n
 int  emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int arg, int value, Buf *b);
+void emit_computed_ivar_ids(Compiler *c, const char *syv, Buf *b);
+void emit_ivar_set_id(Compiler *c, int id, Buf *b);
 int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
                           int cid, int argc, const int *argv, Buf *b);
 const char *case_map_suffix(Compiler *c, int argc, const int *argv);

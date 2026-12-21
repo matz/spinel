@@ -1,0 +1,6 @@
+outer Outer::Inner
+mod Outer::Other
+[Outer::Inner, Outer::Ext, Object, Kernel, BasicObject]
+:hi
+true
+false

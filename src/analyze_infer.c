@@ -4907,9 +4907,9 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int has_base, int
   if (!ty_is_object(at)) return TY_INT;
   for (int k = 0; k < 2; k++) {
     int mi = cplan_implied_target(c, id, arg, ty_object_class(at), names[k], 0, NULL);
-    /* the same admission as cplan_conv_bridge_hook's: a method with parameters
+    /* the same admission as cplan_conv_bridge_hook's (conv_takes_no_args): a method that needs an argument
        or one that yields has no bridge row, so it must not type the slot */
-    if (mi < 0 || c->scopes[mi].nparams != 0 || c->scopes[mi].yields) continue;
+    if (mi < 0 || !conv_takes_no_args(c, mi) || c->scopes[mi].yields) continue;
     if (c->scopes[mi].ret == TY_BIGINT) return noraise ? TY_POLY : TY_BIGINT;
     if (c->scopes[mi].ret == TY_POLY && noraise) return TY_POLY;
   }
@@ -10437,7 +10437,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
   { const BuiltinOp *vr = bop_kernel_fn_named(name);
-    if (vr && vr->result == TY_VOID && recv < 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
+    if (vr && vr->result == TY_VOID && recv < 0 && nt_ref(c->nt, id, "block") < 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */
@@ -13891,6 +13891,18 @@ static int yield_uses(Compiler *c, int y) {
       int ac; const int *av = nt_call_args(nt, w, &ac);
       if (ac == 1) yu_collect(nt, av[0], w, YU_RETURN);
     }
+    /* (and the value a method falls off its end with, where that is no lone yield, which each call site types
+       itself: an arm of a conditional, `def t = (yield if c)`) */
+    NT_FOREACH_KIND(nt, NK_DefNode, w) {
+      int b = nt_ref(nt, w, "body"), last = b;
+      if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode) {
+        int bn = 0; const int *bs = nt_arr(nt, b, "body", &bn);
+        last = bn > 0 ? bs[bn - 1] : -1;
+      }
+      if (last < 0 || last >= nt->count || nt_kind(nt, last) == NK_YieldNode || block_given_tail_then_last(c, last) >= 0)
+        continue;
+      yu_collect(nt, last, w, YU_RETURN);
+    }
     NT_FOREACH_KIND(nt, NK_BeginNode, w) {
       int st = nt_ref(nt, w, "statements");
       if (st < 0) continue;
@@ -14399,7 +14411,9 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   if (!keyed && nm && !nt_subtree_has_kind(nt, id, NK_SelfNode)) {
     int opar = nt_ref(nt, id, "parent");
     int pk = opar >= 0 && nt_is_const_ref_kind(nt_kind(nt, opar)) ? const_node_class_index(c, opar) : -1;
-    int oc = pk >= 0 && pk < c->nclasses ? comp_class_owned_const(c, pk, nt_str(nt, id, "name"), NULL, 0) : -1;
+    const char *leaf = nt_str(nt, id, "name");
+    /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
+    int oc = pk >= 0 && pk < c->nclasses && leaf && const_leaf_on_class_table(c, pk, leaf) ? comp_class_owned_const(c, pk, leaf, NULL, 0) : -1;
     if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) lv = &c->consts[oc];
   }
   /* Same guard the bare ConstantReadNode carries: a registered constant
@@ -15976,6 +15990,8 @@ TyKind infer_uncached(Compiler *c, int id) {
        keeps the slot's own), so its slot is boxed: nil until one runs */
     if (lv && ct == TY_UNKNOWN && gvar_only_op_written(c, rn)) return TY_POLY;
     if (ct == TY_STRING || (lv && repr_of_slot(c, lv).handle)) return TY_STRING;   /* a handle slot */
+    /* a Bignum slot: the value read back is the slot's, a Bignum */
+    if (ct == TY_BIGINT) return TY_BIGINT;
     if (ty_is_numeric(ct) && ty_is_numeric(vt))
       return (ct == TY_FLOAT || vt == TY_FLOAT) ? TY_FLOAT : TY_INT;
     return ct != TY_UNKNOWN ? ct : vt;

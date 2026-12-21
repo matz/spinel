@@ -1075,6 +1075,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rblk = nt_ref(nt, id, "block");
         int rbody = rblk >= 0 ? nt_ref(nt, rblk, "body") : -1;
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
+        /* (an Array or Hash seed beside a `next` of another kind: `next 1..2 if c; m.push(v)`) */
+        if (rbn > 0 && fold_container_next_other_kind(c, rbody, it)) it = TY_POLY;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
           /* (with every value a `next` hands back: `next "s" if c; a + 1`) */
           TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
@@ -2000,7 +2002,7 @@ static int poly_boxed_own_or_cmethod(Compiler *c, int id, const char *name, int 
 
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   { const char *nm0 = nt_str(c->nt, id, "name");
-    if (nm0 && (sp_streq(nm0, "__to_h_subject") || sp_streq(nm0, "__to_h_key_subject"))) { *out = TY_POLY; return 1; } }
+    if (nm0 && (sp_streq(nm0, "__to_h_subject") || sp_streq(nm0, "__to_h_key_subject") || sp_streq(nm0, "__to_h_blk"))) { *out = TY_POLY; return 1; } }
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");

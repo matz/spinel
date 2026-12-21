@@ -1,0 +1,5 @@
+NameError: uninitialized constant Holder::SINGLE
+NameError: uninitialized constant Holder::Child::DEEP
+NameError: uninitialized constant Holder::Child::SINGLE
+:other_single
+NameError: uninitialized constant Holder::SINGLE

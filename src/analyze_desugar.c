@@ -57922,13 +57922,14 @@ static int bce_inert_ensure(const NodeTable *nt, int e) {
   }
   return 1;
 }
-/* Is s a statement that only wraps defs, running them at once as they stand: `begin def a = 1 end` with no rescue
-   or else and no ensure that runs anything, or `(def a = 1)`, nested too? */
+/* Is s a statement that only wraps defs, running them at once as they stand: `begin def a = 1 end` with no else
+   and no ensure that runs anything, or `(def a = 1)`, nested too? A rescue clause is allowed: a def raises nothing,
+   so the clause never runs (nor are its exception classes read). */
 static int bce_wrapped_defs(const NodeTable *nt, int s) {
   NodeKind k = nt_kind(nt, s);
   int body;
   if (k == NK_BeginNode) {
-    if (nt_ref(nt, s, "rescue_clause") >= 0 || nt_ref(nt, s, "else_clause") >= 0 || !bce_inert_ensure(nt, nt_ref(nt, s, "ensure_clause")))
+    if (nt_ref(nt, s, "else_clause") >= 0 || !bce_inert_ensure(nt, nt_ref(nt, s, "ensure_clause")))
       return 0;
     body = nt_ref(nt, s, "statements");
   }
@@ -57962,6 +57963,16 @@ static int bce_unwrap_defs(Compiler *c, int n0) {
   for (int q = 0; q < ncalls; q++) {
     int blk = class_eval_block(nt, calls[q]);
     int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1, bn = 0;
+    /* (a do-block with a rescue or an ensure of its own, `do def a = 1 rescue E end`, has a begin for its body:
+       where it only wraps defs, the block's body is its statements) */
+    if (body >= 0 && nt_kind(nt, body) == NK_BeginNode && bce_wrapped_defs(nt, body)) {
+      int st = nt_ref(nt, body, "statements");
+      if (st >= 0 && nt_kind(nt, st) == NK_StatementsNode) {
+        nt_node_set_ref(nt, blk, "body", st);
+        body = st;
+        changed = 1;
+      }
+    }
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     int any = 0;
     for (int i = 0; i < bn && !any; i++) any = bce_wrapped_defs(nt, bb[i]);

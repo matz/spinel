@@ -2544,6 +2544,13 @@ static int method_keeps_receiver(Compiler *c, int mrecv) {
   return r.kind == RK_PTR && (ty_is_object(t) || ty_is_array(t) || ty_is_hash(t));
 }
 
+/* A reassigned local can hold an UnboundMethod even when its
+   original target is known. Check the saved binding before reading self. */
+static void emit_receiver_open(Compiler *c, int recv, int t, Buf *b) {
+  emit_held_method_open(c, recv, t, "receiver", b);
+  buf_printf(b, "if (_t%d->unbound) sp_raise_poly_nomethod0(\"receiver\", sp_box_obj(_t%d, SP_BUILTIN_METHOD)); ", t, t);
+}
+
 /* Method#receiver (#2701). The receiver re-emits when doing so cannot repeat a
    side effect (a literal or a local read) and the program cannot have
    rebound it since the lookup; a rebindable one the Method keeps is read
@@ -2551,13 +2558,22 @@ static int method_keeps_receiver(Compiler *c, int mrecv) {
 int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = x->recv;
+  /* Unbinding keeps the target but drops the receiver. Check the
+     binding before looking through it to the original capture. */
+  if (method_expr_kind(c, recv) == MK_UNBOUND) {
+    Buf unused = {0};
+    emit_unread_value(c, x->id, &unused);
+    emit_nomethod_raise(c, recv, 0, NULL, "receiver", unused.p, NULL, b);
+    free(unused.p);
+    return 1;
+  }
   int mn = method_receiver_lookup(c, recv);
   int sup = mn >= 0 && mn != method_recv_node(c, recv);   /* (through a super_method, which may be nil) */
   int mrecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
   /* (a Method whose lookup the program does not tell: the receiver it holds, boxed) */
   if (mrecv < 0 && repr_of(c, x->id).kind == RK_BOXED) {
     int tm = ++g_tmp;
-    emit_held_method_open(c, recv, tm, "receiver", b);
+    emit_receiver_open(c, recv, tm, b);
     buf_printf(b, "sp_bm_receiver(_t%d); })", tm);
     return 1;
   }
@@ -2566,17 +2582,16 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
       repr_as_ty(c, x->id) == TY_CLASS) {
     int t = ++g_tmp, cls = const_node_class_index(c, mrecv);
     if (cls < 0) return 0;
-    emit_held_method_open(c, recv, t, "receiver", b);
+    emit_receiver_open(c, recv, t, b);
     buf_printf(b, "_t%d->self_kind == SP_BM_SELF_CLASS ? sp_bm_self_class(_t%d) : ((sp_Class){%d, NULL}); })", t, t, cls);
     return 1;
   }
   /* (a bound lookup's: a bind's receiver is its argument, and an unbound
      Method has none) */
-  if (method_keeps_receiver(c, mrecv) &&
-      method_expr_kind(c, recv) != MK_UNBOUND) {
+  if (method_keeps_receiver(c, mrecv)) {
     int tm = ++g_tmp;
     char rv[48]; snprintf(rv, sizeof rv, "sp_bm_receiver(_t%d)", tm);
-    emit_held_method_open(c, recv, tm, "receiver", b);
+    emit_receiver_open(c, recv, tm, b);
     Repr kr = repr_of(c, mrecv);
     /* (an object slot's value is of its class or nil: the payload is the
        pointer, which needs no class check, nor the class bank such a check
@@ -2607,7 +2622,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind mrt2 = mr2.as_ty;
   if (ty_is_object(mrt2) && mr2.kind != RK_VOBJ) {
     int trv = ++g_tmp;
-    emit_held_method_open(c, recv, trv, "receiver", b);
+    emit_receiver_open(c, recv, trv, b);
     buf_printf(b, "(sp_%s *)_t%d->self; })",
                c->classes[ty_object_class(mrt2)].c_name, trv);
     return 1;

@@ -7328,12 +7328,16 @@ void register_aliases(Compiler *c) {
   }
   for (int i = 0; i < n; i++)
     if (acc[i] && !alias_accessor_method(c, &a[i], acc[i]->kind == LR_WRITER, acc[i]->node, acc[i]->node + 1)) acc[i] = NULL;
+  int scopes = c->nscopes;
   for (int top = 0; top < 2; top++)
     for (int i = 0; i < n; i++) {
       if (a[i].kind != LR_ALIAS || !a[i].target || (a[i].cls < 0) != top || acc[i] || inh[i] || alias_replaced_later(a, n, i)) continue;
       if (top && tl < 0) tl = comp_toplevel_class_make(c);
       alias_register(c, &c->classes[top ? tl : a[i].cls], a[i].name, a[i].target, a[i].node, a[i].sg);
     }
+  /* An alias can save an earlier definition in a new scope. Register
+     the cloned bodies together, as for inherited aliases. */
+  if (c->nscopes > scopes) register_locals(c);
   free(acc);
   free(inh);
   free(a);

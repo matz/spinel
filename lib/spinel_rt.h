@@ -5212,30 +5212,18 @@ extern struct sp_Proc *sp_trap_proc[SP_SIG_MAX];
 #else
 struct sp_Proc *sp_trap_proc[SP_SIG_MAX];
 #endif
-#ifdef SPINEL_EXT_HOST
+/* The stagers: lib/sp_exc.c, beside the raise that reads what they stage */
 SP_COLD void sp_exc_stage_recv(sp_RbVal v);
-#else
-SP_COLD void sp_exc_stage_recv(sp_RbVal v) { sp_pending_exc_recv = v; sp_pending_exc_flags |= 1; }
-#endif
-#ifdef SPINEL_EXT_HOST
 SP_COLD void sp_exc_stage_key(sp_RbVal v);
-#else
-SP_COLD void sp_exc_stage_key(sp_RbVal v)  { sp_pending_exc_key = v;  sp_pending_exc_flags |= 2; }
-#endif
 /* NameError#name, staged as its text (a C literal, which the collector
    never sees) and interned when the carried exception is built */
 #ifdef SPINEL_EXT_HOST
 extern SP_TLS const char *sp_pending_exc_name;
-SP_COLD void sp_exc_stage_name(const char *nm);
 #else
 SP_TLS const char *sp_pending_exc_name;
-SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 8; }
 #endif
-#ifdef SPINEL_EXT_HOST
+SP_COLD void sp_exc_stage_name(const char *nm);
 SP_COLD void sp_exc_stage_val(sp_RbVal v);
-#else
-SP_COLD void sp_exc_stage_val(sp_RbVal v)  { sp_pending_exc_val = v;  sp_pending_exc_flags |= 4; }
-#endif
 /* frozen-Hash raise carrying the receiver (identity-preserving) (#3119), and
    naming it as CRuby's message does: "can't modify frozen Hash: {k: 1}" */
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what);
@@ -13008,11 +12996,7 @@ void sp_exc_ctx_load(void *p);   /* lib/sp_exc.c */
    in the fiber body unwinds back to the trampoline (on the fiber's own stack)
    instead of exiting or long-jumping across to the resumer. */
 void sp_exc_arm(jmp_buf b);   /* lib/sp_exc.c */
-#ifdef SPINEL_EXT_HOST
-void sp_exc_disarm(void);
-#else
-void sp_exc_disarm(void)       { if (sp_exc_top > 0) sp_exc_top--; }
-#endif
+void sp_exc_disarm(void);   /* lib/sp_exc.c */
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_exception_p(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.v.p &&
@@ -13034,21 +13018,10 @@ void sp_cext_exception_caught(void *object) {
   sp_exc_take_backtrace(e);
 }
 #endif
-#ifdef SPINEL_EXT_HOST
+/* The innermost handler's class, message and object (lib/sp_exc.c) */
 const char *sp_exc_cur_cls(void);
-#else
-const char *sp_exc_cur_cls(void) { return sp_exc_top > 0 ? sp_exc_cls[sp_exc_top-1] : sp_str_empty; }
-#endif
-#ifdef SPINEL_EXT_HOST
 const char *sp_exc_cur_msg(void);
-#else
-const char *sp_exc_cur_msg(void) { return sp_exc_top > 0 ? sp_exc_msg[sp_exc_top-1] : sp_str_empty; }
-#endif
-#ifdef SPINEL_EXT_HOST
 void *sp_exc_cur_obj(void);
-#else
-void *sp_exc_cur_obj(void)       { return sp_exc_top > 0 ? sp_exc_obj[sp_exc_top-1] : NULL; }
-#endif
 /* Re-raise a fiber's unhandled exception in the resumer's context (the fiber
    trampoline caught it on the fiber's stack, then returned cooperatively). */
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);   /* lib/sp_exc.c */

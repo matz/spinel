@@ -177,9 +177,8 @@ int view_bind_temp_read(int node, const char *reader, int t) {
 /* Keep the handle on the live override itself. A shadowing expression
    must hide the outer handle even when it has none of its own. */
 static BoundTemps bound_temps(int node) {
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == node) return g_argov.temps[i];
-  return (BoundTemps){ -1, -1, -1 };
+  int slot = view_slot_for(node);
+  return slot >= 0 ? g_argov.temps[slot] : (BoundTemps){ -1, -1, -1 };
 }
 int view_rendered_temp(int node, int from, const char *text, char *is_o) {
   for (int i = g_argov.n - 1; text && i >= from; i--) {
@@ -247,7 +246,7 @@ void view_bind_unpark(Compiler *c, int n) {
   while (n-- > 0) view_pop(c, view_sp - 1);
 }
 
-static int view_slot_for(int node) {
+int view_slot_for(int node) {
   if (node < 0) return -1;
   for (int i = g_argov.n - 1; i >= 0; i--)
     if (g_argov.node[i] == node) return i;
@@ -271,10 +270,8 @@ static int view_latest_has(int node, unsigned char bit) {
 /* See codegen_internal.h. */
 int view_ran_first(int node) { return view_latest_has(node, ARGOV_RAN); }
 const char *view_held_text(int node) {
-  if (node < 0) return NULL;
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == node) return (g_argov.flag[i] & ARGOV_HELD) ? g_argov.text[i] : NULL;
-  return NULL;
+  int slot = view_slot_for(node);
+  return slot >= 0 && (g_argov.flag[slot] & ARGOV_HELD) ? g_argov.text[slot] : NULL;
 }
 int view_held(int node) { return view_held_text(node) != NULL; }
 void view_hold(int slot) {

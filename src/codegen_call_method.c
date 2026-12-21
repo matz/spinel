@@ -1302,8 +1302,8 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
 static void emit_super_method_value_on(Compiler *c, int recv, int tvp, int pmip, int sup_unb, const char *self, Buf *b) {
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
   int dflt = c->scopes[fmip].class_id, known = method_node_recv_class(c, recv, -1);
-  /* (a class method taking the class it runs on, of a Method the program does not trace back to its lookup: the
-     class the Method keeps (sp_bm_set_self_class) picks the thunk that hands it on, each class below dflt an arm) */
+  /* Specialize the printable descriptor for small families. The thunk reads
+     the saved class even when the descriptor has no static lookup class. */
   int nds = 0;
   const int *ds = !sup_unb && !self && known < 0 && dflt >= 0 && cmethod_takes_self_cls(c, &c->scopes[fmip])
                     ? comp_descendants(c, dflt, &nds) : NULL;
@@ -2844,8 +2844,13 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Scope *tms = &c->scopes[target];
       buf_puts(b, mc_method(c, tms));
       buf_puts(b, "(");
-      emit_args_filled(c, target, nt_ref(nt, id, "arguments"), "", b);
-      emit_method_call_block(c, id, tms, tms->nparams > 0, b);
+      /* A bare method(:m) in an inherited class method binds its caller's class. */
+      Scope *host = comp_scope_of(c, mn);
+      const char *lead = host && host->is_cmethod && cmethod_takes_self_cls(c, host)
+        ? emit_cmethod_class_value_arg(c, target, cmethod_self_cls(c, host), b)
+        : emit_cmethod_self_cls_arg(c, target, host ? host->class_id : -1, NULL, b);
+      emit_args_filled(c, target, nt_ref(nt, id, "arguments"), lead, b);
+      emit_method_call_block(c, id, tms, *lead || tms->nparams > 0, b);
       buf_puts(b, ")");
       return 1;
     }

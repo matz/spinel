@@ -5746,9 +5746,11 @@ static void emit_transform_entry(Compiler *c, int block, const char *table, int 
    receiver takes that path. _t<th> is whether the receiver is a builtin
    Hash, read once before the loop so the other receivers' walk tests only
    it. Parameters past the second bind nil, as a splat of the pair does. */
-static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti, int th, int tk, Buf *b, int indent) {
+static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti, int th, int tk, int half, Buf *b, int indent) {
   Scope *bs = comp_scope_of(c, block);
   int npp = 0; while (block_param_name(c, block, npp)) npp++;
+  /* (each_key / each_value, half 0 / 1: the one parameter takes that half of the entry, or a non-pair element itself) */
+  if (half >= 0) npp = 1;
   int tv = ++g_tmp;
   emit_indent(b, indent + 1);
   buf_printf(b, "if (_t%d) {\n", th);
@@ -5765,7 +5767,7 @@ static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti,
     TyKind pt = plv ? plv->type : TY_POLY;
     emit_indent(b, indent + 2);
     if (pj < 2) {
-      char src[32]; snprintf(src, sizeof src, "_t%d", pj == 0 ? tk : tv);
+      char src[32]; snprintf(src, sizeof src, "_t%d", (half >= 0 ? half : pj) == 0 ? tk : tv);
       emit_block_param_from_boxed(c, rename_local(pnj), pt, src, b);
     }
     else {
@@ -5779,7 +5781,20 @@ static void emit_poly_hash_pair_or_splat(Compiler *c, int block, int ta, int ti,
   int telem = ++g_tmp;
   emit_indent(b, indent + 2);
   buf_printf(b, "sp_RbVal _t%d = sp_poly_each_elem(_t%d, _t%d);\n", telem, ta, ti);
-  emit_poly_auto_splat(c, block, telem, b, indent + 1);
+  if (half >= 0) {
+    const char *p0 = block_param_name(c, block, 0);
+    LocalVar *plv = bs && p0 ? scope_local(bs, p0) : NULL;
+    TyKind pt = plv && plv->type != TY_UNKNOWN ? plv->type : TY_POLY;
+    emit_indent(b, indent + 2);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_poly_arr_get(_t%d, %d);\n",
+               telem, telem, telem, telem, half);
+    if (plv) {
+      char src[32]; snprintf(src, sizeof src, "_t%d", telem);
+      emit_indent(b, indent + 2);
+      emit_block_param_from_boxed(c, rename_local(p0), pt, src, b);
+    }
+  }
+  else emit_poly_auto_splat(c, block, telem, b, indent + 1);
   emit_indent(b, indent + 1); buf_puts(b, "}\n");
 }
 
@@ -7887,7 +7902,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
     int npp_poly = 0; while (block_param_name(c, block, npp_poly)) npp_poly++;
     int thash = 0, titer = 0, walk_key = 0;
-    if (!is_ewi && npp_poly >= 2 && !gather && (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR)) {
+    /* (and each_key / each_value of one parameter: a block that deletes the entry it is given walks on
+       through the rest, as the typed walk does) */
+    if (!is_ewi && !gather && ((npp_poly >= 2 && (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR)) ||
+                               (npp_poly == 1 && pv_half >= 0 && !tpair && !block_lone_rest(c, block)))) {
       thash = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", thash, ta, ta);
@@ -7984,7 +8002,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       }
     }
     else if (thash) {
-      emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, b, indent);
+      emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, pv_half, b, indent);
       emit_transform_entry(c, block, NULL, ta, ti, b, indent + 1);
     }
     else if (npp_poly >= 2 && !gather) {

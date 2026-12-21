@@ -26307,6 +26307,35 @@ static int dmo_def_site_reaches(NodeTable *nt, int id, const char *cls) {
   }
   return 1;
 }
+/* Does the subtree at n make a bare visibility word (`private`, `protected`, `public`, `module_function`) the
+   section's, outside a def, block or class body of its own? */
+static int dmo_holds_section_word(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || nt_is_block_kind(k) || k == NK_LambdaNode || nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode)
+    return 0;
+  if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "arguments") < 0 && nt_ref(nt, n, "block") < 0 &&
+      visibility_of_name(nt_str(nt, n, "name")))
+    return 1;
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (dmo_holds_section_word(nt, ch)) return 1; }
+  return 0;
+}
+/* Is the default visibility at body statement i public: the last bare visibility word ahead of it in the body is
+   `public`, or there is none, and none stands under a statement there (`if c; private; end`), whose run decides it */
+static int dmo_section_public(const NodeTable *nt, const int *bv, int i) {
+  const char *last = NULL;
+  for (int j = 0; j < i; j++) {
+    int s = bv[j];
+    if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && nt_ref(nt, s, "arguments") < 0 &&
+        nt_ref(nt, s, "block") < 0 && visibility_of_name(nt_str(nt, s, "name"))) {
+      last = nt_str(nt, s, "name");
+      continue;
+    }
+    if (dmo_holds_section_word(nt, s)) return 0;
+  }
+  return !last || sp_streq(last, "public");
+}
+
 /* Does the program define a method named x where cls's instances may take it (dmo_def_site_reaches): a def (not a
    singleton one), an alias, or an alias_method, define_method or attr call whose names are literals or not (a
    computed one may be x) */
@@ -27033,18 +27062,19 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   int in_def = nt_kind(nt, lc->owner) == NK_DefNode;
   int bind = in_def ? -1 : dmo_class_bind(nt, lc->owner, cn, src, blk);
   if (bind == 0) return dmo_bind_type_error(nt, id, src);
-  if (bind == 2 && bv[i] == id) {
-    /* `define_method(:m, String.instance_method(:x))` under String -> `alias_method(:m, :x)`, then made the
+  if (bind == 2 && bv[i] == id && dmo_section_public(nt, bv, i)) {
+    /* `define_method(:m, String.instance_method(:x))` under String, in a public section (an alias keeps the
+       builtin's visibility, where define_method takes the section's) -> `alias_method(:m, :x)`, then made the
        forwarder an alias written there is (desugar_body_inherited_alias_at, a pass that ran ahead of this one):
        a subclass's own x does not answer m */
     int an2; const int *av2 = nt_call_args(nt, id, &an2);
     int sn2; const int *sv2 = nt_call_args(nt, src, &sn2);
     if (an2 == 2 && sym_or_str_literal(nt, av2[0])) {
       if (nt_kind(nt, av2[0]) == NK_StringNode) {
-        char mname[256];
-        snprintf(mname, sizeof mname, "%s", nt_str(nt, av2[0], "content"));
+        char *mname = sp_xstrdup(nt_str(nt, av2[0], "content"));
         nt_node_set_type(nt, av2[0], "SymbolNode");
         nt_node_set_str(nt, av2[0], "value", mname);
+        free(mname);
       }
       int na[2] = { av2[0], sv2[0] };
       nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", na, 2);

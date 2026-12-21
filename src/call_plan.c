@@ -11885,6 +11885,33 @@ static void list_instance_candidates(Compiler *c, int ci, unsigned side, CplanCa
 /* The class methods cls defines (defs, `class << self` aliases and
    accessors), then, unless CT_OWN, those of its superclasses and extended
    modules. */
+/* Is the def of class method s written in the body of a top-level method nothing calls (`def make = (def K.v =
+   1)`, make never called): the def never runs */
+static int cmethod_def_never_runs(Compiler *c, const Scope *s) {
+  if (s->def_node < 0) return 0;
+  const Scope *e = comp_scope_of(c, s->def_node);
+  return e && e != s && e->def_node >= 0 && e->class_id < 0 && !e->is_cmethod && !e->reachable;
+}
+/* See call_plan.h. */
+int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm) {
+  int seen = 0;
+  for (int k = cls, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
+    ClassInfo *kc = &c->classes[k];
+    for (int i = 0; i < kc->naliases; i++) if (kc->alias_new[i] && sp_streq(kc->alias_new[i], nm)) return 0;
+    for (int i = 0; i < kc->nsg_readers; i++) if (sp_streq(kc->sg_readers[i], nm)) return 0;
+    int nso = 0, *ks = comp_class_scopes(c, k, &nso), live = 0;
+    for (int q = 0; q < nso && !live; q++) {
+      const Scope *s = &c->scopes[ks[q]];
+      if (!s->is_cmethod || !s->name || !sp_streq(s->name, nm)) continue;
+      seen = 1;
+      live = !cmethod_def_never_runs(c, s);
+    }
+    free(ks);
+    if (live) return 0;
+    if (own) break;
+  }
+  return seen;
+}
 static void list_cmethod_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud) {
   for (int k = cls, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     ClassInfo *kc = &c->classes[k];

@@ -7486,6 +7486,26 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
 
 /* A native walk keeps a generator's feed and takes each_with_object's
    pair as one item. The proc path would spread the pair into two args. */
+/* The proc of block, which a collector's each calls with each item
+   (sp_enum_collector_each), into pb. A block shaped to take a step's
+   values as one Array (enum_hop_yield_view's "args" view: `|*r|`, or the
+   gathering parameter of a Symbol's block) takes them as the rest they
+   were, gathered from the proc's arguments, where its one parameter read
+   the item as that Array. */
+static void emit_collector_proc(Compiler *c, int block, Buf *pb) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int rv = (int)nt_int(nt, block, "spa_restv", 0) - 1;
+  int bp = rv >= 0 ? nt_ref(nt, block, "parameters") : -1;
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  int nr = 0; const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &nr) : NULL;
+  if (nr != 1 || nt_ref(nt, pn, "rest") >= 0) { emit_proc_literal(c, block, pb); return; }
+  int req = rq[0];
+  nt_node_set_arr(nt, pn, "requireds", NULL, 0);
+  nt_node_set_ref(nt, pn, "rest", rv);
+  emit_proc_literal(c, block, pb);
+  nt_node_set_ref(nt, pn, "rest", -1);
+  nt_node_set_arr(nt, pn, "requireds", &req, 1);
+}
 static void emit_collector_test(Buf *b, int op, int walk) {
   buf_printf(b, "if (_t%d != -1", op);
   if (walk) buf_printf(b, " && _t%d != SP_ENUM_GEN_OP && _t%d != SP_ENUM_EWO_OP", op, op);
@@ -7832,7 +7852,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     int coll = an_each_collector_arm(c, id) && repr_of(c, recv).as_ty == TY_POLY;
     if (coll) {
       int top = ++g_tmp, tproc = ++g_tmp;
-      Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+      Buf pb; memset(&pb, 0, sizeof pb); emit_collector_proc(c, block, &pb);
       emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
       emit_indent(b, indent);
       emit_collector_test(b, top, memo_walk);
@@ -8665,7 +8685,7 @@ int is_enum_stream_walk(Compiler *c, int id) {
    needs to keep the item and memo together. Both use the else arm. */
 static void emit_stream_collector(Compiler *c, int block, int te, int tres, Buf *b, int indent) {
   int top = ++g_tmp, tproc = ++g_tmp;
-  Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+  Buf pb; memset(&pb, 0, sizeof pb); emit_collector_proc(c, block, &pb);
   emit_indent(b, indent);
   buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
   emit_indent(b, indent);

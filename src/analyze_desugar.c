@@ -39635,6 +39635,13 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
     nt_node_set_int(nt, blk, "spa_req0", req0 + 1);
     nt_node_set_int(nt, blk, "spa_body0", nt_ref(nt, blk, "body") + 1);
     nt_node_set_ref(nt, blk, "body", nbody);
+    /* (the gathering parameter as a rest, for the block made a proc that
+       takes the step's values one by one: proc_args_view_as_rest) */
+    int rp = bs_new(&b, "RestParameterNode");
+    if (rp >= 0) {
+      nt_node_set_str(nt, rp, "name", an);
+      nt_node_set_int(nt, blk, "spa_restv", rp + 1);
+    }
   }
   else if (lone_rest >= 0) {
     /* |*r| -> |r| over the yielded values as one Array */
@@ -39643,6 +39650,7 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
     nt_node_set_str(nt, req, "name", nt_str(nt, lone_rest, "name"));
     nt_local_facts_from(nt, req, lone_rest);   /* the rest parameter's variable, now a required one */
     nt_node_set_int(nt, blk, "spa_rest0", lone_rest + 1);
+    nt_node_set_int(nt, blk, "spa_restv", lone_rest + 1);
     nt_node_set_ref(nt, pn, "rest", -1);
   }
   else if (lone_req) {
@@ -39684,6 +39692,7 @@ int enum_hop_view_undo(Compiler *c, int id, int hop) {
   nt_node_set_int(nt, blk, "spa_req0", 0);
   nt_node_set_int(nt, blk, "spa_body0", 0);
   nt_node_set_int(nt, blk, "spa_rest0", 0);
+  nt_node_set_int(nt, blk, "spa_restv", 0);
   nt_node_set_str(nt, hop, "enum_yield_view", "first");
   return 1;
 }

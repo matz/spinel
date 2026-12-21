@@ -23641,6 +23641,21 @@ static int tail_next_empty_value(Compiler *c, int id) {
   int v = nt_paren_single(nt, av[0]);
   return v >= 0 && an_empty_container_kind(c, v) ? v : -1;
 }
+/* `, ZERO)`, closing a comma expression whose left side ends the path: the result slot's dead value. A struct-valued
+   slot (sp_Class, sp_Range, a by-value class) cannot take a scalar cast, so its zero is named. */
+static void buf_emit_res_zero_tail(Compiler *c, Buf *b) {
+  if (g_cg.fn.res.ty != TY_UNKNOWN && comp_ty_value_obj(c, g_cg.fn.res.ty))
+    buf_printf(b, ", %s)", raise_tail_value_c(c, g_cg.fn.res.ty));
+  else if (g_cg.fn.res.ty != TY_UNKNOWN && !ty_is_numeric(g_cg.fn.res.ty) &&
+           g_cg.fn.res.ty != TY_BOOL && g_cg.fn.res.ty != TY_SYMBOL &&
+           default_value_from_compiler(c, g_cg.fn.res.ty) &&
+           (g_cg.fn.res.ty == TY_CLASS || default_value_from_compiler(c, g_cg.fn.res.ty)[0] == '('))
+    buf_printf(b, ", %s)", default_value_from_compiler(c, g_cg.fn.res.ty));
+  else if (ty_is_int_or_float(g_cg.fn.res.ty))
+    buf_printf(b, ", %s)", g_cg.fn.res.oint ? oint_nil(g_cg.fn.res.ty) : default_value_from_compiler(c, g_cg.fn.res.ty));
+  else buf_printf(b, ", (__typeof__(%s))0)", g_cg.fn.res.var);
+}
+
 void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -23811,7 +23826,11 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
                !comp_ty_value_obj(c, slot_t) &&
                (result_kinds_apart(slot_t, repr_rendered(c, rt, rt_h)) ||
                 (ty_is_object(slot_t) && !ty_is_object(rt) && !ty_is_untyped(rt))))
-        buf_printf(b, "((void)_t%d, (__typeof__(%s))0);\n", t, g_cg.fn.res.var);
+      {
+        buf_printf(b, "((void)_t%d", t);
+        buf_emit_res_zero_tail(c, b);
+        buf_puts(b, ";\n");
+      }
       else buf_printf(b, "_t%d;\n", t);
       return;
     }
@@ -24263,11 +24282,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      yield, then answer the slot's nil. */
   if (g_cg.fn.res.var && !want_poly && k == NK_YieldNode && yield_block_value_void(c)) {
     buf_puts(b, "("); emit_tail_value(c, id, b);
-    if (g_cg.fn.res.ty != TY_UNKNOWN && comp_ty_value_obj(c, g_cg.fn.res.ty))
-      buf_printf(b, ", %s)", raise_tail_value_c(c, g_cg.fn.res.ty));
-    else if (ty_is_int_or_float(g_cg.fn.res.ty))
-      buf_printf(b, ", %s)", g_cg.fn.res.oint ? oint_nil(g_cg.fn.res.ty) : default_value_from_compiler(c, g_cg.fn.res.ty));
-    else buf_printf(b, ", (__typeof__(%s))0)", g_cg.fn.res.var);
+    buf_emit_res_zero_tail(c, b);
   }
   /* a begin read as the handle holds
      its arms' values as handles */
@@ -24382,20 +24397,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
        pointer slot is -Wint-conversion. typeof gives NULL for a pointer and 0
        for an int uniformly. */
     buf_puts(b, "("); emit_tail_value(c, id, b);
-    /* A struct-valued slot (sp_Class, sp_Range, ...) cannot take a scalar
-       cast, so name its zero directly when the slot type is known. */
-    /* raise_tail_value_c, not default_value: a by-value USER class's zero is
-       `((sp_Frame){0})`, where default_value answers the NULL that suits a
-       pointer-backed one -- and a struct slot cannot take it. */
-    if (g_cg.fn.res.ty != TY_UNKNOWN && comp_ty_value_obj(c, g_cg.fn.res.ty))
-      buf_printf(b, ", %s)", raise_tail_value_c(c, g_cg.fn.res.ty));
-    else if (g_cg.fn.res.ty != TY_UNKNOWN && !ty_is_numeric(g_cg.fn.res.ty) &&
-             g_cg.fn.res.ty != TY_BOOL && g_cg.fn.res.ty != TY_SYMBOL &&
-             default_value_from_compiler(c, g_cg.fn.res.ty) && default_value_from_compiler(c, g_cg.fn.res.ty)[0] == '(')
-      buf_printf(b, ", %s)", default_value_from_compiler(c, g_cg.fn.res.ty));
-    else if (ty_is_int_or_float(g_cg.fn.res.ty))
-      buf_printf(b, ", %s)", g_cg.fn.res.oint ? oint_nil(g_cg.fn.res.ty) : default_value_from_compiler(c, g_cg.fn.res.ty));
-    else buf_printf(b, ", (__typeof__(%s))0)", g_cg.fn.res.var);
+    buf_emit_res_zero_tail(c, b);
   }
   else {
     /* An object tail value returned through an ANCESTOR-typed slot (an RBS

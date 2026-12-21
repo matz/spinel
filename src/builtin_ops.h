@@ -808,12 +808,36 @@ BopElemNil bop_elem_nil_kind(TyKind rt, const char *name, int argc, int has_bloc
    module/class definition hooks, Marshal/YAML loaders). */
 int bop_runtime_callback(const char *name);
 
-/* ---- What a builtin call does with the Strings it is handed (#6765) ----
-   The String-sharing facts per builtin: which of the call's
-   values the answer can be, and where the arguments can end up. One row per
-   receiver family and name. Generated pure rows cover exact observed
-   names; "*" denotes an operator. A name without a row receives the
-   unknown treatment. */
+/* ---- Which values a builtin call answers and keeps (#6765) ----
+   One row per receiver family and name: which of the values the call is
+   handed its answer can be (the receiver, an element, an argument, its
+   block's value), and where its arguments can end up (among the receiver's
+   elements, in a new container, in a buffer written in place, with a proc
+   or initialize). BSH_PURE is neither: a new value, and nothing kept. The
+   enum below is the whole list. Generated pure rows cover exact observed
+   names; "*" denotes an operator. For a name without a row, bop_share
+   answers BSH_PURE in a family whose builtins keep and answer nothing
+   they are handed (bop_share_pure_family), unless the name runs any method
+   (bop_share_reflective); everywhere else, and from bop_share_named and
+   bop_share_kinds always, such a name answers 0, the unknown treatment.
+
+   The rows were written for the String share plan, which #11391 removed,
+   and the BSH_ and bop_share names are from it. What reads them today:
+     - where a value of any kind goes and what a container holds: the
+       Array widening walk (analyze.c bw_answers_of_elems, bw_elem_safe,
+       bw_local_elem_safe, bw_value_safe) and the class flow
+       (analyze_cls.c cf_builtin_rule, and cf_call for what a builtin
+       class's `new` keeps of its arguments, the BOP_CLASS_NEW rows);
+     - how many positional arguments such a `new` takes, from the same
+       rows (analyze.c splat_constructor_arity);
+     - whether the String a scan block walks has another name
+       (analyze.c scan_fresh_leaf_bad, scan_local_reads_unaliased), and
+       whether a call in that block is an Array store or a builtin with a
+       row at all (scan_block_call);
+     - three answers at emission: a String call that answers a new value
+       (codegen_call_string.c str_fresh_value), one that answers a frozen
+       String (repr.c repr_frozen_literal), and pack's buffer keyword
+       (codegen_poly_plan.c emit_poly_defaults_n). */
 #define BOP_KERNEL   ((TyKind)-5)   /* a receiverless builtin (Kernel) */
 #define BOP_ANY_RECV ((TyKind)-6)   /* Object's methods, on any receiver */
 #define BOP_CALLABLE ((TyKind)-7)   /* a proc, a lambda or a Method */

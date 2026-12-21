@@ -3535,13 +3535,17 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
     if (!c->lexical) c->lexical = m->owner;
     c->owner = k;
   } else {
-    /* a Method of a builtin binds to its class or a subclass alone */
-    const FxClass *bo = mv->bm.unbound ? mv->klass : fx_class_of(mv->recv);
-    if (bo && !fx_class_inherits(k, bo))
+    /* a method of a builtin module binds to any class or module, as in CRuby;
+       a method of a builtin class binds to that class and its subclasses */
+    const FxClass *bo = mv->bowner ? mv->bowner : (mv->bm.unbound ? mv->klass : fx_class_of(mv->recv));
+    int ok = !bo || bo->is_module ||
+             (singleton ? fx_class_inherits(fx_meta_of(k), bo) : fx_class_inherits(k, bo));
+    if (!ok)
       sp_raise_cls("TypeError", sp_sprintf("bind argument must be a subclass of %s", bo->name));
     c = fx_method_new(FX_M_BUILTIN, name, NULL, 0, k);
     c->builtin = mv->name;
     c->data_to_h = fx_data_to_h_choice(k, singleton, sp_sym_to_s(mv->name));
+    c->bound_mod = !bo ? 0 : !strcmp(bo->name, "Enumerable") ? FX_BOUND_ENUM : !strcmp(bo->name, "Comparable") ? FX_BOUND_CMP : 0;
     c->vis = FX_VIS_PUBLIC;
   }
   c->name = name;

@@ -74,10 +74,14 @@ typedef struct {
   unsigned char data_to_h;    /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
                                  the class included Enumerable when the alias was
                                  made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
+  unsigned char bound_mod;    /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
+                                 bound=1, FX_BOUND_CMP is Comparable#== (fx_comparable_eq); 0 otherwise */
 } FxMethod;
 
 #define FX_DATA_TO_H_DATA 1
 #define FX_DATA_TO_H_ENUM 2
+#define FX_BOUND_ENUM 1
+#define FX_BOUND_CMP 2
 
 typedef struct {
   FxMethod **items;
@@ -862,6 +866,9 @@ static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
+static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                           sp_RbVal *out, int bound);
+static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* Not 0 in a process with a session of a user (--irb, --irb-port, a
    Fluxpinel::Session): fx_unsupported and fx_gap raise NotImplementedError
    there, so a line of the session does not end the program. */

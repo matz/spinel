@@ -1263,7 +1263,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 /* ---- Enumerable on a Fluxpinel object ---- */
 
 /* What a block of C does with each value that each yields. */
-enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H };
+enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H, FX_EN_SELECT };
 
 typedef struct {
   int mode;
@@ -1275,6 +1275,7 @@ typedef struct {
   sp_int index;
   int hit;
   sp_PolyPolyHash *hash;   /* FX_EN_TO_H: the Hash that the block's pairs make */
+  int reject;              /* FX_EN_SELECT: keep the values the block makes false */
   const FxBlock *self;     /* the block of C, which a stop names */
 } FxEnumWalk;
 
@@ -1321,6 +1322,13 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     sp_PolyArray_push(w->acc, v);
     if (w->limit >= 0 && w->acc->len >= w->limit) return fx_cblock_stop(w->self);
     return sp_box_nil();
+  case FX_EN_SELECT: {
+    /* the block runs as each yields its value, so a change of the state that each makes shows in it */
+    sp_RbVal t = fx_y1(w->user, v);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (sp_poly_truthy(t) != w->reject) sp_PolyArray_push(w->acc, v);
+    return sp_box_nil();
+  }
   case FX_EN_TO_H: {
     sp_RbVal pair = fx_yield(w->user, argc, argv);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
@@ -1408,7 +1416,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   /* a class or module of the program that extends Enumerable, too */
   const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
   if (rk && rk->cls_id < FX_CLS_BASE) return 0;
-  if (bound ? rk || FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
+  if (bound ? FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
             : (!rk && !fx_is_fx_object(r)) || FX_IS("each") || !fx_builtin_module_name(r, name)) return 0;
   /* a method of Kernel (class, inspect, ...) is not one of Enumerable;
      select is both, and Enumerable comes first in the ancestors */
@@ -1433,6 +1441,14 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   w.acc = sp_PolyArray_new();
   SP_GC_ROOT(w.acc);
   SP_GC_ROOT_RBVAL(w.found);
+  if ((FX_IS("select") || FX_IS("filter") || FX_IS("reject")) && argc == 0 && blk) {
+    w.mode = FX_EN_SELECT;
+    w.user = blk;
+    w.reject = FX_IS("reject");
+    if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    *out = sp_box_poly_array(w.acc);
+    return 1;
+  }
   if (FX_IS("to_h") && argc == 0 && blk) {
     /* the block of to_h runs for each pair as the each yields it, so a break of it ends the each */
     w.mode = FX_EN_TO_H;
@@ -2152,6 +2168,19 @@ static int fx_mv_each_defined(sp_RbVal v) {
   return k && k->cls_id >= FX_CLS_BASE && fx_find_method(k, sp_sym_intern("each")) != NULL;
 }
 
+/* Comparable#==: the same object, else the <=> of the receiver answering 0. */
+static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
+  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
+  sp_RbVal c = fx_send(r, "<=>", 1, &arg);
+  SP_GC_ROOT_RBVAL(c);
+  /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
+  sp_RbVal zero = sp_box_int(0);
+  int eq = c.tag == SP_TAG_INT ? c.v.i == 0
+         : c.tag == SP_TAG_NIL ? 0
+         : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+  *out = sp_box_bool(eq);
+}
+
 /* A builtin method that a Method calls on a receiver whose class defines
    the name, which a call by name would find first: the core of the
    builtin, as a super from the method of the program reaches it. Answers 0
@@ -2170,17 +2199,8 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
     *out = sp_box_bool(!sp_poly_truthy(fx_send(r, "==", 1, argv)));
     return 1;
   }
-  /* Comparable#==: the same object, else the <=> of the receiver answering 0 */
   if (argc == 1 && !strcmp(mn, "==") && ok->is_module && !strcmp(ok->name, "Comparable")) {
-    if (r.tag == argv[0].tag && r.cls_id == argv[0].cls_id && r.v.i == argv[0].v.i) { *out = sp_box_bool(1); return 1; }
-    sp_RbVal c = fx_send(r, "<=>", 1, argv);
-    SP_GC_ROOT_RBVAL(c);
-    /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
-    sp_RbVal zero = sp_box_int(0);
-    int eq = c.tag == SP_TAG_INT ? c.v.i == 0
-           : c.tag == SP_TAG_NIL ? 0
-           : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
-    *out = sp_box_bool(eq);
+    fx_comparable_eq(r, argv[0], out);
     return 1;
   }
   /* a method of Enumerable, over the each of the receiver */

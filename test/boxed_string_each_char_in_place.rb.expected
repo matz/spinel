@@ -1,0 +1,53 @@
+"a"
+195
+233
+"é"
+"x"
+120
+120
+"x"
+undefined method 'each_char' for an instance of Integer
+[]
+[]
+0
+[]
+[]
+["a", "é", "あ", "😀"]
+[97, 195, 169, 227, 129, 130, 240, 159, 152, 128]
+504
+["a", "é", "あ", "😀"]
+[#<Encoding:UTF-8>]
+["\xFF", "a", "\xC3"]
+[255, 97, 195]
+33
+[#<Encoding:UTF-8>]
+["a", "\u0000", "b"]
+[97, 0, 98]
+333
+["a", "\u0000", "b"]
+[#<Encoding:UTF-8>]
+["\xE3", "\x81"]
+[227, 129]
+222
+["\xE3", "\x81"]
+[#<Encoding:BINARY (ASCII-8BIT)>]
+["e", "́", "x", "\r", "\n"]
+[101, 204, 129, 120, 13, 10]
+565
+["é", "x", "\r\n"]
+[#<Encoding:UTF-8>]
+undefined method 'each_char' for nil
+[97, 233]
+[97, 98]
+undefined method 'each_codepoint' for an instance of Symbol
+[3, "", true]
+[11, "", true]
+[9, "", true]
+1
+[3, "", true]
+[9, "", true]
+[12, "", true]
+1
+undefined method 'each_char' for an instance of Integer
+["a!", "b!", "é!"]
+"no"

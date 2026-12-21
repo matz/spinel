@@ -4034,7 +4034,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
       for (int m = 0; var && MORE[m]; m++) { int on = 0; (void)nt_arr(nt, inner, MORE[m], &on); if (on) var = NULL; }
       if (var && (nt_ref(nt, inner, "rest") >= 0 || nt_ref(nt, inner, "keyword_rest") >= 0 || nt_ref(nt, inner, "block") >= 0)) var = NULL;
       /* (the each that runs the block is the builtin Array's) */
-      if (var && ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "each")) var = NULL;
+      if (var && ct_table_each_changed_now(nt, "Array", "each")) var = NULL;
       int sn = 0; const int *ss = bbody >= 0 && nt_kind(nt, bbody) == NK_StatementsNode ? nt_arr(nt, bbody, "body", &sn) : NULL;
       int estr = sn == 1 ? sce_eval_string(nt, ss[0]) : -1;
       /* (and the text of an element is the builtin conversion's) */
@@ -4053,7 +4053,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         dmu_wide_free(&wx);
         int tv = w >= 0 && !sce_write_aliased(nt, w) ? dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen) : -1;
         if (tv >= 0 && nt_kind(nt, tv) == NK_ArrayNode &&
-            (frozen ? !ct_table_each_changed(nt, comp_parent_map(c), nt->count, "Array", "freeze")
+            (frozen ? !ct_table_each_changed_now(nt, "Array", "freeze")
                     : sce_const_unmutated(nt, &f->consts, cname, 0, 1) && !sce_const_list_escapes(nt, cname)))
           ne = sce_array_elems(nt, tv, &elems);
       }

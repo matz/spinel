@@ -788,6 +788,48 @@ int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, con
   return ct_core_method_changed(nt, parent, count, &ran, 1);
 }
 
+/* ct_table_each_changed of the whole table, asked again as a step splices
+   code in: the answer is kept, and the nodes appended since it was taken are
+   looked at alone. Only one that may change a method (a def or alias of the
+   name, a singleton class, a call that names or changes methods, a refine)
+   asks the whole table again: a scan of the table per graft grows as the
+   square of the grafts. */
+typedef struct { const NodeTable *nt; const char *cls, *meth; int count, ans; } CtEachMemo;
+static int ct_new_node_may_change(const NodeTable *nt, int id, const char *meth) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_SingletonClassNode) return 1;
+  if (k == NK_DefNode) return ct_eq(nt_str(nt, id, "name"), meth);
+  if (k == NK_AliasMethodNode) return ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth);
+  if (k != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  return nm && (is_method_naming_call(nm) || is_core_change_call(nm) || is_refine_name(nm));
+}
+static CtEachMemo ct_each_memo[8];
+static int ct_each_nmemo;
+/* (each program's analysis starts with none kept: a table freed and another made at its address is another) */
+void ct_table_each_memo_reset(void) { ct_each_nmemo = 0; }
+int ct_table_each_changed_now(NodeTable *nt, const char *cls, const char *meth) {
+  CtEachMemo *memo = ct_each_memo;
+  int nmemo = ct_each_nmemo;
+  CtEachMemo *m = NULL;
+  for (int i = 0; i < nmemo && !m; i++)
+    if (memo[i].nt == nt && ct_eq(memo[i].cls, cls) && ct_eq(memo[i].meth, meth)) m = &memo[i];
+  if (m && m->count <= nt->count && !m->ans) {
+    int id = m->count;
+    while (id < nt->count && !ct_new_node_may_change(nt, id, meth)) id++;
+    m->count = id;
+    if (id == nt->count) return 0;
+  }
+  else if (m && m->count == nt->count) return m->ans;
+  if (!m) {
+    m = &memo[nmemo < 8 ? ct_each_nmemo++ : 0];
+    m->nt = nt; m->cls = cls; m->meth = meth;
+  }
+  m->ans = ct_table_each_changed(nt, nt_parents(nt), nt->count, cls, meth);
+  m->count = nt->count;
+  return m->ans;
+}
+
 /* Does the program define a method `meth` anywhere, on any receiver: a def,
    an alias, or a definer call that names it or names a method the scan
    can't read (ct_call_names), directly or through a send. Asked of the methods

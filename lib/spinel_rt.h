@@ -2834,6 +2834,7 @@ static inline int sp_poly_is_str_subclass(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && v.v.p &&
          sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0;
 }
+sp_int sp_poly_is_exact_string(sp_RbVal v);
 /* ...and the handle a String box's to_s answers: its own, or that new
    String's for a subclass instance */
 static inline sp_String *sp_poly_to_s_strbuf(sp_RbVal v) {

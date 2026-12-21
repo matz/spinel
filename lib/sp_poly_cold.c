@@ -24523,3 +24523,7 @@ sp_float sp_poly_step_to_f(sp_RbVal v) {
     sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Float", sp_cmperr_desc(v)));
   return sp_poly_to_f(v);
 }
+
+sp_int sp_poly_is_exact_string(sp_RbVal v) {
+  return (sp_int)(sp_rbval_is_string(v) && !sp_poly_is_str_subclass(v));
+}

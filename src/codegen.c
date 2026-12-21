@@ -17694,14 +17694,18 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
   CgSelfBind sv_self = bind ? cg_self_bind(self_paren, "->", m->class_id) : (CgSelfBind){ 0 };
   /* (a default that reads an earlier parameter reads its temporary: the
      parameter is renamed to it once it is bound, as a direct call's are; a
-     frame with more parameters than the table has entries left would leave
-     one unregistered and its read the undeclared `lv_<name>`, so it is
-     refused, as callee_param_rename_overflow declines a direct call's) */
-  if (g_ren.n + m->nparams > MAX_RENAME && default_refs_earlier_param(c, m))
-    unsupported_feature(c, m->def_node, "a conversion method whose default reads an earlier parameter, with more "
-                                        "parameters than a call can rename");
+     parameter bound once the table is full has no rename, so a default that
+     reads or writes one would name the undeclared `lv_<name>`, and is
+     refused) */
   int ren_base = g_ren.n;
+  char *unrenamed = calloc((size_t)m->nparams, 1);
   for (int i = 0; i < m->nparams; i++) {
+    if (m->pdefault && m->pdefault[i] >= 0)
+      for (int j = 0; j < i; j++)
+        if (unrenamed[j] && (subtree_reads_local(c->nt, m->pdefault[i], m->pnames[j]) ||
+                             subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
+          unsupported_feature(c, m->def_node, "a conversion method whose default reads or assigns a parameter "
+                                              "past the 128 a call can rename");
     LocalVar *pv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
     Repr pr = pv ? repr_of_slot(c, pv) : (Repr){ .as_ty = TY_POLY };
     int root = pv && !slot_is_oint(pv) && ty_gc_rootable(c, pr.as_ty);
@@ -17732,7 +17736,9 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
       emit_pd_cell_alias_into(c, pv, vn + 3, &d, 0);
       ren_push(m->pnames[i], "_bd%d_%d", t, i);
     }
+    else if (pv) unrenamed[i] = 1;
   }
+  free(unrenamed);
   g_ren.n = ren_base;
   if (bind) cg_self_unbind(sv_self);
   const char *fn = mc_method(c, m);

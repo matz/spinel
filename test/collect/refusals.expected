@@ -2011,9 +2011,9 @@ spinel: test/reject/const_value_not_a_module.rb:4: B is not a module: it is assi
 == test/reject/const_value_not_a_module.rb [promote] rc=1
 spinel: test/reject/const_value_not_a_module.rb:4: B is not a module: it is assigned a value on line 4, and declared with module on line 6
 == test/reject/conv_bridge_default_rename_overflow.rb [default] rc=1
-spinel: test/reject/conv_bridge_default_rename_overflow.rb:6: a conversion method whose default reads an earlier parameter, with more parameters than a call can rename
+spinel: test/reject/conv_bridge_default_rename_overflow.rb:6: a conversion method whose default reads or assigns a parameter past the 128 a call can rename
 == test/reject/conv_bridge_default_rename_overflow.rb [promote] rc=1
-spinel: test/reject/conv_bridge_default_rename_overflow.rb:6: a conversion method whose default reads an earlier parameter, with more parameters than a call can rename
+spinel: test/reject/conv_bridge_default_rename_overflow.rb:6: a conversion method whose default reads or assigns a parameter past the 128 a call can rename
 == test/reject/conversion_hook_array_to_hash.rb [default] rc=1
 spinel: test/reject/conversion_hook_array_to_hash.rb:9: an implicit conversion of a value of class Array through Array#to_hash, which the program redefines, is not supported: the conversion would not call it; call to_hash explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_array_to_hash.rb [promote] rc=1

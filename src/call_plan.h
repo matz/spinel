@@ -2262,6 +2262,7 @@ int cplan_protected_owner_open(Compiler *c, int caller, int singleton, int owner
 enum { CPLAN_SELF_UNKNOWN = -2 };
 int cplan_protected_caller(Compiler *c, int id, int caller);
 extern int g_prot_declared;
+extern int g_prot_rself_open;
 /* Both halves of ||= and &&= bind at the write's load point. Inference
    needs the targets before the caller's visibility can be decided. */
 typedef struct {
@@ -3853,6 +3854,17 @@ CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
 int cplan_aset_plain_nomm(Compiler *c, int k);
 int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
+/* Comparisons that use value equality, including delegated === and
+   structural eql?. The Struct plan returns the class whose fields are
+   compared, or -1 when the comparison needs another dispatch. */
+typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
+CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
+CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
+int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
+int cplan_core_eq_overridden(Compiler *c, int id, int core);
+typedef enum { CNE_BUILTIN, CNE_OBJECT, CNE_NUMERIC } CplanNilEq;
+CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq);
+
 /* Equality after protocol delegation. A boxed comparison consults the
    receiver's == hook, a direct comparison uses the requested operator. */
 typedef struct {

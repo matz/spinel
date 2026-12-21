@@ -4288,6 +4288,18 @@ static int const_lit_read(Compiler *c, const LocalVar *lv) {
   return s.kind == RK_SCALAR && l.kind == RK_SCALAR && !s.big && !l.big && s.as_ty == l.as_ty ? lit : -1;
 }
 static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
+/* Either branch of a constant read must supply the same stored form. */
+static int const_fallback_matches(Compiler *c, const LocalVar *lv, const LocalVar *other) {
+  if (lv == other || lv->type != other->type) return 0;
+  Repr a = repr_of_slot(c, lv), b = repr_of_slot(c, other);
+  return a.kind == b.kind && a.as_ty == b.as_ty && a.handle == b.handle && a.big == b.big;
+}
+static const LocalVar *const_resolved_value_slot(Compiler *c, int owner, const char *nm) {
+  int cls;
+  const char *key = const_get_resolve(c, owner, nm, &cls);
+  HolderRef h;
+  return cls < 0 && holder_const_slot(c, -1, key, &h) ? h.lv : NULL;
+}
 /* The top level's constant a bare read `id` of a class's own slot lv goes on to while the class has not assigned
    it yet (a lambda the class body runs before its `V = 2`), held as lv is; NULL for none */
 static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const LocalVar *lv) {
@@ -4298,10 +4310,7 @@ static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const Loca
   if (!sep || strstr(sep + 2, "__")) return NULL;
   HolderRef top;
   if (!leaf || sp_streq(lv->name, leaf) || !holder_const_slot(c, id, leaf, &top)) return NULL;
-  const LocalVar *tv = top.lv;
-  if (tv == lv || tv->type != lv->type) return NULL;
-  Repr a = repr_of_slot(c, lv), t = repr_of_slot(c, tv);
-  return a.kind == t.kind && a.as_ty == t.as_ty && a.handle == t.handle && a.big == t.big ? tv : NULL;
+  return const_fallback_matches(c, lv, top.lv) ? top.lv : NULL;
 }
 /* `K::NM` where a module an include of K's (or of an ancestor's) brings ahead of the class that holds NM for sure
    assigns NM under a condition the run decides (`module A; NM = 1 if c; end`): A's NM where it has been assigned.
@@ -4315,12 +4324,9 @@ const LocalVar *const_flagged_mixin_pair(Compiler *c, int k, const char *nm, con
     const ClassInfo *ji = &c->classes[j];
     if (ji->is_builtin_const || ji->is_native_class || ji->nprepended_mods) return NULL;
     if (const_owned_by_class(c, j, nm)) {
-      int jc = -1;
-      const char *jk = const_get_resolve(c, j, nm, &jc);
-      const LocalVar *jv = cand && jk && jc < 0 ? comp_const(c, jk) : NULL;
-      if (!jv || jv == cand || const_has_flag(jv)) return NULL;
-      Repr a = repr_of_slot(c, jv), m = repr_of_slot(c, cand);
-      if (jv->type != cand->type || a.kind != m.kind || a.as_ty != m.as_ty || a.handle != m.handle || a.big != m.big) return NULL;
+      if (!cand) return NULL;
+      const LocalVar *jv = const_resolved_value_slot(c, j, nm);
+      if (!jv || const_has_flag(jv) || !const_fallback_matches(c, jv, cand)) return NULL;
       *sure = jv;
       return cand;
     }
@@ -4328,9 +4334,7 @@ const LocalVar *const_flagged_mixin_pair(Compiler *c, int k, const char *nm, con
     for (int i = ji->nincluded_mods - 1; i >= 0; i--) {
       int m = ji->included_mods[i];
       if (m < 0 || m >= c->nclasses || !const_owned_by_class(c, m, nm)) continue;
-      int mc = -1;
-      const char *mk = const_get_resolve(c, m, nm, &mc);
-      const LocalVar *mv = mk && mc < 0 ? comp_const(c, mk) : NULL;
+      const LocalVar *mv = const_resolved_value_slot(c, m, nm);
       if (!mv || !const_has_flag(mv) || cand) return NULL;
       cand = mv;
     }
@@ -4376,10 +4380,7 @@ const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, c
   *mm = k >= 0 && lv ? class_const_by_may_mixin_ahead(c, k, nm, mk) : -1;
   HolderRef mixin;
   if (*mm < 0 || !holder_const_slot(c, -1, *mk, &mixin)) return NULL;
-  const LocalVar *mv = mixin.lv;
-  if (mv == lv || const_has_flag(mv) || mv->type != lv->type) return NULL;
-  Repr a = repr_of_slot(c, lv), m = repr_of_slot(c, mv);
-  return a.kind == m.kind && a.as_ty == m.as_ty && a.handle == m.handle && a.big == m.big ? mv : NULL;
+  return !const_has_flag(mixin.lv) && const_fallback_matches(c, lv, mixin.lv) ? mixin.lv : NULL;
 }
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int pk = -1, mm = -1;

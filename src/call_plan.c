@@ -9105,7 +9105,9 @@ static int respond_to_missing_cmethod_answers(Compiler *c, int id, int cls) {
 }
 int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const char *name, int table_only) {
   int an = cplan_record_index_alias_node(c, ci, name);
-  if (an < 0 || !nt_int(c->nt, an, "record_alias_word", 0) || !elab_def_before_call(c, id, an) ||
+  /* (an alias under a condition: its flag is whether the run has made it, wherever the reader runs) */
+  int may = an >= 0 && nt_int(c->nt, an, "record_alias_may", 0);
+  if (an < 0 || (!nt_int(c->nt, an, "record_alias_word", 0) && !may) || (!may && !elab_def_before_call(c, id, an)) ||
       cplan_record_index_alias_node(c, ci, RESPOND_TO_NAME) >= 0 ||
       cplan_respond_to_user_defined(c, id, recv) || (!table_only && respond_to_missing_cmethod_answers(c, id, ci))) return -1;
   return an;
@@ -32228,9 +32230,11 @@ int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv) {
          !cplan_has_method_missing(c, id, owner, 0) && !cplan_has_method_missing(c, id, caller, 0) &&
          !(rcv >= 0 && rcv < c->nclasses && rcv != owner && cplan_has_method_missing(c, id, rcv, 0));
 }
+int g_prot_rself_open = -1;   /* a call written as the open arm of its runtime test of a rebound block's self */
 static int caller_vis(Compiler *c, int id, int vcid, const char *vnm, int *guard) {
   int owner = -1;
   int vis = cplan_method_vis(c, id, vcid, vnm, 0, &owner);
+  if (vis == SP_VIS_PROTECTED && g_prot_rself_open == id) return SP_VIS_PUBLIC;
   /* A self receiver is the caller, including inside a rebound block. */
   if (vis == SP_VIS_PROTECTED && nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode &&
       !nt_str(c->nt, id, "vis_enforce")) return SP_VIS_PUBLIC;
@@ -32372,7 +32376,7 @@ static void cplan_resolve_cmethod_vis_refusal(Compiler *c, int id, int vrecv, co
     out->vis = access;
     return;
   }
-  if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm)) {
+  if (cid < 0 || cid >= c->nclasses || cplan_cmethod_visible(c, id, cid, vnm) || g_prot_rself_open == id) {
     out->kind = CVR_NONE;
     return;
   }
@@ -33487,6 +33491,82 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls) {
   return ivx;
 }
 
+/* String#=== and Object#=== on Array and Hash delegate to ==. Scalar
+   eql? has its own rows. A Struct's own eql? wins over member comparison. */
+CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name) {
+  if (is_eq_or_ne(name)) return is_eqeq_name(name) ? CVE_EQ : CVE_NE;
+  int container = ty_is_array(rt) || ty_is_hash(rt);
+  if (is_case_eq(name)) return rt == TY_STRING || container ? CVE_EQ : CVE_NONE;
+  if (!is_eq_or_eql(name)) return CVE_NONE;
+  if (container) return CVE_STRICT;
+  int k = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  return k >= 0 && k < c->nclasses && c->classes[k].is_struct &&
+         call_target(c, id, k, "eql?", 0, NULL) < 0 ? CVE_STRICT : CVE_NONE;
+}
+
+int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op) {
+  if (!ty_is_object(rt) || !ty_is_object(at)) return -1;
+  int k = ty_object_class(rt);
+  if (rt != at) {
+    /* Singleton subclasses share the Struct's members. A method on the
+       receiver's singleton class still takes precedence. */
+    int base = singleton_visible_ci(c, k);
+    if (base < 0 || base != singleton_visible_ci(c, ty_object_class(at)) ||
+        call_target(c, id, k, "==", 0, NULL) >= 0 || call_target(c, id, k, "eql?", 0, NULL) >= 0 ||
+        (op == CVE_NE && call_target(c, id, k, "!=", 0, NULL) >= 0)) return -1;
+    k = base;
+  }
+  if (k < 0 || k >= c->nclasses || !c->classes[k].is_struct ||
+      call_target(c, id, k, "==", 0, NULL) >= 0) return -1;
+  /* Comparable#== precedes Struct#==, but leaves eql? alone. */
+  if (op != CVE_STRICT && (c->classes[k].cmp_inc_at || c->classes[k].cmp_prepended)) return -1;
+  return k;
+}
+
+static int core_eq_hook(Compiler *c, int id, int core) {
+  int k = comp_core_class(c, core);
+  return k >= 0 && (call_target(c, id, k, "==", 0, NULL) >= 0 ||
+                    call_target(c, id, k, "!=", 0, NULL) >= 0);
+}
+
+/* A nil or boolean receiver can inherit a top-level definition. Use
+   implied lookup there to avoid consulting main's singleton methods. */
+int cplan_core_eq_overridden(Compiler *c, int id, int core) {
+  return cplan_implied_target(c, id, -1, -1, "==", CT_TOP, NULL) >= 0 ||
+         cplan_implied_target(c, id, -1, -1, "!=", CT_TOP, NULL) >= 0 ||
+         core_eq_hook(c, id, core) || (core == CORE_TRUECLASS && core_eq_hook(c, id, CORE_FALSECLASS)) ||
+         core_eq_hook(c, id, CORE_OBJECT) || core_eq_hook(c, id, CORE_KERNEL) || core_eq_hook(c, id, CORE_BASIC_OBJECT);
+}
+
+/* Only the builtin nil comparison has a fixed boolean answer. The
+   reopened method may carry that boolean in a boxed result. */
+CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name) {
+  if (!ty_is_int_or_float(arm.recv_ty) || !is_eq_or_ne(name) || !repr_has_opt(c, recv) ||
+      nt_safe_nav(c->nt, id) || nt_ref(c->nt, id, "block") >= 0) return CVE_NONE;
+  int argc;
+  const int *args = nt_call_args(c->nt, id, &argc);
+  if (argc != 1 || nt_argv_has(c->nt, args, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return CVE_NONE;
+  const Scope *m = &c->scopes[arm.mi];
+  if ((m->ret != TY_BOOL && m->ret != TY_POLY) || repr_method_ret_is_handle(m) ||
+      cplan_core_eq_overridden(c, id, CORE_NILCLASS)) return CVE_NONE;
+  return cplan_value_equality(c, id, arm.recv_ty, name);
+}
+
+/* The numeric hook handles objects too. Otherwise a boxed receiver needs
+   only the program object hook, or just a nil test if neither can run. */
+CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {
+  if (core_eq_hook(c, id, CORE_INTEGER) || core_eq_hook(c, id, CORE_FLOAT) ||
+      core_eq_hook(c, id, CORE_NUMERIC) || core_eq_hook(c, id, CORE_COMPARABLE)) return CNE_NUMERIC;
+  int md = comp_core_class(c, CORE_MATCHDATA);
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || (!ci->instantiated && k != md) || comp_class_is_module(c, ci)) continue;
+    if (cplan_implied_target(c, id, -1, k, "==", 0, NULL) >= 0 ||
+        (!eq && cplan_implied_target(c, id, -1, k, "!=", 0, NULL) >= 0)) return CNE_OBJECT;
+  }
+  return CNE_BUILTIN;
+}
+
 /* A superclass's self != x may depend on a subclass's ==. Derive
    inequality dynamically only when no explicit != takes precedence. */
 static int descendant_eq_only(Compiler *c, int id, int cls) {
@@ -33543,16 +33623,26 @@ int cplan_class_opens_cmp(Compiler *c, int k) {
   return 0;
 }
 
-static int conv_dflt_reads_local(Compiler *c, int node) {
+/* Does default node read a local other than one of the method's parameters
+   before parameter `upto` (which the bridge binds ahead of it,
+   bridge_call_text), or yield? */
+static int conv_dflt_reads_local(Compiler *c, const Scope *s, int upto, int node) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(c->nt, node);
-  if (k == NK_LocalVariableReadNode || k == NK_YieldNode) return 1;
+  if (k == NK_YieldNode) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(c->nt, node, "name");
+    if (!nm || nt_int(c->nt, node, "depth", 0) != 0) return 1;
+    for (int p = 0; p < upto; p++)
+      if (p != s->kwrest_idx && s->pnames[p] && sp_streq(s->pnames[p], nm)) return 0;
+    return 1;
+  }
   for (int i = 0, nr = nt_num_refs(c->nt, node); i < nr; i++)
-    if (conv_dflt_reads_local(c, nt_ref_at(c->nt, node, i))) return 1;
+    if (conv_dflt_reads_local(c, s, upto, nt_ref_at(c->nt, node, i))) return 1;
   for (int i = 0, na = nt_num_arrs(c->nt, node); i < na; i++) {
     int an = 0; const int *ids = nt_arr_at(c->nt, node, i, &an);
     for (int j = 0; j < an; j++)
-      if (conv_dflt_reads_local(c, ids[j])) return 1;
+      if (conv_dflt_reads_local(c, s, upto, ids[j])) return 1;
   }
   return 0;
 }
@@ -33566,7 +33656,7 @@ int conv_takes_no_args(Compiler *c, int mi) {
      optional positional does, and a required one has none) */
   for (int i = 0; i < s->nparams; i++)
     if (i != s->rest_idx && i != s->kwrest_idx &&
-        (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s->pdefault[i]))) return 0;
+        (s->pdefault[i] < 0 || conv_dflt_reads_local(c, s, i, s->pdefault[i]))) return 0;
   return 1;
 }
 

@@ -1582,8 +1582,9 @@ static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
     /* the definition that an autoload waited for */
     free((char *)k->autoload);
     k->autoload = NULL;
+    /* a constant stays the runtime's only when its own file defines it (fx_raise_not_kind) */
+    if (!k->loading) k->internal = 0;
     k->loading = 0;
-    k->internal = 0;
     k->value = v;
     k->at = fx_const_here();   /* the definition in the file, not the autoload call */
     return;

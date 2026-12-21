@@ -25842,7 +25842,27 @@ static int call_recv_path_root_call(Compiler *c, int id) {
   if (pl.mi < 0 || pl.dispatch != CP_DIRECT || !c->scopes[pl.mi].is_cmethod) return -1;
   return p;
 }
+
+/* A nested argument or Method trampoline can call the very same method
+   on another class before the outer call fills its remaining defaults. */
+static CgClassArg class_arg_enter(void) {
+  CgClassArg saved = g_cg.fn.class_arg;
+  g_cg.fn.class_arg.borrowed = 1;
+  return saved;
+}
+static void class_arg_leave(CgClassArg saved) {
+  if (!g_cg.fn.class_arg.borrowed) free(g_cg.fn.class_arg.text);
+  g_cg.fn.class_arg = saved;
+}
+
+static void emit_call_in_frame(Compiler *c, int id, Buf *b);
 void emit_call(Compiler *c, int id, Buf *b) {
+  CgClassArg saved = class_arg_enter();
+  emit_call_in_frame(c, id, b);
+  class_arg_leave(saved);
+}
+
+static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
@@ -27693,6 +27713,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
   buf_printf(pb, src->sig, fname);
   /* the class the call passes first, named before any default is spelled: a default of the method that reads
      its receiving class (`v = new`) spells the class this names (cmethod_cls_token) */
+  CgClassArg saved_arg = class_arg_enter();
   Buf clsarg = {0};
   int mi = (int)(tm - c->scopes);
   const char *clslead;
@@ -28105,6 +28126,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
     if (np > shift || takes_blk) buf_puts(&selfless, clslead);
   }
   free(clsarg.p);
+  class_arg_leave(saved_arg);
   buf_puts(&selfless, args.p ? args.p : "");
   buf_puts(&selfless, ")");
   Buf cb = {0};

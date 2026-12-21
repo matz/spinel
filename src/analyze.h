@@ -699,6 +699,8 @@ int elab_module_on_class_singleton_chain(Compiler *c, int host, int mod);
    tables is kept for the passes that ask it again (by call, class and
    window), while none of the epochs of what it reads has moved. */
 enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELAB_GAIN_CVARS = 8 };
+/* (what a class-tag arm's emitter reads of its class where no gain changes it, view_class_is: the class itself) */
+enum { ELAB_READ_SETTLED = 16 };
 unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int keep);
 /* every mixin the record holds of cls and its ancestors ran for sure before call id's window (analyze_elab.c) */
 int elab_class_mixins_before(Compiler *c, int cls, int id);

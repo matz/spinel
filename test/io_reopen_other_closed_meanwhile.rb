@@ -14,21 +14,34 @@ Dir.mktmpdir do |dir|
   src = File.join(dir, "src")
   dst = File.join(dir, "dst")
   File.write(src, "from src\n")
+  decoy = File.join(dir, "decoy")
   bad = []
   1000.times do |i|
     f = File.open(src, "r")
     other = File.open(dst, "w")
     go = false
-    t = Thread.new { Thread.pass until go; other.close }
+    # the closer then opens a file of its own, kept open to the end of the
+    # round, so the number other's close frees is likely given to it
+    t = Thread.new { Thread.pass until go; other.close; File.open(decoy, "w") }
     go = true
+    reopened = false
     begin
       f.reopen(other)
+      reopened = true
     rescue IOError
     rescue SystemCallError => e
       bad << "#{i}: #{e.class}"
     end
-    t.join
+    held = t.value
     bad << "#{i}: the reopened handle was left closed" if f.closed?
+    # a reopen that returned writes to other's file, not to whatever file
+    # took the number meanwhile
+    if reopened && !f.closed?
+      f.write("round #{i}\n")
+      f.flush
+      bad << "#{i}: the reopened handle writes to another file" unless File.read(dst) == "round #{i}\n"
+    end
+    held.close
     f.close unless f.closed?
     other.close unless other.closed?
   end

@@ -14131,20 +14131,21 @@ TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {
     emit_range_step_stride(c, argc, argv, 1, b); buf_printf(b, ", %d)", excl);
     return TY_FLOAT_ARRAY;
   }
-  int t = ++g_tmp;
+  int t = ++g_tmp, tst = ++g_tmp;
   Buf rb = expr_buf(c, recv);
   /* a Float stride walks to the end as written (sp_range_end_num); an
      Integer one over a Float end yields Floats in CRuby, which this
      Integer array cannot hold (sp_range_int_only) */
-  if (is_float)
-    buf_printf(b, "({ sp_Range _t%d = %s; sp_FloatArray_from_step((sp_float)_t%d.first, sp_range_end_num(_t%d), ",
-               t, rb.p ? rb.p : "", t, t);
-  else
-    buf_printf(b, "({ sp_Range _t%d = %s; sp_range_int_only(_t%d, \"Range#step\"); sp_IntArray_from_range_step(_t%d.first, _t%d.last, ",
-               t, rb.p ? rb.p : "", t, t, t);
+  /* (a beginless Range's sequence walks from its nil begin: CRuby's
+     TypeError, where the Integer array read the begin's sentinel as a span;
+     the step is an operand of the call, read before the walk starts) */
+  buf_printf(b, "({ sp_Range _t%d = %s; %s _t%d = ", t, rb.p ? rb.p : "", is_float ? "sp_float" : "sp_int", tst);
   emit_range_step_stride(c, argc, argv, is_float, b);
-  if (is_float) buf_printf(b, ", sp_range_excl_end(_t%d)); })", t);
-  else buf_printf(b, ", _t%d.excl); })", t);
+  buf_printf(b, "; sp_range_step_beg_chk(_t%d.nobeg, %d); ", t, is_float);
+  if (is_float)
+    buf_printf(b, "sp_FloatArray_from_step((sp_float)_t%d.first, sp_range_end_num(_t%d), _t%d, sp_range_excl_end(_t%d)); })", t, t, tst, t);
+  else
+    buf_printf(b, "sp_range_int_only(_t%d, \"Range#step\"); sp_IntArray_from_range_step(_t%d.first, _t%d.last, _t%d, _t%d.excl); })", t, t, t, tst, t);
   free(rb.p);
   return is_float ? TY_FLOAT_ARRAY : TY_INT_ARRAY;
 }

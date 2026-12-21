@@ -6087,11 +6087,37 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* A stepped Range materialized into an Array ((..10).step(2).to_a): its
+   walk starts from the begin, nil for a beginless one, CRuby's TypeError
+   (a Float walk converts it first). The step has been read by then. */
+static SP_O0_INLINE SP_UNUSED void sp_range_step_beg_chk(int nobeg, int flt) {
+  if (nobeg) sp_raise_cls("TypeError", flt ? "no implicit conversion to float from nil" : "nil can't be coerced into Integer");
+}
+/* Integer#[]'s typed Range argument: CRuby reads each bound by to_int, so
+   an infinite Float bound is its FloatDomainError (`1[3..Float::INFINITY]`),
+   where an Array's reader raises RangeError; sp_range_ix otherwise. */
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_range(sp_Range r) {
+  if (r.fe && !isfinite(r.fend)) sp_float_to_i_checked_slow(r.fend);
+  return sp_range_ix(r);
+}
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_frange(sp_FloatRange f) {
+  if (!(f.omitted & SP_FRANGE_NO_BEGIN) && !isfinite(f.first)) sp_float_to_i_checked_slow(f.first);
+  if (!(f.omitted & SP_FRANGE_NO_END) && !isfinite(f.last)) sp_float_to_i_checked_slow(f.last);
+  return sp_frange_ix(f);
+}
 /* Integer#[] with its one argument boxed: a Range is the bit field above,
    anything else the single bit index (sp_poly_bit_index_arg). The bit index
    took every boxed argument before, and a Range raised its TypeError. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_int_aref_poly(sp_int n, sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) {
+    /* CRuby reads the Range's bounds by to_int: an infinite or NaN Float
+       bound is its FloatDomainError (`1[3..Float::INFINITY]`), where the
+       Array readers' NUM2LONG is a RangeError */
+    sp_RbVal lo = sp_poly_range_begin_v(v), hi = sp_poly_range_end_v(v);
+    if (lo.tag == SP_TAG_FLT && !isfinite(lo.v.f)) sp_float_to_i_checked_slow(lo.v.f);
+    if (hi.tag == SP_TAG_FLT && !isfinite(hi.v.f)) sp_float_to_i_checked_slow(hi.v.f);
+    return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  }
   return sp_int_bit(n, sp_poly_bit_index_arg(v));
 }
 const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a);

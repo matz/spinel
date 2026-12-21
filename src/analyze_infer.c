@@ -8345,6 +8345,11 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
        argument is at least that large (#3006) */
     if (sp_streq(name, "pow") && argc == 2 && infer_type(c, argv[1]) == TY_BIGINT)
       { *out = TY_BIGINT; return 1; }
+    /* pow by a Rational answers what the Rational makes it: a Rational for
+       a whole exponent (4.pow(2r) is (16/1)), a Float otherwise
+       (9.pow(1/2r) is 3.0), as sp_poly_pow resolves it (#pow_spec) */
+    if (sp_streq(name, "pow") && argc == 1 && infer_type(c, argv[0]) == TY_RATIONAL)
+      { *out = TY_POLY; return 1; }
     if (sp_streq(name, "lcm") && argc == 1 && infer_type(c, argv[0]) == TY_BIGINT)
       { *out = TY_BIGINT; return 1; }
     /* div by a Float floors the real quotient into an Integer, which promote

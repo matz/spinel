@@ -46635,7 +46635,9 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
          already sees the prior def. Neither needs a runtime guard. */
       LoadPoint p = elab_point_of(c, def >= 0 ? def : id);
       int order = elab_cmp(elab_point_of(c, an), p);
-      if (!unsure && def < 0 && order == PROG_AFTER) {
+      /* (an alias under a condition the run decides may not be made: always the flag's) */
+      int may = nt_int(nt, an, "record_alias_may", 0);
+      if (!unsure && !may && def < 0 && order == PROG_AFTER) {
         int start = an_record_alias_start(c, an);
         int first = elab_cmp(elab_point_of(c, start), p);
         if (first == PROG_AFTER) {
@@ -46648,7 +46650,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
           return;
         }
       }
-      unsure = nt_int(nt, an, "record_alias_stop", 0) || (order != PROG_BEFORE && !elab_def_before_call(c, id, an));
+      unsure = may || nt_int(nt, an, "record_alias_stop", 0) || (order != PROG_BEFORE && !elab_def_before_call(c, id, an));
     }
     if (unsure || (!index && def >= 0)) {
       cm_alias_wrap_checked(c, id, ci, an, 0);
@@ -47106,6 +47108,8 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         }
         if (!cm_alias_mark_record(c, after, par, &record, flag, &entry)) continue;
         nt_node_set_int(nt, an, "record_index_alias", 1);
+        for (int q = par[an]; q >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, q)) && nt_kind(nt, q) != NK_SingletonClassNode; q = par[q])
+          if (nt_kind(nt, q) == NK_IfNode || nt_kind(nt, q) == NK_UnlessNode) { nt_node_set_int(nt, an, "record_alias_may", 1); break; }
       }
       g_cm_alias_flagged[g_ncm_alias_flagged++] = entry;
     }

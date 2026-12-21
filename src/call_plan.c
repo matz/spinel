@@ -15834,6 +15834,13 @@ int cplan_bare_renders(Compiler *c, int id, int self) {
   return !bare_builtin_ahead(c, id, self, nm) && !(self >= 0 && cplan_undefined(c, self, 0, nm));
 }
 /* See call_plan.h. */
+int cplan_bare_renders_held_top(Compiler *c, int id, int self) {
+  const char *nm = nt_str(c->nt, id, "name");
+  BareArm a = cplan_bare_lookup(c, id, self);
+  if (!nm || !a.held || a.kind != BA_TOP || a.mi < 0) return 0;
+  return !bare_builtin_ahead(c, id, self, nm) && !(self >= 0 && cplan_undefined(c, self, 0, nm));
+}
+/* See call_plan.h. */
 BareArm cplan_bare_lookup(Compiler *c, int id, int self) {
   if (!g_scopes_settled) {
     unsigned gen = an_infer_tree_gen();

@@ -47735,7 +47735,7 @@ int desugar_self_kernel_call(Compiler *c) {
       /* (the bare form renders every self the call lists, or the one self the code runs with: the owner's fact) */
       if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = sel[0] == BARE_SELF_ANY ? -1 : 1; }
       keep = ns < 0;
-      for (int j = 0; j < ns && !keep; j++) keep = !cplan_bare_renders(c, id, sel[j]);
+      for (int j = 0; j < ns && !keep; j++) keep = !cplan_bare_renders(c, id, sel[j]) && !cplan_bare_renders_held_top(c, id, sel[j]);
     }
     if ((!top || keep) && kfn) {
       keep = 0;

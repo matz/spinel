@@ -2791,6 +2791,9 @@ BareArm cplan_bare_arm(Compiler *c, int id, int self);
    that answers ahead of Object (an Array subclass's size), no undef of the name on self's chain? A `self.` call
    is rewritten to its bare form only where this says yes. */
 int cplan_bare_renders(Compiler *c, int id, int self);
+/* The same for a top-level def the record does not place before the call (BA_HELD over BA_TOP): the bare form's
+   emitters follow where it runs, as a bare call's do */
+int cplan_bare_renders_held_top(Compiler *c, int id, int self);
 /* The same lookup with no BA_HELD: the answer the tables give as they
    stand, held (a def runs late) or not; own is 1 where self's chain answers
    by a method or accessor of the program's (main's: a module main extends,

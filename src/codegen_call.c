@@ -3329,8 +3329,8 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
     return n;
   }
   /* (a literal lambda or proc called where it stands, `-> { Y = 2 }.call`: its body's constants are the class's, as
-     a lambda's body keeps the cref it is written in) */
-  if (depth < 16 && sk == NK_CallNode && nt_ref(nt, x, "block") < 0 && sp_streq(nt_str(nt, x, "name"), "call")) {
+     a lambda's body keeps the cref it is written in; a block given to the call does not stop it) */
+  if (depth < 16 && sk == NK_CallNode && sp_streq(nt_str(nt, x, "name"), "call")) {
     int rv = nt_ref(nt, x, "receiver"), body = -1;
     if (rv >= 0 && nt_kind(nt, rv) == NK_LambdaNode) body = nt_ref(nt, rv, "body");
     else if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode && nt_ref(nt, rv, "receiver") < 0 &&

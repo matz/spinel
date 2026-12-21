@@ -21,3 +21,9 @@ class D
   -> { U = 5 }
 end
 p D.constants
+
+# A block given to the call does not stop the body from running.
+class WithBlock
+  -> { Y = 2 }.call { }
+  p constants.sort
+end

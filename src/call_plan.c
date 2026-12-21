@@ -14631,6 +14631,24 @@ typedef struct {
   int typed;
 } BoxedSupers;
 
+/* A version entry stores a concrete body at the lookup site. Enumerate
+   those same bodies for reachability and for subsequent parent lookups. */
+int cplan_capture_arm_bodies(Compiler *c, CplanClassArm arm, int capture, int *out) {
+  if (arm.mi < 0) return 0;
+  if (arm.kind == CP_CARM_ENTRY) return cplan_method_held(c, arm.mi, capture, out);
+  if (arm.kind != CP_CARM_METHOD) return 0;
+  out[0] = arm.mi;
+  return 1;
+}
+
+static void boxed_super_record(BoxedSupers *p, int capture, int fn, int parent, int unbound) {
+  int bit = 1 << unbound;
+  if (p->seen[fn] & bit) return;
+  p->seen[fn] |= bit;
+  SP_VEC_ENSURE(p->arms, p->cap, p->n + 1, 8);
+  p->arms[p->n++] = (CplanBoxedSuper){ capture, fn, parent, unbound, 0 };
+}
+
 /* An escaped Method and UnboundMethod can hold the same function.
    Keep one arm per (function, kind), including the parent of an
    earlier super_method. A builtin with no capture has no arm. */
@@ -14664,13 +14682,9 @@ static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int
       method_obj_target_mi(c, capture) < 0 && (parent == CPLAN_ARM_NONE || !held_bind_used(c)) &&
       !instance_capture_chain(c, mi, method_sym_arg(c, capture), NULL))
     parent = CPLAN_SUPER_UNMODELED;
-  p->seen[fn] |= bit;
-  SP_VEC_ENSURE(p->arms, p->cap, p->n + 1, 8);
-  p->arms[p->n++] = (CplanBoxedSuper){ capture, fn, parent, unbound, 0 };
+  boxed_super_record(p, capture, fn, parent, unbound);
   return 1;
 }
-
-static int held_function(Compiler *c, CplanClassArm a);
 
 /* A wrapper saves the concrete function at capture. Fold sites
    selecting that function into one arm. A hidden mixin can change
@@ -14680,26 +14694,31 @@ static void boxed_super_wrapper(Compiler *c, BoxedSupers *p, int capture, int mi
   int n;
   CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &n);
   for (int i = 0; i < n; i++) {
-    if (arms[i].kind != CP_CARM_METHOD || arms[i].mi < 0) continue;
-    int up;
-    if (cplan_boxed_super_step(c, arms[i].mi, &up) <= 0) continue;
-    /* A typed wrapper with no parent already answers nil. It cannot
-       justify a partial switch in an unrelated helper. */
-    if (up < 0 && p->typed) continue;
-    int fn = held_function(c, arms[i]);
-    if (fn >= 0) {
-      const char *name = comp_scope_user_name(&c->scopes[fn]);
-      if (cplan_versioned_capture(c, up) ? !elab_chain_mixin_has_method(c, arms[i].cls, name)
-                                        : instance_capture_chain(c, fn, name, NULL)) {
-        p->seen[fn] |= SUPER_HELD;
-        boxed_super_add(c, p, capture, fn, 0);
+    int targets[2 * (VER_MAX_ARMS + 1)];
+    int count = cplan_capture_arm_bodies(c, arms[i], capture, targets);
+    for (int j = 0; j < count; j++) {
+      int t = targets[j], up;
+      if (t < 0 || c->scopes[t].entry) continue;
+      int ok = cplan_boxed_super_step(c, t, &up);
+      if (ok > 0 && up < 0 && p->typed) continue;
+      int fn = cplan_held_function(c, arms[i].cls, t);
+      if (fn >= 0) {
+        const char *name = comp_scope_user_name(&c->scopes[fn]);
+        int known = ok > 0 && (cplan_versioned_capture(c, up) ? !elab_chain_mixin_has_method(c, arms[i].cls, name)
+                                                               : instance_capture_chain(c, fn, name, NULL));
+        /* A typed wrapper keeps its class switch for a deferred or
+           conditional parent. Only erased captures need a refusal arm
+           to avoid falling through to a sibling's NoMethodError. */
+        if (known || !p->typed) {
+          p->seen[fn] |= SUPER_HELD;
+          if (known) boxed_super_add(c, p, capture, fn, 0);
+          else boxed_super_record(p, capture, fn, CPLAN_SUPER_UNMODELED, 0);
+        }
       }
+      if (!erased || ok <= 0 || up < 0) continue;
+      boxed_super_add(c, p, capture, up, 0);
+      if (an_calls_named_first(c, "unbind") >= 0) boxed_super_add(c, p, capture, up, 1);
     }
-    /* A later lookup on an escaped parent sees the parent function
-       even if the original wrapper has no concrete key. */
-    if (!erased || up < 0) continue;
-    boxed_super_add(c, p, capture, up, 0);
-    if (an_calls_named_first(c, "unbind") >= 0) boxed_super_add(c, p, capture, up, 1);
   }
   free(arms);
 }
@@ -26693,14 +26712,13 @@ int cplan_alias_original(Compiler *c, int mi) {
   return scope_is_emitted(c, fn) ? fn : -1;
 }
 
-/* A held Method invokes a site-specific wrapper. Only an ordinary
-   object with a fixed, emitted target can share a direct capture's
-   function key. Versioned and conditional methods have other keys. */
-static int held_function(Compiler *c, CplanClassArm a) {
-  int t = a.mi;
-  if (a.kind != CP_CARM_METHOD || t < 0 || !comp_plain_class(c, a.cls)) return -1;
+/* Keep invocation on the wrapper. A concrete emitted body, including a
+   version selected at capture, can identify the saved parent lookup. */
+int cplan_held_function(Compiler *c, int cls, int t) {
+  if (t < 0 || !comp_plain_class(c, cls)) return -1;
   const Scope *s = &c->scopes[t];
-  if (s->is_cmethod || s->class_id < 0 || cplan_versioned_capture(c, t) ||
+  if (s->is_cmethod || s->class_id < 0 || s->entry ||
+      (cplan_versioned_capture(c, t) && !elab_reads_super_method(c)) ||
       (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0))) return -1;
   int original = cplan_alias_original(c, t);
   if (original >= 0) return original;
@@ -26713,7 +26731,13 @@ CplanClassArm *cplan_held_targets(Compiler *c, int mi, int *n) {
   CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &count);
   *n = 0;
   for (int i = 0; i < count; i++) {
-    int fn = held_function(c, arms[i]);
+    if (arms[i].kind == CP_CARM_ENTRY && cplan_versioned_capture(c, arms[i].mi) &&
+        comp_plain_class(c, arms[i].cls) && elab_reads_super_method(c)) {
+      arms[(*n)++] = arms[i];
+      continue;
+    }
+    if (arms[i].kind != CP_CARM_METHOD) continue;
+    int fn = cplan_held_function(c, arms[i].cls, arms[i].mi);
     if (fn >= 0) arms[(*n)++] = (CplanClassArm){ arms[i].cls, fn, CP_CARM_METHOD };
   }
   return arms;

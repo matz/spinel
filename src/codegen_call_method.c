@@ -1214,9 +1214,16 @@ int emit_op_proc_source_location(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to);
+static void emit_held_function(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
+  (void)ud;
+  int fn = a->kind == CP_CARM_ENTRY ? cplan_held_function(c, a->cls, mi) : mi;
+  if (fn < 0) buf_puts(b, "0");
+  else buf_printf(b, "(sp_int)(uintptr_t)&%s", mc_method(c, &c->scopes[fn]));
+}
+
 /* Keep the wrapper for invocation. For a known user object the
    underlying function is the same equality key as a direct capture. */
-static int emit_held_target(Compiler *c, int mi, int box, Buf *b) {
+static int emit_held_target(Compiler *c, int id, int mi, int box, Buf *b) {
   if (box <= 0) return 0;
   int n;
   CplanClassArm *arms = cplan_held_targets(c, mi, &n);
@@ -1224,7 +1231,9 @@ static int emit_held_target(Compiler *c, int mi, int box, Buf *b) {
     buf_puts(b, "sp_bm_set_held_target(");
     for (int i = 0; i < n; i++) {
       emit_bam_cls_test(c, box, arms[i].cls, b);
-      buf_printf(b, " ? (sp_int)(uintptr_t)&%s : ", mc_method(c, &c->scopes[arms[i].mi]));
+      buf_puts(b, " ? ");
+      emit_arm_value(c, id, &arms[i], emit_held_function, NULL, b);
+      buf_puts(b, " : ");
     }
     buf_puts(b, "0, ");
   }
@@ -4580,7 +4589,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     MethodOrigin origin = { .cls = ctor_cls >= 0 ? ctor_cls : from, .self_cls = self_cls,
                             .self = self_bound && !self_is_main_raw(c, id) };
     if (self_rooted && !held && recv >= 0 && ty_is_object(repr_as_ty(c, recv))) origin.object = self_tmp;
-    int target = held && !ident && emit_held_target(c, mi, tbr, b);
+    int target = held && !ident && emit_held_target(c, id, mi, tbr, b);
     int definition = emit_method_definition(c, mi, 0, origin, b);
     if (grp) buf_puts(b, "sp_bm_set_group(");
     if (held) buf_puts(b, "sp_bm_set_held(");

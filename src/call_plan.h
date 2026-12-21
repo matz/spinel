@@ -412,7 +412,10 @@ typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
 CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n);
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
 int cplan_alias_original(Compiler *c, int mi);
-/* The emitted user functions a held Method can identify, caller frees. */
+/* out has room for 2 * (VER_MAX_ARMS + 1) scopes, as for cplan_method_held. */
+int cplan_capture_arm_bodies(Compiler *c, CplanClassArm arm, int capture, int *out);
+int cplan_held_function(Compiler *c, int cls, int mi);
+/* The functions or version entries a held Method can identify, caller frees. */
 CplanClassArm *cplan_held_targets(Compiler *c, int mi, int *n);
 /* Which boxed receivers are known to lack the requested method at
    capture. For public_method, root_vis is the inherited method visibility,

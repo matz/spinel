@@ -3527,6 +3527,26 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
         }
       }
     }
+  /* a multiple assignment of reads hands each one to its target, an alias as
+     a plain write is (`@other, y = @buf, 1`) */
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
+    int value = nt_ref(nt, id, "value");
+    if (value < 0 || !masgn_tuple_rhs(nt, value)) continue;
+    int ln = 0, en = 0;
+    const int *lefts = nt_arr(nt, id, "lefts", &ln), *els = nt_arr(nt, value, "elements", &en);
+    for (int i = 0; lefts && els && i < ln && i < en; i++) {
+      int v = nt_paren_single(nt, els[i]);
+      if (nt_kind(nt, v) == NK_SplatNode || nt_kind(nt, lefts[i]) == NK_SplatNode) break;
+      if (!alias_read_kind(nt_kind(nt, v))) continue;
+      AliasSide d, r;
+      if (!alias_side(c, lefts[i], &d) || !alias_side(c, v, &r) || d.slot == r.slot) continue;
+      if (n == cap) {
+        cap = cap ? cap * 2 : 16;
+        ev = sp_xrealloc(ev, sizeof(AliasSide) * 2 * (size_t)cap);
+      }
+      ev[2 * n] = d; ev[2 * n + 1] = r; n++;
+    }
+  }
   /* a walked method's local that another alias names is an alias too */
   for (int again = nsp > 0; again;) {
     TyRef *hs = sp_xmalloc(sizeof(TyRef) * (size_t)(2 * n + 1));

@@ -8144,6 +8144,8 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
         if (st == TY_RANGE && nt_kind(nt, lazy_src) == NK_RangeNode)
           endless = lazy_endpoint_is_infinite(c, nt_ref(nt, lazy_src, "right"));
         if (endless && !has_take) { *out = TY_FLOAT; return 1; }   /* Float::INFINITY */
+        /* (a Range value that may be endless: Infinity or an Integer, boxed) */
+        if (st == TY_RANGE && nt_kind(nt, lazy_src) != NK_RangeNode && !has_take) { *out = TY_POLY; return 1; }
         { *out = TY_INT; return 1; }
       }
     }

@@ -1700,6 +1700,11 @@ int block_tail_is_unresolved(Compiler *c, int node) {
       !diag_user_defines(c, node, nm))
     return block_tail_is_unresolved(c, r);
   if (rt2 == TY_UNKNOWN || rr2.kind == RK_BOXED) return 0;
+  /* a settled builtin receiver is answered by a reopening of its class,
+     not by a user class that happens to own the name (`a.nope` on an
+     Integer key, with a class P0 defining nope) */
+  if (!ty_is_object(rt2) && core_of_type(rt2) >= 0 && !comp_name_is_shadow_copy(c, nm, SHADOW_PREP))
+    return !an_builtin_reopen_answers(c, node, nm, r, rt2, 0);
   return !diag_user_defines(c, node, nm);
 }
 

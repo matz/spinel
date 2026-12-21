@@ -31671,15 +31671,17 @@ static TyKind sg_override_ret(Compiler *c, const Scope *sc, TyKind r) {
   /* (a void parent answers nil: a slot that holds nil keeps its type) */
   TyKind pr = ps->ret == TY_VOID ? TY_NIL : ps->ret;
   if (pr == TY_UNKNOWN) return r;
+  int pnil = ps->ret_nullable_int || ps->ret_rbs_nilable;
+  int snil = sc->ret_nullable_int || sc->ret_rbs_nilable;
   if (pr == r) {
     /* an Integer or a Float the parent answers as nil too, which the
        override's plain slot has no room for */
-    int pnil = ps->ret_nullable_int || ps->ret_rbs_nilable;
-    int snil = sc->ret_nullable_int || sc->ret_rbs_nilable;
     return (ty_is_int_or_float(r)) && pnil && !snil ? TY_POLY : r;
   }
   TyKind w = ty_unify(r, pr);
-  if (w == pr || (pr == TY_NIL && w == r)) return w;
+  if ((w == pr || (pr == TY_NIL && w == r)) &&
+      !(ty_is_int_or_float(w) && (r == TY_NIL || pr == TY_NIL) && !snil))
+    return w;
   return TY_POLY;
 }
 

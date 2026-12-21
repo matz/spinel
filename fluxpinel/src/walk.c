@@ -503,6 +503,30 @@ static FxFrame *fx_frame_heap(FxFrame *f) {
 
 /* ---- methods ---- */
 
+/* The class or singleton class that alias and undef modify in frame f: in
+   instance_eval / instance_exec of an object (singleton_defs == 3), its
+   singleton class (or class for nil/true/false), matching fx_define;
+   otherwise f->definee or f->cref. */
+static FxClass *fx_eval_method_target(const FxFrame *f, int *singleton) {
+  if (f->singleton_defs == 3) {
+    int own_class = f->self.tag == SP_TAG_NIL || f->self.tag == SP_TAG_BOOL;
+    if (!own_class) {
+      if (f->self.tag != SP_TAG_OBJ || !f->self.v.p || fx_str_interned(f->self))
+        sp_raise_cls("TypeError", "can't define singleton");
+      if (sp_poly_frozen(f->self)) fx_raise_frozen(f->self);
+    }
+    FxClass *sk = own_class ? fx_class_of(f->self) : fx_singleton_of(f->self, 1);
+    if (!sk) sp_raise_cls("TypeError", "can't define singleton");
+    if (sk->frozen) fx_raise_frozen(fx_class_box(sk));
+    *singleton = 0;
+    return sk;
+  }
+  *singleton = f->singleton_defs == 1 || f->singleton_defs == 4;
+  FxClass *k = f->definee ? f->definee : f->cref;
+  if (k->frozen) fx_raise_frozen(fx_class_box(k));
+  return k;
+}
+
 static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   sp_sym name = fx_sym(def->name);
   if (def->receiver) {
@@ -4607,8 +4631,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     if (!PM_NODE_TYPE_P(a->new_name, PM_SYMBOL_NODE) || !PM_NODE_TYPE_P(a->old_name, PM_SYMBOL_NODE))
       fx_unsupported(n, "alias of an interpolated name");
     sp_RbVal to = fx_eval(f, a->new_name), from = fx_eval(f, a->old_name);
-    fx_alias(f->definee ? f->definee : f->cref, f->singleton_defs == 1 || f->singleton_defs == 4, (sp_sym)to.v.i,
-             (sp_sym)from.v.i);
+    int sing = 0;
+    FxClass *k = fx_eval_method_target(f, &sing);
+    fx_alias(k, sing, (sp_sym)to.v.i, (sp_sym)from.v.i);
     return sp_box_nil();
   }
   /* alias $new $old: the names are one variable (fx_gvar_alias); a name
@@ -4628,10 +4653,12 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   }
   case PM_UNDEF_NODE: {
     const pm_undef_node_t *u = (const pm_undef_node_t *)n;
+    int sing = 0;
+    FxClass *k = fx_eval_method_target(f, &sing);
     for (size_t i = 0; i < u->names.size; i++) {
       if (!PM_NODE_TYPE_P(u->names.nodes[i], PM_SYMBOL_NODE)) fx_unsupported(n, "undef of an interpolated name");
       sp_RbVal s = fx_eval(f, u->names.nodes[i]);
-      fx_undef(f->definee ? f->definee : f->cref, f->singleton_defs == 1 || f->singleton_defs == 4, (sp_sym)s.v.i);
+      fx_undef(k, sing, (sp_sym)s.v.i);
     }
     return sp_box_nil();
   }

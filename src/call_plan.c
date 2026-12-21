@@ -413,8 +413,8 @@ int cplan_boxed_own_arm(Compiler *c, const char *name, int argc) {
     free(ok); free(oa);
   }
   /* the key is the arity, a space and the name */
-  char key[300];
-  snprintf(key, sizeof key, "%d %s", argc, name);
+  SP_NAME(keyn);
+  const char *key = sp_namef(&keyn, "%d %s", argc, name);
   unsigned j = sp_strhash(key) & (unsigned)(pnuc_cap - 1);
   while (pnuc_key[j]) {
     if (sp_streq(pnuc_key[j], key)) return pnuc_ans[j];
@@ -22555,7 +22555,7 @@ static int cpoly_reader_arm(Compiler *c, int id, int k, const char *name, TyKind
   if (!call_attr_target(c, id, k, name, CT_ATTR, &rml)) return 0;
   int rdcls = rml.def_class;
   const char *rn = comp_resolve_alias(c, k, name);
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", rn);
   int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
   TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
   /* an Integer or Float ivar with a nil bit goes with its nil into a

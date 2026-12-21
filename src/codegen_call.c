@@ -15557,13 +15557,12 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
         return 1;
       }
     }
-    /* The byte-count shape needs no effectful receiver/argument staging.
-       Other String `-` forms keep their arithmetic refusal: the general
-       missing-method gate cannot yet preserve all their call semantics. */
-    if (rt == TY_STRING && sp_streq(name, "-") && a0 == TY_INT && argc == 1 &&
-        nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-        nt_kind(nt, argv[0]) == NK_LocalVariableReadNode &&
-        nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id)) return 0;
+    /* String has no `-`: the general call's missing-method gate raises
+       CRuby's NoMethodError where it runs, after the receiver and the
+       arguments. (A block argument, `s.-(2, &blk)`, which the gate does not
+       evaluate ahead of its raise, keeps the refusal.) */
+    if (rt == TY_STRING && sp_streq(name, "-") && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK) &&
+        (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode)) return 0;
     /* a nil receiver (`nil + 1`, an ivar nothing sets: held as nil) whose
        call the plan proves raises is the general call's, whose
        missing-method gate raises CRuby's NoMethodError after the operands,

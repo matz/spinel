@@ -16113,6 +16113,10 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
       }
     } }
   if (g_repr_check) repr_check_ask(c, id);
+  /* a class variable two holders may overtake: CRuby's RuntimeError first, where both are set */
+  if (nt_is_cvar_kind(nt_kind(c->nt, id)) && nt_int(c->nt, id, "cvo_front", 0)) {
+    emit_indent(b, indent); emit_cvar_overtaken_check(c, id, b); buf_puts(b, ";\n");
+  }
   if (nt_kind(c->nt, id) == NK_CallNode) emit_plain_obj_miss_args(c, id, b, indent);
   if (nt_int(c->nt, id, "reset_blk", 0) > 0) { emit_spliced_block_fresh_locals(c, (int)nt_int(c->nt, id, "reset_blk", 0) - 1, b, indent); return; }
   /* Evaluate constant arguments of a guarded method-body `extend` before any
@@ -18990,7 +18994,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         /* an Integer or Float element with its nil: into the field's bit,
            or refused for a plain field */
         if (ck && oint_kind(ivt) && ivar_read_slot_is_oint(c, lefts[i])) {
-          char og[200], ipfx[300]; snprintf(og, sizeof og, "%s(%s, \"%s\")", ck, get_expr, ivnm);
+          char og[SP_NAMES_BUF], ipfx[300]; snprintf(og, sizeof og, "%s(%s, \"%s\")", ck, get_expr, ivnm);
           (void)ipfx;
           emit_ivar_lhs_otext(c, iv_h.cid, iv_rt, ivnm, iv_lhs, og, b);
         }
@@ -22391,12 +22395,12 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
          parent's key and the leaf, holds the flag of whether it ran) */
       int pp = nt_ref(nt, crecv, "parent");
       const char *pk = pp >= 0 && nt_kind_is_constant(nt_kind(nt, pp)) ? const_key_at(c, pp) : NULL, *leaf = nt_str(nt, crecv, "name");
-      char key[512], disp[512];
+      SP_NAME(keyn); SP_NAME(dispn);
       HolderRef alias, target;
-      if (pk && leaf && snprintf(key, sizeof key, "%s__%s", pk, leaf) < (int)sizeof key &&
-          holder_const_slot(c, crecv, key, &alias) && const_has_flag(alias.lv) &&
+      if (pk && leaf && holder_const_slot(c, crecv, sp_namef(&keyn, "%s__%s", pk, leaf), &alias) &&
+          const_has_flag(alias.lv) &&
           (!holder_const_slot(c, crecv, const_key_at(c, crecv), &target) || alias.lv != target.lv)) {
-        const_read_name(c, crecv, disp, sizeof disp);
+        const char *disp = const_read_name(c, crecv, &dispn);
         emit_indent(b, indent);
         buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alias.lv->name, disp);
       }

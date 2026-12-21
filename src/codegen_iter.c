@@ -6714,9 +6714,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
 
   /* "a".upto("e") { |c| ... }: the members the range walk lists
      (sp_StrArray_from_string_range), the receiver evaluated first */
-  if (op == ITER_OP_UPTO && rt == TY_STRING && p0) {
+  if (op == ITER_OP_UPTO && rt == TY_STRING) {
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc != 1 && argc != 2) return 0;
+    if (!p0 && !ty_is_object(repr_as_ty(c, argv[0]))) return -1;
     /* the end and the exclusive flag as they come: a boxed end is checked
        for a String as CRuby's conversion does, a flag is its truth */
     for (int k = 0; k < argc; k++) {
@@ -6724,18 +6725,20 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return 0;
     }
     TyKind ht = repr_as_ty(c, argv[0]);
-    if (ht != TY_STRING && ht != TY_POLY) return 0;
+    /* (an object answering to_str converts as the blockless form's end does) */
+    if (ht != TY_STRING && ht != TY_POLY && !ty_is_object(ht)) return 0;
     int tc = ++g_tmp, ta = ++g_tmp, ti = ++g_tmp;
     emit_indent(b, indent); buf_printf(b, "const char *_t%d = ", tc); emit_expr(c, recv, b); buf_puts(b, ";\n");
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT_STR(_t%d);\n", tc);
     emit_indent(b, indent); buf_printf(b, "sp_StrArray *_t%d = sp_StrArray_from_string_range(_t%d, ", ta, tc);
     if (ht == TY_POLY) { buf_puts(b, "sp_poly_arg_str_chk("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-    else emit_expr(c, argv[0], b);
+    else if (ht == TY_STRING) emit_expr(c, argv[0], b);
+    else emit_str_expr(c, argv[0], b);
     if (argc == 2) { buf_puts(b, ", ("); emit_cond(c, argv[1], b); buf_puts(b, ") ? 1 : 0);\n"); }
     else buf_puts(b, ", 0);\n");
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", ta);
     emit_indent(b, indent); buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, ta, ti);
-    { Scope *usc = comp_scope_of(c, block);
+    if (p0) { Scope *usc = comp_scope_of(c, block);
       LocalVar *ulv = usc ? scope_local(usc, p0_orig ? p0_orig : p0) : NULL;
       emit_indent(b, indent + 1);
       Repr ur = repr_of_slot(c, ulv);
@@ -7657,7 +7660,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          below the receiver's length */
       void *hcv = NULL;
       if (!recv_poly && !arg_poly) {
-        char ztrip[160]; snprintf(ztrip, sizeof ztrip, "sp_%sArray_length(%s)", k, rb.p ? rb.p : "NULL");
+        char ztrip[SP_NAMES_BUF]; snprintf(ztrip, sizeof ztrip, "sp_%sArray_length(%s)", k, rb.p ? rb.p : "NULL");
         hcv = hcv_begin(c, id, body, block, NULL, NULL, ztrip, iter_text_is_temp(rb.p) ? -1 : recv, 1, &b);
       }
       emit_indent(b, indent);

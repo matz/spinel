@@ -130,6 +130,7 @@ void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
 #include "sp_strlist.h"
 typedef SpNameList ANameSet;
 #define QC_MAXDEPTH 8
+#define QC_SEGW 256   /* a constant path segment's bytes: a name of SP_NAME_MAX and more */
 /* salt: leading underscores of the qualified name, for a class whose plain
    qualified name is one the program's own class already has. head: the
    name of the parent a compact header names and the passes cannot place,
@@ -1865,7 +1866,7 @@ enum { IE_RSELF_BOXED = 1, IE_RSELF_INHERITED };
 /* Is the node in an instance_eval/exec block whose receiver this round has not typed yet? */
 int ie_pending_node(Compiler *c, int node);
 int blkp_binds_param(Compiler *c, int create, const char *name);
-int qc_read_chain(const NodeTable *nt, int node, char (*chain)[64], int *abs_anchor);
+int qc_read_chain(const NodeTable *nt, int node, char (*chain)[QC_SEGW], int *abs_anchor);
 void qualify_colliding_reads(Compiler *c);
 int qualify_reads_pending(void);
 void scope_read_keys_from(Compiler *c);
@@ -1874,7 +1875,7 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
 void refuse_readonly_global_write(Compiler *c);
-void refuse_overtaken_class_vars(Compiler *c);
+void mark_overtaken_class_vars(Compiler *c);
 void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */

@@ -25857,7 +25857,7 @@ int desugar_block_capture_wrap(Compiler *c) {
     /* The wrapper's params get FRESH names and the body's references are
        renamed to them: the scope table is shared per-name, so celling the
        original name would also derail the outer loop's own plain binding. */
-    char wn[4][96];
+    char wn[4][SP_NAMES_BUF];
     int wreqs[4], wreads[4]; int ok = 1;
     for (int k = 0; k < rn && ok; k++) {
       snprintf(wn[k], sizeof wn[k], "__cap_%s_%s", comp_node_tag(c, id), pn[k]);
@@ -32996,9 +32996,8 @@ const ANameHash *g_cr_untyped = NULL;
 /* the locals, keyed "scope:name", and per key 1 while every write is a
    container literal */
 static ANameHash g_cr_lit; static char **g_cr_lit_keys; static signed char *g_cr_lit_state; static int g_cr_lit_cap;
-static const char *cr_lit_key(char *buf, size_t n, int scope, const char *name) {
-  snprintf(buf, n, "%d:%s", scope, name);
-  return buf;
+static const char *cr_lit_key(SpName *buf, int scope, const char *name) {
+  return sp_namef(buf, "%d:%s", scope, name);
 }
 void cr_literal_locals_build(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -33015,8 +33014,8 @@ void cr_literal_locals_build(Compiler *c) {
     int v = write ? nt_ref(nt, id, "value") : -1;
     NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
     int lit = write && (vk == NK_HashNode || vk == NK_ArrayNode);
-    char kb[300];
-    cr_lit_key(kb, sizeof kb, sc->idx, nm);
+    SP_NAME(kbn);
+    const char *kb = cr_lit_key(&kbn, sc->idx, nm);
     int i = anh_find(&g_cr_lit, kb);
     if (i < 0) {
       if (g_cr_lit.n == g_cr_lit_cap) {
@@ -33042,8 +33041,8 @@ static int cr_literal_local(Compiler *c, const NodeTable *nt, int r) {
   if (!nm || !sc) return 0;
   LocalVar *lv = scope_local(sc, nm);
   if (!lv || lv->is_param || lv->is_block_param || lv->is_cell) return 0;
-  char kb[300];
-  int i = anh_find(&g_cr_lit, cr_lit_key(kb, sizeof kb, sc->idx, nm));
+  SP_NAME(kb);
+  int i = anh_find(&g_cr_lit, cr_lit_key(&kb, sc->idx, nm));
   return i >= 0 && g_cr_lit_state[i] == 1;
 }
 
@@ -33323,16 +33322,15 @@ static void cr_mark_implied(Compiler *c, char ***out, int *n, int *cap, const ch
      A call CRuby makes on a class alone (a constant read's const_missing) keeps
      the defs a class can answer with: "\x05<name>", cr_class_side_scope */
   if (class_side) {
-    char cls_name[300]; snprintf(cls_name, sizeof cls_name, "\x05%s", name);
-    if (cr_add_name(out, n, cap, cls_name) && cause) ic_record(c, name, cause);
+    SP_NAME(cls_name);
+    if (cr_add_name(out, n, cap, sp_namef(&cls_name, "\x05%s", name)) && cause) ic_record(c, name, cause);
   }
   else {
     if (cr_add_name(out, n, cap, name) && cause) ic_record(c, name, cause);
     /* A handed value may itself be a class with a singleton callback.
        Admit the implied name through the same live-class lookup as a send. */
-    char dyn[300];
-    snprintf(dyn, sizeof dyn, "\x02%s", name);
-    cr_add_name(out, n, cap, dyn);
+    SP_NAME(dyn);
+    cr_add_name(out, n, cap, sp_namef(&dyn, "\x02%s", name));
   }
   /* A callback resolves the table answer, not an argument-specific entry. */
   if (c->ver_ix_nb)
@@ -33507,11 +33505,10 @@ static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int
    take the count are reached by name. NULL for a call whose targets the
    plan cannot list: it reaches every scope of the name. */
 static const char *cr_count_name(Compiler *c, const NodeTable *nt, int id, const char *mark,
-                                 char *buf, size_t cap, char ***out, int *n, int *ncap) {
+                                 SpName *buf, char ***out, int *n, int *ncap) {
   int argc = cr_call_argc(nt, id);
-  if (argc < 0 || cr_add_targets(c, id, 0, out, n, ncap) == CPT_UNKNOWN ||
-      snprintf(buf, cap, "\x04%d %s", argc, mark) >= (int)cap) return NULL;
-  return buf;
+  if (argc < 0 || cr_add_targets(c, id, 0, out, n, ncap) == CPT_UNKNOWN) return NULL;
+  return sp_namef(buf, "\x04%d %s", argc, mark);
 }
 
 /* See compiler.h. */
@@ -33538,7 +33535,7 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
                            char ***out, int *n, int *cap, int instance_self) {
   const char *fn = id >= 0 && nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "dyn_fwd", 0) ? nt_str(nt, id, "dyn_name") : NULL;
   if (id >= 0 && !fn && nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "dyn_fwd", 0)) fn = nt_str(nt, id, "written_name");
-  if (!fn || strlen(fn) > 200) return cr_collect_node_marks(c, nt, id, out, n, cap, instance_self);
+  if (!fn) return cr_collect_node_marks(c, nt, id, out, n, cap, instance_self);
   char **tmp = NULL; int tn = 0, tcap = 0;
   int r = cr_collect_node_marks(c, nt, id, &tmp, &tn, &tcap, instance_self);
   for (int i = 0; i < tn; i++) {
@@ -33679,7 +33676,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     int mi = ct_main_target(c, id, nm);
     if (mi >= 0) { snprintf(resolved, sizeof resolved, "\x01%d", mi); names[0] = resolved; }
   }
-  char arm_name[300];
+  SP_NAME(arm_name);
   /* An arm on a class (`self`, written or not, in a `def self.`, or a class
      constant) reaches that class's `def self.` methods, which the "\x02"
      mark (instance methods and top-level defs) leaves out: such an arm
@@ -33703,8 +33700,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
        fact's set, and may call a class method this would leave unreached) */
     int r_arm = nt_ref(nt, id, "receiver");
     int inst_arm = g_cr_typed && r_arm >= 0 && ty_is_object(comp_ntype(c, r_arm)) && cr_recv_holds_no_answering_class(c, id, nm);
-    snprintf(arm_name, sizeof arm_name, inst_arm ? "\x03%s" : "\x02%s", nm);
-    names[0] = arm_name;
+    names[0] = sp_namef(&arm_name, "%c%s", inst_arm ? '\x03' : '\x02', nm);
   }
   /* The names a method_missing is handed by a call written out, beside the
      calls that find no method: a literal's ("\x07<name>"), or any name
@@ -33713,12 +33709,10 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     int man = 0;
     const int *mav = nt_call_args(nt, id, &man);
     int a0 = man > 0 ? mav[0] : -1, how = (int)nt_int(nt, id, "dsend_mm", 0) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
-    char adm[300];
+    SP_NAME(adm);
     if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) ;
-    else if (how == 0 && a0 >= 0 && nt_kind(nt, a0) == NK_SymbolNode && nt_str(nt, a0, "value")) {
-      snprintf(adm, sizeof adm, "\x07%s", nt_str(nt, a0, "value"));
-      cr_add_name(out, n, cap, adm);
-    }
+    else if (how == 0 && a0 >= 0 && nt_kind(nt, a0) == NK_SymbolNode && nt_str(nt, a0, "value"))
+      cr_add_name(out, n, cap, sp_namef(&adm, "\x07%s", nt_str(nt, a0, "value")));
     else if (how == 3 || !an_missing_name_param(c, a0)) cr_add_name(out, n, cap, "\x07");
   }
   if (nt_kind(nt, id) == NK_SuperNode && sc && sc->name && is_method_missing_method(sc->name)) {
@@ -33726,9 +33720,8 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     const int *mav = nt_call_args(nt, id, &man);
     if (man < 1 || (nt_kind(nt, mav[0]) != NK_SymbolNode && !an_missing_name_param(c, mav[0]))) cr_add_name(out, n, cap, "\x07");
     else if (nt_kind(nt, mav[0]) == NK_SymbolNode && nt_str(nt, mav[0], "value")) {
-      char adm[300];
-      snprintf(adm, sizeof adm, "\x07%s", nt_str(nt, mav[0], "value"));
-      cr_add_name(out, n, cap, adm);
+      SP_NAME(adm);
+      cr_add_name(out, n, cap, sp_namef(&adm, "\x07%s", nt_str(nt, mav[0], "value")));
     }
   }
   /* `K.new(...).m`: Class#new answers an instance of K (initialize cannot
@@ -33738,7 +33731,8 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
      `def self.set` whose `self[:r] = ...` is a provable NoMethodError. Only
      when K is one of the program's classes with no class-side `new` of its
      own (a user `self.new` may answer anything). */
-  char inst_name[300];
+  SP_NAME(inst_buf);
+  const char *inst_name = NULL;
   if (k0 == NK_CallNode && nm && names[0] == nm) {
     int r = nt_ref(nt, id, "receiver");
     if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_NEW)) {
@@ -33752,8 +33746,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
           !sp_streq(kn, "Class") && !sp_streq(kn, "Module") &&
           !sp_streq(kn, "Struct") && !sp_streq(kn, "Data") &&
           comp_cmethod_in_chain(c, k, "new", NULL) < 0) {
-        snprintf(inst_name, sizeof inst_name, "\x03%s", nm);
-        names[0] = inst_name;
+        names[0] = inst_name = sp_namef(&inst_buf, "\x03%s", nm);
       }
     }
   }
@@ -33763,10 +33756,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
      method, which extend runs with a class as self (compute_reachable). */
   if (instance_self && !(sc && cplan_root_scope(c, sc->idx)) && k0 == NK_CallNode && nm && names[0] == nm) {
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
-      snprintf(inst_name, sizeof inst_name, "\x03%s", nm);
-      names[0] = inst_name;
-    }
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) names[0] = inst_name = sp_namef(&inst_buf, "\x03%s", nm);
   }
   if (k0 == NK_IndexOperatorWriteNode || k0 == NK_IndexOrWriteNode || k0 == NK_IndexAndWriteNode) {
     names[1] = "[]"; names[2] = "[]=";
@@ -33791,19 +33781,15 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   /* a builtin value is an instance: a method a reopening or an included
      module gives its class may be the one called, a class method never */
   if (g_cr_typed && k0 == NK_CallNode && nm && names[0] == nm && !nt_int(nt, id, "dyn_arm", 0) &&
-      nt_ref(nt, id, "receiver") >= 0 && cr_ty_builtin_value(c, comp_ntype(c, nt_ref(nt, id, "receiver")))) {
-    snprintf(inst_name, sizeof inst_name, "\x03%s", nm);
-    names[0] = inst_name;
-  }
+      nt_ref(nt, id, "receiver") >= 0 && cr_ty_builtin_value(c, comp_ntype(c, nt_ref(nt, id, "receiver"))))
+    names[0] = inst_name = sp_namef(&inst_buf, "\x03%s", nm);
   /* so is a receiver whose class fact holds no Class object that answers
      the name (comp_cmethod_candidates_at, the call plan's own dispatch
      set): `@proxy.config_param(..)` and `configure_proxy(n).config_param(..)`
      run Proxy's, not a class's macro of the name */
   if (g_cr_typed && k0 == NK_CallNode && nm && names[0] == nm && !nt_int(nt, id, "dyn_arm", 0) &&
-      cr_recv_holds_no_answering_class(c, id, nm)) {
-    snprintf(inst_name, sizeof inst_name, "\x03%s", nm);
-    names[0] = inst_name;
-  }
+      cr_recv_holds_no_answering_class(c, id, nm))
+    names[0] = inst_name = sp_namef(&inst_buf, "\x03%s", nm);
   /* An entry's arm call is pinned to the method it runs, which the entry
      reaches by scope (ver_entry_targets, above), or to the builtin: by name
      it reached every other method of the name, a class method's entry the
@@ -33845,9 +33831,9 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
         cr_add_name(out, n, cap, mark);
       }
   }
-  char argc_name[300];
-  if (g_cr_typed && k0 == NK_CallNode && names[0] && (names[0] == nm || names[0] == inst_name) && !nt_int(nt, id, "dyn_arm", 0)) {
-    const char *cn = cr_count_name(c, nt, id, names[0], argc_name, sizeof argc_name, out, n, cap);
+  SP_NAME(argc_name);
+  if (g_cr_typed && k0 == NK_CallNode && names[0] && (names[0] == nm || (inst_name && names[0] == inst_name)) && !nt_int(nt, id, "dyn_arm", 0)) {
+    const char *cn = cr_count_name(c, nt, id, names[0], &argc_name, out, n, cap);
     if (cn) names[0] = cn;
   }
   /* (a target no class the receiver can be has a writer for: its store is the receiver's method_missing, the
@@ -33859,11 +33845,10 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     else if (ev >= 0 && nt_int(nt, ev, "mm_ev", 0)) names[1] = METHOD_MISSING_NAME;
   }
   /* (a call that can reach no method_missing arrives at none by its name) */
-  if (k0 == NK_CallNode && names[0] && (unsigned char)names[0][0] != 1 && strlen(names[0]) < 290 &&
+  if (k0 == NK_CallNode && names[0] && (unsigned char)names[0][0] != 1 &&
       cr_call_reaches_no_mm(c, nt, id, sc, instance_self)) {
-    char quiet[300];
-    snprintf(quiet, sizeof quiet, "\x08%s", names[0]);
-    cr_add_name(out, n, cap, quiet);
+    SP_NAME(quiet);
+    cr_add_name(out, n, cap, sp_namef(&quiet, "\x08%s", names[0]));
   }
   else cr_add_name(out, n, cap, names[0]);
   for (int j = 1; j < 3; j++) cr_add_name(out, n, cap, names[j]);

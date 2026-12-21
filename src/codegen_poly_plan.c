@@ -460,8 +460,8 @@ static const char *struct_layout_prefix(Compiler *c, int k, const char *f) {
    (#10549). `def` itself when no ancestor qualifies. */
 static int reader_layout_class(Compiler *c, int def, const char *rn) {
   if (def < 0 || def >= c->nclasses || !rn) return def;
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
-  char f[256]; snprintf(f, sizeof f, "%s", iv_c(rn));
+  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", rn);
+  SP_NAME(fn); const char *f = sp_namef(&fn, "%s", iv_c(rn));
   ClassInfo *dc = &c->classes[def];
   HolderRef dh;
   int ivx = holder_ivar_named(c, def, ivn, IVS_INST | IVS_CLASS, &dh) ? dh.idx : -1;

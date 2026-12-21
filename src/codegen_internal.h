@@ -461,9 +461,13 @@ typedef struct {
    and temporary travel together across nested dispatches and rollback. */
 typedef struct { int call, tmp; } CgCtorBlock;
 
-/* A nested call can read the enclosing default's class until it supplies
-   its own. Only the frame which emitted the token owns its spelling. */
-typedef struct { char *text; int mi, borrowed; } CgClassArg;
+/* The token chain outlives C stack frames abandoned by a refusal.
+   A frame can replace its own token while preserving the previous one. */
+typedef struct CgClassToken {
+  struct CgClassToken *outer;
+  char text[];
+} CgClassToken;
+typedef struct { CgClassToken *token; int mi, borrowed; } CgClassArg;
 
 typedef struct {
   TyKind        ret_type;
@@ -551,7 +555,13 @@ static inline CgClassArg class_arg_enter(void) {
   return saved;
 }
 static inline void class_arg_leave(CgClassArg saved) {
-  if (!g_cg.fn.class_arg.borrowed) free(g_cg.fn.class_arg.text);
+  /* A recovering probe may be several calls above the current one. */
+  CgClassToken *p = g_cg.fn.class_arg.token;
+  while (p != saved.token) {
+    CgClassToken *outer = p->outer;
+    free(p);
+    p = outer;
+  }
   g_cg.fn.class_arg = saved;
 }
 
@@ -560,6 +570,13 @@ static inline void class_arg_leave(CgClassArg saved) {
 static inline CgEmitState cg_frame_enter(void) {
   CgEmitState saved = g_cg;
   class_arg_enter();
+  return saved;
+}
+/* A separate C function can use its own captured class, but cannot
+   spell a default argument using identifiers local to its caller. */
+static inline CgEmitState cg_function_enter(void) {
+  CgEmitState saved = cg_frame_enter();
+  g_cg.fn.class_arg.mi = -1;
   return saved;
 }
 static inline void cg_frame_leave(const CgEmitState *saved) {

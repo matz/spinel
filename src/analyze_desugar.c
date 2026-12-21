@@ -2117,6 +2117,30 @@ static int me_body_defines(Compiler *c, const char *leaf, const char *m, int ski
   if (unsure) return -1;
   return 0;
 }
+/* ...and is every such def one that stands after `at` in the program's order, though the record cannot prove it runs
+   after (me_runs_after: a block of an iterator `at` stands in may run later, or at once)? Then whether `at` finds the
+   method is the run's to tell, not the text's. */
+static int me_body_defines_only_after(Compiler *c, const char *leaf, const char *m, int skip, int at) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  int ndk = 0, after = 0; const NodeKind *dk = class_def_kinds(&ndk);
+  if (at < 0) return 0;
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+    if (!class_def_is_class(nt, id) && !class_def_is_module(nt, id)) continue;
+    const char *nm = class_def_name(nt, id);
+    if (!nm || !sp_streq(nm, leaf) || (skip >= 0 && nt_within(par, id, skip))) continue;
+    int body = class_def_body(nt, id);
+    int bn = 0; const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int rv = nt_ref(nt, bb[i], "receiver");
+      if (!(((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && me_stmt_defines(nt, bb[i], m)) || sce_pending_stmt_defines(nt, bb[i], m)))
+        continue;
+      if (nt_within(par, at, id) || elab_order(c, id, at) != PROG_AFTER) return 0;
+      after = 1;
+    }
+  }
+  return after;
+}
 static const char *me_const_leaf(Compiler *c, int n) {
   if (n < 0) return NULL;
   NodeKind k = nt_kind(c->nt, n);
@@ -11164,6 +11188,9 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
         if (hit) return -1;
       }
     }
+    /* (found only by defs that stand after the guard, where the record cannot tell which runs first: the run's) */
+    if (a == 0 && !builtin_object_method_known(m) && !builtin_method_known(cls, m) &&
+        me_body_defines_only_after(c, cls, m, in, in)) return -1;
     /* (an answer the point's order gave, an absence before a def that runs later or a def that ran before it, is
        the point's: other readers of the name keep theirs) */
     if (a >= 0 && !me_order_skipped) comp_def_asked_add(c, m);

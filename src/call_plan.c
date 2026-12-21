@@ -11543,7 +11543,12 @@ static int pr_in_untyped_block(Compiler *c, int id) {
     if (k != NK_BlockNode || nt_kind(c->nt, call) != NK_CallNode || nt_ref(c->nt, call, "block") != a ||
         (rv = nt_ref(c->nt, call, "receiver")) < 0) continue;
     TyKind t = comp_ntype(c, rv);
-    if (ty_is_untyped(t)) return 1;
+    /* (Kernel's tap and then run the block before they answer, on a receiver of any type, where no method of the
+       program's may take the call) */
+    const char *cn = nt_str(c->nt, call, "name");
+    int kernel_now = cn && (sp_streq(cn, "tap") || sp_streq(cn, "then") || sp_streq(cn, "yield_self")) &&
+                     !elab_program_may_take(c, cn);
+    if (ty_is_untyped(t) && !kernel_now) return 1;
     for (int s = call; s >= 0 && nt_kind(c->nt, s) == NK_CallNode; s = nt_ref(c->nt, s, "receiver"))
       if (nt_int(c->nt, s, "lazy_stage", 0)) return 1;
   }

@@ -11146,6 +11146,137 @@ static int widen_arg_hash(Compiler *c, int arg) {
   return 0;
 }
 
+/* Whether a boxed receiver's call of a builtin's Array-building name
+   (`x.bytes`) may reach a method the program gives an object at run time,
+   which no table records (an_user_defines_method and an_alias_first see a
+   class's own defs and literal aliases; master's typing of such a program
+   is wrong too, but the copy it makes of the Array got the store refused).
+   Two facts, kept per node table:
+   - the names of that kind the program spells as a Symbol or String
+     anywhere (`define_singleton_method(:bytes)`, `attr_accessor :bytes`,
+     `undef_method :bytes`, `alias_method(*[:bytes, :m])`): one of them is
+     no builtin's alone;
+   - whether it names methods in a way no literal shows: a method-giving
+     call (define_method, define_singleton_method, alias_method, the attr
+     family, undef_method, remove_method) of a name that is not a literal,
+     with a splat or a block argument, or on a receiver other than self
+     (`String.attr_accessor :bytes`); a class body run on a receiver other
+     than self, with a block argument or of a String (`Integer.class_eval
+     { }`, `class_eval(&blk)`, `class_eval "..."`); an include, prepend or
+     extend on such a receiver; a refinement or an eval; an alias or undef
+     of a name that is not a literal Symbol, or an alias of one of those
+     calls or of a send (`alias dm define_method`); a send or Method maker
+     of a name that is not a literal, or of one of those calls. */
+enum { RNM_NONE, RNM_GIVES, RNM_BODY, RNM_DENY, RNM_MAKER };
+static int rnm_kind(const char *nm) {
+  static const char *const gives[] = { "define_method", "define_singleton_method", "alias_method", "attr",
+                                       "attr_reader", "attr_writer", "attr_accessor", "undef_method",
+                                       "remove_method", NULL };
+  static const char *const body[] = { "class_eval", "class_exec", "module_eval", "module_exec", "instance_eval",
+                                      "instance_exec", "include", "prepend", "extend", NULL };
+  static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method",
+                                        "singleton_method", NULL };
+  if (!nm) return RNM_NONE;
+  for (int i = 0; gives[i]; i++) if (sp_streq(nm, gives[i])) return RNM_GIVES;
+  for (int i = 0; body[i]; i++) if (sp_streq(nm, body[i])) return RNM_BODY;
+  for (int i = 0; makers[i]; i++) if (sp_streq(nm, makers[i])) return RNM_MAKER;
+  if (sp_streq(nm, "refine") || sp_streq(nm, "using") || sp_streq(nm, "eval")) return RNM_DENY;
+  return RNM_NONE;
+}
+/* an alias of one of those calls (`alias dm define_method`), whose calls
+   then go by a name the scan does not know */
+static int rnm_aliases_giver(const char *old) {
+  return !old || rnm_kind(old) != RNM_NONE || is_send_family(old);
+}
+static const NodeTable *rnm_nt; static unsigned rnm_ver; static int rnm_count = -1, rnm_ans;
+static const char **rnm_named; static int rnm_nnamed, rnm_cnamed;
+static const char *rnm_literal_str(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  return k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+}
+static void rnm_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (rnm_nt == nt && rnm_count == nt->count && rnm_ver == nt->version) return;
+  int ans = 0;
+  rnm_nnamed = 0;
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, id) {
+      const char *v = rnm_literal_str(nt, id);
+      if (!v || !fresh_array_builtin_name(v)) continue;
+      int seen = 0;
+      for (int q = 0; q < rnm_nnamed && !seen; q++) seen = sp_streq(rnm_named[q], v);
+      if (seen) continue;
+      if (rnm_nnamed == rnm_cnamed) {
+        rnm_cnamed = rnm_cnamed ? rnm_cnamed * 2 : 16;
+        rnm_named = sp_xrealloc(rnm_named, sizeof *rnm_named * (size_t)rnm_cnamed);
+      }
+      rnm_named[rnm_nnamed++] = v;
+    }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    int on = nt_ref(nt, id, "old_name");
+    if (nt_kind(nt, nt_ref(nt, id, "new_name")) != NK_SymbolNode || nt_kind(nt, on) != NK_SymbolNode ||
+        rnm_aliases_giver(nt_str(nt, on, "value"))) { ans = 1; break; }
+  }
+  if (!ans)
+    NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+      int m = 0; const int *v = nt_arr(nt, id, "names", &m);
+      for (int q = 0; q < m && !ans; q++) if (nt_kind(nt, v[q]) != NK_SymbolNode) ans = 1;
+      if (ans) break;
+    }
+  if (!ans)
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      int kind = rnm_kind(nm);
+      int a = nt_ref(nt, id, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      if (kind == RNM_NONE && is_send_family(nm)) {
+        const char *sv = an > 0 ? rnm_literal_str(nt, av[0]) : NULL;
+        if (!sv || rnm_kind(sv) != RNM_NONE || is_send_family(sv)) { ans = 1; break; }
+        continue;
+      }
+      if (kind == RNM_NONE) continue;
+      if (kind == RNM_DENY) { ans = 1; break; }
+      if (kind == RNM_MAKER) {
+        const char *sv = an > 0 ? rnm_literal_str(nt, av[0]) : NULL;
+        if (!sv || rnm_kind(sv) != RNM_NONE || is_send_family(sv)) { ans = 1; break; }
+        continue;
+      }
+      int rv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+      if ((rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode)) { ans = 1; break; }
+      for (int q = 0; q < an && !ans; q++)
+        if (nt_kind(nt, av[q]) == NK_SplatNode || nt_kind(nt, av[q]) == NK_BlockArgumentNode) ans = 1;
+      if (ans) break;
+      if (kind == RNM_BODY) {
+        /* (a class body given as a String) */
+        if (an > 0 && strstr(nm, "_eval")) { ans = 1; break; }
+        continue;
+      }
+      /* the names a method-giving call takes: alias_method's two, the first
+         of define_method and define_singleton_method, each of the others' */
+      int named = sp_streq(nm, "alias_method") ? 2 : (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) ? 1 : an;
+      if (an < named || (named == 0 && an == 0 && !sp_streq(nm, "attr"))) { ans = 1; break; }
+      for (int q = 0; q < named && !ans; q++) if (!rnm_literal_str(nt, av[q])) ans = 1;
+      if (ans) break;
+      if (sp_streq(nm, "alias_method") && rnm_aliases_giver(rnm_literal_str(nt, av[1]))) { ans = 1; break; }
+    }
+  rnm_nt = nt; rnm_count = nt->count; rnm_ver = nt->version; rnm_ans = ans;
+}
+/* a class-side method of the name (`def self.chars = KEEP`): a class or
+   module the boxed receiver holds answers with it */
+static int program_defines_cmethod(Compiler *c, const char *nm) {
+  int ncc = 0;
+  comp_cmethod_candidates(c, nm, &ncc);
+  return ncc > 0;
+}
+static int program_names_methods_at_run_time(Compiler *c) {
+  rnm_scan(c);
+  return rnm_ans;
+}
+static int program_spells_method_name(Compiler *c, const char *nm) {
+  rnm_scan(c);
+  for (int q = 0; q < rnm_nnamed; q++) if (sp_streq(rnm_named[q], nm)) return 1;
+  return 0;
+}
 /* 1 when `v` builds a new array nothing else holds: a literal, `Array.new`,
    or a builtin that answers a new array. */
 int is_fresh_array(Compiler *c, int v) {
@@ -11179,6 +11310,22 @@ int is_fresh_array(Compiler *c, int v) {
     const char *root = comp_super_builtin_root(c, cls, &self);
     return is_to_array_alias(nm) && is_array_class_name(root) && !self &&
            call_target(c, v, cls, nm, 0, NULL) < 0;
+  }
+  /* a boxed receiver's call (`x.bytes`, x a String or an Integer) answers
+     what each class it can hold answers: a new Array, where only builtins
+     can answer the name (no method of the program's, of either side, no alias of that
+     name, as `class Integer; alias bytes digits` makes one, no native
+     class's, no method_missing, no Array subclass, whose `dup` is one of
+     its own, and no name given to a method at run time, which no table
+     sees: program_names_methods_at_run_time, program_spells_method_name)
+     and the name is not one an Array answers with itself (`to_a`) */
+  if (rt == TY_POLY) {
+    return fresh_array_builtin_name(nm) && !is_to_a_name(nm) && !c->has_arysub &&
+           !an_user_defines_method(c, nm) && !program_defines_cmethod(c, nm) && an_alias_first(c, nm) < 0 &&
+           !an_native_defines_method(c, nm) &&
+           !an_user_defines_method(c, "method_missing") && !program_defines_cmethod(c, "method_missing") &&
+           !program_names_methods_at_run_time(c) &&
+           !program_spells_method_name(c, nm);
   }
   if (ty_is_untyped(rt)) return 0;
   /* a reopen's own method of the name answers what it answers: an Array it

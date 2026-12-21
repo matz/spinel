@@ -3756,6 +3756,18 @@ spinel: 1 refusal, nothing written
 == test/reject/sclass_effect_expression_in_class_body.rb [promote] rc=1
 spinel: test/reject/sclass_effect_expression_in_class_body.rb:3: unsupported singleton class on arbitrary object: node N (SingletonClassNode)
 spinel: 1 refusal, nothing written
+== test/reject/sclass_prepend_and_extend_in_methods.rb [default] rc=1
+spinel: test/reject/sclass_prepend_and_extend_in_methods.rb:10: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
+== test/reject/sclass_prepend_and_extend_in_methods.rb [promote] rc=1
+spinel: test/reject/sclass_prepend_and_extend_in_methods.rb:10: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
+== test/reject/sclass_prepend_in_method_hook.rb [default] rc=1
+spinel: test/reject/sclass_prepend_in_method_hook.rb:10: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
+== test/reject/sclass_prepend_in_method_hook.rb [promote] rc=1
+spinel: test/reject/sclass_prepend_in_method_hook.rb:10: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
 == test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
 spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
 spinel: 1 refusal, nothing written

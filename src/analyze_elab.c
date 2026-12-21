@@ -11181,9 +11181,10 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
     }
   }
 }
-/* Method-body `extend M` (and `self.extend M`) calls in class methods of a
+/* Method-body `extend M` (and `self.extend M`) calls, and `prepend M` and
+   `include M` in a `class << self` there (of a module too), in class methods of a
    fixed program class (no subclasses, constant program-module arguments, no
-   `extended`/`extend_object` hook): recorded as conditional LrMixin entries
+   hook of the mixin's kind, `extended`/`extend_object` for an extend): recorded as conditional LrMixin entries
    with .body = cm so register_extends guards their class-method copies and
    ancestry checks with link cells set when the method body runs (#10866 step 7). */
 static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
@@ -11193,7 +11194,11 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= r->n) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !is_extend_name(nm)) continue;
+    if (!nm) continue;
+    /* (`class << self; prepend M; end` in the method: an include there is an
+       extend of the class, a prepend goes ahead of its class methods) */
+    int sclass = is_include_name(nm) || is_prepend_name(nm);
+    if (!sclass && !is_extend_name(nm)) continue;
     int rv = nt_ref(nt, id, "receiver");
     if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) continue;
     int cm = lr_body_cmethod(nt, par, r->n, id);
@@ -11206,9 +11211,11 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
     if (in_dm) continue;
     int list = par[id];
     if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
+    int in_sclass = par[list] >= 0 && par[list] < r->n && nt_kind(nt, par[list]) == NK_SingletonClassNode;
+    if (sclass != in_sclass) continue;
     int cls = -1, sg = 0;
     lr_call_side(c, par, r->n, id, -1, &cls, &sg);
-    if (sg || cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || lr_chain_open(c, cls)) continue;
+    if (sg != sclass || cls < 0 || cls >= c->nclasses || (!sclass && comp_class_is_module(c, &c->classes[cls])) || lr_chain_open(c, cls)) continue;
     const char *cn = c->classes[cls].name;
     if (!cn || builtin_class_id(cn) || is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME)) continue;
     if (lr_class_has_descendant(ix, c, cls)) continue;
@@ -11225,6 +11232,8 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
     const int *av = nt_call_args(nt, id, &ac);
     if (ac <= 0) continue;
     int ok = 1;
+    const char *const hook = is_prepend_name(nm) ? "prepended" : sclass ? "included" : "extended";
+    const char *const feat = is_prepend_name(nm) ? "prepend_features" : sclass ? "append_features" : "extend_object";
     int *mods = sp_xmalloc(sizeof(int) * (size_t)ac);
     for (int i = 0; i < ac && ok; i++) {
       if (!nt_is_const_ref_kind(nt_kind(nt, av[i])) || !lr_const_ref_final(c, av[i])) { ok = 0; break; }
@@ -11233,15 +11242,15 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
       ElabVersion hv[1];
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
           lr_mod_blocks_body_extend(ix, c, cls, mod) ||
-          (lr_named(c, "extended") && lr_chain_versions(c, mod, 1, "extended", hv, 1) != 0) ||
-          (lr_named(c, "extend_object") && lr_chain_versions(c, mod, 1, "extend_object", hv, 1) != 0)) { ok = 0; break; }
+          (lr_named(c, hook) && lr_chain_versions(c, mod, 1, hook, hv, 1) != 0) ||
+          (lr_named(c, feat) && lr_chain_versions(c, mod, 1, feat, hv, 1) != 0)) { ok = 0; break; }
       mods[i] = mod;
     }
     if (ok) {
       LrClass *kc = lr_class(r, cls);
       for (int i = ac - 1; kc && i >= 0; i--) {
         kc->mix = lr_grow(kc->mix, &kc->cmix, kc->nmix, sizeof *kc->mix);
-        kc->mix[kc->nmix++] = (LrMixin){ id, LR_EXTEND, mods[i], av[i], .cond = 1, .applied = 0,
+        kc->mix[kc->nmix++] = (LrMixin){ id, is_prepend_name(nm) ? LR_SG_PREPEND : LR_EXTEND, mods[i], av[i], .cond = 1, .applied = 0,
                                          .open = open_node, .unplaced = 1, .may = 1, .body = cm };
         r->hgen++;
         lr_chain_invalidate(r, cls, 1);
@@ -11259,11 +11268,21 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
     if (!kc || kc->nmix < 2) continue;
     int drop = 0;
     for (int i = 0; i < kc->nmix; i++) {
-      if (!kc->mix[i].body || kc->mix[i].kind != LR_EXTEND) continue;
+      if (!kc->mix[i].body || !elab_mix_on_singleton(kc->mix[i].kind)) continue;
       for (int j = 0; j < kc->nmix; j++) {
         if (j == i || kc->mix[i].node == kc->mix[j].node) continue;
         if (kc->mix[j].kind != LR_EXTEND && kc->mix[j].kind != LR_SG_PREPEND) continue;
         int m1 = kc->mix[i].mod, m2 = kc->mix[j].mod;
+        /* (a prepend of a module an extend brings too: the module's copies have one cell for both, which the extend
+           sets, extend_cells_set, and its methods would go ahead of the class's own where only the extend ran; one the class body made before has its own) */
+        if (kc->mix[i].kind == LR_SG_PREPEND && kc->mix[j].kind == LR_EXTEND &&
+            (kc->mix[j].body || kc->mix[j].cond || kc->mix[j].may || !kc->mix[j].applied ||
+             elab_sort_key(c, kc->mix[j].node) > elab_sort_key(c, kc->mix[i].node)) &&
+            lr_mods_share_mod(ix, c, m1, m2)) {
+          nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
+          drop = 1;
+          continue;
+        }
         if (kc->mix[j].body) {
           if (j > i && m1 != m2 && lr_mods_overlap_methods(ix, c, m1, m2)) {
             nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
@@ -11285,7 +11304,7 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
     if (drop) {
       int w = 0;
       for (int i = 0; i < kc->nmix; i++)
-        if (!kc->mix[i].body || kc->mix[i].kind != LR_EXTEND ||
+        if (!kc->mix[i].body || !elab_mix_on_singleton(kc->mix[i].kind) ||
             !nt_int(nt, kc->mix[i].node, "body_extend_declined", 0))
           kc->mix[w++] = kc->mix[i];
       kc->nmix = w;

@@ -13588,7 +13588,7 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
       if (mx[i].kind == LR_EXTEND && mx[i].body <= 0 && elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
         unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "
                                            "the class body (see docs/limitations.md)");
-      if (mx[i].kind != LR_EXTEND || (mx[i].body <= 0 && !ext_under_branches(c, mx[i].node, fbody))) continue;
+      if (mx[i].body <= 0 && (mx[i].kind != LR_EXTEND || !ext_under_branches(c, mx[i].node, fbody))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
     }
@@ -13815,8 +13815,10 @@ void register_extends(Compiler *c) {
           if (gw >= 0 && first_write < 0) first_write = gw;
           nt_node_set_int((NodeTable *)c->nt, s, "mixin_anc_cell", anc_cell);
           nt_node_set_int((NodeTable *)c->nt, s, "body_extend_guarded", 1);
-          if (first_write >= 0)
+          if (first_write >= 0) {
             nt_node_set_int((NodeTable *)c->nt, first_write, "body_extend_const_check", s + 1);
+            nt_node_set_int((NodeTable *)c->nt, first_write, "body_extend_freeze_owner", ci + 1);
+          }
         }
         body_stmt_guarded = 0;
       }

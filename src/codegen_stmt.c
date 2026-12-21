@@ -16094,6 +16094,15 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   emit_stmt_held(c, id, b, indent);
   g_conv.hold = sv_hold;
 }
+/* FrozenError where class or module ci, or its singleton class (sg), is frozen, ahead of a change to its methods */
+static void emit_frozen_class_raise(Compiler *c, int ci, int sg, Buf *b, int indent) {
+  emit_indent(b, indent);
+  buf_puts(b, "if (sp_class_frozen_id(");
+  buf_printf(b, sg ? "sp_sclass_id(%d)" : "%d", ci);
+  buf_printf(b, ")) sp_raise_frozen_obj(sp_box_class((sp_Class){%d}), "
+                "(&(\"\\xff\" \"can't modify frozen %s\")[1]));\n",
+             ci, comp_class_is_module(c, &c->classes[ci]) ? "Module" : "Class");
+}
 static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 's');
@@ -16129,18 +16138,14 @@ static void emit_stmt_held(Compiler *c, int id, Buf *b, int indent) {
       const int *av = nt_call_args(c->nt, be_call, &argc);
       for (int i = 0; av && i < argc; i++)
         if (emit_const_read_stmt(c, av[i], b, indent)) buf_puts(b, "\n");
+      /* (then a frozen class, or singleton class, refuses it) */
+      int fo = (int)nt_int(c->nt, id, "body_extend_freeze_owner", 0) - 1;
+      if (fo >= 0) emit_frozen_class_raise(c, fo, 1, b, indent);
     } }
   /* A frozen class refuses the alias before it writes either cell,
      including when no reader needs the cell. */
   int owner = (int)nt_int(c->nt, id, "alias_freeze_owner", 0) - 1;
-  if (owner >= 0) {
-    emit_indent(b, indent);
-    buf_puts(b, "if (sp_class_frozen_id(");
-    buf_printf(b, nt_int(c->nt, id, "alias_freeze_singleton", 0) ? "sp_sclass_id(%d)" : "%d", owner);
-    buf_printf(b, ")) sp_raise_frozen_obj(sp_box_class((sp_Class){%d}), "
-                  "(&(\"\\xff\" \"can't modify frozen %s\")[1]));\n",
-               owner, comp_class_is_module(c, &c->classes[owner]) ? "Module" : "Class");
-  }
+  if (owner >= 0) emit_frozen_class_raise(c, owner, (int)nt_int(c->nt, id, "alias_freeze_singleton", 0), b, indent);
   /* a version cell no emitted code reads is not written (ver_cells_settle) */
   if (cplan_cell_write_dropped(c, id)) return;
   if (emit_ver_cell_cls_write(c, id, b, indent)) return;
@@ -22976,6 +22981,16 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&
                                !nt_int(nt, stmts[k], "mixin_by_record", 0) && exk != NK_SelfNode;
+          /* (...nor is one in a method's `class << self` that no cell guards: it mixes in when the method runs) */
+          if (!sclass_bad_mix && sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && snm &&
+              (is_include_name(snm) || is_prepend_name(snm)) && call_in_def_body(nt, id) &&
+              !nt_int(nt, stmts[k], "mixin_by_record", 0) && !elab_body_extend_guarded(c, stmts[k])) {
+            emit_sclass_refusal_or_defer(c, stmts[k], "an include or prepend in a `class << self` inside a method is "
+                                         "supported only in a class method of a class with no subclass or of a module, "
+                                         "with modules the program defines that have no hook for it, and that nothing else extends "
+                                         "the class with later or in a method; write it in the class body instead", b, indent);
+            continue;
+          }
           if (sclass_bad_mix) { emit_sclass_refusal_or_defer(c, stmts[k], NULL, b, indent); continue; }
           int bare_call = sk == NK_CallNode &&
                           (nt_ref(nt, stmts[k], "receiver") < 0 || nt_self_receiver_made(nt, stmts[k]));

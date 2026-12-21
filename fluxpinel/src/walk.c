@@ -849,7 +849,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     fx_ivar_set_c(self, m->ivar, argv[0], (FxIvarCache *)&m->ic);
     return argv[0];
   }
-  if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv);
+  if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv, blk);
   if (m->kind == FX_M_ENTRY) return fx_entry_invoke(m->entry, argc, argv);
   if (m->kind == FX_M_EXTM) return fx_extm_invoke(m, self, argc, argv, blk);
   if (m->kind == FX_M_BUILTIN) {

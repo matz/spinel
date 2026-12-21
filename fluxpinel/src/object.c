@@ -288,6 +288,10 @@ static void fx_class_set_name(FxClass *c, const char *name) {
 static void fx_class_set_super(FxClass *c, FxClass *super) {
   FX_ANCESTRY_LOCK();
   c->super = super;
+  if (super && super->native) {
+    c->native = 1;
+    c->native_sub = super->native_sub;
+  }
   FX_ANCESTRY_UNLOCK();
 }
 
@@ -323,6 +327,10 @@ static FxClass *fx_class_alloc(sp_int cls_id, const char *name, int is_module,
   c->is_module = is_module;
   c->super = super;
   c->lexical = lexical;
+  if (super && super->native) {
+    c->native = 1;
+    c->native_sub = super->native_sub;
+  }
   c->chain = fx_entry_new(c, c);
   return c;
 }
@@ -2380,7 +2388,7 @@ static sp_RbVal fx_kernel_ivars(const sp_insp_cls *d, sp_RbVal self) {
    A class value and an exception keep theirs in a hidden object
    (fx_ivar_holder), and an object of the program in its slots. */
 static int fx_ivar_in_map(sp_RbVal self, sp_RbVal holder) {
-  if (fx_is_fx_object(holder)) return 0;
+  if (fx_is_fx_object(holder) && !fx_is_native_obj(holder)) return 0;
   return self.tag == SP_TAG_OBJ && self.v.p && self.cls_id != SP_BUILTIN_EXCEPTION && sp_bivar_keyed(self);
 }
 
@@ -2621,7 +2629,36 @@ static const char *fx_default_inspect(int cls_id, void *p) {
   if (p == L.main.v.p) return SPL("main");
   FxClass *c = fx_class_by_id(cls_id);
   if (fx_record_of(c)) return fx_record_inspect(sp_box_obj(p, cls_id));
-  if (c->native) return fx_default_to_s(cls_id, p);
+  if (c->native) {
+    /* the hook runs first: it can set the ivars it lists, and so make the table */
+    sp_PolyArray *only = fx_ivars_to_inspect(sp_box_obj(p, cls_id));
+    SP_GC_ROOT(only);
+    sp_SymPolyHash *t = (sp_SymPolyHash *)sp_ivtbl_get(p);
+    if (!t) return fx_default_to_s(cls_id, p);
+    SP_GC_ROOT(t);
+    if (only && only->len == 0) return fx_default_to_s(cls_id, p);
+    sp_PolyArray *pr = sp_bivar_tbl_pairs(t);
+    SP_GC_ROOT(pr);
+    if (!pr || pr->len == 0) return fx_default_to_s(cls_id, p);
+    if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, p, NULL))
+      return sp_sprintf("#<%s:0x%016llx ...>", c->name, (unsigned long long)(uintptr_t)p);
+    int mark = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, p, NULL);
+    sp_String *out = sp_String_new(sp_sprintf("#<%s:0x%016llx", c->name, (unsigned long long)(uintptr_t)p));
+    SP_GC_ROOT(out);
+    int first = 1;
+    for (sp_int i = 0; i + 2 < pr->len; i += 3) {
+      sp_sym k = (sp_sym)pr->data[i].v.i;
+      if (only && !fx_ivar_names_has(only, k)) continue;
+      sp_String_append(out, first ? " " : ", ");
+      sp_String_append(out, sp_sym_to_s(k));
+      sp_String_append(out, "=");
+      sp_String_append(out, sp_poly_inspect(pr->data[i + 1]));
+      first = 0;
+    }
+    sp_String_append(out, ">");
+    sp_poly_recur_pop(mark);
+    return out->data;
+  }
   FxObject *o = (FxObject *)p;
   /* CRuby asks the hook before its recursion check */
   sp_PolyArray *only = fx_ivars_to_inspect(sp_box_obj(p, cls_id));
@@ -3107,11 +3144,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
         }
       }
       sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
-      FxClass *sg = name[0] == 'c' ? fx_singleton_of(r, 0) : NULL;
-      if (sg) {
-        fx_class_set_super(fx_singleton_of(cp, 1), sg);
-        fx_methods_gen++;
-      }
+      if (name[0] == 'c') fx_singleton_copy(r, cp);
       FxClass *lk = fx_lookup_class(cp);
       const char *hook = name[0] == 'd' ? "initialize_dup" : "initialize_clone";
       if (fx_find_method(lk, sp_sym_intern(hook))) {
@@ -3463,12 +3496,12 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
   }
   const char *n = sp_sym_to_s(name);
   if (inherit && fx_undef_in(k, name, 0)) return 0;
-  if (k->cls_id < FX_CLS_BASE || k->native || (inherit && fx_builtin_ancestor(k))) {
+  if (k->cls_id < FX_CLS_BASE || (k->native && !k->native_sub) || (inherit && fx_builtin_ancestor(k))) {
     /* the public builtin methods of CRuby answer from the table, which has
        the methods of the features of the runtime too (tools/responds_gen.rb);
        a miss is no method for a query without private, as CRuby has few
        protected builtin methods */
-    int d = k->native ? -1 : fx_rs_defined(k, n, inherit);
+    int d = (k->native && !k->native_sub) ? -1 : fx_rs_defined(k, n, inherit);
     if (d == 1) return (mask >> FX_VIS_PUBLIC) & 1;
     if (d < 0) fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
     /* the private builtin methods of the class and its ancestors, which
@@ -3493,7 +3526,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
    Kernel#methods lists them. A native class of a package keeps its
    methods in C, which the tables do not know. */
 static sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
-  if (k->native) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
+  if (k->native && !k->native_sub) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (inherit) for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
@@ -3619,6 +3652,70 @@ static void fx_extend_include(sp_RbVal obj, FxClass *m) {
     fx_reopened_builtins++;
     fx_fast_dirty = 1;
   }
+}
+
+/* The singleton class of src copied onto dst, as clone does: the methods
+   (each a copy owned by the new singleton class) and the modules the
+   singleton class includes, with no link to the singleton class of src. */
+static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
+  FxClass *sg = fx_singleton_of(src, 0);
+  if (!sg) return;
+  SP_GC_ROOT_RBVAL(src);
+  SP_GC_ROOT_RBVAL(dst);
+  FxClass *dg = fx_singleton_of(dst, 1);
+  /* the modules before the singleton class in its ancestry (prepended) and after it (included), in order */
+  int n = 0, cap = 8, at = -1;
+  FxClass **mods = malloc(sizeof *mods * (size_t)cap);
+  for (const FxEntry *e = fx_anc_first(sg); e; e = fx_anc_next(e)) {
+    if (e->mod != sg && !e->mod->is_module) break;
+    if (n == cap) mods = realloc(mods, sizeof *mods * (size_t)(cap *= 2));
+    if (e->mod == sg) at = n;
+    mods[n++] = e->mod;
+  }
+  if (sg->super && sg->super->singleton && !sg->super->attached) {
+    /* the clone of a clone: the source's singleton class stands in for itself, whose own methods and extends are
+       copied over its superclass, the source singleton class the first clone was made from */
+    fx_class_set_super(dg, sg->super);
+    for (int i = n - 1; i > at; i--)
+      if (!fx_class_inherits(sg->super, mods[i])) fx_include_module(dg, mods[i]);
+    for (int i = 0; i < sg->methods.n; i++) {
+      FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
+      c->owner = dg;
+      fx_table_put(&dg->methods, c);
+    }
+    fx_methods_gen++;
+  } else if (at > 0) {
+    /* CRuby's layout when the source singleton class has prepended modules (or is itself such a clone's): the clone's singleton class is empty
+       and its superclass is the live source singleton class, so a method the source defines later is found, and
+       the ancestors read [clone's, prepends, source's, extends, ...] */
+    fx_class_set_super(dg, sg);
+    fx_methods_gen++;
+  } else {
+    /* otherwise an independent copy: the included modules (an include adds right after the class, so the last of
+       them goes first) and the methods, each a copy owned by the new class */
+    for (int i = n - 1; i > at; i--) fx_include_module(dg, mods[i]);
+    for (int i = 0; i < sg->methods.n; i++) {
+      FxMethod *c = fx_method_copy(sg->methods.items[i], sg->methods.items[i]->vis);
+      c->owner = dg;
+      fx_table_put(&dg->methods, c);
+    }
+  }
+  free(mods);
+  /* the ivars of the singleton class, a holder of their own */
+  sp_RbVal sgv = fx_class_box(sg), dgv = fx_class_box(dg);
+  SP_GC_ROOT_RBVAL(sgv);
+  SP_GC_ROOT_RBVAL(dgv);
+  sp_RbVal names = fx_send(sgv, "instance_variables", 0, NULL);
+  SP_GC_ROOT_RBVAL(names);
+  if (sp_poly_is_array_kind(names.cls_id)) {
+    sp_PolyArray *na = sp_poly_to_poly_array(names);
+    for (sp_int i = 0; i < na->len; i++) {
+      sp_RbVal kv[2] = { na->data[i], sp_box_nil() };
+      kv[1] = fx_send(sgv, "instance_variable_get", 1, kv);
+      fx_send(dgv, "instance_variable_set", 2, kv);
+    }
+  }
+  fx_methods_gen++;
 }
 
 /* obj.extend(m): the extend_object of the module, as the program defines
@@ -3843,6 +3940,14 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (fx_kernel_cls(k->cls_id))
       sp_raise_cls("NotImplementedError",
                    sp_sprintf("the interpreter does not have %s.%s of the native class", k->name, name));
+    /* a native class of a package and its subclasses: allocate uses the
+       native constructor with defaults so a Ruby initialize can run on it */
+    if (name[0] == 'a' && k->native) {
+      if (!k->native_sub) fx_gap(sp_sprintf("allocate of the native class %s", k->name));
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      *out = fx_native_allocate(k);
+      return 1;
+    }
     /* an instance of a subclass of Array, Hash or String is its Array,
        Hash or String */
     if (fx_is_bsub_class(k)) {
@@ -3891,7 +3996,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     return 1;
   }
   if (argc == 0 && !strcmp(name, "superclass")) {
-    *out = k->super ? fx_class_box(k->super) : sp_box_nil();
+    /* the singleton class of a clone is linked to the source's, which CRuby does not answer as the superclass */
+    FxClass *sc = k->super;
+    if (k->singleton && !k->attached)
+      while (sc && sc->singleton && !sc->attached) sc = sc->super;
+    *out = sc ? fx_class_box(sc) : sp_box_nil();
     return 1;
   }
   /* subclasses: the classes of the program whose superclass is k, the

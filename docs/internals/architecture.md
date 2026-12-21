@@ -311,6 +311,12 @@ StringIO retains its backing String. A read into a supplied buffer
 retains the converted destination through length conversion and
 publishes its bytes and encoding on that object.
 
+For a constant read with a fallback, resolve each key to a slot with
+`holder_const_slot`. Emission can select between two distinct slots
+directly when their declared types and stored representations match.
+This applies to a top-level fallback, a conditional include and a
+conditional assignment in an included module.
+
 For a write through a constant alias, look up the alias slot and the
 resolved target slot with `holder_const_slot`. If the alias slot has a
 presence flag and the target slot is missing or different, check that

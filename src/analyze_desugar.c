@@ -43442,6 +43442,54 @@ static int cn_stmt_reruns(const NodeTable *nt, int s, const CnRerun *r);
    does, and its last may be self, the value a call statement drops. Such a
    method, called by the statement, asks the class nothing the later
    declarations add. */
+/* Does subtree n of a top-level def's body run nothing that reads its self: no self, instance or class variable,
+   yield, super or def of its own, and receiverless calls only of Kernel's functions of a name the program defines
+   no method of, or of top-level defs that are so too (depth bounded)? The block of a `X.new` call, Class.new's,
+   runs with its own self and is not asked. */
+static int cn_top_def_self_free(const NodeTable *nt, const char *nm, const ANameHash *defnames, int depth);
+static int cn_self_free_tree(const NodeTable *nt, int n, const ANameHash *defnames, int depth) {
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  uint32_t t = nt_kind_traits(k);
+  if (k == NK_SelfNode || (t & (NTK_IVAR | NTK_CVAR | NTK_SUPER | NTK_DEF_SCOPE)) || k == NK_YieldNode) return 0;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int rv = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
+    if (!cn) return 0;
+    if (rv < 0 && !(is_kernel_module_function(cn) && !anh_has(defnames, cn)) && !cn_top_def_self_free(nt, cn, defnames, depth + 1))
+      return 0;
+    if (!cn_self_free_tree(nt, rv, defnames, depth)) return 0;
+    int an; const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; i < an; i++) if (!cn_self_free_tree(nt, av[i], defnames, depth)) return 0;
+    if (blk >= 0 && !(sp_streq(cn, "new") && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && nt_kind(nt, blk) == NK_BlockNode))
+      return cn_self_free_tree(nt, blk, defnames, depth);
+    return 1;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!cn_self_free_tree(nt, ch, defnames, depth)) return 0; }
+  return 1;
+}
+static const char *cn_sf_stack[4];
+static int cn_top_def_self_free(const NodeTable *nt, const char *nm, const ANameHash *defnames, int depth) {
+  if (!nm) return 0;
+  /* (a def being asked already, a recursive call: its answer is the walk in progress) */
+  for (int i = 0; i < depth && i < 4; i++) if (cn_sf_stack[i] && sp_streq(cn_sf_stack[i], nm)) return 1;
+  if (depth > 3) return 0;
+  cn_sf_stack[depth] = nm;
+  const int *par = nt_parents((NodeTable *)nt);
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), nm)) continue;
+    if (nt_ref(nt, d, "receiver") >= 0) return 0;
+    for (int p = par[d]; p >= 0; p = par[p]) {
+      NodeKind pk = nt_kind(nt, p);
+      if (nt_is_class_or_mod_kind(pk) || pk == NK_SingletonClassNode || pk == NK_DefNode || pk == NK_BlockNode || pk == NK_LambdaNode) return 0;
+    }
+    any = 1;
+    if (nt_ref(nt, d, "parameters") >= 0 && !cn_self_free_tree(nt, nt_ref(nt, d, "parameters"), defnames, depth)) return 0;
+    if (!cn_self_free_tree(nt, nt_ref(nt, d, "body"), defnames, depth)) return 0;
+  }
+  return any;
+}
 static int cn_early_own_smethod(const NodeTable *nt, int call, const CnRerun *r) {
   const char *nm = nt_str(nt, call, "name");
   if (!nm || !r->st || r->depth >= 3) return 0;
@@ -43484,7 +43532,7 @@ static int cn_stmt_reruns(const NodeTable *nt, int s, const CnRerun *r) {
     if (!nm || is_class_declaration_call(nm) || is_method_name_reflection(nm) || is_frame_reading_function(nm)) return 0;
     if (!r->early) break;
     if (nt_ref(nt, s, "receiver") < 0 && (!is_kernel_module_function(nm) || anh_has(r->defnames, nm)) &&
-        !(r->stmt == s && cn_early_own_smethod(nt, s, r)))
+        !(r->stmt == s && cn_early_own_smethod(nt, s, r)) && !cn_top_def_self_free(nt, nm, r->defnames, 0))
       return 0;
     if (!cn_stmt_reruns(nt, nt_ref(nt, s, "receiver"), r) || !cn_stmt_reruns(nt, nt_ref(nt, s, "block"), r)) return 0;
     int na; const int *av = nt_call_args(nt, s, &na);

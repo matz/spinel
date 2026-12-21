@@ -226,6 +226,7 @@ typedef struct FxFrameStack {
   FxTrace *tr;                    /* by depth, with serial */
   int depth, cap;
   int bop_depth, bop_answered;    /* the shadow trace of fx_builtin_call */
+  const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the

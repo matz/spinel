@@ -30357,8 +30357,10 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
      a String Array, and the String read as one crashed. */
   if (sp_streq(name, "with_index") && p0 && rt == TY_ENUMERATOR && recv >= 0) {
     NodeKind rk = nt_kind(nt, recv);
+    /* (and one a sequence answers, `(f; a.each)`: its walk reads it so too) */
     int held = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
                rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode || rk == NK_ConstantReadNode ||
+               rk == NK_ParenthesesNode ||
                (rk == NK_CallNode && an_user_defines_method(c, nt_str(nt, recv, "name")));
     if (held && bp_widen(comp_scope_of(c, block), p0, TY_POLY)) changed = 1;
   }

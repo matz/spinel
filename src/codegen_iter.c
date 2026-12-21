@@ -751,6 +751,14 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   Scope *m = &c->scopes[mi];
   if (!m->yields) return 0;
   if (reopen_self_defaults(c, mi) && !repr_self_handle(c, mi)) return 0;
+  /* A block parameter a block of the body captures as a proc (`def m(&b) =
+     list.map { |x| b.call(x) }` where map runs a real proc) needs a cell the
+     splice has none of -- it names the caller's block only where it is
+     spliced: the call runs the proc form, which takes the block as a proc */
+  if (m->blk_param) {
+    LocalVar *bl = scope_local(m, m->blk_param);
+    int pf = bl && bl->is_cell ? scope_proc_form_of(c, mi) : -1;    if (pf >= 0 && proc_form_live(c, pf)) return 0;
+  }
   /* A subclass overriding the method takes its own arm of the cls_id switch;
      splicing this body answered for every class with the base's method. The
      switch reaches this one through its proc-form clone. A bare call counts
@@ -1513,6 +1521,13 @@ static void emit_block_arg_coerced_h(Compiler *c, int node, TyKind ot, int ot_h,
   /* a String into a parameter whose slot holds a String handle takes the
      handle face */
   else if (ot_h && at == TY_STRING) emit_str_form_handle(c, node, b);
+  /* an Integer into a parameter a write in the block widened to a Bignum
+     (`|n| ... n = 1 << 70`): the value as a Bignum */
+  else if (ot == TY_BIGINT && at == TY_INT && ar.kind != RK_BOXED) {
+    buf_puts(b, "sp_bigint_new_int(");
+    emit_expr(c, node, b);
+    buf_puts(b, ")");
+  }
   /* an object of a class below the parameter's: the store spells the cast
      (not every value: a nil-typed one into a plain Integer slot would take
      an oint's nil there) */
@@ -4404,6 +4419,17 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     g_cg.yield.self_deref_fallback = g_cg.yield.self_deref_fallback2;
     g_cg.yield.emitting_class_fallback = g_cg.yield.emitting_class_fallback2;
     g_cg.yield.ie_class_fallback = g_cg.yield.ie_class_fallback2;
+    /* ... and the caller's lowered context and block proc, as
+       emit_block_invoke hands them over: in a proc form (map's own, which
+       takes its block as a proc) a yield in the body calls that proc */
+    g_cg.fn.current_scope_is_lowered = g_cg.yield.lowered_fallback;
+    g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
+    g_cg.yield.proc_ref = g_cg.yield.proc_ref_fallback;
+    g_cg.yield.slot_ty = g_cg.yield.slot_ty_fallback;
+    g_cg.yield.slot_handle = g_cg.yield.slot_handle_fallback;
+    g_cg.yield.proc_ref_fallback = g_cg.yield.proc_ref_fallback2;
+    g_cg.yield.slot_ty_fallback = g_cg.yield.slot_ty_fallback2;
+    g_cg.yield.slot_handle_fallback = g_cg.yield.slot_handle_fallback2;
     CgLoopState svl = g_cg.loop;
     g_cg.loop.brk_ser_var = g_cg.yield.block_brk_var;
     g_cg.loop.brk_ensure_base = g_cg.yield.block_brk_ebase;

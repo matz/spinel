@@ -32062,6 +32062,7 @@ static void ver_enum_edit_cells(Compiler *c, int keep) {
 static int ver_maker_entries(Compiler *c, unsigned char *capt) {
   const NodeTable *nt = c->nt;
   if (maker_aliased_or_symproc(c)) return 1;
+  int parents_read = c->has_capture_definitions && an_calls_named_first(c, "super_method") >= 0;
   for (int r = 0; send_family_names[r]; r++)
     for (int id = an_calls_named_first(c, send_family_names[r]); id >= 0; id = an_calls_named_next(id)) {
       int used = 0;
@@ -32075,6 +32076,17 @@ static int ver_maker_entries(Compiler *c, unsigned char *capt) {
       CallPlan p = cplan_method_call(c, id);
       if (p.mi < 0) return 1;
       if (c->scopes[p.mi].entry != ENTRY_NONE) capt[p.mi] = 1;
+      /* A saved Method may hold a subclass override. Its super_method
+         copies the parent's entry tests without calling the entry. */
+      if (!parents_read) continue;
+      int *cls, *overrides, nf = method_obj_self_family(c, id, &cls, &overrides);
+      for (int i = 0; i < nf; i++) {
+        int *parents, np = cplan_capture_parents(c, overrides[i], &parents);
+        for (int j = 0; j < np; j++) capt[parents[j]] = 1;
+        free(parents);
+      }
+      free(cls);
+      free(overrides);
     }
   return 0;
 }

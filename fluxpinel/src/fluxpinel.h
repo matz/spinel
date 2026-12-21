@@ -96,6 +96,7 @@ typedef struct {
   int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
+  int priv;               /* private_constant */
 } FxConst;
 
 /* One place in the ancestors of a class or a module. The entries of a
@@ -953,6 +954,9 @@ static sp_RbVal fx_bsub_like(sp_RbVal v);
 static FxClass *fx_singleton_of(sp_RbVal v, int create);
 static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst);
 static int fx_undef_hit(const FxClass *k, sp_sym name);
+static void fx_set_subclass_compat(FxClass *c);
+static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out);
+static void fx_include_module(FxClass *k, FxClass *m);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);

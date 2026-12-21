@@ -1071,4 +1071,18 @@ class Set
     r
   end
   alias to_s inspect
+
+  # CRuby gives a direct subclass of Set the methods of this module, which print the class's own name
+  # (Fluxpinel includes it into each, fx_class_set_super; a compiled program does not)
+  module SubclassCompatible
+    def inspect
+      mark = RecursionGuard.enter_inspect(self)
+      return "#<#{self.class}: {...}>" if mark < 0
+      r = "#<#{self.class}: {" + @data.map { |x| x.inspect }.join(", ") + "}>"
+      RecursionGuard.leave(mark)
+      r
+    end
+    alias to_s inspect
+  end
+  private_constant :SubclassCompatible
 end

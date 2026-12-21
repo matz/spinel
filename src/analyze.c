@@ -45978,7 +45978,7 @@ static void rewrite_inherited_cm_alias_call(Compiler *c, int id, int ci, const c
   for (int k = c->classes[ci].parent; k >= 0 && ai < 0; k = c->classes[k].parent)
     for (int i = 0; i < c->classes[k].naliases && ai < 0; i++)
       if (c->classes[k].alias_sg && c->classes[k].alias_sg[i] && sp_streq(c->classes[k].alias_new[i], nm)) ai = k;
-  if (ai < 0 || !comp_name_is_sg_alias_only(c, ci, nm) || c->classes[ai].is_struct || cm_alias_flag_node(ai, nm) >= 0) return;
+  if (ai < 0 || c->classes[ai].is_struct || cm_alias_flag_node(ai, nm) >= 0) return;
   int bi = 0, bound_open;
   const char *rn = comp_resolve_cm_alias_ex(c, ci, nm, &bi);
   if (bi != 2 || !rn || sp_streq(rn, nm) || cm_alias_call_precedes(c, ai, id, nm) ||

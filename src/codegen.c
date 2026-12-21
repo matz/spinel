@@ -5399,23 +5399,14 @@ int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
    for none): one made at run time is known only there, and an arm may take
    it for its site's class. Returns the separator the rest of the arguments
    need. */
-/* The receiving-class token the last call of a class method taking one
-   passed (emit_cmethod_self_cls_arg): a parameter default of that method is
-   spelled at the call site, after it, where the method's own `_sp_cls` is
-   not declared (cmethod_cls_token). */
-static int g_cls_tok_mi = -1;
-static Buf g_cls_tok;   /* (an object's class value, emit_obj_class_value, spans several reads) */
-
-/* The class argument and any default expressions must use the same value.
-   Copy it before releasing the token, which can itself be the incoming value. */
 const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value, Buf *b) {
   if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
   Buf tok = {0};
   buf_puts(&tok, value);
   buf_puts(b, tok.p);
-  free(g_cls_tok.p);
-  g_cls_tok = tok;
-  g_cls_tok_mi = mi;
+  CgClassArg *arg = &g_cg.fn.class_arg;
+  if (!arg->borrowed) free(arg->text);
+  *arg = (CgClassArg){ .text = tok.p, .mi = mi };
   return ", ";
 }
 
@@ -5436,7 +5427,8 @@ const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const c
    parameter, or, in a default of its parameter spelled at its call site,
    the class that call passed. */
 const char *cmethod_default_cls_token(Compiler *c, Scope *encl) {
-  return encl && open_default_method() == encl && g_cls_tok_mi == (int)(encl - c->scopes) ? g_cls_tok.p : NULL;
+  CgClassArg *arg = &g_cg.fn.class_arg;
+  return encl && open_default_method() == encl && arg->mi == (int)(encl - c->scopes) ? arg->text : NULL;
 }
 const char *cmethod_cls_token(Compiler *c, Scope *encl) {
   const char *token = cmethod_default_cls_token(c, encl);

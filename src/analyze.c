@@ -15222,6 +15222,26 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           return 1;
         }
       }
+      /* ...and `(x; r.each_entry).each { }`, the Enumerator the last statement: that statement becomes r */
+      if (trecv >= 0 && nt_kind(nt, trecv) == NK_ParenthesesNode) {
+        int pb = nt_ref(nt, trecv, "body"), pn = 0;
+        const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+        int lt = pn > 0 && pn <= 16 ? ps[pn - 1] : -1;
+        if (lt >= 0 && nt_kind(nt, lt) == NK_CallNode && nt_ref(nt, lt, "block") < 0 &&
+            nt_ref(nt, lt, "arguments") < 0 && !nt_safe_nav(nt, lt) &&
+            (nt_name_is(nt, lt, SYM_EACH) || sp_streq(nt_str(nt, lt, "name"), "each_entry"))) {
+          int n = nt_ref(nt, lt, "receiver");
+          TyKind nty = n >= 0 ? infer_type(c, n) : TY_UNKNOWN;
+          if (nty == TY_RANGE || ty_is_array(nty) || ty_is_hash(nty)) {
+            int items[16];
+            memcpy(items, ps, sizeof(int) * (size_t)pn);
+            items[pn - 1] = n;
+            nt_node_set_arr(nt, pb, "body", items, pn);
+            *changed = 1;
+            return 1;
+          }
+        }
+      }
     }
     /* Enumerable#each_entry on a receiver whose #each yields ONE value per
        element is #each: same elements, same receiver as the value. That is

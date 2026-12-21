@@ -263,6 +263,10 @@ struct LoadRecord {
      each of which defines one method that runs that block: a call of any
      name may run one, and does what its body does (lr_anon_defines) */
   int *anon_blocks; int nanon, canon;
+  /* lr_any_proc_defines' answer + 1 by its `direct`, kept for good (ap_at)
+     or for the outermost ask under way (ap_ask), and its cycle's state, as
+     anon_at, anon_ask, anon_busy and anon_guess are lr_anon_defines' */
+  unsigned char ap_at[3], ap_ask[3], ap_busy, ap_guess;
   unsigned char anon_at[3];             /* lr_anon_defines' answer + 1 by its `direct` (0, 1, LR_DEFINES_TREE), 0 not asked yet */
   /* ...while it is asked (anon_busy), the memo answers stored (lr_version
      on an lr_key_memo key), which it takes back where they may rest on
@@ -304,6 +308,7 @@ struct LoadRecord {
   struct { int a, b; const char *name; } *anon_jr; int nanon_jr, canon_jr;
   const char *watch; char *watch_key[2];   /* ...the name a def-watching ask looks for (lr_between_redefines: lr_node_defines counts a def of it as one that defines) and its two memo keys (lr_body_defines: plain, direct), so the answers it keeps are its own */
   unsigned char watch_sg;   /* ...and whether a def of it on a receiver (`def Base.sfx`) counts too (elab_stmt_may_redefine) */
+  unsigned char watch_state;   /* ...and whether a send of a computed name counts as defining (elab_stmt_sends_computed) */
   char *watch_ahead_key[2];   /* ...and the memo keys of its asks of a def the walk has not reached (lr_def_ahead: plain, direct) */
   /* the method histories by name (lr_vers_index), as of nentries entries */
   long nentries, indexed;
@@ -379,6 +384,8 @@ struct LoadRecord {
   int *rentry;               /* ...and each region's load (all three statements of region 0) */
   int *rmade;                /* ...by class + 1, the region that makes the class, 0 for none (lr_region_classes; NULL with one region) */
   unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere) or --ext-entry (lr_rta) */
+  unsigned char hesc;        /* ...whether an exit handler may also run during the load: an at_exit call whose answer, the handler's Proc, is used, so that the program may call it (lr_rta) */
+  signed char exit_load;     /* ...whether an exit or abort may end the load early, running the handlers before its last statement (lr_exit_in_load, -1 not asked) */
   unsigned char defs_computed;          /* ...and whether the program makes or copies a method by a computed name */
   struct LrVers *vers; int nvers, cvers, *vers_head, vers_nb;   /* vers_nb: the heads, as many as lr_vers_index made */
   struct LrValias { int hist, j, next; } *valias; int nvalias, cvalias;   /* the aliases of each name the histories hold (LrVers.alias) */
@@ -2148,7 +2155,7 @@ static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
   if (d.target) d.target = sp_xstrdup(d.target);
   x->v = lr_grow(x->v, &x->cap, x->n, sizeof *x->v);
   x->v[x->n++] = d;
-  if ((r->anon_busy || r->sc_busy || r->hc_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines', lr_stored_code_defines', lr_held_code_defines' and lr_body_defines' journal) */
+  if ((r->anon_busy || r->sc_busy || r->hc_busy || r->ap_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines', lr_stored_code_defines', lr_held_code_defines' and lr_body_defines' journal) */
     r->anon_jr = lr_grow(r->anon_jr, &r->canon_jr, r->nanon_jr, sizeof *r->anon_jr);
     r->anon_jr[r->nanon_jr].a = a; r->anon_jr[r->nanon_jr].b = b; r->anon_jr[r->nanon_jr].name = name;
     r->nanon_jr++;
@@ -4431,8 +4438,13 @@ static void lr_name(LoadRecord *r, const char *name, const char *suffix) {
      any object the dispatch raises NoMethodError for such a name. Its
      arms are the program's own methods and builtins that make none
      (`const_get`, `instance_variable_get`); `method(x)` answers a Method,
-     whose run is its `call`'s answer. If the dispatch ever takes such a
-     form as an arm, this no longer holds.
+     whose run is its `call`'s answer, and `method` of a definer's name
+     reached this way raises (NameError on main or an object, NoMethodError
+     on a class) instead of answering one. `inject(x)` / `reduce(x)` it
+     reaches call the method x names through the same dispatch, so they
+     run no definer either.
+     If the dispatch ever takes such a form as an arm, this no longer holds.
+   A send handed no argument (`send(n)`) is accepted as one handed one is.
    What the method it runs may do is the call's own answer (lr_node_defines:
    a call of a name it cannot read may define). */
 static int lr_send_names_nothing(const NodeTable *nt, int n, const int *av, int ac, int used) {
@@ -4448,6 +4460,25 @@ int elab_send_names_nothing(const NodeTable *nt, int n) {
   int ac = 0, used = 0;
   const int *av = nt_call_args(nt, n, &ac);
   return !call_sent_name(nt, n, &used) && lr_send_names_nothing(nt, n, av, ac, used);
+}
+/* lr_send_names_nothing's send whose run the load record reads as a run of
+   some program method's: its one argument, if any, is not a name the
+   source spells. The run-time send by name does reach public, private,
+   protected, remove_method and undef_method handed a name it holds in a
+   variable, and runs them as Ruby does: they change or remove an instance
+   method, which no class-body macro's run reads by its value. Handed a
+   spelled name (`send(n, :sfx)`) some of these arms answer the name and do
+   nothing, where Ruby's public, private or module_function changes the
+   method: such a send of a name a def, attr form, define_method or alias
+   of the program's spells (lr_defines), or of Kernel's load or require
+   (lr_private_file_load), is read as one that may define anything. A
+   method made under a name the program computes is no method a macro's run
+   calls by a spelled name (ct_relied_redefined asks of those). */
+static int lr_send_runs_methods(Compiler *c, int n, const int *av, int ac, int used) {
+  const NodeTable *nt = c->nt;
+  if (!lr_send_names_nothing(nt, n, av, ac, used)) return 0;
+  const char *w = ac > used ? vis_arg_name(nt, av[used]) : NULL;
+  return !w || !(lr_defines(c->lrec, w) || is_load_name(w) || is_require_name(w));
 }
 /* Record the name lr_name just took as made at `node`, in sites v, n:
    an attr form's reader or writer (accs), an alias (als) */
@@ -7266,7 +7297,9 @@ static void lr_journal_drop(LoadRecord *r, int jr0) {
   memset(r->anon_at, 0, sizeof r->anon_at);
   memset(r->sc_at, 0, sizeof r->sc_at);
   memset(r->hc_at, 0, sizeof r->hc_at);
+  memset(r->ap_at, 0, sizeof r->ap_at);
   r->at_asked = 0;
+  memset(r->ap_ask, 0, sizeof r->ap_ask);
   memset(r->anon_ask, 0, sizeof r->anon_ask);
   memset(r->sc_ask, 0, sizeof r->sc_ask);
   memset(r->hc_ask, 0, sizeof r->hc_ask);
@@ -7314,6 +7347,7 @@ static void lr_ask_reset(LoadRecord *r) {
   memset(r->anon_low, 0, sizeof r->anon_low);
   memset(r->sc_low, 0, sizeof r->sc_low);
   memset(r->hc_low, 0, sizeof r->hc_low);
+  memset(r->ap_ask, 0, sizeof r->ap_ask);
   memset(r->anon_ask, 0, sizeof r->anon_ask);
   memset(r->sc_ask, 0, sizeof r->sc_ask);
   memset(r->hc_ask, 0, sizeof r->hc_ask);
@@ -7322,7 +7356,7 @@ static void lr_ask_reset(LoadRecord *r) {
    found of the defs and the cycles (LrHist.low, anon_low, anon_ask and
    their like) is not read: the record may have changed */
 static void lr_ask_begin(LoadRecord *r) {
-  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy) lr_ask_reset(r);
+  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy && !r->ap_busy) lr_ask_reset(r);
 }
 /* Does an answer now asked for rest on no lent guess (LrDask.lent)? Then
    each guess around it is at or under the least its own cycle can hold */
@@ -7336,7 +7370,7 @@ static int lr_none_lent(const LoadRecord *r) {
    no def, 1 leaves out what the runtime calls back): a guess that holds of
    its cycle may be too low for an answer asked with d */
 static int lr_asked_under(const LoadRecord *r, int d) {
-  return r->anon_busy > d + 1 || r->sc_busy > d + 1 || r->hc_busy > d + 1;
+  return r->anon_busy > d + 1 || r->sc_busy > d + 1 || r->hc_busy > d + 1 || r->ap_busy > d + 1;
 }
 /* A cycle answered that it writes: its next ask in the same outermost one
    starts there (*low), where no guess around it is lent or asked with a
@@ -7382,8 +7416,8 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
   }
   /* (an answer a def's guess, or stored code's, may hold up stays
      journaled for it) */
-  if (!r->ndask && !r->sc_busy && !r->hc_busy) r->nanon_jr = jr0;
-  if (!r->watch && !r->ndask && !r->sc_busy && !r->hc_busy) r->anon_at[d] = (unsigned char)(o + 1);
+  if (!r->ndask && !r->sc_busy && !r->hc_busy && !r->ap_busy) r->nanon_jr = jr0;
+  if (!r->watch && !r->ndask && !r->sc_busy && !r->hc_busy && !r->ap_busy) r->anon_at[d] = (unsigned char)(o + 1);
   lr_ask_keep(r, &r->anon_ask[d], d, o, lr_dask_read_end(r, rd0, nd0));
   return o;
 }
@@ -7403,9 +7437,16 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
      `to_proc` of anything else, what any program method may
      (lr_any_proc_defines); a block argument the record cannot read (a
      Symbol the program computes may name any method), anything;
-   - the value of a send of a computed name with an argument, which may be
-     `method(x)`, where it is used (a statement whose value is dropped
-     makes nothing that runs later): anything.
+   - the value of a send of a computed name, where it is used (a statement
+     whose value is dropped makes nothing that runs later): handed no
+     argument or one plain argument not a spelled name (lr_send_runs_methods), a Method
+     `method(x)` makes, a Proc a `to_proc` makes, or what a program method
+     or one of Object's reflective readers answers. The run-time send by name
+     reaches no builtin that makes code of a definer or an eval (no arm of
+     it is one), so such a Method or Proc runs a program method or a
+     reflective reader or writer: what any program method may
+     (lr_any_proc_defines). With more arguments, a block or a splat,
+     anything.
    A call or a yield in one of them runs one of them again: that cycle is
    asked as lr_anon_defines' is, a guess first, the memo answers stored
    meanwhile journaled and taken back where the guess did not hold. */
@@ -7430,17 +7471,48 @@ static int lr_name_makes_code(const char *name) {
    (instance_variable_set: a write), never a builtin that defines
    (attr_*, define_method, const_set, alias_method, remove_method,
    include, class_eval, ...: NoMethodError) or loads (require and load
-   are private). So: the most a program method may do, a method a
-   define_method of a computed name makes among them, and a write */
-static int lr_any_proc_defines(Compiler *c, int direct, int depth) {
+   are private). So: the most a program method may do, the methods a
+   define_method makes among them, and a write */
+static int lr_any_proc_defines_at(Compiler *c, int direct, int depth) {
   const NodeTable *nt = c->nt;
   int o = LR_OPAQUE_WRITES, dn = 0;
-  if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
   const int *dv = nt_nodes_of_kind(nt, NK_DefNode, &dn);
   for (int i = 0; i < dn && o != LR_OPAQUE_DEFINES; i++) o = lr_most(o, lr_body_defines(c, dv[i], direct, depth + 1));
   if (o != LR_OPAQUE_DEFINES) o = lr_most(o, lr_anon_defines(c, direct, depth + 1));
+  /* a method a define_method of a literal name makes, of the block written
+     there; of any other body (a Method, a Proc held elsewhere), anything */
+  LoadRecord *r = c->lrec;
+  for (int i = 0; i < r->ndms && o != LR_OPAQUE_DEFINES; i++) {
+    int b = nt_ref(nt, r->dms[i].node, "block");
+    o = lr_most(o, b >= 0 && nt_kind(nt, b) == NK_BlockNode ? lr_node_defines(c, b, direct, depth + 1) : LR_OPAQUE_DEFINES);
+  }
   return o;
 }
+/* ...a cycle as lr_anon_defines' is, for any of those methods may make
+   such a send itself: asked while it is asked, it answers a guess, a write
+   (the least it can be) first. Where they define, that did not hold, and
+   the memo answers stored on the way are taken back (lr_journal_drop) */
+static int lr_any_proc_defines(Compiler *c, int direct, int depth) {
+  LoadRecord *r = c->lrec;
+  int d = direct == LR_DEFINES_TREE ? 2 : direct != 0;
+  /* (a guess asked with a greater `direct` may be too low for this ask) */
+  if (r->ap_busy) return r->ap_busy > d + 1 ? LR_OPAQUE_DEFINES : r->ap_guess;
+  if (r->ap_at[d] && !r->watch) return r->ap_at[d] - 1;
+  lr_ask_begin(r);
+  if (r->ap_ask[d]) return r->ap_ask[d] - 1;
+  if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
+  int jr0 = r->nanon_jr, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
+  r->ap_busy = (unsigned char)(d + 1);
+  r->ap_guess = LR_OPAQUE_WRITES;
+  int o = lr_any_proc_defines_at(c, direct, depth);
+  r->ap_busy = 0;
+  if (o != LR_OPAQUE_WRITES) lr_journal_drop(r, jr0);
+  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy) r->nanon_jr = jr0;
+  if (!r->watch && !r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy) r->ap_at[d] = (unsigned char)(o + 1);
+  lr_ask_keep(r, &r->ap_ask[d], d, o, lr_dask_read_end(r, rd0, nd0));
+  return o;
+}
+static int lr_held_code_defines(Compiler *c, int direct, int depth);
 static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, int depth) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, n);
@@ -7471,7 +7543,8 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
     if (!nm || !is_send_family(nm)) return 0;
     int p = par[n], sn = 0;
     const int *sv = p >= 0 && nt_kind(nt, p) == NK_StatementsNode ? nt_arr(nt, p, "body", &sn) : NULL;
-    return sv && sn > 0 && sv[sn - 1] != n ? 0 : LR_OPAQUE_DEFINES;
+    if (sv && sn > 0 && sv[sn - 1] != n) return 0;
+    return lr_send_runs_methods(c, n, av, an, used) && !c->lrec->watch_state ? lr_any_proc_defines(c, direct, depth) : LR_OPAQUE_DEFINES;
   }
   if (sp_streq(sent, "to_proc")) {
     int rv = nt_ref(nt, n, "receiver");
@@ -7524,12 +7597,12 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
     lr_journal_drop(r, jr0);
     if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
   }
-  if (!r->ndask && !r->anon_busy && !r->hc_busy) r->nanon_jr = jr0;
+  if (!r->ndask && !r->anon_busy && !r->hc_busy && !r->ap_busy) r->nanon_jr = jr0;
   /* (kept while a def is asked too, until none is: lr_asked_drop. Each
      def asked meanwhile would walk the program again. Not where the walk
      read a def asked at its start: see there) */
   int read = lr_dask_read_end(r, rd0, nd0);
-  if (!r->watch && !r->anon_busy && (!r->ndask || !read)) {
+  if (!r->watch && !r->anon_busy && !r->ap_busy && (!r->ndask || !read)) {
     r->sc_at[d] = (unsigned char)(o + 1);
     if (r->ndask) r->at_asked |= (unsigned char)(1 << d);
   }
@@ -7644,9 +7717,9 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
     lr_journal_drop(r, jr0);
     if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
   }
-  if (!r->ndask && !r->anon_busy && !r->sc_busy) r->nanon_jr = jr0;
+  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->ap_busy) r->nanon_jr = jr0;
   int read = lr_dask_read_end(r, rd0, nd0);
-  if (!r->watch && !r->anon_busy && !r->sc_busy && (!r->ndask || !read)) {   /* (as sc_at) */
+  if (!r->watch && !r->anon_busy && !r->sc_busy && !r->ap_busy && (!r->ndask || !read)) {   /* (as sc_at) */
     r->hc_at[d] = (unsigned char)(o + 1);
     if (r->ndask) r->at_asked |= (unsigned char)(1 << (3 + d));
   }
@@ -8040,9 +8113,17 @@ static int lr_private_file_load(Compiler *c, int n) {
       int u = 0, an = 0;
       const char *m = call_sent_name(nt, cv[i], &u);
       const int *xv = call_args(nt, cv[i], &an);
-      if (!m) {   /* (a send of a computed name may be a const_set, or a public of a name) */
+      /* (a send of a computed name handed no argument or one plain
+         argument runs through the run-time send by name, whose arms are
+         the program's methods and builtins that make no method and
+         evaluate no code (lr_send_runs_methods): a module_function,
+         const_set or class_eval of a name it computes raises
+         NoMethodError. What the program's methods call is among the calls
+         read here. One with more, a const_set in Ruby, or a
+         splat, may give a constant its value) */
+      if (!m) {
         const char *nm = nt_str(nt, cv[i], "name");
-        if (nm && is_send_family(nm) && an - u >= 1) ok = 0;
+        if (nm && is_send_family(nm) && an - u >= 1 && !lr_send_runs_methods(c, cv[i], xv, an, u)) ok = 0;
         for (int j = u; ok && nm && is_send_family(nm) && j < an; j++)
           ok = nt_kind(nt, xv[j]) != NK_SplatNode && nt_kind(nt, xv[j]) != NK_ForwardingArgumentsNode;
         continue;
@@ -8137,8 +8218,11 @@ static int lr_mixes_no_file_load(Compiler *c, int n, const char *nm) {
      which have no method of the name (lr_mixes_no_file_load), nor any where
      it may mix in another (lr_mixin_may_take_another), no Method of
      one of these forms or a send, or of a name the source does not spell, no
-     eval of a String and no send of a computed name with an argument or a
-     splat */
+     eval of a String and no send of a computed name with more than one
+     argument, a block or a splat (one handed at most one plain argument
+     reaches none of these forms that makes or mixes in a method, and a
+     public of a name it holds runs as Ruby's; one of a spelled name is read
+     as before, lr_send_runs_methods) */
 static int lr_own_file_load(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int used = 0;
@@ -8190,7 +8274,7 @@ static int lr_own_file_load(Compiler *c, int n) {
     const int *xv = call_args(nt, cv[i], &an);
     if (!m) {
       const char *cm = nt_str(nt, cv[i], "name");
-      if (cm && is_send_family(cm) && an - u >= 1) return 0;
+      if (cm && is_send_family(cm) && an - u >= 1 && !lr_send_runs_methods(c, cv[i], xv, an, u)) return 0;
       for (int j = 0; cm && is_send_family(cm) && j < an; j++)   /* (`send(*xs)`: the name and the rest in one) */
         if (nt_kind(nt, xv[j]) == NK_SplatNode || nt_kind(nt, xv[j]) == NK_ForwardingArgumentsNode) return 0;
       continue;
@@ -8538,9 +8622,25 @@ static int lr_call_node_defines(Compiler *c, int n, int direct, int depth) {
   const NodeTable *nt = c->nt;
   int used = 0;
   const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
-  int o = lr_call_defines(c, sent, direct, depth, lr_call_plain(c, n));
   int an = 0, a = nt_ref(nt, n, "arguments");
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  /* (a send of a computed name that passes the method no argument or one
+     plain argument runs through the run-time send by name, whose arms are
+     the program's methods (a method_missing among them) and builtins that
+     make no method and evaluate no code themselves (lr_send_runs_methods),
+     though one may run code the program holds (a Proc's call, a Hash's [],
+     an Enumerator's next): what any program method may,
+     lr_any_proc_defines, and what held code may, lr_held_code_defines. The
+     return skips the inject/reduce check below on purpose: that check reads
+     the name a spelled inject passes, and an inject this send reaches calls
+     its argument's method through the same dispatch, which reaches a
+     program's method and no builtin definer) */
+  if (!sent && nm && is_send_family(nm) && lr_send_runs_methods(c, n, av, an, used)) {
+    if (c->lrec->watch_state) return LR_OPAQUE_DEFINES;
+    int o = lr_any_proc_defines(c, direct, depth);
+    return o == LR_OPAQUE_DEFINES ? o : lr_most(o, lr_held_code_defines(c, direct, depth));
+  }
+  int o = lr_call_defines(c, sent, direct, depth, lr_call_plain(c, n));
   for (int i = 0; sent != nm && nm && is_send_family(nm) && o != LR_OPAQUE_DEFINES; nm = i < an ? vis_arg_name(nt, av[i++]) : NULL)
     if (lr_named(c, nm)) o = lr_most(o, lr_callee_defines(c, nm, direct, depth));
   /* (inject and reduce with no block call the method their last argument
@@ -8738,17 +8838,17 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
   /* (once no def is asked, no answer stored rests on a guess: a memo
      answer read under a cycle's guess may hold up a def that met no def
      still asked, so the journal is kept for the root until then) */
-  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy) r->nanon_jr = jr0;
+  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy && !r->ap_busy) r->nanon_jr = jr0;
   if (!r->ndask) lr_asked_drop(r);
   return o;
 }
 
-/* The cycles lr_anon_defines, lr_stored_code_defines and
-   lr_held_code_defines are asking, each as its guess + 1 (0 for none):
+/* The cycles lr_anon_defines, lr_stored_code_defines,
+   lr_held_code_defines and lr_any_proc_defines are asking, each as its guess + 1 (0 for none):
    what an ask of one answers meanwhile */
 static unsigned char lr_busy_state(const LoadRecord *r) {
   return (unsigned char)((r->anon_busy ? r->anon_guess + 1 : 0) | (r->sc_busy ? r->sc_guess + 1 : 0) << 2 |
-                         (r->hc_busy ? r->hc_guess + 1 : 0) << 4);
+                         (r->hc_busy ? r->hc_guess + 1 : 0) << 4 | (r->ap_busy ? r->ap_guess + 1 : 0) << 6);
 }
 
 /* What may a method the runtime calls back by itself (a protocol's,
@@ -8796,7 +8896,7 @@ static int lr_callbacks_define(Compiler *c, int depth) {
      a direct one too, by the cycle's guess: a yes asked then is read
      while the same cycles are, with the same guesses; nor one that read a
      def asked when it began, lr_asked_drop) */
-  if (!r->watch && !r->anon_busy && !r->sc_busy && !r->hc_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
+  if (!r->watch && !r->anon_busy && !r->sc_busy && !r->hc_busy && !r->ap_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
   else if (!r->watch && o && r->ndask && !read) {
     r->callbacks_asked = (unsigned char)(o + 1);
     r->callbacks_busy = lr_busy_state(r);
@@ -11566,31 +11666,33 @@ static void lr_settle_singleton_entries(Compiler *c) {
    the watched name as defining): one a call there reaches, or a call it cannot follow? A def made at a point of the
    load cannot run again between a body's def and its word, so only these may. The ask keeps its answers under its own
    memo keys (lr_body_defines), which a plain ask neither reads nor writes */
-static int lr_between_redefines_as(Compiler *c, const char *name, const int *stmts, int from, int to, int sg, int direct) {
+static int lr_between_redefines_as(Compiler *c, const char *name, const int *stmts, int from, int to, int sg, int state, int direct) {
   LoadRecord *r = c->lrec;
+  static const char *const pre[3][2] = { { "w:", "d:" }, { "W:", "D:" }, { "S:", "s:" } };
   size_t n = strlen(name) + 4;
   int may = 0;
   for (int k = 0; k < 2; k++) {   /* (the keys an ask that counts a def on a receiver keeps are its own) */
     r->watch_key[k] = sp_xmalloc(n);
-    snprintf(r->watch_key[k], n, "%s%s", k ? (sg ? "D:" : "d:") : (sg ? "W:" : "w:"), name);
+    snprintf(r->watch_key[k], n, "%s%s", pre[state ? 2 : sg != 0][k], name);
     r->watch_ahead_key[k] = sp_xmalloc(n);
-    snprintf(r->watch_ahead_key[k], n, "a%s%s", k ? (sg ? "D:" : "d:") : (sg ? "W:" : "w:"), name);
+    snprintf(r->watch_ahead_key[k], n, "a%s%s", pre[state ? 2 : sg != 0][k], name);
   }
   r->watch = name;
   lr_ask_reset(r);   /* (the watched name's asks answer otherwise) */
   r->watch_sg = (unsigned char)sg;
+  r->watch_state = (unsigned char)state;
   for (int i = from; i < to && !may; i++)   /* (a def of another name runs nothing where it stands) */
     may = nt_kind(c->nt, stmts[i]) != NK_DefNode && lr_node_defines(c, stmts[i], direct, 0) == LR_OPAQUE_DEFINES;
   r->watch = NULL;
   lr_ask_reset(r);
-  r->watch_sg = 0;
+  r->watch_sg = r->watch_state = 0;
   free(r->watch_key[0]); free(r->watch_key[1]);
   free(r->watch_ahead_key[0]); free(r->watch_ahead_key[1]);
   r->watch_key[0] = r->watch_key[1] = r->watch_ahead_key[0] = r->watch_ahead_key[1] = NULL;
   return may;
 }
 static int lr_between_redefines(Compiler *c, const char *name, const int *stmts, int from, int to) {
-  return lr_between_redefines_as(c, name, stmts, from, to, 0, 0);
+  return lr_between_redefines_as(c, name, stmts, from, to, 0, 0, 0);
 }
 /* May statement stmt, run, make a def of name, on any receiver (a
    singleton method's, `def Base.sfx`, among them), as lr_between_redefines
@@ -11602,7 +11704,19 @@ static int lr_between_redefines(Compiler *c, const char *name, const int *stmts,
    as it takes a class-body statement's */
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
   LoadRecord *r = c->lrec;
-  return !r || !(r->recorded || r->walk) || (lr_defines(r, name) && lr_between_redefines_as(c, name, &stmt, 0, 1, 1, 0));
+  return !r || !(r->recorded || r->walk) || (lr_defines(r, name) && lr_between_redefines_as(c, name, &stmt, 0, 1, 1, 0, 0));
+}
+/* May statement stmt, run, reach a send of a computed name that the record
+   takes as one that makes no method (lr_send_runs_methods), which may
+   still run any method that writes a variable? Asked twice under a name no
+   def has: with such a send counted as defining, and as it is. A statement
+   that may define without it is no such case: a later macro call of the
+   class body is declined for that already (the macro's own run is not:
+   a known gap, as before this ask) */
+int elab_stmt_sends_computed(Compiler *c, int stmt) {
+  LoadRecord *r = c->lrec;
+  return r && (r->recorded || r->walk) && lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 1, 0) &&
+         !lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 0, 0);
 }
 /* The single def a copy in a body can see. A body called once takes its call's
    point. Otherwise the same def must be live throughout its window, including
@@ -15337,6 +15451,14 @@ typedef struct {
   ElabCaptureIncludes *includes;
   LrMixinPath *path;
 } LrVers_;
+static void lr_vv_forward(LrVers_ *v, int cls) {
+  ElabCaptureIncludes *g = v->includes;
+  if (!g || !g->track_forwards) return;
+  /* Visibility changes contribute owners, not method versions. A long
+     chain must not exhaust the arm budget before reaching its body. */
+  SP_VEC_ENSURE(g->forwards, g->cforwards, g->nforwards + 1, 4);
+  g->forwards[g->nforwards++] = (ElabCaptureForward){ v->n, cls };
+}
 static int lr_vv_own(void *ud, int cls, int sg) {
   LrVers_ *v = ud;
   const LrHist *h = lr_hist(v->c->lrec, cls, sg, v->name, 0);
@@ -15347,6 +15469,8 @@ static int lr_vv_own(void *ud, int cls, int sg) {
   int start = v->n;
   v->n = lr_hist_versions(v->c, h, v->out, v->n, v->cap);
   if (v->n < 0) return LR_W_STOP;
+  int forwarding = !sg && h && h->forwarding && h->forward_owner != cls;
+  if (forwarding) lr_vv_forward(v, cls);
   /* A definition present when the capture can first run shields every
      later ancestor until a removal. An undef also stops lookup. */
   if (v->capture && v->capture->region >= 0 && h && cls >= 0 && cls < v->c->nclasses &&
@@ -15357,10 +15481,7 @@ static int lr_vv_own(void *ud, int cls, int sg) {
        to an ancestor. Only a live body in this history hides that ancestor. */
     const LrDef *d = NULL;
     int body = lr_own(v->c, h, NULL, *v->capture, 0, 0, &d);
-    if (body == ELAB_NO && v->includes && !v->includes->forward_owner1) {
-      v->includes->forward_owner1 = cls + 1;
-      v->includes->forward_from = v->n;
-    }
+    if (body == ELAB_NO && !forwarding) lr_vv_forward(v, cls);
     if (body != ELAB_YES || !d || !lr_is_version(d) || lr_may_not_have_run(v->c, d, *v->capture)) return 0;
     if (v->includes) v->includes->covered = 1;
     return LR_W_STOP;
@@ -18029,6 +18150,9 @@ static void lr_rta(Compiler *c) {
   r->post = (unsigned char)(g_ext_entries != 0);
   for (int i = 0; i < n && !r->post; i++)   /* (any handler, reached or not: code the record cannot follow may run it) */
     r->post = nt_kind(c->nt, i) == NK_PostExecutionNode || lr_handler_call(c, i);
+  r->hesc = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, i)   /* (a handler's Proc kept: `hook = at_exit { }` and a later `hook.call`) */
+    if (!r->hesc && i < n && lr_handler_call(c, i)) r->hesc = i >= np || an_def_value_used(c->nt, par, i);
   for (int i = 0; i < n; i++) {   /* each node's innermost def, or exit handler's block (n + it) (the def itself is its outer one's) */
     int p = i < np ? par[i] : -1, o;
     while (p >= 0 && p < np && p > i && nt_kind(c->nt, p) != NK_DefNode && !lr_handler_body(c, par, np, p)) p = par[p];
@@ -18214,7 +18338,7 @@ static void lr_run_points(Compiler *c) {
   if (lr_runs_ready(c, r)) return;
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
-  free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
+  free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1; r->exit_load = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
   if (r->extix) memset(r->extix, 0, sizeof(int) * (size_t)r->cextix);
   int implicit = 0, global = 0, seen = 0, n = 0;
   for (int i = 0; i < r->nhist && !global; i++) {
@@ -18767,13 +18891,41 @@ static int lr_climb_up(Compiler *c, const int *par, int a) {
   return o >= 0 && o < a ? o : -1;
 }
 
+/* May the load end early, at an exit, exit! or abort (of Kernel or Process, or with no receiver) that may run during
+   it: one whose window (elab_call_window) is not never and not after the load, or that has no point the record
+   places? The exit handlers then run with the statements past it not run, so no call in one is after the whole load
+   (ElabWindow.after). Asked once a record (LoadRecord.exit_load); an exit's own window, which the answer does not
+   decide (an exit that runs after the load ends nothing of it), reads it as no while it is asked */
+static int lr_exit_in_load(Compiler *c, LoadRecord *r) {
+  if (r->exit_load >= 0) return r->exit_load;
+  r->exit_load = 0;
+  int ends = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, i) {
+    const char *nm = nt_str(c->nt, i, "name");
+    if (ends || !nm || (strcmp(nm, "exit") && strcmp(nm, "exit!") && strcmp(nm, "abort"))) continue;
+    int recv = nt_ref(c->nt, i, "receiver");
+    const char *rn = recv >= 0 && nt_kind(c->nt, recv) == NK_ConstantReadNode ? nt_str(c->nt, recv, "name") : NULL;
+    if (recv >= 0 && !(rn && (!strcmp(rn, "Kernel") || !strcmp(rn, "Process")))) continue;
+    ElabWindow ew;
+    ends = elab_call_window(c, i, &ew) != ELAB_YES || (!ew.never && !ew.after);
+  }
+  return r->exit_load = (signed char)ends;
+}
+
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
   const int *par = elab_node_parents(c, &np);
-  int a = id;
-  *w = (ElabWindow){ { -1, -1 }, { -1, -1 }, 0, 0, 0, 0 };
-  while (a >= 0 && a < r->n && elab_point_of(c, a).region < 0) a = lr_climb_up(c, par, a);
+  int a = id, handler = 0;
+  *w = (ElabWindow){ { -1, -1 }, { -1, -1 }, 0, 0, 0, 0, 0 };
+  /* (an exit handler's block on the way, or where the climb stops: a block run later stands at its call's point; not
+     one whose Proc, at_exit's answer, is used, which the program may call during the load) */
+  for (;;) {
+    handler |= a >= 0 && a < np && lr_handler_body(c, par, np, a) &&
+               (nt_kind(c->nt, a) == NK_PostExecutionNode || !an_def_value_used(c->nt, par, par[a]));
+    if (!(a >= 0 && a < r->n && elab_point_of(c, a).region < 0)) break;
+    a = lr_climb_up(c, par, a);
+  }
   LoadPoint p = elab_point_of(c, a), end;
   if (!r->recorded || p.region < 0) return ELAB_UNKNOWN;
   lr_run_points(c);
@@ -18802,6 +18954,11 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   w->post = !w->closed && r->post;
   int run = lr_def_from(r, a);
   w->never = !g_ext_entries && nt_kind(c->nt, a) == NK_DefNode && run == LR_NEVER;
+  /* (an exit handler's body, which lr_rta runs once the load is over, and a method body first run there; not that
+     method where a handler's Proc may be kept and called during the load, which lr_rta does not follow, and the
+     handler that runs the method may be that one: LoadRecord.hesc) */
+  w->after = !w->never && (handler || (nt_kind(c->nt, a) == NK_DefNode && run == LR_POST && !r->hesc)) &&
+             !lr_exit_in_load(c, r);
   if (nt_kind(c->nt, a) == NK_DefNode && run > w->from.seq)   /* nor before the body may first run (lr_rta) */
     w->from.seq = run < w->to.seq ? run : w->to.seq - 1;
   if (nt_kind(c->nt, a) == NK_DefNode && !lr_runs_in(r, w->from.seq, w->from.seq + 1)) {
@@ -19157,8 +19314,10 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
   /* (a file the compiler did not read, an autoload's too, can give the class anything) */
   if (g_require_unread || !r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES ||
       (n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]))) < 0) return kinds;
-  return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, w.from) & kinds
-                               : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
+  /* (a call that runs only after the load, ElabWindow.after, is ordered after its last statement too) */
+  LoadPoint at = w.after ? w.to : w.from;
+  return keep && r->plan_depth ? lr_unset_kept(c, cls, owners, n, id, at) & kinds
+                               : lr_unsettled_of(c, cls, owners, n, kinds, id, at);
 }
 
 /* Did every mixin the record holds of cls -- its own, its superclasses'
@@ -24715,12 +24874,19 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
 
 /* The first source position of a write of the hook's parameter in node, and the last of a super, as line << 20 | col
    (lo, hi kept across the walk) */
+/* `base = base`: a write of the parameter that keeps the value it holds */
+static int lr_feat_self_write(const NodeTable *nt, int w, const char *param) {
+  if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+  int v = nt_ref(nt, w, "value");
+  return v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, v, "name"), param) &&
+         nt_int(nt, v, "depth", 0) == nt_int(nt, w, "depth", 0);
+}
 static void lr_feat_param_span(const NodeTable *nt, int node, const char *param, long long *first_w, long long *last_s) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   long long at = nt_int(nt, node, "node_line", 0) << 20 | (nt_int(nt, node, "node_col", 0) & 0xfffff);
   if (nt_is_lvar_kind(k) && k != NK_LocalVariableReadNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), param) &&
-      at < *first_w) *first_w = at;
+      !lr_feat_self_write(nt, node, param) && at < *first_w) *first_w = at;
   if (nt_is_super_kind(k) && at > *last_s) *last_s = at;
   if (lr_feat_stops(k)) return;
   int ch;
@@ -24751,7 +24917,8 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
       const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
       w = bn == 1 && nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause") < 0 ? bs[0] : -1;
     }
-    if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), param)) wrote = 1;
+    if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), param) &&
+        !lr_feat_self_write(nt, w, param)) wrote = 1;
   }
   return 0;
 }
@@ -24788,6 +24955,8 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
     free(deps);
     return 1;
   }
+  /* (`base = base` keeps the value: nothing runs) */
+  if (lr_feat_self_write(nt, s, param)) return 1;
   if (c->lrec) c->lrec->feat.anc_dirty = 1;
   if (k == NK_ForwardingSuperNode) return nt_ref(nt, s, "block") < 0;
   if (k == NK_SuperNode) {
@@ -25784,7 +25953,7 @@ static int lr_edit_count(Compiler *c, LrKind kind, int cls, int sg, LoadPoint p,
     /* A preceding callback can remove an existing name as well as
        restore an absent one. An unresolved hook proves neither. */
     if (!sg && body >= 0 && lr_hook_restores(c, body, name)) continue;
-    if (live && (body < 0 || lr_between_redefines_as(c, name, &body, 0, 1, sg, 1))) {
+    if (live && (body < 0 || lr_between_redefines_as(c, name, &body, 0, 1, sg, 0, 1))) {
       i = LR_EDIT_RUNTIME;
       break;
     }
@@ -30763,11 +30932,15 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
 
 /* A conditional change can leave a local forwarding entry even after
    a later word restores the inherited visibility. Track that distinction
-   when a class has only visibility words and the inherited method is stable. */
+   for visibility words on a stable inherited method, up to a removal. */
 static void lr_forwarding_words(Compiler *c, LrHist *h) {
   if (h->a < 0 || h->a >= c->nclasses || h->b || !h->n || h->v[0].kind != LR_VIS) return;
+  /* A trailing remove clears this same entry cell. Keep the visibility
+     writes that established the forwarding entry before it. */
+  int removed = h->v[h->n - 1].kind == LR_REMOVE;
+  int words = h->n - removed;
   int conditional = 0;
-  for (int i = 0; i < h->n; i++) {
+  for (int i = 0; i < words; i++) {
     const LrDef *v = &h->v[i];
     if (v->kind != LR_VIS || v->cut || v->absent || v->body || v->unplaced || v->gate) return;
     conditional |= v->may;
@@ -30776,9 +30949,10 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
      Its history has no def to carry the visibility cell. */
   int call = class_def_record(c->nt, c->classes[h->a].def_node);
   int member = call >= 0 && struct_member_accessor(c, call, h->name);
-  /* String equality can observe an inherited to_str before and after
-     an unconditional visibility change, without calling it by name. */
-  if (!conditional && !member && !sp_streq(h->name, "to_str")) return;
+  /* A removal needs a cell even when the visibility was unconditional.
+     String equality can observe an inherited to_str across that change. */
+  if (removed && member) return;
+  if (!conditional && !member && !removed && !sp_streq(h->name, "to_str")) return;
   if (!lr_vis_cellable(c, h, NULL)) return;
   if (member) {
     h->forward_owner = h->a;
@@ -30788,13 +30962,13 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
   int owner;
   int base = lr_word_inherited_vis(c, h, h->v[0].node, &owner);
   if (base < 0) return;
-  for (int i = 1; i < h->n; i++) {
+  for (int i = 1; i < words; i++) {
     int next;
     if (lr_word_inherited_vis(c, h, h->v[i].node, &next) != base || next != owner) return;
   }
   h->forward_owner = owner;
   int inherited = ELAB_YES;
-  for (int i = 0; i < h->n; i++) {
+  for (int i = 0; i < words; i++) {
     LrDef *v = &h->v[i];
     if (v->vis != base && inherited != ELAB_NO) {
       inherited = v->may ? ELAB_UNKNOWN : ELAB_NO;
@@ -30805,7 +30979,8 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
 }
 static int lr_forwarding_cell(const LoadRecord *r, const LrHist *h, ElabForwarding *out) {
   if (!h || !h->forwarding) return -1;
-  if (out) *out = (ElabForwarding){ h->v, h->name, h->n, h->forwarding - 1, h->a, h->forward_owner };
+  int words = h->n - (h->v[h->n - 1].kind == LR_REMOVE);
+  if (out) *out = (ElabForwarding){ h->v, h->name, words, h->forwarding - 1, h->a, h->forward_owner };
   return (int)(h - r->hist);
 }
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {

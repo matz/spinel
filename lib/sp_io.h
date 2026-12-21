@@ -136,6 +136,9 @@ double sp_io_timeout_seconds(sp_File *f);
 const char *sp_File_read_timed(sp_File *f, sp_int n);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 int sp_io_readiness_fd(sp_File *f, int *buffered);
+#ifdef __APPLE__
+sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length);
+#endif
 FILE *sp_io_hold(sp_File *f);      /* a use of the stream, NULL once a close began */
 void sp_io_release(sp_File *f);   /* drops sp_io_hold's use */
 

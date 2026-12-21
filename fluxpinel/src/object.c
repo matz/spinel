@@ -1672,6 +1672,8 @@ static void fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   free((char *)k->autoload);
   k->autoload = strdup(path);
   k->internal = 0;
+  sp_StrArray *feats = sp_get_loaded_features();   /* (a frozen list is no place to look: the rebuild of CRuby's index raises) */
+  k->provided = feats && !feats->frozen && fx_autoload_provided(path);
 }
 
 static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path) {
@@ -1727,6 +1729,21 @@ static void fx_autoload_require(const char *path) {
   fx_send(L.main, "require", 1, &arg);
 }
 
+/* The paths whose file an autoload ran. A module statement on another constant that waits for such a file is no
+   reopening, and CRuby raises NameError for it. */
+static char **fx_autoloaded;
+static int fx_nautoloaded, fx_cautoloaded;
+static int fx_autoloaded_has(const char *path) {
+  for (int i = 0; i < fx_nautoloaded; i++)
+    if (!strcmp(fx_autoloaded[i], path)) return 1;
+  return 0;
+}
+static void fx_autoloaded_add(const char *path) {
+  if (fx_autoloaded_has(path)) return;
+  if (fx_nautoloaded == fx_cautoloaded) fx_autoloaded = realloc(fx_autoloaded, sizeof *fx_autoloaded * (size_t)(fx_cautoloaded = fx_cautoloaded ? fx_cautoloaded * 2 : 8));
+  fx_autoloaded[fx_nautoloaded++] = strdup(path);
+}
+
 static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   if (!k->internal && fx_autoload_provided(k->autoload)) return NULL;
   /* a copy: the definition of the constant in the file frees k->autoload,
@@ -1745,6 +1762,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     else fx_require_lib(path);
     sp_exc_top--;
     fx_autoload_ran(path);
+    fx_autoloaded_add(path);
     free(path);
   } else {
     FX_TRY_LANDED(depth);

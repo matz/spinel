@@ -4191,6 +4191,19 @@ void emit_str_elem_param(Compiler *c, int block, const char *param, const char *
   else
     buf_printf(b, " const char *lv_%s = sp_strbuf_read(%s);", local, element);
 }
+/* The same for an element made fresh each turn (`bytes`, the step's answer),
+   which no list holds: as bytes it is rooted for the turn */
+void emit_fresh_str_elem_param(Compiler *c, int block, const char *param, const char *local,
+                               const char *bytes, Buf *b) {
+  Scope *scope = param ? comp_scope_of(c, block) : NULL;
+  LocalVar *slot = scope ? scope_local(scope, param) : NULL;
+  if ((slot && slot->type == TY_POLY) || elem_param_is_handle(c, slot, TY_STRING)) {
+    char element[128];
+    snprintf(element, sizeof element, "sp_String_new_shared(%s)", bytes);
+    emit_str_elem_param(c, block, param, local, element, b);
+  }
+  else buf_printf(b, " const char *lv_%s = %s; SP_GC_ROOT_STR(lv_%s);", local, bytes, local);
+}
 
 /* Block iteration lowered to an inline C for-loop. Handles n.times,
    array.each, range.each, n.upto/downto. Returns 1 if handled. */

@@ -10362,6 +10362,114 @@ static int value_handed_on(const NodeTable *nt, const int *parent, int u) {
   return value_handed_on_d(nt, parent, u, 0, 0);
 }
 
+/* The compiler class_value_escapes asks for: a name of consumes_args that a
+   method of the program's defines (`def ==(o) = o.new`) may keep or use its
+   argument, so it consumes nothing there. The comparisons call each other
+   (`!=` and `===` call `==`, Comparable's `<` calls `<=>`, Array#include?
+   calls `==`), so a program method of any of them leaves every one of them,
+   and a `case` subject handed to `===`, consuming nothing. */
+static Compiler *vho_c;
+/* set while the value asked about is a class constant: the rules below
+   hand on only those. A `.class` or `self` value keeps the consuming
+   reading -- one of an unknown class handed on is every class escaping. */
+static int vho_const;
+static const char *const vho_compares[] = {
+  "==", "!=", "===", "equal?", "eql?", "<", "<=", ">", ">=", "<=>", "include?", NULL };
+static int vho_user_defines(const char *name) {
+  int ncc = 0;
+  comp_cmethod_candidates(vho_c, name, &ncc);
+  return ncc > 0 || an_user_defines_method(vho_c, name);
+}
+/* May a program method of name `name` keep or use its argument? Not where
+   each of its defs is an instance `def ==(o)` of one required parameter
+   its body never reads (`def ==(o) = true`): the class handed to it goes
+   nowhere, and is consumed as by the builtin. A class-side method, an
+   alias of the name, a def made otherwise (define_method) or of another
+   shape may; so may any def where the program reads locals by no name
+   (`binding`, `local_variables`, an eval). */
+static int vho_def_ignores_arg(const NodeTable *nt, const Scope *sc) {
+  int dn = sc->def_node;
+  if (sc->is_cmethod || dn < 0 || nt_kind(nt, dn) != NK_DefNode || nt_ref(nt, dn, "receiver") >= 0) return 0;
+  int pn = nt_ref(nt, dn, "parameters");
+  if (pn < 0) return 0;
+  int rn = 0, on = 0, qn = 0, kn = 0;
+  const int *rv = nt_arr(nt, pn, "requireds", &rn);
+  nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn);
+  if (rn != 1 || on || qn || kn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 ||
+      nt_ref(nt, pn, "block") >= 0 || nt_kind(nt, rv[0]) != NK_RequiredParameterNode) return 0;
+  const char *pnm = nt_str(nt, rv[0], "name");
+  return pnm && !an_tree_reads_local(nt, nt_ref(nt, dn, "body"), pnm);
+}
+static int vho_reads_locals_unnamed(const NodeTable *nt) {
+  static const char *const rd[] = { "binding", "local_variables", "eval", "instance_eval", "class_eval",
+                                    "module_eval", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (str_in(nt_str(nt, id, "name"), rd)) return 1;
+  return 0;
+}
+static int vho_def_may_keep(const char *name) {
+  if (!vho_user_defines(name)) return 0;
+  int ncc = 0;
+  comp_cmethod_candidates(vho_c, name, &ncc);
+  if (ncc > 0 || an_alias_first(vho_c, name) >= 0) return 1;
+  int found = 0;
+  for (int i = 0; i < vho_c->nscopes; i++) {
+    const Scope *sc = &vho_c->scopes[i];
+    if (!sc->name || !sp_streq(sc->name, name)) continue;
+    if (!vho_def_ignores_arg(vho_c->nt, sc)) return 1;
+    found = 1;
+  }
+  return !found;
+}
+static const NodeTable *vuc_nt; static int vuc_count = -1, vuc_nscopes = -1, vuc_ans;
+static unsigned vuc_ver;
+static int vho_user_compares(void) {
+  if (!vho_c || !vho_const) return 0;
+  const NodeTable *nt = vho_c->nt;
+  if (vuc_nt == nt && vuc_count == nt->count && vuc_ver == nt->version && vuc_nscopes == vho_c->nscopes) return vuc_ans;
+  int ans = 0, any = 0;
+  for (int i = 0; vho_compares[i] && !ans; i++) {
+    if (!vho_user_defines(vho_compares[i])) continue;
+    any = 1;
+    ans = vho_def_may_keep(vho_compares[i]);
+  }
+  if (any && !ans) ans = vho_reads_locals_unnamed(nt);
+  vuc_nt = nt; vuc_count = nt->count; vuc_ver = nt->version; vuc_nscopes = vho_c->nscopes; vuc_ans = ans;
+  return ans;
+}
+/* `x === arg` and a `when x` test call x's own ===: a Proc's or a Method's
+   (`->(k) { k.new }`, a constant holding one too) runs code with arg. Only a
+   literal's or a class's or module's === (a program `def self.===` makes the
+   class escape as its self) is taken as consuming it. */
+static int vho_static_eqq_recv(const NodeTable *nt, int x) {
+  if (x < 0) return 0;
+  switch (nt_kind(nt, x)) {
+    case NK_ConstantReadNode: case NK_ConstantPathNode:
+      return vho_c && const_node_class_index(vho_c, x) >= 0;
+    case NK_StringNode: case NK_SymbolNode:
+    case NK_IntegerNode: case NK_FloatNode: case NK_RegularExpressionNode: case NK_RangeNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+      return 1;
+    default:
+      return 0;
+  }
+}
+/* does every `when` test of case node cs call a constant's or a literal's === */
+static int vho_static_when_tests(const NodeTable *nt, int cs) {
+  int nw = 0; const int *ws = nt_arr(nt, cs, "conditions", &nw);
+  for (int i = 0; i < nw; i++) {
+    if (nt_kind(nt, ws[i]) != NK_WhenNode) return 0;
+    int nc = 0; const int *cv = nt_arr(nt, ws[i], "conditions", &nc);
+    for (int j = 0; j < nc; j++) if (!vho_static_eqq_recv(nt, cv[j])) return 0;
+  }
+  return 1;
+}
+static int consumes_arg_of(const char *name, const char *const *consumes_args) {
+  if (!str_in(name, consumes_args)) return 0;
+  if (!vho_c || !vho_const) return 1;
+  if (str_in(name, vho_compares)) return !vho_user_compares();
+  return !vho_def_may_keep(name) && !(vho_user_defines(name) && vho_reads_locals_unnamed(vho_c->nt));
+}
+
 static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int chosen, int depth) {
   static const char *const passes_recv[] = {
     "method", "public_method", "send", "public_send", "__send__", "then", "tap",
@@ -10384,6 +10492,8 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
        consumes it */
     if (pk == NK_EmbeddedStatementsNode) { u = p; continue; }
     /* a condition, a pattern, a `when` or `in` clause's tests */
+    if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && vho_const &&
+        (vho_user_compares() || !vho_static_when_tests(nt, p))) return 1;
     if (pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_CaseMatchNode ||
         pk == NK_WhenNode || pk == NK_InNode)
       return 0;
@@ -10406,8 +10516,16 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
     }
     if (pk == NK_ArgumentsNode) {
       int call = parent[p];
+      /* (`raise K, arg` hands arg to K.exception, the program's initialize
+         among them: only the first argument of a raise is consumed) */
+      if (vho_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "raise")) {
+        int an = 0; const int *av = nt_arr(nt, p, "arguments", &an);
+        if (an > 0 && av[0] != up.node) return 1;
+      }
+      if (vho_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "===") &&
+          !vho_static_eqq_recv(nt, nt_ref(nt, call, "receiver"))) return 1;
       if (call >= 0 && nt_kind(nt, call) == NK_CallNode &&
-          str_in(nt_str(nt, call, "name"), consumes_args)) return 0;
+          consumes_arg_of(nt_str(nt, call, "name"), consumes_args)) return 0;
       return 1;
     }
     return 1;
@@ -10559,7 +10677,10 @@ int class_value_escapes(Compiler *c, int cid) {
     }
     else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
     /* (a self read at run time is held boxed, whatever reads it: ie_rself_literal) */
+    vho_c = c;
+    vho_const = k == NK_ConstantReadNode || k == NK_ConstantPathNode;
     int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(nt, parent, u);
+    vho_c = NULL; vho_const = 0;
     /* An Object reopening receives its receiver boxed, including a class
        constant consumed directly by the call. Likewise `C.instance_eval` /
        `self.instance_eval` hands the receiver class into its block as `self`. */

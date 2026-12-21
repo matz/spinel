@@ -812,6 +812,7 @@ static const char *fx_rs_owner(const char *cls, const char *mn);
 static const char *fx_rs_sing_owner(const char *cls, const char *mn);
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton);
 static void fx_bt_builtin_exit(int *d);
+static int fx_rs_has_row(const char *name);
 static int fx_rs_instance(const char *cls, const char *mn);
 static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_private(const char *cls, const char *mn);

@@ -45564,6 +45564,14 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       int ix = k >= 0 && k < c->nclasses ? comp_attr_ivar_index(&c->classes[k], nm) : -1;
       if (ix >= 0) psb_collect_ivar(c, c->classes[k].ivars[ix], k, elems, s, depth);
     }
+    /* ...on a boxed receiver: each class's reader of the name it may be (an attribute writer's Symbol,
+       written where psb_collect does not look, is one made at run time: psb_ivar_untraced) */
+    else if (ntg == 0 && nm && rv >= 0 && nt_ref(nt, node, "arguments") < 0 && infer_type(c, rv) == TY_POLY) {
+      for (int k = 0; k < c->nclasses; k++) {
+        int ix = comp_attr_ivar_index(&c->classes[k], nm);
+        if (ix >= 0) psb_collect_ivar(c, c->classes[k].ivars[ix], k, elems, s, depth);
+      }
+    }
     return;
   }
   case NK_LocalVariableReadNode: {

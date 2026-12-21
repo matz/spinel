@@ -5445,8 +5445,13 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
    X.new makes and their subclasses inherit ahead of Struct's */
 static int struct_iter_written(Compiler *c, int ci, const char *name) {
   if (call_target(c, -1, ci, name, CT_OWN | CT_SHARED, NULL) >= 0) return 1;
-  for (int a = c->classes[ci].parent, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++)
-    if (!c->classes[a].is_struct && call_target(c, -1, a, name, CT_OWN | CT_SHARED, NULL) >= 0) return 1;
+  for (int a = c->classes[ci].parent, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++) {
+    int mi = call_target(c, -1, a, name, CT_OWN | CT_SHARED, NULL);
+    if (mi < 0) continue;
+    /* (a Struct class above has the iterator Struct's own, made for it, unless it wrote one) */
+    int dn = mi < c->nscopes ? c->scopes[mi].def_node : -1;
+    if (!c->classes[a].is_struct || (dn >= 0 && !nt_str(c->nt, dn, "synth"))) return 1;
+  }
   return 0;
 }
 

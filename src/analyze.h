@@ -480,6 +480,9 @@ void const_writes_free(Compiler *c);
    module's) stops the lookup, the core's methods' too, ELAB_UNKNOWN when
    the record cannot say. */
 int elab_main_singleton_at(Compiler *c, const char *name, LoadPoint p, const LrDef **out);
+/* The scope of the one top-level `def self.name` (main's singleton
+   method) when no other def of the name exists, -1 otherwise. */
+int an_main_singleton_only(Compiler *c, const char *name);
 /* What a self-call of `name` on main (from_object: on another Object
    instance, Object's chain alone) meets at p, in CRuby's lookup order:
    main's singleton (its prepends and own methods, EMC_MAIN; the core's of

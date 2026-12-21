@@ -33674,6 +33674,17 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
       snprintf(mark, sizeof mark, "\x01%d", ixm);
       cr_add_name(out, n, cap, mark);
     }
+    /* `o.foo` on a value that may be main reaches main's singleton method
+       of the name (emit_main_singleton_on_value) */
+    if (nm && nt_ref(nt, id, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, id, "receiver")) != NK_SelfNode &&
+        nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
+      int msi = an_main_singleton_only(c, nm);
+      if (msi >= 0) {
+        char mark[24];
+        snprintf(mark, sizeof mark, "\x01%d", msi);
+        cr_add_name(out, n, cap, mark);
+      }
+    }
     /* `method(:foo)` takes a reference to foo without calling it; the target
        must still be emitted, so treat the symbol arg as a called name. */
     if (nm && (sp_streq(nm, "method") || sp_streq(nm, "instance_method"))) {

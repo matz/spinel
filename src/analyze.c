@@ -51568,6 +51568,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_EMPTY_HASH_COMPARE_BY_IDENTITY); /* {}.compare_by_identity -> Hash.new.compare_by_identity */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG);     /* define_method(:m, -> { }) -> define_method(:m) { } */
   lower_run(c, &lc, LW_DEFINE_METHOD_PROC_ARG_EVAL); /* the same in a `K.class_eval do .. end` */
+  /* (a define_method of another module's method is a def by now) */
+  AN_STEP_V("desugar_rescued_module_function", desugar_rescued_module_function(c));   /* begin; def h; rescue; def h; end; module_function :h -> def self.h beside each, private :h */
   lower_run(c, &lc, LW_DEFINE_METHOD_CAPTURES);     /* class body local a define_method reads -> a global */
   lower_run(c, &lc, LW_DEFINE_METHOD_KEYWORDS);     /* define_method(:m) { |k: 1| } -> def m(k: 1) */
   lower_run(c, &lc, LW_NAME_ANON_BLOCK_KWREST);

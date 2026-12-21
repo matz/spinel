@@ -41249,6 +41249,114 @@ int desugar_core_initialize_calls(Compiler *c) {
   return changed;
 }
 
+/* The defs of `name` a statement of a module body ends with, one for each way through it (a begin's body and each
+   of its rescue clauses, each arm of an if), with the statement list each closes: their number, or -1 where a way
+   ends with anything else or there are more than cap. */
+enum { MFR_MAX = 16 };
+typedef struct { int def[MFR_MAX], list[MFR_MAX], n; } MfrDefs;
+static int mfr_ends(const NodeTable *nt, int n, const char *name, MfrDefs *q) {
+  if (n < 0) return 0;
+  switch (nt_kind(nt, n)) {
+    case NK_StatementsNode: {
+      int m = 0; const int *v = nt_arr(nt, n, "body", &m);
+      if (m == 0) return 0;
+      int last = v[m - 1];
+      if (nt_kind(nt, last) != NK_DefNode) return mfr_ends(nt, last, name, q);
+      if (nt_ref(nt, last, "receiver") >= 0 || !sp_streq(nt_str(nt, last, "name"), name) || q->n == MFR_MAX) return 0;
+      q->def[q->n] = last;
+      q->list[q->n++] = n;
+      return 1;
+    }
+    case NK_BeginNode:
+      if (nt_ref(nt, n, "else_clause") >= 0 || nt_ref(nt, n, "ensure_clause") >= 0) return 0;
+      if (!mfr_ends(nt, nt_ref(nt, n, "statements"), name, q)) return 0;
+      for (int rc = nt_ref(nt, n, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent"))
+        if (!mfr_ends(nt, nt_ref(nt, rc, "statements"), name, q)) return 0;
+      return 1;
+    /* (a condition folded to a literal, a RUBY_VERSION test: the one arm it takes) */
+    case NK_IfNode: case NK_UnlessNode: {
+      int un = nt_kind(nt, n) == NK_UnlessNode, pr = nt_ref(nt, n, "predicate");
+      NodeKind pk = pr >= 0 ? nt_kind(nt, pr) : NK_NONE;
+      int dead_then = pk == (un ? NK_TrueNode : NK_FalseNode), dead_else = pk == (un ? NK_FalseNode : NK_TrueNode);
+      return (dead_then || mfr_ends(nt, nt_ref(nt, n, "statements"), name, q)) &&
+             (dead_else || mfr_ends(nt, nt_ref(nt, n, un ? "else_clause" : "subsequent"), name, q));
+    }
+    case NK_ElseNode: return mfr_ends(nt, nt_ref(nt, n, "statements"), name, q);
+    default: return 0;
+  }
+}
+/* The class or module body node n stands in, or -1 */
+static int mfr_body_of(const NodeTable *nt, const int *par, int n) {
+  for (int p = par[n]; p >= 0; p = par[p]) if (nt_is_class_or_mod_kind(nt_kind(nt, p))) return p;
+  return -1;
+}
+/* Does the program name method `name` of module mod other than by the defs of q and the word's own argument arg:
+   another def, or a Symbol or a String of it (an alias, an attr, a define_method, an undef) in a body of that module's
+   name, or a def of it on a receiver other than self; or does it name a singleton_method_added hook, which would see
+   the copies made in another place? */
+static int mfr_named_elsewhere(const NodeTable *nt, const int *par, int mod, const char *name, const MfrDefs *q, int arg) {
+  const char *mn = class_def_name(nt, mod);
+  if (!mn) return 1;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *v = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value")
+                  : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (!v) continue;
+    if (sp_streq(v, "singleton_method_added")) return 1;
+    if (id == arg || !sp_streq(v, name)) continue;
+    int mine = 0;
+    for (int i = 0; i < q->n && !mine; i++) mine = q->def[i] == id;
+    if (mine) continue;
+    int rv = k == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 1;
+    int b = mfr_body_of(nt, par, id);
+    const char *bn = b >= 0 ? class_def_name(nt, b) : NULL;
+    if (b >= 0 && (!bn || sp_streq(bn, mn))) return 1;
+  }
+  return 0;
+}
+/* `begin; def h ..; rescue E; def h ..; end; module_function :h` -> a `def self.h` of the same body after each
+   `def h`, and `private :h`. Which def is live at the word is known only when the program runs, and the word's copy
+   had no one body to take; each def makes its own copy instead, so the module's h and the instances' are always of
+   the same def, as the word leaves them. Only where the word follows the begin, and every way through the begin ends
+   with a def of the name, so that nothing runs between a def and the word. */
+int desugar_rescued_module_function(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (!class_def_is_module(nt, id)) continue;
+    int body = class_def_body(nt, id), m = 0;
+    const int *v = body >= 0 ? nt_arr(nt, body, "body", &m) : NULL;
+    for (int i = 1; i < m; i++) {
+      int w = v[i], an = 0;
+      if (nt_kind(nt, w) != NK_CallNode || !sp_streq(nt_str(nt, w, "name"), "module_function") ||
+          nt_kind(nt, v[i - 1]) != NK_BeginNode || nt_ref(nt, v[i - 1], "rescue_clause") < 0 ||
+          nt_ref(nt, w, "receiver") >= 0 || nt_ref(nt, w, "block") >= 0) continue;
+      const int *av = nt_call_args(nt, w, &an);
+      const char *name = an == 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+      MfrDefs q = { .n = 0 };
+      if (!name || !mfr_ends(nt, v[i - 1], name, &q)) continue;
+      const int *par = nt_parents(nt);
+      if (!par || mfr_named_elsewhere(nt, par, id, name, &q, av[0])) continue;
+      for (int d = 0; d < q.n; d++) {
+        int cp = nt_clone_subtree(nt, q.def[d]), self = nt_new_node(nt, "SelfNode"), ln = 0;
+        nt_node_set_ref(nt, cp, "receiver", self);
+        const int *lv = nt_arr(nt, q.list[d], "body", &ln);
+        int *nl = sp_xmalloc(sizeof *nl * (size_t)(ln + 1));
+        memcpy(nl, lv, sizeof *nl * (size_t)ln);
+        nl[ln] = cp;
+        nt_node_set_arr(nt, q.list[d], "body", nl, ln + 1);
+        free(nl);
+      }
+      nt_node_set_str(nt, w, "name", "private");
+      comp_grow_node_arrays(c);
+      v = nt_arr(nt, body, "body", &m);
+      changed = 1;
+    }
+  }
+  return changed;
+}
+
 /* Random::Formatter#random_number on a Random, the Random class, or a boxed
    value of either: rand where the two agree, with no argument (a Float in
    [0, 1)) or a positive Integer literal (an Integer below it). They differ

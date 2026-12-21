@@ -461,6 +461,10 @@ typedef struct {
    and temporary travel together across nested dispatches and rollback. */
 typedef struct { int call, tmp; } CgCtorBlock;
 
+/* A nested call can read the enclosing default's class until it supplies
+   its own. Only the frame which emitted the token owns its spelling. */
+typedef struct { char *text; int mi, borrowed; } CgClassArg;
+
 typedef struct {
   TyKind        ret_type;
   int           ret_handle;
@@ -511,6 +515,7 @@ typedef struct {
   int           yblk_celled;       /* self-recursive lowered yield method (forwards block param) */
   int           stmt_cur;
   int           stmt_prev;
+  CgClassArg    class_arg;
   int           open_defaults;
   int           ivar_nil_guarded_id;
   int           hash_cap_inner;

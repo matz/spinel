@@ -610,6 +610,11 @@ int emit_op_hash_rehash(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* A type that is never a Hash and has no #to_hash: replace raises TypeError for it (sp_poly_hash_replace) */
+static int ty_is_scalar_replace_arg(TyKind t) {
+  return t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_NIL || t == TY_SYMBOL || ty_is_string(t) || ty_is_array(t);
+}
+
 /* replace(other). An argument of the receiver's own variant is copied in
    place. Replace with a DIFFERENT hash variant: the receiver slot has
    widened to the universal PolyPoly hash (see infer), so it takes the boxed
@@ -691,7 +696,8 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
      with x a Hash.new(1) held boxed): the run time checks it is a Hash and
      writes its entries, default and default proc back into the receiver,
      the call's answer (not where the call is typed another variant) */
-  if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && ot == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED &&
+  if (ty_is_hash(rt) && cvk == TY_UNKNOWN && !dyn && ((ot == TY_POLY && repr_of(c, argv[0]).kind == RK_BOXED) ||
+                                                      ty_is_scalar_replace_arg(ot)) &&
       repr_as_ty(c, x->id) == rt) {
     int th = ++g_tmp;
     buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);

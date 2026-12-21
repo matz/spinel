@@ -8489,7 +8489,7 @@ static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, i
    setter may: those are answered as before, the record not counting what
    they call. */
 static int lr_variable_op_write(NodeKind k) {
-  return k == NK_InstanceVariableOperatorWriteNode || k == NK_ClassVariableOperatorWriteNode;
+  return k == NK_InstanceVariableOperatorWriteNode || k == NK_ClassVariableOperatorWriteNode || k == NK_GlobalVariableOperatorWriteNode;
 }
 
 /* The name a super at node n calls the next method of: the name of the def
@@ -8669,12 +8669,14 @@ static int lr_call_node_defines(Compiler *c, int n, int direct, int depth) {
   return o;
 }
 
+static int lr_gvar_write_kind(NodeKind k) {
+  return k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
+         k == NK_GlobalVariableOperatorWriteNode || k == NK_GlobalVariableTargetNode;
+}
 static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   static const NodeKind kinds[] = {
     NK_DefNode, NK_AliasMethodNode, NK_AliasGlobalVariableNode, NK_UndefNode, NK_YieldNode,
-    NK_SuperNode, NK_ForwardingSuperNode, NK_ForwardingArgumentsNode, NK_GlobalVariableWriteNode,
-    NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode, NK_GlobalVariableOperatorWriteNode,
-    NK_GlobalVariableTargetNode,
+    NK_SuperNode, NK_ForwardingSuperNode, NK_ForwardingArgumentsNode,
     NK_LoadNode };   /* (a require or require_relative the parse made a LoadNode: its file's top level may run when the body does) */
   const NodeTable *nt = c->nt;
   if (n < 0) return 0;
@@ -8682,6 +8684,13 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   int nc = 0, o = lr_variable_write(k) ? LR_OPAQUE_WRITES : 0;
   const NodeKind *ck = elab_const_write_kinds(&nc);
   int tree = direct == LR_DEFINES_TREE;
+  /* (a write of a global: one the run time owns has a setter that may call back, `$stdout = obj` asks obj's
+     respond_to?, `$0 = obj` its to_str; the program's own global only writes, as an instance variable does) */
+  if (lr_gvar_write_kind(k)) {
+    const char *gn = nt_str(nt, n, "name");
+    if (!gn || gn[0] != '$' || gvar_name_runtime_owned(gn + 1)) return LR_OPAQUE_DEFINES;
+    o = LR_OPAQUE_WRITES;
+  }
   if (k == NK_DefNode && !tree && c->lrec->watch && (nt_ref(nt, n, "receiver") < 0 || c->lrec->watch_sg) &&
       sp_streq(nt_str(nt, n, "name"), c->lrec->watch))
     return LR_OPAQUE_DEFINES;   /* (the def the ask watches for) */

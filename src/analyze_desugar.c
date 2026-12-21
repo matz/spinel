@@ -19737,7 +19737,7 @@ static int hash_two_value_iter(const char *name) {
 static int enum_pair_spread_iter(const char *name) {
   static const char *const names[] = {
     "map", "collect", "flat_map", "collect_concat", "filter_map", "count", "take_while",
-    "find_index", "any?", "all?", "none?", "one?", "each", "uniq", NULL };
+    "find_index", "any?", "all?", "none?", "one?", "each", "uniq", "to_h", NULL };
   return str_in(name, names);
 }
 

@@ -7277,6 +7277,7 @@ int bsub_op_call(Compiler *c, int id, const char *name) {
    written (#5117). */
 int proc_form_live(Compiler *c, int s) {
   Scope *pf = &c->scopes[s];
+  if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
   if (si < 0 || c->scopes[si].reachable) return 1;

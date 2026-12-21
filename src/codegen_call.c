@@ -22717,17 +22717,20 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 && grt == TY_POLY &&
                   (is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) &&
                   sp_streq(dflt, "sp_box_nil()") && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-                  !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm) &&
-                  !subtree_has_side_effect(c, recv);
+                  !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm);
+      /* (the receiver runs once, into a rooted temp the miss reads too: `[Plain.new, nil][0].send(...)`) */
+      int icv = -1;
       if (icopy) {
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
-        buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr, tr);
         emit_expr_for_effect(c, argv[0], b);
         buf_printf(b, "), _t%d) : ", tr);
+        icv = view_bind(recv, "_t%d", tr);
       }
       if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
       else buf_puts(b, dflt);
+      if (icv >= 0) view_unbind(icv);
       if (icopy) buf_puts(b, "; })");
       return 1;
     }

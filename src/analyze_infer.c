@@ -12208,8 +12208,15 @@ int an_push_widens_fresh(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   int cat = nm && sp_streq(nm, "concat");
   if (!nm || recv < 0 || !(is_push_alias(nm) || cat) || nt_ref(nt, id, "block") >= 0) return 0;
-  if (nt_kind(nt, nt_paren_single(c->nt, recv)) != NK_CallNode) return 0;
   TyKind rt = infer_type(c, recv);
+  /* `(a; fresh)` answers its last statement's Array, held by nothing else either */
+  while (nt_kind(nt, recv) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, recv, "body"), cnt = 0;
+    const int *stmts = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
+    if (cnt < 1 || !stmts) break;
+    recv = stmts[cnt - 1];
+  }
+  if (nt_kind(nt, recv) != NK_CallNode) return 0;
   if (!ty_is_prim_array(rt)) return 0;
   /* a program's own Array#push (or <<) answers what it answers */
   if (!cplan_builtin_call(c, id) && array_hash_reopen_owner(c, id, rt, nm) >= 0) return 0;

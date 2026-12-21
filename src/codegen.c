@@ -5570,8 +5570,10 @@ void emit_poly_iter_obj_reject_as(Compiler *c, int call, int tv, const char *nam
     ClassInfo *ci = &c->classes[k];
     if (!ci->instantiated || ci->is_native_class || is_builtin_reopen(ci->name)) continue;
     if (!is_plain_builtin_superclass(class_builtin_superclass(c, k))) continue;
-    if (comp_enum_behind(c, k) || call_target(c, call, k, name, 0, NULL) >= 0 ||
-        call_target(c, call, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) continue;
+    /* Enumerable has find_index but no index or rindex */
+    int owns = is_string_index(shown) ? call_target(c, call, k, shown, 0, NULL) >= 0
+                                      : comp_enum_behind(c, k) || call_target(c, call, k, name, 0, NULL) >= 0;
+    if (owns || call_target(c, call, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) continue;
     buf_printf(&arms, " case %d:", k);
   }
   if (arms.p && arms.p[0])

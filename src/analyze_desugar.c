@@ -35122,7 +35122,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       int bounded = held && !held->all;
       /* The listed classes and the held ones, in class order. (A pinned call's
          lookup may answer a method its classes' tables do not: every class is asked) */
-      const EnumArmClasses *may = cplan_pinned(c, id) ? NULL : enum_arm_classes(c, &arms, qn, an);
+      const char *iwa = nt_str(nt, copy, "enum_walk_as");
+      const EnumArmClasses *may = cplan_pinned(c, id) || (iwa && is_string_index(iwa)) ? NULL : enum_arm_classes(c, &arms, qn, an);
       for (int k = -1, kq = 0;;) {
         if (!may) k++;
         else {
@@ -35140,7 +35141,12 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
            exact: a subclass that includes Enumerable answers through it */
         if (c->classes[k].is_native_class || is_enumerable_module_name(c->classes[k].name)) continue;
         int defines = comp_poly_arm_defines_n(c, k, qn, an) || (an == 0 && call_attr_target(c, id, k, qn, CT_ATTR, NULL));
-        if (!defines && (in_copy || !(class_lacks_enumerable(c, id, k) ||
+        /* a block index or rindex: Enumerable has find_index only, so an includer's call is the
+           NoMethodError of the arm as written */
+        const char *wa = nt_str(nt, copy, "enum_walk_as");
+        int idx_walk = !in_copy && wa && is_string_index(wa) &&
+                       (!bounded || cls_set_has(held, k));
+        if (!defines && !idx_walk && (in_copy || !(class_lacks_enumerable(c, id, k) ||
                                       (bounded && cls_set_has(held, k) && !class_is_builtin_or_standin(c, k) && comp_plain_class(c, k) && class_lacks_enumerable_any(c, id, k, 1))))) continue;
         exact[ndef] = !defines;
         defcls[ndef++] = k;

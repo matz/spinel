@@ -2050,7 +2050,16 @@ static sp_RbVal fx_bsub_unview(sp_RbVal v) {
 }
 
 /* The class of an instance, for the runtime; -1 for a plain value. */
+/* The count of the super operators that run now, in any fiber: the frame stack is read only while one runs. */
+static int fx_plain_live;
+
 static int fx_hook_bsub_cls(sp_RbVal v) {
+  /* the receiver and the argument of a builtin operator that super calls are plain to the runtime while it runs
+     in the fiber of the call */
+  if (fx_plain_live && v.v.p) {
+    const void *const *pl = fx_fs()->plain;
+    if (v.v.p == pl[0] || v.v.p == pl[1]) return -1;
+  }
   const FxSubTail *t = fx_bsub_tail(v);
   return t ? (int)t->inst_id : -1;
 }

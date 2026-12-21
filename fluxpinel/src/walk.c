@@ -2296,13 +2296,28 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
     /* the builtin operator reads the values: on the instance it would run
        the operator of the program again */
-    sp_RbVal plain[2] = { sp_box_nil(), argv[0] };
-    SP_GC_ROOT_RBVAL(plain[0]);
-    SP_GC_ROOT_RBVAL(plain[1]);
-    plain[0] = sp_poly_dup(f->self, 0);
-    if (argv[0].tag == SP_TAG_OBJ && argv[0].v.p == f->self.v.p) plain[1] = plain[0];
-    else if (fx_bsub_tail(argv[0])) plain[1] = sp_poly_dup(argv[0], 0);
-    if (fx_builtin_call(plain[0], name, 1, plain + 1, NULL, &out)) return out;
+    FxFrameStack *fs = fx_fs();
+    const void *saved[2] = { fs->plain[0], fs->plain[1] };
+    const int depth = fs->depth;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fs->plain[0] = f->self.v.p;
+      fs->plain[1] = fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
+      fx_plain_live++;
+      int done = fx_builtin_call(f->self, name, 1, argv, NULL, &out);
+      sp_exc_top--;
+      fx_plain_live--;
+      fs->plain[0] = saved[0];
+      fs->plain[1] = saved[1];
+      if (done) return out;
+    } else {
+      FX_TRY_LANDED(depth);
+      fx_plain_live--;
+      fs->plain[0] = saved[0];
+      fs->plain[1] = saved[1];
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      fx_reraise(fx_caught());
+    }
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;
   } else if (blk) {

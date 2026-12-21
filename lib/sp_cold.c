@@ -5442,6 +5442,17 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;
 }
+/* find(ifnone)'s Enumerator: a new one over what the receiver's each
+   answered, from its start and with no size. The answered one may be an
+   object the program holds, so it is left as it is. */
+sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e) {SP_GC_ROOT(e);
+  if (!e) return e;
+  sp_Enumerator *d = sp_Enumerator_dup(e);
+  d->frozen = FALSE; d->size_nil = TRUE; d->cursor = 0; d->peeked = FALSE;
+  d->fib = NULL; d->gen_finished = FALSE; d->gen_result = sp_box_nil();
+  d->feed = sp_box_nil(); d->has_feed = FALSE;
+  return d;
+}
 /* Public dup clears frozen state; internal walkers keep raw copies. */
 sp_Enumerator *sp_Enumerator_dup_unfrozen(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an arithmetic sequence has no allocator in CRuby: its dup raises */

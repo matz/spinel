@@ -205,6 +205,8 @@ static sp_bool fx_value_eql(sp_RbVal x, sp_RbVal y) {
     /* (a class that undefines eql? sends it too: NoMethodError, or its method_missing) */
     if (fx_find_method(xk, eq) || fx_undef_in(xk, eq, 0)) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
   }
+  x = fx_time_unwrap(x);
+  y = fx_time_unwrap(y);
   int ax = x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id);
   int ay = y.tag == SP_TAG_OBJ && y.v.p && sp_poly_is_array_kind(y.cls_id);
   if (ax && ay) {
@@ -826,6 +828,8 @@ static sp_int fx_hook_hash(int cls_id, void *p) {
   if (!fx_is_fx_object(obj)) return (sp_int)(uintptr_t)p;
   SP_GC_ROOT_RBVAL(obj);
   FxMethod *m = fx_find_method(fx_lookup_class(obj), sp_sym_intern("hash"));
+  if (!m) { sp_RbVal in = fx_time_unwrap(obj);
+    if (in.v.p != obj.v.p) return sp_rbval_hash_key(in); }
   int rec = !m && fx_record_of(fx_class_of(obj));   /* a Struct hashes by its members */
   if (!m && !rec) return (sp_int)(uintptr_t)p;
   sp_RbVal h = rec ? fx_send(obj, "hash", 0, NULL) : fx_invoke(m, obj, 0, NULL);
@@ -840,7 +844,12 @@ static sp_bool fx_hook_eql(int cls_id, void *a, void *b) {
   if (!fx_is_fx_object(x)) return FALSE;
   SP_GC_ROOT_RBVAL(x);
   SP_GC_ROOT_RBVAL(y);
-  FxMethod *m = fx_find_method(fx_lookup_class(x), sp_sym_intern("eql?"));
+  sp_sym eq = sp_sym_intern("eql?");
+  FxMethod *m = fx_find_method(fx_lookup_class(x), eq);
+  /* (a Time subclass that undefines eql? sends it too: NoMethodError) */
+  if (!m && fx_undef_in(fx_lookup_class(x), eq, 0)) return fx_value_eql(x, y);
+  if (!m) { sp_RbVal ix = fx_time_unwrap(x), iy = fx_time_unwrap(y);
+    if (ix.v.p != x.v.p || iy.v.p != y.v.p) return fx_value_eql(ix, iy); }
   if (!m && fx_record_of(fx_class_of(x))) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
   if (!m) return FALSE;
   return sp_poly_truthy(fx_invoke(m, x, 1, &y)) ? TRUE : FALSE;

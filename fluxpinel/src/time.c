@@ -75,6 +75,9 @@ static sp_Time *fx_time_civil(int is_utc, int is_new, int argc, sp_RbVal *argv, 
 /* Time.at: the positional arguments as one list, which sp_time_at_args
    reads as codegen gives it a splat. */
 static sp_Time *fx_time_at(int argc, sp_RbVal *argv) {
+  /* a Time as the first of several arguments is no number of seconds */
+  if (argc > 1 && argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_TIME)
+    sp_raise_cls("TypeError", "can't convert Time into an exact number");
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
@@ -176,7 +179,7 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
 
 /* A class method of Time. Answers 1 and sets *out when it handles the
    call. */
-static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+static int fx_time_class_b(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (k->cls_id >= 0 || strcmp(k->name, "Time")) return 0;
   int is_new = FX_IS("new"), is_utc = FX_IS("utc") || FX_IS("gm");
   if (!is_new && !is_utc && !FX_IS("now") && !FX_IS("at") && !FX_IS("local") && !FX_IS("mktime")) return 0;
@@ -206,5 +209,113 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     t = sp_time_in_zone_v(t, zone, 0);
   }
   *out = sp_box_time(t);
+  return 1;
+}
+
+/* An instance of a subclass of Time is an object of the program that holds a Time of the runtime in a slot named
+   "time" (no @, so instance_variables and inspect skip it), and the methods of Time run on that one, as for a
+   subclass of Thread::Queue (fiber.c). */
+static int fx_time_sub_base(const FxClass *k) {
+  for (const FxClass *s = k->super; s; s = s->super)
+    if (s->cls_id < 0 && !strcmp(s->name, "Time")) return 1;
+  return 0;
+}
+static sp_RbVal fx_time_sub_inner(sp_RbVal self) {
+  sp_sym slot = sp_sym_intern("time");
+  return fx_ivar_defined(self, slot) ? fx_ivar_get(self, slot) : sp_box_nil();
+}
+/* The Time of runtime inside an instance of a Time subclass, else the value */
+static sp_RbVal fx_time_unwrap(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.v.p && fx_is_fx_object(v) && fx_time_sub_base(fx_class_by_id(v.cls_id))) {
+    sp_RbVal in = fx_time_sub_inner(v);
+    if (in.tag != SP_TAG_NIL) return in;
+  }
+  return v;
+}
+static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  /* an instance of a subclass as an argument is the Time inside it */
+  sp_RbVal ua[argc > 0 ? argc : 1];
+  /* (the positional arguments, a trailing keyword Hash not counted) */
+  int npos = argc > 0 && fx_is_hash(argv[argc - 1]) ? argc - 1 : argc;
+  for (int i = 0; i < argc; i++) ua[i] = npos == 1 && i == 0 && FX_IS("at") ? fx_time_unwrap(argv[i]) : argv[i];
+  argv = ua;
+  if (k->cls_id < 0 || k->is_module || !fx_time_sub_base(k)) return fx_time_class_b(k, name, argc, argv, out);
+  /* a Time class method on a subclass answers an instance of it (with an initialize of the program, new stays
+     with the class's own constructor) */
+  if (FX_IS("new") && fx_find_method(k, sp_sym_intern("initialize"))) return 0;
+  const FxClass *base = k;
+  while (base && !(base->cls_id < 0 && !strcmp(base->name, "Time"))) base = base->super;
+  sp_RbVal plain;
+  if (!base || !fx_time_class_b(base, name, argc, argv, &plain)) return 0;
+  SP_GC_ROOT_RBVAL(plain);
+  sp_RbVal obj = fx_new_object((FxClass *)k);
+  SP_GC_ROOT_RBVAL(obj);
+  fx_ivar_set(obj, sp_sym_intern("time"), plain);
+  *out = obj;
+  return 1;
+}
+/* Whether utc, gmtime or localtime would change the zone of the Time inside the instance: CRuby raises for a frozen
+   Time only then (a UTC Time takes utc, a local one takes localtime without an argument) */
+static int fx_time_would_change(sp_RbVal self, const char *name, int argc, sp_RbVal *argv) {
+  sp_RbVal in = fx_time_sub_inner(self);
+  if (in.tag == SP_TAG_NIL) return 1;
+  SP_GC_ROOT_RBVAL(in);
+  sp_RbVal u, z;
+  if (!fx_builtin_call(in, "utc?", 0, NULL, NULL, &u)) return 1;
+  if (name[0] != 'l') return !sp_poly_truthy(u);
+  if (sp_poly_truthy(u)) return 1;
+  if (!fx_builtin_call(in, "zone", 0, NULL, NULL, &z)) return 1;
+  /* (an offset argument always changes it, the same offset too) */
+  return argc > 0 || z.tag == SP_TAG_NIL;
+}
+/* The argument whose converted form is the answer *out, which then becomes the argument itself */
+static int fx_time_arg_of(sp_RbVal *out, int argc, sp_RbVal *argv, sp_RbVal *conv) {
+  for (int i = 0; i < argc; i++)
+    if (conv[i].v.p == out->v.p && conv[i].v.p != argv[i].v.p) { *out = argv[i]; return 1; }
+  return 0;
+}
+/* A method of Time on an instance of such a subclass: the Time inside answers it, and an answer that is that Time
+   is the instance. */
+static int fx_time_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_is_fx_object(self) || !fx_time_sub_base(fx_class_by_id(self.cls_id))) return 0;
+  static const char *const names[] = { "+", "-", "<=>", "==", "eql?", "hash", "<", "<=", ">", ">=", "between?", "clamp",
+    "year", "month", "mon", "day", "mday", "hour", "min", "sec", "usec", "nsec", "subsec", "wday", "yday", "zone",
+    "utc_offset", "gmt_offset", "gmtoff", "utc?", "gmt?", "utc", "gmtime", "localtime", "getutc", "getgm", "getlocal",
+    "to_i", "to_f", "to_r", "to_a", "to_s", "inspect", "strftime", "round", "floor", "ceil", "dst?", "isdst",
+    "sunday?", "monday?", "tuesday?", "wednesday?", "thursday?", "friday?", "saturday?", "tv_sec", "tv_usec",
+    "tv_nsec", "deconstruct_keys", "xmlschema", "iso8601", "ctime", "asctime", NULL };
+  int hit = 0;
+  for (int i = 0; names[i] && !hit; i++) hit = !strcmp(name, names[i]);
+  if (!hit) return 0;
+  SP_GC_ROOT_RBVAL(self);
+  /* localtime, utc and gmtime change the Time inside, which the frozen instance stands for */
+  if ((!strcmp(name, "localtime") || !strcmp(name, "utc") || !strcmp(name, "gmtime")) && sp_gc_is_frozen(self.v.p) &&
+      fx_time_would_change(self, name, argc, argv)) {
+    sp_RbVal fin = fx_time_sub_inner(self);
+    SP_GC_ROOT_RBVAL(fin);
+    sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen %s: %s", fx_class_of(self)->name, sp_poly_inspect(fin)));
+  }
+  sp_RbVal in = fx_time_sub_inner(self);
+  if (in.tag == SP_TAG_NIL) return 0;
+  SP_GC_ROOT_RBVAL(in);
+  sp_RbVal args[argc > 0 ? argc : 1];
+  for (int i = 0; i < argc; i++) {
+    args[i] = argv[i];
+    if (fx_is_fx_object(args[i]) && fx_time_sub_base(fx_class_by_id(args[i].cls_id)))
+      args[i] = fx_time_sub_inner(args[i]);
+    SP_GC_ROOT_RBVAL(args[i]);
+  }
+  if (!fx_builtin_call(in, name, argc, args, blk, out)) return 0;
+  if (out->tag == SP_TAG_OBJ && out->v.p == in.v.p) *out = self;
+  /* an answer that is the Time inside an argument is that argument (clamp's bounds) */
+  else if (out->tag == SP_TAG_OBJ && fx_time_arg_of(out, argc, argv, args)) ;
+  /* getutc, getgm and getlocal answer an instance of the class of the receiver */
+  else if (out->tag == SP_TAG_OBJ && out->cls_id == SP_BUILTIN_TIME && (!strcmp(name, "getutc") || !strcmp(name, "getgm") || !strcmp(name, "getlocal"))) {
+    SP_GC_ROOT_RBVAL(*out);
+    sp_RbVal obj = fx_new_object(fx_class_by_id(self.cls_id));
+    SP_GC_ROOT_RBVAL(obj);
+    fx_ivar_set(obj, sp_sym_intern("time"), *out);
+    *out = obj;
+  }
   return 1;
 }

@@ -1559,11 +1559,35 @@ static int fx_is_orange(sp_RbVal r);   /* iter.c */
    byteslice): the ends convert by to_int first, in the order of the ends,
    and the method takes the Range of Integers, as CRuby reads the ends
    before the receiver. */
+static int fx_time_arg_of(sp_RbVal *out, int argc, sp_RbVal *argv, sp_RbVal *conv);
+/* The methods of a Time that take another Time as an operand */
+static int fx_time_operand_method(const char *name) {
+  static const char *const ops[] = { "+", "-", "<=>", "==", "eql?", "<", "<=", ">", ">=", "between?", "clamp", NULL };
+  for (int i = 0; ops[i]; i++) if (!strcmp(name, ops[i])) return 1;
+  return 0;
+}
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   int ranged = 0;
   if (fx_is_fx_object(recv) && fx_class_by_id(recv.cls_id)->qkind != 1 && fx_queue_delegate(recv, name, argc, argv, blk, out))
     return 1;
+  if (fx_is_fx_object(recv) && fx_time_delegate(recv, name, argc, argv, blk, out)) return 1;
+  /* a plain Time with an instance of a Time subclass as an operand takes the Time inside it */
+  if (argc > 0 && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_TIME && fx_time_operand_method(name)) {
+    int any = 0;
+    for (int i = 0; i < argc && !any; i++) {
+      sp_RbVal u = fx_time_unwrap(argv[i]);
+      any = u.v.p != argv[i].v.p || u.tag != argv[i].tag;
+    }
+    if (any) {
+      sp_RbVal ua[argc];
+      for (int i = 0; i < argc; i++) { ua[i] = fx_time_unwrap(argv[i]); SP_GC_ROOT_RBVAL(ua[i]); }
+      int ok = fx_builtin_call(recv, name, argc, ua, blk, out);
+      /* an answer that is the Time inside an argument is that argument (clamp's bounds) */
+      if (ok && out->tag == SP_TAG_OBJ) fx_time_arg_of(out, argc, argv, ua);
+      return ok;
+    }
+  }
   /* byteslice takes an offset or a length of the program by to_int too */
   int offsets = fx_is_string(recv) && !strcmp(name, "byteslice");
   if (argc > 0 && fx_takes_index_range(recv, name))

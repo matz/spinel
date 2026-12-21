@@ -771,6 +771,10 @@ static int fx_ostruct_responds(sp_RbVal r, const char *name);
 
 /* time.c */
 static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static sp_RbVal fx_time_unwrap(sp_RbVal v);
+static sp_bool fx_value_eql(sp_RbVal x, sp_RbVal y);
+static sp_RbVal fx_sorted(sp_PolyArray *vals, sp_PolyArray *keys, const FxBlock *blk);
+static int fx_time_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* complex.c */

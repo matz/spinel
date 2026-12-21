@@ -8450,6 +8450,7 @@ sp_int sp_poly_arr_len_ex_slow(sp_RbVal a) {
   }
 }
 
+sp_bool (*sp_time_standin_eql)(sp_RbVal time, sp_RbVal obj, sp_bool *handled) = NULL;
 static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) { a = sp_arr_res(a); b = sp_arr_res(b);
   if (b.tag == SP_TAG_OBJ && a.v.p == b.v.p && a.cls_id == b.cls_id) return TRUE;
   /* a program object's own eql? takes any argument */
@@ -8468,6 +8469,12 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) { a
     return r;
   }
   if (b.tag != SP_TAG_OBJ) return FALSE;
+  /* a Time against an object that stands for a Time (Fluxpinel's instance of a Time subclass, which sets the hook) */
+  if (a.cls_id == SP_BUILTIN_TIME && sp_time_standin_eql && b.cls_id >= 0) {
+    sp_bool h = FALSE;
+    sp_bool r = sp_time_standin_eql(a, b, &h);
+    if (h) return r;
+  }
   /* Rational#eql?: a Rational of the same value, either representation */
   if ((sp_poly_is_rational(a) || sp_poly_is_brat(a)) && (sp_poly_is_rational(b) || sp_poly_is_brat(b))) {
     if (!a.v.p || !b.v.p) return FALSE;

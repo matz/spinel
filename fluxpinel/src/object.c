@@ -2852,13 +2852,30 @@ static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *h
   return r;
 }
 
+/* A Time against an instance of a subclass of Time, which the runtime asks where a Hash lookup meets them */
+extern sp_bool (*sp_time_standin_eql)(sp_RbVal time, sp_RbVal obj, sp_bool *handled);
+static sp_bool fx_hook_time_standin(sp_RbVal a, sp_RbVal b, sp_bool *handled) {
+  sp_RbVal ib = fx_time_unwrap(b);
+  if (ib.v.p == b.v.p) return FALSE;
+  *handled = TRUE;
+  return fx_value_eql(a, ib);
+}
+
 /* The eql? of an instance of a program's subclass of String, which the
    runtime asks where it compares two String handles. */
 static sp_RbVal fx_hook_eql_user_u(sp_RbVal a, sp_RbVal b, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
   FxMethod *m = fx_find_method(fx_lookup_class(a), sp_sym_intern("eql?"));
-  if (!m) return sp_box_nil();
+  if (!m) {
+    /* (a class that undefines eql? sends it: NoMethodError, or its method_missing) */
+    if (fx_undef_in(fx_lookup_class(a), sp_sym_intern("eql?"), 0)) return sp_box_nil();
+    /* an instance of a subclass of Time is eql? by the Time inside it */
+    sp_RbVal ia = fx_time_unwrap(a);
+    if (ia.v.p == a.v.p) return sp_box_nil();
+    *handled = TRUE;
+    return sp_box_bool(fx_value_eql(ia, b));
+  }
   *handled = TRUE;
   return fx_invoke(m, a, 1, &b);
 }
@@ -2966,6 +2983,7 @@ static void fx_object_init(void) {
   sp_class_kind_of_name_fn = fx_hook_class_kind_of_name;
   SP_INSTALL_HOOK(sp_user_binop_hook, fx_hook_binop);
   SP_INSTALL_HOOK(sp_user_eql_hook, fx_hook_eql_user);
+  sp_time_standin_eql = fx_hook_time_standin;
   /* the coerce hook has a library twin from spinel 268fb1885 on, which the
      runtime's arithmetic reads (FX_HOOK_LIB, Makefile) */
 #ifdef FX_HOOK_LIB
@@ -3809,6 +3827,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       fx_hashsub_fill(obj, plain);
     }
     *out = obj;
+    return 1;
+  }
+  /* exception(...) of an exception class is new(...) without the new of the program, as CRuby's rb_class_new_instance */
+  if (!strcmp(name, "exception") && !k->is_module && !k->singleton && !meta && fx_is_exc_class(k)) {
+    *out = fx_exc_new(k, argc, argv, blk);
     return 1;
   }
   if (!strcmp(name, "new") || !strcmp(name, "allocate")) {

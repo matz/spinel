@@ -80,6 +80,63 @@ static sp_RbVal fx_ary_setop(sp_RbVal r, char op, int argc, sp_RbVal *argv) {
 /* Array.new, Array.new(ary), Array.new(n), Array.new(n, v) and
    Array.new(n) { |i| }, as the AOT code makes them. A copy of ary ignores
    the block, as CRuby does. */
+/* Times and instances of a Time subclass in one Array compare by the Times inside them, and an instance of a
+   subclass with a <=> of its own by that method: sort, min, max, minmax and the counted min and max. 0 where no
+   element is one. */
+static int fx_time_keyed(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  int counted = (FX_IS("min") || FX_IS("max")) && argc == 1 && argv[0].tag == SP_TAG_INT;
+  if (((FX_IS("sort") || FX_IS("min") || FX_IS("max") || FX_IS("minmax")) && argc == 0 || counted) && !blk) {
+    sp_PolyArray *src = sp_poly_to_poly_array(r);
+    SP_GC_ROOT(src);
+    sp_PolyArray *keys = NULL;
+    sp_sym cmp = sp_sym_intern("<=>");
+    for (sp_int i = 0; i < src->len; i++) {
+      sp_RbVal u = fx_time_unwrap(src->data[i]);
+      if (u.v.p != src->data[i].v.p || u.tag != src->data[i].tag) { keys = sp_PolyArray_new(); break; }
+    }
+    if (keys) {
+      SP_GC_ROOT(keys);
+      for (sp_int i = 0; i < src->len; i++) {
+        sp_RbVal e = src->data[i];
+        sp_PolyArray_push(keys, fx_is_fx_object(e) && fx_find_method(fx_lookup_class(e), cmp) ? e : fx_time_unwrap(e));
+      }
+      if (FX_IS("sort")) { *out = fx_sorted(src, keys, NULL); return 1; }
+      if (counted) {
+        /* min(n) and max(n): the n smallest, ascending, or the n largest, descending */
+        sp_int n = argv[0].v.i;
+        if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative size (%lld)", (long long)n));
+        sp_RbVal sorted = fx_sorted(src, keys, NULL);
+        SP_GC_ROOT_RBVAL(sorted);
+        sp_PolyArray *sa = (sp_PolyArray *)sorted.v.p;
+        sp_PolyArray *p = sp_PolyArray_new();
+        SP_GC_ROOT(p);
+        for (sp_int i = 0; i < n && i < sa->len; i++) sp_PolyArray_push(p, sa->data[FX_IS("min") ? i : sa->len - 1 - i]);
+        *out = sp_box_poly_array(p);
+        return 1;
+      }
+      if (!src->len) { *out = FX_IS("minmax") ? sp_box_poly_array(sp_PolyArray_new()) : sp_box_nil(); return 1; }
+      /* the first of the equal extremes, as Array#min and #max answer, each element compared with the one held */
+      int want_lo = !FX_IS("max"), want_hi = !FX_IS("min");
+      sp_int lo = 0, hi = 0;
+      for (sp_int i = 1; i < src->len; i++) {
+        if (want_lo && fx_cmp(keys->data[i], keys->data[lo]) < 0) lo = i;
+        if (want_hi && fx_cmp(keys->data[i], keys->data[hi]) > 0) hi = i;
+      }
+      if (FX_IS("min")) *out = src->data[lo];
+      else if (FX_IS("max")) *out = src->data[hi];
+      else {
+        sp_PolyArray *p = sp_PolyArray_new();
+        SP_GC_ROOT(p);
+        sp_PolyArray_push(p, src->data[lo]);
+        sp_PolyArray_push(p, src->data[hi]);
+        *out = sp_box_poly_array(p);
+      }
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static int fx_array_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
@@ -185,6 +242,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = name[0] == 'p' ? sp_poly_pop(r) : sp_poly_shift(r);
       return 1;
     }
+    if (fx_time_keyed(r, name, argc, argv, blk, out)) return 1;
     if (FX_IS("sort")) { *out = sp_box_poly_array(sp_poly_sort(r)); return 1; }
     if (FX_IS("uniq")) { *out = sp_box_poly_array(sp_poly_uniq(r)); return 1; }
     if (FX_IS("flatten")) { *out = sp_box_poly_array(sp_poly_flatten(r)); return 1; }
@@ -250,6 +308,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       return 1;
     }
     if (FX_IS("flatten")) { *out = sp_box_poly_array(sp_poly_flatten_d(r, sp_poly_arg_int_chk(a), 1)); return 1; }
+    if ((FX_IS("min") || FX_IS("max")) && fx_time_keyed(r, name, argc, argv, blk, out)) return 1;
     if (FX_IS("min")) { *out = sp_poly_arr_min_n(r, sp_poly_arg_int_chk(a)); return 1; }
     if (FX_IS("max")) { *out = sp_poly_arr_max_n(r, sp_poly_arg_int_chk(a)); return 1; }
     if (FX_IS("sample")) { *out = sp_poly_arr_sample_n(r, sp_poly_arg_int_chk(a)); return 1; }

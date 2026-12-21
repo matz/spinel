@@ -9896,9 +9896,11 @@ static void lr_body_stmt_forms(ElabRec *x, int ci, int fnode, const int *st, int
   for (int i = from; i < to; i++) {
     NodeKind k = nt_kind(nt, st[i]);
     int recv = k == NK_CallNode ? nt_ref(nt, st[i], "receiver") : -1;
-    if ((k == NK_IfNode || k == NK_UnlessNode) && x->unplaced) {
+    /* (a branch's defs, each one that may not run: also in a body in a value placed at its statement, where an
+       unrecorded one would be the table's from the start) */
+    if (k == NK_IfNode || k == NK_UnlessNode) {
       lr_body_branch_defs(x, ci, st[i], *vs, 0);
-      if (!may) lr_body_branch_mixins(x, ci, fnode, st[i], vs, nested);
+      if (!may && x->unplaced) lr_body_branch_mixins(x, ci, fnode, st[i], vs, nested);
     }
     else if (k == NK_DefNode) lr_def(x, st[i], ci, LR_FS_NONE, *vs, may);
     else if (k == NK_AliasMethodNode || k == NK_UndefNode) lr_alias_undef(x, st[i], ci, 0, *vs, may);

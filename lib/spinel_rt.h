@@ -11776,22 +11776,14 @@ static inline sp_RbVal sp_json_walk_options(void *w) {
    build them, answer a poly value; it installs none of them, so the walkers
    and renderers stay out of the link. */
 #if !defined(SP_TU_NO_POLY_RENDER) && !defined(SP_TU_NO_POLY_VALUES)
+void sp_json_install_rt_hooks(void);   /* lib/sp_poly_cold.c */
 SP_CONSTRUCTOR static void sp_json_install_hooks(void) {
-  sp_json_kind_fn = sp_json_kind;
   sp_json_len_fn = sp_poly_length;
-  sp_json_aref_fn = sp_poly_arr_get;
-  sp_json_hpair_fn = sp_poly_hash_pair;
-  /* sp_poly_inspect renders symbols and class names, so taking its address
-     forces the generated TU to define sp_sym_to_s / sp_class_to_s, which a
-     program under SP_TU_NO_POLY_RENDER does not (the archive-side consumers
-     null-check every hook here). */
-  sp_poly_inspect_fn = sp_poly_inspect;
-  sp_poly_to_s_fn = sp_poly_to_s;
-  /* JSON.parse builds objects as string-keyed hashes (CRuby returns String
-     keys, and this matches a `{ "k" => v }` literal for equality). */
-  sp_json_mk_hash_fn = sp_json_new_strhash;
-  sp_json_hash_set_fn = sp_json_strhash_set;
-  sp_json_symbolize_fn = sp_json_symbolize;
+  /* the other readers, the inspect and to_s renderers and the JSON.parse
+     builders: the archive's own, installed there so that this unit does not
+     compile an out-of-line copy of sp_poly_arr_get and the two builders just
+     to take their addresses */
+  sp_json_install_rt_hooks();
 }
 #endif
 

@@ -4422,6 +4422,18 @@ spinel: test/reject/top_def_calls_main_singleton_class_self.rb:6: a top-level me
 spinel: test/reject/top_def_calls_main_singleton_def_self.rb:7: a top-level method's self is not modelled: this call finds main's singleton method when the method runs on main and Object's when it runs on another object
 == test/reject/top_def_calls_main_singleton_def_self.rb [promote] rc=1
 spinel: test/reject/top_def_calls_main_singleton_def_self.rb:7: a top-level method's self is not modelled: this call finds main's singleton method when the method runs on main and Object's when it runs on another object
+== test/reject/top_def_reads_self_other_receiver.rb [default] rc=1
+spinel: test/reject/top_def_reads_self_other_receiver.rb:9: the top-level def 'get_foo', which reads self, called on another receiver than main: its body runs with main as self
+spinel: 1 refusal, nothing written
+== test/reject/top_def_reads_self_other_receiver.rb [promote] rc=1
+spinel: test/reject/top_def_reads_self_other_receiver.rb:9: the top-level def 'get_foo', which reads self, called on another receiver than main: its body runs with main as self
+spinel: 1 refusal, nothing written
+== test/reject/top_def_reads_self_send_other_receiver.rb [default] rc=1
+spinel: test/reject/top_def_reads_self_send_other_receiver.rb:7: the top-level def 'foo', which reads self, called on another receiver than main: its body runs with main as self
+spinel: 1 refusal, nothing written
+== test/reject/top_def_reads_self_send_other_receiver.rb [promote] rc=1
+spinel: test/reject/top_def_reads_self_send_other_receiver.rb:7: the top-level def 'foo', which reads self, called on another receiver than main: its body runs with main as self
+spinel: 1 refusal, nothing written
 == test/reject/toplevel_include_yield_ivar_target.rb [default] rc=1
 spinel: test/reject/toplevel_include_yield_ivar_target.rb:9: an instance variable of a builtin value as a multiple-assignment target: assign it on its own (`@a = x`)
 == test/reject/toplevel_include_yield_ivar_target.rb [promote] rc=1

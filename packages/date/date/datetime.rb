@@ -731,6 +731,9 @@ class DateTime < Date
       _new_dt_from_jd_time(jd_i, h_i, m_i, sec_i, sec_f, of_sec, start)
     end
 
+    private :_new_dt_from_jd_time, :_normalize_hms, :_check_hms_types,
+            :_check_time_fractions, :_build_dt_folded
+
     # call-seq:
     #    DateTime.parse(string='-4712-01-01T00:00:00+00:00'[, comp=true[, start=Date::ITALY]], limit: 128)  ->  datetime
     #

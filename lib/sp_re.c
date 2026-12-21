@@ -104,6 +104,10 @@ static const mrb_regexp_pattern *sp_re_lit_pattern(const char *lit) {
   src = copy; srclen = n; pat = p;
   return p;
 }
+/* No last match: $~ is nil (the last match failed, or none ran) */
+int sp_re_no_last_match(void) {
+  return !sp_re_last_str || sp_re_last_ncap <= 0 || sp_re_caps[0] < 0;
+}
 /* $~ as a first-class MatchData: build it lazily from the TLS match
    registers (NULL when the last match failed / none ran). */
 sp_MatchData *sp_re_last_matchdata(void) {
@@ -1734,12 +1738,19 @@ static void sp_re_append_escaped_source(sp_String *b, void *vpat) {
   size_t run = 0;
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)src[i];
-    /* a literal `/` is escaped, unless it already is */
-    if (c == '/' && (i == 0 || src[i - 1] != '\\')) {
-      if (i > run) sp_fd_append_len(b, src + run, (int64_t)(i - run));
-      sp_fd_append_len(b, "\\/", 2);
-      run = i + 1;
-      continue;
+    /* a literal `/` is escaped, unless it already is: by an ODD run of
+       backslashes before it, as `\\/` is an escaped backslash and a bare
+       slash (CRuby's rb_reg_desc); read by the one byte before it, the
+       slash of `\\/` passed as escaped and the text was no literal */
+    if (c == '/') {
+      size_t bs = 0;
+      while (bs < i && src[i - 1 - bs] == '\\') bs++;
+      if (bs % 2 == 0) {
+        if (i > run) sp_fd_append_len(b, src + run, (int64_t)(i - run));
+        sp_fd_append_len(b, "\\/", 2);
+        run = i + 1;
+        continue;
+      }
     }
     /* CRuby renders a byte that is neither printable nor one of the five
        whitespace controls as \xNN: measured, what it leaves raw is 0x09-0x0D,

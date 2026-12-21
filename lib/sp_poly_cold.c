@@ -13051,8 +13051,9 @@ uint32_t sp_re_opts_from_str(const char *s) {
     case 'i': f |= 1u; break;
     case 'x': f |= 2u; break;
     default:
+      /* (the whole option string, as CRuby names it: "unknown regexp option: mjx") */
       sp_raise_cls("ArgumentError",
-                   sp_sprintf("unknown regexp option: %c", *p));
+                   sp_sprintf("unknown regexp option: %s", s));
     }
   }
   return sp_re_opts_to_flags((sp_int)f);

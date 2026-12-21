@@ -3548,7 +3548,11 @@ static SP_O0_INLINE const char *sp_re_escape_operand(sp_RbVal v) {
 /* The last match's group k names, with k boxed: a String or a Symbol names a
    group of the pattern (Regexp.last_match(name), $~[name]), anything else is
    the index an Integer conversion gives, 0 for the whole match */
+int sp_re_no_last_match(void);
 static inline const char *sp_re_last_group_v(sp_RbVal k) {
+  /* (nil before k is read as a name or converted: CRuby's last_match answers
+     nil for any k when $~ is nil, and raises on the conversion only after a match) */
+  if (sp_re_no_last_match()) return NULL;
   if (sp_rbval_is_string(k)) return sp_re_named_capture(sp_re_last_pat, sp_rbval_string_bytes(k) ? sp_rbval_string_bytes(k) : sp_str_empty);
   if (k.tag == SP_TAG_SYM) return sp_re_named_capture(sp_re_last_pat, sp_sym_to_s((sp_sym)k.v.i));
   sp_int i = sp_re_group_nth(sp_poly_arg_int_chk(k));

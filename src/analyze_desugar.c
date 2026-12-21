@@ -41133,7 +41133,7 @@ static TyKind core_init_fresh_recv(Compiler *c, int recv) {
 }
 int desugar_core_initialize_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const calls_of[] = { "initialize", NULL };
+  static const char *const calls_of[] = { "initialize", "initialize_copy", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
   int changed = 0;
   for (int q = 0; q < ncalls; q++) {
@@ -41144,8 +41144,29 @@ int desugar_core_initialize_calls(Compiler *c) {
     TyKind rt = infer_type(c, recv);
     if (rt == TY_UNKNOWN) rt = core_init_fresh_recv(c, recv);
     int core = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_STRING ? CORE_STRING : -1;
+    int sub = -1;   /* the class of a subclass receiver of an Array, a Hash or a String */
+    if (core < 0 && ty_is_object(rt) && nt_str(nt, id, "send_blind") && sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {
+      const char *bn = builtin_class_name_of_id(class_builtin_parent(c, ty_object_class(rt)));
+      core = !bn ? -1 : sp_streq(bn, "Array") ? CORE_ARRAY : sp_streq(bn, "Hash") ? CORE_HASH : sp_streq(bn, "String") ? CORE_STRING : -1;
+      sub = ty_object_class(rt);
+    }
     if (core < 0) continue;
-    int ci = comp_core_class(c, core);
+    int ci = sub >= 0 ? sub : comp_core_class(c, core);
+    /* a.send(:initialize_copy, b) replaces the contents with b's, as replace does (a direct call is private) */
+    if (sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {
+      int ac1 = 0; const int *av1 = nt_call_args(nt, id, &ac1);
+      if (!nt_str(nt, id, "send_blind") || nt_ref(nt, id, "block") >= 0 || ac1 != 1 || !core_init_plain_args(nt, av1, ac1)) continue;
+      if (ci >= 0 && call_target(c, id, ci, "initialize_copy", CT_METHODS, NULL) >= 0) continue;
+      /* (replace converts its argument as initialize_copy does: to_ary, to_hash or to_str, else the TypeError; a Hash's
+         does not take a scalar one yet, which `h.replace(5)` raises NoMethodError for too) */
+      if (core == CORE_HASH) {
+        TyKind x = infer_type(c, av1[0]);
+        if (!ty_is_hash(x) && !ty_is_object(x) && x != TY_POLY) continue;
+      }
+      nt_node_set_str(nt, id, "name", "replace");
+      changed = 1;
+      continue;
+    }
     if (ci >= 0 && call_target(c, id, ci, "initialize", CT_METHODS, NULL) >= 0) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;

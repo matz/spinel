@@ -486,7 +486,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   /* replace(other): the entries of other, and its default */
-  if (argc == 1 && !blk && FX_IS("replace")) {
+  if (argc == 1 && !blk && (FX_IS("replace") || FX_IS("initialize_copy"))) {
     fx_hash_mut(r, name);
     sp_PolyPolyHash *x = fx_hash_arg(argv[0]);
     if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }

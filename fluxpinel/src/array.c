@@ -254,7 +254,11 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (FX_IS("max")) { *out = sp_poly_arr_max_n(r, sp_poly_arg_int_chk(a)); return 1; }
     if (FX_IS("sample")) { *out = sp_poly_arr_sample_n(r, sp_poly_arg_int_chk(a)); return 1; }
     if (FX_IS("sum")) { *out = sp_poly_sum_seed(r, a); return 1; }
-    if (FX_IS("replace")) { *out = sp_poly_replace_any(r, a); return 1; }
+    if (FX_IS("replace") || FX_IS("initialize_copy")) {
+      /* (the receiver as the argument: its elements, which replace would clear first) */
+      *out = sp_poly_replace_any(r, a.tag == SP_TAG_OBJ && r.tag == SP_TAG_OBJ && a.v.p == r.v.p ? sp_poly_dup(a, 0) : a);
+      return 1;
+    }
     if (FX_IS("intersect?")) {
       sp_PolyArray *b = sp_poly_set_operand(a);
       SP_GC_ROOT(b);

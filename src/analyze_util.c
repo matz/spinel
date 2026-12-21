@@ -8195,6 +8195,7 @@ int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *s
    do not pass: *armless is set for them. */
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless) {
   if (ci < 0 || ci >= c->nclasses || is_builtin_reopen(c->classes[ci].name)) return -1;
+  if (cap >= 0 && cls_fact_excludes_class_value(c, nt_ref(c->nt, cap, "receiver"), ci)) return -1;
   /* (the method `ci.instance_method(sym)` captures where cap, the call that makes the Method, runs) */
   MethodLookup mml = { .def_class = -1 };
   int mi = cplan_instance_target(c, cap, ci, sym, &mml);

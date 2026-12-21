@@ -32569,6 +32569,12 @@ static void cr_add_missing(Compiler *c, int m, char ***out, int *n, int *cap, in
   if (mw >= 0 && (mq >= 0 || c->scopes[mw].is_cmethod) && called) cr_add_name(out, n, cap, c->scopes[mw].name);
 }
 
+static void cr_add_scope(int mi, char ***out, int *n, int *cap) {
+  char mark[24];
+  snprintf(mark, sizeof mark, "\x01%d", mi);
+  cr_add_name(out, n, cap, mark);
+}
+
 /* The methods capture m's Method may hold where its target is a version
    entry (cplan_method_held): those the entry's arms call, which it
    reaches itself, and the one an else arm that calls method_missing
@@ -32580,21 +32586,23 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
   if (mi < 0 && m >= 0 && is_instance_method_name(nt_str(c->nt, m, "name"))) {
     int recv = nt_ref(c->nt, m, "receiver"), *targets;
     if (recv < 0) return;
-    int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
-    for (int i = 0; i < count; i++) {
-      char mark[24];
-      snprintf(mark, sizeof mark, "\x01%d", targets[i]);
-      cr_add_name(out, n, cap, mark);
+    /* Direct bind_call emits its own switch. Mark exactly its
+       versioned bodies, which cannot be kept by name alone. */
+    const char *direct = cplan_instance_bind_call(c, m) ? class_value_instance_method_sym(c, m) : NULL;
+    if (direct) {
+      for (int k = 0; k < c->nclasses; k++) {
+        int s = class_value_bind_call_target(c, m, k, direct, NULL);
+        if (s >= 0 && c->scopes[s].attr_version) cr_add_scope(s, out, n, cap);
+      }
+      return;
     }
+    int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
+    for (int i = 0; i < count; i++) cr_add_scope(targets[i], out, n, cap);
     free(targets);
     return;
   }
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;
-  for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) {
-    char mark[24];
-    snprintf(mark, sizeof mark, "\x01%d", to[k]);
-    cr_add_name(out, n, cap, mark);
-  }
+  for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) cr_add_scope(to[k], out, n, cap);
 }
 
 /* The operands of a `method` call whose Method is only queried: the

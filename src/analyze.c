@@ -12978,10 +12978,14 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   NodeKind ek = nt_kind(nt, ex);
   if (ek == NK_LocalVariableReadNode || ek == NK_SymbolNode || nt_safe_nav(nt, id) ||
       infer_type(c, ex) != TY_SYMBOL) return 0;
+  int block_arg = 0;
   NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
     if (nt_ref(nt, ba, "expression") == id) {
+      /* A watched conversion must still publish its ID after evaluating
+         the receiver. Keep that binding inside the block argument. */
+      if (nt_int(nt, id, "method_id_cell", 0)) { block_arg = 1; break; }
       nt_node_set_ref(nt, ba, "expression", ex);
-      nt_node_set_int(nt, id, "stp_detached", 1);   /* (out of the tree, as below) */
+      nt_node_set_int(nt, id, "stp_detached", 1);
       return 1;
     }
   Scope *sc = comp_scope_of(c, id);
@@ -12991,18 +12995,21 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   int base = nt->count;
   int w = nt_new_node(nt, "LocalVariableWriteNode");
   int rd = nt_new_node(nt, "LocalVariableReadNode");
-  int tp = nt_new_node(nt, "CallNode");
+  int tp = block_arg ? rd : nt_new_node(nt, "CallNode");
   int body = nt_new_node(nt, "StatementsNode");
   if (w < 0 || rd < 0 || tp < 0 || body < 0) return 0;
   nt_node_set_str(nt, w, "name", vn);
   nt_node_set_ref(nt, w, "value", ex);
   nt_node_set_str(nt, rd, "name", vn);
-  nt_node_set_str(nt, tp, "name", "to_proc");
-  nt_node_set_ref(nt, tp, "receiver", rd);
-  long long line = nt_int(nt, id, "node_line", 0);
-  if (line) nt_node_set_int(nt, tp, "node_line", line);
+  if (!block_arg) {
+    nt_node_set_str(nt, tp, "name", "to_proc");
+    nt_node_set_ref(nt, tp, "receiver", rd);
+    long long line = nt_int(nt, id, "node_line", 0);
+    if (line) nt_node_set_int(nt, tp, "node_line", line);
+  }
   int stm[2] = { w, tp };
   nt_node_set_arr(nt, body, "body", stm, 2);
+  cplan_symbol_proc_id(c, id, body, w);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);
@@ -49425,6 +49432,8 @@ static int bind_helper_def(NodeTable *nt, const char *hn, int at) {
   int params = -1;
   if (st < 0 || def < 0 || val < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   nt_node_set_str(nt, val, "name", iv);
+  /* The declaration itself is the only method_added event. */
+  nt_node_set_int(nt, def, "bind_helper", 1);
   if (wr) {
     int req = nt_new_node(nt, "RequiredParameterNode"), rd = nt_new_node(nt, "LocalVariableReadNode");
     params = nt_new_node(nt, "ParametersNode");
@@ -59551,7 +59560,7 @@ static void an_private_ivar_names(Compiler *c) {
 void analyze_program(Compiler *c) {
   g_join_c = c;
   /* Capture source IDs before a Symbol block becomes a named call. */
-  elab_note_removal_ids(c);
+  elab_note_method_ids(c);
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;

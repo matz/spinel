@@ -4322,7 +4322,11 @@ void emit_complex_coerce(Compiler *c, int node, Buf *b) {
    when no argument is statically a Complex. */
 /* (an argument of those: a boxed one checked to be a number) */
 static void emit_complex_real_coerce(Compiler *c, int node, Buf *b) {
-  if (repr_of(c, node).kind == RK_BOXED && repr_as_ty(c, node) != TY_COMPLEX) {
+  TyKind rt = repr_as_ty(c, node);
+  /* (an operand typed as no number, a Symbol or a String, is boxed for the
+     run time's TypeError "not a real": cast to a float it built (0+0i)) */
+  if ((repr_of(c, node).kind == RK_BOXED && rt != TY_COMPLEX) ||
+      (rt != TY_COMPLEX && rt != TY_INT && rt != TY_FLOAT && rt != TY_RATIONAL)) {
     buf_puts(b, "sp_poly_complex_real_arg("); emit_boxed(c, node, b); buf_puts(b, ")");
     return;
   }
@@ -4335,7 +4339,9 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
     /* (a boxed one may be a Complex: its kind is the run time's) */
     if (t == TY_COMPLEX) any = 1;
     else if (repr_of(c, argv[k]).kind == RK_BOXED) boxed = 1;
-    else if (t != TY_INT && t != TY_FLOAT && t != TY_RATIONAL) return 0;
+    /* (one typed as no number takes the checked path, whose TypeError is
+       CRuby's "not a real": Complex.rectangular(:sym) built (0+0i)) */
+    else if (t != TY_INT && t != TY_FLOAT && t != TY_RATIONAL) any = 1;
   }
   if (argc == 1 && boxed) any = 1;
   /* Complex.polar(m, a) with a boxed part and no Complex written: each part

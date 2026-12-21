@@ -23946,7 +23946,22 @@ sp_RbVal sp_poly_pow_m(sp_RbVal a, sp_RbVal b, int ov) {
     if (sp_poly_is_rational(b)) {
       sp_Rational rb = sp_poly_as_rational(b);
       if (rb.den == 1) return sp_ov_rat_pow_m(a, ra, rb.num, ov);
+      /* a zero base to a fractional power: CRuby's rb_rational_pow decides
+         by the exponent's sign before any Float arithmetic, so
+         Rational(0) ** Rational(-3, 2) is ZeroDivisionError, not Infinity,
+         and ** Rational(3, 2) the Rational zero, not 0.0 */
+      if (ra.num == 0) {
+        if (rb.num < 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+        return rb.num == 0 ? sp_box_rational(sp_rational_new(1, 1)) : a;
+      }
     }
+  }
+  /* an Integer zero to a fractional Rational power: coerced to Rational(0),
+     the same decision (0 ** Rational(-1, 2) is ZeroDivisionError) */
+  if (a.tag == SP_TAG_INT && a.v.i == 0 && sp_poly_is_rational(b)) {
+    sp_Rational rb = sp_poly_as_rational(b);
+    if (rb.num < 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
+    return sp_box_rational(sp_rational_new(rb.num == 0 ? 1 : 0, 1));
   }
   if (sp_poly_is_brat(a) && a.v.p && b.tag == SP_TAG_INT) return sp_poly_brat_pow_m(a, b.v.i, ov);
   if (sp_poly_is_brat(a) && a.v.p && sp_poly_is_rational(b) && sp_poly_as_rational(b).den == 1)

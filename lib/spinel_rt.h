@@ -2479,6 +2479,11 @@ static SP_O0_INLINE SP_UNUSED sp_Complex sp_poly_complex_real_arg(sp_RbVal v) {
 static inline sp_float sp_poly_complex_real_f(sp_RbVal v) {
   if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p))
     return sp_complex_re_f(sp_complex_real_chk(*(sp_Complex *)v.v.p));
+  /* (a value that is no number is CRuby's "not a real", not the Float
+     conversion's "can't convert Symbol into Float") */
+  if (v.tag != SP_TAG_INT && v.tag != SP_TAG_FLT && v.tag != SP_TAG_BIGINT &&
+      !(v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)))
+    sp_raise_cls("TypeError", "not a real");
   return sp_poly_to_f(v);
 }
 static inline int sp_poly_real_is_f(sp_RbVal v) {

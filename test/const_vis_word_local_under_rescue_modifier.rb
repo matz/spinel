@@ -10,3 +10,11 @@ class P
 end
 p((P::A rescue $!.message))
 p((P::B rescue $!.message))
+
+# The word under many single-statement begins.
+class Q
+  A = 1
+  n = "A"
+  begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; begin; private_constant n; end; end; end; end; end; end; end; end; end; end; end; end; end; end; end; end; end
+end
+p((Q::A rescue $!.class))

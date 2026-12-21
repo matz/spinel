@@ -58774,7 +58774,7 @@ int desugar_const_vis_word_locals(Compiler *c) {
       for (int k = 0; k < bn; k++) {
         int s = bs[k];
         /* (also the word alone in a begin, or under a rescue modifier, which may rescue its NameError) */
-        for (int d = 0; d < 16; d++) {
+        for (;;) {
           if (nt_kind(nt, s) == NK_RescueModifierNode && nt_ref(nt, s, "expression") >= 0) { s = nt_ref(nt, s, "expression"); continue; }
           if (nt_kind(nt, s) != NK_BeginNode || nt_ref(nt, s, "statements") < 0) break;
           int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, s, "statements"), "body", &sn);

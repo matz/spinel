@@ -2,3 +2,4 @@
 "constant P::Gone2 not defined"
 "private constant P::A referenced"
 "private constant P::B referenced"
+NameError

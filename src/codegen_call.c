@@ -6846,6 +6846,20 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
+  /* __enum_sizeless(each): find(ifnone)'s Enumerator, the plain each whose
+     size is nil, as a search's is */
+  if (recv < 0 && sp_streq(name, "__enum_sizeless") && argc == 1) {
+    if (repr_as_ty(c, argv[0]) == TY_ENUMERATOR) {
+      buf_puts(b, "sp_enum_sizeless_copy("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    }
+    else if (repr_as_ty(c, argv[0]) == TY_POLY && repr_as_ty(c, id) == TY_POLY) {
+      int te = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_boxed_node(c, argv[0], te, " ", b);
+      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) ? sp_box_nullable_obj((void *)sp_enum_sizeless_copy((sp_Enumerator *)_t%d.v.p), SP_BUILTIN_ENUMERATOR) : _t%d; })", te, te, te, te, te);
+    }
+    else emit_expr(c, argv[0], b);
+    return 1;
+  }
   /* __enum_named(each): a blockless Enumerable method's Enumerator over its
      receiver's each, labeled with the method the call names (enum_label,
      which desugar_builtin_enum_calls sets in the method's copy for the

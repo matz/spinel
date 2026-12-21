@@ -5708,7 +5708,7 @@ struct NameOwners {
   ANameHash names; char **key; int *head, *ent_cls, *ent_next, nent, cent;   /* per name: its owners */
   int *always, nalways;   /* the native classes and those below one */
   int *sc_head, *sc_next;   /* per class (and top level), its scopes in order */
-  int *mark, tick;   /* a class's candidacy by the name being asked */
+  unsigned *mark, tick;   /* a class's candidacy by the name being asked */
 };
 void name_owners_free(Compiler *c) {
   struct NameOwners *m = c->name_owners;
@@ -5747,7 +5747,7 @@ static struct NameOwners *name_owners(Compiler *c) {
   m->gen = sm_gen; m->tgen = comp_table_gen; m->shape = cmc_shape; m->nscopes = c->nscopes; m->nclasses = c->nclasses;
   m->sc_head = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   m->sc_next = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
-  m->mark = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+  m->mark = sp_xcalloc((size_t)c->nclasses, sizeof(unsigned));
   m->always = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
   for (int k = 0; k <= c->nclasses; k++) m->sc_head[k] = -1;
   for (int sc = c->nscopes - 1; sc >= 0; sc--) {
@@ -5768,26 +5768,44 @@ static struct NameOwners *name_owners(Compiler *c) {
   }
   return m;
 }
-/* The classes that can answer name by their own chain, ascending (malloc'd, *n of them), or NULL while the index is
-   not available: the caller asks every class. */
-static int *pc_classes_of(Compiler *c, const char *name, int *n) {
+/* See compiler.h. */
+int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n) {
+  *out = NULL; *n = 0;
+  if (!name) return 1;
   struct NameOwners *m = name_owners(c);
-  if (!m) return NULL;
-  int cnt = 0, ix = anh_find(&m->names, name);
-  int *out = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
-  m->tick++;
-  for (int i = 0; i < m->nalways; i++) if (m->mark[m->always[i]] != m->tick) { m->mark[m->always[i]] = m->tick; out[cnt++] = m->always[i]; }
+  if (!m) return 0;
+  int ix = anh_find(&m->names, name);
+  if (ix < 0 && (!(flags & NO_ALWAYS) || m->nalways == 0)) return 1;
+  int cnt = 0;
+  int *res = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  if (++m->tick == 0) {
+    memset(m->mark, 0, sizeof(unsigned) * (size_t)c->nclasses);
+    m->tick = 1;
+  }
+  if (flags & NO_ALWAYS) {
+    for (int i = 0; i < m->nalways; i++)
+      if (m->mark[m->always[i]] != m->tick) { m->mark[m->always[i]] = m->tick; res[cnt++] = m->always[i]; }
+  }
   for (int e = ix >= 0 ? m->head[ix] : -1; e >= 0; e = m->ent_next[e]) {
-    int nd = 0, o = m->ent_cls[e];
-    const int *ds = comp_descendants(c, o, &nd);
-    for (int i = -1; i < nd; i++) {
-      int k = i < 0 ? o : ds[i];
-      if (m->mark[k] != m->tick) { m->mark[k] = m->tick; out[cnt++] = k; }
+    int o = m->ent_cls[e];
+    if (m->mark[o] != m->tick) { m->mark[o] = m->tick; res[cnt++] = o; }
+    if (flags & NO_DESC) {
+      int nd = 0;
+      const int *ds = comp_descendants(c, o, &nd);
+      for (int i = 0; i < nd; i++)
+        if (m->mark[ds[i]] != m->tick) { m->mark[ds[i]] = m->tick; res[cnt++] = ds[i]; }
+    }
+    if (flags & NO_ANC) {
+      for (int anc = c->classes[o].parent, d = 0; anc >= 0 && anc < c->nclasses && d <= c->nclasses;
+           anc = c->classes[anc].parent, d++) {
+        if (m->mark[anc] != m->tick) { m->mark[anc] = m->tick; res[cnt++] = anc; }
+      }
     }
   }
-  if (cnt > 1) qsort(out, (size_t)cnt, sizeof *out, owner_int_cmp);
-  *n = cnt;
-  return out;
+  if (cnt == 0) { free(res); return 1; }
+  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, owner_int_cmp);
+  *out = res; *n = cnt;
+  return 1;
 }
 /* See compiler.h. */
 int *comp_class_scopes(Compiler *c, int cls, int *n) {
@@ -5805,9 +5823,10 @@ int *comp_class_scopes(Compiler *c, int cls, int *n) {
 }
 static void pc_build(Compiler *c, const char *name, PolyCand **out, int *n_out) {
   PolyCand *v = NULL; int n = 0, cap = 0, nks = 0;
-  int *ks = pc_classes_of(c, name, &nks);   /* (the classes that can answer it, or every class) */
-  for (int i = 0; i < (ks ? nks : c->nclasses); i++) {
-    int k = ks ? ks[i] : i;
+  int *ks = NULL;
+  int known = comp_name_owner_classes(c, name, NO_ALWAYS | NO_DESC, &ks, &nks);
+  for (int i = 0; i < (known ? nks : c->nclasses); i++) {
+    int k = known ? ks[i] : i;
     PolyCand pc; pc.cls = k; pc.rdcls = -1; pc.native = c->classes[k].is_native_class;
     int mdc = -1, rdc = -1;
     pc.mi = comp_method_in_chain(c, k, name, &mdc);

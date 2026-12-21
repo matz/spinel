@@ -1180,6 +1180,7 @@ int desugar_eval_block_self_param(Compiler *c);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
+int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
@@ -1205,6 +1206,7 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
                                    const char *const *leaves, int n);   /* a const_set loop's names are given a value elsewhere (analyze_ct.c) */
 int ct_table_each_changed(const NodeTable *nt, const int *parent, int count, const char *cls, const char *meth);   /* the program changes cls#meth (analyze_ct.c) */
 int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call);   /* a call in a loop the walk may run (analyze_ct.c) */
+int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* nothing reads the value of `id` (analyze_ct.c) */
 
 /* ---- the lowering table (analyze_lower.c, #9898) ----
    The rewrites the load stage makes are the rows of one table, run by one
@@ -1497,6 +1499,7 @@ int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
+int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 int desugar_vis_word_args(Compiler *c);
 int an_class_owns_send(Compiler *c, int id, int ci, const char *name);

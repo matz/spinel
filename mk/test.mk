@@ -1719,7 +1719,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	for t in test/reject/macro_*.rb; do \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mc.c" >"$$tmp/mc.out" 2>&1; then \
 	  echo "reject-test: FAIL ($$t: a macro over state or a name it cannot compute was expanded)"; ok=0; \
-	else pat="unsupported send with a runtime method name|unsupported .*CallNode .(module_eval|class_eval|const_set).|no class in the program defines"; \
+	else pat="unsupported send with a runtime method name|unsupported .*CallNode .(module_eval|class_eval|const_set).|(module_eval|class_eval) of a String is supported only|no class in the program defines"; \
 	  grep -q '^# spinel: reject-define-method-name$$' "$$t" && pat="define_method with a non-literal name|define_method in a method body is supported only"; \
 	  grep -qE "$$pat" "$$tmp/mc.out" || \
 	  { echo "reject-test: FAIL ($$t: refused without saying why)"; sed -n 1,5p "$$tmp/mc.out"; ok=0; }; fi; \
@@ -1727,7 +1727,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	for t in test/reject/class_eval_static_*.rb; do \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/ce.c" >"$$tmp/ce.out" 2>&1; then \
 	  echo "reject-test: FAIL ($$t: a class_eval string that reads differently spliced was grafted)"; ok=0; \
-	else grep -qE "unsupported .*CallNode .class_eval." "$$tmp/ce.out" || \
+	else grep -qE "unsupported .*CallNode .class_eval.|class_eval of a String is supported only" "$$tmp/ce.out" || \
 	  { echo "reject-test: FAIL ($$t: refused without saying why)"; sed -n 1,5p "$$tmp/ce.out"; ok=0; }; fi; \
 	done; \
 	t=test/reject/def_delegators_splat.rb; \
@@ -4045,9 +4045,13 @@ benchmark/%.rb.expected: benchmark/%.rb | $(SPINEL_TIMEOUT)
 
 # Regenerate $@ from the reference Ruby (falling back to a system ruby); $1 is
 # the redirection selecting which stream to capture into $@.tmp. A failing
-# oracle is skipped so a stale snapshot is kept rather than clobbered.
+# oracle is skipped so a stale snapshot is kept rather than clobbered, and so
+# is a test whose first five lines say `# spinel: not-cruby` (tools/gate.rb).
 define regen-snapshot
-@args=""; \
+@if head -n 5 $< | grep -q '^# spinel: not-cruby'; then \
+  echo "regen-expected: $< is not-cruby; keeping $@" >&2; exit 0; \
+fi; \
+args=""; \
 if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \

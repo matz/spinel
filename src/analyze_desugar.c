@@ -42739,7 +42739,7 @@ int desugar_rescued_module_function(Compiler *c) {
 /* Does the subtree at id hold anything that can run code another file or
    method supplies: a call, a super, a yield, a backtick, a require of no file
    the build found? */
-static int lerr_runs_code(const NodeTable *nt, int id) {
+static int lerr_runs_code(const NodeTable *nt, int id, int hooked) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_CallNode || k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode ||
@@ -42747,17 +42747,20 @@ static int lerr_runs_code(const NodeTable *nt, int id) {
       k == NK_CallAndWriteNode || k == NK_CallOrWriteNode || k == NK_IndexOperatorWriteNode ||
       k == NK_IndexAndWriteNode || k == NK_IndexOrWriteNode || k == NK_MatchWriteNode)
     return 1;
+  /* (a def runs none of its body where it stands: only a singleton def's receiver is read there, and the program's
+     method_added or singleton_method_added, hooked) */
+  if (k == NK_DefNode) return hooked || lerr_runs_code(nt, nt_ref(nt, id, "receiver"), hooked);
   /* (a require: one of a file the build found, or one the runtime provides, loads; any other raises LoadError) */
   if (k == NK_LoadNode) {
     const char *how = nt_str(nt, id, "how");
     if (!how || !(sp_streq(how, "file") || is_load_how_core(how) || is_load_how_native(how))) return 1;
   }
   int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (lerr_runs_code(nt, nt_ref_at(nt, id, i))) return 1;
+  for (int i = 0; i < nr; i++) if (lerr_runs_code(nt, nt_ref_at(nt, id, i), hooked)) return 1;
   int na = nt_num_arrs(nt, id);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (lerr_runs_code(nt, ids[j])) return 1;
+    for (int j = 0; j < n; j++) if (lerr_runs_code(nt, ids[j], hooked)) return 1;
   }
   return 0;
 }
@@ -42789,19 +42792,67 @@ static int lerr_rescues_load_error_only(const NodeTable *nt, int rc) {
 }
 /* `begin ... rescue LoadError ... end` around statements that call nothing
    (a require a build step resolved and left as `true`, then a constant set
-   from a class: Action Dispatch's `Headers = ::Rack::Headers`): only a call
+   from a class, `Headers = ::Lib::Headers`; or defs): only a call
    (require, load) raises LoadError, and constants are resolved ahead of the
    run, so the clause never runs. Dropped, so what it assigns (the other
-   `Headers =`, Rack 2's) does not make a constant two classes -- a Class
+   `Headers =`) does not make a constant two classes -- a Class
    value whose `new` was a switch over every class of the program. Only a
    begin with no else or ensure, and only clauses naming LoadError alone. */
+/* The class or module body the node at id stands in, innermost first (*sg: through a `class << self` of it); -1 at
+   the top level, -2 in a method body or a block, which may run in any class */
+static int lerr_enclosing_body(NodeTable *nt, int id, int *sg) {
+  const int *par = nt_parents(nt);
+  *sg = 0;
+  for (int p = par ? par[id] : -1, d = 0; p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_SingletonClassNode) {
+      int e = nt_ref(nt, p, "expression");
+      if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return -2;
+      *sg = 1;
+      continue;
+    }
+    if (k == NK_ClassNode || k == NK_ModuleNode) return p;
+    if (k == NK_DefNode || nt_is_block_kind(k)) return -2;
+  }
+  return -1;
+}
+/* May a def in the body the begin at id stands in run a method_added or singleton_method_added of the program's
+   (hooks[0..nh)): one a module or a class's instances define (a module may be extended into any), one at the top
+   level or in a method body, or a singleton one (`def self.method_added`, `class << self`) of that class or one it
+   is under; a module's body answers only its own singleton's */
+static int lerr_def_hooked(NodeTable *nt, int id, const int *hooks, int nh) {
+  if (nh == 0) return 0;
+  int sg;
+  int e = lerr_enclosing_body(nt, id, &sg);
+  if (e < 0 || sg) return 1;
+  const char *en = class_def_name(nt, e);
+  if (!en) return 1;
+  for (int i = 0; i < nh; i++) {
+    int d = hooks[i], hsg;
+    int h = lerr_enclosing_body(nt, d, &hsg);
+    int self_def = nt_ref(nt, d, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, d, "receiver")) == NK_SelfNode;
+    if (h < 0 || !(hsg || self_def) || (nt_ref(nt, d, "receiver") >= 0 && !self_def)) return 1;
+    const char *hn = class_def_name(nt, h);
+    if (!hn || sp_streq(hn, en) || sp_streq(hn, "Object") || sp_streq(hn, "BasicObject") || sp_streq(hn, "Module") ||
+        sp_streq(hn, "Class"))
+      return 1;
+    if (class_def_is_class(nt, e) && dmo_class_descends(nt, en, hn, 0) != 0) return 1;
+  }
+  return 0;
+}
 int desugar_dead_load_error_rescue(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = 0, nh = 0, ch = 0, *hooks = NULL;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !(sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added"))) continue;
+    if (nh == ch) hooks = sp_xrealloc(hooks, sizeof(int) * (size_t)(ch = ch ? ch * 2 : 8));
+    hooks[nh++] = d;
+  }
   NT_FOREACH_KIND(nt, NK_BeginNode, id) {
     int rc = nt_ref(nt, id, "rescue_clause");
     if (rc < 0 || nt_ref(nt, id, "else_clause") >= 0 || nt_ref(nt, id, "ensure_clause") >= 0) continue;
-    if (lerr_runs_code(nt, nt_ref(nt, id, "statements"))) continue;
+    if (lerr_runs_code(nt, nt_ref(nt, id, "statements"), lerr_def_hooked(nt, id, hooks, nh))) continue;
     while (rc >= 0 && lerr_rescues_load_error_only(nt, rc)) {
       int next = nt_ref(nt, rc, "subsequent");
       nt_node_set_ref(nt, rc, "subsequent", -1);
@@ -42811,6 +42862,7 @@ int desugar_dead_load_error_rescue(Compiler *c) {
       changed = 1;
     }
   }
+  free(hooks);
   return changed;
 }
 

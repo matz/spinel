@@ -10028,6 +10028,37 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
   return sp_poly_str_become(w->e->source, res);
 }
 
+/* An Enumerator's each given a block the analyzer shaped for its hop's
+   "args" view (enum_hop_yield_view: `{ |*r| }`, and `&:sym`'s `{ |__spa| }`,
+   take each step's values as one Array, which the compiled walk packs), run
+   at run time by a collector (sp_enum_collector_each): the collector hands
+   the proc the step's values one by one, as a call does, where the shaped
+   block read the one Array. The adapter packs them into that Array. */
+typedef struct { sp_Proc *inner; } sp_ProcPack;
+static void sp_proc_pack_scan(void *p) { sp_gc_mark(p); sp_ProcPack *c = (sp_ProcPack *)p; if (c->inner) sp_gc_mark(c->inner); }
+static sp_int sp_proc_pack_fn(void *cap, sp_int argc, sp_int *args) {
+  sp_ProcPack *c = (sp_ProcPack *)cap;
+  sp_Proc *blk = _sp_proc_blk;
+  _sp_proc_blk = NULL;
+  SP_GC_ROOT(blk); SP_GC_ROOT(c);
+  (void)args;
+  _sp_proc_kwpos = 0;
+  sp_PolyArray *a = sp_PolyArray_new_cap(argc > 0 ? argc : 1); SP_GC_ROOT(a);
+  for (sp_int i = 0; i < argc; i++) sp_PolyArray_push(a, sp_proc_arg(i));
+  sp_int slot[16] = {0};
+  slot[0] = (sp_int)(uintptr_t)a;
+  _sp_proc_poly_args[0] = sp_box_obj(a, SP_BUILTIN_POLY_ARRAY);
+  _sp_proc_poly_ret = sp_box_nil();
+  sp_proc_call_blk(c->inner, blk, 1, slot);
+  return _sp_proc_poly_ret.tag == SP_TAG_INT ? _sp_proc_poly_ret.v.i : 0;
+}
+sp_Proc *sp_proc_pack_args(sp_Proc *inner) {
+  SP_GC_ROOT(inner);
+  sp_ProcPack *c = (sp_ProcPack *)sp_gc_alloc(sizeof(sp_ProcPack), NULL, sp_proc_pack_scan);
+  SP_GC_ROOT(c);
+  c->inner = inner;
+  return sp_proc_new_meta((void *)sp_proc_pack_fn, c, sp_proc_pack_scan, -1, FALSE, 1, NULL, NULL);
+}
 sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {
   sp_ProcCompose *c = (sp_ProcCompose *)cap;
   sp_Proc *blk = _sp_proc_blk;

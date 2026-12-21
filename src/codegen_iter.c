@@ -59,6 +59,15 @@ typedef struct {
   uint8_t flags;
 } IterNameRow;
 
+/* Was the block shaped for its Enumerator hop's "args" view (enum_hop_yield_view:
+   `{ |*r| }` and `&:sym`'s `{ |__spa| }` read each step's values as the one
+   Array the compiled walk packs)? Run as a proc by a collector at run time,
+   it is given the values one by one, so the proc is wrapped to pack them
+   (sp_proc_pack_args). enum_hop_view_undo clears the marks with the shape. */
+static int block_packs_hop_args(Compiler *c, int block) {
+  return block >= 0 && (nt_int(c->nt, block, "spa_rest0", 0) || nt_int(c->nt, block, "spa_req0", 0));
+}
+
 static const IterNameRow *iter_row_find(const IterNameRow *tbl, size_t n, const char *s) {
   if (!s) return NULL;
   for (size_t i = 0; i < n; i++)
@@ -7836,7 +7845,9 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
       emit_indent(b, indent);
       emit_collector_test(b, top, memo_walk);
-      buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
+      { int pack = block_packs_hop_args(c, block);
+        buf_printf(b, "{ sp_Proc *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", tproc,
+                   pack ? "sp_proc_pack_args(" : "", pb.p ? pb.p : "NULL", pack ? ")" : "", tproc); }
       if (twres) buf_printf(b, "_t%d = ", twres);
       buf_printf(b, "sp_enum_collector_each(_t%d, _t%d, _t%d); }\n", ta, top, tproc);
       emit_indent(b, indent); buf_puts(b, "else {\n");
@@ -8670,7 +8681,9 @@ static void emit_stream_collector(Compiler *c, int block, int te, int tres, Buf 
   buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
   emit_indent(b, indent);
   emit_collector_test(b, top, 1);
-  buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
+  { int pack = block_packs_hop_args(c, block);
+    buf_printf(b, "{ sp_Proc *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", tproc,
+               pack ? "sp_proc_pack_args(" : "", pb.p ? pb.p : "NULL", pack ? ")" : "", tproc); }
   if (tres) buf_printf(b, "_t%d = ", tres);
   buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);
   emit_indent(b, indent); buf_puts(b, "else {\n");

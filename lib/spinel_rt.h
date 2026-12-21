@@ -15761,6 +15761,10 @@ typedef struct { sp_Proc *outer; sp_Proc *inner; } sp_ProcCompose;
 void sp_proc_compose_scan(void *p);
 sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args);
 sp_Proc *sp_proc_compose(sp_Proc *outer, sp_Proc *inner);
+/* the proc of a block shaped for an Enumerator hop's "args" view, run by a
+   collector at run time: each step's values packed into the one Array the
+   block reads (lib/sp_poly_cold.c) */
+sp_Proc *sp_proc_pack_args(sp_Proc *inner);
 static SP_O0_INLINE void *sp_proc_compose_v(void *outer, void *inner) {
   return (void *)sp_proc_compose((sp_Proc *)outer, (sp_Proc *)inner);
 }

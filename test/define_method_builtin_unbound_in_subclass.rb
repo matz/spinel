@@ -36,7 +36,7 @@ d = Deep.new
 d << 7
 p d.send(:long_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)
 p d.pub_len
-# a non-public section keeps define_method's own visibility: a block's word, self.private, a branch under private
+# a non-public section (a block's word, self.private) is not made public by the rewrite
 class SecA < String
   [1].each { private }
   define_method(:n, String.instance_method(:size))
@@ -45,5 +45,10 @@ class SecB < String
   self.private
   define_method(:n, String.instance_method(:size))
 end
-p SecA.private_method_defined?(:n) || !SecA.method_defined?(:n)
-p SecB.private_method_defined?(:n) || !SecB.method_defined?(:n)
+p SecA.public_method_defined?(:n)
+p SecB.public_method_defined?(:n)
+# a method the builtin keeps private is not aliased (the alias would be private, define_method's is public)
+class Init < String
+  define_method(:re_init, String.instance_method(:initialize))
+end
+p Init.private_method_defined?(:re_init)

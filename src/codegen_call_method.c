@@ -101,7 +101,7 @@ static void method_params_parse(const char *p, MethodParam **v, int *n, int *cap
 }
 
 /* The #parameters entries of method mi. A method made of an accessor
-   (Scope.attr_version, or Scope.accessor_of for an alias's), or an
+   (scope_of_accessor), or an
    accessor's wrapper (bam_accessor), answers CRuby's accessor list, not its synthesized def's: a writer's one
    parameter has no name ([[:req]]; a Struct member's is `_`,
    bam_struct_member), a reader has none ([]). A builtin's wrapper answers
@@ -710,12 +710,31 @@ static int bm_reopen_skip(void *ud, const char *cls) {
   BmReopenSkip_ *s = ud;
   return elab_reopen_answers(s->c, cls, s->name);
 }
-/* The identity key of the builtin method a synthesized wrapper mi stands for,
-   "Owner#name" (sp_BoundMethod.ident), or NULL for any other target. Each
-   `.method(:sym)` on a builtin receiver has a wrapper of its own, so the
-   wrapper's address cannot say that two Methods are one method: this does. */
-static const char *method_builtin_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
+/* register_attr_versions accepts a 255-byte base, plus a writer
+   suffix. Allow space for the owner and the class-side marker. */
+enum { METHOD_IDENT_CAP = 256 + 64 };
+/* An inherited alias has its own scope but still names the original
+   declaration's slot. A synthesized member may have no declaration. */
+static int accessor_declaration_class(Compiler *c, int mi) {
+  int node = mi >= 0 ? c->scopes[mi].accessor_of - 1 : -1;
+  return node >= 0 ? c->node_cbody[node] : -1;
+}
+/* A wrapper's address identifies its declaration, which determines
+   source_location. Repeated accessors for the same slot instead compare
+   by defining class and original reader or writer name, just as builtin
+   wrappers share the identity of their underlying method. */
+static const char *method_wrapper_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
   const char *bn, *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
+  const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  if (m && (scope_of_accessor(m) || (sym && nt_int(c->nt, m->def_node, "bam_accessor", 0)))) {
+    /* A fixed lookup can use a builtin wrapper where an alias has a
+       synthesized scope. Both denote the same declared slot. */
+    int home = accessor_declaration_class(c, mi);
+    if (home < 0) home = sym ? bam_owner(c, mi, &bn) : m->class_id;
+    const char *name = sym ? sym : nt_str(c->nt, m->def_node, "name");
+    if (home >= 0 && name && (size_t)snprintf(buf, n, "@attr%d.%d#%s", home, m->is_cmethod, name) < n) return buf;
+    return NULL;
+  }
   /* (Class#new on a class of the program, bam_class_new's wrapper: one method, whichever class's Method it is) */
   if (bam_ctor_class(c, mi) >= 0) { snprintf(buf, n, "Class#new"); return buf; }
   if (!sym || cplan_method_owner(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
@@ -757,7 +776,7 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
   /* a method made of an accessor a module declares: CRuby reads an attr's
      position off the attr's own entry, which an alias of it does not share
      (cplan_accessor_met), so there is none */
-  int acc = mi >= 0 ? c->scopes[mi].accessor_of - 1 : -1, home = acc >= 0 ? c->node_cbody[acc] : -1;
+  int home = accessor_declaration_class(c, mi);
   if (home >= 0 && comp_class_is_module(c, &c->classes[home])) return 0;
   node_source_pos(nt, dn, file, line);
   return known;
@@ -1790,11 +1809,11 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   const char *pp = proc_params_arg(method_proc_params(c, t2));
   /* a synthesized __bam_N forwarder is an implementation detail: the name
      the Method reports, and the identity two binds of one method share,
-     are the builtin's own (bam_sym, method_builtin_ident), as the unbound
+     are the builtin's own (bam_sym, method_wrapper_ident), as the unbound
      capture stamps them */
   const char *osym = bam_builtin_sym(c, t2, method_sym_arg(c, mn2));
-  char idb[256];
-  const char *ident = method_builtin_ident(c, mn2, t2, 0, idb, sizeof idb);
+  char idb[METHOD_IDENT_CAP];
+  const char *ident = method_wrapper_ident(c, mn2, t2, 0, idb, sizeof idb);
   /* a held Method's receiver rides in the holder a new one of every bind:
      the Method says so, and == / hash read the receiver inside it */
   int held = bam_poly;
@@ -3768,10 +3787,10 @@ static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
 static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   const char *pp = proc_params_arg(method_proc_params(c, umi));
   /* the same identity key a bound Method of the builtin carries
-     (method_builtin_ident): each capture makes its own wrapper, whose
+     (method_wrapper_ident): each capture makes its own wrapper, whose
      address cannot say that two UnboundMethods are one method */
-  char uidb[256];
-  const char *uident = method_builtin_ident(c, id, umi, 1, uidb, sizeof uidb);
+  char uidb[METHOD_IDENT_CAP];
+  const char *uident = method_wrapper_ident(c, id, umi, 1, uidb, sizeof uidb);
   if (uident) buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   /* a synthesized __bam_N forwarder is an implementation detail: the name
@@ -3970,13 +3989,14 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
   return MOBJ_OP_NONE;
 }
 
-static void emit_missing_instance_method(Compiler *c, int ci, const char *sym, const char *value, Buf *b) {
-  buf_printf(b, "sp_exc_stage_recv(%s); sp_exc_stage_name(", value);
-  emit_str_literal(b, sym);
-  buf_printf(b, "); sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
-             comp_class_is_module(c, &c->classes[ci]) ? "module" : "class");
-  emit_c_escaped(b, sym);
-  buf_printf(b, "\", sp_class_val_display(%s)));", value);
+/* A non-class receiver misses the lookup itself. Its NoMethodError
+   carries the literal name argument, even on an immediate bind_call. */
+void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name) name = "instance_method";
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", name, tv);
+  emit_boxed(c, nt_call_args(c->nt, id, &(int){0})[0], b);
+  buf_puts(b, "})); ");
 }
 
 /* `k.instance_method(:m)` on a dynamic Class or a boxed receiver: a switch on
@@ -4012,10 +4032,11 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
                tv, tr, tv, tc, tv, tc);
     emit_class_value_key(c, recv, clv, b);
     buf_puts(b, ") {");
-    int reported = 0;
+    int reported = 0, may_miss = 0;
+    CplanInstanceOwners owners = {0};
     for (int k = 0; k < c->nclasses; k++) {
       CplanInstanceArm arms[VER_MAX_ARMS];
-      int n = cplan_boxed_instance_arms(c, id, k, sym, arms);
+      int n = cplan_boxed_instance_arms(c, id, k, sym, arms, &owners);
       if (!n) continue;
       CplanInstanceArm arm = arms[0];
       if (arm.kind == CP_IM_UNTOLD) {
@@ -4043,11 +4064,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
             buf_puts(b, " && ");
             a = &arms[++j];
           }
-          emit_cell_match(c, a->cell, a->version, b);
-          if (a->selector) {
-            buf_puts(b, " && ");
-            emit_cell_match(c, a->selector, a->choice, b);
-          }
+          emit_instance_arm_match(c, a, b);
           buf_puts(b, ") { ");
         }
         if (a->kind == CP_IM_BUILTIN) emit_unmodeled_builtin_capture(c, id, &reported, b);
@@ -4055,8 +4072,17 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
           buf_printf(b, "_t%d = ", tr);
           emit_unbound_capture(c, id, a->mi, b);
           buf_puts(b, ";");
-          if (a->forward_owner1) buf_printf(b, " _t%d->owner = (sp_Class){%d, NULL};", tr, a->forward_owner1 - 1);
-          else if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+          if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+          for (int f = 0; f < a->nforwards; f++) {
+            if (f) buf_puts(b, " else");
+            if (owners.items[f].cell[0]) {
+              buf_puts(b, " if (");
+              emit_cell_match(c, owners.items[f].cell, 1, b);
+              buf_puts(b, ")");
+            }
+            buf_printf(b, " _t%d->owner = (sp_Class){%d, NULL};", tr, owners.items[f].owner);
+            if (!owners.items[f].cell[0]) break;
+          }
         }
         if (a->cell[0]) buf_puts(b, " }");
       }
@@ -4067,21 +4093,22 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
         if (arm.cell[0]) buf_puts(b, " else ");
         emit_unmodeled_builtin_capture(c, id, &reported, b);
       }
-      if (arm.cell[0] || (!builtin && arm.kind != CP_IM_METHOD)) {
-        if (arm.cell[0]) buf_printf(b, " if (!_t%d) { ", tr);
-        char value[24];
-        snprintf(value, sizeof value, "_t%d", tv);
-        emit_missing_instance_method(c, k, sym, value, b);
-        if (arm.cell[0]) buf_puts(b, " }");
-      }
+      if (arm.cell[0] || (!builtin && arm.kind != CP_IM_METHOD)) may_miss = 1;
       buf_puts(b, " break;");
     }
+    free(owners.items);
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "
-                  "sp_class_val_name(sp_box_class(_cl%d)))); } }", name, tc);
+                  "sp_class_val_name(sp_box_class(_cl%d)))); }", name, tc);
+    /* All returning arms set the captured method. Share one miss
+       across classes, using the class value the lookup evaluated. */
+    if (may_miss) {
+      buf_printf(b, " if (!_t%d) ", tr);
+      emit_instance_lookup_absent(c, id, sym, clv, b);
+    }
+    buf_puts(b, " }");
   }
-  buf_printf(b, " else sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", name, tv);
-  emit_boxed(c, nt_call_args(c->nt, id, &(int){0})[0], b);
-  buf_puts(b, "})); ");
+  buf_puts(b, " else ");
+  emit_instance_lookup_nomethod(c, id, tv, b);
   if (repr_of(c, id).kind == RK_BOXED) {
     char tt[24]; snprintf(tt, sizeof tt, "_t%d", tr);
     emit_boxed_text(c, TY_METHOD, tt, b);
@@ -4428,8 +4455,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (bop) builtin_method_params("Array", sym, &in_c);
     const char *pp = proc_params_arg(mi >= 0 ? method_proc_params(c, mi) : bop && in_c ? PROC_PARAMS_ARITY : PROC_PARAMS_LIST);
     if (mmq >= 0 && (self_rooted || recv < 0)) emit_missing_guard(c, id, mi, mmq, self_rooted ? self_tmp : -1, sym, b);
-    char identbuf[256];
-    const char *ident = method_builtin_ident(c, id, mi, 0, identbuf, sizeof identbuf);
+    char identbuf[METHOD_IDENT_CAP];
+    const char *ident = method_wrapper_ident(c, id, mi, 0, identbuf, sizeof identbuf);
     /* (a typed array's adapter stands for Array's method of that name, which
        CRuby writes in C: it takes the same key, or it would compare and hash
        by its own function against the same Method read back out of a container) */
@@ -4846,11 +4873,11 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
    is not made yet is named 'Module'. The method name is an argument of that format, not part of it:
    an operator's name may hold a `%`. A class that others inherit from is named by the class of the receiver
    (CP_ABSENT_RECV), read from obj, the C expression of an object whose head holds its class id. */
-static void emit_capture_absent_raise(Compiler *c, const char *mn, const CallPlan *plan, const char *obj, Buf *b) {
+static void emit_capture_absent_raise(Compiler *c, int id, const char *mn, const CallPlan *plan, const char *obj, Buf *b) {
   if (plan->absent == CP_ABSENT_INST && plan->owner_ci >= 0) {
     char value[64];
-    snprintf(value, sizeof value, "sp_box_class((sp_Class){%d})", plan->owner_ci);
-    emit_missing_instance_method(c, plan->owner_ci, mn, value, b);
+    snprintf(value, sizeof value, "(sp_Class){%d}", plan->owner_ci);
+    emit_instance_lookup_absent(c, id, mn, value, b);
     return;
   }
   int module = plan->absent == CP_ABSENT_MODULE;
@@ -5060,7 +5087,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
     else if (recv >= 0) { buf_puts(b, "(void)("); emit_expr(c, recv, b); buf_puts(b, "); "); }
     if (closed) emit_capture_closed_raise(c, method_sym_arg(c, id), &plan, b);
     else if (plan.absent == CP_ABSENT_MAIN) emit_main_capture_absent_raise(c, id, b);
-    else emit_capture_absent_raise(c, method_sym_arg(c, id), &plan, ho[0] ? ho : NULL, b);
+    else emit_capture_absent_raise(c, id, method_sym_arg(c, id), &plan, ho[0] ? ho : NULL, b);
     buf_puts(b, " ");
     emit_unread_value(c, id, b);
     buf_puts(b, "; })");
@@ -5153,7 +5180,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
       if (read && held >= 0) snprintf(obj, sizeof obj, "_t%d", held);
       else if (read) snprintf(obj, sizeof obj, "%s", g_cg.self.self);
       else if (k >= 0) { named.absent = CP_ABSENT_INST; named.owner_ci = (short)k; }
-      emit_capture_absent_raise(c, method_sym_arg(c, id), &named, obj[0] ? obj : NULL, b);
+      emit_capture_absent_raise(c, id, method_sym_arg(c, id), &named, obj[0] ? obj : NULL, b);
       buf_printf(b, " _t%d = NULL; }\n", tr);
       continue;
     }
@@ -5168,7 +5195,7 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
     if (to[i] == CPLAN_ARM_NONE && c->scopes[mi].class_id == comp_core_class(c, CORE_STRING)) {
       CallPlan missing = { .owner_ci = c->scopes[mi].class_id };
       buf_puts(b, "{ ");
-      emit_capture_absent_raise(c, captured_name ? captured_name : method_sym_arg(c, id), &missing, NULL, b);
+      emit_capture_absent_raise(c, id, captured_name ? captured_name : method_sym_arg(c, id), &missing, NULL, b);
       buf_printf(b, " _t%d = NULL; }\n", tr);
       continue;
     }

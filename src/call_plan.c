@@ -29191,15 +29191,17 @@ static int ver_layer_arms(const Compiler *c, int e, int *out, int *tests, int li
    known (cap -1), or on the class side, the arm is the entry. At most
    2 * (VER_MAX_ARMS + 1) of them. */
 int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
-  int to[VER_MAX_ARMS + 1], t[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, t), m = 0, lt, la;
-  /* (an open history's else arm whose super reaches a late layer that raises: that layer's arms, ver_layer_arms) */
-  int layer = n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED ? ver_named_raising_layer(c, e, &lt, &la) : -1;
-  if (layer >= 0) to[n - 1] = layer;
-  /* ver_entry_targets repeats the last body for an ordinary capture.
-     For parent lookup preserve the missing else arm so the lookup
-     ends at nil when no definition ran. */
-  else if (cap < 0 && n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED &&
-           cplan_entry_finds(c, e) == VER_FINDS_NONE) to[n - 1] = -1;
+  int to[VER_MAX_ARMS + 1], t[VER_MAX_ARMS + 1], n = ver_entry_targets(c, e, to, t), m = 0;
+  if (n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED) {
+    int parent = -1, ar;
+    int layer = ver_named_raising_layer(c, e, &parent, &ar);
+    int lookup = cap < 0 || nt_name_is(c->nt, cap, SYM_SUPER_METHOD);
+    /* ver_entry_targets repeats the last body for an ordinary capture.
+       Parent lookup follows the entry's super when no version ran. */
+    if (layer >= 0) to[n - 1] = layer;
+    else if (lookup && c->ver_built && parent >= 0 && !c->scopes[parent].entry) to[n - 1] = parent;
+    else if (lookup && cplan_entry_finds(c, e) == VER_FINDS_NONE) to[n - 1] = -1;
+  }
   for (int k = 0; k < n; k++) {
     int sub[VER_MAX_ARMS + 1], st[VER_MAX_ARMS + 1], ns = 0;
     const struct VerEntry *history = to[k] >= 0 ? guard_history_of(c, to[k]) : NULL;
@@ -29661,7 +29663,8 @@ static void list_ver_target(Compiler *c, int id, const char *name, int cls, void
 /* The entry of the late layer the else arm of d, an open history's entry (ver_named_make), runs a super into, where
    the layer's lookup ends past it in a raise (pos_end_arm); -1 for none. That raise is NameError for a variable-like
    call, as its version entry's is: as the entries are built, *t the layer's position and *ar its arguments, for the
-   entry of that face (pos_entry); once built, the cells' readers ask it (entry_end_finds, cplan_method_arms). */
+   entry of that face (pos_entry). Once built, *t also reports the super target when it is a fixed method
+   instead of a layer (cplan_method_arms). */
 static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar) {
   const NodeTable *nt = c->nt;
   int st = c->scopes[d].entry == ENTRY_NAMED ? ver_first_stmt(nt, nt_ref(nt, c->scopes[d].def_node, "body")) : -1;
@@ -29670,7 +29673,7 @@ static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar) {
   /* (asked as the entries are built: the super's position, its layer's entry made, super_layer_entry; once built,
      the super's target is that entry) */
   int p = st >= 0 && nt_kind(nt, st) == NK_SuperNode ? cplan_super_target(c, st, &c->scopes[d], NULL) : -1, to[VER_MAX_ARMS], layer = 0;
-  if (c->ver_built) { *t = *ar = -1; return p >= 0 && pos_end_arm(c, p) ? p : -1; }
+  if (c->ver_built) { *t = p; *ar = -1; return p >= 0 && pos_end_arm(c, p) ? p : -1; }
   int n = p >= 0 ? pos_runs(c, &c->scopes[d], p, to, &layer) : 0;
   if (!layer) return -1;
   *t = p;

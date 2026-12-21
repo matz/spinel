@@ -1451,12 +1451,6 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
   emit_wrapper_ident_close(b, ident);
   if (definition) buf_puts(b, ")");
 }
-static void emit_super_method_value(Compiler *c, int recv, int tvp, int pmip, int sup_unb, Buf *b) {
-  emit_super_method_value_on(c, recv, tvp, pmip, sup_unb, NULL, b);
-}
-static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *b) {
-  emit_super_method_value(c, recv, tvp, pmip, method_expr_kind(c, recv) == MK_UNBOUND, b);
-}
 typedef struct { int recv, source, unbound; const char *self; } SuperCapture;
 static void emit_super_capture_arm(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
   SuperCapture *sc = ud;
@@ -1473,6 +1467,10 @@ static void emit_super_target(Compiler *c, int parent, SuperCapture sc, Buf *b) 
     emit_arm_value(c, -1, &a, emit_super_capture_arm, &sc, b);
   }
   else emit_super_method_value_on(c, sc.recv, sc.source, parent, sc.unbound, sc.self, b);
+}
+
+static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *b) {
+  emit_super_target(c, pmip, (SuperCapture){ recv, tvp, method_expr_kind(c, recv) == MK_UNBOUND, NULL }, b);
 }
 
 /* Boxed values and typed locals can both lose their unique capture
@@ -1622,8 +1620,7 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
     int tvp = ++g_tmp;
     emit_held_method_open(c, recv, tvp, "super_method", b);
     if (n == 1 && tests[0] < 0 && tests[1] < 0) {
-      if (to[0] == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
-      else emit_super_method_of(c, recv, tvp, to[0], b);
+      emit_super_method_of(c, recv, tvp, to[0], b);
       buf_puts(b, "; })");
     }
     else {
@@ -1638,8 +1635,7 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
           buf_puts(b, ") ");
         }
         buf_printf(b, "{ _t%d = ", tr);
-        if (to[i] == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
-        else emit_super_method_of(c, recv, tvp, to[i], b);
+        emit_super_method_of(c, recv, tvp, to[i], b);
         buf_puts(b, "; }\n");
       }
       buf_printf(b, "_t%d; })", tr);

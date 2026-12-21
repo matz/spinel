@@ -30405,34 +30405,54 @@ const char *elab_const_owned_key(Compiler *c, int cls, const char *name) {
   return lr_const_value_key(r, h);
 }
 
-const char *elab_const_unset_key(Compiler *c, int node, const char *current) {
+typedef struct {
+  const char *name, *current, **keys;
+  int seen, n, cap;
+} LrConstFallbacks;
+
+/* A class entity has no value slot. Stop there, and never pass it
+   to reach an unrelated value farther down the chain. */
+static int lr_const_fallback_owner(Compiler *c, LrConstFallbacks *f, int owner) {
+  LoadRecord *r = c->lrec;
+  const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(lr_object_as_main(c, owner)), f->name, 0);
+  if (!h || !h->n) return 1;
+  const char *key = lr_const_value_key(r, h);
+  if (!key) return 0;
+  if (sp_streq(key, f->current)) { f->seen = 1; return 1; }
+  if (!f->seen) return 1;
+  /* The same owner can be both lexical and inherited. */
+  for (int i = 0; i < f->n; i++) if (f->keys[i] == key) return 1;
+  f->keys = lr_grow(f->keys, &f->cap, f->n, sizeof *f->keys);
+  f->keys[f->n++] = key;
+  return 1;
+}
+
+const char **elab_const_fallback_keys(Compiler *c, int node, const char *current, int *n) {
+  *n = 0;
   const char *name = nt_str(c->nt, node, "name");
   if (!name || !current || nt_int(c->nt, node, "root_anchored", 0)) return NULL;
   LoadPoint p = elab_point_from(c, node);
   if (p.region < 0) return NULL;
   LoadRecord *r = c->lrec;
-  /* A reopening can have a different nesting from the class's name.
-     Resume at the next lexical owner, including an explicit Object
-     around a BasicObject subclass, before considering inherited Object. */
-  int first = LR_UNKNOWN_CLASS, seen = 0;
+  LrConstFallbacks f = { .name = name, .current = current };
+  /* Lexical owners precede the innermost class's ancestors. An
+     explicit Object is lexical even below BasicObject. */
+  int first = LR_UNKNOWN_CLASS;
   int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
   for (int g = lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0;
        g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
     int header = r->st[g].node;
     if (!nt_is_class_or_mod_kind(nt_kind(c->nt, header))) continue;
     int cls = elab_header_class(c, header, NULL, NULL);
-    if (cls < 0) return NULL;
+    if (cls < 0 || !lr_const_fallback_owner(c, &f, cls)) goto done;
     if (first < 0) first = cls;
-    int owner = lr_object_as_main(c, cls);
-    const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(owner), name, 0);
-    if (!h || !h->n) continue;
-    const char *key = lr_const_value_key(r, h);
-    if (!key) return NULL;
-    if (sp_streq(key, current)) seen = 1;
-    else if (seen) return key;
   }
-  if (!seen || class_below_object(c, first)) return NULL;
-  return elab_const_owned_key(c, LR_MAIN, name);
+  for (int k = lr_super(c, first), d = 0; k >= 0 && d < lr_chain_bound(c); k = lr_super(c, k), d++)
+    if (!lr_const_fallback_owner(c, &f, k)) goto done;
+  if (first >= 0 && !class_below_object(c, first)) lr_const_fallback_owner(c, &f, LR_MAIN);
+done:
+  *n = f.n;
+  return f.keys;
 }
 /* The class a constant write (its node or its target) puts the constant on,
    as the record found it: Object's own is the program's reopened Object.

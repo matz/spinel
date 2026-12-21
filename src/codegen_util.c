@@ -4311,13 +4311,16 @@ static const LocalVar *const_resolved_value_slot(Compiler *c, int id, int owner,
   HolderRef h;
   return cls < 0 && holder_const_slot(c, -1, key, &h) ? h.lv : NULL;
 }
-/* Emission and pruning need the same compatible fallback holder. */
-static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const LocalVar *lv) {
+/* Pruning and emission stop at the same first unconditional slot. */
+typedef struct { const char **keys; int next, n; } ConstFallbacks;
+static const LocalVar *const_next_fallback(Compiler *c, int id, const LocalVar *lv, ConstFallbacks *f) {
   if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode || !const_has_flag(lv)) return NULL;
-  const char *key = elab_const_unset_key(c, id, lv->name);
+  if (!f->keys) f->keys = elab_const_fallback_keys(c, id, lv->name, &f->n);
+  if (f->next >= f->n) return NULL;
   HolderRef alt;
-  if (!key || !holder_const_slot(c, id, key, &alt)) return NULL;
-  return const_fallback_matches(c, lv, alt.lv) ? alt.lv : NULL;
+  if (!holder_const_slot(c, id, f->keys[f->next], &alt) || !const_fallback_matches(c, lv, alt.lv)) return NULL;
+  f->next++;
+  return alt.lv;
 }
 /* A constant read can run on both sides of an include. Keep the two
    compatible slots and the ancestry edge that selects between them. */
@@ -4435,18 +4438,20 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
     emit_const_read_close(c, id, NULL, b);
     return;
   }
-  /* A bare `V` that names a class's own V the class body may not have assigned yet (a lambda the body runs
-     before `V = 2`): use the next constant in lookup order while the class's is unset */
-  const LocalVar *tv = !slot && const_recv_held(c, id) < 0 ? const_read_unset_fallback(c, id, lv) : NULL;
-  if (tv) {
-    buf_printf(b, "(cst_%s__set ? ", lv->name);
-    emit_const_slot_read_at(c, id, lv, key, 0, own, b);
-    buf_puts(b, " : ");
-    emit_const_slot_read_at(c, id, tv, tv->name, 0, own, b);
-    buf_puts(b, ")");
-    return;
+  ConstFallbacks f = {0};
+  if (!slot && const_recv_held(c, id) < 0) {
+    const LocalVar *next;
+    while ((next = const_next_fallback(c, id, lv, &f))) {
+      buf_printf(b, "(cst_%s__set ? ", lv->name);
+      emit_const_slot_read_at(c, id, lv, key, 0, own, b);
+      buf_puts(b, " : ");
+      lv = next;
+      key = lv->name;
+    }
   }
   emit_const_slot_read_at(c, id, lv, key, slot, own, b);
+  for (int i = 0; i < f.next; i++) buf_puts(b, ")");
+  free(f.keys);
 }
 static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   /* Expression reads borrow bytes only after choosing the constant.
@@ -9806,9 +9811,13 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
     int cb = lb ? cp_const_index(c, lb) : -1;
     if (cb >= 0) { hit = 1; cp_mark_const_live(cb, pruned, wl, wl_tail); }
   }
-  /* (and the fallback the read can reach while the class's slot is unset) */
-  const LocalVar *ufv = ci2 >= 0 ? const_read_unset_fallback(c, id, ch.lv) : NULL;
-  if (ufv && cp_const_index(c, ufv) >= 0) cp_mark_const_live(cp_const_index(c, ufv), pruned, wl, wl_tail);
+  if (ci2 >= 0) {
+    ConstFallbacks f = {0};
+    const LocalVar *lv = ch.lv;
+    while ((lv = const_next_fallback(c, id, lv, &f)))
+      cp_mark_const_live(cp_const_index(c, lv), pruned, wl, wl_tail);
+    free(f.keys);
+  }
   if (k == NK_ConstantPathNode) {
     int par_id = nt_ref(nt, id, "parent");
     int dyn = par_id >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, par_id)) ||

@@ -704,8 +704,9 @@ int elab_class_mixins_before(Compiler *c, int cls, int id);
    keeps the scope it is written in. -1 for main's top level; -2 in a
    singleton class body or with no point */
 int elab_cref_at(Compiler *c, int node);
-/* The next value key for a bare constant read while its own slot is unset. */
-const char *elab_const_unset_key(Compiler *c, int node, const char *current);
+/* Value keys after the selected slot in bare constant lookup order.
+   The caller frees the array. The record owns the keys. */
+const char **elab_const_fallback_keys(Compiler *c, int node, const char *current, int *n);
 /* ...the class a class variable node reads or writes looks its name up
    from (CRuby's cvar base): the cref past singleton class bodies, for a
    node anywhere, a method body's being its def's. -1 for main's top

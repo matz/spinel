@@ -5389,6 +5389,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
     dst->env_names = sp_xmalloc(sizeof *dst->env_names * (size_t)src->nenv_names);
     memcpy(dst->env_names, src->env_names, sizeof *dst->env_names * (size_t)src->nenv_names);
   }
+  dst->accessor_decl = src->accessor_decl;
   dst->accessor_of = src->accessor_of;
   dst->super_of = src->super_of;
   /* (a copy of a method the compiler wrote is one the program did not write either) */
@@ -6318,10 +6319,10 @@ void register_attr_versions(Compiler *c) {
     comp_grow_node_arrays(c);
     walk_scope(c, def, c->nscope[a[i].node], a[i].cls);
     if (e >= c->nscopes || c->scopes[e].def_node != def) continue;
-    if (elab_attr_mixed(c, &a[i])) { c->scopes[e].attr_version = 1; comp_touch_scope(c->scopes[e].idx); }
-    /* (one no def replaces, whose class side's visibility a method body's word sets, is the name's method, found
-       by name, as an alias's of an accessor is: Scope.accessor_of) */
-    else if (elab_attr_lone(c, &a[i])) { c->scopes[e].accessor_of = a[i].node + 1; comp_touch_scope_shape(c, c->scopes[e].idx); }
+    if (a[i].capture_only || elab_attr_mixed(c, &a[i])) { c->scopes[e].attr_version = 1; comp_touch_scope(c->scopes[e].idx); }
+    /* A visible accessor body also has the declaration's parameter
+       list, including a writer installed under a condition. */
+    else if (!a[i].sg || elab_attr_lone(c, &a[i])) { c->scopes[e].accessor_decl = 1; comp_touch_scope_shape(c, c->scopes[e].idx); }
     comp_ivar_intern(&c->classes[a[i].cls], ivname, a[i].sg ? IVS_CLASS : IVS_INST);
     elab_attr_scope(c, &a[i], e);
   }

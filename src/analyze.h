@@ -383,7 +383,8 @@ typedef struct {
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
   unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
-  int edit_hook;       /* The hook call for a later name of the same removal or undef, or 0.
+  int capture_scope;   /* Addressable accessor body for instance_method alone. */
+  int edit_hook;       /* The hook call for a later name of an attr, removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
@@ -1591,8 +1592,9 @@ const ElabSurface *elab_class_surface(Compiler *c, int cls, int sg, int *n);
    on class side (cls, LR_MAIN for main's; sg), of kind LrKind, by node, of
    name (an alias's original in target), with its version's scope
    (LrDef.scope), and whether a method body makes it (LrDef.body); names
-   point into the record */
-typedef struct { int cls, sg, kind, node; const char *name, *target; int scope; unsigned char body, version; } ElabEntry;
+   point into the record. A capture_only accessor leaves ordinary
+   calls on their direct slot path. */
+typedef struct { int cls, sg, kind, node; const char *name, *target; int scope; unsigned char body, version, capture_only; } ElabEntry;
 /* every class side's entries of the kinds in mask (1 << LrKind), in the
    order the load phase makes them: by class and side, then statement, then
    the argument that names them (a reader before its writer); *n of them,
@@ -1618,8 +1620,8 @@ void elab_absent_aliases(Compiler *c);
    accessor a body declares (LrDef.body), which is no slot of its class's
    from the start, and of one a placed body in a value declares where it
    may not run (LR_MAY_IN), taken as run with the body; *n of them, the
-   caller frees the array. Any other accessor of a history no def is in
-   stays its class's slot or field alone. */
+   caller frees the array. A dynamic instance_method capture also
+   needs the body of each declaration it can meet. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* Unlinked method-body aliases and aliases in kept blocks. Each positive
    scope identifies a def to copy. For a run-time copy version is its
@@ -1627,9 +1629,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
    fixed target may look it up by name (scope zero).
    *n entries, caller frees the array. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
-/* ...is entry e of them one of a history that mixes accessors and defs (a
-   def replaces it: Scope.attr_version), not a body's accessor alone, whose
-   method is the name's own? */
+/* Does the history also contain a def that can replace the accessor? */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e);
 void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope);
 int elab_copy_attr_origin(Compiler *c, const ElabEntry *ce, ElabEntry *out);

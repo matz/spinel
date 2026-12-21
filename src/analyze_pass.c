@@ -11460,8 +11460,10 @@ static int class_value_sealed(Compiler *c, int cid) {
 
 /* dynamic_new_may_reach for the class-fact walk, which runs before the
    fixpoint: a class is reached unless its Class value is sealed
-   (class_value_sealed) and this call's receiver is not one that makes it
-   (`self`, a receiver left out, a reader's answer). Every class is reached
+   (class_value_sealed), as is each subclass's, which runs the initialize it
+   inherits, and this call's receiver is not one that makes it (`self`, a
+   receiver left out, a reader's answer, a constant naming it or a
+   subclass). Every class is reached
    where the codegen keeps every arm: a call whose arguments a splat, a
    keyword hash or a block argument hands on (codegen_call_ctor's "a splat
    binds every class"). */
@@ -11477,6 +11479,9 @@ int dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid) {
   int blk = nt_ref(nt, call_id, "block");
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return 1;
   if (!class_value_sealed(c, cid)) return 1;
+  /* (a subclass built here runs the initialize it inherits, cid's) */
+  for (int d = 0; d < c->nclasses; d++)
+    if (d != cid && is_descendant(c, d, cid) && !class_value_sealed(c, d)) return 1;
   int rc = nt_ref(nt, call_id, "receiver");
   while (rc >= 0 && nt_kind(nt, rc) == NK_ParenthesesNode) {
     int b = nt_ref(nt, rc, "body"), n = 0;
@@ -11486,7 +11491,10 @@ int dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid) {
   if (rc < 0) return 1;
   NodeKind rk = nt_kind(nt, rc);
   if (rk == NK_SelfNode) return 1;
-  if (nt_is_const_ref_kind(rk)) return const_node_class_index(c, rc) == cid;
+  if (nt_is_const_ref_kind(rk)) {
+    int k = const_node_class_index(c, rc);
+    return k == cid || (k >= 0 && is_descendant(c, k, cid));
+  }
   if (rk == NK_CallNode && str_in(nt_str(nt, rc, "name"), scv_producers)) return 1;
   return 0;
 }

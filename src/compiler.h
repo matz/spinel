@@ -2075,6 +2075,7 @@ typedef struct {
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;
   int lazy_hoist_n;
+  int has_capture_definitions;   /* captured definitions identified across installations */
   int has_cm_builtin_alias;   /* check singleton aliases of builtin methods and record constructors */
   /* the scope + 1 whose block a yield under emit_proc_yield hands its
      arguments to (a proc form, or a method with a `&blk` it calls), or 0 */
@@ -3622,6 +3623,12 @@ int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_def_ruby_name(const Compiler *c, int def_node);
 const char *comp_scope_def_name(Compiler *c, const Scope *s);
+/* The defining scope of a versioned capture, shared by a method and
+   its copies. Zero for an ordinary capture. */
+static inline int comp_capture_def_scope(const Compiler *c, int mi) {
+  int dn = c->has_capture_definitions && mi >= 0 ? c->scopes[mi].def_node : -1;
+  return dn >= 0 ? nt_int(c->nt, dn, "capture_def_scope", 0) : 0;
+}
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */

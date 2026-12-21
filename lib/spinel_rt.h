@@ -13871,6 +13871,7 @@ sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut);
    replacement */
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
+const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once);
 /* A key or value the typed original has no representation for: the
    sibling of sp_raise_writeback_kind for a hash. */
 SP_NORETURN SP_COLD void sp_raise_hash_writeback_kind(sp_RbVal v, const char *what, const char *into);

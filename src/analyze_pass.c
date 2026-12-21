@@ -13659,10 +13659,13 @@ static int method_has_other_body(Compiler *c, int mi) {
 }
 
 /* 1 when local `name` of `sc` is also bound as a target (`a, b = ...`,
-   `rescue => e`, a `for` variable), which the write index does not list. */
+   `rescue => e`, a `for` variable), which comp_lvw_first_valued skips. */
 static int local_has_target_write(Compiler *c, Scope *sc, const char *name) {
-  NT_FOREACH_KIND(c->nt, NK_LocalVariableTargetNode, t)
-    if (comp_scope_of(c, t) == sc && sp_streq(nt_str(c->nt, t, "name"), name)) return 1;
+  if (!sc || !name) return 0;
+  int si = (int)(sc - c->scopes);
+  for (int t = comp_lvw_first_sc(c, si, name); t >= 0; t = comp_lvw_next_sc(c, t))
+    if (nt_kind(c->nt, t) == NK_LocalVariableTargetNode && comp_scope_of(c, t) == sc &&
+        sp_streq(nt_str(c->nt, t, "name"), name)) return 1;
   return 0;
 }
 
@@ -15596,11 +15599,42 @@ static void container_block_param_iter_literals(Compiler *c, Scope *sc, const ch
   }
   free(pairs);
 }
+/* Active-visit cycle guard shared by the boxed Hash and Array source walkers
+   so cyclic locals / reopened-self methods stop on re-entry instead of
+   unwinding to depth > 6. Any inner visit whose subtree hit an active cycle
+   skips writing a no-op memo entry until the outermost frame finishes clean. */
+enum { WBA_H_NODE, WBA_H_LOCAL, WBA_H_SELF, WBA_A_NODE, WBA_A_ELEM, WBA_A_LOCAL, WBA_A_SELF };
+typedef struct { signed char kind, depth; int id; const void *ptr; TyKind a, b; } WbActive;
+static WbActive wb_active[128];
+static int wb_active_n = 0;
+static unsigned wb_cycle_hits = 0;
+static inline int wbhs_kind_subsumes(TyKind have, TyKind want) {
+  return have == want || have == TY_POLY || want == TY_UNKNOWN;
+}
+static int wb_active_has(int kind, int id, const void *ptr, TyKind a, TyKind b, int depth) {
+  for (int i = wb_active_n - 1; i >= 0; i--) {
+    const WbActive *e = &wb_active[i];
+    if (e->kind != kind || e->id != id || e->ptr != ptr || e->depth > depth) continue;
+    int sub = kind <= WBA_H_SELF ? (wbhs_kind_subsumes(e->a, a) && wbhs_kind_subsumes(e->b, b))
+                                 : (e->a == a || e->a == TY_POLY);
+    if (sub) { wb_cycle_hits++; return 1; }
+  }
+  return 0;
+}
+static inline int wb_active_push(int kind, int id, const void *ptr, TyKind a, TyKind b, int depth) {
+  if (wb_active_n >= (int)(sizeof wb_active / sizeof *wb_active)) return 0;
+  wb_active[wb_active_n++] = (WbActive){ (signed char)kind, (signed char)depth, id, ptr, a, b };
+  return 1;
+}
+static inline void wb_active_pop(int pushed) { if (pushed) wb_active_n--; }
+
 static int widen_reopen_self_hashes(Compiler *c, Scope *s, TyKind hk, TyKind hv, int depth) {
   const NodeTable *nt = c->nt;
   if (!s || s->is_cmethod || s->class_id < 0 || !s->name || s->def_node < 0 || depth > 6 ||
       !class_may_have_container_self(c, s->class_id, CORE_HASH))
     return 0;
+  if (wb_active_has(WBA_H_SELF, 0, s, hk, hv, depth)) return 0;
+  int pushed = wb_active_push(WBA_H_SELF, 0, s, hk, hv, depth);
   int ch = 0;
   for (int u = an_calls_named_first(c, s->name); u >= 0; u = an_calls_named_next(u)) {
     if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), s->name) || cplan_builtin_call(c, u)) continue;
@@ -15611,6 +15645,7 @@ static int widen_reopen_self_hashes(Compiler *c, Scope *s, TyKind hk, TyKind hv,
       if (us && us != s) ch |= widen_reopen_self_hashes(c, us, hk, hv, depth + 1);
     }
   }
+  wb_active_pop(pushed);
   return ch;
 }
 static int widen_hash_elems_of_lits(Compiler *c, const ContainerLiterals *lits, const char *rk,
@@ -15757,8 +15792,10 @@ static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKin
 }
 /* Generation-keyed no-op memo for widen_boxed_store_hash_sources, sharing
    wbas_gen / wbas_touch() / wbas_share_begin() with wbas_memo so repeated
-   walks of unchanged boxed Hash sources and locals return in O(1). */
-typedef struct { unsigned gen; TyKind hk, hv; signed char depth; } WbhsRec;
+   walks of unchanged boxed Hash sources and locals return in O(1).
+   poly_depth tracks the shallowest (TY_POLY, TY_POLY) visit separately so
+   later concrete visits cannot evict a dominating poly answer. */
+typedef struct { unsigned gen; TyKind hk, hv; signed char depth, poly_depth; } WbhsRec;
 static struct { int cap; WbhsRec *rec; } wbhs_memo;
 static struct { int cap, used; const LocalVar **key; WbhsRec *rec; } wbhs_lmemo;
 static unsigned wbas_gen = 1, wbas_gen_next = 1;
@@ -15767,11 +15804,25 @@ static int *wbas_share_changed, *wbas_share_any;
 static void wbas_touch(void);
 static void wbas_share_step(int *changed, int *any);
 static int wbhs_rec_holds(const WbhsRec *r, TyKind hk, TyKind hv, int depth) {
-  return r->gen == wbas_gen && r->hk == hk && r->hv == hv && r->depth <= depth;
+  if (r->gen != wbas_gen) return 0;
+  if (r->poly_depth <= depth) return 1;
+  return wbhs_kind_subsumes(r->hk, hk) && wbhs_kind_subsumes(r->hv, hv) && r->depth <= depth;
 }
 static void wbhs_rec_put(WbhsRec *r, TyKind hk, TyKind hv, int depth) {
-  if (r->gen == wbas_gen && r->hk == hk && r->hv == hv && r->depth <= depth) return;
-  r->gen = wbas_gen; r->hk = hk; r->hv = hv; r->depth = (signed char)depth;
+  int is_poly = hk == TY_POLY && hv == TY_POLY;
+  if (r->gen != wbas_gen) {
+    r->gen = wbas_gen; r->hk = hk; r->hv = hv;
+    r->depth = (signed char)depth;
+    r->poly_depth = is_poly ? (signed char)depth : 127;
+    return;
+  }
+  if (is_poly) {
+    if (depth < r->poly_depth) r->poly_depth = (signed char)depth;
+    return;
+  }
+  if (r->poly_depth <= depth) return;
+  if (wbhs_kind_subsumes(r->hk, hk) && wbhs_kind_subsumes(r->hv, hv) && r->depth <= depth) return;
+  r->hk = hk; r->hv = hv; r->depth = (signed char)depth;
 }
 static int wbhs_seen(int v, TyKind hk, TyKind hv, int depth) {
   return v >= 0 && v < wbhs_memo.cap && wbhs_rec_holds(&wbhs_memo.rec[v], hk, hv, depth);
@@ -15840,6 +15891,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
   /* A store through an alias can still be widening the Array in
      this pass. Its read may retain the original scalar type. */
   if (vt != TY_POLY && !(k == NK_CallNode && container_elem_read_kind(nt, v, NULL, NULL) > 0)) return 0;
+  if (vt == TY_POLY && !cls_fact_may_hold_builtin(c, v, CORE_HASH)) return 0;
   if (k == NK_SelfNode) return widen_reopen_self_hashes(c, comp_scope_of(c, v), hk, hv, depth);
   /* (an `x[k] ||= v` answers the element it finds, which some such store
      put there, or v) */
@@ -15899,22 +15951,25 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || lv->rbs_seeded) return 0;
   if (lv->is_param && !lv->is_block_param) return widen_hash_arg_for_store_at(c, v, hk, hv, depth + 1);
+  int si = (int)(sc - c->scopes);
   int own = scope_env_owner(c, sc, lv) == sc;
   if (own && wbhs_local_seen(lv, hk, hv, depth)) return 0;
-  unsigned lgen = wbas_gen;
+  if (wb_active_has(WBA_H_LOCAL, si, lv, hk, hv, depth)) return 0;
+  unsigned lgen = wbas_gen, chits = wb_cycle_hits;
+  int pushed = wb_active_push(WBA_H_LOCAL, si, lv, hk, hv, depth);
   int ch = 0;
   if (lv->is_block_param) {
     ch = widen_block_param_hash_args(c, sc, nm, hk, hv, depth + 1) |
          widen_iter_param_hashes(c, sc, nm, hk, hv, depth);
   } else {
-    int si = (int)(sc - c->scopes);
     for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
       NodeKind wk = nt_kind(nt, w);
       if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) continue;
       ch |= widen_boxed_store_hash_sources(c, nt_ref(nt, w, "value"), hk, hv, depth + 1);
     }
   }
-  if (!ch && own) wbhs_local_note(lv, hk, hv, depth, lgen);
+  wb_active_pop(pushed);
+  if (!ch && own && (wb_active_n == 0 || wb_cycle_hits == chits)) wbhs_local_note(lv, hk, hv, depth, lgen);
   return ch;
 }
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
@@ -15926,11 +15981,13 @@ static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind 
     else if (wbas_share_changed) wbas_share_step(wbas_share_changed, wbas_share_any);
   }
   int ch = 0;
-  if (!wbhs_seen(v, hk, hv, depth)) {
-    unsigned gen = wbas_gen;
+  if (!wbhs_seen(v, hk, hv, depth) && !wb_active_has(WBA_H_NODE, v, NULL, hk, hv, depth)) {
+    unsigned gen = wbas_gen, chits = wb_cycle_hits;
+    int pushed = wb_active_push(WBA_H_NODE, v, NULL, hk, hv, depth);
     ch = widen_boxed_store_hash_sources_1(c, v, hk, hv, depth);
+    wb_active_pop(pushed);
     if (ch) wbas_touch();
-    else wbhs_note(c, v, hk, hv, depth, gen);
+    else if (wb_active_n == 0 || wb_cycle_hits == chits) wbhs_note(c, v, hk, hv, depth, gen);
   }
   if (depth == 0 && !wbas_shared) wbas_touch();
   return ch;
@@ -16246,7 +16303,7 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
    (infer_write_container_usage) share the same way: a boxed receiver's
    arrays are the same from each of its stores, and a change it reports
    ends the generation at the next store or walk. */
-typedef struct { unsigned gen; TyKind elem; signed char depth; } WbasRec;
+typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } WbasRec;
 static struct { int cap; WbasRec *rec[2]; } wbas_memo;
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks */
@@ -16264,11 +16321,24 @@ static void wbas_touch(void) {
 }
 /* 1 when `r` lets a visit at `depth` carrying `elem` be skipped */
 static int wbas_rec_holds(const WbasRec *r, TyKind elem, int depth) {
-  return r->gen == wbas_gen && r->elem == elem && r->depth <= depth;
+  if (r->gen != wbas_gen) return 0;
+  if (r->poly_depth <= depth) return 1;
+  return r->elem == elem && r->depth <= depth;
 }
 static void wbas_rec_put(WbasRec *r, TyKind elem, int depth) {
-  if (r->gen == wbas_gen && r->elem == elem && r->depth <= depth) return;
-  r->gen = wbas_gen; r->elem = elem; r->depth = (signed char)depth;
+  if (r->gen != wbas_gen) {
+    r->gen = wbas_gen; r->elem = elem;
+    r->depth = (signed char)depth;
+    r->poly_depth = elem == TY_POLY ? (signed char)depth : 127;
+    return;
+  }
+  if (elem == TY_POLY) {
+    if (depth < r->poly_depth) r->poly_depth = (signed char)depth;
+    return;
+  }
+  if (r->poly_depth <= depth) return;
+  if (r->elem == elem && r->depth <= depth) return;
+  r->elem = elem; r->depth = (signed char)depth;
 }
 static int wbas_seen(int f, int v, TyKind elem, int depth) {
   return v >= 0 && v < wbas_memo.cap && wbas_rec_holds(&wbas_memo.rec[f][v], elem, depth);
@@ -16352,10 +16422,12 @@ static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth)
   }
   v = nt_paren_single(c->nt, v);
   int ch = 0;
-  if (!wbas_seen(0, v, elem, depth)) {
-    unsigned gen = wbas_gen;
+  if (!wbas_seen(0, v, elem, depth) && !wb_active_has(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth)) {
+    unsigned gen = wbas_gen, chits = wb_cycle_hits;
+    int pushed = wb_active_push(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth);
     ch = widen_boxed_array_sources_1(c, v, elem, depth);
-    if (!ch) wbas_note(c, 0, v, elem, depth, gen);
+    wb_active_pop(pushed);
+    if (!ch && (wb_active_n == 0 || wb_cycle_hits == chits)) wbas_note(c, 0, v, elem, depth, gen);
   }
   if (depth == 0 && !wbas_shared) wbas_touch();
   return ch;
@@ -16575,7 +16647,7 @@ static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind
 static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, LocalVar *lv,
                                      TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
-  int ch = 0;
+  int si = (int)(sc - c->scopes), ch = 0;
   if (lv->is_block_param) {
     ch |= widen_iter_param_elems(c, sc, nm, elem, depth);
     /* what the sites that bind it pass there: a yield or a block's call
@@ -16583,11 +16655,42 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
     ch |= widen_block_param_arrays(c, sc, nm, elem, depth + 1);
   }
   /* a `for` variable, bound as a block parameter is */
-  NT_FOREACH_KIND(nt, NK_ForNode, f) {
-    int ix = nt_ref(nt, f, "index");
-    if (ix < 0 || nt_kind(nt, ix) != NK_LocalVariableTargetNode || comp_scope_of(c, f) != sc ||
-        !sp_streq(nt_str(nt, ix, "name"), nm)) continue;
-    ch |= widen_boxed_elem_sources(c, nt_ref(nt, f, "collection"), elem, depth + 1);
+  int nfor = 0;
+  nt_nodes_of_kind(nt, NK_ForNode, &nfor);
+  if (nfor > 0) {
+    int fbuf[8], *fs = fbuf, nf = 0, fcap = 8, multi = 0;
+    const int *par = nt_parents((NodeTable *)nt);
+    if (!par || !nt->par_nref) multi = 1;
+    else {
+      for (int t = comp_lvw_first_sc(c, si, nm); t >= 0; t = comp_lvw_next_sc(c, t)) {
+        if (nt_kind(nt, t) != NK_LocalVariableTargetNode || comp_scope_of(c, t) != sc ||
+            !sp_streq(nt_str(nt, t, "name"), nm)) continue;
+        if (t >= nt->par_cap || nt->par_nref[t] > 1) { multi = 1; break; }
+        int f = par[t];
+        if (f < 0 || nt_kind(nt, f) != NK_ForNode || nt_ref(nt, f, "index") != t || comp_scope_of(c, f) != sc) continue;
+        if (nf == fcap) {
+          int ncap = fcap * 2;
+          if (fs == fbuf) { fs = sp_xmalloc(sizeof(int) * (size_t)ncap); memcpy(fs, fbuf, sizeof fbuf); }
+          else fs = sp_xrealloc(fs, sizeof(int) * (size_t)ncap);
+          fcap = ncap;
+        }
+        fs[nf++] = f;
+      }
+    }
+    if (multi) {
+      if (fs != fbuf) free(fs);
+      NT_FOREACH_KIND(nt, NK_ForNode, f) {
+        int ix = nt_ref(nt, f, "index");
+        if (ix < 0 || nt_kind(nt, ix) != NK_LocalVariableTargetNode || comp_scope_of(c, f) != sc ||
+            !sp_streq(nt_str(nt, ix, "name"), nm)) continue;
+        ch |= widen_boxed_elem_sources(c, nt_ref(nt, f, "collection"), elem, depth + 1);
+      }
+    } else {
+      if (nf > 1) qsort(fs, (size_t)nf, sizeof(int), cmp_int_asc);
+      for (int i = 0; i < nf; i++)
+        ch |= widen_boxed_elem_sources(c, nt_ref(nt, fs[i], "collection"), elem, depth + 1);
+      if (fs != fbuf) free(fs);
+    }
   }
   if (lv->is_block_param) return ch;
   if (lv->is_param) {
@@ -16600,7 +16703,7 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
      store cannot fit can only be converted at the slot, and all of them
      are arrays, the local is pinned to the general Array */
   int wl[32], nl = 0, all = 1;
-  for (int w = comp_lvw_first_valued(c, (int)(sc - c->scopes), nm); w >= 0; w = comp_lvw_next_valued(c, w, (int)(sc - c->scopes), nm)) {
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     NodeKind wk = nt_kind(nt, w);
     if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) { all = 0; continue; }
     ch |= wbls_take(c, sc, nm, nt_ref(nt, w, "value"), elem, depth, wl, &nl, &all);
@@ -16609,14 +16712,27 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
      element of the literal right side, as a plain write takes its value;
      a target bound any other way (a splat, a nested list, a right side
      that is not a literal) keeps the local off the pin */
-  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
-    if (comp_scope_of(c, t) != sc || !sp_streq(nt_str(nt, t, "name"), nm)) continue;
+  int tbuf[8], *ts = tbuf, ntgt = 0, tcap = 8;
+  for (int t = comp_lvw_first_sc(c, si, nm); t >= 0; t = comp_lvw_next_sc(c, t)) {
+    if (nt_kind(nt, t) != NK_LocalVariableTargetNode || comp_scope_of(c, t) != sc ||
+        !sp_streq(nt_str(nt, t, "name"), nm)) continue;
+    if (ntgt == tcap) {
+      int ncap = tcap * 2;
+      if (ts == tbuf) { ts = sp_xmalloc(sizeof(int) * (size_t)ncap); memcpy(ts, tbuf, sizeof tbuf); }
+      else ts = sp_xrealloc(ts, sizeof(int) * (size_t)ncap);
+      tcap = ncap;
+    }
+    ts[ntgt++] = t;
+  }
+  if (ntgt > 1) qsort(ts, (size_t)ntgt, sizeof(int), cmp_int_asc);
+  for (int i = 0; i < ntgt; i++) {
     int rhs = -1, at = -1, mw = -1;
-    int tv = masgn_target_value(c, t, &rhs, &at, &mw);
+    int tv = masgn_target_value(c, ts[i], &rhs, &at, &mw);
     if (tv == MTV_ELEM && rhs >= 0) ch |= widen_masgn_elem_sources(c, rhs, at, mw, elem, depth, 0);
     if (tv < 0) { all = 0; continue; }
     ch |= wbls_take(c, sc, nm, tv, elem, depth, wl, &nl, &all);
   }
+  if (ts != tbuf) free(ts);
   /* The pin is re-asserted at the end of every round's write pass, where
      the local re-derives from its writes: a change is only a new pin. */
   if (all && leaves_need_pin(c, wl, nl, elem) && leaves_widen_to_poly_array(c, wl, nl, 0)) {
@@ -16681,16 +16797,21 @@ static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int dept
   if (!s || s->is_cmethod || s->class_id < 0 || !s->name || s->def_node < 0 || depth > 6 ||
       !class_may_have_container_self(c, s->class_id, CORE_ARRAY))
     return 0;
+  if (wb_active_has(WBA_A_SELF, 0, s, elem, TY_UNKNOWN, depth)) return 0;
+  int pushed = wb_active_push(WBA_A_SELF, 0, s, elem, TY_UNKNOWN, depth);
   int ch = widen_reopen_self_arrays_named(c, s, s->name, elem, depth);
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!class_may_have_container_self(c, k, CORE_ARRAY)) continue;
-    ClassInfo *cls = &c->classes[k];
-    for (int i = 0; i < cls->naliases; i++) {
-      if (!cls->alias_new[i] || !cls->alias_old[i] || (cls->alias_sg && cls->alias_sg[i])) continue;
-      if (!sp_streq(cls->alias_old[i], s->name) || sp_streq(cls->alias_new[i], s->name)) continue;
-      ch |= widen_reopen_self_arrays_named(c, s, cls->alias_new[i], elem, depth);
+  if (an_alias_by_old_first(c, s->name) >= 0) {
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!class_may_have_container_self(c, k, CORE_ARRAY)) continue;
+      ClassInfo *cls = &c->classes[k];
+      for (int i = 0; i < cls->naliases; i++) {
+        if (!cls->alias_new[i] || !cls->alias_old[i] || (cls->alias_sg && cls->alias_sg[i])) continue;
+        if (!sp_streq(cls->alias_old[i], s->name) || sp_streq(cls->alias_new[i], s->name)) continue;
+        ch |= widen_reopen_self_arrays_named(c, s, cls->alias_new[i], elem, depth);
+      }
     }
   }
+  wb_active_pop(pushed);
   return ch;
 }
 /* Builtin Array calls with a block that return the receiver or nil. */
@@ -16904,7 +17025,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     g_widen_arg_wrote |= outer;
     return w;
   }
-  if (vt != TY_POLY) return 0;
+  if (vt != TY_POLY || !cls_fact_may_hold_builtin(c, v, CORE_ARRAY)) return 0;
   NodeKind k = nt_kind(nt, v);
   if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode)
     return widen_boxed_array_sources(c, nt_ref(nt, v, "value"), elem, depth + 1);
@@ -16930,10 +17051,13 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     /* every read of the local walks the same: keyed by the local, not by
        the read, which a function of W writes copying one local into
        another reads W times */
-    if (wbas_local_seen(lv, elem, depth)) return 0;
-    unsigned gen = wbas_gen;
+    int si = (int)(sc - c->scopes);
+    if (wbas_local_seen(lv, elem, depth) || wb_active_has(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth)) return 0;
+    unsigned gen = wbas_gen, chits = wb_cycle_hits;
+    int pushed = wb_active_push(WBA_A_LOCAL, si, lv, elem, TY_UNKNOWN, depth);
     int ch = widen_boxed_local_sources(c, sc, nm, lv, elem, depth);
-    if (!ch) wbas_local_note(lv, elem, depth, gen);
+    wb_active_pop(pushed);
+    if (!ch && (wb_active_n == 0 || wb_cycle_hits == chits)) wbas_local_note(lv, elem, depth, gen);
     return ch;
   }
   /* `m::NM` with m a class value, the read boxed as its constants are of
@@ -17139,7 +17263,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   for (int t = an_scopes_named_first(c, nm); t >= 1; t = an_scopes_named_next(c, nm, t))
     if (c->scopes[t].class_id >= 0)
       ch |= widen_method_value_sources(c, v, t, elem, depth, 1);
-  for (int k = 0; k < c->nclasses; k++) {
+  for (int e = an_alias_first(c, nm); e >= 0; e = an_alias_next(e)) {
+    int k = an_alias_cls(e);
     ClassInfo *cls = &c->classes[k];
     for (int i = 0; i < cls->naliases; i++) {
       if (!cls->alias_new[i] || !cls->alias_old[i] || !sp_streq(cls->alias_new[i], nm)) continue;
@@ -17262,10 +17387,12 @@ static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, 
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth);
 static int widen_boxed_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
   if (depth > 6) return 0;
-  if (wbas_seen(1, r, elem, depth)) return 0;
-  unsigned gen = wbas_gen;
+  if (wbas_seen(1, r, elem, depth) || wb_active_has(WBA_A_ELEM, r, NULL, elem, TY_UNKNOWN, depth)) return 0;
+  unsigned gen = wbas_gen, chits = wb_cycle_hits;
+  int pushed = wb_active_push(WBA_A_ELEM, r, NULL, elem, TY_UNKNOWN, depth);
   int ch = widen_boxed_elem_sources_1(c, r, elem, depth);
-  if (!ch) wbas_note(c, 1, r, elem, depth, gen);
+  wb_active_pop(pushed);
+  if (!ch && (wb_active_n == 0 || wb_cycle_hits == chits)) wbas_note(c, 1, r, elem, depth, gen);
   return ch;
 }
 /* 1 when the local read or written at `v` can hold a row none of its Array
@@ -17288,8 +17415,29 @@ static int local_rows_added(Compiler *c, int v) {
 /* The same for the local the Array literal `lit` is written to; 0 when the
    literal is written to no local. */
 static int literal_local_rows_added(Compiler *c, int lit) {
-  NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, w)
-    if (nt_paren_single(c->nt, nt_ref(c->nt, w, "value")) == lit) return local_rows_added(c, w);
+  const NodeTable *nt = c->nt;
+  if (lit < 0 || lit >= nt->count) return 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  if (par && nt->par_nref) {
+    int cur = lit;
+    for (int hops = 0; hops < 64; hops++) {
+      if (cur >= nt->par_cap || nt->par_nref[cur] > 1) goto slow;
+      int p = par[cur];
+      if (p < 0) return 0;
+      if (nt_kind(nt, p) == NK_LocalVariableWriteNode)
+        return nt_paren_single(nt, nt_ref(nt, p, "value")) == lit ? local_rows_added(c, p) : 0;
+      int cnt = 0;
+      const int *st = nt_arr(nt, p, "body", &cnt);
+      if (cnt != 1 || st[0] != cur) return 0;
+      if (p >= nt->par_cap || nt->par_nref[p] > 1) goto slow;
+      int gp = par[p];
+      if (gp < 0 || nt_kind(nt, gp) != NK_ParenthesesNode || nt_ref(nt, gp, "body") != p) return 0;
+      cur = gp;
+    }
+  }
+slow:
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
+    if (nt_paren_single(nt, nt_ref(nt, w, "value")) == lit) return local_rows_added(c, w);
   return 0;
 }
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {
@@ -18669,7 +18817,7 @@ static int widen_boxed_hash_sources(Compiler *c, int v, int depth) {
   if (v < 0 || depth > 6 || g_infer_optimistic) return 0;
   TyKind vt = infer_type(c, v);
   if (ty_is_hash(vt)) return vt == TY_POLY_POLY_HASH ? 0 : widen_arg_hash(c, v);
-  if (vt != TY_POLY) return 0;
+  if (vt != TY_POLY || !cls_fact_may_hold_builtin(c, v, CORE_HASH)) return 0;
   NodeKind k = nt_kind(nt, v);
   if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode)
     return widen_boxed_hash_sources(c, nt_ref(nt, v, "value"), depth + 1);

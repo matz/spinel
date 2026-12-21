@@ -30866,7 +30866,6 @@ static int an_class_dynamic_new_risk(Compiler *c, int cid);
    each parameter it followed, and a large program's walk spent its time in
    that scan. Collected up front: the walk can rebuild the by-name lists. */
 static int an_alias_name(Compiler *c, const char *nm);
-static int an_alias_by_old_first(Compiler *c, const char *nm);
 static int *ao_next; static const char **ao_new;
 static int sb_int_cmp(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
@@ -31320,6 +31319,8 @@ int an_alias_first(Compiler *c, const char *nm) {
   int h = nm && al_names.n > 0 ? anh_find(&al_names, nm) : -1;
   return h >= 0 ? al_first[h] : -1;
 }
+int an_alias_cls(int e) { return al_cls[e]; }
+int an_alias_next(int e) { return al_next[e]; }
 
 /* Is `nm` a name some class aliases a method under? */
 static int an_alias_name(Compiler *c, const char *nm) { return an_alias_first(c, nm) >= 0; }
@@ -31331,7 +31332,7 @@ static int an_alias_name(Compiler *c, const char *nm) { return an_alias_first(c,
 static ANameHash ao_names;
 static int *ao_first, *ao_last, ao_stamp_nc = -1;
 static unsigned ao_stamp_gen;
-static int an_alias_by_old_first(Compiler *c, const char *nm) {
+int an_alias_by_old_first(Compiler *c, const char *nm) {
   if (ao_stamp_nc != c->nclasses || ao_stamp_gen != comp_table_gen) {
     anh_free(&ao_names); memset(&ao_names, 0, sizeof ao_names);
     free(ao_first); free(ao_last); free(ao_next); free(ao_new);

@@ -926,6 +926,8 @@ static int fx_is_fx_object(sp_RbVal v);
 static sp_RbVal fx_bsub_unview(sp_RbVal v);
 static int fx_is_kernel_object(sp_RbVal v);
 static int fx_basic_only(sp_RbVal r, const char *name);
+static sp_int fx_identity_hash(sp_RbVal v);
+static int fx_kernel_after(const FxClass *c, const FxMethod *m);
 static int fx_unknown_builtin(const char *name);
 static void fx_autoload_set(FxClass *c, sp_sym name, const char *path);
 static int fx_const_autoload_dead(const FxClass *c, sp_sym name);

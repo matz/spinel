@@ -1571,6 +1571,21 @@ static int fx_basic_only(sp_RbVal r, const char *name) {
   return 1;
 }
 
+/* Whether the builtin Kernel is after the module of m in the ancestors c:
+   the builtin methods of Kernel are then above m. A refinement is above
+   the class that it refines. */
+static int fx_kernel_after(const FxClass *c, const FxMethod *m) {
+  const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
+  int past = 0;
+  for (const FxEntry *e = c->chain; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    int own = fx_entry_of(e, from, m->single);
+    if ((past || (own && m->owner->refined)) && e->mod->cls_id < 0 && !strcmp(e->mod->name, "Kernel")) return 1;
+    past |= own;
+  }
+  return 0;
+}
+
 /* ---- constants ---- */
 
 static FxConst *fx_const_own(const FxClass *c, sp_sym name) {

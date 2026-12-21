@@ -2242,7 +2242,7 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
   SP_GC_ROOT_RBVAL(r);
   /* the identity hash of Object */
   if (argc == 0 && !strcmp(mn, "hash") && fx_object_root(ok) && fx_is_fx_object(r) && r.v.p) {
-    *out = sp_box_int((sp_int)((uintptr_t)r.v.p >> 3));
+    *out = sp_box_int(fx_identity_hash(r));
     return 1;
   }
   /* BasicObject#!= answers the opposite of the == that the receiver has */

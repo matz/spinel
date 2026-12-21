@@ -2101,7 +2101,109 @@ static const ProgMention *prog_mentions(ProgFirstRun *fr, const char *nm) {
    node outside such bodies names it; -1 where it cannot be bounded (a
    name builtin code calls unspelled, a file with no place, a chain too
    deep). */
+static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm);
+/* Where a mention of a name, at node `top`/`file`/`def` as prog_mentions
+   keeps them, can first run: its statement's place, or its method's first run */
+static int prog_mention_at(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int top, int file, int def) {
+  if (def >= 0) {
+    if (fr->named && def_never_named(fr->c, fr->named, def)) return INT_MAX;
+    return prog_first_run(fr, ec, pos, nt_str(fr->c->nt, def, "name"));
+  }
+  int at = top >= 0 ? pos[top] : -1;
+  if (at < 0) {
+    if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
+    int clean = 1, h = 0;
+    at = prog_file_earliest(ec, pos, file, 0, &clean, &h);
+  }
+  return at;
+}
+/* Can the program reach a class by no name it writes (a const_get, an
+   eval, ObjectSpace, a class's subclasses, an object Marshal or YAML
+   makes)? */
+static int prog_reaches_class_unnamed(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *n = nt_str(nt, id, "name");
+    if (n && (is_constant_or_object_reflection(n) || sp_streq(n, "subclasses") || sp_streq(n, "descendants") ||
+              sp_streq(n, "instance_eval") || sp_streq(n, "class_eval") || sp_streq(n, "module_eval")))
+      return 1;
+  }
+  static const char *const mk[] = { "Marshal", "YAML", "Psych", "ObjectSpace", "JSON", NULL };
+  for (int pass = 0; pass < 2; pass++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, pass ? NK_ConstantPathNode : NK_ConstantReadNode, &n);
+    for (int i = 0; i < n; i++) {
+      const char *cn = nt_str(nt, v[i], "name");
+      for (int j = 0; cn && mk[j]; j++) if (sp_streq(cn, mk[j])) return 1;
+    }
+  }
+  return 0;
+}
+/* The first run of an instance's implicit callback (method_missing,
+   respond_to_missing?), which no call spells: no earlier than an object
+   of a class that defines it can be reached, which is no earlier than a
+   mention of the class's name. -1 where that is no bound: a def outside a
+   plain class body of the program's own, a class the program may reach
+   by no name, the callback named anywhere but its defs. */
+static int prog_instance_callback_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+  const NodeTable *nt = fr->c->nt;
+  if (!sp_streq(nm, "method_missing") && !sp_streq(nm, "respond_to_missing?")) return -1;
+  if (prog_reaches_class_unnamed(nt)) return -1;
+  int first = INT_MAX, any = 0;
+  /* (a call that spells it, a super in it, runs where its statement or method does) */
+  {
+    const ProgMention *m0 = prog_mentions(fr, nm);
+    int mi = (int)(m0 - fr->m);
+    for (int i = 0; i < fr->m[mi].n && first >= 0; i++) {
+      const ProgMention *e = &fr->m[mi];
+      int at = prog_mention_at(fr, ec, pos, e->top[i], e->file[i], e->def[i]);
+      if (at < 0) first = -1;
+      else if (at < first) first = at;
+    }
+    if (first < 0) return -1;
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, nm)) continue;
+    any = 1;
+    if (nt_ref(nt, d, "receiver") >= 0) return -1;
+    /* (the def's owner: a class whose body holds it directly) */
+    int p = fr->parent[d];
+    if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = fr->parent[p];
+    if (p < 0 || nt_kind(nt, p) != NK_ClassNode) return -1;
+    int cp = nt_ref(nt, p, "constant_path");
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return -1;
+    const char *cn = nt_str(nt, cp, "name");
+    if (!cn || is_builtin_class_name(cn)) return -1;
+    /* every mention of the class's name but the one the class statement
+       opens it with */
+    for (int pass = 0; pass < 2 && first >= 0; pass++) {
+      int n = 0;
+      const int *v = nt_nodes_of_kind(nt, pass ? NK_ConstantPathNode : NK_ConstantReadNode, &n);
+      for (int i = 0; i < n && first >= 0; i++) {
+        int id = v[i];
+        if (id == cp || !sp_streq(nt_str(nt, id, "name"), cn)) continue;
+        int pp = fr->parent[id];
+        if (pp >= 0 && nt_kind(nt, pp) == NK_ClassNode && nt_ref(nt, pp, "constant_path") == id) continue;
+        int dd = -1;
+        for (int q = pp, k = 0; q >= 0 && k < 256 && dd < 0; q = fr->parent[q], k++)
+          if (nt_kind(nt, q) == NK_DefNode) dd = q;
+        int at = prog_mention_at(fr, ec, pos, prog_top_stmt_of(fr->c, fr->parent, id), prog_file_of(nt, id), dd);
+        if (at < 0) first = -1;
+        else if (at < first) first = at;
+      }
+    }
+    if (first < 0) return -1;
+  }
+  return any ? first : -1;
+}
 static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+  if (nm && pum_name_is_callback(nm) && fr->depth < 8) {
+    for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
+    fr->stack[fr->depth++] = nm;
+    int r = prog_instance_callback_first(fr, ec, pos, nm);
+    fr->depth--;
+    return r;
+  }
   if (!nm || pum_name_is_callback(nm) || fr->depth >= 8) return -1;
   for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
   /* (by index: a nested call may add a mention and move fr->m) */

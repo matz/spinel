@@ -9399,15 +9399,51 @@ sp_RbVal sp_complex_abs2_v(sp_Complex a) {
   if (!sp_complex_re_is_f(a) && !sp_complex_im_is_f(a)) return sp_complex_comp_v(v, 0);
   return sp_box_float(v);
 }
-unsigned char sp_class_frozen_map[4096];
 unsigned char *(*sp_rtclass_frozen_fn)(sp_int id);
 sp_int (*sp_obj_rtclass_fn)(sp_RbVal v);
-/* (the pointer is published by another thread's first sp_rtclass_new) */
+
+/* Keep the common case direct. Builtins have negative ids and singleton
+   classes occupy separate ranges. Key the remaining slots by the full id
+   so a large program class can neither alias a builtin nor lose a freeze.
+   Entries only ever become frozen and live for the process. */
+static unsigned char sp_frozen_classes[4096];
+typedef struct sp_FrozenClass {
+  sp_int id;
+  struct sp_FrozenClass *next;
+} sp_FrozenClass;
+static sp_FrozenClass *sp_frozen_extra[256];
+
+static sp_bool sp_class_freeze_state(sp_int id, int set) {
+  if (id == SP_CLASS_NIL_ID || id == SP_CLASS_BY_NAME) return 0;
+  unsigned char *slot = NULL;
+  if (id >= 0 && id < (sp_int)sizeof sp_frozen_classes) slot = &sp_frozen_classes[id];
+  else if (sp_rtclass_id_p(id)) {
+    unsigned char *(*rf)(sp_int) = SP_ATOMIC_LOAD(&sp_rtclass_frozen_fn, __ATOMIC_ACQUIRE);
+    if (rf) slot = rf(id);
+  }
+  if (slot) {
+    if (set) SP_ATOMIC_STORE(slot, 1, __ATOMIC_RELEASE);
+    return SP_ATOMIC_LOAD(slot, __ATOMIC_ACQUIRE);
+  }
+  sp_FrozenClass **bucket = &sp_frozen_extra[id & 255];
+  sp_FrozenClass *head = SP_ATOMIC_LOAD(bucket, __ATOMIC_ACQUIRE);
+  for (;;) {
+    for (sp_FrozenClass *p = head; p; p = p->next) if (p->id == id) return 1;
+    if (!set) return 0;
+    sp_FrozenClass *entry = malloc(sizeof *entry);
+    if (!entry) sp_oom_die();
+    *entry = (sp_FrozenClass){ id, head };
+    if (SP_ATOMIC_CAS(bucket, &head, entry, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+    free(entry);
+  }
+}
 void sp_class_freeze_id(sp_int cls_id) {
-  unsigned char *(*rf)(sp_int) = SP_ATOMIC_LOAD(&sp_rtclass_frozen_fn, __ATOMIC_ACQUIRE);
-  if (rf && sp_rtclass_id_p(cls_id)) { *rf(cls_id) = 1; return; }
-  sp_int ix = cls_id >= 0 ? cls_id : (3900 - cls_id);
-  if (ix >= 0 && ix < 4096) sp_class_frozen_map[ix] = 1;
+  sp_class_freeze_state(cls_id, 1);
+}
+sp_bool sp_class_frozen_id(sp_int cls_id) {
+  /* Freezing a class freezes its singleton class too, in that direction only. */
+  return sp_class_freeze_state(cls_id, 0) ||
+         (sp_sclass_id_p(cls_id) && sp_class_freeze_state(sp_sclass_base_id(cls_id), 0));
 }
 #ifdef SP_THREADS
 #include <pthread.h>
@@ -9441,12 +9477,6 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
     return slot;
   }
   return k.cls_id < 0 && k.cls_id > -nb ? -k.cls_id : 0;
-}
-sp_bool sp_class_frozen_id(sp_int cls_id) {
-  unsigned char *(*rf)(sp_int) = SP_ATOMIC_LOAD(&sp_rtclass_frozen_fn, __ATOMIC_ACQUIRE);
-  if (rf && sp_rtclass_id_p(cls_id)) return (sp_bool)*rf(cls_id);
-  sp_int ix = cls_id >= 0 ? cls_id : (3900 - cls_id);
-  return (ix >= 0 && ix < 4096) ? (sp_bool)sp_class_frozen_map[ix] : 0;
 }
 
 /* ---- Round helpers / typed-array frozen-check / IO.pipe / sysopen --

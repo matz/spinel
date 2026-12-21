@@ -1,0 +1,21 @@
+false
+true
+8
+true
+[6, 8]
+"a:1"
+"1.5:2"
+true
+true
+false
+true
+true
+false
+42
+true
+14
+undefined method 'never' for an instance of Array
+NoMethodError
+true
+1
+true

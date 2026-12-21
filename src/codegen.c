@@ -549,6 +549,12 @@ static int nc_node(Compiler *c, int n);
 static int nc_slot_ty(Compiler *c, TyKind t) {
   return poll_scalar_ty(t) || (ty_is_object(t) && !comp_ty_value_obj(c, t));
 }
+/* No-collection checks compare the declared slot before codegen has
+   chosen an optional scalar form. Keep this a slot-only lookup. */
+static TyKind nc_ivar_type(Compiler *c, int cid, const char *name) {
+  HolderRef h;
+  return holder_ivar_slot(c, cid, name, IVS_INST | IVS_CLASS, &h) ? c->classes[cid].ivar_types[h.idx] : TY_UNKNOWN;
+}
 /* A value of node n of such a kind, or nil. (Its representation is not
    asked: an Integer or Float that holds its nil beside it is unwrapped with
    a raise and boxed with none, and asked this early the answer is kept for
@@ -568,10 +574,7 @@ static int nc_val(Compiler *c, int n) {
   }
   if (nt_kind(nt, n) == NK_InstanceVariableReadNode) {
     Scope *sc = nm ? comp_scope_of(c, n) : NULL;
-    if (!sc || sc->class_id < 0 || sc->class_id >= c->nclasses) return 0;
-    ClassInfo *ci = &c->classes[sc->class_id];
-    int iv = comp_ivar_index(ci, nm);
-    return iv >= 0 && ci->ivar_types[iv] == t;
+    return sc && nc_ivar_type(c, sc->class_id, nm) == t;
   }
   return 1;
 }
@@ -626,8 +629,7 @@ static int nc_call(Compiler *c, int n) {
     char base[256], ivn[260];
     if (an == 1 && setter_base_name(nm, base, sizeof base) && comp_is_writer(ci, base)) {
       snprintf(ivn, sizeof ivn, "@%s", base);
-      int iv = comp_ivar_index(ci, ivn);
-      return iv >= 0 && nc_same_slot(c, ci->ivar_types[iv], comp_ntype_settled(c, av[0]));
+      return nc_same_slot(c, nc_ivar_type(c, cid, ivn), comp_ntype_settled(c, av[0]));
     }
     return 0;
   }
@@ -668,10 +670,8 @@ static int nc_node(Compiler *c, int n) {
     Scope *sc = comp_scope_of(c, n);
     const char *nm = nt_str(nt, n, "name");
     int v = nt_ref(nt, n, "value");
-    if (!sc || !nm || v < 0 || sc->class_id < 0 || sc->class_id >= c->nclasses) return 0;
-    ClassInfo *ci = &c->classes[sc->class_id];
-    int iv = comp_ivar_index(ci, nm);
-    return iv >= 0 && nc_same_slot(c, ci->ivar_types[iv], comp_ntype_settled(c, v)) && nc_node(c, v) && nc_val(c, v);
+    return sc && v >= 0 && nc_same_slot(c, nc_ivar_type(c, sc->class_id, nm), comp_ntype_settled(c, v)) &&
+           nc_node(c, v) && nc_val(c, v);
   }
   case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
   case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_ArgumentsNode:
@@ -13206,6 +13206,14 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     rooted = 1;
     buf_printf(pb, "    SP_GC_ROOT(lv_%s);\n", p);
   }
+  else if (pt == TY_BIGINT) {
+    /* A Bignum parameter (one a write in the body widened, `n = 1 << 70`)
+       may be handed an Integer, whose sp_int slot is no pointer: the boxed
+       channel the call publishes carries either, read as a Bignum */
+    char ref[48];
+    g_cgp.needs_proc_poly_argslot = 1;
+    buf_printf(pb, "(argc > %d) ? sp_poly_as_bigint_or_nil(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+  }
   else if (proc_slot_is_ptr(pt)) {
     buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);
     buf_printf(pb, ")(uintptr_t)args[%d] : NULL;\n", k);
@@ -14611,6 +14619,19 @@ static char *ivar_field_ctype(Compiler *c, TyKind t) {
    Exception subclasses are laid out after the sp_Exception header, so only
    an ancestor on the same side of that line is compared. */
 static void check_class_layout_prefix(Compiler *c) {
+  /* a `super` in an instance method of a `class X < Struct` base: the
+     method runs in the Struct classes X.new makes, whose copy of it found
+     X's own method above them */
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    int k = sc->class_id;
+    if (sc->is_cmethod || k < 0 || c->classes[k].is_struct || !scope_calls_super(c, s)) continue;
+    int bid = class_builtin_superclass(c, k);
+    if (bid != -145 && bid != -146) continue;
+    for (int d = 0; d < c->nclasses; d++)
+      if (d != k && c->classes[d].is_struct && is_descendant(c, d, k))
+        unsupported_feature(c, sc->def_node, "super in a method of a `class X < Struct` base is not supported");
+  }
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || is_builtin_reopen(ci->name)) continue;
@@ -14619,6 +14640,16 @@ static void check_class_layout_prefix(Compiler *c) {
       ClassInfo *pc = &c->classes[a];
       if (pc->is_native_class || is_builtin_reopen(pc->name)) continue;
       if (class_is_exc_subclass(c, a) != is_exc) continue;
+      /* a `class X < Struct` base above the Struct X.new(:a) makes: its
+         struct has no field when its ivars are a class method's, and an
+         instance variable of X's would take a member's slot */
+      int bid = ci->is_struct && !pc->is_struct ? class_builtin_superclass(c, a) : 0;
+      if (bid == -145 || bid == -146) {
+        for (int k = 0; k < pc->nivars; k++)
+          if (comp_ivar_on(pc, k, IVS_INST))
+            unsupported_feature(c, pc->def_node, "an instance variable in a method of a `class X < Struct` base, under the Struct that X.new makes");
+        continue;
+      }
       if (pc->nivars > ci->nivars) {
         fprintf(stderr, "spinel: class layout: %s has %d ivars but its ancestor %s has %d\n",
                 ci->name, ci->nivars, pc->name, pc->nivars);
@@ -19727,6 +19758,144 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
   return ct;
 }
 
+/* The parameters before the `...` of def, when they are required ones alone: their count; -1 for an optional,
+   rest, post or keyword parameter beside the `...`. */
+static int def_lead_count(Compiler *c, int def) {
+  int pn = def >= 0 ? nt_ref(c->nt, def, "parameters") : -1;
+  if (pn < 0) return 0;
+  int n = 0;
+  const char *const arrs[] = { "optionals", "posts", "keywords" };
+  for (int i = 0; i < 3; i++) { (void)nt_arr(c->nt, pn, arrs[i], &n); if (n) return -1; }
+  if (nt_ref(c->nt, pn, "rest") >= 0) return -1;
+  (void)nt_arr(c->nt, pn, "requireds", &n);
+  return n;
+}
+
+/* Do keyword hashes a and b (-1 for none) spell the same Symbol keys in the same order? */
+static int kwh_same_keys(const NodeTable *nt, int a, int b) {
+  if (a < 0 || b < 0) return a == b;
+  int na, nb; const int *ea = nt_arr(nt, a, "elements", &na), *eb = nt_arr(nt, b, "elements", &nb);
+  if (na != nb) return 0;
+  for (int i = 0; i < na; i++) {
+    int ka = nt_ref(nt, ea[i], "key"), kb = nt_ref(nt, eb[i], "key");
+    if (nt_kind(nt, ka) != NK_SymbolNode || nt_kind(nt, kb) != NK_SymbolNode) return 0;
+    const char *sa = nt_str(nt, ka, "value"), *sb = nt_str(nt, kb, "value");
+    if (!sa || !sb || !sp_streq(sa, sb)) return 0;
+  }
+  return 1;
+}
+
+/* A `...` method's parameters are synthesized from the calls of its name (the widest positional count, the union
+   of the keys), which answer what one call passed only when every call passes the same: npos positionals and the
+   keys of kwh (-1 for none), with no spread and no forwarding. 0 when they differ, or the name is also written as
+   a Symbol (a send or a method reference those parameters do not see). */
+static int fwd_calls_agree(Compiler *c, const char *name, int *npos, int *kwh) {
+  const NodeTable *nt = c->nt;
+  int seen = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_SymbolNode) {
+      const char *v = nt_str(nt, id, "value");
+      if (v && sp_streq(v, name)) return 0;
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !sp_streq(cn, name)) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    int h = nt_argv_kwh(nt, av, an);
+    int p = h >= 0 ? an - 1 : an;
+    for (int i = 0; i < p; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode || ak == NK_KeywordHashNode) return 0;
+    }
+    if (h >= 0) {
+      if (nt_hash_has_splat(nt, h) || !kwh_same_keys(nt, h, h)) return 0;
+    }
+    if (!seen) { *npos = p; *kwh = h; seen = 1; continue; }
+    if (p != *npos || !kwh_same_keys(nt, h, *kwh)) return 0;
+  }
+  return seen;
+}
+
+/* Push scope s's parameter name, boxed, onto the PolyArray _t<ct>. */
+static void push_param_boxed(Compiler *c, Scope *s, const char *name, int ct, Buf *o) {
+  LocalVar *ep = scope_local(s, name);
+  TyKind et = ep && ep->type != TY_UNKNOWN ? ep->type : TY_POLY;
+  Buf txt; memset(&txt, 0, sizeof txt); emit_scope_local_ref(c, s, name, &txt);
+  Buf vb; memset(&vb, 0, sizeof vb);
+  emit_zsuper_boxed(c, ep, et, txt.p, &vb);
+  buf_printf(o, "sp_PolyArray_push(_t%d, %s); ", ct, vb.p);
+  free(txt.p); free(vb.p);
+}
+
+/* The arguments super id in s passes, gathered into one PolyArray rooted in o: an explicit list's values, or a
+   bare super's (this method's parameters, its keywords one trailing Hash); a `...` method's from the parameters
+   its calls gave it, where those calls all pass the same (fwd_calls_agree). The Array's temporary, or -1 when
+   what was passed is not known here. */
+static int super_nomethod_args(Compiler *c, int id, Scope *s, Buf *o) {
+  const NodeTable *nt = c->nt;
+  int bare = nt_kind(nt, id) == NK_ForwardingSuperNode;
+  int an = 0; const int *av = bare ? NULL : nt_call_args(nt, id, &an);
+  int fwd_arg = nt_argv_only_forwarding(nt, av, an);
+  if (def_takes_forwarding(nt, s->def_node)) {
+    int lead = def_lead_count(c, s->def_node), npos = 0, kwh = -1;
+    if (lead < 0 || (!bare && !fwd_arg) || !s->name || !fwd_calls_agree(c, s->name, &npos, &kwh) || npos < lead) return -1;
+    /* (the parameters are the leading ones, __fwd_0.. for the rest of the positionals, then one per key) */
+    int nkw = 0;
+    if (kwh >= 0) (void)nt_arr(nt, kwh, "elements", &nkw);
+    if (s->nparams != npos + nkw) return -1;
+    int ct = ++g_tmp;
+    emit_root_new(o, "sp_PolyArray", ct, " ");
+    /* (a `super(...)` passes what the `...` took, a bare super the leading parameters too) */
+    for (int i = fwd_arg ? lead : 0; i < npos; i++) push_param_boxed(c, s, s->pnames[i], ct, o);
+    if (kwh >= 0) {
+      int t = ++g_tmp;
+      emit_root_new(o, "sp_SymPolyHash", t, " ");
+      for (int i = npos; i < s->nparams; i++) {
+        LocalVar *kp = scope_local(s, s->pnames[i]);
+        Buf txt; memset(&txt, 0, sizeof txt); emit_scope_local_ref(c, s, s->pnames[i], &txt);
+        buf_printf(o, "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"%s\"), ", t, s->pnames[i]);
+        emit_zsuper_boxed(c, kp, kp && kp->type != TY_UNKNOWN ? kp->type : TY_POLY, txt.p, o);
+        buf_puts(o, "); ");
+        free(txt.p);
+      }
+      buf_printf(o, "sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_SYM_POLY_HASH)); ", ct, t);
+    }
+    return ct;
+  }
+  if (bare) return zsuper_pack(c, s, zsuper_has_keywords(c, s), o);
+  if (fwd_arg) return -1;
+  int ct = ++g_tmp;
+  emit_root_new(o, "sp_PolyArray", ct, " ");
+  for (int i = 0; i < an; i++) {
+    /* (an anonymous `*` too, whose operand is the method's rest: emit_splat_operand_array reads it) */
+    int op = nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : -1;
+    if (op < 0 && nt_kind(nt, av[i]) == NK_SplatNode) op = av[i];
+    /* (each argument's setup lines here, ahead of the next one's: the arguments run in their order) */
+    Buf pre; memset(&pre, 0, sizeof pre);
+    Buf val; memset(&val, 0, sizeof val);
+    Buf *sv = cg_pre_capture(&pre);
+    if (op >= 0) emit_splat_operand_array(c, op, &val);
+    else emit_boxed(c, av[i], &val);
+    cg_pre_restore(sv);
+    buf_drain_to(&pre, o);
+    /* (keywords with a `**` among them pass nothing when they come out empty, as CRuby's call does) */
+    int kwsplat = 0;
+    if (op < 0 && nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int ne = 0; const int *el = nt_arr(nt, av[i], "elements", &ne);
+      for (int j = 0; j < ne && !kwsplat; j++) kwsplat = nt_kind(nt, el[j]) == NK_AssocSplatNode;
+    }
+    if (kwsplat) {
+      int k = ++g_tmp;
+      buf_printf(o, "{ sp_RbVal _t%d = %s; sp_bool _n%d = 0; if (sp_poly_size_n(_t%d, &_n%d) > 0) sp_PolyArray_push(_t%d, _t%d); } ",
+                 k, val.p, k, k, k, ct, k);
+    } else buf_printf(o, "sp_PolyArray_%s(_t%d, %s); ", op >= 0 ? "append_all" : "push", ct, val.p);
+    free(val.p);
+  }
+  return ct;
+}
+
 static void emit_super_block_value(Compiler *c, int id, Scope *s, Buf *b) {
   /* In an inlined body a forwarded `&` / `&blk` names the block spliced in
      from the caller: materialize that literal (the callee's own `lv_blk` is
@@ -21825,7 +21994,22 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
       int args = zsuper_pack(c, s, zsuper_has_keywords(c, s), b);
       buf_printf(b, "sp_raise_super_nomethod_args(%s, \"%s\", _t%d, %d); %s; })", rc, uname, args,
                  error == FSE_MISSING, tail);
-    } else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, uname, tail);
+    } else {
+      /* (the arguments the super passes, where they are known: a method whose parameters are its `...` alone
+         reports the call as an ordinary missing method) */
+      Buf ab; memset(&ab, 0, sizeof ab);
+      int args = super_nomethod_args(c, id, s, &ab);
+      /* (the block argument runs after the others, ahead of the raise, as at the instance side) */
+      Buf eb; memset(&eb, 0, sizeof eb);
+      emit_super_blockarg_effect(c, id, &eb);
+      if (args >= 0)
+        buf_printf(b, "(sp_raise_super_nomethod_args(%s, \"%s\", ({ %s%s_t%d; }), %d), %s)", rc, uname, ab.p, eb.p ? eb.p : "",
+                   args, def_takes_forwarding(c->nt, s->def_node) && def_lead_count(c, s->def_node) == 0, tail);
+      else if (eb.p)
+        buf_printf(b, "(({ %s0; }), sp_raise_super_nomethod(%s, \"%s\"), %s)", eb.p, rc, uname, tail);
+      else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, uname, tail);
+      free(ab.p); free(eb.p);
+    }
     return;
   }
   const char *scn2 = class_ruby_name(c, s->class_id);
@@ -22002,8 +22186,32 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
        in the slot. An UNRESOLVED super -- a module never included, so nothing
        says what it answers -- has no concrete type, and default_value's "0"
        did not fit the sp_RbVal an interpolation reads (#4034). */
-    buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"), %s)",
-               uname, scn, raise_tail_value_node(c, id));
+    /* CRuby's NoMethodError carries the call: the method's name, the arguments the super passes (a bare super's are
+       this method's parameters, its keywords one trailing Hash) evaluated first, and self as the receiver */
+    int fwd_only = def_takes_forwarding(c->nt, s->def_node) && def_lead_count(c, s->def_node) == 0;
+    Buf ab; memset(&ab, 0, sizeof ab);
+    int args = super_nomethod_args(c, id, s, &ab);
+    if (args < 0) {
+      free(ab.p);
+      buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"), %s)",
+                 uname, scn, raise_tail_value_node(c, id));
+      return;
+    }
+    /* CRuby's NoMethodError carries the call: the method's name, the arguments the super passes, evaluated first,
+       and self as the receiver; a method whose parameters are its `...` alone reports the call as an ordinary
+       missing method */
+    /* (in the shape of the raise it replaces, which the slots that take a raise read: the call's NoMethodError is
+       raised while the message is made) */
+    buf_printf(b, "(sp_raise_cls(\"NoMethodError\", ({ %s", ab.p);
+    free(ab.p);
+    emit_super_blockarg_effect(c, id, b);
+    Buf sb; memset(&sb, 0, sizeof sb);
+    emit_call_self_boxed(c, id, &sb);
+    buf_printf(b, "sp_raise_nomethod_obj(\"%s'%s' for an instance of %s\", sp_box_sym(sp_sym_intern(\"%s\")), %s, _t%d); "
+                  "(const char *)0; })), %s)",
+               fwd_only ? "undefined method " : "super: no superclass method ", uname, scn, uname, sb.p, args,
+               raise_tail_value_node(c, id));
+    free(sb.p);
     return;
   }
   emit_super_instance_target(c, id, s, mi, b);
@@ -23488,7 +23696,10 @@ static int class_is_hashkey(Compiler *c, int k) {
    it hashes the key, and the program can watch that call */
 static int class_is_hashonly_key(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
-  if (!ci->instantiated || ci->is_struct || ci->is_data || ci->is_value_type) return 0;
+  /* a Struct or Data class with a hash of its own hashes by it too; its
+     eql? stays the member-wise one (class_is_value_eql), where another
+     class's stays identity */
+  if (!ci->instantiated || ci->is_value_type) return 0;
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
   Scope *h_m = &c->scopes[h_mi];

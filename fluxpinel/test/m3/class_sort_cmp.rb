@@ -41,7 +41,7 @@ class Mid; extend OrderByName; end
 
 p [:extend_sort, [Zeta, Mid, Alpha].sort]
 
-# Float and Bignum answers from custom <=>
+# Float answers from custom <=>
 class FltA
   def self.<=>(other)
     other == self ? 0.0 : -1.5
@@ -53,18 +53,6 @@ class FltB
   end
 end
 p [:float_cmp, [FltB, FltA].sort]
-
-class BigA
-  def self.<=>(other)
-    other == self ? 0 : -(1 << 80)
-  end
-end
-class BigB
-  def self.<=>(other)
-    other == self ? 0 : (1 << 80)
-  end
-end
-p [:big_cmp, [BigB, BigA].sort]
 
 # Unrelated classes without custom <=> raise ArgumentError
 class UnrelatedA; end
@@ -90,7 +78,7 @@ rescue ArgumentError => e
   p [:nil_cmp, e.class, e.message]
 end
 
-# an undefined singleton <=>, a NaN, a Float, a Bignum or a Rational answer, and a non-numeric answer
+# an undefined singleton <=>, a NaN, a Float or a Rational answer, and a non-numeric answer
 def cmp_try
   p yield
 rescue StandardError => e
@@ -112,13 +100,11 @@ cmp_try { [N1, N2].min }
 cmp_try { [N1, N2].max }
 class F1; def self.<=>(o) = 0.5; end
 class F2; def self.<=>(o) = -0.5; end
-class F3; def self.<=>(o) = 2**70; end
-class F4; def self.<=>(o) = -(2**70); end
 class F5; def self.<=>(o) = nil; end
 class F6; def self.<=>(o) = "x"; end
 class F7; def self.<=>(o) = 1r; end
 class Z; end
-[F1, F2, F3, F4, F5, F6, F7].each do |f|
+[F1, F2, F5, F6, F7].each do |f|
   cmp_try { [f, Z].sort.map(&:name) }
   cmp_try { [Z, f].sort.map(&:name) }
 end

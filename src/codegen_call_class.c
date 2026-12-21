@@ -3929,6 +3929,15 @@ static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, co
   /* the initialize the plan answers at the site: none before the class
      defines one (emit_ctor_arm_case allocates for it) */
   int initm = cplan_new_arm_initialize(c, id, ci);
+  /* a keyword_init Struct given no argument (every member nil) or one (the
+     keywords when it is a Hash, else CRuby's arity error): the exact count
+     test below gave it no arm, and the arity test took the one argument as
+     too many ahead of knowing it a Hash */
+  if (c->classes[ci].is_struct && !c->classes[ci].is_data && c->classes[ci].kw_init > 0 && initm < 0 &&
+      argc <= 1 && class_has_ctor(&c->classes[ci]) && dynamic_new_may_reach(c, id, ci)) {
+    emit_struct_kw_init_cv_arm(c, ci, argc, atmp, rt2, b);
+    return;
+  }
   /* a class whose constructor takes some other count: CRuby's
      ArgumentError, where the default arm raised NoMethodError */
   { char am[256];
@@ -4285,6 +4294,13 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       if (emit_user_new_arm(c, id, ci, argc, atmp, 1, rt2, kv, b)) continue;
       if (emit_inherited_new_arm(c, id, ci, argc, atmp, rt2, b)) continue;
       int initm = cplan_new_arm_initialize(c, id, ci);
+      /* a keyword_init Struct given no argument or one, as in the
+         Class-valued form above (emit_cv_positional_new_arm) */
+      if (c->classes[ci].is_struct && !c->classes[ci].is_data && c->classes[ci].kw_init > 0 && initm < 0 &&
+          argc <= 1 && class_has_ctor(&c->classes[ci]) && dynamic_new_may_reach(c, id, ci)) {
+        emit_struct_kw_init_cv_arm(c, ci, argc, atmp, rt2, b);
+        continue;
+      }
       { char am[256];   /* as in the Class-valued form above */
         if (ctor_arity_error(c, ci, initm, argc, am, sizeof am)) {
           ctor_arity_add(&aerr, ci, am);

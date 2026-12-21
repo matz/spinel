@@ -3085,8 +3085,11 @@ int view_push_conversion(Compiler *c, int node, const void *plan);
 const void *view_conversion(Compiler *c, int *node);
 /* A mark for view_unwind, including the fallback's later argument bindings. */
 ViewMark io_builtin_view_open(Compiler *c, int node);
-/* The effective method for this call emission; the node keeps its own name. */
-int view_push_target(Compiler *c, int node, const char *name);
+/* A delegate keeps the dispatch selected for the original call. A
+   replacement also asks for the method version live at this site. */
+typedef enum { TARGET_DELEGATE, TARGET_REPLACE } ViewTarget;
+int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind);
+const char *view_target(Compiler *c, int node, int replacement_only);
 const char *view_call_name(Compiler *c, int node);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
@@ -3104,6 +3107,7 @@ enum { RANGE_TESTED_INDEX = 1, RANGE_TESTED_OPND = 2 };
 int view_push_range_tested(Compiler *c, int id, int tested);
 int view_range_tested(Compiler *c, int id);
 void view_nil_test_written(Compiler *c, int recv);   /* the guard of emit_nil_target_own's arm wrote its test */
+void emit_as_equality(Compiler *c, int id, int condition, Buf *b);
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);
@@ -3152,7 +3156,7 @@ typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; int at_checked; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */
@@ -3169,6 +3173,8 @@ int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);
+/* The builtin index read already guarded for #at or an endpoint query. */
+int view_push_at_checked(int id);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
 void view_push_builtin_probe(int id, int *hit);
 int view_push_gap_watch(int id, int *hit);

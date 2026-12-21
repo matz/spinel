@@ -27661,7 +27661,7 @@ static void mark_empty_array_operands(Compiler *c) {
          arguments as Arrays reads them as its Array's or Hash's own would
          (#7449); one storing an argument as an element (fill) is left */
       { TyKind ak; if (comp_arysub_call(c, id, rt, &ak) && (ty_is_array(ak) || ty_is_hash(ak)) &&
-                       comp_arysub_args_viewed(c, id, ak)) rt = ak; }
+                       comp_arysub_args_viewed(c, id, ak, nm)) rt = ak; }
       if ((ty_is_array(rt) && !seed) || ty_is_hash(rt)) {
         TyKind want = (ty_is_array(rt) && rt != TY_POLY_ARRAY && empty_arr_same_kind_method(nm))
                       ? rt : TY_POLY_ARRAY;
@@ -32172,6 +32172,12 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       is_shovel_name(name)) return 1;
   if (asker && asker->class_id >= 0 && asker->class_id == comp_core_class(c, CORE_MATCHDATA) &&
       (sp_streq(name, "==") || sp_streq(name, "===") || (sp_streq(name, "inspect") && asker->nrequired == 0)))
+    return 1;
+  /* Hash#<=> re-enters as Hash#== without a block, calling a yielding
+     reopening through its proc form even when no explicit == exists. */
+  if (asker && !asker->is_cmethod && asker->class_id >= 0 &&
+      asker->class_id == comp_core_class(c, CORE_HASH) &&
+      sp_streq(name, "==") && an_calls_named_first(c, "<=>") >= 0)
     return 1;
   /* the calls of this name, not every node: asked per yielding method
      (rubys in #5035) */

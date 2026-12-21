@@ -1797,7 +1797,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   /* Array#at, kept by name where a program class owns `at` too
      (desugar_array_at): the Integer index read [] makes */
-  if (sp_streq(name, "at") && argc == 1 && a0 != TY_RANGE && a0 != TY_FLOAT_RANGE && a0 != TY_STR_RANGE) {
+  if (is_at_name(name) && argc == 1 && a0 != TY_RANGE && a0 != TY_FLOAT_RANGE && a0 != TY_STR_RANGE) {
     /* a receiver that can be nil raises under `at`, not under [] */
     int nil_t = -1;
     if (recv_never_nil(c, recv)) { buf_puts(b, "sp_PolyArray_get("); emit_expr(c, recv, b); }
@@ -5461,7 +5461,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
     int aI = nt_ref(ntI, id, "arguments"); int acI = 0;
     const int *avI = aI >= 0 ? nt_arr(ntI, aI, "arguments", &acI) : NULL;
     if (nmI && recvI >= 0 && acI == 1 && ty_is_array(repr_as_ty(c, recvI)) &&
-        (sp_streq(nmI, "[]") || sp_streq(nmI, "at") || sp_streq(nmI, "slice")) &&
+        (is_element_at_alias(nmI) || sp_streq(nmI, "slice")) &&
         nt_kind(ntI, avI[0]) != NK_SplatNode) {
       TyKind itI = repr_as_ty(c, avI[0]);
       const char *knI = itI == TY_STRING ? "String" : itI == TY_SYMBOL ? "Symbol" : NULL;
@@ -5668,7 +5668,7 @@ static void emit_poly_split_args(Compiler *c, int argc, const int *argv, int tv,
 /* emit_array_call past its prefix arms, under the empty-receiver views */
 static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
@@ -8019,7 +8019,7 @@ int recv_may_be_sentinel(Compiler *c, int node) {
   if (!ty_is_array(rrt) && !ty_is_hash(rrt)) return 0;
   int aa = 0; (void)call_args(nt, node, &aa);
   /* fetch(k, default) and dig with a default never miss into nil */
-  if (sp_streq(nm, "[]") || sp_streq(nm, "at") || sp_streq(nm, "dig") ||
+  if (is_element_at_alias(nm) || sp_streq(nm, "dig") ||
       sp_streq(nm, "first") || sp_streq(nm, "last") ||
       sp_streq(nm, "find") || sp_streq(nm, "detect") ||
       (sp_streq(nm, "fetch") && aa == 1))
@@ -20213,7 +20213,7 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
   if (kinds && (!one || misfit) && emit_face_switch(c, id, kinds, b)) return 1;
   /* a declined re-entry may have renamed the node and restored it into
      fresh storage (see emit_face_arm): the name is read again */
-  *name_p = nt_str(nt, id, "name");
+  *name_p = view_call_name(c, id);
   return 0;
 }
 
@@ -21136,7 +21136,7 @@ void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent) {
 
 int emit_poly_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);

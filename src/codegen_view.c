@@ -83,7 +83,7 @@ static int view_stmt = -1;   /* the innermost statement entry, or -1 */
 static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
 
-ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1 };
+ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1 };
 
 /* Argument-hoist overrides: emit_args_filled pre-evaluates GC-hazardous
    call arguments into rooted temps; emit_expr then substitutes the temp
@@ -405,6 +405,12 @@ int view_push_root_arm(int cid) {
   return tok;
 }
 
+int view_push_at_checked(int id) {
+  int tok = view_save_arm();
+  g_arm.at_checked = id;
+  return tok;
+}
+
 int view_push_native_handle(int node) {
   int tok = view_save_arm();
   g_arm.native_handle_node = node;
@@ -576,17 +582,23 @@ ViewMark io_builtin_view_open(Compiler *c, int node) {
   return mark;
 }
 
-int view_push_target(Compiler *c, int node, const char *name) {
-  int tok = view_open_mark(VK_TARGET, node, 0, name);
+int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind) {
+  int tok = view_open_mark(VK_TARGET, node, kind, name);
   view_stack[tok].c = c;
   view_nodes++;
   return tok;
 }
-const char *view_call_name(Compiler *c, int node) {
+const char *view_target(Compiler *c, int node, int replacement_only) {
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_TARGET && view_stack[i].c == c && view_stack[i].id == node)
+    if (view_stack[i].kind == VK_TARGET && view_stack[i].c == c && view_stack[i].id == node) {
+      if (replacement_only && view_stack[i].saved != TARGET_REPLACE) return NULL;
       return (const char *)view_stack[i].pre;
-  return nt_str(c->nt, node, "name");
+    }
+  return NULL;
+}
+const char *view_call_name(Compiler *c, int node) {
+  const char *target = view_target(c, node, 0);
+  return target ? target : nt_str(c->nt, node, "name");
 }
 
 /* A Class-valued receiver known to name class ci for this emission (a

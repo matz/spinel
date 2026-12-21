@@ -527,6 +527,8 @@ module Enumerable
           y << [x, j]
           j += 1
         end
+        # (Enumerator#each answers what each_with_index answers: the receiver)
+        recv
       end
     end
   end

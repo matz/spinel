@@ -624,6 +624,10 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     return;
   }
   if (a->kind == PA_SYNTH_ENUM) {
+    if (sp_streq(name, "each_with_index"))
+      buf_printf(b, " case %d: _t%d = sp_box_obj(sp_Enumerator_new_ewi(sp_obj_struct_values_fn(_t%d), 0), "
+                    "SP_BUILTIN_ENUMERATOR); break;", k, tr, tv);
+    else
     buf_printf(b, " case %d: _t%d = sp_box_obj(sp_Enumerator_new_from(%s(_t%d)), "
                   "SP_BUILTIN_ENUMERATOR); break;",
                k, tr, is_each_name(name) ? "sp_obj_struct_values_fn" : "sp_obj_to_h_fn", tv);

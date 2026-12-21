@@ -3367,7 +3367,7 @@ int desugar_kernel_reopen(Compiler *c) {
 typedef struct {
   const char *name;
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
-                cmethod_named;
+                cmethod_named, foreign_called, self_via;
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -3771,6 +3771,7 @@ static int tpo_should_promote(const TpoEntry *e) {
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
   return (e->is_public && (e->reads_self || e->late_public)) ||
          (e->reads_self && (e->ie_called || e->captured)) ||
+         (e->self_via && e->foreign_called) ||
          (e->cmethod_named && e->ie_called) ||
          e->sub_public || (e->has_def >= 2 && e->is_public && e->is_private);
 }
@@ -3794,6 +3795,122 @@ static void tpo_mark_ie_block_calls(const NodeTable *nt, int id, TpoEntry *ents,
   }
 }
 
+/* Does call id, with no receiver or on self, run on a self other than main: in a class, module or singleton class
+   body (a method of one too), in the block of a call that runs it on a class or another object (Class.new,
+   class_eval, define_method and kin), or in a top-level def that itself runs on such a self (ents' foreign_called,
+   which the caller's fixpoint carries)? */
+static int tpo_call_foreign(const NodeTable *nt, const int *par, int id, const TpoEntry *ents, int nent) {
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+    if (k == NK_BlockNode) {
+      int call = par[p];
+      const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "block") == p ? nt_str(nt, call, "name") : NULL;
+      if (cn && (is_class_eval_family(cn) || is_instance_eval_family(cn) || sp_streq(cn, "define_method") ||
+                 sp_streq(cn, "define_singleton_method") || sp_streq(cn, "define") ||
+                 (sp_streq(cn, "new") && nt_ref(nt, call, "receiver") >= 0 &&
+                  nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, call, "receiver"))))))
+        return 1;
+    }
+    if (k == NK_DefNode) {
+      /* (a method of a class or module: its self is that one's) */
+      for (int q = par[p]; q >= 0; q = par[q]) {
+        NodeKind qk = nt_kind(nt, q);
+        if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode) return 1;
+      }
+      if (nt_ref(nt, p, "receiver") >= 0) return 0;   /* (main's own `def self.m`: main) */
+      int ei = tpo_find((TpoEntry *)ents, nent, nt_str(nt, p, "name"));
+      return ei >= 0 && ents[ei].foreign_called && ents[ei].self_via;
+    }
+  }
+  return 0;
+}
+/* Does subtree id of a top-level def read its self for what it answers: a `self`, a super, or a bare call of a name
+   a class or module of the program defines (class_names) or of an Object method that reports on its receiver? (Not
+   a Kernel function, `raise` or `puts`, which a def reading nothing else runs the same on any self.) */
+static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_SelfNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
+    static const char *const reports[] = {
+      "inspect", "to_s", "class", "object_id", "hash", "frozen?", "is_a?", "kind_of?", "instance_of?", "respond_to?",
+      "send", "__send__", "public_send", "method", "methods", "singleton_class", "singleton_methods", "itself", "dup",
+      "clone", "tap", "then", "display", "extend", "instance_variable_get", "instance_variable_set",
+      "instance_variable_defined?", "instance_variables", "define_singleton_method", "freeze", "name", NULL };
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) return 1;
+    if (anh_has(class_names, nm)) return 1;
+    for (int i = 0; reports[i]; i++) if (sp_streq(reports[i], nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (tpo_strict_reads_self(nt, ch, class_names)) return 1;
+  return 0;
+}
+/* The top-level def (no receiver, in no class or module) call id stands in, or -1 */
+static int tpo_top_def_of(const NodeTable *nt, const int *par, int id) {
+  int d = -1;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return -1;
+    if (k == NK_DefNode && d < 0) d = p;
+  }
+  return d >= 0 && nt_ref(nt, d, "receiver") < 0 ? d : -1;
+}
+static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent) {
+  const int *par = nt_parents((NodeTable *)nt);
+  /* (self_via: the def reads its self for what it answers, tpo_strict_reads_self, or calls a def that does, which
+     runs on the same self) */
+  ANameHash class_names; memset(&class_names, 0, sizeof class_names);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && tpo_top_def_of(nt, par, d) < 0 && nt_ref(nt, d, "receiver") < 0) {
+      int in_cls = 0;
+      for (int q = par[d]; q >= 0 && !in_cls; q = par[q]) {
+        NodeKind qk = nt_kind(nt, q);
+        in_cls = qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode;
+      }
+      if (in_cls) anh_add(&class_names, dn);
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (nt_ref(nt, d, "receiver") >= 0) continue;
+    int in_cls = 0;
+    for (int q = par[d]; q >= 0 && !in_cls; q = par[q]) {
+      NodeKind qk = nt_kind(nt, q);
+      in_cls = qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode || qk == NK_DefNode;
+    }
+    int di = in_cls ? -1 : tpo_find(ents, nent, nt_str(nt, d, "name"));
+    if (di >= 0 && !ents[di].blocked &&
+        (tpo_strict_reads_self(nt, nt_ref(nt, d, "body"), &class_names) ||
+         tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names)))
+      ents[di].self_via = 1;
+  }
+  anh_free(&class_names);
+  for (int round = 0, more = 1; more && round < 16; round++) {
+    more = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (nt_ref(nt, id, "receiver") >= 0) continue;
+      int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
+      if (ei < 0 || !ents[ei].self_via) continue;
+      int d = tpo_top_def_of(nt, par, id);
+      int di = d >= 0 ? tpo_find(ents, nent, nt_str(nt, d, "name")) : -1;
+      if (di >= 0 && !ents[di].self_via && !ents[di].blocked) { ents[di].self_via = 1; more = 1; }
+    }
+  }
+  for (int round = 0, more = 1; more && round < 16; round++) {
+    more = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
+      int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
+      if (ei < 0 || ents[ei].foreign_called || !ents[ei].self_via) continue;
+      if (tpo_call_foreign(nt, par, id, ents, nent)) { ents[ei].foreign_called = 1; more = 1; }
+    }
+  }
+}
 /* A require runs its file once at the load site. Remember the bare
    declarations seen so far, but do not carry them to an unrelated root. */
 static int tpo_file_has_main_sclass(const NodeTable *nt, int file, int root, unsigned char *seen, int *declared) {
@@ -3991,6 +4108,9 @@ int desugar_top_public_object(Compiler *c) {
         tpo_mark_ie_block_calls(nt, nt_ref(nt, bl, "body"), ents, nent);
     }
   }
+  /* (a self-reading def a class body, a method or a block run on another self calls: self is that one, which a
+     top-level def's lowering, taking main's, does not have) */
+  tpo_mark_foreign_calls(nt, ents, nent);
   int any = 0;
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
   if (!any) { free(ents); tpo_names_clear(); return 0; }

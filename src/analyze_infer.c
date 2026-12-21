@@ -15719,6 +15719,17 @@ static int range_end_nonnum_leaf(const VpLeaf *lf, void *ud) {
   case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode: case NK_SymbolNode:
   case NK_ArrayNode: case NK_HashNode: case NK_RegularExpressionNode:
     r->hit = 1; return 1;
+  case NK_CallNode: {
+    /* (`Object.new`, `BasicObject.new`: never a number, so a Range of it
+       is a Range of objects in promote mode too) */
+    const char *nm = nt_str(r->nt, lf->node, "name");
+    int recv = nt_ref(r->nt, lf->node, "receiver");
+    if (nm && sp_streq(nm, "new") && recv >= 0 && nt_kind(r->nt, recv) == NK_ConstantReadNode) {
+      const char *cn = nt_str(r->nt, recv, "name");
+      if (cn && (sp_streq(cn, "Object") || sp_streq(cn, "BasicObject"))) { r->hit = 1; return 1; }
+    }
+    return 0;
+  }
   default: return 0;
   }
 }

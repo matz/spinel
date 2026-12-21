@@ -817,6 +817,13 @@ static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int stri
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk);
 
+/* Whether the builtin entry m answers to_h of a Data as Enumerable's: the choice
+   that its alias made, or else the one the class has now. */
+static int fx_alias_data_enum_to_h(const FxMethod *m, sp_RbVal self, const char *name) {
+  if (m->data_to_h) return m->data_to_h == FX_DATA_TO_H_ENUM;
+  return fx_data_enum_to_h(self, name);
+}
+
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv) {
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
@@ -852,9 +859,14 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     const char *name = sp_sym_to_s(m->builtin ? m->builtin : m->name);
     sp_RbVal out;
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
+    if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
+    if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
+      fx_comparable_eq(self, argv[0], &out);
+      return out;
+    }
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
-    if (fx_is_fx_object(self) ? fx_record_core(self, name, argc, argv, blk, &out) ||
+    if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||
                                     fx_enum_core(self, name, argc, argv, blk, &out) ||
                                     fx_object_core(self, name, argc, argv, &out)
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
@@ -2275,7 +2287,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
        go over the each of the object */
     /* (a Data that includes Enumerable answers to_h from Enumerable, which comes before Data's own) */
     const FxClass *rk = fx_record_of(fx_class_of(f->self));
-    int data_enum_to_h = rk && rk->record == FX_REC_DATA && !strcmp(name, "to_h") && fx_is_a(f->self, fx_builtin("Enumerable"));
+    int data_enum_to_h = fx_data_enum_to_h(f->self, name);
     if (rk && !data_enum_to_h && (!fx_record_enum(name) || !strcmp(name, "select") || !strcmp(name, "filter")) &&
         fx_record_core(f->self, name, argc, argv, blk, &out))
       return out;
@@ -2289,13 +2301,28 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   } else if (argc == 1 && fx_bsub_tail(f->self) && (!strcmp(name, "<=>") || !strcmp(name, "==") || !strcmp(name, "eql?"))) {
     /* the builtin operator reads the values: on the instance it would run
        the operator of the program again */
-    sp_RbVal plain[2] = { sp_box_nil(), argv[0] };
-    SP_GC_ROOT_RBVAL(plain[0]);
-    SP_GC_ROOT_RBVAL(plain[1]);
-    plain[0] = sp_poly_dup(f->self, 0);
-    if (argv[0].tag == SP_TAG_OBJ && argv[0].v.p == f->self.v.p) plain[1] = plain[0];
-    else if (fx_bsub_tail(argv[0])) plain[1] = sp_poly_dup(argv[0], 0);
-    if (fx_builtin_call(plain[0], name, 1, plain + 1, NULL, &out)) return out;
+    FxFrameStack *fs = fx_fs();
+    const void *saved[2] = { fs->plain[0], fs->plain[1] };
+    const int depth = fs->depth;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fs->plain[0] = f->self.v.p;
+      fs->plain[1] = fx_bsub_tail(argv[0]) ? argv[0].v.p : NULL;
+      fx_plain_live++;
+      int done = fx_builtin_call(f->self, name, 1, argv, NULL, &out);
+      sp_exc_top--;
+      fx_plain_live--;
+      fs->plain[0] = saved[0];
+      fs->plain[1] = saved[1];
+      if (done) return out;
+    } else {
+      FX_TRY_LANDED(depth);
+      fx_plain_live--;
+      fs->plain[0] = saved[0];
+      fs->plain[1] = saved[1];
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      fx_reraise(fx_caught());
+    }
   } else if (fx_builtin_call(f->self, name, argc, argv, blk, &out)) {
     return out;
   } else if (blk) {
@@ -3259,9 +3286,11 @@ static sp_RbVal fx_array(FxFrame *f, const pm_array_node_t *n) {
 }
 
 /* A Hash literal, or the keyword arguments of a call (`m(a: 1)`), as a
-   poly Hash. `**h` copies the entries of h. */
+   poly Hash. `**h` copies the entries of h. The table has the size of the
+   entries in the source, as the table of compiled code has. An empty literal
+   keeps the default size: a program fills it later. */
 static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
-  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  sp_PolyPolyHash *h = elts->size ? sp_PolyPolyHash_new_cap((sp_int)elts->size) : sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(k);

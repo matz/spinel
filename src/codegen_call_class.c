@@ -2065,6 +2065,15 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           buf_puts(b, "))");
           return 1;
         }
+        /* (one an included module assigns under a condition, ahead of a holder up the ancestry that has it for sure:
+           the holder's where the module's is not assigned) */
+        const LocalVar *cg_sure = NULL, *cg_fl = cg_inherit && cgv && const_has_flag(cgv) && cg_mm < 0
+                                                ? const_flagged_mixin_pair(c, cg_rk, cg_qm, &cg_sure) : NULL;
+        if (cg_fl == cgv && cg_sure && !cgh.r.handle) {
+          buf_printf(b, "(cst_%s__set ? cst_%s : cst_%s)", cgv->name, cgv->name, cg_sure->name);
+          if (cg_guard) buf_puts(b, ")");
+          return 1;
+        }
         if (const_has_flag(cgv)) {
           /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
           const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
@@ -9296,8 +9305,7 @@ static int g_dedit_inner = -1;
 int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *)) {
   if (id == g_dedit_inner || nt_kind(c->nt, id) != NK_CallNode || !dedit_on(c) || id >= g_de.nread) return 0;
   /* a bound argument already ran: its temp holds the observer's answer */
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == id) return 0;
+  if (view_slot_for(id) >= 0) return 0;
   int kind = dedit_observer_kind(c, id);
   if (!kind) return 0;
   const NodeTable *nt = c->nt;
@@ -10336,8 +10344,7 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int kind = dedit_edit_call(c, id);
   if (!kind) return 0;
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == id) return 0;
+  if (view_slot_for(id) >= 0) return 0;
   const Scope *s = comp_scope_of(c, id);
   char sb[48];
   const char *self_cls = s ? scope_self_cls_text(c, s, sb, sizeof sb) : NULL;

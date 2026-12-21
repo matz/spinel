@@ -751,6 +751,14 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   Scope *m = &c->scopes[mi];
   if (!m->yields) return 0;
   if (reopen_self_defaults(c, mi) && !repr_self_handle(c, mi)) return 0;
+  /* A block parameter a block of the body captures as a proc (`def m(&b) =
+     list.map { |x| b.call(x) }` where map runs a real proc) needs a cell the
+     splice has none of -- it names the caller's block only where it is
+     spliced: the call runs the proc form, which takes the block as a proc */
+  if (m->blk_param) {
+    LocalVar *bl = scope_local(m, m->blk_param);
+    int pf = bl && bl->is_cell ? scope_proc_form_of(c, mi) : -1;    if (pf >= 0 && proc_form_live(c, pf)) return 0;
+  }
   /* A subclass overriding the method takes its own arm of the cls_id switch;
      splicing this body answered for every class with the base's method. The
      switch reaches this one through its proc-form clone. A bare call counts
@@ -1513,6 +1521,13 @@ static void emit_block_arg_coerced_h(Compiler *c, int node, TyKind ot, int ot_h,
   /* a String into a parameter whose slot holds a String handle takes the
      handle face */
   else if (ot_h && at == TY_STRING) emit_str_form_handle(c, node, b);
+  /* an Integer into a parameter a write in the block widened to a Bignum
+     (`|n| ... n = 1 << 70`): the value as a Bignum */
+  else if (ot == TY_BIGINT && at == TY_INT && ar.kind != RK_BOXED) {
+    buf_puts(b, "sp_bigint_new_int(");
+    emit_expr(c, node, b);
+    buf_puts(b, ")");
+  }
   /* an object of a class below the parameter's: the store spells the cast
      (not every value: a nil-typed one into a plain Integer slot would take
      an oint's nil there) */
@@ -3512,6 +3527,22 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
                    nt_kind(nt, bd2[bn2 - 1]) == NK_ReturnNode;
     /* (a `break` leaves the call the yield is in, as a return leaves the method) */
     int tail_brk = bn2 > 0 && nt_kind(nt, bd2[bn2 - 1]) == NK_BreakNode;
+    /* ...or the last statement of parentheses or a plain `begin` it ends in
+       (`{ begin break v end }`, `{ (break v) }`) */
+    for (int tl = bn2 > 0 ? bd2[bn2 - 1] : -1, guard = 0; !tail_brk && tl >= 0 && guard < 64; guard++) {
+      NodeKind tk = nt_kind(nt, tl);
+      int inner = -1;
+      if (tk == NK_ParenthesesNode) inner = nt_ref(nt, tl, "body");
+      else if (tk == NK_BeginNode && nt_ref(nt, tl, "rescue_clause") < 0 && nt_ref(nt, tl, "ensure_clause") < 0 &&
+               nt_ref(nt, tl, "else_clause") < 0) inner = nt_ref(nt, tl, "statements");
+      else break;
+      if (inner >= 0 && nt_kind(nt, inner) == NK_StatementsNode) {
+        int in = 0; const int *iv = nt_arr(nt, inner, "body", &in);
+        inner = in > 0 ? iv[in - 1] : -1;
+      }
+      tl = inner;
+      if (tl >= 0 && nt_kind(nt, tl) == NK_BreakNode) tail_brk = 1;
+    }
     /* (not after a `next` carrier: the splice already ends in it, the value
        of the block's `next`s, and a filler after it answered the slot's nil
        for `{ next v if c; raise "x" }` where `next v` was taken) */
@@ -4404,6 +4435,17 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     g_cg.yield.self_deref_fallback = g_cg.yield.self_deref_fallback2;
     g_cg.yield.emitting_class_fallback = g_cg.yield.emitting_class_fallback2;
     g_cg.yield.ie_class_fallback = g_cg.yield.ie_class_fallback2;
+    /* ... and the caller's lowered context and block proc, as
+       emit_block_invoke hands them over: in a proc form (map's own, which
+       takes its block as a proc) a yield in the body calls that proc */
+    g_cg.fn.current_scope_is_lowered = g_cg.yield.lowered_fallback;
+    g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
+    g_cg.yield.proc_ref = g_cg.yield.proc_ref_fallback;
+    g_cg.yield.slot_ty = g_cg.yield.slot_ty_fallback;
+    g_cg.yield.slot_handle = g_cg.yield.slot_handle_fallback;
+    g_cg.yield.proc_ref_fallback = g_cg.yield.proc_ref_fallback2;
+    g_cg.yield.slot_ty_fallback = g_cg.yield.slot_ty_fallback2;
+    g_cg.yield.slot_handle_fallback = g_cg.yield.slot_handle_fallback2;
     CgLoopState svl = g_cg.loop;
     g_cg.loop.brk_ser_var = g_cg.yield.block_brk_var;
     g_cg.loop.brk_ensure_base = g_cg.yield.block_brk_ebase;
@@ -5928,6 +5970,11 @@ static void iter_hold_built_str_recv(Compiler *c, int recv, const int *argv, int
 
 /* emit_iteration_stmt_body's tap, Array#each_slice, and String#split / scan
    with a block (answers 1 emitted, 0 declined, -1 to go on) */
+/* a begin with an ensure clause (nt_walk_preorder: stops at the first) */
+static NtWalkAction tap_ensure_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_kind(nt, id) == NK_BeginNode && nt_ref(nt, id, "ensure_clause") >= 0 ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
 static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
   uint8_t op = iter_op_of(name);
   /* recv.tap { |p| body } -- run block for side effects, preserve outer var */
@@ -5992,7 +6039,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     if (tap_unbox) use_shadow_t = 0;
     /* tap runs the block once, not in a loop, so a `next` in it has no C loop
        to continue out of: give it one (#3978). */
-    int tap_next = vp_first_jump(nt, body, VJ_NEXT) >= 0;
+    /* (so does an ensure, whose deferred `next` and `break` the body's loop
+       context spells as the C continue and break) */
+    int tap_next = vp_first_jump(nt, body, VJ_NEXT) >= 0 || nt_walk_preorder(nt, body, tap_ensure_cb, NULL);
     const char *sv_tap_nx = g_cg.loop.next_var;
     if (tap_next) g_cg.loop.next_var = NULL;
     if (use_shadow_t && !tap_escapes) {
@@ -7220,6 +7269,11 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
               buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d)%s;\n", rename_local(pname2),
                          str_handle_face_open(pjh), tsub, pj, str_handle_face_close(pjh));
             }
+            /* (a parameter whose slot is boxed, `|x, i| i << 2.5`, takes its element boxed) */
+            else if ((sp_streq(inner_k, "Int") || sp_streq(inner_k, "Float")) &&
+                     repr_of_slot(c, blk_s ? scope_local(blk_s, pname2) : NULL).kind == RK_BOXED)
+              buf_printf(b, "lv_%s = %s(sp_%sArray_oget(_t%d, %d));\n", rename_local(pname2),
+                         oint_box(sp_streq(inner_k, "Int") ? TY_INT : TY_FLOAT), inner_k, tsub, pj);
             else
             buf_printf(b, "lv_%s = sp_%sArray_%s(_t%d, %d);\n",
                        rename_local(pname2), inner_k, oj ? "oget" : "get", tsub, pj);

@@ -1263,7 +1263,7 @@ static int fx_seq_pattern(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
 /* ---- Enumerable on a Fluxpinel object ---- */
 
 /* What a block of C does with each value that each yields. */
-enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE };
+enum { FX_EN_COLLECT, FX_EN_FIND, FX_EN_INCLUDE, FX_EN_INDEX, FX_EN_TAKE_WHILE, FX_EN_TO_H, FX_EN_SELECT };
 
 typedef struct {
   int mode;
@@ -1274,6 +1274,8 @@ typedef struct {
   sp_RbVal found;
   sp_int index;
   int hit;
+  sp_PolyPolyHash *hash;   /* FX_EN_TO_H: the Hash that the block's pairs make */
+  int reject;              /* FX_EN_SELECT: keep the values the block makes false */
   const FxBlock *self;     /* the block of C, which a stop names */
 } FxEnumWalk;
 
@@ -1283,6 +1285,25 @@ static sp_RbVal fx_cblock_stop(const FxBlock *b) {
   L.ctl_target = b;
   L.ctl_val = sp_box_nil();
   return sp_box_nil();
+}
+
+/* The pair that the block of to_h answers: an Array, or the Array that its
+   to_ary gives. TypeError for neither, as rb_check_array_type raises it. */
+static sp_RbVal fx_to_h_pair(sp_RbVal pair) {
+  if (fx_is_array(pair)) return pair;
+  SP_GC_ROOT_RBVAL(pair);
+  if (fx_is_fx_object(pair) && fx_find_method(fx_lookup_class(pair), sp_sym_intern("to_ary"))) {
+    sp_RbVal a = fx_send(pair, "to_ary", 0, NULL);
+    SP_GC_ROOT_RBVAL(a);
+    if (fx_is_array(a)) return a;
+    if (a.tag != SP_TAG_NIL) {
+      const char *cn = sp_poly_class_name(pair);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives %s)", cn, cn,
+                                           sp_poly_class_name(a)));
+    }
+  }
+  sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(pair)));
+  return pair;
 }
 
 /* One value of each: several yielded values are one Array, as each_entry
@@ -1301,6 +1322,22 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     sp_PolyArray_push(w->acc, v);
     if (w->limit >= 0 && w->acc->len >= w->limit) return fx_cblock_stop(w->self);
     return sp_box_nil();
+  case FX_EN_SELECT: {
+    /* the block runs as each yields its value, so a change of the state that each makes shows in it */
+    sp_RbVal t = fx_y1(w->user, v);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (sp_poly_truthy(t) != w->reject) sp_PolyArray_push(w->acc, v);
+    return sp_box_nil();
+  }
+  case FX_EN_TO_H: {
+    sp_RbVal pair = fx_yield(w->user, argc, argv);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    pair = fx_to_h_pair(pair);
+    if (sp_poly_length(pair) != 2)
+      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %d)", (int)sp_poly_length(pair)));
+    sp_PolyPolyHash_set(w->hash, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));
+    return sp_box_nil();
+  }
   case FX_EN_FIND:
   case FX_EN_TAKE_WHILE: {
     sp_RbVal t = fx_y1(w->user, v);
@@ -1379,7 +1416,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   /* a class or module of the program that extends Enumerable, too */
   const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
   if (rk && rk->cls_id < FX_CLS_BASE) return 0;
-  if (bound ? rk || FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
+  if (bound ? FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
             : (!rk && !fx_is_fx_object(r)) || FX_IS("each") || !fx_builtin_module_name(r, name)) return 0;
   /* a method of Kernel (class, inspect, ...) is not one of Enumerable;
      select is both, and Enumerable comes first in the ancestors */
@@ -1396,13 +1433,32 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     if (fx_find_method(fx_lookup_class(r), byname.name) || !fx_mv_enum_owner(fx_method_value_owner(&byname))) return 0;
   }
   sp_sym each = sp_sym_intern("each");
-  if ((!bound && !fx_is_a(r, fx_builtin("Enumerable"))) || !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each)))
+  if ((!bound && !fx_is_a(r, fx_builtin("Enumerable"))) ||
+      (!fx_data_enum_to_h(r, name) && !(rk ? fx_find_smethod(rk, each) : fx_find_method(fx_lookup_class(r), each))))
     return 0;
   SP_GC_ROOT_RBVAL(r);
   FxEnumWalk w = { .mode = FX_EN_COLLECT, .limit = -1, .arg = sp_box_nil(), .found = sp_box_nil() };
   w.acc = sp_PolyArray_new();
   SP_GC_ROOT(w.acc);
   SP_GC_ROOT_RBVAL(w.found);
+  if ((FX_IS("select") || FX_IS("filter") || FX_IS("reject")) && argc == 0 && blk) {
+    w.mode = FX_EN_SELECT;
+    w.user = blk;
+    w.reject = FX_IS("reject");
+    if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    *out = sp_box_poly_array(w.acc);
+    return 1;
+  }
+  if (FX_IS("to_h") && argc == 0 && blk) {
+    /* the block of to_h runs for each pair as the each yields it, so a break of it ends the each */
+    w.mode = FX_EN_TO_H;
+    w.user = blk;
+    w.hash = sp_PolyPolyHash_new();
+    SP_GC_ROOT(w.hash);
+    if (!fx_enum_walk(r, &w)) { *out = sp_box_nil(); return 1; }
+    *out = sp_box_obj(w.hash, SP_BUILTIN_POLY_POLY_HASH);
+    return 1;
+  }
   if ((FX_IS("first") || FX_IS("take")) && argc <= 1 && !blk) {
     if (argc == 1) {
       sp_int n = sp_poly_arg_int_chk(argv[0]);
@@ -1964,6 +2020,8 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
   return 1;
 }
 
+static const FxClass *fx_method_value_owner(const FxMethodValue *mv);
+
 /* A Method of recv, or an UnboundMethod of the class or module k. */
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound) {
   SP_GC_ROOT_RBVAL(recv);
@@ -1977,15 +2035,36 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->name = name;
   mv->klass = k;
   mv->sing = 0;
+  mv->bowner = NULL;
+  /* a builtin method keeps the owner that it had when the value was made:
+     a module that the class includes later does not take it over */
+  if (!m) mv->bowner = fx_method_value_owner(mv);
   return sp_box_obj(mv, SP_BUILTIN_METHOD);
 }
 
 /* The singleton class of an object (fx_singleton_of), not of a class */
 static int fx_object_singleton(const FxClass *k) { return k && k->singleton && !k->attached; }
 
+/* The first builtin class or module in start's ancestor chain that owns name. */
+static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name, int is_meta) {
+  const char *mn = sp_sym_to_s(name);
+  const FxEntry *e = is_meta ? start->chain : fx_anc_first(start);
+  for (; e && (!is_meta || fx_entry_meta(e)); e = is_meta ? fx_entry_up(e) : fx_anc_next(e)) {
+    if (e->bare) continue;
+    if (e->mod->cls_id < 0 && (fx_rs_own_of(e->mod->name, mn) || fx_rs_own_private_of(e->mod->name, mn))) return e->mod;
+    if (e->mod->is_module && e->mod->cls_id < 0 && !strcmp(e->mod->name, "Kernel") &&
+        fx_kernel_private(mn) && !fx_basic_private(mn))
+      return e->mod;
+    if (e->mod->cls_id < 0 && !strcmp(e->mod->name, "BasicObject") && fx_basic_private(mn))
+      return e->mod;
+  }
+  return NULL;
+}
+
 /* The class or module that owns the method: of the program, else the one
    that gave an UnboundMethod, else the class of the receiver. */
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
+  if (mv->bowner) return mv->bowner;
   if (mv->m) {
     /* a class method of a class: the singleton class of the class */
     const FxClass *k = mv->m->single ? fx_meta_of(mv->m->owner) : mv->m->owner;
@@ -1998,26 +2077,26 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
   }
   if (mv->klass) {
     /* a builtin method through the singleton class of an object: the class
-       of the object */
+       of the object, then the first builtin ancestor owning the method */
     const FxClass *k = mv->klass;
     while (fx_object_singleton(k)) k = k->super;
-    return k;
+    const FxClass *own = fx_builtin_method_owner(k, mv->name, 0);
+    return own ? own : k;
   }
   /* a private method of Kernel (puts, format, require) that the class of
      the receiver does not replace */
   const char *mn = sp_sym_to_s(mv->name);
-  if (fx_kernel_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn))) return fx_builtin("Kernel");
   /* a builtin method: the first ancestor that has it in CRuby, a builtin
      class with the method of its own or a builtin module (Comparable for
-     clamp). A class value has the entries of its singleton class. */
+     clamp, Kernel for frozen?). A class value has the entries of its singleton class. */
   const FxClass *rk = mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
-  const FxEntry *e = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk)->chain : NULL)
-                        : fx_anc_first(fx_lookup_class(mv->recv));
-  for (; e && (!rk || fx_entry_meta(e)); e = rk ? fx_entry_up(e) : fx_anc_next(e)) {
-    if (e->bare) continue;
-    if (fx_builtin_module_has(e->mod, mv->name)) return e->mod;
-    if (!rk && !e->mod->is_module && e->mod->cls_id < 0 && fx_rs_own_of(e->mod->name, mn)) return e->mod;
+  const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk) : NULL) : fx_lookup_class(mv->recv);
+  if (start) {
+    const FxClass *own = fx_builtin_method_owner(start, mv->name, rk != NULL);
+    if (own) return own;
   }
+  if (fx_kernel_private(mn) && !fx_basic_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn)))
+    return fx_builtin("Kernel");
   return fx_class_of(mv->recv);
 }
 
@@ -2054,7 +2133,7 @@ static int fx_responds_to_conv(sp_RbVal v, const char *name) {
 /* Hash#eql? as the runtime compares two Hashes: the same key mode and size, and each key of a in b with a value
    eql? to it (sp_poly_hash_eq_cross, which keeps the keys and values live across a hash or eql? of the program). */
 static int fx_hash_eql_core(sp_RbVal a, sp_RbVal b) {
-  return sp_poly_hash_eq_cross(sp_box_obj(a.v.p, SP_BUILTIN_POLY_POLY_HASH), sp_box_obj(b.v.p, SP_BUILTIN_POLY_POLY_HASH), TRUE);
+  return fx_hash_eql(a, b);
 }
 
 /* Array#eql?: the same length, and each element eql? to the one at its index, the same object first (sp_poly_rb_eql).
@@ -2089,6 +2168,19 @@ static int fx_mv_each_defined(sp_RbVal v) {
   return k && k->cls_id >= FX_CLS_BASE && fx_find_method(k, sp_sym_intern("each")) != NULL;
 }
 
+/* Comparable#==: the same object, else the <=> of the receiver answering 0. */
+static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
+  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
+  sp_RbVal c = fx_send(r, "<=>", 1, &arg);
+  SP_GC_ROOT_RBVAL(c);
+  /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
+  sp_RbVal zero = sp_box_int(0);
+  int eq = c.tag == SP_TAG_INT ? c.v.i == 0
+         : c.tag == SP_TAG_NIL ? 0
+         : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+  *out = sp_box_bool(eq);
+}
+
 /* A builtin method that a Method calls on a receiver whose class defines
    the name, which a call by name would find first: the core of the
    builtin, as a super from the method of the program reaches it. Answers 0
@@ -2107,17 +2199,8 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
     *out = sp_box_bool(!sp_poly_truthy(fx_send(r, "==", 1, argv)));
     return 1;
   }
-  /* Comparable#==: the same object, else the <=> of the receiver answering 0 */
   if (argc == 1 && !strcmp(mn, "==") && ok->is_module && !strcmp(ok->name, "Comparable")) {
-    if (r.tag == argv[0].tag && r.cls_id == argv[0].cls_id && r.v.i == argv[0].v.i) { *out = sp_box_bool(1); return 1; }
-    sp_RbVal c = fx_send(r, "<=>", 1, argv);
-    SP_GC_ROOT_RBVAL(c);
-    /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
-    sp_RbVal zero = sp_box_int(0);
-    int eq = c.tag == SP_TAG_INT ? c.v.i == 0
-           : c.tag == SP_TAG_NIL ? 0
-           : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
-    *out = sp_box_bool(eq);
+    fx_comparable_eq(r, argv[0], out);
     return 1;
   }
   /* a method of Enumerable, over the each of the receiver */

@@ -292,6 +292,13 @@ const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
    holds below a later one. How many, 0 for none */
 int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
+/* A boxed Method's parent by captured function and current binding.
+   A missing parent (CPLAN_ARM_NONE) returns nil. An unmodeled one
+   refuses only if the corresponding function is reached at runtime.
+   The caller frees the returned arms. */
+enum { CPLAN_SUPER_UNMODELED = -2 };
+typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
+int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
    through a guard entry (a conditional mixin's copy, or an include's guarded
@@ -806,6 +813,12 @@ int cplan_class_value_may_be_rt(Compiler *c, int node);
    k holds, which may be made at run time, so the lookup is no use that runs
    the site class's method in that class's place (cplan_rt_class_method_object). */
 int cplan_bind_call_rt_owner(Compiler *c, int id);
+/* A miss keeps a String until the spelling has an ID. A nonempty
+   cell tracks whether an eval or definition has supplied one. */
+void cplan_symbol_proc_id(Compiler *c, int id, int body, int bind);
+const LocalVar *cplan_next_computed_ivar_id(Compiler *c, int *cursor, const char **name);
+const LocalVar *cplan_ivar_id_write(Compiler *c, int id);
+int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, char cell[32]);
 int cplan_class_new(const Compiler *c, int id, int *site);
 /* Is node a statement of a site class's body, of a site whose classes are
    made at run time, that each evaluation runs on the class it makes
@@ -960,6 +973,7 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 /* statements g[0..ng) put ahead of statement list `list`'s first, in that order, one rebuild of the list */
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
+int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
@@ -2243,6 +2257,7 @@ int cplan_protected_owner_open(Compiler *c, int caller, int singleton, int owner
 enum { CPLAN_SELF_UNKNOWN = -2 };
 int cplan_protected_caller(Compiler *c, int id, int caller);
 extern int g_prot_declared;
+extern int g_prot_rself_open;
 /* Both halves of ||= and &&= bind at the write's load point. Inference
    needs the targets before the caller's visibility can be decided. */
 typedef struct {
@@ -3127,12 +3142,18 @@ typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIE
    The first arm records whether falling off the chain reaches a builtin. */
 typedef struct {
   CplanInstanceKind kind;
-  int mi, own, version, builtin_fallback, forward_owner1;
+  int mi, own, version, builtin_fallback, nforwards;
   char cell[32];
   const char *selector;  /* a conditional definition within this version */
   int choice;
 } CplanInstanceArm;
-int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out);
+/* Each body takes a prefix of the same forwarding chain. Callers
+   with a fixed body take the first nfixed entries. Those interested
+   only in the targets may omit owners. Otherwise reuse
+   the buffer across classes and free its items after the last one. */
+typedef struct { int owner, from; char cell[32]; } CplanInstanceForward;
+typedef struct { CplanInstanceForward *items; int cap, nfixed; } CplanInstanceOwners;
+int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, CplanInstanceOwners *owners);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
 /* The lookup must raise before a reader can evaluate its arguments. */
@@ -3141,7 +3162,9 @@ int cplan_instance_lookup_closed(Compiler *c, int id);
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
-typedef struct { int mi, capture; } CplanHeldMethod;
+typedef struct { int mi, capture, forwarded; } CplanHeldMethod;
+/* The prefix through mi, if it can be the receiver's current entry. */
+int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms);
 void cplan_record_held_methods(Compiler *c);
 const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n);
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an
@@ -3826,6 +3849,17 @@ CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
 int cplan_aset_plain_nomm(Compiler *c, int k);
 int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
+/* Comparisons that use value equality, including delegated === and
+   structural eql?. The Struct plan returns the class whose fields are
+   compared, or -1 when the comparison needs another dispatch. */
+typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
+CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
+CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
+int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
+int cplan_core_eq_overridden(Compiler *c, int id, int core);
+typedef enum { CNE_BUILTIN, CNE_OBJECT, CNE_NUMERIC } CplanNilEq;
+CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq);
+
 /* Equality after protocol delegation. A boxed comparison consults the
    receiver's == hook, a direct comparison uses the requested operator. */
 typedef struct {

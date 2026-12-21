@@ -16766,6 +16766,16 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
 static const char *enum_walk_helper(int takes) {
   return enum_stream_helper_names[takes == EW_ONE ? ES_EACH_ENTRY : ES_EACH_RAW];
 }
+/* Do call id's arguments fit the walk of enum_walk_rows[row]: the
+   definition's argument counts, written out, with no keywords or block
+   argument among them (enum_stream_builtin_walk)? */
+static int enum_walk_args_fit(const NodeTable *nt, int id, int row) {
+  int an = 0; const int *av = call_args(nt, id, &an);
+  if (an < enum_walk_rows[row].lo || an > enum_walk_rows[row].hi || nt_argv_has_splat(nt, av, an)) return 0;
+  for (int i = 0; i < an; i++)
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
+  return 1;
+}
 /* A block form whose builtins/enumerable.rb definition walks the receiver
    with its own #each (desugar_builtin_enum_calls takes the call onto it), on
    an object of class cid: the call stays as written for that rewrite, where
@@ -16781,10 +16791,7 @@ static int enum_stream_builtin_walk(Compiler *c, int id, int cid) {
   int blk = nt_ref(nt, id, "block");
   int pass = nt_kind(nt, blk) == NK_BlockArgumentNode && cid == comp_core_class(c, CORE_RANGE);
   if (blk < 0 || (!pass && nt_kind(nt, blk) != NK_BlockNode) || nt_int(nt, id, "enum_super", 0)) return 0;
-  int an = 0; const int *av = call_args(nt, id, &an);
-  if (an < enum_walk_rows[row].lo || an > enum_walk_rows[row].hi || nt_argv_has_splat(nt, av, an)) return 0;
-  for (int i = 0; i < an; i++)
-    if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_BlockArgumentNode) return 0;
+  if (!enum_walk_args_fit(nt, id, row)) return 0;
   if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_struct) return 0;
   /* (a reopened Range's methods hand a block no Array: its #each of several values stays off too) */
   if (!enum_each_yields_one(c, id, cid) &&
@@ -18713,8 +18720,9 @@ static int desugar_multi_yield_map_param(Compiler *c) {
     /* the streaming map (synth_enum_stream) hands its block the values as
        #each yielded them, which the block's parameters take as written */
     if (is_map_alias(nm) && nt_kind(nt, blk) == NK_BlockNode && enum_stream_serves(c, id, cid, enum_stream_helper_names[ES_MAP])) continue;
-    /* (so does flat_map's walk, enum_raw_bind) */
-    if (!is_map_alias(nm) && cid != comp_core_class(c, CORE_RANGE) && enum_stream_serves(c, id, cid, enum_walk_helper(EW_RAW))) continue;
+    /* (so does flat_map's walk, enum_raw_bind, for the arguments it takes) */
+    if (!is_map_alias(nm) && cid != comp_core_class(c, CORE_RANGE) && enum_walk_args_fit(nt, id, enum_walk_row(nm)) &&
+        enum_stream_serves(c, id, cid, enum_walk_helper(EW_RAW))) continue;
     int packed = c->classes[cid].enum_yield_packed;
     if (packed && call_target(c, id, cid, "__enum_to_a_raw", CT_METHODS, NULL) < 0) continue;
     int bp = nt_ref(nt, blk, "parameters");

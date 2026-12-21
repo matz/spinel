@@ -94,6 +94,7 @@ show("return") { first_even(x) }
 show("self") { x.seconds }
 show("self.") { x.firsts }
 show("nested") { x.filter_map { |a, b| x.any? { |c| c == b - 1 } && b } }
+show("splat flat_map") { x.flat_map(*ARGV) { |a| [a] } }
 
 m = Mixed.new
 show("mixed filter_map") { m.filter_map { |a| print a.inspect; a } }

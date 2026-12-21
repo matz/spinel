@@ -5364,7 +5364,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans = 1; break; }
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
-        if (nm && sp_streq(nm, "name")) ans = 1;
+        /* A bare method(:m) binds the receiving class just as self.method(:m) does. */
+        if (nm && (sp_streq(nm, "name") || is_bound_method_maker(nm))) ans = 1;
         /* a bare call to a class method that reads its receiving class
            hands it this one's */
         else if (nm) {
@@ -5415,36 +5416,61 @@ int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
    for none): one made at run time is known only there, and an arm may take
    it for its site's class. Returns the separator the rest of the arguments
    need. */
-/* The receiving-class token the last call of a class method taking one
-   passed (emit_cmethod_self_cls_arg): a parameter default of that method is
-   spelled at the call site, after it, where the method's own `_sp_cls` is
-   not declared (cmethod_cls_token). */
-static int g_cls_tok_mi = -1;
-static Buf g_cls_tok;   /* (an object's class value, emit_obj_class_value, spans several reads) */
-
-const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b) {
+const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value, Buf *b) {
   if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
+  CgClassArg *arg = &g_cg.fn.class_arg;
+  size_t len = strlen(value) + 1;
+  CgClassToken *tok = sp_xmalloc(sizeof *tok + len);
+  memcpy(tok->text, value, len);
+  tok->outer = arg->token;
+  if (!arg->borrowed && arg->token) {
+    tok->outer = arg->token->outer;
+    free(arg->token);
+  }
+  *arg = (CgClassArg){ .token = tok, .mi = mi };
+  buf_puts(b, tok->text);
+  return ", ";
+}
+
+static int cmethod_static_cls(Compiler *c, int mi, int recv_cls) {
   int rc = recv_cls >= 0 || recv_cls <= -100 ? recv_cls : c->scopes[mi].class_id;
   if (rc == c->scopes[mi].class_id && rc == comp_core_class(c, CORE_CLASS_REOPEN) && class_reopen_own_cmethod(c, mi))
     rc = builtin_class_id("Class");
-  Buf tok; memset(&tok, 0, sizeof tok);
-  /* (-2: a builtin its class value carries by name alone, `Errno` or `Errno::ENOENT`: recv_val is that value) */
-  if (recv_cls == -2 && recv_val) buf_puts(&tok, recv_val);
-  else if (recv_val && cplan_rt_family(c, rc)) buf_puts(&tok, recv_val);
-  else buf_printf(&tok, "((sp_Class){%d, NULL})", rc);
-  buf_puts(b, tok.p);
-  free(g_cls_tok.p);
-  g_cls_tok = tok;
-  g_cls_tok_mi = mi;
-  return ", ";
+  return rc;
+}
+
+/* Static target selection does not determine the receiver of a saved
+   Method. Both its typed call and its thunk use the captured class for
+   the leading argument and for defaults. Only classless wrappers fall back. */
+const char *emit_bound_cmethod_cls_arg(Compiler *c, int mi, int recv_cls, const char *bm, Buf *b) {
+  if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
+  char value[160];
+  snprintf(value, sizeof value, "(%s->self_kind == SP_BM_SELF_CLASS ? sp_bm_self_class(%s) : ((sp_Class){%d, NULL}))",
+           bm, bm, cmethod_static_cls(c, mi, recv_cls));
+  return emit_cmethod_class_value_arg(c, mi, value, b);
+}
+
+const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b) {
+  if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
+  int rc = cmethod_static_cls(c, mi, recv_cls);
+  /* -2 is a builtin identified by name alone, such as Errno. */
+  if (recv_val && (recv_cls == -2 || cplan_rt_family(c, rc)))
+    return emit_cmethod_class_value_arg(c, mi, recv_val, b);
+  char value[64];
+  snprintf(value, sizeof value, "((sp_Class){%d, NULL})", rc);
+  return emit_cmethod_class_value_arg(c, mi, value, b);
 }
 
 /* The receiving class of class method `encl`, as C: its `_sp_cls`
    parameter, or, in a default of its parameter spelled at its call site,
    the class that call passed. */
+const char *cmethod_default_cls_token(Compiler *c, Scope *encl) {
+  CgClassArg *arg = &g_cg.fn.class_arg;
+  return arg->token && encl && open_default_method() == encl && arg->mi == (int)(encl - c->scopes) ? arg->token->text : NULL;
+}
 const char *cmethod_cls_token(Compiler *c, Scope *encl) {
-  if (encl && open_default_method() == encl && g_cls_tok_mi == (int)(encl - c->scopes)) return g_cls_tok.p;
-  return "_sp_cls";
+  const char *token = cmethod_default_cls_token(c, encl);
+  return token ? token : "_sp_cls";
 }
 /* ...and, in a yielding method (its body spliced where the call is), the class value its call site holds in g_self */
 const char *cmethod_self_cls(Compiler *c, Scope *encl) {
@@ -10125,7 +10151,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     unsupported(c, s->def_node, "instance variable in an IO reopening");
   /* A proc form holds its block in a real parameter, so its `yield`s are calls
      on that proc rather than an inline splice (#3399). */
-  CgEmitState sv_cg = g_cg;
+  CgEmitState sv_cg = cg_function_enter();
   /* (the parameter's C name is as long as its Ruby name: a fixed buffer cut
      it, into a name nothing declares) */
   Buf ypr9; memset(&ypr9, 0, sizeof ypr9);
@@ -10137,7 +10163,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
 
   if (s->cs_synth) {
     emit_compiler_state_method(c, s, b);
-    g_cg = sv_cg; free(ypr9.p);
+    cg_frame_leave(&sv_cg); free(ypr9.p);
     return;
   }
   /* a `def recv.m` on a receiver that is not one traced object: refused at
@@ -10149,7 +10175,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       (s->class_id >= 0 && !s->is_cmethod && s->name && c->classes[s->class_id].is_value_type &&
        comp_trampoline_kind(c, (int)(s - c->scopes)))) {
     emit_raise_stub_body(c, s, sg_refused ? sg_refused : "instance_eval of a proc on a by-value object", b);
-    g_cg = sv_cg; free(ypr9.p);
+    cg_frame_leave(&sv_cg); free(ypr9.p);
     return;
   }
   /* Map the whole function (signature + SP_GC_SAVE prologue + local decls,
@@ -10411,7 +10437,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     buf_puts(b, "  return ");
     buf_printf(b, "%s;\n", method_ret_zero(c, s));
   }
-  g_cg = sv_cg;
+  cg_frame_leave(&sv_cg);
   restore_function_handlers(handlers);
   free(ypr9.p);
   free(env_names.v);
@@ -11699,7 +11725,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
 
   /* Save global emission state */
   CgPre sv_pre = cg_pre_enter(NULL, 1);
-  CgEmitState sv_cg = g_cg;
+  CgEmitState sv_cg = cg_function_enter();
   EnsureCtx *handlers = enter_function_handlers();
   const char *sv_self = sv_cg.self.self;
   g_cg.fn.c_ret_void = 1;   /* the C function is `static void` */
@@ -11993,7 +12019,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* Restore emission state */
   ren_unpark(&ren_sv);
   cg_pre_leave(sv_pre);
-  g_cg = sv_cg;
+  cg_frame_leave(&sv_cg);
   restore_function_handlers(handlers);
 
   /* Emit creation expression:
@@ -13361,7 +13387,7 @@ typedef struct {
 } ProcFrame;
 
 static void enter_proc_frame(ProcFrame *frame) {
-  frame->outer = g_cg;
+  frame->outer = cg_function_enter();
   /* a proc nested in a bridge default has a prelude of its own body */
   frame->bridge_dflt = g_bridge_dflt;
   g_bridge_dflt = 0;
@@ -13381,7 +13407,7 @@ static void enter_proc_frame(ProcFrame *frame) {
 static void leave_proc_frame(ProcFrame *frame) {
   ren_unpark(&frame->ren);
   cg_pre_leave(frame->pre);
-  g_cg = frame->outer;
+  cg_frame_leave(&frame->outer);
   g_bridge_dflt = frame->bridge_dflt;
   restore_function_handlers(frame->handlers);
 }
@@ -13568,7 +13594,7 @@ static void emit_proc_self_load(Compiler *c, const ProcReceiver *receiver, const
   emit_proc_ie_self(c, receiver, pid, body, pb);
 }
 
-static void emit_proc_self_store(const ProcReceiver *receiver, const char *cv, Scope *bs, const char *sv_self) {
+static void emit_proc_self_store(Compiler *c, const ProcReceiver *receiver, const char *cv, Scope *bs, const char *sv_self) {
   /* Capture the enclosing instance self: by value for a value-type class
      (deref if the enclosing method holds self as a pointer, e.g. an
      initialize body), else by pointer (#1436). */
@@ -13587,7 +13613,7 @@ static void emit_proc_self_store(const ProcReceiver *receiver, const char *cv, S
     if (g_cg.fn.cap_struct && !env_struct_is(bs, g_cg.fn.cap_struct))
       buf_printf(g_pre, "%s->__self_cls = ((%s *)_cap)->__self_cls;\n", cv, g_cg.fn.cap_struct);
     else
-      buf_printf(g_pre, "%s->__self_cls = %s;\n", cv, bs->yields && sv_self ? sv_self : "_sp_cls");
+      buf_printf(g_pre, "%s->__self_cls = %s;\n", cv, bs->yields && sv_self ? sv_self : cmethod_cls_token(c, bs));
   }
   if (receiver->rself_boxed) {
     /* Boxing a value receiver can collect and promote the environment
@@ -14017,7 +14043,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
          cell arrived through that proc's own capture struct, and the nested
          proc has to forward it from there (#3416). */
       emit_cap_fill(g_pre, g_indent, cv, &caps);
-      emit_proc_self_store(&receiver, cv, bs, sv_self);
+      emit_proc_self_store(c, &receiver, cv, bs, sv_self);
       if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_home = %s;\n", cv, in_home_proc ? g_cg.fn.proc_return_home : "_h.id"); }
       if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_brkhome = %s;\n", cv, brk_home_var); }
       if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_rehome = sp_re_home();\n", cv); }
@@ -27636,7 +27662,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->views = view_mark();
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
-  s->cg = g_cg;
+  s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
   s->nren = g_ren.n;
@@ -27651,7 +27677,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   view_unwind(s->views);
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
-  g_cg = s->cg;
+  cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;
   g_ren.n = s->nren;
@@ -27666,6 +27692,7 @@ EmitUnitState *emit_state_snapshot(Compiler *c) {
 }
 void emit_state_release(Compiler *c, EmitUnitState *s, int rollback) {
   if (rollback) emit_unit_state_restore(c, s);
+  else class_arg_leave(s->cg.fn.class_arg);
   free(s);
 }
 
@@ -27693,6 +27720,7 @@ void emit_state_release(Compiler *c, EmitUnitState *s, int rollback) {
       emit_unit_state_save(c, &_saved_state);                 \
       if (setjmp(g_unsup.recover) == 0) {                     \
         g_unsup.armed = 1; emit_call; g_unsup.armed = 0;      \
+        class_arg_leave(_saved_state.cg.fn.class_arg);        \
       } \
       else {                                                \
         g_unsup.armed = 0; g_conv.hold = _saved_hold;         \
@@ -32284,6 +32312,11 @@ static int class_gen_valeq(Compiler *c, int k) {
    that a later poly dispatch may name (#3399). */
 static void emit_method_prototypes(Compiler *c, Buf *b) {
   for (int s = 1; s < c->nscopes; s++) {
+    if (comp_capture_def_scope(c, s) == s) {
+      buf_printf(b, "static const sp_MethodDef _sp_def_%d = {%d, ", s, s);
+      emit_str_literal(b, comp_scope_def_name(c, &c->scopes[s]));
+      buf_puts(b, "};\n");
+    }
     if (!scope_is_emitted(c, s)) continue;
     emit_method_signature(c, &c->scopes[s], b);
     buf_puts(b, ";\n");

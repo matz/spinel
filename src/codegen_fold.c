@@ -9445,12 +9445,15 @@ static void emit_arg_or_default_at(Compiler *c, Scope *m, int idx, int provided,
    an instance-method default referencing self keeps the caller's g_self,
    correct for the common same-class implicit-self call. The caller saves
    g_self, g_self_deref and g_emitting_class_id and puts them back. */
-static void dflt_self_enter(Scope *m, int dv, char *selfb, size_t cap) {
+static void dflt_self_enter(Compiler *c, Scope *m, int dv, Buf *selfb) {
   /* an inlined class method's default already runs on the class it was
      called on, which may inherit it (emit_inlined_default) */
   if (dv >= 0 && m->class_id >= 0 && m->is_cmethod && g_inl_dflt_on_recv != m) {
-    snprintf(selfb, cap, "((sp_Class){%d})", m->class_id);
-    g_cg.self.self = selfb;
+    /* A nested call in the default can replace the last class token. */
+    const char *token = cmethod_default_cls_token(c, m);
+    if (token) buf_puts(selfb, token);
+    else buf_printf(selfb, "((sp_Class){%d})", m->class_id);
+    g_cg.self.self = selfb->p;
   }
   /* A constructor's default runs on the object being built, which exists by
      the time this is emitted (the ctor allocates first, then initializes).
@@ -9554,8 +9557,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
     /* The default runs on the callee. As for a provided argument, bind
        the selected String itself, including a captured receiver's ivar. */
     DefaultSelf sv_sb = default_self_bind(g_cg.self.self, g_cg.self.self_deref, g_cg.self.emitting_class_id);
-    char dself[32];
-    dflt_self_enter(m, dvP, dself, sizeof dself);
+    Buf dself = {0};
+    dflt_self_enter(c, m, dvP, &dself);
     if (dvP < 0) buf_puts(out, "sp_strface_h_bytes((&(\"\\xff\")[1]))");
     else if (repr_of(c, dvP).as_ty == TY_NIL) {
       if (!subtree_is_pure_read(c, dvP)) {
@@ -9572,6 +9575,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       else emit_strbuf_handle_of(c, dvP, out);
     }
     default_self_leave(sv_sb);
+    free(dself.p);
     return;
   }
   /* An unused/unresolved param is declared poly (sp_RbVal) in the method
@@ -9959,8 +9963,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   NodeKind dk = nt_kind(c->nt, dv);
   /* (in the callee's context: dflt_self_enter) */
   DefaultSelf sv_sb_dv = default_self_bind(g_cg.self.self, g_cg.self.self_deref, g_cg.self.emitting_class_id);
-  char dv_self9[32];
-  dflt_self_enter(m, dv, dv_self9, sizeof dv_self9);
+  Buf dv_self9 = {0};
+  dflt_self_enter(c, m, dv, &dv_self9);
   if (dv < 0) {
     /* A missing required arg pads the slot with a zero-ish compat value so
        codegen completes (a compile-time warning already flagged the call).
@@ -10032,6 +10036,7 @@ else if (dk == NK_NilNode) {
   else if ((ty_is_array(pt) || ty_is_ptr_array(pt) || ty_is_hash(pt)) && emit_empty_literal_as(c, dv, pt, out)) {}
   else emit_coerce(c, dv, pt, CO_HOLD, "a parameter default", out);
   default_self_leave(sv_sb_dv);
+  free(dv_self9.p);
 }
 
 /* Emit a comma-separated argument list filling defaults for omitted

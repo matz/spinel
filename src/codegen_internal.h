@@ -461,6 +461,14 @@ typedef struct {
    and temporary travel together across nested dispatches and rollback. */
 typedef struct { int call, tmp; } CgCtorBlock;
 
+/* The token chain outlives C stack frames abandoned by a refusal.
+   A frame can replace its own token while preserving the previous one. */
+typedef struct CgClassToken {
+  struct CgClassToken *outer;
+  char text[];
+} CgClassToken;
+typedef struct { CgClassToken *token; int mi, borrowed; } CgClassArg;
+
 /* A redo or retry returns to the frame depths at its label. */
 typedef struct { int label, exc_base, rescue_base, ensure_base; } CgRestart;
 
@@ -512,6 +520,7 @@ typedef struct {
   int           yblk_celled;       /* self-recursive lowered yield method (forwards block param) */
   int           stmt_cur;
   int           stmt_prev;
+  CgClassArg    class_arg;
   int           open_defaults;
   int           ivar_nil_guarded_id;
   int           hash_cap_inner;
@@ -538,6 +547,43 @@ typedef struct {
 } CgEmitState;
 
 extern CgEmitState g_cg;
+
+/* A nested argument or Method trampoline can call the very same method
+   on another class before the outer call fills its remaining defaults. */
+static inline CgClassArg class_arg_enter(void) {
+  CgClassArg saved = g_cg.fn.class_arg;
+  g_cg.fn.class_arg.borrowed = 1;
+  return saved;
+}
+static inline void class_arg_leave(CgClassArg saved) {
+  /* A recovering probe may be several calls above the current one. */
+  CgClassToken *p = g_cg.fn.class_arg.token;
+  while (p != saved.token) {
+    CgClassToken *outer = p->outer;
+    free(p);
+    p = outer;
+  }
+  g_cg.fn.class_arg = saved;
+}
+
+/* Saving an emitter frame also lends its class argument to the
+   nested body. Release only the spelling that body supplied. */
+static inline CgEmitState cg_frame_enter(void) {
+  CgEmitState saved = g_cg;
+  class_arg_enter();
+  return saved;
+}
+/* A separate C function can use its own captured class, but cannot
+   spell a default argument using identifiers local to its caller. */
+static inline CgEmitState cg_function_enter(void) {
+  CgEmitState saved = cg_frame_enter();
+  g_cg.fn.class_arg.mi = -1;
+  return saved;
+}
+static inline void cg_frame_leave(const CgEmitState *saved) {
+  class_arg_leave(saved->fn.class_arg);
+  g_cg = *saved;
+}
 
 static inline CgLoopState cg_loop_enter(void) {
   CgLoopState sv = g_cg.loop;
@@ -956,7 +1002,10 @@ extern CgFaceLive g_face_live;
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
+/* A receiver value already known at the call site, independent of the static owner. */
+const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
+const char *emit_bound_cmethod_cls_arg(Compiler *c, int mi, int recv_cls, const char *bm, Buf *b);
 /* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg;
    oint_subj: non-NULL when subj is the payload of an optional numeric sp_oint/sp_ofloat) */
 int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oint_subj, TyKind pt, TyKind ety, int node, int boxed, const char *cls, Buf *b);
@@ -968,6 +1017,7 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
    type with no boxed form, a nil where `may_nil` says the subject may be
    nil). (codegen.c) */
 int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
+const char *cmethod_default_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_self_cls(Compiler *c, Scope *encl);
 Scope *open_default_method(void);

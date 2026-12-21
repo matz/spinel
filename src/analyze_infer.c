@@ -9547,6 +9547,153 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
   return 0;
 }
 
+/* Can output call id be written as a value: it has no block, or one that can be dropped? Kernel never calls the
+   block, so it can be where the block is written here, or is an `&` value that runs nothing and is a block: nil,
+   a Symbol, a read of a Proc, or a lambda or proc literal. Not where
+   Kernel, Object or the enclosing class defines or undefines the name, or in a BasicObject, where the builtin may
+   not answer. */
+/* a literal or a variable read: it runs nothing */
+static int output_arg_inert(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  if (k == NK_KeywordHashNode) {
+    int n = 0;
+    const int *el = nt_arr(nt, a, "elements", &n);
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, el[i]) != NK_AssocNode || nt_kind(nt, nt_ref(nt, el[i], "key")) != NK_SymbolNode ||
+          !output_arg_inert(nt, nt_ref(nt, el[i], "value"))) return 0;
+    return 1;
+  }
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode ||
+         k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_LocalVariableReadNode ||
+         k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode;
+}
+/* The names the program's `undef`s list and the literal names its undef_method and remove_method calls (sent or
+   called) pass, and the answers of ct_method_defined. Every output call with a block asks, at each round of
+   inference, so the tree is read once per state of it: the table's count, version and edits but an int field's,
+   none of which decides a name. */
+static struct {
+  const NodeTable *nt;
+  unsigned ver;
+  unsigned long edits;
+  int count;
+  int undef_any, take_any;   /* a name that is no literal: it may be any */
+  ANameHash undefs, takes, given, not_given;
+} g_names;
+static void program_names_read(const NodeTable *nt) {
+  if (g_names.nt == nt && g_names.ver == nt->version && g_names.count == nt->count &&
+      g_names.edits == nt->edits - nt->int_edits) return;
+  anh_free(&g_names.undefs); anh_free(&g_names.takes); anh_free(&g_names.given); anh_free(&g_names.not_given);
+  memset(&g_names, 0, sizeof g_names);
+  g_names.nt = nt; g_names.ver = nt->version; g_names.count = nt->count; g_names.edits = nt->edits - nt->int_edits;
+  NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    int n = 0;
+    const int *names = nt_arr(nt, id, "names", &n);
+    for (int i = 0; i < n; i++) {
+      const char *s = nt_str(nt, names[i], "value");
+      if (s) anh_add(&g_names.undefs, s);
+      else g_names.undef_any = 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int argc = 0;
+    const int *argv = nt_call_args(nt, id, &argc);
+    const char *m = nt_str(nt, id, "name");
+    int takes = m && (sp_streq(m, "undef_method") || sp_streq(m, "remove_method"));
+    for (int pass = 0; pass < 2; pass++) {   /* whether the call takes a method away, then the names it passes */
+      if (pass && !takes) break;
+      for (int i = 0; i < argc; i++) {
+        NodeKind k = nt_kind(nt, argv[i]);
+        const char *s = k == NK_SymbolNode ? nt_str(nt, argv[i], "value")
+                      : k == NK_StringNode ? nt_str(nt, argv[i], "content") : NULL;
+        int verb = s && (sp_streq(s, "undef_method") || sp_streq(s, "remove_method"));
+        if (!pass) takes |= verb;
+        else if (!s) g_names.take_any = 1;
+        else if (!verb) anh_add(&g_names.takes, s);
+      }
+    }
+  }
+}
+static int undef_keyword_names(const NodeTable *nt, const char *name) {
+  program_names_read(nt);
+  return g_names.undef_any || anh_find(&g_names.undefs, name) >= 0;
+}
+/* does the program define or take away a method `name`, anywhere? */
+static int program_gives_or_takes(const NodeTable *nt, const char *name) {
+  if (undef_keyword_names(nt, name)) return 1;
+  if (anh_find(&g_names.given, name) >= 0) return 1;
+  if (anh_find(&g_names.not_given, name) >= 0) return 0;
+  int given = ct_method_defined(nt, name);
+  anh_add(given ? &g_names.given : &g_names.not_given, name);
+  return given;
+}
+/* does the program take a method `name` away, anywhere: `undef`, undef_method or remove_method, sent or called? */
+static int program_takes_away(const NodeTable *nt, const char *name) {
+  return undef_keyword_names(nt, name) || g_names.take_any || anh_find(&g_names.takes, name) >= 0;
+}
+int an_output_block_ok(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0) return 1;
+  const char *name = nt_str(nt, id, "name");
+  int ci = comp_scope_of(c, id)->class_id;
+  /* (warn also reaches the program's Warning.warn) */
+  if (root_reopen_holds(c, name) || program_takes_away(nt, name) ||
+      (sp_streq(name, "warn") && program_gives_or_takes(nt, name))) return 0;
+  if (ci >= 0) {
+    CplanPresence pr;
+    cplan_presence(c, id, ci, CT_REACH, name, &pr);
+    if (pr.undef) return 0;
+  }
+  for (int k = ci; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    int super = class_def_super(nt, c->classes[k].def_node);
+    const char *sn = super >= 0 ? nt_str(nt, super, "name") : NULL;
+    if (sn && sp_streq(sn, "BasicObject")) return 0;
+  }
+  /* (p, pp and putc answer a program object unboxed, which may not link: left refused) */
+  int argc0 = 0;
+  const int *argv0 = nt_call_args(nt, id, &argc0);
+  /* (putc's value form runs its argument twice and takes no String: an Integer literal or variable only) */
+  if (sp_streq(name, "putc")) {
+    NodeKind ak = argc0 == 1 ? nt_kind(nt, argv0[0]) : NK_NilNode;
+    if ((ak != NK_IntegerNode && ak != NK_LocalVariableReadNode && ak != NK_InstanceVariableReadNode) ||
+        infer_type(c, argv0[0]) != TY_INT) return 0;
+  }
+  /* (a Range or a Bignum answered by p or pp may not build) */
+  if (is_inspect_print(name))
+    for (int i = 0; i < argc0; i++) {
+      TyKind at = infer_type(c, argv0[i]);
+      if (ty_is_object(at) || at == TY_RANGE || at == TY_BIGINT) return 0;
+    }
+  /* (warn writes and evaluates its arguments interleaved, and an object's to_s runs between them) */
+  if (sp_streq(name, "warn"))
+    for (int i = 0; i < argc0; i++) {
+      if (!output_arg_inert(nt, argv0[i])) return 0;
+      TyKind at = infer_type(c, argv0[i]);
+      if (ty_is_object(at) || ty_is_untyped(at)) return 0;
+    }
+  /* (only a block written at the call is dropped once to_proc, proc or lambda is the program's to give or take) */
+  if ((nt_int(nt, id, "block_arg", 0) || nt_kind(nt, blk) != NK_BlockNode) &&
+      (program_gives_or_takes(nt, "to_proc") || program_gives_or_takes(nt, "proc") ||
+       program_gives_or_takes(nt, "lambda"))) return 0;
+  if (nt_kind(nt, blk) == NK_BlockNode) return 1;
+  int e = nt_ref(nt, blk, "expression");
+  if (e < 0) return 0;
+  NodeKind k = nt_kind(nt, e);
+  if (k == NK_NilNode || k == NK_LambdaNode) return 1;
+  if (k == NK_SymbolNode) return 1;
+  if (k == NK_CallNode) {
+    const char *m = nt_str(nt, e, "name");
+    int recv = nt_ref(nt, e, "receiver"), lit = nt_ref(nt, e, "block"), argc = 0;
+    nt_call_args(nt, e, &argc);
+    /* (not Proc.new { }: a program that reopens Proc may give it its own initialize) */
+    if (lit >= 0 && nt_kind(nt, lit) == NK_BlockNode && argc == 0 && recv < 0)
+      return sp_streq(m, "lambda") || sp_streq(m, "proc");
+  }
+  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_GlobalVariableReadNode) return 0;
+  /* (a slot typed nil so far may widen to a Hash or another value with a to_proc of its own) */
+  return infer_type(c, e) == TY_PROC;
+}
+
 /* Kernel's conversions and functions with no receiver, typed once no method of the program's answers
    (infer_receiverless_call's) */
 static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const char *name, int argc, const int *argv, TyKind *out) {
@@ -9661,7 +9808,7 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
 
 static int infer_kernel_fallback_ret(Compiler *c, int id, const NodeTable *nt, const char *name, int argc, const int *argv, TyKind *out) {
   if (infer_kernel_bare(c, id, nt, name, argc, argv, out)) return 1;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (!an_output_block_ok(c, id)) return 0;
   const BuiltinOp *ko = bop_kernel_fn_named(name);
   if (!ko || ko->emit != BOPE_KERNEL_OUTPUT) return 0;
   if (is_inspect_print(name)) {
@@ -12736,15 +12883,14 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
   /* Kernel#p returns its argument (one arg; several return the array), so it
      composes as an expression: x = p(y), f(p(y)). Statement-position p keeps
      its own emitter; this types the value form. */
-  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_inspect_print(name)) && nt_ref(nt, id, "block") < 0 && argc >= 1) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_inspect_print(name)) && an_output_block_ok(c, id) && argc >= 1) {
     /* a splat among them leaves their count to run time: nil, the one, or the array */
     if (nt_argv_has_splat(nt, argv, argc)) { *out = TY_POLY; return 1; }
     *out = argc >= 2 ? TY_POLY_ARRAY : infer_type(c, argv[0]);   /* p(a, b, ...) returns the array of its arguments */
     return 1;
   }
   /* Kernel#puts / #print return nil; typed so the value form composes. */
-  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_text_print(name)) &&
-      nt_ref(nt, id, "block") < 0) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (is_text_print(name)) && an_output_block_ok(c, id)) {
     *out = TY_NIL;
     if (send) return 1;
     const CallPlan p = cplan_user_fresh(c, id);
@@ -12757,12 +12903,12 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
   /* Kernel#warn / #printf / p() (no args) return nil in value position. */
   if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && (sp_streq(name, "warn") || is_printf_name(name) ||
                    ((is_inspect_print(name)) && argc == 0)) &&
-      nt_ref(nt, id, "block") < 0) {
+      an_output_block_ok(c, id)) {
     *out = TY_NIL;
     return 1;
   }
   /* Kernel#putc returns its argument. */
-  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && sp_streq(name, "putc") && argc == 1 && nt_ref(nt, id, "block") < 0) {
+  if (recv < 0 && !cplan_kernel_owned_in_tree(c, id) && sp_streq(name, "putc") && argc == 1 && an_output_block_ok(c, id)) {
     *out = infer_type(c, argv[0]);
     return 1;
   }
@@ -14821,7 +14967,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
             yvd_once(c, ymi, &dv)) { poly = 1; break; }
         /* `p yield` / `pp yield` answers its one argument: a slot typed
            from the first site's block took the other site's value converted */
-        if (wn && is_inspect_print(wn) && recv < 0 && ac == 1 && value_arm_is(nt, av[0], id) && nt_ref(nt, w, "block") < 0 &&
+        if (wn && is_inspect_print(wn) && recv < 0 && ac == 1 && value_arm_is(nt, av[0], id) && an_output_block_ok(c, w) &&
             yvd_once(c, ymi, &dv)) { poly = 1; break; }
         if (!wn || !call_may_reach_user_method(c, w, wn)) break;
         for (int e = 0; e < ac; e++)

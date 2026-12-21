@@ -33675,7 +33675,7 @@ static int nn_call_unboxes_nil(Compiler *c, int v) {
   if (rcv < 0) {
     if (comp_self_call_mi(c, v, nm) >= 0) return 0;   /* the program's own p or catch */
     if (sp_streq(nm, "catch")) return 1;
-    if (sp_streq(nm, "p") && nt_ref(nt, v, "block") < 0) {
+    if (nt_ref(nt, v, "block") < 0 ? sp_streq(nm, "p") : is_inspect_print(nm) && an_output_block_ok(c, v)) {
       int ca = nt_ref(nt, v, "arguments"); int an = 0;
       const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
       return an == 0 || (an == 1 && nullable_int_value(c, av[0]));

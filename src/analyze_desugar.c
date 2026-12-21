@@ -7768,6 +7768,48 @@ static void cvb_as_tap(NodeTable *nt, int st, int lam, int blk) {
   nt_node_set_ref(nt, st, "receiver", -1);
   nt_node_set_ref(nt, st, "block", blk);
 }
+/* A statement `-> { class String ... end }.call` (or `proc { }.call`, `lambda { }.call`) of the top level or of a
+   class or module body, whose parameterless literal holds class and module definitions alone: the lambda runs at
+   once, so it is `tap { class String ... end }` (a block shares the frame around it, where a class reopened in it is
+   read as in a statement). Only where the statement's value is not read: one ahead of its body's last, or any of the
+   top level's. */
+static int ccl_defs_only(const NodeTable *nt, int blk) {
+  int b = nt_ref(nt, blk, "body"), bn = 0;
+  const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+  if (bn < 1) return 0;
+  for (int i = 0; i < bn; i++) {
+    NodeKind k = nt_kind(nt, bb[i]);
+    if (k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  }
+  return 1;
+}
+int desugar_called_class_lambda(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int d = 0; d < n0; d++) {
+    NodeKind dk = nt_kind(nt, d);
+    if (dk != NK_ClassNode && dk != NK_ModuleNode && dk != NK_ProgramNode) continue;
+    int body = dk == NK_ProgramNode ? nt_ref(nt, d, "statements") : class_def_body(nt, d), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i];
+      if (dk != NK_ProgramNode && i == bn - 1) break;
+      if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) continue;
+      const char *cn = nt_str(nt, st, "name");
+      int r = nt_ref(nt, st, "receiver"), lam = -1, blk = -1;
+      if (!cn || !sp_streq(cn, "call") || r < 0) continue;
+      if (nt_kind(nt, r) == NK_LambdaNode) lam = blk = r;
+      else if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") < 0 && nt_ref(nt, r, "arguments") < 0 &&
+               nt_name_is2(nt, r, SYM_PROC_M, SYM_LAMBDA) &&
+               nt_ref(nt, r, "block") >= 0 && nt_kind(nt, nt_ref(nt, r, "block")) == NK_BlockNode)
+        blk = nt_ref(nt, r, "block");
+      if (blk < 0 || nt_ref(nt, blk, "parameters") >= 0 || !ccl_defs_only(nt, blk)) continue;
+      cvb_as_tap(nt, st, lam, blk);
+      changed = 1;
+    }
+  }
+  return changed;
+}
 /* Does n hold a def anywhere? */
 static int cvb_has_def(const NodeTable *nt, int n) {
   if (n < 0) return 0;

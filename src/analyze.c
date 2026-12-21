@@ -45046,7 +45046,7 @@ typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
    shallowest depth it was followed at, apart on a guess (spec) or not */
 typedef struct { int kind; const char *vn; int key, by_class, spec, depth; } PsbSymMut;
 typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int spec_call; int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy; int nvguess; int hash;
-                 PsbSymMut mv[PSB_PARAMS]; int nmv; } PsbSyms;
+                 PsbSymMut mv[PSB_PARAMS]; int nmv; PsbSymMut iv[PSB_PARAMS]; int niv; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -45089,11 +45089,15 @@ static int psb_arm(const VpLeaf *leaf, void *ud) {
    it followed, at every depth of its recursion; an application whose
    boxed block arguments reached many reads spent 35 minutes of each
    round in the walks, and the index answers the same calls. */
-typedef struct { int scope; const char *name; int recv; } PsbIterParam;
+typedef struct { int scope; const char *name; int recv, ord; } PsbIterParam;
 static PsbIterParam *g_pip;
 static int g_pip_n, g_pip_cap;
 static int g_pip_count = -1;
 static unsigned long g_pip_edits;
+static int psb_pip_cmp(const void *a, const void *b) {
+  const PsbIterParam *x = a, *y = b;
+  return x->scope != y->scope ? (x->scope < y->scope ? -1 : 1) : (x->ord < y->ord ? -1 : x->ord > y->ord);
+}
 static void psb_iter_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_pip_count == nt->count && g_pip_edits == nt->edits + nt->version) return;
@@ -45126,8 +45130,17 @@ static void psb_iter_params(Compiler *c) {
     g_pip[g_pip_n].scope = c->nscope[rq[0]];
     g_pip[g_pip_n].name = nt_str(nt, rq[0], "name");
     g_pip[g_pip_n].recv = recv;
+    g_pip[g_pip_n].ord = g_pip_n;
     g_pip_n++;
   }
+  qsort(g_pip, (size_t)g_pip_n, sizeof *g_pip, psb_pip_cmp);
+}
+/* (sorted by scope, a scope's in the order the table holds them: a local's read finds its scope's by a search,
+   where it compared each block of the program's) */
+static int psb_pip_first(int scope) {
+  int lo = 0, hi = g_pip_n;
+  while (lo < hi) { int mid = (lo + hi) / 2; if (g_pip[mid].scope < scope) lo = mid + 1; else hi = mid; }
+  return lo;
 }
 /* Can the `new` at call pass its arguments to an initialize of class cls? Not on a constant that names a builtin
    class (`Struct.new(:a)`) or a class of the program that is neither cls nor under it, nor on the self of a class
@@ -45460,6 +45473,18 @@ static int psb_ivar_untraced(Compiler *c, const char *vn, int cls) {
    initialize, whose parameter is what `new` passes), and any Symbol where something else writes it */
 static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
+  /* (an ivar is followed once at each depth no shallower than one it was followed at, as psb_mutations follows a
+     container: one whose writes read another ivar that writes it back, or many readers of one, walked every write
+     of the program again for each path to it) */
+  int spec = s->spec > 0, m = 0;
+  for (; m < s->niv; m++) {
+    PsbSymMut *e = &s->iv[m];
+    if (e->key == cls && e->by_class == elems && e->spec == spec && sp_streq(e->vn, vn)) break;
+  }
+  if (m < s->niv) {
+    if (s->iv[m].depth <= depth) return;
+    s->iv[m].depth = depth;
+  } else if (s->niv < PSB_PARAMS) s->iv[s->niv++] = (PsbSymMut){ NK_InstanceVariableReadNode, vn, cls, elems, spec, depth };
   if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
   psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
   NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
@@ -45548,8 +45573,8 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     psb_mutations(c, NK_LocalVariableReadNode, vn, c->nscope[node], 0, s, depth);
     psb_iter_params(c);
     { int sc = c->nscope[node];
-      for (int i = 0; i < g_pip_n; i++)
-        if (g_pip[i].scope == sc && sp_streq(g_pip[i].name, vn)) psb_collect(c, g_pip[i].recv, 1, s, depth + 1); }
+      for (int i = psb_pip_first(sc); i < g_pip_n && g_pip[i].scope == sc; i++)
+        if (sp_streq(g_pip[i].name, vn)) psb_collect(c, g_pip[i].recv, 1, s, depth + 1); }
     psb_param_args(c, node, vn, elems, s, depth);
     return;
   }
@@ -45587,13 +45612,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
    where only literals were found (no Symbol made at run time), 1 where one
    may be made at run time, 0 where none can be one. */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.hash;
 }
@@ -45719,7 +45744,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */

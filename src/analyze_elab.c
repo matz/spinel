@@ -24280,6 +24280,234 @@ static int lr_feat_const_mixin(const NodeTable *nt, int node, const char **name)
 
 /* Record an unknown dependency note for any dependency append in subtree `node`
    that did not survive as a proven-unconditional top-level append in an accepted splice. */
+/* The ivars whose stored block the hook body at node runs (an eval/exec with `&@x`), added to iv (n of them in
+   cap), each once. */
+static void lr_feat_stored_blocks(const NodeTable *nt, int node, const char ***iv, int *n, int *cap) {
+  /* (a nested def's body runs when that method is called, not with the hook) */
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return;
+  const char *v = nt_kind(nt, node) == NK_CallNode && is_eval_exec_family(nt_str(nt, node, "name")) ? lr_feat_blk_ivar(nt, node) : NULL;
+  for (int i = 0; v && i < *n; i++)
+    if (sp_streq((*iv)[i], v)) v = NULL;
+  if (v) {
+    if (*n == *cap) *iv = sp_xrealloc(*iv, sizeof **iv * (size_t)(*cap = *cap ? *cap * 2 : 4));
+    (*iv)[(*n)++] = v;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) lr_feat_stored_blocks(nt, ch, iv, n, cap);
+}
+static int lr_feat_reads_local(const NodeTable *nt, int node, const char *name) {
+  /* (a nested def has its own locals, and runs only when its method is called) */
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return 0;
+  if (nt_kind(nt, node) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, node, "name"), name)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_feat_reads_local(nt, ch, name)) return 1;
+  return 0;
+}
+/* Does the body at node keep the block parameter bp in ivar iv (`@x = blk`, `instance_variable_set(:@x, blk)`)? */
+static int lr_feat_keeps_block(const NodeTable *nt, int node, const char *bp, const char *iv) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) return 0;
+  if ((k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode) && sp_streq(nt_str(nt, node, "name"), iv) &&
+      lr_feat_reads_local(nt, nt_ref(nt, node, "value"), bp))
+    return 1;
+  if (k == NK_CallNode && sp_streq(nt_str(nt, node, "name"), "instance_variable_set")) {
+    int ac = 0;
+    const int *av = nt_call_args(nt, node, &ac);
+    const char *t = ac != 2 ? NULL : nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (ac == 2 && (!t || sp_streq(t, iv)) && lr_feat_reads_local(nt, av[1], bp)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_feat_keeps_block(nt, ch, bp, iv)) return 1;
+  return 0;
+}
+/* May the call, a statement of module mod's body with a block, leave the block in one of the ivars iv? A call with
+   no receiver, or on self, does where its method's def keeps its block parameter there, or cannot be found. One
+   with another receiver is taken to be a builtin's, which keeps none, where the receiver is a literal or the
+   program has no def of the name. */
+static int lr_feat_call_keeps_block(Compiler *c, int mod, int call, const char **iv, int niv) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, call, "name");
+  int rv = nt_ref(nt, call, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
+    NodeKind rk = nt_kind(nt, rv);
+    if (rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_RangeNode || rk == NK_IntegerNode || rk == NK_StringNode)
+      return 0;
+    for (int i = 0; i < nt->count; i++)
+      if (nt_kind(nt, i) == NK_DefNode && sp_streq(nt_str(nt, i, "name"), name)) return 1;
+    return 0;
+  }
+  const LrDef *d = NULL;
+  int found = elab_method_at(c, mod, lr_block_call_name(nt, call), 1, elab_point_of(c, call), &d);
+  if (found != ELAB_YES || !d || d->node < 0 || nt_kind(nt, d->node) != NK_DefNode)
+    /* (where the module has no method of the name: a builtin that runs its block at once, or a proc or
+       define_method, called directly, keeps it in no ivar of the module's; an alias is a method with no def) */
+    return found != ELAB_NO || !(is_eval_exec_family(name) || is_deferred_block_call(NULL, name) || is_tap_alias(name) ||
+                                 sp_streq(name, "loop") || sp_streq(name, "catch"));
+  int ps = nt_ref(nt, d->node, "parameters"), bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
+  for (int i = 0; bn && i < niv; i++)
+    if (lr_feat_keeps_block(nt, nt_ref(nt, d->node, "body"), bn, iv[i])) return 1;
+  return 0;
+}
+/* What a condition written with literals alone comes to: 1 true, 0 false, -1 only the run tells. */
+static int lr_feat_truth(const NodeTable *nt, int p) {
+  if (p < 0) return -1;
+  NodeKind k = nt_kind(nt, p);
+  switch (k) {
+  case NK_FalseNode: case NK_NilNode: return 0;
+  case NK_TrueNode: case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
+  case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_StringNode: case NK_InterpolatedStringNode:
+  case NK_ArrayNode: case NK_HashNode: case NK_RangeNode: case NK_LambdaNode: return 1;
+  /* (a regexp as a whole condition is a match against $_) */
+  case NK_RegularExpressionNode: case NK_InterpolatedRegularExpressionNode: return nt_int(nt, p, "last_line", 0) ? -1 : 1;
+  case NK_ParenthesesNode: {
+    int body = nt_ref(nt, p, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    return n == 1 ? lr_feat_truth(nt, st[0]) : -1;
+  }
+  case NK_CallNode: {
+    int t = sp_streq(nt_str(nt, p, "name"), "!") ? lr_feat_truth(nt, nt_ref(nt, p, "receiver")) : -1;
+    return t < 0 ? -1 : !t;
+  }
+  case NK_AndNode: case NK_OrNode: {
+    int l = lr_feat_truth(nt, nt_ref(nt, p, "left"));
+    return l < 0 || l != (k == NK_AndNode) ? l : lr_feat_truth(nt, nt_ref(nt, p, "right"));
+  }
+  default: return -1;
+  }
+}
+/* Is child ch of node one that a literal condition never runs (`if false`, `true || ...`)? */
+static int lr_feat_dead_child(const NodeTable *nt, int node, int ch) {
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_AndNode || k == NK_OrNode)
+    return ch == nt_ref(nt, node, "right") && lr_feat_truth(nt, nt_ref(nt, node, "left")) == (k == NK_OrNode);
+  if (k != NK_IfNode && k != NK_UnlessNode && k != NK_WhileNode && k != NK_UntilNode) return 0;
+  int p = nt_ref(nt, node, "predicate"), t = lr_feat_truth(nt, p);
+  if (ch == p || t < 0) return 0;
+  int taken = t != (k == NK_UnlessNode || k == NK_UntilNode);
+  /* (the body of `begin ... end while` runs before the condition is read) */
+  if (k == NK_WhileNode || k == NK_UntilNode) return !taken && !nt_loop_post(nt, node);
+  return (ch == nt_ref(nt, node, "statements")) != taken;
+}
+/* Is the literal block of call one that does not run with the module's body as self: kept to run later, or the
+   body of another class or object? */
+static int lr_feat_block_elsewhere(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  int rv = nt_ref(nt, call, "receiver");
+  const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
+  return elab_block_when(c, call, 0) == ELAB_BLK_LATER || is_class_builder(rn, nm) || is_define_singleton_method_name(nm) ||
+         (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && is_eval_exec_family(nm));
+}
+/* The literal block of call node that is a method's or a proc's body (lambda, proc, Proc.new, define_method), which
+   does not run where it is written; else -1. */
+static int lr_feat_body_block(const NodeTable *nt, int node) {
+  if (nt_kind(nt, node) != NK_CallNode) return -1;
+  const char *nm = nt_str(nt, node, "name");
+  int rv = nt_ref(nt, node, "receiver"), blk = nt_ref(nt, node, "block");
+  if (is_define_method_name(nm)) return blk;
+  if (rv < 0) return sp_streq(nm, "lambda") || sp_streq(nm, "proc") ? blk : -1;
+  return nt_kind(nt, rv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rv, "name"), "Proc") && sp_streq(nm, "new") ? blk : -1;
+}
+/* Does statement st always leave its block with `next`, so no statement after it runs? */
+static int lr_feat_always_next(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_NextNode) return 1;
+  if (k != NK_IfNode && k != NK_UnlessNode) return 0;
+  int t = lr_feat_truth(nt, nt_ref(nt, st, "predicate"));
+  if (t < 0 || t == (k == NK_UnlessNode)) return 0;
+  int body = nt_ref(nt, st, "statements"), n = 0;
+  const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++)
+    if (lr_feat_always_next(nt, bs[i])) return 1;
+  return 0;
+}
+/* May the block body at node define a method where it runs? A def the run cannot reach does not: one in a dead
+   branch or after `next`; nor does one in a class or module body, which is that class's. A def in the body of a
+   lambda, proc or define_method is not asked for either: it stands without the block (the walk registers it). */
+static int lr_feat_may_def(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) return 1;
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_LambdaNode) return 0;
+  if (k == NK_StatementsNode) {
+    int n = 0;
+    const int *st = nt_arr(nt, node, "body", &n);
+    for (int i = 0; i < n; i++) {
+      if (lr_feat_may_def(nt, st[i])) return 1;
+      if (lr_feat_always_next(nt, st[i])) break;
+    }
+    return 0;
+  }
+  int ch, body = lr_feat_body_block(nt, node);
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch != body && !lr_feat_dead_child(nt, node, ch) && lr_feat_may_def(nt, ch)) return 1;
+  return 0;
+}
+/* Does a call in the statements at node, which run with module mod's body, leave in one of the ivars iv a literal
+   block that defines a method? */
+static int lr_feat_node_keeps_def(Compiler *c, int mod, int node, const char **iv, int niv) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || lr_feat_stops(nt_kind(nt, node))) return 0;
+  int blk = nt_kind(nt, node) == NK_CallNode ? nt_ref(nt, node, "block") : -1;
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) blk = -1;
+  int body = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
+  if (body >= 0 && lr_feat_may_def(nt, body) && lr_feat_call_keeps_block(c, mod, node, iv, niv))
+    return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!lr_feat_dead_child(nt, node, ch) && !(ch == blk && lr_feat_block_elsewhere(c, node)) &&
+        lr_feat_node_keeps_def(c, mod, ch, iv, niv))
+      return 1;
+  return 0;
+}
+/* Where the body of opening `open` holds mixin node mix and runs once, the statement of it that holds mix; else -1:
+   it is elsewhere, or a loop, block or method, or a `load`, may run the body's statements again. */
+static int lr_feat_mixin_stmt(Compiler *c, int open, int mix) {
+  const NodeTable *nt = c->nt;
+  int n = 0, body = class_def_body(nt, open), stmt = -1;
+  const int *par = elab_node_parents(c, &n);
+  for (int a = mix, p; a >= 0 && a < n; a = p) {
+    p = par[a];
+    if (p >= 0 && p == body) stmt = a;
+    if (p < 0) break;
+    NodeKind k = nt_kind(nt, p);
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && k != NK_ProgramNode && k != NK_IfNode &&
+        k != NK_UnlessNode && k != NK_ElseNode)
+      return -1;
+    /* (a Class.new or Module.new block moved here as a body runs where the call stood, which may be later) */
+    if (nt_int(nt, p, "class_new_anonymous", 0) || nt_int(nt, p, "block_made_body", 0)) return -1;
+  }
+  for (int i = 0; stmt >= 0 && i < nt->count; i++)
+    if (nt_kind(nt, i) == NK_CallNode && sp_streq(nt_str(nt, i, "name"), "load")) return -1;
+  return stmt;
+}
+/* Does a body of module mod, of any opening, leave in one of the ivars iv a literal block that defines a method
+   (`included do def hi = :hi end`) by the time mixin node mix runs the hook? The hook left as it is runs the block,
+   and what the block defines is lost. */
+static int lr_feat_mod_block_defines(Compiler *c, int mod, int mix, const char **iv, int niv) {
+  const NodeTable *nt = c->nt;
+  /* (the record's openings so far: elab_class_bodies answers once the walk is done) */
+  const LrClass *mk = niv && mod >= 0 && mod < c->nclasses ? lr_class(c->lrec, mod) : NULL;
+  for (int k = 0; mk && k < mk->nopen; k++) {
+    int body = class_def_body(nt, mk->open[k].node), upto = lr_feat_mixin_stmt(c, mk->open[k].node, mix), n = 0;
+    if (upto < 0) {
+      if (lr_feat_node_keeps_def(c, mod, body, iv, niv)) return 1;
+      continue;
+    }
+    /* (a block registered after the mixin's statement is not there yet when the hook runs) */
+    const int *st = nt_arr(nt, body, "body", &n);
+    for (int i = 0; i < n; i++) {
+      if (lr_feat_node_keeps_def(c, mod, st[i], iv, niv)) return 1;
+      if (st[i] == upto) break;
+    }
+  }
+  return 0;
+}
 static void lr_feat_scan_unproven_deps(LoadRecord *r, const NodeTable *nt, int node,
                                        int cls, int mix_node, const char *param) {
   if (node < 0 || !r || cls < 0 || mix_node < 0 || !param) return;
@@ -25977,6 +26205,14 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
         (hb >= 0 && lr_node_has_super(nt, hb) &&
          (self_hook || sclass_hook ? lr_hook_super_live(c, v->mod, v->name, p) : lr_feat_ext_super_live(c, v->mod, v->name, dn, p))) ||
         !lr_feat_list_ok(c, hb, param)) {
+      const char **iv = NULL;
+      int niv = 0, ivcap = 0;
+      /* (the hook left as it is, where a method the record cannot name may be the one it calls, drops a method
+         the module's stored block defines) */
+      if (hb >= 0 && body_splice && r->names_any) lr_feat_stored_blocks(nt, hb, &iv, &niv, &ivcap);
+      if (lr_feat_mod_block_defines(c, v->mod, node, iv, niv))
+        unsupported_feature(c, node, "a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in");
+      free(iv);
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
       return 0;
     }

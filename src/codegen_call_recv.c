@@ -11198,6 +11198,55 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b) {
   free(v.p);
 }
 
+/* A to_h block's other parameters share the two values CRuby yields per
+   member, the key and the value, as a block's do: the leading required
+   ones (bound by the caller) take the first, the post ones the last, the
+   optional ones what is left in order, and the rest parameter the
+   remainder: `|*a|` is [key, value], `|k, *a|` is [value], `|k, *a, z|`
+   binds z to the value and a to [], and an optional left out takes its
+   default. The member is boxed as the value parameter would be. */
+static void emit_struct_to_h_rest_param(Compiler *c, int blk, ClassInfo *sc, int i, const char *fld, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int bp = nt_ref(nt, blk, "parameters");
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  if (pn < 0) return;
+  int rn = 0, on = 0, qn = 0;
+  nt_arr(nt, pn, "requireds", &rn);
+  const int *os = nt_arr(nt, pn, "optionals", &on), *qs = nt_arr(nt, pn, "posts", &qn);
+  const char *rest = block_rest_name(c, blk);
+  if (!(rest && *rest) && !on && !qn) return;
+  int lead = rn < 2 ? rn : 2, rem = 2 - lead;
+  int post = qn < rem ? qn : rem; rem -= post;
+  int opt = on < rem ? on : rem; rem -= opt;
+  Scope *rs = comp_scope_of(c, blk);
+#define SP_TOH_VAL(j) do { if ((j) == 0) buf_printf(b, "sp_box_sym((sp_sym)%d)", comp_sym_intern(c, sc->ivars[i] + 1)); \
+                           else emit_member_box(c, sc, i, fld, b); } while (0)
+  for (int q = 0; q < qn; q++) {
+    const char *nm = nt_str(nt, qs[q], "name");
+    LocalVar *lv = rs && nm ? scope_local(rs, nm) : NULL;
+    if (!lv || lv->type != TY_POLY) continue;
+    buf_printf(b, " lv_%s = ", rename_local(nm));
+    if (q < post) SP_TOH_VAL(2 - post + q); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ";");
+  }
+  for (int o = 0; o < on; o++) {
+    const char *nm = nt_str(nt, os[o], "name");
+    LocalVar *lv = rs && nm ? scope_local(rs, nm) : NULL;
+    if (!lv || lv->type != TY_POLY) continue;
+    buf_printf(b, " lv_%s = ", rename_local(nm));
+    if (o < opt) SP_TOH_VAL(lead + o); else emit_boxed(c, nt_ref(nt, os[o], "value"), b);
+    buf_puts(b, ";");
+  }
+  if (!(rest && *rest)) return;
+  int ta = ++g_tmp;
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", ta, "");
+  for (int j = lead + opt; j < 2 - post; j++) { buf_printf(b, " sp_PolyArray_push(_t%d, ", ta); SP_TOH_VAL(j); buf_puts(b, ");"); }
+#undef SP_TOH_VAL
+  LocalVar *rlv = rs ? scope_local(rs, rest) : NULL;
+  if (rlv && rlv->type == TY_POLY) buf_printf(b, " lv_%s = sp_box_poly_array(_t%d);", rename_local(rest), ta);
+  else buf_printf(b, " lv_%s = _t%d;", rename_local(rest), ta);
+}
+
 /* Keep the pair's key alive while its value runs. A String key stays a
    handle until the Hash store reads its bytes, after any mutation by the
    value. Each expression's prelude follows the preceding value's hold. */
@@ -11312,10 +11361,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       for (int i = 0; i < sc->nmembers; i++) {
         if (kp) buf_printf(b, " lv_%s = (sp_sym)%d;", kp, comp_sym_intern(c, sc->ivars[i] + 1));
-        if (vp) {
-          char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
-          buf_printf(b, " lv_%s = ", vp); emit_member_box(c, sc, i, fb, b); buf_puts(b, ";");
-        }
+        char fb[300]; snprintf(fb, sizeof fb, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));
+        if (vp) { buf_printf(b, " lv_%s = ", vp); emit_member_box(c, sc, i, fb, b); buf_puts(b, ";"); }
+        emit_struct_to_h_rest_param(c, block, sc, i, fb, b);
         if (ke >= 0 || last < 0) { emit_struct_to_h_pair(c, block, bbody, ke, ve, hr, hn, rh, b); continue; }
         /* a block value no `[k, v]` literal: the pair it answers, taken
            apart at run time (CRuby's TypeError for anything but a pair) */

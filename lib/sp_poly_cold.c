@@ -18453,6 +18453,84 @@ void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos) 
   sp_bivar_inspect_cut(s, obj, sep, -1, npos);
 }
 
+/* ---- the default Object#inspect over a program's rows (sp_inspect.h) ---- */
+int sp_insp_set(const sp_insp_iv *v, const char *o) {
+  switch (v->set) {
+    case SP_INSP_SET_FLAG: return *(const sp_bool *)(o + v->setoff);
+    case SP_INSP_SET_UMARK: return ((const sp_RbVal *)(o + v->off))->cls_id != SP_INSP_UNSET_MARK;
+    case SP_INSP_SET_NB: return !*(const uint8_t *)(o + v->setoff);
+    case SP_INSP_SET_POLY: return ((const sp_RbVal *)(o + v->off))->tag != SP_TAG_NIL;
+    case SP_INSP_SET_NONNULL: return *(void *const *)(o + v->off) != NULL;
+    case SP_INSP_SET_BOOL: return *(const sp_bool *)(o + v->off);
+    default: return 1;
+  }
+}
+/* An ivar's text: an Array of objects by its element class, an object by its
+   class (or the one it carries, obj 2), through sp_poly_inspect; any other
+   kind through the unit's function for it */
+static const char *sp_insp_value(const sp_insp_unit *u, const sp_insp_iv *v, char *o) {
+  void *s = o + v->off;
+  if (u->oarr && v->obj == 3) return *(sp_PtrArray **)s ? u->oarr(*(sp_PtrArray **)s, v->arg) : "nil";
+  if (u->obj) {
+    if (v->obj == 2) return u->obj(sp_box_nullable_obj_dyn(*(void **)s, v->arg));
+    if (v->obj) return u->obj(*(void **)s ? sp_box_obj(*(void **)s, v->arg) : sp_box_nil());
+  }
+  if (!u->fn) return "";
+  return u->fn[v->arg](s, v->nb >= 0 ? (const uint8_t *)(o + v->nb) : NULL);
+}
+const char *sp_insp_walk_row(const sp_insp_unit *u, const sp_insp_cls *d, int cls_id, void *p) {
+  char *o = (char *)p;
+  const char *nm = d->name ? d->name : u->anon_name(cls_id, p);
+  /* An ivar can point back at the object (a tree node's @parent), and the
+     walk renders each ivar through the inspects that come back here: CRuby
+     shows the repeated object as #<N:0x... ...>. The object and the builder
+     are rooted: the walk allocates, and a caller may hand over a fresh
+     temporary held nowhere else. */
+  int _rcm = 0;
+  if (d->niv > 0) {
+    if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, p, NULL))
+      return sp_sprintf("#<%s:0x%016llx ...>", nm, (unsigned long long)(uintptr_t)p);
+    _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, p, NULL);
+  }
+  sp_String *_s = sp_String_new(sp_sprintf("#<%s:0x%016llx", nm, (unsigned long long)(uintptr_t)p));
+  SP_GC_ROOT(_s);
+  /* The separator ahead of an ivar is ", " once anything follows the
+     address, which the builder's length tells: an ivar not set, one the
+     compiler keeps to itself, and the names a computed instance_variable_set
+     put in the object's table (#8219) all move what came before. */
+  int64_t _hl = _s->len;
+  sp_int _npos = 0;
+  if (d->ranked) {
+    int _ixv[d->niv > 0 ? d->niv : 1]; int _ixn = d->order(p, _ixv);
+    for (int k = 0; k < _ixn; k++) {
+      const sp_insp_iv *v = &d->ivs[_ixv[k]];
+      if (u->priv && (unsigned char)u->pool[v->name + 1] == SP_INSP_PRIVATE_MARK) continue;
+      if (u->bivar_at && d->computed) u->bivar_at(_s, (const void *)o, k, _s->len > _hl);
+      sp_String_append(_s, _s->len > _hl ? ", " : " "); sp_String_append(_s, u->pool + v->name); sp_String_append(_s, "=");
+      sp_String_append(_s, sp_insp_value(u, v, o));
+    }
+    _npos = _ixn;
+  }
+  else {
+    int _ivsep = 0;
+    for (int jj = 0; jj < d->niv; jj++) {
+      const sp_insp_iv *v = &d->ivs[jj];
+      if (d->any1 && !sp_insp_set(v, o)) continue;
+      if (u->priv && (unsigned char)u->pool[v->name + 1] == SP_INSP_PRIVATE_MARK) continue;
+      /* (a computed name's cut counts the declared ivars shown) */
+      if (u->bivar_at && d->computed) u->bivar_at(_s, (const void *)o, d->any1 ? _ivsep : jj, _s->len > _hl);
+      sp_String_append(_s, _s->len > _hl ? ", " : " "); sp_String_append(_s, u->pool + v->name);
+      sp_String_append(_s, "="); sp_String_append(_s, sp_insp_value(u, v, o));
+      if (d->any1) _ivsep++;
+    }
+    _npos = d->any1 ? _ivsep : d->niv;
+  }
+  if (u->bivar_into && d->computed) u->bivar_into(_s, (const void *)o, _s->len > _hl, _npos);
+  sp_String_append(_s, ">");
+  if (d->niv > 0) sp_poly_recur_pop(_rcm);
+  return _s->data;
+}
+
 sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val) {
   v = sp_arr_for_store(v, val);
   sp_poly_coll_chk(v, "[]=");

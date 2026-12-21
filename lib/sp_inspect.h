@@ -12,6 +12,46 @@
 
 const char *sp_inspect_container(sp_RbVal v);
 
+/* ---- the default Object#inspect: a program's table, one walk ----
+ *
+ * The generated unit describes each class whose inspect is the default ivar
+ * walk by a row (src/codegen.c, emit_inspect_class_row): the ivars' names as
+ * places in a string pool, their fields' offsets, nil bytes, how each one is
+ * told set and how it renders. The rows, the pool and the rendering
+ * function of each kind stay in the unit, which hands them to the walk in
+ * an sp_insp_unit; the walk itself is generic and compiled once
+ * (lib/sp_poly_cold.c). */
+typedef struct { int name, arg; unsigned short off; short nb, setoff; unsigned char set : 4, obj : 2; } sp_insp_iv;
+typedef struct { const char *name; unsigned short niv; unsigned char any1, ranked, computed;
+  const sp_insp_iv *ivs; int (*order)(void *, int *); } sp_insp_cls;
+/* What renders a row's value is named here only where one of the unit's rows
+   needs it, so a program with none links none of it: an object's inspect,
+   an Array of objects', and the names a computed instance_variable_set
+   adds. */
+typedef struct {
+  const char *pool;                                     /* the ivars' names */
+  const char *(*const *fn)(void *, const uint8_t *);    /* by kind; NULL with none */
+  const char *(*anon_name)(int cls_id, void *p);        /* a row with no name's */
+  const char *(*obj)(sp_RbVal);                         /* sp_poly_inspect */
+  const char *(*oarr)(sp_PtrArray *, int);              /* sp_ObjPtrArray_inspect */
+  void (*bivar_at)(struct sp_String_s *, const void *, sp_int, int);    /* sp_bivar_inspect_at */
+  void (*bivar_into)(struct sp_String_s *, const void *, int, sp_int);  /* sp_bivar_inspect_into */
+  int priv;   /* a name the compiler keeps to itself is in the pool: skip it */
+} sp_insp_unit;
+/* How a row is told set (its `set`): the numbers codegen's MSET_* write */
+#define SP_INSP_SET_FLAG    1   /* its _sp_set_ flag */
+#define SP_INSP_SET_UMARK   2   /* a box whose cls_id is not the unset mark */
+#define SP_INSP_SET_NB      3   /* its nil byte clear */
+#define SP_INSP_SET_POLY    4   /* a box that is not nil */
+#define SP_INSP_SET_NONNULL 5   /* a pointer that is not NULL */
+#define SP_INSP_SET_BOOL    6   /* a Boolean that is true */
+#define SP_INSP_UNSET_MARK  0x5e70   /* codegen's SP_IVAR_UNSET_MARK */
+#define SP_INSP_PRIVATE_MARK 0x7f    /* compiler.h's SP_IVAR_PRIVATE_MARK */
+int sp_insp_set(const sp_insp_iv *v, const char *o);
+/* #<Name:0xADDR @a=1, @b="x"> for the object p of class cls_id by its row d,
+   or #<Name:0xADDR ...> for one the walk is already inside of */
+const char *sp_insp_walk_row(const sp_insp_unit *u, const sp_insp_cls *d, int cls_id, void *p);
+
 /* ---- the walk guard: an object already on the path stops the walk ----
  *
  * `a = []; a << a` is legal Ruby, and so is a Struct that holds itself. Every

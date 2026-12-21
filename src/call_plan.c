@@ -6202,8 +6202,7 @@ static int instance_removal_before(Compiler *c, int site, int cls, const char *n
       stop = at_def;
   }
   if (capture && stop) {
-    LoadPoint from = elab_point_from(c, site);
-    if (elab_in_kept_block(c, site) || !elab_instance_missing_at(c, cls, name, from)) stop = NULL;
+    if (elab_in_kept_block(c, site) || !elab_instance_missing_at(c, cls, name, site)) stop = NULL;
   }
   int kind = stop ? stop->kind : -1;
   if (framed) elab_plan_leave(c);

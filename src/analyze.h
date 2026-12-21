@@ -497,8 +497,8 @@ int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* The undef or removal leaving no method of the program at p, including
    mixins. Only an undef stops lookup before a builtin ancestor. */
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Is instance lookup absent at p even through builtin ancestors and unplaced edits? */
-int elab_instance_missing_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Is instance lookup absent at the capture even through builtin ancestors and unplaced edits? */
+int elab_instance_missing_at(Compiler *c, int cls, const char *name, int site);
 /* the version of cls's method `name` (singleton when sg) live at p, through
    its ancestors as they stood at p; *out (when asked) the version found. A
    hook (`inherited`, `included`, `method_added`, ...) is asked as the

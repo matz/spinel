@@ -18917,10 +18917,16 @@ static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod) 
 
 /* A class body in a value (including a block argument) can restore
    the name either by writing a table or by changing the ancestry. */
-int elab_instance_missing_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+int elab_instance_missing_at(Compiler *c, int cls, const char *name, int site) {
+  LoadPoint p = elab_point_from(c, site);
   /* Use the method_defined? walk with all visibilities. An implicit
      ancestor can answer before a recorded undef, e.g. Array before Object. */
   if (elab_method_query_at(c, cls, name, 7, 1, p) != 0) return 0;
+  /* A class_eval in a block argument can restore the method within
+     this very statement, before the lookup but after its load point. */
+  int count;
+  const int *before = an_instance_lookup_prelude(c, site, &count);
+  if (before && lr_between_redefines(c, name, before, 0, count)) return 0;
   int owners[64];
   int n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]));
   if (n < 0) return 0;

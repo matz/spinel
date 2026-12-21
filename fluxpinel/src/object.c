@@ -3834,6 +3834,11 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     if (own && !own->bare) fx_class_names(a, own->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     for (const FxEntry *e = k && all ? k->chain : NULL; e; e = e->next)
       if (!e->bare && e != own) fx_class_names(a, e->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+    /* a clone of an object with prepends has the source singleton class as
+       its superclass (fx_singleton_copy): its entries are listed too */
+    for (const FxClass *c = k && all ? k->super : NULL; c && c->singleton && !c->attached; c = c->super)
+      for (const FxEntry *e = c->chain; e; e = e->next)
+        if (!e->bare) fx_class_names(a, e->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     *out = fx_names_done(a);
     return 1;
   }

@@ -6264,6 +6264,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      for a forwarded block or a call through a constant alias. */
   CgFnState saved = g_cg.fn;
   class_arg_enter();
+  g_cg.fn.class_arg.mi = -1;
   CgLoopState loop = g_cg.loop;
   CgEnsureStacks outer;
   if (g_cg.fn.ensure_depth || g_cg.fn.rescue_save_depth) outer = g_eh;

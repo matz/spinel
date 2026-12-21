@@ -5962,6 +5962,8 @@ static int split_arm_key(Compiler *c, const PolyPlan *arms, int k, int surface) 
 int emit_send_blind(Compiler *c, int id, Buf *b) {
   if (nt_str(c->nt, id, "send_blind")) {
     const CallPlan plan = cplan_user(c, id);
+    if ((plan.via == UC_SEND_BLIND && plan.mi >= 0 && c->scopes[plan.mi].class_id < 0) || plan.send_fallback >= 0)
+      refuse_top_def_on_other_self(c, id, nt_str(c->nt, id, "name"));
     if (plan.via == UC_SEND_BLIND) { emit_method_call(c, id, b); return 1; }
     int smi = plan.send_fallback;
     if (smi >= 0) {

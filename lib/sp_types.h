@@ -306,6 +306,38 @@ typedef struct sp_gc_hdr { struct sp_gc_hdr *next; void (*finalize)(void *); voi
    The last word caches the FNV hash or carries a retired payload's GC
    stamp. Mutation clears the cached hash. */
 typedef struct sp_str_hdr { struct sp_str_hdr *next; uint32_t size; uint32_t len; uint64_t hash; } sp_str_hdr;
+/* The marker: the byte in front of a String's bytes (s[-1]). It says what
+   storage the bytes are in and whether an sp_str_hdr stands before it
+   (sp_str_marker_has_hdr: every one but STATIC). docs/internals/gc.md,
+   "Marker bytes", says what the collector does at each.
+     STATIC       bytes with no header, never collected: a literal the
+                  generated unit or the runtime spells "\xff" "text", the
+                  one-byte table, a name the runtime copies and keeps. A
+                  static object that is no String has the same byte in
+                  front of it (SP_STATIC_GUARD, sp_gc.h)
+     STATIC_HDR   static bytes with a header: the one-byte tables that
+                  carry a length and an encoding
+     HEAP         heap bytes with a header: a new String a builtin answers
+     HEAP_FROZEN  the same, frozen by the runtime and collected as HEAP is
+                  (an ENV value, an ARGV element, an exception's message)
+     PAYLOAD      the current payload of a String handle, whose header's
+                  `next` names the handle. Frozen when its handle is
+     RETIRED      a payload its handle replaced, kept while a view reads it
+     FROZEN       frozen bytes with a header: a frozen literal, a Symbol's
+                  name, and a HEAP String `freeze` froze
+   The values are fixed. The generated unit writes 0xff and 0xf1 into its
+   literals, and the three tests asserted below read several markers in
+   one compare. */
+#define SP_STR_MARKER_STATIC      0xff
+#define SP_STR_MARKER_HEAP        0xfe
+#define SP_STR_MARKER_PAYLOAD     0xfd
+#define SP_STR_MARKER_STATIC_HDR  0xfb
+#define SP_STR_MARKER_HEAP_FROZEN 0xfa
+#define SP_STR_MARKER_RETIRED     0xf9
+#define SP_STR_MARKER_FROZEN      0xf1
+_Static_assert((SP_STR_MARKER_HEAP_FROZEN | 0x04) == SP_STR_MARKER_HEAP, "sp_mark_string: HEAP and HEAP_FROZEN in one compare");
+_Static_assert(SP_STR_MARKER_HEAP_FROZEN - SP_STR_MARKER_FROZEN == 9 && SP_STR_MARKER_PAYLOAD - SP_STR_MARKER_FROZEN == 12, "sp_str_is_frozen_val: the bits of 0x1201");
+_Static_assert(SP_STR_MARKER_FROZEN < SP_STR_MARKER_RETIRED && SP_STR_MARKER_FROZEN < SP_STR_MARKER_STATIC_HDR && SP_STR_MARKER_FROZEN < SP_STR_MARKER_STATIC, "sp_gc_mark: FROZEN is the lowest marker");
 /* One String representation, U2 (sp_str_alloc_born): a heap String's link
    to the handle it was born in, bit 1 set when the runtime keeps the String
    (sp_str_retained) */

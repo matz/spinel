@@ -47,11 +47,11 @@ static inline int sp_utf8_encode(uint32_t cp,char*out){if(cp<0x80){out[0]=(char)
    it a scan loop over a built-up string rewalked the whole buffer per index. */
 static inline int sp_str_cacheable(const char *s) {
   unsigned char m = sp_str_marker_load(s);
-  if (m == 0xfd) {
+  if (m == SP_STR_MARKER_PAYLOAD) {
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
     return !(sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_EXT_WRITABLE);
   }
-  return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfb || m == 0xfa;
+  return m == SP_STR_MARKER_HEAP || m == SP_STR_MARKER_STATIC || m == SP_STR_MARKER_FROZEN || m == SP_STR_MARKER_STATIC_HDR || m == SP_STR_MARKER_HEAP_FROZEN;
 }
 /* 8-byte SWAR check: 1 iff every byte in s[0..n) is 7-bit ASCII (< 0x80).
    Uses memcpy into uint64_t for strict-aliasing and alignment safety. */
@@ -200,7 +200,7 @@ const char*sp_str_dup(const char*s);
    The operand's bytes may be a handle's own
    payload (marker 0xfd), which a sink would take as that handle, so the
    answer is a copy of it; any other bytes are the fresh String they were. */
-static inline const char*sp_str_one_answer(const char*s){return s&&((const unsigned char*)s)[-1]==0xfd?sp_str_dup(s):s;}
+static inline const char*sp_str_one_answer(const char*s){return s&&((const unsigned char*)s)[-1]==SP_STR_MARKER_PAYLOAD?sp_str_dup(s):s;}
 const char *sp_plain_char(unsigned char c);
 const char *sp_bin_char(unsigned char c);
 sp_String *sp_String_binary_copy(const char *s);
@@ -493,7 +493,7 @@ static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss_nul(const char*s,unsig
      is monotonic, so a payload kept now is immutable for the whole walk,
      where deciding after it would cache a pre-freeze (or torn) hash on a
      String frozen under the walk. */
-  int keep=m!=0xf9&&(m!=0xfd||sp_str_fd_hash_kept(s));
+  int keep=m!=SP_STR_MARKER_RETIRED&&(m!=SP_STR_MARKER_PAYLOAD||sp_str_fd_hash_kept(s));
   uint64_t h=sp_str_hash_compute(s);
   /* A retired view uses the hash word for its mark generation. */
   if(!keep)return h;
@@ -504,7 +504,7 @@ static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss_nul(const char*s,unsig
   return stored;
 }
 static SP_O0_INLINE SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
-  int keep=m!=0xf9&&(m!=0xfd||sp_str_fd_hash_kept(s));
+  int keep=m!=SP_STR_MARKER_RETIRED&&(m!=SP_STR_MARKER_PAYLOAD||sp_str_fd_hash_kept(s));
   size_t n=strlen(s);
   /* one marker test for the three questions a header answers: whether the
      String goes on past the NUL (an unset length goes to
@@ -533,13 +533,13 @@ static inline uint64_t sp_str_hash(const char*s){
   unsigned char m=sp_str_marker_load(s);
   /* (0xfb, a static String with a header -- a one-byte slice of a BINARY
      String -- is never changed in place, so its hash is kept too, #10548) */
-  if(m==0xfd||m==0xfe||m==0xf1||m==0xfa||m==0xfb){
-    if(m!=0xfd||sp_str_fd_hash_kept(s)){
+  if(m==SP_STR_MARKER_PAYLOAD||m==SP_STR_MARKER_HEAP||m==SP_STR_MARKER_FROZEN||m==SP_STR_MARKER_HEAP_FROZEN||m==SP_STR_MARKER_STATIC_HDR){
+    if(m!=SP_STR_MARKER_PAYLOAD||sp_str_fd_hash_kept(s)){
       uint64_t cached=sp_str_hash_word_load(((sp_str_hdr*)(s-1))-1);
       /* a payload retired under the read (its marker now 0xf9, its hash
          word the mark generation) answers through the miss path */
-      if(cached&&(m!=0xfd||sp_str_marker_load(s)==0xfd))return cached;
-      if(m==0xfd&&sp_str_marker_load(s)!=0xfd)return sp_str_hash_miss(s,sp_str_marker_load(s));
+      if(cached&&(m!=SP_STR_MARKER_PAYLOAD||sp_str_marker_load(s)==SP_STR_MARKER_PAYLOAD))return cached;
+      if(m==SP_STR_MARKER_PAYLOAD&&sp_str_marker_load(s)!=SP_STR_MARKER_PAYLOAD)return sp_str_hash_miss(s,sp_str_marker_load(s));
     }
   }
   return sp_str_hash_miss(s,m);

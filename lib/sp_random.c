@@ -69,7 +69,7 @@ uint64_t sp_krand_next(void) {
 /* The default stream is a static, not a GC allocation -- but the class-method
    forms (`Random.bytes`, `Random.rand`) hand it to the same entry points an
    instance uses, and those root their receiver, which puts a .bss address on
-   the mark path. Lay a 0xfd skip byte directly before it so sp_gc_mark's
+   the mark path. Lay the SP_STATIC_GUARD byte directly before it so sp_gc_mark's
    tag-byte protocol bails out instead of reading whatever precedes it as a GC
    header: under SPINEL_GC_STRESS=1 that read reached a bogus scan hook and
    crashed inside the mark walk. Same shape, and the same reason, as the root

@@ -38597,8 +38597,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     }
     /* a program's own tap or then, on any receiver, yields what it likes,
        and so does its own method of the name on a boxed receiver */
-    if ((rt == TY_POLY || is_tap_alias(nm)) &&
-        def_exists_by_name(nt, nm)) continue;
+    /* (a builtin's receiver, `"a".dup.tap { |s = nil| }` beside a class P1's tap, runs Kernel's unless a def of
+       the name is one the call reaches: its class's reopening, or Object's or Kernel's) */
+    if ((rt == TY_POLY || is_tap_alias(nm)) && def_exists_by_name(nt, nm) &&
+        (rt == TY_POLY || ty_is_untyped(rt) || ty_is_object(rt) || cplan_user(c, id).mi >= 0 ||
+         cplan_object_method_named(c, nm)))
+      continue;
     if (bs_type_guess(c, recv, rt, nm)) continue;
     /* (a lone rest takes one value of an Array's element but every value
        of a step that yielded several: an Array read in the optimistic

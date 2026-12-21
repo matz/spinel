@@ -31112,14 +31112,13 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   }
   int node = v->v->node, st = ver_write_stmt(c, nt, par, node);
   if (st < 0 || par[st] < 0) return;
-  /* (each cell once: an entry without a face may have written the
-     version's; an undef has no visibility to write) */
-  int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, node, -2 - v->cell);
-  /* A hook may restore the method between two occurrences of the same
-     name. Deduplicate at the publication site, not the enclosing edit. */
+  /* An earlier callback can change the version and visibility
+     before another occurrence of the same name takes effect. */
   int hook = v->v->edit_hook;
   int anchored = hook && par[hook] == par[st];
-  int cw = ver_cell_once(cells, anchored ? hook : node, v->cell);
+  int site = anchored ? hook : node;
+  int vw = rt && v->v->kind != LR_REMOVE && v->v->kind != LR_UNDEF && ver_cell_once(cells, site, -2 - v->cell);
+  int cw = ver_cell_once(cells, site, v->cell);
   if (!cw && !vw) return;
   /* Reading a cell to install an alias needs the source's writes
      even when nobody calls the original. */

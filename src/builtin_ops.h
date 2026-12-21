@@ -243,6 +243,7 @@ typedef enum {
   BOPE_METHOD_SUPER_METHOD, /* Method#super_method */
   BOPE_METHOD_BIND,       /* UnboundMethod#bind(obj) */
   BOPE_METHOD_TO_PROC,    /* Method#to_proc */
+  BOPE_METHOD_NAME,
   BOPE_METHOD_ORIGINAL_NAME, /* Method#original_name */
   BOPE_METHOD_SOURCE_LOCATION, /* Method#source_location */
   BOPE_METHOD_PARAMETERS, /* Method#parameters (stage 1) */

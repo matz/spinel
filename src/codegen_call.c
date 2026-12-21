@@ -1641,7 +1641,15 @@ int sn_guard_pending(Compiler *c, int id) {
       rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM)
     return 1;
   /* a link after a pending one (`v&.each_with_index&.to_a`): a chain
-     emitter fusing from this terminal would read past the inner guard */
+     emitter fusing from this terminal would read past the inner guard;
+     the link may be the last statement of a parenthesized sequence
+     (`(f; v&.each_char)&.with_index { }`) */
+  while (nt_kind(nt, recv) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, recv, "body"), bn = 0;
+    const int *bv = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (!bv || bn < 1) break;
+    recv = bv[bn - 1];
+  }
   return nt_kind(nt, recv) == NK_CallNode && sn_guard_pending(c, recv);
 }
 

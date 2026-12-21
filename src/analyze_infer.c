@@ -15978,8 +15978,11 @@ TyKind infer_uncached(Compiler *c, int id) {
        keeps the slot's own), so its slot is boxed: nil until one runs */
     if (lv && ct == TY_UNKNOWN && gvar_only_op_written(c, rn)) return TY_POLY;
     if (ct == TY_STRING || (lv && repr_of_slot(c, lv).handle)) return TY_STRING;   /* a handle slot */
+    /* a Bignum on either side widens the answer as it widens the slot, as a
+       local's op-write does: typed Integer, the value's consumer took the
+       Bignum pointer into an sp_int and the C did not build */
     if (ty_is_numeric(ct) && ty_is_numeric(vt))
-      return (ct == TY_FLOAT || vt == TY_FLOAT) ? TY_FLOAT : TY_INT;
+      return infer_op_assign_type(c, ct, id);
     return ct != TY_UNKNOWN ? ct : vt;
   }
   if (nk == NK_GlobalVariableWriteNode || nk == NK_GlobalVariableOrWriteNode || nk == NK_GlobalVariableAndWriteNode) {

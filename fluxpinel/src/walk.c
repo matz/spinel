@@ -3266,9 +3266,11 @@ static sp_RbVal fx_array(FxFrame *f, const pm_array_node_t *n) {
 }
 
 /* A Hash literal, or the keyword arguments of a call (`m(a: 1)`), as a
-   poly Hash. `**h` copies the entries of h. */
+   poly Hash. `**h` copies the entries of h. The table has the size of the
+   entries in the source, as the table of compiled code has. An empty literal
+   keeps the default size: a program fills it later. */
 static sp_RbVal fx_hash_lit(FxFrame *f, const pm_node_list_t *elts) {
-  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  sp_PolyPolyHash *h = elts->size ? sp_PolyPolyHash_new_cap((sp_int)elts->size) : sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   sp_RbVal k = sp_box_nil(), v = sp_box_nil();
   SP_GC_ROOT_RBVAL(k);

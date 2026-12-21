@@ -28465,10 +28465,10 @@ int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n) {
   snprintf(msg, sizeof msg, "undefined method '%s' for nil", name);
   return disp_raise_parts(c, name, ast_str(nt, msg), nt_new_node(nt, "NilNode"), ast_array(nt, args, n), 0, 0);
 }
-int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int string_name) {
+int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned) {
   NodeTable *nt = (NodeTable *)c->nt;
   int args[] = { ast_int(nt, cls), ast_int(nt, sg), ast_str(nt, name), ast_str(nt, class_ruby_name(c, cls)),
-                 ast_int(nt, string_name) };
+                 ast_int(nt, interned) };
   int fail = ast_call_args(nt, -1, "__remove_missing", args, 5);
   nt_mark_builtin_call(nt, fail);
   return fail;

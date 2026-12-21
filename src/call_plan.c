@@ -4339,10 +4339,15 @@ static int ct_versioned_string_reader(Compiler *c, int cls, int sg, const char *
   return !sg && cls >= 0 && cls == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(name);
 }
 
+/* These records identify a compiled body by the defining node itself. */
+static int ct_def_by_node(const LrDef *d) {
+  return d->kind == LR_DEF || (d->kind == LR_DEFINE_METHOD && d->scope > 0);
+}
+
 static int ct_def_version(Compiler *c, int rcls, const char *name, int sg, const LrDef *d, int *dc) {
   int cls = rcls;
   while (d) {
-    if (d->kind == LR_DEF || (d->kind == LR_DEFINE_METHOD && d->scope > 0)) return comp_method_version(c, rcls, name, sg, d->node, dc);
+    if (ct_def_by_node(d)) return comp_method_version(c, rcls, name, sg, d->node, dc);
     if ((d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS) && d->scope > 0)
       return comp_method_version(c, rcls, name, sg, c->scopes[d->scope].def_node, dc);
     /* a module_function copy: the module's singleton method made of the def
@@ -14150,6 +14155,7 @@ static int cplan_bind_attr_helper(Compiler *c, int ci, const char *sym, MethodLo
 /* Both the direct switch and a capture made for immediate bind_call
    must be able to bind a generated accessor on another class. */
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml) {
+  if (mi >= 0 && c->scopes[mi].attr_version) return mi;
   int mdc = ml->def_class;
   MethodLookup hml = { .def_class = -1 };
   /* an attr reader or writer declared below any def of the name binds its
@@ -14198,6 +14204,29 @@ static int instance_capture_needed(Compiler *c, int id, const char *sym) {
   return 0;
 }
 
+/* A captured accessor body is private to its declaration. It has
+   no ordinary method table entry by name. */
+static int instance_attr_body(Compiler *c, const char *sym) {
+  for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s))
+    if (c->scopes[s].attr_version && !c->scopes[s].is_cmethod) return 1;
+  return 0;
+}
+
+/* Only admit an accessor-only class switch when every possible
+   accessor has a body. Record members and module slots use a
+   different binding path. */
+static int instance_attr_switch(Compiler *c, int recv, const char *sym) {
+  if (!instance_attr_body(c, sym)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (cls_fact_excludes_class_value(c, recv, k)) continue;
+    if (ct_struct_member(c, k, sym) >= 0) return 0;
+    int node = elab_accessor_node(c, k, sym);
+    int owner = node >= 0 ? c->node_cbody[node] : -1;
+    if (owner >= 0 && comp_class_is_module(c, &c->classes[owner])) return 0;
+  }
+  return 1;
+}
+
 /* An included builtin can be the only definition. Do not mistake
    an accessor without a method scope for an absent method. */
 static int instance_only_include(Compiler *c, int recv, const char *sym) {
@@ -14214,7 +14243,7 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
   if (rt == TY_CLASS) {
     int recv = nt_ref(c->nt, id, "receiver");
     if (is_public_method_lookup(name) || !class_recv_is_dynamic(c, recv) || comp_name_answered(c, name, 1) ||
-        (!comp_name_answered(c, sym, 0) && !instance_only_include(c, recv, sym))) return NULL;
+        (!comp_name_answered(c, sym, 0) && !instance_attr_switch(c, recv, sym) && !instance_only_include(c, recv, sym))) return NULL;
     return instance_capture_needed(c, id, sym) ? sym : NULL;
   }
   if (!instance_capture_needed(c, id, sym)) return NULL;
@@ -14291,6 +14320,16 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
   /* A kept block can run after a redefinition. Asking at its source
      point would manufacture an entry for the wrong time. */
   int site = id >= 0 && elab_in_kept_block(c, id) ? -1 : id;
+  if (site >= 0 && instance_attr_body(c, sym) && class_recv_may_be_dynamic(c, nt_ref(c->nt, site, "receiver"))) {
+    int none, framed = elab_plan_enter(c, site);
+    const LrDef *d = ct_met_version(c, site, cls, sym, 0, &none);
+    if (framed) elab_plan_leave(c);
+    int scope = ct_attr_version(d) ? (d->capture_scope ? d->capture_scope : d->scope) : 0;
+    if (scope > 0 && c->scopes[scope].attr_version) {
+      *ml = (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = c->scopes[scope].class_id };
+      return scope;
+    }
+  }
   return call_target(c, site, cls, sym, CT_CAPTURE, ml);
 }
 
@@ -14365,8 +14404,8 @@ static int instance_versions(Compiler *c, int id, int cls, const char *sym, Inst
                                         nt_int(c->nt, d->node, "cond_lone_disp", 0))) return 0;
     if (k < 0 || comp_class_is_module(c, &c->classes[k]) || d->may == LR_MAY_IN) return 0;
     if (d->kind == LR_READER || d->kind == LR_WRITER) {
-      if (!cplan_instance_bind_call(c, id)) return 0;
-    } else if (d->kind != LR_DEF && d->kind != LR_UNDEF && d->kind != LR_REMOVE) return 0;
+      if (d->scope <= 0 && !d->capture_scope && !cplan_instance_bind_call(c, id)) return 0;
+    } else if (!ct_def_by_node(d) && d->kind != LR_UNDEF && d->kind != LR_REMOVE) return 0;
   }
   return n;
 }
@@ -14434,7 +14473,10 @@ static int instance_version_arms(Compiler *c, int id, int cls, const char *sym, 
       continue;
     }
     int dc = -1, mi;
-    if (d->kind == LR_READER || d->kind == LR_WRITER) {
+    if (d->capture_scope) {
+      mi = d->capture_scope;
+      dc = c->scopes[mi].class_id;
+    } else if ((d->kind == LR_READER || d->kind == LR_WRITER) && d->scope <= 0) {
       MethodLookup attr = { .def_class = -1 };
       dc = elab_version_owner(c, &vs[i]);
       mi = cplan_bind_attr_helper(c, dc, sym, &attr);
@@ -14472,7 +14514,7 @@ int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, Cpl
   MethodLookup ml = { .def_class = -1 };
   int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
   if (owners) owners->nfixed = 0;
-  if (mi >= 0 && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
+  if ((mi >= 0 || instance_attr_body(c, sym)) && id >= 0 && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) {
     int n = instance_version_arms(c, id, cls, sym, out, 0, owners);
     if (n) return n;
   }
@@ -30525,6 +30567,15 @@ int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, cha
   else cell[0] = 0;
   return string;
 }
+/* Symbol#to_proc binds its receiver once before making a lambda.
+   Publish at that boundary, inside the expression's own guard. */
+void cplan_symbol_proc_id(Compiler *c, int id, int body, int bind) {
+  int evals = (int)nt_int(c->nt, id, "method_id_cell", 0);
+  if (!evals) return;
+  char cell[32];
+  ver_eval_cell_name(evals, cell);
+  elab_record_write(c, ver_cell_put(c, cell, body, bind, 1, 1));
+}
 const LocalVar *cplan_next_computed_ivar_id(Compiler *c, int *cursor, const char **name) {
   const struct CplanMemo *m = c->cplan_memo;
   while (m && *cursor < m->nivar_ids) {
@@ -30535,7 +30586,7 @@ const LocalVar *cplan_next_computed_ivar_id(Compiler *c, int *cursor, const char
   return NULL;
 }
 const LocalVar *cplan_ivar_id_write(Compiler *c, int id) {
-  int evals = (int)nt_int(c->nt, id, "ivar_id_cell", 0);
+  int evals = (int)nt_int(c->nt, id, "method_id_cell", 0);
   if (!evals) return NULL;
   char cell[32];
   ver_eval_cell_name(evals, cell);
@@ -30706,24 +30757,46 @@ static void ver_publish_method_id(Compiler *c, const char *cell, int at) {
    needs a cell. It becomes true when a definition or eval interns
    the name, even if the first statement of the text raises. */
 typedef struct { SpStrSet indexed, cells; } MethodIdSets;
-static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int removal) {
-  const char *op = removal ? "remove_method" : "instance_method";
+static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, const char *op) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int folded = sp_streq(op, "__remove_missing");
   for (int id = an_calls_named_first(c, op); id >= 0; id = an_calls_named_next(id)) {
-    /* Class-body removals also read the ID, even if they need no
-       version cell for the removed method itself. */
     int argc;
-    const int *args = nt_call_args(c->nt, id, &argc);
-    if (!removal && (argc != 1 || nt_ref(c->nt, id, "receiver") < 0)) continue;
-    for (int k = 0; k < argc; k++) {
+    const int *args = nt_call_args(nt, id, &argc);
+    if (is_instance_method_name(op) && (argc != 1 || nt_ref(nt, id, "receiver") < 0)) continue;
+    int first = 0, end = argc, interned = -1;
+    if (folded) {
+      /* A failed class edit was split after its successful prefix.
+         Its third operand is the spelling, its fifth the ID test. */
+      if (argc != 5 || !cplan_builtin_call(c, id)) continue;
+      interned = args[4];
+      if (keep) {
+        if (nt_kind(nt, interned) == NK_GlobalVariableReadNode) ver_cell_keep(c, nt_str(nt, interned, "name"));
+        continue;
+      }
+      if (nt_int(nt, interned, "value", 0)) continue;  /* Symbol */
+      first = 2;
+      end = 3;
+    }
+    for (int k = first; k < end; k++) {
       int arg = args[k], evals;
-      if (nt_kind(c->nt, arg) != NK_StringNode) continue;
-      const char *name = vis_arg_name(c->nt, arg);
-      if (!name || sp_strset_has(&seen->cells, name)) continue;
+      if (nt_kind(nt, arg) != NK_StringNode) continue;
+      const char *name = vis_arg_name(nt, arg);
+      if (!name || (!folded && sp_strset_has(&seen->cells, name))) continue;
       if (!keep && sp_strset_add_ref(&seen->indexed, name, 16)) elab_index_method_id(c, name);
-      if (!elab_method_string_name(c, id, arg, name, &evals) || !evals) continue;
-      sp_strset_add_ref(&seen->cells, name, 16);
+      int string = elab_method_string_name(c, id, arg, name, &evals);
+      if (!evals) {
+        if (folded) nt_node_set_int(nt, interned, "value", !string);
+        continue;
+      }
       char cell[32];
       ver_eval_cell_name(evals, cell);
+      /* Each failure reads the shared cell at its own lookup point. */
+      if (folded) {
+        nt_node_reset_keep_loc(nt, interned, "GlobalVariableReadNode");
+        nt_node_set_str(nt, interned, "name", cell);
+      }
+      if (!sp_strset_add_ref(&seen->cells, name, 16)) continue;
       if (keep) { ver_cell_keep(c, cell); continue; }
       int index = evals, in_call;
       int top = prog_root_stmts(c, 0), ntop = 0, at;
@@ -30747,7 +30820,7 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
           continue;
         }
         if (in_call) {
-          nt_node_set_int((NodeTable *)c->nt, at, "ivar_id_cell", index);
+          nt_node_set_int((NodeTable *)c->nt, at, "method_id_cell", index);
           continue;
         }
         ver_publish_method_id(c, cell, at);
@@ -30758,8 +30831,9 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
 }
 static void ver_eval_cells(Compiler *c, int keep) {
   MethodIdSets seen = {0};
-  ver_eval_cells_for(c, keep, &seen, 1);
-  ver_eval_cells_for(c, keep, &seen, 0);
+  ver_eval_cells_for(c, keep, &seen, "remove_method");
+  ver_eval_cells_for(c, keep, &seen, "__remove_missing");
+  ver_eval_cells_for(c, keep, &seen, "instance_method");
   sp_strset_free_refs(&seen.indexed);
   sp_strset_free_refs(&seen.cells);
 }

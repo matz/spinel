@@ -101,7 +101,7 @@ static void method_params_parse(const char *p, MethodParam **v, int *n, int *cap
 }
 
 /* The #parameters entries of method mi. A method made of an accessor
-   (Scope.attr_version, or Scope.accessor_of for an alias's), or an
+   (scope_of_accessor), or an
    accessor's wrapper (bam_accessor), answers CRuby's accessor list, not its synthesized def's: a writer's one
    parameter has no name ([[:req]]; a Struct member's is `_`,
    bam_struct_member), a reader has none ([]). A builtin's wrapper answers
@@ -710,12 +710,31 @@ static int bm_reopen_skip(void *ud, const char *cls) {
   BmReopenSkip_ *s = ud;
   return elab_reopen_answers(s->c, cls, s->name);
 }
-/* The identity key of the builtin method a synthesized wrapper mi stands for,
-   "Owner#name" (sp_BoundMethod.ident), or NULL for any other target. Each
-   `.method(:sym)` on a builtin receiver has a wrapper of its own, so the
-   wrapper's address cannot say that two Methods are one method: this does. */
-static const char *method_builtin_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
+/* register_attr_versions accepts a 255-byte base, plus a writer
+   suffix. Allow space for the owner and the class-side marker. */
+enum { METHOD_IDENT_CAP = 256 + 64 };
+/* An inherited alias has its own scope but still names the original
+   declaration's slot. A synthesized member may have no declaration. */
+static int accessor_declaration_class(Compiler *c, int mi) {
+  int node = mi >= 0 ? c->scopes[mi].accessor_of - 1 : -1;
+  return node >= 0 ? c->node_cbody[node] : -1;
+}
+/* A wrapper's address identifies its declaration, which determines
+   source_location. Repeated accessors for the same slot instead compare
+   by defining class and original reader or writer name, just as builtin
+   wrappers share the identity of their underlying method. */
+static const char *method_wrapper_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
   const char *bn, *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
+  const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  if (m && (scope_of_accessor(m) || (sym && nt_int(c->nt, m->def_node, "bam_accessor", 0)))) {
+    /* A fixed lookup can use a builtin wrapper where an alias has a
+       synthesized scope. Both denote the same declared slot. */
+    int home = accessor_declaration_class(c, mi);
+    if (home < 0) home = sym ? bam_owner(c, mi, &bn) : m->class_id;
+    const char *name = sym ? sym : nt_str(c->nt, m->def_node, "name");
+    if (home >= 0 && name && (size_t)snprintf(buf, n, "@attr%d.%d#%s", home, m->is_cmethod, name) < n) return buf;
+    return NULL;
+  }
   /* (Class#new on a class of the program, bam_class_new's wrapper: one method, whichever class's Method it is) */
   if (bam_ctor_class(c, mi) >= 0) { snprintf(buf, n, "Class#new"); return buf; }
   if (!sym || cplan_method_owner(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
@@ -757,7 +776,7 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
   /* a method made of an accessor a module declares: CRuby reads an attr's
      position off the attr's own entry, which an alias of it does not share
      (cplan_accessor_met), so there is none */
-  int acc = mi >= 0 ? c->scopes[mi].accessor_of - 1 : -1, home = acc >= 0 ? c->node_cbody[acc] : -1;
+  int home = accessor_declaration_class(c, mi);
   if (home >= 0 && comp_class_is_module(c, &c->classes[home])) return 0;
   node_source_pos(nt, dn, file, line);
   return known;
@@ -1813,11 +1832,11 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   const char *pp = proc_params_arg(method_proc_params(c, t2));
   /* a synthesized __bam_N forwarder is an implementation detail: the name
      the Method reports, and the identity two binds of one method share,
-     are the builtin's own (bam_sym, method_builtin_ident), as the unbound
+     are the builtin's own (bam_sym, method_wrapper_ident), as the unbound
      capture stamps them */
   const char *osym = bam_builtin_sym(c, t2, method_sym_arg(c, mn2));
-  char idb[256];
-  const char *ident = method_builtin_ident(c, mn2, t2, 0, idb, sizeof idb);
+  char idb[METHOD_IDENT_CAP];
+  const char *ident = method_wrapper_ident(c, mn2, t2, 0, idb, sizeof idb);
   /* a held Method's receiver rides in the holder a new one of every bind:
      the Method says so, and == / hash read the receiver inside it */
   int held = bam_poly;
@@ -3793,10 +3812,10 @@ static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
 static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   const char *pp = proc_params_arg(method_proc_params(c, umi));
   /* the same identity key a bound Method of the builtin carries
-     (method_builtin_ident): each capture makes its own wrapper, whose
+     (method_wrapper_ident): each capture makes its own wrapper, whose
      address cannot say that two UnboundMethods are one method */
-  char uidb[256];
-  const char *uident = method_builtin_ident(c, id, umi, 1, uidb, sizeof uidb);
+  char uidb[METHOD_IDENT_CAP];
+  const char *uident = method_wrapper_ident(c, id, umi, 1, uidb, sizeof uidb);
   if (uident) buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   /* a synthesized __bam_N forwarder is an implementation detail: the name
@@ -3999,6 +4018,7 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
    carries the literal name argument, even on an immediate bind_call. */
 void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b) {
   const char *name = nt_str(c->nt, id, "name");
+  if (!name) name = "instance_method";
   buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", name, tv);
   emit_boxed(c, nt_call_args(c->nt, id, &(int){0})[0], b);
   buf_puts(b, "})); ");
@@ -4461,8 +4481,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (bop) builtin_method_params("Array", sym, &in_c);
     const char *pp = proc_params_arg(mi >= 0 ? method_proc_params(c, mi) : bop && in_c ? PROC_PARAMS_ARITY : PROC_PARAMS_LIST);
     if (mmq >= 0 && (self_rooted || recv < 0)) emit_missing_guard(c, id, mi, mmq, self_rooted ? self_tmp : -1, sym, b);
-    char identbuf[256];
-    const char *ident = method_builtin_ident(c, id, mi, 0, identbuf, sizeof identbuf);
+    char identbuf[METHOD_IDENT_CAP];
+    const char *ident = method_wrapper_ident(c, id, mi, 0, identbuf, sizeof identbuf);
     /* (a typed array's adapter stands for Array's method of that name, which
        CRuby writes in C: it takes the same key, or it would compare and hash
        by its own function against the same Method read back out of a container) */

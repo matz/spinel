@@ -5389,6 +5389,7 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
     dst->env_names = sp_xmalloc(sizeof *dst->env_names * (size_t)src->nenv_names);
     memcpy(dst->env_names, src->env_names, sizeof *dst->env_names * (size_t)src->nenv_names);
   }
+  dst->accessor_decl = src->accessor_decl;
   dst->accessor_of = src->accessor_of;
   dst->super_of = src->super_of;
   /* (a copy of a method the compiler wrote is one the program did not write either) */
@@ -6318,10 +6319,10 @@ void register_attr_versions(Compiler *c) {
     comp_grow_node_arrays(c);
     walk_scope(c, def, c->nscope[a[i].node], a[i].cls);
     if (e >= c->nscopes || c->scopes[e].def_node != def) continue;
-    if (elab_attr_mixed(c, &a[i])) { c->scopes[e].attr_version = 1; comp_touch_scope(c->scopes[e].idx); }
-    /* (one no def replaces, whose class side's visibility a method body's word sets, is the name's method, found
-       by name, as an alias's of an accessor is: Scope.accessor_of) */
-    else if (elab_attr_lone(c, &a[i])) { c->scopes[e].accessor_of = a[i].node + 1; comp_touch_scope_shape(c, c->scopes[e].idx); }
+    if (a[i].capture_only || elab_attr_mixed(c, &a[i])) { c->scopes[e].attr_version = 1; comp_touch_scope(c->scopes[e].idx); }
+    /* A visible accessor body also has the declaration's parameter
+       list, including a writer installed under a condition. */
+    else if (!a[i].sg || elab_attr_lone(c, &a[i])) { c->scopes[e].accessor_decl = 1; comp_touch_scope_shape(c, c->scopes[e].idx); }
     comp_ivar_intern(&c->classes[a[i].cls], ivname, a[i].sg ? IVS_CLASS : IVS_INST);
     elab_attr_scope(c, &a[i], e);
   }
@@ -7283,6 +7284,32 @@ static int alias_replaced_later(const ElabEntry *a, int n, int i) {
   return 0;
 }
 
+/* A Struct or Data class's singleton alias of its `[]` under an if or unless
+   the run decides (`class << Row; alias saved [] if c; end`): the record
+   keeps it as one that may be made, which the entries above leave out, so
+   its name was no method at all. Bound as the plain alias is: the flag its
+   statement sets (rewrite_builtin_cm_alias_calls) tells each call whether
+   the run made it. Only the one alias of the name on the class side, with no
+   def of either name in the class. */
+static void alias_register_cond_record_index(Compiler *c, const ElabEntry *a, int n) {
+  int nm = 0;
+  ElabEntry *m = elab_entries(c, 1u << LR_ALIAS | ELAB_ENTRY_MAY, &nm);
+  for (int j = 0; j < nm; j++) {
+    const ElabEntry *e = &m[j];
+    if (e->kind != LR_ALIAS || !e->sg || !e->target || !is_aref_name(e->target) || e->cls < 0 || e->node < 0) continue;
+    int seen = 0;
+    for (int i = 0; i < n && !seen; i++) seen = a[i].node == e->node;
+    for (int i = 0; i < nm && !seen; i++)
+      seen = i != j && m[i].cls == e->cls && m[i].sg && sp_streq(m[i].name, e->name);
+    ClassInfo *cls = &c->classes[e->cls];
+    if (seen || !cls->name || !cls->is_struct) continue;
+    if (comp_cmethod_in_class(c, e->cls, e->name) >= 0 || comp_cmethod_in_class(c, e->cls, e->target) >= 0) continue;
+    if (elab_builtin_cmethod_at(c, e->cls, "[]", elab_point_of(c, e->node)))
+      alias_register(c, cls, e->name, e->target, e->node, 1);
+  }
+  free(m);
+}
+
 /* Each class side's aliases and the top level's (on the Toplevel
    pseudo-class, made only when there is one), found through the load
    record (elab_entries): `alias`, `alias_method` also wrapped in a
@@ -7323,6 +7350,7 @@ void register_aliases(Compiler *c) {
       if (top && tl < 0) tl = comp_toplevel_class_make(c);
       alias_register(c, &c->classes[top ? tl : a[i].cls], a[i].name, a[i].target, a[i].node, a[i].sg);
     }
+  alias_register_cond_record_index(c, a, n);
   free(acc);
   free(inh);
   free(a);
@@ -12227,6 +12255,7 @@ static void mixin_ancestry_cells(Compiler *c) {
   sp_strint_free_refs(&builtins);
 }
 
+static void specialize_cmethod_for(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind);
 void register_includes(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -12349,8 +12378,16 @@ void register_includes(Compiler *c) {
       if (k == c->classes[k].parent) break;
     }
     int base = comp_core_class(c, c->classes[ci].is_data ? CORE_DATA : CORE_STRUCT);
-    if (base >= 0 && base != ci && !c->classes[base].is_struct)
+    if (base >= 0 && base != ci && !c->classes[base].is_struct) {
       include_module_methods(c, ci, base, 0, 0, NULL, -1);
+      /* (and its class methods, `def Struct.m`, each record class's own with the class as self, as a subclass's
+         copy of an inherited class method is: specialize_cmethod_for) */
+      int snap = c->nscopes;
+      for (int s = 1; s < snap; s++)
+        if (c->scopes[s].class_id == base && c->scopes[s].is_cmethod && c->scopes[s].name && !c->scopes[s].shadow &&
+            c->scopes[s].def_node >= 0 && nt_kind(c->nt, c->scopes[s].def_node) == NK_DefNode)
+          specialize_cmethod_for(c, s, NULL, base, ci, 0, -1);
+    }
   }
   /* A reopening of Struct in a program with no Struct.new class (activesupport's
      core_ext/object/json gives Struct an #as_json): a Struct value is always a

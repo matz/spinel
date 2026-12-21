@@ -7218,10 +7218,11 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          at the binding as a pushed value's are */
       is_push = 1; elem_argv = argv; elem_an = an; vt = TY_POLY;
     }
+    /* (the receiver `(f; a)` names a, as the store below reads it: store_recv_target) */
     else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
              ty_is_array(infer_type(c, argv[0])) &&
-             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0 ||
-              (ty_is_array(infer_type(c, recv)) && unassigned_param_read(c, comp_scope_of(c, recv), recv) >= 0))) {
+             (recv_has_array_write(c, store_recv_target(c, recv)) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0 ||
+              (ty_is_array(infer_type(c, recv)) && unassigned_param_read(c, comp_scope_of(c, recv), store_recv_target(c, recv)) >= 0))) {
       /* replace(other) makes the other's elements the receiver's WHOLE
          contents, which is the same evidence about what it holds -- and a
          local's static type is an upper bound, so the union answers here as
@@ -7239,7 +7240,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          with what the method stores, as it does for a concat, the other
          Array's boxed elements included (cat_argv: `[2, "s"]`) (838). */
       is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
-      if (!recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0) {
+      if (!recv_has_array_write(c, store_recv_target(c, recv)) && comp_ty_ary_root(c, infer_type(c, recv)) < 0) {
         cat_argv = argv; cat_an = an;
       }
     }
@@ -7248,6 +7249,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          can return any value, and only those variants carry the dproc
          slot): widen a typed-value hash local accordingly (#2371). */
       if (recv < 0) return 0;
+      /* (`(f; h).default_proc = p` installs it on h: store_recv_target) */
+      recv = store_recv_target(c, recv);
       NodeKind dpk = nt_kind(nt, recv);
       if (dpk != NK_LocalVariableReadNode) return 0;
       const char *dpnm = nt_str(nt, recv, "name");

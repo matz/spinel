@@ -54,8 +54,9 @@ module FFI
     native_func :type_size,    [:int],                 :int,     "sp_ffi_type_size"
     native_func :type_align,   [:int],                 :int,     "sp_ffi_type_align"
     native_func :cif_new,      [:int, :int, :int, :int], :int,   "sp_ffi_cif_new"
-    native_func :call,         [:int, :int, :int, :int], :void,  "sp_ffi_call"
-    native_func :call_blocking, [:int, :int, :int, :int], :void, "sp_ffi_call_blocking"
+    native_func :call,         [:int, :int, :int, :int], :int,   "sp_ffi_call"
+    native_func :call_blocking, [:int, :int, :int, :int], :int, "sp_ffi_call_blocking"
+    native_func :note_raised,  [:int],                 :void,    "sp_ffi_note_raised"
     native_func :ret_int,      [:int, :int],           :int,     "sp_ffi_ret_int"
     native_func :put_ret_int,  [:int, :int, :int],     :void,    "sp_ffi_put_ret_int"
     native_func :note_fp,      [:string, :string, :int], :void,  "sp_ffi_note_fp"
@@ -70,9 +71,9 @@ module FFI
   module NativeCallback
     ffi_source <<~C
       #include <stdint.h>
-      void sp_ffi_set_dispatcher(void (*)(int64_t, int64_t, int64_t));
+      void sp_ffi_set_dispatcher(void (*)(int64_t, int64_t, int64_t, int64_t));
     C
-    ffi_callback :dispatch_fn, [:long, :long, :long], :void
+    ffi_callback :dispatch_fn, [:long, :long, :long, :long], :void
     ffi_func :sp_ffi_set_dispatcher, [:dispatch_fn], :void
   end
 
@@ -971,10 +972,27 @@ module FFI
   CLOSURES = []
   CALLBACK_FUNCTIONS = {}
 
-  def self.dispatch(id, args, ret)
+  # A callback that raises answers zero, and C runs on to its end: the
+  # exception is held, and the foreign call raises it as it returns
+  # (__raise_held), as the gem does. Raised in the callback, it jumped over C's
+  # frames, and C never finished what it was doing. A callback in no such call
+  # (C called through a pointer: `call` is 0) raises where it is.
+  def self.dispatch(id, args, ret, call)
     f = CLOSURES[id]
-    f.__dispatch_closure(args, ret)
+    begin
+      f.__dispatch_closure(args, ret)
+    rescue Exception => e
+      raise if call == 0
+      Thread.current[:__ffi_raised] = e
+      Native.note_raised(call)
+    end
     nil
+  end
+
+  def self.__raise_held
+    e = Thread.current[:__ffi_raised]
+    Thread.current[:__ffi_raised] = nil
+    raise e
   end
 
   NativeCallback.sp_ffi_set_dispatcher(FFI.method(:dispatch))
@@ -1120,11 +1138,8 @@ module FFI
       Native.put_int(av + i * 8, Type::K_PTR, slot)
       i += 1
     end
-    if blocking
-      Native.call_blocking(cif, fn, av, rv)
-    else
-      Native.call(cif, fn, av, rv)
-    end
+    raised = blocking ? Native.call_blocking(cif, fn, av, rv) : Native.call(cif, fn, av, rv)
+    __raise_held if raised != 0
     result = rtype.void? ? nil : rtype.read_return(rv)
     keep.clear
     buf_s = nil

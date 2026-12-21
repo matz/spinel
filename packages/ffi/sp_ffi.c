@@ -268,21 +268,36 @@ sp_int sp_ffi_cif_new(sp_int rtype, sp_int nargs, sp_int atypes, sp_int nfixed) 
   return (sp_int)(intptr_t)cif;
 }
 
+/* The foreign call C is running, for a callback it makes: whether the last one
+   raised (sp_ffi_note_raised). NULL while Ruby runs: a callback takes it off
+   as it starts and puts it back as it answers, so a call the callback makes
+   has its own, a throw out of the callback leaves none, and another green
+   thread this worker runs meanwhile finds none (a thread stays on its worker). */
+typedef struct { int raised; } sp_ffi_frame;
+static SP_TLS sp_ffi_frame *sp_ffi_cur;
+
 /* Call `fn` through `cif`. `avalues` holds nargs words, each the address of
    that argument's value; the result lands at `rvalue`, which must hold at
-   least max(sizeof(ffi_arg), return type size) bytes. */
-void sp_ffi_call(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+   least max(sizeof(ffi_arg), return type size) bytes. Answers whether the
+   last callback C made raised. */
+sp_int sp_ffi_call(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+  sp_ffi_frame fr = { 0 };
+  sp_ffi_cur = &fr;
   errno = sp_ffi_errno_v;
   ffi_call((ffi_cif *)(intptr_t)cif, FFI_FN((void *)(intptr_t)fn),
            (void *)(intptr_t)rvalue, (void **)(intptr_t)avalues);
   sp_ffi_errno_v = errno;
+  sp_ffi_cur = NULL;
+  return fr.raised;
 }
 
 /* The same call out of the world (`attach_function ..., blocking: true`): a
    collection another thread starts does not wait for it, as for an ffi_func
    declared blocking (#11350). The arguments are already marshaled into C
    memory; the call touches no Ruby object. */
-void sp_ffi_call_blocking(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+sp_int sp_ffi_call_blocking(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) {
+  sp_ffi_frame fr = { 0 };
+  sp_ffi_cur = &fr;
   errno = sp_ffi_errno_v;
   sp_native_enter();
   ffi_call((ffi_cif *)(intptr_t)cif, FFI_FN((void *)(intptr_t)fn),
@@ -290,6 +305,8 @@ void sp_ffi_call_blocking(sp_int cif, sp_int fn, sp_int avalues, sp_int rvalue) 
   int e = errno;
   sp_native_leave();
   sp_ffi_errno_v = e;
+  sp_ffi_cur = NULL;
+  return fr.raised;
 }
 
 /* A small integer return comes back widened to a full ffi_arg register. */
@@ -325,16 +342,28 @@ void sp_ffi_put_ret_int(sp_int rvalue, sp_int kind, sp_int val) {
 /* ---- closures: C calling into Ruby ---- */
 
 /* The one Ruby entry point every closure lands in, installed by ffi.rb:
-   dispatcher(closure id, address of the void *args[] array, return slot). */
-static void (*sp_ffi_dispatcher)(int64_t, int64_t, int64_t);
+   dispatcher(closure id, address of the void *args[] array, return slot,
+   the foreign call it is in or 0). */
+static void (*sp_ffi_dispatcher)(int64_t, int64_t, int64_t, int64_t);
 
-void sp_ffi_set_dispatcher(void (*f)(int64_t, int64_t, int64_t)) { sp_ffi_dispatcher = f; }
+void sp_ffi_set_dispatcher(void (*f)(int64_t, int64_t, int64_t, int64_t)) { sp_ffi_dispatcher = f; }
+
+/* The callback of `call` raised: ffi.rb holds the exception. */
+void sp_ffi_note_raised(sp_int call) { ((sp_ffi_frame *)(intptr_t)call)->raised = 1; }
 
 static void sp_ffi_closure_handler(ffi_cif *cif, void *ret, void **args, void *ud) {
-  (void)cif;
   int saved = errno;
+  /* the answer of a callback that raises (ffi.rb, dispatch): zero. libffi
+     widens an integer answer to an ffi_arg. */
+  if (ret && cif->rtype->type != FFI_TYPE_VOID)
+    memset(ret, 0, cif->rtype->type == FFI_TYPE_STRUCT || cif->rtype->size > sizeof(ffi_arg) ? cif->rtype->size
+                 : cif->rtype->type == FFI_TYPE_FLOAT ? sizeof(float) : sizeof(ffi_arg));
+  sp_ffi_frame *fr = sp_ffi_cur;
+  if (fr) fr->raised = 0;
+  sp_ffi_cur = NULL;
   if (sp_ffi_dispatcher)
-    sp_ffi_dispatcher((int64_t)(intptr_t)ud, (int64_t)(intptr_t)args, (int64_t)(intptr_t)ret);
+    sp_ffi_dispatcher((int64_t)(intptr_t)ud, (int64_t)(intptr_t)args, (int64_t)(intptr_t)ret, (int64_t)(intptr_t)fr);
+  sp_ffi_cur = fr;
   errno = saved;
 }
 

@@ -3435,6 +3435,8 @@ static void fx_const_target(FxFrame *f, const pm_node_t *path, FxClass **scope, 
    line of the earlier definition as CRuby gives it. */
 static void fx_raise_not_kind(const FxConst *prev, const char *cname, int is_module) {
   const char *want = is_module ? "module" : "class";
+  if (prev->internal)   /* a constant of the runtime (ObjectSpace): CRuby gives it no file */
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n:: previous definition of %s was here", cname, want, cname));
   if (prev->at)
     sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n%s:%d: previous definition of %s was here", cname, want,
                                          fx_source_of(prev->at)->path, fx_line(prev->at), cname));
@@ -3464,6 +3466,10 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
        constant finds it (fx_const_read). The body reopens that class. */
     k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
   }
+  /* (a builtin reopened with the other keyword: `class Math`, `module String`) */
+  if (k && k->cls_id < FX_CLS_BASE && !fx_fill && !k->is_module != !is_module)
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n:: previous definition of %s was here", cname,
+                                         is_module ? "module" : "class", cname));
   /* fill mode enters a class of the kernel, and makes no class. The
      kernel names a nested class by its full name. */
   if (fx_fill && !k && scope != L.object) k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));

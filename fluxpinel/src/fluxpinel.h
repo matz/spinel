@@ -93,7 +93,8 @@ typedef struct {
   sp_RbVal value;         /* marked by the globals hook */
   const char *autoload;   /* the file that defines it, until a read loads it */
   int loading;            /* the file runs now: the constant is not defined yet */
-  int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require */
+  int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
+                             and stays marked once its file defines it */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
 } FxConst;

@@ -659,6 +659,7 @@ static int elab_opens_frame(const NodeTable *nt, int call) {
   const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_key_name(nt, rv) : NULL;
   return nm && (is_eval_exec_family(nm) || is_class_builder(rn, nm));
 }
+static int lr_frame_call_recv(const NodeTable *nt, int a);
 
 /* A body that runs where it stands, at q: a statement list, a lone
    expression, which is a statement, or a body with rescue clauses (a
@@ -871,8 +872,11 @@ ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp) {
          against the calls around it: nested_body_in_value.) */
       if (spine && ch >= 0 && ch == nt_ref(nt, p, "receiver")) {
         /* (...as does an if's value it is called on, `(if c ... end).tap { }`) */
+        /* (...and a call whose block is a frame, `K.class_eval { def m = 1 }.itself`, which the statement's frame
+           takes: lr_frame_call_recv) */
         if (elab_block_call(c, ch) || nt_kind(nt, ch) == NK_ParenthesesNode || nt_kind(nt, ch) == NK_IfNode ||
-            nt_kind(nt, ch) == NK_UnlessNode) q.kind = EP_SPINE;
+            nt_kind(nt, ch) == NK_UnlessNode || (nt_kind(nt, ch) == NK_CallNode && lr_frame_call_recv(nt, p) == ch))
+          q.kind = EP_SPINE;
         break;
       }
       if (spine && ch >= 0 && ch == nt_ref(nt, p, "arguments")) {
@@ -3858,11 +3862,35 @@ static int lr_receiver(ElabRec *x, int recv, int fc, int fs, int *sg, unsigned c
    own call, a written value's, or either side of `x rescue y`; -1 for
    none, and LR_UNKNOWN_CLASS when both sides of a rescue modifier open
    one, which the walk gives the statement's one frame */
+/* ...and a frame call that is the receiver of the statement's call, through parentheses around it alone:
+   `(K.class_eval { def m = 1 }).tap { }`, `K.class_eval { defs }.itself`. Only where no call on the way holds a block
+   with a statement, which would stand in the frame too */
+static int lr_frame_call_recv(const NodeTable *nt, int a) {
+  for (int v = a, d = 0; v >= 0 && d < 8; d++) {
+    if (nt_kind(nt, v) == NK_ParenthesesNode) {
+      int b = nt_ref(nt, v, "body"), bn = 0;
+      const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      if (bn != 1) return a;
+      v = bs[0];
+      continue;
+    }
+    if (nt_kind(nt, v) != NK_CallNode) return a;
+    int blk = nt_ref(nt, v, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && elab_opens_frame(nt, v)) return v == a ? a : v;
+    if (blk >= 0) {
+      int bb = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -2, bn = 0;
+      if (bb == -2 || (bb >= 0 && (nt_kind(nt, bb) != NK_StatementsNode || (nt_arr(nt, bb, "body", &bn), bn > 0)))) return a;
+    }
+    v = nt_ref(nt, v, "receiver");
+  }
+  return a;
+}
 static int lr_frame_call(const NodeTable *nt, int node) {
   NodeKind k = nt_kind(nt, node);
   int v = k == NK_CallNode || k == NK_RescueModifierNode ? node : nt_ref(nt, node, "value");
   int a = v, b = -1;
   if (v >= 0 && nt_kind(nt, v) == NK_RescueModifierNode) { a = nt_ref(nt, v, "expression"); b = nt_ref(nt, v, "rescue_expression"); }
+  if (b < 0) a = lr_frame_call_recv(nt, a);
   int fa = a >= 0 && nt_kind(nt, a) == NK_CallNode && nt_ref(nt, a, "block") >= 0 && elab_opens_frame(nt, a);
   int fb = b >= 0 && nt_kind(nt, b) == NK_CallNode && nt_ref(nt, b, "block") >= 0 && elab_opens_frame(nt, b);
   return fa && fb ? LR_UNKNOWN_CLASS : fa ? a : fb ? b : -1;

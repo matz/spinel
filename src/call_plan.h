@@ -1902,9 +1902,19 @@ int cplan_dispatch_form(Compiler *c, int call, int cid, const char *name, int ha
    yielding method keeps the old path, and so does a call in a block when
    a descendant's method calls super into a top-level def. */
 int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi);
-/* Is call id's plan that switch on class scls (cplan_self_root_override),
-   its default arm a top-level def or Object's method? Read off the plan. */
+/* The same switch for a call on another receiver, one typed as an instance
+   of scls (`x.m` with x a Base, where Ints < Base defines m and the chain
+   of Base reaches root_mi only at Object): CRuby runs the descendant's
+   method for an instance of the descendant. Not for a self receiver
+   (cplan_self_root_override), a call with a block, or a builtin's own. */
+int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi);
+/* Is call id's plan that switch on class scls (cplan_self_root_override,
+   cplan_recv_root_override), its default arm a top-level def or Object's
+   method? Read off the plan. */
 int cplan_root_switch(Compiler *c, int id, int scls);
+/* ...the same read off a plan already in hand (the analysis's fresh one,
+   cplan_user_fresh). */
+int cplan_plan_root_switch(Compiler *c, const CallPlan *p, int scls);
 
 /* The most candidate classes the statement-level block dispatch takes
    (poly_block_dispatch_cands refuses a program with more). */

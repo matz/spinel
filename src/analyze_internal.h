@@ -646,6 +646,9 @@ void elab_walk_rest(Compiler *c, int id, ElabPos pos);
 void elab_walk_site(Compiler *c, int id, const ElabPos *pos);
 int elab_header_entity(Compiler *c, int node, const ElabPos *pos);
 int elab_header_clash(Compiler *c, int node, int *value);
+/* ...the earlier `class` header of the same class that has surely run before class header `node` (the class
+   it reopens), -1 for none */
+int elab_header_prior_class(Compiler *c, int node);
 /* ...a definition of the header's constant that may have run before it (a write under a condition) and holds a
    literal value, which the header cannot reopen where it has run: its node, -1 for none */
 int elab_header_value_may(Compiler *c, int node);

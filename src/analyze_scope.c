@@ -2342,13 +2342,44 @@ int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_
   return owner;
 }
 
+/* Class or module header `id` made CRuby's raise of class cls with msg, its
+   parts nil nodes, as a replaced subtree's: the raise is where the header
+   stands, the lines before it run, and neither the class nor its body is
+   made. 1 when made. */
+static int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  nt_subtree_blank(nt, nt_ref(nt, id, "constant_path"));
+  if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));
+  nt_subtree_blank(nt, nt_ref(nt, id, "body"));
+  nt_node_reset_keep_loc(nt, id, "CallNode");
+  int made = exc_raise_node(nt, id, cls, msg, ln, fl);
+  comp_grow_node_arrays(c);
+  return made;
+}
+
+/* Does class header id name another superclass than the earlier header that
+   surely made its class? Both written as constants, compared by name, as
+   check_class_redeclarations compares them. */
+static int header_superclass_mismatch(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int pf = elab_header_prior_class(c, id);
+  if (pf < 0) return 0;
+  int sc = nt_ref(nt, id, "superclass"), fs = nt_ref(nt, pf, "superclass");
+  if (sc < 0 || fs < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc)) || !nt_is_const_ref_kind(nt_kind(nt, fs))) return 0;
+  const char *sn = key_name(c, sc), *fn = key_name(c, fs);
+  return sn && fn && !sp_streq(sn, fn);
+}
+
 /* `module A::B` where B is a class, `class A::B` where it is a module, or
    either where B holds a value (elab_header_clash): CRuby raises TypeError
    there, "B is not a module" with the line of the earlier definition,
    before the body runs. The header becomes that raise, as a header whose
-   superclass names nothing does (class_superclass_missing). A header
-   with a bare name is left to the declaration check
-   (check_class_redeclarations), which refuses the program. */
+   superclass names nothing does (class_superclass_missing). So does a
+   `class C < B` whose class an earlier `class C < A` surely made, CRuby's
+   "superclass mismatch for class C". A clash the record cannot place is
+   left to the declaration check (check_class_redeclarations), which
+   refuses the program. */
 /* A path header `module A::B` (or `class A::B`) where A makes B a private
    constant reads B through A's scope, as `A::B` does (const_path_private):
    CRuby's NameError, "private constant A::B referenced", there. */
@@ -2359,7 +2390,7 @@ static int header_reopen_raises(Compiler *c, int id) {
   if (!leaf) return 0;
   char msg[700];
   const char *cls = "TypeError";
-  int value = 0, fd = nt_kind(nt, cp) == NK_ConstantPathNode ? elab_header_clash(c, id, &value) : -1;
+  int value = 0, fd = elab_header_clash(c, id, &value);
   if (fd >= 0) {
     const char *fp = nt_file_path(nt, (int)nt_int(nt, fd, "node_file", 0));
     snprintf(msg, sizeof msg, "%s is not a %s\n%s:%lld: previous definition of %s was here", leaf,
@@ -2368,6 +2399,8 @@ static int header_reopen_raises(Compiler *c, int id) {
   }
   else if (nt_kind(nt, cp) == NK_ConstantPathNode && const_path_private(c, cp, msg, sizeof msg))
     cls = "NameError";
+  else if (header_superclass_mismatch(c, id))
+    snprintf(msg, sizeof msg, "superclass mismatch for class %s", leaf);
   else {
     /* (a value the constant may hold where the header stands: refused, as a bare header's is,
        check_class_redeclarations) */
@@ -2380,14 +2413,7 @@ static int header_reopen_raises(Compiler *c, int id) {
     }
     return 0;
   }
-  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
-  nt_subtree_blank(nt, cp);
-  if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));
-  nt_subtree_blank(nt, nt_ref(nt, id, "body"));
-  nt_node_reset_keep_loc(nt, id, "CallNode");
-  int made = exc_raise_node(nt, id, cls, msg, ln, fl);
-  comp_grow_node_arrays(c);
-  return made;
+  return header_becomes_raise(c, id, cls, msg);
 }
 
 /* `class C < S` (or `C = Class.new(S) do ... end`) where the constant S
@@ -3150,11 +3176,16 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
          (is_untabled_native_class_name(cls_leaf) && !header_qualified(c, id, cp, w.cblock)))) {
       int ln = (int)nt_int(c->nt, id, "node_line", 0);
       const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
-      if (cls_toplevel)
-        fprintf(stderr, "spinel: %s:%d: %s is not a module (TypeError)\n", file, ln, cname);
-      else
-        fprintf(stderr, "spinel: %s:%d: unsupported module name '%s': "
-                        "collides with the builtin class of that name\n", file, ln, cname);
+      /* (CRuby's TypeError where the header stands) */
+      if (cls_toplevel) {
+        char msg[300];
+        snprintf(msg, sizeof msg, "%s is not a module", cname);
+        header_becomes_raise(c, id, "TypeError", msg);
+        walk_scope_in(c, id, w);
+        return 0;
+      }
+      fprintf(stderr, "spinel: %s:%d: unsupported module name '%s': "
+                      "collides with the builtin class of that name\n", file, ln, cname);
       exit(1);
     }
     /* The reverse: `class Comparable` reopens a builtin MODULE as a class,
@@ -3167,10 +3198,12 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
                      (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") < 0) ||
                      (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantReadNode && class_id >= 0 && w.cblock);
     if (nt_kind(c->nt, id) == NK_ClassNode && cname && is_builtin_module_const_name(cls_leaf) && names_root) {
-      int ln = (int)nt_int(c->nt, id, "node_line", 0);
-      const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
-      fprintf(stderr, "spinel: %s:%d: %s is not a class (TypeError)\n", file, ln, cls_leaf);
-      exit(1);
+      /* (CRuby's TypeError where the header stands, with its line for a builtin's definition) */
+      char msg[300];
+      snprintf(msg, sizeof msg, "%s is not a class\n:: previous definition of %s was here", cls_leaf, cls_leaf);
+      header_becomes_raise(c, id, "TypeError", msg);
+      walk_scope_in(c, id, w);
+      return 0;
     }
     /* `class CONST` where CONST aliases an existing class reopens that class:
        the alias is the write the load record holds of the header's name in
@@ -3181,10 +3214,14 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
       const char *real = resolve_alias_value(c, nt_ref(c->nt, alias, "value"));
       g_alias_header = 0;
       if (real && nt_kind(c->nt, id) == NK_ClassNode && cls_toplevel && is_builtin_module_const_name(real)) {
-        int ln = (int)nt_int(c->nt, id, "node_line", 0);
-        const char *file = c->nt->source_file ? c->nt->source_file : "source.rb";
-        fprintf(stderr, "spinel: %s:%d: %s is not a class (TypeError)\n", file, ln, cname);
-        exit(1);
+        /* (CRuby's TypeError where the header stands, with the line of the alias's write) */
+        const char *fp = nt_file_path(c->nt, (int)nt_int(c->nt, alias, "node_file", 0));
+        char msg[700];
+        snprintf(msg, sizeof msg, "%s is not a class\n%s:%lld: previous definition of %s was here", cname,
+                 fp && *fp ? fp : "source.rb", nt_int(c->nt, alias, "node_line", 0), cname);
+        header_becomes_raise(c, id, "TypeError", msg);
+        walk_scope_in(c, id, w);
+        return 0;
       }
       if (real) {
         char buf[256]; snprintf(buf, sizeof buf, "%s", real);  /* copy: set frees cname */

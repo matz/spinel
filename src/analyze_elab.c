@@ -22102,6 +22102,15 @@ int elab_header_clash(Compiler *c, int node, int *value) {
   return (hk == NK_ModuleNode) != is_mod ? fd : -1;
 }
 /* See analyze_internal.h. */
+int elab_header_prior_class(Compiler *c, int node) {
+  LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (!r || !r->walk || nt_kind(nt, node) != NK_ClassNode) return -1;
+  LrHeader *h = lr_header(r, node, 0);
+  if (!h || h->found < 0 || h->verdict != ELAB_YES || nt_kind(nt, h->found) != NK_ClassNode) return -1;
+  return h->found;
+}
+/* See analyze_internal.h. */
 int elab_header_value_may(Compiler *c, int node) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;

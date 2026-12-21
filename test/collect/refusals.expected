@@ -1748,30 +1748,6 @@ spinel: test/reject/class_reopen_in_block.rb:7: `class Class` is not supported h
 spinel: test/reject/class_reopen_reserved_name.rb:4: the constant name Class__reopen is reserved by the compiler
 == test/reject/class_reopen_reserved_name.rb [promote] rc=1
 spinel: test/reject/class_reopen_reserved_name.rb:4: the constant name Class__reopen is reserved by the compiler
-== test/reject/class_reopens_builtin_module.rb [default] rc=1
-spinel: test/reject/class_reopens_builtin_module.rb:4: Comparable is not a class (TypeError)
-== test/reject/class_reopens_builtin_module.rb [promote] rc=1
-spinel: test/reject/class_reopens_builtin_module.rb:4: Comparable is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_alias.rb [default] rc=1
-spinel: test/reject/class_reopens_builtin_module_alias.rb:6: Foo is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_alias.rb [promote] rc=1
-spinel: test/reject/class_reopens_builtin_module_alias.rb:6: Foo is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_class_new.rb [default] rc=1
-spinel: test/reject/class_reopens_builtin_module_class_new.rb:6: Kernel is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_class_new.rb [promote] rc=1
-spinel: test/reject/class_reopens_builtin_module_class_new.rb:6: Kernel is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_errno.rb [default] rc=1
-spinel: test/reject/class_reopens_builtin_module_errno.rb:5: Errno is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_errno.rb [promote] rc=1
-spinel: test/reject/class_reopens_builtin_module_errno.rb:5: Errno is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_kernel.rb [default] rc=1
-spinel: test/reject/class_reopens_builtin_module_kernel.rb:4: Kernel is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_kernel.rb [promote] rc=1
-spinel: test/reject/class_reopens_builtin_module_kernel.rb:4: Kernel is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_rooted.rb [default] rc=1
-spinel: test/reject/class_reopens_builtin_module_rooted.rb:5: Comparable is not a class (TypeError)
-== test/reject/class_reopens_builtin_module_rooted.rb [promote] rc=1
-spinel: test/reject/class_reopens_builtin_module_rooted.rb:5: Comparable is not a class (TypeError)
 == test/reject/class_reopens_condition_variable.rb [default] rc=1
 spinel: test/reject/class_reopens_condition_variable.rb:4: reopening the builtin class ConditionVariable is not supported
 == test/reject/class_reopens_condition_variable.rb [promote] rc=1
@@ -1836,10 +1812,6 @@ spinel: test/reject/class_subclasses_tcpsocket.rb:5: class MySock < TCPSocket: s
 spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/class_superclass_method_call.rb [promote] rc=1
 spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
-== test/reject/class_then_module.rb [default] rc=1
-spinel: test/reject/class_then_module.rb:6: Thing is not a module (the first declaration, at line 3, is a class)
-== test/reject/class_then_module.rb [promote] rc=1
-spinel: test/reject/class_then_module.rb:6: Thing is not a module (the first declaration, at line 3, is a class)
 == test/reject/class_value_include.rb [default] rc=1
 spinel: test/reject/class_value_include.rb:9: include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor chain is baked at compile time, so the class must be named by a constant. Write `K.include(M)` (or `include M` inside `class K ... end`) for each class (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2060,14 +2032,6 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
 == test/reject/const_value_maybe_not_a_module_path.rb [promote] rc=1
 spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
-== test/reject/const_value_not_a_class.rb [default] rc=1
-spinel: test/reject/const_value_not_a_class.rb:5: A is not a class: it is assigned a value on line 5, and declared with class on line 7
-== test/reject/const_value_not_a_class.rb [promote] rc=1
-spinel: test/reject/const_value_not_a_class.rb:5: A is not a class: it is assigned a value on line 5, and declared with class on line 7
-== test/reject/const_value_not_a_module.rb [default] rc=1
-spinel: test/reject/const_value_not_a_module.rb:4: B is not a module: it is assigned a value on line 4, and declared with module on line 6
-== test/reject/const_value_not_a_module.rb [promote] rc=1
-spinel: test/reject/const_value_not_a_module.rb:4: B is not a module: it is assigned a value on line 4, and declared with module on line 6
 == test/reject/conversion_hook_array_to_hash.rb [default] rc=1
 spinel: test/reject/conversion_hook_array_to_hash.rb:9: an implicit conversion of a value of class Array through Array#to_hash, which the program redefines, is not supported: the conversion would not call it; call to_hash explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_array_to_hash.rb [promote] rc=1
@@ -3152,14 +3116,6 @@ spinel: 1 refusal, nothing written
 == test/reject/module_method_capture_singleton_untold.rb [promote] rc=1
 spinel: test/reject/module_method_capture_singleton_untold.rb:12: a Method of a module's class method it does not have, made where the program does not tell whether the module's singleton class is made yet (a form that makes it may run before): CRuby's NameError names the class `#<Class:V>` once it is, `Module` before
 spinel: 1 refusal, nothing written
-== test/reject/module_named_like_monitor.rb [default] rc=1
-spinel: test/reject/module_named_like_monitor.rb:3: Monitor is not a module (TypeError)
-== test/reject/module_named_like_monitor.rb [promote] rc=1
-spinel: test/reject/module_named_like_monitor.rb:3: Monitor is not a module (TypeError)
-== test/reject/module_named_like_open_struct.rb [default] rc=1
-spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
-== test/reject/module_named_like_open_struct.rb [promote] rc=1
-spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
 == test/reject/module_nesting_singleton_class.rb [default] rc=1
 spinel: test/reject/module_nesting_singleton_class.rb:5: Module.nesting inside `class << x`
 == test/reject/module_nesting_singleton_class.rb [promote] rc=1
@@ -4146,10 +4102,6 @@ spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` me
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_lexical_cond_header.rb [promote] rc=1
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
-== test/reject/superclass_mismatch.rb [default] rc=1
-spinel: test/reject/superclass_mismatch.rb:13: superclass mismatch for class Thing (B here, A at line 10)
-== test/reject/superclass_mismatch.rb [promote] rc=1
-spinel: test/reject/superclass_mismatch.rb:13: superclass mismatch for class Thing (B here, A at line 10)
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1

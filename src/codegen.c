@@ -30777,18 +30777,14 @@ static void emit_anon_class_select(Compiler *c, Buf *b, const char *miss) {
 
 /* The symbol hash: FNV-1a over the name's bytes, then a short avalanche so
    the low bits a table mask keeps depend on every byte ("a1".."a2000" differ
-   only at the end). The emitted runtime's sp_sym_hash_n (SP_SYM_HASH_SRC) is
-   the same function; the static table is laid out with this one, so the two
-   must stay identical. */
+   only at the end). The runtime's sp_dsym_hash (lib/sp_cold.c) is the same
+   function; the static table is laid out with this one, so the two must stay
+   identical. */
 static uint32_t sym_hash_n(const char *s, size_t n) {
   uint32_t h = (uint32_t)sp_strnhash(s, (unsigned)n);
   h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15;
   return h;
 }
-#define SP_SYM_HASH_SRC \
-  "static inline uint32_t sp_sym_hash_n(const char *s, size_t n){uint32_t h=2166136261u;" \
-  "for(size_t i=0;i<n;i++){h^=(unsigned char)s[i];h*=16777619u;}" \
-  "h^=h>>16;h*=0x7feb352du;h^=h>>15;return h;}\n"
 
 /* The symbol table runtime (under g_emit_sym_rt), emitted after all method and
    main bodies are generated so symbols interned during emission are included in
@@ -30826,14 +30822,13 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
       }
       buf_puts(b, "};\n");
     }
-    /* sp_sym_intern_n finds a static name through this open-addressing table
+    /* sp_dsym_intern finds a static name through this open-addressing table
        rather than by comparing it with every name: a slot holds the name's
        hash in its high half and its id + 1 in its low half (0 is empty). It
        is laid out here, at compile time, at most half full, so every probe
        ends at an empty slot. Names go in in id order, so of two equal names
        the lower id sits earlier on the probe path and wins, as it did in the
        linear scan. */
-    buf_puts(b, SP_SYM_HASH_SRC);
     if (ns > 0) {
       uint32_t hsz = 8;
       while (hsz < (uint32_t)ns * 2u) hsz <<= 1;
@@ -30854,91 +30849,16 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
       free(ht);
     }
     /* dynamic intern pool: symbols minted at runtime (Symbol#upcase,
-       :"interp", String#to_sym) get ids >= the static count. */
-    buf_puts(b, "static const char *sp_dyn_syms0[SP_DYN_SYMS_MAX]; static const char **sp_dyn_syms = sp_dyn_syms0;"
-                " static int sp_dyn_cap = SP_DYN_SYMS_MAX; static int sp_ndyn = 0;\n");
-    /* The static array is the pool's first block, so -DSP_DYN_SYMS_MAX=<n>
-       still sizes what a program that interns little pays for. A full pool
-       moves to a heap block twice the size: answering an existing id for a new
-       name made two Symbols one. The block it leaves is kept: a Thread that
-       read the pool's address before the move still finds its Symbol's name
-       there, and the heap blocks left behind sum to less than the one in use. */
-    /* The pool is found by name through sp_dsym_ix, an open-addressing index
-       beside it: element 0 is the mask, and each slot after it is two words,
-       its name's pool index + 1 (0 is empty) and the name's hash. The slot
-       is published by a release store of the index word, after its hash is
-       written; a 32-bit word, which a 32-bit target stores atomically without
-       libatomic (a 64-bit entry did not link there). Scanning the pool made String#to_sym linear in the number of
-       Symbols a program had made. The index is kept at most half full; when
-       an entry would pass that, a new index twice the size is built from the
-       old one and its address stored in sp_dsym_ix. The mask travels inside
-       the block, so a reader that loads the address has the mask that goes
-       with it. The block left behind is kept when the program has Threads,
-       as the pool's are: a reader may still be probing it, and finding
-       nothing there sends it to the locked add, which looks again in the
-       current index. The blocks left behind sum to less than the one in use. */
-    /* Threads run on several OS workers, and two that make a new Symbol at
-       once both stored it in the slot at sp_ndyn and both counted it: the
-       slot after it stayed NULL and the next lookup read through it. In a
-       program that uses Threads a miss takes this lock to add its entry.
-       Nothing allocates and nothing polls a safepoint while it is held, so a
-       collection never waits on a worker that waits for the lock. A lookup
-       takes no lock: it loads the index's address, then each slot it probes.
-       An entry is stored in the pool, and the count that covers it, before
-       its slot is published with a release store, so a reader that sees the
-       slot sees the pool block holding the entry. */
-    int mt = g_cgp.uses_threads;
-    if (mt)
-      buf_puts(b, "#ifdef SP_THREADS\n"
-                  "static pthread_mutex_t sp_dyn_syms_mu = PTHREAD_MUTEX_INITIALIZER;\n"
-                  "#define SP_DYN_SYMS_LOCK() pthread_mutex_lock(&sp_dyn_syms_mu)\n"
-                  "#define SP_DYN_SYMS_UNLOCK() pthread_mutex_unlock(&sp_dyn_syms_mu)\n"
-                  "#else\n"
-                  "#define SP_DYN_SYMS_LOCK() ((void)0)\n"
-                  "#define SP_DYN_SYMS_UNLOCK() ((void)0)\n"
-                  "#endif\n"
-                  "#define SP_DSYM_LD(p) SP_ATOMIC_LOAD(p,__ATOMIC_ACQUIRE)\n"
-                  "#define SP_DSYM_ST(p,v) SP_ATOMIC_STORE(p,v,__ATOMIC_RELEASE)\n");
+       :"interp", String#to_sym) get ids >= the static count. The table and
+       its first blocks are the unit's own, as its ids are; finding and adding
+       a name is sp_dsym_intern's (lib/sp_cold.c). The static array is the
+       pool's first block, so -DSP_DYN_SYMS_MAX=<n> still sizes what a
+       program that interns little pays for. */
+    buf_puts(b, "static const char *sp_dyn_syms0[SP_DYN_SYMS_MAX]; static uint32_t sp_dsym_ix0[1+2*64]={63};\n");
+    if (ns > 0)
+      buf_printf(b, "static sp_DsymTab sp_dsym_tab = SP_DSYM_TAB_INIT(sp_sym_names, sp_sym_htab, SP_SYM_HMASK, %d, sp_dyn_syms0, sp_dsym_ix0);\n", ns);
     else
-      buf_puts(b, "#define SP_DSYM_LD(p) (*(p))\n"
-                  "#define SP_DSYM_ST(p,v) ((void)(*(p)=(v)))\n");
-    const char *oom_raise = mt
-      ? "{SP_DYN_SYMS_UNLOCK();sp_raise_cls(\"NoMemoryError\",\"failed to grow the symbol table\");}"
-      : "sp_raise_cls(\"NoMemoryError\",\"failed to grow the symbol table\");";
-    buf_printf(b, "static SP_NOINLINE SP_COLD void sp_dyn_syms_grow(void){"
-                  "int nc=sp_dyn_cap>0?sp_dyn_cap*2:64;"
-                  "const char **np=(const char **)malloc(sizeof(*np)*(size_t)nc);"
-                  "if(!np)%s"
-                  "memcpy(np,sp_dyn_syms,sizeof(*np)*(size_t)sp_ndyn);"
-                  "%s;sp_dyn_cap=nc;}\n",
-               oom_raise, mt ? "SP_ATOMIC_STORE(&sp_dyn_syms,np,__ATOMIC_RELEASE)" : "sp_dyn_syms=np");
-    buf_puts(b, "static uint32_t sp_dsym_ix0[1+2*64]={63}; static uint32_t *sp_dsym_ix=sp_dsym_ix0;\n");
-    buf_printf(b, "static SP_NOINLINE SP_COLD void sp_dsym_ix_grow(void){"
-                  "uint32_t *o=sp_dsym_ix;uint32_t om=o[0],nm=om*2u+1u;"
-                  "uint32_t *nx=(uint32_t *)calloc(1u+2u*((size_t)nm+1u),sizeof(uint32_t));"
-                  "if(!nx)%s"
-                  "nx[0]=nm;"
-                  "for(uint32_t i=0;i<=om;i++){uint32_t d=o[1+2*i];if(d){uint32_t hh=o[2+2*i],j=hh&nm;while(nx[1+2*j])j=(j+1)&nm;nx[2+2*j]=hh;nx[1+2*j]=d;}}"
-                  "SP_DSYM_ST(&sp_dsym_ix,nx);%s}\n",
-               oom_raise, mt ? "" : "if(o!=sp_dsym_ix0)free(o);");
-    /* Called with the lock held (or without Threads): the index it writes is
-       the current one, and only a writer stores into it. */
-    buf_puts(b, "static void sp_dsym_ix_put(int id,uint32_t h){"
-                "uint32_t *ix=sp_dsym_ix;uint32_t m=ix[0],i=h&m;"
-                "while(ix[1+2*i])i=(i+1)&m;"
-                "ix[2+2*i]=h;SP_DSYM_ST(&ix[1+2*i],(uint32_t)(id+1));}\n");
-    /* The pool index of the name s[0,n) whose hash is h, or -1. */
-    buf_puts(b, "static inline int sp_dsym_find(const char *s,size_t n,uint32_t h){"
-                "uint32_t *ix=SP_DSYM_LD(&sp_dsym_ix);uint32_t m=ix[0],i=h&m;"
-                "for(;;){uint32_t d=SP_DSYM_LD(&ix[1+2*i]);if(!d)return -1;"
-                "if(ix[2+2*i]==h){int id=(int)d-1;const char*_c=SP_DSYM_LD(&sp_dyn_syms)[id];"
-                "if(sp_str_byte_len(_c)==n&&memcmp(_c,s,n)==0)return id;}"
-                "i=(i+1)&m;}}\n");
-    /* These byte views (sp_str_dup_external) live in a static array. Mark them
-       explicitly to keep their String objects alive. Emitted here,
-       right after the array, so the declaration is always in scope. */
-    if (!g_gc_none)
-      buf_puts(b, "static void sp_mark_dyn_syms(void){for(int _i=0;_i<sp_ndyn;_i++)sp_mark_string(sp_dyn_syms[_i]);}\n");
+      buf_puts(b, "static sp_DsymTab sp_dsym_tab = SP_DSYM_TAB_INIT(NULL, NULL, 0, 0, sp_dyn_syms0, sp_dsym_ix0);\n");
     g_cgp.has_dyn_syms = !g_gc_none;
     /* Every arm must hand back a MARKED string. sp_sym_names[] entries
        carry the 0xff rodata marker, but a bare "" literal does not, and
@@ -30947,73 +30867,35 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
        before the literal, fails to recognise a marker, treats it as a
        heap object and writes its mark word. A nil Symbol lands on the
        out-of-range arm (id -1), so this was reachable from ordinary
-       Ruby. sp_str_empty is the marked empty string. */
+       Ruby. sp_str_empty is the marked empty string. With Threads the
+       count is loaded before the pool's address, each with acquire, as
+       an add stores the entry, then the count, with release. */
+    int mt = g_cgp.uses_threads;
     buf_printf(b, "%s", g_ext_init_name ? "" : "static ");
     if (mt)
       buf_printf(b, "const char *sp_sym_to_s(sp_sym id){"
                      "if(id>=0&&id<%d)return %s;"
-                     "int _k=SP_ATOMIC_LOAD(&sp_ndyn,__ATOMIC_ACQUIRE);const char **_p=SP_ATOMIC_LOAD(&sp_dyn_syms,__ATOMIC_ACQUIRE);"
+                     "int _k=SP_ATOMIC_LOAD(&sp_dsym_tab.n,__ATOMIC_ACQUIRE);const char **_p=SP_ATOMIC_LOAD(&sp_dsym_tab.syms,__ATOMIC_ACQUIRE);"
                      "if(id>=%d&&id<%d+_k)return _p[id-%d];"
                      "return sp_str_empty;}\n",
                      ns, ns > 0 ? "sp_sym_names[id]" : "sp_str_empty", ns, ns, ns);
     else
       buf_printf(b, "const char *sp_sym_to_s(sp_sym id){"
                      "if(id>=0&&id<%d)return %s;"
-                     "if(id>=%d&&id<%d+sp_ndyn)return sp_dyn_syms[id-%d];"
+                     "if(id>=%d&&id<%d+sp_dsym_tab.n)return sp_dsym_tab.syms[id-%d];"
                      "return sp_str_empty;}\n",
                      ns, ns > 0 ? "sp_sym_names[id]" : "sp_str_empty", ns, ns, ns);
     /* The final static table sets the boundary. Like CRuby, report a
        dynamic name without a method ID through Symbol#name's frozen handle. */
     buf_printf(b, "static sp_RbVal sp_sym_missing_name(sp_int id){return id < %d ? sp_box_sym(id)"
                   " : sp_box_nullable_obj(sp_sym_name_handle((sp_sym)id), SP_BUILTIN_STRBUF); }\n", ns);
-    /* Byte-exact interning: a name may hold a NUL, which strcmp cannot see
-       past. The stored entries carry their length (a 0xf1 struct entry in its
-       header, a 0xff literal through strlen, a dyn entry through its heap
-       header), so sp_str_byte_len answers for all three. It is asked only of
-       a candidate whose hash matched.
-
-       sp_sym_intern keeps strlen semantics for its argument: generated code
+    /* sp_sym_intern keeps strlen semantics for its argument: generated code
        calls it with BARE C literals, which have no marker byte in front, and
        asking sp_str_byte_len for one reads past the object. A caller that HAS
        a spinel string -- String#to_sym -- calls the _n form with the real
-       length.
-
-       A miss copies the name into the pool, and a copy made by sp_str_alloc
-       can collect the String being copied when nothing else holds it
-       (`(a + b).to_sym`). The name cannot be named as a root: it may be one
-       of those bare literals, and a root's mark reads the byte in front of
-       its string. So the pool's String is allocated by sp_str_alloc_nogc,
-       which is for a pointer that cannot be rooted. */
-    /* With Threads a miss is added by sp_dyn_syms_add. The pool's String is
-       made before the lock is taken, and under the lock the current index is
-       searched again: another Thread may have made the same name meanwhile,
-       and one name is one Symbol. The index grows before the entry is
-       stored, so a failed growth leaves no entry the index cannot find. */
-    if (mt)
-      buf_printf(b, "static SP_NOINLINE sp_sym sp_dyn_syms_add(const char *s, size_t n, uint32_t h){"
-                     "char *_e=sp_str_alloc_nogc(n);if(n)memcpy(_e,s,n);"
-                     "SP_DYN_SYMS_LOCK();"
-                     "int _f=sp_dsym_find(_e,n,h);if(_f>=0){SP_DYN_SYMS_UNLOCK();return (sp_sym)(%d+_f);}"
-                     "if(sp_ndyn>=sp_dyn_cap)sp_dyn_syms_grow();"
-                     "if((uint32_t)sp_ndyn+1u>((uint32_t)sp_dsym_ix[0]+1u)/2u)sp_dsym_ix_grow();"
-                     "int _id=sp_ndyn;sp_dyn_syms[_id]=_e;SP_ATOMIC_STORE(&sp_ndyn,_id+1,__ATOMIC_RELEASE);"
-                     "sp_dsym_ix_put(_id,h);"
-                     "SP_DYN_SYMS_UNLOCK();return (sp_sym)(%d+_id);}\n", ns, ns);
+       length. */
     buf_printf(b, "%s", g_ext_init_name ? "" : "static ");
-    buf_puts(b, "sp_sym sp_sym_intern_n(const char *s, size_t n){uint32_t h=sp_sym_hash_n(s,n);");
-    if (ns > 0)
-      buf_puts(b, "{uint32_t i=h&SP_SYM_HMASK;uint64_t e;"
-                  "while((e=sp_sym_htab[i])!=0){if((uint32_t)(e>>32)==h){int id=(int)(uint32_t)e-1;const char*_c=sp_sym_names[id];"
-                  "if(sp_str_byte_len(_c)==n&&memcmp(_c,s,n)==0)return (sp_sym)id;}"
-                  "i=(i+1)&SP_SYM_HMASK;}}");
-    buf_printf(b, "int _f=sp_dsym_find(s,n,h);if(_f>=0)return (sp_sym)(%d+_f);", ns);
-    if (mt)
-      buf_puts(b, "return sp_dyn_syms_add(s,n,h);}\n");
-    else
-      buf_printf(b, "if(sp_ndyn>=sp_dyn_cap)sp_dyn_syms_grow();"
-                    "if((uint32_t)sp_ndyn+1u>((uint32_t)sp_dsym_ix[0]+1u)/2u)sp_dsym_ix_grow();"
-                    "char *_d=sp_str_alloc_nogc(n);if(n)memcpy(_d,s,n);"
-                    "int _id=sp_ndyn++;sp_dyn_syms[_id]=_d;sp_dsym_ix_put(_id,h);return (sp_sym)(%d+_id);}\n", ns);
+    buf_puts(b, "sp_sym sp_sym_intern_n(const char *s, size_t n){return sp_dsym_intern(&sp_dsym_tab,s,n);}\n");
     buf_printf(b, "%ssp_sym sp_sym_intern(const char *s){return sp_sym_intern_n(s,s?strlen(s):0);}\n\n",
                g_ext_init_name ? "" : "static ");
   }
@@ -32396,7 +32278,7 @@ static void emit_global_marker(Compiler *c, Buf *b, Buf *mk) {
   /* $0 and the proc calling convention's side channel are marked by the
      runtime's own sp_re_mark_globals (lib/spinel_rt.h), so a program with
      none of the globals above carries no marker and no startup hook. */
-  if (g_cgp.has_dyn_syms) buf_puts(mk, "  sp_mark_dyn_syms();\n");
+  if (g_cgp.has_dyn_syms) buf_puts(mk, "  sp_dsym_mark(&sp_dsym_tab);\n");
   if (g_bigl.n)
     buf_printf(mk, "  for (int _i = 0; _i < %d; _i++) if (sp_bigl[_i]) sp_gc_mark((void *)sp_bigl[_i]);\n",
                g_bigl.n);

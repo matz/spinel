@@ -1821,8 +1821,13 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
                 (direct || nt_vcall(nt, n)) && ie_rself_name_missing(c, nt_str(nt, n, "name"));
   if (missing && nested == IE_IN_ITERATOR) nt_node_set_int((NodeTable *)nt, n, "ie_nested_missing", 1);
+  /* A call of a protected method on another receiver is open where self is kind_of its owner: the test is of the
+     rebound self, which the call reads at run time (protected_rself_cond) */
+  int prot = direct && k == NK_CallNode && nt_ref(nt, n, "receiver") >= 0 &&
+             nt_kind(nt, nt_ref(nt, n, "receiver")) != NK_SelfNode && nt_str(nt, n, "name") &&
+             elab_method_may_be_protected(c, nt_str(nt, n, "name"));
   int r0 = missing && direct ? 1 : missing ? (nested == IE_IN_ITERATOR ? IE_ITER_IVAR : IE_SELF_NESTED) :
-           selfish ? (direct ? 1 : 2) : builtin && nested == IE_IN_LAMBDA ? IE_SELF_NESTED : builtin;
+           selfish ? (direct ? 1 : 2) : builtin && nested == IE_IN_LAMBDA ? IE_SELF_NESTED : builtin || prot;
   int in = nested, r = r0;
   if (k == NK_LambdaNode)
     in = direct || nested == IE_IN_LAMBDA ? IE_IN_LAMBDA : IE_IN_BLOCK;

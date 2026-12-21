@@ -31,6 +31,7 @@ static struct {
   sp_RbVal (*obj_inspect)(int cls_id, void *p, int *found);
   int (*class_is_module)(sp_Class c);
   int (*class_kind_of_name)(int cls_id, const char *name);
+  sp_RbVal (*class_cmp)(sp_RbVal a, sp_RbVal b);
   const char *(*exc_parent)(const char *name);
   sp_RbVal (*to_ary)(sp_RbVal v);
   sp_RbVal (*to_a)(sp_RbVal v);
@@ -381,6 +382,7 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.obj_inspect = sp_obj_inspect_fn;
   fx_kernel_hooks.class_is_module = sp_class_is_module_fn;
   fx_kernel_hooks.class_kind_of_name = sp_class_kind_of_name_fn;
+  fx_kernel_hooks.class_cmp = sp_class_cmp_fn;
   fx_kernel_hooks.exc_parent = sp_user_exc_parent_fn;
   fx_kernel_hooks.to_ary = sp_obj_to_ary_fn;
   fx_kernel_hooks.to_a = sp_obj_to_a_fn;

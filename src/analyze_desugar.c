@@ -39307,9 +39307,8 @@ static int dup_param_taken(char **names, int n, const char *nm) {
   return 0;
 }
 
-/* Does anything under `id` read the local `nm`? (A nested def or class is
-   another scope.) */
-static int dup_param_read(const NodeTable *nt, int id, const char *nm) {
+/* See analyze_internal.h. */
+int an_tree_reads_local(const NodeTable *nt, int id, const char *nm) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
   if (nt_is_scope_owner_kind(k)) return 0;
@@ -39321,18 +39320,18 @@ static int dup_param_read(const NodeTable *nt, int id, const char *nm) {
   if (k == NK_ForwardingSuperNode) return 1;   /* a bare `super` passes the parameters */
   int nr = nt_num_refs(nt, id);
   for (int i = 0; i < nr; i++)
-    if (dup_param_read(nt, nt_ref_at(nt, id, i), nm)) return 1;
+    if (an_tree_reads_local(nt, nt_ref_at(nt, id, i), nm)) return 1;
   int na = nt_num_arrs(nt, id);
   for (int i = 0; i < na; i++) {
     int n2 = 0; const int *ids = nt_arr_at(nt, id, i, &n2);
-    for (int q = 0; q < n2; q++) if (dup_param_read(nt, ids[q], nm)) return 1;
+    for (int q = 0; q < n2; q++) if (an_tree_reads_local(nt, ids[q], nm)) return 1;
   }
   return 0;
 }
 
 static int dup_param_read_in(const NodeTable *nt, int owner, const char *nm) {
-  return dup_param_read(nt, nt_ref(nt, owner, "parameters"), nm) ||
-         dup_param_read(nt, nt_ref(nt, owner, "body"), nm);
+  return an_tree_reads_local(nt, nt_ref(nt, owner, "parameters"), nm) ||
+         an_tree_reads_local(nt, nt_ref(nt, owner, "body"), nm);
 }
 
 /* Rename the repeat `p` of the parameter list `owner` declares (a keyword

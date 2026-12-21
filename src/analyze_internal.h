@@ -1983,6 +1983,10 @@ void detect_bigint_loop_vars(Compiler *c);
 void propagate_bigint_cascade(Compiler *c);
 int cmp_int_asc(const void *a, const void *b);
 int an_alias_first(Compiler *c, const char *nm);
+/* Does anything under node `id` read the local `nm` (a read or an
+   op-write of it, or a bare `super`, which passes the parameters)? A
+   nested def or class is another scope; a block is searched. */
+int an_tree_reads_local(const NodeTable *nt, int id, const char *nm);
 int an_call_target_any(Compiler *c, int u, int (*pred)(Compiler *, int));
 void mp_add(MpIx *ix, const char *k, int sc, int id);
 const int *mp_get(const MpIx *ix, const char *k, int sc, int *n);

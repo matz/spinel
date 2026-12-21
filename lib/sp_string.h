@@ -595,6 +595,9 @@ typedef struct { const char **tab; size_t cap, len; } sp_fstr_table;
 const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char *s, int ascii_name);
 /* The entry of f's bytes and encoding, f itself entered when there is none. */
 const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const char *f);
+/* The entry of s's bytes and encoding, or NULL; enters nothing but the
+   unit's frozen literals. */
+const char *sp_fstr_find(sp_fstr_table *t, const char *const **lits, const char *s);
 void sp_fstr_mark(sp_fstr_table *t);
 /* Typed Symbol#name's cache of one frozen String per Symbol, one per
    generated unit as its Symbol ids are (spinel_rt.h owns and marks it),

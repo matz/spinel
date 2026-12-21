@@ -368,6 +368,16 @@ const char *sp_fstr_intern(sp_fstr_table *t, const char *const **lits, const cha
   return hit;
 }
 
+/* The entry of s's bytes and encoding, or NULL: a query that enters only
+   the unit's frozen literals, under the heap lock. */
+const char *sp_fstr_find(sp_fstr_table *t, const char *const **lits, const char *s) {
+  SP_HEAP_LOCK();
+  sp_fzl_intern(t, lits);
+  const char *hit = sp_fstr_lookup(t, s);
+  SP_HEAP_UNLOCK();
+  return hit;
+}
+
 /* spinel_rt.h's Symbol name cache (sp_sym_name_cache). */
 sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id) {
   /* Even counted static spellings must enter the encoding-aware

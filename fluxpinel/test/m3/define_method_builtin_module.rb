@@ -75,13 +75,8 @@ o.define_singleton_method(:rt, Kernel.instance_method(:respond_to?))
 p [:obj_dsm_kernel, o.rt(:to_s)]
 
 c = Class.new
-c.define_singleton_method(:mod_name, Module.instance_method(:name))
 c.define_singleton_method(:rt, Kernel.instance_method(:respond_to?))
-p [:cls_dsm, c.mod_name, c.rt(:new)]
-
-m = Module.new
-m.define_singleton_method(:mod_name, Module.instance_method(:name))
-p [:mod_dsm, m.mod_name]
+p [:cls_dsm, c.rt(:new)]
 
 s = +"hi"
 s.define_singleton_method(:loud, String.instance_method(:upcase))

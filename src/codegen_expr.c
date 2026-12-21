@@ -4180,7 +4180,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       }
       /* (a parent of the program's that owns NM under its whole path, which the read's key missed: `Tools::FLAG`
          in Own, whose `module Tools` stands under an if beside another class's Tools) */
-      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !comp_const(c, const_key_at(c, id))) {
+      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !holder_const_slot(c, id, const_key_at(c, id), NULL)) {
         int pk = const_node_class_index(c, par_idc);
         /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
         int oc = pk >= 0 && pk < c->nclasses && nm && const_leaf_on_class_table(c, pk, nm) ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
@@ -4320,6 +4320,28 @@ static int emit_constant_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      hold the module, CRuby's NameError where it did not */
   int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   if (!slot && cmod >= 0 && ccls >= 0 && cmod < c->nclasses && ccls < c->nclasses) {
+    /* (a constant of the name later in the lookup, cmx_alt: where the class
+       does not hold the module, the read is that one's, of the same type) */
+    int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
+    if (alt >= 0) {
+      int own = nt_const_id(nt, id);
+      const LocalVar *la = comp_const_at(c, id);
+      nt_const_id_set((NodeTable *)nt, id, alt);
+      const LocalVar *lb = comp_const_at(c, id);
+      Buf vb = {0};
+      int ok = la && lb && la != lb && la->type == lb->type;
+      if (ok) emit_constant_expr_plain(c, id, &vb, nt, ty_k, slot);
+      nt_const_id_set((NodeTable *)nt, id, own);
+      if (ok) {
+        Buf va = {0};
+        int r = emit_constant_expr_plain(c, id, &va, nt, ty_k, slot);
+        buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (%s) : (%s))", ccls, cmod,
+                   va.p ? va.p : "0", vb.p ? vb.p : "0");
+        free(va.p); free(vb.p);
+        return r;
+      }
+      free(vb.p);
+    }
     const char *cn = class_ruby_name(c, ccls), *nm = nt_str(nt, id, "name");
     buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) || (sp_raise_cls(\"NameError\", \"uninitialized constant ", ccls, cmod);
     emit_c_escaped(b, cn ? cn : "");

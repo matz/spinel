@@ -34375,7 +34375,8 @@ static int elem_slots_arms(Compiler *c, int v, int call, int tail, int depth, El
   return a.r;
 }
 /* The `next` or `break` nodes (kind k) that leave the block whose body is
-   `id`: not those of a block, lambda, def or loop inside it. Into a grown
+   `id`: not those of a block, lambda, def or loop inside it. A `return`
+   leaves its method from inside a block or a loop too. Into a grown
    *out; how many, or -1 when the body is too deep to walk. */
 static int block_jumps_d(const NodeTable *nt, int id, NodeKind k, int **out, int *n, int *cap, int depth) {
   if (id < 0) return 0;
@@ -34392,8 +34393,9 @@ static int block_jumps_d(const NodeTable *nt, int id, NodeKind k, int **out, int
      there still leaves the enclosing block. */
   if (nk == NK_ForNode && k == NK_NextNode)
     return block_jumps_d(nt, nt_ref(nt, id, "collection"), k, out, n, cap, depth + 1);
-  if (nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode || nk == NK_WhileNode ||
-      nk == NK_UntilNode || nk == NK_LambdaNode || nk == NK_ForNode || nk == NK_BlockNode) return 0;
+  if (nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode || nk == NK_LambdaNode) return 0;
+  if (k != NK_ReturnNode &&
+      (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode)) return 0;
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (block_jumps_d(nt, _ch, k, out, n, cap, depth + 1) < 0) return -1; }
   return 0;
 }
@@ -34423,12 +34425,12 @@ static int block_jumps_nil(Compiler *c, int blk) {
   return block_next_value_nullable(c, blk) || block_jump_kind_nil(c, blk, NK_BreakNode);
 }
 /* Each value a jump of kind k out of block blk hands on is the array's */
-static int elem_slots_jumps(Compiler *c, int blk, NodeKind k, int depth, ElemSlotFn fn, void *ud) {
+static int elem_slots_jumps(Compiler *c, int blk, NodeKind k, int tail, int depth, ElemSlotFn fn, void *ud) {
   const NodeTable *nt = c->nt;
   int *jv = NULL, n = 0, cap = 0, r = 0;
   int bb = nt_ref(nt, blk, "body");
   if (block_jumps_d(nt, bb, k, &jv, &n, &cap, 0) < 0) r |= fn(c, NULL, ELEM_SLOT_UNKNOWN, 1, ud);
-  for (int i = 0; i < n; i++) r |= elem_slots_d(c, jv[i], 1, depth + 1, fn, ud);
+  for (int i = 0; i < n; i++) r |= elem_slots_d(c, jv[i], tail, depth + 1, fn, ud);
   free(jv);
   return r;
 }
@@ -34493,6 +34495,9 @@ static EmSeen *em_slot(int v, int tail, int bits) {
   return &em_seen[h];
 }
 static int mark_slot_fn(Compiler *c, int *bits, int node, int tail, void *ud);
+static int is_ivar_write_kind(NodeKind k) {
+  return k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
+}
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud);
 static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   if (v < 0) return 0;
@@ -34530,8 +34535,19 @@ static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, 
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   const NodeTable *nt = c->nt;
   int r = 0;
-  /* `next v` / `break v` hand on v */
-  if (nt_kind(nt, v) == NK_NextNode || nt_kind(nt, v) == NK_BreakNode) {
+  /* an ivar write answers the Array its slot then holds: `@l ||= [1]` */
+  if (is_ivar_write_kind(nt_kind(nt, v))) {
+    ClassInfo *wc = NULL;
+    int wiv = nullable_elem_ivar(c, v, &wc);
+    if (wiv >= 0 && ty_is_num_array(wc->ivar_types[wiv])) {
+      int bits = wc->ivar_nullable_int_elem[wiv];
+      r |= fn(c, &bits, v, tail, ud);
+      wc->ivar_nullable_int_elem[wiv] = (unsigned char)bits;
+    }
+    return r | elem_slots_d(c, nt_ref(nt, v, "value"), tail, depth + 1, fn, ud);
+  }
+  /* `next v` / `break v` / `return v` hand on v */
+  if (nt_kind(nt, v) == NK_NextNode || nt_kind(nt, v) == NK_BreakNode || nt_kind(nt, v) == NK_ReturnNode) {
     int jn; const int *jav = nt_call_args(nt, v, &jn);
     return jn == 1 && nt_kind(nt, jav[0]) != NK_SplatNode ? r | elem_slots_d(c, jav[0], tail, depth + 1, fn, ud) : r;
   }
@@ -34539,7 +34555,7 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
      (`b = xs.each { break a }`) */
   { int one, cv = vp_one(nt, v, VPS_NONE, &one) == VP1_NODE ? one : -1;
     int cb = cv >= 0 && nt_kind(nt, cv) == NK_CallNode ? nt_ref(nt, cv, "block") : -1;
-    if (cb >= 0 && nt_kind(nt, cb) == NK_BlockNode) r |= elem_slots_jumps(c, cb, NK_BreakNode, depth, fn, ud); }
+    if (cb >= 0 && nt_kind(nt, cb) == NK_BlockNode) r |= elem_slots_jumps(c, cb, NK_BreakNode, 1, depth, fn, ud); }
   /* a value of several arms is each arm's array (`x = c ? a : b`) */
   int one;
   if (vp_one(nt, v, VPS_NONE, &one) == VP1_NODE && vp_one(nt, one, VPS_ALL, &one) == VP1_MANY)
@@ -34571,7 +34587,7 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
       if (ir->answer == IA_MEMO && van == 1) r |= elem_slots_d(c, vav[0], 1, depth + 1, fn, ud);
       /* the block's value: its tail's arms, and each `next v` */
       r |= elem_slots_arms(c, nt_ref(nt, vblk, "body"), -1, 1, depth, fn, ud);
-      r |= elem_slots_jumps(c, vblk, NK_NextNode, depth, fn, ud);
+      r |= elem_slots_jumps(c, vblk, NK_NextNode, 1, depth, fn, ud);
       return r;
     }
   }
@@ -34580,7 +34596,12 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   else if (nt_kind(nt, recv) == NK_CallNode) iv = object_call_ivar(c, recv, &ci, &mi);
   if (iv < 0 && nt_kind(nt, recv) == NK_CallNode) {
     int tg[CPT_MAX], ntg = cplan_targets(c, recv, tg, CPT_MAX);
-    for (int k = 0; k < ntg; k++) r |= elem_slots_arms(c, scope_body_last(c, tg[k]), recv, 1, depth, fn, ud);
+    for (int k = 0; k < ntg; k++) {
+      /* (the call is a name of what its method answers, as a reader is) */
+      r |= elem_slots_arms(c, scope_body_last(c, tg[k]), recv, tail, depth, fn, ud);
+      if (c->scopes[tg[k]].def_node >= 0)
+        r |= elem_slots_jumps(c, c->scopes[tg[k]].def_node, NK_ReturnNode, tail, depth, fn, ud);
+    }
     return r;
   }
   /* (an ivar's bits are a byte: fn sees them as an int, written back) */
@@ -34757,6 +34778,16 @@ static int nullable_elem_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, vo
   return leaf->kind == VPK_GAVE_UP ? 1 : 0;
 }
 
+/* Can the Array method `mi` answers, at its tail or a `return`, hold a nil? */
+static int method_elem_nilable(Compiler *c, VoWalk *w, int mi, int depth) {
+  if (vo_walk_node(w, scope_body_last(c, mi), depth + 1)) return 1;
+  int def = c->scopes[mi].def_node, n = 0, cap = 0, r = 0, *jv = NULL;
+  if (def >= 0) r = block_jumps_d(c->nt, nt_ref(c->nt, def, "body"), NK_ReturnNode, &jv, &n, &cap, 0) < 0;
+  for (int i = 0; i < n && !r; i++) r = vo_walk_node(w, jv[i], depth + 1);
+  free(jv);
+  return r;
+}
+
 static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -34776,6 +34807,16 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
     ClassInfo *ci = NULL;
     int iv = nullable_elem_ivar(c, v, &ci);
     return (iv >= 0 && (ci->ivar_nullable_int_elem[iv] & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (is_ivar_write_kind(k)) {
+    ClassInfo *ci = NULL;
+    int iv = nullable_elem_ivar(c, v, &ci);
+    if (iv >= 0 && (ci->ivar_nullable_int_elem[iv] & NIE_MARKED)) return VO_STOP_1;
+    return vo_walk_node(w, nt_ref(nt, v, "value"), depth + 1) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_ReturnNode) {
+    int an; const int *av = nt_call_args(nt, v, &an);
+    return an == 1 && vo_walk_node(w, av[0], depth + 1) ? VO_STOP_1 : VO_STOP_0;
   }
   /* A conditional's value is one of its arms, as nullable_int_value walks
      them: the array is marked if any arm's array is. An absent arm is a nil,
@@ -34866,15 +34907,19 @@ static VoAction nullable_elem_on_node(VoWalk *w, int v, int depth, void *ud) {
     /* a method returning such an array: its own tail decides */
     if (nm && rc < 0) {
       int mi = call_target(c, v, -1, nm, CT_TOP, NULL);
-      if (mi > 0) return vo_walk_node(w, scope_body_last(c, mi), depth + 1) ? VO_STOP_1 : VO_STOP_0;
+      if (mi > 0) return method_elem_nilable(c, w, mi, depth) ? VO_STOP_1 : VO_STOP_0;
     }
     /* the same through an object receiver (`k.arr`): the method the class
        chain resolves, or the ivar an attr_reader hands out */
-    if (nm && rc >= 0) {
+    if (nm) {
       ClassInfo *ci = NULL; int mi = -1;
       int iv = object_call_ivar(c, v, &ci, &mi);
-      if (mi > 0) return vo_walk_node(w, scope_body_last(c, mi), depth + 1) ? VO_STOP_1 : VO_STOP_0;
-      return (iv >= 0 && (ci->ivar_nullable_int_elem[iv] & NIE_MARKED)) ? VO_STOP_1 : VO_STOP_0;
+      if (mi > 0) return method_elem_nilable(c, w, mi, depth) ? VO_STOP_1 : VO_STOP_0;
+      if (iv >= 0) return (ci->ivar_nullable_int_elem[iv] & NIE_MARKED) ? VO_STOP_1 : VO_STOP_0;
+      /* (a class method, a reader of self's class or a subclass's) */
+      int tg[CPT_MAX], ntg = cplan_targets(c, v, tg, CPT_MAX);
+      for (int i = 0; i < ntg; i++)
+        if (method_elem_nilable(c, w, tg[i], depth)) return VO_STOP_1;
     }
     return VO_STOP_0;
   }
@@ -41007,8 +41052,11 @@ static void mark_nullable_int_locals(Compiler *c) {
         if (!(wl->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { wl->nullable_int_elem |= NIE_REACH; changed = 1; }
       }
     }
-    /* the same slot written through an ivar */
-    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
+    /* the same slot written through an ivar, by `=`, `||=` or `&&=` */
+    static const NodeKind iv_writes[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
+                                          NK_InstanceVariableAndWriteNode };
+    for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, iv_writes[q], id) {
       int v = nt_ref(nt, id, "value");
       if (v < 0) continue;
       ClassInfo *ci = NULL;

@@ -1700,9 +1700,15 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         LocalVar *clv = csc ? scope_local(csc, bp0) : NULL;
         emit_indent(g_pre, g_indent);
         /* (one representation: in the parameter slot's face) */
-        int clh = repr_of_slot(c, clv).handle;
-        buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
-                   str_handle_face_open(clh), t, str_handle_face_close(clh));
+        Repr crp = repr_of_slot(c, clv);
+        int clh = crp.handle;
+        /* (a slot the body also writes another kind to holds the tag boxed,
+           its handle itself) */
+        if (crp.kind == RK_BOXED)
+          buf_printf(g_pre, "lv_%s = sp_box_obj(_ctagh%d, SP_BUILTIN_STRBUF);\n", rename_local(bp0), t);
+        else
+          buf_printf(g_pre, "lv_%s = %s_ctagh%d%s;\n", rename_local(bp0),
+                     str_handle_face_open(clh), t, str_handle_face_close(clh));
       }
     }
     if (tag_kind >= 0) {

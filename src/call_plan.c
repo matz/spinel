@@ -879,6 +879,8 @@ static int cplan_top_def_live_hist(Compiler *c, const char *name, int *cell) {
   ElabVersion vs[VER_MAX_ARMS];
   if (!name || elab_main_object_one_entry(c, name) ||
       builtin_answers_ahead_of(core_class_name(CORE_OBJECT), name, NULL)) return 0;
+  /* (one of the compiler's own helpers is no def the program runs: it answers from the start) */
+  if (comp_name_is_private_helper(c, name)) return 0;
   int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
   if (nv < 1 || vs[0].cell < 0) return 0;
   for (int i = 0; i < nv; i++) {

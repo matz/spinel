@@ -24704,12 +24704,19 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
 
 /* The first source position of a write of the hook's parameter in node, and the last of a super, as line << 20 | col
    (lo, hi kept across the walk) */
+/* `base = base`: a write of the parameter that keeps the value it holds */
+static int lr_feat_self_write(const NodeTable *nt, int w, const char *param) {
+  if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+  int v = nt_ref(nt, w, "value");
+  return v >= 0 && nt_kind(nt, v) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, v, "name"), param) &&
+         nt_int(nt, v, "depth", 0) == nt_int(nt, w, "depth", 0);
+}
 static void lr_feat_param_span(const NodeTable *nt, int node, const char *param, long long *first_w, long long *last_s) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   long long at = nt_int(nt, node, "node_line", 0) << 20 | (nt_int(nt, node, "node_col", 0) & 0xfffff);
   if (nt_is_lvar_kind(k) && k != NK_LocalVariableReadNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), param) &&
-      at < *first_w) *first_w = at;
+      !lr_feat_self_write(nt, node, param) && at < *first_w) *first_w = at;
   if (nt_is_super_kind(k) && at > *last_s) *last_s = at;
   if (lr_feat_stops(k)) return;
   int ch;
@@ -24740,7 +24747,8 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
       const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
       w = bn == 1 && nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause") < 0 ? bs[0] : -1;
     }
-    if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), param)) wrote = 1;
+    if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), param) &&
+        !lr_feat_self_write(nt, w, param)) wrote = 1;
   }
   return 0;
 }
@@ -24777,6 +24785,8 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
     free(deps);
     return 1;
   }
+  /* (`base = base` keeps the value: nothing runs) */
+  if (lr_feat_self_write(nt, s, param)) return 1;
   if (c->lrec) c->lrec->feat.anc_dirty = 1;
   if (k == NK_ForwardingSuperNode) return nt_ref(nt, s, "block") < 0;
   if (k == NK_SuperNode) {

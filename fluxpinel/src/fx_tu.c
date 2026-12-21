@@ -276,7 +276,6 @@ static void fx_lock_init(void) {}
 typedef struct {
   const void *kwhash;
   int vcall;
-  int mm_why;
 } FxPark;
 static void fx_park_save(FxPark *p);
 static void fx_park_restore(const FxPark *p);

@@ -25,7 +25,7 @@ typedef enum { FX_M_DEF, FX_M_READER, FX_M_WRITER, FX_M_FFI, FX_M_ENTRY, FX_M_EX
 enum { FX_VIS_PUBLIC, FX_VIS_PRIVATE, FX_VIS_PROTECTED };
 
 /* Why a call missed, for the words of NoMethodError (fx_no_method). */
-enum { FX_MISS_METHOD, FX_MISS_VCALL, FX_MISS_PRIVATE, FX_MISS_PROTECTED };
+enum { FX_MISS_METHOD, FX_MISS_VCALL, FX_MISS_PRIVATE, FX_MISS_PROTECTED, FX_MISS_SUPER };
 
 /* The class id and the slot of the last access of one ivar. An object of
    that class id keeps the ivar at that slot, because a slot never moves.
@@ -234,6 +234,7 @@ typedef struct FxFrameStack {
   int depth, cap;
   int bop_depth, bop_answered;    /* the shadow trace of fx_builtin_call */
   const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
+  int mm_why;                     /* the reason of the last miss (FX_MISS_*), which a method_missing's super reads; CRuby keeps it per fiber */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -466,8 +467,6 @@ typedef struct {
                             that a later definition replaced, as a call of it
                             can still run; marked by the mark hook */
   int nprocs, procs_cap;
-  int mm_why;            /* why the call of the running method_missing hook
-                            missed (FX_MISS_*), for a super from the hook */
   int nusing;            /* the refinements active in all files: zero means no
                             call looks for one */
   int nundefs;           /* the undef entries of all tables: zero means no call
@@ -510,12 +509,10 @@ static inline void fx_strs_insert(sp_StrArray *a, sp_int i, const char *s) {
 static void fx_park_save(FxPark *p) {
   p->kwhash = L.kwhash;
   p->vcall = L.vcall;
-  p->mm_why = L.mm_why;
 }
 static void fx_park_restore(const FxPark *p) {
   L.kwhash = p->kwhash;
   L.vcall = p->vcall;
-  L.mm_why = p->mm_why;
 }
 
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);

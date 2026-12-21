@@ -2263,7 +2263,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
   if (!strcmp(name, "method_missing") && argc >= 1 && argv[0].tag == SP_TAG_SYM)
-    fx_no_method_args(f->self, sp_sym_to_s((sp_sym)argv[0].v.i), argc - 1, argv + 1, L.mm_why);
+    fx_no_method_args(f->self, sp_sym_to_s((sp_sym)argv[0].v.i), argc - 1, argv + 1, fx_fs()->mm_why);
   if (!strcmp(name, "respond_to_missing?")) return sp_box_bool(0);
   /* the builtin instance_variables_to_inspect: nil, each variable */
   if (!strcmp(name, "instance_variables_to_inspect") && argc == 0) return sp_box_nil();

@@ -32772,6 +32772,18 @@ static int ts_forwards(Compiler *c, int root, const char *pn, const int *tested,
   { int _ch; for (NtChildIter _ci = nt_children(nt, root); !found && nt_child_next(nt, &_ci, &_ch); ) found = ts_forwards(c, _ch, pn, tested, ntested, count); }
   return found;
 }
+/* May a runtime hook or an implied call run a method of this name, besides the calls that name it: an operator (a
+   builtin's comparison or fold, sp_user_binop_dispatch), an object hook, a conversion, a lifecycle callback, or a
+   builtin written in Ruby under a "__" name? */
+static int name_runs_by_hook(const char *name) {
+  if (name[0] == '_' && name[1] == '_') return 1;
+  if (!(isalpha((unsigned char)name[0]) || name[0] == '_') ||
+      is_object_hook_name(name) || method_name_implicitly_invoked(name))
+    return 1;
+  static const char *const lifecycle[] = { "initialize", "method_missing", "respond_to_missing?", "inherited",
+                                           "included", "extended", "prepended", "method_added", NULL };
+  return str_in(name, lifecycle);
+}
 /* May s be copied at all (make_type_clones's shape and name rules)? */
 static int ts_copyable(const Scope *src) {
   if (src->body < 0 || !src->name || src->yields || src->is_proc_form || src->ts_source || src->pf_clone ||
@@ -32782,13 +32794,7 @@ static int ts_copyable(const Scope *src) {
   /* (a builtin written in Ruby -- builtins/*.rb, desugared under a "__"
      name -- is written for every representation of its receiver, an
      Integer's Bignum among them: it keeps its one body) */
-  if (src->name[0] == '_' && src->name[1] == '_') return 0;
-  if (!(isalpha((unsigned char)src->name[0]) || src->name[0] == '_') ||
-      is_object_hook_name(src->name) || method_name_implicitly_invoked(src->name))
-    return 0;
-  static const char *const lifecycle[] = { "initialize", "method_missing", "respond_to_missing?", "inherited",
-                                           "included", "extended", "prepended", "method_added", NULL };
-  return !str_in(src->name, lifecycle);
+  return !name_runs_by_hook(src->name);
 }
 int make_type_clones(Compiler *c) {
   unsigned long long work = nt_work_now();
@@ -32987,6 +32993,46 @@ static int pf_block_reads_name(const NodeTable *nt, int id, const char *name, in
   return 0;
 }
 
+/* May the clone of src, made for a `&b` a block of the body reads (blk_captured) and for no other reason, go unwritten
+   where b is no cell (pf_blk_cell_only)? The clone has more callers than the reasons that make one: the cls_id switch
+   of an override (takes_class_dispatch, a Struct's too), a super into a mixin's copy or a prepended method
+   (comp_super_shadow), a builtin reopen's block call (emit_reopen_block_call) on any receiver kind. So this answers
+   yes only for a method none of those can reach: a program class's own method, defined once in its hierarchy, with no
+   mixin or prepend over the name; anything else keeps its clone, as every clone was kept before. */
+static int pf_blk_cell_only_ok(Compiler *c, const Scope *src) {
+  if (src->class_id < 0 || src->class_id >= c->nclasses || !src->name || src->origin_module_ci || src->replaced ||
+      src->entry != ENTRY_NONE || src->ctor_cycle)
+    return 0;
+  /* (a name a hook runs -- an operator a builtin's comparison or fold calls, a conversion, a mixin's copy, a
+     synthesized helper -- or one a hook table lists, a setter, reaches the clone by paths of its own) */
+  size_t nl = strlen(src->name);
+  if (name_runs_by_hook(src->name) || cplan_hook_op_arity(src->name) >= 0 || src->name[nl - 1] == '=') return 0;
+  const ClassInfo *ci = &c->classes[src->class_id];
+  if (!ci->name || ci->is_struct || ci->is_data || ci->is_value_type || ci->is_native_class ||
+      is_builtin_reopen(ci->name) || (!src->is_cmethod && comp_class_is_module(c, ci)))
+    return 0;
+  char key[320];
+  snprintf(key, sizeof key, "%s%s", src->is_cmethod ? "self." : "", src->name);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k != src->class_id && !is_descendant(c, k, src->class_id) && !is_descendant(c, src->class_id, k)) continue;
+    if (comp_prep_chain_target(c, k, key)) return 0;
+    /* (nor one an alias or a reader up or down the hierarchy names as well: the call dispatches on the class, whose
+       arm for src's class runs the clone; neither is a def call_target's own answer sees) */
+    const ClassInfo *kc = &c->classes[k];
+    for (int i = 0; i < kc->naliases; i++)
+      if (kc->alias_new[i] && sp_streq(kc->alias_new[i], src->name)) return 0;
+    for (int i = 0; i < kc->nreaders; i++)
+      if (kc->readers[i] && sp_streq(kc->readers[i], src->name)) return 0;
+    /* (nor one a chain names: a super reaches it, comp_super_shadow) */
+    for (int j = 0; j < c->classes[k].nprep_chain; j++)
+      if (sp_streq(c->classes[k].prep_to[j], src->name) || sp_streq(c->classes[k].prep_to[j], key)) return 0;
+    if (k != src->class_id &&
+        call_target(c, -1, k, src->name, CT_OWN | (src->is_cmethod ? CT_CMETHOD : 0), NULL) >= 0)
+      return 0;
+  }
+  return 1;
+}
+
 int make_yield_proc_forms(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -33077,10 +33123,14 @@ int make_yield_proc_forms(Compiler *c) {
     int named = pf_scope_named(c, src, src->name);
     int entry_arm = (src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields) ||
                     (s < n0 && entry_arms[s]);
-    if (src->class_id >= 0 && !shadow_clone && !exc_init && !display && !conv && !exc_text && !hook && !case_eqq &&
-        !init_version && !entry_arm && !blk_captured && !pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) &&
-        !pf_alias_wanted(c, src) && !pf_in_class_dispatch(c, src) && !(src->ctor_cycle && ctor_graph_init(c, s)))
-      continue;
+    /* (whether a caller other than the unspliced call of blk_captured may run the clone) */
+    int other_caller = src->class_id < 0 || shadow_clone || exc_init || display || conv || exc_text || hook ||
+                       case_eqq || init_version || entry_arm ||
+                       pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
+                       pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s));
+    if (!other_caller && !blk_captured) continue;
+    /* (a clone the settle may leave unwritten: one for blk_captured alone, of a method nothing else reaches it from) */
+    int keep_clone = other_caller || !pf_blk_cell_only_ok(c, src);
     /* A method the program reopens has two definitions in the scope table
        and the last one wins (comp_method_in_class): only that one gets the
        clone. Cloning the first left the poly dispatch arm running the
@@ -33096,7 +33146,12 @@ int make_yield_proc_forms(Compiler *c) {
        the by-name lookups while still mangling to a valid C identifier. */
     char pfname[192];
     snprintf(pfname, sizeof pfname, "%s#pf", src->name);
-    if (src->pf_clone) continue;
+    if (src->pf_clone) {
+      /* (a reason found in a later round keeps the clone whatever b is, for good: no round sets the flag on a
+         clone made already) */
+      if (keep_clone) c->scopes[src->pf_clone - 1].pf_blk_cell_only = 0;
+      continue;
+    }
     int nb = cplan_clone_proc_body(c, src->body);
     if (nb < 0) continue;
     comp_scope_new(c, pfname, src->def_node);
@@ -33125,6 +33180,7 @@ int make_yield_proc_forms(Compiler *c) {
                                                            : sp_xstrdup("__pf_blk");
     dst->is_proc_form = 1;
     dst->pf_source = s + 1;
+    dst->pf_blk_cell_only = !keep_clone;
     src->pf_clone = di + 1;
     walk_scope(c, nb, di, dst->class_id);
     /* The defaults are the clone's own too: one reading an earlier parameter
@@ -33182,6 +33238,125 @@ int make_yield_proc_forms(Compiler *c) {
   free(implied_sites.name);
   mtab_leave(c);
   return made;
+}
+
+/* May default `node` read self: hold self, an instance or class variable, super, a yield, or a call with no receiver
+   (a loose superset of what reopen_self_defaults reads, which answers a receiverless call by the class's methods:
+   `defined?(x)`, `rand` or `format` keep the clone here, as master writes it)? */
+static int pf_default_may_read_self(const NodeTable *nt, int node, int depth) {
+  if (node < 0) return 0;
+  if (depth > 60) return 1;
+  switch (nt_kind(nt, node)) {
+  case NK_NONE: return 0;
+  case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_YieldNode:
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableAndWriteNode:
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
+  case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableAndWriteNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
+    return 1;
+  case NK_CallNode:
+    if (nt_ref(nt, node, "receiver") < 0) return 1;
+    break;
+  default: break;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++)
+    if (pf_default_may_read_self(nt, nt_ref_at(nt, node, i), depth + 1)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
+    int an = 0; const int *ids = nt_arr_at(nt, node, i, &an);
+    for (int j = 0; j < an; j++)
+      if (pf_default_may_read_self(nt, ids[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+
+/* Does every splice of src's method go through, so that no call falls back to its proc form? A splice declines a
+   method whose defaults read self (pf_default_may_read_self keeps the clone for any that may), a body local of a type it cannot
+   hold (emit_inline_call_x), and a call that enters its own splice again (a cycle of calls by name, back to src)
+   calls the clone; the rename budget it passes by when the clone is unwritten. Any other scope on the way that the
+   walk cannot follow by name answers no. */
+static int pf_splice_holds(Compiler *c, const Scope *src) {
+  /* (a default that may read self: a splice declines it where the receiver has no handle, reopen_self_defaults) */
+  for (int i = 0; i < src->nparams; i++)
+    if (src->pdefault && pf_default_may_read_self(c->nt, src->pdefault[i], 0)) return 0;
+  for (int i = 0; i < src->nlocals; i++) {
+    const LocalVar *lv = &src->locals[i];
+    if (src->blk_param && lv->name && sp_streq(lv->name, src->blk_param)) continue;
+    if (!is_scalar_ret(lv->type)) return 0;
+  }
+  int self = (int)(src - c->scopes), ok = 1;
+  unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
+  int *q = sp_xmalloc(sizeof *q * (size_t)c->nscopes), qn = 0;
+  q[qn++] = self; seen[self] = 1;
+  for (int h = 0; h < qn && ok; h++) {
+    const Scope *s = &c->scopes[q[h]];
+    if (!s->name) { ok = 0; break; }
+    for (int id = an_calls_named_first(c, s->name); id >= 0 && ok; id = an_calls_named_next(id)) {
+      const Scope *e = comp_scope_of(c, id);
+      int ei = e ? (int)(e - c->scopes) : 0;
+      if (ei <= 0) continue;              /* (the top level: no call reaches it) */
+      if (ei == self) { ok = 0; break; }
+      if (!seen[ei]) { seen[ei] = 1; q[qn++] = ei; }
+    }
+  }
+  free(seen); free(q);
+  return ok;
+}
+
+/* Is every call naming src's method, on the settled types, one on self or on a receiver typed src's class or a class
+   below it (a class method's: on a constant naming a class)? A receiver of any other type, a boxed one among them,
+   may dispatch to the method's clone (pf_settle_blk_cell_clones). */
+static int pf_calls_direct(Compiler *c, const Scope *src) {
+  const NodeTable *nt = c->nt;
+  for (int id = an_calls_named_first(c, src->name); id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      const Scope *encl = comp_scope_of(c, id);
+      if (!encl || encl->class_id < 0 || !!encl->is_cmethod != !!src->is_cmethod ||
+          (encl->class_id != src->class_id && !is_descendant(c, encl->class_id, src->class_id)))
+        return 0;
+      continue;
+    }
+    TyKind rt = infer_type(c, recv);
+    if (src->is_cmethod) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, recv)) || rt == TY_POLY) return 0;
+      continue;
+    }
+    if (!ty_is_object(rt)) return 0;
+    int rc = ty_object_class(rt);
+    if (rc != src->class_id && !is_descendant(c, rc, src->class_id)) return 0;
+  }
+  return 1;
+}
+
+/* A clone made only for a `&b` a block of the body reads (pf_blk_cell_only) runs where a call is not spliced because
+   that b is a cell (emit_inline_call_x): the call's method's b, for the method whose clone it is (comp_scope_pf_clone,
+   the source or a def that runs it by name). The capture marking has settled which: where no such b is a cell, every
+   call splices and the clone is not written (pf_unrun, proc_form_live); its parameters, which no call binds, would be
+   boxed. After the last capture marking (an_phase_reconcile_check). */
+static void pf_settle_blk_cell_clones(Compiler *c) {
+  int any = 0;
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].is_proc_form && c->scopes[s].pf_blk_cell_only) { c->scopes[s].pf_unrun = 1; any = 1; }
+  if (!any) return;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *m = &c->scopes[mi];
+    if (!m->yields || !m->blk_param || !m->blk_param[0]) continue;
+    LocalVar *bl = scope_local(m, m->blk_param);
+    int pf = bl && bl->is_cell ? comp_scope_pf_clone(c, m) : -1;
+    if (pf >= 0) c->scopes[pf].pf_unrun = 0;
+  }
+  /* A receiver the late widening or the backstops turned poly after the last round dispatches to the clone too: on
+     the settled types every call of the name must be on self or on an object typed the method's class (a class
+     method's: on a constant), or the clone is kept */
+  for (int s = 1; s < c->nscopes; s++) {
+    Scope *d = &c->scopes[s];
+    if (!d->pf_unrun) continue;
+    int si = proc_form_source(c, s);
+    const Scope *src = si >= 0 ? &c->scopes[si] : NULL;
+    if (!src || !pf_calls_direct(c, src) || !pf_splice_holds(c, src)) d->pf_unrun = 0;
+  }
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].pf_unrun) comp_touch_scope(s);
 }
 
 /* Names whose miss answers nil while the type stays TY_INT (a search index, a
@@ -59991,6 +60166,8 @@ void analyze_program(Compiler *c) {
   AN_PHASE("env_value_recv_check", an_env_value_recv_check(c));
   AN_PHASE("env_value_flows", an_env_value_flows(c));
   AN_PHASE("reconcile_check", an_phase_reconcile_check(c));
+  /* (after the last capture marking, ahead of the reachability that asks proc_form_live) */
+  AN_STEP_V("pf_settle_blk_cell_clones", pf_settle_blk_cell_clones(c));
   /* once more on the settled types, which tell a builtin receiver's call
      from a program method's (cr_recv_builtin_value) */
   AN_STEP_V("compute_reachable", compute_reachable(c, 2));

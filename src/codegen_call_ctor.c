@@ -654,7 +654,7 @@ void ctor_arm_arg(Compiler *c, Scope *is, int j, const char *val, int pd_uid,
                          Buf *pdpre, Buf *args) {
   const char *pn = is && is->pnames ? is->pnames[j] : NULL;
   LocalVar *pv = pn ? scope_local(is, pn) : NULL;
-  if (!pd_uid || !pn || g_ren.n >= MAX_RENAME) {
+  if (!pd_uid || !pn) {
     buf_puts(args, val);
     return;
   }

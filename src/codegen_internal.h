@@ -142,13 +142,23 @@ const char *raise_fn(const char *fn);
 /* Inlining a yielding method: method-local names are renamed (to avoid
    clashing with the call site's locals), and yield emits the active
    block's body. g_block_id is the current BlockNode for yield (-1 if
-   none). The rename map holds only the inlined method's locals. */
+   none). The table grows as entries are pushed (ren_push), so no entry is
+   ever refused. MAX_RENAME is no bound of the table's: it is the budget of
+   a splice, past which a yielding method's splice (emit_inline_call_x) runs
+   the method's written proc form instead; one with no written clone to run
+   splices anyway. A construction into a yielding initialize has no other
+   code to run and always splices. (The super splice still declines past it,
+   to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
+/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
+   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+#define ORDERED_BIND_MAX 64
 typedef struct {
-  Buf from[MAX_RENAME];
-  Buf to[MAX_RENAME];
-  int n;
+  Buf *from;
+  Buf *to;
+  int n, cap;
 } CgRenames;
+void ren_reserve(int need);
 extern CgRenames g_ren;
 const char *ren_push(const char *from, const char *to_fmt, ...) __attribute__((format(printf, 2, 3)));
 /* Entries copied aside while the table is cut back below them. */
@@ -2599,6 +2609,8 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
 /* 1 when a parameter default reads an earlier parameter: it must be evaluated
    with that parameter bound (see emit_args_filled). */
 int default_refs_earlier_param(Compiler *c, Scope *m);
+/* Does parameter i's default read (or write) a parameter before it? */
+int default_refs_earlier_param_at(Compiler *c, Scope *m, int i);
 int opt_before_required(Compiler *c, Scope *m);
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread);
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap);

@@ -627,6 +627,14 @@ typedef struct {
   int pf_clone;
   int pf_source;
   int pf_by_name;
+  /* a proc-form clone made only because a block of the body reads the `&b`,
+     of a method no other path reaches the clone of (pf_blk_cell_only_ok):
+     whether that block runs as a proc, and b needs its cell, is known only
+     once the yield lowering and the capture marking have run; pf_unrun is the
+     settled answer (pf_settle_blk_cell_clones): b is no cell, every call
+     splices the source, and nothing runs the clone (proc_form_live) */
+  unsigned char pf_blk_cell_only;
+  unsigned char pf_unrun;
   /* a type clone (make_type_clones): 1 + the method it copies, the copy
      the calls passing one settled argument type bind instead (Compiler
      ts_site); 0 for none */

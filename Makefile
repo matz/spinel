@@ -1326,6 +1326,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	  awk "/^struct sp_$${cls}_s \\{/,/^\\}/" "$$tmp/gpr.c" | grep -Fq 'sp_StrStrHash * iv_headers;' || { echo "infer-test: FAIL (a pending getter receiver widened $$cls headers)"; ok=0; }; \
 	done; \
 	else echo "infer-test: getter_pending_receiver skipped (no rbs parser)"; fi; \
+	$(SPINEL) test/proc_form_unrun_block_param_read_in_place.rb -c --no-line-map -o "$$tmp/pfu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (proc_form_unrun_block_param_read_in_place: -c)"; ok=0; }; \
+	! grep -q '_pf(' "$$tmp/pfu.c" || { echo "infer-test: FAIL (a yielding method whose &blk only a block run in place reads got a proc form no call runs, its parameters boxed)"; ok=0; }; \
 	$(SPINEL) test/getter_pending_receiver_fallback.rb -c --no-line-map -o "$$tmp/gpf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (getter_pending_receiver_fallback: -c)"; ok=0; }; \
 	awk '/^struct sp_Ring_s \{/,/^\}/' "$$tmp/gpf.c" | grep -Fq 'sp_PolyPolyHash * iv_data;' || { echo "infer-test: FAIL (an unknown getter receiver lost its conservative write)"; ok=0; }; \
 	$(SPINEL) test/getter_boxed_receiver_owners.rb -c --no-line-map -o "$$tmp/gbo.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (getter_boxed_receiver_owners: -c)"; ok=0; }; \

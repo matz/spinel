@@ -514,7 +514,7 @@ static int module_sure_has_const(Compiler *c, int m, const char *nm) {
   return r;
 }
 /* See compiler.h. */
-int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey) {
+int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey, int *fallback) {
   *mkey = NULL;
   if (k < 0 || k >= c->nclasses || !nm || strstr(nm, "::") || c->classes[k].is_builtin_const || c->classes[k].is_native_class)
     return -1;
@@ -541,6 +541,7 @@ int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const cha
     }
     if (sure) {
       if (here || mod < 0) return -1;
+      *fallback = j;
       *mkey = key;
       return mod;
     }

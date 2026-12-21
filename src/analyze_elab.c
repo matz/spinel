@@ -29614,8 +29614,31 @@ int elab_mixin_may_not_run(const LrMixin *m) {
 /* See analyze.h. */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
   int made = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1;
-  return m->cond || m->may || !m->applied ||
-         ((m->kind == LR_INCLUDE || m->kind == LR_PREPEND) && made >= 0 && m->open >= 0 && m->open != made);
+  if (m->cond || m->may || !m->applied) return 1;
+  if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || made < 0 || m->open < 0) return 0;
+  if (m->open != made) return 1;
+  /* The first opening can also read a superclass constant, then
+     include a module that shadows it, then call the same reader again.
+     Give that edge an ancestry cell at the include statement. */
+  int parent = c->classes[cls].parent;
+  if (parent < 0 || parent == comp_core_class(c, CORE_OBJECT)) return 0;
+  int list = nt_ref(c->nt, made, "body"), count = 0;
+  if (list >= 0 && nt_kind(c->nt, list) == NK_StatementsNode) {
+    const int *body = nt_arr(c->nt, list, "body", &count);
+    if (count && body[0] == m->node) return 0;
+  }
+  int mod = elab_mixin_module(c, m);
+  if (mod < 0) return 0;
+  LoadRecord *r = c->lrec;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != LR_KEY_CONST || h->b != lr_const_owner(mod) || !h->n) continue;
+    for (int k = parent, n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++) {
+      const LrHist *other = lr_hist(r, LR_KEY_CONST, lr_const_owner(k), h->name, 0);
+      if (other && other->n) return 1;
+    }
+  }
+  return 0;
 }
 /* elab_runs_below's walk of d's chain: the first owner with an entry of the name decides */
 typedef struct { Compiler *c; const char *name; int upto; const int *nodes; int n, entry, o; } LrBelow;

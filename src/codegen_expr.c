@@ -3775,27 +3775,17 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     LocalVar *raw_cv = holder_of_node(c, id, &ch) ? ch.lv : NULL;
     LocalVar *cv = raw_cv;
     if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
-    /* a constant holding the shared handle (#6765) */
-    if (cv && !slot && ch.r.handle) {
-      emit_const_read_open(c, id, cv, b);
-      /* A read during the constant's own Class.new init raises. */
-      if (cv->init_guarded) {
-        Buf ref = {0};
-        buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), cst_%s) : cst_%s)",
-                   nm, nm, nm, nm);
-        str_read_handle(b, ref.p);
-        free(ref.p);
-      } else str_read_named_handle(b, "cst_", nm);
-      emit_const_read_close(c, id, cv, b);
-      return 1;
-    }
     if (cv && cv->type != TY_UNKNOWN) {
       if (cv->init_guarded) {
         /* a read during the const's own Class.new init raises NameError */
         emit_const_read_open(c, id, cv, b);
-        buf_printf(b, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\","
+        Buf ref = {0};
+        buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\","
                       " \"uninitialized constant %s\"), %scst_%s) : %scst_%s)",
                    nm, nm, slot ? "&" : "", nm, slot ? "&" : "", nm);
+        if (!slot && ch.r.handle) str_read_handle(b, ref.p);
+        else buf_puts(b, ref.p);
+        free(ref.p);
         emit_const_read_close(c, id, cv, b);
       }
       else emit_const_slot_read(c, id, cv, nm, slot, 1, b);
@@ -4089,13 +4079,6 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       else buf_puts(b, sref);
       return 1;
     }
-    /* a constant holding the shared handle (#6765) */
-    if (cpcv && !slot && cph.r.handle) {
-      emit_const_read_open(c, id, cpcv, b);
-      str_read_named_handle(b, "cst_", nm);
-      emit_const_read_close(c, id, cpcv, b);
-      return 1;
-    }
     if (cpcv && cpcv->type != TY_UNKNOWN) { emit_const_slot_read(c, id, cpcv, nm, slot, 1, b); return 1; }
     if (nm && sp_streq(nm, "ARGV")) { buf_puts(b, c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly()" : "sp_get_ARGV()"); return 1; }
     if (nm && sp_streq(nm, "ARGF")) { buf_puts(b, "(&sp_argf_obj)"); return 1; }
@@ -4186,13 +4169,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         int oc = pk >= 0 && pk < c->nclasses && nm && const_leaf_on_class_table(c, pk, nm) ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
         if (oc >= 0 && c->consts[oc].type != TY_UNKNOWN) {
           LocalVar *ov = &c->consts[oc];
-          if (!slot && repr_of_slot(c, ov).handle) {
-            /* (a constant holding the shared handle, as the keyed read's arm above reads one) */
-            emit_const_read_open(c, id, ov, b);
-            str_read_named_handle(b, "cst_", ov->name);
-            emit_const_read_close(c, id, ov, b);
-          }
-          else emit_const_slot_read(c, id, ov, ov->name, slot, 1, b);
+          emit_const_slot_read(c, id, ov, ov->name, slot, 1, b);
           return 1;
         }
       }

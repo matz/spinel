@@ -22840,7 +22840,7 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   Scope *m = &c->scopes[mi];
   int pi;
   LocalVar *p = arm_arg_local(c, m, &pi);
-  if (!p || !(ty_is_object(p->type) || p->type == TY_POLY) || !scope_written(c, m) ||
+  if (!(init_copy_takes_star(m) || (p && (ty_is_object(p->type) || p->type == TY_POLY))) || !scope_written(c, m) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
   for (int i = 0; i < m->nparams; i++)
     if (i != pi && i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
@@ -22937,11 +22937,12 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
                                      const char *orig_box, const char *orig_ptr, Buf *b) {
   Scope *m = &c->scopes[mi];
   int pi;
-  TyKind pt = arm_arg_local(c, m, &pi)->type;
-  char self[160], a0[160];
+  LocalVar *p = arm_arg_local(c, m, &pi);
+  char self[160], a0[320];
   snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
-  if (pt == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
-  else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(pt)].c_name, orig_ptr);
+  if (init_copy_takes_star(m)) init_copy_star_arg(orig_box, a0, sizeof a0);
+  else if (p->type == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
+  else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(p->type)].c_name, orig_ptr);
   emit_init_copy_call(c, -1, m, self, pi, a0, -1, clone, b);
 }
 

@@ -1504,6 +1504,89 @@ static void emit_obj_struct_copy(Compiler *c, int cid, int to, int td, Buf *b) {
              class_needs_scan(dci) ? "__gc_scan" : "", td, to);
   if (any) buf_puts(b, "} } ");
 }
+
+/* A copy hook that takes `*` alone gets the original in an Array. */
+int init_copy_takes_star(const Scope *m) { return m && m->nparams == 1 && m->rest_idx == 0; }
+void init_copy_star_arg(const char *boxed, char *out, size_t n) {
+  snprintf(out, n, "({ sp_PolyArray *_ia = sp_PolyArray_new(); SP_GC_ROOT(_ia); sp_PolyArray_push(_ia, %s); _ia; })", boxed);
+}
+
+/* The hook ic (defined at defcls) on the copy _t<td> of the original _t<to>, an instance of class cid. */
+static void emit_copy_hook_on(Compiler *c, int id, int ic, int defcls, int cid, int to, int td, int freeze, Buf *b) {
+  if (ic < 0) return;
+  Scope *m = &c->scopes[ic];
+  int pi;
+  LocalVar *original = arm_arg_local(c, m, &pi);
+  TyKind ictp = original ? original->type : TY_UNKNOWN;
+  int star = init_copy_takes_star(m);
+  /* (a parameter the seeding pass typed as any object class: it unifies to a common ancestor when both a
+     parent and a subclass are dup'd, and the original is cast to it. TY_POLY: boxed) */
+  if (!star && !ty_is_object(ictp) && ictp != TY_POLY) return;
+  char self[160], a0[320], boxed[64];
+  snprintf(self, sizeof self, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
+  /* (the object's own class, which a subclass that inherits the hook carries; an exception's cls_id is not set,
+     and its hook runs only on an object of exactly cid) */
+  if (class_is_exc_subclass(c, cid)) snprintf(boxed, sizeof boxed, "sp_box_obj(_t%d, %d)", to, cid);
+  else snprintf(boxed, sizeof boxed, "sp_box_obj(_t%d, _t%d->cls_id)", to, to);
+  if (star) init_copy_star_arg(boxed, a0, sizeof a0);
+  else if (ictp == TY_POLY) snprintf(a0, sizeof a0, "%s", boxed);
+  else snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
+  emit_init_copy_call(c, id, m, self, pi, a0, freeze, NULL, b);
+}
+
+/* The copy's hook, picked by the class the object has: a subclass of cid may define its own, which a dup
+   in an inherited method runs. */
+static void emit_copy_hooks(Compiler *c, int id, const char *hook, int cid, int ic, int defcls, int to, int td,
+                            int freeze, Buf *b) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *kc = &c->classes[k];
+    if (k == cid || !kc->instantiated || kc->is_value_type || kc->is_native_class || kc->is_singleton_of ||
+        !is_descendant(c, k, cid) || comp_class_is_module(c, kc)) continue;
+    int kdef = -1, ki = cplan_copy_hook_fn(c, id, k, hook, &kdef);
+    if (ki == ic) continue;
+    if (!any) buf_printf(b, "switch (_t%d->cls_id) { ", td);
+    any = 1;
+    buf_printf(b, "case %d: ", k);
+    emit_copy_hook_on(c, id, ki, kdef, k, to, td, freeze, b);
+    buf_puts(b, " break; ");
+  }
+  if (any) buf_puts(b, "default: ");
+  emit_copy_hook_on(c, id, ic, defcls, cid, to, td, freeze, b);
+  if (any) buf_puts(b, " break; } ");
+}
+
+/* A dup (clone 0) or clone of an exception on a receiver typed as a subclass with a copy hook: the exception's
+   copy, then the hook on it. Only an object of exactly that class runs it: one of a subclass, held there (self
+   in a parent's method), is copied without, since the hook would see it as the parent. 0 for no hook. */
+int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b) {
+  TyKind rt = repr_of(c, recv).as_ty;
+  if (!ty_is_object(rt) || !class_is_exc_subclass(c, ty_object_class(rt))) return 0;
+  int cid = ty_object_class(rt), defcls = -1, below = 0;
+  int ic = cplan_copy_hook_fn(c, id, cid, clone ? "initialize_clone" : "initialize_dup", &defcls);
+  if (ic < 0) return 0;
+  for (int k = 0; k < c->nclasses && !below; k++) below = k != cid && is_descendant(c, k, cid);
+  int to = ++g_tmp, td = ++g_tmp;
+  const char *cn = c->classes[cid].c_name, *rn = class_ruby_name(c, cid);
+  buf_printf(b, "({ sp_%s *_t%d = ", cn, to);
+  emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%s *_t%d = (sp_%s *)sp_exc_dup((sp_Exception *)_t%d); SP_GC_ROOT(_t%d); "
+                "if (_t%d", to, cn, td, cn, to, td, td);
+  /* (the object's class by name: its cls_id is not set for a class of the program's) */
+  if (below) {
+    buf_printf(b, " && !strcmp(_t%d->cls_name, ", td);
+    emit_str_literal(b, rn ? rn : c->classes[cid].name);
+    buf_puts(b, ")");
+  }
+  buf_puts(b, ") { ");
+  emit_copy_hook_on(c, id, ic, defcls, cid, to, td, -1, b);
+  buf_puts(b, "} ");
+  /* (clone keeps the frozen state, set once the hook has written the copy) */
+  if (clone) buf_printf(b, "if (_t%d && sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", td, to, td);
+  buf_printf(b, "_t%d; })", td);
+  return 1;
+}
+
 int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc) {
   enum {
     FDM_NONE = 0,
@@ -1755,10 +1838,6 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int defcls = -1;
         const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
         int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
-        Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
-        int pi;
-        LocalVar *original = arm_arg_local(c, m, &pi);
-        TyKind ictp = original ? original->type : TY_UNKNOWN;
         int to = ++g_tmp, td = ++g_tmp;
         /* A receiver that may be nil is NULL then, and nil's dup and clone
            answer nil itself: the struct copy read through NULL (SIGSEGV).
@@ -1791,20 +1870,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            table come along, as its declared ivars do (#8219) */
         if (dci->computed_ivar_set || c->classes[ty_object_class(drt)].computed_ivar_set)
           buf_printf(b, "sp_bivar_copy_obj((const void *)_t%d, (const void *)_t%d); ", to, td);
-        /* Invoke the hook when its param was typed by the seeding pass to any
-           object class -- it unifies to a common ancestor when both a parent and
-           a subclass are dup'd, so accept ty_is_object, casting the original to
-           the param's class. TY_POLY -> box it. */
-        if (ic >= 0 && (ty_is_object(ictp) || ictp == TY_POLY)) {
-          char copyself[64];
-          snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
-          char a0[96];
-          if (ictp == TY_POLY) snprintf(a0, sizeof a0, "sp_box_obj(_t%d, %d)", to, cid);
-          else if (ty_object_class(ictp) != cid)
-            snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
-          else snprintf(a0, sizeof a0, "_t%d", to);
-          emit_init_copy_call(c, id, m, copyself, pi, a0, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
-        }
+        emit_copy_hooks(c, id, hook, dup_cls, ic, defcls, to, td, fdm == FDM_CLONE ? freeze_mode : -1, b);
         /* clone copies the receiver's frozen state (dup never does); an
            explicit `freeze:` overrides (#2625, #2626). A Data instance is
            frozen by construction and stays so through EVERY copy -- CRuby's

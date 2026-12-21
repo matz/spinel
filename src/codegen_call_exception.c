@@ -357,6 +357,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* dup/clone copy the whole subclass struct via the GC header size, so
        mutating the copy's ivars leaves the original alone (#2772) */
     if (is_object_copy(name) && argc == 0 && !cplan_has_method(c, id, xc, name, 0)) {
+      if (emit_exc_copy_with_hooks(c, id, recv, is_clone_name(name), b)) return 1;
       buf_printf(b, "((sp_%s *)sp_exc_%s((sp_Exception *)(", c->classes[xc].c_name,
                  is_clone_name(name) ? "clone" : "dup");
       emit_expr(c, recv, b);

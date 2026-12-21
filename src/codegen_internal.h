@@ -1514,6 +1514,7 @@ void emit_args_run(Compiler *c, const int *argv, int argc);
 /* A positional list ending in a KeywordHashNode before &expr. The
    initializer can read the operands or the literal itself. */
 void emit_kw_arg_first(Compiler *c, int elem, int snapshot);
+void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block);
 void emit_held_keyword_hash(Compiler *c, int id, int block);
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block);
 /* The bare temp an argument that ran first is held in, -1 when it is not one. */
@@ -3567,6 +3568,7 @@ int str_each_recv_shares(Compiler *c, int recv);
 int str_each_enum_keeps(Compiler *c, int id);   /* a String iterator's Enumerator holds the handle */
 int str_enum_h_made(Compiler *c);                   /* ...does the program make one anywhere */
 int emit_unresolved_call(Compiler *c, int id, Buf *b);
+void refuse_top_def_on_other_self(Compiler *c, int id, const char *name);
 /* The raise of a receiverless call on an object self that an undef stops:
    CRuby's NameError for a bare name, NoMethodError otherwise, naming self
    as it runs, after the arguments. */

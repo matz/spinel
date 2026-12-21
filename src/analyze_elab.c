@@ -21792,6 +21792,12 @@ int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
     int st = r->st[r->at[o->node]].node, rv = nt_kind(nt, st) == NK_CallNode ? nt_ref(nt, st, "receiver") : -1;
     if (rv < 0 || nt_kind(nt, rv) != NK_LambdaNode || !nt_str(nt, st, "name") || !sp_streq(nt_str(nt, st, "name"), "call"))
       continue;
+    /* (...whose own body holds the header: one in a lambda, block or def that body only makes does not run) */
+    const int *par = comp_parent_map((Compiler *)c);
+    int q = par ? par[o->node] : -1;
+    while (q >= 0 && q != rv && nt_kind(nt, q) != NK_LambdaNode && nt_kind(nt, q) != NK_BlockNode && nt_kind(nt, q) != NK_DefNode)
+      q = par[q];
+    if (q != rv) continue;
     return o->cls;
   }
   return -1;

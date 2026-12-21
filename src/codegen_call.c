@@ -3328,6 +3328,19 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
     }
     return n;
   }
+  /* (a literal lambda or proc called where it stands, `-> { Y = 2 }.call`: its body's constants are the class's, as
+     a lambda's body keeps the cref it is written in) */
+  if (depth < 16 && sk == NK_CallNode && nt_ref(nt, x, "block") < 0 && sp_streq(nt_str(nt, x, "name"), "call")) {
+    int rv = nt_ref(nt, x, "receiver"), body = -1;
+    if (rv >= 0 && nt_kind(nt, rv) == NK_LambdaNode) body = nt_ref(nt, rv, "body");
+    else if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode && nt_ref(nt, rv, "receiver") < 0 &&
+             (sp_streq(nt_str(nt, rv, "name"), "lambda") || sp_streq(nt_str(nt, rv, "name"), "proc"))) {
+      int b = nt_ref(nt, rv, "block");
+      body = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? nt_ref(nt, b, "body") : -1;
+    }
+    if (body >= 0) return nt_kind(nt, body) == NK_StatementsNode ? class_stmts_constants(c, body, out, shown, max, n, depth + 1)
+                                                                : class_stmt_constants(c, body, out, shown, max, n, depth + 1);
+  }
   const char *nm = NULL, *sh = NULL;
   if (sk == NK_ConstantWriteNode) listed_value_const(c, x, &nm, &sh);
   /* A nested class or module IS a constant of the enclosing one, and the

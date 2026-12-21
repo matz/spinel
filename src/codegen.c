@@ -1475,6 +1475,7 @@ TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *
    inside a per-pixel loop, where the object test is real work rather than a
    cold arm, and measured 6.7% more instructions on optcarrot. A program that
    defines no conversion method can never take that arm, so it pays nothing. */
+int prog_has_root_conv(Compiler *c, const char *conv) { return root_conv_arm_method(c, -1, conv) >= 0; }
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want) {
   for (int i = 0; i < c->nclasses; i++)
     if (obj_conv_method(c, op, ty_object(i), conv, want, NULL) >= 0) return 1;

@@ -2034,6 +2034,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
 /* 1 iff any class defines a usable #to_int / #to_str -- see codegen.c. id and
    op as obj_conv_method's. */
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
+/* Does the program define #to_int, #to_str or #to_path at the roots (a top-level def, a reopened Object's)? */
+int prog_has_root_conv(Compiler *c, const char *conv);
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
 int scope_dmp_gread(Compiler *c, int mi);

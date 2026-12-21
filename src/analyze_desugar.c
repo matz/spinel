@@ -28171,7 +28171,8 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
   }
   case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode: {
     int v = nt_ref(nt, id, "value");
-    if (nt_kind(nt, v) == NK_CallNode) cdef_q(q, CDEF_WALK, v, x);
+    NodeKind vk = nt_kind(nt, v);
+    if (vk == NK_CallNode || vk == NK_BeginNode || nt_is_cond_kind(vk)) cdef_q(q, CDEF_WALK, v, x);
     else cdef_value_classes(nt, cdef_paren_branch(nt, v), x, q);   /* (`x = (if c ... end)`) */
     break;
   }
@@ -28352,6 +28353,17 @@ static void cdef_insert_after(NodeTable *nt, int st, int after, int node) {
   for (int i = 0; i < bn; i++) { nb[m++] = b[i]; if (b[i] == after || cdef_vis_def(nt, b[i]) == after) nb[m++] = node; }
   nt_node_set_arr(nt, st, "body", nb, m);
   free(nb);
+}
+/* The write that marks the def ran: a def that ended its statements still gives them its value, the name
+   (`r = if c then def j = 2 end` is :j) */
+static void cdef_insert_ran(NodeTable *nt, int st, int def, int wk, const char *name) {
+  int bn = 0; const int *b = nt_arr(nt, st, "body", &bn);
+  int last = bn > 0 && (b[bn - 1] == def || cdef_vis_def(nt, b[bn - 1]) == def);
+  cdef_insert_after(nt, st, def, wk);
+  if (!last) return;
+  int sym = fwd_new_node_like(nt, def, "SymbolNode");
+  nt_node_set_str(nt, sym, "value", name);
+  cdef_insert_after(nt, st, wk, sym);
 }
 static int cdef_local(NodeTable *nt, const char *ty, const char *nm) {
   int id = nt_new_node(nt, ty);
@@ -30202,7 +30214,7 @@ int desugar_conditional_defs(Compiler *c) {
             nt_node_set_str(nt, wk, "name", mark);
             nt_node_set_int(nt, wk, "disp_made", 1);
             nt_node_set_ref(nt, wk, "value", nt_new_node(nt, "TrueNode"));
-            cdef_insert_after(nt, g[k].st, g[k].def, wk);
+            cdef_insert_ran(nt, g[k].st, g[k].def, wk, base);
           }
           cdef_feature_includes(nt, g[0].cls, mark, base);
         }
@@ -30241,7 +30253,7 @@ int desugar_conditional_defs(Compiler *c) {
       nt_node_set_str(nt, wk, "name", sel);
       nt_node_set_int(nt, wk, "disp_made", 1);   /* (the compiler's write, at the def's position: no record of the program's) */
       nt_node_set_ref(nt, wk, "value", nt_new_int(nt, k + 1));
-      cdef_insert_after(nt, g[k].st, g[k].def, wk);
+      cdef_insert_ran(nt, g[k].st, g[k].def, wk, base);
       /* an alias of the name binds the arm it follows, where that arm is
          sure to have run and still answers the name: in its branch, after
          it, with nothing between that might rebind the name. The

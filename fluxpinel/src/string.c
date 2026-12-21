@@ -460,7 +460,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
-    if (FX_IS("replace")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
+    if (FX_IS("replace") || FX_IS("initialize_copy")) { fx_str_mut(r, name); *out = sp_poly_replace_any(r, a); return 1; }
     if (FX_IS("force_encoding")) {
       /* a frozen String raises before a bad argument does, as in
          emit_strbuf_force_encoding_mode */

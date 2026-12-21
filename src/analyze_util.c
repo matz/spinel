@@ -5741,6 +5741,14 @@ static TyKind yvt_literal_block_value(Compiler *c, int blk) {
   if (nx != TY_UNKNOWN) bt = (bt == TY_UNKNOWN) ? nx : ty_unify(bt, nx);
   return bt;
 }
+static int yvt_next_beside_untyped_tail(Compiler *c, int blk) {
+  const NodeTable *nt = c->nt;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, blk, "body"), n = 0;
+  const int *bd = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  return n > 0 && !ty_is_unknown_or_void(block_next_value_ntype(c, body)) && infer_type(c, bd[n - 1]) == TY_UNKNOWN;
+}
+
 /* yield_value_type's first-site rule, for a site that hands the method a
    real proc (a forwarded block, a Proc value): the body spliced there yields
    through the proc ABI and reads the method's one yield type, so its value
@@ -5798,6 +5806,9 @@ TyKind yield_value_type(Compiler *c, int mi) {
   /* does the first site that answers decide (a method spliced per site), or do all of them join (yvt_unify_all)? */
   int first = (c->scopes[mi].yields || c->scopes[mi].is_lowered_yield) && !c->an.yvt_unify_all;
   int fixed = 0;   /* (first: a site has decided; only the proc sites after it still join) */
+  /* a site whose `next` values and tail give no one type keeps the yield typed by its first site alone */
+  int as_before = 0;
+  for (int k = 0; k < nsite && !as_before; k++) as_before = yvt_next_beside_untyped_tail(c, nt_ref(nt, y->ids[site[k]], "block"));
   for (int ii; (ii = si < nsite ? site[si++] : -1) >= 0; ) {
     int cid = y->ids[ii];
     /* A `callee(...)` forward carries its block implicitly inside the `...`
@@ -5838,7 +5849,7 @@ TyKind yield_value_type(Compiler *c, int mi) {
       result = ty_unify(result, ft);
       continue;
     }
-    if (fixed) continue;
+    if (fixed && (as_before || (result != TY_NIL && result != TY_INT && result != TY_FLOAT))) continue;
     /* a block that leaves only by `break`, `redo` or `retry` (no `next`
        hands it a value: block_leaving_jump) hands the yield no value: it
        types nothing, and the next site's block does (a `return` is typed as
@@ -5851,7 +5862,16 @@ TyKind yield_value_type(Compiler *c, int mi) {
        non-inlined method (an escaping &block called via the proc ABI) has one
        body, so its block value type must unify ALL call sites (string + int
        block -> poly). */
-    if (first) { result = bt; fixed = 1; continue; }
+    /* A later block joins a first one whose slot would lose its value: nil beside a value, an Integer beside
+       a Float. */
+    if (first && fixed) {
+      if (bt == TY_UNKNOWN) continue;
+      if (result == TY_NIL && bt != TY_NIL) result = TY_POLY;
+      else if (ty_is_int_or_float(result) && ty_is_int_or_float(bt) && bt != result) result = ty_unify(result, bt);
+      continue;
+    }
+    /* (a block that only raises answers no type: the next site decides) */
+    if (first) { if (bt != TY_UNKNOWN || as_before) { result = bt; fixed = 1; } continue; }
     result = ty_unify(result, bt);
   }
   /* A proc form forwarding its block (`def self.f(a, &) = g(a, &)` called

@@ -3438,6 +3438,13 @@ int cls_fact_unbounded(Compiler *c, int node);
    chain's attr form with other parameters; an undef, a mixin), or the
    program reaches objects by reflection */
 int cls_fact_join(Compiler *c, int a, int b);
+/* The nearest class at or above every class of cls[0..n): two or more
+   classes of the program, each a plain object class on a plain chain (no
+   module, Struct, Data, native or value class, reopened builtin or
+   exception class on it). -1 when there is none or a class is not such a
+   class. A declared union of them (`# @rbs @x: A | B`) leaves the slot to
+   inference, which joins it there when its uses allow (cls_fact_join). */
+int cls_family_base(Compiler *c, const int *cls, int n);
 /* Once inference has settled: each node typed as a class a join allowed,
    whose class fact does not show it (an element read back out of an Array,
    what a block takes from one: the facts hold the classes beside the

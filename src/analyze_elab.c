@@ -459,7 +459,7 @@ static LoadRecord *lr_get(Compiler *c) {
 
 /* reg: the scope walk registers each statement as the record reaches it
    (elab_program); otherwise the record alone is rebuilt (elab_fresh) */
-typedef struct ElabWalk { Compiler *c; LoadRecord *r; unsigned char *entered; int region, rank, reg, share, cut; } ElabWalk;   /* cut: the file being walked may end at a raise a rescue around a require takes (1), and may have by here (2): elab_file */
+typedef struct ElabWalk { Compiler *c; LoadRecord *r; unsigned char *entered; int region, rank, reg, share, cut, ret; } ElabWalk;   /* ret: a file being walked may have returned at its top level by here; cut: the file being walked may end at a raise a rescue around a require takes (1), and may have by here (2): elab_file */
 
 /* The map covers nodes [0, n): the ones made since join unplaced */
 static void lr_fit(LoadRecord *r, int n) {
@@ -938,6 +938,7 @@ static int lr_place(LoadRecord *r, int id, const ElabPos *pos) {
 }
 
 static void elab_file(ElabWalk *w, int f, const ElabPos *site);
+static int elab_stmt_has_top_return(const NodeTable *nt, int id, int depth);
 
 /* The file a require at `id`, standing at pos, places (prog_site_places),
    entered where the walk is: its statements follow the require's and share
@@ -1170,6 +1171,10 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     at.partial = rp.partial = at.fpartial = rp.fpartial = site->partial;
   }
   if (out == 2) at.may = rp.may = at.partial = rp.partial = 1;
+  /* (a file loaded past a statement that may return from the file loading
+     it may not be loaded) */
+  int ret_out = w->ret;
+  if (ret_out) at.may = rp.may = at.fmay = rp.fmay = 1;
   w->cut = cut ? 1 + (out == 2) : 0;
   int e = lr_add(w, root, &rp);
   w->r->st[e].last = e;
@@ -1210,6 +1215,9 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
          first statement, the others may not run, and the first may stop
          partway, as in a rescued begin's body) */
       if (cut) at.may = at.partial = 1;
+      /* (past a statement that may return from the file, `return if done`,
+         the others may not run) */
+      if (elab_stmt_has_top_return(nt, v, 0)) at.may = at.fmay = w->ret = 1;
     }
     int s = w->r->at[v];
     if (s >= 0 && w->r->st[s].top == s) w->r->st[s].rank = w->region == 0 ? (w->share ? w->rank : w->rank++) : -1;
@@ -1224,6 +1232,7 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     if (cut) w->cut = 2;
   }
   w->cut = out;
+  w->ret = ret_out;
 }
 
 /* Is a node under parent p one that runs later than p's statement: under

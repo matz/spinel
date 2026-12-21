@@ -1576,11 +1576,13 @@ static void seed_sig_union_poly(char *sig) {
 static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, const char *kind,
                            const char *cls, const char *name, const char *ret, const char *params) {
   char key[600]; snprintf(key, sizeof key, "%s %s %s", kind, cls ? cls : "Object", name);
-  /* (each type rewritten before the text is cut to the buffer: poly is the
-     length master's text had) */
+  /* (the whole text, each union of classes rewritten as master wrote it: a
+     seed line has no length limit, so two signatures may differ anywhere) */
   char *rr = sp_xstrdup(ret ? ret : ""), *rp = sp_xstrdup(params ? params : "");
   seed_sig_union_poly(rr); seed_sig_union_poly(rp);
-  char sig[900]; snprintf(sig, sizeof sig, "%s %s", rr, rp);
+  size_t sl = strlen(rr) + 1 + strlen(rp) + 1;
+  char *sig = (char *)sp_xmalloc(sl);
+  snprintf(sig, sl, "%s %s", rr, rp);
   free(rr); free(rp);
   int i = anh_find(index, key);
   if (i >= 0) {
@@ -1593,10 +1595,11 @@ static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, c
               (*tab)[i].sig, sig);
       exit(1);
     }
+    free(sig);
     return;
   }
   if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *tab = (SeedDecl *)sp_xrealloc(*tab, sizeof(SeedDecl) * (size_t)*cap); }
-  (*tab)[*n].key = sp_xstrdup(key); (*tab)[*n].sig = sp_xstrdup(sig);
+  (*tab)[*n].key = sp_xstrdup(key); (*tab)[*n].sig = sig;
   anh_add(index, (*tab)[*n].key); (*n)++;
 }
 

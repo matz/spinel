@@ -19364,6 +19364,8 @@ typedef struct {
      -1): it may be a builtin value, which oa_elem_call_evidence must not
      narrow the slot over */
   int open_elem;
+  /* a call's value leaves a method by a branch tail: fine for a nested table only */
+  int branch_out;
   OaInput *rows, *sources;
 } OAS;
 #define OA_CONST (-2)
@@ -19988,28 +19990,77 @@ static int oa_ivar_write_tracked(Compiler *c, const OaCtx *ctx, int w) {
   if (bn < 2 || bl[bn - 1] == w) return 0;
   return oa_instance_slot(c, (OaCtx *)ctx, w) >= 0;
 }
+static int oa_branches_all_valued(const NodeTable *nt, int v);
+static int oa_only_value(const NodeTable *nt, int v, int id);
+static int oa_local_slot(Compiler *c, OaCtx *ctx, int id);
 static int oa_is_walk_disc(Compiler *c, OaCtx *ctx, int id);
 static int oa_call_value_dropped(Compiler *c, const int *par, struct OaSpelled *named, int v, int depth);
-/* Is `id`, the statement of body `st`, a block's value: the last statement
-   of a block's body, or of a branch or begin that is (`v = [1].map { a << x }`,
-   `[1].map { a << x if c }`)? The call may hand it on where no slot sees it.
-   (A branch's value that lands in a write or a method's value is modeled
-   with the construct, as before.) */
-static int oa_value_tail(Compiler *c, const OaCtx *ctx, int st, int id) {
-  const NodeTable *nt = c->nt;
-  int bn = 0;
-  const int *bl = nt_arr(nt, st, "body", &bn);
-  if (bn == 0 || bl[bn - 1] != id) return 0;
-  VpUp up;
-  if (vp_climb(nt, ctx->par, id, VPS_ALL, &up) != VPU_ENDED || up.parent < 0) return 0;
-  NodeKind ek = nt_kind(nt, up.parent);
-  return ek == NK_BlockNode || ek == NK_LambdaNode;
-}
 /* A tail's value is thrown away: where it stands, by a walk that drops it,
    or by a block of the program's own iterator whose yields drop theirs. */
 static int oa_tail_value_dropped(Compiler *c, const OaCtx *ctx, int id) {
   if (oa_value_dropped(c, id) || oa_is_walk_disc(c, (OaCtx *)ctx, id)) return 1;
   return ctx->named && oa_call_value_dropped(c, ctx->par, ctx->named, id, 0);
+}
+/* Does the path from `st` up to `top` (inclusive) stay inside the if/unless
+   shapes that oa_classify_value descends into for a local-variable slot? */
+static int oa_only_if_chain(const NodeTable *nt, const int *par, int nc, int st, int top) {
+  int cur = st;
+  for (int budget = nc; budget > 0 && cur >= 0 && cur < nc; budget--) {
+    NodeKind k = nt_kind(nt, cur);
+    if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_StatementsNode) return 0;
+    if (cur == top) return 1;
+    cur = par[cur];
+  }
+  return 0;
+}
+/* Is `id` a statement that is no block's or lambda's tail? A branch's tail that lands in a method's value is one. */
+static int oa_branch_tail(Compiler *c, const OaCtx *ctx, int id) {
+  const NodeTable *nt = c->nt;
+  int p = id >= 0 && id < ctx->nc && ctx->par ? ctx->par[id] : -1;
+  if (p < 0 || nt_kind(nt, p) != NK_StatementsNode || (ctx->flags[id] & (OA_VOK_FORBID | OA_VOK_NONRET_TAIL))) return 0;
+  VpUp up;
+  if (vp_climb(nt, ctx->par, id, VPS_ALL, &up) != VPU_ENDED || up.parent < 0) return 0;
+  return nt_kind(nt, up.parent) == NK_DefNode;
+}
+/* Is `id`, a statement of `st` (NK_StatementsNode), either dropped or consumed
+   only by a slot that step 5 models? A non-tail statement is always dropped;
+   the last statement of `st` flows up through branches, begins or parens to
+   its consumer, so a tail ending a branch of a method body (including a
+   version entry's if-chain), an untracked write, a call argument, a return,
+   or a value-read block or class body must not pass as a discarded statement. */
+static int oa_stmt_value_ok(Compiler *c, const OaCtx *ctx, int st, int id) {
+  const NodeTable *nt = c->nt;
+  int bn = 0;
+  const int *bl = nt_arr(nt, st, "body", &bn);
+  if (bn == 0 || bl[bn - 1] != id) return 1;
+  if (oa_tail_value_dropped(c, ctx, id)) return 1;
+  VpUp up;
+  if (vp_climb(nt, ctx->par, id, VPS_ALL, &up) != VPU_ENDED || up.parent < 0 || up.reach) return 0;
+  NodeKind ek = nt_kind(nt, up.parent);
+  for (int depth = 0; depth < 64 &&
+       (ek == NK_ClassNode || ek == NK_ModuleNode || ek == NK_SingletonClassNode) &&
+       nt_ref(nt, up.parent, "body") == up.node; depth++) {
+    int cls_n = up.parent;
+    if (oa_tail_value_dropped(c, ctx, cls_n)) return 1;
+    if (vp_climb(nt, ctx->par, cls_n, VPS_ALL, &up) != VPU_ENDED || up.parent < 0 || up.reach) return 0;
+    ek = nt_kind(nt, up.parent);
+  }
+  if (ek == NK_DefNode && nt_ref(nt, up.parent, "body") == up.node) {
+    int s = id < c->node_cap ? c->nscope[id] : -1;
+    if (s >= 0 && s < c->nscopes && c->scopes[s].def_node == up.parent) {
+      if (scope_is_initialize(&c->scopes[s]) && !c->scopes[s].init_value) return 1;
+      if (up.node == st && up.branches == 0 && ctx->return_slot && ctx->return_slot[s]) return 1;
+      /* `(table if f)`: nil beside it, so the method hands the one table on by reference */
+      if (!nt_subtree_has_kind(nt, up.parent, NK_ReturnNode) && oa_only_value(nt, up.node, id)) return 1;
+    }
+    return 0;
+  }
+  if (ek == NK_LocalVariableWriteNode && nt_ref(nt, up.parent, "value") == up.node) {
+    return oa_local_slot(c, (OaCtx *)ctx, up.parent) >= 0 &&
+           oa_only_if_chain(nt, ctx->par, ctx->nc, st, up.node) &&
+           oa_branches_all_valued(nt, up.node);
+  }
+  return 0;
 }
 static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
   if (id < 0 || id >= ctx->nc) return 0;
@@ -20021,7 +20072,7 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_StatementsNode) {
       if (ctx->flags[id] & OA_VOK_NONRET_TAIL) return 0;
-      return !oa_value_tail(c, ctx, p, id) || oa_tail_value_dropped(c, ctx, id);
+      return oa_stmt_value_ok(c, ctx, p, id);
     }
     if (pk == NK_LocalVariableWriteNode && ctx->has_lv_slot && nt_ref(nt, p, "value") == id) {
       int sidx = c->nscope[p];
@@ -22981,6 +23032,19 @@ static int oa_unvalued_leaf(const VpLeaf *leaf, void *ud) {
   const NodeTable *nt = ud;
   return leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP ||
          (leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_NilNode);
+}
+
+typedef struct { const NodeTable *nt; int id; } OaOnly;
+static int oa_other_leaf(const VpLeaf *leaf, void *ud) {
+  const OaOnly *o = ud;
+  return leaf->kind == VPK_GAVE_UP ||
+         (leaf->kind == VPK_EXPR && leaf->node != o->id && nt_kind(o->nt, leaf->node) != NK_NilNode);
+}
+
+/* Is `id` the one value v can have besides nil? */
+static int oa_only_value(const NodeTable *nt, int v, int id) {
+  OaOnly o = { nt, id };
+  return v >= 0 && !for_each_value_position(nt, v, VPS_ALL, oa_other_leaf, &o);
 }
 
 /* Does every branch of `if` value v end in a value other than nil? (A nil one leaves the slot boxed, taking the branch by reference, #4486.)
@@ -26911,8 +26975,11 @@ static void oa_check_escapes(Compiler *c, OaCtx *ctx, OaSpelled *named) {
   for (int i = 0; i < ctx->nret_nodes; i++) {
     int id = ctx->ret_nodes[i];
     if (call_ret[id] >= 0 && !claimed[id] && !oa_is_value_ok(c, ctx, id) &&
-        !oa_call_value_dropped(c, par, named, id, 0))
-      sl[call_ret[id]].alive = 0;
+        !oa_call_value_dropped(c, par, named, id, 0)) {
+      /* (whether the table is nested is known once the components are joined, oa_resolve_components) */
+      if (oa_branch_tail(c, ctx, id)) sl[call_ret[id]].branch_out = 1;
+      else sl[call_ret[id]].alive = 0;
+    }
   }
   for (int i = 0; i < ctx->nrnodes; i++) {
     int id = ctx->rnodes[i];
@@ -27267,6 +27334,7 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
     sl[r].row_mut |= sl[i].row_mut;
     sl[r].odd_elem |= sl[i].odd_elem;
     sl[r].printed |= sl[i].printed;
+    sl[r].branch_out |= sl[i].branch_out;
   }
   /* A table whose every element is an empty row (`Array.new(n) { [] }`) has
      no element evidence of its own. When every row it hands out is pushed
@@ -27295,6 +27363,10 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
     if (oa_uf_find(sl, i) == i && ((sl[i].cls == OA_CLS_IA && (sl[i].row_mut & 1)) ||
                                    (sl[i].cls == OA_CLS_FA && (sl[i].row_mut & 2))))
       sl[i].alive = 0;
+  /* a nested scalar table at a method's branch tail is handed on boxed by reference (#4486); any other
+     narrowed Array there would meet a boxed or general Array return */
+  for (int i = 0; i < n; i++)
+    if (oa_uf_find(sl, i) == i && sl[i].branch_out && !OA_CLS_IS_NESTED(sl[i].cls)) sl[i].alive = 0;
   oa_seeded_literal_rows(c, sl, n);
 }
 

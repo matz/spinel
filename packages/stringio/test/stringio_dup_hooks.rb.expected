@@ -1,0 +1,13 @@
+[1]
+[1, 2]
+[1, 3]
+[:dup, 1]
+[:clone]
+[]
+"yz"
+[:copy, :dup]
+[:copy]
+not opened for writing
+Ayz
+true
+false

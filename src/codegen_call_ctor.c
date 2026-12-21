@@ -6357,7 +6357,29 @@ static void emit_local_constructor(Compiler *c, int id, int ci, CtorPlan cp, con
   buf_puts(b, ")");
 }
 
-static int emit_native_sub_constructor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
+/* Are the arguments of a `new` ones a native constructor can be picked by:
+   positionals, whose count a splat leaves to the run, and keywords written
+   out. No `**` or `...`, and no splat the native dispatch cannot gather. */
+int ctor_args_selectable(Compiler *c, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  int splat = nt_argv_has_splat(nt, argv, argc);
+  for (int k = 0; k < argc; k++) {
+    NodeKind kk = nt_kind(nt, argv[k]);
+    if (kk == NK_ForwardingArgumentsNode) return 0;
+    if (kk == NK_SplatNode) {
+      int so = nt_ref(nt, argv[k], "expression");
+      if (!splat_operand_ok(c, so >= 0 ? so : argv[k])) return 0;
+    }
+    if (kk != NK_KeywordHashNode) continue;
+    if (splat) return 0;
+    int ne = 0;
+    const int *ev = nt_arr(nt, argv[k], "elements", &ne);
+    for (int j = 0; j < ne; j++) if (nt_kind(nt, ev[j]) == NK_AssocSplatNode) return 0;
+  }
+  return 1;
+}
+
+int emit_native_sub_constructor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
   /* a subclass of a native class with no initialize of the program's
      (#9269): allocated, then set up by the in-place twin of the native
      constructor the arguments select */

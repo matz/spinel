@@ -22952,6 +22952,10 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
     /* native (C-backed) class arm: dispatch a declared no-arg method to its
        C symbol on the cast receiver, coercing the result into the slot. */
     if (comp_native_binding_class(c, k, name) >= 0) {
+      /* (a subclass's dup or clone is no call of the binding, which would copy the native part alone: the
+         default arm copies the object at its own size) */
+      int nroot = c->classes[k].nsub_root - 1;
+      if (is_object_copy(name) && nroot >= 0 && nroot != k && !c->classes[nroot].native_free) continue;
       int nmi = comp_native_method_find(c, k, name, 0, 0);
       /* only a binding that takes no argument: the lookup falls back to
          any arity, and StringScanner#peek(len) beside two user `peek`s

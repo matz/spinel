@@ -15900,6 +15900,10 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
     if (init_has_blk) buf_printf(b, ", lv_%s", s->blk_param);
     buf_puts(b, ");\n");
   }
+  /* a StringIO subclass with no initialize of its own: StringIO's, over an empty String, however it is
+     constructed; a `new` with arguments sets it up again from them */
+  else if (init < 0 && ci->nsub_root > 0 && sp_streq(c->classes[ci->nsub_root - 1].name, "StringIO"))
+    buf_puts(b, "  sp_StringIO_init((sp_StringIO *)self, self->cls_id);\n");
   buf_puts(b, "  return self;\n}\n");
   if (init_pf < 0) return;
   /* the full constructor: allocate, then run the body through the clone,
@@ -21387,6 +21391,28 @@ static void emit_super_native(Compiler *c, int id, Scope *s, const char *uname, 
     free(ib.p);
     return;
   }
+  /* a `def dup = super` reaches the binding's copy past the copy hooks */
+  if (uname && is_object_copy(uname) && sp_streq(c->classes[root].name, "StringIO")) {
+    static const char *const hooks[] = { "initialize_copy", "initialize_dup", "initialize_clone" };
+    for (int d = 0; d < c->nclasses; d++) {
+      if (d != s->class_id && !is_descendant(c, d, s->class_id)) continue;
+      for (int h = 0, def; h < 3; h++)
+        if (cplan_copy_hook_fn(c, id, d, hooks[h], &def) >= 0)
+          unsupported_feature(c, id, "super to dup or clone in a StringIO subclass that has a copy hook");
+    }
+  }
+  /* a `def dup = super` in a subclass answers an object of the receiver's class, as its plain dup does */
+  if (uname && is_object_copy(uname) && s->class_id != root && sac == 0 && s->nparams == 0 && !c->classes[root].native_free) {
+    int bnm = comp_native_method_find(c, root, uname, 0, 0);
+    if (bnm >= 0) {
+      int ts = ++g_tmp, tn = ++g_tmp, td = ++g_tmp;
+      const char *cn = c->classes[s->class_id].c_name;
+      buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)%s; SP_GC_ROOT(_t%d); ", cn, ts, cn, g_cg.self.self, ts);
+      emit_native_sub_copy(c, id, s->class_id, uname, bnm, ts, tn, td, -1, b);
+      buf_printf(b, " _t%d; })", td);
+      return;
+    }
+  }
   /* (a splat's count is the run's: the bindings by its length) */
   if (nt_argv_has_splat(c->nt, sav, sac) && emit_native_super_splat_call(c, id, root, uname, sac, sav, b)) return;
   emit_native_super_call(c, id, cplan_super_native(c, id), sac, sav, b);
@@ -23026,6 +23052,14 @@ static void emit_cmeth_eqq_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: return 0;\n  }\n}\n");
 }
 
+/* Is class k an instantiated subclass of StringScanner? Its boxed copy takes
+   the scanner's part as StringScanner#dup makes it (no pattern kept, no
+   fixed_anchor), where the object's struct copy kept both */
+static int scanner_subclass(Compiler *c, int k) {
+  int root = c->classes[k].nsub_root - 1;
+  return root >= 0 && root != k && c->classes[k].instantiated && sp_streq(c->classes[root].name, "StringScanner");
+}
+
 static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "copy");
@@ -23034,7 +23068,10 @@ static void emit_user_init_copy_dispatch(Compiler *c, Buf *b) {
     Buf t; memset(&t, 0, sizeof t);
     /* (an initialize_clone's freeze: keyword, which the run hands in clone) */
     int has = emit_user_init_copy_calls(c, k, "clone", "copy.v.p", "orig", "orig.v.p", &t);
-    if (has) buf_printf(b, "    case %d: %s break;\n", k, t.p);
+    if (scanner_subclass(c, k))
+      buf_printf(b, "    case %d: { ((sp_%s *)copy.v.p)->nbase = *sp_StringScanner_dup((sp_StringScanner *)orig.v.p);"
+                    " sp_gc_wb(copy.v.p); %s break; }\n", k, c->classes[k].c_name, has ? t.p : "");
+    else if (has) buf_printf(b, "    case %d: %s break;\n", k, t.p);
     free(t.p);
   }
   buf_puts(b, "    default: break;\n  }\n}\n");
@@ -32246,6 +32283,7 @@ static int program_needs_copy_hook(Compiler *c) {
   else if (!c->nclasses || !program_has_boxed_copy(c)) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     int dc;
+    if (scanner_subclass(c, k)) return 1;
     if (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0) return 1;
   }
   return 0;

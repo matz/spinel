@@ -3926,6 +3926,90 @@ spinel: 1 refusal, nothing written
 == test/reject/string_split_local_each_rescue_modifier_retry.rb [promote] rc=1
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written
+== test/reject/stringio_clone_hook_freeze.rb [default] rc=1
+spinel: test/reject/stringio_clone_hook_freeze.rb:7: clone with arguments of a StringIO subclass that has a copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_clone_hook_freeze.rb [promote] rc=1
+spinel: test/reject/stringio_clone_hook_freeze.rb:7: clone with arguments of a StringIO subclass that has a copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_clone_hook_freeze_default.rb [default] rc=1
+spinel: test/reject/stringio_clone_hook_freeze_default.rb:8: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_clone_hook_freeze_default.rb [promote] rc=1
+spinel: test/reject/stringio_clone_hook_freeze_default.rb:8: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_before_super.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_before_super.rb:11: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_before_super.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_before_super.rb:11: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_below.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_below.rb:10: dup or clone of a StringIO subclass whose initialize_copy is below its initialize_dup or initialize_clone
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_below.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_below.rb:10: dup or clone of a StringIO subclass whose initialize_copy is below its initialize_dup or initialize_clone
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_conditional_super.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_conditional_super.rb:9: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_conditional_super.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_conditional_super.rb:9: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_module_both.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_module_both.rb:5: dup or clone of a StringIO subclass with a module's copy hook beside another copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_module_both.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_module_both.rb:5: dup or clone of a StringIO subclass with a module's copy hook beside another copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_module_dup.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_module_dup.rb:5: dup or clone of a StringIO subclass with a module's copy hook beside another copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_module_dup.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_module_dup.rb:5: dup or clone of a StringIO subclass with a module's copy hook beside another copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_no_super.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_no_super.rb:8: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_no_super.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_no_super.rb:8: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_rest_params.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_rest_params.rb:7: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_rest_params.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_rest_params.rb:7: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_second_super.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_second_super.rb:6: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_second_super.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_second_super.rb:6: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_super_block.rb [default] rc=1
+spinel: test/reject/stringio_dup_hook_super_block.rb:7: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_hook_super_block.rb [promote] rc=1
+spinel: test/reject/stringio_dup_hook_super_block.rb:7: dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_singleton.rb [default] rc=1
+spinel: test/reject/stringio_dup_singleton.rb:8: dup or clone of an instance of a native class that has singleton methods
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_singleton.rb [promote] rc=1
+spinel: test/reject/stringio_dup_singleton.rb:8: dup or clone of an instance of a native class that has singleton methods
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_subclass_hook.rb [default] rc=1
+spinel: test/reject/stringio_dup_subclass_hook.rb:5: dup or clone of a StringIO subclass whose own subclass has another copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_subclass_hook.rb [promote] rc=1
+spinel: test/reject/stringio_dup_subclass_hook.rb:5: dup or clone of a StringIO subclass whose own subclass has another copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_super_hook.rb [default] rc=1
+spinel: test/reject/stringio_dup_super_hook.rb:6: super to dup or clone in a StringIO subclass that has a copy hook
+spinel: 1 refusal, nothing written
+== test/reject/stringio_dup_super_hook.rb [promote] rc=1
+spinel: test/reject/stringio_dup_super_hook.rb:6: super to dup or clone in a StringIO subclass that has a copy hook
+spinel: 1 refusal, nothing written
 == test/reject/stringio_subclass_initialize_no_super.rb [default] rc=1
 spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initialize does not call super: the StringIO it is would be left unset, where CRuby raises an error on its first use; call super in initialize
 == test/reject/stringio_subclass_initialize_no_super.rb [promote] rc=1

@@ -9135,10 +9135,11 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_puts(b, ")");
   }
   else if ((is_substitution(name)) && argc == 2 && repr_as_ty(c, argv[0]) == TY_POLY &&
-           repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
-    /* ...and with a Hash replacement: the runtime matches by the pattern's
-       engine (a String's own text) and looks each match up in the Hash,
-       where the String-pattern overload took the boxed pattern as bytes */
+           repl_hash_suffix(repr_of(c, argv[1]))) {
+    /* ...and with a Hash replacement, or one only the run types (a Hash or a
+       String): the runtime matches by the pattern's engine (a String's own
+       text) and looks each match up in the Hash, where the String-pattern
+       overload took the boxed pattern as bytes */
     buf_printf(b, "sp_poly_pat_gsub_v%s(", view_own_match(c, id) ? "_own" : ""); emit_boxed(c, argv[0], b);
     buf_printf(b, ", %s, ", r); emit_boxed(c, argv[1], b);
     buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);

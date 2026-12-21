@@ -3897,7 +3897,7 @@ static int lr_frame_call(const NodeTable *nt, int node) {
   int v = k == NK_CallNode || k == NK_RescueModifierNode ? node : nt_ref(nt, node, "value");
   int a = v, b = -1;
   if (v >= 0 && nt_kind(nt, v) == NK_RescueModifierNode) { a = nt_ref(nt, v, "expression"); b = nt_ref(nt, v, "rescue_expression"); }
-  if (b < 0) a = lr_frame_call_recv(nt, a);
+  a = lr_frame_call_recv(nt, a);
   int fa = a >= 0 && nt_kind(nt, a) == NK_CallNode && nt_ref(nt, a, "block") >= 0 && elab_opens_frame(nt, a);
   int fb = b >= 0 && nt_kind(nt, b) == NK_CallNode && nt_ref(nt, b, "block") >= 0 && elab_opens_frame(nt, b);
   return fa && fb ? LR_UNKNOWN_CLASS : fa ? a : fb ? b : -1;

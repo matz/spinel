@@ -15,3 +15,14 @@ p Esc::Lit2.new.cp
 p Esc::Lit3.new.cp
 (Esc::Lit2.class_eval { def dq = 4 }).itself
 p Esc::Lit2.new.dq
+
+# Under a rescue modifier, and two calls deep.
+module RM
+  class K; end
+  K.class_eval { def m = 1 }.itself.itself
+  K.class_eval { def r = 2 }.itself rescue nil
+end
+p RM::K.new.m
+p RM::K.new.r
+p RM.instance_methods.sort
+p RM::K.instance_methods(false).sort

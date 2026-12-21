@@ -9912,6 +9912,12 @@ int lower_rows_check(const NodeTable *nt) {
         if (r->family == fam && (mask >> i & 1)) a = r;
       const LowerRow *b = lower_row_nt(nt, id, fam);
       if (a == b) continue;
+      /* (a local receiver that a write gives another source's Enumerator: lower_row_nt leaves it out on purpose,
+         which the parse, matching one call at a time, cannot see) */
+      int rc = nt_ref(nt, id, "receiver");
+      if (a && !b && a->recv_calls && rc >= 0 && nt_kind(nt, rc) == NK_LocalVariableReadNode &&
+          lower_local_other_source(nt, rc, a->recv_calls))
+        continue;
       bad++;
       int f = (int)nt_int(nt, id, "node_file", 0);
       fprintf(stderr, "lower-rows-check: %s:%lld:%lld `%s`: the parse matches %s, the node %s\n",

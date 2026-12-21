@@ -10362,6 +10362,114 @@ static int value_handed_on(const NodeTable *nt, const int *parent, int u) {
   return value_handed_on_d(nt, parent, u, 0, 0);
 }
 
+/* The compiler class_value_escapes asks for: a name of consumes_args that a
+   method of the program's defines (`def ==(o) = o.new`) may keep or use its
+   argument, so it consumes nothing there. The comparisons call each other
+   (`!=` and `===` call `==`, Comparable's `<` calls `<=>`, Array#include?
+   calls `==`), so a program method of any of them leaves every one of them,
+   and a `case` subject handed to `===`, consuming nothing. */
+static Compiler *vho_c;
+/* set while the value asked about is a class constant: the rules below
+   hand on only those. A `.class` or `self` value keeps the consuming
+   reading -- one of an unknown class handed on is every class escaping. */
+static int vho_const;
+static const char *const vho_compares[] = {
+  "==", "!=", "===", "equal?", "eql?", "<", "<=", ">", ">=", "<=>", "include?", NULL };
+static int vho_user_defines(const char *name) {
+  int ncc = 0;
+  comp_cmethod_candidates(vho_c, name, &ncc);
+  return ncc > 0 || an_user_defines_method(vho_c, name);
+}
+/* May a program method of name `name` keep or use its argument? Not where
+   each of its defs is an instance `def ==(o)` of one required parameter
+   its body never reads (`def ==(o) = true`): the class handed to it goes
+   nowhere, and is consumed as by the builtin. A class-side method, an
+   alias of the name, a def made otherwise (define_method) or of another
+   shape may; so may any def where the program reads locals by no name
+   (`binding`, `local_variables`, an eval). */
+static int vho_def_ignores_arg(const NodeTable *nt, const Scope *sc) {
+  int dn = sc->def_node;
+  if (sc->is_cmethod || dn < 0 || nt_kind(nt, dn) != NK_DefNode || nt_ref(nt, dn, "receiver") >= 0) return 0;
+  int pn = nt_ref(nt, dn, "parameters");
+  if (pn < 0) return 0;
+  int rn = 0, on = 0, qn = 0, kn = 0;
+  const int *rv = nt_arr(nt, pn, "requireds", &rn);
+  nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn);
+  if (rn != 1 || on || qn || kn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 ||
+      nt_ref(nt, pn, "block") >= 0 || nt_kind(nt, rv[0]) != NK_RequiredParameterNode) return 0;
+  const char *pnm = nt_str(nt, rv[0], "name");
+  return pnm && !an_tree_reads_local(nt, nt_ref(nt, dn, "body"), pnm);
+}
+static int vho_reads_locals_unnamed(const NodeTable *nt) {
+  static const char *const rd[] = { "binding", "local_variables", "eval", "instance_eval", "class_eval",
+                                    "module_eval", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (str_in(nt_str(nt, id, "name"), rd)) return 1;
+  return 0;
+}
+static int vho_def_may_keep(const char *name) {
+  if (!vho_user_defines(name)) return 0;
+  int ncc = 0;
+  comp_cmethod_candidates(vho_c, name, &ncc);
+  if (ncc > 0 || an_alias_first(vho_c, name) >= 0) return 1;
+  int found = 0;
+  for (int i = 0; i < vho_c->nscopes; i++) {
+    const Scope *sc = &vho_c->scopes[i];
+    if (!sc->name || !sp_streq(sc->name, name)) continue;
+    if (!vho_def_ignores_arg(vho_c->nt, sc)) return 1;
+    found = 1;
+  }
+  return !found;
+}
+static const NodeTable *vuc_nt; static int vuc_count = -1, vuc_nscopes = -1, vuc_ans;
+static unsigned vuc_ver;
+static int vho_user_compares(void) {
+  if (!vho_c || !vho_const) return 0;
+  const NodeTable *nt = vho_c->nt;
+  if (vuc_nt == nt && vuc_count == nt->count && vuc_ver == nt->version && vuc_nscopes == vho_c->nscopes) return vuc_ans;
+  int ans = 0, any = 0;
+  for (int i = 0; vho_compares[i] && !ans; i++) {
+    if (!vho_user_defines(vho_compares[i])) continue;
+    any = 1;
+    ans = vho_def_may_keep(vho_compares[i]);
+  }
+  if (any && !ans) ans = vho_reads_locals_unnamed(nt);
+  vuc_nt = nt; vuc_count = nt->count; vuc_ver = nt->version; vuc_nscopes = vho_c->nscopes; vuc_ans = ans;
+  return ans;
+}
+/* `x === arg` and a `when x` test call x's own ===: a Proc's or a Method's
+   (`->(k) { k.new }`, a constant holding one too) runs code with arg. Only a
+   literal's or a class's or module's === (a program `def self.===` makes the
+   class escape as its self) is taken as consuming it. */
+static int vho_static_eqq_recv(const NodeTable *nt, int x) {
+  if (x < 0) return 0;
+  switch (nt_kind(nt, x)) {
+    case NK_ConstantReadNode: case NK_ConstantPathNode:
+      return vho_c && const_node_class_index(vho_c, x) >= 0;
+    case NK_StringNode: case NK_SymbolNode:
+    case NK_IntegerNode: case NK_FloatNode: case NK_RegularExpressionNode: case NK_RangeNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+      return 1;
+    default:
+      return 0;
+  }
+}
+/* does every `when` test of case node cs call a constant's or a literal's === */
+static int vho_static_when_tests(const NodeTable *nt, int cs) {
+  int nw = 0; const int *ws = nt_arr(nt, cs, "conditions", &nw);
+  for (int i = 0; i < nw; i++) {
+    if (nt_kind(nt, ws[i]) != NK_WhenNode) return 0;
+    int nc = 0; const int *cv = nt_arr(nt, ws[i], "conditions", &nc);
+    for (int j = 0; j < nc; j++) if (!vho_static_eqq_recv(nt, cv[j])) return 0;
+  }
+  return 1;
+}
+static int consumes_arg_of(const char *name, const char *const *consumes_args) {
+  if (!str_in(name, consumes_args)) return 0;
+  if (!vho_c || !vho_const) return 1;
+  if (str_in(name, vho_compares)) return !vho_user_compares();
+  return !vho_def_may_keep(name) && !(vho_user_defines(name) && vho_reads_locals_unnamed(vho_c->nt));
+}
+
 static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int chosen, int depth) {
   static const char *const passes_recv[] = {
     "method", "public_method", "send", "public_send", "__send__", "then", "tap",
@@ -10384,6 +10492,8 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
        consumes it */
     if (pk == NK_EmbeddedStatementsNode) { u = p; continue; }
     /* a condition, a pattern, a `when` or `in` clause's tests */
+    if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && vho_const &&
+        (vho_user_compares() || !vho_static_when_tests(nt, p))) return 1;
     if (pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_CaseMatchNode ||
         pk == NK_WhenNode || pk == NK_InNode)
       return 0;
@@ -10406,8 +10516,16 @@ static int value_handed_on_d(const NodeTable *nt, const int *parent, int u, int 
     }
     if (pk == NK_ArgumentsNode) {
       int call = parent[p];
+      /* (`raise K, arg` hands arg to K.exception, the program's initialize
+         among them: only the first argument of a raise is consumed) */
+      if (vho_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "raise")) {
+        int an = 0; const int *av = nt_arr(nt, p, "arguments", &an);
+        if (an > 0 && av[0] != up.node) return 1;
+      }
+      if (vho_const && call >= 0 && nt_kind(nt, call) == NK_CallNode && sp_streq(nt_str(nt, call, "name"), "===") &&
+          !vho_static_eqq_recv(nt, nt_ref(nt, call, "receiver"))) return 1;
       if (call >= 0 && nt_kind(nt, call) == NK_CallNode &&
-          str_in(nt_str(nt, call, "name"), consumes_args)) return 0;
+          consumes_arg_of(nt_str(nt, call, "name"), consumes_args)) return 0;
       return 1;
     }
     return 1;
@@ -10559,7 +10677,10 @@ int class_value_escapes(Compiler *c, int cid) {
     }
     else if (k != NK_ConstantReadNode && k != NK_ConstantPathNode && k != NK_SelfNode) continue;
     /* (a self read at run time is held boxed, whatever reads it: ie_rself_literal) */
+    vho_c = c;
+    vho_const = k == NK_ConstantReadNode || k == NK_ConstantPathNode;
     int passed = (k == NK_SelfNode && nt_int(nt, u, "ie_rself", 0)) || value_handed_on(nt, parent, u);
+    vho_c = NULL; vho_const = 0;
     /* An Object reopening receives its receiver boxed, including a class
        constant consumed directly by the call. Likewise `C.instance_eval` /
        `self.instance_eval` hands the receiver class into its block as `self`. */
@@ -11146,6 +11267,137 @@ static int widen_arg_hash(Compiler *c, int arg) {
   return 0;
 }
 
+/* Whether a boxed receiver's call of a builtin's Array-building name
+   (`x.bytes`) may reach a method the program gives an object at run time,
+   which no table records (an_user_defines_method and an_alias_first see a
+   class's own defs and literal aliases; master's typing of such a program
+   is wrong too, but the copy it makes of the Array got the store refused).
+   Two facts, kept per node table:
+   - the names of that kind the program spells as a Symbol or String
+     anywhere (`define_singleton_method(:bytes)`, `attr_accessor :bytes`,
+     `undef_method :bytes`, `alias_method(*[:bytes, :m])`): one of them is
+     no builtin's alone;
+   - whether it names methods in a way no literal shows: a method-giving
+     call (define_method, define_singleton_method, alias_method, the attr
+     family, undef_method, remove_method) of a name that is not a literal,
+     with a splat or a block argument, or on a receiver other than self
+     (`String.attr_accessor :bytes`); a class body run on a receiver other
+     than self, with a block argument or of a String (`Integer.class_eval
+     { }`, `class_eval(&blk)`, `class_eval "..."`); an include, prepend or
+     extend on such a receiver; a refinement or an eval; an alias or undef
+     of a name that is not a literal Symbol, or an alias of one of those
+     calls or of a send (`alias dm define_method`); a send or Method maker
+     of a name that is not a literal, or of one of those calls. */
+enum { RNM_NONE, RNM_GIVES, RNM_BODY, RNM_DENY, RNM_MAKER };
+static int rnm_kind(const char *nm) {
+  static const char *const gives[] = { "define_method", "define_singleton_method", "alias_method", "attr",
+                                       "attr_reader", "attr_writer", "attr_accessor", "undef_method",
+                                       "remove_method", NULL };
+  static const char *const body[] = { "class_eval", "class_exec", "module_eval", "module_exec", "instance_eval",
+                                      "instance_exec", "include", "prepend", "extend", NULL };
+  static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method",
+                                        "singleton_method", NULL };
+  if (!nm) return RNM_NONE;
+  for (int i = 0; gives[i]; i++) if (sp_streq(nm, gives[i])) return RNM_GIVES;
+  for (int i = 0; body[i]; i++) if (sp_streq(nm, body[i])) return RNM_BODY;
+  for (int i = 0; makers[i]; i++) if (sp_streq(nm, makers[i])) return RNM_MAKER;
+  if (sp_streq(nm, "refine") || sp_streq(nm, "using") || sp_streq(nm, "eval")) return RNM_DENY;
+  return RNM_NONE;
+}
+/* an alias of one of those calls (`alias dm define_method`), whose calls
+   then go by a name the scan does not know */
+static int rnm_aliases_giver(const char *old) {
+  return !old || rnm_kind(old) != RNM_NONE || is_send_family(old);
+}
+static const NodeTable *rnm_nt; static unsigned rnm_ver; static int rnm_count = -1, rnm_ans;
+static const char **rnm_named; static int rnm_nnamed, rnm_cnamed;
+static const char *rnm_literal_str(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  return k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+}
+static void rnm_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (rnm_nt == nt && rnm_count == nt->count && rnm_ver == nt->version) return;
+  int ans = 0;
+  rnm_nnamed = 0;
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, id) {
+      const char *v = rnm_literal_str(nt, id);
+      if (!v || !fresh_array_builtin_name(v)) continue;
+      int seen = 0;
+      for (int q = 0; q < rnm_nnamed && !seen; q++) seen = sp_streq(rnm_named[q], v);
+      if (seen) continue;
+      if (rnm_nnamed == rnm_cnamed) {
+        rnm_cnamed = rnm_cnamed ? rnm_cnamed * 2 : 16;
+        rnm_named = sp_xrealloc(rnm_named, sizeof *rnm_named * (size_t)rnm_cnamed);
+      }
+      rnm_named[rnm_nnamed++] = v;
+    }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    int on = nt_ref(nt, id, "old_name");
+    if (nt_kind(nt, nt_ref(nt, id, "new_name")) != NK_SymbolNode || nt_kind(nt, on) != NK_SymbolNode ||
+        rnm_aliases_giver(nt_str(nt, on, "value"))) { ans = 1; break; }
+  }
+  if (!ans)
+    NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+      int m = 0; const int *v = nt_arr(nt, id, "names", &m);
+      for (int q = 0; q < m && !ans; q++) if (nt_kind(nt, v[q]) != NK_SymbolNode) ans = 1;
+      if (ans) break;
+    }
+  if (!ans)
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      int kind = rnm_kind(nm);
+      int a = nt_ref(nt, id, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      if (kind == RNM_NONE && is_send_family(nm)) {
+        const char *sv = an > 0 ? rnm_literal_str(nt, av[0]) : NULL;
+        if (!sv || rnm_kind(sv) != RNM_NONE || is_send_family(sv)) { ans = 1; break; }
+        continue;
+      }
+      if (kind == RNM_NONE) continue;
+      if (kind == RNM_DENY) { ans = 1; break; }
+      if (kind == RNM_MAKER) {
+        const char *sv = an > 0 ? rnm_literal_str(nt, av[0]) : NULL;
+        if (!sv || rnm_kind(sv) != RNM_NONE || is_send_family(sv)) { ans = 1; break; }
+        continue;
+      }
+      int rv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+      if ((rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode)) { ans = 1; break; }
+      for (int q = 0; q < an && !ans; q++)
+        if (nt_kind(nt, av[q]) == NK_SplatNode || nt_kind(nt, av[q]) == NK_BlockArgumentNode) ans = 1;
+      if (ans) break;
+      if (kind == RNM_BODY) {
+        /* (a class body given as a String) */
+        if (an > 0 && strstr(nm, "_eval")) { ans = 1; break; }
+        continue;
+      }
+      /* the names a method-giving call takes: alias_method's two, the first
+         of define_method and define_singleton_method, each of the others' */
+      int named = sp_streq(nm, "alias_method") ? 2 : (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) ? 1 : an;
+      if (an < named || (named == 0 && an == 0 && !sp_streq(nm, "attr"))) { ans = 1; break; }
+      for (int q = 0; q < named && !ans; q++) if (!rnm_literal_str(nt, av[q])) ans = 1;
+      if (ans) break;
+      if (sp_streq(nm, "alias_method") && rnm_aliases_giver(rnm_literal_str(nt, av[1]))) { ans = 1; break; }
+    }
+  rnm_nt = nt; rnm_count = nt->count; rnm_ver = nt->version; rnm_ans = ans;
+}
+/* a class-side method of the name (`def self.chars = KEEP`): a class or
+   module the boxed receiver holds answers with it */
+static int program_defines_cmethod(Compiler *c, const char *nm) {
+  int ncc = 0;
+  comp_cmethod_candidates(c, nm, &ncc);
+  return ncc > 0;
+}
+static int program_names_methods_at_run_time(Compiler *c) {
+  rnm_scan(c);
+  return rnm_ans;
+}
+static int program_spells_method_name(Compiler *c, const char *nm) {
+  rnm_scan(c);
+  for (int q = 0; q < rnm_nnamed; q++) if (sp_streq(rnm_named[q], nm)) return 1;
+  return 0;
+}
 /* 1 when `v` builds a new array nothing else holds: a literal, `Array.new`,
    or a builtin that answers a new array. */
 int is_fresh_array(Compiler *c, int v) {
@@ -11179,6 +11431,22 @@ int is_fresh_array(Compiler *c, int v) {
     const char *root = comp_super_builtin_root(c, cls, &self);
     return is_to_array_alias(nm) && is_array_class_name(root) && !self &&
            call_target(c, v, cls, nm, 0, NULL) < 0;
+  }
+  /* a boxed receiver's call (`x.bytes`, x a String or an Integer) answers
+     what each class it can hold answers: a new Array, where only builtins
+     can answer the name (no method of the program's, of either side, no alias of that
+     name, as `class Integer; alias bytes digits` makes one, no native
+     class's, no method_missing, no Array subclass, whose `dup` is one of
+     its own, and no name given to a method at run time, which no table
+     sees: program_names_methods_at_run_time, program_spells_method_name)
+     and the name is not one an Array answers with itself (`to_a`) */
+  if (rt == TY_POLY) {
+    return fresh_array_builtin_name(nm) && !is_to_a_name(nm) && !c->has_arysub &&
+           !an_user_defines_method(c, nm) && !program_defines_cmethod(c, nm) && an_alias_first(c, nm) < 0 &&
+           !an_native_defines_method(c, nm) &&
+           !an_user_defines_method(c, "method_missing") && !program_defines_cmethod(c, "method_missing") &&
+           !program_names_methods_at_run_time(c) &&
+           !program_spells_method_name(c, nm);
   }
   if (ty_is_untyped(rt)) return 0;
   /* a reopen's own method of the name answers what it answers: an Array it
@@ -16533,9 +16801,12 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
      an Array and raised TypeError. Each call boxes its argument for it,
      and the argument is lifted where it is boxed instead (below). */
   if (n > 0 && !boxed_param && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
+    unsigned long was = comp_ty_edits;
     ch |= leaves_widen_to_poly_array(c, lv, n, 1);
     if (!m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } ch = 1; }
-    wbas_touch();
+    /* (a method pinned already takes nothing more at a later call: ending
+       the generation there walked every other source again) */
+    if (ch || comp_ty_edits != was) wbas_touch();
     return ch;
   }
   /* ...and a typed array parameter it answers beside one (`f ? a : b`),

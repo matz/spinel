@@ -1997,8 +1997,9 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
   const char *mn = fx_name_arg(name);
   sp_sym s = sp_sym_intern(mn);
   const FxMethod *m = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
+  /* (an instance of a program's subclass of a builtin class: its methods come first) */
   if (!m && (fx_is_fx_object(r) || fx_is_kernel_object(r) || r.tag == SP_TAG_CLASS || fx_reopened_builtins ||
-             fx_is_exc(r))) {
+             fx_is_exc(r) || fx_lookup_class(r)->cls_id >= FX_CLS_BASE)) {
     m = fx_find_method(fx_lookup_class(r), s);
     /* a top-level def does not hide a builtin method of the value */
     if (m && m->owner == L.object && !fx_is_fx_object(r) && fx_builtin_responds(r, mn)) m = NULL;
@@ -2316,9 +2317,35 @@ static const FxBlock *fx_method_value_block(sp_RbVal v) {
   return &mv->proc->b;
 }
 
+/* CRuby's Method#arity of builtin method name of class or module cls, its
+   class method when side is 1 (fx_arity_table); 0 if the table has none */
+static int fx_builtin_arity(const char *cls, const char *name, int side, int *out) {
+  for (const FxArity *a = fx_arity_table; cls && a->cls; a++)
+    if (a->side == side && !strcmp(a->cls, cls) && !strcmp(a->name, name)) { *out = a->arity; return 1; }
+  return 0;
+}
+
+/* a builtin method's arity: by the owner the lookup found, then by the
+   classes of the receiver up from its own; -1 where the table has none */
+static int fx_method_value_builtin_arity(const FxMethodValue *mv) {
+  const char *mn = sp_sym_to_s(mv->name);
+  const FxClass *own = fx_method_value_owner(mv);
+  int a;
+  /* (a class method of a builtin class: by the class and its superclasses) */
+  if (!mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS)
+    for (const FxClass *k = fx_class_value(mv->recv); k; k = k->super)
+      if (fx_builtin_arity(k->name, mn, 1, &a)) return a;
+  if (own && own->attached) return fx_builtin_arity(own->attached->name, mn, 1, &a) ? a : -1;
+  if (own && fx_builtin_arity(own->name, mn, 0, &a)) return a;
+  if (mv->bm.unbound) return -1;
+  for (const FxClass *k = fx_class_of(mv->recv); k; k = k->super)
+    if (!k->singleton && fx_builtin_arity(k->name, mn, 0, &a)) return a;
+  return -1;
+}
+
 static int fx_method_value_arity(const FxMethodValue *mv) {
   const FxMethod *m = mv->m;
-  if (!m) return -1;
+  if (!m || m->kind == FX_M_BUILTIN) return fx_method_value_builtin_arity(mv);
   switch (m->kind) {
   case FX_M_DEF: return fx_params_arity(m->def->parameters, 1);
   case FX_M_READER: return 0;

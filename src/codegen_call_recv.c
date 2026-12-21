@@ -1797,7 +1797,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   /* Array#at, kept by name where a program class owns `at` too
      (desugar_array_at): the Integer index read [] makes */
-  if (sp_streq(name, "at") && argc == 1 && a0 != TY_RANGE && a0 != TY_FLOAT_RANGE && a0 != TY_STR_RANGE) {
+  if (is_at_name(name) && argc == 1 && a0 != TY_RANGE && a0 != TY_FLOAT_RANGE && a0 != TY_STR_RANGE) {
     /* a receiver that can be nil raises under `at`, not under [] */
     int nil_t = -1;
     if (recv_never_nil(c, recv)) { buf_puts(b, "sp_PolyArray_get("); emit_expr(c, recv, b); }
@@ -5461,7 +5461,7 @@ int emit_array_call(Compiler *c, int id, Buf *b) {
     int aI = nt_ref(ntI, id, "arguments"); int acI = 0;
     const int *avI = aI >= 0 ? nt_arr(ntI, aI, "arguments", &acI) : NULL;
     if (nmI && recvI >= 0 && acI == 1 && ty_is_array(repr_as_ty(c, recvI)) &&
-        (sp_streq(nmI, "[]") || sp_streq(nmI, "at") || sp_streq(nmI, "slice")) &&
+        (is_element_at_alias(nmI) || sp_streq(nmI, "slice")) &&
         nt_kind(ntI, avI[0]) != NK_SplatNode) {
       TyKind itI = repr_as_ty(c, avI[0]);
       const char *knI = itI == TY_STRING ? "String" : itI == TY_SYMBOL ? "Symbol" : NULL;
@@ -5668,7 +5668,7 @@ static void emit_poly_split_args(Compiler *c, int argc, const int *argv, int tv,
 /* emit_array_call past its prefix arms, under the empty-receiver views */
 static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
@@ -7151,7 +7151,8 @@ static void emit_hash_update_pairs(Compiler *c, int recv, TyKind rt, int blk, in
 /* merge!/update with several hash arguments: fold each one in, in
    order (#2431). Blockless, same-variant arguments only; a PolyPoly
    receiver, which folds any variant in, is left to the arms after the
-   lookup. */
+   lookup. An empty `{}` literal, typed PolyPoly whatever the receiver,
+   adds nothing and is skipped, as emit_hash_update skips a lone one. */
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
@@ -7159,15 +7160,16 @@ int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   if (rt == TY_POLY_POLY_HASH) return 0;
   for (int ai = 0; ai < argc; ai++)
-    if (!repr_hash_is(repr_of(c, argv[ai]), ty_hash_key(rt), ty_hash_val(rt))) return 0;
+    if (!hash_lit_empty(c->nt, argv[ai]) &&
+        !repr_hash_is(repr_of(c, argv[ai]), ty_hash_key(rt), ty_hash_val(rt))) return 0;
   buf_puts(b, "({ ");
   int tr = hold_operand(c, recv, rt, 0, ++g_tmp, 1, " ", b);
   int *sources = sp_xcalloc((size_t)argc, sizeof *sources);
   for (int ai = 0; ai < argc; ai++)
-    sources[ai] = hold_operand(c, argv[ai], rt, 0, ++g_tmp, 1, " ", b);
+    sources[ai] = hash_lit_empty(c->nt, argv[ai]) ? -1 : hold_operand(c, argv[ai], rt, 0, ++g_tmp, 1, " ", b);
   emit_hash_update_check(rt, x->name, tr, b);
   for (int ai = 0; ai < argc; ai++)
-    emit_hash_update_pairs(c, recv, rt, -1, tr, sources[ai], b);
+    if (sources[ai] >= 0) emit_hash_update_pairs(c, recv, rt, -1, tr, sources[ai], b);
   free(sources);
   buf_printf(b, " _t%d; })", tr);
   return 1;
@@ -8019,7 +8021,7 @@ int recv_may_be_sentinel(Compiler *c, int node) {
   if (!ty_is_array(rrt) && !ty_is_hash(rrt)) return 0;
   int aa = 0; (void)call_args(nt, node, &aa);
   /* fetch(k, default) and dig with a default never miss into nil */
-  if (sp_streq(nm, "[]") || sp_streq(nm, "at") || sp_streq(nm, "dig") ||
+  if (is_element_at_alias(nm) || sp_streq(nm, "dig") ||
       sp_streq(nm, "first") || sp_streq(nm, "last") ||
       sp_streq(nm, "find") || sp_streq(nm, "detect") ||
       (sp_streq(nm, "fetch") && aa == 1))
@@ -14131,20 +14133,21 @@ TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {
     emit_range_step_stride(c, argc, argv, 1, b); buf_printf(b, ", %d)", excl);
     return TY_FLOAT_ARRAY;
   }
-  int t = ++g_tmp;
+  int t = ++g_tmp, tst = ++g_tmp;
   Buf rb = expr_buf(c, recv);
   /* a Float stride walks to the end as written (sp_range_end_num); an
      Integer one over a Float end yields Floats in CRuby, which this
      Integer array cannot hold (sp_range_int_only) */
-  if (is_float)
-    buf_printf(b, "({ sp_Range _t%d = %s; sp_FloatArray_from_step((sp_float)_t%d.first, sp_range_end_num(_t%d), ",
-               t, rb.p ? rb.p : "", t, t);
-  else
-    buf_printf(b, "({ sp_Range _t%d = %s; sp_range_int_only(_t%d, \"Range#step\"); sp_IntArray_from_range_step(_t%d.first, _t%d.last, ",
-               t, rb.p ? rb.p : "", t, t, t);
+  /* (a beginless Range's sequence walks from its nil begin: CRuby's
+     TypeError, where the Integer array read the begin's sentinel as a span;
+     the step is an operand of the call, read before the walk starts) */
+  buf_printf(b, "({ sp_Range _t%d = %s; %s _t%d = ", t, rb.p ? rb.p : "", is_float ? "sp_float" : "sp_int", tst);
   emit_range_step_stride(c, argc, argv, is_float, b);
-  if (is_float) buf_printf(b, ", sp_range_excl_end(_t%d)); })", t);
-  else buf_printf(b, ", _t%d.excl); })", t);
+  buf_printf(b, "; sp_range_step_beg_chk(_t%d.nobeg, %d); ", t, is_float);
+  if (is_float)
+    buf_printf(b, "sp_FloatArray_from_step((sp_float)_t%d.first, sp_range_end_num(_t%d), _t%d, sp_range_excl_end(_t%d)); })", t, t, tst, t);
+  else
+    buf_printf(b, "sp_range_int_only(_t%d, \"Range#step\"); sp_IntArray_from_range_step(_t%d.first, _t%d.last, _t%d, _t%d.excl); })", t, t, t, tst, t);
   free(rb.p);
   return is_float ? TY_FLOAT_ARRAY : TY_INT_ARRAY;
 }
@@ -14217,15 +14220,23 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
         buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
         buf_puts(b, "; ");
         if (hold) { emit_gc_root_tmp_refs(c, rt, tr, b); buf_puts(b, " "); }
-        /* (a shared String's handle is a String too: its contents) */
+        /* (a String, or a Symbol in a Range of Symbols, is a member by
+           succession and anything else is not one, but an open Range
+           raises its TypeError first either way: sp_srange_include_poly) */
         buf_printf(b, "sp_RbVal _a%d = ", tr); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; (sp_bool)(sp_rbval_is_string(_a%d) &&"
-                      " %s(_t%d, sp_rbval_string_bytes(_a%d))); })", tr, fn, tr, tr);
+        /* (=== compares a String with the ends, and is false for the rest) */
+        if (sp_streq(name, "==="))
+          buf_printf(b, "; (sp_bool)(sp_rbval_is_string(_a%d) && %s(_t%d, sp_rbval_string_bytes(_a%d))); })", tr, fn, tr, tr);
+        else buf_printf(b, "; sp_srange_include_poly(_t%d, _a%d); })", tr, tr);
         return 1;
       }
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-      buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[0], b);
-      buf_puts(b, "); 0; })"); return 1;
+      /* (an argument of another kind is no member, after the open Range's
+         TypeError: sp_srange_include with no String) */
+      buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
+      buf_puts(b, "; ");
+      if (hold) { emit_gc_root_tmp_refs(c, rt, tr, b); buf_puts(b, " "); }
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_printf(b, "); %s(_t%d, NULL); })", fn, tr); return 1;
     }
     case SR_NIL_P:
       /* nil? is false for every Range */
@@ -20213,7 +20224,7 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
   if (kinds && (!one || misfit) && emit_face_switch(c, id, kinds, b)) return 1;
   /* a declined re-entry may have renamed the node and restored it into
      fresh storage (see emit_face_arm): the name is read again */
-  *name_p = nt_str(nt, id, "name");
+  *name_p = view_call_name(c, id);
   return 0;
 }
 
@@ -21136,7 +21147,7 @@ void emit_plain_obj_miss_args(Compiler *c, int id, Buf *to, int indent) {
 
 int emit_poly_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);

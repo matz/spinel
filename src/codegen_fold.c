@@ -3729,12 +3729,19 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
   buf_printf(b, "sp_Range _t%d = ", tr); emit_expr(c, recv, b);
   if (fe) buf_puts(b, ";");
   else buf_printf(b, "; sp_range_int_only(_t%d, \"Range#step\");", tr);
-  buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
-                " \"#step for non-numeric beginless ranges is meaningless\");", tr);
   buf_printf(b, " sp_RbVal _t%d = ", ts);
   if (step >= 0) emit_boxed(c, step, b);
   else buf_puts(b, "sp_box_int(1)");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ts);
+  /* a beginless Range: the block form is CRuby's "#step iteration for
+     beginless ranges is meaningless"; the array an ArithmeticSequence
+     fills (to_a) starts from its nil begin, CRuby's TypeError. The step
+     is an operand of the call, read before either */
+  if (materialize)
+    buf_printf(b, " sp_range_step_beg_chk(_t%d.nobeg, _t%d.fe || _t%d.tag == SP_TAG_FLT);", tr, tr, ts);
+  else
+    buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
+                  " \"#step iteration for beginless ranges is meaningless\");", tr);
   /* a step of no known kind may hold no number at all */
   if (step >= 0 && repr_as_ty(c, step) == TY_POLY && !an_rat_value(c, step))
     buf_printf(b, " sp_range_step_num_chk(_t%d);", ts);
@@ -13835,8 +13842,9 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out) {
   /* an Integer or Float parameter that holds its nil takes the element
      with it; a plain one the checked conversion */
   if (oint_kind(pt) && !(sp && slot_is_oint(sp))) buf_printf(&eb, "%s(%s)", pt == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", raw);
-  /* (a parameter a signature types asserts it, as a splat's element passed to it does: emit_boxed_param_arg) */
-  else if (sp && sp->rbs_seeded && !ty_is_untyped(pt)) emit_boxed_param_arg(c, sp, repr_rendered(c, pt, pt_h), m->pnames[i], raw, &eb);
+  /* (a parameter a signature types asserts it, as a splat's element passed to it does: emit_boxed_param_arg;
+     not an Integer or Float one that holds its nil, whose slot takes the element as it is, nil and all) */
+  else if (sp && sp->rbs_seeded && !ty_is_untyped(pt) && !(oint_kind(pt) && slot_is_oint(sp))) emit_boxed_param_arg(c, sp, repr_rendered(c, pt, pt_h), m->pnames[i], raw, &eb);
   else if (!ty_is_untyped(pt)) emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), raw, &eb);
   else buf_puts(&eb, raw);
   /* a handle made around a plain String element (a parameter whose slot

@@ -1359,6 +1359,15 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) -g test/debug/ivar_hash_merge_poly_key.rb -o "$$tmp/dbgm" >"$$tmp/dbgm.out" 2>&1 && \
 	  "$$tmp/dbgm" 2>&1 | cmp -s - test/debug/ivar_hash_merge_poly_key.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test went ahead of the merge receiver's hold)"; sed -n 1,3p "$$tmp/dbgm.out"; ok=0; }; \
+	$(SPINEL) -g test/debug/ivar_nil_test_raising_arm.rb -o "$$tmp/dbgr" >"$$tmp/dbgr.out" 2>&1 && \
+	  "$$tmp/dbgr" 2>&1 | cmp -s - test/debug/ivar_nil_test_raising_arm.rb.expected || \
+	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test hid that the call behind it only raises: test/debug/ivar_nil_test_raising_arm.rb)"; sed -n 1,3p "$$tmp/dbgr.out"; ok=0; }; \
+	$(SPINEL) -g test/each_block_value_forwarded_untyped_ivar.rb -o "$$tmp/dbge" >"$$tmp/dbge.out" 2>&1 && \
+	  "$$tmp/dbge" 2>&1 | cmp -s - test/each_block_value_forwarded_untyped_ivar.rb.expected || \
+	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test hid that the call behind it only raises: test/each_block_value_forwarded_untyped_ivar.rb)"; sed -n 1,3p "$$tmp/dbge.out"; ok=0; }; \
+	$(SPINEL) -g test/send_forward_builtin_receiver_helper.rb -o "$$tmp/dbgs" >"$$tmp/dbgs.out" 2>&1 && \
+	  "$$tmp/dbgs" 2>&1 | cmp -s - test/send_forward_builtin_receiver_helper.rb.expected || \
+	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test hid that the call behind it only raises: test/send_forward_builtin_receiver_helper.rb)"; sed -n 1,3p "$$tmp/dbgs.out"; ok=0; }; \
 	$(SPINEL) -I test/require_load_path test/require_load_path/main.rb -o "$$tmp/lp" >"$$tmp/lp.out" 2>&1 && \
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \

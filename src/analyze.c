@@ -3030,6 +3030,7 @@ static int class_leaf_count(Compiler *c, const char *nm, int *nested) {
 }
 
 static int te_const(NodeTable *nt, const char *name);
+static int te_class_test(NodeTable *nt, const char *name);
 static int te_args1(NodeTable *nt, int a);
 static int te_call(NodeTable *nt, int recv, const char *name, int argsnode, int block);
 static int te_stmts1(NodeTable *nt, int s);
@@ -4818,6 +4819,13 @@ static int te_lvread(NodeTable *nt, const char *name) {
 }
 static int te_const(NodeTable *nt, const char *name) {
   int n = ast_const_read(nt, name); return n;
+}
+/* ...the class an is_a? or instance_of? of the compiler's asks of: one not
+   defined yet has no instance, so the read asks no flag and raises nothing */
+static int te_class_test(NodeTable *nt, const char *name) {
+  int n = ast_const_read(nt, name);
+  nt_node_set_int(nt, n, "class_test", 1);
+  return n;
 }
 static int te_args1(NodeTable *nt, int a) {
   int n = ast_args(nt, &a, 1); return n;
@@ -9167,7 +9175,7 @@ static int bam_split_user_method(Compiler *c, int id, int recv, const char *sym,
                      nt_node_set_int(nt, bsu_t, "depth", nt_int(nt, recv, "depth", 0)), bsu_t))
   int bsu_t, cond = -1;
   for (int i = 0; i < nown; i++) {
-    int kc = ast_const_read(nt, c->classes[own[i]].name);
+    int kc = te_class_test(nt, c->classes[own[i]].name);
     int ka = ast_args(nt, &kc, 1);
     int isa = ast_call(nt, BSU_RECV(), "is_a?", ka);
     if (cond < 0) cond = isa;
@@ -9621,7 +9629,7 @@ static int bsm_poly_recv(Compiler *c, int id, int x) {
         nt_node_set_int(nt, cap, "bsm_cls", ks[i] + 1);
         bm = nt_new_node(nt, "IfNode");
         nt_node_set_ref(nt, bm, "predicate",
-                        te_call(nt, ast_lvar_read(nt, rn), "is_a?", te_args1(nt, te_const(nt, c->classes[ks[i]].name)), -1));
+                        te_call(nt, ast_lvar_read(nt, rn), "is_a?", te_args1(nt, te_class_test(nt, c->classes[ks[i]].name)), -1));
         nt_node_set_ref(nt, bm, "statements", te_stmts1(nt, cap));
       }
     }
@@ -9630,7 +9638,7 @@ static int bsm_poly_recv(Compiler *c, int id, int x) {
       bm = te_call(nt, um, "bind", te_args1(nt, ast_lvar_read(nt, rn)), -1);
       nt_node_set_int(nt, bm, "bsm_bind", 1);   /* (a super_method's: the owner alone, `String#concat`) */
     }
-    int test = te_call(nt, ast_lvar_read(nt, rn), "instance_of?", te_args1(nt, te_const(nt, c->classes[ks[i]].name)), -1);
+    int test = te_call(nt, ast_lvar_read(nt, rn), "instance_of?", te_args1(nt, te_class_test(nt, c->classes[ks[i]].name)), -1);
     int ifn = nt_new_node(nt, "IfNode");
     nt_node_set_ref(nt, ifn, "predicate", test);
     nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, bm));
@@ -10935,7 +10943,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
           int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
           nt_node_set_int(nt, arm, "bam_typed_arm", 1);
           int ifn = nt_new_node(nt, "IfNode");
-          nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_const(nt, c->classes[vk[i]].name)), -1));
+          nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_class_test(nt, c->classes[vk[i]].name)), -1));
           nt_node_set_ref(nt, ifn, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, i + 1, capv[i + 1], arm) : te_stmts1(nt, arm));
           nt_node_set_ref(nt, ifn, "subsequent", tail);
           if (i > 0) {
@@ -12071,14 +12079,21 @@ static int desugar_str_range_methods(Compiler *c) {
     /* min / max with a comparator block walk the members as Enumerable's do;
        the endpoint readers answered as though there were no block */
     if ((is_minmax_query(nm)) && nt_ref(nt, id, "block") >= 0) native = 0;
-    /* a block-driven step by an Integer has its own arm (the statement
-       iteration's String-range step), which walks an endless range too and
-       answers the range; any other stride is `step(n).each { }`: the blockless
-       arm answers the Enumerator, whose each the array path already drives
-       (#3671) */
-    int int_stride = an == 0 ||
-        (an == 1 && infer_type(c, nt_arr(nt, argn, "arguments", &an)[0]) == TY_INT);
-    if (native && sp_streq(nm, "step") && nt_ref(nt, id, "block") >= 0 && !int_stride) {
+    /* a block-driven step has its own arm (the statement iteration's
+       String-range step), which walks an endless range too and answers the
+       range. A stride whose class the run time decides is `step(n).each { }`:
+       the blockless arm answers the Enumerator, whose each the array path
+       already drives (#3671) */
+    int in_place = an == 0;
+    if (an == 1) {
+      int sn = nt_arr(nt, argn, "arguments", &an)[0], sb = nt_ref(nt, id, "block");
+      TyKind sty = infer_type(c, sn);
+      NodeKind sk = nt_kind(nt, sn);
+      in_place = sty == TY_INT ||
+          (sb >= 0 && nt_kind(nt, sb) == NK_BlockNode && sk != NK_SplatNode && sk != NK_KeywordHashNode &&
+           (sty == TY_STRING || sty == TY_FLOAT || sty == TY_NIL || sty == TY_SYMBOL || sty == TY_BOOL));
+    }
+    if (native && sp_streq(nm, "step") && nt_ref(nt, id, "block") >= 0 && !in_place) {
       if (an_interpose_recv_call(c, id, "step", argn) < 0) continue;
       nt_node_set_str(nt, id, "name", "each");
       nt_node_set_ref(nt, id, "arguments", -1);
@@ -16725,7 +16740,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     nt_node_set_int(nt, hc, "enum_stream_split", 1);
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     hcalls[a] = hc;
-    int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, ast_const_read(nt, c->classes[arms[a]].name)), -1);
+    int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, te_class_test(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
     if (self_result) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
     int ifn = es_if(nt, test, &hc, 1);
@@ -16834,7 +16849,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
         !comp_enum_answers_first(c, id, k, "lazy") || !poly_recv_may_be(c, id, k)) continue;
     int on = te_call(nt, te_lvread(nt, rn), gen, -1, -1);
     nt_set_ignore_visibility(nt, on, 1);
-    int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, ast_const_read(nt, c->classes[k].name)), -1);
+    int test = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
     nt_mark_builtin_call(nt, test);
     int ifn = es_if(nt, test, &on, 1), els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tail >= 0 ? tail : te_lvread(nt, rn)));
@@ -27661,7 +27676,7 @@ static void mark_empty_array_operands(Compiler *c) {
          arguments as Arrays reads them as its Array's or Hash's own would
          (#7449); one storing an argument as an element (fill) is left */
       { TyKind ak; if (comp_arysub_call(c, id, rt, &ak) && (ty_is_array(ak) || ty_is_hash(ak)) &&
-                       comp_arysub_args_viewed(c, id, ak)) rt = ak; }
+                       comp_arysub_args_viewed(c, id, ak, nm)) rt = ak; }
       if ((ty_is_array(rt) && !seed) || ty_is_hash(rt)) {
         TyKind want = (ty_is_array(rt) && rt != TY_POLY_ARRAY && empty_arr_same_kind_method(nm))
                       ? rt : TY_POLY_ARRAY;
@@ -32173,6 +32188,12 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   if (asker && asker->class_id >= 0 && asker->class_id == comp_core_class(c, CORE_MATCHDATA) &&
       (sp_streq(name, "==") || sp_streq(name, "===") || (sp_streq(name, "inspect") && asker->nrequired == 0)))
     return 1;
+  /* Hash#<=> re-enters as Hash#== without a block, calling a yielding
+     reopening through its proc form even when no explicit == exists. */
+  if (asker && !asker->is_cmethod && asker->class_id >= 0 &&
+      asker->class_id == comp_core_class(c, CORE_HASH) &&
+      sp_streq(name, "==") && an_calls_named_first(c, "<=>") >= 0)
+    return 1;
   /* the calls of this name, not every node: asked per yielding method
      (rubys in #5035) */
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
@@ -33823,8 +33844,23 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
     return 0;
   }
   if (rk == NK_CallNode) {
-    /* (a reader: `def v = @v`) */
     int rr = nt_ref(nt, recv, "receiver");
+    /* (a method of the program's that answers a positional parameter, the
+       argument the call passes: `def id(a) = a; id(b)[2] = v`) */
+    { int mi = cplan_user(c, recv).mi;
+      int b = mi >= 0 && mi < c->nscopes ? scope_body_last(c, mi) : -1;
+      Scope *ms = mi >= 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
+      const char *pn = b >= 0 && nt_kind(nt, b) == NK_LocalVariableReadNode && nt_int(nt, b, "depth", 0) == 0 ?
+                       nt_str(nt, b, "name") : NULL;
+      int pi = -1;
+      for (int q = 0; pn && ms && q < ms->nparams; q++)
+        if (ms->pnames[q] && sp_streq(ms->pnames[q], pn)) { pi = q; break; }
+      if (pi >= 0 && !(ms->rest_idx >= 0 && pi >= ms->rest_idx) && !(ms->kwrest_idx >= 0 && pi >= ms->kwrest_idx)) {
+        int an = 0; const int *av = nt_call_args(nt, recv, &an);
+        return pi < an && !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+               index_gap_past_len(c, av[pi], k, depth + 1);
+      } }
+    /* (a reader: `def v = @v`) */
     if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
     int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);
     int b = mi >= 0 && mi < c->nscopes ? scope_body_last(c, mi) : -1;
@@ -33839,7 +33875,7 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
     int wv = nt_ref(nt, id, "value");
     if (wv < 0) continue;
     NodeKind wk = nt_kind(nt, nt_paren_single(nt, wv));
-    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode) &&
+    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode || wk == NK_CallNode) &&
         index_gap_past_len(c, wv, k, depth + 1)) return 1;
   }
   /* (a positional parameter: the arguments its calls pass, an initialize's

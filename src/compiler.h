@@ -3301,7 +3301,7 @@ int        comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n
 int        comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind);
 int        comp_arysub_answer(Compiler *c, int id, int hash);
 int        comp_arysub_self_result(Compiler *c, int id, int hash);
-int        comp_arysub_args_viewed(Compiler *c, int id, TyKind rt);
+int        comp_arysub_args_viewed(Compiler *c, int id, TyKind rt, const char *n);
 int        comp_arysub_kernel_array(Compiler *c, int id);
 int        comp_array_method_name(const char *n);
 /* the class chain of cid embeds a Hash, not an Array */

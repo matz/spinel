@@ -4609,6 +4609,15 @@ static int boxed_struct_aref_may_construct(Compiler *c, int id) {
   return 0;
 }
 
+/* The right operand of a builtin arithmetic operator (`10 - yield`), or -1. */
+static int arith_right_operand(const NodeTable *nt, int n) {
+  const char *op = nt_str(nt, n, "name");
+  if (!op || !(is_add_sub_mul(op) || is_div_or_mod(op))) return -1;
+  int an = nt_ref(nt, n, "arguments"), ac = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  return ac == 1 ? nt_paren_single(nt, av[0]) : -1;
+}
+
 /* Whether `call`, a builtin on a yield of a method inlined per call site,
    has an answer in ty_recv_builtin_result for every site's block kind: the
    condition under which the yield is widened to poly (YU_RECEIVER below) and
@@ -4616,15 +4625,18 @@ static int boxed_struct_aref_may_construct(Compiler *c, int id) {
    (yield_builtin_method_site_type). A proc-form or lowered method runs one
    body for every site, with no per-site typing to lean on. */
 /* The yield at the root of a chain of such builtins (`yield.reverse.first`),
-   or -1. Each link must be a block-less call. */
+   or -1. Each link must be a block-less call. The chain goes on through an
+   arithmetic operator's right operand where its receiver leads to no yield
+   (`(10 - yield).floor`). */
+static int yield_recv_chain_root_in(const NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth >= 16) return -1;
+  if (nt_kind(nt, n) == NK_YieldNode) return n;
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return -1;
+  int y = yield_recv_chain_root_in(nt, nt_ref(nt, n, "receiver"), depth + 1);
+  return y >= 0 ? y : yield_recv_chain_root_in(nt, arith_right_operand(nt, n), depth + 1);
+}
 static int yield_recv_chain_root(const NodeTable *nt, int call) {
-  int depth = 0;
-  for (int n = call; n >= 0 && depth < 16; depth++) {
-    if (nt_kind(nt, n) == NK_YieldNode) return n;
-    if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return -1;
-    n = nt_ref(nt, n, "receiver");
-  }
-  return -1;
+  return yield_recv_chain_root_in(nt, call, 0);
 }
 /* arg1's kind and whether a one-argument Range literal's own bound is
    Float-typed -- see the declaration in analyze_internal.h. Only reads
@@ -4660,7 +4672,23 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, node) == NK_YieldNode) { *out = bt; return 1; }
   TyKind rk;
-  if (!yield_recv_chain_kind(c, nt_ref(nt, node, "receiver"), bt, &rk)) return 0;
+  int recv = nt_ref(nt, node, "receiver"), rhs = arith_right_operand(nt, node);
+  int on_recv = yield_recv_chain_root(nt, recv) >= 0;
+  if (on_recv && !yield_recv_chain_kind(c, recv, bt, &rk)) return 0;
+  if (recv >= 0 && yield_recv_chain_root(nt, rhs) >= 0) {
+    /* a yield on an operator's right: numbers are answered from both
+       operands' kinds at this site, as yield_operator_site_type does */
+    const char *op = nt_str(nt, node, "name");
+    TyKind at, num;
+    if (!on_recv) rk = comp_ntype(c, recv);
+    if (!yield_recv_chain_kind(c, rhs, bt, &at)) return 0;
+    num = ty_scalar_arith_result(op, rk, at);
+    if (num != TY_UNKNOWN) {
+      *out = num == TY_INT && g_promote_mode && !sp_streq(op, "%") ? TY_POLY : num;
+      return 1;
+    }
+  }
+  if (!on_recv) return 0;
   int an = nt_ref(nt, node, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   /* first(n) / take(n) over the endless cycle of a site's array: the bounded
@@ -14582,23 +14610,28 @@ static int yvd_once(Compiler *c, int ymi, int *dv) {
 
 /* Whether `<recv> op yield`, op an arithmetic operator on an unboxed number of
    kind rt, answers different kinds at two call sites of the yield's method
-   ymi (its blocks' `next` values counted), each of which codegen types
-   (yield_operator_site_type). A site whose
-   block answers no number raises there, and does not fit a boxed slot. */
+   ymi (its blocks' `next` values counted). Codegen then types each site's
+   operator (yield_operator_site_type) and boxes it. No where some site's
+   block answers no number: the raise emitted there does not fit a boxed
+   slot. */
 static int yield_operand_answers_differ(Compiler *c, int ymi, const char *op, TyKind rt) {
-  int tails[32], differ = 0;
+  int local[32], *tails = local, cap = (int)(sizeof local / sizeof local[0]), n, differ = 0;
   int sv = yield_block_tails_next; yield_block_tails_next = 1;
-  int n = yield_block_tails(c, ymi, tails, 32);
+  while ((n = yield_block_tails(c, ymi, tails, cap)) == cap) {
+    cap *= 2;
+    tails = sp_xrealloc(tails == local ? NULL : tails, (size_t)cap * sizeof *tails);
+  }
   yield_block_tails_next = sv;
   TyKind seen = TY_UNKNOWN;
   for (int i = 0; i < n; i++) {
     TyKind t = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
     if (ty_is_unknown_or_void(t)) continue;
     TyKind r = t == TY_POLY ? TY_POLY : ty_scalar_arith_result(op, rt, t);
-    if (r == TY_UNKNOWN) return 0;
+    if (r == TY_UNKNOWN) { differ = 0; break; }
     if (seen != TY_UNKNOWN && r != seen) differ = 1;
     seen = r;
   }
+  if (tails != local) free(tails);
   return differ;
 }
 

@@ -24,3 +24,8 @@ def rem = yield % 3
 p rem { 7 }
 p rem { 7.5 }
 p rem { "value=%d" }
+
+def short(x) = [10 - yield(x), (10 - yield(x)).floor, 12 / yield(x)]
+p short(1) { |x| x + 0.5 }
+p short(2) { |x| x }
+p short(2) { |x| x - 2**62 - 2**62 }

@@ -1373,14 +1373,16 @@ int is_empty_array_lit(const NodeTable *nt, int id) {
   int n = 0; nt_arr(nt, id, "elements", &n);
   return n == 0;
 }
-static int yield_operator_site_type(const Compiler *c, int id, TyKind *out);
-/* The type at this site of an operator's operand the site's block decides: a
-   yield, a call of the block parameter spliced as one, or an operator on
-   such an operand (`12 - yield + 1`), in parentheses or not. */
-static int yield_operand_site_type(const Compiler *c, int id, TyKind *out) {
+static int arith_op_call(const NodeTable *nt, int id) {
+  const char *op = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  return op && (is_add_sub_mul(op) || is_div_or_mod(op));
+}
+/* Whether the site's block decides the type of an operator's operand: a
+   yield (in parentheses or not), a call of the block parameter spliced as
+   one, or an operator on such an operand (`12 - yield + 1`). */
+static int yield_operand(const Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
-  if (k == NK_YieldNode || k == NK_ParenthesesNode || blk_param_call(c, id)) return sp_yield_site_type(c, id, out);
-  return yield_operator_site_type(c, id, out);
+  return k == NK_YieldNode || k == NK_ParenthesesNode || arith_op_call(c->nt, id) || blk_param_call(c, id);
 }
 /* A builtin arithmetic operator with a yield for an operand: its value is per
    call site too. The emitter lowers `yield + yield` from the operands' own
@@ -1392,26 +1394,30 @@ static int yield_operand_site_type(const Compiler *c, int id, TyKind *out) {
    the cached type. On a String the lowering of `+`, `*` and `%` is a String
    expression whatever the argument: it converts the argument (`* 2.0` takes
    an Integer count), or raises CRuby's TypeError where it cannot (`+ 1`), and
-   String#% formats anything. Under promote, Integer `+ - * /` take the boxed promotion path and may answer
-   a Bignum, so they are left alone; Integer `%` still emits a raw Integer
-   and is answered as one. */
-static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
+   String#% formats anything. Under promote, Integer `+ - * /` take the boxed
+   promotion path and may answer a Bignum, so they are left alone; Integer `%`
+   still emits a raw Integer and is answered as one.
+   With the yield as the right operand only (`12 / yield`), a pair of numbers
+   is answered, and only where the analysis typed the operator boxed: where it
+   kept one site's type, the value goes into a slot of that type.
+   recv_at is the receiver's type at this site, TY_UNKNOWN where it has none
+   of its own. */
+static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, TyKind *out) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *op = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!op || recv < 0) return 0;
+  if (recv < 0) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   if (ac != 1 || !av) return 0;
-  TyKind rt, at;
-  if (yield_operand_site_type(c, recv, &rt)) at = repr_as_ty(c, av[0]);
-  else if (yield_operand_site_type(c, av[0], &at)) rt = repr_as_ty(c, recv);
-  else return 0;
-  int arith = sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*") ||
-              sp_streq(op, "/") || sp_streq(op, "%");
-  if (!arith) return 0;
+  TyKind rt = recv_at, at;
+  if (rt != TY_UNKNOWN && yield_operand(c, recv)) at = repr_as_ty(c, av[0]);
+  else {
+    if (comp_ntype_settled(c, id) != TY_POLY || !yield_operand(c, av[0]) || !sp_yield_site_type(c, av[0], &at)) return 0;
+    if (rt == TY_UNKNOWN) rt = nt_kind(nt, recv) == NK_CallNode ? comp_ntype_settled(c, recv) : repr_as_ty(c, recv);
+    if (ty_scalar_arith_result(op, rt, at) == TY_UNKNOWN) return 0;
+  }
   if (ty_is_string(rt)) {
     if (sp_streq(op, "+") || sp_streq(op, "*") || sp_streq(op, "%")) {
       *out = TY_STRING; return 1;
@@ -1460,8 +1466,10 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
    which it marks by typing the call poly: where some site's kind is not in
    the table the call keeps one site's type, and answering the other site's
    own kind here sent its value to the raise-tail arm, which dropped it for
-   nil (`-"ab"` at one site, `-5` at another, printed nil for the second). */
-static int yield_builtin_method_site_type(const Compiler *c, int id, TyKind *out) {
+   nil (`-"ab"` at one site, `-5` at another, printed nil for the second).
+   recv_at is the receiver's type at this site where the caller has asked for
+   it, else NULL. */
+static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKind *recv_at, TyKind *out) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *op = nt_str(nt, id, "name");
@@ -1472,8 +1480,9 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, TyKind *out
   if (comp_ntype_settled(c, id) != TY_POLY) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  TyKind rt;
-  if (!sp_yield_site_type(c, recv, &rt)) return 0;
+  TyKind rt = TY_UNKNOWN;
+  if (recv_at) rt = *recv_at; else if (!sp_yield_site_type(c, recv, &rt)) return 0;
+  if (rt == TY_UNKNOWN) return 0;
   /* a site whose class reopens the name: the reopen's return type, for an
      Array or Hash as for a scalar (yield_recv_chain_kind says why) */
   { int rmi = cplan_builtin_call(c, id) ? -1 : comp_builtin_kind_reopen_mi((Compiler *)c, id, rt, op);
@@ -1534,7 +1543,7 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
     int one;
     switch (vp_one(c->nt, id, VPS_NONE | VP_PARENS_ONLY, &one)) {
     case VP1_NODE:
-      return yield_operand_site_type(c, one, out);
+      return nt_kind(c->nt, one) == NK_YieldNode && sp_yield_site_type(c, one, out);
     case VP1_NIL: return 0;
     case VP1_MANY: return 0;
     }
@@ -1544,8 +1553,16 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   /* an open type view on the node (a redispatched receiver or boxed-result
      view) is its type, ahead of any yield-site specialization */
   { TyKind vt; if (view_type_top(id, &vt)) { *out = vt; return 1; } }
-  if (ty_k == NK_CallNode && yield_operator_site_type(c, id, out)) return 1;
-  if (ty_k == NK_CallNode && yield_builtin_method_site_type(c, id, out)) return 1;
+  if (arith_op_call(c->nt, id)) {
+    /* the receiver is asked once for both: asked by each, a chain of
+       operators (`yield + yield + ...`) doubles the walk at every link */
+    TyKind recv_at;
+    int recv = nt_ref(c->nt, id, "receiver");
+    if (recv < 0 || !sp_yield_site_type(c, recv, &recv_at)) recv_at = TY_UNKNOWN;
+    if (yield_operator_site_type(c, id, recv_at, out) ||
+        yield_builtin_method_site_type(c, id, &recv_at, out)) return 1;
+  }
+  else if (ty_k == NK_CallNode && yield_builtin_method_site_type(c, id, NULL, out)) return 1;
   if (ty_k != NK_YieldNode &&
       !(ty_k == NK_CallNode && (blk_param_call(c, id) || ie_forwards_block_tail((Compiler *)c, id)))) return 0;
   /* (a call of the block parameter whose own block breaks out of it answers

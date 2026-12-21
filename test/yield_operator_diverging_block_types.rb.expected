@@ -37,3 +37,7 @@ TypeError: no implicit conversion of Integer into String
 12
 1
 7
+[8, 1, true]
+[8, 1, true]
+[1, 2]
+TypeError: no implicit conversion of Integer into Array

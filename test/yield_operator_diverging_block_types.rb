@@ -90,3 +90,17 @@ puts run(proc { |y| quotient(y) { |z| 1 } })
 def nested(x, &b) = b.call(x / b.call(x))
 puts nested(5) { |y| y + 1 }
 puts nested(6) { |y| 7 }
+
+# a method called on such an operator
+def settled(x) = [(10 - yield(x)).floor, (yield(x) + 1 - yield(x)).round, (10 - yield(x)) ** 2 > 60]
+p settled(1) { |x| x + 0.25 }
+p settled(2) { |x| x }
+
+# an Array on the left keeps the call's own rules
+def joined(x) = [1] + yield(x)
+p joined(2) { |x| [x] }
+begin
+  p joined(2) { |x| x }
+rescue TypeError => e
+  puts "TypeError: #{e.message}"
+end

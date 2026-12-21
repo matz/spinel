@@ -1254,7 +1254,8 @@ static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
     "start_with?", "end_with?",
     "push", "append", "unshift", "prepend", "concat", "slice", "[]", "clear", "replace", "eql?", "equal?",
     "to_a", "entries", "key", "receiver", "upcase", "downcase", "capitalize", "swapcase", "upcase!",
-    "downcase!", "capitalize!", "swapcase!", "casecmp", "casecmp?", "size", "length", NULL
+    "downcase!", "capitalize!", "swapcase!", "strip!", "lstrip!", "rstrip!", "casecmp", "casecmp?", "size",
+    "length", NULL
   };
   static const char *const with_arg[] = { "count", "index", "find_index", "rindex", NULL };
   (void)recv;

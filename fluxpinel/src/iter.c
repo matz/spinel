@@ -352,7 +352,7 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   }
   /* to_set: Set.new(self), Set autoloaded */
   if (FX_IS("to_set") && argc == 0 &&
-      (fx_is_array(r) || fx_is_hash(r) || fx_is_range(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p))) {
+      (fx_is_array(r) || fx_is_hash(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p))) {
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal set;
     if (!fx_const_scoped(L.object, sp_sym_intern("Set"), &set)) return 0;
@@ -1715,8 +1715,42 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   return 1;
 }
 
+/* Range#to_set on every builtin Range kind, with or without a block:
+   endless ranges raise RangeError before iteration begins, beginless ranges
+   raise TypeError, and finite ranges construct a Set via Set.new. */
+static int fx_range_to_set(sp_RbVal r, const char *name, int argc, const FxBlock *blk, sp_RbVal *out) {
+  if (!FX_IS("to_set") || argc != 0 || r.tag != SP_TAG_OBJ || !r.v.p) return 0;
+  if (r.cls_id == SP_BUILTIN_RANGE) {
+    const sp_Range *g = (const sp_Range *)r.v.p;
+    if (g->noend) sp_raise_cls("RangeError", "cannot convert endless range to a set");
+    if (g->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  } else if (r.cls_id == SP_BUILTIN_FLOAT_RANGE) {
+    const sp_FloatRange *g = (const sp_FloatRange *)r.v.p;
+    if (g->omitted & SP_FRANGE_NO_END) sp_raise_cls("RangeError", "cannot convert endless range to a set");
+    if (g->omitted & SP_FRANGE_NO_BEGIN) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    sp_raise_cls("TypeError", "can't iterate from Float");
+  } else if (r.cls_id == SP_BUILTIN_STR_RANGE) {
+    sp_StrRange g = sp_srange_value(r.v.p);
+    if (!g.last) sp_raise_cls("RangeError", "cannot convert endless range to a set");
+    if (!g.first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  } else if (r.cls_id == SP_BUILTIN_OBJ_RANGE) {
+    const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+    if (g->last.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot convert endless range to a set");
+    if (g->first.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    fx_orange_walks(r);
+  } else {
+    return 0;
+  }
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal set;
+  if (!fx_const_scoped(L.object, sp_sym_intern("Set"), &set)) return 0;
+  *out = fx_send_b(set, "new", 1, &r, blk);
+  return 1;
+}
+
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  if (fx_range_to_set(r, name, argc, blk, out)) return 1;
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
   /* each { } of an Enumerator of to_enum calls the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;

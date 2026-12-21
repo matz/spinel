@@ -1,0 +1,8 @@
+"\x04\bIu:\bVer\b1.2\x06:\x06ET"
+[Ver, 1, 2]
+"\x04\bu:\bRaw\aab"
+#<Encoding:BINARY (ASCII-8BIT)>
+[Ver2, 3]
+true
+:marshal_load
+"_dump() must return string"

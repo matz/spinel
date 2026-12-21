@@ -4030,6 +4030,8 @@ CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i);
 /* The marshal_dump or marshal_load (`name`) Marshal calls on an object of
    class i, and the class its self is an object of; mi -1 for none. */
 CplanClassHook cplan_marshal_hook(Compiler *c, int i, const char *name);
+/* The _load class method Marshal calls for a `u` record of class i, -1 for none. */
+int cplan_marshal_load_hook(Compiler *c, int i);
 int cplan_to_json_kwonly(Compiler *c, Scope *m);
 int cplan_to_json_root(Compiler *c);
 int cplan_to_json_guarded(Compiler *c, const char *cn);

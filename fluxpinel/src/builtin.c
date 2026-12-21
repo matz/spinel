@@ -1321,15 +1321,19 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
                                sp_RbVal *out) {
   /* IO#printf and StringIO#printf: Kernel#printf to the receiver, which
      needs a format */
-  if (!blk && !strcmp(name, "printf") &&
-      ((recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO) ||
-       (fx_is_native_obj(recv) && !strcmp(fx_class_of(recv)->name, "StringIO")))) {
-    if (argc == 0) sp_raise_cls("ArgumentError", "too few arguments");
-    sp_PolyArray *a = sp_PolyArray_new();
-    SP_GC_ROOT(a);
-    sp_PolyArray_push(a, recv);
-    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-    return fx_kernel(name, (int)a->len, a->data, out);
+  if (!blk && !strcmp(name, "printf")) {
+    int is_io = recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO;
+    if (!is_io && fx_is_native_obj(recv))
+      for (const FxClass *c = fx_class_of(recv); c && !is_io; c = c->super)
+        is_io = !strcmp(c->name, "StringIO");
+    if (is_io) {
+      if (argc == 0) sp_raise_cls("ArgumentError", "too few arguments");
+      sp_PolyArray *a = sp_PolyArray_new();
+      SP_GC_ROOT(a);
+      sp_PolyArray_push(a, recv);
+      for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+      return fx_kernel(name, (int)a->len, a->data, out);
+    }
   }
   if (fx_singleton_core(recv, name, argc, argv, blk, out)) return 1;
   /* An instance of a subclass of String: to_s and to_str are a plain

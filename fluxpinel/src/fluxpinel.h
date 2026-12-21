@@ -165,9 +165,12 @@ typedef struct FxClass {
   int frozen;                       /* the class value is frozen (C.freeze) */
   sp_sym *members;                  /* the members of a record class */
   int nmembers;
-  int native;                       /* a native class of a package (native_struct): an
-                                       instance is a C struct of the package, not a
-                                       FxObject, and has no ivars */
+  int native;                       /* a native class of a package (native_struct) or its
+                                       subclass: an instance is a C struct of the package,
+                                       not a FxObject, and keeps its ivars in sp_bivar */
+  int native_sub;                   /* native_subclass: the class may be subclassed in Ruby */
+  void *native_ctor;                /* the native_new binding (an FxFfi) the class registered, which allocate uses
+                                       whatever the program does with the public new */
   struct FxClass *refined;        /* a refinement (refine C in a module): the class
                                        C that it refines; super is C */
   struct FxClass **refines;       /* a module: its refinements, in refine order */
@@ -716,7 +719,8 @@ static sp_RbVal fx_fork(const FxBlock *blk);   /* process.c: Kernel#fork and Pro
 /* ffi.c */
 static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static void fx_ffi_mark(void);
-static sp_RbVal fx_ffi_invoke(const struct FxFfi *x, sp_RbVal self, int argc, sp_RbVal *argv);
+static sp_RbVal fx_ffi_invoke(const struct FxFfi *x, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+static sp_RbVal fx_native_allocate(FxClass *k);
 
 /* process.c */
 static void fx_process_consts(FxClass *c);
@@ -936,6 +940,8 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from);
 static sp_RbVal fx_bsub_new(FxClass *k);
 static sp_RbVal fx_bsub_like(sp_RbVal v);
 static FxClass *fx_singleton_of(sp_RbVal v, int create);
+static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst);
+static int fx_undef_hit(const FxClass *k, sp_sym name);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);

@@ -723,6 +723,7 @@ int multi_return_elem_nodes(Compiler *c, int value, const int **elems);
 int scope_tuple_elem_nodes(Compiler *c, int mi, const int **elems);   /* analyze_pass.c: the same for a method scope */
 int method_overridden_below(Compiler *c, int site, int cid, const char *name, int mi);   /* analyze_pass.c: a descendant answers `name` with another method */
 void resolve_parents(Compiler *c);
+int module_alias_def_source(Compiler *c, int mod_id, int an, const char *nw, const char *root);   /* the method a module's alias can be a copied def of, or -1 */
 void register_rt_sites(Compiler *c);   /* ClassInfo.rt_site of the run-time classes' site classes */
 /* the names the program defines methods of (analyze_desugar.c); does a
    statements body only declare, so nothing it runs sees its class? */

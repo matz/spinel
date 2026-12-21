@@ -3408,9 +3408,15 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       emit_expr(c, v, b); buf_puts(b, ");\n");
       return;
     }
+    if (repr_of(c, v).as_ty == TY_INT) {
+      buf_printf(b, "%s = sp_complex_mul_ri(%s, (sp_int)(", lval,
+                 lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
+      emit_expr(c, v, b); buf_puts(b, "));\n");
+      return;
+    }
     buf_printf(b, "%s = sp_complex_mul_r(%s, (sp_float)(", lval,
                lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn));
-    emit_expr(c, v, b); buf_printf(b, "), %d);\n", repr_of(c, v).as_ty == TY_FLOAT ? 1 : 0);
+    emit_expr(c, v, b); buf_puts(b, "), 1);\n");
     return;
   }
   if (t == TY_COMPLEX && (is_add_or_mul(op))) {
@@ -9130,6 +9136,7 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     buf_puts(b, "sp_complex_eq("); emit_complex_coerce(c, cond, b);
     if (pt == TY_COMPLEX) buf_printf(b, ", _t%d)", t);
     else if (pt == TY_RATIONAL) buf_printf(b, ", sp_complex_new(sp_rational_to_f(_t%d), 0, 1))", t);
+    else if (pt == TY_INT) buf_printf(b, ", sp_complex_new_p((sp_int)(_t%d), 0, 0, 0, 0, 1))", t);
     else buf_printf(b, ", sp_complex_new((sp_float)(_t%d), 0, %d))", t, pt == TY_FLOAT ? 1 : 0);
   }
   else if (repr_of(c, cond).as_ty == TY_CLASS) {

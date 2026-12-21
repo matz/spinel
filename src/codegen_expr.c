@@ -7622,6 +7622,12 @@ static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
      Bignum part is the double nearest it */
   int rat = numk == NK_RationalNode;
   Repr nr = num >= 0 ? repr_of(c, num) : (Repr){0};
+  if (num >= 0 && nr.kind != RK_BOXED && nr.as_ty == TY_INT && !(repr_opt_kind(c, num) != TY_UNKNOWN && node_may_be_nil(c, num))) {   /* an Integer part is held exactly */
+    buf_puts(b, "sp_complex_new_p(0, SP_FLT(0.0), (sp_int)(");
+    emit_expr(c, num, b);
+    buf_puts(b, "), 0, 0, 2)");
+    return;
+  }
   buf_puts(b, "sp_complex_new(SP_FLT(0.0), ");
   buf_puts(b, num >= 0 && nr.kind == RK_BOXED ? "sp_poly_to_f(" :
               nr.as_ty == TY_RATIONAL ? "sp_rational_to_f(" :

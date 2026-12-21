@@ -2006,7 +2006,9 @@ is a Bignum Rational in every mode.
 
 `Complex` stores its components as `sp_float` plus a per-component class tag,
 so `#real` / `#imaginary` / `#abs2` and display report `Integer` components like
-CRuby for integer-valued inputs. What the representation cannot express is a
+CRuby for integer-valued inputs. An `Integer` component past `2**53` is held
+exactly where 64 bits hold it or a Float equals it, and is otherwise a Float
+computed from the rounded parts. What the representation cannot express is a
 `Rational` component: operations that would produce one compute in floats
 instead. This applies to exact division and to mixed `Complex`/`Rational`
 arithmetic and construction, which coerce the `Rational` via `#to_f` (the
@@ -2024,13 +2026,13 @@ Rational(3, 4).i                        # => (0+0.75i)        (CRuby: (0+(3/4)*i
 3ri                                     # => (0+3.0i)         (CRuby: (0+(3/1)*i))
 ```
 
-The same float slot holds an `Integer` component exactly only up to 2**53; a
-larger one keeps its `Integer` class but rounds to the nearest double:
+An `Integer` component that 64 bits do not hold keeps its `Integer` class and,
+unless a Float equals it, is a rounded Float:
 
 ```ruby
-12345678901234567.to_c                  # => (12345678901234568+0i)
-                                        #                     (CRuby: (12345678901234567+0i))
-Complex(2**60 + 1, 0).real == 2**60 + 1 # => false            (CRuby: true)
+Complex("18446744073709551617")         # => (18446744073709551616+0i)
+                                        #                     (CRuby: (18446744073709551617+0i))
+Complex(2**60 + 1, 0).real == 2**60 + 1 # => true             (CRuby: true)
 ```
 
 `Rational` and `Complex` values box into heterogeneous (poly) arrays and hashes

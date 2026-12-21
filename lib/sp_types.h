@@ -258,12 +258,33 @@ typedef struct{sp_int cls_id;const char *name;}sp_Class;
 /* fl marks a component as Float-classed (renders "2.0"); clear bits keep the
    Integer-style rendering for whole values. Zero-init (every positional
    compound literal) is the Integer-classed default. */
-typedef struct{sp_float re;sp_float im;unsigned char fl;}sp_Complex;
+typedef struct{sp_float re;sp_float im;unsigned char fl;unsigned char xl;int64_t rei;int64_t imi;}sp_Complex;
 #define SP_CPLX_RE_F 1
 #define SP_CPLX_IM_F 2
+/* An Integer-classed part of SP_CPLX_EXACT or more in size that is known
+   exactly is rei (imi), with the SP_CPLX_RE_X (SP_CPLX_IM_X) bit of xl set and
+   re (im) the nearest Float; with no such bit it is rounded. A smaller one is
+   exact unless SP_CPLX_RE_Q (SP_CPLX_IM_Q) marks a rounded quotient. */
+#define SP_CPLX_RE_X 1
+#define SP_CPLX_IM_X 2
+#define SP_CPLX_RE_Q 4
+#define SP_CPLX_IM_Q 8
+#if SP_USE_FLOAT32
+#define SP_CPLX_EXACT 16777216LL
+#else
+#define SP_CPLX_EXACT 9007199254740992LL
+#endif
 /* Build a Complex and read its parts through these: the parts' storage
    belongs to the Complex arithmetic in lib/sp_format.c. */
-static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; return c; }
+static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; c.xl = 0; c.rei = 0; c.imi = 0; return c; }
+/* ...a part given as an Integer (its bit of `ints`: 1 the real part, 2 the imaginary) is held exactly,
+   whatever its size; the other part comes from its Float argument */
+static inline sp_Complex sp_complex_new_p(sp_int rei, sp_float ref, sp_int imi, sp_float imf, unsigned fl, unsigned ints) {
+  sp_Complex c = sp_complex_new(ref, imf, fl);
+  if (ints & 1) { c.re = (sp_float)rei; if (rei >= SP_CPLX_EXACT || rei <= -SP_CPLX_EXACT) { c.rei = rei; c.xl |= SP_CPLX_RE_X; } }
+  if (ints & 2) { c.im = (sp_float)imi; if (imi >= SP_CPLX_EXACT || imi <= -SP_CPLX_EXACT) { c.imi = imi; c.xl |= SP_CPLX_IM_X; } }
+  return c;
+}
 static inline sp_float sp_complex_re_f(sp_Complex c) { return c.re; }
 static inline sp_float sp_complex_im_f(sp_Complex c) { return c.im; }
 static inline int sp_complex_re_is_f(sp_Complex c) { return (c.fl & SP_CPLX_RE_F) != 0; }

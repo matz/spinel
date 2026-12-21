@@ -24,10 +24,16 @@ const char *sp_Time_to_s(sp_Time *t);
    Complex / Rational; optcarrot touches Complex only under --nestopia-palette).
    Emitted by codegen via the sp_complex_%s / sp_rational_%s operator dispatch. */
 sp_Complex sp_complex_polar(sp_float m, sp_float a, int m_is_f);
+sp_Complex sp_complex_polar_c(sp_Complex m, sp_float a);   /* ...of m's real part, an Integer held exactly */
+sp_Complex sp_complex_plus_i(sp_Complex z, sp_Complex a, sp_Complex b);   /* a + b*i's parts made exact */
+sp_Complex sp_complex_pair(sp_Complex re, sp_Complex im);  /* Complex.rect: the two real parts, each as it is */
 sp_Complex sp_complex_add(sp_Complex a, sp_Complex b);
 sp_Complex sp_complex_sub(sp_Complex a, sp_Complex b);
 sp_Complex sp_complex_mul(sp_Complex a, sp_Complex b);
 sp_Complex sp_complex_mul_r(sp_Complex a, sp_float v, int is_f);
+sp_Complex sp_complex_mul_ri(sp_Complex a, int64_t n);   /* an Integer, held exactly */
+sp_Complex sp_complex_part_abs(sp_Complex a, int im);
+sp_Complex sp_complex_abs2_c(sp_Complex a);
 sp_Complex sp_complex_imul(int64_t n, sp_Complex a);
 sp_Complex sp_complex_fmul(sp_float v, sp_Complex a);
 sp_Complex sp_complex_div(sp_Complex a, sp_Complex b);
@@ -45,6 +51,7 @@ sp_float sp_complex_abs(sp_Complex a);
 sp_Complex sp_complex_math_sqrt(sp_Complex a);   /* Math.sqrt of a Complex */
 sp_float sp_complex_abs2(sp_Complex a);
 sp_bool sp_complex_eq(sp_Complex a, sp_Complex b);
+sp_bool sp_complex_exact_p(sp_Complex c);   /* two Integer parts, each held exactly */
 
 sp_Rational sp_rational_new(sp_int n, sp_int d);
 sp_Rational sp_rational_new_i64(int64_t n, int64_t d);   /* reduced before it is narrowed to sp_int: Time#to_r on a 32-bit sp_int */
@@ -91,8 +98,8 @@ sp_RbVal sp_complex_comp_v(sp_float v, int is_f);
 /* A Complex's part as the real it stands for: an Integer part (no
    SP_CPLX_RE_F / SP_CPLX_IM_F) as an Integer while it fits, so a Rational or
    an Integer compares against it exactly; else the Float */
-static inline sp_RbVal sp_complex_re_box(sp_Complex z) { return sp_complex_comp_v(sp_complex_re_f(z), sp_complex_re_is_f(z)); }
-static inline sp_RbVal sp_complex_im_box(sp_Complex z) { return sp_complex_comp_v(sp_complex_im_f(z), sp_complex_im_is_f(z)); }
+sp_RbVal sp_complex_re_box(sp_Complex z);
+sp_RbVal sp_complex_im_box(sp_Complex z);
 sp_RbVal sp_complex_abs_v(sp_Complex a);
 sp_RbVal sp_complex_abs2_v(sp_Complex a);
 

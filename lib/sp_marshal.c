@@ -38,6 +38,26 @@ sp_PolyPolyHash *sp_PolyPolyHash_new_cap(sp_int n);
 static sp_RbVal mk_nil(void)        { sp_RbVal r; r.tag = SP_TAG_NIL;  r.cls_id = 0; r.v.i = 0; return r; }
 static sp_RbVal mk_bool(sp_bool b) { sp_RbVal r; r.tag = SP_TAG_BOOL; r.cls_id = 0; r.v.i = (b != 0); return r; }  /* full union word: bool equality reads v.i */
 static sp_RbVal mk_int(sp_int n)   { sp_RbVal r; r.tag = SP_TAG_INT;  r.cls_id = 0; r.v.i = n; return r; }
+/* a Complex part held in its int64: a Bignum where no sp_int holds it */
+/* an Integer part read back: exact where an int64 holds it */
+static void mar_int_part(sp_Complex *z, int im, sp_RbVal v) {
+  int64_t n;
+  if (v.tag == SP_TAG_INT) n = v.v.i;
+  else if (v.tag == SP_TAG_BIGINT) {
+    char digits[24];
+    n = sp_bigint_to_int((sp_Bigint *)v.v.p);
+    snprintf(digits, sizeof digits, "%lld", (long long)n);
+    if (strcmp(digits, sp_bigint_to_s((sp_Bigint *)v.v.p))) return;
+  }
+  else return;
+  /* a value a Float equals may be a rounded part dumped: the wire does not
+     say, so only one no Float holds is known to be exact */
+  sp_float d = (sp_float)n;
+  if (d < 9223372036854775808.0 && (int64_t)d == n) return;
+  if (im) { z->imi = n; z->im = (sp_float)n; z->xl |= SP_CPLX_IM_X; }
+  else { z->rei = n; z->re = (sp_float)n; z->xl |= SP_CPLX_RE_X; }
+}
+static sp_RbVal mk_int64(int64_t n) { return n > INTPTR_MAX || n < INTPTR_MIN ? sp_box_bigint(sp_bigint_new_int(n)) : mk_int((sp_int)n); }
 static sp_RbVal mk_float(sp_float f){ sp_RbVal r; r.tag = SP_TAG_FLT;  r.cls_id = 0; r.v.f = f; return r; }
 /* A Complex part as Marshal writes it: an Integer part (no Float flag) that
    fits the slot as an Integer, anything else as a Float */
@@ -50,7 +70,7 @@ static sp_RbVal sp_mar_cplx_part(sp_float v, int is_f) {
 static sp_RbVal mk_sym(sp_sym s)    { sp_RbVal r; r.tag = SP_TAG_SYM;  r.cls_id = 0; r.v.i = (sp_int)s; return r; }
 static sp_RbVal mk_strbuf(void *h)  { sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id = SP_BUILTIN_STRBUF; r.v.p = h; return r; }
 static sp_RbVal mk_bigint(void *p)  { sp_RbVal r; r.tag = SP_TAG_BIGINT; r.cls_id = 0; r.v.p = p; return r; }
-static sp_float poly_f(sp_RbVal v) { return v.tag == SP_TAG_FLT ? v.v.f : (sp_float)v.v.i; }
+static sp_float poly_f(sp_RbVal v) { return v.tag == SP_TAG_FLT ? v.v.f : v.tag == SP_TAG_BIGINT ? (sp_float)sp_bigint_to_double((sp_Bigint *)v.v.p) : (sp_float)v.v.i; }
 static sp_int   poly_i(sp_RbVal v) { return v.tag == SP_TAG_INT ? v.v.i : (sp_int)v.v.f; }
 
 static void mar_raise(const char *cls, const char *msg) {
@@ -585,8 +605,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_b(b, '['); sp_mar_long(b, 2);
         /* each part as its own kind, as CRuby writes it: an Integer part as
            an Integer, so Complex(1, 2) loads back as (1+2i), eql? to it */
-        sp_mar_w(b, sp_mar_cplx_part(sp_complex_re_f(*c), sp_complex_re_is_f(*c)));
-        sp_mar_w(b, sp_mar_cplx_part(sp_complex_im_f(*c), sp_complex_im_is_f(*c)));
+        sp_mar_w(b, (c->xl & SP_CPLX_RE_X) ? mk_int64(c->rei) : sp_mar_cplx_part(sp_complex_re_f(*c), sp_complex_re_is_f(*c)));
+        sp_mar_w(b, (c->xl & SP_CPLX_IM_X) ? mk_int64(c->imi) : sp_mar_cplx_part(sp_complex_im_f(*c), sp_complex_im_is_f(*c)));
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
         if (sp_mar_seen(b, v.v.p)) break;
@@ -1164,6 +1184,12 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
         sp_RbVal v = !strcmp(cn, "Complex")
           ? sp_marshal_v.box_complex(poly_f(a0), poly_f(a1), (a0.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0) | (a1.tag == SP_TAG_FLT ? SP_CPLX_IM_F : 0))
           : sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
+        if (!strcmp(cn, "Complex") && v.v.p) {
+          SP_GC_ROOT_RBVAL(v);   /* mar_int_part allocates for a Bignum part */
+          sp_Complex *z = (sp_Complex *)v.v.p;
+          mar_int_part(z, 0, a0);
+          mar_int_part(z, 1, a1);
+        }
         r->objs[id] = v; return v;
       }
       if (!sp_marshal_v.user_load) {

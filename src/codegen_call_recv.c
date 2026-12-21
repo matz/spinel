@@ -7151,7 +7151,8 @@ static void emit_hash_update_pairs(Compiler *c, int recv, TyKind rt, int blk, in
 /* merge!/update with several hash arguments: fold each one in, in
    order (#2431). Blockless, same-variant arguments only; a PolyPoly
    receiver, which folds any variant in, is left to the arms after the
-   lookup. */
+   lookup. An empty `{}` literal, typed PolyPoly whatever the receiver,
+   adds nothing and is skipped, as emit_hash_update skips a lone one. */
 int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
@@ -7159,15 +7160,16 @@ int emit_op_hash_merge_bang_many(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   if (rt == TY_POLY_POLY_HASH) return 0;
   for (int ai = 0; ai < argc; ai++)
-    if (!repr_hash_is(repr_of(c, argv[ai]), ty_hash_key(rt), ty_hash_val(rt))) return 0;
+    if (!hash_lit_empty(c->nt, argv[ai]) &&
+        !repr_hash_is(repr_of(c, argv[ai]), ty_hash_key(rt), ty_hash_val(rt))) return 0;
   buf_puts(b, "({ ");
   int tr = hold_operand(c, recv, rt, 0, ++g_tmp, 1, " ", b);
   int *sources = sp_xcalloc((size_t)argc, sizeof *sources);
   for (int ai = 0; ai < argc; ai++)
-    sources[ai] = hold_operand(c, argv[ai], rt, 0, ++g_tmp, 1, " ", b);
+    sources[ai] = hash_lit_empty(c->nt, argv[ai]) ? -1 : hold_operand(c, argv[ai], rt, 0, ++g_tmp, 1, " ", b);
   emit_hash_update_check(rt, x->name, tr, b);
   for (int ai = 0; ai < argc; ai++)
-    emit_hash_update_pairs(c, recv, rt, -1, tr, sources[ai], b);
+    if (sources[ai] >= 0) emit_hash_update_pairs(c, recv, rt, -1, tr, sources[ai], b);
   free(sources);
   buf_printf(b, " _t%d; })", tr);
   return 1;

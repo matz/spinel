@@ -19835,6 +19835,17 @@ static int oa_is_value_ok(Compiler *c, const OaCtx *ctx, int id) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_StatementsNode) {
       if (ctx->flags[id] & OA_VOK_NONRET_TAIL) return 0;
+      /* the last statement in parentheses is their value: where they are
+         an operand, it is used as the parentheses are (`[x] + (list)`
+         passes list's Array on). A method's body or a statement of its own
+         keeps the reading below, which the method's return slot covers. */
+      { int bn = 0; const int *bl = nt_arr(nt, p, "body", &bn);
+        int pp = ctx->par[p];
+        if (bn > 0 && bl[bn - 1] == id && pp >= 0 && pp < ctx->nc && nt_kind(nt, pp) == NK_ParenthesesNode) {
+          int gp = ctx->par[pp];
+          NodeKind gk = gp >= 0 && gp < ctx->nc ? nt_kind(nt, gp) : NK_StatementsNode;
+          if (gk != NK_DefNode && gk != NK_StatementsNode) return oa_is_value_ok(c, ctx, pp);
+        } }
       return !oa_value_tail(c, ctx, p, id) || oa_tail_value_dropped(c, ctx, id);
     }
     if (pk == NK_LocalVariableWriteNode && ctx->has_lv_slot && nt_ref(nt, p, "value") == id) {

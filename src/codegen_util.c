@@ -4311,19 +4311,64 @@ static const LocalVar *const_resolved_value_slot(Compiler *c, int id, int owner,
   HolderRef h;
   return cls < 0 && holder_const_slot(c, -1, key, &h) ? h.lv : NULL;
 }
-/* Pruning and emission stop at the same first unconditional slot. */
-typedef struct { const char **keys; int next, n; } ConstFallbacks;
-static const LocalVar *const_next_fallback(Compiler *c, int id, const LocalVar *lv, ConstFallbacks *f) {
-  if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode || !const_has_flag(lv)) return NULL;
-  if (!f->keys) f->keys = elab_const_fallback_keys(c, id, lv->name, &f->n);
-  while (f->next < f->n) {
+/* Resolve the same sequence of holders for pruning and emission. A
+   module can have an unconditional write but be absent at this read. */
+typedef struct { const LocalVar *lv; int site, mod, compatible; } ConstFallback;
+static ConstFallback *const_fallbacks(Compiler *c, int id, const LocalVar *lv, int *count) {
+  *count = 0;
+  if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode ||
+      (!const_has_flag(lv) && !nt_int(c->nt, id, "cmx_mod", 0))) return NULL;
+  int n;
+  ElabConstFallback *owners = elab_const_fallbacks(c, id, lv->name, &n);
+  ConstFallback *slots = n > 1 ? sp_xmalloc(sizeof *slots * (size_t)n) : NULL;
+  int end = 0;
+  for (int i = 0; slots && i < n; i++) {
     HolderRef alt;
-    if (!holder_const_slot(c, id, f->keys[f->next++], &alt)) break;
-    if (const_fallback_matches(c, lv, alt.lv)) return alt.lv;
-    /* A differently represented slot can only be passed when unset. */
-    if (!const_has_flag(alt.lv)) break;
+    if (i && !holder_const_slot(c, id, owners[i].key, &alt)) break;
+    const LocalVar *v = i ? alt.lv : lv;
+    int compatible = !i || const_fallback_matches(c, lv, v);
+    slots[i] = (ConstFallback){ v, owners[i].site, owners[i].mod, compatible };
+    if (compatible && owners[i].site < 0) end = i + 1;
+    if (!const_has_flag(v) && owners[i].site < 0) break;
   }
-  return NULL;
+  free(owners);
+  if (end < 2) { free(slots); return NULL; }
+  *count = end;
+  return slots;
+}
+static void emit_const_present(const ConstFallback *s, Buf *b) {
+  if (s->site >= 0) {
+    buf_printf(b, "sp_class_le((sp_Class){%d}, (sp_Class){%d})", s->site, s->mod);
+    if (!const_has_flag(s->lv)) return;
+    buf_puts(b, " && ");
+  }
+  buf_printf(b, "cst_%s__set", s->lv->name);
+}
+static int emit_const_fallbacks(Compiler *c, int id, const LocalVar *lv, int own, Buf *b) {
+  int n;
+  ConstFallback *slots = const_fallbacks(c, id, lv, &n);
+  if (!slots) return 0;
+  int guards = 0;
+  for (int i = 0; i < n; i++) {
+    const ConstFallback *s = &slots[i];
+    if (i + 1 < n) {
+      guards++;
+      buf_puts(b, "(");
+      emit_const_present(s, b);
+      /* A set value of another representation blocks a more distant
+         slot. Keep the checked read in that case. */
+      while (i + 1 < n && !slots[i + 1].compatible) {
+        buf_puts(b, " || ");
+        emit_const_present(&slots[++i], b);
+      }
+      buf_puts(b, " ? ");
+    }
+    emit_const_slot_read_at(c, id, s->lv, s->lv->name, 0, own, b);
+    if (i + 1 < n) buf_puts(b, " : ");
+  }
+  for (int i = 0; i < guards; i++) buf_puts(b, ")");
+  free(slots);
+  return 1;
 }
 /* A constant read can run on both sides of an include. Keep the two
    compatible slots and the ancestry edge that selects between them. */
@@ -4459,33 +4504,14 @@ static void emit_const_slot_value(Compiler *c, int id, const LocalVar *lv, const
     emit_const_read_close(c, id, NULL, b);
     return;
   }
-  ConstFallbacks f = {0};
-  int guards = 0;
-  if (!slot && const_recv_held(c, id) < 0) {
-    const LocalVar *next;
-    int start = 0;
-    while ((next = const_next_fallback(c, id, lv, &f))) {
-      guards++;
-      buf_printf(b, "(cst_%s__set", lv->name);
-      /* Retain the checked read if an incompatible owner has a value.
-         Never silently substitute a more distant constant in that case. */
-      for (int i = start; i < f.next - 1; i++) buf_printf(b, " || cst_%s__set", f.keys[i]);
-      start = f.next;
-      buf_puts(b, " ? ");
-      emit_const_slot_read_at(c, id, lv, key, 0, own, b);
-      buf_puts(b, " : ");
-      lv = next;
-      key = lv->name;
-    }
-  }
   emit_const_slot_read_at(c, id, lv, key, slot, own, b);
-  for (int i = 0; i < guards; i++) buf_puts(b, ")");
-  free(f.keys);
 }
 /* A conditional include or prepend supplies a bare constant only where
    the class took the module. Select the holder here so a String handle
    and a read of its bytes follow the same lookup as a scalar. */
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
+  if (!slot && lv && !lv->init_guarded && const_recv_held(c, id) < 0 &&
+      emit_const_fallbacks(c, id, lv, own, b)) return;
   const NodeTable *nt = c->nt;
   int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
@@ -9862,15 +9888,10 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   const LocalVar *alt = const_mixin_fallback_slot(c, id);
   if (alt) cp_mark_const_live(cp_const_index(c, alt), pruned, wl, wl_tail);
   if (ci2 >= 0) {
-    ConstFallbacks f = {0};
-    const LocalVar *lv = ch.lv;
-    while ((lv = const_next_fallback(c, id, lv, &f))) {}
-    for (int i = 0; i < f.next; i++) {
-      HolderRef alt_slot;
-      if (holder_const_slot(c, id, f.keys[i], &alt_slot))
-        cp_mark_const_live(cp_const_index(c, alt_slot.lv), pruned, wl, wl_tail);
-    }
-    free(f.keys);
+    int n;
+    ConstFallback *slots = const_fallbacks(c, id, ch.lv, &n);
+    for (int i = 1; i < n; i++) cp_mark_const_live(cp_const_index(c, slots[i].lv), pruned, wl, wl_tail);
+    free(slots);
   }
   if (k == NK_ConstantPathNode) {
     int par_id = nt_ref(nt, id, "parent");

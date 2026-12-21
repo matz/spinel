@@ -29941,7 +29941,6 @@ int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
      include a module that shadows it, then call the same reader again.
      Give that edge an ancestry cell at the include statement. */
   int parent = c->classes[cls].parent;
-  if (parent < 0 || parent == comp_core_class(c, CORE_OBJECT)) return 0;
   int list = nt_ref(c->nt, made, "body"), count = 0;
   if (list >= 0 && nt_kind(c->nt, list) == NK_StatementsNode) {
     const int *body = nt_arr(c->nt, list, "body", &count);
@@ -29953,6 +29952,12 @@ int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
   for (int i = 0; i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a != LR_KEY_CONST || h->b != lr_const_owner(mod) || !h->n) continue;
+    /* The implicit Object step also supplies a constant before an
+       include in the first opening, even without an explicit parent. */
+    if (!class_below_object(c, cls)) {
+      const LrHist *top = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), h->name, 0);
+      if (top && top->n) return 1;
+    }
     for (int k = parent, n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++) {
       const LrHist *other = lr_hist(r, LR_KEY_CONST, lr_const_owner(k), h->name, 0);
       if (other && other->n) return 1;
@@ -30568,8 +30573,10 @@ const char *elab_const_owned_key(Compiler *c, int cls, const char *name) {
 
 typedef struct {
   Compiler *c;
-  const char *name, *current, **keys;
-  int seen, n, cap, below_object;
+  const char *name, *current;
+  ElabConstFallback *entries;
+  LrMixinPath *path;
+  int n, cap, below_object;
 } LrConstFallbacks;
 
 /* A class entity has no value slot. Stop there, and never pass it
@@ -30584,27 +30591,27 @@ static int lr_const_fallback_owner(void *ud, int owner, int sg) {
   if (!h || !h->n) return 0;
   const char *key = lr_const_value_key(r, h);
   if (!key) return LR_W_STOP;
-  if (sp_streq(key, f->current)) { f->seen = 1; return 0; }
-  if (!f->seen) return 0;
+  if (!f->n && !sp_streq(key, f->current)) return 0;
+  /* Only the load record knows the edges into a nested module. Keep
+     the outer site so the runtime tests the whole path, including any
+     other live route to the same module. */
+  int site = -1, guarded = 0;
+  for (const LrMixinPath *p = f->path; p; p = p->outer) {
+    site = p->owner;
+    if (elab_mixin_anc_late(c, site, p->edge)) guarded = 1;
+  }
   /* The same owner can be both lexical and inherited. */
-  for (int i = 0; i < f->n; i++) if (f->keys[i] == key) return 0;
-  f->keys = lr_grow(f->keys, &f->cap, f->n, sizeof *f->keys);
-  f->keys[f->n++] = key;
+  for (int i = 0; i < f->n; i++) if (f->entries[i].key == key) return 0;
+  f->entries = lr_grow(f->entries, &f->cap, f->n, sizeof *f->entries);
+  f->entries[f->n++] = (ElabConstFallback){ key, guarded ? site : -1, owner };
   return 0;
-}
-
-/* Only fixed edges can supply an unconditional fallback. A conditional
-   or delayed include needs the run's ancestry order. */
-static int lr_const_fallback_skip(void *ud, int cls, const LrMixin *m) {
-  LrConstFallbacks *f = ud;
-  return elab_mixin_anc_late(f->c, cls, m);
 }
 static int lr_const_fallback_mixin(void *ud, int cls, int ref) {
   (void)ud; (void)cls; (void)ref;
   return 0;   /* no program owner, hence no value slot */
 }
 
-const char **elab_const_fallback_keys(Compiler *c, int node, const char *current, int *n) {
+ElabConstFallback *elab_const_fallbacks(Compiler *c, int node, const char *current, int *n) {
   *n = 0;
   const char *name = nt_str(c->nt, node, "name");
   if (!name || !current || nt_int(c->nt, node, "root_anchored", 0)) return NULL;
@@ -30626,14 +30633,14 @@ const char **elab_const_fallback_keys(Compiler *c, int node, const char *current
   }
   /* Start with the first lexical owner's mixins. The ordinary ancestor
      walk also visits each inherited owner's mixins before its parent. */
-  LrWalker w = { .own = lr_const_fallback_owner, .mixin = lr_const_fallback_mixin, .skip = lr_const_fallback_skip };
+  LrWalker w = { .own = lr_const_fallback_owner, .mixin = lr_const_fallback_mixin, .path = &f.path };
   if (first >= 0) {
     f.below_object = class_below_object(c, first);
     if (!lr_walk(c, &w, &f, first, 0, 0) && !f.below_object) lr_const_fallback_owner(&f, LR_MAIN, 0);
   }
 done:
   *n = f.n;
-  return f.keys;
+  return f.entries;
 }
 /* The class a constant write (its node or its target) puts the constant on,
    as the record found it: Object's own is the program's reopened Object.

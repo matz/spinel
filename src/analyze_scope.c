@@ -18157,6 +18157,12 @@ static TyKind ivar_merge_with_write(TyKind slot, TyKind vt) {
 static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
   const NodeTable *nt = c->nt;
   int changed = 0;
+  /* A file required in a branch analysis drops never runs. Its methods are
+     never defined, so their nodes keep scope 0 and read as the top level's:
+     a C extension's ivar stub there (`r.instance_variable_set(:@sql, a0)`)
+     met an `r` that late widening boxes, and gave every class of the program
+     a boxed @sql after the parameters its readers feed were bound. */
+  if (prog_node_in_dropped_file(c, id)) return 0;
   /* instance_variable_set(:@lit, v): CRuby creates the ivar on the spot,
      so register a slot for a brand-new literal name in the receiver's
      class layout (like an `@lit = v` write would), pinning the value's

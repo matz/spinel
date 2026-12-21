@@ -671,6 +671,14 @@ main-split-required-return-test: $(SPINEL)
 
 test-run: main-split-required-return-test
 
+# An instance_variable_set in a file required in a dropped branch gives no
+# class a slot. One of test-run's legs.
+.PHONY: dropped-file-ivar-set-test
+dropped-file-ivar-set-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/dropped_file_ivar_set_test.sh
+
+test-run: dropped-file-ivar-set-test
+
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \

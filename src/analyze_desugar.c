@@ -43649,7 +43649,100 @@ static int *cn_super_cores(Compiler *c, const int *parent, int n) {
    the program's def names, the block's one parameter (its class, NULL for
    none), whether the statement stands ahead of a declaration, and whether
    the block defines a method of the class itself (`def self.x`) */
-typedef struct { const ANameHash *defnames; const char *param; int early, sdefs; const int *st; int at, depth, stmt; } CnRerun;
+typedef struct { const ANameHash *defnames; const char *param; int early, sdefs; const int *st; int at, depth, stmt, n; } CnRerun;
+/* Does the subtree n name `nm`: a def, a constant written, a Symbol or a String (a declaration's argument)? */
+static int cn_subtree_names(const NodeTable *nt, int n, const char *nm) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  const char *v = NULL;
+  if (k == NK_DefNode || k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
+      k == NK_ConstantOperatorWriteNode || k == NK_ConstantAndWriteNode) v = nt_str(nt, n, "name");
+  else if (k == NK_SymbolNode || k == NK_StringNode) {
+    v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+    if (!v) v = nt_str(nt, n, "unescaped");
+  }
+  else if (k == NK_InterpolatedSymbolNode || k == NK_InterpolatedStringNode) return 1;
+  if (v && sp_streq(v, nm)) return 1;
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (cn_subtree_names(nt, ch, nm)) return 1; }
+  return 0;
+}
+/* Does the subtree n change what the class's lookup meets: a mixin, or a singleton class opened? */
+static int cn_subtree_mixes(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SingletonClassNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "extend") ||
+               sp_streq(nm, "singleton_class") || sp_streq(nm, "define_singleton_method"))) return 1;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (cn_subtree_mixes(nt, ch)) return 1; }
+  return 0;
+}
+/* Is `nm` declared, or the lookup changed, by a statement of the block after the one asked (CnRerun.at)? */
+static int cn_later_declares(const NodeTable *nt, const CnRerun *r, const char *nm) {
+  for (int j = r->at + 1; j < r->n; j++) if (cn_subtree_names(nt, r->st[j], nm) || cn_subtree_mixes(nt, r->st[j])) return 1;
+  return 0;
+}
+/* Calls that read what a class holds, which a declaration after the call could change */
+static int cn_reads_declarations(const char *nm) {
+  static const char *const names[] = {
+    "instance_methods", "public_instance_methods", "private_instance_methods", "protected_instance_methods",
+    "methods", "public_methods", "private_methods", "protected_methods", "singleton_methods",
+    "constants", "const_get", "const_defined?", "const_source_location", "eval", "instance_eval", "instance_exec",
+    "class_eval", "class_exec", "module_eval", "module_exec", "ancestors", "included_modules", "include?",
+    "public_method_defined?", "private_method_defined?", "protected_method_defined?", "method_missing",
+    "respond_to_missing?", "instance_variable_get", "class_variable_get", "class_variables", "instance_variables",
+    "send", "__send__", "public_send", "method", "respond_to?", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return is_method_name_reflection(nm) || is_frame_reading_function(nm);
+}
+static int cn_def_blind(const NodeTable *nt, const CnRerun *r, const char *nm, const char **seen, int *nseen);
+/* Can the subtree n, a method a moved call runs, not tell the declarations after the call from before it: it calls
+   none of their names, reads none of their constants, asks no reflection, runs no super, calls no program method
+   through a receiver other than self, and each program method it calls on self is so too (cn_def_blind) */
+static int cn_body_blind(const NodeTable *nt, const CnRerun *r, int n, const char **seen, int *nseen) {
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_super_kind(k)) return 0;
+  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && cn_later_declares(nt, r, cn)) return 0;
+  }
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || cn_reads_declarations(nm) || cn_later_declares(nt, r, nm)) return 0;
+    int rv = nt_ref(nt, n, "receiver");
+    if (anh_has(r->defnames, nm)) {
+      if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 0;
+      if (!cn_def_blind(nt, r, nm, seen, nseen)) return 0;
+    }
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (!cn_body_blind(nt, r, ch, seen, nseen)) return 0; }
+  return 1;
+}
+/* (each def of the name, its parameters' defaults as its body) */
+static int cn_def_blind(const NodeTable *nt, const CnRerun *r, const char *nm, const char **seen, int *nseen) {
+  for (int i = 0; i < *nseen; i++) if (sp_streq(seen[i], nm)) return 1;
+  if (*nseen >= 32) return 0;
+  seen[(*nseen)++] = nm;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && sp_streq(dn, nm) && (!cn_body_blind(nt, r, nt_ref(nt, d, "parameters"), seen, nseen) ||
+                                   !cn_body_blind(nt, r, nt_ref(nt, d, "body"), seen, nseen)))
+      return 0;
+  }
+  return 1;
+}
+/* A receiverless call of a program method ahead of a later declaration, moved behind the declarations: where
+   neither the call nor the methods it runs can tell (cn_body_blind) */
+static int cn_prog_call_blind(const NodeTable *nt, int s, const CnRerun *r) {
+  const char *nm = nt_str(nt, s, "name"), *seen[32];
+  int nseen = 0;
+  if (!nm || !r->st || !anh_has(r->defnames, nm)) return 0;
+  return !cn_reads_declarations(nm) && !cn_later_declares(nt, r, nm) && !cn_later_declares(nt, r, "method_missing") &&
+         cn_def_blind(nt, r, nm, seen, &nseen);
+}
 /* Is node s the class the block runs on, read as a plain value: self, or
    its one parameter? */
 static int cn_reads_class(const NodeTable *nt, const CnRerun *r, int s) {
@@ -43768,7 +43861,8 @@ static int cn_stmt_reruns(const NodeTable *nt, int s, const CnRerun *r) {
     if (!nm || is_class_declaration_call(nm) || is_method_name_reflection(nm) || is_frame_reading_function(nm)) return 0;
     if (!r->early) break;
     if (nt_ref(nt, s, "receiver") < 0 && (!is_kernel_module_function(nm) || anh_has(r->defnames, nm)) &&
-        !(r->stmt == s && cn_early_own_smethod(nt, s, r)) && !cn_top_def_self_free(nt, nm, r->defnames, 0))
+        !(r->stmt == s && cn_early_own_smethod(nt, s, r)) && !cn_prog_call_blind(nt, s, r) &&
+        !cn_top_def_self_free(nt, nm, r->defnames, 0))
       return 0;
     if (!cn_stmt_reruns(nt, nt_ref(nt, s, "receiver"), r) || !cn_stmt_reruns(nt, nt_ref(nt, s, "block"), r)) return 0;
     int na; const int *av = nt_call_args(nt, s, &na);
@@ -43889,7 +43983,7 @@ static void cn_rt_body(NodeTable *nt, int blk, int body, const char *cname, cons
   int n = 0, last = -1, hooked = -1, moved = 0, param = cn_block_param(nt, blk);
   const int *st = nt_arr(nt, body, "body", &n);
   if (param == -2) return;
-  CnRerun r = { defnames, param >= 0 ? nt_str(nt, param, "name") : NULL, 0, 0, st, 0, 0, -1 };
+  CnRerun r = { defnames, param >= 0 ? nt_str(nt, param, "name") : NULL, 0, 0, st, 0, 0, -1, n };
   for (int i = 0; i < n; i++) {
     if (stmt_only_declares(nt, st[i], defnames)) last = i;
     if (last == i && decl_fires_defined_hook(nt, st[i], defnames)) hooked = i;

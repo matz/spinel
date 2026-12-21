@@ -1367,8 +1367,10 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (!strcmp(k->name, "File") && FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
   if (!strcmp(k->name, "IO")) {
     if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
-    /* IO.foreach reads a path, as File.foreach does */
+    /* IO.foreach, read, binread, readlines, write, binwrite: File inherits these from IO */
     if (FX_IS("foreach")) return blk && fx_file_foreach(argc, argv, blk, out);
+    if (!blk && (FX_IS("read") || FX_IS("binread") || FX_IS("readlines") || FX_IS("write") || FX_IS("binwrite")))
+      return fx_file_fn(name, argc, argv, out);
     if (FX_IS("popen") && argc >= 1) return fx_io_popen(argc, argv, blk, out);
     /* IO.console (io/console): the terminal of the process, /dev/tty opened
        once for reading and writing and answered each time, as CRuby does;

@@ -23568,16 +23568,20 @@ static int yield_block_value_void(Compiler *c) {
   if (g_cg.yield.block_id < 0 || g_cg.yield.proc_ref) return 0;
   int bb = nt_ref(c->nt, g_cg.yield.block_id, "body");
   int bn = 0; const int *bd = bb >= 0 ? nt_arr(c->nt, bb, "body", &bn) : NULL;
+  int in_begin = 0;
   /* (the block's value a begin with no rescue or else hands on: its own statements' last) */
   for (int d = 0; bn > 0 && d < 8; d++) {
     int lb = bd[bn - 1];
     if (nt_kind(c->nt, lb) != NK_BeginNode || nt_ref(c->nt, lb, "rescue_clause") >= 0 ||
         nt_ref(c->nt, lb, "else_clause") >= 0) break;
+    in_begin = 1;
     int st = nt_ref(c->nt, lb, "statements");
     bn = 0; bd = st >= 0 && nt_kind(c->nt, st) == NK_StatementsNode ? nt_arr(c->nt, st, "body", &bn) : NULL;
   }
-  return bn > 0 && nt_kind(c->nt, bd[bn - 1]) == NK_CallNode &&
-         /* (or a call no class answers, which raises before it hands one) */
+  return bn > 0 && (nt_kind(c->nt, bd[bn - 1]) == NK_CallNode ||
+                    (!in_begin && nt_kind(c->nt, bd[bn - 1]) == NK_YieldNode)) &&
+         /* (or a call no class answers, which raises before it hands one, or an outer block's yield that only does;
+            the type of a yield in a begin is from any site, so its value may count) */
          ty_is_nil_void_or_unknown(repr_of(c, bd[bn - 1]).as_ty) &&
          block_next_value_ty(c, bb) == TY_UNKNOWN;
 }
@@ -24274,7 +24278,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      slot for the return, and the block's void was assigned to it. Run the
      yield, then answer the slot's nil. */
   if (g_cg.fn.res.var && !want_poly && k == NK_YieldNode && yield_block_value_void(c)) {
-    buf_puts(b, "("); emit_tail_value(c, id, b);
+    buf_puts(b, "("); emit_expr(c, id, b);
     buf_emit_res_zero_tail(c, b);
   }
   /* a begin read as the handle holds

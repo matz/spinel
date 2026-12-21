@@ -3156,7 +3156,7 @@ typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
 typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
-                 int blank_slate_id; int native_handle_node; } ArmCtx;
+                 int blank_slate_id; int native_handle_node; int at_checked; } ArmCtx;
 extern ArmCtx g_arm;
 /* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
    the builtin-arm reading)? */
@@ -3173,6 +3173,8 @@ int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);
+/* The builtin index read already guarded for #at or an endpoint query. */
+int view_push_at_checked(int id);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
 void view_push_builtin_probe(int id, int *hit);
 int view_push_gap_watch(int id, int *hit);

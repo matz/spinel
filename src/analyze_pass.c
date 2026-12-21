@@ -11261,6 +11261,13 @@ static void rnm_scan(Compiler *c) {
     }
   rnm_nt = nt; rnm_count = nt->count; rnm_ver = nt->version; rnm_ans = ans;
 }
+/* a class-side method of the name (`def self.chars = KEEP`): a class or
+   module the boxed receiver holds answers with it */
+static int program_defines_cmethod(Compiler *c, const char *nm) {
+  int ncc = 0;
+  comp_cmethod_candidates(c, nm, &ncc);
+  return ncc > 0;
+}
 static int program_names_methods_at_run_time(Compiler *c) {
   rnm_scan(c);
   return rnm_ans;
@@ -11306,7 +11313,7 @@ int is_fresh_array(Compiler *c, int v) {
   }
   /* a boxed receiver's call (`x.bytes`, x a String or an Integer) answers
      what each class it can hold answers: a new Array, where only builtins
-     can answer the name (no method of the program's, no alias of that
+     can answer the name (no method of the program's, of either side, no alias of that
      name, as `class Integer; alias bytes digits` makes one, no native
      class's, no method_missing, no Array subclass, whose `dup` is one of
      its own, and no name given to a method at run time, which no table
@@ -11314,7 +11321,8 @@ int is_fresh_array(Compiler *c, int v) {
      and the name is not one an Array answers with itself (`to_a`) */
   if (rt == TY_POLY) {
     return fresh_array_builtin_name(nm) && !is_to_a_name(nm) && !c->has_arysub &&
-           !an_user_defines_method(c, nm) && an_alias_first(c, nm) < 0 && !an_native_defines_method(c, nm) &&
+           !an_user_defines_method(c, nm) && !program_defines_cmethod(c, nm) && an_alias_first(c, nm) < 0 &&
+           !an_native_defines_method(c, nm) &&
            !an_user_defines_method(c, "method_missing") && !program_names_methods_at_run_time(c) &&
            !program_spells_method_name(c, nm);
   }

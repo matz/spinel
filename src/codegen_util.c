@@ -9757,6 +9757,16 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   const char *amk = NULL;
   const LocalVar *amv = ci2 >= 0 ? const_read_may_mixin_ahead(c, id, ch.lv, &apk, &amm, &amk) : NULL;
   if (amv) cp_mark_const_live(cp_const_index(c, amv), pruned, wl, wl_tail);
+  /* (and the one later in the lookup, where a conditional include did not run: cmx_alt, emit_constant_expr) */
+  int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
+  if (alt >= 0) {
+    int own = nt_const_id(nt, id);
+    nt_const_id_set((NodeTable *)nt, id, alt);
+    const LocalVar *lb = comp_const_at(c, id);
+    nt_const_id_set((NodeTable *)nt, id, own);
+    int cb = lb ? cp_const_index(c, lb) : -1;
+    if (cb >= 0) { hit = 1; cp_mark_const_live(cb, pruned, wl, wl_tail); }
+  }
   /* (and the top level's the read goes on to while the class's is unset) */
   const LocalVar *ufv = ci2 >= 0 ? const_read_unset_fallback(c, id, ch.lv) : NULL;
   if (ufv && cp_const_index(c, ufv) >= 0) cp_mark_const_live(cp_const_index(c, ufv), pruned, wl, wl_tail);

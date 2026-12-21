@@ -30867,43 +30867,125 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
   return v;
 }
 
+static int an_call_may_target_scope(Compiler *c, int u, int mi);
+static int an_alias_name(Compiler *c, const char *nm);
+/* Is literal Symbol/String `n` in a syntactic position that invokes, binds,
+   or aliases a method by name (excluding dyn_arm probes)? Plain data strings
+   or symbols (messages, hash keys) do not spell a direct call of the method. */
+static int so_lit_spells_call(const NodeTable *nt, const int *pm, int n) {
+  if (!pm || n < 0 || n >= nt->count) return 1;
+  int cur = n, p = pm[n];
+  while (p >= 0 && (nt_kind(nt, p) == NK_StatementsNode || nt_kind(nt, p) == NK_ParenthesesNode)) {
+    cur = p; p = pm[p];
+  }
+  if (p < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (pk == NK_BlockArgumentNode || pk == NK_AliasMethodNode) return 1;
+  if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == cur)
+    return an_by_name_how(nt_str(nt, p, "name")) == AN_RECV;
+  if (pk == NK_ArgumentsNode) {
+    int lc = pm[p];
+    if (lc >= 0 && nt_kind(nt, lc) == NK_CallNode) {
+      if (nt_int(nt, lc, "dyn_arm", 0)) return 0;
+      int how = an_by_name_how(nt_str(nt, lc, "name"));
+      return how == AN_CALLS || how == AN_LAST || how == AN_RENAMES;
+    }
+  }
+  return 0;
+}
+/* Does module `em` equal `mod` or mix `mod` in (transitively)? */
+static int so_mod_reaches(Compiler *c, int em, int mod, int depth) {
+  if (em < 0 || em >= c->nclasses) return 0;
+  /* (past the cap the answer is unknown: a reach) */
+  if (em == mod || depth > 16) return 1;
+  const ClassInfo *ec = &c->classes[em];
+  for (int i = 0; i < ec->nincluded_mods; i++)
+    if (so_mod_reaches(c, ec->included_mods[i], mod, depth + 1)) return 1;
+  for (int i = 0; i < ec->nprepended_mods; i++)
+    if (so_mod_reaches(c, ec->prepended_mods[i], mod, depth + 1)) return 1;
+  return 0;
+}
+/* May a `super` inside `sup_sc` dispatch to `s` (whose user name is `nm`)? */
+static int so_super_may_reach(Compiler *c, const Scope *sup_sc, const Scope *s, const char *nm) {
+  const char *sn = sup_sc->shadow && sup_sc->shadow_user ? sup_sc->shadow_user : sup_sc->name;
+  if (sn && !sp_streq(sn, nm) &&
+      (!sup_sc->alias_of || !sp_streq(sup_sc->alias_of, nm)) &&
+      (!s->alias_of || !sp_streq(sn, s->alias_of)) &&
+      !an_alias_name(c, sn))
+    return 0;
+  if (s->class_id < 0 || sup_sc->class_id < 0) return 1;
+  int mc = s->class_id, rc = sup_sc->class_id;
+  if (mc >= c->nclasses || rc >= c->nclasses) return 1;
+  /* A builtin class has no parent link from its builtin subclasses (File to
+     IO, a class object to Module), and Object and BasicObject end each chain */
+  const char *mn = c->classes[mc].name;
+  if (!comp_class_is_module(c, &c->classes[mc]) && !comp_class_in_namespace(c, mc) &&
+      (is_builtin_reopen(mn) || is_builtin_class_name(mn) || is_builtin_toplevel_const(mn)))
+    return 1;
+  if (s->is_cmethod) {
+    int m_is_mod = comp_class_is_module(c, &c->classes[mc]);
+    if (sup_sc->is_cmethod) return rc == mc || (!m_is_mod && is_descendant(c, rc, mc));
+    if (!comp_class_is_module(c, &c->classes[rc])) return 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (k != mc && (m_is_mod || !is_descendant(c, k, mc))) continue;
+      const ClassInfo *kc = &c->classes[k];
+      for (int e = 0; e < kc->nextended_mods; e++)
+        if (so_mod_reaches(c, kc->extended_mods[e], rc, 0)) return 1;
+    }
+    return 0;
+  }
+  if (sup_sc->is_cmethod && !comp_class_is_module(c, &c->classes[mc])) return 0;
+  if (!sup_sc->is_cmethod && !comp_class_is_module(c, &c->classes[mc]) &&
+      !comp_class_is_module(c, &c->classes[rc]))
+    return rc == mc || is_descendant(c, rc, mc);
+  return 1;
+}
+
 /* Is method scope mi one that only a send of a computed name can call: no
-   call spells its name or an alias of it (an_scope_call_candidates), no
-   Symbol or String literal spells it (a send or a method object by a
-   literal name, an alias, a visibility word), no def of the name holds a
-   super, and the runtime does not call it by its name? Each of those is
-   read from an index built once for the node table: the literals and the
-   supers by their kinds. A mixin's hook counts as one the runtime does not
-   call: the load record splices its body or writes a call of its name. */
-static struct { const NodeTable *nt; int count; unsigned long edits; ANameHash lit, sup; unsigned char *memo; int cap; } so_idx;
+   call that can target mi spells its name or an alias of it, no Symbol or
+   String literal in a by-name call/binding/alias position spells it, no
+   `super` that can reach mi exists, and the runtime does not call it by its
+   name? Each of those is read from an index built once for the node table.
+   A mixin's hook counts as one the runtime does not call: the load record
+   splices its body or writes a call of its name. */
+static struct {
+  const NodeTable *nt; int count, nscopes; unsigned long edits; unsigned gen;
+  ANameHash lit;
+  int *sup_sc; int nsup_sc, cap_sup_sc;
+  unsigned char *memo; int cap;
+} so_idx;
 int an_scope_send_only(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   if (mi <= 0 || mi >= c->nscopes) return 0;
-  if (so_idx.nt != nt || so_idx.count != nt->count || so_idx.edits != nt->edits || mi >= so_idx.cap) {
-    anh_free(&so_idx.lit); anh_free(&so_idx.sup); free(so_idx.memo);
+  if (so_idx.nt != nt || so_idx.count != nt->count || so_idx.edits != nt->edits ||
+      so_idx.nscopes != c->nscopes || so_idx.gen != comp_table_gen || mi >= so_idx.cap) {
+    anh_free(&so_idx.lit); free(so_idx.sup_sc); free(so_idx.memo);
     memset(&so_idx, 0, sizeof so_idx);
     so_idx.nt = nt; so_idx.count = nt->count; so_idx.edits = nt->edits;
+    so_idx.nscopes = c->nscopes; so_idx.gen = comp_table_gen;
     so_idx.cap = c->nscopes + 64;
     so_idx.memo = sp_xcalloc((size_t)so_idx.cap, 1);
     const int *pm = comp_parent_map(c);
     static const NodeKind lk[] = { NK_SymbolNode, NK_StringNode };
     for (int q = 0; q < 2; q++)
       for (int n = comp_kind_first(c, lk[q]); n >= 0; n = comp_kind_next(c, n)) {
+        if (!so_lit_spells_call(nt, pm, n)) continue;
         const char *v = lk[q] == NK_SymbolNode ? (nt_str(nt, n, "value") ? nt_str(nt, n, "value") : nt_str(nt, n, "unescaped"))
                                                : nt_str(nt, n, "content");
-        /* (the name an arm of a computed respond_to? asks after is one
-           of every name the program has, not one it spells) */
-        int la = pm ? pm[n] : -1, lc = la >= 0 && nt_kind(nt, la) == NK_ArgumentsNode ? pm[la] : -1;
-        if (lc >= 0 && nt_kind(nt, lc) == NK_CallNode && nt_int(nt, lc, "dyn_arm", 0)) continue;
         if (v && !anh_has(&so_idx.lit, v)) anh_add(&so_idx.lit, v);
       }
+    unsigned char *seen = sp_xcalloc((size_t)(c->nscopes + 1), 1);
     static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
     for (int q = 0; q < 2; q++)
       for (int n = comp_kind_first(c, sk[q]); n >= 0; n = comp_kind_next(c, n)) {
         int sc = n < c->node_cap ? c->nscope[n] : -1;
-        const char *sn = sc > 0 && sc < c->nscopes ? c->scopes[sc].name : NULL;
-        if (sn && !anh_has(&so_idx.sup, sn)) anh_add(&so_idx.sup, sn);
+        if (sc > 0 && sc < c->nscopes && !seen[sc]) {
+          seen[sc] = 1;
+          SP_VEC_ENSURE(so_idx.sup_sc, so_idx.cap_sup_sc, so_idx.nsup_sc + 1, 16);
+          so_idx.sup_sc[so_idx.nsup_sc++] = sc;
+        }
       }
+    free(seen);
   }
   if (so_idx.memo[mi]) return so_idx.memo[mi] - 1;
   Scope *s = &c->scopes[mi];
@@ -30911,7 +30993,9 @@ int an_scope_send_only(Compiler *c, int mi) {
      program gave the method) */
   const char *nm = s->shadow && s->shadow_user ? s->shadow_user : s->name;
   int only = nm && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode && !s->is_proc_form &&
-             !anh_has(&so_idx.lit, nm) && !anh_has(&so_idx.sup, nm);
+             !anh_has(&so_idx.lit, nm);
+  for (int i = 0; i < so_idx.nsup_sc && only; i++)
+    if (so_super_may_reach(c, &c->scopes[so_idx.sup_sc[i]], s, nm)) only = 0;
   if (only && an_protocol_method_name(nm) &&
       !(sp_streq(nm, "included") || sp_streq(nm, "extended") || sp_streq(nm, "prepended"))) only = 0;
   if (only && sp_streq(nm, "initialize")) only = 0;
@@ -30927,7 +31011,7 @@ int an_scope_send_only(Compiler *c, int mi) {
       int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, arm = 0;
       const int *da = pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
       for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
-      if (!arm) only = 0;
+      if (!arm && (pass || an_call_may_target_scope(c, u, mi))) only = 0;
     }
     free(v);
   }
@@ -31376,6 +31460,15 @@ static void an_call_targets_nonunique(Compiler *c, int u, const char *un, ACallT
     act_add(t, call_target(c, u, al_cls[e], un, 0, NULL));
     act_add(t, call_target(c, u, al_cls[e], un, CT_CMETHOD, NULL));
   }
+}
+
+static int an_call_may_target_scope(Compiler *c, int u, int mi) {
+  const char *un = nt_str(c->nt, u, "name");
+  if (!un) return 1;
+  int ae = sp_streq(un, "new") ? -1 : an_alias_first(c, un);
+  ACallTargets tg = { NULL, 0, 0, mi, 0 };
+  an_call_targets_nonunique(c, u, un, &tg, ae);
+  return tg.hit;
 }
 
 /* Which scopes does CallNode `u` statically call? The forward form of

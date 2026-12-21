@@ -3390,7 +3390,16 @@ static void emit_bivar_name(Compiler *c, int arg, Buf *b) {
   }
   int tn = ++g_tmp;
   buf_puts(b, "({ "); tn = hold_operand(c, arg, TY_POLY, 1, tn, 1, " ", b);
-  buf_printf(b, "sp_ivar_name_check(_t%d); sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn);
+  buf_printf(b, "sp_sym_intern(sp_ivar_name_check(_t%d)); })", tn);
+}
+
+/* Both arguments have run. Validate the held name once and publish its
+   ID before either the map store or the frozen receiver's exception. */
+static void emit_bivar_set_name(Compiler *c, int id, int arg, int tn, const char *key, Buf *b) {
+  buf_printf(b, "sp_sym %s = sp_sym_intern(sp_ivar_name_check(_t%d)); ", key, tn);
+  NodeKind k = nt_kind(c->nt, arg);
+  if (k == NK_StringNode) emit_ivar_set_id(c, id, b);
+  else if (k != NK_SymbolNode) emit_computed_ivar_ids(c, key, b);
 }
 
 /* An ivar access the runtime's map answers (sp_bivar_*): the receiver, the
@@ -3403,15 +3412,21 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, x->recv, TY_POLY, 1, tv, 1, " ", b);
   if (op == 'l') { buf_printf(b, "sp_bivar_list(_t%d); })", tv); return 1; }
-  buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], b); buf_puts(b, "; ");
-  if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
   char res[48];
   if (op == 's') {
-    buf_printf(b, "sp_RbVal _v%d = ", tv); emit_boxed(c, argv[1], b);
-    buf_printf(b, "; sp_bivar_set(_t%d, _k%d, _v%d); ", tv, tv, tv);
-    snprintf(res, sizeof res, "_v%d", tv);
+    int tn = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    int val = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    char key[32];
+    snprintf(key, sizeof key, "_k%d", tv);
+    emit_bivar_set_name(c, id, argv[0], tn, key, b);
+    buf_printf(b, "sp_bivar_set(_t%d, %s, _t%d); ", tv, key, val);
+    snprintf(res, sizeof res, "_t%d", val);
   }
-  else snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
+  else {
+    buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], b); buf_puts(b, "; ");
+    if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
+    snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
+  }
   Repr rp = repr_of(c, id);
   if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_text(c, rp.as_ty, res, b);
   else buf_puts(b, res);
@@ -3469,9 +3484,15 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
   }
-  if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d); ", tn);
+  if (tn >= 0 && is_set) {
+    char syv[32];
+    snprintf(syv, sizeof syv, "_sy%d", tn);
+    emit_bivar_set_name(c, id, argv[0], tn, syv, b);
+  }
+  else if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d); ", tn);
   /* a literal name that is no ivar name is NameError before anything else */
   if (argc >= 1 && sym && !ivar_name_ok(sym)) { emit_ivar_name_error(c, b, sym, argv[0]); buf_puts(b, "; "); }
+  if (is_set && sym) emit_ivar_set_id(c, id, b);
   /* the prefix is rooted: the receiver's inspect allocates before the
      message is built, and a collection there freed it */
   if (is_set)

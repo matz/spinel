@@ -85,7 +85,7 @@ int g_dump_load_record = 0;
    that may leave it early (nojump:
    a return, a break, a next, a throw, lr_jumps), which lr_stmt_dominates
    lifts to the require that loads the file. */
-typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure, whole, nojump; } LrStmt;
+typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure, whole, nojump, inhdr; } LrStmt;
 
 /* The extent of a body (the record's, from the record alone: syntax and lr_rta's
    own call binding, never types): the code that runs when something else does,
@@ -517,6 +517,7 @@ static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
       if (r->st[j].list == pos->list && r->st[j].up == u && r->st[j].file == pos->file) prev = j;
     if (pos->list >= 0) r->lastin[pos->list] = k;
     r->st[k].nojump = pos->list < 0 || prev < 0 || (r->st[prev].nojump && !lr_jumps(nt, r->st[prev].node));
+    r->st[k].inhdr = u >= 0 && (uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode);   /* (a statement of a header's body) */
     r->st[k].whole = r->st[k].nojump &&
                      (u < 0 || ((uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode) &&
                                 r->st[u].whole && r->st[u].file == pos->file)); }
@@ -14009,6 +14010,16 @@ static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
       if (up < 0) up = lr_site_seq(r, r->st[x].file);
       x = up;
     }
+    /* (a statement of a class, module or `class << x` body that runs whenever the body does, no branch, loop,
+       block or rescue of the body around it and no early exit ahead of it: it has run where its header's
+       statement has, so the header's statement stands for it, `class << self; alias include a1; end` then
+       `include M` in a class body under a condition) */
+    int up = sv->up;
+    if (sv->nojump && sv->inhdr && !sv->fmay && !sv->fpartial && up >= 0 && up < r->nst &&
+        r->st[up].region == sv->region && r->st[up].list >= 0) {
+      sv = &r->st[up];
+      continue;
+    }
     /* (only a statement that runs whenever the file's top level does: not one in a branch of it, a loop or a
        block, LrStmt.whole; nor past a require a rescue in its statement may end early, site_cut) */
     int seq = sv->whole && !r->site_cut[sv->file] ? lr_site_seq(r, sv->file) : -1;
@@ -22136,7 +22147,7 @@ static void lr_event(ElabRec *x, int cls, int sg, const char *name, LrKind kind,
   /* a conditional def is its branches' arms (named `m#__condN`), which run
      where the branch does, and a dispatcher that is no def of the program's:
      the hook is told the name the program wrote, once the arm ran */
-  if (kind == LR_DEF && nt_int(x->c->nt, node, "cond_lone_disp", 0)) return;
+  if (kind == LR_DEF && (nt_int(x->c->nt, node, "cond_lone_disp", 0) || nt_int(x->c->nt, node, "bind_helper", 0))) return;
   int arm = kind == LR_DEF && nt_int(x->c->nt, node, "cond_arm", 0) ? mf_arm_base_len(name) : -1;
   size_t len = arm >= 0 ? (size_t)arm : strlen(name);
   r->ev = lr_grow(r->ev, &r->cev, r->nev, sizeof *r->ev);
@@ -28386,6 +28397,13 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   ElabEntry *out = NULL;
   int k = 0, cap = 0;
   if (r && r->recorded) lr_late_make(c);
+  /* A class value can capture an accessor without constructing an
+     instance. Index these literal names once for all histories. */
+  SpStrSet captured = {0};
+  for (int id = an_calls_named_first(c, "instance_method"); id >= 0; id = an_calls_named_next(id)) {
+    const char *sym = method_sym_arg(c, id);
+    if (sym && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) sp_strset_add_ref(&captured, sym, 16);
+  }
   for (int i = 0; r && r->recorded && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < 0) continue;
@@ -28400,13 +28418,15 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
     int late = lr_hist_late_accessor(c, h);
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
-      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) ||
-          !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d))) continue;
+      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d)) continue;
+      int only = !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
+      if (only && (h->b || !sp_strset_has(&captured, h->name) || comp_class_is_module(c, &c->classes[h->a]))) continue;
       if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
-      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, d->scope };
+      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, only ? d->capture_scope : d->scope, .capture_only = only };
     }
   }
+  sp_strset_free_refs(&captured);
   *n = k;
   return out;
 }
@@ -28530,7 +28550,10 @@ void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope) {
   LrHist *h = c->lrec ? lr_hist(c->lrec, e->cls, e->sg, e->name, 0) : NULL;
   if (e->version) { h->v[e->version - 1].scope = scope; return; }
   for (int j = 0; h && j < h->n; j++)
-    if (h->v[j].node == e->node && h->v[j].kind == e->kind) h->v[j].scope = scope;
+    if (h->v[j].node == e->node && h->v[j].kind == e->kind) {
+      if (e->capture_only) h->v[j].capture_scope = scope;
+      else h->v[j].scope = scope;
+    }
 }
 
 /* See analyze.h. */

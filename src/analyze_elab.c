@@ -4165,6 +4165,9 @@ static void lr_def(ElabRec *x, int def, int fc, int fs, int bvis, int may) {
      the builtin's, which the alias kept (lr_method asks it, lr_original_vis), is public where
      the record cannot say */
   if (fwd && nt_pass_flag(nt, st[0], NT_PF_BUILTIN_ONLY)) bvis = BVIS_PUBLIC;
+  /* (and `alias eql? ==` of Comparable's, desugar_comparable_eql_aliases',
+     where no `private :==` came ahead) */
+  if (n == 1 && nt_kind(nt, st[0]) == NK_OrNode) { bvis = BVIS_PUBLIC; fwd = "=="; }
   lr_method(x, cls, sg, nt_str(nt, def, "name"), def, LR_DEF, bvis, may, fwd);
 }
 

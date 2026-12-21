@@ -1513,6 +1513,13 @@ static void emit_block_arg_coerced_h(Compiler *c, int node, TyKind ot, int ot_h,
   /* a String into a parameter whose slot holds a String handle takes the
      handle face */
   else if (ot_h && at == TY_STRING) emit_str_form_handle(c, node, b);
+  /* an Integer into a parameter a write in the block widened to a Bignum
+     (`|n| ... n = 1 << 70`): the value as a Bignum */
+  else if (ot == TY_BIGINT && at == TY_INT && ar.kind != RK_BOXED) {
+    buf_puts(b, "sp_bigint_new_int(");
+    emit_expr(c, node, b);
+    buf_puts(b, ")");
+  }
   /* an object of a class below the parameter's: the store spells the cast
      (not every value: a nil-typed one into a plain Integer slot would take
      an oint's nil there) */

@@ -2128,6 +2128,36 @@ void sp_mark_brk_vals(void) {
 void sp_mark_proc_homes(void) {
   for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
 }
+/* The rest of the roots the generated unit's sp_re_mark_globals hands the
+   collector, in its order: the three groups above, the main fiber's storage,
+   and the global Strings, `$-i` and `$/` (whose slots are the archive's and
+   the program's one definition) and the unit's own `$0` and `$\` (static in
+   each unit, so passed in). Here, the hook no longer compiles sp_mark_string
+   and a verify-phase test per group into every program. Each group is named
+   as the hook names its own under verify (#3404); the hook names the first,
+   "globals:exceptions", before the call. */
+void sp_mark_fiber_root_storage(void);   /* lib/sp_fiber.c */
+extern const char *sp_argf_inplace;      /* lib/sp_cold.c */
+void sp_mark_rt_late_roots(const char *program_name, const char *ors) {
+#define SP_LATE_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
+  sp_mark_in_flight_exceptions();
+  SP_LATE_PHASE("globals:proc-homes");
+  sp_mark_proc_homes();
+  SP_LATE_PHASE("globals:break-values");
+  sp_mark_brk_vals();
+  SP_LATE_PHASE("globals:fiber-storage");
+  sp_mark_fiber_root_storage();
+  /* $0 is a heap string held by the unit's static and by nothing the program
+     can name (a full string sweep freed it once, and later reads came from
+     whatever the slot held next); sp_str_empty and the literal it starts as
+     are not heap strings, and sp_mark_string skips those. */
+  SP_LATE_PHASE("globals:program-name");
+  sp_mark_string(program_name);
+  sp_mark_string(sp_rs);
+  sp_mark_string(sp_argf_inplace);
+  sp_mark_string(ors);
+#undef SP_LATE_PHASE
+}
 /* A raise nothing takes as a rescue arm would have it: the object it carries,
    or one made for it, with the cause it was raised with. */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause) {

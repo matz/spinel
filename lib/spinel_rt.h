@@ -1575,6 +1575,7 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
 void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
+void sp_mark_rt_late_roots(const char *program_name, const char *ors);   /* lib/sp_exc.c */
 /* SP_COLD: every program compiles this hook, and it runs once per collection,
    not once per object. Hot, the sub-markers inline into it at full size: 4,334
    of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
@@ -1597,24 +1598,12 @@ SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
   SP_GLB_PHASE("globals:symbol-names");
   sp_mark_sym_names();
   SP_GLB_PHASE("globals:exceptions");
-  sp_mark_in_flight_exceptions();
-  SP_GLB_PHASE("globals:proc-homes");
-  sp_mark_proc_homes();
-  SP_GLB_PHASE("globals:break-values");
-  sp_mark_brk_vals();
+  /* the exception stack, the proc-return homes, the break values, the main
+     fiber's storage and the global Strings, this unit's $0 and $\ among
+     them: lib/sp_exc.c, where sp_mark_string is compiled once */
+  sp_mark_rt_late_roots(sp_program_name, sp_ors);
   SP_GLB_PHASE("globals:at-exit");
   sp_mark_at_exit_hooks();
-  SP_GLB_PHASE("globals:fiber-storage");
-  sp_mark_fiber_root_storage();
-  /* $0 is a heap string held by this static and by nothing the program can
-     name (a full string sweep freed it once, and later reads came from
-     whatever the slot held next); sp_str_empty and the literal it starts
-     as are not heap strings, and sp_mark_string skips those. */
-  SP_GLB_PHASE("globals:program-name");
-  sp_mark_string(sp_program_name);
-  sp_mark_string(sp_rs);
-  sp_mark_string(sp_argf_inplace);
-  sp_mark_string(sp_ors);
   SP_GLB_PHASE("globals");
 #undef SP_GLB_PHASE
 }

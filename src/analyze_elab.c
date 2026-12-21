@@ -3140,16 +3140,21 @@ static int lr_read_at_top(Compiler *c, int at) {
 static int lr_top_read_meets(Compiler *c, int e) {
   return e < 0 || e >= c->nclasses || e == comp_core_class(c, CORE_OBJECT) || lr_object_has_mixins(c);
 }
-static int lr_one_header_class(Compiler *c, const char *name, int h, int at) {
+static int lr_write_off_path(Compiler *c, int w, int pc);
+static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int pc) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
   int one = elab_header_class(c, h, NULL, NULL);
   if (!name || one < 0 || one >= c->nclasses) return -1;
+  /* (a path read through a namespace other than Object, `Outer::Leaf`, meets no write of the name off that
+     namespace's chain, a top-level `module Leaf` among them: lr_one_alias_class) */
+  int scoped = pc >= 0 && pc < c->nclasses && pc != comp_core_class(c, CORE_OBJECT) && pc != lr_core(r, CORE_OBJECT);
   int ae = at >= 0 && at < r->n ? r->at[at] : -1;
   LoadPoint pa = ae >= 0 && r->st[ae].rep < 0 ? elab_point_of(c, at) : (LoadPoint){ -1, -1, -1 };
   int top = -1;   /* (lr_read_at_top, asked once a header of another class is met) */
   for (int i = lr_srcw_next(r, nt, name, -1, 0); i >= 0; i = lr_srcw_next(r, nt, name, i, 0)) {
     int w = r->srcw[i].node;
+    if (scoped && lr_write_off_path(c, w, pc)) continue;
     if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
     int wk = elab_header_class(c, w, NULL, NULL);
     if (wk == one) continue;
@@ -3179,7 +3184,15 @@ static int lr_write_off_path(Compiler *c, int w, int pc) {
   if (wk == NK_SingletonClassNode) return 0;
   if (nt_is_class_or_mod_kind(wk)) {
     int k = elab_header_class(c, w, NULL, NULL);
-    if (k < 0 || k >= c->nclasses) return 0;
+    /* (a header the walk has not made a class of yet: Object's where it names a bare constant, or `::X`, outside
+       every class, module and singleton class body) */
+    if (k < 0) {
+      int cp = class_def_path(nt, w);
+      NodeKind ck = cp >= 0 ? nt_kind(nt, cp) : NK_NilNode;
+      return (ck == NK_ConstantReadNode || (ck == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0)) &&
+             lr_read_at_top(c, w);
+    }
+    if (k >= c->nclasses) return 0;
     own = c->classes[k].enclosing_class;
   }
   else if (wk == NK_ConstantWriteNode) own = elab_const_write_owner(c, w);
@@ -3269,7 +3282,7 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
      lookup does not reach it, no other write of the name answers, and the read raises NameError) */
   if (o == ELAB_UNKNOWN && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && elab_point_of(c, at).region >= 0 && d && d->node >= 0 &&
       nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && (elab_point_may(c, d->node) || !is_toplevel_const_name(nm))) {
-    int one = lr_one_header_class(c, nm, d->node, at);
+    int one = lr_one_header_class(c, nm, d->node, at, k == NK_ConstantPathNode ? pc : LR_MAIN);
     if (one >= 0) return one;
   }
   /* (...and so where it is an alias's write, `Base = BasicObject if c` or one in an iterator's block,
@@ -4087,7 +4100,7 @@ static void lr_def(ElabRec *x, int def, int fc, int fs, int bvis, int may) {
       const char *dn = nt_str(nt, dr, "name");
       int i = dn ? lr_srcw_next(x->c->lrec, nt, dn, -1, 0) : -1;
       int h = i >= 0 ? x->c->lrec->srcw[i].node : -1;
-      int one = h >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, h)) ? lr_one_header_class(x->c, dn, h, -1) : -1;
+      int one = h >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, h)) ? lr_one_header_class(x->c, dn, h, -1, LR_MAIN) : -1;
       if (one >= 0) cls = one;
     }
   }
@@ -22328,16 +22341,14 @@ static int lr_hook_body_def(Compiler *c, int cls, const char *hook) {
   }
   return 0;
 }
-/* May an arm (`hook#__condN`) of a conditional def of cls's hook have run at p? The dispatcher the name becomes
-   stands at the last arm, which the walk has not reached at a mixin between the arms. A call of the name there
-   reaches the arm that ran through the dispatcher, whose hook arm with none run is the core's no-op (super). */
-static int lr_hook_arm_ran(Compiler *c, int cls, const char *hook, LoadPoint p) {
+/* A mixin can run between two arms, before the walk reaches their
+   dispatcher at the last arm. Follow the links desugar_conditional_defs
+   put on that dispatcher, even when it has no history yet. */
+static int lr_hook_arm_ran(Compiler *c, int cls, int dispatcher, LoadPoint p) {
   const NodeTable *nt = c->nt;
-  if (!is_module_hook_name(hook)) return 0;
-  size_t hl = strlen(hook);
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+  for (int d = nt_int(nt, dispatcher, "cond_first_arm", 0); d > 0; d = nt_int(nt, d, "cond_next_arm", 0)) {
     const char *dn = nt_str(nt, d, "name");
-    if (!dn || !nt_int(nt, d, "cond_arm", 0) || mf_arm_base_len(dn) != (int)hl || strncmp(dn, hook, hl) != 0) continue;
+    if (!dn || nt_kind(nt, d) != NK_DefNode) continue;
     /* (a singleton arm only, `def self.` or in `class << self`: an instance arm a module extended with gives
        dispatches with no fallback when none ran) */
     int rv = nt_ref(nt, d, "receiver"), sg = rv >= 0 && nt_kind(nt, rv) == NK_SelfNode, n;
@@ -22356,7 +22367,13 @@ static int lr_hook_arm_ran(Compiler *c, int cls, const char *hook, LoadPoint p) 
 }
 static int lr_hook_live(Compiler *c, int cls, const char *hook, LoadPoint p, const LrDef **d) {
   if (elab_method_at(c, cls, hook, 1, p, d) != ELAB_NO || lr_hook_body_def(c, cls, hook)) return 1;
-  if (lr_hook_arm_ran(c, cls, hook, p)) return 1;
+  if (is_module_hook_name(hook)) {
+    LoadRecord *r = c->lrec;
+    int nd;
+    const LrSite *defs = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, hook, &nd);
+    for (int i = 0; i < nd; i++)
+      if (lr_hook_arm_ran(c, cls, defs[i].node, p)) return 1;
+  }
   if (!lr_defines(c->lrec, hook)) return 0;
   for (int a = cls, i = 0; a >= 0 && i < lr_chain_bound(c); a = lr_super(c, a), i++)
     if (elab_opaque_before(c, a, p) != ELAB_NO && lr_opaque_may_define(c, a)) return 1;
@@ -27399,7 +27416,7 @@ int elab_class_super_by_run(Compiler *c, int cls) {
   LoadPoint p = elab_point_of(c, at);
   if (!nm || p.region < 0 || lr_const_at(c, at, nm, p, &d, LR_KEY_CONST) != ELAB_UNKNOWN) return 0;
   return d && d->node >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node) &&
-         lr_one_header_class(c, nm, d->node, at) < 0;
+         lr_one_header_class(c, nm, d->node, at, LR_MAIN) < 0;
 }
 
 int elab_body_visibility_at(Compiler *c, int node) {

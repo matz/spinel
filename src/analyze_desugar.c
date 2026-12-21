@@ -58773,8 +58773,10 @@ int desugar_const_vis_word_locals(Compiler *c) {
       int bn = 0; const int *bs = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &bn) : NULL;
       for (int k = 0; k < bn; k++) {
         int s = bs[k];
-        /* (also the word alone in a begin, which may rescue its NameError) */
-        while (nt_kind(nt, s) == NK_BeginNode && nt_ref(nt, s, "statements") >= 0) {
+        /* (also the word alone in a begin, or under a rescue modifier, which may rescue its NameError) */
+        for (int d = 0; d < 16; d++) {
+          if (nt_kind(nt, s) == NK_RescueModifierNode && nt_ref(nt, s, "expression") >= 0) { s = nt_ref(nt, s, "expression"); continue; }
+          if (nt_kind(nt, s) != NK_BeginNode || nt_ref(nt, s, "statements") < 0) break;
           int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, s, "statements"), "body", &sn);
           if (sn != 1) break;
           s = ss[0];

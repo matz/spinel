@@ -30120,6 +30120,18 @@ int ver_cell_put(Compiler *c, const char *cell, int list, int at, int after, int
   ver_list_put((NodeTable *)c->nt, list, at, after, g);
   return g;
 }
+/* `cell = v` where cell `unless_cell` is unset (0), put after statement `at` of list `list`: a repeat mixin whose
+   earlier copy ran stays where that one put it */
+int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, g = ver_cell_node(c, cell, at, v);
+  DispArm unset = { unless_cell, 0, NULL, 0 };
+  int conditional = disp_cell_guard(nt, &unset, 1, g);
+  comp_grow_node_arrays(c);
+  for (int n = first; n < nt->count; n++) c->nscope[n] = c->nscope[at];
+  ver_list_put(nt, list, at, 1, conditional);
+  return g;
+}
 /* A duplicate prepend selects this position only if none ran earlier. */
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v) {
   NodeTable *nt = (NodeTable *)c->nt;

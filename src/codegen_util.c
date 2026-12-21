@@ -4315,7 +4315,7 @@ static const LocalVar *const_resolved_value_slot(Compiler *c, int id, int owner,
    it yet (a lambda the class body runs before its `V = 2`), held as lv is; NULL for none */
 static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const LocalVar *lv) {
   if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode || !const_has_flag(lv)) return NULL;
-  if (class_below_object(c, const_bare_read_class(c, id))) return NULL;
+  if (!elab_const_reaches_object(c, id, const_bare_read_class(c, id))) return NULL;
   const char *leaf = nt_str(c->nt, id, "name");
   /* (only a top-level class's own, `D__V`: a class nested in a module would go on to the module's) */
   const char *sep = strstr(lv->name, "__");

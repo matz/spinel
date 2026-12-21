@@ -21479,6 +21479,24 @@ static int lr_cref_step(const Compiler *c, int g, int hc, int *switched) {
   return g;
 }
 
+int elab_const_reaches_object(Compiler *c, int node, int cls) {
+  if (!class_below_object(c, cls)) return 1;
+  /* BasicObject excludes Object from the ancestors, but a reopening
+     inside class Object still sees its enclosing constant table. */
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (obj < 0) return 0;
+  LoadPoint p = elab_point_from(c, node);
+  if (p.region < 0) return 0;
+  const LoadRecord *r = c->lrec;
+  int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
+  for (int g = lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0;
+       g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
+    int header = r->st[g].node;
+    if (nt_is_class_or_mod_kind(nt_kind(c->nt, header)) && elab_header_class(c, header, NULL, NULL) == obj) return 1;
+  }
+  return 0;
+}
+
 /* What constant `name` read in node's lexical scopes resolves to at p, as
    CRuby resolves it there: each lexical scope's own constants, innermost
    first, then the ancestors of the innermost (Object's last) */

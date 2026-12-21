@@ -14739,6 +14739,21 @@ const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n) {
   return *n ? c->cplan_memo->held : NULL;
 }
 
+/* A conditional parent names a dispatch entry. The lookup selects a
+   body by its live cells, then the returned Method holds that function.
+   Use the same arms as emit_super_target, including its nil fallback. */
+static int boxed_named_parents(Compiler *c, int e, int *out) {
+  int n = cplan_method_arms(c, e, -1, out, NULL), count = 0;
+  for (int i = 0; i < n; i++) {
+    int t = out[i];
+    if (t == e || t == CPLAN_ARM_NONE) continue;
+    int fn = cplan_arm_fn(c, t);
+    if (fn < 0 || c->scopes[t].entry || !scope_is_emitted(c, fn)) return 0;
+    out[count++] = fn;
+  }
+  return count;
+}
+
 /* The one method a super_method of the Method of scope mi holds
    (cplan_super_method_arms), *st, CPLAN_ARM_NONE for none: 1 where it is a
    plain step up mi's class's chain to a method the program has a function
@@ -14755,6 +14770,7 @@ int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
   }
   *st = sn == 1 ? to[0] : CPLAN_ARM_NONE;
   if (*st != CPLAN_ARM_NONE) {
+    if (c->scopes[*st].entry == ENTRY_NAMED) return boxed_named_parents(c, *st, to) > 0;
     const int spf = scope_proc_form_of(c, *st);
     return scope_is_emitted(c, spf >= 0 ? spf : *st) && c->scopes[*st].entry == ENTRY_NONE;
   }
@@ -14773,8 +14789,10 @@ typedef struct {
    Keep one arm per (function, kind), including the parent of an
    earlier super_method. A builtin with no capture has no arm. */
 static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int unbound) {
-  if (c->scopes[mi].entry && cplan_versioned_capture(c, mi)) {
-    int to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_held(c, mi, capture, to);
+  int named = c->scopes[mi].entry == ENTRY_NAMED;
+  if (named || (c->scopes[mi].entry && cplan_versioned_capture(c, mi))) {
+    int to[2 * (VER_MAX_ARMS + 1)];
+    int n = named ? boxed_named_parents(c, mi, to) : cplan_method_held(c, mi, capture, to);
     for (int i = 0; i < n; i++) {
       if (c->scopes[to[i]].entry || !scope_is_emitted(c, to[i])) continue;
       int ok = boxed_super_add(c, p, capture, to[i], unbound);
@@ -29134,6 +29152,11 @@ int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
   /* (an open history's else arm whose super reaches a late layer that raises: that layer's arms, ver_layer_arms) */
   int layer = n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED ? ver_named_raising_layer(c, e, &lt, &la) : -1;
   if (layer >= 0) to[n - 1] = layer;
+  /* ver_entry_targets repeats the last body for an ordinary capture.
+     For parent lookup preserve the missing else arm so the lookup
+     ends at nil when no definition ran. */
+  else if (cap < 0 && n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED &&
+           cplan_entry_finds(c, e) == VER_FINDS_NONE) to[n - 1] = -1;
   for (int k = 0; k < n; k++) {
     int sub[VER_MAX_ARMS + 1], st[VER_MAX_ARMS + 1], ns = 0;
     const struct VerEntry *history = to[k] >= 0 ? guard_history_of(c, to[k]) : NULL;

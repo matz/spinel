@@ -1778,6 +1778,13 @@ static const char *unsettled_container_cls(Compiler *c, int node) {
   return NULL;
 }
 
+/* See codegen_internal.h. */
+const char *conv_cls_name_of_node(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  if (r.kind == RK_BOXED) return NULL;
+  return r.as_ty == TY_UNKNOWN ? unsettled_container_cls(c, node) : conv_cls_name_of(c, r.as_ty);
+}
+
 static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil_ok,
                                      int wording, Buf *b) {
   TyKind t = repr_as_ty(c, node);

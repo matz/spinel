@@ -9020,11 +9020,43 @@ static int emit_time_range_step(Compiler *c, const IterWalk *w, int sargc, const
     LocalVar *lv = bs ? scope_local(bs, w->param) : NULL;
     if (lv && lv->type != TY_UNKNOWN && lv->type != TY_TIME && lv->type != TY_POLY) return 0;
   }
+  /* a stride that is no number (`step([])`, in the arm of a boxed receiver that may be a Range of Times): Time#+'s
+     TypeError, which names the stride's class, after the receiver and the stride ran */
+  int boxed_stride = repr_of(c, sargv[0]).kind == RK_BOXED;
+  {
+    TyKind st = repr_as_ty(c, sargv[0]);
+    const char *cn = !boxed_stride && !ty_is_numeric(st) ? conv_cls_name_of_node(c, sargv[0]) : NULL;
+    if (!boxed_stride && st == TY_BOOL) cn = "bool";
+    if (cn) {
+      emit_indent(b, indent);
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, w->recv, b); buf_puts(b, "); ");
+      if (st == TY_BOOL) {
+        buf_puts(b, "sp_raise_cls(\"TypeError\", (");
+        emit_expr(c, sargv[0], b);
+        buf_puts(b, ") ? \"can't convert TrueClass into an exact number\" : \"can't convert FalseClass into an exact number\");\n");
+      }
+      else {
+        buf_puts(b, "(void)("); emit_expr_for_effect(c, sargv[0], b);
+        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into an exact number\");\n",
+                   st == TY_NIL ? "NilClass" : cn);
+      }
+      return 1;
+    }
+  }
   int tr = ++g_tmp, ts = ++g_tmp, tv = ++g_tmp;
   emit_indent(b, indent);
   emit_root_ptr_node(c, "sp_TimeRange", w->recv, tr, "\n", b);
   emit_indent(b, indent);
-  buf_printf(b, "sp_float _t%d = ", ts); emit_float_expr(c, sargv[0], b);
+  buf_printf(b, "sp_float _t%d = ", ts);
+  if (boxed_stride) {
+    /* (a boxed stride takes the tower's numbers, as sp_trange_step_gen does) */
+    int sv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", sv); emit_boxed(c, sargv[0], b);
+    buf_printf(b, "; if (!(_t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT || sp_poly_is_rational(_t%d))) "
+                  "sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %%s into an exact number\", sp_poly_class_name(_t%d))); "
+                  "sp_poly_to_d_with_rational(_t%d); })", sv, sv, sv, sv, sv, sv);
+  }
+  else emit_float_expr(c, sargv[0], b);
   buf_printf(b, "; sp_trange_step_check_blk(_t%d);\n", tr);
   emit_indent(b, indent);
   emit_root_ptrf(b, "sp_Time", tv, "\n", "_t%d->first", tr);

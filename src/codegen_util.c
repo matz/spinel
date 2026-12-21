@@ -4303,6 +4303,44 @@ static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const Loca
   Repr a = repr_of_slot(c, lv), t = repr_of_slot(c, tv);
   return a.kind == t.kind && a.as_ty == t.as_ty && a.handle == t.handle && a.big == t.big ? tv : NULL;
 }
+/* `K::NM` where a module an include of K's (or of an ancestor's) brings ahead of the class that holds NM for sure
+   assigns NM under a condition the run decides (`module A; NM = 1 if c; end`): A's NM where it has been assigned.
+   A's slot, with the sure holder's in *sure, or NULL where k's ancestry is no such one or the two slots are held
+   differently. */
+const LocalVar *const_flagged_mixin_pair(Compiler *c, int k, const char *nm, const LocalVar **sure) {
+  *sure = NULL;
+  if (k < 0 || k >= c->nclasses || !nm || strstr(nm, "::")) return NULL;
+  const LocalVar *cand = NULL;
+  for (int j = k, n = 0; j >= 0 && j < c->nclasses && n < 64; j = c->classes[j].parent, n++) {
+    const ClassInfo *ji = &c->classes[j];
+    if (ji->is_builtin_const || ji->is_native_class || ji->nprepended_mods) return NULL;
+    if (const_owned_by_class(c, j, nm)) {
+      int jc = -1;
+      const char *jk = const_get_resolve(c, j, nm, &jc);
+      const LocalVar *jv = cand && jk && jc < 0 ? comp_const(c, jk) : NULL;
+      if (!jv || jv == cand || const_has_flag(jv)) return NULL;
+      Repr a = repr_of_slot(c, jv), m = repr_of_slot(c, cand);
+      if (jv->type != cand->type || a.kind != m.kind || a.as_ty != m.as_ty || a.handle != m.handle || a.big != m.big) return NULL;
+      *sure = jv;
+      return cand;
+    }
+    /* (the modules j includes, the last included first, as CRuby looks them up) */
+    for (int i = ji->nincluded_mods - 1; i >= 0; i--) {
+      int m = ji->included_mods[i];
+      if (m < 0 || m >= c->nclasses || !const_owned_by_class(c, m, nm)) continue;
+      int mc = -1;
+      const char *mk = const_get_resolve(c, m, nm, &mc);
+      const LocalVar *mv = mk && mc < 0 ? comp_const(c, mk) : NULL;
+      if (!mv || !const_has_flag(mv) || cand) return NULL;
+      cand = mv;
+    }
+  }
+  return NULL;
+}
+static const LocalVar *const_flagged_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv) {
+  const LocalVar *sure = NULL, *fv = lv ? const_flagged_mixin_pair(c, k, nm, &sure) : NULL;
+  return fv && sure == lv ? fv : NULL;
+}
 /* `K::NM` where a superclass of K's holds NM and an include that may not run (`include M if c`) brings an NM of
    its module's ahead of it: the module's where the run says the include ran. The module's slot, or NULL where
    the read is no such one or the two slots are held differently. */
@@ -4343,6 +4381,40 @@ const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, c
   Repr a = repr_of_slot(c, lv), m = repr_of_slot(c, mv);
   return a.kind == m.kind && a.as_ty == m.as_ty && a.handle == m.handle && a.big == m.big ? mv : NULL;
 }
+/* A held constant's read (holder_slot_buf, a String's handle) that names a constant a conditional include or
+   prepend brings (elab_const_keys's cmx_mod, as emit_constant_expr reads it): the module's where the run made
+   the class hold it; where it did not, the one later in the lookup (cmx_alt) where that one is held alike, and
+   CRuby's NameError otherwise. The text stays an lvalue. 0 where the read is no such one. */
+int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (!lv || id < 0 || nt_kind(nt, id) != NK_ConstantReadNode || const_has_flag(lv)) return 0;
+  int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
+  if (cmod < 0 || ccls < 0 || cmod >= c->nclasses || ccls >= c->nclasses) return 0;
+  int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
+  const LocalVar *lb = NULL;
+  if (alt >= 0) {
+    int own = nt_const_id(nt, id);
+    nt_const_id_set((NodeTable *)nt, id, alt);
+    lb = comp_const_at(c, id);
+    nt_const_id_set((NodeTable *)nt, id, own);
+    if (lb && (lb == lv || const_has_flag(lb) || lb->type != lv->type)) lb = NULL;
+    if (lb) {
+      Repr ra = repr_of_slot(c, lv), rb = repr_of_slot(c, lb);
+      if (ra.kind != rb.kind || ra.as_ty != rb.as_ty || ra.handle != rb.handle || ra.big != rb.big) lb = NULL;
+    }
+  }
+  if (lb) {
+    buf_printf(b, "(*(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? &cst_%s : &cst_%s))", ccls, cmod, lv->name, lb->name);
+    return 1;
+  }
+  const char *cn = class_ruby_name(c, ccls), *nm = nt_str(nt, id, "name");
+  buf_printf(b, "(*((sp_class_le((sp_Class){%d}, (sp_Class){%d}) || (sp_raise_cls(\"NameError\", \"uninitialized constant ", ccls, cmod);
+  emit_c_escaped(b, cn ? cn : "");
+  buf_puts(b, "::");
+  emit_c_escaped(b, nm ? nm : "");
+  buf_printf(b, "\"), 0)), &cst_%s))", lv->name);
+  return 1;
+}
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int pk = -1, mm = -1;
   const char *mk = NULL;
@@ -4354,6 +4426,21 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
     emit_const_slot_read_at(c, id, lv, key, 0, own, b);
     buf_puts(b, " : ");
     emit_const_slot_read_at(c, id, tv, tv->name, 0, own, b);
+    buf_puts(b, ")");
+    return;
+  }
+  const LocalVar *fv = NULL;
+  if (!slot && lv && nt_kind(c->nt, id) == NK_ConstantPathNode && !view_const_read_done(c, id)) {
+    int par = nt_ref(c->nt, id, "parent");
+    const char *leaf = nt_str(c->nt, id, "qc_orig_name") ? nt_str(c->nt, id, "qc_orig_name") : nt_str(c->nt, id, "name");
+    fv = par >= 0 && nt_kind_is_constant(nt_kind(c->nt, par))
+         ? const_flagged_mixin_ahead_slot(c, const_node_class_index(c, par), leaf, lv) : NULL;
+  }
+  if (fv) {
+    buf_printf(b, "(cst_%s__set ? ", fv->name);
+    emit_const_slot_read_at(c, id, fv, fv->name, 0, own, b);
+    buf_puts(b, " : ");
+    emit_const_slot_read_at(c, id, lv, key, slot, own, b);
     buf_puts(b, ")");
     return;
   }
@@ -9704,6 +9791,16 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   const char *amk = NULL;
   const LocalVar *amv = ci2 >= 0 ? const_read_may_mixin_ahead(c, id, ch.lv, &apk, &amm, &amk) : NULL;
   if (amv) cp_mark_const_live(cp_const_index(c, amv), pruned, wl, wl_tail);
+  /* (and the one later in the lookup, where a conditional include did not run: cmx_alt, emit_constant_expr) */
+  int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
+  if (alt >= 0) {
+    int own = nt_const_id(nt, id);
+    nt_const_id_set((NodeTable *)nt, id, alt);
+    const LocalVar *lb = comp_const_at(c, id);
+    nt_const_id_set((NodeTable *)nt, id, own);
+    int cb = lb ? cp_const_index(c, lb) : -1;
+    if (cb >= 0) { hit = 1; cp_mark_const_live(cb, pruned, wl, wl_tail); }
+  }
   /* (and the top level's the read goes on to while the class's is unset) */
   const LocalVar *ufv = ci2 >= 0 ? const_read_unset_fallback(c, id, ch.lv) : NULL;
   if (ufv && cp_const_index(c, ufv) >= 0) cp_mark_const_live(cp_const_index(c, ufv), pruned, wl, wl_tail);

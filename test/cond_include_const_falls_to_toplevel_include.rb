@@ -24,3 +24,20 @@ class Ruler
   def factor = Scale
 end
 p Ruler.new.factor
+class Labeler
+  include Units if ARGV.size < 99
+  def label = Name + "!"
+end
+p Labeler.new.label
+module Lonely
+  Tag = "lonely"
+end
+class Tagger
+  include Lonely if ARGV.size > 99
+  def tag = Tag
+end
+begin
+  p Tagger.new.tag
+rescue NameError => e
+  p e.message
+end

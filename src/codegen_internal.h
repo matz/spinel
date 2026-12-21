@@ -2191,6 +2191,7 @@ int const_recv_hold_open(Compiler *c, int id, Buf *b, ConstHold *h, int inline_o
 void const_recv_hold_close(Compiler *c, ConstHold *h, Buf *b);
 int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail);
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
+int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b);
 const char *ffi_c_type(const char *spec);
 /* Map an FFI type spec string to the C type used in extern prototypes.
    Uses standard C types to avoid conflicting with system headers. */

@@ -4029,9 +4029,10 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
     emit_class_value_key(c, recv, clv, b);
     buf_puts(b, ") {");
     int reported = 0;
+    CplanInstanceOwners owners = {0};
     for (int k = 0; k < c->nclasses; k++) {
       CplanInstanceArm arms[VER_MAX_ARMS];
-      int n = cplan_boxed_instance_arms(c, id, k, sym, arms);
+      int n = cplan_boxed_instance_arms(c, id, k, sym, arms, &owners);
       if (!n) continue;
       CplanInstanceArm arm = arms[0];
       if (arm.kind == CP_IM_UNTOLD) {
@@ -4059,11 +4060,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
             buf_puts(b, " && ");
             a = &arms[++j];
           }
-          emit_cell_match(c, a->cell, a->version, b);
-          if (a->selector) {
-            buf_puts(b, " && ");
-            emit_cell_match(c, a->selector, a->choice, b);
-          }
+          emit_instance_arm_match(c, a, b);
           buf_puts(b, ") { ");
         }
         if (a->kind == CP_IM_BUILTIN) emit_unmodeled_builtin_capture(c, id, &reported, b);
@@ -4071,8 +4068,17 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
           buf_printf(b, "_t%d = ", tr);
           emit_unbound_capture(c, id, a->mi, b);
           buf_puts(b, ";");
-          if (a->forward_owner1) buf_printf(b, " _t%d->owner = (sp_Class){%d, NULL};", tr, a->forward_owner1 - 1);
-          else if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+          if (a->own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+          for (int f = 0; f < a->nforwards; f++) {
+            if (f) buf_puts(b, " else");
+            if (owners.items[f].cell[0]) {
+              buf_puts(b, " if (");
+              emit_cell_match(c, owners.items[f].cell, 1, b);
+              buf_puts(b, ")");
+            }
+            buf_printf(b, " _t%d->owner = (sp_Class){%d, NULL};", tr, owners.items[f].owner);
+            if (!owners.items[f].cell[0]) break;
+          }
         }
         if (a->cell[0]) buf_puts(b, " }");
       }
@@ -4096,6 +4102,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       }
       buf_puts(b, " break;");
     }
+    free(owners.items);
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "
                   "sp_class_val_name(sp_box_class(_cl%d)))); } }", name, tc);
   }

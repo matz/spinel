@@ -1684,6 +1684,9 @@ static void bigint_scan_body(const NodeTable *nt, int id, char ***names, int *n,
   if (id < 0) return;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) return;
+  /* (a lambda's body is not the loop's: it runs where the lambda is called, and its writes are its own locals',
+     as a block's, which the scan does not enter either) */
+  if (ty_k == NK_LambdaNode || ty_k == NK_DefNode) return;
   /* x *= y  (LocalVariableOperatorWriteNode with * or **) */
   if (ty_k == NK_LocalVariableOperatorWriteNode) {
     const char *op = nt_str(nt, id, "binary_operator");

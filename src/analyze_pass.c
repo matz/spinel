@@ -12684,6 +12684,7 @@ typedef struct {
   int depth, levels, builders, calls, or_writes, typed;
   unsigned gen;            /* the generation a typed answer was walked in */
   int *items, count;
+  unsigned stale_iter;     /* the loop iteration that read it past its generation (cl_stale_note) */
 } ClKept;
 struct ContainerMemo {
   ClStamp at; ClKept *e; int cap, used;
@@ -12710,6 +12711,14 @@ static int cl_stamp_eq(const ClStamp *a, const ClStamp *b) {
 static void cl_kept_clear(ClKept *e) {
   free(e->items); free(e->name);
   memset(e, 0, sizeof *e);
+}
+static void container_memo_drop(Compiler *c) {
+  struct ContainerMemo *m = c->container_memo;
+  if (!m) return;
+  for (int i = 0; i < m->cap; i++) cl_kept_clear(&m->e[i]);
+  m->used = 0;
+  for (int i = 0; i < m->other.cap; i++) cl_kept_clear(&m->other.e[i]);
+  m->other.used = 0;
 }
 void container_memo_free(Compiler *c) {
   struct ContainerMemo *m = c->container_memo;
@@ -12757,9 +12766,14 @@ static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int l
   }
 }
 /* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
+/* Set while a loop of the fixpoint reads typed answers past their generation: what such a loop ends on is
+   checked against walks afresh where it ends (cmr_opt_exit) */
+int g_cmr_opt;
 static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, int depth, const ContainerLiterals *out, int levels) {
   const ClKept *e = cl_kept_slot(m, key, depth, levels, out->builders, out->calls, out->or_writes);
   if (!e || !e->key.kind) return NULL;
+  /* (an `||=` answer stays within its generation: what it read no stamp covers) */
+  if (g_cmr_opt && !e->or_writes) return e;
   unsigned gen = wbas_shared_gen();
   return !e->typed || (gen && e->gen == gen) ? e : NULL;
 }
@@ -12768,7 +12782,7 @@ static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, int depth,
 static void cl_kept_put(Compiler *c, VoKey key, int depth, int levels, const ContainerLiterals *got,
                         const ClStamp *at, unsigned gen) {
   struct ContainerMemo *m = cl_memo(c);
-  if (!cl_stamp_eq(&m->at, at) || (got->typed && (!gen || wbas_shared_gen() != gen))) return;
+  if (!cl_stamp_eq(&m->at, at) || (!(g_cmr_opt && !got->or_writes) && got->typed && (!gen || wbas_shared_gen() != gen))) return;
   if (2 * (m->used + 1) > m->cap) {
     struct ContainerMemo old = *m;
     m->cap = old.cap ? old.cap * 2 : 1024; m->used = 0;
@@ -12848,6 +12862,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
    The visit's own pruning is here: a visit an earlier one in out dominates
    adds nothing, and the visit is marked in the list it walks into, so a
    cycle back to it inside its own walk stops there. */
+static void cl_stale_note(ClKept *e, int depth, ClStep step, const void *arg);
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
   struct ContainerMemo *m = cl_memo(c);
   if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
@@ -12858,6 +12873,10 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
     return;
   }
   const ClKept *e = cl_kept_find(m, key, depth, out, out->levels);
+  if (e && g_cmr_opt && e->typed) {
+    unsigned g = wbas_shared_gen();
+    if (!(g && e->gen == g)) cl_stale_note((ClKept *)e, depth, step, arg);
+  }
   if (e && m->shadow && !m->shadowing) {
     cl_kept_shadow(c, e, out, depth, step, arg);
     return;
@@ -12921,6 +12940,89 @@ static void cl_slot_step(Compiler *c, ContainerLiterals *out, int depth, const v
   const ClSlot *x = arg;
   ClWrites w = { out, depth };
   slot_writes_each(c, x->fam, x->key, x->cls, container_write_literals, &w);
+}
+/* The typed answers the open iteration of such a loop read past their generation, each with what walks it again */
+typedef struct {
+  VoKey key; char *name; int depth, levels, builders, calls, or_writes; ClStep step; union { ClLocal l; int n; ClCall k; ClSlot s; } a; int *tg;
+  int *items, count, typed;   /* (the answer as read: the entry can be walked again and kept anew before the loop ends) */
+} ClStale;
+static ClStale *g_stl; static int g_stl_n, g_stl_cap; static unsigned g_stl_iter = 1;
+static void cl_stale_reset(void) {
+  for (int i = 0; i < g_stl_n; i++) { free(g_stl[i].name); free(g_stl[i].tg); free(g_stl[i].items); }
+  g_stl_n = 0;
+  if (++g_stl_iter == 0) g_stl_iter = 1;
+}
+static void cl_stale_note(ClKept *e, int depth, ClStep step, const void *arg) {
+  if (e->stale_iter == g_stl_iter) return;
+  e->stale_iter = g_stl_iter;
+  SP_VEC_ENSURE(g_stl, g_stl_cap, g_stl_n + 1, 256);
+  ClStale *x = &g_stl[g_stl_n++];
+  memset(x, 0, sizeof *x);
+  x->key = e->key; x->name = e->key.name ? sp_xstrdup(e->key.name) : NULL; x->key.name = x->name;
+  x->depth = depth; x->levels = e->levels; x->builders = e->builders; x->calls = e->calls; x->or_writes = e->or_writes;
+  x->step = step;
+  x->count = e->count; x->typed = e->typed;
+  x->items = sp_xmalloc(sizeof(int) * (size_t)(e->count + 1));
+  memcpy(x->items, e->items, sizeof(int) * (size_t)e->count);
+  if (step == cl_local_step) x->a.l = *(const ClLocal *)arg;
+  else if (step == cl_node_step) x->a.n = *(const int *)arg;
+  else if (step == cl_slot_step) x->a.s = *(const ClSlot *)arg;
+  else {
+    /* (the targets are the asker's: copied, they outlive it) */
+    x->a.k = *(const ClCall *)arg;
+    x->tg = sp_xmalloc(sizeof(int) * (size_t)(x->a.k.ntg > 0 ? x->a.k.ntg : 1));
+    if (x->a.k.ntg > 0) memcpy(x->tg, x->a.k.targets, sizeof(int) * (size_t)x->a.k.ntg);
+    x->a.k.targets = x->tg;
+  }
+}
+static const void *cl_stale_arg(const ClStale *x) {
+  return x->step == cl_local_step ? (const void *)&x->a.l : x->step == cl_node_step ? (const void *)&x->a.n :
+         x->step == cl_slot_step ? (const void *)&x->a.s : (const void *)&x->a.k;
+}
+/* 1 when each answer the open iteration read past its generation is what a walk afresh answers now */
+static int cl_stale_hold(Compiler *c) {
+  ClStamp at = cl_memo(c)->at;
+  int ok = 1;
+  /* (in a generation of their own, as infer_param_types' walks are: outside one, no typed answer is kept and each
+     walk below walks its whole tree again) */
+  int dch = 0, dany = 0;
+  wbas_share_begin(&dch, &dany);
+  for (int i = 0; i < g_stl_n && ok; i++) {
+    ClStale *x = &g_stl[i];
+    ContainerLiterals fresh = (ContainerLiterals){ .levels = x->levels, .builders = x->builders, .calls = x->calls, .or_writes = x->or_writes };
+    container_kept(c, x->key, &fresh, x->depth, x->step, cl_stale_arg(x));
+    if (fresh.or_writes) fresh.typed = 1;
+    int same = fresh.count == x->count && fresh.typed == x->typed;
+    for (int q = 0; same && q < x->count; q++) same = fresh.items[q] == x->items[q];
+    free_container_literals(&fresh);
+    if (!same || !cl_stamp_eq(&cl_memo(c)->at, &at)) ok = 0;
+  }
+  wbas_share_end();
+  return ok;
+}
+int cmr_opt_begin(void) {
+  static int on = -1;
+  if (on < 0) on = getenv("SPINEL_NO_CMR_OPT") == NULL;
+  g_cmr_opt = on;
+  cl_stale_reset();
+  return on;
+}
+void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
+int cmr_opt_exit(Compiler *c, int *opt) {
+  if (!*opt) return 1;
+  *opt = 0; g_cmr_opt = 0;
+  int ok = cl_stale_hold(c);
+  cl_stale_reset();
+  container_memo_drop(c);
+  /* (and what was inferred off an answer that no longer holds: the iteration afresh derives it again) */
+  if (!ok) comp_touch_global();
+  return ok;
+}
+void cmr_opt_end(Compiler *c, int *opt) {
+  if (!*opt) return;
+  *opt = 0; g_cmr_opt = 0;
+  cl_stale_reset();
+  container_memo_drop(c);
 }
 /* The literals a zero-argument call `n` (named `nm`, receiver `r`) of a getter or an attr_reader reads:
    those its ivar is written with (getter_ivar_targets) */

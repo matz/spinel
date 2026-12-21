@@ -53759,7 +53759,9 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   int backstop_ran = 0;
+  int fp_opt = cmr_opt_begin();
   for (int iter = 0; iter < rc.cap; iter++) {
+    cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
@@ -54055,11 +54057,16 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
       }
       /* (a join whose value a settled type shows where the class facts do not) */
       if (!ch) ch |= AN_PASS("cls_fact_join_verify", cls_fact_join_verify(c));
-      if (!ch && !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c))) break;
+      if (!ch && !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c))) {
+        if (cmr_opt_exit(c, &fp_opt)) break;
+        if (iter + 1 == rc.cap) rc.cap++;
+        continue;
+      }
     }
     an_round_cap_step(c, &rc, iter);
     if (iter + 1 == rc.cap) g_fixpoint_capped = 1;
   }
+  cmr_opt_end(c, &fp_opt);
   free(rc.seen); free(rc.seen_at);
   g_infer_optimistic = 0; comp_touch_global();   /* (a mode inference reads) */
   }
@@ -54329,9 +54336,11 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       /* the type states the last iterations ended in, newest first, for the
          periodic exit below; cyc_left counts the iterations still to run once
          a period is found */
+      int rn_opt = cmr_opt_begin();
       enum { CYC_KEEP = 8 };
       uint64_t cyc_st[CYC_KEEP]; int cyc_wid[CYC_KEEP], cyc_nodes[CYC_KEEP], cyc_n = 0, cyc_p = 0, cyc_left = -1;
       for (int iter = 0; iter < rc.cap; iter++) {
+        cmr_opt_iter(rn_opt);
         /* Parameters bind from the SETTLED state of the previous iteration,
            before this one's re-clear. Bound after it, a parameter sampled
            whichever of an ivar's writes had been merged by then: a poly ivar
@@ -54446,7 +54455,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
             if (c->classes[recCi[k]].ivar_types[recIv[k]] != prev[k]) { stable = 0; break; }
           for (int k = 0; stable && k < nlrec; k++)
             if (c->scopes[recLs[k]].locals[recLi[k]].type != lprev[k]) stable = 0;
-          if (stable && !spreading) break;
+          if (stable && !spreading) { if (cmr_opt_exit(c, &rn_opt)) break; if (iter + 1 == rc.cap) rc.cap++; continue; }
           /* Fixed-cycle exit: when no pass beyond the re-derive pair
              (infer_write_types / infer_ivar_types, which re-fill the slots
              the re-clear zeroes and so report "change" every round by
@@ -54470,13 +54479,13 @@ static void an_phase_infer_fixpoint(Compiler *c) {
               if (c->scopes[recLs[k]].locals[recLi[k]].type != lprevd[k]) cyc = 0;
             for (int k = 0; k < nrrec && cyc; k++)
               if (c->scopes[recRs[k]].ret != rprevd[k]) cyc = 0;
-            if (cyc) break;
+            if (cyc) { if (cmr_opt_exit(c, &rn_opt)) break; if (iter + 1 == rc.cap) rc.cap++; continue; }
           }
           for (int k = 0; k < nrec; k++) prevd[k] = c->classes[recCi[k]].ivar_types[recIv[k]];
           for (int k = 0; k < nlrec; k++) lprevd[k] = c->scopes[recLs[k]].locals[recLi[k]].type;
           have_prevd = 1;
         }
-        else if (!ch) { unsettled = 0; break; }
+        else if (!ch) { if (cmr_opt_exit(c, &rn_opt)) { unsettled = 0; break; } if (iter + 1 == rc.cap) rc.cap++; continue; }
         for (int k = 0; k < nrrec; k++) rprevd[k] = c->scopes[recRs[k]].ret;
         have_rprevd = 1;
         /* Periodic exit. The whole state the passes read (an_loop_state:
@@ -54506,12 +54515,13 @@ static void an_phase_infer_fixpoint(Compiler *c) {
                 break;
               }
 #undef CYC_SAME
-          if (stop) break;
+          if (stop) { if (cmr_opt_exit(c, &rn_opt)) break; if (iter + 1 == rc.cap) rc.cap++; continue; }
         }
         /* a return whose parameter was reset loses its type for a round,
            and so in turn does each caller's up a chain */
         an_round_cap_step(c, &rc, iter);
       }
+      cmr_opt_end(c, &rn_opt);
       free(rc.seen); free(rc.seen_at);
       /* the bind lags one iteration; take the settled state once more */
       AN_PASS_V("infer_param_types", infer_param_types(c));
@@ -56196,7 +56206,9 @@ static void an_phase_method_backstops(Compiler *c) {
        does not. */
     if (widened) {
       AnRoundCap rc = { 128, 0, 0, NULL, 0 };
+      int bs_opt = cmr_opt_begin();
       for (int iter = 0; iter < rc.cap; iter++) {
+        cmr_opt_iter(bs_opt);
         int ch = infer_param_types_settle(c);
         ch |= infer_write_types(c);
         /* and into the ivars it is stored in. The main fixpoint can have
@@ -56209,9 +56221,14 @@ static void an_phase_method_backstops(Compiler *c) {
            answering through it, was emitted void and answered nil. */
         ch |= infer_ivar_types(c);
         ch |= infer_return_types(c);
-        if (!ch) break;
+        if (!ch) {
+          if (cmr_opt_exit(c, &bs_opt)) break;
+          if (iter + 1 == rc.cap) rc.cap++;
+          continue;
+        }
         an_round_cap_step(c, &rc, iter);
       }
+      cmr_opt_end(c, &bs_opt);
       free(rc.seen); free(rc.seen_at);
     }
   }

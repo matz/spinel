@@ -4432,7 +4432,19 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
       if (!made) cf_all(f, v);
       for (int a = 0; a < argc; a++) cf_all(f, argv[a]);
       if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);
-      if (sp_streq(nm, "new")) { CFByName *b = cf_byname(f, "initialize"); for (int q = 0; q < b->n; q++) cf_bind_args(f, b->mi[q], argv, argc); }
+      /* (only the initialize of a class whose Class object may reach this
+         receiver: dynamic_new_may_reach_untyped, which needs no settled
+         types; a class whose Class value is sealed is built only where it
+         is named) */
+      if (sp_streq(nm, "new")) {
+        CFByName *b = cf_byname(f, "initialize");
+        for (int q = 0; q < b->n; q++) {
+          int k = f->c->scopes[b->mi[q]].class_id;
+          if (k >= 0 && k < f->c->nclasses && f->c->classes[k].core_slot < 0 &&
+              !comp_class_is_module(f->c, &f->c->classes[k]) && !dynamic_new_may_reach_untyped(f->c, v, k)) continue;
+          cf_bind_args(f, b->mi[q], argv, argc);
+        }
+      }
       return;
     }
     /* `.class`: the Class objects of the receiver's classes, and a
@@ -4563,7 +4575,18 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
     for (int i = 0; i < b->nwr; i++)
       for (int a = 0; a < argc; a++) cf_flow(f, argv[a], cf_entry(f, f->fam[b->wr[i]], ivn));
   }
-  if (sp_streq(nm, "new")) { CFByName *ini = cf_byname(f, "initialize"); for (int q = 0; q < ini->n; q++) cf_bind_args(f, ini->mi[q], argv, argc); }
+  /* (`new` on a receiver the walk cannot pin builds only a class whose
+     Class object may reach it (dynamic_new_may_reach_untyped); a sealed
+     class's initialize is not run here) */
+  if (sp_streq(nm, "new")) {
+    CFByName *ini = cf_byname(f, "initialize");
+    for (int q = 0; q < ini->n; q++) {
+      int k = c->scopes[ini->mi[q]].class_id;
+      if (k >= 0 && k < c->nclasses && c->classes[k].core_slot < 0 && !comp_class_is_module(c, &c->classes[k]) &&
+          !dynamic_new_may_reach_untyped(c, v, k)) continue;
+      cf_bind_args(f, ini->mi[q], argv, argc);
+    }
+  }
   /* Data#with: into each Data's members that takes it */
   if (sp_streq(nm, "with"))
     for (int k = 0; k < c->nclasses; k++)

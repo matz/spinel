@@ -3408,6 +3408,16 @@ static void fx_const_target(FxFrame *f, const pm_node_t *path, FxClass **scope, 
   if (!*scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
 }
 
+/* `class N` over a constant that is no class, or `module N` over a class (and the reverse): TypeError, with the
+   line of the earlier definition as CRuby gives it. */
+static void fx_raise_not_kind(const FxConst *prev, const char *cname, int is_module) {
+  const char *want = is_module ? "module" : "class";
+  if (prev->at)
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n%s:%d: previous definition of %s was here", cname, want,
+                                         fx_source_of(prev->at)->path, fx_line(prev->at), cname));
+  sp_raise_cls("TypeError", sp_sprintf("%s is not a %s", cname, want));
+}
+
 static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t *super_node,
                                const pm_node_t *body, const pm_constant_id_list_t *locals, int is_module) {
   SP_GC_SAVE();
@@ -3421,7 +3431,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   FxConst *own = fx_const_find(scope, name, 1);
   if (own) {
     k = fx_class_value(own->value);
-    if (!k) sp_raise_cls("TypeError", sp_sprintf("%s is not a %s", cname, is_module ? "module" : "class"));
+    if (!k || k->is_module != is_module) fx_raise_not_kind(own, cname, is_module);
   } else if (scope == L.object) {
     k = fx_builtin(cname);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));

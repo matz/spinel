@@ -276,12 +276,46 @@ static sp_bool fx_hash_eql(sp_RbVal a, sp_RbVal b) {
   return same;
 }
 
+/* Hash#to_proc: lambda { |k| self[k] }. */
+typedef struct {
+  sp_RbVal hash;
+} FxHashProc;
+
+static void fx_hash_proc_scan(void *p) {
+  sp_mark_rbval(((FxHashProc *)p)->hash);
+}
+
+/* The builtin [], as CRuby's Hash#to_proc calls it: a subclass's own [] is not sent. */
+static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static sp_RbVal fx_hash_proc_step(void *ctx, int argc, sp_RbVal *argv) {
+  if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+  sp_RbVal v = sp_box_nil();
+  fx_hash_core(((FxHashProc *)ctx)->hash, "[]", 1, argv, NULL, &v);
+  return v;
+}
+
 /* The methods of a Hash. Answers 1 and sets *out when it handles the call. */
 static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return fx_hash_class(r, name, argc, argv, blk, out);
   if (!fx_is_hash(r)) return 0;
   SP_GC_ROOT_RBVAL(r);
+  if (FX_IS("rehash")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    if (r.cls_id == SP_BUILTIN_POLY_POLY_HASH) sp_PolyPolyHash_rehash((sp_PolyPolyHash *)r.v.p);
+    else if (sp_gc_is_frozen(r.v.p)) sp_raise_frozen_hash_at(r.v.p, r.cls_id);
+    *out = r;
+    return 1;
+  }
+  if (FX_IS("to_proc")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    FxHashProc *hp = (FxHashProc *)sp_gc_alloc(sizeof *hp, NULL, fx_hash_proc_scan);
+    hp->hash = r;
+    SP_GC_ROOT(hp);
+    FxBlock b = { .lambda = 1, .cfn = fx_hash_proc_step, .ctx = hp };
+    *out = fx_block_proc(&b);
+    return 1;
+  }
   sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
   SP_GC_ROOT(h);
   sp_RbVal v = sp_box_nil(), y = sp_box_nil();
@@ -814,20 +848,15 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   return 0;
 }
 
-/* tally and to_h with no block, on an Array. */
+/* to_h with no block, on an Array. */
 static int fx_array_hash(sp_RbVal r, const char *name, int argc, sp_RbVal *out) {
   if (!fx_is_array(r) || argc != 0) return 0;
-  if (!FX_IS("tally") && !FX_IS("to_h")) return 0;
+  if (!FX_IS("to_h")) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   SP_GC_ROOT(h);
   for (sp_int i = 0; i < sp_poly_length(r); i++) {
     sp_RbVal e = sp_poly_arr_get(r, i);
-    if (name[0] == 't' && name[1] == 'a') {
-      sp_RbVal c = sp_PolyPolyHash_get(h, e);
-      sp_PolyPolyHash_set(h, e, sp_box_int(c.tag == SP_TAG_INT ? c.v.i + 1 : 1));
-      continue;
-    }
     e = fx_to_h_pair(e, i);
     sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
   }

@@ -14602,7 +14602,7 @@ static int instance_targets(Compiler *c, int id, TyKind rt, int **out, unsigned 
   free(owners.items);
   /* A saved dynamic capture can observe the live parent even without
      a bind. Retain the same version cells and bodies as a fixed capture. */
-  if (n && c->has_capture_definitions && elab_reads_super_method(c)) {
+  if (n && elab_reads_super_method(c)) {
     for (int i = 0, roots = n; i < roots; i++) {
       int *parents;
       int count = cplan_capture_parents(c, (*out)[i], &parents);
@@ -26958,7 +26958,7 @@ static int capture_undef_parent(Compiler *c, const Scope *source, int *body) {
    reachability and binding, even if only an override is ever named. */
 int cplan_capture_parents(Compiler *c, int mi, int **out) {
   *out = NULL;
-  if (!c->has_capture_definitions || mi < 0 || !elab_reads_super_method(c)) return 0;
+  if (mi < 0 || !elab_reads_super_method(c)) return 0;
   int p = cplan_super_method_target(c, mi), n = 0, cap = 0;
   /* A guard's last arm continues at its own parent. Keep the cells
      read by that suffix of cplan_super_method_arms as well. */
@@ -26970,7 +26970,7 @@ int cplan_capture_parents(Compiler *c, int mi, int **out) {
   }
   int live = cplan_versioned_capture(c, mi);
   while (p >= 0 && n < c->nscopes) {
-    live |= cplan_versioned_capture(c, p);
+    live |= cplan_versioned_capture(c, p) || c->scopes[p].attr_version;
     SP_VEC_ENSURE(*out, cap, n + 1, 4);
     (*out)[n++] = p;
     if (c->scopes[p].entry) {
@@ -27006,6 +27006,15 @@ int cplan_super_method_target(Compiler *c, int mi) {
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == mi) from = c->ver_entries[i].from - 1;
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
+  /* A lone accessor needs no callable method for ordinary sends.
+     Reflection can still bind the body registered for captures. */
+  if (t < 0 && from == mi) {
+    const Scope *s = comp_super_site(c, &c->scopes[mi]);
+    int par = s->class_id >= 0 && !s->is_cmethod && !comp_super_shadow(c, s) ? comp_super_parent(c, s->class_id, 0) : -1;
+    const char *name = par >= 0 ? comp_super_name(c, par, s) : NULL;
+    if (name && elab_chain_versions(c, par, 0, name, vs, 1) == 1 && vs[0].v->capture_scope)
+      return vs[0].v->capture_scope;
+  }
   /* Read the parent's cells when super_method runs. The Method
      returned by this lookup holds the selected function. */
   if (c->ver_built && comp_capture_def_scope(c, t)) {

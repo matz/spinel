@@ -45,6 +45,7 @@ src/analyze.c:missing_cmethod_obj
 REFUSALS="
 src/analyze.c:refuse_mixin_after_calls
 src/analyze.c:refuse_reinit_mismatch
+src/analyze.c:refuse_struct_enum_by_own_each
 "
 bad=0
 for ent in $FUNCS $REFUSALS; do

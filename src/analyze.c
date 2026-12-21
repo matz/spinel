@@ -33141,6 +33141,35 @@ int make_yield_proc_forms(Compiler *c) {
   return made;
 }
 
+/* Does every splice of src's method go through, so that no call falls back to its proc form? A splice declines a
+   body local of a type it cannot hold (emit_inline_call_x), and a call that enters its own splice again (a cycle of
+   calls by name, back to src) calls the clone; the rename budget it passes by when the clone is unwritten. Any
+   other scope on the way that the walk cannot follow by name answers no. */
+static int pf_splice_holds(Compiler *c, const Scope *src) {
+  for (int i = 0; i < src->nlocals; i++) {
+    const LocalVar *lv = &src->locals[i];
+    if (src->blk_param && lv->name && sp_streq(lv->name, src->blk_param)) continue;
+    if (!is_scalar_ret(lv->type)) return 0;
+  }
+  int self = (int)(src - c->scopes), ok = 1;
+  unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
+  int *q = sp_xmalloc(sizeof *q * (size_t)c->nscopes), qn = 0;
+  q[qn++] = self; seen[self] = 1;
+  for (int h = 0; h < qn && ok; h++) {
+    const Scope *s = &c->scopes[q[h]];
+    if (!s->name) { ok = 0; break; }
+    for (int id = an_calls_named_first(c, s->name); id >= 0 && ok; id = an_calls_named_next(id)) {
+      const Scope *e = comp_scope_of(c, id);
+      int ei = e ? (int)(e - c->scopes) : 0;
+      if (ei <= 0) continue;              /* (the top level: no call reaches it) */
+      if (ei == self) { ok = 0; break; }
+      if (!seen[ei]) { seen[ei] = 1; q[qn++] = ei; }
+    }
+  }
+  free(seen); free(q);
+  return ok;
+}
+
 /* Is every call naming src's method, on the settled types, one on self or on a receiver typed src's class or a class
    below it (a class method's: on a constant naming a class)? A receiver of any other type, a boxed one among them,
    may dispatch to the method's clone (pf_settle_blk_cell_clones). */
@@ -33192,7 +33221,7 @@ static void pf_settle_blk_cell_clones(Compiler *c) {
     if (!d->pf_unrun) continue;
     int si = proc_form_source(c, s);
     const Scope *src = si >= 0 ? &c->scopes[si] : NULL;
-    if (!src || !pf_calls_direct(c, src)) d->pf_unrun = 0;
+    if (!src || !pf_calls_direct(c, src) || !pf_splice_holds(c, src)) d->pf_unrun = 0;
   }
   for (int s = 1; s < c->nscopes; s++)
     if (c->scopes[s].pf_unrun) comp_touch_scope(s);

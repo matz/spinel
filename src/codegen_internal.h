@@ -142,13 +142,18 @@ const char *raise_fn(const char *fn);
 /* Inlining a yielding method: method-local names are renamed (to avoid
    clashing with the call site's locals), and yield emits the active
    block's body. g_block_id is the current BlockNode for yield (-1 if
-   none). The rename map holds only the inlined method's locals. */
+   none). The table grows as entries are pushed (ren_push), so no entry is
+   ever refused. MAX_RENAME is no bound of the table's: it is the budget of
+   a splice, past which the yielding-method splices (emit_inline_call_x, the
+   super and constructor splices) call the method's function instead, and
+   one whose proc form no call runs (pf_unrun) splices anyway. */
 #define MAX_RENAME 128
 typedef struct {
-  Buf from[MAX_RENAME];
-  Buf to[MAX_RENAME];
-  int n;
+  Buf *from;
+  Buf *to;
+  int n, cap;
 } CgRenames;
+void ren_reserve(int need);
 extern CgRenames g_ren;
 const char *ren_push(const char *from, const char *to_fmt, ...) __attribute__((format(printf, 2, 3)));
 /* Entries copied aside while the table is cut back below them. */

@@ -11504,7 +11504,7 @@ void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L,
       continue;
     }
     const char *pnm = ms->pnames ? ms->pnames[a] : NULL;
-    if (pd_arm && pnm && g_ren.n < MAX_RENAME) {
+    if (pd_arm && pnm) {
       LocalVar *pv = scope_local(ms, pnm);
       TyKind pt = emit_poly_arm_binding_type(c, pv, pre);
       buf_printf(pre, " lv__pd%d_%d = %s; ", pd_uid, a, pa.p ? pa.p : default_value_from_compiler(c, pt));
@@ -27315,12 +27315,6 @@ int declare_default_locals(Compiler *c, Scope *m, int dnode) {
         unsupported_feature(c, dnode, "a parameter default that assigns a local the method body reads "
                                       "(the default is evaluated at the call site)");
     if (!uid) uid = ++g_tmp;
-    /* past the table's last entry the local is declared as the default
-       spells it, unrenamed */
-    if (g_ren.n >= MAX_RENAME) {
-      emit_inlined_local_decl(c, lv, lv->name, g_pre, g_indent);
-      continue;
-    }
     Buf rn; memset(&rn, 0, sizeof rn);
     buf_printf(&rn, "_dl%d_%s", uid, lv->name);
     emit_inlined_local_decl(c, lv, rn.p, g_pre, g_indent);
@@ -27328,22 +27322,6 @@ int declare_default_locals(Compiler *c, Scope *m, int dnode) {
     free(rn.p);
   }
   return base;
-}
-
-/* Would a parameter rename be needed but impossible to register? A call
-   binding the arguments at the call site (emit_args_filled, and a
-   Method#to_proc trampoline) aliases each parameter to a call-local
-   (`_pd%d_%d` / `_a%d`) and registers the source name in the rename table, so a
-   default that reads an earlier parameter resolves at the call site. A frame
-   with more aliases than the table has entries left would leave a parameter
-   unregistered, the default's reference would emit the undeclared
-   `lv_<name>` (a C build failure), so it is declined. Only a frame that
-   actually aliases parameters -- one whose defaults read an earlier
-   parameter -- is at risk. */
-static int callee_param_rename_overflow(Compiler *c, Scope *tm) {
-  if (!tm || !tm->pnames) return 0;
-  if (!default_refs_earlier_param(c, tm)) return 0;
-  return g_ren.n + tm->nparams > MAX_RENAME;
 }
 
 /* Root a codegen temp by name after it has been assigned. Both bound-Method
@@ -27815,8 +27793,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
      sp_SymPolyHash* and the callee dereferenced it -- a SIGSEGV. Decline
      it as the rest-tail shapes above are declined. */
   int tramp_declines = mtp_rest_drops_tail || (!bind && (tm->kwrest_idx >= 0 || has_req_kw)) ||
-                       default_writes_body_local(c, tm) ||
-                       callee_param_rename_overflow(c, tm);
+                       default_writes_body_local(c, tm);
   if (boxed_src) {
     /* the thunk converts every parameter from a boxed value; a kind it
        cannot check declines the whole thunk (see thunk_param_ok) */
@@ -27907,7 +27884,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
         buf_printf(pb, "  sp_PolyArray *_a%d = sp_PolyArray_new(); SP_GC_ROOT(_a%d);"
                        " for (sp_int _i = %d; _i < argc%s; _i++)"
                        " sp_PolyArray_push(_a%d, %s);\n", j, j, j, tail, j, ith);
-        if (tm->pnames[k] && g_ren.n < MAX_RENAME) {
+        if (tm->pnames[k]) {
           buf_printf(pb, "  sp_PolyArray *lv__a%d = _a%d;\n", j, j);
           ren_push(tm->pnames[k], "_a%d", j);
         }
@@ -27930,7 +27907,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
             buf_printf(pb, any ? " sp_PolyPolyHash_delete(_a%d, sp_box_sym((sp_sym)%d));"
                                : " sp_SymPolyHash_delete(_a%d, (sp_sym)%d);", j, comp_sym_intern(c, tm->pnames[q]));
         buf_puts(pb, "\n");
-        if (tm->pnames[k] && g_ren.n < MAX_RENAME) {
+        if (tm->pnames[k]) {
           buf_printf(pb, "  %s *lv__a%d = _a%d;\n", hk, j, j);
           ren_push(tm->pnames[k], "_a%d", j);
         }
@@ -28049,7 +28026,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
         emit_named_root_h(c, pt, pt_h, "_a", j, pb);
         buf_puts(pb, "\n");
       }
-      if (tm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (tm->pnames[k]) {
         buf_puts(pb, "  ");
         if (bm_param_nil_ok(pp, pt)) buf_puts(pb, oint_ctype(pt)); else emit_repr_ctype(c, repr_rendered(c, pt, pt_h), pb);
         buf_printf(pb, " lv__a%d = _a%d;\n", j, j);
@@ -29040,11 +29017,9 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   int tret_h = tm_abi.ret.handle;
   int is_void = tm_abi.ret_void;
   /* A default that WRITES a method-scope local the body READS cannot be
-     answered from the call site (default_writes_body_local), nor one reading
-     a parameter past the rename table's last entry
-     (callee_param_rename_overflow): the direct call refuses both at C compile
-     time; a Method call raises when it runs. */
-  if (default_writes_body_local(c, tm) || callee_param_rename_overflow(c, tm)) {
+     answered from the call site (default_writes_body_local): the direct call
+     refuses it at C compile time; a Method call raises when it runs. */
+  if (default_writes_body_local(c, tm)) {
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'call' for an instance of Method\"), %s)",
                (!is_void && tret_h) ? "NULL" : default_value_from_compiler(c, is_void ? repr_as_ty(c, id) : tret));
     return;

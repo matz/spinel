@@ -12437,7 +12437,7 @@ void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, 
   emit_pd_cell_alias(c, plv, uniq);
   /* Register the rename AFTER emitting temp i so param i+1's default reads
      it (rename_local rewrites the callee param name to the temp). */
-  if (m->pnames[i] && g_ren.n < MAX_RENAME) {
+  if (m->pnames[i]) {
     ren_push(m->pnames[i], "%s", uniq);
   }
   snprintf(name, cap, "lv_%s", uniq);
@@ -15925,7 +15925,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", atmp[k]);
       }
       atmp_ty[k] = TY_POLY_ARRAY;
-      if (pd_active && pm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (pd_active && pm->pnames[k]) {
         /* a later default reading the rest (`k: r.size`) reads this temp */
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_PolyArray *lv__pd%d_%d = _t%d; (void)lv__pd%d_%d;\n",
@@ -16089,7 +16089,7 @@ else {
           buf_puts(g_pre, "\n");
         }
       }
-      if (pd_active && pm->pnames[k] && g_ren.n < MAX_RENAME) {
+      if (pd_active && pm->pnames[k]) {
         /* alias the temp (already rooted) under the rename's spelling, and
            register the rename AFTER it so only a LATER default reads it */
         emit_indent(g_pre, g_indent);

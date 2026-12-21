@@ -11575,7 +11575,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      emitting the fiber body below resets g_nren to 0 for the body's OWN
      locals (a nested inline inside it, e.g. an `each { }` the body itself
      calls, pushes its renames starting at that same index 0), overwriting
-     g_ren_from/g_ren_to at the very slots this call site's names occupy.
+     g_ren.from/g_ren.to at the very slots this call site's names occupy.
      g_nren itself is saved and restored around the body, so the COUNT is
      right afterward, but the array CONTENTS at those low indices are not --
      a rename_local() lookup for a capture done only after the body is
@@ -17601,7 +17601,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
           char ln[48]; snprintf(ln, sizeof ln, "lv__ow%d_%d", uid, j);
           buf_puts(b, "      "); emit_gc_root_var_refs_h(c, pt, pt_h, ln, b); buf_puts(b, "\n");
         }
-        if (g_ren.n < MAX_RENAME) ren_push(pn, "_ow%d_%d", uid, j);
+        ren_push(pn, "_ow%d_%d", uid, j);
       }
       g_ren.n = ren_base;
       g_cg.self.ctor_self = sv_cs; g_cg.self.ctor_self_deref = sv_csd;
@@ -17722,7 +17722,7 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
       emit_gc_root_var_h(c, pr.as_ty, pr.handle, vn, &d);
       buf_puts(&d, " ");
     }
-    if (pv && g_ren.n < MAX_RENAME) {
+    if (pv) {
       emit_pd_cell_alias_into(c, pv, vn + 3, &d, 0);
       ren_push(m->pnames[i], "_bd%d_%d", t, i);
     }

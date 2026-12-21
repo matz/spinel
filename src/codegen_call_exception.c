@@ -332,6 +332,7 @@ static int exc_poly_acc_known(const char *m) {
     "backtrace", "cause", "full_message", "detailed_message", NULL
   };
   if (!m) return 0;
+  if (exc_own_acc(m)) return 1;
   for (int i = 0; T[i]; i++) if (sp_streq(T[i], m)) return 1;
   return 0;
 }

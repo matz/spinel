@@ -3645,6 +3645,13 @@ int exc_um_only_acc(const char *name) {
   for (int i = 0; T[i]; i++) if (sp_streq(name, T[i])) return 1;
   return 0;
 }
+/* The readers among them no builtin but an exception answers
+   (UncaughtThrowError#tag, LocalJumpError#reason and #exit_value): a poly
+   receiver takes the exception's reader, which fails for any other value
+   as the call would. */
+int exc_own_acc(const char *name) {
+  return name && (sp_streq(name, "tag") || sp_streq(name, "reason") || sp_streq(name, "exit_value"));
+}
 /* analyze.c's an_class_can_be_reached, plus reopened builtin primitives: a
    class nothing can reach cannot own a name, and owning a name takes the
    BUILTIN away. A program that merely declared `Bucket#partition`, never

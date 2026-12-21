@@ -23259,6 +23259,10 @@ sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
     if (f->state == 3) return f->yielded_value;   /* already run: cached result, idempotent */
     return sp_Fiber_resume(f, sp_box_nil());
   }
+  /* an UncaughtThrowError's thrown value, as the typed accessor reads it;
+     any other exception fails there as the call does */
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) && v.v.p)
+    return sp_exc_throw_value_acc((sp_Exception *)v.v.p);
   return sp_box_nil();
 }
 

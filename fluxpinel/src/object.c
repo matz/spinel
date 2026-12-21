@@ -3088,6 +3088,9 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc > 0 && (!strcmp(name, "dup") || !strcmp(name, "clone")) && fx_is_fx_object(r) && !fx_is_native_obj(r) &&
       !(argc == 1 && name[0] == 'c' && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash))
     fx_arity_error(argc, 0, 0, 0);
+  if (argc > 0 && (!strcmp(name, "dup") || !strcmp(name, "clone")) && r.tag == SP_TAG_CLASS && fx_class_value(r) &&
+      !(argc == 1 && name[0] == 'c' && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash) && fx_class_copyable(fx_class_value(r)))
+    fx_arity_error(argc, 0, 0, 0);
   /* clone(freeze: v) goes with the calls of no argument */
   if (argc == 0 || (argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
     if (!strcmp(name, "class")) {
@@ -3158,6 +3161,16 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       if (data || (name[0] == 'c' && (fz.tag == SP_TAG_NIL ? sp_gc_is_frozen(r.v.p) : fz.v.b))) sp_gc_freeze(cp.v.p);
       *out = cp;
       return 1;
+    }
+    /* (a class or a module; the kinds that fx_class_copyable leaves out stay without the method) */
+    if (argc == ckw && (!strcmp(name, "dup") || !strcmp(name, "clone")) && r.tag == SP_TAG_CLASS) {
+      FxClass *k = fx_class_value(r);
+      if (k && k->singleton) sp_raise_cls("TypeError", "can't copy singleton class");
+      if (k && fx_class_copyable(k)) {
+        sp_RbVal fz = ckw ? fx_clone_kwargs(argv[0]) : sp_box_nil();
+        *out = fx_class_copy(r, k, name[0] == 'c', fz, ckw ? argv[0] : sp_box_nil());
+        return 1;
+      }
     }
     /* the ids of CRuby for an Integer, nil, true and false; the identity
        of any other value */
@@ -3652,6 +3665,143 @@ static void fx_extend_include(sp_RbVal obj, FxClass *m) {
     fx_reopened_builtins++;
     fx_fast_dirty = 1;
   }
+}
+
+/* ---- Class#clone and Class#dup, and the same of a Module ---- */
+
+/* Whether k is a module or a class that fx_class_copy can copy whole. A
+   Struct or a Data, a native class, a subclass of a builtin class other than
+   Object, a module with refinements and one that binds C functions or has a
+   pending autoload are left out: they have state that a copy would lose. */
+static int fx_class_copyable(const FxClass *k) {
+  if (k->cls_id < FX_CLS_BASE || k->singleton || k->refined || k->nrefines) return 0;
+  for (const FxClass *c = k; c && c != L.object && strcmp(c->name, "BasicObject"); c = c->super)
+    if (c->cls_id < FX_CLS_BASE || c->record || c->native) return 0;
+  /* (with a prepend into the singleton class CRuby's copy shares the source's methods there) */
+  if (k->meta && k->meta->chain->origin != k->meta->chain) return 0;
+  /* (CRuby calls method_added on the copy for each method, and for a class
+     each singleton method too, in an order that is not kept here) */
+  if ((k->methods.n || (!k->is_module && k->smethods.n)) && fx_find_hook(fx_class_box(k), "method_added")) return 0;
+  const FxClass *tables[2] = { k, k->meta };
+  for (int t = 0; t < 2 && tables[t]; t++) {
+    for (int i = 0; i < tables[t]->nconsts; i++)
+      if (tables[t]->consts[i].autoload) return 0;
+    const FxMethodTable *mt[2] = { &tables[t]->methods, &tables[t]->smethods };
+    for (int u = 0; u < 2; u++)
+      for (int i = 0; i < mt[u]->n; i++) {
+        FxMethodKind mk = mt[u]->items[i]->kind;
+        if (mk == FX_M_FFI || mk == FX_M_ENTRY || mk == FX_M_EXTM) return 0;
+      }
+  }
+  return 1;
+}
+
+/* The scopes n with the class from replaced by to. */
+static const FxNest *fx_nest_moved(const FxNest *n, const FxClass *from, FxClass *to) {
+  if (!n || !from) return n;
+  return fx_nest(n->klass == from ? to : n->klass, fx_nest_moved(n->outer, from, to));
+}
+
+/* The methods of src, or with single those of its singleton class, defined
+   in the copy. As CRuby does, only the scope of the class copied moves: an
+   instance method looks up its constants and class variables in the copy,
+   and a def self.name in the source. */
+static void fx_copy_methods(FxClass *src, FxClass *dst, int single) {
+  const FxMethodTable *from = single ? &src->smethods : &src->methods;
+  FxClass *old = single ? src->meta : src;
+  FxClass *now = !old ? NULL : single ? fx_meta_of(dst) : dst;
+  for (int i = 0; i < from->n; i++) {
+    FxMethod *m = fx_method_copy(from->items[i], from->items[i]->vis);
+    if (!m->lexical) m->lexical = m->owner;
+    if (old && m->lexical == old) m->lexical = now;
+    m->nest = fx_nest_moved(m->nest, old, now);
+    if (m->owner == src) m->owner = dst;
+    else if (m->owner == src->meta) m->owner = fx_meta_of(dst);
+    fx_table_put(single ? &dst->smethods : &dst->methods, m);
+  }
+}
+
+static void fx_copy_vars(FxConst **to, int *n, int *cap, const FxConst *from, int count) {
+  if (!count) return;
+  *to = malloc(sizeof **to * (size_t)count);
+  memcpy(*to, from, sizeof **to * (size_t)count);
+  *n = *cap = count;
+}
+
+/* The entries of the list of src, made again as that of dst: the same
+   modules in the same places, before and after its methods. */
+static void fx_copy_chain(const FxClass *src, FxClass *dst) {
+  int n = 0;
+  for (const FxEntry *x = src->chain; x; x = x->next) n++;
+  const FxEntry *from[n];
+  FxEntry *to[n];
+  int i = 0;
+  for (const FxEntry *x = src->chain; x; x = x->next, i++) {
+    from[i] = x;
+    to[i] = i ? fx_entry_new(x->mod == src ? dst : x->mod, dst) : dst->chain;
+    to[i]->bare = x->bare;
+    to[i]->is_origin = x->is_origin;
+    if (i) to[i - 1]->next = to[i];
+  }
+  for (i = 0; i < n; i++) {
+    for (int j = 0; j < n; j++)
+      if (from[j] == from[i]->origin) to[i]->origin = to[j];
+    /* (a module keeps the list of its entries, for a later include into it) */
+    if (i && from[i]->mod != src) fx_entry_use(from[i]->mod, to[i]);
+  }
+}
+
+/* r.clone or r.dup of the class or module k: an anonymous one with the
+   superclass of k, and copies of its methods, constants, class variables,
+   class level ivars and ancestry, its singleton class included. Then the
+   initialize_copy of the program, and for a clone the frozen flag. */
+static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp_RbVal kw) {
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(fz);
+  SP_GC_ROOT_RBVAL(kw);
+  FxClass *d = fx_class_anon(k->is_module, k->super, k->lexical);
+  sp_RbVal dv = fx_class_box(d);
+  SP_GC_ROOT_RBVAL(dv);
+  FX_ANCESTRY_LOCK();
+  fx_copy_chain(k, d);
+  FX_ANCESTRY_UNLOCK();
+  fx_copy_methods(k, d, 0);
+  fx_copy_methods(k, d, 1);
+  fx_copy_vars(&d->consts, &d->nconsts, &d->consts_cap, k->consts, k->nconsts);
+  fx_copy_vars(&d->cvars, &d->ncvars, &d->cvars_cap, k->cvars, k->ncvars);
+  if (k->meta) {
+    FxClass *dm = fx_meta_of(d);
+    FX_ANCESTRY_LOCK();
+    fx_copy_chain(k->meta, dm);
+    FX_ANCESTRY_UNLOCK();
+    fx_copy_vars(&dm->consts, &dm->nconsts, &dm->consts_cap, k->meta->consts, k->meta->nconsts);
+  }
+  fx_methods_gen++;
+  fx_fast_dirty = 1;
+  sp_RbVal from = fx_ivar_holder(r);
+  SP_GC_ROOT_RBVAL(from);
+  if (fx_is_fx_object(from) && ((FxObject *)from.v.p)->iv) {
+    sp_RbVal to = fx_ivar_holder(dv);
+    SP_GC_ROOT_RBVAL(to);
+    sp_PolyArray *iv = sp_PolyArray_dup(((FxObject *)from.v.p)->iv);
+    sp_gc_wb(to.v.p);
+    ((FxObject *)to.v.p)->iv = iv;
+    if (((FxObject *)from.v.p)->iv_order) {
+      sp_IntArray *ord = sp_IntArray_dup(((FxObject *)from.v.p)->iv_order);
+      sp_gc_wb(to.v.p);
+      ((FxObject *)to.v.p)->iv_order = ord;
+    }
+  }
+  const char *hook = clone ? "initialize_clone" : "initialize_dup";
+  if (fx_find_hook(dv, hook)) {
+    sp_RbVal av[2] = { r, kw };
+    if (fz.tag != SP_TAG_NIL) L.kwhash = kw.v.p;
+    fx_send(dv, hook, fz.tag != SP_TAG_NIL ? 2 : 1, av);
+  } else if (fx_find_hook(dv, "initialize_copy")) {
+    fx_send(dv, "initialize_copy", 1, &r);
+  }
+  if (clone) d->frozen = fz.tag == SP_TAG_NIL ? k->frozen : fz.v.b;
+  return dv;
 }
 
 /* The singleton class of src copied onto dst, as clone does: the methods

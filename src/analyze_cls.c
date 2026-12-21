@@ -2488,6 +2488,11 @@ static void cf_proc_value_ready(CF *f, int e) {
     free(f->ysite[om]); f->ysite[om] = NULL; f->nysite[om] = f->cysite[om] = 0;
   }
 }
+/* the Array of rest parameter re holds the value of element x */
+static void cf_rest_takes(CF *f, int re, int x) {
+  if (f->directed) cf_edge(f, x, f->obj_cont[cf_el_obj(f, re)]);
+  else cf_store(f, re, x);
+}
 static void cf_bind_block(CF *f, int mi, int blk) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
@@ -2537,8 +2542,7 @@ static void cf_bind_block(CF *f, int mi, int blk) {
     int re = cf_lv(f, body >= 0 ? body : blk, rest);
     if (re >= 0) {
       cf_add_set(f, re, cf_bv_set(f));
-      if (f->directed) { int o = cf_el_obj(f, re); for (int y = n; y < CF_YARGS; y++) cf_edge(f, f->yarg_el[mi][y], f->obj_cont[o]); }
-      else for (int y = n; y < CF_YARGS; y++) cf_store(f, re, f->yarg_el[mi][y]);
+      for (int y = n; y < CF_YARGS; y++) cf_rest_takes(f, re, f->yarg_el[mi][y]);
     }
   }
   if (!plain) { cf_all_block_params(f, blk); return; }
@@ -3815,7 +3819,8 @@ static int cf_poison_class_call(CF *f, int v, const char *key, const char *nm, c
        (sp_streq(key, "Fiber") && sp_streq(nm, "new")))) {
     const char *names[CF_YARGS];
     int plain = 1;
-    int n = cf_block_params(f, blk, names, CF_YARGS, &plain, NULL);
+    const char *rest = NULL;
+    int n = cf_block_params(f, blk, names, CF_YARGS, &plain, &rest);
     int body = nt_ref(nt, blk, "body");
     if (!plain) cf_all_block_params(f, blk);
     else if (sp_streq(key, "Thread")) {
@@ -3824,6 +3829,22 @@ static int cf_poison_class_call(CF *f, int v, const char *key, const char *nm, c
       else for (int i = 0; i < n; i++) if (names[i]) { int pe = cf_lv(f, body >= 0 ? body : blk, names[i]); if (i < argc) cf_flow(f, argv[i], pe); }
     }
     else for (int i = 0; i < n; i++) if (names[i]) cf_flow(f, f->fiber_ch, cf_lv(f, body >= 0 ? body : blk, names[i]));
+    /* one Array is spread over several parameters, and the rest takes the
+       values past the named ones in an Array of its own (cf_bind_block) */
+    int is_fiber = sp_streq(key, "Fiber");
+    int one = is_fiber ? f->fiber_ch : argc == 1 ? argv[0] : -1;
+    int spread = one >= 0 && cf_block_autosplats(f, blk);
+    if (plain && spread)
+      for (int i = 0; i < n; i++) if (names[i]) cf_bind_destructured(f, blk, names[i], one, 0);
+    int re = plain && rest ? cf_lv(f, body >= 0 ? body : blk, rest) : -1;
+    if (re >= 0) {
+      int in = f->directed ? f->obj_cont[cf_el_obj(f, re)] : re;
+      cf_add_set(f, re, cf_bv_set(f));
+      if (is_fiber) cf_rest_takes(f, re, f->fiber_ch);
+      else if (!nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK))
+        for (int i = n; i < argc; i++) cf_rest_takes(f, re, argv[i]);
+      if (spread) cf_load(f, one, in);
+    }
     /* (directed) the thread or fiber is an object the runtime holds, and
        what its block answers (a thread's value, a fiber's last resume) is
        handed to it */

@@ -40315,6 +40315,99 @@ int desugar_object_method_aliases(Compiler *c) {
   return changed;
 }
 
+/* `alias mk new if c` (or under an unless, or in a branch's statements; alias_method too) in a singleton class body
+   of a class, `class << R` or `class << self` in a class's body, and `alias row []` of a Struct.new class's: the
+   class's builtin class method, which the run may or may not alias. It becomes `def mk(*a, **k, &b) = new(*a, **k,
+   &b)` in the alias's place (`new` for a Struct's `[]` too), a singleton def under the same condition, which the program's
+   conditional defs answer. Only where the program defines no method of the old name at all, so the forwarder's call
+   is the builtin's, as the alias's is. */
+static int sca_struct_const(const NodeTable *nt, const char *name, int n0) {
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ConstantWriteNode || !sp_streq(nt_str(nt, id, "name"), name)) continue;
+    int v = nt_ref(nt, id, "value");
+    int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+    return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Struct") &&
+           sp_streq(nt_str(nt, v, "name"), "new");
+  }
+  return 0;
+}
+static int sca_plain_class(const NodeTable *nt, const char *name, int n0) {
+  int cls = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_ClassNode && k != NK_ModuleNode && k != NK_ConstantWriteNode) continue;
+    if (k == NK_ConstantWriteNode) { if (sp_streq(nt_str(nt, id, "name"), name)) return 0; continue; }
+    int cp = nt_ref(nt, id, "constant_path");
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !sp_streq(nt_str(nt, cp, "name"), name)) continue;
+    if (k == NK_ModuleNode) return 0;
+    cls = 1;
+  }
+  return cls;
+}
+static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0, int *changed) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
+  int n = 0; const int *st = nt_arr(nt, list, "body", &n);
+  for (int k = 0; k < n; k++) {
+    int s = st[k];
+    const char *nw = NULL, *od = NULL;
+    alias_pair_names(nt, s, &nw, &od);
+    if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#')) continue;
+    int op = sp_streq(od, "[]");
+    if (!(is_class && sp_streq(od, "new")) && !(is_struct && op)) continue;
+    if (oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
+    { int dup = 0; for (int id = 0; id < n0 && !dup; id++) dup = nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), nw); if (dup) continue; }
+    char nwc[256];
+    snprintf(nwc, sizeof nwc, "%s", nw);
+    /* (a Struct class's `[]` is its `new`) */
+    int fd = send_forwarder_like(nt, s, nwc, "new");
+    if (fd < 0) continue;
+    st = nt_arr(nt, list, "body", &n);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)n);
+    memcpy(out, st, sizeof(int) * (size_t)n);
+    out[k] = fd;
+    nt_node_set_arr(nt, list, "body", out, n);
+    free(out);
+    st = nt_arr(nt, list, "body", &n);
+    *changed = 1;
+  }
+}
+int desugar_sclass_cond_builtin_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  const int *par = NULL;
+  for (int m = 0; m < n0; m++) {
+    if (nt_kind(nt, m) != NK_SingletonClassNode) continue;
+    int ex = nt_ref(nt, m, "expression"), body = nt_ref(nt, m, "body");
+    if (ex < 0 || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    int is_class = 0, is_struct = 0;
+    if (nt_kind(nt, ex) == NK_ConstantReadNode) {
+      const char *nm = nt_str(nt, ex, "name");
+      is_struct = nm && sca_struct_const(nt, nm, n0);
+      is_class = nm && (is_struct || sca_plain_class(nt, nm, n0));
+    }
+    else if (nt_kind(nt, ex) == NK_SelfNode) {
+      if (!par) par = nt_parents(nt);
+      int p = par[m];
+      if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
+      is_class = p >= 0 && nt_kind(nt, p) == NK_ClassNode;
+    }
+    if (!is_class) continue;
+    int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+    for (int k = 0; k < bn; k++) {
+      int s = bs[k];
+      NodeKind sk = nt_kind(nt, s);
+      if (sk != NK_IfNode && sk != NK_UnlessNode) continue;
+      sca_list(c, nt_ref(nt, s, "statements"), is_class, is_struct, n0, &changed);
+      int el = nt_ref(nt, s, sk == NK_IfNode ? "subsequent" : "else_clause");
+      if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) sca_list(c, nt_ref(nt, el, "statements"), is_class, is_struct, n0, &changed);
+      bs = nt_arr(nt, body, "body", &bn);
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* --ext-class: the table of a class holds methods of fixed positional
    parameters only (ext_method_shape). A method with optional or rest
    parameters gets forwarders of that shape beside it, one for each count

@@ -4348,6 +4348,23 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
   return -1;
 }
 
+/* The module (its class index + 1) the versions a named entry e chooses among were copied from, 0 where one of them
+   is the class's own or they are of several modules. */
+static int entry_origin_module(const Compiler *c, int e) {
+  const Scope *es = &c->scopes[e];
+  const char *en = comp_scope_user_name(es);
+  int om = 0;
+  for (int s = 1; en && s < c->nscopes; s++) {
+    const Scope *q = &c->scopes[s];
+    if (s == e || q->class_id != es->class_id || !q->replaced || q->is_cmethod != es->is_cmethod || q->entry != ENTRY_NONE) continue;
+    const char *qn = comp_scope_user_name(q);
+    if (!qn || !sp_streq(qn, en)) continue;
+    if (q->origin_module_ci <= 0 || (om && om != q->origin_module_ci)) return 0;
+    om = q->origin_module_ci;
+  }
+  return om;
+}
+
 /* An alias is a method of its own: `alias pz z; private :pz` makes only pz
    private, and the alias carries the visibility its target had at the alias
    (register_method_visibility records it), so the alias's own name is looked
@@ -4398,8 +4415,11 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
         }
       }
     }
-    if (v < 0 && mi >= 0 && mi < c->nscopes && c->scopes[mi].origin_module_ci > 0) {
-      int mci = c->scopes[mi].origin_module_ci - 1;
+    int om = mi >= 0 && mi < c->nscopes ? c->scopes[mi].origin_module_ci : 0;
+    /* (the entry over a module's versions, a def in a begin and one in its rescue: its copies name the module) */
+    if (v < 0 && !om && mi >= 0 && mi < c->nscopes && c->scopes[mi].entry == ENTRY_NAMED) om = entry_origin_module(c, mi);
+    if (v < 0 && om > 0) {
+      int mci = om - 1;
       if (mci >= 0 && mci < c->nclasses) {
         ClassInfo *mi_ci = &c->classes[mci];
         for (int pass = 0; v < 0 && pass < 2; pass++) {

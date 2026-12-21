@@ -1508,16 +1508,19 @@ static FxConst *fx_const_own(const FxClass *c, sp_sym name) {
   return NULL;
 }
 
+/* The statement or the call that runs now (the frame tag of the walker);
+   none at the start of the program, when the builtin constants are made */
+static const pm_node_t *fx_const_here(void) {
+  const FxFrameStack *s = L.nsources > 0 ? fx_fs() : NULL;
+  return s && s->depth ? s->tr[s->depth - 1].at : NULL;
+}
+
 static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
   if (c->nconsts == c->consts_cap) {
     c->consts_cap = c->consts_cap ? c->consts_cap * 2 : 8;
     c->consts = realloc(c->consts, sizeof *c->consts * (size_t)c->consts_cap);
   }
-  /* the statement or the call that runs now (the frame tag of the walker);
-     none at the start of the program, when the builtin constants are made */
-  const FxFrameStack *s = L.nsources > 0 ? fx_fs() : NULL;
-  const pm_node_t *at = s && s->depth ? s->tr[s->depth - 1].at : NULL;
-  c->consts[c->nconsts] = (FxConst){ name, v, NULL, 0, 0, at };
+  c->consts[c->nconsts] = (FxConst){ name, v, NULL, 0, 0, fx_const_here() };
   return &c->consts[c->nconsts++];
 }
 
@@ -1574,6 +1577,7 @@ static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
     k->loading = 0;
     k->internal = 0;
     k->value = v;
+    k->at = fx_const_here();   /* the definition in the file, not the autoload call */
     return;
   }
   fx_const_add(c, name, v);

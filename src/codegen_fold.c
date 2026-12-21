@@ -1474,7 +1474,11 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   Buf cb; memset(&cb, 0, sizeof cb);
   /* an Integer answer that can be nil: nil searches right, as false does */
   int fa_o = find_any && fa_t == TY_INT && emit_iter_step_tail_o(c, &st, TY_INT, &cb);
-  if (!fa_o) emit_iter_step_tail(c, &st, &cb);
+  TyKind step_t = fa_o ? TY_INT : emit_iter_step_tail(c, &st, &cb);
+  /* a `next` of another kind (`next "s" if c`) leaves the step's value
+     boxed whatever the tail: it takes the boxed answer's check below */
+  int step_boxed = !fa_o && step_t == TY_POLY;
+  if (step_boxed) find_any = 0;
   g_indent = save;
   if (fa_o) {
     int tcmp = ++g_tmp;
@@ -1507,12 +1511,12 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else %s\n", left);
   }
-  else if (repr_of(c, bb[bn - 1]).kind == RK_BOXED || (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN)) {
+  else if (step_boxed || repr_of(c, bb[bn - 1]).kind == RK_BOXED || (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN)) {
     /* (a Rational or a Bignum answer is a number: boxed, it takes the same
        check; so does an answer of a kind the search does not take, which
        may still be nil, `"a" if c`: the check raises CRuby's TypeError for
        what is not nil) */
-    if (repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
+    if (!step_boxed && repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
       free(cb.p); cb = bx;
     }

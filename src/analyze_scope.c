@@ -12169,6 +12169,10 @@ static int capture_asks_builtin_mixin(Compiler *c, int mod, int first) {
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int captures = an_calls_named_first(c, "instance_method");
+  /* The capture set is fixed for this pass. Reusing the same wrapper
+     across classes must not walk its include graph for every edge. */
+  signed char *answers = captures < 0 ? NULL : sp_xcalloc((size_t)c->nclasses, 1);
+  SpStrIntMap builtins = {0};
   int undefs = 0;
   for (int k = 0; k < c->nclasses && !undefs; k++) undefs = c->classes[k].nundefs;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -12191,7 +12195,16 @@ static void mixin_ancestry_cells(Compiler *c) {
       int mod = elab_mixin_module(c, m);
       int core = undefs && m->kind == LR_PREPEND && m->ref >= 0 && is_enumerable_module_name(key_name(c, m->ref));
       if (capture) {
-        core = core || capture_asks_builtin_mixin(c, mod, captures);
+        if (!core && mod >= 0 && mod < c->nclasses) {
+          if (!answers[mod]) answers[mod] = capture_asks_builtin_mixin(c, mod, captures) ? 1 : -1;
+          core = answers[mod] > 0;
+        } else if (!core && mod < -1) {
+          const char *name = builtin_class_name_of_id(mod);
+          if (name && (core = sp_strint_get(&builtins, name, -1)) < 0) {
+            core = capture_asks_builtin_mixin(c, mod, captures);
+            sp_strint_put_ref(&builtins, name, core, 16);
+          }
+        }
         if (!late && !core) continue;
       }
       if (!core && (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod]) ||
@@ -12208,6 +12221,8 @@ static void mixin_ancestry_cells(Compiler *c) {
       nt_node_set_int(nt, m->node, "mixin_anc_cell", cell);
     }
   }
+  free(answers);
+  sp_strint_free_refs(&builtins);
 }
 
 void register_includes(Compiler *c) {

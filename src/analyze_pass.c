@@ -16533,9 +16533,12 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
      an Array and raised TypeError. Each call boxes its argument for it,
      and the argument is lifted where it is boxed instead (below). */
   if (n > 0 && !boxed_param && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
+    unsigned long was = comp_ty_edits;
     ch |= leaves_widen_to_poly_array(c, lv, n, 1);
     if (!m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } ch = 1; }
-    wbas_touch();
+    /* (a method pinned already takes nothing more at a later call: ending
+       the generation there walked every other source again) */
+    if (ch || comp_ty_edits != was) wbas_touch();
     return ch;
   }
   /* ...and a typed array parameter it answers beside one (`f ? a : b`),

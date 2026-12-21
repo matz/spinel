@@ -7042,7 +7042,10 @@ static void emit_pm_diag(Compiler *c, PmCx *px, int pat, const char *v, PmDiag *
     free(mb.p);
   }
   else if (k >= 0) emit_pm_diag(c, px, k, v, d, ind, b);
-  emit_pm_diag_bail_obj(d, v, ind, b);
+  /* (a hash pattern whose match kept the object's #deconstruct_keys answer
+     reads that, calling nothing: a key it lacks is CRuby's
+     NoMatchingPatternKeyError) */
+  if (!(is_hash && shape.array)) emit_pm_diag_bail_obj(d, v, ind, b);
   if (is_hash) {
     int th = ++g_tmp;
     emit_indent(b, ind);

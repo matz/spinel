@@ -127,6 +127,7 @@ sp_bool sp_const_name_p(const char *s);
 sp_bool sp_sym_plain_name_p(const char *p, sp_bool allow_suffix);
 sp_bool sp_sym_simple_p(const char *n);
 const char *sp_sym_inspect_name(const char *name);
+const char *sp_str_sym_name_chk(const char *s);   /* String#to_sym's name: a UTF-8 String with invalid bytes raises */
 const char *sp_sym_inspect_key(const char *name);
 const char*sp_str_upcase(const char*s);
 const char*sp_str_downcase(const char*s);

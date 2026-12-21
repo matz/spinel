@@ -16714,6 +16714,14 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "__to_h_key_subject", P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_key_subject",   0 },
     { "__to_h_blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
   };
+  /* dig with no key on a receiver that stayed poly: CRuby's ArgumentError,
+     as an Array's, a Hash's or a Struct's dig raises it; with no
+     zero-argument arm the call was a NoMethodError */
+  if (sp_streq(name, "dig") && !cplan_boxed_own_arm(c, name, 0)) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+    buf_puts(b, "), sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1+)\"), sp_box_nil())");
+    *out = 1; return 1;
+  }
   const RecvArm *arm = RECV_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {
     /* String/Symbol transforms registered in builtin_ops.c (stage 1): skip
@@ -16966,7 +16974,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int box_sym = repr_of(c, id).kind == RK_BOXED;
       if (box_sym) buf_puts(b, "sp_box_sym(");
       buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_rbval_is_string(_t%d) ? sp_sym_intern_n(sp_rbval_string_bytes(_t%d), sp_str_byte_len(sp_rbval_string_bytes(_t%d)))"
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_rbval_is_string(_t%d) ? sp_sym_intern_n(sp_str_sym_name_chk(sp_rbval_string_bytes(_t%d)), sp_str_byte_len(sp_rbval_string_bytes(_t%d)))"
                     " : (_t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i"
                     " : (sp_raise_poly_nomethod(\"%s\", _t%d), (sp_sym)0)); })",
                  t, t, t, t, t, t, name, t);

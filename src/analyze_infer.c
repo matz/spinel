@@ -11224,6 +11224,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
     if ((is_eq_or_eql(name)) && argc == 1) { *out = TY_BOOL; return 1; }
     if (sp_streq(name, "class")) { *out = TY_CLASS; return 1; }  /* a Class object, carried by name */
     if (sp_streq(name, "backtrace")) { *out = TY_STR_ARRAY; return 1; }  /* empty: no frames captured */
+    if (sp_streq(name, "set_backtrace") && argc == 1) { *out = TY_POLY; return 1; }
     if (sp_streq(name, "cause")) { *out = TY_EXCEPTION; return 1; }      /* the threaded cause, nil if none */
     /* A gated accessor can fall through to the program's Object method. */
     if (rt == TY_EXCEPTION && argc == 0 && nt_ref(nt, id, "block") < 0 &&

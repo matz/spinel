@@ -3062,6 +3062,11 @@ static const char *fx_default_inspect(int cls_id, void *p) {
 static const char *fx_obj_text(int cls_id, void *p, const char *name) {
   sp_RbVal obj = sp_box_obj(p, cls_id);
   SP_GC_ROOT_RBVAL(obj);
+  const FxMethod *m = fx_is_location(obj) ? fx_find_method(fx_lookup_class(obj), sp_sym_intern(name)) : NULL;
+  if (fx_is_location(obj) && (!m || m->owner == L.object)) {
+    sp_RbVal r = sp_box_nil();
+    if (fx_location_core(obj, name, 0, NULL, NULL, &r)) return sp_poly_to_s(r);
+  }
   const char *s = p == L.main.v.p ? NULL : fx_user_string(obj, name);
   if (s) return s;
   return name[0] == 't' ? fx_default_to_s(cls_id, p) : fx_default_inspect(cls_id, p);
@@ -3405,6 +3410,7 @@ static void fx_hook_mark(void) {
   for (int i = 0; i < L.nglobals; i++) sp_mark_rbval(L.globals[i].value);
   for (int i = 0; i < L.nprocs; i++) sp_gc_mark(L.procs[i]);
   if (L.bt) sp_gc_mark(L.bt);
+  sp_mark_rbval(L.bt_locs);
   sp_mark_rbval(fx_argf.file);
   sp_mark_rbval(fx_argf.name);
   fx_lit_mark();

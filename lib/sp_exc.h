@@ -220,6 +220,7 @@ sp_StrArray *sp_exc_backtrace(sp_Exception *e);
 /* set by sp_exc_backtrace_arg for an Array of Thread::Backtrace::Location,
    taken by the #set_backtrace it is given to */
 extern SP_TLS int sp_exc_bt_arg_locations;
+extern SP_TLS void *sp_exc_bt_arg_locs;
 
 /* --debug: each line of block code, by the C function it was compiled into,
    with how many blocks deep it is, so a backtrace frame there reads

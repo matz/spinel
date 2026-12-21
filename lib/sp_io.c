@@ -5771,15 +5771,24 @@ sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP
   sp_PolyArray_push(pair, ai);
   return sp_box_poly_array(pair);
 }
+/* Forked acceptors share the listener flags but have separate locks.
+   Restoring blocking mode after a try can strand another process in
+   accept(2). Leave the listener non-blocking, as CRuby does. */
+static int sp_sock_try_accept(int lfd) {
+  sp_io_nb_lock();
+  int fd = sp_net_set_nonblock(lfd) < 0 ? -1 : sp_net_accept_nb(lfd);
+  int e = errno;
+  sp_io_nb_unlock();
+  errno = e;
+  return fd;
+}
+
 /* accept_nonblock -> the new handle, or nil / the :wait_readable marker. */
 sp_File *sp_sock_accept_nb(sp_File *f, sp_bool exc) {SP_GC_ROOT(f);
-  extern int sp_net_accept_nb(int sfd);
   sp_sock_nb_prepare(f, "accept_nonblock");
   int lfd = sp_io_fd_use(f);
-  int saved = sp_io_nb_begin(lfd);
-  int fd = sp_net_accept_nb(lfd);
+  int fd = sp_sock_try_accept(lfd);
   int e = errno;
-  sp_io_nb_end(lfd, saved);
   sp_io_fd_unuse(f);
   /* the signals recorded meanwhile run now, with the lock given back: the
      accepted socket is a handle first, so a raise from them leaves no
@@ -6303,25 +6312,14 @@ sp_oint sp_sock_connect_nb_sa(sp_File *f, const char *sa, sp_int salen, sp_bool 
    it. */
 sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
   extern int sp_net_accept_unless(int sfd, const unsigned char *cancel);
-  extern int sp_net_accept_nb(int sfd);
-  extern int sp_net_set_nonblock(int fd);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError",
                  sp_sprintf("undefined method 'accept' for an instance of %s", sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   {
-    /* the listen fd stays non-blocking, as the threaded sp_net_accept_unless
-       leaves it: an O_NONBLOCK set and cleared around one try would race
-       another thread waiting in that accept. The set and the try hold the
-       writer lock (sp_io_nb_lock), so an accept_nonblock's sp_io_nb_end, which
-       puts back the flags it read before the set, cannot leave the try's
-       accept(2) waiting on a blocking descriptor. */
     int lfd = fileno(sp_io_use(f));
-    sp_io_nb_lock();
-    sp_net_set_nonblock(lfd);
-    int fd = sp_net_accept_nb(lfd);
+    int fd = sp_sock_try_accept(lfd);
     int e = errno;
-    sp_io_nb_unlock();
     sp_io_unuse(f);
     if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
     errno = e;

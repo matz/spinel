@@ -9050,10 +9050,13 @@ static int emit_integer_range_step(Compiler *c, const IterWalk *w, int sargc, co
   /* a zero step never advances; a negative one walks DOWN from the
      begin to the end, as CRuby 4.0 does ((5..1).step(-1) is 5,4,3,2,1;
      (1..5).step(-1) nothing), and forever from an endless range */
-  buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts2);
+  /* (the block form: CRuby's range_step raises the iteration's message for
+     a beginless Range whatever its begin's class, before it looks at the
+     step) */
+  buf_printf(b, "if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
+                " \"#step iteration for beginless ranges is meaningless\");\n", tr);
   emit_indent(b, indent);
-  buf_printf(b, "if (_t%d.first == INTPTR_MIN) sp_raise_cls(\"ArgumentError\","
-                " \"#step for non-numeric beginless ranges is meaningless\");\n", tr);
+  buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts2);
   char elem[200];
   snprintf(elem, sizeof elem, "_t%d", tv2);
   if (range_lit_int_span(c, w->recv) >= 0) {

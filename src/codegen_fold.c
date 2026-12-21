@@ -3107,6 +3107,10 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "sp_int _t%d = 0; int _t%d = 0;\n", tpk, thas);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++) {\n", ti, ti, ta, ti);
+  /* the element as yielded, with its nil, before the block can replace it */
+  int tel = ++g_tmp;
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "sp_oint _t%d = sp_IntArray_oget(_t%d, _t%d);\n", tel, ta, ti);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "lv_%s = ", p0);
   bp_elem_read(c, block, BP0(c, block), "Int", ta, ti, g_pre);
@@ -3139,7 +3143,7 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "_t%d = _tkey_%d; _t%d = 1;\n", tpk, ta, thas);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_IntArray_push_o(_t%d, sp_IntArray_oget(_t%d, _t%d));\n", tcur, ta, ti);   /* the element with its nil */
+  buf_printf(g_pre, "sp_IntArray_push_o(_t%d, _t%d);\n", tcur, tel);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   buf_printf(b, "_t%d", tout);
   return 1;
@@ -11362,8 +11366,8 @@ int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root) {
 int hold_and_bind_pre(Compiler *c, int node, int root) {
   Repr r = repr_of(c, node);
   int t = hold_operand_pre_repr(c, node, r, ++g_tmp, root);
-  if (r.kind == RK_OPT && oint_kind(r.as_ty)) view_bind_temp_o(node, t);
-  else view_bind_temp(node, t);
+  TyKind ty = r.as_ty;
+  ran_first_bind_o(node, t, repr_storage_is_handle(ty) ? t : -1, r.kind == RK_OPT && oint_kind(ty));
   return t;
 }
 
@@ -12517,6 +12521,14 @@ void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
                t, t, t);
   else if (ty_is_hash(r.as_ty))
     buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+}
+
+/* A parameter binder can read a keyword's value directly. Hold every
+   operand in source order, including a pure read that may raise. */
+void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block) {
+  int n = 0;
+  const int *el = nt_arr(c->nt, kwh, "elements", &n);
+  for (int j = 0; j < n; j++) emit_kw_arg_first(c, el[j], j + 1 < n || followed_by_block);
 }
 
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block) {

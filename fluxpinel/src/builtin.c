@@ -1756,6 +1756,12 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       int singleton = 0;
       const char *cls = caller ? fx_bt_builtin_cls(recv, name, &singleton) : NULL;
       int d __attribute__((cleanup(fx_bt_builtin_exit))) = cls ? fx_bt_builtin_enter(cls, name, singleton) : -1;
+      /* a singleton or reopened undef of the name hides the builtin method of Class too */
+      if ((fx_undef_hides(recv, fx_name_sym(name)) || fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0)) &&
+          fx_rs_instance("Class", name)) {
+        if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
+        fx_no_method(recv, name, FX_MISS_METHOD);
+      }
       if (fx_class_core(NULL, recv, name, argc, argv, blk, &out)) return out;
       /* a method of a reopened Class or Module, unless a singleton undef hides it; one of Object comes after
          the builtin methods, below, and so does one of Kernel or
@@ -1782,7 +1788,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     return fx_invoke_b(m, recv, argc, argv, blk);
   }
   /* an undef of the name hides the builtin method too */
-  if (fx_undef_hides(recv, fx_name_sym(name))) fx_no_method(recv, name, FX_MISS_METHOD);
+  if (fx_undef_hides(recv, fx_name_sym(name))) {
+    if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
+    fx_no_method(recv, name, FX_MISS_METHOD);
+  }
   /* an instance of a subclass of BasicObject has no builtin method of
      Kernel or Object: method_missing, or a NoMethodError */
   if (fx_basic_only(recv, name)) {

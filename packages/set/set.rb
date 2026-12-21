@@ -653,9 +653,71 @@ class Set
   def subtract(enum)
     check_frozen
     Set.check_enum(enum)
-    Set.elements(enum).each { |x| remove_member(x) }
+    elems = Set.elements(enum)
+    if @iter == 0 && elems.size >= 16 && (@index || (@ident && !walk_size?(@data.size)))
+      remove_members(elems)
+    else
+      elems.each { |x| remove_member(x) }
+    end
     self
   end
+
+  # Many members leave at once. A member named by a builtin operand
+  # element (an exact Integer, Float, Symbol, String, nil, true or
+  # false, whose hash and eql? run no user code) is taken out of
+  # @index as it is met, and @data is rebuilt from @index in one pass
+  # instead of shifting once per member. Any other element is removed
+  # by remove_member, with @data synced from @index first so its hash
+  # and eql? see the live membership: a Set in its own operand hashes
+  # what it still holds, and a clear, replace or reset inside hash
+  # works on live data. Members are matched through @index, so a
+  # member changed after it joined is matched under the hash it joined
+  # with, as remove_member matches it. The rebuild runs even when
+  # remove_member raises partway, so the Set stays consistent, partly
+  # subtracted as CRuby's is. A walk in progress keeps the one-by-one
+  # removal, whose shifts the walk already accounts for.
+  def remove_members(elems)
+    if @ident
+      gone = {}.compare_by_identity
+      elems.each { |x| gone[x] = true }
+      kept = []
+      _i = 0
+      n = @data.size
+      while _i < n
+        e = @data[_i]
+        kept.push(e) unless gone.key?(e)
+        _i += 1
+      end
+      @data.replace(kept) if kept.size != n
+      return
+    end
+    removed = false
+    idx = @index
+    begin
+      _i = 0
+      n = elems.size
+      while _i < n
+        x = elems[_i]
+        if idx && (x.instance_of?(Integer) || x.instance_of?(Float) || x.instance_of?(Symbol) || x.instance_of?(String) || x.nil? || x.equal?(true) || x.equal?(false))
+          check_frozen
+          found = true
+          idx.delete(x) { found = false }
+          removed = true if found
+        else
+          if removed
+            @data.replace(idx.keys)
+            removed = false
+          end
+          remove_member(x)
+          idx = @index
+        end
+        _i += 1
+      end
+    ensure
+      @data.replace(idx.keys) if removed && idx && @index.equal?(idx)
+    end
+  end
+  private :remove_members
 
   # Enumerable#to_set of a value of several types (the compiler's rewrite of
   # `x.to_set`): one with no Enumerable behind it has no to_set at all, the
@@ -728,7 +790,7 @@ class Set
   def -(other)
     Set.check_enum(other)
     r = same_kind_copy
-    Set.elements(other).each { |x| r.delete(x) }
+    r.subtract(other)
     r
   end
   alias difference -

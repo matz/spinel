@@ -8084,6 +8084,7 @@ int method_obj_target_mi(Compiler *c, int node) {
   /* Looking up a block wrapper by name would keep only the final def. */
   if (mi >= 0 && c->scopes[mi].entry && nt_name_is(c->nt, node, SYM_SUPER_METHOD)) return mi;
   int pf = scope_proc_form_of(c, mi);
+  if (pf >= 0 && cplan_capture_yield_entry(c, node, mi)) return mi;
   return pf >= 0 ? pf : mi;
 }
 

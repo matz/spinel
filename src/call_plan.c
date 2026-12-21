@@ -26635,6 +26635,22 @@ int cplan_versioned_capture(Compiler *c, int mi) {
   return mi >= 0 && c->has_capture_definitions && (comp_capture_def_scope(c, mi) || capture_entry_source(c, mi));
 }
 
+/* Looking up the wrapper by name keeps only the last definition.
+   Keeping the entire entry instead must not bring in unrelated calls
+   from a definition that no capture actually uses. */
+int cplan_capture_yield_entry(Compiler *c, int site, int mi) {
+  if (c->scopes[mi].entry != ENTRY_DISPATCH || !cplan_versioned_capture(c, mi)) return 0;
+  int to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_arms(c, mi, site, to, NULL);
+  for (int i = 0; i < n; i++) {
+    if (to[i] == CPLAN_ARM_NONE) continue;
+    /* A missing-method hook may keep the entry itself as a fallback. */
+    if (c->scopes[to[i]].entry) return 0;
+    int def = c->scopes[to[i]].def_node;
+    if (def < 0 || !(an_def_value_only(c->nt, def) || an_def_yields_values(c->nt, def))) return 0;
+  }
+  return n > 0;
+}
+
 CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n) {
   *n = 0;
   if (mi < 0 || !bam_poly_wrapper(c, mi)) return NULL;

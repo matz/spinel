@@ -294,6 +294,8 @@ int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
 /* A definition or dispatch entry retained for a saved Method. */
 int cplan_versioned_capture(Compiler *c, int mi);
+/* Can the capture select a block wrapper from the entry's active definition? */
+int cplan_capture_yield_entry(Compiler *c, int site, int mi);
 /* Parent functions an escaped capture can hold, including versions
    of a redefined method or a method-body alias. Caller frees *out. */
 int cplan_capture_parents(Compiler *c, int mi, int **out);

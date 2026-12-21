@@ -3328,6 +3328,24 @@ static int class_stmt_constants(Compiler *c, int x, const char **out, const char
     }
     return n;
   }
+  /* a lambda's body in the class body, called where it is made, writes the class's
+     constants too: `-> { Y = 2 }.call` */
+  if (sk == NK_CallNode && depth < 16) {
+    int rv = nt_ref(nt, x, "receiver");
+    const char *cn = nt_str(nt, x, "name");
+    if (rv >= 0 && nt_kind(nt, rv) == NK_LambdaNode && cn && sp_streq(cn, "call"))
+      n = class_stmts_constants(c, nt_ref(nt, rv, "body"), out, shown, max, n, depth + 1);
+    int blk = nt_ref(nt, x, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+      n = class_stmts_constants(c, nt_ref(nt, blk, "body"), out, shown, max, n, depth + 1);
+    return n;
+  }
+  if (sk == NK_LocalVariableWriteNode && depth < 16) {
+    int v = nt_ref(nt, x, "value");
+    if (v >= 0 && nt_kind(nt, v) == NK_LambdaNode)
+      n = class_stmts_constants(c, nt_ref(nt, v, "body"), out, shown, max, n, depth + 1);
+    return n;
+  }
   const char *nm = NULL, *sh = NULL;
   if (sk == NK_ConstantWriteNode) listed_value_const(c, x, &nm, &sh);
   /* A nested class or module IS a constant of the enclosing one, and the
@@ -25883,18 +25901,6 @@ static int call_recv_path_root_call(Compiler *c, int id) {
   const CallPlan pl = cplan_user(c, id);
   if (pl.mi < 0 || pl.dispatch != CP_DIRECT || !c->scopes[pl.mi].is_cmethod) return -1;
   return p;
-}
-
-/* A nested argument or Method trampoline can call the very same method
-   on another class before the outer call fills its remaining defaults. */
-static CgClassArg class_arg_enter(void) {
-  CgClassArg saved = g_cg.fn.class_arg;
-  g_cg.fn.class_arg.borrowed = 1;
-  return saved;
-}
-static void class_arg_leave(CgClassArg saved) {
-  if (!g_cg.fn.class_arg.borrowed) free(g_cg.fn.class_arg.text);
-  g_cg.fn.class_arg = saved;
 }
 
 static void emit_call_in_frame(Compiler *c, int id, Buf *b);

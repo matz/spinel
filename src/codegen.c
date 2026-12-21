@@ -1283,6 +1283,8 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
   int nn = cls && !ty_is_string(slot) &&
            (nil_ok == 0 || (nil_ok < 0 && (slot == TY_TIME || slot == TY_QUEUE || slot == TY_MUTEX || slot == TY_CONDVAR)));
   if (nn) buf_printf(b, "SP_RBS_CHECK_CLS_NN(%s, %s, \"", expr, cls);
+  /* (an object of the program's whose class defines #to_str is that String, as an unboxed argument is converted) */
+  else if (cls && ty_is_string(slot)) buf_printf(b, "SP_RBS_CHECK_CLS(sp_rbs_str_arg(%s), %s, \"", expr, cls);
   else if (cls) buf_printf(b, "SP_RBS_CHECK_CLS(%s, %s, \"", expr, cls);
   else buf_printf(b, "SP_RBS_CHECK_TAG(%s, %s, \"", expr, tag);
   for (const char *p2 = slotname ? slotname : "?"; *p2; p2++) {
@@ -10125,7 +10127,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     unsupported(c, s->def_node, "instance variable in an IO reopening");
   /* A proc form holds its block in a real parameter, so its `yield`s are calls
      on that proc rather than an inline splice (#3399). */
-  CgEmitState sv_cg = g_cg;
+  CgEmitState sv_cg = cg_frame_enter();
   /* (the parameter's C name is as long as its Ruby name: a fixed buffer cut
      it, into a name nothing declares) */
   Buf ypr9; memset(&ypr9, 0, sizeof ypr9);
@@ -10137,7 +10139,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
 
   if (s->cs_synth) {
     emit_compiler_state_method(c, s, b);
-    g_cg = sv_cg; free(ypr9.p);
+    cg_frame_leave(&sv_cg); free(ypr9.p);
     return;
   }
   /* a `def recv.m` on a receiver that is not one traced object: refused at
@@ -10149,7 +10151,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       (s->class_id >= 0 && !s->is_cmethod && s->name && c->classes[s->class_id].is_value_type &&
        comp_trampoline_kind(c, (int)(s - c->scopes)))) {
     emit_raise_stub_body(c, s, sg_refused ? sg_refused : "instance_eval of a proc on a by-value object", b);
-    g_cg = sv_cg; free(ypr9.p);
+    cg_frame_leave(&sv_cg); free(ypr9.p);
     return;
   }
   /* Map the whole function (signature + SP_GC_SAVE prologue + local decls,
@@ -10411,7 +10413,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     buf_puts(b, "  return ");
     buf_printf(b, "%s;\n", method_ret_zero(c, s));
   }
-  g_cg = sv_cg;
+  cg_frame_leave(&sv_cg);
   restore_function_handlers(handlers);
   free(ypr9.p);
   free(env_names.v);
@@ -11559,8 +11561,11 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         /* A parameter of an iteration block around this one (cell_shadow:
            the loop publishes its cell each iteration) is bound outside the
            body even when nothing else there names it. */
-        if (!encl->body || encl->body < 0) continue;
-        if (!name_used_outside(c, encl->body, blk, nm) &&
+        /* (a parameter of the enclosing method is bound outside the body
+           too, the body naming it nowhere else: `def run(label)` with the
+           block writing `label`) */
+        if (!lv->is_param && (!encl->body || encl->body < 0)) continue;
+        if (!lv->is_param && !name_used_outside(c, encl->body, blk, nm) &&
             !(lv->cell_shadow && name_param_of_block_around(c, encl->body, blk, nm))) continue;
       }
       nameset_add(&caps, nm);
@@ -11696,7 +11701,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
 
   /* Save global emission state */
   CgPre sv_pre = cg_pre_enter(NULL, 1);
-  CgEmitState sv_cg = g_cg;
+  CgEmitState sv_cg = cg_frame_enter();
   SavedHandlers handlers = enter_function_handlers();
   const char *sv_self = sv_cg.self.self;
   g_cg.fn.c_ret_void = 1;   /* the C function is `static void` */
@@ -11990,7 +11995,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* Restore emission state */
   ren_unpark(&ren_sv);
   cg_pre_leave(sv_pre);
-  g_cg = sv_cg;
+  cg_frame_leave(&sv_cg);
   restore_function_handlers(handlers);
 
   /* Emit creation expression:
@@ -13355,7 +13360,7 @@ typedef struct {
 } ProcFrame;
 
 static void enter_proc_frame(ProcFrame *frame) {
-  frame->outer = g_cg;
+  frame->outer = cg_frame_enter();
   /* a proc nested in a bridge default has a prelude of its own body */
   frame->bridge_dflt = g_bridge_dflt;
   g_bridge_dflt = 0;
@@ -13375,7 +13380,7 @@ static void enter_proc_frame(ProcFrame *frame) {
 static void leave_proc_frame(ProcFrame *frame) {
   ren_unpark(&frame->ren);
   cg_pre_leave(frame->pre);
-  g_cg = frame->outer;
+  cg_frame_leave(&frame->outer);
   g_bridge_dflt = frame->bridge_dflt;
   restore_function_handlers(frame->handlers);
 }
@@ -13562,7 +13567,7 @@ static void emit_proc_self_load(Compiler *c, const ProcReceiver *receiver, const
   emit_proc_ie_self(c, receiver, pid, body, pb);
 }
 
-static void emit_proc_self_store(const ProcReceiver *receiver, const char *cv, Scope *bs, const char *sv_self) {
+static void emit_proc_self_store(Compiler *c, const ProcReceiver *receiver, const char *cv, Scope *bs, const char *sv_self) {
   /* Capture the enclosing instance self: by value for a value-type class
      (deref if the enclosing method holds self as a pointer, e.g. an
      initialize body), else by pointer (#1436). */
@@ -13581,7 +13586,7 @@ static void emit_proc_self_store(const ProcReceiver *receiver, const char *cv, S
     if (g_cg.fn.cap_struct && !env_struct_is(bs, g_cg.fn.cap_struct))
       buf_printf(g_pre, "%s->__self_cls = ((%s *)_cap)->__self_cls;\n", cv, g_cg.fn.cap_struct);
     else
-      buf_printf(g_pre, "%s->__self_cls = %s;\n", cv, bs->yields && sv_self ? sv_self : "_sp_cls");
+      buf_printf(g_pre, "%s->__self_cls = %s;\n", cv, bs->yields && sv_self ? sv_self : cmethod_cls_token(c, bs));
   }
   if (receiver->rself_boxed) {
     /* Boxing a value receiver can collect and promote the environment
@@ -14011,7 +14016,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
          cell arrived through that proc's own capture struct, and the nested
          proc has to forward it from there (#3416). */
       emit_cap_fill(g_pre, g_indent, cv, &caps);
-      emit_proc_self_store(&receiver, cv, bs, sv_self);
+      emit_proc_self_store(c, &receiver, cv, bs, sv_self);
       if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_home = %s;\n", cv, in_home_proc ? g_cg.fn.proc_return_home : "_h.id"); }
       if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_brkhome = %s;\n", cv, brk_home_var); }
       if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_rehome = sp_re_home();\n", cv); }
@@ -27617,7 +27622,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
   s->sub_bang = g_sub_bang;
-  s->cg = g_cg;
+  s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
   s->nren = g_ren.n;
@@ -27633,7 +27638,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
   g_sub_bang = s->sub_bang;
-  g_cg = s->cg;
+  cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;
   g_ren.n = s->nren;
@@ -27648,6 +27653,7 @@ EmitUnitState *emit_state_snapshot(Compiler *c) {
 }
 void emit_state_release(Compiler *c, EmitUnitState *s, int rollback) {
   if (rollback) emit_unit_state_restore(c, s);
+  else class_arg_leave(s->cg.fn.class_arg);
   free(s);
 }
 
@@ -27675,6 +27681,7 @@ void emit_state_release(Compiler *c, EmitUnitState *s, int rollback) {
       emit_unit_state_save(c, &_saved_state);                 \
       if (setjmp(g_unsup.recover) == 0) {                     \
         g_unsup.armed = 1; emit_call; g_unsup.armed = 0;      \
+        class_arg_leave(_saved_state.cg.fn.class_arg);        \
       } \
       else {                                                \
         g_unsup.armed = 0; g_conv.hold = _saved_hold;         \

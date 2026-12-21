@@ -152,11 +152,14 @@ PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-method-table-check-parts.XXXXXX") || {
     n=0
     for path do
       n=$((n+1))
-      out=$(lim "$sp" -c --no-line-map --method-table-check "$path" -o /dev/null 2>&1); rc=$?
+      # a promote_*.rb test is a program of --int-overflow=promote (make test runs it in that mode alone)
+      mode=--int-overflow=raise
+      case $path in test/promote_*.rb) mode=--int-overflow=promote ;; esac
+      out=$(lim "$sp" -c --no-line-map "$mode" --method-table-check "$path" -o /dev/null 2>&1); rc=$?
       # A timeout is a slow program, not evidence that the flag broke it.
       status=ok
       if [ "$rc" -ne 0 ]; then
-        if [ "$rc" -ne 124 ] && lim "$sp" -c --no-line-map "$path" -o /dev/null >/dev/null 2>&1; then
+        if [ "$rc" -ne 124 ] && lim "$sp" -c --no-line-map "$mode" "$path" -o /dev/null >/dev/null 2>&1; then
           status="method-table-check-flag-exit: $rc"
         else
           status="method-table-check-exit: $rc"

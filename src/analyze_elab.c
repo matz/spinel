@@ -14426,6 +14426,17 @@ static int lr_mixin_dup(Compiler *c, int cls, int sg, LrClass *k, int i) {
           ? ELAB_UNKNOWN : ELAB_YES;
     }
     if (o != ELAB_YES && !pre) o = lr_search(c, cls == LR_MAIN && !sg && lr_core(c->lrec, CORE_OBJECT) >= 0 ? lr_core(c->lrec, CORE_OBJECT) : cls, sg, NULL, m->mod, p, 0, 0, NULL, 0);
+    /* (`extend M if c; extend M`: where the earlier mixin of the module, of the same kind, may not have run and no
+       other module was mixed in the same way between them, the module stands where the later one puts it either way,
+       in front of what comes before both: the later one counts as made) */
+    if (o == ELAB_UNKNOWN && (m->kind == LR_EXTEND || m->kind == LR_INCLUDE)) {
+      int e_at = -1, between = 0;
+      for (int j = 0; j < i; j++)
+        if (k->mix[j].kind == m->kind && k->mix[j].mod == m->mod) e_at = j;
+      for (int j = e_at + 1; e_at >= 0 && j < i && !between; j++)
+        between = k->mix[j].kind == m->kind && k->mix[j].mod != m->mod;
+      if (e_at >= 0 && !between && k->mix[e_at].cond && !m->cond) o = ELAB_NO;
+    }
     m->dup = (unsigned char)(1 + o);
   }
   return m->dup - 1;

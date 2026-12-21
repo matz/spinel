@@ -2265,7 +2265,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
                        ti, ti, th, ti, blk_tmp0, th, ti, tv);
           else
             buf_printf(&lcall, " for (sp_int _t%d = 0; _t%d < (_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d))); _t%d++)"
-                               " sp_penum_call1(_t%d, sp_box_int(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])); _t%d; })",
+                               " sp_penum_call1(_t%d, sp_box_int(_t%d ? sp_codepoints_walk_at(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])); _t%d; })",
                        ti, ti, ta, ta, th, ti, blk_tmp0, ta, ta, ti, th, ti, tv);
         }
       }

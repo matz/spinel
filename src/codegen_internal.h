@@ -2483,6 +2483,7 @@ int enum_walk_result_pending(void);
 int iter_value_answers_recv(Compiler *c, int id);
 int iter_fwd_proc_to_driver(Compiler *c, int id);
 int fwd_typed_ary_to_driver(Compiler *c, int id);
+void emit_fwd_proc_nil_check(int proc, const char *name, Buf *b);
 int sn_guard_pending(Compiler *c, int id);
 int emit_takewhile_with_index(Compiler *c, int id, Buf *b);
 int emit_transform_hash_expr(Compiler *c, int id, Buf *b);

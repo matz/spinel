@@ -174,6 +174,11 @@ A String result stays in a rooted handle slot through `ensure`, then the
 Array takes the same handle whether the block ends normally or uses `next`.
 Array element stores hold the receiver, index, and value before a checked
 index conversion. The frozen check precedes that conversion.
+A String bang looks up the method as written. Once the builtin wins,
+a scoped view supplies its plain transform and any substitution match
+state for typed, boxed and discarded results. Reopening `String#upcase`
+does not change `upcase!`. A definition of `upcase!` known to be live
+at the call takes precedence even when the caller ignores the result.
 The capitalization routines return an empty operand's byte view. Boxing
 that result preserves the original empty String and its encoding.
 The ENV read paths that return a String default or a missing-key block's

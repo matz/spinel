@@ -27626,7 +27626,6 @@ typedef struct EmitUnitState {
      the block left its frame, and a lazy chain in a later unit read the
      dead frame's self */
   int ie_depth;
-  CgSubBang sub_bang;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -27637,7 +27636,6 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->views = view_mark();
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
-  s->sub_bang = g_sub_bang;
   s->cg = g_cg;
   s->pre = g_pre;
   s->indent = g_indent;
@@ -27653,7 +27651,6 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   view_unwind(s->views);
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
-  g_sub_bang = s->sub_bang;
   g_cg = s->cg;
   g_pre = s->pre;
   g_indent = s->indent;

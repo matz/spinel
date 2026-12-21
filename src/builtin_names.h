@@ -303,6 +303,8 @@ static inline int is_equal_name(const char *n) { return n && sp_streq(n, "equal?
 static inline int is_eqeq_name(const char *n) { return n && sp_streq(n, "=="); }    /* == */
 static inline int is_substitution(const char *n) { return n && (sp_streq(n, "gsub") || sp_streq(n, "sub")); } /* gsub sub */
 static inline int is_substitution_bang(const char *n) { return n && (sp_streq(n, "gsub!") || sp_streq(n, "sub!")); } /* gsub! sub! */
+/* The argument-taking transforms with a direct statement writeback. */
+int is_str_statement_transform(const char *n);
 static inline int is_str_reassign_mutator(const char *n) { return bn_has(n, BN_STR_REASSIGN_MUTATOR); } /* prepend << concat replace delete_prefix! delete_suffix! */
 static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
 static inline int is_at_name(const char *n) { return n && sp_streq(n, "at"); } /* at: one index, never a slice */

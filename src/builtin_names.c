@@ -623,6 +623,10 @@ int is_poly_object_surface_name(const char *n) {
   return is_identity_value_name(n) || sp_streq(n, "instance_variables");
 }
 
+int is_str_statement_transform(const char *n) {
+  return is_substitution_bang(n) || (n && (sp_streq(n, "tr!") || sp_streq(n, "delete!")));
+}
+
 /* Fixed arity of a boxed String reader's builtin fallback in a general send. */
 int string_boxed_reader_arity(const char *n) {
   if (is_len_alias(n) || sp_streq(n, "upcase") || sp_streq(n, "empty?")) return 0;

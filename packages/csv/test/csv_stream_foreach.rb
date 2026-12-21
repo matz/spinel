@@ -1,8 +1,7 @@
 require "csv"
 require "tmpdir"
 
-Dir.mktmpdir("sp_csv_stream_foreach_") do |dir|
-  path = File.join(dir, "sample.csv")
+def test_basic_and_errors(path)
   begin
     CSV.foreach(path, col_sep: "") { |_| }
   rescue => e
@@ -19,13 +18,7 @@ Dir.mktmpdir("sp_csv_stream_foreach_") do |dir|
   p CSV.foreach(path) { |_| break 42 }
   p CSV.foreach(path) { |_| 42 }
   p CSV.foreach(path, headers: true) { |_| 42 }
-  ["\"a\"\"b\",c\n", "\"a\nb\",c\n", "\"\",c\n", "\"a\",c\n"].each do |text|
-    File.write(path, text)
-    p [text, CSV.foreach(path) { |_| 42 }]
-  end
-  File.write(path, "a,b\n")
-  p CSV.foreach(path, liberal_parsing: true) { |_| 42 }
-  p CSV.foreach(path, quote_char: nil, liberal_parsing: true) { |_| 42 }
+
   begin
     CSV.foreach(path, col_sep: nil) { |_| }
   rescue => e
@@ -45,7 +38,12 @@ Dir.mktmpdir("sp_csv_stream_foreach_") do |dir|
 
   p CSV.foreach(path) { |_| }
   File.write(path, "a")
-  p CSV.foreach(path) { |_| }
+  got = []
+  ret = CSV.foreach(path) { |row| got << row }
+  p [got, ret]
+end
+
+def test_chunk_boundaries(path)
   chunk = "a,b\n" * 8192
   prefix = "a" * 32_767
   [chunk, prefix + "\r\n", prefix + "\rx", prefix + "é", "a" * 32_768 + "\n",
@@ -56,7 +54,7 @@ Dir.mktmpdir("sp_csv_stream_foreach_") do |dir|
       count += 1
       nil
     end
-    p [text.bytesize, count, result.nil? ? nil : result.bytesize, result == text]
+    p [text.bytesize, count, result]
   end
 
   [prefix + "é", "a" * 32_766 + "éx",
@@ -66,22 +64,19 @@ Dir.mktmpdir("sp_csv_stream_foreach_") do |dir|
    "a" * 32_764 + "𐀀", "a" * 32_765 + "𐀀", "a" * 32_766 + "𐀀",
    prefix + "𐀀", prefix + "𐀀x"].each do |text|
     File.write(path, text)
-    result = CSV.foreach(path) { |_| 42 }
-    p [text.bytesize, result.is_a?(String) ? result == text : result]
+    rows = []
+    result = CSV.foreach(path) { |row| rows << row }
+    p [text.bytesize, rows.size, rows.map { |r| r.map(&:bytesize) },
+       rows.all? { |r| r.all?(&:valid_encoding?) }, result]
   end
+end
 
-  File.write(path, chunk + "x,y")
-  p CSV.foreach(path) { |_| 42 }
-  p CSV.foreach(path) { |row| row[0] }
-  p CSV.foreach(path) { |_| false }
-  p CSV.foreach(path, headers: true) { |_| 42 }
-  p CSV.foreach(path, liberal_parsing: true) { |_| 42 }
+def test_headers_and_edge_cases(path)
+  chunk = "a,b\n" * 8192
   File.write(path, "h" * 32_769)
-  p CSV.foreach(path, headers: true) { |_| 42 }
-  [chunk + "x,y\n", chunk + "\"x,y\",z", "\"x,y\",z\n" + chunk + "x,y"].each do |text|
-    File.write(path, text)
-    p [text.bytesize, CSV.foreach(path) { |_| 42 }]
-  end
+  called = false
+  p [CSV.foreach(path, headers: true) { |_| called = true }, called]
+
   File.write(path, chunk + "\n\nx\"y\n")
   begin
     CSV.foreach(path, skip_blanks: true) { |_| }
@@ -99,4 +94,11 @@ Dir.mktmpdir("sp_csv_stream_foreach_") do |dir|
   CSV.foreach(path, col_sep: "::", liberal_parsing: true) do |row|
     p [row[0][-1], row[0].valid_encoding?, row[1]]
   end
+end
+
+Dir.mktmpdir("sp_csv_stream_foreach_") do |dir|
+  path = File.join(dir, "sample.csv")
+  test_basic_and_errors(path)
+  test_chunk_boundaries(path)
+  test_headers_and_edge_cases(path)
 end

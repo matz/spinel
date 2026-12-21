@@ -292,9 +292,277 @@ class CSV
   # Split `str` into rows of raw fields. An unquoted empty field is nil; a
   # quoted one is "". The row terminator is LF, CRLF or CR, and a newline inside
   # a quoted field belongs to the field.
+  class RowScanner
+    def initialize(str, col_sep, quote_char, skip_blanks, liberal = false,
+                   partial: false, line: 1)
+      @col_sep = CSV.normalize_col_sep(col_sep)
+      @quote_char = CSV.normalize_quote_char(quote_char)
+      @skip_blanks = skip_blanks
+      @liberal = liberal
+      @line = line
+      @sl = @col_sep.bytesize
+      @sb = @col_sep.getbyte(0)
+      @ql = @quote_char.nil? ? 0 : @quote_char.bytesize
+      @qb = @ql > 0 ? @quote_char.getbyte(0) : -1
+      @width = @sl > @ql ? @sl : @ql
+      @opts_valid_encoding = @col_sep.valid_encoding? &&
+                             (@quote_char.nil? || @quote_char.valid_encoding?)
+      @col_sep_ascii = @col_sep.ascii_only?
+      @quote_char_ascii = @quote_char.nil? || @quote_char.ascii_only?
+      reset(str, partial: partial)
+    end
+
+    def reset(str, partial: false)
+      @str = str
+      @partial = partial
+      @n = str.bytesize
+      @limit = partial ? (@n - (@width > 1 ? @width : 2) + 1) : @n
+      @last_end = 0
+      @fast = str.valid_encoding? && @opts_valid_encoding &&
+              (@col_sep_ascii || @col_sep.encoding == str.encoding) &&
+              (@quote_char_ascii || (!@quote_char.nil? && @quote_char.encoding == str.encoding))
+      @i = 0
+      @nx0 = -2
+      @nx1 = -2
+      @nx2 = -2
+      @nx3 = -2
+    end
+
+    def last_end
+      @last_end
+    end
+
+    def next_row
+      str = @str
+      n = @n
+      limit = @limit
+      i = @i
+      return nil if i >= limit
+      col_sep = @col_sep
+      quote_char = @quote_char
+      sl = @sl
+      sb = @sb
+      ql = @ql
+      qb = @qb
+      fast = @fast
+      partial = @partial
+      liberal = @liberal
+      skip_blanks = @skip_blanks
+      nx0 = @nx0
+      nx1 = @nx1
+      nx2 = @nx2
+      nx3 = @nx3
+      row = []
+      field = nil
+      quoted = false
+      started = false
+
+      while i < limit
+        j = i
+        if fast
+          j = n
+          if sl == 1 && ql <= 1
+            b = str.getbyte(i)
+            j = i if b == 10 || b == 13 || b == sb || b == qb
+          end
+          if j == n
+            if nx0 == -2 || (nx0 >= 0 && nx0 < i)
+              q = str.byteindex("\n", i)
+              nx0 = q.nil? ? -1 : q
+            end
+            j = nx0 if nx0 >= 0 && nx0 < j
+            if nx1 == -2 || (nx1 >= 0 && nx1 < i)
+              q = str.byteindex("\r", i)
+              nx1 = q.nil? ? -1 : q
+            end
+            j = nx1 if nx1 >= 0 && nx1 < j
+            unless quote_char.nil?
+              if nx2 == -2 || (nx2 >= 0 && nx2 < i)
+                q = str.byteindex(quote_char, i)
+                nx2 = q.nil? ? -1 : q
+              end
+              j = nx2 if nx2 >= 0 && nx2 < j
+            end
+            if nx3 == -2 || (nx3 >= 0 && nx3 < i)
+              q = str.byteindex(col_sep, i)
+              nx3 = q.nil? ? -1 : q
+            end
+            j = nx3 if nx3 >= 0 && nx3 < j
+          end
+        else
+          while j < n
+            b = str.getbyte(j)
+            break if b == 10 || b == 13
+            break if b == qb && (ql == 1 || CSV.bytes_at?(str, j, quote_char, ql))
+            break if b == sb && (sl == 1 || CSV.bytes_at?(str, j, col_sep, sl))
+            j += 1
+          end
+        end
+        if j > i
+          piece = str.byteslice(i, j - i)
+          field = field.nil? ? piece : field + piece
+          started = true
+        end
+        i = j
+        break if i >= limit
+        b = str.getbyte(i)
+
+        if b == sb && (sl == 1 || CSV.bytes_at?(str, i, col_sep, sl))
+          row << (field.nil? ? (quoted ? "" : nil) : field)
+          field = nil
+          quoted = false
+          started = true
+          i += sl
+        elsif !quote_char.nil? && b == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql)) && (!field.nil? || quoted)
+          raise MalformedCSVError.new("Illegal quoting in line #{@line}.") unless liberal
+          field = field.nil? ? quote_char : field + quote_char
+          i += ql
+        elsif !quote_char.nil? && b == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql))
+          q0 = i
+          quoted = true
+          started = true
+          i += ql
+          s0 = i
+          doubled = false
+          closed = false
+          while !closed
+            if fast
+              p = nil
+              if ql == 1
+                k = i
+                lim = i + 16 < n ? i + 16 : n
+                while k < lim
+                  if str.getbyte(k) == qb
+                    p = k
+                    break
+                  end
+                  k += 1
+                end
+              end
+              if p.nil?
+                p = str.byteindex(quote_char, i)
+                if p.nil?
+                  if partial
+                    @i = limit
+                    return nil
+                  end
+                  raise MalformedCSVError.new("Unclosed quoted field")
+                end
+              end
+              i = p
+            else
+              while i < n
+                break if str.getbyte(i) == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql))
+                i += 1
+              end
+              if i >= n
+                if partial
+                  @i = limit
+                  return nil
+                end
+                raise MalformedCSVError.new("Unclosed quoted field")
+              end
+            end
+            if partial && i + ql >= limit
+              @i = limit
+              return nil
+            end
+            if i + ql < n && CSV.bytes_at?(str, i + ql, quote_char, ql)
+              doubled = true
+              i += ql + ql
+            else
+              closed = true
+            end
+          end
+          piece = str.byteslice(s0, i - s0)
+          piece = piece.gsub(quote_char + quote_char, quote_char) if doubled
+          field = field.nil? ? piece : field + piece
+          i += ql
+          if i < n
+            b = str.getbyte(i)
+            unless b == 10 || b == 13 || (b == sb && (sl == 1 || CSV.bytes_at?(str, i, col_sep, sl)))
+              raise MalformedCSVError.new("Any value after quoted field isn't allowed in line #{@line}.") unless liberal
+              field = str.byteslice(q0, i - q0)
+              quoted = false
+            end
+          end
+        else
+          crlf = b == 13 && i + 1 < n && str.getbyte(i + 1) == 10
+          i += crlf ? 2 : 1
+          row << (field.nil? ? (quoted ? "" : nil) : field) if started
+          @last_end = i
+          unless skip_blanks && row.empty?
+            @line += 1
+            @i = i
+            @nx0 = nx0
+            @nx1 = nx1
+            @nx2 = nx2
+            @nx3 = nx3
+            return row
+          end
+          row = []
+          field = nil
+          quoted = false
+          started = false
+        end
+      end
+
+      @i = limit
+      return nil if partial
+      row << (field.nil? ? (quoted ? "" : nil) : field) if started
+      row.empty? ? nil : row
+    end
+  end
+
+  class FileRowScanner
+    def initialize(file, col_sep, quote_char, skip_blanks, liberal)
+      @file = file
+      @chunk_size = 32_768
+      buf = file.read(@chunk_size)
+      if buf.nil?
+        @buf = ""
+        @eof = true
+        @scanner = nil
+      else
+        buf.force_encoding(file.external_encoding)
+        @buf = buf
+        @eof = file.eof?
+        @scanner = RowScanner.new(@buf, col_sep, quote_char, skip_blanks, liberal,
+                                  partial: !@eof)
+      end
+    end
+
+    def next_row
+      scanner = @scanner
+      return nil if scanner.nil?
+      loop do
+        row = scanner.next_row
+        return row unless row.nil?
+        return nil if @eof
+        used = scanner.last_end
+        left = @buf.bytesize - used
+        part = @file.read(left > @chunk_size ? left : @chunk_size)
+        if part.nil?
+          @eof = true
+          return nil if left == 0
+          @buf = @buf.byteslice(used, left)
+          scanner.reset(@buf, partial: false)
+        else
+          part.force_encoding(@file.external_encoding)
+          @buf = left == 0 ? part : @buf.byteslice(used, left) + part
+          @eof = @file.eof?
+          scanner.reset(@buf, partial: !@eof)
+        end
+      end
+    end
+  end
+
   def self.split_rows(str, col_sep, quote_char, skip_blanks, liberal = false)
+    scanner = RowScanner.new(str, col_sep, quote_char, skip_blanks, liberal)
     rows = []
-    each_raw_row(str, col_sep, quote_char, skip_blanks, liberal) { |r| rows << r }
+    while (r = scanner.next_row)
+      rows << r
+    end
     rows
   end
 
@@ -355,212 +623,6 @@ class CSV
     quote_char.frozen? ? quote_char : quote_char.dup
   end
 
-  # Scan by byte so that indexing past non-ASCII text stays linear. A
-  # delimiter cannot start inside a UTF-8 character. A field takes one
-  # byteslice, with doubled quotes unescaped only when present.
-  def self.each_raw_row(str, col_sep, quote_char, skip_blanks, liberal = false,
-                        partial: false, line: 1)
-    # CRuby's option checks run before any row is read, so an empty
-    # input with bad options raises just as a full one does
-    col_sep = normalize_col_sep(col_sep)
-    quote_char = normalize_quote_char(quote_char)
-    n = str.bytesize
-    sl = col_sep.bytesize
-    sb = col_sep.getbyte(0)
-    ql = quote_char.nil? ? 0 : quote_char.bytesize
-    qb = ql > 0 ? quote_char.getbyte(0) : -1
-    # A delimiter at the very end may be a prefix of a longer one,
-    # including CRLF. Leave it until the following bytes are available.
-    limit = n
-    if partial
-      width = sl > ql ? sl : ql
-      limit = n - (width > 1 ? width : 2) + 1
-    end
-    last_end = 0
-    # byteindex refuses an offset inside a character and a needle that
-    # is not valid in its encoding, so the C-scan fast path is taken
-    # only when every offset the scan stops at is a character boundary
-    # (just past a delimiter) and the needles are valid and encoding-
-    # compatible; anything else keeps the per-byte walk, which reads
-    # any bytes at all.
-    fast = str.valid_encoding? && col_sep.valid_encoding? &&
-           (quote_char.nil? || quote_char.valid_encoding?) &&
-           (col_sep.ascii_only? || col_sep.encoding == str.encoding) &&
-           (quote_char.nil? || quote_char.ascii_only? || quote_char.encoding == str.encoding)
-    row = []
-    field = nil
-    quoted = false
-    started = false
-    i = 0
-    # each needle's next occurrence, cached across fields (-2
-    # unsearched, -1 none left): a cached occurrence at or after `i`
-    # is still the next one, so a needle is searched again only once
-    # `i` passes it and the searches walk the input once per needle
-    # in all. Searching afresh at every field would rescan to the
-    # end for a needle that never occurs, which is quadratic.
-    nx0 = -2
-    nx1 = -2
-    nx2 = -2
-    nx3 = -2
-
-    while i < limit
-      # up to the next delimiter: a quote, col_sep or a line end
-      j = i
-      if fast
-        j = n
-        if sl == 1 && ql <= 1
-          # a delimiter standing at i (the separator after a quoted
-          # field, a quote opening one) needs no C scan to find:
-          # one-byte delimiters are ASCII, so a byte match is a
-          # character match, and the cached occurrences stay valid
-          # (none is passed without the refresh check below seeing
-          # it)
-          b = str.getbyte(i)
-          j = i if b == 10 || b == 13 || b == sb || b == qb
-        end
-        if j == n
-          if nx0 == -2 || (nx0 >= 0 && nx0 < i)
-            q = str.byteindex("\n", i)
-            nx0 = q.nil? ? -1 : q
-          end
-          j = nx0 if nx0 >= 0 && nx0 < j
-          if nx1 == -2 || (nx1 >= 0 && nx1 < i)
-            q = str.byteindex("\r", i)
-            nx1 = q.nil? ? -1 : q
-          end
-          j = nx1 if nx1 >= 0 && nx1 < j
-          if ql > 0
-            if nx2 == -2 || (nx2 >= 0 && nx2 < i)
-              q = str.byteindex(quote_char, i)
-              nx2 = q.nil? ? -1 : q
-            end
-            j = nx2 if nx2 >= 0 && nx2 < j
-          end
-          if nx3 == -2 || (nx3 >= 0 && nx3 < i)
-            q = str.byteindex(col_sep, i)
-            nx3 = q.nil? ? -1 : q
-          end
-          j = nx3 if nx3 >= 0 && nx3 < j
-        end
-      else
-        while j < n
-          b = str.getbyte(j)
-          break if b == 10 || b == 13
-          break if b == qb && (ql == 1 || bytes_at?(str, j, quote_char, ql))
-          break if b == sb && (sl == 1 || bytes_at?(str, j, col_sep, sl))
-          j += 1
-        end
-      end
-      if j > i
-        piece = str.byteslice(i, j - i)
-        field = field.nil? ? piece : field + piece
-        started = true
-      end
-      i = j
-      break if i >= limit
-      b = str.getbyte(i)
-
-      # a col_sep standing here wins over a quote_char that is its
-      # first character, as in CRuby (a "\";" separator splits where
-      # a lone quote would open a field)
-      if b == sb && (sl == 1 || bytes_at?(str, i, col_sep, sl))
-        row << (field.nil? ? (quoted ? "" : nil) : field)
-        field = nil
-        quoted = false
-        started = true
-        i += sl
-      elsif b == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql)) && (!field.nil? || quoted)
-        # a quote inside an unquoted field, or after a quoted one's close
-        raise MalformedCSVError.new("Illegal quoting in line #{line}.") unless liberal
-        field = field.nil? ? quote_char : field + quote_char
-        i += ql
-      elsif b == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql))
-        q0 = i
-        quoted = true
-        started = true
-        i += ql
-        # up to the quote that closes the field; a doubled quote inside stands
-        # for one literal quote
-        s0 = i
-        doubled = false
-        closed = false
-        while !closed
-          if fast
-            p = nil
-            if ql == 1
-              # a short quoted field closes within a few bytes: peek
-              # at them before paying for a C scan, whose call
-              # overhead is the whole cost at that size (a one-byte
-              # quote is ASCII, so a byte match is a character match
-              # at the boundary `i` stands on)
-              k = i
-              lim = i + 16 < n ? i + 16 : n
-              while k < lim
-                if str.getbyte(k) == qb
-                  p = k
-                  break
-                end
-                k += 1
-              end
-            end
-            if p.nil?
-              p = str.byteindex(quote_char, i)
-              return last_end if partial && p.nil?
-              raise MalformedCSVError.new("Unclosed quoted field") if p.nil?
-            end
-            i = p
-          else
-            while i < n
-              break if str.getbyte(i) == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql))
-              i += 1
-            end
-            return last_end if partial && i >= n
-            raise MalformedCSVError.new("Unclosed quoted field") if i >= n
-          end
-          return last_end if partial && i + ql >= limit
-          if i + ql < n && bytes_at?(str, i + ql, quote_char, ql)
-            doubled = true
-            i += ql + ql
-          else
-            closed = true
-          end
-        end
-        piece = str.byteslice(s0, i - s0)
-        piece = piece.gsub(quote_char + quote_char, quote_char) if doubled
-        field = field.nil? ? piece : field + piece
-        i += ql
-        if i < n
-          b = str.getbyte(i)
-          unless b == 10 || b == 13 || (b == sb && (sl == 1 || bytes_at?(str, i, col_sep, sl)))
-            raise MalformedCSVError.new("Any value after quoted field isn't allowed in line #{line}.") unless liberal
-            # the field is its text as written, quotes and all
-            field = str.byteslice(q0, i - q0)
-            quoted = false
-          end
-        end
-      else
-        # a line end: LF, CRLF or CR
-        crlf = b == 13 && i + 1 < n && str.getbyte(i + 1) == 10
-        i += crlf ? 2 : 1
-        row << (field.nil? ? (quoted ? "" : nil) : field) if started
-        last_end = i
-        unless skip_blanks && row.empty?
-          yield row
-          line += 1
-        end
-        row = []
-        field = nil
-        quoted = false
-        started = false
-      end
-    end
-
-    return last_end if partial
-    row << (field.nil? ? (quoted ? "" : nil) : field) if started
-    yield row unless row.empty?
-  end
-
-  # Whether the bytes of `pat` (pl of them) start at byte i of `str`.
   def self.bytes_at?(str, i, pat, pl)
     return false if i + pl > str.bytesize
     k = 0
@@ -604,10 +666,11 @@ class CSV
     src = (block_given? || !converters.nil?) && !str.frozen? ? str.dup : str
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
+    scanner = RowScanner.new(src, col_sep, quote_char, skip_blanks, liberal_parsing)
 
     if hdrs.nil? && !infer
       out = []
-      each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
+      while (r = scanner.next_row)
         if block_given?
           yield convert_row(r, converters)
         else
@@ -620,7 +683,7 @@ class CSV
 
     hstate = hdrs.nil? ? nil : header_index_state(hdrs)
     rows = []
-    each_raw_row(src, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
+    while (r = scanner.next_row)
       if hdrs.nil?
         hdrs = r
         hstate = header_index_state(hdrs)
@@ -638,31 +701,19 @@ class CSV
     Table.new(rows, hdrs, hstate)
   end
 
-  # The first row of `str`, or nil when it holds none. The rest of `str` is
-  # not parsed, as in CRuby.
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
                       skip_blanks: false, converters: nil, liberal_parsing: false)
     explicit = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
+    scanner = RowScanner.new(str, col_sep, quote_char, skip_blanks, liberal_parsing)
     if infer
-      hdrs = nil
-      data = nil
-      each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
-        if hdrs.nil?
-          hdrs = r
-        else
-          data = r
-          break
-        end
-      end
+      hdrs = scanner.next_row
+      return nil if hdrs.nil?
+      data = scanner.next_row
       return nil if data.nil?
       return Row.new(hdrs, convert_row(data, converters))
     end
-    row = nil
-    each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
-      row = r
-      break
-    end
+    row = scanner.next_row
     return nil if row.nil?
     return Row.new(explicit, convert_row(row, converters)) unless explicit.nil?
     convert_row(row, converters)
@@ -682,11 +733,8 @@ class CSV
          liberal_parsing: liberal_parsing)
   end
 
-  # CSV.foreach(path) { |row| ... } -- the rows of a file, one at a time.
   def self.foreach(path, col_sep: ",", quote_char: "\"", headers: false,
                    skip_blanks: false, converters: nil, liberal_parsing: false)
-    # Open before validating, even on empty input. Putting Row.new in a
-    # File.open block retains Row even when the program never uses CSV.
     file = File.open(path)
     begin
       col_sep = normalize_col_sep(col_sep)
@@ -694,45 +742,22 @@ class CSV
       hdrs = parse_header_list(headers, col_sep, quote_char)
       hstate = hdrs.nil? ? nil : header_index_state(hdrs)
       want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-      each_file_row(file, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
+      scanner = FileRowScanner.new(file, col_sep, quote_char, skip_blanks, liberal_parsing)
+      while (r = scanner.next_row)
         if want_hdrs
           hdrs = r
           hstate = header_index_state(hdrs)
           want_hdrs = false
-          nil # A header alone never calls the user's block.
         elsif hdrs.nil?
           yield convert_row(r, converters)
         else
           yield Row.new(hdrs, convert_row(r, converters), header_state: hstate)
         end
       end
+      nil
     ensure
       file.close
     end
-  end
-
-  def self.each_file_row(file, col_sep, quote_char, skip_blanks, liberal)
-    chunk_size = 32_768
-    buf = file.read(chunk_size)
-    return nil if buf.nil?
-    buf.force_encoding(file.external_encoding)
-    next_line = 1
-    until file.eof?
-      used = each_raw_row(buf, col_sep, quote_char, skip_blanks, liberal,
-                          partial: true, line: next_line) do |r|
-        next_line += 1
-        yield r
-      end
-      left = buf.bytesize - used
-      part = file.read(left > chunk_size ? left : chunk_size)
-      break if part.nil?
-      part.force_encoding(file.external_encoding)
-      buf = left == 0 ? part : buf.byteslice(used, left) + part
-    end
-    each_raw_row(buf, col_sep, quote_char, skip_blanks, liberal, line: next_line) do |r|
-      yield r
-    end
-    nil
   end
 
   # ---- generating ----
@@ -979,15 +1004,10 @@ class CSV
 
   def shift
     if @raw_rows.nil?
-      raw = []
-      src = @string.dup
-      CSV.each_raw_row(src, @col_sep, @quote_char, @skip_blanks,
-                       @liberal_parsing) do |r|
-        raw << r
-      end
-      @raw_rows = raw
-      if @infer_headers && !raw.empty?
-        @read_headers = raw[0]
+      @raw_rows = CSV.split_rows(@string.dup, @col_sep, @quote_char, @skip_blanks,
+                                 @liberal_parsing)
+      if @infer_headers && !@raw_rows.empty?
+        @read_headers = @raw_rows[0]
         @header_state = CSV.header_index_state(@read_headers)
         @pos = 1
       end

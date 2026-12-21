@@ -1,0 +1,17 @@
+:render
+Missing
+"undefined method 'render' for class 'Missing'"
+:render
+Empty
+"undefined method 'render' for module 'Empty'"
+:instance_method
+7
+[:render]
+:render
+Missing
+"unseen_render_xyz"
+Missing
+:unseen_render_xyz
+Missing
+"odd\"name"
+"undefined method 'odd\"name' for class 'Missing'"

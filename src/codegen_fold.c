@@ -1474,7 +1474,11 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   Buf cb; memset(&cb, 0, sizeof cb);
   /* an Integer answer that can be nil: nil searches right, as false does */
   int fa_o = find_any && fa_t == TY_INT && emit_iter_step_tail_o(c, &st, TY_INT, &cb);
-  if (!fa_o) emit_iter_step_tail(c, &st, &cb);
+  TyKind step_t = fa_o ? TY_INT : emit_iter_step_tail(c, &st, &cb);
+  /* a `next` of another kind (`next "s" if c`) leaves the step's value
+     boxed whatever the tail: it takes the boxed answer's check below */
+  int step_boxed = !fa_o && step_t == TY_POLY;
+  if (step_boxed) find_any = 0;
   g_indent = save;
   if (fa_o) {
     int tcmp = ++g_tmp;
@@ -1507,12 +1511,12 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else %s\n", left);
   }
-  else if (repr_of(c, bb[bn - 1]).kind == RK_BOXED || (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN)) {
+  else if (step_boxed || repr_of(c, bb[bn - 1]).kind == RK_BOXED || (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN)) {
     /* (a Rational or a Bignum answer is a number: boxed, it takes the same
        check; so does an answer of a kind the search does not take, which
        may still be nil, `"a" if c`: the check raises CRuby's TypeError for
        what is not nil) */
-    if (repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
+    if (!step_boxed && repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
       free(cb.p); cb = bx;
     }
@@ -2721,6 +2725,20 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
   return 1;
 }
 
+/* Whether the chunk folds below take `block`, whose last statement `key`
+   gives the key: an Integer, a boxed key (a nilable Integer among them)
+   where the fold keeps it boxed (keeps_boxed), or true/false where the fold
+   boxes the key back (keeps_bool), and no `next` that gives another. Any
+   other key takes the general chunk walk. */
+static int chunk_key_int_fold(Compiler *c, int block, int key, int keeps_boxed, int keeps_bool) {
+  Repr r = repr_of(c, key);
+  int int_key = r.kind == RK_SCALAR && r.as_ty == TY_INT;
+  int boxed_key = keeps_boxed && (r.kind == RK_BOXED || (r.kind == RK_OPT && r.as_ty == TY_INT));
+  int bool_key = keeps_bool && r.kind == RK_SCALAR && r.as_ty == TY_BOOL;
+  if (!int_key && !boxed_key && !bool_key) return 0;
+  return vp_first_jump(c->nt, nt_ref(c->nt, block, "body"), VJ_NEXT) < 0;
+}
+
 /* int_array.slice_when { |a, b| cond }.inspect  or
    int_array.chunk { |x| key }[.to_a].inspect  ->  inspect string.
    Emits setup to g_pre and the result variable to b. Returns 1 if handled. */
@@ -2814,6 +2832,11 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   }
 
   /* chunk { |x| key_expr } -- group consecutive elements by key */
+  if (!chunk_key_int_fold(c, block, bb[bn - 1], 1, 0)) return 0;
+  /* A boxed key keeps chunk's key protocol (sp_chunk_key_role): nil and
+     :_separator drop the element and end the run, :_alone makes a run of
+     the one element. */
+  int boxed_key = repr_of(c, bb[bn - 1]).kind != RK_SCALAR;
   int ta = ++g_tmp, tkeys = ++g_tmp, tgrps = ++g_tmp, tcur = ++g_tmp;
   int tpk = ++g_tmp, ti = ++g_tmp, tstr = ++g_tmp, tj = ++g_tmp, tres = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, pr, &rb);
@@ -2822,15 +2845,20 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   /* rooted for the walk, as the slice_when arm above roots its receiver */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", ta);
   emit_indent(g_pre, g_indent);
-  emit_root_new(g_pre, "sp_IntArray", tkeys, "\n");
+  emit_root_new(g_pre, boxed_key ? "sp_PolyArray" : "sp_IntArray", tkeys, "\n");
   emit_indent(g_pre, g_indent);
   emit_root_new(g_pre, "sp_PtrArray", tgrps, "\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_IntArray *_t%d = NULL;\n", tcur);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_int _t%d = 0;\n", tpk);
+  if (boxed_key) emit_root_rbval(g_pre, tpk, NULL, "\n");
+  else buf_printf(g_pre, "sp_int _t%d = 0;\n", tpk);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++) {\n", ti, ti, ta, ti);
+  /* the element as yielded, with its nil, before the block can replace it */
+  int tel = ++g_tmp;
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "sp_oint _t%d = sp_IntArray_oget(_t%d, _t%d);\n", tel, ta, ti);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "lv_%s = ", p0);
   bp_elem_read(c, block, BP0(c, block), "Int", ta, ti, g_pre);
@@ -2840,28 +2868,46 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   int view = view_push_binding(c, block, &binding, bb, bn);
   emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
   int save = g_indent; g_indent++;
-  Buf kb; memset(&kb, 0, sizeof kb); emit_expr(c, bb[bn - 1], &kb); g_indent = save;
-  Repr kr = repr_of(c, bb[bn - 1]);
+  Buf kb; memset(&kb, 0, sizeof kb);
+  if (boxed_key) emit_boxed(c, bb[bn - 1], &kb); else emit_expr(c, bb[bn - 1], &kb);
+  g_indent = save;
   if (view >= 0) view_pop(c, view);
+  int trole = -1;
+  char tkey[32];
   emit_indent(g_pre, g_indent + 1);
-  if (kr.kind == RK_BOXED)
-    buf_printf(g_pre, "sp_int _tkey_%d = sp_poly_to_i(%s);\n", ta, kb.p ? kb.p : "sp_box_int(0)");
-  else
-    buf_printf(g_pre, "sp_int _tkey_%d = %s;\n", ta, kb.p ? kb.p : "0");
+  if (boxed_key) {
+    int tk = ++g_tmp; trole = ++g_tmp;
+    snprintf(tkey, sizeof tkey, "_t%d", tk);
+    emit_root_rbval(g_pre, tk, kb.p, "\n");
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "sp_ChunkKeyRole _t%d = sp_chunk_key_role(%s);\n", trole, tkey);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d == SP_CHUNK_DROP) { _t%d = NULL; continue; }\n", trole, tcur);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (!_t%d || _t%d == SP_CHUNK_ALONE || !sp_poly_rb_equal(_t%d, %s)) {\n", tcur, trole, tpk, tkey);
+  }
+  else {
+    snprintf(tkey, sizeof tkey, "_tkey_%d", ta);
+    buf_printf(g_pre, "sp_int %s = %s;\n", tkey, kb.p ? kb.p : "0");
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d == 0 || %s != _t%d) {\n", ti, tkey, tpk);
+  }
   free(kb.p);
-  emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "if (_t%d == 0 || _tkey_%d != _t%d) {\n", ti, ta, tpk);
   emit_indent(g_pre, g_indent + 2);
   buf_printf(g_pre, "_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);\n", tcur, tcur);
   emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, "sp_IntArray_push(_t%d, _tkey_%d);\n", tkeys, ta);
+  buf_printf(g_pre, boxed_key ? "sp_PolyArray_push(_t%d, %s);\n" : "sp_IntArray_push(_t%d, %s);\n", tkeys, tkey);
   emit_indent(g_pre, g_indent + 2);
   buf_printf(g_pre, "sp_PtrArray_push(_t%d, _t%d);\n", tgrps, tcur);
   emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, "_t%d = _tkey_%d;\n", tpk, ta);
+  buf_printf(g_pre, "_t%d = %s;\n", tpk, tkey);
   emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_IntArray_push_o(_t%d, sp_IntArray_oget(_t%d, _t%d));\n", tcur, ta, ti);   /* the element with its nil */
+  buf_printf(g_pre, "sp_IntArray_push_o(_t%d, _t%d);\n", tcur, tel);
+  if (boxed_key) {
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d == SP_CHUNK_ALONE) _t%d = NULL;\n", trole, tcur);
+  }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   /* build inspect string */
   emit_indent(g_pre, g_indent);
@@ -2873,7 +2919,8 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_String_append(_t%d, \"[\");\n", tstr);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_String_append(_t%d, sp_int_to_s(sp_IntArray_get(_t%d, _t%d)));\n", tstr, tkeys, tj);
+  if (boxed_key) buf_printf(g_pre, "sp_String_append(_t%d, sp_poly_inspect(sp_PolyArray_get(_t%d, _t%d)));\n", tstr, tkeys, tj);
+  else buf_printf(g_pre, "sp_String_append(_t%d, sp_int_to_s(sp_IntArray_get(_t%d, _t%d)));\n", tstr, tkeys, tj);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_String_append(_t%d, \", \");\n", tstr);
   emit_indent(g_pre, g_indent + 1);
@@ -2891,9 +2938,10 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
 
 /* hash.chunk { |k, v| key }.to_a -> a poly array of [key, [[k, v], ...]] pairs
    grouping consecutive entries by the block key. The key is boxed, so any key
-   type works, and CRuby's separator protocol applies: a nil or :_separator key
-   drops the entry and breaks the current run; :_alone chunks one entry per
-   group. Emits setup to g_pre and the result variable to b. */
+   type works, and CRuby's separator protocol applies (sp_chunk_key_role): a
+   nil or :_separator key drops the entry and breaks the current run; :_alone
+   chunks one entry per group; another `_` Symbol raises. Emits setup to g_pre
+   and the result variable to b. */
 static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *hn = ty_hash_cname(hr.as_ty);
@@ -2907,11 +2955,8 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
   const char *p0 = rename_local(p0n);
   const char *p1 = rename_local(p1n);
   TyKind kt = hr.key, vt = hr.val;
-  int sep_id = comp_sym_intern(c, "_separator");
-  int alone_id = comp_sym_intern(c, "_alone");
-
   int th = ++g_tmp, tout = ++g_tmp, tcur = ++g_tmp, tpair = ++g_tmp, tkv = ++g_tmp;
-  int tkey = ++g_tmp, tpk = ++g_tmp, thas = ++g_tmp, tnew = ++g_tmp, ti = ++g_tmp;
+  int tkey = ++g_tmp, tpk = ++g_tmp, thas = ++g_tmp, tnew = ++g_tmp, ti = ++g_tmp, trole = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, pr, &rb);
   emit_indent(g_pre, g_indent);
   emit_root_ptr_kind(g_pre, hn, "Hash", th, rb.p ? rb.p : "", "\n");
@@ -2982,11 +3027,11 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
   }
 
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL || (_t%d.tag == SP_TAG_SYM && _t%d.v.i == (sp_sym)%d))"
-                    " { _t%d = 0; continue; }\n", tkey, tkey, tkey, sep_id, thas);
+  buf_printf(g_pre, "sp_ChunkKeyRole _t%d = sp_chunk_key_role(_t%d);\n", trole, tkey);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "if (_t%d.tag == SP_TAG_SYM && _t%d.v.i == (sp_sym)%d) { _t%d = 1; _t%d = 0; }\n",
-             tkey, tkey, alone_id, tnew, thas);
+  buf_printf(g_pre, "if (_t%d == SP_CHUNK_DROP) { _t%d = 0; continue; }\n", trole, thas);
+  emit_indent(g_pre, g_indent + 1);
+  buf_printf(g_pre, "if (_t%d == SP_CHUNK_ALONE) { _t%d = 1; _t%d = 0; }\n", trole, tnew, thas);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "else if (!_t%d || !sp_poly_rb_equal(_t%d, _t%d)) { _t%d = 1; _t%d = 1; _t%d = _t%d; }\n",
              thas, tpk, tkey, tnew, thas, tpk, tkey);
@@ -3043,6 +3088,7 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return 0;
+  if (!chunk_key_int_fold(c, block, bb[bn - 1], 0, 1)) return 0;
   const char *p0n = block_param_name(c, block, 0);
   if (!p0n) return 0;
   const char *p0 = rename_local(p0n);
@@ -3073,10 +3119,7 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   Repr kr = repr_of(c, bb[bn - 1]);
   if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent + 1);
-  if (kr.kind == RK_BOXED)
-    buf_printf(g_pre, "sp_int _tkey_%d = sp_poly_to_i(%s);\n", ta, kb.p ? kb.p : "sp_box_int(0)");
-  else
-    buf_printf(g_pre, "sp_int _tkey_%d = %s;\n", ta, kb.p ? kb.p : "0");
+  buf_printf(g_pre, "sp_int _tkey_%d = %s;\n", ta, kb.p ? kb.p : "0");
   free(kb.p);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "if (!_t%d || _tkey_%d != _t%d) {\n", thas, ta, tpk);
@@ -3367,10 +3410,11 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     }
     emit_indent(g_pre, g_indent + 1);
     emit_root_rbval(g_pre, tk, kb.p, "\n"); free(kb.p);
-    int sep_id = comp_sym_intern(c, "_separator"), alone_id = comp_sym_intern(c, "_alone");
+    int trole = ++g_tmp;
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL || (_t%d.tag == SP_TAG_SYM && _t%d.v.i == (sp_sym)%d)) {\n",
-               tk, tk, tk, sep_id);
+    buf_printf(g_pre, "sp_ChunkKeyRole _t%d = sp_chunk_key_role(_t%d);\n", trole, tk);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "if (_t%d == SP_CHUNK_DROP) {\n", trole);
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, "if (_t%d) { sp_PolyArray *_pr = sp_PolyArray_new(); SP_GC_ROOT(_pr); sp_PolyArray_push(_pr, _t%d); sp_PolyArray_push(_pr, sp_box_poly_array(_t%d)); sp_PolyArray_push(_t%d, sp_box_poly_array(_pr)); _t%d = 0; }\n",
                thas, tpk, tcur, tout, thas);
@@ -3378,7 +3422,7 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     buf_puts(g_pre, "continue;\n");
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "if (_t%d.tag == SP_TAG_SYM && _t%d.v.i == (sp_sym)%d) {\n", tk, tk, alone_id);
+    buf_printf(g_pre, "if (_t%d == SP_CHUNK_ALONE) {\n", trole);
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, "if (_t%d) { sp_PolyArray *_pr = sp_PolyArray_new(); SP_GC_ROOT(_pr); sp_PolyArray_push(_pr, _t%d); sp_PolyArray_push(_pr, sp_box_poly_array(_t%d)); sp_PolyArray_push(_t%d, sp_box_poly_array(_pr)); _t%d = 0; }\n",
                thas, tpk, tcur, tout, thas);

@@ -8669,6 +8669,9 @@ int sp_exc_protect(void (*fn)(void *), void *ctx);   /* lib/sp_exc.c */
    is inspected: an inspect that raises and rescues takes none of it. */
 SP_NORETURN void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key);
 SP_NORETURN void sp_raise_key_not_found(sp_RbVal key);
+/* ...with the key's whole inspect (ENV.fetch, Thread#fetch): Hash#fetch's
+   cuts it short */
+SP_NORETURN void sp_raise_key_not_found_whole(sp_RbVal key);
 /* Array#join for a mixed-element (poly) array: to_s each element via
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */
@@ -9141,6 +9144,9 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
    the [member, value] pairs Struct#to_h yields, where the value's own map
    yields its values; anything else is walked as it is. */
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
+/* `x.to_h { ... }` on a boxed value: the block runs on each element (a Hash's and a Struct's key and value as two
+   values), and each answer is checked as it comes, with Array#to_h's message for an Array and Enumerable's else */
+sp_RbVal sp_poly_to_h_blk(sp_RbVal v, struct sp_Proc *blk);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
 /* Hash#slice probes with the supplied key. Only an ordinary Hash can
    snapshot a mutable String before the probe. An identity Hash must
@@ -9905,7 +9911,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVa
   if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
   if (has_dflt) return dflt;
   sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
-  sp_raise_key_not_found(key);
+  sp_raise_key_not_found_whole(key);
   return sp_box_nil();
 }
 /* Integer-returning counterpart of sp_poly_index_poly for `poly[int]` where
@@ -10132,17 +10138,20 @@ int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 void sp_bivar_inspect_at(sp_String *s, const void *obj, sp_int pos, int sep);
 void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos);
-/* A name on a builtin value (a boxed receiver the map holds) cannot be set on
-   or removed from a frozen one: FrozenError. A class value keeps its ivars
-   elsewhere and is not checked. */
-SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
-  if (sp_poly_frozen(o) && o.tag != SP_TAG_CLASS) {
+/* Reflective writes to class slots and builtin map entries report
+   the same frozen receiver, before changing either store. */
+SP_UNUSED static SP_O0_INLINE void sp_ivar_frozen_check(sp_RbVal o) {
+  if (sp_poly_frozen(o)) {
     /* rooted: the receiver's inspect allocates before the message is built */
     SP_GC_ROOT_RBVAL(o);
     const char *what = sp_str_concat((&("\xff" "can't modify frozen ")[1]), sp_poly_class_name(o));
     SP_GC_ROOT_STR(what);
     sp_raise_frozen_obj(o, what);
   }
+}
+/* A class checks before dispatching to its declared slot or the map. */
+SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
+  if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   sp_bivar_frozen_check(o);
@@ -10728,13 +10737,14 @@ static inline int sp_ivar_sort(int *ix, sp_ivrank *rk, int n) {
 }
 /* Builtin values have no ivar slots, but reflection still validates a
    dynamic name before answering nil/false or raising for a frozen set. */
-static SP_O0_INLINE void sp_ivar_name_check(sp_RbVal value) {
+static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
   SP_GC_ROOT_RBVAL(value);
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) ||
       sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
     sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
+  return name;
 }
 /* The member of the `n` a Struct constructor's keyword key that is not a
    Symbol or String indexes, as CRuby's rb_struct_pos takes one: converted
@@ -13868,6 +13878,7 @@ sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut);
    replacement */
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
+const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once);
 /* A key or value the typed original has no representation for: the
    sibling of sp_raise_writeback_kind for a hash. */
 SP_NORETURN SP_COLD void sp_raise_hash_writeback_kind(sp_RbVal v, const char *what, const char *into);
@@ -15513,6 +15524,22 @@ static SP_O0_INLINE sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w
 }
 
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth);
+/* What chunk does with an element, given the key its block answers (CRuby's
+   chunk_ii): nil and :_separator drop the element and end the run, :_alone
+   makes a run of the one element, and any other Symbol beginning with an
+   underscore is reserved. */
+typedef enum { SP_CHUNK_KEY, SP_CHUNK_DROP, SP_CHUNK_ALONE } sp_ChunkKeyRole;
+static inline sp_ChunkKeyRole sp_chunk_key_role(sp_RbVal key) {
+  if (key.tag == SP_TAG_NIL) return SP_CHUNK_DROP;
+  if (key.tag != SP_TAG_SYM) return SP_CHUNK_KEY;
+  sp_sym id = (sp_sym)key.v.i;
+  const char *name = sp_sym_to_s(id);
+  if (!name || name[0] != '_') return SP_CHUNK_KEY;
+  /* By id, not by spelling: :"_alone\0x" is reserved too. */
+  if (id == sp_sym_intern("_separator")) return SP_CHUNK_DROP;
+  if (id == sp_sym_intern("_alone")) return SP_CHUNK_ALONE;
+  sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
+}
 static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);
 /* any?, all? and none? test what the block answers, or, given no block
    (a send handing on a method's `&b` that holds nil), the item itself */

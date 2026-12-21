@@ -394,9 +394,14 @@ void class_unpin_ivar(ClassInfo *ci, const char *name) {
    takes the form its values give it, as it does with no seed. Where the
    emitter would convert such a Hash into the seed's (a Symbol-keyed
    parameter, a poly-valued return), the conversion is a copy, so a change
-   through one name would not be seen through the other: those give way too. */
+   through one name would not be seen through the other: those give way too.
+   So does a `Hash[untyped, untyped]` seed (an sp_PolyPolyHash) reached by a
+   Hash inference keys by one class: widening it is the same copy, refused
+   for a Hash the program keeps filling (`@form = fields`, then
+   `fields[k] = v`), though any Hash is what the seed declares. */
 static int seed_form_gives_way(TyKind seed, TyKind val) {
-  return ty_is_hash(seed) && seed != TY_POLY_POLY_HASH && val == TY_POLY_POLY_HASH;
+  if (!ty_is_hash(seed) || !ty_is_hash(val) || seed == val) return 0;
+  return seed == TY_POLY_POLY_HASH || val == TY_POLY_POLY_HASH;
 }
 
 /* A box written into an ivar, or answered by a return, the seed gives a
@@ -2744,6 +2749,10 @@ static int strict_rbs_slot_equiv(TyKind decl, TyKind settled) {
       (ty_is_string(settled)))
     return 1;
   if (decl == TY_INT && settled == TY_BIGINT) return 1;
+  /* `Hash[untyped, untyped]` declares any Hash: its seed gives way to a Hash
+     of another form (seed_form_gives_way), and the slot settles on that form
+     or, where forms mix, on the box the declaration was read as before. */
+  if (decl == TY_POLY_POLY_HASH && (ty_is_hash(settled) || settled == TY_POLY)) return 1;
   return 0;
 }
 

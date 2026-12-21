@@ -24424,7 +24424,8 @@ static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm
   CplanValueEq op = cplan_reopen_nil_equality(c, id, arm, recv, nm);
   if (op == CVE_NONE) emit_reopen_primitive_call(c, id, arm.ci, arm.mi, recv, b);
   else {
-    int argc, mark = g_argov.n;
+    ViewMark mark = view_mark();
+    int argc;
     const int *args = nt_call_args(c->nt, id, &argc);
     Buf pre = {0}, arg = {0}, call = {0}, *outer = g_pre;
     g_pre = &pre;
@@ -24432,6 +24433,12 @@ static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm
     /* Keyword parameters read their individual values. Holding the
        entire Hash would let the binder run those values again. */
     if (nt_argv_has_keywords(c->nt, args, argc)) emit_keyword_operands(c, args[0], 0);
+    else if (repr_as_ty(c, args[0]) == TY_UNKNOWN) {
+      /* An untyped expression can produce a value when boxed. Both
+         arms must read that box, including through parentheses. */
+      int held = hold_operand_pre(c, args[0], TY_POLY, 1, ++g_tmp, 1);
+      view_bind_typed_temp(c, args[0], held, TY_POLY);
+    }
     else hold_and_bind_pre(c, args[0], 1);
     buf_puts(b, "({ "); buf_drain_to(&pre, b);
     buf_printf(b, "_t%d.nil ? ({ ", t);
@@ -24446,7 +24453,7 @@ static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm
     buf_drain_to(&pre, b);
     buf_printf(b, "%s; }); })", call.p);
     free(arg.p); free(call.p);
-    view_unbind(mark);
+    view_unwind(mark);
     g_pre = outer;
   }
   if (wo) buf_puts(b, ")");

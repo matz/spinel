@@ -9234,13 +9234,32 @@ static int lr_written_in(Compiler *c, int node, int f) {
   }
   return 0;
 }
+/* An alias statement under an if or unless the run decides, in the class body
+   straight (`class << Row; alias saved [] if c; end`): a capture all the same,
+   whose flag (rewrite_builtin_cm_alias_calls) is written only on the arm that
+   runs it, so a call reads whether the run made it. */
+static int lr_record_capture_cond(Compiler *c, const LrDef *v) {
+  if (!v->may || v->kind != LR_ALIAS || v->may == LR_MAY_IN || v->gate) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || v->node < 0 || v->node >= nt->count) return 0;
+  int conds = 0;
+  for (int a = par[v->node]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return conds > 0;
+    if (k == NK_IfNode || k == NK_UnlessNode) { conds++; continue; }
+    if (k != NK_StatementsNode) return 0;
+  }
+  return 0;
+}
 static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out, int *found);
 static int lr_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Both an early visibility word and the settled history need to
    distinguish an original constructor from a user-defined []. */
 static int lr_record_capture(Compiler *c, int cls, const LrDef *v) {
   return cls >= 0 && v && v->kind == LR_ALIAS && v->target && is_aref_name(v->target) &&
-         !v->unplaced && !v->body && !v->may && !elab_point_may(c, v->node) && !elab_point_partial(c, v->node) &&
+         !v->unplaced && !v->body && (lr_record_capture_cond(c, v) || (!v->may && !elab_point_may(c, v->node))) &&
+         !elab_point_partial(c, v->node) &&
          elab_record_class_of(c, cls) == cls && lr_builtin_cmethod_at(c, cls, v->target, elab_point_of(c, v->node));
 }
 
@@ -16785,7 +16804,7 @@ int elab_builtin_new_vis_at(Compiler *c, int cls, LoadPoint p) {
    either method ends that run of captures. */
 static int lr_record_alias_visibility(Compiler *c, int cls, LrDef *v, int saved) {
   if (v->cut || v->absent) return saved;
-  if (v->unplaced || v->body || v->may) return -1;
+  if (v->unplaced || v->body || (v->may && !lr_record_capture_cond(c, v))) return -1;
   if (v->kind == LR_VIS) return v->vis;
   if (!lr_record_capture(c, cls, v)) return -1;
   if (saved < 0) {

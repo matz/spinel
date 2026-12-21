@@ -26277,6 +26277,69 @@ static int dmo_class_object_chain(const NodeTable *nt, const char *cls, int dept
   return sup ? dmo_class_object_chain(nt, sup, depth + 1) : 1;
 }
 
+/* Does a constant write make a class of a name on cls's chain of superclasses below anc (`Text = Class.new(...)`),
+   which no body tells the superclass of */
+static int dmo_chain_written(const NodeTable *nt, const char *cls, const char *anc, int depth) {
+  if (sp_streq(cls, anc) || depth > 64) return 0;
+  const char *sup = NULL;
+  for (int id = 0; id < nt->count; id++) {
+    const char *wn = dmo_const_write_name(nt, id);
+    if (wn && sp_streq(wn, cls)) return 1;
+    if (!sup && class_def_is_class(nt, id) && class_def_name(nt, id) && sp_streq(class_def_name(nt, id), cls)) {
+      int sc = class_def_super(nt, id);
+      if (sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode) sup = nt_str(nt, sc, "name");
+    }
+  }
+  return sup ? dmo_chain_written(nt, sup, anc, depth + 1) : 0;
+}
+/* Does a method named x come to cls's instances from where the node at id defines it: its nearest class body is a
+   class cls is under (or cls), or it is no class body at all (a module's, a singleton class's, a block's, a def's, the
+   top level's) */
+static int dmo_def_site_reaches(NodeTable *nt, int id, const char *cls) {
+  const int *par = nt_parents(nt);
+  for (int p = par ? par[id] : -1, d = 0; p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode) {
+      const char *cn = class_def_name(nt, p);
+      return !cn || dmo_class_descends(nt, cls, cn, 0) != 0;
+    }
+    if (k == NK_ModuleNode || k == NK_SingletonClassNode || nt_is_block_kind(k) || k == NK_DefNode) return 1;
+  }
+  return 1;
+}
+/* Does the program define a method named x where cls's instances may take it (dmo_def_site_reaches): a def (not a
+   singleton one), an alias, or an alias_method, define_method or attr call whose names are literals or not (a
+   computed one may be x) */
+static int dmo_name_defined(const NodeTable *cnt, const char *x, const char *cls) {
+  NodeTable *nt = (NodeTable *)cnt;
+  if (!x) return 1;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int hit = 0;
+    if (k == NK_DefNode && nt_ref(nt, id, "receiver") < 0) {
+      const char *dn = nt_str(nt, id, "name");
+      hit = dn && sp_streq(dn, x);
+    } else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      const char *an = nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL;
+      hit = !an || sp_streq(an, x);
+    } else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn || !(is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn))) continue;
+      int an; const int *av = nt_call_args(nt, id, &an);
+      int upto = is_attr_name(cn) ? an : (an > 0 ? 1 : 0);
+      hit = an == 0;
+      for (int i = 0; i < upto && !hit; i++) {
+        const char *v = sym_or_str_literal(nt, av[i]);
+        size_t vl = v ? strlen(v) : 0;
+        hit = !v || sp_streq(v, x) || (is_attr_name(cn) && vl + 1 == strlen(x) && x[vl] == '=' && strncmp(v, x, vl) == 0);
+      }
+    }
+    if (hit && dmo_def_site_reaches(nt, id, cls)) return 1;
+  }
+  return 0;
+}
+
 /* `define_method(:m, A.instance_method(:x))` in the body of class owner, A a class of the program: CRuby binds A's x
    to owner's instances only where owner is A or a class under it (1), and raises TypeError "bind argument must be a
    subclass of A" out of them (0); -1 for another shape, or where the bodies do not tell. The call was left for the
@@ -26288,7 +26351,7 @@ static int dmo_class_bind(const NodeTable *nt, int owner, const char *cn, int sr
   if (!sm || !sp_streq(sm, "instance_method") || nt_ref(nt, src, "block") >= 0 || recv < 0 ||
       nt_kind(nt, recv) != NK_ConstantReadNode) return -1;
   const char *anc = nt_str(nt, recv, "name"), *own = class_def_name(nt, owner);
-  int sn; nt_call_args(nt, src, &sn);
+  int sn; const int *sv = nt_call_args(nt, src, &sn);
   if (!anc || !own || sn != 1) return -1;
   /* (a class of the program's: a builtin's or a module's UnboundMethod is another row's) */
   int anc_class = 0;
@@ -26297,6 +26360,14 @@ static int dmo_class_bind(const NodeTable *nt, int owner, const char *cn, int sr
     anc_class = dn && sp_streq(dn, anc);
   }
   if (anc_class) return dmo_class_descends(nt, own, anc, 0);
+  /* (String, Array or Hash -- the builtins whose subclasses' aliases desugar_body_inherited_alias_at forwards -- under
+     which owner is through the program's classes, none of whose names a constant write makes, of a method the
+     program defines nowhere on owner's chain: owner's own x is that builtin's, and `alias_method(:m, :x)` takes it as
+     CRuby binds it -- 2. A bind_call would dispatch on the receiver, whose class may define x again.) */
+  if ((sp_streq(anc, "String") || sp_streq(anc, "Array") || sp_streq(anc, "Hash")) &&
+      nt_kind(nt, sv[0]) == NK_SymbolNode && dmo_class_descends(nt, own, anc, 0) == 1 && !dmo_chain_written(nt, own, anc, 0) &&
+      !dmo_name_defined(nt, nt_str(nt, sv[0], "value"), own))
+    return 2;
   /* (a builtin class, not a module and not Object or BasicObject, is no class owner is under where owner's chain
      is the program's classes alone up to Object: CRuby raises the same TypeError) */
   if (is_builtin_class_name(anc) && !is_builtin_module_name(anc) && !sp_streq(anc, "Object") && !sp_streq(anc, "BasicObject") &&
@@ -26962,6 +27033,27 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   int in_def = nt_kind(nt, lc->owner) == NK_DefNode;
   int bind = in_def ? -1 : dmo_class_bind(nt, lc->owner, cn, src, blk);
   if (bind == 0) return dmo_bind_type_error(nt, id, src);
+  if (bind == 2 && bv[i] == id) {
+    /* `define_method(:m, String.instance_method(:x))` under String -> `alias_method(:m, :x)`, then made the
+       forwarder an alias written there is (desugar_body_inherited_alias_at, a pass that ran ahead of this one):
+       a subclass's own x does not answer m */
+    int an2; const int *av2 = nt_call_args(nt, id, &an2);
+    int sn2; const int *sv2 = nt_call_args(nt, src, &sn2);
+    if (an2 == 2 && sym_or_str_literal(nt, av2[0])) {
+      if (nt_kind(nt, av2[0]) == NK_StringNode) {
+        char mname[256];
+        snprintf(mname, sizeof mname, "%s", nt_str(nt, av2[0], "content"));
+        nt_node_set_type(nt, av2[0], "SymbolNode");
+        nt_node_set_str(nt, av2[0], "value", mname);
+      }
+      int na[2] = { av2[0], sv2[0] };
+      nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", na, 2);
+      nt_node_set_str(nt, id, "name", "alias_method");
+      nt_node_reset(nt, src, "NilNode");
+      desugar_body_inherited_alias_at(c, lc, id);
+      return 1;
+    }
+  }
   if (bv[i] == id && !in_def) {
     int copy = bind == 1 ? dmo_copy_class_def(nt, id, src) : -1, bound = 0;
     if (copy < 0) copy = dmo_copy_module_def(nt, id, cn, src, blk);

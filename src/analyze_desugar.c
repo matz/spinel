@@ -7882,7 +7882,8 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   *lam = -1;
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) return -1;
   const char *cn = nt_str(nt, st, "name");
-  int r = nt_ref(nt, st, "receiver");
+  /* (`(proc { private }).call`: the literal in parentheses is the literal) */
+  int r = nt_paren_single(nt, nt_ref(nt, st, "receiver"));
   if (!cn || !sp_streq(cn, "call") || r < 0) return -1;
   int blk = -1;
   if (nt_kind(nt, r) == NK_LambdaNode) *lam = blk = r;

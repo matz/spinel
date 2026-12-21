@@ -29814,8 +29814,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
       for (int g = 0, ge; g < nmx; g = ge) {
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
+        /* All arguments of one include or prepend share a statement
+           cell. Any one of them can shadow an inherited constant. */
         int prep = mx[g].kind == LR_PREPEND;
-        int cell = elab_mixin_anc_late(c, ci, &mx[g]) ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
+        int cell = 0;
+        for (int x = g; x < ge; x++) {
+          if (!elab_mixin_anc_late(c, ci, &mx[x])) continue;
+          cell = (int)nt_int(c->nt, mx[x].node, "mixin_anc_cell", 0);
+          break;
+        }
         if ((mx[g].kind == LR_EXTEND || mx[g].kind == LR_SG_PREPEND) && cell) { any_ext_guard = 1; continue; }
         if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         char guard[64] = "";

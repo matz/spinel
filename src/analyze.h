@@ -788,6 +788,8 @@ int elab_method_defs_only(Compiler *c, const char *name);
    instance method of a builtin module among those, or of Object's (Kernel's) table? Not a def only another class
    has, nor the module object's own methods (`name`, `instance_methods`), which the word does not find */
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
+/* does class cls's own body undef or remove name */
+int elab_removes_name(Compiler *c, int cls, const char *name);
 /* Can a module included or prepended by cls supply name through its chain? */
 int elab_mixin_has_method(Compiler *c, int cls, const char *name);
 /* Include the full superclass chain and implicit Object tail. */

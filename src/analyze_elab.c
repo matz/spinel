@@ -9102,6 +9102,18 @@ static int lr_record_alias_at(Compiler *c, int cls, int arg, LoadPoint p) {
 
 static int lr_word_overridden(Compiler *c, int cls, const char *name, LoadPoint p, int *guard, int *replacement);
 
+/* Is node in a block or a lambda inside its class, module or singleton class body (not a begin's rescue body,
+   whose statements the registration places where they run)? */
+static int lr_in_body_block(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par[node], d = 0; p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
+  }
+  return 0;
+}
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -9295,6 +9307,9 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         x->cut = 0;
       }
     else if (attr_r || attr_w) {
+      /* (one that may run partly in its class body, in an iterator's block there, `ARGV.each { attr_reader :v }`,
+         is under a condition: the run tells whether it ran, as for `attr_reader :v if c`) */
+      if (!may && lr_in_body_block(x->c, node)) { LrStmt f; const LrStmt *fs0 = lr_form_stmt(x->c, node, &f); if (fs0 && fs0->fpartial) may = 1; }
       if (attr_r) lr_method(x, cls, sg, an_, node, LR_READER, st, may, NULL);
       if (an_ && attr_w) {
         char *w = setter_name_of(an_);

@@ -10684,6 +10684,13 @@ sp_RbVal sp_poly_splice_range(sp_RbVal recv, sp_Range r, sp_RbVal src) {
     sp_str_aset_range_span(r, (sp_int)sp_str_length(sp_rbval_string_bytes(recv)), &first, &count);
     return sp_poly_splice(recv, first, count, src);
   }
+  /* a receiver that is neither a String nor an Array (a Hash, a user
+     object with []=) takes the Range as its key, stored in place */
+  if (!(recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))) {
+    SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(src);
+    (void)sp_poly_set_poly(recv, sp_box_range(r), src);
+    return recv;
+  }
   /* frozen precedes range validation (CRuby's modify-check runs first) */
   if (recv.tag == SP_TAG_OBJ && sp_typed_arr_frozen(recv)) sp_raise_frozen_array_v(recv);
   r = sp_range_ix(r);   /* an index span: each end through to_int */

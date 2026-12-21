@@ -1538,21 +1538,13 @@ static inline sp_RbVal sp_env_box_read(sp_RbVal v) {
   return v;
 }
 
-/* Mark active in-flight exception messages. Most raises pass string
-   literals (rodata, marker byte ≠ 0xfe → no-op for sp_mark_string),
-   but raises that build messages dynamically via sp_sprintf (e.g.
-   sp_str_to_i_strict's `"invalid value for Integer(): \"%s\""`)
-   hand a heap-allocated string to sp_raise_cls. Without marking, a
-   GC cycle between the raise and the rescue handler reading the
-   message would sweep the message and leave sp_exc_msg[i] dangling.
-   The helper itself is defined further down (after sp_exc_msg /
-   sp_exc_top are declared); only the prototype lives here. */
-static void sp_mark_in_flight_exceptions(void);
-/* Mark the current fiber's in-flight proc-return values; defined with the
-   proc-return machinery (sp_proc_home) further down. */
-static void sp_mark_proc_homes(void);
-/* Mark in-flight valued-break values; defined with the sp_brk machinery. */
-static void sp_mark_brk_vals(void);
+/* The in-flight exception state, the proc-return homes and the break and
+   throw values are marked by lib/sp_exc.c: it owns what they walk, and a
+   marker here was compiled into every program. The at_exit hooks are the
+   TU's own (the table is static below). */
+void sp_mark_in_flight_exceptions(void);   /* lib/sp_exc.c */
+void sp_mark_proc_homes(void);   /* lib/sp_exc.c */
+void sp_mark_brk_vals(void);   /* lib/sp_exc.c */
 /* Mark the registered at_exit hooks; defined with the hook table further down. */
 static void sp_mark_at_exit_hooks(void);
 
@@ -11964,29 +11956,10 @@ static SP_O0_INLINE sp_StrArray *sp_backtrace_captured(void) {
 /* A rescue's exception takes the backtrace of the raise it lands from, unless
    it has one: the frames a --debug build captured, or in a release build the
    raise point's frame alone, kept as the site and made into its backtrace
-   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it */
-static SP_O0_INLINE void sp_exc_take_backtrace(sp_Exception *e) {
-  /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
-     it by set_backtrace is raised as a copy, sp_raise_exc) */
-  if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
-#if SP_BT_AVAILABLE
-  /* (a debug build's: the frames, kept as they are and named when the
-     backtrace is read, sp_exc_backtrace: naming them starts atos or
-     addr2line, which a rescue that never reads it waited for) */
-  if (sp_bt_enabled) {
-    SP_GC_ROOT(e);
-    sp_IntArray *f = sp_IntArray_new_cap(sp_bt_n > 0 ? sp_bt_n : 1);
-    for (int i = 0; i < sp_bt_n; i++) f->data[i] = (sp_int)(uintptr_t)sp_bt_buf[i];
-    f->len = sp_bt_n;
-    /* the barrier after the allocation */
-    sp_gc_wb((void *)e);
-    e->bt_frames = f;
-    e->raise_site = &sp_raise_site_none;   /* (a raise's frames) */
-    return;
-  }
-#endif
-  e->raise_site = sp_raise_last_site ? sp_raise_last_site : &sp_raise_site_none;
-}
+   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it.
+   Out of line (lib/sp_exc.c): inlined, it was compiled into every rescue site
+   and into sp_at_exit_begin, ~670 RTL lines of every program. */
+void sp_exc_take_backtrace(sp_Exception *e);   /* lib/sp_exc.c */
 
 /* The current stack, captured now (for Kernel#caller). */
 static SP_O0_INLINE sp_StrArray *sp_caller_now(void) {
@@ -12287,29 +12260,7 @@ extern void sp_re_set_error_handler(void (*fn)(const char *msg));
    clears its own here, and a worker that parks for another's collection
    clears its own when it publishes (sp_publish_worker_roots), since only the
    owner may write its thread-local window. */
-static SP_O0_INLINE void sp_exc_clear_above_window(void) {
-  for (int i = sp_exc_top + 1; i < SP_EXC_STACK_MAX; i++) {
-    sp_exc_obj[i] = NULL;
-    sp_exc_msg[i] = NULL;
-  }
-}
-static SP_O0_INLINE void sp_mark_in_flight_exceptions(void) {
-  /* <=: a rescue arm pops its frame (sp_exc_top--) BEFORE materializing the
-     exception from the popped slot, and that materialization allocates -- the
-     just-consumed message/object at [sp_exc_top] must survive it. */
-  for (int i = 0; i <= sp_exc_top && i < SP_EXC_STACK_MAX; i++) {
-    sp_mark_string(sp_exc_msg[i]);
-    if (sp_exc_obj[i]) sp_gc_mark(sp_exc_obj[i]);  /* carried subclass object + its ivars */
-  }
-  sp_exc_clear_above_window();
-  if (sp_pending_exc_obj) sp_gc_mark(sp_pending_exc_obj);
-  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
-  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
-  for (int i = 0; i < sp_rescue_sp; i++)
-    if (sp_exc_handling[i]) sp_gc_mark(sp_exc_handling[i]);  /* handled exceptions */
-  if (sp_at_exit_errinfo) sp_gc_mark(sp_at_exit_errinfo);
-}
-
+void sp_exc_clear_above_window(void);   /* lib/sp_exc.c */
 /* sp_Exception: first-class exception object. cls_name is a pointer
    to the per-class const string literal emitted by codegen
    (sp_class_names[] entry; not GC-managed). msg is GC-managed
@@ -12908,26 +12859,6 @@ static SP_O0_INLINE SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
   sp_exc_stage_val(v);   /* LocalJumpError#exit_value = the valued break (#3024) */
   sp_raise_cls("LocalJumpError", "break from proc-closure");
 }
-/* GC: the in-flight break values -- ensures between the throw and the landing
-   can allocate and collect. Called from sp_re_mark_globals. */
-static SP_O0_INLINE void sp_mark_brk_vals(void) {
-  for (int i = 0; i < sp_brk_top; i++) sp_mark_rbval(sp_brk_val[i]);
-  /* in-flight catch/throw values: same throw-to-landing lifetime story
-     (slots are nil-initialized at catch entry, so every entry is valid) */
-  for (int i = 0; i < sp_catch_top; i++) sp_mark_rbval(sp_catch_val[i]);
-  /* cause chain in flight between a raise and its handler */
-  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
-  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
-  if (sp_explicit_cause) sp_gc_mark(sp_explicit_cause);
-  /* introspection values staged between a raise and its handler */
-  if (sp_pending_exc_flags & 1) sp_mark_rbval(sp_pending_exc_recv);
-  if (sp_pending_exc_flags & 2) sp_mark_rbval(sp_pending_exc_key);
-  if (sp_pending_exc_flags & 4) sp_mark_rbval(sp_pending_exc_val);
-  /* installed Signal.trap proc handlers stay live */
-  for (int si = 0; si < SP_SIG_MAX; si++)
-    if (sp_trap_proc[si]) sp_gc_mark(sp_trap_proc[si]);
-}
-
 /* ---- non-lambda proc `return` (non-local return to the home method) -------
    A non-lambda proc's `return` returns from the method that created the proc.
    The home method declares a `sp_proc_home` node on its own C stack and links it
@@ -12984,13 +12915,6 @@ static SP_O0_INLINE void sp_proc_return(sp_int id, sp_RbVal v) {
    `next` or `break` (SP_CLEANUP on a pointer to the node); the landing pops
    it itself. */
 static inline void sp_proc_home_leave(sp_proc_home **h) { sp_proc_ret_head = (*h)->prev; }
-/* GC: mark the current fiber's chain of in-flight return values (suspended fibers
-   are handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
-   is delivered, so this is cheap and safe when no return is in flight. */
-static SP_O0_INLINE void sp_mark_proc_homes(void) {
-  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
-}
-
 #ifdef SP_THREADS
 /* Stop-the-world support: push this worker's per-worker in-flight GC roots --
    pending exception objects and proc-return home values, both thread-local --

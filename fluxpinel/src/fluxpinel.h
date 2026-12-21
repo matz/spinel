@@ -74,10 +74,14 @@ typedef struct {
   unsigned char data_to_h;    /* an alias of to_h of a Data: FX_DATA_TO_H_ENUM when
                                  the class included Enumerable when the alias was
                                  made, FX_DATA_TO_H_DATA when it did not; 0 otherwise */
+  unsigned char bound_mod;    /* FX_M_BUILTIN from a builtin module: FX_BOUND_ENUM calls fx_enum_core_of with
+                                 bound=1, FX_BOUND_CMP is Comparable#== (fx_comparable_eq); 0 otherwise */
 } FxMethod;
 
 #define FX_DATA_TO_H_DATA 1
 #define FX_DATA_TO_H_ENUM 2
+#define FX_BOUND_ENUM 1
+#define FX_BOUND_CMP 2
 
 typedef struct {
   FxMethod **items;
@@ -226,6 +230,7 @@ typedef struct FxFrameStack {
   FxTrace *tr;                    /* by depth, with serial */
   int depth, cap;
   int bop_depth, bop_answered;    /* the shadow trace of fx_builtin_call */
+  const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -696,6 +701,8 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
 static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out);
 static int fx_record_enum(const char *name);
+static int fx_is_env(sp_RbVal r);
+static sp_RbVal fx_env_hash(void);
 static int fx_data_enum_to_h(sp_RbVal r, const char *name);
 static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_record_first(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
@@ -807,6 +814,7 @@ static int fx_rs_errno_name(const char *name);
 static void fx_rs_errno_names_push(sp_PolyArray *a);
 static int fx_rs_own(sp_RbVal r, const char *mn);
 static int fx_rs_own_of(const char *cls, const char *mn);
+static sp_bool fx_hash_eql(sp_RbVal a, sp_RbVal b);
 static int fx_rs_own_private_of(const char *cls, const char *mn);
 static const char *fx_rs_owner(const char *cls, const char *mn);
 static const char *fx_rs_sing_owner(const char *cls, const char *mn);
@@ -858,6 +866,9 @@ static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
+static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                           sp_RbVal *out, int bound);
+static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* Not 0 in a process with a session of a user (--irb, --irb-port, a
    Fluxpinel::Session): fx_unsupported and fx_gap raise NotImplementedError
    there, so a line of the session does not end the program. */

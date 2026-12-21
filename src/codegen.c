@@ -17688,14 +17688,20 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
      bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
   int bind = !repr_self_boxed(c, tmi) && m->class_id >= 0 && !comp_class_is_module(c, &c->classes[m->class_id]) &&
              !comp_ty_value_obj(c, ty_object(m->class_id));
-  CgSelfBind sv_self = bind ? cg_self_bind(self_arg, "->", m->class_id) : (CgSelfBind){ 0 };
+  /* (parenthesized: an instance variable's `->` binds tighter than self_arg's cast) */
+  char self_paren[256];
+  snprintf(self_paren, sizeof self_paren, "(%s)", self_arg);
+  CgSelfBind sv_self = bind ? cg_self_bind(self_paren, "->", m->class_id) : (CgSelfBind){ 0 };
+  /* (a default that reads an earlier parameter reads its temporary: the
+     parameter is renamed to it once it is bound, as a direct call's are) */
+  int ren_base = g_ren.n;
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *pv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
     Repr pr = pv ? repr_of_slot(c, pv) : (Repr){ .as_ty = TY_POLY };
     int root = pv && !slot_is_oint(pv) && ty_gc_rootable(c, pr.as_ty);
     if (root) emit_repr_ctype(c, repr_rendered(c, pr.as_ty, pr.handle), &d);
     else buf_puts(&d, "__auto_type");
-    buf_printf(&d, " _bd%d_%d = ", t, i);
+    buf_printf(&d, " lv__bd%d_%d = ", t, i);
     /* what the default hoists (an Array literal's temporaries) runs with
        it, in its place: a bridge function has no statement to hoist to */
     Buf pre, val;
@@ -17710,17 +17716,22 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
     else buf_puts(&d, val.p ? val.p : "");
     free(pre.p); free(val.p);
     buf_puts(&d, "; ");
+    char vn[48];
+    snprintf(vn, sizeof vn, "lv__bd%d_%d", t, i);
     if (root) {
-      char vn[48];
-      snprintf(vn, sizeof vn, "_bd%d_%d", t, i);
       emit_gc_root_var_h(c, pr.as_ty, pr.handle, vn, &d);
       buf_puts(&d, " ");
     }
+    if (pv && g_ren.n < MAX_RENAME) {
+      emit_pd_cell_alias_into(c, pv, vn + 3, &d, 0);
+      ren_push(m->pnames[i], "_bd%d_%d", t, i);
+    }
   }
+  g_ren.n = ren_base;
   if (bind) cg_self_unbind(sv_self);
   const char *fn = mc_method(c, m);
   buf_printf(out, "({ %s%s(%s", d.p ? d.p : "", fn, self_arg);
-  for (int i = 0; i < m->nparams; i++) buf_printf(out, ", _bd%d_%d", t, i);
+  for (int i = 0; i < m->nparams; i++) buf_printf(out, ", lv__bd%d_%d", t, i);
   buf_printf(out, "%s); })", bridge_blk_arg(c, tmi));
   free(d.p);
 }

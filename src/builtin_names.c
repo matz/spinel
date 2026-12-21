@@ -625,7 +625,7 @@ int is_poly_object_surface_name(const char *n) {
 
 /* Fixed arity of a boxed String reader's builtin fallback in a general send. */
 int string_boxed_reader_arity(const char *n) {
-  if (is_len_alias(n) || sp_streq(n, "empty?")) return 0;
+  if (is_len_alias(n) || sp_streq(n, "upcase") || sp_streq(n, "empty?")) return 0;
   if (is_spaceship_name(n) || sp_streq(n, "unpack1")) return 1;
   return -1;
 }

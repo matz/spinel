@@ -1324,7 +1324,7 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
   const char *pp = proc_params_arg(method_proc_params(c, pmip));
   int definition = emit_method_definition(c, pmip, 0, !sup_unb, b);
-  int keep_class = c->has_alias_definitions && !sup_unb && c->scopes[pmip].is_cmethod && (taken >= 0 || !self);
+  int keep_class = !sup_unb && c->scopes[pmip].is_cmethod && (taken >= 0 || !self);
   if (keep_class) buf_puts(b, "sp_bm_set_self_class(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_puts(b, sup_unb ? "sp_bm_set_unbound(" : "");
@@ -4484,14 +4484,13 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     /* (Class#new's Method keeps the class it was taken from, its receiver: the capture's own constant is gone,
        bam_class_new) */
     int ctor_cls = bam_ctor_class(c, mi);
-    /* (so does a Method of a class method taking the class it runs on, looked up on a class constant: a
-       super_method of it where the program does not trace the Method back to this lookup picks that class's
-       thunk by it, emit_super_method_value_on) */
-    if (ctor_cls < 0 && mi >= 0 && c->scopes[mi].is_cmethod && recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&
-        !method_keeps_class(c, recv) && (comp_alias_def_scope(c, mi) || cmethod_takes_self_cls(c, &c->scopes[mi])))
-      ctor_cls = const_node_class_index(c, recv);
+    /* The receiver belongs to the Method, even if its own body ignores it:
+       a later super_method may need it after the lookup has escaped. */
     const char *self_cls = NULL;
-    if (comp_alias_def_scope(c, mi) && c->scopes[mi].is_cmethod && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
+    int singleton = ctor_cls < 0 && mi >= 0 && c->scopes[mi].is_cmethod;
+    if (singleton && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) && !method_keeps_class(c, recv))
+      ctor_cls = const_node_class_index(c, recv);
+    if (singleton && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
       Scope *host = comp_scope_of(c, id);
       if (host && host->is_cmethod && cmethod_takes_self_cls(c, host)) self_cls = cmethod_self_cls(c, host);
       else ctor_cls = host && host->class_id >= 0 ? host->class_id : c->scopes[mi].class_id;

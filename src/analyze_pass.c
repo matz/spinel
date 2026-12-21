@@ -9465,6 +9465,14 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed) {
     else if (ty_is_array(ct) && ty_is_array(vt) && vt != ct &&
              sp_streq(nt_str(nt, id, "binary_operator") ? nt_str(nt, id, "binary_operator") : "", "+"))
       newt = TY_POLY_ARRAY;
+    /* an object takes what its class's operator answers, as `b = b + v`
+       does: another kind widens the local */
+    else if (ty_is_object(ct)) {
+      int mi = call_target(c, id, ty_object_class(ct), nt_str(nt, id, "binary_operator"), 0, NULL);
+      TyKind rt = mi >= 0 ? (TyKind)c->scopes[mi].ret : TY_UNKNOWN;
+      int held = ty_is_object(rt) && is_descendant(c, ty_object_class(rt), ty_object_class(ct));
+      newt = rt == TY_UNKNOWN || held ? ct : ty_is_nil_or_void(rt) ? TY_POLY : ty_unify(ct, rt);
+    }
     else newt = ct;
   }
   else if (k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) {

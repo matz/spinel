@@ -42816,6 +42816,28 @@ static int splat_param_around(Compiler *c, int x, const char *nm) {
   }
   return 0;
 }
+/* Is r a read of a local every write of which is a lambda or a proc written out (`pr = ->(a, b) { }`, `proc { }`)?
+   Read before the types are known: its `[]` is the Proc's call. */
+static int splat_recv_proc_local(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  const char *nm = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+  if (!nm || r >= c->node_cap) return 0;
+  int writes = 0;
+  for (int w = comp_lvw_first_sc(c, c->nscope[r], nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    int v = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
+    if (v < 0) return 0;
+    NodeKind vk = nt_kind(nt, v);
+    int lit = vk == NK_LambdaNode ||
+              (vk == NK_CallNode && nt_ref(nt, v, "receiver") < 0 && is_proc_constructor(nt_str(nt, v, "name")) &&
+               nt_ref(nt, v, "block") >= 0 && nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode &&
+               call_target(c, v, -1, nt_str(nt, v, "name"), CT_TOP, NULL) < 0);
+    if (!lit) return 0;
+    writes++;
+  }
+  return writes > 0;
+}
 static int splat_local_written_param(Compiler *c, int x) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, x, "name");
@@ -43795,6 +43817,9 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if ((sp_streq(cnm, "raise") || sp_streq(cnm, "fail")) && nt_ref(nt, id, "receiver") < 0 &&
         call_target(c, id, -1, cnm, CT_TOP, NULL) < 0 && splat_own_block_param(nt, id))
       nt_node_set_ref(nt, id, "block", -1);
+    /* (a Proc's or a Method's `[]` is its call, which spreads a splat of
+       any length as `call(*a)` does: an Array's index counts are not its) */
+    if (sp_streq(cnm, "[]") && splat_recv_proc_local(c, nt_ref(nt, id, "receiver"))) continue;
     int listed = splat_builtin_arity(cnm) >= 0 || sp_streq(cnm, "slice") || sp_streq(cnm, "fill");
     /* (a splat of a length known here, `a = [x]; r.find(*a) { }`, is the
        one call it spreads into, the block on it as written: only a length

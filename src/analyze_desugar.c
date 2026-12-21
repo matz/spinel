@@ -41718,6 +41718,20 @@ static int class_takes_module_eq(const NodeTable *nt, const char *cls, int n0) {
   }
   return 0;
 }
+/* Does statement st of class cls's body define or undefine ==, or hold a
+   statement that does: in a block, under a condition? */
+static int stmt_settles_eq(const NodeTable *nt, int st, const char *cls, int n0) {
+  if (send_alias_stmt_defines(nt, st, "==") || stmt_undefines(nt, st, cls, "==")) return 1;
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int id = 0; id < n0; id++) {
+    NodeKind ik = nt_kind(nt, id);
+    if (ik != NK_DefNode && ik != NK_CallNode && ik != NK_AliasMethodNode && ik != NK_UndefNode) continue;
+    if ((send_alias_stmt_defines(nt, id, "==") || stmt_undefines(nt, id, cls, "==")) && nt_within(par, id, st)) return 1;
+  }
+  return 0;
+}
 /* Does a body of class `cls` define or undefine == where the alias (statement k of
    `body`) may name it? One that comes later in the alias's file does not
    count; one of another file, whose order is not known here, does. */
@@ -41729,7 +41743,7 @@ static int class_eq_ahead(const NodeTable *nt, const char *cls, int body, int k,
     const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
     if (b == body && k < n) n = k;
     for (int q = 0; q < n; q++) {
-      if (!send_alias_stmt_defines(nt, st[q], "==") && !stmt_undefines(nt, st[q], cls, "==")) continue;
+      if (!stmt_settles_eq(nt, st[q], cls, n0)) continue;
       if (b == body || st[q] < alias || nt_int(nt, st[q], "node_file", 0) != nt_int(nt, alias, "node_file", 0)) return 1;
     }
   }

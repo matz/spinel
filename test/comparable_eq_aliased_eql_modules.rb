@@ -59,3 +59,13 @@ class ByNew
   alias eql? ==
 end
 p({ ByConst.new => 1 }[ByConst.new], { ByNew.new => 1 }[ByNew.new])
+
+# an == defined in a block ahead of the alias
+class InBlock
+  include Comparable
+  def <=>(o) = 0
+  def hash = 0
+  [1].each { define_method(:==) { |o| false } }
+  alias eql? ==
+end
+p({ InBlock.new => 1 }[InBlock.new])

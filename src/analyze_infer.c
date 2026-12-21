@@ -14580,6 +14580,28 @@ static int yvd_once(Compiler *c, int ymi, int *dv) {
   return *dv;
 }
 
+/* Whether `<recv> op yield`, op an arithmetic operator on an unboxed number of
+   kind rt, answers different kinds at two call sites of the yield's method
+   ymi (its blocks' `next` values counted), each of which codegen types
+   (yield_operator_site_type). A site whose
+   block answers no number raises there, and does not fit a boxed slot. */
+static int yield_operand_answers_differ(Compiler *c, int ymi, const char *op, TyKind rt) {
+  int tails[32], differ = 0;
+  int sv = yield_block_tails_next; yield_block_tails_next = 1;
+  int n = yield_block_tails(c, ymi, tails, 32);
+  yield_block_tails_next = sv;
+  TyKind seen = TY_UNKNOWN;
+  for (int i = 0; i < n; i++) {
+    TyKind t = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
+    if (ty_is_unknown_or_void(t)) continue;
+    TyKind r = t == TY_POLY ? TY_POLY : ty_scalar_arith_result(op, rt, t);
+    if (r == TY_UNKNOWN) return 0;
+    if (seen != TY_UNKNOWN && r != seen) differ = 1;
+    seen = r;
+  }
+  return differ;
+}
+
 /* A YieldNode: the block's value at its call sites (infer_uncached's arms, in their order) */
 static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind nk, TyKind *out) {
   if (!(nk == NK_YieldNode)) return 0;
@@ -14650,6 +14672,12 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            from the first site's block took the other site's value converted */
         if (wn && is_inspect_print(wn) && recv < 0 && ac == 1 && value_arm_is(nt, av[0], id) && nt_ref(nt, w, "block") < 0 &&
             yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; }
+        /* The right operand of a number's arithmetic operator, as its
+           receiver below: `12 / yield` with a Float block at one site
+           answers a Float, which took the other site's Integer slot. */
+        if (wn && ac == 1 && recv >= 0 && nt_paren_single(nt, av[0]) == id &&
+            (is_add_sub_mul(wn) || is_div_or_mod(wn)) &&
+            yield_operand_answers_differ(c, ymi, wn, comp_ntype(c, recv))) { *out = TY_POLY; return 1; }
         if (!wn || !call_may_reach_user_method(c, w, wn)) break;
         for (int e = 0; e < ac; e++)
           if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) { *out = TY_POLY; return 1; } break; }

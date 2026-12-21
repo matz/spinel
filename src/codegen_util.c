@@ -1373,7 +1373,16 @@ int is_empty_array_lit(const NodeTable *nt, int id) {
   int n = 0; nt_arr(nt, id, "elements", &n);
   return n == 0;
 }
-/* A builtin arithmetic operator whose receiver is a yield: its value is per
+static int yield_operator_site_type(const Compiler *c, int id, TyKind *out);
+/* The type at this site of an operator's operand the site's block decides: a
+   yield, a call of the block parameter spliced as one, or an operator on
+   such an operand (`12 - yield + 1`), in parentheses or not. */
+static int yield_operand_site_type(const Compiler *c, int id, TyKind *out) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k == NK_YieldNode || k == NK_ParenthesesNode || blk_param_call(c, id)) return sp_yield_site_type(c, id, out);
+  return yield_operator_site_type(c, id, out);
+}
+/* A builtin arithmetic operator with a yield for an operand: its value is per
    call site too. The emitter lowers `yield + yield` from the operands' own
    per-site types (sp_str_plus at a site whose block answers a String, a C
    `+` at a Float one), so the node's cached type, the union over every site,
@@ -1383,23 +1392,23 @@ int is_empty_array_lit(const NodeTable *nt, int id) {
    the cached type. On a String the lowering of `+`, `*` and `%` is a String
    expression whatever the argument: it converts the argument (`* 2.0` takes
    an Integer count), or raises CRuby's TypeError where it cannot (`+ 1`), and
-   String#% formats anything. Under promote, Integer `+ - *` take the boxed promotion path and may answer
-   a Bignum, so they are left alone; Integer `/` and `%` still emit a raw
-   Integer and are answered as one. */
+   String#% formats anything. Under promote, Integer `+ - * /` take the boxed promotion path and may answer
+   a Bignum, so they are left alone; Integer `%` still emits a raw Integer
+   and is answered as one. */
 static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *op = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* (or a `blk.call` on the method's own block parameter, spliced as a yield is) */
-  if (!op || recv < 0 || (nt_kind(nt, recv) != NK_YieldNode && !blk_param_call(c, recv))) return 0;
+  if (!op || recv < 0) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   if (ac != 1 || !av) return 0;
   TyKind rt, at;
-  if (!sp_yield_site_type(c, recv, &rt)) return 0;
-  at = repr_as_ty(c, av[0]);
+  if (yield_operand_site_type(c, recv, &rt)) at = repr_as_ty(c, av[0]);
+  else if (yield_operand_site_type(c, av[0], &at)) rt = repr_as_ty(c, recv);
+  else return 0;
   int arith = sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*") ||
               sp_streq(op, "/") || sp_streq(op, "%");
   if (!arith) return 0;
@@ -1409,13 +1418,9 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
     }
     return 0;
   }
-  if (rt == TY_FLOAT && (ty_is_int_or_float(at))) { *out = TY_FLOAT; return 1; }
-  if (rt == TY_INT && at == TY_FLOAT) { *out = TY_FLOAT; return 1; }
-  if (rt == TY_INT && at == TY_INT) {
-    int promotes = is_add_sub_mul(op);
-    if (g_promote_mode && promotes) return 0;
-    *out = TY_INT; return 1;
-  }
+  TyKind num = ty_scalar_arith_result(op, rt, at);
+  if (num == TY_INT && g_promote_mode && (is_add_sub_mul(op) || sp_streq(op, "/"))) return 0;
+  if (num != TY_UNKNOWN) { *out = num; return 1; }
   /* Array#*: a String argument joins (TY_STRING, same rule as the String
      receiver above); an Integer or Float count repeats, answering the
      receiver's own kind (analyze_infer.c's identical rule for a direct,
@@ -1529,7 +1534,7 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
     int one;
     switch (vp_one(c->nt, id, VPS_NONE | VP_PARENS_ONLY, &one)) {
     case VP1_NODE:
-      return nt_kind(c->nt, one) == NK_YieldNode && sp_yield_site_type(c, one, out);
+      return yield_operand_site_type(c, one, out);
     case VP1_NIL: return 0;
     case VP1_MANY: return 0;
     }

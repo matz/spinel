@@ -22,3 +22,8 @@ MIN = -2**63
 p(-MIN)
 p MIN.div(-1)
 p MIN.abs2
+
+# the quotient of a block's value, beside a Float block's
+def negated = yield / -1
+p negated { -9223372036854775808 }
+p negated { 0.5 }

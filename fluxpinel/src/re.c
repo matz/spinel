@@ -787,8 +787,8 @@ static int fx_re_md_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (FX_IS("named_captures") && argc == 1 && fx_is_kwhash(argv[0])) {
     sp_RbVal key = sp_box_sym(sp_sym_intern("symbolize_names"));
     sp_RbVal sym = fx_send(argv[0], "[]", 1, &key);
-    if (sp_poly_truthy(sym)) *out = sp_box_obj(sp_md_named_captures_sym(m), SP_BUILTIN_SYM_POLY_HASH);
-    else *out = sp_box_obj(sp_md_named_captures(m), SP_BUILTIN_STR_POLY_HASH);
+    if (sp_poly_truthy(sym)) *out = fx_box_poly_hash(sp_box_obj(sp_md_named_captures_sym(m), SP_BUILTIN_SYM_POLY_HASH));
+    else *out = fx_box_poly_hash(sp_box_obj(sp_md_named_captures(m), SP_BUILTIN_STR_POLY_HASH));
     return 1;
   }
   return 0;

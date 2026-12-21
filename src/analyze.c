@@ -51354,6 +51354,10 @@ static void an_phase_desugar_register(Compiler *c) {
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_extend_enumerable", desugar_extend_enumerable(c, &hs));
   host_end(c, &hs);
+  /* class A < Set -> include SubclassCompatible in its body */
+  host_begin(&hs, &lc);
+  AN_STEP_V("desugar_set_subclass_compat", desugar_set_subclass_compat(c, &hs));
+  host_end(c, &hs);
   /* include Math in a class body -> private def sqrt(x) = Math.sqrt(x), for a name a call with a receiver reaches */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_include_math_methods", desugar_include_math_methods(c, &hs));

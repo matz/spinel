@@ -24462,6 +24462,62 @@ static int ee_body_stmts(NodeTable *nt, int cls) {
   else if (ns >= 0) class_def_set_body(nt, holder, ns);
   return ns;
 }
+/* CRuby gives a direct subclass of Set the module Set::SubclassCompatible (inspect and to_s print the subclass's
+   own name). A run-time include cannot be compiled, so the include is written into the body of each
+   `class A < Set` of the program, where the package defines the module. A Class.new(Set) is left as it was. */
+int desugar_set_subclass_compat(Compiler *c, HostStep *h) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int have = 0;
+  for (int id = 0; id < nt->count && !have; id++) {
+    if (nt_kind(nt, id) != NK_ModuleNode) continue;
+    const char *mn = class_def_name(nt, id);
+    if (!mn || !sp_streq(mn, "SubclassCompatible")) continue;
+    for (int up = nt_parents(nt)[id]; up >= 0 && !have; up = nt_parents(nt)[up]) {
+      if (nt_kind(nt, up) != NK_ClassNode) continue;
+      const char *on = class_def_name(nt, up);
+      have = on && sp_streq(on, "Set");
+      break;
+    }
+  }
+  if (!have) return 0;
+  int changed = 0;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ClassNode || !class_def_is_class(nt, id) || nt_int(nt, id, "set_compat", 0)) continue;
+    int sup = class_def_super(nt, id);
+    if (sup < 0) continue;
+    NodeKind sk = nt_kind(nt, sup);
+    if (sk != NK_ConstantReadNode && sk != NK_ConstantPathNode) continue;
+    const char *sn = nt_str(nt, sup, "name");
+    if (!sn || !sp_streq(sn, "Set") || (sk == NK_ConstantPathNode && nt_ref(nt, sup, "parent") >= 0)) continue;
+    const char *cn = class_def_name(nt, id);
+    if (cn && sp_streq(cn, "Set")) continue;
+    int body = ee_body_stmts(nt, id);
+    if (body < 0) continue;
+    SnipFrame sf; memset(&sf, 0, sizeof sf); sf.line = 1;
+    NodeTable *tmp = sp_parse_snippet_in("include SubclassCompatible\n", &sf);
+    if (!tmp) continue;
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+    int base = nt->count;
+    int d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    nt_free(tmp);
+    if (d < 0) continue;
+    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    nb[0] = d;
+    if (bn) memcpy(nb + 1, bb, sizeof(int) * (size_t)bn);
+    comp_grow_node_arrays(c);
+    comp_stamp_scope_from(c, base, id);
+    nt_node_set_arr(nt, body, "body", nb, bn + 1);
+    free(nb);
+    host_splice(c, h, id, body, 0, 1, NULL, NULL);
+    nt_node_set_int(nt, id, "set_compat", 1);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* Does mixin statement st (`include M` or `extend M` with self for the
    receiver, or `K.include(M)` / `K.extend(M)` where explicit) run a hook of
    M that extends the includer with Enumerable: M's own

@@ -41642,6 +41642,181 @@ int desugar_random_number_calls(Compiler *c) {
   return changed;
 }
 
+/* `include A, B` is `include B` then `include A`, CRuby's order. A program's feature hook (`append_features`) runs
+   for a call of one module alone, so where one is defined the call is written as that sequence: only a call that
+   reaches Module's method (the program defines none of the name; a constant receiver is a class or module opened
+   before it), whose every argument is a module opened before it in load order, as CRuby checks them all before it
+   mixes any in. */
+typedef struct { const NodeTable *nt; ANameHash mods, classes, other; char **own; int nown; char *seen, *ok; } MixSplit;
+/* A constant reference's path, `A::B`, into out; 0 for one that is no plain path. */
+static int mas_path(const NodeTable *nt, int id, char *out, size_t cap) {
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK__COUNT;
+  const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, id, "name") : NULL;
+  if (!nm) return 0;
+  int up = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
+  char head[512] = "";
+  if (up >= 0 && !mas_path(nt, up, head, sizeof head)) return 0;
+  return snprintf(out, cap, "%s%s%s", head, head[0] ? "::" : "", nm) < (int)cap;
+}
+/* Is `name`, read in namespace `in`, a module (or, with `classes`, a class) the walk has passed? */
+static int mas_opened(MixSplit *m, const char *in, const char *name, int classes) {
+  const char *leaf = strrchr(name, ':');
+  leaf = leaf ? leaf + 1 : name;
+  if (anh_has(&m->other, leaf) || (!classes && anh_has(&m->classes, leaf))) return 0;
+  char scope[512], full[1100];
+  snprintf(scope, sizeof scope, "%s", in);
+  for (;;) {
+    snprintf(full, sizeof full, "%s%s%s", scope, scope[0] ? "::" : "", name);
+    if (anh_has(&m->mods, full)) return 1;
+    if (!scope[0]) return sp_streq(name, "Comparable") || sp_streq(name, "Enumerable");
+    char *cut = strrchr(scope, ':');
+    if (cut && cut > scope) cut[-1] = 0;
+    else scope[0] = 0;
+  }
+}
+/* Walk the statements that run in load order (a file's top level, the files it requires, class and module bodies),
+   noting each module opened and marking each mixin call of several of them. */
+static void mas_walk(MixSplit *m, int node, const char *in, int depth) {
+  const NodeTable *nt = m->nt;
+  if (node < 0 || depth > 64) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_ProgramNode) mas_walk(m, nt_ref(nt, node, "statements"), in, depth + 1);
+  else if (k == NK_StatementsNode) {
+    int n = 0; const int *st = nt_arr(nt, node, "body", &n);
+    for (int i = 0; i < n; i++) mas_walk(m, st[i], in, depth + 1);
+  }
+  else if (k == NK_LoadNode) {
+    const char *how = nt_str(nt, node, "method");
+    int tf = (int)nt_int(nt, node, "target_file", -1);
+    if (how && (sp_streq(how, "require") || sp_streq(how, "require_relative")) && !nt_int(nt, node, "autoload", 0) &&
+        tf > 0 && tf < nt_nroots(nt) && !m->seen[tf]) {
+      m->seen[tf] = 1;
+      mas_walk(m, nt_root(nt, tf), "", depth + 1);
+    }
+  }
+  else if (k == NK_ModuleNode || k == NK_ClassNode) {
+    char path[512], full[1100];
+    if (!mas_path(nt, nt_ref(nt, node, "constant_path"), path, sizeof path)) return;
+    snprintf(full, sizeof full, "%s%s%s", in, in[0] ? "::" : "", path);
+    if (!anh_has(&m->mods, full)) {
+      m->own = sp_xrealloc(m->own, sizeof *m->own * (size_t)(m->nown + 1));
+      size_t len = strlen(full) + 1;
+      m->own[m->nown] = memcpy(sp_xmalloc(len), full, len);
+      /* (a class is under its leaf name in `classes`, which keeps it from standing for a module) */
+      anh_add(&m->mods, m->own[m->nown++]);
+    }
+    mas_walk(m, nt_ref(nt, node, "body"), full, depth + 1);
+  }
+  else if (k == NK_CallNode && nt_str(nt, node, "name") && is_mixin_call(nt_str(nt, node, "name")) &&
+           nt_ref(nt, node, "block") < 0) {
+    int recv = nt_ref(nt, node, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, recv))) return;
+    int ac = 0; const int *av = nt_call_args(nt, node, &ac);
+    char path[512];
+    int ok = ac >= 2;
+    if (ok && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)
+      ok = mas_path(nt, recv, path, sizeof path) && mas_opened(m, in, path, 1);
+    for (int a = 0; a < ac && ok; a++) ok = mas_path(nt, av[a], path, sizeof path) && mas_opened(m, in, path, 0);
+    m->ok[node] = (char)ok;
+  }
+}
+/* Which of include, prepend and extend the program defines, by def, alias, define_method, alias_method or attr, direct
+   or sent; a definer whose name is no literal may define any of them. Also the names of classes, and those a constant
+   write takes, which need not be a module's. */
+static void mas_program_names(MixSplit *m, int *own) {
+  const NodeTable *nt = m->nt;
+  static const char *const mixn[] = { "include", "prepend", "extend" };
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_DefNode ? nt_str(nt, id, "name") : NULL, *old = NULL;
+    if (!nm) alias_pair_names(nt, id, &nm, &old);
+    for (int i = 0; i < 3; i++)
+      if (nm && sp_streq(nm, mixn[i])) own[i] = 1;
+    const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int ac = 0, at = 0;
+    const int *av = cn ? nt_call_args(nt, id, &ac) : NULL;
+    if (cn && ac > 0 && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__"))) {
+      cn = sym_or_str_literal(nt, av[0]);
+      at = 1;
+    }
+    int attr = cn && (is_attr_decl_reader(cn) || is_attr_decl_writer(cn));
+    if (cn && (attr || is_define_method_name(cn) || is_define_singleton_method_name(cn) || sp_streq(cn, "alias_method"))) {
+      for (int a = at; a < (attr ? ac : at + 1); a++) {
+        const char *t = a < ac ? sym_or_str_literal(nt, av[a]) : NULL;
+        for (int i = 0; i < 3; i++)
+          if (t ? sp_streq(t, mixn[i]) : !attr && a < ac) own[i] = 1;
+      }
+    }
+    const char *taken = NULL;
+    if (k == NK_ClassNode) {
+      taken = class_def_name(nt, id);
+      if (taken && !anh_has(&m->classes, taken)) anh_add(&m->classes, taken);
+      continue;
+    }
+    if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantTargetNode) taken = nt_str(nt, id, "name");
+    else if (k == NK_ConstantPathWriteNode) taken = nt_str(nt, nt_ref(nt, id, "target"), "name");
+    if (taken && !anh_has(&m->other, taken)) anh_add(&m->other, taken);
+  }
+}
+int desugar_mixin_args_split(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int hooked = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && (sp_streq(dn, "append_features") || sp_streq(dn, "prepend_features") || sp_streq(dn, "extend_object"))) hooked = 1;
+  }
+  if (!hooked) return 0;
+  int changed = 0, n0 = nt->count, own[3] = { 0, 0, 0 };
+  MixSplit m = { .nt = nt };
+  mas_program_names(&m, own);
+  m.seen = sp_xcalloc((size_t)(nt_nroots(nt) > 0 ? nt_nroots(nt) : 1), 1);
+  m.ok = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
+  m.seen[0] = 1;
+  mas_walk(&m, nt->root_id, "", 0);
+  for (int list = 0; list < n0; list++) {
+    if (nt_kind(nt, list) != NK_StatementsNode) continue;
+    for (int k = 0; ; k++) {
+      int n = 0; const int *st = nt_arr(nt, list, "body", &n);
+      if (k >= n) break;
+      int s = st[k];
+      if (s >= n0 || !m.ok[s]) continue;
+      const char *cn = nt_str(nt, s, "name");
+      if (own[sp_streq(cn, "include") ? 0 : sp_streq(cn, "prepend") ? 1 : 2]) continue;
+      int recv = nt_ref(nt, s, "receiver");
+      int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+      int *arg = sp_xmalloc(sizeof(int) * (size_t)ac), *out = sp_xmalloc(sizeof(int) * (size_t)(n + ac));
+      memcpy(arg, av, sizeof(int) * (size_t)ac);
+      memcpy(out, st, sizeof(int) * (size_t)k);
+      for (int a = ac - 1, at = k; a >= 0; a--, at++) {
+        int call = a ? fwd_new_node_like(nt, s, "CallNode") : s;
+        int args = fwd_new_node_like(nt, s, "ArgumentsNode");
+        nt_node_set_str(nt, call, "name", nt_str(nt, s, "name"));
+        nt_node_set_ref(nt, call, "receiver", recv >= 0 && a ? nt_clone_subtree(nt, recv) : recv);
+        nt_node_set_ref(nt, call, "block", -1);
+        nt_node_set_arr(nt, args, "arguments", &arg[a], 1);
+        nt_node_set_ref(nt, call, "arguments", args);
+        out[at] = call;
+      }
+      st = nt_arr(nt, list, "body", &n);   /* the node table may have moved */
+      memcpy(out + k + ac, st + k + 1, sizeof(int) * (size_t)(n - k - 1));
+      nt_node_set_arr(nt, list, "body", out, n + ac - 1);
+      free(arg);
+      free(out);
+      k += ac - 1;
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  for (int i = 0; i < m.nown; i++) free(m.own[i]);
+  free(m.own);
+  anh_free(&m.mods);
+  anh_free(&m.classes);
+  anh_free(&m.other);
+  free(m.seen);
+  free(m.ok);
+  return changed;
+}
+
 /* ---- a reader over a method an ancestor defines ----
  *
  * `class Node; def receiver = nil; end; class Send < Node; attr_reader

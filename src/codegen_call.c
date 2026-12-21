@@ -28167,8 +28167,6 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
     buf_puts(&selfless, clsarg.p);
     if (np > shift || takes_blk) buf_puts(&selfless, clslead);
   }
-  free(clsarg.p);
-  class_arg_leave(saved_arg);
   buf_puts(&selfless, args.p ? args.p : "");
   buf_puts(&selfless, ")");
   Buf cb = {0};
@@ -28190,6 +28188,10 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
   buf_printf(pb, "%s}\n", src->ret_tail);
   free(cb.p);
   }
+  /* A declined trampoline also prepared the receiving class.
+     Restore the enclosing call before either publishing or dropping it. */
+  free(clsarg.p);
+  class_arg_leave(saved_arg);
   /* The completed trampoline goes to g_pbuf.procs after any nested proc
      definition emitted while building it (see mtp_body above). A thunk that
      would only raise is worth nothing: drop it. */

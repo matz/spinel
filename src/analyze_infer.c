@@ -13333,7 +13333,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
-  if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  if (recv < 0 && argc == 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
   /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
      Enumerator's walk's result, boxed as the receiver is */
   if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {

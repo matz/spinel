@@ -2567,7 +2567,12 @@ void compute_reachable(Compiler *c, int typed) {
             if (c->scopes[t].reachable && (!cside || c->scopes[t].is_cmethod)) { pf_in_called = 1; break; }
         if (pf_in_called) {
           int prev_qtail = qtail;
-          MARK_NAME(pt);
+          /* A class's include shadow is local to it. The same
+             shadow number and method name can occur in an unrelated
+             class. Module chains can still be copied into other owners. */
+          int t = cside || comp_class_is_module(c, cls) ? -1 : call_target(c, -1, ci, pt, CT_OWN, NULL);
+          if (t >= 0 && c->scopes[t].shadow == SHADOW_INC && !c->scopes[t].replaced) cr_live_reach(&lv, t);
+          else MARK_NAME(pt);
           if (qtail > prev_qtail) { changed = 1;
             while (qhead < qtail) { int s=queue[qhead++]; for(int ni=0;ni<sc_n[s];ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
           }
@@ -35198,6 +35203,13 @@ static int alloc_defaults_pure(const NodeTable *nt, int dn) {
   return 1;
 }
 
+/* Can retaining a definition add a call to another body, including
+   through an omitted argument? Use the same proof as for fresh objects. */
+int an_def_value_only(const NodeTable *nt, int def) {
+  int body = nt_ref(nt, def, "body");
+  return alloc_defaults_pure(nt, def) && (body < 0 || alloc_pure_expr(nt, body, NULL, 0));
+}
+
 /* Does the call `nx` on an object of class k just allocated set ivn before
    anything can read it: a send of :initialize whose initialize does, or a
    method of k's whose body starts with a straight line of plain ivar
@@ -52824,6 +52836,7 @@ static void an_phase_pre_fixpoint(Compiler *c) {
      grows. This is where comp_method_in_class / comp_cmethod_in_class are
      hottest (called per node, every fixpoint iteration). */
   elab_mark_versions(c);
+  elab_mark_super_captures(c);
   ver_entries_build(c);
   comp_scope_index_set_frozen(1);
 

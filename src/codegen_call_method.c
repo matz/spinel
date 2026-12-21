@@ -742,6 +742,17 @@ static const char *method_wrapper_ident(Compiler *c, int mn, int mi, int unbound
   return buf;
 }
 
+/* Direct and parent captures use the same declaration key and hash. */
+static void emit_wrapper_ident_open(Buf *b, const char *ident) {
+  if (ident) buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
+}
+static void emit_wrapper_ident_close(Buf *b, const char *ident) {
+  if (!ident) return;
+  buf_puts(b, ", ");
+  emit_str_literal(b, ident);
+  buf_printf(b, "), NULL, (sp_int)%uu)", builtin_name_group_hash(strchr(ident, '#') + 1));
+}
+
 /* The file and line of the def node dn, from the node position the #line
    machinery uses (under --no-line-map the line is 0) */
 static void node_source_pos(const NodeTable *nt, int dn, const char **file, int *line) {
@@ -1319,7 +1330,7 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
     buf_printf(b, "({ sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil(); ",
                tbu, tvu, tvu);
   int definition = emit_method_definition(c, tmu, tvu, (MethodOrigin){ .cls = -1 }, b);
-  buf_puts(b, "sp_bm_set_ident(");
+  buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
   /* (and a wrapper's name is the builtin's or the accessor's, not the __bam_N the maker's argument was renamed to) */
@@ -1330,7 +1341,7 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   else buf_printf(b, "NULL, _t%d->params, _t%d->owner, _t%d->src_file, _t%d->src_line", tvu, tvu, tvu, tvu);
   buf_printf(b, "), 0, _t%d->legacy_int_abi, _t%d->legacy_sig, _t%d->legacy_fixed, _t%d->legacy_rest, _t%d->legacy_ret, _t%d->poly_abi, _t%d->poly_fixed))", tvu, tvu, tvu, tvu, tvu, tvu, tvu);
   if (pp) buf_printf(b, ", %s)", pp);
-  buf_printf(b, ", _i%d)", tvu);
+  buf_printf(b, ", _i%d), _t%d->aliases, _t%d->hkey)", tvu, tvu, tvu);
   if (definition) buf_puts(b, ")");
   if (tbu) buf_puts(b, "; })");
 }
@@ -1405,6 +1416,9 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
   int owner = parent->origin_module_ci ? parent->origin_module_ci - 1 : parent->class_id;
   MethodOrigin origin = { .cls = sup_unb ? -1 : owner };
   int definition = emit_method_definition(c, pmip, 0, origin, b);
+  char idbuf[METHOD_IDENT_CAP];
+  const char *ident = scope_of_accessor(parent) ? method_wrapper_ident(c, -1, pmip, sup_unb, idbuf, sizeof idbuf) : NULL;
+  emit_wrapper_ident_open(b, ident);
   int keep_class = !sup_unb && c->scopes[pmip].is_cmethod && (taken >= 0 || !self);
   if (keep_class) buf_puts(b, "sp_bm_set_self_class(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
@@ -1434,6 +1448,7 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
   if (pp) buf_printf(b, ", %s)", pp);
   if (keep_class && taken < 0) buf_printf(b, ", sp_bm_self_class(_t%d))", tvp);
   else if (keep_class) buf_printf(b, ", ((sp_Class){%d, NULL}))", taken);
+  emit_wrapper_ident_close(b, ident);
   if (definition) buf_puts(b, ")");
 }
 static void emit_super_method_value(Compiler *c, int recv, int tvp, int pmip, int sup_unb, Buf *b) {
@@ -3909,7 +3924,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   char uidb[METHOD_IDENT_CAP];
   const char *uident = method_wrapper_ident(c, id, umi, 1, uidb, sizeof uidb);
   int definition = emit_method_definition(c, umi, 0, (MethodOrigin){ .cls = -1 }, b);
-  if (uident) buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
+  emit_wrapper_ident_open(b, uident);
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   /* a synthesized __bam_N forwarder is an implementation detail: the name
      the UnboundMethod reports is the builtin's own, as Method#name does */
@@ -3936,11 +3951,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
     emit_bm_abi_args(b, "0", _ab, _s, _fx, _rs, _ab ? _rt : _prt, _pa, _pf, _th, _tmin, _tmax); }
   buf_puts(b, ")");
   if (pp) buf_printf(b, ", %s)", pp);
-  if (uident) {
-    buf_puts(b, ", ");
-    emit_str_literal(b, uident);
-    buf_printf(b, "), NULL, (sp_int)%uu)", builtin_name_group_hash(strchr(uident, '#') + 1));
-  }
+  emit_wrapper_ident_close(b, uident);
   if (definition) buf_puts(b, ")");
 }
 /* The thunk of a typed array's adapter (`<int or String array>.method(:op)`,

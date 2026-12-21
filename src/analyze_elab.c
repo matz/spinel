@@ -28496,6 +28496,12 @@ static int lr_hist_shadows_runs(Compiler *c, const LoadRecord *r, const LrHist *
     if (lr_hist_runs(r, lr_hist((LoadRecord *)r, a, h->b, h->name, 0))) return 1;
   return 0;
 }
+static int lr_super_capture_name(Compiler *c, const LrHist *h) {
+  const LoadRecord *r = c->lrec;
+  return r->refl_capture_any || elab_method_captured(c, h->name) ||
+         lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) || an_aliases_name(c, h->name, NULL);
+}
+
 /* See analyze.h. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -28504,6 +28510,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   if (r && r->recorded) lr_late_make(c);
   /* A class value can capture an accessor without constructing an
      instance. Index these literal names once for all histories. */
+  int parents = an_calls_named_first(c, "super_method") >= 0;
   SpStrSet captured = {0};
   for (int id = an_calls_named_first(c, "instance_method"); id >= 0; id = an_calls_named_next(id)) {
     const char *sym = method_sym_arg(c, id);
@@ -28525,7 +28532,8 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
       const LrDef *d = &h->v[j];
       if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d)) continue;
       int only = !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
-      if (only && (h->b || !sp_strset_has(&captured, h->name) || comp_class_is_module(c, &c->classes[h->a]))) continue;
+      if (only && (h->b || comp_class_is_module(c, &c->classes[h->a]))) continue;
+      if (only && !sp_strset_has(&captured, h->name) && !(parents && lr_super_capture_name(c, h))) continue;
       if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, only ? d->capture_scope : d->scope, .capture_only = only };
@@ -28610,8 +28618,7 @@ void elab_mark_super_captures(Compiler *c) {
       if (&h->v[j] != first && h->v[j].kind != LR_VIS) stop = 0;
     int presence = stop || (!h->b && h->n == 1 && !h->v[0].early);
     if (!presence && !elab_method_replaced(c, h->name)) continue;
-    if (!r->refl_capture_any && !elab_method_captured(c, h->name) &&
-        !lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) && !an_aliases_name(c, h->name, NULL)) continue;
+    if (!lr_super_capture_name(c, h)) continue;
     ElabVersion vs[VER_MAX_ARMS];
     int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
     int changing = presence && n > 1;

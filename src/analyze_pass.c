@@ -32613,7 +32613,7 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
     return;
   }
   cr_add_parent_arms(c, mi, out, n, cap);
-  if (c->has_capture_definitions && mi >= 0 && bam_poly_wrapper(c, mi)) {
+  if (mi >= 0 && bam_poly_wrapper(c, mi) && an_calls_named_first(c, "super_method") >= 0) {
     int na;
     CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
     for (int i = 0; i < na; i++)

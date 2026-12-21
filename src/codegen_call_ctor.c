@@ -3147,9 +3147,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       held_splat = emit_new_rest(c, spl, kw_hash >= 0 || nt_call_has_block_arg(nt, id), b);
       view_bind_typed_temp(c, spl, held_splat, TY_POLY_ARRAY);
     }
-    int n = 0;
-    const int *el = kw_hash >= 0 ? nt_arr(nt, kw_hash, "elements", &n) : NULL;
-    for (int j = 0; j < n; j++) emit_kw_arg_first(c, el[j], j + 1 < n || nt_call_has_block_arg(nt, id));
+    if (kw_hash >= 0) emit_keyword_operands(c, kw_hash, nt_call_has_block_arg(nt, id));
   }
   CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
   cg_pre_leave(pre);

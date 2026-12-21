@@ -691,7 +691,8 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
    ones (a default is evaluated in the callee frame), *rest, the required
    ones after it and &block. With loose set (a block that is not a lambda),
    a missing argument is nil and an extra one is dropped. */
-static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int loose, int r2k) {
+static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int loose, int r2k,
+                         const FxBlock *call_blk) {
   const void *kwp = L.kwhash;
   L.kwhash = NULL;
   if (!ps) {
@@ -746,12 +747,12 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   if (haskw) fx_bind_keywords(f, ps, kw);
   if (ps->block) {
     pm_constant_id_t bn = ((const pm_block_parameter_node_t *)ps->block)->name;
-    if (bn) *fx_local(f, (const pm_node_t *)ps->block, bn, 0) = f->block ? fx_block_proc(f->block) : sp_box_nil();
+    if (bn) *fx_local(f, (const pm_node_t *)ps->block, bn, 0) = call_blk ? fx_block_proc(call_blk) : sp_box_nil();
   }
 }
 
 static void fx_bind_params(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int r2k) {
-  fx_bind_list(f, ps, argc, argv, 0, r2k);
+  fx_bind_list(f, ps, argc, argv, 0, r2k, f->block);
 }
 
 /* The slot of the numbered parameter _i (1..9) of a block frame. */
@@ -766,7 +767,7 @@ static sp_RbVal *fx_numbered(FxFrame *f, const pm_node_t *n, int i) {
    over two or more parameters. A lambda does so only when a method yields
    to it (`h.map(&l)`), not when Proc#call calls it (strict). */
 static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVal *argv, int lambda,
-                            int strict, int r2k) {
+                            int strict, int r2k, const FxBlock *call_blk) {
   SP_GC_SAVE();
   if (!params) {
     if (lambda && argc != 0) fx_arity_error(argc, 0, 0, 0);
@@ -804,7 +805,7 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     argv = elts;
   }
   if (ps) {
-    fx_bind_list(f, ps, argc, argv, !lambda, r2k);
+    fx_bind_list(f, ps, argc, argv, !lambda, r2k, call_blk);
     return;
   }
   if (lambda && argc != many) fx_arity_error(argc, many, 0, 0);
@@ -970,7 +971,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   bf.gen = m ? gen : h->gen;
   bf.vis_scope = definee || m;
   bf.parent = h;
-  bf.block = m ? mblk : h->block;
+  bf.block = h->block;
   bf.lambda = b->lambda;
   /* a block in a block of a live home is one level deeper */
   int lv = live && h->fs->tr[h->depth].kind == FX_TR_BLOCK ? h->fs->tr[h->depth].levels + 1 : 1;
@@ -981,14 +982,14 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
                   : ht->kind == FX_TR_TOP && ht->levels ? "<top (required)>"
                   : ht->kind == FX_TR_BLOCK ? ht->cls : NULL;
   fx_frame_tag(&bf, FX_TR_BLOCK, bf.method, top, b->node, bf.self.tag == SP_TAG_CLASS, lv);
-  if (!m) bf.block = mblk;
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, m && m->kind == FX_M_PROC && m->r2k && *m->r2k);
-  if (!m) bf.block = h->block;
-  sp_RbVal v;
-  for (;;) {
-    v = body ? fx_eval(&bf, body) : sp_box_nil();
-    if (L.ctl != FX_CTL_REDO) break;
-    L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
+  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, m && m->kind == FX_M_PROC && m->r2k && *m->r2k, mblk);
+  sp_RbVal v = sp_box_nil();
+  if (L.ctl == FX_CTL_NONE) {
+    for (;;) {
+      v = body ? fx_eval(&bf, body) : sp_box_nil();
+      if (L.ctl != FX_CTL_REDO) break;
+      L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
+    }
   }
   switch (L.ctl) {
   case FX_CTL_NEXT:

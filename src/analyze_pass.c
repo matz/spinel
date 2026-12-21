@@ -7585,6 +7585,14 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          at the store) */
       if (vt == TY_UNKNOWN && fbn > 0 && !g_infer_optimistic && recv >= 0 && infer_type(c, recv) == TY_POLY)
         vt = TY_POLY;
+      /* (a boxed tail with no `next`, `i * 0.5` of a boxed i, fills the
+         slots as a store of it does: of a kind the run time decides, it
+         widens the typed Array, where the Integer slots raised at the
+         store of the Float) */
+      if (vt == TY_POLY && fbn > 0 && fnx == TY_UNKNOWN && push_widens_arrays(nt, id, (TyKind)vt)) {
+        bx = (BoxedSt){ BOXED_STORE_LAZY, 0, fbs[fbn - 1], 0 };
+        bx_resolve_for(c, &bx, recv);
+      }
       is_idx_write = 1; is_splice = 1; is_fill = 1;
       kt = TY_INT;
     }

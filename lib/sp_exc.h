@@ -297,6 +297,7 @@ int sp_syserr_kind(const char *cls, sp_int *num);   /* where cls stands in the S
 const char *sp_syserr_text(int has_num, sp_int num, const char *func, const char *msg);
 void sp_exc_syserr_init(sp_Exception *e);   /* #errno from the class's Errno ancestor */
 sp_int sp_errno_num(const char *cls);   /* Errno::ENOENT::Errno; -1 for a name outside Errno:: */
+sp_int sp_class_errno_const(sp_Class k, const char *(*to_s)(sp_Class), const int *plain);   /* klass::Errno on a Class value */
 const char *sp_exc_parent_of_name(const char *cls);
 /* FNV-1a over a class name, for the name-keyed tables of the exception
    hierarchy. src/codegen.c fills the slots of the generated

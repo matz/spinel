@@ -3152,11 +3152,20 @@ void emit_ffi_num_arg(Compiler *c, int arg, TyKind at, const char *spec, int dbl
     if (at == TY_FLOAT) ck = dbl ? "sp_ffi_dbl_of_f" : "sp_ffi_int_of_f";
     else ck = dbl ? "sp_ffi_dbl_of_i" : "sp_ffi_int_of_i";
   }
-  buf_printf(b, "((%s)%s(", ct, ck);
   /* the _of_i / _of_f checks take the value with its nil */
-  if ((ty_is_int_or_float(at)) && *ck) emit_oint_expr(c, arg, at, b);
-  else emit_expr(c, arg, b);
-  buf_puts(b, "))");
+  Buf vb; memset(&vb, 0, sizeof vb);
+  if ((ty_is_int_or_float(at)) && *ck) emit_oint_expr(c, arg, at, &vb);
+  else emit_expr(c, arg, &vb);
+  const char *vt = vb.p ? vb.p : "";
+  /* A call the argument's type has no method for lowers to the raise token,
+     an sp_RbVal no scalar cast takes. The raise diverges first: pass a dead
+     zero of the C type, as a :str argument does. */
+  const char *vp = past_open_parens(vt);
+  if (emitted_no_method(vp) || strncmp(vp, "sp_raise_cls(", 13) == 0 ||
+      strncmp(vp, "sp_raise_poly_nomethod(", 23) == 0)
+    buf_printf(b, "((void)(%s), (%s)0)", vt, ct);
+  else buf_printf(b, "((%s)%s(%s))", ct, ck, vt);
+  free(vb.p);
 }
 /* Comparable's instance methods, for respond_to? on a user class that mixes it
    in (spinel keys the mixin off the presence of a user `<=>`). */

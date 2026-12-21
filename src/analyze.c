@@ -33648,8 +33648,23 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
     return 0;
   }
   if (rk == NK_CallNode) {
-    /* (a reader: `def v = @v`) */
     int rr = nt_ref(nt, recv, "receiver");
+    /* (a method of the program's that answers a positional parameter, the
+       argument the call passes: `def id(a) = a; id(b)[2] = v`) */
+    { int mi = cplan_user(c, recv).mi;
+      int b = mi >= 0 && mi < c->nscopes ? scope_body_last(c, mi) : -1;
+      Scope *ms = mi >= 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
+      const char *pn = b >= 0 && nt_kind(nt, b) == NK_LocalVariableReadNode && nt_int(nt, b, "depth", 0) == 0 ?
+                       nt_str(nt, b, "name") : NULL;
+      int pi = -1;
+      for (int q = 0; pn && ms && q < ms->nparams; q++)
+        if (ms->pnames[q] && sp_streq(ms->pnames[q], pn)) { pi = q; break; }
+      if (pi >= 0 && !(ms->rest_idx >= 0 && pi >= ms->rest_idx) && !(ms->kwrest_idx >= 0 && pi >= ms->kwrest_idx)) {
+        int an = 0; const int *av = nt_call_args(nt, recv, &an);
+        return pi < an && !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) &&
+               index_gap_past_len(c, av[pi], k, depth + 1);
+      } }
+    /* (a reader: `def v = @v`) */
     if (nt_ref(nt, recv, "arguments") >= 0 || rr < 0 || !ty_is_object(comp_ntype(c, rr))) return 0;
     int mi = call_target(c, recv, ty_object_class(comp_ntype(c, rr)), nt_str(nt, recv, "name"), 0, NULL);
     int b = mi >= 0 && mi < c->nscopes ? scope_body_last(c, mi) : -1;
@@ -33664,7 +33679,7 @@ static int index_gap_past_len(Compiler *c, int recv, long long k, int depth) {
     int wv = nt_ref(nt, id, "value");
     if (wv < 0) continue;
     NodeKind wk = nt_kind(nt, nt_paren_single(nt, wv));
-    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode) &&
+    if ((wk == NK_ArrayNode || wk == NK_LocalVariableReadNode || wk == NK_InstanceVariableReadNode || wk == NK_CallNode) &&
         index_gap_past_len(c, wv, k, depth + 1)) return 1;
   }
   /* (a positional parameter: the arguments its calls pass, an initialize's

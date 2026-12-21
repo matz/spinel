@@ -40489,17 +40489,10 @@ static void mark_nullable_int_locals(Compiler *c) {
       /* A singleton override delegates to its parent on #dup or before the
          definition runs: if the parent returns a nullable Integer/Float of
          the same kind, the override must return sp_oint/sp_ofloat too. */
-      if (ty_is_int_or_float(s->ret) && s->class_id >= 0 && !s->is_cmethod && s->name) {
-        const ClassInfo *k = &c->classes[s->class_id];
-        if (k->is_singleton_of && !k->is_value_type && k->parent >= 0) {
-          int pm = call_target(c, -1, k->parent, s->name, CT_METHODS | CT_SHARED, NULL);
-          if (pm >= 0 && pm < c->nscopes && pm != mi) {
-            const Scope *ps = &c->scopes[pm];
-            if (ps->nparams == s->nparams && ps->ret == s->ret &&
-                (ps->ret_nullable_int || ps->ret_rbs_nilable)) {
-              s->ret_nullable_int = 1; changed = 1;
-            }
-          }
+      if (ty_is_int_or_float(s->ret) && s->class_id >= 0 && !c->classes[s->class_id].is_value_type) {
+        const Scope *ps = sg_override_parent(c, s);
+        if (ps && ps->ret == s->ret && (ps->ret_nullable_int || ps->ret_rbs_nilable)) {
+          s->ret_nullable_int = 1; changed = 1;
         }
       }
     }

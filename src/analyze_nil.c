@@ -2178,17 +2178,11 @@ static void nf_returns(NF *f, int **rets, int *nrets) {
        definition runs: nil returned by that parent reaches callers through
        the override's slot (disqualifying value-type layout and keeping NULL
        guards on pointer returns). */
-    if (why != NFW_NIL && m->class_id >= 0 && !m->is_cmethod && m->name) {
-      const ClassInfo *k = &c->classes[m->class_id];
-      if (k->is_singleton_of && k->parent >= 0) {
-        int pm = call_target(c, -1, k->parent, m->name, CT_METHODS | CT_SHARED, NULL);
-        if (pm >= 0 && pm < c->nscopes && pm != mi) {
-          const Scope *ps = &c->scopes[pm];
-          if (ps->nparams == m->nparams) {
-            if (ps->ret == TY_NIL || ps->ret == TY_VOID) why = NFW_NIL;
-            else why = nf_or(why, nf_slot_why(f, &ps->ret_obj_may_nil));
-          }
-        }
+    if (why != NFW_NIL) {
+      const Scope *ps = sg_override_parent(c, m);
+      if (ps) {
+        if (ps->ret == TY_NIL || ps->ret == TY_VOID) why = NFW_NIL;
+        else why = nf_or(why, nf_slot_why(f, &ps->ret_obj_may_nil));
       }
     }
     nf_set(f, &m->ret_obj_may_nil, why);

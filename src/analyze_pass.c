@@ -31649,6 +31649,20 @@ TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et) {
   return et;
 }
 
+/* The parent method a singleton override `def o.m` delegates to on #dup or
+   before the singleton def runs, or NULL when `sc` is not such an override
+   (or has no matching-arity parent method). The delegate answers a call that
+   runs after any later redefinition, so no point of the load is its own. */
+const Scope *sg_override_parent(Compiler *c, const Scope *sc) {
+  if (!sc || sc->class_id < 0 || sc->is_cmethod || !sc->name) return NULL;
+  const ClassInfo *k = &c->classes[sc->class_id];
+  if (!k->is_singleton_of || k->parent < 0) return NULL;
+  int pm = call_target(c, -1, k->parent, sc->name, CT_METHODS | CT_SHARED, NULL);
+  if (pm < 0 || pm >= c->nscopes || &c->scopes[pm] == sc) return NULL;
+  const Scope *ps = &c->scopes[pm];
+  return ps->nparams == sc->nparams ? ps : NULL;
+}
+
 /* The return of a singleton override `def o.m` whose body answers `r`. An
    object without the override (a #dup, or `o` before the def runs) calls
    the parent's method through the override's C function (emit_method), so
@@ -31659,15 +31673,9 @@ TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et) {
    for the #dup. */
 static TyKind sg_override_ret(Compiler *c, const Scope *sc, TyKind r) {
   if (r == TY_UNKNOWN || r == TY_VOID || r == TY_POLY) return r;
-  if (sc->class_id < 0 || sc->is_cmethod || !sc->name) return r;
-  const ClassInfo *k = &c->classes[sc->class_id];
-  if (!k->is_singleton_of || k->is_value_type || k->parent < 0) return r;
-  /* (the method the override's super reaches: the parent link's, as the table holds it; the delegate answers a call that
-     runs after any later redefinition, so no point of the load is its own) */
-  int pm = call_target(c, -1, k->parent, sc->name, CT_METHODS | CT_SHARED, NULL);
-  if (pm < 0 || pm >= c->nscopes || &c->scopes[pm] == sc) return r;
-  const Scope *ps = &c->scopes[pm];
-  if (ps->nparams != sc->nparams) return r;
+  if (sc->class_id < 0 || c->classes[sc->class_id].is_value_type) return r;
+  const Scope *ps = sg_override_parent(c, sc);
+  if (!ps) return r;
   /* (a void parent answers nil: a slot that holds nil keeps its type) */
   TyKind pr = ps->ret == TY_VOID ? TY_NIL : ps->ret;
   if (pr == TY_UNKNOWN) return r;

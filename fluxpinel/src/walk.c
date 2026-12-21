@@ -3209,11 +3209,7 @@ static int fx_str_interned(sp_RbVal v) {
   if (!fx_is_string(v)) return 0;
   const char *s = sp_rbval_string_bytes(v);
   if (!sp_str_is_frozen_val(s)) return 0;
-  SP_HEAP_LOCK();
-  sp_fzl_intern();
-  const char *hit = sp_fstr_lookup(s);
-  SP_HEAP_UNLOCK();
-  return hit == s;
+  return sp_fstr_find(&sp_fstr_tab, &sp_fzl_lits, s) == s;
 }
 
 /* prism marks each plain literal frozen: by default (the option is on, and

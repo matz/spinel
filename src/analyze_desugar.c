@@ -26040,10 +26040,12 @@ static int fwd_identity_forward(const NodeTable *nt, int id, const int *av, int 
 /* The counts the calls of a `...` forwarder `name` pass, *lo..*hi (*lo > *hi for no call): 0 when one spreads a
    splat or a `...`, or passes keywords and kw_one is not set; with kw_one, literal keywords are counted as the one
    Hash CRuby hands a method that takes none, and a `**` spread is a count only the run gives (0). */
-int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi) {
+/* (`but` >= 0, the limit's read for the forward at call `but`: the largest literal count, so a caller whose
+   count only the run gives is passed over) */
+static int fwd_call_counts_but(const NodeTable *nt, const char *name, int kw_one, int but, int *lo, int *hi) {
   *lo = INT_MAX; *hi = -1;
   for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (id == but || nt_kind(nt, id) != NK_CallNode) continue;
     int skip;
     if (!fwd_call_names(nt, id, name, &skip)) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
@@ -26052,6 +26054,7 @@ int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, 
        after its rewrite, passes what the callers counted here pass; one
        that adds arguments, `@inner.fetch(0, ...)`, is counted) */
     if (fwd_identity_forward(nt, id, av, ac, name)) continue;
+    if (but >= 0 && nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) continue;
     if (nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_FORWARDING)) return 0;
     if (nt_argv_has(nt, av, ac, NT_ARG_KEYWORDS)) {
       if (!kw_one) return 0;
@@ -26062,6 +26065,9 @@ int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, 
     if (ac > *hi) *hi = ac;
   }
   return 1;
+}
+int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi) {
+  return fwd_call_counts_but(nt, name, kw_one, -1, lo, hi);
 }
 int fwd_fixed_call_arity(const NodeTable *nt, const char *name) {
   int lo, hi;
@@ -28195,6 +28201,41 @@ static int fwd_uncalled_rest(const char *nm) {
     "to_ary", "to_hash", "each", NULL };
   return str_in(nm, NAMES);
 }
+/* May call `call` of a `(...)` method `def`, whose calls differ in their positional count, take them spread from
+   a rest? Only the String methods that ActiveSupport::SafeBuffer guards (and the padding ones), forwarded by `super`
+   or to `to_str` from a `class X < String`, with no call of the name passing a block. Another builtin may read the
+   spread list as one argument or lose a block. */
+static int fwd_string_counts_ok(FwdCtx *fx, int def, int call, int is_super, const char *name) {
+  const NodeTable *nt = fx->nt;
+  static const char *const NAMES[] = { "capitalize", "capitalize!", "center", "chomp", "chomp!", "chop", "chop!",
+    "delete", "delete!", "delete_prefix", "delete_prefix!", "delete_suffix", "delete_suffix!", "downcase", "downcase!",
+    "ljust", "lstrip", "lstrip!", "next", "next!", "reverse", "reverse!", "rjust", "rstrip", "rstrip!", "slice",
+    "slice!", "squeeze", "squeeze!", "strip", "strip!", "succ", "succ!", "swapcase", "swapcase!", "tr", "tr!",
+    "tr_s", "tr_s!", "upcase", "upcase!", NULL };
+  if (!str_in(name, NAMES)) return 0;
+  const char *target = is_super ? name : nt_str(nt, call, "name");
+  if (!target || !str_in(target, NAMES)) return 0;
+  /* (a splat into delete or squeeze is dispatched up to eight patterns) */
+  int lo, hi;
+  if ((sp_streq(target, "delete") || sp_streq(target, "delete!") || sp_streq(target, "squeeze") || sp_streq(target, "squeeze!")) &&
+      fwd_call_counts_but(nt, name, 0, call, &lo, &hi)) {
+    /* (what the callers pass, and the operands written ahead of the `...`; this def has no other parameter) */
+    int an = 0;
+    const int *av = nt_call_args(nt, call, &an);
+    int past = hi > 0 ? hi : 0;
+    for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_ForwardingArgumentsNode) past++;
+    if (past > 8) return 0;
+  }
+  if (!is_super) {
+    int r = nt_ref(nt, call, "receiver");
+    if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_str(nt, r, "name") || !sp_streq(nt_str(nt, r, "name"), "to_str") || nt_ref(nt, r, "arguments") >= 0) return 0;
+  }
+  int cls = fwd_enclosing_class(nt, def);
+  int sup = cls >= 0 ? nt_ref(nt, cls, "superclass") : -1;
+  if (sup < 0 || !nt_is_const_ref_kind(nt_kind(nt, sup))) return 0;
+  const char *sn = nt_str(nt, sup, "name");
+  return sn && sp_streq(sn, "String") && !fwd_caller_channels(nt, name, 4, 0);
+}
 /* Does a bare `super` in instance method `def` reach only a builtin's
    method of its name, as the record reads its class's chain (or, in a
    module, every position the module is mixed into)? */
@@ -28331,6 +28372,10 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
          initialize. The fixed slots inferred from all calls named new lose
          both the count and the keys. Keep both channels. */
       int sh = self_new && is_super ? 3 : fwd_target_shape(fx, def, id, is_super);
+      /* a bare or forwarding super that reaches only a builtin's method, from calls that differ in their positional
+         count: the builtin takes each count, spread from the rest, as a call of it does */
+      if (sh == -1 && is_super && !nlead && fwd_fixed_call_arity(nt, dname) == -1 && !fwd_caller_channels(nt, dname, 2, 0) &&
+          fwd_string_counts_ok(fx, def, id, is_super, dname) && fwd_super_only_builtin(fx, def, dname)) sh = FWD_BUILTIN;
       if (!is_super) only_super = 0;
       else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
       /* (a method_missing has no call by name to read the channels from, so
@@ -28381,8 +28426,10 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
            program's `x.to_json` beside json's `obj.to_json(state)`: the
            builtin takes each count, spread from the rest; keywords keep the
            refusal below) */
-        else if (arity == -2 || (arity == -1 && fwd_uncalled_rest(dname) && !fwd_caller_channels(nt, dname, 2, 0))) {
-          if (!fwd_uncalled_rest(dname)) { ok = 0; break; }
+        else if (arity == -2 || (arity == -1 && !fwd_caller_channels(nt, dname, 2, 0) &&
+                                 (fwd_uncalled_rest(dname) ||
+                                  (!nlead && fwd_string_counts_ok(fx, def, id, is_super, dname))))) {
+          if (arity == -2 && !fwd_uncalled_rest(dname)) { ok = 0; break; }
           nt_node_set_int(nt, def, "fwd_builtin", 1);
           sh = 1 | (sp_streq(dname, "each") ? 4 : 0);
         }
@@ -28465,6 +28512,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       continue;
     }
     if (!ok || !ncalls || nfwd_args != ncalls || !(shape & (3 | FWD_BUILTIN))) continue;
+    nt_node_set_int(nt, def, "fwd_params", 1);
     /* Class flow can reuse the caller's layout for an unchanged list.
        super(x, ...) or a dropped prefix needs a conservative binding. */
     if (self_new && only_super) nt_node_set_int(nt, def, "fwd_new_super", shifted ? 2 : 1);
@@ -28485,6 +28533,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       for (int i = 0; i < nfixed; i++) {
         char nm[32]; snprintf(nm, sizeof nm, "__fwdb_%d", i);
         np[nn] = fwd_new_node_like(nt, pn, "RequiredParameterNode");
+        nt_node_set_int(nt, np[nn], "fwd_gen", 1);
         nt_node_set_str(nt, np[nn++], "name", nm);
       }
       if (nfixed) nt_node_set_arr(nt, pn, nopt ? "posts" : "requireds", np, nn);

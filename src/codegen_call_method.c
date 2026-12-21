@@ -62,6 +62,19 @@ static void method_param_add(void *data, const char *kind, const char *name) {
   method_param_add_n(&m->entries, &m->n, &m->cap, kind, name, name ? strlen(name) : 0);
 }
 
+/* Is parameter `name` of pn one the `...` rewrite added (fwd_gen)? */
+static int fwd_generated_param(const NodeTable *nt, int pn, const char *name, size_t len) {
+  static const char *const KINDS[] = { "requireds", "posts" };
+  for (int k = 0; k < 2 && pn >= 0; k++) {
+    int n = 0; const int *ps = nt_arr(nt, pn, KINDS[k], &n);
+    for (int i = 0; i < n; i++) {
+      const char *pnm = nt_int(nt, ps[i], "fwd_gen", 0) ? nt_str(nt, ps[i], "name") : NULL;
+      if (pnm && strlen(pnm) == len && !strncmp(pnm, name, len)) return 1;
+    }
+  }
+  return 0;
+}
+
 static void method_params_parse(const char *p, MethodParam **v, int *n, int *cap);
 static int method_params_of(Compiler *c, int pn4, MethodParam **out) {
   const NodeTable *nt = c->nt;
@@ -182,6 +195,24 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
   }
   if (mi >= 0 && scope_of_accessor(&c->scopes[mi])) {
     for (int i = 0; i < c->scopes[mi].nparams; i++) method_param_add_n(&v, &n, &cap, "req", NULL, 0);
+    *out = v;
+    return n;
+  }
+  /* a `...` def the compiler rewrote (fwd_params): CRuby's list, the leading parameters then `*`, `**`, `&`,
+     whatever the rewrite made of the rest */
+  if (dn >= 0 && nt_int(c->nt, dn, "fwd_params", 0)) {
+    MethodParam *w = NULL;
+    int wn = method_params_of(c, scope_params_node(c, mi), &w);
+    for (int i = 0; i < wn; i++) {
+      const char *k = w[i].kind;
+      if (!strcmp(k, "rest") || !strcmp(k, "keyrest") || !strcmp(k, "block")) continue;
+      if (w[i].name && fwd_generated_param(c->nt, scope_params_node(c, mi), w[i].name, w[i].len)) continue;
+      method_param_add_n(&v, &n, &cap, k, w[i].name, w[i].len);
+    }
+    free(w);
+    method_param_add_n(&v, &n, &cap, "rest", "*", 1);
+    method_param_add_n(&v, &n, &cap, "keyrest", "**", 2);
+    method_param_add_n(&v, &n, &cap, "block", "&", 1);
     *out = v;
     return n;
   }

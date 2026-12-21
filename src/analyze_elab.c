@@ -246,7 +246,7 @@ struct LoadRecord {
   char **refl_capt; int nrefl_capt, crefl_capt;      /* ...a Method's maker that takes the entry, as a call */
   char **refl_maker; int nrefl_maker, crefl_maker;   /* ...a Method's maker that does not (LR_REFL_MAKER, elab_method_captured) */
   char **refl_fixed[2]; int nrefl_fixed[2], crefl_fixed[2];   /* ...the table's readers but a respond_to? or method_defined? of an instance's (elab_method_reflected's class side under an extend) */
-  unsigned char refl_super_method;      /* a direct call or a literal send of super_method */
+  unsigned char refl_super_method;      /* a call that can read super_method */
   unsigned char refl_capture_any;       /* a Method or UnboundMethod of a computed name */
   unsigned char refl_any;               /* ...and one names a name the record cannot read */
   unsigned char refl_inst_value;        /* ...or lists the instance methods of a class the run gives (lr_list_class_value_shape), by the table */
@@ -4862,7 +4862,10 @@ static void lr_refl_take(Compiler *c) {
     int ac = 0, a = 0, pq;
     const int *av = call_args(nt, n, &ac);
     const char *rn = call_sent_name(nt, n, &a);
-    if (rn && is_super_method_name(rn)) r->refl_super_method = 1;
+    /* Dynamic send adds its zero-argument Method arms after version
+       planning. Keep parent history available for a computed name too. */
+    if (rn ? is_super_method_name(rn) : a && a == ac && !vis_arg_name(nt, av[a-1]))
+      r->refl_super_method = 1;
     /* A computed send can itself be a Method maker. Its arms are
        materialized after aliases have been registered. */
     if (!rn) {

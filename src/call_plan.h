@@ -306,7 +306,7 @@ typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
 int cplan_boxed_super_step(Compiler *c, int mi, int *st);
 int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out);
 /* First arm above the owner of the saved method at index i. */
-int cplan_super_method_next(Compiler *c, const int *to, int n, int i);
+int cplan_super_method_next(Compiler *c, const int *tests, int n, int i);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
    through a guard entry (a conditional mixin's copy, or an include's guarded

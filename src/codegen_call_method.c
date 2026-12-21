@@ -1302,8 +1302,8 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
 static void emit_super_method_value_on(Compiler *c, int recv, int tvp, int pmip, int sup_unb, const char *self, Buf *b) {
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
   int dflt = c->scopes[fmip].class_id, known = method_node_recv_class(c, recv, -1);
-  /* (a class method taking the class it runs on, of a Method the program does not trace back to its lookup: the
-     class the Method keeps (sp_bm_set_self_class) picks the thunk that hands it on, each class below dflt an arm) */
+  /* Specialize the printable descriptor for small families. The thunk reads
+     the saved class even when the descriptor has no static lookup class. */
   int nds = 0;
   const int *ds = !sup_unb && !self && known < 0 && dflt >= 0 && cmethod_takes_self_cls(c, &c->scopes[fmip])
                     ? comp_descendants(c, dflt, &nds) : NULL;
@@ -1496,10 +1496,18 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
     emit_held_method_open(c, recv, tvp, "super_method", b);
     buf_printf(b, "sp_BoundMethod *_t%d = NULL; int _t%d = 0;\n", tr, own);
     for (int i = 0; i < n; i++) {
-      if (to[i] == CPLAN_ARM_NONE) continue;
       const int *t = &tests[2 * i];
+      if (to[i] == CPLAN_ARM_NONE) {
+        /* A live undef after the captured owner ends lookup at nil. */
+        if (t[0] >= 0 || t[1] >= 0) {
+          buf_printf(b, "if (!_t%d && _t%d && _t%d <= %d && (", tr, own, own, i);
+          emit_arm_cells_test(c, t, b);
+          buf_printf(b, ")) _t%d = %d;\n", own, n);
+        }
+        continue;
+      }
       const int pf = scope_proc_form_of(c, to[i]), fm = pf >= 0 ? pf : to[i];
-      int next = cplan_super_method_next(c, to, n, i);
+      int next = cplan_super_method_next(c, tests, n, i);
       buf_printf(b, "if (!_t%d) { if (!_t%d) { if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = %d; } else if (_t%d <= %d) ",
                  tr, own, tvp, mc_method(c, &c->scopes[fm]), own, next, own, i);
       if (t[0] >= 0 || t[1] >= 0) {
@@ -2836,8 +2844,13 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Scope *tms = &c->scopes[target];
       buf_puts(b, mc_method(c, tms));
       buf_puts(b, "(");
-      emit_args_filled(c, target, nt_ref(nt, id, "arguments"), "", b);
-      emit_method_call_block(c, id, tms, tms->nparams > 0, b);
+      /* A bare method(:m) in an inherited class method binds its caller's class. */
+      Scope *host = comp_scope_of(c, mn);
+      const char *lead = host && host->is_cmethod && cmethod_takes_self_cls(c, host)
+        ? emit_cmethod_class_value_arg(c, target, cmethod_self_cls(c, host), b)
+        : emit_cmethod_self_cls_arg(c, target, host ? host->class_id : -1, NULL, b);
+      emit_args_filled(c, target, nt_ref(nt, id, "arguments"), lead, b);
+      emit_method_call_block(c, id, tms, *lead || tms->nparams > 0, b);
       buf_puts(b, ")");
       return 1;
     }

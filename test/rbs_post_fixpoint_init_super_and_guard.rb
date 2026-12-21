@@ -124,3 +124,23 @@ gh = {}
 fill_guarded(nil, gh)
 fill_guarded("a", gh)
 p gh
+
+class OptLeadBaseBox
+  def initialize(optional = nil, values)
+    @opt = optional
+    @kept = values
+    values["k"] = "v"
+  end
+
+  def opt = @opt
+  def kept = @kept
+end
+
+class OptLeadSubBox < OptLeadBaseBox
+  def initialize(values = Hash.new("ol"))
+    super
+  end
+end
+
+ol = OptLeadSubBox.new
+p [ol.opt, ol.kept["k"], ol.kept["missing"]]

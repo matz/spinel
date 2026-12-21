@@ -13,3 +13,4 @@ true
 "int:8"
 "other:hi"
 {"a" => "v"}
+[nil, "v", "ol"]

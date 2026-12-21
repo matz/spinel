@@ -803,21 +803,45 @@ static int bucket_matches_param(Compiler *c, Scope *sc, int p, const NewCallBuck
   return 0;
 }
 
-static int zsuper_matches_param(Compiler *c, int p, int znode, int other_mode, TyKind hv) {
-  Scope *cs = comp_scope_of(c, znode);
-  if (!cs) return !other_mode;
-  if (!other_mode && (cs->rest_idx >= 0 || cs->kwrest_idx >= 0)) return 1;
-  if (p < 0 || p >= cs->nparams || !cs->pnames || !cs->pnames[p]) return 0;
-  LocalVar *lv = scope_local(cs, cs->pnames[p]);
-  if (!lv) return !other_mode;
-  TyKind at = lv->type;
+static int zsuper_ty_matches(TyKind at, int other_mode, TyKind hv) {
   if (other_mode) return (ty_is_hash(at) && at != hv) || ty_is_object(at);
   return at == TY_POLY || at == TY_UNKNOWN;
 }
 
-static int zbucket_matches_param(Compiler *c, int p, const NewCallBucket *b, int other_mode, TyKind hv) {
+static int zsuper_matches_param(Compiler *c, Scope *sc, int p, int znode, int other_mode, TyKind hv) {
+  Scope *cs = comp_scope_of(c, znode);
+  if (!cs) return !other_mode;
+  if (p < 0 || p >= sc->nparams || !sc->pnames || !sc->pnames[p]) return 0;
+  /* Keywords forwarded as a positional Hash into a parent without keywords
+     widen every non-rest parent parameter to TY_POLY (bind_zsuper_params). */
+  if (!other_mode && zsuper_kw_positional(c, cs, sc)) return 1;
+  int a = zsuper_param_source(c, cs, sc, p);
+  if (a >= 0) {
+    if (a >= cs->nparams || !cs->pnames || !cs->pnames[a]) return 0;
+    LocalVar *lv = scope_local(cs, cs->pnames[a]);
+    return lv ? zsuper_ty_matches(lv->type, other_mode, hv) : !other_mode;
+  }
+  if (callee_param_is_declared_kwarg(c, sc, sc->pnames[p]))
+    return !other_mode && cs->kwrest_idx >= 0;
+  if (cs->rest_idx >= 0 && cs->pnames && cs->pnames[cs->rest_idx]) {
+    if (!other_mode) return 1;
+    LocalVar *rv = scope_local(cs, cs->pnames[cs->rest_idx]);
+    TyKind rt = rv ? rv->type : TY_UNKNOWN;
+    TyKind at = ty_is_array(rt) ? ty_array_elem(rt) : TY_POLY;
+    if (zsuper_ty_matches(at, other_mode, hv)) return 1;
+    for (int j = 0; j < cs->rest_idx; j++) {
+      if (!cs->pnames[j]) continue;
+      LocalVar *lv = scope_local(cs, cs->pnames[j]);
+      if (lv && zsuper_ty_matches(lv->type, other_mode, hv)) return 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+static int zbucket_matches_param(Compiler *c, Scope *sc, int p, const NewCallBucket *b, int other_mode, TyKind hv) {
   for (int i = 0; i < b->n; i++)
-    if (zsuper_matches_param(c, p, b->ids[i], other_mode, hv)) return 1;
+    if (zsuper_matches_param(c, sc, p, b->ids[i], other_mode, hv)) return 1;
   return 0;
 }
 
@@ -831,13 +855,13 @@ static int init_cls_buckets_match(Compiler *c, Scope *sc, int p, const NewCallIn
   return bucket_matches_param(c, sc, p, &ix->by_cls[k], other_mode, hv) ||
          bucket_matches_param(c, sc, p, &ix->self_cls[k], other_mode, hv) ||
          bucket_matches_param(c, sc, p, &ix->init_super[k], other_mode, hv) ||
-         zbucket_matches_param(c, p, &ix->init_zsuper[k], other_mode, hv);
+         zbucket_matches_param(c, sc, p, &ix->init_zsuper[k], other_mode, hv);
 }
 
 static int init_calls_match_param(Compiler *c, Scope *sc, int p, int other_mode, TyKind hv) {
   NewCallIndex *ix = an_new_call_idx(c);
   if (bucket_matches_param(c, sc, p, &ix->dyn, other_mode, hv) ||
-      zbucket_matches_param(c, p, &ix->dyn_zsuper, other_mode, hv))
+      zbucket_matches_param(c, sc, p, &ix->dyn_zsuper, other_mode, hv))
     return 1;
   int cid = sc->class_id;
   if (cid < 0 || cid >= ix->nclasses) return 0;
@@ -855,7 +879,7 @@ static int init_calls_match_param(Compiler *c, Scope *sc, int p, int other_mode,
       int m = ix->mod_supers[i];
       if (!comp_mixes_in(c, m, cid, 1)) continue;
       if (bucket_matches_param(c, sc, p, &ix->init_super[m], other_mode, hv) ||
-          zbucket_matches_param(c, p, &ix->init_zsuper[m], other_mode, hv))
+          zbucket_matches_param(c, sc, p, &ix->init_zsuper[m], other_mode, hv))
         return 1;
     }
     unsigned char abuf[256];
@@ -894,7 +918,7 @@ static int init_calls_match_param(Compiler *c, Scope *sc, int p, int other_mode,
     }
     if (!mixed) continue;
     if (bucket_matches_param(c, sc, p, &ix->init_super[m], other_mode, hv) ||
-        zbucket_matches_param(c, p, &ix->init_zsuper[m], other_mode, hv))
+        zbucket_matches_param(c, sc, p, &ix->init_zsuper[m], other_mode, hv))
       return 1;
   }
   return 0;

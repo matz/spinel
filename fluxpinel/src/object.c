@@ -3032,18 +3032,19 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   const char *mn = fx_name_arg(a);
   sp_sym s = sp_sym_intern(mn);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
-  if (!pm && fx_undef_hides(r, s)) return sp_box_bool(0);
-  if (!pm) pm = fx_find_method(fx_lookup_class(r), s);
+  /* an undef of the name hides the builtin answers, and the hook still runs for it, as in CRuby */
+  const int hidden = !pm && fx_undef_hides(r, s);
+  if (!pm && !hidden) pm = fx_find_method(fx_lookup_class(r), s);
   int yes = pm && pm->vis == FX_VIS_PUBLIC;
-  if (!yes && !pm)
+  if (!yes && !pm && !hidden)
     yes = fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) ||
           fx_file_responds(r, mn) || fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
-  if (!yes && !pm) {
+  if (!yes && !pm && !hidden) {
     sp_RbVal key;
     yes = fx_ffi_attached(r, mn, &key) != 0;
   }
   if (yes) return sp_box_bool(1);
-  if (pm || fx_kernel_private(mn)) return sp_box_bool(sp_poly_truthy(all));
+  if (pm || (!hidden && fx_kernel_private(mn))) return sp_box_bool(sp_poly_truthy(all));
   FxMethod *m = fx_find_hook(r, "respond_to_missing?");
   if (!m) return sp_box_bool(0);
   SP_GC_SAVE();

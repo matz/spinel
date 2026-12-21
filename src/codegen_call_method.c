@@ -713,18 +713,28 @@ static int bm_reopen_skip(void *ud, const char *cls) {
 /* register_attr_versions accepts a 255-byte base, plus a writer
    suffix. Allow space for the owner and the class-side marker. */
 enum { METHOD_IDENT_CAP = 256 + 64 };
+/* An inherited alias has its own scope but still names the original
+   declaration's slot. A synthesized member may have no declaration. */
+static int accessor_declaration_class(Compiler *c, int mi) {
+  int node = mi >= 0 ? c->scopes[mi].accessor_of - 1 : -1;
+  return node >= 0 ? c->node_cbody[node] : -1;
+}
 /* A wrapper's address identifies its declaration, which determines
    source_location. Repeated accessors for the same slot instead compare
    by defining class and original reader or writer name, just as builtin
    wrappers share the identity of their underlying method. */
 static const char *method_wrapper_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
-  if (mi >= 0 && scope_of_accessor(&c->scopes[mi])) {
-    const Scope *m = &c->scopes[mi];
-    const char *name = nt_str(c->nt, m->def_node, "name");
-    if (name && (size_t)snprintf(buf, n, "@attr%d.%d#%s", m->class_id, m->is_cmethod, name) < n) return buf;
+  const char *bn, *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
+  const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  if (m && (scope_of_accessor(m) || (sym && nt_int(c->nt, m->def_node, "bam_accessor", 0)))) {
+    /* A fixed lookup can use a builtin wrapper where an alias has a
+       synthesized scope. Both denote the same declared slot. */
+    int home = accessor_declaration_class(c, mi);
+    if (home < 0) home = sym ? bam_owner(c, mi, &bn) : m->class_id;
+    const char *name = sym ? sym : nt_str(c->nt, m->def_node, "name");
+    if (home >= 0 && name && (size_t)snprintf(buf, n, "@attr%d.%d#%s", home, m->is_cmethod, name) < n) return buf;
     return NULL;
   }
-  const char *bn, *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
   /* (Class#new on a class of the program, bam_class_new's wrapper: one method, whichever class's Method it is) */
   if (bam_ctor_class(c, mi) >= 0) { snprintf(buf, n, "Class#new"); return buf; }
   if (!sym || cplan_method_owner(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
@@ -766,7 +776,7 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
   /* a method made of an accessor a module declares: CRuby reads an attr's
      position off the attr's own entry, which an alias of it does not share
      (cplan_accessor_met), so there is none */
-  int acc = mi >= 0 ? c->scopes[mi].accessor_of - 1 : -1, home = acc >= 0 ? c->node_cbody[acc] : -1;
+  int home = accessor_declaration_class(c, mi);
   if (home >= 0 && comp_class_is_module(c, &c->classes[home])) return 0;
   node_source_pos(nt, dn, file, line);
   return known;

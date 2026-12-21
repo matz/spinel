@@ -7773,6 +7773,14 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", trecv, rb.p ? rb.p : "sp_box_nil()"); free(rb.p);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", trecv);
+  /* (a nil, Hash, Range or Enumerator receiver has no index or rindex, nor has an instance of a class
+     (a Struct, a Set) while no class of the program defines the name) */
+  char ucls[48] = "";
+  if (!an_user_defines_method(c, name)) snprintf(ucls, sizeof ucls, " || _t%d.cls_id >= 0", trecv);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (_t%d.tag == SP_TAG_NIL || (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (sp_poly_is_hash_kind(_t%d.cls_id) || sp_poly_is_range_kind(_t%d.cls_id) || _t%d.cls_id == SP_BUILTIN_ENUMERATOR%s))) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));\n",
+             trecv, trecv, trecv, trecv, trecv, trecv,
+             ucls, name, trecv);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tlen, trecv);
   emit_indent(g_pre, g_indent);

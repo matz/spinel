@@ -16722,6 +16722,11 @@ void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   if (sp_poly_io_lines_p(v) && (strcmp(m, "each_pair") == 0 || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0 ||
                                 strcmp(m, "index") == 0))
     sp_raise_poly_nomethod(m, v);
+  /* nor does a Hash, a Range or an Enumerator */
+  if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) ||
+                                       v.cls_id == SP_BUILTIN_ENUMERATOR) &&
+      strcmp(m, "index") == 0)
+    sp_raise_poly_nomethod(m, v);
   /* an Array has no each_pair, each_key or each_value either */
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) &&
       (strcmp(m, "each_pair") == 0 || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0))

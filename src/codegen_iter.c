@@ -4998,6 +4998,17 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
     g_pre = sv_pre;
   }
   view_unbind(g_argov.n - 1);
+  /* a block `index` runs find_index's copy: an instance of a class of the program has no index to walk
+     (a Struct, a Set) nor has nil, unless the program defines one */
+  const char *iwn = enum_walk_name(c, id, recv, NULL);
+  if (ok && iwn && sp_streq(iwn, "index") && !an_user_defines_method(c, "index")) {
+    char chk[160];
+    snprintf(chk, sizeof chk, "if (_t%d.tag == SP_TAG_NIL || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0)) sp_raise_nomethod(sp_nomethod_msg(\"index\", _t%d));\n", t, t, t, t);
+    Buf *dst = as_value ? &dp : &db, nb;
+    memset(&nb, 0, sizeof nb);
+    buf_puts(&nb, chk); buf_puts(&nb, dst->p ? dst->p : "");
+    free(dst->p); *dst = nb;
+  }
   if (ok && as_value) {
     buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); (", t, rb.p ? rb.p : "sp_box_nil()", t);
     emit_penum_kind_test(b, t);

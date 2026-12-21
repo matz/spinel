@@ -41,3 +41,11 @@ begin
 rescue NoMethodError => e
   p e.message
 end
+
+# A name the class answers anyway answers where the alias is not made.
+Named = Struct.new(:a)
+class << Named
+  alias name [] if ARGV.size > 5
+end
+p Named.respond_to?(:name)
+p Named.name

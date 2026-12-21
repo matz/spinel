@@ -16,6 +16,7 @@
 typedef struct {
   char *ret, *where, *head;
   int from_rbs;
+  int pinned_seen;   /* a declaration of it (the first or a later one) that is not a union seed_tok_unpinned leaves to inference */
 } SeedFamilyReturn;
 
 typedef struct {
@@ -1419,7 +1420,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
 /* Returns in an override family must be decided after both inline and
    external declarations have arrived. Parameters can be applied immediately.
    Allocate only when an RBS declaration actually names an overridden method. */
-
+static int seed_tok_unpinned(Compiler *c, const char *tok);
 
 static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *params,
                                  const char *where, const char *head, int from_rbs) {
@@ -1436,6 +1437,9 @@ static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *p
     rs->family_returns_n = c->nscopes;
   }
   SeedFamilyReturn *p = &rs->family_returns[s->idx];
+  /* (every declaration that reaches the definition counts, whichever is
+     read first: the family is left to inference only if none pins) */
+  if (!seed_tok_unpinned(c, ret)) p->pinned_seen = 1;
   if (p->ret) return;  /* duplicate declarations have already been checked */
   p->ret = sp_xstrdup(ret);
   p->where = strdup(where ? where : "");
@@ -1479,7 +1483,7 @@ static int seed_family_return_agrees(Compiler *c, const Scope *s) {
   int nilable = 0;
   TyKind want = parse_seed_type_union_poly(c, p->ret, &nilable);
   if (want == TY_UNKNOWN || s->is_include_copy) return 0;
-  int all_unpinned = seed_tok_unpinned(c, p->ret);
+  int all_unpinned = !p->pinned_seen;
   int root = seed_family_root(c, s);
   for (int si = an_scopes_named_first(c, s->name); si >= 1; si = an_scopes_named_next(c, s->name, si)) {
     Scope *other = &c->scopes[si];
@@ -1496,7 +1500,7 @@ static int seed_family_return_agrees(Compiler *c, const Scope *s) {
     if (got != want || got_nilable != nilable) return 0;
     /* A seed this body cannot take must not authorize the rest of the family. */
     if (seed_ret_contradicts_class_body(c, other, got, 0)) return 0;
-    if (!seed_tok_unpinned(c, q->ret)) all_unpinned = 0;
+    if (q->pinned_seen) all_unpinned = 0;
   }
   return all_unpinned ? 1 : 2;
 }

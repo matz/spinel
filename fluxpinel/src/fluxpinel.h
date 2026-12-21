@@ -412,6 +412,8 @@ typedef struct {
   union {
     FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
     FxCallCache call;   /* a call node */
+    uint8_t mw;         /* a node of a multiple assignment or of a nested target
+                           (fx_mw_split) */
   };
 } FxSide;
 
@@ -933,7 +935,17 @@ static sp_RbVal fx_bsub_unview(sp_RbVal v);
 static int fx_is_kernel_object(sp_RbVal v);
 static int fx_basic_only(sp_RbVal r, const char *name);
 static int fx_unknown_builtin(const char *name);
-static void fx_autoload_set(FxClass *c, sp_sym name, const char *path);
+static int fx_autoload_set(FxClass *c, sp_sym name, const char *path);
+/* Set from the first const_added that the program defines or undefines.
+   Before that no write has a hook to look for. */
+static int fx_const_added_seen;
+static void fx_const_added_call(FxClass *c, sp_sym name, sp_RbVal v);
+static FxMethod *fx_const_added_hook(FxClass *c, int *undef);
+
+/* Inline, so a write of a program with no const_added costs one test. */
+static inline void fx_const_added(FxClass *c, sp_sym name, sp_RbVal v) {
+  if (fx_const_added_seen) fx_const_added_call(c, name, v);
+}
 static int fx_const_autoload_dead(const FxClass *c, sp_sym name);
 static void fx_autoload_builtin(FxClass *c, sp_sym name, const char *path);
 /* An instance of a class of the program under Array, Hash or String: its

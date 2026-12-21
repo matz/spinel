@@ -1813,6 +1813,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
       if (fx_undef_hides(recv, fx_name_sym(name))) fx_no_method(recv, name, FX_MISS_METHOD);
       if (check) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
     }
+    /* the builtin const_added is private too */
+    int hidden;
+    if (!m && k && check && !strcmp(name, "const_added") && !fx_const_added_hook(k, &hidden) && !hidden)
+      return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
     if (!m) {
       /* a method of a builtin class itself is in the backtrace too */
       int singleton = 0;

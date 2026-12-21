@@ -413,8 +413,8 @@ int cplan_boxed_own_arm(Compiler *c, const char *name, int argc) {
     free(ok); free(oa);
   }
   /* the key is the arity, a space and the name */
-  char key[300];
-  snprintf(key, sizeof key, "%d %s", argc, name);
+  SP_NAME(keyn);
+  const char *key = sp_namef(&keyn, "%d %s", argc, name);
   unsigned j = sp_strhash(key) & (unsigned)(pnuc_cap - 1);
   while (pnuc_key[j]) {
     if (sp_streq(pnuc_key[j], key)) return pnuc_ans[j];
@@ -879,6 +879,8 @@ static int cplan_top_def_live_hist(Compiler *c, const char *name, int *cell) {
   ElabVersion vs[VER_MAX_ARMS];
   if (!name || elab_main_object_one_entry(c, name) ||
       builtin_answers_ahead_of(core_class_name(CORE_OBJECT), name, NULL)) return 0;
+  /* (one of the compiler's own helpers is no def the program runs: it answers from the start) */
+  if (comp_name_is_private_helper(c, name)) return 0;
   int nv = elab_history_versions(c, -1 /* main */, 0, name, vs, VER_MAX_ARMS);
   if (nv < 1 || vs[0].cell < 0) return 0;
   for (int i = 0; i < nv; i++) {
@@ -3221,12 +3223,13 @@ int cplan_runs_before_def_node(Compiler *c, int id, int dn) {
    (as in CRuby)? The plan, the inference and the emitter ask it alike. */
 int cplan_reopen_runs_builtin(Compiler *c, int id, int mi) {
   const NodeTable *nt = c->nt;
+  const char *cn = view_call_name(c, id);
   if (mi >= 0 && nt_int(nt, c->scopes[mi].def_node, "concat_builtin_version", 0)) return 1;
   /* concat keeps the builtin until Array's definition has run, whether
      or not this call supplies a block. Use the same load-order fact as
      the existing String case, not another method lookup. */
   if (mi >= 0 && c->scopes[mi].class_id == comp_core_class(c, CORE_ARRAY) &&
-      nt_name_is(nt, id, SYM_CONCAT) && cplan_called_before_def(c, id, mi)) return 1;
+      is_concat_name(cn) && cplan_called_before_def(c, id, mi)) return 1;
   int blk = nt_ref(nt, id, "block");
   if (mi >= 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && c->scopes[mi].yields &&
       c->scopes[mi].class_id == comp_core_class(c, CORE_STRING) && cplan_called_before_def(c, id, mi)) return 1;
@@ -3237,7 +3240,6 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi) {
   int k = mi >= 0 ? c->scopes[mi].class_id : -1;
   const char *kn = k >= 0 && k < c->nclasses && c->classes[k].core_slot >= 0 && c->classes[k].enclosing_class < 0 &&
                    builtin_class_id(c->classes[k].name) < 0 ? c->classes[k].name : NULL;
-  const char *cn = nt_str(nt, id, "name");
   return kn && builtin_answers_ahead_of(kn, cn, NULL) && cplan_called_before_def(c, id, mi);
 }
 /* The existing boxed dispatch candidates also serve literal-name send arms:
@@ -3633,7 +3635,8 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   /* a call written under a builtin alias (detect, collect_concat) that the
      desugar renamed to the builtin's own name reaches a reopen's method of
      the name it was written with, not of the new name */
-  const char *rname = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name;
+  const char *rname = nt_str(nt, id, "orig_name");
+  if (!rname) rname = view_call_name(c, id);
   /* an IO handle's reopen: the File, IO or socket class that defines it */
   if (rt == TY_IO) {
     int eci = io_reopen_class(c, id, name);
@@ -3675,7 +3678,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
      (an_reopen_owner: the inference and the emitter decide alike) */
   if (ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt)) {
     int cn = ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY;
-    int ami = an_reopen_owner(c, id, cn);
+    int ami = an_reopen_owner_named(c, id, cn, rname);
     if (ami >= 0) { cplan_set(p, ami, comp_core_class(c, cn), UC_REOPEN, CP_DIRECT); return; }
   }
   /* last, a program's own Object method for a name no builtin class the
@@ -4314,6 +4317,10 @@ static int ct_calls(Compiler *c, int id, const char *name) {
     const char *nm = call_node_own_name(c->nt, id);
     if (!nm) return 0;
     if (nm == name || sp_streq(nm, name)) return 1;
+    /* A replacement call needs the version live here. A delegate has
+       already selected its dispatch, which can span several overrides. */
+    const char *target = view_target(c, id, 1);
+    if (target && sp_streq(target, name)) return 1;
     /* (a send of a literal name calls that name too, call_node_names) */
     const char *sent = is_send_family(nm) ? call_sent_name(c->nt, id, NULL) : NULL;
     return sent && sp_streq(sent, name);
@@ -20282,11 +20289,10 @@ static int cplan_call_shape_op(const char *name) {
    builtin arms (emit_call_body)? One without a block may; so may one with a
    literal block whose String method of the program's own yields, or a
    non-yielding reopen of Array/Hash/Range/String/Symbol/IO. */
-static int reopen_override_block_ok(Compiler *c, int id) {
+static int reopen_override_block_ok(Compiler *c, int id, const char *nm) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk < 0) return 1;
   { int r = nt_ref(c->nt, id, "receiver");
-    const char *nm = nt_str(c->nt, id, "name");
     TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
     if (nm && (ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) || rt == TY_RANGE)) {
       int aci = comp_core_class(c, ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : CORE_ARRAY);
@@ -20328,10 +20334,10 @@ CplanReopenArm cplan_reopen_arm(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   CplanReopenArm none = { .kind = REOPEN_NONE, .mi = -1, .ci = -1, .recv_ty = TY_UNKNOWN };
   int recv = nt_ref(nt, id, "receiver");
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = view_call_name(c, id);
   if (recv < 0 || !nm || cplan_builtin_call(c, id)) return none;
   int blk = nt_ref(nt, id, "block");
-  int reopen_ok = reopen_override_block_ok(c, id);
+  int reopen_ok = reopen_override_block_ok(c, id, nm);
   if (!reopen_ok && !(blk >= 0 && nt_int(nt, blk, "fwd_non_nil", 0))) return none;
   TyKind rt = repr_as_ty(c, recv);
   const char *oc = ty_is_string(rt) ? "String"
@@ -22549,7 +22555,7 @@ static int cpoly_reader_arm(Compiler *c, int id, int k, const char *name, TyKind
   if (!call_attr_target(c, id, k, name, CT_ATTR, &rml)) return 0;
   int rdcls = rml.def_class;
   const char *rn = comp_resolve_alias(c, k, name);
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", rn);
   int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
   TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
   /* an Integer or Float ivar with a nil bit goes with its nil into a

@@ -6942,7 +6942,7 @@ static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";
     if (!a) return 0;
-    char an[160]; sg_param_cname(c, s, 0, an, sizeof an);
+    char an[SP_NAMES_BUF]; sg_param_cname(c, s, 0, an, sizeof an);
     if (comp_ty_value_obj(c, a->type)) buf_printf(out, "%s0", neg);
     else if (ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an);
     else if (a->type == TY_POLY)
@@ -10233,7 +10233,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       for (int i = 0; i < s->nparams; i++) {
         LocalVar *a = scope_local(s, s->pnames[i]);
         LocalVar *bp = scope_local(ps, ps->pnames[i]);
-        char an[160]; sg_param_cname(c, s, i, an, sizeof an);
+        char an[SP_NAMES_BUF]; sg_param_cname(c, s, i, an, sizeof an);
         buf_puts(&cb, ", ");
         Repr ar = a ? repr_of_slot(c, a) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
         Repr bpr = bp ? repr_of_slot(c, bp) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
@@ -11279,7 +11279,7 @@ static void emit_fiber_param_or_default(Compiler *c, Scope *encl, const char *nm
   CgPre sv_pre = cg_pre_enter(&pre, 2);
   emit_boxed(c, dflt, &dv);
   cg_pre_leave(sv_pre);
-  char tgt[160];
+  char tgt[SP_NAMES_BUF];
   if (dst) snprintf(tgt, sizeof tgt, "lv_%s", dst); else snprintf(tgt, sizeof tgt, "*_cell_%s", nm);
   buf_printf(pb, "    if (%s) %s = %s;\n    else {\n", have, tgt, val);
   buf_drain_to(&pre, pb);
@@ -12123,6 +12123,9 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
     if (cplan_missing(c, id, st, sizeof st, NULL) == CM_NOMETHOD_SELF) return 1;
     /* a call whose raise stages self as its receiver (emit_missing_raise) */
     if (cplan_bare_raise_names_self(c, id)) return 1;
+    /* a top-level def the run may not have made yet: where it has not, the
+       raise names self (emit_call_inner's cplan_top_def_live_cell_var arm) */
+    if (class_id >= 0 && nm && cplan_top_def_live_cell_var(c, id, nm)) return 1;
     /* an attr_reader is not a method in the chain -- it reads the ivar
        directly off self, which the body needs captured all the same (#3750) */
     if (nm && call_attr_target(c, id, class_id, nm, CT_ATTR, NULL)) return 1;
@@ -15318,7 +15321,7 @@ static void emit_ctor_srange_roots(Compiler *c, int init, Buf *b) {
   Scope *s = &c->scopes[init];
   for (int i = 0; i < s->nparams; i++) {
     if (scope_param_type(c, s, i) != TY_STR_RANGE) continue;
-    char name[160]; snprintf(name, sizeof name, "lv_%s", s->pnames[i]);
+    char name[SP_NAMES_BUF]; snprintf(name, sizeof name, "lv_%s", s->pnames[i]);
     emit_srange_param_root(c, name, b);
   }
 }
@@ -15885,7 +15888,7 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
     Repr pr = (p && p->type != TY_UNKNOWN) ? repr_of_slot(c, p) : (Repr){ .kind = RK_BOXED, .as_ty = TY_POLY };
     Repr qr = (q && q->type != TY_UNKNOWN) ? repr_of_slot(c, q) : (Repr){ .kind = RK_BOXED, .as_ty = TY_POLY };
     TyKind pt = pr.as_ty, qt = qr.as_ty;
-    char ln[128]; snprintf(ln, sizeof ln, "lv_%s", s->pnames[i]);
+    char ln[SP_NAMES_BUF]; snprintf(ln, sizeof ln, "lv_%s", s->pnames[i]);
     buf_puts(b, ", ");
     /* (an oint slot, emit_ctor_param_ctype's, boxes with its nil) */
     if (qt == TY_POLY && pt != TY_POLY && p && slot_is_oint(p))
@@ -19742,7 +19745,7 @@ int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b) {
   if (!cplan_super_gathered(c, id, &lo, &hi)) return -1;
   const NodeTable *nt = c->nt;
   int ct;
-  char gv[256];
+  char gv[SP_NAMES_BUF];
   if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
     /* (the builtin takes no keywords: this method's are one more positional Hash) */
     int kwpos = zsuper_has_keywords(c, s);

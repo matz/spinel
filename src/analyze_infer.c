@@ -5885,7 +5885,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     }
     pcs = all; npc = nall;
   }
-  char ivn_same[256] = "";   /* "@name" for a reader under its own name */
+  SP_NAME(ivn_same_n);   /* "@name" for a reader under its own name */
+  const char *ivn_same = NULL;
   /* A call a desugar marked builtin (nt_mark_builtin_call) answers what the
      builtin alone answers, as it is emitted: no class's own method of the
      name is a candidate (a program's `instance_of?` returning a bool typed
@@ -5994,12 +5995,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       /* the "@name" string once per call, not per candidate class: a
          reader shared by K classes formatted it K times per ask
          (rubys in #5035); an alias names another ivar */
-      char ivn[256];
+      SP_NAME(ivn);
       const char *ivp = ivn_same;
-      if (rname != name || !ivn_same[0]) {
-        snprintf(ivn, sizeof ivn, "@%s", rname);
-        if (rname == name) memcpy(ivn_same, ivn, sizeof ivn_same);
-        ivp = ivn;
+      if (rname != name || !ivn_same) {
+        if (rname == name) ivp = ivn_same = sp_namef(&ivn_same_n, "@%s", rname);
+        else ivp = sp_namef(&ivn, "@%s", rname);
       }
       int iv = comp_ivar_index(&c->classes[rdcls], ivp);
       TyKind rt2 = iv >= 0 ? ivar_value_ty(&c->classes[rdcls], iv) : TY_UNKNOWN;
@@ -7311,7 +7311,7 @@ static void an_open_range_sites(Compiler *c) {
    Range.new (of a Range subclass too) given such ends. Read from the
    stored types, which the fixpoint grows; only the nodes to ask are kept
    (orc). */
-static int an_range_side_may_open(Compiler *c, int side, int is_end) {
+static int an_range_side_may_open(Compiler *c, int side, int is_end, int infer) {
   if (side < 0) return 1;
   NodeKind k = nt_kind(c->nt, side);
   if (k == NK_NilNode) return 1;
@@ -7320,22 +7320,39 @@ static int an_range_side_may_open(Compiler *c, int side, int is_end) {
   TyKind t = comp_ntype(c, side);
   if (t == TY_POLY || t == TY_NIL) return 1;
   /* an Integer that may be nil (the sentinel's slot) */
-  if (t == TY_INT && repr_has_opt(c, side)) return 1;
+  if (infer && t == TY_INT && repr_has_opt(c, side)) return 1;
   return is_end && t == TY_FLOAT;
 }
 int an_range_lit_may_open(Compiler *c, int rn) {
-  return an_range_side_may_open(c, nt_ref(c->nt, rn, "left"), 0) ||
-         an_range_side_may_open(c, nt_ref(c->nt, rn, "right"), 1);
+  return an_range_side_may_open(c, nt_ref(c->nt, rn, "left"), 0, 1) ||
+         an_range_side_may_open(c, nt_ref(c->nt, rn, "right"), 1, 1);
 }
-int an_program_makes_open_range(Compiler *c) {
-  an_open_range_sites(c);
-  for (int i = 0; i < orc.nlit; i++)
-    if (an_range_lit_may_open(c, orc.lit[i])) return 1;
+static int an_open_range_scan(Compiler *c, int infer) {
+  for (int i = 0; i < orc.nlit; i++) {
+    int rn = orc.lit[i];
+    if (an_range_side_may_open(c, nt_ref(c->nt, rn, "left"), 0, infer) ||
+        an_range_side_may_open(c, nt_ref(c->nt, rn, "right"), 1, infer)) return 1;
+  }
   for (int i = 0; i < orc.nmade; i++) {
     int ac = 0; const int *av = nt_call_args(c->nt, orc.made[i], &ac);
-    if (ac < 2 || an_range_side_may_open(c, av[0], 0) || an_range_side_may_open(c, av[1], 1)) return 1;
+    if (ac < 2 || an_range_side_may_open(c, av[0], 0, infer) || an_range_side_may_open(c, av[1], 1, infer)) return 1;
   }
   return 0;
+}
+/* An end computed from a boxed value's size (`0..(f ? x.size - 1 : 5)`) is
+   nilable or not by inference, which asks this of that size again: the inner
+   ask opens no Range of its own, and answers no. What the stored types say is
+   asked of every Range first, so that no depends on no Range left to look at
+   but by its nilable ends. */
+int an_program_makes_open_range(Compiler *c) {
+  static int busy;
+  if (busy) { infer_memo_recursion_cut(); return 0; }
+  an_open_range_sites(c);
+  if (an_open_range_scan(c, 0)) return 1;
+  busy = 1;
+  int r = an_open_range_scan(c, 1);
+  busy = 0;
+  return r;
 }
 /* ...or an Enumerator whose size may be Infinity: one over such a Range,
    or one that loop, cycle, Enumerator.produce, to_enum / enum_for (a size
@@ -8345,6 +8362,11 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
        argument is at least that large (#3006) */
     if (sp_streq(name, "pow") && argc == 2 && infer_type(c, argv[1]) == TY_BIGINT)
       { *out = TY_BIGINT; return 1; }
+    /* pow by a Rational answers what the Rational makes it: a Rational for
+       a whole exponent (4.pow(2r) is (16/1)), a Float otherwise
+       (9.pow(1/2r) is 3.0), as sp_poly_pow resolves it (#pow_spec) */
+    if (sp_streq(name, "pow") && argc == 1 && infer_type(c, argv[0]) == TY_RATIONAL)
+      { *out = TY_POLY; return 1; }
     if (sp_streq(name, "lcm") && argc == 1 && infer_type(c, argv[0]) == TY_BIGINT)
       { *out = TY_BIGINT; return 1; }
     /* div by a Float floors the real quotient into an Integer, which promote
@@ -14474,8 +14496,8 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
       }
     }
     if (qpnm && nm) {
-      char qbuf[160];
-      snprintf(qbuf, sizeof qbuf, "%s::%s", qpnm, nm);
+      SP_NAME(qbufn);
+      const char *qbuf = sp_namef(&qbufn, "%s::%s", qpnm, nm);
       /* id-backed (Math::DomainError) or name-backed: the Errno:: family
          is open, so any Errno::X is an exception Class value */
       if (builtin_class_id(qbuf) != 0 || is_builtin_exception_name(qbuf)) { *out = TY_CLASS; return 1; }

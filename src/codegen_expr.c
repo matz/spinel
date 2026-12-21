@@ -3148,7 +3148,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        read as its sp_oint pairs the value with its bit; an oint static read
        as a plain scalar is its `.v`. */
     int want_o = g_oint_read; g_oint_read = 0;
-    char pfx[128]; pfx[0] = 0;
+    char pfx[SP_NAMES_BUF]; pfx[0] = 0;
     int is_static = 0, is_nil = 0;
     Buf ref; memset(&ref, 0, sizeof ref);
     /* which object the read names is holder_ivar_side's answer: the class's
@@ -3924,8 +3924,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;
       const char *qpar = pbn ? pbn : par_nmc;
       if (qpar && nm) {
-        char qbuf[160];
-        snprintf(qbuf, sizeof qbuf, "%s::%s", qpar, nm);
+        SP_NAME(qbufn);
+        const char *qbuf = sp_namef(&qbufn, "%s::%s", qpar, nm);
         int qid = builtin_class_id(qbuf);
         /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
            class (const_path_program_member) */

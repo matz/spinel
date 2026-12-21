@@ -8524,6 +8524,9 @@ sp_Enumerator *sp_srange_stepped_enum(sp_RbVal src, sp_int n, const char *label,
   SP_GC_ROOT_RBVAL(src);
   sp_StrRange r = *(sp_StrRange *)src.v.p;
   SP_GC_ROOT_SRANGE(r);
+  /* a bare step of a beginless Range: CRuby's ArgumentError at the call
+     (a bounded or endless one steps by 1) */
+  if (!written && !r.first) sp_raise_cls("ArgumentError", "step is required for non-numeric ranges");
 #if INTPTR_MAX > 0x7fffffff
   /* CRuby walks a String Range by succ only for a Fixnum step; any other
      Integer is added to the String (or Symbol), which has no such + */

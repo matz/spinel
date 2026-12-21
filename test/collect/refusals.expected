@@ -1256,6 +1256,18 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_yield_to_a_defining_block.rb [promote] rc=1
 spinel: test/reject/class_macro_after_yield_to_a_defining_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_enumerator_size.rb [default] rc=1
+spinel: test/reject/class_macro_by_enumerator_size.rb:6: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_enumerator_size.rb [promote] rc=1
+spinel: test/reject/class_macro_by_enumerator_size.rb:6: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_operator_answer.rb [default] rc=1
+spinel: test/reject/class_macro_by_operator_answer.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_operator_answer.rb [promote] rc=1
+spinel: test/reject/class_macro_by_operator_answer.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [default] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -3900,58 +3912,16 @@ spinel: 1 refusal, nothing written
 == test/reject/string_encode_xml_option.rb [promote] rc=1
 spinel: test/reject/string_encode_xml_option.rb:5: String#encode with the xml: option
 spinel: 1 refusal, nothing written
-== test/reject/string_minus_argument_call.rb [default] rc=1
-spinel: test/reject/string_minus_argument_call.rb:4: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_argument_call.rb [promote] rc=0
 == test/reject/string_minus_block.rb [default] rc=1
 spinel: test/reject/string_minus_block.rb:7: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/string_minus_block.rb [promote] rc=1
 spinel: test/reject/string_minus_block.rb:7: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written
-== test/reject/string_minus_keyword.rb [default] rc=1
-spinel: test/reject/string_minus_keyword.rb:6: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_keyword.rb [promote] rc=1
-spinel: test/reject/string_minus_keyword.rb:6: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_keyword_splat.rb [default] rc=1
-spinel: test/reject/string_minus_keyword_splat.rb:7: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_keyword_splat.rb [promote] rc=1
-spinel: test/reject/string_minus_keyword_splat.rb:7: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_literal.rb [default] rc=1
-spinel: test/reject/string_minus_literal.rb:3: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_literal.rb [promote] rc=1
-spinel: test/reject/string_minus_literal.rb:3: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_local_argument.rb [default] rc=1
-spinel: test/reject/string_minus_local_argument.rb:7: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_local_argument.rb [promote] rc=1
-spinel: test/reject/string_minus_local_argument.rb:7: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
 == test/reject/string_minus_local_block.rb [default] rc=1
 spinel: test/reject/string_minus_local_block.rb:9: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/string_minus_local_block.rb [promote] rc=0
-== test/reject/string_minus_local_safe_navigation.rb [default] rc=1
-spinel: test/reject/string_minus_local_safe_navigation.rb:5: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_local_safe_navigation.rb [promote] rc=0
-== test/reject/string_minus_receiver.rb [default] rc=1
-spinel: test/reject/string_minus_receiver.rb:3: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_receiver.rb [promote] rc=1
-spinel: test/reject/string_minus_receiver.rb:3: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_receiver_call.rb [default] rc=1
-spinel: test/reject/string_minus_receiver_call.rb:11: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_receiver_call.rb [promote] rc=0
 == test/reject/string_split_local_each_rescue_modifier_retry.rb [default] rc=1
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written

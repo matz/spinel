@@ -1,0 +1,34 @@
+"ArgumentError: #step iteration for beginless ranges is meaningless"
+"ArgumentError: #step for non-numeric beginless ranges is meaningless"
+"ArgumentError: step is required for non-numeric ranges"
+"TypeError: can't iterate from NilClass"
+["a", "c", "e"]
+ace
+"TypeError: cannot determine inclusion in beginless/endless ranges"
+"TypeError: cannot determine inclusion in beginless/endless ranges"
+"TypeError: cannot determine inclusion in beginless/endless ranges"
+"TypeError: cannot determine inclusion in beginless/endless ranges"
+false
+false
+true
+"TypeError: cannot determine inclusion in beginless/endless ranges"
+false
+true
+"ArgumentError: #step for non-numeric beginless ranges is meaningless"
+"ArgumentError: #step iteration for beginless ranges is meaningless"
+"ArgumentError: #step iteration for beginless ranges is meaningless"
+"ArgumentError: #step iteration for beginless ranges is meaningless"
+"ArgumentError: #step iteration for beginless ranges is meaningless"
+"ArgumentError: #step iteration for beginless ranges is meaningless"
+"ArgumentError: #step for non-numeric beginless ranges is meaningless"
+"a".."aaaa"
+["a", "aa", "aaa", "aaaa"]
+"abbb"
+"TypeError: no implicit conversion of nil into String"
+"TypeError: no implicit conversion of Float into String"
+[true, true, false, true, true]
+[false, false, true, false, false]
+[false, false, false, false, false]
+[false, false, false, false, false]
+false
+false

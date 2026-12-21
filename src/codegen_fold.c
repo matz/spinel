@@ -3729,12 +3729,19 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
   buf_printf(b, "sp_Range _t%d = ", tr); emit_expr(c, recv, b);
   if (fe) buf_puts(b, ";");
   else buf_printf(b, "; sp_range_int_only(_t%d, \"Range#step\");", tr);
-  buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
-                " \"#step for non-numeric beginless ranges is meaningless\");", tr);
   buf_printf(b, " sp_RbVal _t%d = ", ts);
   if (step >= 0) emit_boxed(c, step, b);
   else buf_puts(b, "sp_box_int(1)");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ts);
+  /* a beginless Range: the block form is CRuby's "#step iteration for
+     beginless ranges is meaningless"; the array an ArithmeticSequence
+     fills (to_a) starts from its nil begin, CRuby's TypeError. The step
+     is an operand of the call, read before either */
+  if (materialize)
+    buf_printf(b, " sp_range_step_beg_chk(_t%d.nobeg, _t%d.fe || _t%d.tag == SP_TAG_FLT);", tr, tr, ts);
+  else
+    buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
+                  " \"#step iteration for beginless ranges is meaningless\");", tr);
   /* a step of no known kind may hold no number at all */
   if (step >= 0 && repr_as_ty(c, step) == TY_POLY && !an_rat_value(c, step))
     buf_printf(b, " sp_range_step_num_chk(_t%d);", ts);
@@ -6822,7 +6829,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* an element of a pointer array is held by the shadow alone once the
        block takes it out of the array, and the block can allocate */
     if (sp_streq(k, "Ptr") && ty_gc_rootable(c, et_elem)) {
-      char sn[200]; snprintf(sn, sizeof sn, "lv_%s", p0);
+      char sn[SP_NAMES_BUF]; snprintf(sn, sizeof sn, "lv_%s", p0);
       emit_indent(g_pre, innerIndent); emit_gc_root_var(c, et_elem, sn, g_pre); buf_puts(g_pre, "\n");
     }
   }
@@ -12825,7 +12832,7 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
   /* (an Enumerable copy's receiver slot is in `given` and in the
      parameters, and out of the count CRuby reports) */
   int rs = arity_recv_slot(c, m);
-  char gs[256];
+  char gs[SP_NAMES_BUF];
   snprintf(gs, sizeof gs, rs ? "(%s) - 1" : "%s", given);
   if (method_is_sym_proc(c, m))
     buf_printf(g_pre, "if ((%s) == 0) sp_raise_cls(\"ArgumentError\", \"no receiver given\");\n", given);
@@ -13835,8 +13842,9 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out) {
   /* an Integer or Float parameter that holds its nil takes the element
      with it; a plain one the checked conversion */
   if (oint_kind(pt) && !(sp && slot_is_oint(sp))) buf_printf(&eb, "%s(%s)", pt == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", raw);
-  /* (a parameter a signature types asserts it, as a splat's element passed to it does: emit_boxed_param_arg) */
-  else if (sp && sp->rbs_seeded && !ty_is_untyped(pt)) emit_boxed_param_arg(c, sp, repr_rendered(c, pt, pt_h), m->pnames[i], raw, &eb);
+  /* (a parameter a signature types asserts it, as a splat's element passed to it does: emit_boxed_param_arg;
+     not an Integer or Float one that holds its nil, whose slot takes the element as it is, nil and all) */
+  else if (sp && sp->rbs_seeded && !ty_is_untyped(pt) && !(oint_kind(pt) && slot_is_oint(sp))) emit_boxed_param_arg(c, sp, repr_rendered(c, pt, pt_h), m->pnames[i], raw, &eb);
   else if (!ty_is_untyped(pt)) emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), raw, &eb);
   else buf_puts(&eb, raw);
   /* a handle made around a plain String element (a parameter whose slot
@@ -14922,7 +14930,7 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     return;
   }
   const char *cn = c->classes[kd].c_name;
-  char arm_self[160];
+  char arm_self[SP_NAMES_BUF];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
   CgPre sv_pre = cg_pre_enter(apre, 0);
   ArmDflt sv_arm = arm_dflt_enter(arm_self, s);
@@ -15255,7 +15263,7 @@ TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
      override the alias, and comp_method_in_chain would follow the alias to it */
   { const char *al = comp_resolve_alias(c, cid, name);
     if (al && !sp_streq(al, name)) return TY_UNKNOWN; }
-  char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, cid, name));
+  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", comp_resolve_alias(c, cid, name));
   HolderRef h;
   if (!holder_ivar_named(c, rdc >= 0 ? rdc : cid, ivn, IVS_INST | IVS_CLASS, &h) || h.r.as_ty == TY_UNKNOWN)
     return TY_UNKNOWN;

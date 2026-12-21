@@ -381,7 +381,8 @@ sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args) {
 }
 sp_Proc *sp_method_to_proc(sp_BoundMethod *m) {
   SP_GC_ROOT(m);   /* `&method(:m)` hands over a Method nothing else holds */
-  return sp_proc_new_meta((void *)sp_method_proc_tramp, m, sp_method_proc_scan, 1, TRUE, 0, NULL, NULL);
+  /* (the proc's arity is the Method's: CRuby's method(:m).to_proc.arity) */
+  return sp_proc_new_meta((void *)sp_method_proc_tramp, m, sp_method_proc_scan, m->arity, TRUE, 0, NULL, NULL);
 }
 /* For Signal.trap (lib/sp_cold.c): a Method handler's proc, a proc around a
    C function, and the Method a handler proc was made from */

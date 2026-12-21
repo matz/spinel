@@ -373,6 +373,20 @@ answer and install the new one; `view_pop` restores it. Everything that
 reads the node in between (`comp_ntype`, `repr_of`, `emit_expr`) sees the
 view, and nothing outside it does.
 
+When a comparison delegates to `==`, `view_push_target` selects that
+method for the nested call. A delegate keeps the original dispatch,
+including any subclass overrides. A replacement such as Hash's `<=>`
+asks for the version of `==` live at that call. Dispatch reads
+`view_call_name`. The original operator stays on the node, including
+when a refusal unwinds the view.
+
+A program method named `at` can keep analysis from lowering Array's
+`at` to `[]`. The builtin arm then delegates to `[]` under the same
+call view. The written name still identifies the user method and the
+error for a receiver without `at`. After the boxed receiver check,
+Array takes exactly one integer index. A Range cannot select a slice
+and an unrelated user `[]` cannot intercept the read.
+
 They are one stack rather than ad hoc overrides because each of these went
 wrong by hand:
 

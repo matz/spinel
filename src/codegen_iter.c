@@ -7656,7 +7656,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          below the receiver's length */
       void *hcv = NULL;
       if (!recv_poly && !arg_poly) {
-        char ztrip[160]; snprintf(ztrip, sizeof ztrip, "sp_%sArray_length(%s)", k, rb.p ? rb.p : "NULL");
+        char ztrip[SP_NAMES_BUF]; snprintf(ztrip, sizeof ztrip, "sp_%sArray_length(%s)", k, rb.p ? rb.p : "NULL");
         hcv = hcv_begin(c, id, body, block, NULL, NULL, ztrip, iter_text_is_temp(rb.p) ? -1 : recv, 1, &b);
       }
       emit_indent(b, indent);
@@ -8344,7 +8344,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
    so a body that changes the member does not move the walk. Opens the `for`
    and sets `elem` to the member's expression. Return the range temp for
    callers that need to distinguish Symbols from Strings when binding. */
-int emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent) {
+int emit_srange_walk_open(Compiler *c, int recv, int stride, int is_step, char *elem, size_t elemcap, Buf *b, int indent) {
   int tr = ++g_tmp, tk = ++g_tmp, ta = ++g_tmp, tx = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp, tc = ++g_tmp;
   emit_indent(b, indent);
   buf_printf(b, "sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
@@ -8356,7 +8356,12 @@ int emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t 
   emit_indent(b, indent);
   emit_root_cstrf(b, tx, "\n", "sp_srange_first(_t%d)", tr);
   emit_indent(b, indent);
-  buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", tx);
+  /* (a beginless Range: each's TypeError, or step's own ArgumentError,
+     which CRuby's range_step raises before it looks at the stride) */
+  if (is_step)
+    buf_printf(b, "if (!_t%d) sp_raise_cls(\"ArgumentError\", \"#step iteration for beginless ranges is meaningless\");\n", tx);
+  else
+    buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", tx);
   if (stride >= 0) { emit_indent(b, indent); buf_printf(b, "sp_srange_step_fixnum_chk(_t%d, _t%d.sym);\n", tk, tr); }
   emit_indent(b, indent);
   emit_root_ptrf(b, "sp_StrArray", ta, "\n", "_t%d.last ? sp_srange_to_a(_t%d) : NULL", tr, tr);
@@ -8398,9 +8403,9 @@ static void emit_srange_member(Compiler *c, int block, int tr, int faced, const 
   else emit_iter_param_assign(c, block, p0_orig, p0, TY_STRING, elem, b, indent);
 }
 
-/* each and each_entry use the same String Range walk as step(1).
-   Only a boxed receiver's String Range arm handles non-Integer strides
-   here. A direct call leaves those to its Enumerator. */
+/* each and each_entry use the same String Range walk as step(1). A step by
+   what is no Integer adds the stride or raises (sp_srange_step_open); a
+   direct call's stride of no known class is its Enumerator's instead. */
 static int emit_string_range_walk(Compiler *c, int id, int recv, int block, int step, Buf *b, int indent) {
   int argc;
   const int *args = nt_call_args(c->nt, id, &argc);
@@ -8413,7 +8418,6 @@ static int emit_string_range_walk(Compiler *c, int id, int recv, int block, int 
   int tr;
   char elem[32];
   if (dynamic) {
-    if (!faced) return 0;
     tr = ++g_tmp;
     int ts = ++g_tmp, tc = ++g_tmp;
     emit_indent(b, indent);
@@ -8437,7 +8441,7 @@ static int emit_string_range_walk(Compiler *c, int id, int recv, int block, int 
       LocalVar *lv = p0 ? scope_local(comp_scope_of(c, block), p0) : NULL;
       if (lv && lv->type == TY_INT) return 0;
     }
-    tr = emit_srange_walk_open(c, recv, stride, elem, sizeof elem, b, indent);
+    tr = emit_srange_walk_open(c, recv, stride, step, elem, sizeof elem, b, indent);
   }
   emit_srange_member(c, block, tr, faced, elem, b, indent + 1);
   emit_loop_body(c, nt_ref(c->nt, block, "body"), b, indent + 1);
@@ -9053,10 +9057,13 @@ static int emit_integer_range_step(Compiler *c, const IterWalk *w, int sargc, co
   /* a zero step never advances; a negative one walks DOWN from the
      begin to the end, as CRuby 4.0 does ((5..1).step(-1) is 5,4,3,2,1;
      (1..5).step(-1) nothing), and forever from an endless range */
-  buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts2);
+  /* (the block form: CRuby's range_step raises the iteration's message for
+     a beginless Range whatever its begin's class, before it looks at the
+     step) */
+  buf_printf(b, "if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
+                " \"#step iteration for beginless ranges is meaningless\");\n", tr);
   emit_indent(b, indent);
-  buf_printf(b, "if (_t%d.first == INTPTR_MIN) sp_raise_cls(\"ArgumentError\","
-                " \"#step for non-numeric beginless ranges is meaningless\");\n", tr);
+  buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts2);
   char elem[200];
   snprintf(elem, sizeof elem, "_t%d", tv2);
   if (range_lit_int_span(c, w->recv) >= 0) {

@@ -809,9 +809,7 @@ static int fx_array_hash(sp_RbVal r, const char *name, int argc, sp_RbVal *out) 
       sp_PolyPolyHash_set(h, e, sp_box_int(c.tag == SP_TAG_INT ? c.v.i + 1 : 1));
       continue;
     }
-    if (!fx_is_array(e) || sp_poly_length(e) != 2)
-      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s at %lld (expected array)", sp_poly_class_name(e),
-                                           (long long)i));
+    e = fx_to_h_pair(e, i);
     sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
   }
   *out = fx_hash_box(h);

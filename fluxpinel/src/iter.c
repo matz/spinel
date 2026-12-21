@@ -702,7 +702,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
     int group = name[0] == 'g';
+    sp_int nel = 0;
     while (fx_seq_next(&s, &v)) {
+      nel++;
       y = fx_y1(blk, v);
       FX_STOP();
       if (group) {
@@ -714,8 +716,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
         }
         sp_PolyArray_push((sp_PolyArray *)list.v.p, v);
       } else {
-        if (!fx_is_array(y) || sp_poly_length(y) != 2)
-          sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(y)));
+        y = fx_to_h_pair(y, fx_is_array(r) ? nel - 1 : -1);
         sp_PolyPolyHash_set(h, sp_poly_arr_get(y, 0), sp_poly_arr_get(y, 1));
       }
     }
@@ -1287,23 +1288,26 @@ static sp_RbVal fx_cblock_stop(const FxBlock *b) {
   return sp_box_nil();
 }
 
-/* The pair that the block of to_h answers: an Array, or the Array that its
-   to_ary gives. TypeError for neither, as rb_check_array_type raises it. */
-static sp_RbVal fx_to_h_pair(sp_RbVal pair) {
-  if (fx_is_array(pair)) return pair;
+/* The pair that the block of to_h answers, or an element of Array#to_h: an Array, or the Array that its to_ary gives
+   (through a method_missing too, rb_check_array_type), of two values. An Array's messages name the index (idx >= 0);
+   an Enumerable's write nil, true and false as themselves. */
+static sp_RbVal fx_to_h_pair(sp_RbVal pair, sp_int idx) {
   SP_GC_ROOT_RBVAL(pair);
-  if (fx_is_fx_object(pair) && fx_find_method(fx_lookup_class(pair), sp_sym_intern("to_ary"))) {
-    sp_RbVal a = fx_send(pair, "to_ary", 0, NULL);
-    SP_GC_ROOT_RBVAL(a);
-    if (fx_is_array(a)) return a;
-    if (a.tag != SP_TAG_NIL) {
-      const char *cn = sp_poly_class_name(pair);
-      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives %s)", cn, cn,
-                                           sp_poly_class_name(a)));
-    }
+  sp_RbVal a = fx_try_convert_by(pair, "to_ary", "Array", fx_is_array);
+  SP_GC_ROOT_RBVAL(a);
+  if (a.tag == SP_TAG_NIL) {
+    const char *cn = sp_poly_class_name(pair);
+    if (idx >= 0) sp_raise_cls("TypeError", sp_sprintf("wrong element type %s at %lld (expected array)", cn, (long long)idx));
+    if (pair.tag == SP_TAG_NIL) cn = "nil";
+    else if (pair.tag == SP_TAG_BOOL) cn = pair.v.i ? "true" : "false";
+    sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", cn));
   }
-  sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(pair)));
-  return pair;
+  if (sp_poly_length(a) != 2) {
+    if (idx >= 0)
+      sp_raise_cls("ArgumentError", sp_sprintf("wrong array length at %lld (expected 2, was %d)", (long long)idx, (int)sp_poly_length(a)));
+    sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %d)", (int)sp_poly_length(a)));
+  }
+  return a;
 }
 
 /* One value of each: several yielded values are one Array, as each_entry
@@ -1332,9 +1336,7 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
   case FX_EN_TO_H: {
     sp_RbVal pair = fx_yield(w->user, argc, argv);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    pair = fx_to_h_pair(pair);
-    if (sp_poly_length(pair) != 2)
-      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %d)", (int)sp_poly_length(pair)));
+    pair = fx_to_h_pair(pair, -1);
     sp_PolyPolyHash_set(w->hash, sp_poly_arr_get(pair, 0), sp_poly_arr_get(pair, 1));
     return sp_box_nil();
   }

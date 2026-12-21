@@ -12167,7 +12167,7 @@ static void lr_settle_regions(Compiler *c) {
    define_method, an attr, an alias, a module_function copy, an undef or
    remove), not a visibility change. lr_vers_index indexes the histories as
    they stand, again once more entries have been recorded. */
-typedef struct LrVers { const char *name; int first, nver, next, pend, alias; unsigned char captured, replaced, late, visvar, supply, vgate; } LrVers;   /* vgate: elab_method_vis_gated's, 1 no, 2 yes; captured: elab_version_captured's memo, 1 no, 2 yes; visvar: elab_method_vis_varies's, the same; supply: lr_vers_unordered's, the same; replaced: one history holds two versions, or an alias; late: lr_late_make's, 1 no history late, 2 one is, 3 none asked; pend: the histories asked that are not late yet; alias: the first alias of the name, in LoadRecord.valias, -1 for none */
+typedef struct LrVers { const char *name; int first, nver, next, pend, alias; unsigned char captured, replaced, late, visvar, supply, vgate, removed; } LrVers;   /* vgate: elab_method_vis_gated's, 1 no, 2 yes; captured: elab_version_captured's memo, 1 no, 2 yes; visvar: elab_method_vis_varies's, the same; supply: lr_vers_unordered's, the same; replaced: one history holds two versions, or an alias; late: lr_late_make's, 1 no history late, 2 one is, 3 none asked; pend: the histories asked that are not late yet; alias: the first alias of the name, in LoadRecord.valias, -1 for none */
 
 static int lr_is_version(const LrDef *v) { return v->kind <= LR_REMOVE && !v->unplaced && !v->absent; }
 
@@ -12202,6 +12202,7 @@ static void lr_vers_index(LoadRecord *r) {
     for (int j = 0; j < h->n; j++) {
       nh += lr_is_version(&h->v[j]);
       h->ordered_remove |= h->v[j].ordered_remove;
+      if (h->v[j].kind == LR_UNDEF || h->v[j].kind == LR_REMOVE) r->vers[k].removed = 1;
       if (h->v[j].kind == LR_ALIAS && !h->v[j].unplaced) r->vers[k].replaced = 1;
     }
     r->vers[k].nver += nh;
@@ -13083,11 +13084,11 @@ int elab_method_may_be_hidden(Compiler *c, const char *name, int on_self) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return 1;
   const LrVers *x = name ? lr_vers(r, name) : NULL;
-  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
-    for (int j = 0; j < r->hist[i].n; j++) {
-      const LrDef *v = &r->hist[i].v[j];
-      if (v->kind == LR_UNDEF || v->kind == LR_REMOVE ? 1 : !on_self && v->vis != SP_VIS_PUBLIC) return 1;
-    }
+  if (!x) return 0;
+  if (on_self || x->removed) return x->removed;
+  for (int i = x->first; i >= 0; i = r->hist[i].nlink)
+    for (int j = 0; j < r->hist[i].n; j++)
+      if (r->hist[i].v[j].vis != SP_VIS_PUBLIC) return 1;
   return 0;
 }
 
@@ -16339,12 +16340,15 @@ static int lr_ready(Compiler *c, LoadPoint p) {
 /* lr_last_before skips unplaced entries. A deferred definition or
    visibility change can restore the slot, but no earlier than the
    statement that makes its body, including a previous iteration. */
+static int lr_deferred_before(Compiler *c, int node, LoadPoint p) {
+  LoadPoint from = elab_point_from(c, node);
+  return elab_cmp(p, from) != PROG_BEFORE || lr_runs_again(c, c->lrec->st[from.seq].node, p);
+}
+
 static int lr_may_restore(Compiler *c, const LrHist *h, LoadPoint p) {
   for (int i = 0; h && i < h->n; i++) {
     const LrDef *v = &h->v[i];
-    if (!v->unplaced || v->absent) continue;
-    LoadPoint from = elab_point_from(c, v->node);
-    if (elab_cmp(p, from) != PROG_BEFORE || lr_runs_again(c, c->lrec->st[from.seq].node, p)) return 1;
+    if (v->unplaced && !v->absent && lr_deferred_before(c, v->node, p)) return 1;
   }
   return 0;
 }
@@ -16361,12 +16365,12 @@ int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   return h && !lr_may_restore(c, h, p) && !lr_may_restore(c, lr_table_twin(c, h), p);
 }
 
-const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return NULL;
   const LrDef *d = NULL;
   int unsure = 0;
   int o = lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
-  return !unsure && o == ELAB_NO && d && d->kind == LR_UNDEF ? d : NULL;
+  return !unsure && o == ELAB_NO && d && (d->kind == LR_UNDEF || d->kind == LR_REMOVE) ? d : NULL;
 }
 
 int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **out) {
@@ -18909,6 +18913,27 @@ static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod) 
     }
   }
   return n;
+}
+
+/* A class body in a value (including a block argument) can restore
+   the name either by writing a table or by changing the ancestry. */
+int elab_instance_missing_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  /* Use the method_defined? walk with all visibilities. An implicit
+     ancestor can answer before a recorded undef, e.g. Array before Object. */
+  if (elab_method_query_at(c, cls, name, 7, 1, p) != 0) return 0;
+  int owners[64];
+  int n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]));
+  if (n < 0) return 0;
+  for (int i = 0; i < n; i++) {
+    int k = owners[i];
+    if (lr_may_restore(c, lr_hist(c->lrec, k, 0, name, 0), p)) return 0;
+    const LrClass *kc = lr_class(c->lrec, k);
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      const LrMixin *m = &kc->mix[j];
+      if (m->unplaced && lr_deferred_before(c, m->node, p)) return 0;
+    }
+  }
+  return 1;
 }
 
 /* Does the statement holding node run for sure before p: placed, on no

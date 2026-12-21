@@ -1,0 +1,17 @@
+Parent
+:f
+Child
+:again
+"undefined method 'f' for class 'Child'"
+:f
+Child
+:f
+:child
+"undefined method 'f' for module 'M'"
+:f
+M
+:new
+Replacement
+NameError
+:item
+:item

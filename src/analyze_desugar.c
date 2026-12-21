@@ -6911,17 +6911,7 @@ int desugar_public_method(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (is_instance_method_name(nm)) {
-      /* Only lower a known program capture. Leave missing names, builtins
-         and the class's own lookup methods to their usual call paths. */
-      int recv = nt_ref(nt, id, "receiver"), argc;
-      nt_call_args(nt, id, &argc);
-      if (argc != 1 || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
-      const char *sym = method_sym_arg(c, id);
-      if (!sym) continue;
-      int ci = class_recv_static_ci(c, recv);
-      if (ci < 0 || call_target(c, id, ci, nm, CT_CMETHOD, NULL) >= 0 ||
-          cplan_cmethod_undef_at(c, id, ci, nm) || cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC ||
-          call_target(c, id, ci, sym, CT_CAPTURE, NULL) < 0) continue;
+      if (!cplan_fixed_instance(c, id, method_sym_arg(c, id))) continue;
       nt_node_set_str(nt, id, "name", "instance_method");
       /* The original lookup was public. The visibility of the separate
          instance_method entry does not affect it. */

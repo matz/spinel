@@ -4048,9 +4048,10 @@ CallPlan cplan_method_call(Compiler *c, int id) {
   if (mi >= 0 && (c->scopes[mi].entry || cplan_bam_string_guard(c, mn, mi) >= 0)) p.dispatch = CP_SWITCH;
   /* (a reader on the capture itself: the capture's own, where it has no target) */
   int mk = capture ? id : mi < 0 && mn >= 0 && mn == recv ? mn : -1;
-  p.absent = mk >= 0 ? (unsigned char)cplan_capture_absent(c, mk, mi) : 0;
+  int missing = mk >= 0 && mi < 0 ? cplan_missing_instance_class(c, mk) : -1;
+  p.absent = missing >= 0 ? CP_ABSENT_INST : mk >= 0 ? (unsigned char)cplan_capture_absent(c, mk, mi) : 0;
+  if (p.absent && mi < 0) p.owner_ci = (short)(missing >= 0 ? missing : cm_capture_class(c, mk, NULL));
   if (mk >= 0 && mi < 0 && !p.absent && cplan_main_capture_absent(c, mk)) p.absent = CP_ABSENT_MAIN;
-  if (p.absent && mi < 0) p.owner_ci = (short)cm_capture_class(c, mk, NULL);
   /* (and a reader on the capture itself, as for absent: where the capture raises, or tests at the run) */
   int ck = capture ? id : mn >= 0 && mn == recv && nt_name_has(c->nt, mn, BN_METHOD_OBJECT_MAKER) ? mn : -1;
   int ck_recv = ck >= 0 ? nt_ref(c->nt, ck, "receiver") : -1;
@@ -6182,29 +6183,35 @@ static int ct_chain_unplaced_removal(Compiler *c, int cls, const char *name) {
     if (elab_history_unplaced(c, a, 0, name, 1)) return 1;
   return 0;
 }
-int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
-  /* (no undef on the chain: none is in force at any point, and the answer
-     below is 1 only for an undef) */
-  if (site < 0 || !cplan_chain_undef(c, cls, name)) return 0;
-  /* (the block the site stands in is asked in the frame too: outside it, a
-     pass that split a call since the last ask rebuilt the map, #12542) */
+/* A capture and an ordinary call ask about the same point. Only undef
+   hides a builtin. remove_method leaves the ancestor lookup open. */
+static int instance_removal_before(Compiler *c, int site, int cls, const char *name, int capture) {
   int framed = elab_plan_enter(c, site);
   LoadPoint p = elab_point_of(c, site);
   const LrDef *stop = NULL;
   if (p.region >= 0) {
-    if (!elab_in_unplaced_block(c, site)) stop = elab_instance_undef_at(c, cls, name, p);
+    if (!elab_in_unplaced_block(c, site)) stop = elab_instance_removal_at(c, cls, name, p);
   }
   /* A method cannot run before its definition. Require the same stop
      then and at the end of loading, with no intervening version. */
   else if (elab_in_method_body(c, site)) {
     int def = cplan_enclosing_def(c, site);
     LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
-    const LrDef *at_def = dp.region >= 0 ? elab_instance_undef_at(c, cls, name, dp) : NULL;
-    if (at_def && elab_instance_undef_at(c, cls, name, p) == at_def && !elab_method_recorded_after(c, cls, name, dp))
+    const LrDef *at_def = dp.region >= 0 ? elab_instance_removal_at(c, cls, name, dp) : NULL;
+    if (at_def && elab_instance_removal_at(c, cls, name, p) == at_def && !elab_method_recorded_after(c, cls, name, dp))
       stop = at_def;
   }
+  if (capture && stop) {
+    LoadPoint from = elab_point_from(c, site);
+    if (elab_in_kept_block(c, site) || !elab_instance_missing_at(c, cls, name, from)) stop = NULL;
+  }
+  int kind = stop ? stop->kind : -1;
   if (framed) elab_plan_leave(c);
-  return stop != NULL;
+  return kind;
+}
+int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
+  if (site < 0 || !cplan_chain_undef(c, cls, name)) return 0;
+  return instance_removal_before(c, site, cls, name, 0) == LR_UNDEF;
 }
 int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name) {
   if (!cplan_undef_before(c, site, cls, name) && !cplan_removed_at(c, site, cls, 0, name)) return 0;
@@ -14507,10 +14514,13 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out) {
 }
 
 int cplan_instance_lookup_closed(Compiler *c, int id) {
+  if (id < 0 || nt_kind(c->nt, id) != NK_CallNode ||
+      !nt_name_is2(c->nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD)) return 0;
   if (nt_int(c->nt, id, "public_capture", 0)) {
-    int closed = cplan_method_call(c, id).closed;
-    return closed && closed != CP_CLOSED_RUN;
+    CallPlan p = cplan_method_call(c, id);
+    return (p.mi < 0 && p.absent) || (p.closed && p.closed != CP_CLOSED_RUN);
   }
+  if (cplan_missing_instance_class(c, id) >= 0) return 1;
   if (!cplan_instance_bind_call(c, id) || nt_safe_nav(c->nt, id) || method_obj_target_mi(c, id) >= 0) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   return recv >= 0 && instance_targets(c, id, repr_of(c, recv).as_ty, NULL) == 0;
@@ -14789,6 +14799,57 @@ static int cplan_instance_capture_class(Compiler *c, int id) {
          : rk == NK_SelfNode ? cplan_self_class(c, id) : -1;
   return ci >= 0 && ci < c->nclasses ? ci : -1;
 }
+/* Both public lookup lowering and the absence proof need the builtin
+   lookup on a known class. An override can return an arbitrary value. */
+static int fixed_instance_class(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (!nt_name_is2(nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD)) return -1;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return -1;
+  nt_call_args(nt, id, &argc);
+  if (argc != 1) return -1;
+  int ci = class_recv_static_ci(c, recv);
+  if (ci < 0 || cplan_builtin_call(c, id)) return ci;
+  const char *nm = nt_str(nt, id, "name");
+  return call_target(c, id, ci, nm, CT_CMETHOD, NULL) < 0 && !cplan_cmethod_undef_at(c, id, ci, nm) &&
+         cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL) == SP_VIS_PUBLIC ? ci : -1;
+}
+
+/* A capture's absence is a version query. Once the plan holds the
+   load map, all readers of the same capture can share the answer. */
+static int instance_removed(Compiler *c, int id, int ci, const char *sym) {
+  enum { VM_CAPTURE_ABSENT = 1u << 30 };
+  int memo = c->ver_built && !elab_check_on(c);
+  unsigned h = memo ? ver_memo_hash(id, ci, sym, VM_CAPTURE_ABSENT) : 0;
+  if (memo) {
+    const struct VerMemo *m = ver_memo_slot(c, id, ci, sym, VM_CAPTURE_ABSENT, h);
+    if (m->name) return m->vi;
+  }
+  /* A later call can also see a reopening of an implicit ancestor,
+     including Kernel when it is included explicitly by a module. */
+  int gone = instance_removal_before(c, id, ci, sym, 1) >= 0 &&
+             !elab_reopen_answers(c, comp_super_builtin_root(c, ci, NULL), sym);
+  if (memo) {
+    struct VerMemo *m = ver_memo_slot(c, id, ci, sym, VM_CAPTURE_ABSENT, h);
+    *m = (struct VerMemo){ name_dup(sym), h, id, ci, VM_CAPTURE_ABSENT, gone };
+    c->ver_memo_n++;
+  }
+  return gone;
+}
+
+int cplan_fixed_instance(Compiler *c, int id, const char *sym) {
+  int ci = sym ? fixed_instance_class(c, id) : -1;
+  return ci >= 0 && (call_target(c, id, ci, sym, CT_CAPTURE, NULL) >= 0 || instance_removed(c, id, ci, sym));
+}
+
+int cplan_missing_instance_class(Compiler *c, int id) {
+  if (!nt_name_is2(c->nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD)) return -1;
+  const char *sym = method_sym_arg(c, id);
+  if (!sym || !elab_method_may_be_hidden(c, sym, 1)) return -1;
+  int ci = fixed_instance_class(c, id);
+  return ci >= 0 && instance_removed(c, id, ci, sym) ? ci : -1;
+}
+
 /* See call_plan.h. */
 int cplan_capture_recv_class(Compiler *c, int id, int *read) {
   int recv = nt_ref(c->nt, id, "receiver"), nd = 0, k;

@@ -5552,6 +5552,7 @@ int call_never_returns(Compiler *c, int id) {
   if (recv >= 0 && call_never_returns(c, recv)) return 1;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
+  if (cplan_instance_lookup_closed(c, id)) return 1;
   /* nor an untyped self call to a method whose one statement is a call on a
      raise's value (`def engines = (raise "x").select { ... }`): the raise
      runs first, and the method never answers. Not one a subclass overrides

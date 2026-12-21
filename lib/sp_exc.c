@@ -681,8 +681,8 @@ sp_Exception *sp_exc_new(const char *cls_name, const char *msg) {
   if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
   return sp_exc_new_impl(cls_name, msg, _one_h, 1);
 }
-/* Exception#==: same class and message (CRuby value equality); #equal?
-   stays pointer identity at the emit site. */
+/* Exception#==: same class, message and backtrace (CRuby value equality);
+   #equal? stays pointer identity at the emit site. */
 sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b) {
   if (a == b) return 1;
   if (!a || !b) return 0;
@@ -691,7 +691,16 @@ sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b) {
      UncaughtThrowError alone leaves its stored message nil and renders
      "uncaught throw :tag" lazily, so Ruby sees two of them as equal whatever
      the tag. We keep the rendered text in ->msg, so skip it for that class
-     (#3098). Backtraces are empty here by design, see docs/limitations.md. */
+     (#3098). */
+  /* the backtraces as #backtrace answers them (one set by #set_backtrace,
+     a raised one's frame, none): CRuby compares them with ==, so an
+     exception given a backtrace differs from one given none, and two
+     raised at different lines differ; compared by class and message alone,
+     `one.set_backtrace [..]; one == two` was true */
+  { SP_GC_ROOT(a); SP_GC_ROOT(b);
+    sp_StrArray *ab = sp_exc_backtrace(a); SP_GC_ROOT(ab);
+    sp_StrArray *bb = sp_exc_backtrace(b);
+    if (!sp_StrArray_eq(ab, bb)) return 0; }
   if (a->cls_name && strcmp(a->cls_name, "UncaughtThrowError") == 0) return 1;
   /* a deferred message is CRuby's NameError::message, equal to another for the
      same receiver and name, without building either text */

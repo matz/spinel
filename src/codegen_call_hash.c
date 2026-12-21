@@ -241,11 +241,15 @@ int emit_op_hash_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
       emit_held_boxed_text(c, typed_elem_held(rt), _ge, &g_pbuf.procs);
     } }
   buf_puts(&g_pbuf.procs, ";\n  return 0;\n}\n");
-  buf_printf(b, "sp_proc_new_meta((void *)_hashproc_%s, (void *)(", pn);
+  /* (the Hash is rooted while the Proc is allocated: a fresh one, `&{3 => 4}`, is nobody's root until the
+     Proc holds it) */
+  int th = ++g_tmp;
+  buf_printf(b, "({ void *_t%d = (void *)(", th);
   emit_expr(c, recv, b);
   /* CRuby's Hash#to_proc is a lambda: lambda? answers true and a
      composed call enforces its 1-arity instead of reading a stale slot */
-  buf_puts(b, "), sp_hashproc_cap_scan, 1, TRUE, 1, NULL, NULL)");
+  buf_printf(b, "); SP_GC_ROOT(_t%d); sp_proc_new_meta((void *)_hashproc_%s, _t%d, sp_hashproc_cap_scan, 1, TRUE, 1, NULL, NULL); })",
+             th, pn, th);
   return 1;
 }
 

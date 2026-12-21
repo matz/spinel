@@ -27399,9 +27399,9 @@ static int callee_params_past_binder(Compiler *c, int id, Scope *tm) {
   }
   int kwh = -1, pos_argc = argc;
   if (argc > 0 && nt_argv_kwh(nt, argv, argc) >= 0) { kwh = argv[argc - 1]; pos_argc = argc - 1; }
-  /* (merged keywords -- a literal key before a `**`, a key given twice -- are bound out of the merged hash, the
-     default spelled beside the lookup whatever the keys: emit_ds_param_extract) */
-  if (kwh >= 0 && kwh_merged(c, tm, kwh)) return 1;
+  /* (merged keywords -- a literal key before a `**`, a key given twice -- are bound out of the merged hash, each
+     keyword's default spelled beside the lookup whatever the keys: emit_ds_param_extract) */
+  int merged = kwh >= 0 && kwh_merged(c, tm, kwh);
   /* (a count the binder knows is wrong raises ArgumentError and spells no default: emit_args_filled_argv's `surely`) */
   {
     KwPlan P;
@@ -27418,7 +27418,7 @@ static int callee_params_past_binder(Compiler *c, int id, Scope *tm) {
     if (!default_refs_earlier_param_at(c, tm, i)) continue;
     if (L.from[i] == ARG_DEFAULT || L.from[i] == ARG_ELEM || L.from[i] == ARG_GATHERED) runs = 1;
     else if (L.from[i] == ARG_BY_NAME && i != tm->kwrest_idx &&
-             !(kwh >= 0 && tm->pnames[i] && kwh_lookup(nt, kwh, tm->pnames[i]) >= 0))
+             (merged || !(kwh >= 0 && tm->pnames[i] && kwh_lookup(nt, kwh, tm->pnames[i]) >= 0)))
       runs = 1;
   }
   arg_layout_free(&L);

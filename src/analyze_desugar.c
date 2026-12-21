@@ -60315,6 +60315,8 @@ int desugar_cond_include_aliases(Compiler *c) {
       if (unsafe) continue;
       int cp = nt_clone_subtree(nt, src);
       if (cp < 0) continue;
+      /* (an alias of an alias is of the first method, which the clone has) */
+      if (!nt_int(nt, cp, "alias_src", 0)) nt_node_set_int(nt, cp, "alias_src", src + 1);   /* (alias_src_def) */
       nt_node_set_str(nt, cp, "name", nw);
       nt_copy_loc(nt, cp, al);
       nt_replace_child(nt, body, al, cp);

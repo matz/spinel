@@ -236,6 +236,14 @@ void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b) {
   free(v);
 }
 
+/* The def a method's #original_name and #source_location are of: the one a
+   module's alias copies where dn is the def the alias was given
+   (desugar_cond_include_aliases, ensure_module_alias_defs), else dn */
+static int alias_src_def(const NodeTable *nt, int dn) {
+  int src = (int)nt_int(nt, dn, "alias_src", 0) - 1;
+  return src >= 0 ? src : dn;
+}
+
 /* The name method mi's def gives it, CRuby's #original_name; NULL where no
    def of the program names it: a define_method block (the copy an alias is
    names the method it copies), or a builtin's wrapper
@@ -245,7 +253,7 @@ static const char *method_def_name(Compiler *c, int mi) {
   int dn = c->scopes[mi].def_node;
   if (dn >= 0 && nt_kind(nt, dn) != NK_DefNode && c->scopes[mi].alias_of) return comp_scope_def_name(c, &c->scopes[mi]);
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || bam_builtin_sym(c, mi, NULL)) return NULL;
-  return comp_def_ruby_name(c, dn);
+  return comp_def_ruby_name(c, alias_src_def(nt, dn));
 }
 
 /* A class's name as a Method's rendering writes it */
@@ -819,7 +827,7 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
      (cplan_accessor_met), so there is none */
   int home = accessor_declaration_class(c, mi);
   if (home >= 0 && comp_class_is_module(c, &c->classes[home])) return 0;
-  node_source_pos(nt, dn, file, line);
+  node_source_pos(nt, alias_src_def(nt, dn), file, line);
   return known;
 }
 /* A #source_location's path: frozen, as CRuby's is */

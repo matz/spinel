@@ -1,0 +1,14 @@
+["http", "user:pw", "example.com", 8080, "/a/b", "k=1%202", "top"]
+["urn", "isbn:1234", true]
+["https", "me", "example.org", 443, "/p", "q=1", "f"]
+["[::1]", "::1"]
+[["isbn:1", "x"], ["isbn:1", "x"], ["isbn:1", "x"]]
+["custom", "app", "/Model/42", "a=1", [[:scheme, "custom"], [:host, "app"], [:path, "/Model/42"]], [[:path, "/Model/42"], [:query=, "a=1"]]]
+["custom", "app", "/Model/7", "k=v", [[:scheme, "custom"], [:host, "app"], [:path, "/Model/7"]], [[:path, "/Model/7"], [:query=, "k=v"]]]
+["custom", "app", "/Model/9", "b=2", [[:path, "/Model/9"], [:query=, "b=2"]]]
+bad_scheme: bad scheme
+bad_path: empty path
+["", "/", true]
+[nil, "a@b", false]
+[[:userinfo=, nil], [:fragment=, "sec"]]
+[[:fragment=, "sec"]]

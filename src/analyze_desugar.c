@@ -8557,11 +8557,13 @@ static const char *cvb_builtin_name(int bid) {
    (dyn_arm, dyn_name, dyn_arm_below), which the dispatch finds its arms by */
 void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc) {
   int arm = (int)nt_int(nt, id, "dyn_arm", 0);
+  int fwd = (int)nt_int(nt, id, "dyn_fwd", 0);
   const char *dn = nt_str(nt, id, "dyn_name"), *db = nt_str(nt, id, "dyn_arm_below");
   char *name = dn ? sp_xstrdup(dn) : NULL, *below = db ? sp_xstrdup(db) : NULL;
   if (keep_loc) nt_node_reset_keep_loc(nt, id, kind);
   else nt_node_reset(nt, id, kind);
   if (arm) nt_node_set_int(nt, id, "dyn_arm", arm);
+  if (fwd) nt_node_set_int(nt, id, "dyn_fwd", fwd);
   if (name) nt_node_set_str(nt, id, "dyn_name", name);
   if (below) nt_node_set_str(nt, id, "dyn_arm_below", below);
   free(name); free(below);
@@ -13529,7 +13531,7 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
   *names = NULL; *n = 0;
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
   const char *vn = nt_str(nt, arg, "name");
-  int scope = arg < nt->count ? c->nscope[arg] : -1, nw = 0, ok = 1, cap = 0;
+  int scope = arg < nt->count ? c->nscope[arg] : -1, nw = 0, nparam = 0, pnode = -1, ok = 1, cap = 0;
   if (!vn || scope < 0) return 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
   for (int id = 0; id < nt->count && ok; id++) {
@@ -13538,7 +13540,7 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
     if (k == NK_LocalVariableReadNode) continue;
     const char *wn = key_name(c, id);
     if (!wn || !sp_streq(wn, vn)) continue;
-    if (nt_is_param_kind(k)) ok = 0;
+    if (nt_is_param_kind(k)) { nparam++; pnode = id; }
     else if (!comp_is_local_write(k)) continue;
     else if (k != NK_LocalVariableWriteNode) ok = 0;
     else { nw++; ok = dsend_literal_names(c, nt_ref(nt, id, "value"), names, n, &cap, &seen); }
@@ -13546,6 +13548,35 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
   Scope *sc = comp_scope_of(c, arg);
   for (int k = 0; ok && sc && k < sc->nparams; k++)
     if (sc->pnames[k] && sp_streq(sc->pnames[k], vn)) ok = 0;
+  if (ok && nparam > 0) {
+    /* A block parameter of a literal Array iterator (`%w[a b].each { |m| o.send(m) }`)
+       holds only that Array's literal elements when never reassigned in the scope. */
+    ok = 0;
+    if (nw == 0 && nparam == 1 && pnode >= 0 && nt_kind(nt, pnode) == NK_RequiredParameterNode) {
+      int arr_cls = comp_core_class(c, CORE_ARRAY);
+      for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && !ok; id = comp_kind_next(c, id)) {
+        if (c->nscope[id] != scope) continue;
+        const char *cn = nt_str(nt, id, "name");
+        int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
+        if (!cn || blk < 0 || recv < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_kind(nt, recv) != NK_ArrayNode) continue;
+        if (!sp_streq(cn, "each") && !sp_streq(cn, "reverse_each") && !is_map_alias(cn) &&
+            !sp_streq(cn, "select") && !sp_streq(cn, "filter") && !sp_streq(cn, "reject") && !sp_streq(cn, "find"))
+          continue;
+        if (nt_ref(nt, id, "arguments") >= 0) continue;
+        if (arr_cls >= 0 && call_target(c, id, arr_cls, cn, CT_METHODS, NULL) >= 0) continue;
+        int bp = nt_ref(nt, blk, "parameters");
+        int ps = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
+        int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+        if (rn != 1 || !rq || rq[0] != pnode || nt_ref(nt, ps, "rest") >= 0) continue;
+        int en = 0; const int *el = nt_arr(nt, recv, "elements", &en);
+        if (en < 1 || !el) continue;
+        int all_ok = 1;
+        for (int ei = 0; ei < en && all_ok; ei++)
+          all_ok = nt_kind(nt, el[ei]) != NK_SplatNode && dsend_literal_names(c, el[ei], names, n, &cap, &seen);
+        if (all_ok && *n > 0) { ok = 1; nw = 1; }
+      }
+    }
+  }
   anh_free(&seen);
   if (!ok || nw == 0 || *n == 0) {
     for (int k = 0; k < *n; k++) free((*names)[k]);
@@ -13865,7 +13896,64 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
   char **cand = NULL; int ncand = 0, candcap = 0;
   ANameHash cand_set; memset(&cand_set, 0, sizeof cand_set);
   anh_free(&c->dsn.lits); memset(&c->dsn.lits, 0, sizeof c->dsn.lits);
+  /* Class/module declaration directives (`alias_method :new, :old`,
+     `private :m`, `attr_reader :x`, `undef_method :m`, ...) spell method names
+     as declaration arguments, not as runtime values that can flow into a
+     literal-name `send(var)`. Excluding their non-escaping literal arguments
+     from dsn.lits keeps unrelated literal sends from reaching dead methods
+     only named in an alias or visibility directive. */
+  unsigned char *decl_lit = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
+  {
+    int mod_cls = comp_core_class(c, CORE_MODULE);
+    for (int id = 0; id < n0; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) {
+        int b = nt_ref(nt, id, "body");
+        if (b < 0 || nt_kind(nt, b) != NK_StatementsNode) continue;
+        int sn = 0; const int *st = nt_arr(nt, b, "body", &sn);
+        /* Non-final statements of a class/module body have their return value discarded. */
+        for (int si = 0; si + 1 < sn; si++) {
+          int s = st[si];
+          if (s < 0 || s >= n0 || nt_kind(nt, s) != NK_CallNode) continue;
+          int rv = nt_ref(nt, s, "receiver");
+          if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) continue;
+          const char *cn = nt_str(nt, s, "name");
+          if (!cn) continue;
+          if (!sp_streq(cn, "alias_method") && !sp_streq(cn, "private") && !sp_streq(cn, "protected") &&
+              !sp_streq(cn, "public") && !sp_streq(cn, "module_function") && !sp_streq(cn, "undef_method") &&
+              !sp_streq(cn, "remove_method") && !sp_streq(cn, "attr_reader") && !sp_streq(cn, "attr_writer") &&
+              !sp_streq(cn, "attr_accessor") && !sp_streq(cn, "attr") &&
+              !sp_streq(cn, "private_class_method") && !sp_streq(cn, "public_class_method"))
+            continue;
+          if (mod_cls >= 0 && call_target(c, s, mod_cls, cn, CT_METHODS | CT_OWN, NULL) >= 0) continue;
+          int bci = c->node_cbody && s < c->node_cap ? c->node_cbody[s] : -1;
+          if (bci >= 0 && call_target(c, s, bci, cn, CT_CMETHOD, NULL) >= 0) continue;
+          int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+          for (int ai = 0; ai < ac; ai++)
+            if (av[ai] >= 0 && av[ai] < n0 && nt_is_str_or_sym_kind(nt_kind(nt, av[ai])))
+              decl_lit[av[ai]] = 1;
+        }
+      }
+      else if (k == NK_CallNode) {
+        /* Even in value position, `alias_method(:new, :old)` returns :new (never :old),
+           and `undef_method` / `remove_method` return self (never their arguments). */
+        const char *cn = nt_str(nt, id, "name");
+        if (!cn) continue;
+        int is_am = sp_streq(cn, "alias_method");
+        int is_um = !is_am && (sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"));
+        if (!is_am && !is_um) continue;
+        int rv = nt_ref(nt, id, "receiver");
+        if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+        if (mod_cls >= 0 && call_target(c, id, mod_cls, cn, CT_METHODS | CT_OWN, NULL) >= 0) continue;
+        int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+        for (int ai = is_am ? 1 : 0; ai < ac; ai++)
+          if (av[ai] >= 0 && av[ai] < n0 && nt_is_str_or_sym_kind(nt_kind(nt, av[ai])))
+            decl_lit[av[ai]] = 1;
+      }
+    }
+  }
   for (int id = 0; id < n0; id++) {
+    if (decl_lit[id]) continue;
     NodeKind ty_k = nt_kind(nt, id);
     const char *v = NULL;
     char joined[128];
@@ -13894,6 +13982,7 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
     anh_add(&cand_set, cand[ncand - 1]);
     anh_add(&c->dsn.lits, cand[ncand - 1]);
   }
+  free(decl_lit);
   /* ... and the names the program DEFINES: its defs, class methods, attr
      readers and writers (as `x=`). A writer reached as `public_send("#{name}=",
      value)` (activesupport's deprecators) or a method named by concatenation
@@ -13936,6 +14025,14 @@ static char **dsend_candidates_ex(Compiler *c, int *out_n, int *out_ndef) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *rn = nt_str(nt, id, "name");
     if (!rn || !is_instance_method_list(rn)) continue;
+    /* A method-table listing inside an unreachable method (such as an unused
+       DelegateClass helper) cannot populate any table at run time; adding all
+       program methods to dsn.lits from dead code would let literal-only sends
+       mark unrelated methods (including Module macros) reachable. */
+    if (c->nscopes > 0 && c->scopes[0].reachable) {
+      Scope *ms = comp_scope_of(c, id);
+      if (ms && !ms->reachable) continue;
+    }
     /* (wide 1: a class method's list, of the class that received the call, the
        method's or one above or below it; 2: a list on a class held in a value,
        of a class of the program) */
@@ -14529,12 +14626,22 @@ static int dsend_name_only_outside(Compiler *c, int id, int recv, const char *na
 static int mm_path_node(NodeTable *nt, int like, const char *qn);
 static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard) {
   int n = 0;
-  for (int k = 0; k < c->nclasses; k++)
+  TyKind rt = infer_type(c, recv);
+  int obj_cls = ty_is_object(rt) && !dsend_recv_unsettled(c, recv) ? ty_object_class(rt) : -1;
+  int obj_core = obj_cls >= 0 ? c->classes[obj_cls].core_slot : -1;
+  if (obj_cls >= 0 && (comp_class_is_module(c, &c->classes[obj_cls]) ||
+                       obj_core == CORE_OBJECT ||
+                       obj_core == CORE_BASIC_OBJECT))
+    obj_cls = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (obj_cls >= 0 && !is_descendant(c, k, obj_cls) &&
+        !(obj_core == CORE_MODULE && (c->classes[k].core_slot == CORE_CLASS ||
+                                      c->classes[k].core_slot == CORE_CLASS_REOPEN))) continue;
     if (!cls_fact_excludes(c, recv, k) && call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0) {
       if (n >= cap) return -1;
       out[n++] = k;
     }
-  TyKind rt = n > 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  }
   *guard = !(ty_is_object(rt) && call_target(c, id, ty_object_class(rt), METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0);
   return n;
 }
@@ -15613,9 +15720,11 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         /* (a splat's arm, `max(*a, &b)`, the stage's own walk serves) */
         if (jn != 1 || nt_kind(nt, jv[0]) == NK_SplatNode) continue;
         char *dn = sp_xstrdup(an_nm);
+        int dfwd = (int)nt_int(nt, a, "dyn_fwd", 0);
         lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, a);
         nt_node_set_int(nt, a, "dyn_arm", 1);
         nt_node_set_str(nt, a, "dyn_name", dn);
+        if (dfwd) nt_node_set_int(nt, a, "dyn_fwd", dfwd);
         free(dn);
       }
       free(aw); }
@@ -20216,6 +20325,7 @@ static void fwd_move_call(Compiler *c, int id, int call, const char *kind) {
   if (nt_str(nt, call, "dyn_name")) {
     nt_node_set_int(nt, id, "dyn_arm", 1);
     nt_node_set_str(nt, id, "dyn_name", nt_str(nt, call, "dyn_name"));
+    if (nt_int(nt, call, "dyn_fwd", 0)) nt_node_set_int(nt, id, "dyn_fwd", nt_int(nt, call, "dyn_fwd", 0));
   }
   if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
   if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
@@ -32926,6 +33036,7 @@ static int spl_arm_on(NodeTable *nt, int id, int recv, const int *args, int argc
   static const char *const keep[] = { "vis_enforce", "send_blind", "dyn_name", NULL };
   for (int k = 0; keep[k]; k++)
     if (nt_str(nt, id, keep[k])) nt_node_set_str(nt, call, keep[k], nt_str(nt, id, keep[k]));
+  if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, call, "dyn_fwd", nt_int(nt, id, "dyn_fwd", 0));
   return call;
 }
 /* (on a copy of the receiver, each arm its own) */
@@ -33638,11 +33749,13 @@ int desugar_builtin_splat_forward(Compiler *c) {
     /* (an arm of a runtime-name send is found by its dyn_name: the sequence that replaces it carries the name,
        or the send's switch lost the case, `fwd(:first, 2)` through `__send__(m, *a, &b)`) */
     char *dn = nt_str(nt, id, "dyn_name") ? sp_xstrdup(nt_str(nt, id, "dyn_name")) : NULL;
+    int dfwd = (int)nt_int(nt, id, "dyn_fwd", 0);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", body);
     if (dn) {
       nt_node_set_int(nt, id, "dyn_arm", 1);
       nt_node_set_str(nt, id, "dyn_name", dn);
+      if (dfwd) nt_node_set_int(nt, id, "dyn_fwd", dfwd);
       free(dn);
     }
     comp_grow_node_arrays(c);
@@ -33733,9 +33846,11 @@ int desugar_index_value_block_pass(Compiler *c) {
        send's visibility rule: the sequence that replaces it carries the name
        (as fwd_branch_on_callable does), the call carries the rule. */
     const char *dn = nt_str(nt, id, "dyn_name");
+    int dfwd = (int)nt_int(nt, id, "dyn_fwd", 0);
     static const char *const keep[] = { "vis_enforce", "send_blind", "dyn_name", NULL };
     for (int k = 0; keep[k]; k++)
       if (nt_str(nt, id, keep[k])) nt_node_set_str(nt, call, keep[k], nt_str(nt, id, keep[k]));
+    if (dfwd) nt_node_set_int(nt, call, "dyn_fwd", dfwd);
     int stmts[4];
     for (int i = 0; i < npre; i++) stmts[i] = pre[i];
     stmts[npre] = call;
@@ -33746,6 +33861,7 @@ int desugar_index_value_block_pass(Compiler *c) {
     if (dn) {
       nt_node_set_int(nt, id, "dyn_arm", 1);
       nt_node_set_str(nt, id, "dyn_name", nt_str(nt, call, "dyn_name"));
+      if (dfwd) nt_node_set_int(nt, id, "dyn_fwd", dfwd);
     }
     nt_node_set_int(nt, id, "node_line", line);
     nt_node_set_int(nt, id, "node_file", file);
@@ -49743,6 +49859,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (a dynamic send's arm is found by its marks: the split that replaces it carries them) */
     if (dyn && replacement != id) {
       nt_node_set_int(nt, replacement, "dyn_arm", dyn);
+      if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, replacement, "dyn_fwd", nt_int(nt, id, "dyn_fwd", 0));
       if (nt_str(nt, id, "dyn_name")) nt_node_set_str(nt, replacement, "dyn_name", nt_str(nt, id, "dyn_name"));
       if (nt_str(nt, id, "dyn_arm_below")) nt_node_set_str(nt, replacement, "dyn_arm_below", nt_str(nt, id, "dyn_arm_below"));
     }

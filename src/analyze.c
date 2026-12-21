@@ -50489,8 +50489,10 @@ static int cvr_builder_of(const NodeTable *nt, int id) {
   if (b < 0 || !cvr_reads[b] || nt_int(nt, id, "cvr_split", 0) || nt_safe_nav(nt, id)) return -1;
   int r = nt_ref(nt, id, "receiver");
   NodeKind rk = nt_kind(nt, r);
+  /* (a parenthesized sequence, `(w = Struct; w = nil if c; w).new(:a)`, too: the split reads the receiver once, into
+     its local) */
   if (r < 0 || !(rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode ||
-                 rk == NK_ClassVariableReadNode || rk == NK_CallNode)) return -1;
+                 rk == NK_ClassVariableReadNode || rk == NK_CallNode || rk == NK_ParenthesesNode)) return -1;
   int blk = nt_ref(nt, id, "block");
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return -1;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);

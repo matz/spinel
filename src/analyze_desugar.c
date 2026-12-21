@@ -27947,6 +27947,7 @@ typedef struct {
   char **v;
   int n, cap;
   ANameHash set;   /* (the paths as a hashed set: a list scanned per class header grew as the headers squared) */
+  int find_builtin;
 } CdefOpens;
 static int cdef_opened_before(const CdefOpens *o, const char *path) { return anh_has(&o->set, path); }
 static void cdef_note_open(CdefOpens *o, const char *path) {
@@ -28129,6 +28130,12 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     break;
   }
   case NK_BeginNode: {
+    /* Finding a builtin to seed needs only a possible definition. Leave
+       the execution order to the version cells, even with a rescue. */
+    if (opens->find_builtin) {
+      cdef_q(q, CDEF_WALK, nt_ref(nt, id, "statements"), x);
+      break;
+    }
     /* (a begin with no rescue runs its statements whenever it runs, an ensure after them: its defs are the
        body's, as a bare def is) */
     /* (not when the ensure can change a method itself, `ensure; def m = 2`: the body's def would not be the
@@ -28193,8 +28200,8 @@ static void cdef_walk(const Compiler *c, NodeTable *nt, int root, CondDef x0, Cd
   free(q.s); free(st);
 }
 static void cdef_free_vec(CondDef *v, int n);
-static void cdef_collect(const Compiler *c, NodeTable *nt, int mark_reopen, CondDef **v, int *n) {
-  CdefOpens opens = { 0 };
+static void cdef_collect(const Compiler *c, NodeTable *nt, int mark_reopen, int find_builtin, CondDef **v, int *n) {
+  CdefOpens opens = { .find_builtin = find_builtin };
   int cap = 0;
   /* (the classes some top-level body opens under no condition, wherever it stands: a class first opened under a
      condition and again after it, `if c; class Foo; def m; end; end; end; class Foo; end`, is there either way
@@ -29006,7 +29013,7 @@ int desugar_concat_builtin_version(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
   int n = 0, like = -1;
-  cdef_collect(c, nt, 0, &v, &n);
+  cdef_collect(c, nt, 0, 1, &v, &n);
   for (int i = 0; i < n; i++) {
     if (v[i].def >= 0 && !v[i].cm && sp_streq(v[i].path, "/Array") &&
         nt_ref(nt, v[i].cls, "superclass") < 0 && nt_name_is(nt, v[i].def, SYM_CONCAT))
@@ -29869,10 +29876,10 @@ void analyze_cond_def_groups(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
   int n = 0;
-  cdef_collect(c, nt, 0, &v, &n);
+  cdef_collect(c, nt, 0, 0, &v, &n);
   if (cdef_cond_alias_copies(c, nt, v, n)) comp_grow_node_arrays(c);
   cdef_free_vec(v, n);
-  cdef_collect(c, nt, 1, &v, &n);
+  cdef_collect(c, nt, 1, 0, &v, &n);
   cdef_refuse_no_use(c, nt, v, n);
   cdef_note_conv_hooks(c, nt, v, n);
   cdef_form_groups(c, nt, v, n);

@@ -2595,6 +2595,10 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	$(SPINEL) test/rbs-seed/dyn_send_arm_seed_contradiction.rb --rbs test/rbs-seed/sig -o "$$tmp/dasc" >/dev/null 2>&1 && \
 	  "$$tmp/dasc" > "$$tmp/dasc.out" 2>/dev/null && cmp -s "$$tmp/dasc.out" test/rbs-seed/dyn_send_arm_seed_contradiction.expected || { echo "rbs-seed-test: FAIL (#6672 a runtime-name send arm contradicting a seeded parameter: refused, or did not raise TypeError when chosen)"; ok=0; }; \
 	;; \
+	dyn_send_attr_writer_seed_contradiction) \
+	$(SPINEL) test/rbs-seed/dyn_send_attr_writer_seed_contradiction.rb --rbs test/rbs-seed/sig -o "$$tmp/dawc" >/dev/null 2>&1 && \
+	  "$$tmp/dawc" > "$$tmp/dawc.out" 2>/dev/null && cmp -s "$$tmp/dawc.out" test/rbs-seed/dyn_send_attr_writer_seed_contradiction.expected || { echo "rbs-seed-test: FAIL (a runtime-name send arm of an attr writer contradicting the seeded ivar: did not build, or did not raise TypeError when chosen)"; ok=0; }; \
+	;; \
 	sym_hash_seed_boxed_values) \
 	$(SPINEL) test/rbs-seed/sym_hash_seed_boxed_values.rb --rbs test/rbs-seed/sig --emit-types -o "$$tmp/shsb.json" >/dev/null 2>&1 || { echo "rbs-seed-test: FAIL (--emit-types on sym_hash_seed_boxed_values)"; ok=0; }; \
 	grep -E -q '"line":10,"col":4,[^}]*"sym_poly_hash"' "$$tmp/shsb.json" || { echo "rbs-seed-test: FAIL (a Hash[Symbol, Integer] ivar seed did not reach the analyzer: the slot is not sym_poly_hash)"; ok=0; }; \

@@ -4740,7 +4740,7 @@ static void emit_dsend_miss_args(Compiler *c, int call, const int *av, int ac, B
    switch over the name's symbol for arm, a call of the arm's name, unless
    a case of its name came first (seen) or the arm does not resolve or
    cannot be emitted. */
-static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, Buf *b) {
+static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, const char *miss, Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_as_ty(c, arm);
   const char *nm = nt_str(nt, arm, "dyn_name");
@@ -4783,7 +4783,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
      (check_seed_contradictions, #6672). */
   { const char *se = nt_str(nt, arm, "seed_type_error");
     if (se) {
-      buf_printf(b, "case %d: { sp_raise_cls(\"TypeError\", \"", comp_sym_intern(c, nm));
+      buf_printf(b, "case %d: { %ssp_raise_cls(\"TypeError\", \"", comp_sym_intern(c, nm), miss ? miss : "");
       emit_c_escaped(b, se);
       buf_printf(b, "\"); _r%d = sp_box_nil(); break; }\n", t);
       seen[(*nseen)++] = comp_sym_intern(c, nm);
@@ -4843,6 +4843,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
        `:name` is emitted: interning it here cost a table probe per arm per
        call (#4854). A name interned at run time resolves to the same id. */
     buf_printf(b, "case %d: { ", comp_sym_intern(c, nm));
+    if (miss) buf_puts(b, miss);
     if (pre.p && pre.len) buf_puts(b, pre.p);
     if (kpick) {
       buf_printf(b, "if (%s) { %s_r%d = %s; } else { %s_r%d = %s; } break; }\n",
@@ -5043,6 +5044,23 @@ static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, i
   }
 }
 
+/* The receiver reads of a dsend_miss_defer test (`r.instance_of?(K) || ...`) into out, up to cap: 0 where a receiver
+   typed as an object of one class (rt) can be no instance of any K */
+static int dsend_miss_reads(Compiler *c, int test, TyKind rt, int *out, int cap) {
+  const NodeTable *nt = c->nt;
+  int n = 0, may = !ty_is_object(rt);
+  for (int left = test; left >= 0 && n < cap; ) {
+    int q = left;
+    left = -1;
+    if (nt_kind(nt, q) == NK_OrNode) { left = nt_ref(nt, q, "left"); q = nt_ref(nt, q, "right"); }
+    int an = 0;
+    const int *av = nt_call_args(nt, q, &an);
+    int k = an == 1 ? const_node_class_index(c, av[0]) : -1;
+    if (k < 0 || may || k == ty_object_class(rt) || is_descendant(c, k, ty_object_class(rt))) may = 1;
+    out[n++] = nt_ref(nt, q, "receiver");
+  }
+  return may ? n : 0;
+}
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -5100,7 +5118,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     return 1;
   }
   buf_puts(b, "({ ");
-  int recv_held = 0;
+  int recv_held = 0, recv_tmp = 0;
   /* a receiver evaluated into a local for the arms (desugar_dynamic_send)
      runs first inside this expression, then the name, and the statements
      either puts ahead of its value stay here: left in the statement ahead of
@@ -5118,6 +5136,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       g_argov.n < MAX_ARG_OVERRIDE) {
     int tr = ++g_tmp;
     recv_held = 1;
+    recv_tmp = tr;
     Buf hb;
     memset(&hb, 0, sizeof hb);
     Buf *hd = dsr ? &hb : b;
@@ -5282,6 +5301,37 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      Keep the arms until both the predicate and default emit successfully. */
   int *mm_left = NULL, nmm_left = 0, mm_pred = -1;
   const char *mm_cls = NULL;
+  /* The names some classes the receiver may be do not answer (dsend_miss_defer): such a value goes from the name's
+     case to the default, whose method_missing call takes it */
+  ANameHash miss_names[DSEND_MISS_MAX];
+  Buf miss_go[DSEND_MISS_MAX];
+  int miss_used = 0;
+  memset(miss_names, 0, sizeof miss_names); memset(miss_go, 0, sizeof miss_go);
+  for (int g = 0; g < DSEND_MISS_MAX; g++) {
+    const char *p = nt_str(nt, id, dsend_miss_names_key[g]);
+    if (!p || !*p) continue;
+    int reads[16], nreads = dsend_miss_reads(c, nt_ref(nt, id, dsend_miss_test_key[g]), rt, reads, 16);
+    if (!nreads) continue;   /* (no value of the receiver's type is of the classes) */
+    while (p && *p) {
+      const char *e = strchr(p, '\n');
+      size_t len = e ? (size_t)(e - p) : strlen(p);
+      char *v = sp_xmalloc(len + 1);
+      memcpy(v, p, len); v[len] = 0;
+      if (len && !anh_has(&miss_names[g], v)) anh_add(&miss_names[g], v);   /* (the key is the set's) */
+      else free(v);
+      p = e ? e + 1 : NULL;
+    }
+    Buf *sv_pre = g_pre, gc = {0, 0, 0};
+    int sv_reads = g_argov.n;
+    /* (the value the send holds, which the arms read, not the variable again) */
+    for (int k = 0; recv_held && k < nreads && g_argov.n < MAX_ARG_OVERRIDE; k++) view_bind_temp(reads[k], recv_tmp);
+    g_pre = &miss_go[g];
+    emit_cond(c, nt_ref(nt, id, dsend_miss_test_key[g]), &gc);
+    g_pre = sv_pre;
+    view_unbind(sv_reads);
+    buf_printf(&miss_go[g], "if (%s) goto _sp_dflt%d; ", gc.p ? gc.p : "0", t);
+    free(gc.p);
+  }
   for (int k = 0; k < narm; k++) {
     const char *dn = nt_str(nt, arms[k], "dyn_name");
     /* (a forwarding method_missing's arm of a name it is never handed: what it calls was left unreached) */
@@ -5306,9 +5356,20 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     /* the arm is the frame of what is asked of it (--method-table-check):
        those questions are its call's, not the send's */
     MtabMark mt_was = mtab_push(c, arms[k]);
-    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, b);
+    const char *miss = NULL;
+    for (int g = 0; g < DSEND_MISS_MAX && !miss && dn; g++)
+      if (miss_go[g].p && anh_has(&miss_names[g], dn)) miss = miss_go[g].p;
+    int was_seen = nseen;
+    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, miss, b);
+    if (miss && nseen > was_seen) miss_used = dflt_label = 1;
     mtab_pop(c, mt_was);
   }
+  for (int g = 0; g < DSEND_MISS_MAX; g++) {
+    for (int k = 0; k < miss_names[g].n; k++) free((char *)miss_names[g].key[k]);
+    anh_free(&miss_names[g]); free(miss_go[g].p);
+  }
+  if (miss_used && dt && table != CP_SEND_TABLE_WITH_MM)
+    unsupported(c, id, "a send by a run-time name whose default does not reach a class's method_missing");
   /* (a name of the send family itself, which CRuby re-sends by and no arm does (dsend_candidates), in a program
      where a send is the method behind a guard's copies: refused where it runs, not master's NoMethodError) */
   for (int i = 0; send_family_names[i] && comp_has_send_behind(c); i++) {
@@ -5378,6 +5439,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, mm_ok);
     view_unbind(sv_mm);
   }
+  if (miss_used && !mm_ok) unsupported(c, id, "a send by a run-time name whose method_missing call cannot be compiled");
   if (nmm_left) {
     /* the arms left to the default: one case that tests their predicate, or
        each its own where the default did not emit or the test does not */
@@ -5404,7 +5466,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       int nsk = nseen;
       for (int k = 0; k < nmm_left; k++) {
         MtabMark mt_was = mtab_push(c, mm_left[k]);
-        emit_dynamic_send_arm(c, mm_left[k], t, mo, seen, &nsk, b);
+        emit_dynamic_send_arm(c, mm_left[k], t, mo, seen, &nsk, NULL, b);
         mtab_pop(c, mt_was);
       }
     }

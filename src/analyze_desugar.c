@@ -13793,6 +13793,17 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
     const char *cn = nt_str(nt, id, "name");
     if (!cn || !(is_send_family(cn) || sp_streq(cn, "method") || sp_streq(cn, "public_method") ||
                  sp_streq(cn, "instance_method"))) continue;
+    /* (the names a send's arms leave to its default for a class that misses them, dsend_miss_defer) */
+    for (int g = 0; g < DSEND_MISS_MAX; g++)
+      for (const char *p = nt_str(nt, id, dsend_miss_names_key[g]); p && *p; ) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        char *v = sp_xmalloc(len + 1);
+        memcpy(v, p, len); v[len] = 0;
+        if (len && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+        free(v);
+        p = e ? e + 1 : NULL;
+      }
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || !av || nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
     if (an_send_name_is_computed(c, av[0]) && !dsend_is_mm_name_param(c, dsend_name_local(c, av[0]))) ok = 0;
@@ -15750,6 +15761,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
+    for (int g = 0; g < DSEND_MISS_MAX; g++) if (nt_str(nt, id, dsend_miss_names_key[g])) nt_node_set_str(nt, id, dsend_miss_names_key[g], "");
     if (no_lit_relower) nt_node_set_int(nt, id, "dyn_send_no_lit_relower", 1);
     if (sock) nt_node_set_int(nt, id, "sock_send", 1);
     if (amiss.len) nt_node_set_str(nt, id, "dyn_arity_miss", amiss.p);
@@ -49855,6 +49867,92 @@ static int mm_rself_misses(Compiler *c, int id, const char *nm, const int *mm_cl
   }
   return nmiss;
 }
+const char *const dsend_miss_names_key[DSEND_MISS_MAX] = {
+  "dsend_miss_names0", "dsend_miss_names1", "dsend_miss_names2", "dsend_miss_names3" };
+const char *const dsend_miss_test_key[DSEND_MISS_MAX] = {
+  "dsend_miss_test0", "dsend_miss_test1", "dsend_miss_test2", "dsend_miss_test3" };
+static const char *const dsend_miss_cls_key[DSEND_MISS_MAX] = {
+  "dsend_miss_cls0", "dsend_miss_cls1", "dsend_miss_cls2", "dsend_miss_cls3" };
+/* A dynamic send's arm `id` (under send p) whose name the classes miss[] do not answer: the send's own default
+   (dsend_mm) calls their method_missing with the name, so the arm needs no copy of that call. The classes' test is
+   made once for the send and the name listed under it, and the switch hands a value of those classes from the arm's
+   case to the default (emit_dynamic_send). The lists are the send's, not the arm's: a later pass may rewrite the
+   arm. 0, and the arm is split as another call is, where the default does not take each of the classes, or one of
+   them is no plain class of the program's whose chain never held the name. */
+static int dsend_miss_defer(Compiler *c, int p, int id, int r, const char *nm, const int *mm_cls_cache,
+                            const int *miss, int nmiss) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *dn = nt_str(nt, id, "dyn_name");
+  if (p < 0 || !dn || !sp_streq(dn, nm) || nt_kind(nt, p) != NK_CallNode || !is_send_family(nt_str(nt, p, "name"))) return 0;
+  NodeKind rk = nt_kind(nt, r);
+  if (!nt_is_lvar_or_ivar_read_kind(rk)) return 0;
+  if (nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id) || nt_int(nt, id, "kernel_recv", 0) ||
+      nt_int(nt, id, "dsend_kernel_priv", 0) || nt_ref(nt, id, "dsend_kernel_guard") >= 0 ||
+      nt_str(nt, id, "dyn_arm_below")) return 0;
+  /* (a literal block runs in the site's frame, which the default's proc of it does not: its `return` is the method's) */
+  int sb = nt_ref(nt, p, "block"), ab = nt_ref(nt, id, "block");
+  if ((sb >= 0 && nt_kind(nt, sb) != NK_BlockArgumentNode) || (ab >= 0 && nt_kind(nt, ab) != NK_BlockArgumentNode)) return 0;
+  int na = 0, own = 0;
+  const int *arms = nt_arr(nt, p, "dyn_send_arms", &na);
+  for (int i = 0; i < na && !own; i++) own = arms[i] == id;
+  int mm = own ? arms[na - 1] : -1;
+  if (mm < 0 || !nt_int(nt, mm, "dsend_mm", 0)) return 0;
+  int an = 0;
+  const int *av = nt_call_args(nt, mm, &an);
+  const char *taken = an > 0 ? nt_str(nt, av[0], "dsend_mm_classes") : NULL;
+  if (!taken) return 0;
+  char cls[16 * 12] = "";
+  size_t len = 0;
+  for (int i = 0; i < nmiss; i++) {
+    int k = miss[i], held = 0;
+    for (const char *q = taken; q && *q && !held; q = strchr(q, ',') ? strchr(q, ',') + 1 : "") held = atoi(q) == k;
+    int hook = mm_user_cached(c, id, k, mm_cls_cache);
+    if (!held || hook < 0 || mm_user_cached(c, mm, k, mm_cls_cache) != hook || c->classes[k].is_singleton_of || c->classes[k].core_slot >= 0 ||
+        !c->classes[k].name || mm_defines(c, id, k, nm) || cplan_undef_before(c, id, k, nm) ||
+        len + 12 >= sizeof cls) return 0;
+    len += (size_t)snprintf(cls + len, sizeof cls - len, "%s%d", i ? "," : "", k);
+  }
+  int g = 0;
+  for (; g < DSEND_MISS_MAX; g++) {
+    const char *have = nt_str(nt, p, dsend_miss_cls_key[g]);
+    if (!have || sp_streq(have, cls)) break;
+  }
+  if (g == DSEND_MISS_MAX) return 0;
+  if (!nt_str(nt, p, dsend_miss_cls_key[g])) {
+    int mark = nt->count, pred = -1;
+    for (int i = 0; i < nmiss; i++) {
+      int kp = mm_path_node(nt, id, c->classes[miss[i]].name);
+      if (kp < 0) return 0;
+      int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
+      int rr = nt_clone_subtree(nt, r);
+      nt_node_set_arr(nt, qa, "arguments", &kp, 1);
+      nt_node_set_str(nt, q, "name", "instance_of?");
+      nt_node_set_ref(nt, q, "receiver", rr);
+      nt_node_set_ref(nt, q, "arguments", qa);
+      nt_mark_builtin_call(nt, q);
+      cls_fact_same(c, rr, r);
+      if (pred < 0) { pred = q; continue; }
+      int o = fwd_new_node_like(nt, id, "OrNode");
+      nt_node_set_ref(nt, o, "left", pred);
+      nt_node_set_ref(nt, o, "right", q);
+      pred = o;
+    }
+    nt_node_set_ref(nt, p, dsend_miss_test_key[g], pred);
+    nt_node_set_str(nt, p, dsend_miss_cls_key[g], cls);
+    comp_grow_node_arrays(c);
+    comp_stamp_scope_from(c, mark, id);
+  }
+  const char *was = nt_str(nt, p, dsend_miss_names_key[g]);
+  size_t wl = was ? strlen(was) : 0, nl = strlen(nm);
+  char *all = sp_xmalloc(wl + nl + 2);
+  if (wl) memcpy(all, was, wl);
+  memcpy(all + wl, nm, nl);
+  memcpy(all + wl + nl, "\n", 2);
+  nt_node_set_str(nt, p, dsend_miss_names_key[g], all);
+  free(all);
+  nt_node_set_int(nt, id, "mm_split", 1);
+  return 1;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -50283,6 +50381,16 @@ int desugar_missing_method_calls(Compiler *c) {
     if (nmiss < 0 || (nmiss == 0 && !nil_arm && !nvmiss)) continue;
     /* (a builtin part in bk alone, on a call the split declines: rewritten whole, as a set of the program's classes is) */
     if (bk_only && mm_split_declines(c, id, r, blk, reread, 0, 0, typed_builtin, 0, parent, miss, nmiss)) others = bk_only = 0;
+    if (dyn && r >= 0 && others && nmiss > 0 && !nvmiss && !nil_arm && !str_arm && !bk_only && !own_vis && !top_closed &&
+        !root_split && !rself && !ie_self && !nansg && !typed_builtin) {
+      if (!parent) parent = an_parent_map(nt);
+      if (parent && !mm_split_declines(c, id, r, blk, reread, 0, 0, 0, 0, parent, miss, nmiss) &&
+          dsend_miss_defer(c, parent[id], id, r, nm, mm_cls_cache, miss, nmiss)) {
+        for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm);
+        changed = 1;
+        continue;
+      }
+    }
     if (own_vis) top_closed = 0;   /* (as the visibility rules split it) */
     int top_only_nil = 0;
     if (top_closed) {

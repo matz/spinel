@@ -4912,6 +4912,10 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int has_base, int
     if (mi < 0 || !conv_takes_no_args(c, mi) || c->scopes[mi].yields) continue;
     if (c->scopes[mi].ret == TY_BIGINT) return noraise ? TY_POLY : TY_BIGINT;
     if (c->scopes[mi].ret == TY_POLY && noraise) return TY_POLY;
+    /* a to_int that answers an Integer is the answer: CRuby asks to_i only
+       when to_int answers something else (rb_convert_to_integer). Under
+       --int-overflow=promote an Integer answer is typed boxed. */
+    if (c->scopes[mi].ret == TY_INT || (g_promote_mode && c->scopes[mi].ret == TY_POLY)) break;
   }
   return TY_INT;
 }

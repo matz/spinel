@@ -64,7 +64,10 @@ t { Outer.new.run(Node.new(1, "b"), 1, String) }
 class Other
   def length(x) = x
   def sort(a, b, c) = a
+  def sub(a, b) = a
 end
 t { List.new([3, 1]).send("leng" + "th") }
 t { Node.new(3, 1).send([:sort][0]) }
 t { Other.new.send("leng" + "th", 3) }
+t { Text.new("a").send("s" + "ub", "a") { "b" } }
+t { Text.new("a").send("s" + "ub", "a", "c") }

@@ -14538,8 +14538,10 @@ static void dsend_add_mixed_names(Compiler *c, int cls, char ***own, int *nown) 
    method of the program? Another class's def of the name says nothing about the count it takes. */
 static int dsend_mixed_takes(Compiler *c, int id, int cls, const char *nm, int argc) {
   int lo = 0, hi = -1;
-  return call_target(c, id, cls, nm, 0, NULL) < 0 && builtin_recv_arity_span(nm, &lo, &hi) &&
-         argc >= lo && (hi < 0 || argc <= hi);
+  if (call_target(c, id, cls, nm, 0, NULL) >= 0) return 0;
+  /* (`sub(pat) { }` takes one, `sub(pat, rep)` two) */
+  int row = nt_ref(c->nt, id, "block") >= 0 ? builtin_name_arity_span(nm, 1, &lo, &hi) : builtin_recv_arity_span(nm, &lo, &hi);
+  return row && argc >= lo && (hi < 0 || argc <= hi);
 }
 
 /* The names the builtin classes `held` lists answer, as
@@ -21744,6 +21746,11 @@ static int program_defines_method_named(Compiler *c, const char *name) {
   }
   return name && sp_strint_get(&names, name, 0);
 }
+/* an instance of a class of the program that subclasses String */
+static int ty_is_strsub(Compiler *c, TyKind t) {
+  int k = ty_is_object(t) ? ty_object_class(t) : -1;
+  return k >= 0 && c->classes[k].ary_root > 0 && c->classes[k].ary_str;
+}
 /* May call `call`, of `name` on a receiver of type rt, reach a method the
    program defines? A name the builtin class defines itself (Mutex#synchronize,
    Array#fill) is asked of that class's chain alone: a method of Object or the
@@ -22645,7 +22652,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       pty[0] = ty_hash_key(rt);
       pty[1] = ty_hash_val(rt);
     }
-    else if (rt == TY_STRING && sp_streq(name, "match") && !recv_may_reach_program_method(c, id, rt, name)) {
+    else if ((rt == TY_STRING || ty_is_strsub(c, rt)) && sp_streq(name, "match") && !recv_may_reach_program_method(c, id, rt, name)) {
       /* String#match's block takes the MatchData (desugar_match_block) */
       arity = 1;
       pty[0] = TY_MATCHDATA;
@@ -33275,7 +33282,8 @@ int desugar_scrub_bang_block(Compiler *c) {
   free(calls);
   return changed;
 }
-/* `s.match(pat, pos) { |m| .. }` on a String: the block runs with the
+/* `s.match(pat, pos) { |m| .. }` on a String, or on an instance of a class of
+   the program that subclasses it: the block runs with the
    MatchData where there is one, and answers in its place, nil where there
    is none, as `(t = s.match(pat, pos); t && t.then { |m| .. })`. The match
    emitter has no block form, and answered the MatchData beside a block of
@@ -33292,7 +33300,7 @@ int desugar_match_block(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!nm || !sp_streq(nm, "match") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     TyKind rt = infer_type(c, recv);
-    if (rt != TY_STRING) continue;
+    if (rt != TY_STRING && !ty_is_strsub(c, rt)) continue;
     int argc = 0; const int *av = call_args(nt, id, &argc);
     if (argc < 1 || argc > 2) continue;
     int bad = 0;
@@ -33309,6 +33317,7 @@ int desugar_match_block(Compiler *c) {
     nt_pass_flags_copy(nt, md, id);
     int hold = hwi_lwrite(nt, tn, md, -1);
     int then = spl_call(nt, hwi_lread(nt, tn), "then", NULL, 0, blk);
+    nt_mark_builtin_call(nt, then);   /* (never a `then` of the program) */
     int both = nt_new_node(nt, "AndNode");
     nt_node_set_ref(nt, both, "left", hold);
     nt_node_set_ref(nt, both, "right", then);

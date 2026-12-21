@@ -2740,10 +2740,10 @@ static void cdef_stmt_arms(const NodeTable *nt, int n, int **out, int *nout) {
   if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k)) return;
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) cdef_stmt_arms(nt, _ch, out, nout); }
 }
-/* In a `module Kernel` reopening, each arm of a conditional def that body
+/* In a Kernel or guard class reopening, each arm of a conditional def that body
    statement n holds becomes, where it stands, a def in a reopening of
    ::Object: the dispatcher, hoisted with the bare defs, reaches it on its
-   self, from main or from an object of any class, once its branch has run. */
+   self once its branch has run. Only Kernel collects private names here. */
 static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned char *priv, int *nn) {
   if (n < 0) return;
   NodeKind k = nt_kind(nt, n);
@@ -2771,7 +2771,7 @@ static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned ch
       nt_node_set_arr(nt, n, "body", nb, bn);
       free(nb);
       bb = nt_arr(nt, n, "body", &bn);
-      if (*nn < KR_MAX && nt_str(nt, d, "name")) {
+      if (nn && *nn < KR_MAX && nt_str(nt, d, "name")) {
         priv[*nn] = 1;
         names[(*nn)++] = nt_str(nt, d, "name");
       }
@@ -51093,6 +51093,19 @@ static int mo_vis_changed(const NodeTable *nt, int n0, const char *cn, const cha
   return 0;
 }
 
+static const char *mo_guard_reopening(Compiler *c, NodeTable *nt, int m, int n0) {
+  if (!class_def_is_class(nt, m)) return NULL;
+  int cp = nt_ref(nt, m, "constant_path");
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return NULL;
+  const char *cn = key_name(c, cp);
+  const char *g = cn ? mo_guard_class(cn) : NULL;
+  /* only a top-level class reopens the builtin */
+  if (!g || !mo_def_is_toplevel(nt, m)) return NULL;
+  /* a program's own class of the name (with a superclass) is its own */
+  if (class_def_super(nt, m) >= 0 || mo_program_owns(c, nt, n0, cn)) return NULL;
+  return g;
+}
+
 static int mo_params_sig(const NodeTable *nt, int def, char *out, size_t cap);
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -51105,16 +51118,12 @@ int desugar_builtin_reopen_methods(Compiler *c) {
   int nmv = 0, cmv = 0;
   struct { const char *name; int def, head, tail; char sig[512]; } *mv = NULL;
   for (int m = 0; m < n0; m++) {
-    if (!class_def_is_class(nt, m)) continue;
-    int cp = nt_ref(nt, m, "constant_path");
-    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
-    const char *cn = key_name(c, cp);
-    const char *g = cn ? mo_guard_class(cn) : NULL;
-    /* only a top-level class reopens the builtin */
-    if (!g || !mo_def_is_toplevel(nt, m)) continue;
-    /* a program's own class of the name (with a superclass) is its own */
-    if (class_def_super(nt, m) >= 0 || mo_program_owns(c, nt, n0, cn)) continue;
+    const char *g = mo_guard_reopening(c, nt, m, n0);
+    if (!g) continue;
     int b = class_def_body(nt, m);
+    /* The dispatcher moves to Object below. Its conditional arms must
+       follow it, but their predicates still run in the original class. */
+    kr_object_arms(nt, b, NULL, NULL, NULL);
     int bn = 0; const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
     int *keep = sp_xmalloc(sizeof(int) * (size_t)(bn ? bn : 1)); int nk = 0;
     for (int k = 0; k < bn; k++) {
@@ -58751,6 +58760,13 @@ int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
+  /* Expose nested plain begins before conditional defs are lowered.
+     Object's guard pass needs the same direct statements as Kernel. */
+  int n0 = nt->count;
+  NT_FOREACH_KIND(nt, NK_ClassNode, d) {
+    if (!mo_guard_reopening(c, nt, d, n0)) continue;
+    while (plain_begin_unwrap(nt, class_def_body(nt, d))) changed = 1;
+  }
   NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
     const char *mn = class_def_bare_name(nt, d);
     if (mn && is_builtin_module_name(mn)) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));

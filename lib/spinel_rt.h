@@ -8669,6 +8669,9 @@ int sp_exc_protect(void (*fn)(void *), void *ctx);   /* lib/sp_exc.c */
    is inspected: an inspect that raises and rescues takes none of it. */
 SP_NORETURN void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key);
 SP_NORETURN void sp_raise_key_not_found(sp_RbVal key);
+/* ...with the key's whole inspect (ENV.fetch, Thread#fetch): Hash#fetch's
+   cuts it short */
+SP_NORETURN void sp_raise_key_not_found_whole(sp_RbVal key);
 /* Array#join for a mixed-element (poly) array: to_s each element via
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */
@@ -9906,7 +9909,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVa
   if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
   if (has_dflt) return dflt;
   sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
-  sp_raise_key_not_found(key);
+  sp_raise_key_not_found_whole(key);
   return sp_box_nil();
 }
 /* Integer-returning counterpart of sp_poly_index_poly for `poly[int]` where
@@ -13869,6 +13872,7 @@ sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut);
    replacement */
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
+const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once);
 /* A key or value the typed original has no representation for: the
    sibling of sp_raise_writeback_kind for a hash. */
 SP_NORETURN SP_COLD void sp_raise_hash_writeback_kind(sp_RbVal v, const char *what, const char *into);

@@ -239,6 +239,10 @@ operand view across the block and returns it through the physical result
 slot, including a String handle slot. Builtin rows identify self answers;
 the subclass adapter retains the original object when its builtin reads
 String bytes. A block break keeps its own boxed result outside that adapter.
+Iterator emission chooses the loop independently of the method name.
+Hash `find_all` filters an Array of pairs. A boxed String arm can walk
+`each_grapheme_cluster` directly. Neither temporarily changes the call
+to the name of a different method.
 A keyword loop in value position supplies its own result slot. A nested
 statement loop evaluates its break value without writing the enclosing slot.
 A for loop evaluates its collection before entering its own control context.

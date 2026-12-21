@@ -4544,7 +4544,9 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     }
     else if (recv >= 0) { buf_puts(b, "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
     /* (on main, Object's method binds main: ML_OBJECT, method_obj_lookup) */
-    else if (self_bound && self_is_main_raw(c, id)) { buf_puts(b, "sp_main_self().v.p"); self_kind = "SP_BM_SELF_MAIN"; }
+    /* (and a top level def's, taken where self is main: its #receiver is main) */
+    else if ((self_bound || (mi >= 0 && c->scopes[mi].class_id < 0 && !c->scopes[mi].is_cmethod)) &&
+             self_is_main_raw(c, id)) { buf_puts(b, "sp_main_self().v.p"); self_kind = "SP_BM_SELF_MAIN"; }
     else if (self_bound) { buf_printf(b, "(void *)%s", g_cg.self.self); self_kind = "SP_BM_SELF_OBJ"; }
     else buf_puts(b, "NULL");
     buf_printf(b, ", %s, ", self_kind);

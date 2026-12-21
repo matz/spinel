@@ -85,7 +85,7 @@ int g_dump_load_record = 0;
    that may leave it early (nojump:
    a return, a break, a next, a throw, lr_jumps), which lr_stmt_dominates
    lifts to the require that loads the file. */
-typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure, whole, nojump; } LrStmt;
+typedef struct { int node, file, region, top, rank, depth, frame, last, rep; unsigned char may, partial, fmay, fpartial, kept; int list, up, nrun; unsigned char runs, bmay, blk, skip, unsure, whole, nojump, inhdr; } LrStmt;
 
 /* The extent of a body (the record's, from the record alone: syntax and lr_rta's
    own call binding, never types): the code that runs when something else does,
@@ -209,7 +209,7 @@ struct LoadRecord {
   struct HostStep *host;     /* ...and the host a walk-time form splices through (elab_walk_host) */
   LrEvent *ev; int nev, cev;   /* the hook events of the statements recorded and not yet left by the scope walk */
   /* Calls spliced by the walk survive a rebuild of the histories. */
-  struct LrEditHook { int cls, sg, node, call; char *name; } *edit_hooks;
+  struct LrEditHook { int cls, sg, node, call; char *name; LrKind kind; } *edit_hooks;
   int nedit_hooks, cedit_hooks;
   struct LrHist *hist; int nhist, chist, *hhead, nhbuckets;   /* nhbuckets: hhead's heads, grown with the histories (lr_hist) */
   /* [ncls] main's history (Object's) and each class the walk made, a
@@ -218,8 +218,8 @@ struct LoadRecord {
      defs fill) has methods the record never saw, and no entry (lr_class). */
   struct LrClass *cls; int ncls, ccls;
   SpStrSet literal_ids;  /* identifiers and literal Symbols compiled with the source */
-  SpStrIntMap eval_ids;  /* name -> grafts whose text supplies it */
-  struct LrEvalId { int first, next; } *eval_sites;
+  SpStrIntMap eval_ids;  /* name -> statements that intern it */
+  struct LrEvalId { int first, next, in_call; } *eval_sites;
   int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
@@ -517,6 +517,7 @@ static int lr_add(ElabWalk *w, int node, ElabPos *pos) {
       if (r->st[j].list == pos->list && r->st[j].up == u && r->st[j].file == pos->file) prev = j;
     if (pos->list >= 0) r->lastin[pos->list] = k;
     r->st[k].nojump = pos->list < 0 || prev < 0 || (r->st[prev].nojump && !lr_jumps(nt, r->st[prev].node));
+    r->st[k].inhdr = u >= 0 && (uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode);   /* (a statement of a header's body) */
     r->st[k].whole = r->st[k].nojump &&
                      (u < 0 || ((uk == NK_ClassNode || uk == NK_ModuleNode || uk == NK_SingletonClassNode) &&
                                 r->st[u].whole && r->st[u].file == pos->file)); }
@@ -11798,7 +11799,7 @@ static void lr_link_edit_hooks(LoadRecord *r) {
     LrHist *h = lr_hist(r, u->cls, u->sg, u->name, 0);
     for (int j = h ? h->n - 1 : -1; j >= 0; j--) {
       LrDef *v = &h->v[j];
-      if (v->node == u->node && (v->kind == LR_UNDEF || v->kind == LR_REMOVE) && !v->edit_hook) {
+      if (v->node == u->node && v->kind == u->kind && !v->edit_hook) {
         v->edit_hook = u->call;
         break;
       }
@@ -14008,6 +14009,16 @@ static int lr_stmt_dominates(const LoadRecord *r, int node, LoadPoint p) {
       int up = r->st[x].up;
       if (up < 0) up = lr_site_seq(r, r->st[x].file);
       x = up;
+    }
+    /* (a statement of a class, module or `class << x` body that runs whenever the body does, no branch, loop,
+       block or rescue of the body around it and no early exit ahead of it: it has run where its header's
+       statement has, so the header's statement stands for it, `class << self; alias include a1; end` then
+       `include M` in a class body under a condition) */
+    int up = sv->up;
+    if (sv->nojump && sv->inhdr && !sv->fmay && !sv->fpartial && up >= 0 && up < r->nst &&
+        r->st[up].region == sv->region && r->st[up].list >= 0) {
+      sv = &r->st[up];
+      continue;
     }
     /* (only a statement that runs whenever the file's top level does: not one in a branch of it, a loop or a
        block, LrStmt.whole; nor past a require a rescue in its statement may end early, site_cut) */
@@ -22136,7 +22147,7 @@ static void lr_event(ElabRec *x, int cls, int sg, const char *name, LrKind kind,
   /* a conditional def is its branches' arms (named `m#__condN`), which run
      where the branch does, and a dispatcher that is no def of the program's:
      the hook is told the name the program wrote, once the arm ran */
-  if (kind == LR_DEF && nt_int(x->c->nt, node, "cond_lone_disp", 0)) return;
+  if (kind == LR_DEF && (nt_int(x->c->nt, node, "cond_lone_disp", 0) || nt_int(x->c->nt, node, "bind_helper", 0))) return;
   int arm = kind == LR_DEF && nt_int(x->c->nt, node, "cond_arm", 0) ? mf_arm_base_len(name) : -1;
   size_t len = arm >= 0 ? (size_t)arm : strlen(name);
   r->ev = lr_grow(r->ev, &r->cev, r->nev, sizeof *r->ev);
@@ -26072,6 +26083,20 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
   return 1;
 }
 
+static void lr_note_id_at(LoadRecord *r, const char *id, int first, int in_call) {
+  if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); return; }
+  if (sp_strset_has(&r->literal_ids, id)) return;
+  int prev = sp_strint_get(&r->eval_ids, id, -1);
+  if (prev >= 0 && r->eval_sites[prev].first == first) return;
+  SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
+  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev, in_call };
+  sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
+}
+
+static void lr_note_id(LoadRecord *r, const char *id, int first) {
+  lr_note_id_at(r, id, first, ID_AT_STATEMENT);
+}
+
 /* The parser also interns ordinary short Strings, so pool membership
    alone cannot distinguish a String from an identifier. */
 static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *par, int first) {
@@ -26079,24 +26104,30 @@ static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *pa
   for (int i = 0; i < nt->count; i++) {
     int sym = nt_kind(nt, i) == NK_SymbolNode;
     if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
-    const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
+    const char *id = sym ? nt_str(nt, i, "value") : nt_wname(nt, i);
     if (!id) continue;
-    if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); continue; }
-    if (sp_strset_has(&r->literal_ids, id)) continue;
-    int prev = sp_strint_get(&r->eval_ids, id, -1);
-    if (prev >= 0 && r->eval_sites[prev].first == first) continue;
-    SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
-    r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev };
-    sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
+    lr_note_id(r, id, first);
+    /* Assignment interns both names. A plain setter declaration
+       interns only the writer. Compound assignments store both. */
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_CallTargetNode || (k == NK_CallNode && nt_attr_write(nt, i))) {
+      char local[ELAB_FORM_NAME_CAP];
+      char *base = setter_base_of(id, local, sizeof local);
+      if (base) lr_note_id(r, base, first);
+      if (base != local) free(base);
+    } else if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode) {
+      const char *write = nt_str(nt, i, "write_name");
+      if (write) lr_note_id(r, write, first);
+    }
   }
 }
 
-/* A method need never run for its literals to have IDs. A text eval
-   can introduce the only removal, so capture the source before lowering
-   in that case too. A synthetic call name is not a source identifier. */
-void elab_note_removal_ids(Compiler *c) {
+/* Capture source IDs before lowering introduces synthetic names.
+   An eval can introduce the only lookup or removal. */
+void elab_note_method_ids(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1) ||
+  if (nt_sym_lookup(nt, "instance_method", sizeof "instance_method" - 1) ||
+      nt_sym_lookup(nt, "remove_method", sizeof "remove_method" - 1) ||
       nt_sym_lookup(nt, "class_eval", sizeof "class_eval" - 1) ||
       nt_sym_lookup(nt, "module_eval", sizeof "module_eval" - 1))
     lr_index_literal_ids(c, nt, comp_parent_map(c), -1);
@@ -26109,15 +26140,95 @@ void elab_note_eval_ids(Compiler *c, NodeTable *text, int first) {
   lr_index_literal_ids(c, text, nt_parents(text), first);
 }
 
-int elab_next_id_eval(Compiler *c, int *evals) {
+/* These calls install names at execution, including when nested in a
+   larger expression. A literal ID instead belongs to its whole frame. */
+int elab_method_id_definer(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, node, "name");
+  return name && (is_attr_name(name) || is_define_method_name(name) || is_define_singleton_method_name(name));
+}
+
+/* A string argument to a definition can introduce the ID at run
+   time. A writer also interns the base name passed to attr_writer.
+   Index only names that can be observed through a failing lookup. */
+void elab_index_method_id(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !*name || builtin_interned_name(name) || sp_strset_has(&r->literal_ids, name)) return;
+  /* The builtin publishes the ID after both arguments run. A computed
+     name can match any observed ivar spelling. One marker per spelling
+     suffices: every computed store uses the same set of cells. */
+  if (ivar_name_ok(name)) {
+    /* Lowering a class receiver can replace the reflective call with
+       a shared setter. Its synthetic write names the original ivar.
+       The accessor definition alone does not intern that name. */
+    const NodeTable *nt = c->nt;
+    char setter[256];
+    snprintf(setter, sizeof setter, class_ivar_accessor_fmt[1], name + 1);
+    int nd;
+    const LrSite *defs = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, setter, &nd);
+    for (int j = 0; j < nd; j++) {
+      int d = defs[j].node;
+      if (nt_int(nt, d, "civ_accessor", 0) != 2) continue;
+      int n;
+      const int *body = nt_arr(nt, nt_ref(nt, d, "body"), "body", &n);
+      if (n && nt_kind(nt, body[0]) == NK_InstanceVariableWriteNode && sp_streq(nt_str(nt, body[0], "name"), name))
+        lr_note_id_at(r, name, d, ID_AT_CIV_SETTER);
+    }
+    int computed = 0;
+    for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+      int argc;
+      const int *args = nt_call_args(c->nt, id, &argc);
+      if (argc != 2) continue;
+      NodeKind kind = nt_kind(c->nt, args[0]);
+      if (kind == NK_StringNode) {
+        if (sp_streq(nt_str(c->nt, args[0], "content"), name)) lr_note_id_at(r, name, id, ID_AT_CALL);
+      } else if (kind != NK_SymbolNode && !computed) {
+        lr_note_id_at(r, name, id, ID_AT_COMPUTED_IVAR);
+        computed = 1;
+      }
+    }
+  }
+  /* A dynamic symbol alone does not intern a method ID. Converting
+     it to a Proc does, even if the resulting Proc is never invoked. */
+  for (int id = an_calls_named_first(c, "to_proc"); id >= 0; id = an_calls_named_next(id)) {
+    const NodeTable *nt = c->nt;
+    int sym = nt_ref(nt, id, "receiver");
+    if (nt_kind(nt, sym) != NK_CallNode || !is_symbol_conversion(nt_str(nt, sym, "name")) ||
+        nt_ref(nt, sym, "arguments") >= 0 || nt_ref(nt, id, "arguments") >= 0) continue;
+    int str = nt_ref(nt, sym, "receiver");
+    if (nt_kind(nt, str) == NK_StringNode && sp_streq(nt_str(nt, str, "content"), name))
+      lr_note_id_at(r, name, id, 1);
+  }
+  char *writer = setter_name_of(name);
+  for (int w = 0; w <= 1; w++) {
+    const LrVers *x = lr_vers(r, w ? writer : name);
+    for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
+      for (int j = 0; j < r->hist[h].n; j++) {
+        const LrDef *d = &r->hist[h].v[j];
+        if (!lr_is_version(d) || (w ? d->kind != LR_WRITER : d->kind >= LR_UNDEF)) continue;
+        /* A later accessor gets its ID with its own cell write,
+           after any callbacks for earlier names. Other definitions
+           publish at the call, including calls inside method bodies. */
+        const LrStmt *s = lr_stmt_of(r, d->edit_hook ? d->edit_hook : d->node);
+        if (!d->edit_hook && (s || d->body) && elab_method_id_definer(c, d->node))
+          lr_note_id(r, name, d->node);
+        else if (s) lr_note_id(r, name, s->node);
+      }
+  }
+  free(writer);
+}
+
+int elab_next_id_site(Compiler *c, int *evals, int *in_call) {
   if (!*evals) return -1;
   const struct LrEvalId *site = &c->lrec->eval_sites[*evals - 1];
+  *in_call = site->in_call;
   *evals = site->next + 1;
   return site->first;
 }
 
-int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, int *evals) {
-  if (evals) *evals = 0;
+int elab_method_string_name(Compiler *c, int site, int arg, const char *name, int *evals) {
+  *evals = 0;
   LoadRecord *r = c->lrec;
   if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) ||
       sp_strset_has(&r->literal_ids, name)) return 0;
@@ -26126,13 +26237,26 @@ int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, in
   if (i < 0 && !defined) return 1;
   LoadPoint at = elab_point_of(c, site);
   if (at.region < 0) {
-    if (evals) *evals = i + 1;
+    *evals = i + 1;
     return 1;
   }
-  for (; i >= 0; i = r->eval_sites[i].next) {
-    int order = elab_cmp(elab_point_of(c, r->eval_sites[i].first), at);
-    if (order == PROG_BEFORE || order == PROG_SAME) return 0;
+  int uncertain = 0;
+  for (int j = i; j >= 0; j = r->eval_sites[j].next) {
+    int first = r->eval_sites[j].first;
+    if (r->eval_sites[j].in_call) { uncertain = 1; continue; }
+    int order = elab_cmp(elab_point_of(c, first), at);
+    if (order == PROG_SAME && first != site && elab_method_id_definer(c, first)) {
+      order = lr_run_order(c, first, site);
+      if (order == PROG_AFTER && lr_stmt_repeats(r, c->nt, at)) order = PROG_UNKNOWN;
+    }
+    /* A later statement in the same loop may already have run on
+       an earlier iteration. The ID cell records whether it did. */
+    else if (order == PROG_AFTER && lr_runs_again(c, first, at)) order = PROG_UNKNOWN;
+    if (order == PROG_AFTER) continue;
+    if (order == PROG_UNKNOWN || elab_point_may(c, first) || elab_point_partial(c, first)) uncertain = 1;
+    else if (order == PROG_BEFORE || order == PROG_SAME) return 0;
   }
+  if (uncertain) { *evals = i + 1; return 1; }
   /* A writer or define_method can introduce a spelling absent from
      the source IDs. Only earlier definitions count: the inventory of
      names also includes texts the walk has yet to graft. */
@@ -26140,7 +26264,8 @@ int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, in
   for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
     for (int j = 0; j < r->hist[h].n; j++) {
       const LrDef *d = &r->hist[h].v[j];
-      if (d->kind < LR_UNDEF && lr_is_version(d) && elab_cmp(elab_point_of(c, d->node), at) == PROG_BEFORE) return 0;
+      if (d->kind < LR_UNDEF && lr_is_version(d) &&
+          elab_cmp(elab_point_of(c, d->edit_hook ? d->edit_hook : d->node), at) == PROG_BEFORE) return 0;
     }
   return 1;
 }
@@ -26218,7 +26343,7 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   if (recv == -2) { *checked = 0; return -1; }
   int base = nt->count;
   const char *name = vis_arg_name(nt, av[count]);
-  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_remove_string_name(c, node, av[count], name, NULL))
+  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, nt_kind(nt, av[count]) != NK_StringNode)
                                : disp_raise_undef_absent(c, cls, recv, name);
   for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, node);
   if (!count) nt_node_reset_keep_loc(nt, node, "NilNode");
@@ -26342,9 +26467,9 @@ int elab_fire_after(Compiler *c, int list, int j) {
       }
       /* The first name takes effect at the edit itself. Each later
          name waits for its own call, which an earlier hook may prevent. */
-      if (n && (v->kind == LR_UNDEF || v->kind == LR_REMOVE)) {
+      if (n && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || v->kind == LR_READER || v->kind == LR_WRITER)) {
         r->edit_hooks = lr_grow(r->edit_hooks, &r->cedit_hooks, r->nedit_hooks, sizeof *r->edit_hooks);
-        r->edit_hooks[r->nedit_hooks++] = (struct LrEditHook){ v->cls, v->sg, v->node, calls[n], sp_xstrdup(v->name) };
+        r->edit_hooks[r->nedit_hooks++] = (struct LrEditHook){ v->cls, v->sg, v->node, calls[n], sp_xstrdup(v->name), v->kind };
       }
       nt_pass_flag_set(nt, calls[n++], NT_PF_EVENT_HOOK);
     }
@@ -28272,6 +28397,13 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   ElabEntry *out = NULL;
   int k = 0, cap = 0;
   if (r && r->recorded) lr_late_make(c);
+  /* A class value can capture an accessor without constructing an
+     instance. Index these literal names once for all histories. */
+  SpStrSet captured = {0};
+  for (int id = an_calls_named_first(c, "instance_method"); id >= 0; id = an_calls_named_next(id)) {
+    const char *sym = method_sym_arg(c, id);
+    if (sym && class_recv_may_be_dynamic(c, nt_ref(c->nt, id, "receiver"))) sp_strset_add_ref(&captured, sym, 16);
+  }
   for (int i = 0; r && r->recorded && i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
     if (h->a < 0) continue;
@@ -28286,13 +28418,15 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
     int late = lr_hist_late_accessor(c, h);
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
-      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) ||
-          !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d))) continue;
+      if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d)) continue;
+      int only = !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
+      if (only && (h->b || !sp_strset_has(&captured, h->name) || comp_class_is_module(c, &c->classes[h->a]))) continue;
       if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
-      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, d->scope };
+      out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, only ? d->capture_scope : d->scope, .capture_only = only };
     }
   }
+  sp_strset_free_refs(&captured);
   *n = k;
   return out;
 }
@@ -28416,7 +28550,10 @@ void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope) {
   LrHist *h = c->lrec ? lr_hist(c->lrec, e->cls, e->sg, e->name, 0) : NULL;
   if (e->version) { h->v[e->version - 1].scope = scope; return; }
   for (int j = 0; h && j < h->n; j++)
-    if (h->v[j].node == e->node && h->v[j].kind == e->kind) h->v[j].scope = scope;
+    if (h->v[j].node == e->node && h->v[j].kind == e->kind) {
+      if (e->capture_only) h->v[j].capture_scope = scope;
+      else h->v[j].scope = scope;
+    }
 }
 
 /* See analyze.h. */

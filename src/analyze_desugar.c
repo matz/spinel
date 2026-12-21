@@ -29920,6 +29920,29 @@ static int cdef_alias_snapshot(Compiler *c, const CondDef *g0, const CondDef *g,
   nt_node_set_ref(nt, al, "statements", ast_stmts(nt, body, nb));
   return 1;
 }
+/* Does a Kernel function the compiler lowers by hand (format, the backtick; bop_kernel_fn_rows, which the lone check
+   does not read) answer where no arm of a def of its name in Object or Kernel, or at the top level, has run? Then
+   the dispatcher's else arm calls it as Kernel's module function. Not for one that reads its caller (__method__,
+   block_given?, eval) or its receiver (freeze), and not where a call of the name has a receiver: the builtin is
+   private there, which the dispatcher is not. */
+static int cdef_kernel_fn_els(Compiler *c, const CondDef *g0, const char *base) {
+  static const char *const ctx[] = { "__dir__", "__method__", "__callee__", "block_given?", "freeze", "frozen?",
+                                     "caller", "caller_locations", "eval", "require_relative", "binding", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  const BuiltinOp *r = bop_kernel_fn_named(base);
+  if (!r || (r->flags & BOPF_INTERNAL)) return 0;
+  for (int i = 0; ctx[i]; i++) if (sp_streq(base, ctx[i])) return 0;
+  if (g0->cls >= 0) {
+    const char *cn = class_def_key(c, g0->cls);
+    if (!cn || !(sp_streq(cn, "Object") || sp_streq(cn, "Kernel"))) return 0;
+  }
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), base)) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 0;
+  }
+  return 1;
+}
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   struct CondGroups *cg = c->cond_groups;
@@ -30026,7 +30049,16 @@ int desugar_conditional_defs(Compiler *c) {
        the builtin's method answers, as it does ahead of an unconditional def */
     /* (one that takes a block keeps the raise: the builtin's answer beside the arms' typed their yields by it) */
     int bclass = !g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && builtin_method_known(cn, base);
-    if (bclass && !blk) {
+    /* (so does a def in Object or Kernel, or at the top level, of a Kernel function the compiler lowers by hand:
+       puts, format, the backtick; those rows are bop_kernel_fn_rows, which the lone check does not read) */
+    int kfn = !bclass && !blk && !g[0].cm && cdef_kernel_fn_els(c, &g[0], base);
+    if (kfn) {
+      bclass = 1;
+      els = disp_forward_call(nt, base, ar, blk);
+      nt_node_set_ref(nt, els, "receiver", ast_const_read(nt, "Kernel"));
+      nt_mark_builtin_call(nt, els);
+    }
+    else if (bclass && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       nt_mark_builtin_call(nt, els);
     }

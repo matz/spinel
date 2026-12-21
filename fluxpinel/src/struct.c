@@ -308,7 +308,8 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
         /* an instance of a subclass of an exception class is a runtime
            sp_Exception (fx_exc_new); other builtin classes are a gap */
         if (super->cls_id < 0 && super != L.object && strcmp(super->name, "BasicObject") && !fx_is_exc_class(super) &&
-            strcmp(super->name, "Array") && strcmp(super->name, "Hash") && strcmp(super->name, "String"))
+            strcmp(super->name, "Array") && strcmp(super->name, "Hash") && strcmp(super->name, "String") &&
+            strcmp(super->name, "Time"))
           fx_gap(sp_sprintf("Class.new with the builtin superclass %s", super->name));
       }
       FxClass *c = fx_class_anon(mod, super, f ? f->cref : L.object);

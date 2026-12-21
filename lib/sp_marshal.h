@@ -46,6 +46,8 @@ void sp_mar_b(sp_mar_buf *b, unsigned char c);
 void sp_mar_sym(sp_mar_buf *b, const char *name);
 void sp_mar_long(sp_mar_buf *b, long n);
 void sp_mar_w(sp_mar_buf *b, sp_RbVal v);
+/* gives ptr, not yet written, the next link id */
+void sp_mar_remember(sp_mar_buf *b, void *ptr);
 /* An Array's or Hash's own record (`[` or `{`), its link already taken: the
    body of a builtin subclass instance's `C` record (#7449). */
 void sp_mar_w_body(sp_mar_buf *b, sp_RbVal v);

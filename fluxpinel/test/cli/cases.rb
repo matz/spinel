@@ -213,4 +213,10 @@ CLI_CASES = [
                  "begin; M.m_g; rescue NotImplementedError => e; puts e.message; end"],
     env: { "FLUXPINEL_CACHE" => FFI_SOURCE_OPEN_CACHE },
     out: /\AFFI function m_g not found \(the cache directory .* is another user's or others can write it\)\n\z/ },
+  # Marshal of a Time subclass with a dump or load hook is a gap: the form of
+  # a plain Time would be the wrong data
+  *["def _dump(l) = ''", "def self._load(s) = now"].map do |hook|
+    { args: ["-e", "class A < Time; #{hook}; end; Marshal.dump(A.at(0))"],
+      out: /\A\z/, status: 2, stderr: /unsupported Marshal of A, a Time subclass with/ }
+  end,
 ].freeze

@@ -325,6 +325,7 @@ static int sp_mar_written(sp_mar_buf *b, void *ptr) {
     if (b->links[slot].ptr == ptr) return 1;
   return 0;
 }
+void sp_mar_remember(sp_mar_buf *b, void *ptr) { sp_mar_seen(b, ptr); }
 /* A Time, as CRuby's _dump writes it: `Iu:Time`, the record of its UTC civil
    fields (sp_time_mar_parts) with the years past them after it, and the
    instance variables beside the record (nano_num, nano_den, submicro,

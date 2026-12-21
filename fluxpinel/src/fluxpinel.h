@@ -954,13 +954,26 @@ typedef struct FxStrSub {
   sp_String s;
   FxSubTail t;
 } FxStrSub;
+typedef struct FxTimeSub {
+  sp_Time tm;
+  FxSubTail t;
+  unsigned char inited;
+} FxTimeSub;
 static FxSubTail *fx_bsub_tail(sp_RbVal v);
 static FxArraySub *fx_arysub_of(sp_RbVal v);
 static FxHashSub *fx_hashsub_of(sp_RbVal v);
 static FxStrSub *fx_strsub_of(sp_RbVal v);
+static FxTimeSub *fx_timesub_of(sp_RbVal v);
+static int fx_is_time_class(const FxClass *k);
+static int fx_bsub_cls_id(const FxClass *k);
+static sp_RbVal fx_timesub_wrap(FxClass *k, const sp_Time *src);
+static void fx_timesub_check(sp_RbVal v);
+static void fx_timesub_copy_init(sp_RbVal dst_v, sp_RbVal src_v);
 static void fx_strsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
+static void fx_timesub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_is_bsub_class(const FxClass *k);
 static sp_RbVal fx_bsub_copy(sp_RbVal v, int clone);
+static sp_RbVal fx_bsub_copy_kw(sp_RbVal v, int clone, sp_RbVal kw);
 static void fx_arysub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
 static void fx_hashsub_init(sp_RbVal v, int argc, sp_RbVal *argv, const FxBlock *blk);
 static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from);

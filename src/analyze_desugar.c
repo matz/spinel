@@ -42736,68 +42736,6 @@ int desugar_rescued_module_function(Compiler *c) {
   return changed;
 }
 
-/* Does the subtree at id hold anything that can run code another file or
-   method supplies: a call, a super, a yield, a backtick, a require of no file
-   the build found? */
-static int lerr_runs_code(const NodeTable *nt, int id, int hooked) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_CallNode || k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode ||
-      k == NK_XStringNode || k == NK_InterpolatedXStringNode || k == NK_CallOperatorWriteNode ||
-      k == NK_CallAndWriteNode || k == NK_CallOrWriteNode || k == NK_IndexOperatorWriteNode ||
-      k == NK_IndexAndWriteNode || k == NK_IndexOrWriteNode || k == NK_MatchWriteNode)
-    return 1;
-  /* (a def runs none of its body where it stands: only a singleton def's receiver is read there, and the program's
-     method_added or singleton_method_added, hooked) */
-  if (k == NK_DefNode) return hooked || lerr_runs_code(nt, nt_ref(nt, id, "receiver"), hooked);
-  /* (a require: one of a file the build found, or one the runtime provides, loads; any other raises LoadError) */
-  if (k == NK_LoadNode) {
-    const char *how = nt_str(nt, id, "how");
-    if (!how || !(sp_streq(how, "file") || is_load_how_core(how) || is_load_how_native(how))) return 1;
-  }
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) if (lerr_runs_code(nt, nt_ref_at(nt, id, i), hooked)) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (lerr_runs_code(nt, ids[j], hooked)) return 1;
-  }
-  return 0;
-}
-/* Every node of the subtree at id made a nil: a clause that never runs leaves no
-   write of a constant, nor a read of one, for the scans by kind to find */
-static void lerr_nil_out(NodeTable *nt, int id) {
-  if (id < 0) return;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) lerr_nil_out(nt, nt_ref_at(nt, id, i));
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) lerr_nil_out(nt, ids[j]);
-  }
-  nt_node_set_type(nt, id, "NilNode");
-}
-/* Does rescue clause rc name LoadError and nothing else? */
-static int lerr_rescues_load_error_only(const NodeTable *nt, int rc) {
-  int n = 0;
-  const int *ex = nt_arr(nt, rc, "exceptions", &n);
-  if (n < 1) return 0;
-  for (int i = 0; i < n; i++) {
-    int e = ex[i];
-    NodeKind k = nt_kind(nt, e);
-    if (k == NK_ConstantPathNode && nt_ref(nt, e, "parent") < 0) k = NK_ConstantReadNode;   /* (::LoadError) */
-    if (k != NK_ConstantReadNode || !sp_streq(nt_str(nt, e, "name"), "LoadError")) return 0;
-  }
-  return 1;
-}
-/* `begin ... rescue LoadError ... end` around statements that call nothing
-   (a require a build step resolved and left as `true`, then a constant set
-   from a class, `Headers = ::Lib::Headers`; or defs): only a call
-   (require, load) raises LoadError, and constants are resolved ahead of the
-   run, so the clause never runs. Dropped, so what it assigns (the other
-   `Headers =`) does not make a constant two classes -- a Class
-   value whose `new` was a switch over every class of the program. Only a
-   begin with no else or ensure, and only clauses naming LoadError alone. */
 /* The class or module body the node at id stands in, innermost first (*sg: through a `class << self` of it); -1 at
    the top level, -2 in a method body or a block, which may run in any class */
 static int lerr_enclosing_body(NodeTable *nt, int id, int *sg) {
@@ -42816,10 +42754,10 @@ static int lerr_enclosing_body(NodeTable *nt, int id, int *sg) {
   }
   return -1;
 }
-/* May a def in the body the begin at id stands in run a method_added or singleton_method_added of the program's
-   (hooks[0..nh)): one a module or a class's instances define (a module may be extended into any), one at the top
-   level or in a method body, or a singleton one (`def self.method_added`, `class << self`) of that class or one it
-   is under; a module's body answers only its own singleton's */
+/* May a method the node at id defines (a def, an alias, an attr word) run a method_added or singleton_method_added
+   of the program's (hooks[0..nh)): one a module or a class's instances define (a module may be extended into any),
+   one at the top level or in a method body, or a singleton one (`def self.method_added`, `class << self`) of the
+   class id stands in or one it is under; a module's body answers only its own singleton's */
 static int lerr_def_hooked(NodeTable *nt, int id, const int *hooks, int nh) {
   if (nh == 0) return 0;
   int sg;
@@ -42840,29 +42778,239 @@ static int lerr_def_hooked(NodeTable *nt, int id, const int *hooks, int nh) {
   }
   return 0;
 }
+
+/* What the walk below reads of the whole program, gathered once: its method_added hooks, the method names it
+   defines (a def, an alias, a literal alias_method or define_method), the constant names it defines (a class,
+   a module, a write), and the files the walk has followed */
+typedef struct {
+  NodeTable *nt;
+  int *hooks, nh;
+  const char **names; int nnames;
+  const char **consts; int nconsts;
+  int const_missing;
+  unsigned char *file; int nfile;   /* per file: 0 not followed, 1 being followed, 2 runs nothing, 3 runs code */
+} LerrCx;
+static int lerr_str_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+static int lerr_has(const char *const *v, int n, const char *x) {
+  return x && n > 0 && bsearch(&x, v, (size_t)n, sizeof *v, lerr_str_cmp) != NULL;
+}
+static void lerr_push(const char ***v, int *n, int *cap, const char *x) {
+  if (!x) return;
+  if (*n == *cap) *v = sp_xrealloc((void *)*v, sizeof **v * (size_t)(*cap = *cap ? *cap * 2 : 64));
+  (*v)[(*n)++] = x;
+}
+/* A literal argument of a declaration word: a symbol, a plain string, an integer, nil, true, false, or an array of
+   them */
+static int lerr_literal_arg(const NodeTable *nt, int a) {
+  switch (nt_kind(nt, a)) {
+    case NK_SymbolNode: case NK_StringNode: case NK_IntegerNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+      return 1;
+    case NK_ArrayNode: {
+      int n = 0; const int *v = nt_arr(nt, a, "elements", &n);
+      for (int i = 0; i < n; i++) if (!lerr_literal_arg(nt, v[i])) return 0;
+      return 1;
+    }
+    default: return 0;
+  }
+}
+/* A class body's declaration word Module answers on self, of literal arguments, which runs no code of the
+   program's: an attr word, a visibility word (of literal names or a def), alias_method, private_constant,
+   native_func's FFI declaration; not where the program defines a method of the word's name, and not an attr word
+   or alias_method a method_added hook may see (lerr_def_hooked) */
+static int lerr_decl_word(LerrCx *cx, int id) {
+  static const char *const words[] = { "attr_reader", "attr_writer", "attr_accessor", "attr", "alias_method",
+    "private", "public", "protected", "module_function", "private_constant", "public_constant",
+    "private_class_method", "public_class_method", "native_func", NULL };
+  NodeTable *nt = cx->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, id, "block") >= 0 ||
+      lerr_has(cx->names, cx->nnames, nm))
+    return 0;
+  int w = 0;
+  while (words[w] && !sp_streq(words[w], nm)) w++;
+  if (!words[w]) return 0;
+  if ((w <= 4) && lerr_def_hooked(nt, id, cx->hooks, cx->nh)) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++)
+    if (!lerr_literal_arg(nt, av[i]) && !(w >= 5 && w <= 8 && nt_kind(nt, av[i]) == NK_DefNode)) return 0;
+  return 1;
+}
+static int lerr_runs_code(LerrCx *cx, int id);
+static int lerr_children_run(LerrCx *cx, int id) {
+  NodeTable *nt = cx->nt;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) if (lerr_runs_code(cx, nt_ref_at(nt, id, i))) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) if (lerr_runs_code(cx, ids[j])) return 1;
+  }
+  return 0;
+}
+/* Does the subtree at id run anything that may raise LoadError where it stands: a call (other than a declaration
+   word, lerr_decl_word), a super, a yield, a backtick; a conversion a node makes without a call (a splat, an
+   interpolation, a block argument, a multiple assignment, a case, a pattern, a defined?, a range of other than
+   literals); a def or alias a method_added hook sees; a class whose superclass the program's `inherited` may
+   answer; a read of a constant the program does not define where it defines const_missing; a require of no file
+   the build found, or of one whose top level does any of these (each file followed once) */
+static int lerr_runs_code(LerrCx *cx, int id) {
+  if (id < 0) return 0;
+  NodeTable *nt = cx->nt;
+  NodeKind k = nt_kind(nt, id);
+  switch (k) {
+    case NK_CallNode: {
+      if (!lerr_decl_word(cx, id)) return 1;
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_DefNode && lerr_runs_code(cx, av[i])) return 1;
+      return 0;
+    }
+    case NK_SuperNode: case NK_ForwardingSuperNode: case NK_YieldNode: case NK_XStringNode:
+    case NK_InterpolatedXStringNode: case NK_CallOperatorWriteNode: case NK_CallAndWriteNode: case NK_CallOrWriteNode:
+    case NK_IndexOperatorWriteNode: case NK_IndexAndWriteNode: case NK_IndexOrWriteNode: case NK_MatchWriteNode:
+    case NK_SplatNode: case NK_AssocSplatNode: case NK_EmbeddedStatementsNode: case NK_EmbeddedVariableNode:
+    case NK_MultiWriteNode: case NK_ForNode: case NK_CaseNode: case NK_CaseMatchNode: case NK_MatchPredicateNode:
+    case NK_MatchRequiredNode: case NK_DefinedNode: case NK_FlipFlopNode:
+      return 1;
+    case NK_RangeNode: {
+      static const char *const ends[] = { "left", "right" };
+      for (int i = 0; i < 2; i++) {
+        int e = nt_ref(nt, id, ends[i]);
+        if (e >= 0 && nt_kind(nt, e) != NK_IntegerNode && nt_kind(nt, e) != NK_NilNode) return 1;
+      }
+      return 0;
+    }
+    case NK_BlockArgumentNode: {
+      int e = nt_ref(nt, id, "expression");
+      return e >= 0 && nt_kind(nt, e) != NK_SymbolNode;
+    }
+    /* (a def runs none of its body where it stands: only a singleton def's receiver is read there) */
+    case NK_DefNode:
+      return lerr_def_hooked(nt, id, cx->hooks, cx->nh) || lerr_runs_code(cx, nt_ref(nt, id, "receiver"));
+    case NK_AliasMethodNode:
+      return lerr_def_hooked(nt, id, cx->hooks, cx->nh);
+    case NK_ClassNode:
+      if (class_def_super(nt, id) >= 0 && lerr_has(cx->names, cx->nnames, "inherited")) return 1;
+      break;
+    case NK_ConstantReadNode: case NK_ConstantPathNode: {
+      const char *cn = nt_str(nt, id, "name");
+      if (cx->const_missing && (!cn || (!lerr_has(cx->consts, cx->nconsts, cn) && !is_builtin_class_name(cn) &&
+                                        !is_builtin_module_name(cn))))
+        return 1;
+      break;
+    }
+    /* (a require: one of a file the build found loads it, whose top level runs there the first time; one the
+       runtime provides loads; any other raises LoadError) */
+    case NK_LoadNode: {
+      const char *how = nt_str(nt, id, "how");
+      if (!how || !(sp_streq(how, "file") || is_load_how_core(how) || is_load_how_native(how))) return 1;
+      if (sp_streq(how, "file")) {
+        int t = (int)nt_int(nt, id, "target_file", -1);
+        if (t < 0 || t >= cx->nfile) return 1;
+        /* (a file being followed: a require cycle, whose statements the outer walk reads) */
+        if (cx->file[t] == 0) {
+          cx->file[t] = 1;
+          cx->file[t] = lerr_runs_code(cx, nt_root(nt, t)) ? 3 : 2;
+        }
+        if (cx->file[t] == 3) return 1;
+      }
+      break;
+    }
+    default: break;
+  }
+  return lerr_children_run(cx, id);
+}
+/* Every node of the subtree at id made a nil: a clause that never runs leaves no
+   write of a constant, nor a read of one, for the scans by kind to find */
+static void lerr_nil_out(NodeTable *nt, int id) {
+  if (id < 0) return;
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++) lerr_nil_out(nt, nt_ref_at(nt, id, i));
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) lerr_nil_out(nt, ids[j]);
+  }
+  nt_node_set_type(nt, id, "NilNode");
+}
+/* Does rescue clause rc name LoadError and nothing else: `::LoadError`, or a bare `LoadError` where the program
+   defines no constant of the name (`LoadError = NameError` in a module, whose clause takes that class) */
+static int lerr_rescues_load_error_only(const NodeTable *nt, int rc, int shadowed) {
+  int n = 0;
+  const int *ex = nt_arr(nt, rc, "exceptions", &n);
+  if (n < 1) return 0;
+  for (int i = 0; i < n; i++) {
+    int e = ex[i];
+    NodeKind k = nt_kind(nt, e);
+    if (k == NK_ConstantPathNode && nt_ref(nt, e, "parent") < 0) k = NK_ConstantReadNode;   /* (::LoadError) */
+    else if (k == NK_ConstantReadNode && shadowed) return 0;
+    if (k != NK_ConstantReadNode || !sp_streq(nt_str(nt, e, "name"), "LoadError")) return 0;
+  }
+  return 1;
+}
+/* `begin ... rescue LoadError ... end` around statements that may raise no
+   LoadError (lerr_runs_code: a require a build step resolved, a constant set
+   from a class, `Headers = ::Lib::Headers`, defs, a class body's
+   declarations): only a load or code that may reach one raises LoadError,
+   and constants are resolved ahead of the run, so the clause never runs.
+   Dropped, so what it assigns (the other `Headers =`) does not make a
+   constant two classes -- a Class value whose `new` was a switch over every
+   class of the program -- and a module_function of a name it defines again
+   sees one def. Only a begin with no else or ensure, and only clauses
+   naming LoadError alone. */
 int desugar_dead_load_error_rescue(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, nh = 0, ch = 0, *hooks = NULL;
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
-    const char *dn = nt_str(nt, d, "name");
-    if (!dn || !(sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added"))) continue;
-    if (nh == ch) hooks = sp_xrealloc(hooks, sizeof(int) * (size_t)(ch = ch ? ch * 2 : 8));
-    hooks[nh++] = d;
+  LerrCx cx = { 0 };
+  cx.nt = nt;
+  int changed = 0, hc = 0, ncap = 0, ccap = 0, shadowed = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      const char *dn = nt_str(nt, id, "name");
+      lerr_push(&cx.names, &cx.nnames, &ncap, dn);
+      if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added"))) {
+        if (cx.nh == hc) cx.hooks = sp_xrealloc(cx.hooks, sizeof(int) * (size_t)(hc = hc ? hc * 2 : 8));
+        cx.hooks[cx.nh++] = id;
+      }
+      if (dn && sp_streq(dn, "const_missing")) cx.const_missing = 1;
+    } else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      lerr_push(&cx.names, &cx.nnames, &ncap, nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL);
+    } else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn || !(is_define_method_name(cn) || is_alias_method_name(cn))) continue;
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      const char *mn = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+      lerr_push(&cx.names, &cx.nnames, &ncap, mn);
+      if (mn && sp_streq(mn, "const_missing")) cx.const_missing = 1;
+    } else {
+      const char *wn = dmo_const_write_name(nt, id);
+      if (!wn && (k == NK_ClassNode || k == NK_ModuleNode)) wn = class_def_name(nt, id);
+      lerr_push(&cx.consts, &cx.nconsts, &ccap, wn);
+      if (wn && sp_streq(wn, "LoadError")) shadowed = 1;
+    }
   }
+  if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, lerr_str_cmp);
+  if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, lerr_str_cmp);
+  cx.nfile = nt_nroots(nt);
+  cx.file = calloc((size_t)cx.nfile + 1, 1);
   NT_FOREACH_KIND(nt, NK_BeginNode, id) {
     int rc = nt_ref(nt, id, "rescue_clause");
     if (rc < 0 || nt_ref(nt, id, "else_clause") >= 0 || nt_ref(nt, id, "ensure_clause") >= 0) continue;
-    if (lerr_runs_code(nt, nt_ref(nt, id, "statements"), lerr_def_hooked(nt, id, hooks, nh))) continue;
-    while (rc >= 0 && lerr_rescues_load_error_only(nt, rc)) {
+    if (!lerr_rescues_load_error_only(nt, rc, shadowed)) continue;
+    if (lerr_runs_code(&cx, nt_ref(nt, id, "statements"))) continue;
+    while (rc >= 0 && lerr_rescues_load_error_only(nt, rc, shadowed)) {
       int next = nt_ref(nt, rc, "subsequent");
       nt_node_set_ref(nt, rc, "subsequent", -1);
       nt_node_set_ref(nt, id, "rescue_clause", next);
+      /* (a local the clause alone writes reads nil after the begin, as in CRuby where it never runs) */
+      pre_nt_record_dead_locals(nt, id, rc);
       lerr_nil_out(nt, rc);
       rc = next;
       changed = 1;
     }
   }
-  free(hooks);
+  free(cx.hooks); free(cx.names); free(cx.consts); free(cx.file);
   return changed;
 }
 

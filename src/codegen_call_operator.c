@@ -2247,12 +2247,11 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   Repr hrr = repr_of(c, recv);
   if (recv >= 0 && ok == OPK_DEFAULT_PROC_SET && argc == 1 &&
       (repr_hash_is(hrr, TY_STRING, TY_POLY) || repr_hash_is(hrr, TY_SYMBOL, TY_POLY) ||
-       repr_hash_is(hrr, TY_POLY, TY_POLY)) &&
-      (repr_as_ty(c, argv[0]) == TY_PROC || repr_as_ty(c, argv[0]) == TY_POLY ||
-       repr_as_ty(c, argv[0]) == TY_NIL || repr_of(c, argv[0]).kind == RK_BOXED)) {
-    /* a value that is not statically a Proc (nil, or a Proc among other
-       classes): nil clears the default proc, a Proc (or Method) installs,
-       anything else is CRuby's TypeError */
+       repr_hash_is(hrr, TY_POLY, TY_POLY))) {
+    /* a value that is not statically a Proc (nil, a Proc among other
+       classes, or an Integer): nil clears the default proc, a Proc (or
+       Method) installs, anything else is CRuby's TypeError (a lambda of an
+       arity other than 2 too, sp_default_proc_chk) */
     int dp_boxed = repr_as_ty(c, argv[0]) != TY_PROC;
     TyKind hrt = hrr.as_ty;
     const char *hn2 = ty_hash_cname(hrt);
@@ -2264,7 +2263,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(b, "; sp_RbVal _t%d = ", tv2); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Proc *_t%d = sp_poly_default_proc_arg(_t%d", tv2, tp2, tv2);
     }
-    else { buf_printf(b, "; sp_Proc *_t%d = (", tp2); emit_expr(c, argv[0], b); }
+    else { buf_printf(b, "; sp_Proc *_t%d = sp_default_proc_chk(", tp2); emit_expr(c, argv[0], b); }
     buf_printf(b, "); if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);",
                th2, th2, th2, hash_box_cls(hrt));
     /* An assignment's value in Ruby is the RIGHT-HAND SIDE: `h.default_proc

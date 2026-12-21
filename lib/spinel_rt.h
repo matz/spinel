@@ -12044,6 +12044,7 @@ static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery be
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
 sp_Proc *sp_poly_hash_to_proc(sp_RbVal h);
 sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
+sp_Proc *sp_default_proc_chk(sp_Proc *p);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose
    block is decided at run time (`m(&(cond ? nil : pr))`) writes exactly that.

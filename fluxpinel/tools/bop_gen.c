@@ -287,7 +287,7 @@ static int parks(const char *body) {
     "sp_File_gets", "sp_File_getc", "sp_File_getbyte", "sp_File_readbyte", "sp_File_readchar",
     "sp_File_eof_p", "sp_File_read", "sp_File_flock", "sp_File_write", "sp_File_puts", "sp_File_putc",
     "sp_File_syswrite", "sp_File_fcntl", "sp_File_close(", "sp_File_close_half",
-    "sp_File_pread", "sp_File_pwrite", "sp_File_open", "sp_io_copy_stream", "sp_io_select", "sp_io_wait",
+    "sp_File_pread", "sp_File_pwrite", "sp_File_open", "sp_File_reopen", "sp_io_copy_stream", "sp_io_select", "sp_io_wait",
     "sp_net_", "sp_sock_", "sp_addrinfo_",
     "sp_Thread_join", "sp_Thread_value", "sp_Thread_run", "sp_Thread_pass", "sp_Mutex_lock", "sp_Mutex_sleep",
     "sp_CondVar_wait", "sp_Queue_pop", "sp_Queue_push", "sp_sleep", "sp_process_waitpid", "sp_sched_wait_child",

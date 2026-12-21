@@ -348,12 +348,17 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
   MethodLookup oml = { .def_class = -1 };
   int own = call_target(c, id, scls, name, 0, &oml);
   if ((own >= 0 && own != root_mi) || oml.kind == ML_ATTR) return 0;
+  /* (on another receiver an arm's visibility the run may change -- a word
+     the load record cannot place, `Sub.send(:private, :m)` -- is checked by
+     no arm: the old path) */
+  if (explicit_recv && elab_method_vis_unplaced(c, name)) return 0;
   int nd = 0, found = 0;
   const int *ds = comp_descendants(c, scls, &nd);
   for (int i = 0; i < nd; i++) {
     int k = ds[i];
     if (k == scls) continue;
     if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 0;
+    if (explicit_recv && elab_history_vis_word(c, k, 0, name)) return 0;
     int kmi = call_target(c, id, k, name, 0, NULL);
     if (kmi < 0 || kmi == root_mi) continue;
     if (c->scopes[kmi].yields) return 0;

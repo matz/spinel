@@ -14510,6 +14510,38 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   }
 }
 
+/* ...and what a builtin superclass (Array, Hash, String), Enumerable and Comparable give an instance of class cls, or
+   of a subclass (the receiver may hold one): dsend_receiver_names lists the program's methods alone, and `node.send("gr" + "ep", pat)` raised NoMethodError */
+static void dsend_add_mixed_names(Compiler *c, int cls, char ***own, int *nown) {
+  int en = 0, cmp = 0;
+  const char *root = NULL;   /* (one for the class and its subclasses, but where cls is a plain class) */
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d != cls && !is_descendant(c, d, cls)) continue;
+    int self = 0;
+    const char *r = root ? NULL : comp_super_builtin_root(c, d, &self);
+    int slot = r && !self ? builtin_core_class_slot(r) : -1;
+    if (slot == CORE_ARRAY || slot == CORE_HASH || slot == CORE_STRING) root = r;
+    en = en || comp_enum_behind(c, d);
+    cmp = cmp || class_is_comparable(c, d);
+  }
+  if (!root && !en && !cmp) return;
+  int cap = *nown; ANameHash seen; memset(&seen, 0, sizeof seen);
+  for (int k = 0; k < *nown; k++) anh_add(&seen, (*own)[k]);
+  DsendCoreCtx cx = { own, nown, &cap, &seen };
+  if (root) dsend_add_builtin_names(c, root, own, nown, &cap, &seen);
+  if (en) core_own_methods_each("Enumerable", 10, dsend_add_core_public, &cx);
+  if (cmp) core_own_methods_each("Comparable", 10, dsend_add_core_public, &cx);
+  anh_free(&seen);
+}
+
+/* Does an instance of class cls answer nm from a builtin (dsend_add_mixed_names), at argc arguments, and not from a
+   method of the program? Another class's def of the name says nothing about the count it takes. */
+static int dsend_mixed_takes(Compiler *c, int id, int cls, const char *nm, int argc) {
+  int lo = 0, hi = -1;
+  return call_target(c, id, cls, nm, 0, NULL) < 0 && builtin_recv_arity_span(nm, &lo, &hi) &&
+         argc >= lo && (hi < 0 || argc <= hi);
+}
+
 /* The names the builtin classes `held` lists answer, as
    dsend_add_builtin_names adds them for each in turn, each name once: the
    memo's, built once while the pass runs, for the list it was built for
@@ -15077,6 +15109,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || ndef >= 256);
       if (ty_is_object(rt)) {
         obj_recv = ty_object_class(rt); nown = dsend_receiver_names(c, obj_recv, 1, &own);
+        dsend_add_mixed_names(c, obj_recv, &own, &nown);
         /* (the Kernel functions of a send or __send__ on it: below) */
       }
       else if (ty_is_untyped(rt) || rt == TY_VOID) {
@@ -15450,6 +15483,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         }
       }
       else if (!record_ctor && splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
+          !(obj_recv >= 0 && dsend_mixed_takes(c, id, obj_recv, use[k], nrest)) &&
           dsend_defined_arity_excludes(c, use[k], nrest) && !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, use[k], nrest))) {
         dsend_note_arity_miss(&amiss, use[k]); continue;
       }

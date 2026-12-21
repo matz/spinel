@@ -1379,6 +1379,8 @@ int elab_mix_on_singleton(int kind);   /* an extend, or a prepend of the singlet
    side, wherever in the body (under a condition, in a block), placed or
    not? */
 int elab_defines(Compiler *c, int cls, const char *name);
+/* Does class cls itself declare an accessor named name, with no undef or removal of it? */
+int elab_declares_accessor(Compiler *c, int cls, const char *name);
 /* the module mixin m names: the one the record resolved where the call
    stands, else the one its constant names (elab_module_named); -1 for none */
 int elab_mixin_module(Compiler *c, const LrMixin *m);

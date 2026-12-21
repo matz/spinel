@@ -9332,6 +9332,7 @@ static int lr_nested_edit(ElabRec *x, int node, int frame, LrKind kind, const ch
          !site->unsure && site->rep < 0 && !lr_named(x->c, nm) && !lr_named(x->c, lr_event_hook(kind, 0));
 }
 
+static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p);
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -9414,6 +9415,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     return;
   }
   if (!nested && nm && (bvis || is_method_naming_call(nm) || mix)) lr_form_runs(x, node, cls, sg, may);
+  if (bvis && !ac && self && cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node))) return;
   if (bvis && !ac && self) {
     /* the frame's visibility from here on: kept by the frame's node, so
        also in a body whose class the record does not know */
@@ -9524,7 +9526,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
           lr_method(x, lr_core(x->r, CORE_OBJECT), 0, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
         x->cut = 0;
       }
-    else if (attr_r || attr_w) {
+    else if ((attr_r || attr_w) && !(cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node)))) {
       if (attr_r) lr_method(x, cls, sg, an_, node, LR_READER, st, may, NULL);
       if (an_ && attr_w) {
         char *w = setter_name_of(an_);
@@ -25487,6 +25489,8 @@ static int lr_stored_read_form(const NodeTable *nt, const int *par, int x) {
   if (u >= 0 && nt_kind(nt, u) == NK_CallNode && nt_ref(nt, u, "receiver") == x && nt_str(nt, u, "name") &&
       sp_streq(nt_str(nt, u, "name"), "source_location") && nt_ref(nt, u, "arguments") < 0 && nt_ref(nt, u, "block") < 0)
     return 1;
+  /* (a block argument of no call: the one of a hook's call whose copy wrote the block in its place) */
+  if (u >= 0 && nt_kind(nt, u) == NK_BlockArgumentNode && par[u] < 0) return 1;
   int call = u >= 0 && nt_kind(nt, u) == NK_BlockArgumentNode ? par[u] : -1;
   return call >= 0 && nt_kind(nt, call) == NK_CallNode ? 2 : 0;
 }
@@ -29188,6 +29192,16 @@ int elab_defines(Compiler *c, int cls, const char *name) {
   for (int i = 0; h && i < h->n; i++)
     if (h->v[i].kind == LR_DEF) return 1;
   return 0;
+}
+
+int elab_declares_accessor(Compiler *c, int cls, const char *name) {
+  const LrHist *h = c->lrec && c->lrec->recorded ? lr_hist(c->lrec, cls, 0, name, 0) : NULL;
+  int accessor = 0;
+  for (int i = 0; h && i < h->n; i++) {
+    if (h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) return 0;
+    if (h->v[i].kind == LR_READER || h->v[i].kind == LR_WRITER) accessor = 1;
+  }
+  return accessor;
 }
 
 int elab_mixin_module(Compiler *c, const LrMixin *m) {

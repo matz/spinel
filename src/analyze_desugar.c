@@ -23015,16 +23015,18 @@ int desugar_value_callable_forwards(Compiler *c) {
       (void)dv; (void)dn;
       pty[0] = TY_POLY;   /* (the emitters bind the parameter boxed) */
     }
-    else if (((rt == TY_STRING && fwd_str_listing_iter(name)) ||
+    else if (((rt == TY_STRING && (fwd_str_listing_iter(name) || sp_streq(name, "each_codepoint"))) ||
               /* (a boxed receiver's too, where its arm walks the String in the box, iter_boxed_str_block_arm:
                  `public_send(*args, &block)` reaching chars) */
               (rt == TY_POLY && nt_ref(nt, id, "arguments") < 0 && fwd_str_listing_iter(name) && !sp_streq(name, "lines"))) &&
              !recv_may_reach_program_method(c, id, rt, name)) {
       /* String#chars, bytes, lines, codepoints and grapheme_clusters with a
          block call it with each element and answer the receiver. Their
-         emitters run a literal block's body, and refused the `&b` form. */
+         emitters run a literal block's body, and refused the `&b` form.
+         So does each_codepoint on a String, the codepoints walk with a
+         literal block, which raised NotImplementedError with `&b`. */
       arity = 1;
-      pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") ? TY_INT : TY_STRING;
+      pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") || sp_streq(name, "each_codepoint") ? TY_INT : TY_STRING;
     }
     else if (ty_is_hash(rt) && fwd_hash_transform(name) &&
              (nt_ref(nt, id, "arguments") < 0 || (fwd_one_plain_arg(nt, id) && fwd_hash_transform(name) == 1)) &&

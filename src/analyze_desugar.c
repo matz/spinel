@@ -46519,6 +46519,17 @@ int desugar_self_const_get(Compiler *c) {
        leaves: the lookup finds it there. One whose nearest definition is
        private raises for `self::NAME`, while const_get reads it. */
     int found = scg_ancestor_lookup(nt, owner, cname, n0, honor);
+    /* (a reopened builtin class's own constant, `self::EPSILON` in Float's: the builtin's, read by its path,
+       where no class body of the program defines the name) */
+    const char *own = cpath == 1 && dnode < 0 && !others && found <= 0 ? scg_const_name(nt, nt_ref(nt, owner, "constant_path")) : NULL;
+    if (own && class_def_is_class(nt, owner) && is_builtin_class_name(own) &&
+        builtin_scoped_const_type(c, -1, own, cname) != TY_UNKNOWN) {
+      int root = fwd_new_node_like(nt, id, "ConstantPathNode");
+      nt_node_set_str(nt, root, "name", own);
+      nt_node_set_ref(nt, id, "parent", root);
+      changed = 1;
+      continue;
+    }
     const char *holder = found < 0 ? scg_private_holder(nt, parent, &q, q.grp[owner], cname, seen) : NULL;
     if (found > 0 || (!others && found == 0)) scg_add_def(nt, owner, cname, id, mname);
     else scg_add_def_body(nt, owner, cname, id, holder ? 4 : 1, holder, mname);

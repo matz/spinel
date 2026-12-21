@@ -22322,16 +22322,14 @@ static int lr_hook_body_def(Compiler *c, int cls, const char *hook) {
   }
   return 0;
 }
-/* May an arm (`hook#__condN`) of a conditional def of cls's hook have run at p? The dispatcher the name becomes
-   stands at the last arm, which the walk has not reached at a mixin between the arms. A call of the name there
-   reaches the arm that ran through the dispatcher, whose hook arm with none run is the core's no-op (super). */
-static int lr_hook_arm_ran(Compiler *c, int cls, const char *hook, LoadPoint p) {
+/* A mixin can run between two arms, before the walk reaches their
+   dispatcher at the last arm. Follow the links desugar_conditional_defs
+   put on that dispatcher, even when it has no history yet. */
+static int lr_hook_arm_ran(Compiler *c, int cls, int dispatcher, LoadPoint p) {
   const NodeTable *nt = c->nt;
-  if (!is_module_hook_name(hook)) return 0;
-  size_t hl = strlen(hook);
-  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+  for (int d = nt_int(nt, dispatcher, "cond_first_arm", 0); d > 0; d = nt_int(nt, d, "cond_next_arm", 0)) {
     const char *dn = nt_str(nt, d, "name");
-    if (!dn || !nt_int(nt, d, "cond_arm", 0) || mf_arm_base_len(dn) != (int)hl || strncmp(dn, hook, hl) != 0) continue;
+    if (!dn || nt_kind(nt, d) != NK_DefNode) continue;
     /* (a singleton arm only, `def self.` or in `class << self`: an instance arm a module extended with gives
        dispatches with no fallback when none ran) */
     int rv = nt_ref(nt, d, "receiver"), sg = rv >= 0 && nt_kind(nt, rv) == NK_SelfNode, n;
@@ -22350,7 +22348,13 @@ static int lr_hook_arm_ran(Compiler *c, int cls, const char *hook, LoadPoint p) 
 }
 static int lr_hook_live(Compiler *c, int cls, const char *hook, LoadPoint p, const LrDef **d) {
   if (elab_method_at(c, cls, hook, 1, p, d) != ELAB_NO || lr_hook_body_def(c, cls, hook)) return 1;
-  if (lr_hook_arm_ran(c, cls, hook, p)) return 1;
+  if (is_module_hook_name(hook)) {
+    LoadRecord *r = c->lrec;
+    int nd;
+    const LrSite *defs = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, hook, &nd);
+    for (int i = 0; i < nd; i++)
+      if (lr_hook_arm_ran(c, cls, defs[i].node, p)) return 1;
+  }
   if (!lr_defines(c->lrec, hook)) return 0;
   for (int a = cls, i = 0; a >= 0 && i < lr_chain_bound(c); a = lr_super(c, a), i++)
     if (elab_opaque_before(c, a, p) != ELAB_NO && lr_opaque_may_define(c, a)) return 1;

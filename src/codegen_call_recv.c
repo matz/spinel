@@ -17838,8 +17838,9 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       }
       /* a non-poly key (e.g. a Method): box it, then index polymorphically */
       if (!ar.untyped) {
-        buf_puts(b, "sp_poly_index_poly("); emit_expr(c, recv, b);
-        buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+        /* (a receiver the call makes is held, rooted, ahead of a key whose
+           box allocates: a Range's) */
+        emit_poly_call2_ordered(c, "sp_poly_index_poly", "", recv, argv[0], b);
         { *out = 1; return 1; }
       }
     }

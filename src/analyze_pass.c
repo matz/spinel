@@ -12073,7 +12073,10 @@ static void container_elem_literals_from(Compiler *c, const ContainerLiterals *o
       int el = nt_kind(nt, ev[e]) == NK_AssocNode ? nt_ref(nt, ev[e], "value") : ev[e];
       if (el < 0) continue;
       NodeKind ek = nt_kind(nt, el);
-      if (ek == NK_ArrayNode || ek == NK_HashNode || out->or_writes)
+      /* (an element read off a local that holds an Array, `[a1, nil]`, is the literals the local is written:
+         `[a1, nil][0][0] << 1.5`; a Hash local's own store through the read is no row's) */
+      if (ek == NK_ArrayNode || ek == NK_HashNode || out->or_writes ||
+          (ek == NK_LocalVariableReadNode && ty_is_array(infer_type(c, el))))
         container_literals(c, el, out, depth + 1);
       /* (a row a fill builds, `[Array.new(3, 0)]`, as container_block_rows takes one) */
       else if (out->calls && array_new_fill_call(c, value_node_or_self(nt, el), out))

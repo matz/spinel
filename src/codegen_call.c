@@ -30997,6 +30997,19 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
           cplan_root_switch(c, id, ecls0)) shad0 = 1;
       if (!shad0) {
         if (emit_or_take_back(c, id, b, emit_operands_in_order)) return;
+        /* (a private top-level def the run may not have made yet, called where self is no main: the def's entry
+           raises naming main, so the raise where its version cell is still unset names this self) */
+        const LocalVar *lg = ecls0 >= 0 ? cplan_top_def_live_cell_var(c, id, bn0) : NULL;
+        if (lg) {
+          buf_puts(b, "((");
+          buf_printf(b, repr_slot_kind(c, lg) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL", lg->name);
+          buf_puts(b, ") ? (");
+          emit_method_call(c, id, b);
+          buf_puts(b, ") : (");
+          emit_self_undef_raise(c, id, b);
+          buf_puts(b, "))");
+          return;
+        }
         emit_method_call(c, id, b);
         return;
       }

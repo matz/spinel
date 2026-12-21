@@ -47863,6 +47863,17 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
    several types: self_may_be_nil) keeps the guard its `&.` was:
    `(self.nil? ? nil : kfn(a))`, whose nil? is the compiler's own test
    (fwd_nil_test), as `&.` makes no call to test nil. */
+/* (a top-level def the lookup holds only as the run may not have made it yet where the call runs: the bare form
+   asks its version cell there, cplan_top_def_live_cell_var, as `self.` would; no class's own method of the name, and
+   no method_missing, which the hold may stand for) */
+static int self_call_late_top(Compiler *c, int id, const char *nm, int self) {
+  BareArm a = cplan_bare_arm(c, id, self);
+  if (a.kind != BA_HELD || a.mi <= 0 || a.mi >= c->nscopes || c->scopes[a.mi].class_id >= 0 || c->scopes[a.mi].is_cmethod) return 0;
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s))
+    if (c->scopes[s].class_id >= 0 || c->scopes[s].is_cmethod) return 0;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) >= 0) return 0;
+  return cplan_top_def_live_cell_var(c, id, nm) != NULL;
+}
 int desugar_self_kernel_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, changed = 0, ng = 0;
@@ -47886,7 +47897,7 @@ int desugar_self_kernel_call(Compiler *c) {
       /* (the bare form renders every self the call lists, or the one self the code runs with: the owner's fact) */
       if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = sel[0] == BARE_SELF_ANY ? -1 : 1; }
       keep = ns < 0;
-      for (int j = 0; j < ns && !keep; j++) keep = !cplan_bare_renders(c, id, sel[j]);
+      for (int j = 0; j < ns && !keep; j++) keep = !cplan_bare_renders(c, id, sel[j]) && !self_call_late_top(c, id, nm, sel[j]);
     }
     if ((!top || keep) && kfn) {
       keep = 0;

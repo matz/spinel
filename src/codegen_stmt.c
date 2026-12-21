@@ -22315,12 +22315,13 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       int pp = nt_ref(nt, crecv, "parent");
       const char *pk = pp >= 0 && nt_kind_is_constant(nt_kind(nt, pp)) ? const_key_at(c, pp) : NULL, *leaf = nt_str(nt, crecv, "name");
       char key[512], disp[512];
-      const LocalVar *alv = NULL;
-      if (pk && leaf && snprintf(key, sizeof key, "%s__%s", pk, leaf) < (int)sizeof key) alv = comp_const(c, key);
-      if (alv && const_has_flag(alv) && alv != comp_const_at(c, crecv)) {
+      HolderRef alias, target;
+      if (pk && leaf && snprintf(key, sizeof key, "%s__%s", pk, leaf) < (int)sizeof key &&
+          holder_const_slot(c, crecv, key, &alias) && const_has_flag(alias.lv) &&
+          (!holder_const_slot(c, crecv, const_key_at(c, crecv), &target) || alias.lv != target.lv)) {
         const_read_name(c, crecv, disp, sizeof disp);
         emit_indent(b, indent);
-        buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alv->name, disp);
+        buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alias.lv->name, disp);
       }
     }
     /* with a receiver to check, the value waits in a temp until it has been */

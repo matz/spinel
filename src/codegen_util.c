@@ -4296,8 +4296,10 @@ static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const Loca
   /* (only a top-level class's own, `D__V`: a class nested in a module would go on to the module's) */
   const char *sep = strstr(lv->name, "__");
   if (!sep || strstr(sep + 2, "__")) return NULL;
-  const LocalVar *tv = leaf && !sp_streq(lv->name, leaf) ? comp_const(c, leaf) : NULL;
-  if (!tv || tv == lv || tv->type != lv->type) return NULL;
+  HolderRef top;
+  if (!leaf || sp_streq(lv->name, leaf) || !holder_const_slot(c, id, leaf, &top)) return NULL;
+  const LocalVar *tv = top.lv;
+  if (tv == lv || tv->type != lv->type) return NULL;
   Repr a = repr_of_slot(c, lv), t = repr_of_slot(c, tv);
   return a.kind == t.kind && a.as_ty == t.as_ty && a.handle == t.handle && a.big == t.big ? tv : NULL;
 }
@@ -4334,8 +4336,10 @@ static const LocalVar *const_read_may_mixin_ahead(Compiler *c, int id, const Loc
 /* See compiler.h. */
 const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv, int *mm, const char **mk) {
   *mm = k >= 0 && lv ? class_const_by_may_mixin_ahead(c, k, nm, mk) : -1;
-  const LocalVar *mv = *mm >= 0 && *mk ? comp_const(c, *mk) : NULL;
-  if (!mv || mv == lv || const_has_flag(mv) || mv->type != lv->type) return NULL;
+  HolderRef mixin;
+  if (*mm < 0 || !holder_const_slot(c, -1, *mk, &mixin)) return NULL;
+  const LocalVar *mv = mixin.lv;
+  if (mv == lv || const_has_flag(mv) || mv->type != lv->type) return NULL;
   Repr a = repr_of_slot(c, lv), m = repr_of_slot(c, mv);
   return a.kind == m.kind && a.as_ty == m.as_ty && a.handle == m.handle && a.big == m.big ? mv : NULL;
 }

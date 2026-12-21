@@ -6396,7 +6396,25 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        arm for it, and the call raised NoMethodError (#3905). */
     if (bn2 < 1 && !res_poly2) return 0;
     int trecv2 = ++g_tmp, tn2 = ++g_tmp, tres2 = ++g_tmp, ti2 = ++g_tmp, tarr2 = ++g_tmp;
-    Buf rb2; memset(&rb2, 0, sizeof rb2); emit_expr(c, recv, &rb2);
+    /* (a Hash's or a Struct's keys that `to_h { |k| }` maps over, rewrite_poly_to_h_block, are an Array the
+       messages below must not take for the receiver: whether it is one is read from the value the keys come from) */
+    int ksub2 = -1, tksub2 = 0;
+    if (is_map2 && nt_int(nt, id, "to_h_pairs", 0) && recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
+        sp_streq(nt_str(nt, recv, "name"), "__to_h_key_subject") && !nt_safe_nav(nt, recv) &&
+        nt_ref(nt, recv, "arguments") < 0)
+      ksub2 = nt_ref(nt, recv, "receiver");
+    Buf rb2; memset(&rb2, 0, sizeof rb2);
+    if (ksub2 >= 0) {
+      Buf kb; memset(&kb, 0, sizeof kb); emit_boxed(c, ksub2, &kb);
+      tksub2 = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tksub2, kb.p ? kb.p : "sp_box_nil()");
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", tksub2);
+      free(kb.p);
+      buf_printf(&rb2, "sp_poly_to_h_key_subject(_t%d)", tksub2);
+    }
+    else emit_expr(c, recv, &rb2);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_RbVal _t%d = ", trecv2);
     buf_puts(g_pre, rb2.p ? rb2.p : "sp_box_nil()");
@@ -6415,7 +6433,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     int tplain2 = is_map2 && tplain_ty != TY_UNKNOWN && nt_int(nt, id, "to_h_pairs", 0) ? ++g_tmp : 0;
     if (tplain2) {
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "int _t%d = !(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id));\n", tplain2, trecv2, trecv2);
+      int tv2 = tksub2 ? tksub2 : trecv2;
+      buf_printf(g_pre, "int _t%d = !(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id));\n", tplain2, tv2, tv2);
     }
     /* nil is no collection: the length read below gave it a zero-trip loop
        and `nil.map { }` answered [] (#4485) */

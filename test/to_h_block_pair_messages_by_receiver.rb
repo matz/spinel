@@ -23,3 +23,15 @@ end
 t(S.new(1, 2))
 t({a: 1})
 t([[1, 2]])
+
+# nil and the booleans are named as values; a Hash's or a Struct's keys
+# that a block of one parameter maps over are no Array receiver.
+[(1..2), {a: 1}, Struct.new(:a).new(1)].each do |r|
+  [nil, true, false, 5].each do |v|
+    begin
+      p r.to_h { |k| v }
+    rescue => e
+      p [e.class, e.message]
+    end
+  end
+end

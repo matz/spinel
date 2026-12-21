@@ -21901,10 +21901,15 @@ void sp_to_h_pairs_check_plain(sp_RbVal a) {
     sp_RbVal e = sp_poly_arr_get(a, i);
     if (sp_poly_is_user_obj(e)) return;
     if (!(e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)))
-      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(e)));
+      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)",
+                                           e.tag == SP_TAG_NIL ? "nil" : e.tag == SP_TAG_BOOL ? (e.v.b ? "true" : "false")
+                                                                                               : sp_poly_class_name(e)));
     if (sp_poly_length(e) != 2)
       sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)",
                                                (long long)sp_poly_length(e)));
+    /* (a pair whose key is the program's object asks its hash as the pair goes in, ahead of any later pair's
+       check: the conversion takes the rest in order) */
+    if (sp_poly_is_user_obj(sp_poly_arr_get(e, 0))) return;
   }
 }
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v) {

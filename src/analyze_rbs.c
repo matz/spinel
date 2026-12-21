@@ -3440,12 +3440,13 @@ static void seed_dyn_writer_arm(Compiler *c, int id, const char *name) {
   if (cid < 0 || cid >= c->nclasses) return;
   char base[208], iv[212];
   snprintf(base, sizeof base, "%.*s", (int)(ln - 1), name);
-  int wc = -1;
-  if (!comp_writer_in_chain(c, cid, base, &wc) || wc < 0) return;
   snprintf(iv, sizeof iv, "@%s", base);
   ClassInfo *ci = &c->classes[cid];
   int ix = class_ivar_pinned(ci, iv) ? comp_ivar_index(ci, iv) : -1;
   if (ix < 0) return;
+  /* (the writer as the call plan answers the arm, not the tables) */
+  MethodLookup wml = { .def_class = -1 };
+  if (!call_attr_target(c, id, cid, base, CT_WRITER, &wml)) return;
   TyKind slot = ci->ivar_types[ix], val = infer_type(c, argv[0]);
   if (slot == TY_POLY || ty_is_unknown_or_void(val) || !seed_contradicts(c, slot, val, 0)) return;
   char sn1[192], sn2[192], msg[512];

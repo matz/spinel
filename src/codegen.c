@@ -5417,11 +5417,27 @@ const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value,
   return ", ";
 }
 
-const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b) {
-  if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
+static int cmethod_static_cls(Compiler *c, int mi, int recv_cls) {
   int rc = recv_cls >= 0 || recv_cls <= -100 ? recv_cls : c->scopes[mi].class_id;
   if (rc == c->scopes[mi].class_id && rc == comp_core_class(c, CORE_CLASS_REOPEN) && class_reopen_own_cmethod(c, mi))
     rc = builtin_class_id("Class");
+  return rc;
+}
+
+/* Static target selection does not determine the receiver of a saved
+   Method. Both its typed call and its thunk use the captured class for
+   the leading argument and for defaults. Only classless wrappers fall back. */
+const char *emit_bound_cmethod_cls_arg(Compiler *c, int mi, int recv_cls, const char *bm, Buf *b) {
+  if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
+  char value[160];
+  snprintf(value, sizeof value, "(%s->self_kind == SP_BM_SELF_CLASS ? sp_bm_self_class(%s) : ((sp_Class){%d, NULL}))",
+           bm, bm, cmethod_static_cls(c, mi, recv_cls));
+  return emit_cmethod_class_value_arg(c, mi, value, b);
+}
+
+const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b) {
+  if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
+  int rc = cmethod_static_cls(c, mi, recv_cls);
   /* -2 is a builtin identified by name alone, such as Errno. */
   if (recv_val && (recv_cls == -2 || cplan_rt_family(c, rc)))
     return emit_cmethod_class_value_arg(c, mi, recv_val, b);

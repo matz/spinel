@@ -16194,6 +16194,16 @@ void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b) {
   if (k == RK_OPT) buf_printf(b, "(!gv_%s.nil && gv_%s.v == %d)", cell + 1, cell + 1, value);
   else buf_printf(b, k == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "gv_%s == %d", cell + 1, value);
 }
+
+/* A conditional definition shares the version cell with its other
+   arms. Capture and a later bind_call must test the same selector. */
+void emit_instance_arm_match(Compiler *c, const CplanInstanceArm *a, Buf *b) {
+  emit_cell_match(c, a->cell, a->version, b);
+  if (a->selector) {
+    buf_puts(b, " && ");
+    emit_cell_match(c, a->selector, a->choice, b);
+  }
+}
 /* ...the test that visibility cell vis holds a visibility mask counts (core_bit_of_vis; 0, a producer's that sets
    none, counts the public one): the one it counts, or each but the one it leaves out */
 static void emit_vis_match(Compiler *c, const char *vis, int mask, Buf *b) {
@@ -29496,6 +29506,24 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   snprintf(owner, sizeof owner, "((sp_BoundMethod *)_t%d.v.p)->owner", tu);
   for (int i = 0; i < nheld; i++) {
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
+    if (targets[i].forwarded) {
+      int mi = targets[i].mi;
+      buf_printf(b, "if (!(sp_poly_is_a(_t%d, %s)", to, owner);
+      CplanInstanceArm arms[VER_MAX_ARMS];
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!class_isa_user(c, k, c->scopes[mi].class_id)) continue;
+        int n = cplan_bind_call_entry(c, id, k, mi, arms);
+        if (!n) continue;
+        buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", to, to, k);
+        for (int j = 0; j < n && arms[j].cell[0]; j++) {
+          buf_puts(b, j + 1 == n ? " && (" : " && !(");
+          emit_instance_arm_match(c, &arms[j], b);
+          buf_puts(b, ")");
+        }
+        buf_puts(b, ")");
+      }
+      buf_printf(b, ")) sp_raise_cls(\"TypeError\", sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_to_s(%s))); ", owner);
+    }
     emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, blk, b);
     buf_puts(b, " }\nelse ");
   }

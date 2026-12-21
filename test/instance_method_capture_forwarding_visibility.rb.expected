@@ -8,3 +8,9 @@ B
 B
 B
 :parent
+"bind argument must be an instance of B"
+B
+:parent
+:parent
+"bind argument must be an instance of B"
+:parent

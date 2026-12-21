@@ -1927,11 +1927,35 @@ static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       TyKind cv_st = ch.r.as_ty;
       int cs_hdl = ch.r.handle && cs_vt == TY_STRING;
       if (cv && cv_st != TY_UNKNOWN && (cs_vt == cv_st || cs_hdl)) {
+        /* a receiver known only at run time may be a class that is not the
+           constant's owner, whose own N has no storage: setting the owner's
+           would answer wrong */
+        int own = const_set_owner_to_check(c, id, cs_qm, cs_key), v = 0;
+        if (own != -2) {
+          /* (the receiver, then the value, as CRuby evaluates the call's operands, and then the checks; a value that
+             is not stored is still evaluated) */
+          int r = ++g_tmp;
+          v = ++g_tmp;
+          buf_puts(b, "({ ");
+          emit_root_boxed_node(c, recv, r, " ", b);
+          buf_printf(b, "__typeof__(cst_%s) _t%d = ", cs_key, v);
+          if (cs_hdl) emit_strbuf_handle_of(c, argv[1], b);
+          else emit_expr(c, argv[1], b);
+          buf_puts(b, "; ");
+          buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_nomethod(sp_nomethod_msg_args(\"const_set\", _t%d, 0, NULL)); "
+                        "if (!sp_class_eq(sp_unbox_class(_t%d), ", r, r, r);
+          if (own >= 0) buf_printf(b, "((sp_Class){%d})", own);
+          else buf_puts(b, "sp_unbox_class(sp_box_class_name(\"Object\"))");
+          buf_printf(b, ")) sp_raise_cls(\"NotImplementedError\", \"const_set(:%s, ...) on a class or module other than "
+                        "the one the program defines %s in is not supported\"); ", cs_qm, cs_qm);
+        }
         buf_printf(b, "(cst_%s = ", cs_key);
-        if (cs_hdl) emit_strbuf_handle_of(c, argv[1], b);
+        if (own != -2) buf_printf(b, "_t%d", v);
+        else if (cs_hdl) emit_strbuf_handle_of(c, argv[1], b);
         else emit_expr(c, argv[1], b);
         if (const_has_flag(cv)) buf_printf(b, ", cst_%s__set = 1", cs_key);
         buf_printf(b, ", cst_%s)", cs_key);
+        if (own != -2) buf_puts(b, "; })");
         return 1;
       }
       static char csbuf[512];

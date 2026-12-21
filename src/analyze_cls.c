@@ -460,6 +460,26 @@ static int cf_bk_any(CF *f) { return cf_bset(f, 0, 0, 0, CF_BK_ANY); }
    CF_BK_NONE). A `new` on a receiver whose builtin part is only this does
    not reach the builtin classes. */
 static int cf_bv_nil_set(CF *f, int core) { return cf_bset(f, 1, 0, 0, core); }
+/* the set of what builtin `nm`, an operator or a scalar's conversion
+   (cf_builtin_operator, cf_scalar_answer), answers: any builtin value, but
+   no Class object where the name is one that never answers one. Read as one
+   that may be (cf_bv_set), a Hash keyed by `"a" + b` or
+   `x.object_id.to_s` read back as possibly any class
+   (cls_fact_excludes_class_value). Any other name may: an Enumerator's
+   `size` is what its size callable answers, `<=>`, `<` and the rest of a
+   number's hand an operand with a coerce to the program's own, as the
+   arithmetic does in a program that defines a coerce, `=~` hands a String's
+   to its argument's, and `===` runs a Proc. */
+static CFByName *cf_byname(CF *f, const char *name);
+static int cf_op_set(CF *f, const char *nm) {
+  static const char *const arith[] = { "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", NULL };
+  static const char *const own[] = { "==", "!=", "!", "eql?", "equal?", "to_s", "to_str", "to_sym", "to_i", "to_f",
+    "inspect", "hash", "length", "bytesize", NULL };
+  int none = 0;
+  for (int i = 0; own[i] && !none; i++) none = sp_streq(nm, own[i]);
+  for (int i = 0; arith[i] && !none; i++) none = sp_streq(nm, arith[i]) && !cf_byname(f, "coerce")->n;
+  return none ? cf_bset(f, 1, 0, 0, CF_BK_ANY) : cf_bv_set(f);
+}
 /* the builtin part an element read adds: the nil past the end, no Class
    object, where the receiver's contents are the walk's own (a literal, a
    modeled answer: a builtin part with bc 0); any builtin value where a
@@ -3145,7 +3165,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       return;
     }
     if (cf_scalar_answer(nm)) {
-      cf_add_set(f, v, cf_bv_set(f));
+      cf_add_set(f, v, cf_op_set(f, nm));
       /* an OpenStruct reads such a name as its member (ostruct_member_name),
          whose value is one of its contents (an OpenStruct of a parsed
          document's, `doc.size.max`) */
@@ -3206,7 +3226,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
      can hand the operation to the program's own operator of the name. */
   if (cf_builtin_operator(nm)) {
     int shl = sp_streq(nm, "<<");
-    cf_add_set(f, v, cf_bv_set(f));
+    cf_add_set(f, v, cf_op_set(f, nm));
     if (shl) cf_flow(f, recv_el, v);
     /* a composition `g >> h` of a Proc or a Method is a Proc that answers h's value (its element stands for it, as
        a lambda's does), as `g << h` answers g's, the receiver's above */

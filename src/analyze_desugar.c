@@ -8365,6 +8365,24 @@ int send_family_defined_anywhere(Compiler *c, const char *name) {
   return 0;
 }
 
+/* Does public_send of `name` at call id (self its receiver, written or not)
+   run with self Kernel, the body of `module Kernel` or a singleton method of
+   Kernel's, and name Kernel's module function, which is the module's public
+   singleton method there: Kernel's own function, as `Kernel.puts` is
+   (desugar_kernel_recv)? */
+static int public_send_kernel_self(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  if (!is_kernel_module_function(name) || an_user_defines_method(c, name)) return 0;
+  int cb = self_class_body(c, id);
+  if (cb < 0) {
+    const Scope *ks = comp_scope_of(c, id);
+    if (ks && ks->is_cmethod && ks->class_id >= 0 && ie_class_of(c, id) == -1) cb = ks->class_id;
+  }
+  return cb >= 0 && cb < c->nclasses && c->classes[cb].name && sp_streq(c->classes[cb].name, "Kernel");
+}
+
 int desugar_implicit_send(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -8405,6 +8423,7 @@ int desugar_implicit_send(Compiler *c) {
     if (vis_enf) {
       nt_node_set_str(nt, id, "vis_enforce", "1");
       nt_set_ignore_visibility(nt, id, 0);
+      if (public_send_kernel_self(c, id, namebuf)) nt_set_kernel_fn_call(nt, id);
     }
     else nt_node_set_str(nt, id, "send_blind", "1");   /* see desugar_public_send_recv */
     /* a writer's name with its one value (`send :id=, v`) is `self.id = v`: a
@@ -9510,6 +9529,7 @@ int desugar_public_send_recv(Compiler *c) {
       if (nt_str(nt, id, "send_blind")) nt_node_restore_str(nt, id, "send_blind", NULL);
       nt_node_set_str(nt, id, "vis_enforce", "1");
       nt_set_ignore_visibility(nt, id, 0);
+      if (public_send_kernel_self(c, id, namebuf)) nt_set_kernel_fn_call(nt, id);
     }
     /* `x.send(:m)` ignores visibility, which is the whole point of it: a
        top-level `def` is Object's PRIVATE instance method, so a plain

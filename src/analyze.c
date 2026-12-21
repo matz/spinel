@@ -12071,14 +12071,21 @@ static int desugar_str_range_methods(Compiler *c) {
     /* min / max with a comparator block walk the members as Enumerable's do;
        the endpoint readers answered as though there were no block */
     if ((is_minmax_query(nm)) && nt_ref(nt, id, "block") >= 0) native = 0;
-    /* a block-driven step by an Integer has its own arm (the statement
-       iteration's String-range step), which walks an endless range too and
-       answers the range; any other stride is `step(n).each { }`: the blockless
-       arm answers the Enumerator, whose each the array path already drives
-       (#3671) */
-    int int_stride = an == 0 ||
-        (an == 1 && infer_type(c, nt_arr(nt, argn, "arguments", &an)[0]) == TY_INT);
-    if (native && sp_streq(nm, "step") && nt_ref(nt, id, "block") >= 0 && !int_stride) {
+    /* a block-driven step has its own arm (the statement iteration's
+       String-range step), which walks an endless range too and answers the
+       range. A stride whose class the run time decides is `step(n).each { }`:
+       the blockless arm answers the Enumerator, whose each the array path
+       already drives (#3671) */
+    int in_place = an == 0;
+    if (an == 1) {
+      int sn = nt_arr(nt, argn, "arguments", &an)[0], sb = nt_ref(nt, id, "block");
+      TyKind sty = infer_type(c, sn);
+      NodeKind sk = nt_kind(nt, sn);
+      in_place = sty == TY_INT ||
+          (sb >= 0 && nt_kind(nt, sb) == NK_BlockNode && sk != NK_SplatNode && sk != NK_KeywordHashNode &&
+           (sty == TY_STRING || sty == TY_FLOAT || sty == TY_NIL || sty == TY_SYMBOL || sty == TY_BOOL));
+    }
+    if (native && sp_streq(nm, "step") && nt_ref(nt, id, "block") >= 0 && !in_place) {
       if (an_interpose_recv_call(c, id, "step", argn) < 0) continue;
       nt_node_set_str(nt, id, "name", "each");
       nt_node_set_ref(nt, id, "arguments", -1);

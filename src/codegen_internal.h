@@ -3860,7 +3860,7 @@ void emit_root_str_node(Compiler *c, int node, int path, int t, const char *term
 int emit_bv_root_h(Compiler *c, int body, TyKind t, int handle, int tmp, Buf *b);
 int emit_bv_root(Compiler *c, int body, TyKind t, int tmp, Buf *b);
 void emit_srange_marks(Compiler *c, const char *ref, Buf *b);
-int emit_srange_walk_open(Compiler *c, int recv, int stride, char *elem, size_t elemcap, Buf *b, int indent);
+int emit_srange_walk_open(Compiler *c, int recv, int stride, int is_step, char *elem, size_t elemcap, Buf *b, int indent);
 int srange_member_hop(Compiler *c, int n);
 /* The receiver a blockless Enumerator maker boxes as its source: the Integer Range behind its to_a hop, else the receiver (codegen_call.c) */
 void emit_enum_maker_source(Compiler *c, int recv, Buf *b);

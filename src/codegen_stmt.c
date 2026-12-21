@@ -13233,7 +13233,7 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
   if (ct == TY_STR_RANGE && (vn || multi)) {
     char el[96];
     emit_indent(b, indent); buf_puts(b, "{\n");
-    emit_srange_walk_open(c, coll, -1, el, sizeof el, b, indent + 1);
+    emit_srange_walk_open(c, coll, -1, 0, el, sizeof el, b, indent + 1);
     if (multi) emit_for_multi_scalar(c, idx, TY_STRING, el, b, indent + 2);
     else {
       emit_indent(b, indent + 2);

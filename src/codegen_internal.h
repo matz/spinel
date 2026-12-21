@@ -3653,6 +3653,8 @@ int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the n
 int  emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b);
 int  emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int arg, int value, Buf *b);
+void emit_computed_ivar_ids(Compiler *c, const char *syv, Buf *b);
+void emit_ivar_set_id(Compiler *c, int id, Buf *b);
 int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
                           int cid, int argc, const int *argv, Buf *b);
 const char *case_map_suffix(Compiler *c, int argc, const int *argv);

@@ -28120,6 +28120,38 @@ static void cdef_value_classes(const NodeTable *nt, int b, CondDef x, CdefQ *q) 
     b = k == NK_ElseNode ? -1 : nt_ref(nt, b, k == NK_IfNode ? "subsequent" : "else_clause");
   }
 }
+/* The class and module bodies value b runs once, whenever its statement does, in a part that runs once ahead of the
+   rest (an array's element, a hash's, a call's receiver or argument, a write's value, a statement of parentheses):
+   walked as the statement's own are (`z = [(class Z; if c then def self.m = 1 end; end; 0)]`). Not in a block, a
+   lambda, a def, a branch, a loop or a rescue, which run it some other number of times */
+static void cdef_value_bodies(const NodeTable *nt, int b, CondDef x, CdefQ *q, int depth) {
+  if (b < 0 || depth > 32) return;
+  NodeKind k = nt_kind(nt, b);
+  switch (k) {
+  case NK_ClassNode: case NK_ModuleNode: cdef_q(q, CDEF_WALK, b, x); return;
+  case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_ArgumentsNode: case NK_StatementsNode: {
+    static const char *const keys[] = { "elements", "elements", "elements", "arguments", "body" };
+    int ki = k == NK_ArrayNode ? 0 : k == NK_HashNode ? 1 : k == NK_KeywordHashNode ? 2 : k == NK_ArgumentsNode ? 3 : 4;
+    int n = 0; const int *v = nt_arr(nt, b, keys[ki], &n);
+    for (int i = 0; i < n; i++) cdef_value_bodies(nt, v[i], x, q, depth + 1);
+    return;
+  }
+  case NK_AssocNode:
+    cdef_value_bodies(nt, nt_ref(nt, b, "key"), x, q, depth + 1);
+    cdef_value_bodies(nt, nt_ref(nt, b, "value"), x, q, depth + 1);
+    return;
+  case NK_ParenthesesNode: cdef_value_bodies(nt, nt_ref(nt, b, "body"), x, q, depth + 1); return;
+  case NK_SplatNode: cdef_value_bodies(nt, nt_ref(nt, b, "expression"), x, q, depth + 1); return;
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    cdef_value_bodies(nt, nt_ref(nt, b, "value"), x, q, depth + 1); return;
+  case NK_CallNode:
+    if (nt_safe_nav(nt, b)) return;
+    cdef_value_bodies(nt, nt_ref(nt, b, "receiver"), x, q, depth + 1);
+    cdef_value_bodies(nt, nt_ref(nt, b, "arguments"), x, q, depth + 1);
+    return;
+  default: return;
+  }
+}
 /* Can n define, alias or remove a method anywhere (a def, an alias or undef, a call of a method-table verb)? */
 static int cdef_changes_methods(const NodeTable *nt, int n) {
   if (n < 0) return 0;
@@ -28206,7 +28238,8 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
   case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: case NK_LocalVariableWriteNode: {
     int v = nt_ref(nt, id, "value");
     if (nt_kind(nt, v) == NK_CallNode) cdef_q(q, CDEF_WALK, v, x);
-    else cdef_value_classes(nt, cdef_paren_branch(nt, v), x, q);   /* (`x = (if c ... end)`) */
+    else if (cdef_paren_branch(nt, v) >= 0) cdef_value_classes(nt, cdef_paren_branch(nt, v), x, q);   /* (`x = (if c ... end)`) */
+    else if (nt_kind(nt, v) != NK_ClassNode && nt_kind(nt, v) != NK_ModuleNode) cdef_value_bodies(nt, v, x, q, 0);
     break;
   }
   case NK_ParenthesesNode: {
@@ -28235,16 +28268,23 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     }
     /* (an if or unless whose value is used, `x = (if c ... end)`: its reopenings are conditional as the
        statement's are) */
-    else cdef_value_classes(nt, cdef_paren_branch(nt, id), x, q);
+    else if (cdef_paren_branch(nt, id) >= 0) cdef_value_classes(nt, cdef_paren_branch(nt, id), x, q);
+    else cdef_value_bodies(nt, pb, x, q, 0);
     break;
   }
+  case NK_ArrayNode: case NK_HashNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    cdef_value_bodies(nt, id, x, q, 0);
+    break;
   case NK_CallNode: {
     /* a block that becomes a class body only later (desugar_class_new_blocks):
        its defs are a class of their own, which cls -2 marks */
     int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
     /* (a call on an if's value, `(if c ... end).tap { }`: the branches, as the statement's) */
-    cdef_value_classes(nt, cdef_paren_branch(nt, r), x, q);
+    if (cdef_paren_branch(nt, r) >= 0) cdef_value_classes(nt, cdef_paren_branch(nt, r), x, q);
+    else if (!nt_safe_nav(nt, id)) cdef_value_bodies(nt, r, x, q, 0);
+    /* (and its arguments' class bodies, which run before the call: `p((class Z; ...; end))`) */
+    if (!nt_safe_nav(nt, id)) cdef_value_bodies(nt, nt_ref(nt, id, "arguments"), x, q, 0);
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !is_class_builder(rn, nt_str(nt, id, "name"))) break;
     char *p = own = sp_xmalloc(1024);
     snprintf(p, 1024, "%s/#%d", x.path, id);

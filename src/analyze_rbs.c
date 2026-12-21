@@ -16,6 +16,7 @@
 typedef struct {
   char *ret, *where, *head;
   int from_rbs;
+  int pinned_seen;   /* a declaration of it (the first or a later one) that is not a union seed_tok_unpinned leaves to inference */
 } SeedFamilyReturn;
 
 typedef struct {
@@ -127,10 +128,43 @@ static int seed_obj_array_class(Compiler *c, const char *tok);
 static int seed_nested_array_req(const char *tok);
 int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
 
+/* objunion_A|B (`A | B`, with a trailing '?' for `(A | B)?`): the slot
+   holds an object of one of those classes. Where they are all the program's
+   own plain classes under one class of it (cls_family_base), the type pins
+   nothing and the slot keeps its inferred type, as the same slot with no
+   declaration does: inference joins it at that base where its uses allow,
+   and boxes it where they do not. Any other union is the boxed value it
+   always was (#1255), nilable as poly? was. */
+static int g_union_as_poly;   /* read every objunion_ token as master's poly (seed_family_return_agrees) */
+static TyKind seed_union_type(Compiler *c, const char *list, int *nilable_out, int *unpinned_out) {
+  /* (the '?' first, so every way out below keeps it; a token is under 120
+     bytes, so it has fewer members than cls holds) */
+  size_t end = strlen(list);
+  if (end > 0 && list[end - 1] == '?') { end--; if (nilable_out) *nilable_out = 1; }
+  int cls[64], n = 0;
+  const char *p = list, *stop = list + end;
+  for (;;) {
+    const char *e = memchr(p, '|', (size_t)(stop - p));
+    size_t l = e ? (size_t)(e - p) : (size_t)(stop - p);
+    char nm[128];
+    if (l == 0 || l >= sizeof nm || n == (int)(sizeof cls / sizeof cls[0])) return TY_POLY;
+    memcpy(nm, p, l); nm[l] = '\0';
+    int ci = seed_class_index(c, nm);
+    if (ci < 0) return TY_POLY;
+    cls[n++] = ci;
+    if (!e) break;
+    p = e + 1;
+  }
+  if (g_union_as_poly || cls_family_base(c, cls, n) < 0) return TY_POLY;
+  if (unpinned_out) *unpinned_out = 1;
+  return TY_UNKNOWN;
+}
+
 static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, int *unpinned_out) {
   if (nilable_out) *nilable_out = 0;
   if (unpinned_out) *unpinned_out = 0;
   if (!tok || !*tok) return TY_UNKNOWN;
+  if (!strncmp(tok, "objunion_", 9)) return seed_union_type(c, tok + 9, nilable_out, unpinned_out);
   size_t n = strlen(tok);
   char buf[128];
   if (n >= sizeof buf) return TY_UNKNOWN;
@@ -1391,7 +1425,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
 /* Returns in an override family must be decided after both inline and
    external declarations have arrived. Parameters can be applied immediately.
    Allocate only when an RBS declaration actually names an overridden method. */
-
+static int seed_tok_unpinned(Compiler *c, const char *tok);
 
 static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *params,
                                  const char *where, const char *head, int from_rbs) {
@@ -1408,6 +1442,9 @@ static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *p
     rs->family_returns_n = c->nscopes;
   }
   SeedFamilyReturn *p = &rs->family_returns[s->idx];
+  /* (every declaration that reaches the definition counts, whichever is
+     read first: the family is left to inference only if none pins) */
+  if (!seed_tok_unpinned(c, ret)) p->pinned_seen = 1;
   if (p->ret) return;  /* duplicate declarations have already been checked */
   p->ret = sp_xstrdup(ret);
   p->where = strdup(where ? where : "");
@@ -1428,11 +1465,30 @@ static int seed_family_root(Compiler *c, const Scope *s) {
   return root;
 }
 
+/* An objunion_ token as master read it: poly (with its '?'). */
+static TyKind parse_seed_type_union_poly(Compiler *c, const char *tok, int *nilable_out) {
+  int sv = g_union_as_poly;
+  g_union_as_poly = 1;
+  TyKind t = parse_seed_type(c, tok, nilable_out, NULL);
+  g_union_as_poly = sv;
+  return t;
+}
+/* Does tok leave its slot to inference (a union of classes under one base)? */
+static int seed_tok_unpinned(Compiler *c, const char *tok) {
+  int unpinned = 0;
+  return parse_seed_type(c, tok, NULL, &unpinned) == TY_UNKNOWN && unpinned;
+}
+
+/* 0: the family's returns disagree. 1: they agree, and every one is a union
+   of classes the seed leaves to inference. 2: they agree, a union of classes
+   among them read as poly, as it was before such a union could be left to
+   inference: a family that mixes one with another type keeps that pin. */
 static int seed_family_return_agrees(Compiler *c, const Scope *s) {
   const SeedFamilyReturn *p = &c->rbs->family_returns[s->idx];
   int nilable = 0;
-  TyKind want = parse_seed_type(c, p->ret, &nilable, NULL);
+  TyKind want = parse_seed_type_union_poly(c, p->ret, &nilable);
   if (want == TY_UNKNOWN || s->is_include_copy) return 0;
+  int all_unpinned = !p->pinned_seen;
   int root = seed_family_root(c, s);
   for (int si = an_scopes_named_first(c, s->name); si >= 1; si = an_scopes_named_next(c, s->name, si)) {
     Scope *other = &c->scopes[si];
@@ -1445,12 +1501,13 @@ static int seed_family_return_agrees(Compiler *c, const Scope *s) {
        unannotated definition cannot supply agreement for a live override. */
     if (other->is_include_copy || other->replaced || !q->ret) return 0;
     int got_nilable = 0;
-    TyKind got = parse_seed_type(c, q->ret, &got_nilable, NULL);
+    TyKind got = parse_seed_type_union_poly(c, q->ret, &got_nilable);
     if (got != want || got_nilable != nilable) return 0;
     /* A seed this body cannot take must not authorize the rest of the family. */
     if (seed_ret_contradicts_class_body(c, other, got, 0)) return 0;
+    if (q->pinned_seen) all_unpinned = 0;
   }
-  return 1;
+  return all_unpinned ? 1 : 2;
 }
 
 static void inline_warn(const char *where, const char *fmt, const char *a, const char *b);
@@ -1464,8 +1521,13 @@ void apply_seed_family_returns(Compiler *c) {
     SeedFamilyReturn *p = &rs->family_returns[si];
     if (!p->ret) continue;
     Scope *s = &c->scopes[si];
-    if (seed_family_return_agrees(c, s))
+    int agrees = seed_family_return_agrees(c, s);
+    if (agrees) {
+      int sv = g_union_as_poly;
+      g_union_as_poly = agrees == 2;
       seed_method(c, s, p->ret, NULL, p->where, p->head, p->from_rbs, 1);
+      g_union_as_poly = sv;
+    }
     else if (p->head)
       inline_warn(p->head, "the return type of %s is not applied: the method is overridden in a related class, "
                            "and not every definition declares the same return representation (its parameter types are applied)%s",
@@ -1491,10 +1553,46 @@ void apply_seed_family_returns(Compiler *c) {
    record would replace the earlier one, so a call the first one contradicts
    builds. Said once, naming the method and both signatures. */
 typedef struct { char *key; char *sig; } SeedDecl;
+/* Each objunion_ token of a signature as master wrote it, poly (with its
+   '?'), so two declarations agree where they did then. In place: poly is
+   shorter than the token. */
+static void seed_sig_union_poly(char *sig) {
+  char *w = sig;
+  for (const char *r = sig; *r; ) {
+    if (*r == ' ' || *r == ',') { *w++ = *r++; continue; }
+    /* one field: a keyword one is name:type, split where seed_field_split
+       splits it (the first ':', unless it begins a "::") */
+    const char *e = r;
+    while (*e && *e != ' ' && *e != ',') e++;
+    const char *ty = r;
+    const char *colon = memchr(r, ':', (size_t)(e - r));
+    if (colon && colon[1] != ':') ty = colon + 1;
+    while (r < ty) *w++ = *r++;
+    if (!strncmp(ty, "objunion_", 9) && e - ty >= 9) {
+      int nil = e[-1] == '?';
+      memcpy(w, "poly", 4); w += 4;
+      if (nil) *w++ = '?';
+      r = e;
+    }
+    else while (r < e) *w++ = *r++;
+  }
+  *w = '\0';
+}
 static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, const char *kind,
                            const char *cls, const char *name, const char *ret, const char *params) {
-  char key[600]; snprintf(key, sizeof key, "%s %s %s", kind, cls ? cls : "Object", name);
-  char sig[900]; snprintf(sig, sizeof sig, "%s %s", ret, params ? params : "");
+  /* (whole names too: a key cut short could make two methods one) */
+  const char *kc = cls ? cls : "Object";
+  size_t kl = strlen(kind) + 1 + strlen(kc) + 1 + strlen(name) + 1;
+  char *key = (char *)sp_xmalloc(kl);
+  snprintf(key, kl, "%s %s %s", kind, kc, name);
+  /* (the whole text, each union of classes rewritten as master wrote it: a
+     seed line has no length limit, so two signatures may differ anywhere) */
+  char *rr = sp_xstrdup(ret ? ret : ""), *rp = sp_xstrdup(params ? params : "");
+  seed_sig_union_poly(rr); seed_sig_union_poly(rp);
+  size_t sl = strlen(rr) + 1 + strlen(rp) + 1;
+  char *sig = (char *)sp_xmalloc(sl);
+  snprintf(sig, sl, "%s %s", rr, rp);
+  free(rr); free(rp);
   int i = anh_find(index, key);
   if (i >= 0) {
     if (strcmp((*tab)[i].sig, sig) != 0) {
@@ -1506,10 +1604,12 @@ static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, c
               (*tab)[i].sig, sig);
       exit(1);
     }
+    free(sig);
+    free(key);
     return;
   }
   if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *tab = (SeedDecl *)sp_xrealloc(*tab, sizeof(SeedDecl) * (size_t)*cap); }
-  (*tab)[*n].key = sp_xstrdup(key); (*tab)[*n].sig = sp_xstrdup(sig);
+  (*tab)[*n].key = key; (*tab)[*n].sig = sig;
   anh_add(index, (*tab)[*n].key); (*n)++;
 }
 
@@ -1732,9 +1832,15 @@ static int inline_seed_tok_ok(Compiler *c, const char *tok) {
    so one type is one token (`T | nil` is `T?`) and agreement is equality of
    the tokens -- not of the TyKind they parse to, which is the same for every
    array of objects. Unsaid on either side agrees. */
+static const char *inline_tok_union_poly(const char *t) {
+  if (strncmp(t, "objunion_", 9) != 0) return t;
+  size_t n = strlen(t);
+  return n && t[n - 1] == '?' ? "poly?" : "poly";
+}
 static int inline_tok_same(const char *a, const char *b) {
   if (!a || !*a || sp_streq(a, "-") || !b || !*b || sp_streq(b, "-")) return 1;
-  return sp_streq(a, b);
+  /* a union of classes agrees where it did when every one was poly */
+  return sp_streq(inline_tok_union_poly(a), inline_tok_union_poly(b));
 }
 
 /* the i-th comma field of a parameter list into buf ("" past the end) */
@@ -1822,7 +1928,7 @@ static int inline_pin_agrees(Compiler *c, Scope *s, int ci, const char *ivar, co
       else {
         /* slot by slot: an --rbs seed names its keywords (`a:int`), an
            annotation's fields follow the def; both resolve to a parameter */
-        char fa[128], fb[128];
+        char fa[256], fb[256];   /* (a keyword name of up to 127 bytes, its type a union token of up to 120) */
         int nf = seed_nfields(p->params), nb = seed_nfields(params);
         int nk = s->nparams > nf ? s->nparams : nf;
         if (nb > nk) nk = nb;
@@ -2173,8 +2279,9 @@ static void seed_file_rets(Compiler *c) {
   FILE *f = path && *path ? fopen(path, "rb") : NULL;
   if (!f) return;
   int cur_ci = -1, cap = 0;
-  char line[2048];
-  while (fgets(line, sizeof line, f)) {
+  /* (getline: a signature of many class unions passes any fixed line size) */
+  char *line = NULL; size_t linecap = 0;
+  while (getline(&line, &linecap, f) >= 0) {
     size_t L = strlen(line);
     while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
     char *a1 = strchr(line, ' ');
@@ -2191,6 +2298,7 @@ static void seed_file_rets(Compiler *c) {
     g_seed_rets[g_n_seed_rets].def_node = ms->def_node;
     g_seed_rets[g_n_seed_rets++].ret = sp_xstrdup(a2);
   }
+  free(line);
   fclose(f);
 }
 static void seed_file_rets_free(void) {
@@ -2221,11 +2329,12 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
   SeedMixinDeferred *mixd = NULL; int nmixd = 0, capmixd = 0;
   ANameHash decl_index = {0};
   SeedDecl *decls = NULL; int ndecls = 0, capdecls = 0;
-  const char *cur_cname = NULL; char cur_cname_buf[300]; cur_cname_buf[0] = 0;
+  char *cur_cname = NULL;   /* the whole name (seed_decl_note keys methods by it) */
   int cur_ci = -1;       /* current class index; -2 = top level (Object) */
   char src[512] = "";    /* `src FILE:LINE` (--positions): where the next seed is from */
-  char line[2048];
-  while (fgets(line, sizeof line, f)) {
+  /* (getline: a signature of many class unions passes any fixed line size) */
+  char *line = NULL; size_t linecap = 0;
+  while (getline(&line, &linecap, f) >= 0) {
     size_t L = strlen(line);
     while (L && (line[L - 1] == '\n' || line[L - 1] == '\r')) line[--L] = '\0';
     if (L == 0) continue;
@@ -2242,7 +2351,7 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
       }
     }
     if (sp_streq(kw, "class")) {
-      snprintf(cur_cname_buf, sizeof cur_cname_buf, "%s", a1 ? a1 : ""); cur_cname = cur_cname_buf;
+      free(cur_cname); cur_cname = sp_xstrdup(a1 ? a1 : "");
       if (a1 && sp_streq(a1, "Object")) cur_ci = -2;
       else cur_ci = a1 ? seed_class_index(c, a1) : -1;
       src[0] = '\0';
@@ -2277,6 +2386,8 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
       snprintf(src, sizeof src, "%s", a1);   /* --positions: the .rbs line the next seed is from */
     }
   }
+  free(line);
+  free(cur_cname);
   fclose(f);
   g_mixd = mixd; g_nmixd = nmixd;
   for (int i = 0; i < nmixd; i++)

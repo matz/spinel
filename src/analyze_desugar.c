@@ -15714,6 +15714,26 @@ static int desugar_dynamic_send_inner(Compiler *c) {
    it (or refuses it where it cannot, a receiverless one at the top level);
    left alone, the call on an unresolved Method compiled to an unconditional
    NoMethodError raise (#6484). A program defining its own `method` keeps it. */
+/* ...and with a literal name, `r.method(:sym).call(args)` where r is a variable and sym is the name of a class
+   method of the program's: r may hold a class, whose class method the Method of a typed capture does not find
+   where the class is known only at run time; the send dispatches on the class value as on any other receiver */
+static int method_call_class_value_lit(Compiler *c, int m, int sym) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, m, "receiver");
+  NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_SelfNode;
+  if (rk != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0) != 0) return 0;
+  /* (a parameter of the def the call is in, whose values come from the def's callers) */
+  const Scope *sc = comp_scope_of(c, m);
+  const char *rn = nt_str(nt, r, "name");
+  int param = 0;
+  for (int i = 0; sc && sc->def_node >= 0 && nt_kind(nt, sc->def_node) == NK_DefNode && rn && i < sc->nparams; i++)
+    if (sc->pnames[i] && sp_streq(sc->pnames[i], rn)) param = 1;
+  const char *nm = nt_str(nt, sym, "value");
+  if (!param || !nm) return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].is_cmethod && c->scopes[s].name && sp_streq(c->scopes[s].name, nm)) return 1;
+  return 0;
+}
 int desugar_method_call_runtime_name(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (an_calls_named_first(c, "method") < 0) return 0;
@@ -15733,7 +15753,8 @@ int desugar_method_call_runtime_name(Compiler *c) {
     int mac; const int *mav = nt_call_args(nt, m, &mac);
     if (mac != 1 || !mav) continue;
     NodeKind k0 = nt_kind(nt, mav[0]);
-    if (k0 == NK_SymbolNode || k0 == NK_StringNode || k0 == NK_SplatNode) continue;
+    if ((k0 == NK_SymbolNode && !method_call_class_value_lit(c, m, mav[0])) || k0 == NK_StringNode || k0 == NK_SplatNode)
+      continue;
     int cac; const int *cav = nt_call_args(nt, id, &cac);
     int *nv = (int *)malloc(sizeof(int) * (size_t)(cac + 1));
     if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }

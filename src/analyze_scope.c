@@ -11680,13 +11680,35 @@ static int include_late_stmt(Compiler *c, int ci, int body, int only_stmt, int *
    `body` is late from, where no reopening makes it late: the body's own
    statement, a top-level one of its file. Its copies are guarded from
    there by the cell the mixin sets where it runs (-1: none) */
+/* (a builder's write inside the value of a top-level statement, which runs it once where the statement runs:
+   `o = (k = Struct.new(:x) { include M if c }; k.new(1))`, also the form an inline builder's block is written
+   to, desugar_inline_struct_blocks) */
+static int mixin_cond_once_top(Compiler *c, int node, int root) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int n = node, d = 0; n >= 0 && d < 64; n = par[n], d++) {
+    if (par[n] == root) return n;
+    if (par[n] < 0) return -1;
+    NodeKind k = nt_kind(nt, par[n]);
+    if (k != NK_ParenthesesNode && k != NK_StatementsNode && k != NK_ArgumentsNode && k != NK_CallNode &&
+        !comp_is_local_write(k) && k != NK_InstanceVariableWriteNode && k != NK_GlobalVariableWriteNode)
+      return -1;
+    /* (a call's block, or a safe navigation that may skip it, runs it any number of times) */
+    if (k == NK_CallNode && (nt_ref(nt, par[n], "block") == n || nt_safe_nav(nt, par[n]))) return -1;
+  }
+  return -1;
+}
 static int mixin_cond_late_stmt(Compiler *c, int ci, int body) {
   int nb = 0, f, rank;
   const LrOpen *ob = elab_class_bodies(c, ci, &nb);
   for (int k = 0; k < nb; k++) {
     if (ob[k].body != body) continue;
     elab_top_place(c, ob[k].node, &f, &rank);
-    return f >= 0 && comp_parent_map(c)[ob[k].node] == prog_root_stmts(c, f) ? ob[k].node : -1;
+    if (f < 0) return -1;
+    if (comp_parent_map(c)[ob[k].node] == prog_root_stmts(c, f)) return ob[k].node;
+    NodeKind wk = nt_kind(c->nt, ob[k].node);
+    return c->classes[ci].is_anon_struct && comp_is_local_write(wk) &&
+           mixin_cond_once_top(c, ob[k].node, prog_root_stmts(c, f)) >= 0 ? ob[k].node : -1;
   }
   return -1;
 }

@@ -2017,6 +2017,14 @@ typedef struct { MpEnt **tab; int nb; } MpIx;
 int aname_has(ANameSet *s, const char *nm);
 void a_mark_subtree(Compiler *c, int id, char *inproc);
 int a_call_lifts_block(Compiler *c, int id);
+/* A lifted closure needs the enclosing block for both operations. */
+static inline int an_reads_implicit_block(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_YieldNode) return 1;
+  if (k != NK_CallNode || !nt_name_is(nt, id, SYM_BLOCK_GIVEN_P)) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  return r < 0 || nt_kind(nt, r) == NK_SelfNode;
+}
 int a_block_forwarded_to_proc(Compiler *c, int id);
 int a_scope_returns_a_yield(Compiler *c, int mi);
 void detect_bigint_loop_vars(Compiler *c);

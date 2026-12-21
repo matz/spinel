@@ -73,9 +73,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
   if (nt_is_lvar_kind(ty_k)) aname_add(out, nt_str(c->nt, id, "name"));
   /* Yield and block_given? read the forwarded block without a local read,
      so a lifted body needs an explicit capture of that parameter. */
-  if (ty_k == NK_YieldNode ||
-      (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
-       (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
+  if (an_reads_implicit_block(c->nt, id)) {
     Scope *ys = comp_scope_of(c, id);
     if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
       aname_add(out, ys->blk_param);
@@ -195,8 +193,8 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
        initialize it runs may keep the block) */
     if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
-    /* (a Proc's `call(&blk)`: the proc's body takes the block as a proc) */
-    if (rt == TY_PROC) return 1;
+    /* Proc and Method calls likewise materialize a forwarded block. */
+    if (rt == TY_PROC || (rt == TY_METHOD && is_method_block_call(nt_str(nt, nid, "name")))) return 1;
   }
   return 0;
 }
@@ -506,7 +504,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   /* a literal block on a first-class proc's .call is lifted onto the
      _sp_proc_blk side-channel as a real proc (#2648), so its captures need
      cells exactly like any other escaping block */
-  if (recv >= 0 && is_method_invoke(name)) {
+  if (recv >= 0 && is_method_block_call(name)) {
     TyKind rt = infer_type(c, recv);
     if (rt == TY_PROC && is_call_alias(name)) return 1;
     /* Method invocation also materializes its literal block, including when
@@ -517,8 +515,6 @@ int a_call_lifts_block(Compiler *c, int id) {
        values (sp_poly_callable_call_blk) */
     if (rt == TY_POLY && is_call_alias(name)) return 1;
   }
-  /* ...as does an UnboundMethod's bind_call, bind(obj).call with the block */
-  if (recv >= 0 && sp_streq(name, "bind_call") && infer_type(c, recv) == TY_METHOD) return 1;
   if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */

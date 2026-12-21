@@ -692,6 +692,7 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
 #define ARGOV_HANDLE   8u
 #define ARGOV_RETAINED 16u
 #define ARGOV_STORE    32u
+#define ARGOV_COPIED   64u  /* a spread's own copy of its source */
 /* Only an unconverted temporary can be reused as a value. A String
    may also carry the handle captured during evaluation. read_handle
    identifies the source of a direct byte read, even for a substitution
@@ -1556,9 +1557,22 @@ void emit_unreached_splat_count(Compiler *c, Scope *m, const int *argv, int argc
    rewrites them, and a nil value, skipped as if it were a raise, ran after
    the keywords, or never when their check raised. */
 void emit_args_run(Compiler *c, const int *argv, int argc);
+/* Only computed keys need a temporary of their own. */
+static inline int kw_operand_key(const NodeTable *nt, int elem) {
+  int key = nt_ref(nt, elem, "key");
+  return key >= 0 && nt_kind(nt, key) != NK_SymbolNode && nt_kind(nt, key) != NK_StringNode ? key : -1;
+}
 /* A positional list ending in a KeywordHashNode before &expr. The
    initializer can read the operands or the literal itself. */
 void emit_kw_arg_first(Compiler *c, int elem, int snapshot);
+/* Can evaluating the subtree change an Array or a Hash the program holds?
+   A call can, and so can one the program does not write (the to_s of an
+   interpolated object); a new value for a variable changes neither, nor
+   does a builtin's read. */
+int subtree_may_change_object(Compiler *c, int id);
+/* Can evaluating this later operand change what an earlier spread holds?
+   A `**` converted where it stands may run a to_hash of the program. */
+int dispatch_operand_runs(Compiler *c, int node);
 void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block);
 void emit_held_keyword_hash(Compiler *c, int id, int block);
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block);
@@ -3360,6 +3374,8 @@ int view_held_handle(int node);
    temp): the value is aliased rather than single-use fresh storage. */
 void view_retain(int slot);
 int view_retained(int node);
+int view_copied(int node);
+void view_mark_copied(int node, int start);
 /* A receiver used as an lvalue must not write into a trial operand. */
 void emit_recv_lvalue(Compiler *c, int node, Buf *b);
 int view_store_since(int first);

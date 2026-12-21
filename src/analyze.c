@@ -56476,6 +56476,11 @@ static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *can
   return cyc;
 }
 
+static NtWalkAction reads_implicit_block(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return an_reads_implicit_block(nt, id) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads
    have settled (an_phase_method_backstops can still widen a receiver to
@@ -56491,22 +56496,11 @@ static int an_lower_yielders(Compiler *c) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
     if (si >= 1 && si < ns) cand[si] = 1;
   }
-  /* `block_given?` marks a method yielding exactly as a `yield` does
-     (the block-aware marking above), so a method whose block use is
-     block_given? PLUS a value use of its &blk -- `x = blk`, a capture
-     in a proc, a `&blk` forward -- has the same problem a literal yield
-     has: the inline path emits no storage for the block while the value
-     use names it (`lv_blk` undeclared). It takes the same lowering. */
+  /* A lifted block that only asks block_given? needs access to the
+     enclosing method's block just as one that yields to it does. */
   for (int id = an_calls_named_first(c, "block_given?"); id >= 0; id = an_calls_named_next(id)) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
-    /* (and a method that creates a proc that `return`s, which the splice has no frame for: ret_proc below) */
-    if (si < 1 || si >= ns || cand[si] ||
-        !(c->scopes[si].blk_param_value_use || scope_creates_returning_proc(c, si))) continue;
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *cn = nt_str(nt, id, "name");
-    int r = nt_ref(nt, id, "receiver");
-    if (cn && sp_streq(cn, "block_given?") && (r < 0 || nt_kind(nt, r) == NK_SelfNode))
-      cand[si] = 1;
+    if (si >= 1 && si < ns && !cand[si] && an_reads_implicit_block(nt, id)) cand[si] = 1;
   }
   for (int mi = 1; mi < ns; mi++) {
     Scope *m = &c->scopes[mi];
@@ -56519,7 +56513,7 @@ static int an_lower_yielders(Compiler *c) {
   }
   if (!any_cand) { free(cand); return 0; }
   unsigned char *ycycle = an_yield_call_cycles(c, cand);
-  /* Collect every call whose block holds a `yield` per candidate scope once,
+  /* Collect calls whose blocks use the enclosing block once per scope,
      rather than scanning all CallNodes for every candidate on every pass. */
   typedef struct { int id, next; } YcEntry;
   int *yc_head = sp_xmalloc(sizeof(int) * (size_t)ns);
@@ -56530,7 +56524,7 @@ static int an_lower_yielders(Compiler *c) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
     if (si < 1 || si >= ns || !cand[si]) continue;
     int blk = nt_ref(nt, id, "block");
-    if (blk < 0 || !nt_subtree_has_kind(nt, blk, NK_YieldNode)) continue;
+    if (blk < 0 || !nt_walk_preorder(nt, blk, reads_implicit_block, NULL)) continue;
     SP_VEC_ENSURE(yc, cyc, nyc + 1, 16);
     yc[nyc] = (YcEntry){ id, yc_head[si] };
     yc_head[si] = nyc++;

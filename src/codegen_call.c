@@ -25903,18 +25903,6 @@ static int call_recv_path_root_call(Compiler *c, int id) {
   return p;
 }
 
-/* A nested argument or Method trampoline can call the very same method
-   on another class before the outer call fills its remaining defaults. */
-static CgClassArg class_arg_enter(void) {
-  CgClassArg saved = g_cg.fn.class_arg;
-  g_cg.fn.class_arg.borrowed = 1;
-  return saved;
-}
-static void class_arg_leave(CgClassArg saved) {
-  if (!g_cg.fn.class_arg.borrowed) free(g_cg.fn.class_arg.text);
-  g_cg.fn.class_arg = saved;
-}
-
 static void emit_call_in_frame(Compiler *c, int id, Buf *b);
 void emit_call(Compiler *c, int id, Buf *b) {
   CgClassArg saved = class_arg_enter();

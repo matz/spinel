@@ -1386,7 +1386,10 @@ typedef struct { char *mod; char *name; int offset; char *kind; } FfiReader; /* 
    method(:sym) / non-capturing lambda passed to an arg of this type becomes a
    compile-time trampoline that boxes the C args, calls the compiled method, and
    converts the result back. */
-typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_spec; int in_package; } FfiCallback;
+typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_spec; int in_package;
+                 int package_only;  /* `package_only: true` in a bundled package: C calls it back only inside the package's
+                                       own calls, so it does not refuse an offload declared outside the packages */
+} FfiCallback;
 typedef struct { char *name; char *spec; } FfiField;                 /* one ffi_struct member */
 typedef struct { char *mod; char *name; FfiField *fields; int nfields; } FfiStruct; /* ffi_struct */
 /* ffi_struct method dispatch (see ffi_struct_method, declared below Compiler). */
@@ -2828,6 +2831,9 @@ int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const cha
 /* ...that module's slot (its class in *mm, its key in *mk) where it is held as lv, the one the lookup without it
    finds, is: a read chooses between the two by the run (codegen_util.c); NULL for none */
 const LocalVar *const_may_mixin_ahead_slot(Compiler *c, int k, const char *nm, const LocalVar *lv, int *mm, const char **mk);
+/* K::NM where an included module ahead of NM's sure holder assigns NM under a condition: that module's slot, the
+   sure holder's in *sure (NULL for none such) */
+const LocalVar *const_flagged_mixin_pair(Compiler *c, int k, const char *nm, const LocalVar **sure);
 /* analyze_util.c: does class k or one above it reach the runtime's exception class nm (a module that includes
    Errno reaches Errno::ENOENT), its qualified name in out (when not NULL) */
 int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on);

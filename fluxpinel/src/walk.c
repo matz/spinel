@@ -817,6 +817,13 @@ static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int stri
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk);
 
+/* Whether the builtin entry m answers to_h of a Data as Enumerable's: the choice
+   that its alias made, or else the one the class has now. */
+static int fx_alias_data_enum_to_h(const FxMethod *m, sp_RbVal self, const char *name) {
+  if (m->data_to_h) return m->data_to_h == FX_DATA_TO_H_ENUM;
+  return fx_data_enum_to_h(self, name);
+}
+
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv) {
   return fx_invoke_at(m, NULL, self, argc, argv, NULL);
 }
@@ -854,7 +861,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     if (self.tag == SP_TAG_CLASS && fx_class_core(NULL, self, name, argc, argv, blk, &out)) return out;
     /* after the methods of a Struct, a method of Enumerable under an
        alias, over the each of the object */
-    if (fx_is_fx_object(self) ? fx_record_core(self, name, argc, argv, blk, &out) ||
+    if (fx_is_fx_object(self) ? (!fx_alias_data_enum_to_h(m, self, name) && fx_record_core(self, name, argc, argv, blk, &out)) ||
                                     fx_enum_core(self, name, argc, argv, blk, &out) ||
                                     fx_object_core(self, name, argc, argv, &out)
                               : fx_builtin_call(self, name, argc, argv, blk, &out))
@@ -2275,7 +2282,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
        go over the each of the object */
     /* (a Data that includes Enumerable answers to_h from Enumerable, which comes before Data's own) */
     const FxClass *rk = fx_record_of(fx_class_of(f->self));
-    int data_enum_to_h = rk && rk->record == FX_REC_DATA && !strcmp(name, "to_h") && fx_is_a(f->self, fx_builtin("Enumerable"));
+    int data_enum_to_h = fx_data_enum_to_h(f->self, name);
     if (rk && !data_enum_to_h && (!fx_record_enum(name) || !strcmp(name, "select") || !strcmp(name, "filter")) &&
         fx_record_core(f->self, name, argc, argv, blk, &out))
       return out;

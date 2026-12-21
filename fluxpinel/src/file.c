@@ -182,10 +182,12 @@ static long long fx_file_size_of(sp_RbVal v) {
   SP_GC_ROOT_STR(path);
   sp_file_path_check(path);
   if (fx_path_embedded(path)) {
+    /* the binary answers for its own paths, and never the disk */
     const char *clean = fx_path_clean(path);
     size_t len = 0;
     if (fx_embed_bytes(clean, &len) != NULL) return (long long)len;
     if (fx_embed_dir(clean)) return 0;
+    return -1;
   }
   return stat(path, &st) == 0 ? (long long)st.st_size : -1;
 }

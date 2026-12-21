@@ -3367,6 +3367,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_method_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b);

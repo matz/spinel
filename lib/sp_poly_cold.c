@@ -21861,6 +21861,23 @@ sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx) {
   }
   return sp_poly_index_poly(recv, idx);
 }
+/* to_h with a block on anything but an Array (a Hash, a Struct, a Range):
+   CRuby's messages name no index. The block's values, in order, ahead of
+   the Array conversion's own check; one that may give its pair by to_ary
+   is left to that check. */
+void sp_to_h_pairs_check_plain(sp_RbVal a) {
+  if (!(a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id))) return;
+  SP_GC_ROOT_RBVAL(a);
+  for (sp_int i = 0; i < sp_poly_length(a); i++) {
+    sp_RbVal e = sp_poly_arr_get(a, i);
+    if (sp_poly_is_user_obj(e)) return;
+    if (!(e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id)))
+      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(e)));
+    if (sp_poly_length(e) != 2)
+      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)",
+                                               (long long)sp_poly_length(e)));
+  }
+}
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_h_fn) {
     sp_RbVal h = sp_obj_to_h_fn(v);

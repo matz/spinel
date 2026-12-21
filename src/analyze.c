@@ -14766,6 +14766,9 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   if (an_interpose_recv_call(c, id, one_key ? "__to_h_key_subject" : "__to_h_subject", -1) < 0) return 0;
   int mapc = an_interpose_recv_call(c, id, "map", -1);
   if (mapc < 0) return 0;
+  /* (its values are checked as pairs with CRuby's messages for a receiver
+     that is not an Array, which name no index: emit_fold's boxed map) */
+  nt_node_set_int(nt, mapc, "to_h_pairs", 1);
   nt_node_set_ref(nt, mapc, "block", blk);
   nt_node_set_ref(nt, id, "block", -1);
   return 1;

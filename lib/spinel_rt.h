@@ -9141,6 +9141,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
    the [member, value] pairs Struct#to_h yields, where the value's own map
    yields its values; anything else is walked as it is. */
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
+void sp_to_h_pairs_check_plain(sp_RbVal a);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
 /* Hash#slice probes with the supplied key. Only an ordinary Hash can
    snapshot a mutable String before the probe. An identity Hash must

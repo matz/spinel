@@ -6409,6 +6409,14 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        walk answered nil from its recycled memory (#3801). */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", trecv2);
+    /* (a block's to_h maps first: is what it walks not an Array, whose
+       messages name the index, rewrite_poly_to_h_block) */
+    TyKind tplain_ty = res_poly2 ? TY_POLY_ARRAY : array_kind_ty(rk2);
+    int tplain2 = is_map2 && tplain_ty != TY_UNKNOWN && nt_int(nt, id, "to_h_pairs", 0) ? ++g_tmp : 0;
+    if (tplain2) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "int _t%d = !(_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id));\n", tplain2, trecv2, trecv2);
+    }
     /* nil is no collection: the length read below gave it a zero-trip loop
        and `nil.map { }` answered [] (#4485) */
     emit_indent(g_pre, g_indent);
@@ -6611,6 +6619,14 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
+    if (tplain2) {
+      emit_indent(g_pre, g_indent);
+      char tn[24];
+      snprintf(tn, sizeof tn, "_t%d", tres2);
+      buf_printf(g_pre, "if (_t%d) sp_to_h_pairs_check_plain(", tplain2);
+      emit_boxed_text(c, tplain_ty, tn, g_pre);
+      buf_puts(g_pre, ");\n");
+    }
     if (pair_view >= 0) view_pop(c, pair_view);
     view_pop(c, map_view);
     buf_printf(b, "_t%d", tres2);

@@ -133,6 +133,7 @@ static int fx_object_method_name(const char *name);
    the builtin method by its name (FX_M_BUILTIN), private when Kernel
    keeps it private. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name);
+static int fx_builtin_module_private(const FxClass *k, sp_sym name);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static FxClass *fx_builtin(const char *name);
 
@@ -182,13 +183,21 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   c->single = single;
 }
 
+static int fx_builtin_anc_has(const FxClass *k, sp_sym name);
+static int fx_undef_in(const FxClass *k, sp_sym name, int singleton);
+static int fx_basic_private(const char *name);
 /* undef and undef_method: an entry that stops the lookup of name at k, so
    the method of a superclass or a builtin method is no longer there.
    NameError when k has no such method to undefine. */
 static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   FxMethod *m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
   const char *n = sp_sym_to_s(name);
-  if (!m && (singleton || fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n))
+  /* a module has no Object among its ancestors, so only its own ancestors answer for a name */
+  /* a name that the module or an ancestor already undefines is missing too, as CRuby finds the undef entry */
+  const int missing = k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
+                    : !m && (fx_undef_in(k, name, singleton) ||
+                             ((singleton || fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
+  if (missing)
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
                                          k->is_module ? "module" : "class", k->name));
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
@@ -238,6 +247,18 @@ static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
     const FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF;
+  }
+  return 0;
+}
+
+/* Whether a builtin module among the ancestors of k has name. */
+static int fx_builtin_anc_has(const FxClass *k, sp_sym name) {
+  const char *n = sp_sym_to_s(name);
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
+    if (e->mod->cls_id >= 0) continue;
+    if (!strcmp(e->mod->name, "Kernel") ? (fx_kernel_private(n) && !fx_basic_private(n)) || fx_rs_instance("Kernel", n)
+                                        : fx_builtin_module_has(e->mod, name) || fx_builtin_module_private(e->mod, name))
+      return 1;
   }
   return 0;
 }
@@ -1352,6 +1373,11 @@ static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name
    the builtin methods answer. Kernel is left out. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name) {
   return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_instance(k->name, sp_sym_to_s(name));
+}
+
+/* Whether the builtin module k has name as a private method of its own, as Math has sqrt. */
+static int fx_builtin_module_private(const FxClass *k, sp_sym name) {
+  return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_private(k->name, sp_sym_to_s(name));
 }
 
 /* Whether the builtin class k, Class or Module, has the public method name

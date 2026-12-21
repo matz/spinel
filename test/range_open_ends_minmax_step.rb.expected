@@ -1,0 +1,12 @@
+"RangeError: cannot get the maximum of beginless range with custom comparison method"
+"RangeError: cannot get the maximum of endless range"
+"RangeError: cannot get the minimum of beginless range"
+"RangeError: cannot get the minimum of endless range with custom comparison method"
+3
+3
+1
+1
+"ArgumentError: #step for non-numeric beginless ranges is meaningless"
+"ArgumentError: #step for non-numeric beginless ranges is meaningless"
+((..10).step(1))
+[1, 3]

@@ -7121,6 +7121,12 @@ sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
     q->beg = recv; q->end = a0; q->excl = FALSE;
     q->step = a1.tag == SP_TAG_NIL ? sp_box_int(1) : a1;
   }
+  /* a beginless Range's blockless step is a sequence only where the step
+     and the end are numbers, as CRuby's range_step: (..10).step("a") and
+     (nil..nil).step(1) are its ArgumentError, where this answered an
+     Enumerator */
+  if ((form & SP_ASEQ_RANGE) && q->beg.tag == SP_TAG_NIL && !(sp_aseq_real_p(q->step) && sp_aseq_real_p(q->end)))
+    sp_raise_cls("ArgumentError", "#step for non-numeric beginless ranges is meaningless");
   /* a step that is no number (a String, a Symbol, a Range's nil): CRuby's call answers a
      plain Enumerator, `#<Enumerator: 1..10:step("x")>` whose size is nil,
      and its walk raises the TypeError adding the step to the begin does */

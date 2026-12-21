@@ -418,6 +418,8 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
     }
     return 0;
   }
+  if (!strcmp(cn, "Thread") && FX_IS("each_caller_location"))
+    return fx_each_caller_location(argc, argv, blk, out);
   /* the main thread exists once the scheduler runs */
   if (!strncmp(cn, "Thread", 6)) fx_sched_start();
   if (!strcmp(cn, "Thread")) {

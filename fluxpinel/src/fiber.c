@@ -25,6 +25,7 @@ typedef struct {
   const char *meth;
   int kw;                /* to_enum: the last of args is the keywords of the call */
   FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
+  unsigned char is_waiter; /* Process.detach waiter thread: exposes #pid from [:pid] */
 } FxFiberData;
 
 static void fx_fiber_data_scan(void *p) {
@@ -55,7 +56,20 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->kind = kind;
   d->recv = sp_box_nil();
   d->meth = NULL;
+  d->is_waiter = 0;
   return d;
+}
+
+static void fx_thread_set_waiter(sp_RbVal thr, sp_int pid) {
+  sp_thread *t = (sp_thread *)thr.v.p;
+  if (t->fiber && t->fiber->user_data) ((FxFiberData *)t->fiber->user_data)->is_waiter = 1;
+  sp_Thread_tls_set(t, sp_sym_intern("pid"), sp_box_int(pid));
+}
+
+static int fx_is_waiter_thread(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_THREAD || !r.v.p) return 0;
+  sp_thread *t = (sp_thread *)r.v.p;
+  return t->fiber && t->fiber->user_data && ((FxFiberData *)t->fiber->user_data)->is_waiter;
 }
 
 /* The value that resume, Fiber.yield and the like pass: nil, the one
@@ -529,6 +543,14 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
   return 0;
 }
 
+/* a thread made as the runtime makes it, for the waiter of Process.detach:
+   a Thread.new that the program redefines is not called */
+static sp_RbVal fx_thread_spawn(const FxBlock *blk) {
+  sp_RbVal out = sp_box_nil();
+  fx_fiber_class(fx_builtin("Thread"), "new", 0, NULL, blk, &out);
+  return out;
+}
+
 /* ---- an instance of a subclass of Thread::Queue or Thread::SizedQueue ---- */
 
 /* 2 for a subclass of Thread::Queue, 3 for one of Thread::SizedQueue, else 1.
@@ -649,6 +671,11 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_THREAD: {
     sp_thread *t = (sp_thread *)r.v.p;
+    if (FX_IS("pid") && fx_is_waiter_thread(r)) {
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      *out = sp_Thread_tls_get(t, sp_sym_intern("pid"));
+      return 1;
+    }
     if (FX_IS("raise")) {
       sp_Exception *e = fx_fiber_exc(argc, argv);
       SP_GC_ROOT(e);

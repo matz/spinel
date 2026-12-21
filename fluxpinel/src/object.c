@@ -1385,7 +1385,19 @@ static int fx_method_before(const FxClass *c, const FxMethod *m) {
    method of a module that the class includes: the own methods of a
    builtin class come before its included modules, as in CRuby. */
 static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name) {
-  if (fx_is_fx_object(recv) || !m || !m->owner->is_module) return 0;
+  if (fx_is_fx_object(recv) || !m) return 0;
+  /* A Process.detach waiter's #pid shadows a reopened Thread#pid (as
+     Process::Waiter < Thread does in CRuby), unless the waiter itself has
+     an explicit singleton method or extended module defining #pid. */
+  if (!strcmp(name, "pid") && fx_is_waiter_thread(recv)) {
+    const FxClass *sg = fx_singleton_of(recv, 0);
+    if (!sg) return 1;
+    const FxClass *thr = fx_builtin("Thread");
+    for (const FxEntry *e = fx_anc_first(sg); e && e->mod != thr; e = fx_anc_next(e))
+      if (e->mod == m->owner && !fx_method_before(thr, m)) return 0;
+    return 1;
+  }
+  if (!m->owner->is_module) return 0;
   const FxClass *cls = fx_class_of(recv);
   if (fx_method_before(cls, m)) return 0;
   /* a module extended onto or prepended to recv's singleton class comes before cls */

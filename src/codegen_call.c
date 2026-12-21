@@ -5128,6 +5128,11 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       buf_printf(hd, "%s _t%d = ", oint_ctype(rt), tr); emit_oint_expr(c, recv, rt, hd); buf_puts(hd, "; ");
       view_bind_temp_o(recv, tr);
     }
+    /* (a receiver that is nil, `y { nil }`, has no C value to hold: it runs here, and the arms read nil) */
+    else if (rt == TY_NIL) {
+      buf_puts(hd, "(void)("); emit_expr(c, recv, hd); buf_puts(hd, "); ");
+      view_bind(recv, "((void)0)");
+    }
     else {
       emit_ctype(c, rt, hd); buf_printf(hd, " _t%d = ", tr);
       emit_expr(c, recv, hd);

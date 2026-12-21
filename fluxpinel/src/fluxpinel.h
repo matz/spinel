@@ -696,6 +696,8 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
 static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out);
 static int fx_record_enum(const char *name);
+static int fx_is_env(sp_RbVal r);
+static sp_RbVal fx_env_hash(void);
 static int fx_data_enum_to_h(sp_RbVal r, const char *name);
 static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_record_first(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);

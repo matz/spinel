@@ -808,6 +808,17 @@ static int fx_try_convert_missing(sp_RbVal v, const char *meth, sp_RbVal *out) {
   }
 }
 
+/* Whether ENV answers meth: it forwards a name it does not handle to the
+   Hash snapshot of the environment, so ENV's to_hash is the snapshot's. Other
+   values have no runtime-backed converter here. */
+static int fx_env_responds(sp_RbVal v, const char *meth) {
+  if (!fx_is_env(v)) return 0;
+  SP_GC_SAVE();
+  sp_RbVal snap = fx_env_hash();
+  SP_GC_ROOT_RBVAL(snap);
+  return fx_builtin_responds(snap, meth);
+}
+
 static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
   if (is(v)) return v;
   SP_GC_ROOT_RBVAL(v);
@@ -818,7 +829,7 @@ static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls,
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
     if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args))) return sp_box_nil();
   }
-  if (fx_find_hook(v, meth)) {
+  if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
     r = fx_send(v, meth, 0, NULL);
   } else if (!fx_try_convert_missing(v, meth, &r)) {
     return sp_box_nil();

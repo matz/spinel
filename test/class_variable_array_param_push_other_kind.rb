@@ -19,3 +19,9 @@ p fl
 hh = {a: 1}
 H.new.keep_hash(hh)
 p hh
+class KwKeep
+  def self.keep(a:) = (@@x = a; @@x << :x; 0)
+end
+kv = [0.0]
+KwKeep.keep(a: kv)
+p kv

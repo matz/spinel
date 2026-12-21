@@ -1540,6 +1540,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_IntArray \* sp_Restore_s_apply(sp_Table \* lv_table, sp_IntArray \* lv_names)' "$$tmp/pcn.c" || { echo "infer-test: FAIL (a call naming a keyword a method lacks bound its positional parameters)"; ok=0; }; \
 	$(SPINEL) test/poly_dispatch_type_receiver_classes.rb -c --no-line-map -o "$$tmp/pdt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (poly_dispatch_type_receiver_classes: -c)"; ok=0; }; \
 	grep -q 'sp_int sp_as_int(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_oint sp_count(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_int sp_area_of(sp_int lv_i) {' "$$tmp/pdt.c" || { echo "infer-test: FAIL (a boxed call was typed from a class its receiver never holds)"; ok=0; }; \
+	for f in type join; do \
+	  $(SPINEL) test/native_class_subclass_dispatch_$$f.rb -c --no-line-map -o "$$tmp/ncsd.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (native_class_subclass_dispatch_$$f: -c)"; ok=0; }; \
+	  grep -Eq 'sp_IntArray \*( ?volatile)? *lv_f[lj][ ;]' "$$tmp/ncsd.c" || { echo "infer-test: FAIL (native_class_subclass_dispatch_$$f: an IO::Buffer the receiver never holds stayed an arm of a base class's dispatch and typed its subclasses' answer poly)"; ok=0; }; \
+	done; \
 	for sup in LoadError NoMemoryError SystemCallError SystemStackError; do \
 	  sed "s/^class NotFound < LoadError; end/class NotFound < $$sup; end/" test/exception_superclass_name_answer.rb > "$$tmp/esn.rb"; \
 	  $(SPINEL) "$$tmp/esn.rb" -c --no-line-map -o "$$tmp/esn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (exception_superclass_name_answer under $$sup: -c)"; ok=0; }; \

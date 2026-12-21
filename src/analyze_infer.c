@@ -4469,7 +4469,14 @@ TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
   for (int pi = 0; pi < npc; pi++) {
     int k = pcs[pi].cls;
     if (!an_poly_class_live(c, k)) continue;
-    if (c->classes[k].is_native_class) return TY_POLY;
+    if (c->classes[k].is_native_class) {
+      /* (a native class is a candidate of every name: one with neither a
+         binding nor a def of the name -- an IO::Buffer's arm of a base
+         class's dispatch to its subclasses' methods -- raises NoMethodError
+         there and answers nothing, so it leaves the type to the others) */
+      if (pcs[pi].mi < 0 && comp_native_method_find(c, k, name, 0, 0) < 0) continue;
+      return TY_POLY;
+    }
     TyKind kr;
     if (pcs[pi].rdcls >= 0) {
       /* a reader's arm answers its ivar, as the boxed dispatch's union

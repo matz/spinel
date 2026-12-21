@@ -24998,6 +24998,22 @@ static int bool_side_closed_vis(Compiler *c, int id, int recv, int mi) {
   if (an_call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
   return method_vis_for_caller(c, id, ci, nm);
 }
+/* A side with no def of its own (cplan_bool_sides) whose builtin answers
+   nothing of the name either: neither class has it in CRuby (Kernel's <=>
+   answers both), no Kernel method of the program's and no method_missing to take it. */
+static int bool_side_unanswered(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || nt_ref(c->nt, id, "block") >= 0) return 0;
+  int an; const int *av = call_args(c->nt, id, &an);
+  if (nt_argv_has(c->nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  /* (CRuby's own table for the two classes, through their ancestors) */
+  return core_method_vis("TrueClass", nm, 1, NULL) == 0 && core_method_vis("FalseClass", nm, 1, NULL) == 0 &&
+         !builtin_method_known("TrueClass", nm) && !builtin_method_known("FalseClass", nm) &&
+         !builtin_object_method_known(nm) && !comp_name_answered(c, "method_missing", 0) &&
+         !comp_name_answered(c, "respond_to_missing?", 0) &&
+         !reopened_owns(c, id, "Object", nm) && !reopened_owns(c, id, "Kernel", nm) &&
+         !reopened_owns(c, id, "BasicObject", nm) && !toplevel_def(c, id, nm);
+}
 static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int boxed, int ow, Buf *b) {
   Buf nb; memset(&nb, 0, sizeof nb);
   TyKind t;
@@ -25065,6 +25081,20 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
       free(nb.p);
       return;
     }
+  }
+  else if (bool_side_unanswered(c, id)) {
+    /* the side's class answers nothing of the name (the other side's
+       class defines it, or a module it includes does): CRuby's
+       NoMethodError for the value, once the arguments are evaluated */
+    const char *nm = nt_str(c->nt, id, "name");
+    int vac; const int *vav = call_args(c->nt, id, &vac);
+    buf_puts(b, "(");
+    for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr(c, vav[k], b); buf_puts(b, "), "); }
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", sp_box_bool(_t%d), 0, NULL)), ", nm, tb);
+    if (boxed) buf_puts(b, "sp_box_nil())");
+    else if (ow) buf_printf(b, "%s)", oint_nil(repr_as_ty(c, id)));
+    else buf_printf(b, "%s)", default_value_from_compiler(c, repr_as_ty(c, id)));
+    return;
   }
   else {
     t = an_read_builtin_arm(c, id, 0);

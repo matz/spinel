@@ -582,10 +582,11 @@ static int elab_block_when(Compiler *c, int call, int lazy) {
   /* (instance_eval and instance_exec run the block once, before they answer, on any receiver: certainly where no
      method of the program's may take the call, as one of its own or method_missing could) */
   if (c->lrec && elab_ie_runs_block_now(c, nm)) return ELAB_BLK_NOW;
-  /* (and so do Kernel's tap, then and yield_self, on any receiver that reaches Object: where no method of the
-     program's may take the call, read off the tree before the record has the program's names, and no class of the
+  /* (and so do Kernel's tap, then and yield_self, on any receiver that reaches Object, unless `&.` may skip the
+     call on nil: where no method of the program's may take the call, read off the tree before the record has the program's names, and no class of the
      program's descends from BasicObject alone) */
-  if (c->lrec && (sp_streq(nm, "tap") || sp_streq(nm, "then") || sp_streq(nm, "yield_self")) && !program_has_blank_slate(c) &&
+  if (c->lrec && (sp_streq(nm, "tap") || sp_streq(nm, "then") || sp_streq(nm, "yield_self")) && !nt_safe_nav(nt, call) &&
+      !program_has_blank_slate(c) &&
       (c->lrec->recorded || c->lrec->walk ? !elab_program_may_take(c, nm)
                                           : !ct_method_defined(c->nt, nm) && !ct_method_defined(c->nt, METHOD_MISSING_NAME)))
     return ELAB_BLK_NOW;

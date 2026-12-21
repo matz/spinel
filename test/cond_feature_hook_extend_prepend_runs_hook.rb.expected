@@ -1,0 +1,9 @@
+refused A
+[:extended, A]
+false
+pre B
+false
+false
+inc C
+false
+:kept

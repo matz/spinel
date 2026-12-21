@@ -30745,6 +30745,7 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
   emit_trace_node(c, id, 'c');
 #endif
   if (emit_cext_call(c, id, b) || emit_missing_call(c, id, b)) return;
+  refuse_sclass_reflect_call(c, id);
   /* (a boxed receiver's reader that leaves its `&b` unused is the blockless call, as the analysis types it:
      the emitters of a boxed receiver's builtins take no block, and the call fell through to a Hash's face) */
   { int r = nt_ref(c->nt, id, "receiver");

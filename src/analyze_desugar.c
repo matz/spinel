@@ -8739,6 +8739,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      (cvb_class_unanswered), so its last arm raises NoMethodError; and not
      for a Time maker, which rewrite_time_maker_class_value gives its arms */
   int cls_typed = rty == TY_CLASS;
+  /* (`X.singleton_class.const_get(:N)`: the singleton class's lookup is not X's, emit_const_get_call's) */
+  if (cls_typed && (sp_streq(nm, "const_get") || is_const_defined_name(nm)) && sclass_value_call(c, recv)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int const_own = !nt_int(nt, id, "dyn_arm", 0) && cvb_const_own(nt, nm, argc, argv, rty == TY_POLY);
   int reflect = cvb_reflect_name(nm, cls_typed) || const_own;

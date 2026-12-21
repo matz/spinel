@@ -2841,6 +2841,7 @@ int is_blk_param_call(Compiler *c, int node, int mi);
 int is_yield_or_blk_param_call(Compiler *c, int node);
 int ie_block_body(Compiler *c, int blk);
 int sclass_value_call(Compiler *c, int id);
+void refuse_sclass_reflect_call(Compiler *c, int id);
 int scope_body_last(Compiler *c, int mi);
 int yield_in_result_position(Compiler *c, int id);
 int str_in(const char *s, const char *const *set);

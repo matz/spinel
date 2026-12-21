@@ -219,7 +219,7 @@ struct LoadRecord {
   struct LrClass *cls; int ncls, ccls;
   SpStrSet literal_ids;  /* identifiers and literal Symbols compiled with the source */
   SpStrIntMap eval_ids;  /* name -> statements that intern it */
-  struct LrEvalId { int first, next; } *eval_sites;
+  struct LrEvalId { int first, next, in_call; } *eval_sites;
   int neval_sites, ceval_sites;
   char **names; int nnames, cnames;     /* the names the program defines methods by, sorted (lr_names_take) */
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
@@ -26072,14 +26072,18 @@ static int lr_literal_symbol_id(const NodeTable *nt, const int *par, int id) {
   return 1;
 }
 
-static void lr_note_id(LoadRecord *r, const char *id, int first) {
+static void lr_note_id_at(LoadRecord *r, const char *id, int first, int in_call) {
   if (first < 0) { sp_strset_add_copy(&r->literal_ids, id, 64); return; }
   if (sp_strset_has(&r->literal_ids, id)) return;
   int prev = sp_strint_get(&r->eval_ids, id, -1);
   if (prev >= 0 && r->eval_sites[prev].first == first) return;
   SP_VEC_ENSURE(r->eval_sites, r->ceval_sites, r->neval_sites + 1, 16);
-  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev };
+  r->eval_sites[r->neval_sites] = (struct LrEvalId){ first, prev, in_call };
   sp_strint_put_copy(&r->eval_ids, id, r->neval_sites++, 64);
+}
+
+static void lr_note_id(LoadRecord *r, const char *id, int first) {
+  lr_note_id_at(r, id, first, ID_AT_STATEMENT);
 }
 
 /* The parser also interns ordinary short Strings, so pool membership
@@ -26089,7 +26093,7 @@ static void lr_index_literal_ids(Compiler *c, const NodeTable *nt, const int *pa
   for (int i = 0; i < nt->count; i++) {
     int sym = nt_kind(nt, i) == NK_SymbolNode;
     if (sym && !lr_literal_symbol_id(nt, par, i)) continue;
-    const char *id = sym ? nt_str(nt, i, "value") : nt_sym_cstr(nt, nt_name_sym(nt, i));
+    const char *id = sym ? nt_str(nt, i, "value") : nt_wname(nt, i);
     if (!id) continue;
     lr_note_id(r, id, first);
     /* Assignment interns both names. A plain setter declaration
@@ -26140,6 +26144,40 @@ int elab_method_id_definer(Compiler *c, int node) {
 void elab_index_method_id(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !*name || builtin_interned_name(name) || sp_strset_has(&r->literal_ids, name)) return;
+  /* The builtin publishes the ID after both arguments run. A computed
+     name can match any observed ivar spelling. One marker per spelling
+     suffices: every computed store uses the same set of cells. */
+  if (ivar_name_ok(name)) {
+    /* Lowering a class receiver can replace the reflective call with
+       a shared setter. Its synthetic write names the original ivar.
+       The accessor definition alone does not intern that name. */
+    const NodeTable *nt = c->nt;
+    char setter[256];
+    snprintf(setter, sizeof setter, class_ivar_accessor_fmt[1], name + 1);
+    int nd;
+    const LrSite *defs = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, setter, &nd);
+    for (int j = 0; j < nd; j++) {
+      int d = defs[j].node;
+      if (nt_int(nt, d, "civ_accessor", 0) != 2) continue;
+      int n;
+      const int *body = nt_arr(nt, nt_ref(nt, d, "body"), "body", &n);
+      if (n && nt_kind(nt, body[0]) == NK_InstanceVariableWriteNode && sp_streq(nt_str(nt, body[0], "name"), name))
+        lr_note_id_at(r, name, d, ID_AT_CIV_SETTER);
+    }
+    int computed = 0;
+    for (int id = an_calls_named_first(c, "instance_variable_set"); id >= 0; id = an_calls_named_next(id)) {
+      int argc;
+      const int *args = nt_call_args(c->nt, id, &argc);
+      if (argc != 2) continue;
+      NodeKind kind = nt_kind(c->nt, args[0]);
+      if (kind == NK_StringNode) {
+        if (sp_streq(nt_str(c->nt, args[0], "content"), name)) lr_note_id_at(r, name, id, ID_AT_CALL);
+      } else if (kind != NK_SymbolNode && !computed) {
+        lr_note_id_at(r, name, id, ID_AT_COMPUTED_IVAR);
+        computed = 1;
+      }
+    }
+  }
   char *writer = setter_name_of(name);
   for (int w = 0; w <= 1; w++) {
     const LrVers *x = lr_vers(r, w ? writer : name);
@@ -26156,9 +26194,10 @@ void elab_index_method_id(Compiler *c, const char *name) {
   free(writer);
 }
 
-int elab_next_id_site(Compiler *c, int *evals) {
+int elab_next_id_site(Compiler *c, int *evals, int *in_call) {
   if (!*evals) return -1;
   const struct LrEvalId *site = &c->lrec->eval_sites[*evals - 1];
+  *in_call = site->in_call;
   *evals = site->next + 1;
   return site->first;
 }
@@ -26179,6 +26218,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   int uncertain = 0;
   for (int j = i; j >= 0; j = r->eval_sites[j].next) {
     int first = r->eval_sites[j].first;
+    if (r->eval_sites[j].in_call) { if (evals) uncertain = 1; continue; }
     int order = elab_cmp(elab_point_of(c, first), at);
     if (order == PROG_SAME && first != site && elab_method_id_definer(c, first)) {
       order = lr_run_order(c, first, site);

@@ -3440,10 +3440,6 @@ spinel: test/reject/refine_of_a_path_that_freezes.rb:4: Refinements are not supp
 spinel: test/reject/refine_of_a_qualified_target.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
 == test/reject/refine_of_a_qualified_target.rb [promote] rc=1
 spinel: test/reject/refine_of_a_qualified_target.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
-== test/reject/refine_of_a_value_not_a_module.rb [default] rc=1
-spinel: test/reject/refine_of_a_value_not_a_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
-== test/reject/refine_of_a_value_not_a_module.rb [promote] rc=1
-spinel: test/reject/refine_of_a_value_not_a_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
 == test/reject/refine_on_a_frozen_module.rb [default] rc=1
 spinel: test/reject/refine_on_a_frozen_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
 == test/reject/refine_on_a_frozen_module.rb [promote] rc=1

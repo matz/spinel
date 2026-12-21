@@ -757,6 +757,91 @@ static int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *ms
   }
   return 1;
 }
+/* The Ruby class of a literal value node, NULL for any other node */
+static const char *literal_value_class(NodeKind k) {
+  switch (k) {
+    case NK_IntegerNode: return "Integer";
+    case NK_FloatNode: return "Float";
+    case NK_StringNode: case NK_InterpolatedStringNode: return "String";
+    case NK_SymbolNode: return "Symbol";
+    case NK_NilNode: return "nil";
+    case NK_TrueNode: return "true";
+    case NK_FalseNode: return "false";
+    case NK_ArrayNode: return "Array";
+    case NK_HashNode: return "Hash";
+    case NK_RangeNode: return "Range";
+    default: return NULL;
+  }
+}
+
+/* `refine X do ... end` in a module's body where X names a constant the
+   top level writes once, with a literal value no Class or Module, before
+   the module (no class or module of the name, no const_set or
+   remove_const anywhere): CRuby's TypeError, "wrong argument type Integer
+   (expected Class or Module)", where the refine runs. The call becomes
+   that raise, its block a nil node, ahead of the refinement passes. */
+void refine_literal_target_raises(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "refine")) { any = 1; break; }
+  }
+  if (!any) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (sp_streq(nm, "const_set") || sp_streq(nm, "remove_const") || sp_streq(nm, "const_missing"))) return;
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (sp_streq(nm, "refine") || sp_streq(nm, "const_missing"))) return;
+  }
+  const int *par = comp_parent_map(c);
+  int top = nt_ref(nt, nt->root_id, "statements"), n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "", "refine") ||
+        nt_ref(nt, id, "receiver") >= 0) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an != 1 || nt_kind(nt, av[0]) != NK_ConstantReadNode) continue;
+    const char *cn = nt_str(nt, av[0], "name");
+    /* (a statement of a module's body, also inside a begin there) */
+    int owner = par[id];
+    while (owner >= 0 && (nt_kind(nt, owner) == NK_StatementsNode || nt_kind(nt, owner) == NK_BeginNode)) owner = par[owner];
+    if (!cn || owner < 0 || nt_kind(nt, owner) != NK_ModuleNode) continue;
+    /* (the one write of the name, a top-level statement before the module) */
+    int w = -1, nw = 0, decl = 0;
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, k) if (sp_streq(nt_str(nt, k, "name") ? nt_str(nt, k, "name") : "", cn)) { w = k; nw++; }
+    static const NodeKind DK[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantPathWriteNode, NK_ConstantOrWriteNode,
+                                   NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
+    for (size_t q = 0; q < sizeof DK / sizeof DK[0]; q++)
+      NT_FOREACH_KIND(nt, DK[q], k) {
+        int cp = DK[q] == NK_ClassNode || DK[q] == NK_ModuleNode || DK[q] == NK_ConstantPathWriteNode
+                 ? nt_ref(nt, k, DK[q] == NK_ConstantPathWriteNode ? "target" : "constant_path") : k;
+        const char *dn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+        if (dn && sp_streq(dn, cn)) decl = 1;
+      }
+    if (nw != 1 || decl || par[w] != top) continue;
+    const char *vc = literal_value_class(nt_kind(nt, nt_ref(nt, w, "value")));
+    if (!vc) continue;
+    /* (before the module: an earlier statement of the top level) */
+    int tn = 0, wi = -1, mi = -1;
+    const int *ts = nt_arr(nt, top, "body", &tn);
+    for (int i = 0; i < tn; i++) { if (ts[i] == w) wi = i; if (ts[i] == owner) mi = i; }
+    if (wi < 0 || mi < 0 || wi > mi) continue;
+    char msg[200];
+    snprintf(msg, sizeof msg, "wrong argument type %s (expected Class or Module)", vc);
+    long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+    nt_subtree_blank(nt, blk);
+    nt_node_set_ref(nt, id, "block", -1);
+    nt_subtree_blank(nt, nt_ref(nt, id, "arguments"));
+    exc_raise_node(nt, id, "TypeError", msg, ln, fl);
+    comp_grow_node_arrays(c);
+    par = comp_parent_map(c);
+  }
+}
+
 static int name_error_raise(NodeTable *nt, int rc, const char *msg, long long ln, long long fl) {
   return exc_raise_node(nt, rc, "NameError", msg, ln, fl);
 }

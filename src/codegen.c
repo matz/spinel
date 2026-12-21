@@ -5406,16 +5406,12 @@ int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
 static int g_cls_tok_mi = -1;
 static Buf g_cls_tok;   /* (an object's class value, emit_obj_class_value, spans several reads) */
 
-const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b) {
+/* The class argument and any default expressions must use the same value.
+   Copy it before releasing the token, which can itself be the incoming value. */
+const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value, Buf *b) {
   if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
-  int rc = recv_cls >= 0 || recv_cls <= -100 ? recv_cls : c->scopes[mi].class_id;
-  if (rc == c->scopes[mi].class_id && rc == comp_core_class(c, CORE_CLASS_REOPEN) && class_reopen_own_cmethod(c, mi))
-    rc = builtin_class_id("Class");
-  Buf tok; memset(&tok, 0, sizeof tok);
-  /* (-2: a builtin its class value carries by name alone, `Errno` or `Errno::ENOENT`: recv_val is that value) */
-  if (recv_cls == -2 && recv_val) buf_puts(&tok, recv_val);
-  else if (recv_val && cplan_rt_family(c, rc)) buf_puts(&tok, recv_val);
-  else buf_printf(&tok, "((sp_Class){%d, NULL})", rc);
+  Buf tok = {0};
+  buf_puts(&tok, value);
   buf_puts(b, tok.p);
   free(g_cls_tok.p);
   g_cls_tok = tok;
@@ -5423,12 +5419,28 @@ const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const c
   return ", ";
 }
 
+const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b) {
+  if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
+  int rc = recv_cls >= 0 || recv_cls <= -100 ? recv_cls : c->scopes[mi].class_id;
+  if (rc == c->scopes[mi].class_id && rc == comp_core_class(c, CORE_CLASS_REOPEN) && class_reopen_own_cmethod(c, mi))
+    rc = builtin_class_id("Class");
+  /* -2 is a builtin identified by name alone, such as Errno. */
+  if (recv_val && (recv_cls == -2 || cplan_rt_family(c, rc)))
+    return emit_cmethod_class_value_arg(c, mi, recv_val, b);
+  char value[64];
+  snprintf(value, sizeof value, "((sp_Class){%d, NULL})", rc);
+  return emit_cmethod_class_value_arg(c, mi, value, b);
+}
+
 /* The receiving class of class method `encl`, as C: its `_sp_cls`
    parameter, or, in a default of its parameter spelled at its call site,
    the class that call passed. */
+const char *cmethod_default_cls_token(Compiler *c, Scope *encl) {
+  return encl && open_default_method() == encl && g_cls_tok_mi == (int)(encl - c->scopes) ? g_cls_tok.p : NULL;
+}
 const char *cmethod_cls_token(Compiler *c, Scope *encl) {
-  if (encl && open_default_method() == encl && g_cls_tok_mi == (int)(encl - c->scopes)) return g_cls_tok.p;
-  return "_sp_cls";
+  const char *token = cmethod_default_cls_token(c, encl);
+  return token ? token : "_sp_cls";
 }
 /* ...and, in a yielding method (its body spliced where the call is), the class value its call site holds in g_self */
 const char *cmethod_self_cls(Compiler *c, Scope *encl) {

@@ -2330,6 +2330,20 @@ void compute_reachable(Compiler *c, int typed) {
         MARK_NAME("+");
         break; }
     }
+    /* A Range's step by an object walks by its begin's `+` (sp_aseq_pull_bad_step), which asks the step's
+       coerce where no call of the program does */
+    if (SN_FIRST("coerce") >= 0)
+      NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+        const char *nm = nt_str(c->nt, id, "name");
+        int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+        /* (`r.step(s)`, `r % s`, or the sequence they became, __aseq_step(r, s, nil)) */
+        int aseq = nm && sp_streq(nm, "__aseq_step") && an == 3;
+        if (!aseq && (!nm || !(sp_streq(nm, "step") || sp_streq(nm, "%")) || an != 1 || nt_ref(c->nt, id, "receiver") < 0)) continue;
+        TyKind at = typed ? comp_ntype(c, av[aseq ? 1 : 0]) : TY_UNKNOWN;
+        if (typed && !ty_is_untyped(at) && !ty_is_object(at)) continue;
+        MARK_NAME("coerce");
+        break;
+      }
     while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
 

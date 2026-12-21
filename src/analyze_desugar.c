@@ -9635,13 +9635,13 @@ int an_step_answers_aseq(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || !sp_streq(nm, "step") || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
-  if (nt_int(nt, id, "step_vals", 0)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc > 2 || nt_argv_kwh(nt, argv, argc) >= 0) return 0;
   TyKind rt = infer_type(c, recv);
   int range = rt == TY_RANGE || rt == TY_FLOAT_RANGE;
   if (!range && rt != TY_INT && rt != TY_FLOAT && rt != TY_BIGINT) return 0;
   if (range && argc > 1) return 0;
+  int no_number = 0;
   for (int i = 0; i < argc; i++) {
     TyKind at = infer_type(c, argv[i]);
     if (nt_kind(nt, argv[i]) == NK_SplatNode) return 0;
@@ -9654,7 +9654,7 @@ int an_step_answers_aseq(Compiler *c, int id) {
        sequence is built and its walk raises (sp_aseq_new). So is a Range's
        nil step, which is no default there */
     if (i == argc - 1 && (range || argc == 2) &&
-        (aseq_step_never_number(at) || (range && nt_kind(nt, argv[i]) == NK_NilNode))) continue;
+        (aseq_step_never_number(at) || (range && nt_kind(nt, argv[i]) == NK_NilNode))) { no_number = 1; continue; }
     /* a step held boxed (read out of an Array of mixed values) is either:
        the sequence decides by its value when it is built (sp_aseq_new).
        (One that may be a Rational or a Complex keeps the boxed walk.) */
@@ -9663,7 +9663,9 @@ int an_step_answers_aseq(Compiler *c, int id) {
         !cls_fact_may_hold_builtin(c, argv[i], CORE_COMPLEX)) continue;
     return 0;
   }
-  return 1;
+  /* (a step_values_consumer reads the values of a walk by numbers; one by a step that is no number
+     is the Enumerator's, which raises as the walk adds the step or answers what its coerce makes) */
+  return no_number || !nt_int(nt, id, "step_vals", 0);
 }
 
 /* Can the program give an OpenStruct a member named `name`: is the name a
@@ -9926,6 +9928,18 @@ int desugar_ostruct_member_shadow(Compiler *c) {
   }
   return changed;
 }
+/* Is call id `r.step(s) { }` over an Integer or Float Range, or `n.step(limit, s) { }`, by a step of
+   the program's objects? */
+static int step_block_by_object(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || argc < 1 || argc > 2 || nt_safe_nav(nt, id)) return 0;
+  TyKind rt = infer_type(c, recv);
+  int range = rt == TY_RANGE || rt == TY_FLOAT_RANGE;
+  if (range ? argc != 1 : argc != 2 || (rt != TY_INT && rt != TY_FLOAT)) return 0;
+  return ty_is_object(infer_type(c, argv[argc - 1])) && cplan_user(c, id).mi < 0;
+}
 /* A blockless n.step(limit, step), range.step(n) or range % n whose value
    is read as itself (an_step_answers_aseq) -> __aseq_step(recv, a0, a1):
    the Enumerator::ArithmeticSequence, built from the receiver and the
@@ -9942,6 +9956,17 @@ int desugar_arith_seq_step(Compiler *c) {
   int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
+    /* r.step(s) { } by a step of the program's objects -> r.step(s).each { }: the walk of the
+       Enumerator the blockless call answers, which adds the step by the begin's `+` */
+    if (step_block_by_object(c, id)) {
+      if (an_interpose_recv_call(c, id, "step", nt_ref(nt, id, "arguments")) < 0) continue;
+      nt_node_set_str(nt, id, "name", "each");
+      nt_node_set_ref(nt, id, "arguments", -1);
+      /* (the Enumerator#each fold would turn it back into the block-driven step) */
+      nt_node_set_int(nt, id, "lowered_each", 1);
+      changed = 1;
+      continue;
+    }
     if (!an_step_answers_aseq(c, id)) continue;
     if (infer_type(c, id) != TY_ENUMERATOR || cplan_user(c, id).mi >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");

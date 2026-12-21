@@ -1270,6 +1270,7 @@ module Psych
   # the tables are kept as written and answer what was written.
   @load_tags = {}
   @dump_tags = {}
+  @domain_types = {}
   def self.load_tags = @load_tags
   def self.load_tags=(tags)
     @load_tags = tags
@@ -1277,6 +1278,30 @@ module Psych
   def self.dump_tags = @dump_tags
   def self.dump_tags=(tags)
     @dump_tags = tags
+  end
+  def self.domain_types = @domain_types
+  def self.domain_types=(types)
+    @domain_types = types
+  end
+
+  def self.add_domain_type(domain, type_tag, &block)
+    key = ["tag", domain, type_tag].join(":")
+    domain_types[key] = [key, block]
+    domain_types["tag:#{type_tag}"] = [key, block]
+  end
+
+  def self.add_builtin_type(type_tag, &block)
+    key = ["tag", "yaml.org,2002", type_tag].join(":")
+    domain_types[key] = [key, block]
+  end
+
+  def self.remove_type(type_tag)
+    domain_types.delete(type_tag)
+  end
+
+  def self.add_tag(tag, klass)
+    load_tags[tag] = klass.name
+    dump_tags[klass] = tag
   end
 
   def self.load(yaml, permitted_classes: [Symbol], permitted_symbols: [], aliases: false, filename: nil,

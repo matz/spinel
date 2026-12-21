@@ -22814,6 +22814,22 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (recv >= 0 && name && (is_shift_op(name) || sp_streq(name, "curry")))
       changed |= bind_proc_operation(c, id, recv, name);
     changed |= bind_proc_block_arg(c, id);
+    /* `instance_exec(a, b, &obj.method(m))` with m only the run knows: the Method is called with instance_exec's
+       arguments, so they reach each method it may be, as a `.call(a, b)` on it does (bind_method_invocation) */
+    if (name && (sp_streq(name, "instance_exec") || sp_streq(name, "class_exec") || sp_streq(name, "module_exec"))) {
+      int ba = nt_ref(nt, id, "block");
+      int bx = ba >= 0 && nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
+      TyKind bxt = bx >= 0 ? infer_type(c, bx) : TY_UNKNOWN;
+      if (bxt == TY_METHOD) {
+        int *bnodes;
+        int bn = method_recv_nodes(c, bx, &bnodes);
+        if (!method_recv_all_named(c, bx, bn)) changed |= bind_boxed_args_to_captures(c, id, &caps, &ctmi, &ncaps);
+        free(bnodes);
+      }
+      /* (a Method held boxed: whichever it is, as a boxed receiver's `.call` binds) */
+      else if (bxt == TY_POLY && boxed_recv_may_be_callable(c, bx, "call"))
+        changed |= bind_boxed_args_to_captures(c, id, &caps, &ctmi, &ncaps);
+    }
     if (recv < 0 && c->an.ie_bind_lambda && name && sp_streq(name, "__ie_bind")) changed |= bind_ie_bind(c, id);
 
     if (recv < 0) {

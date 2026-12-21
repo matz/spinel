@@ -508,7 +508,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
          stays empty), and held as the shared handle a variable carries; any other value through its #to_s, nil
          being no message */
       Buf mh; memset(&mh, 0, sizeof mh);
-      int hm = sm && exc_msg_handle(c, argv[0], &mh);
+      /* (any String message, `(a; s)` too, is held as its object: exc_msg_hold) */
+      int mk = -1, hm = sm && exc_msg_hold(c, argv[0], b, &mh, &mk);
       buf_puts(b, "sp_box_obj(");
       if (hm) buf_puts(b, "sp_exc_attach_msg(");
       if (sm) {
@@ -517,7 +518,9 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       } else buf_printf(b, "sp_exc_exception_poly((sp_Exception *)_t%d.v.p, _t%d", t, ta);
       buf_puts(b, ")");
       if (hm) buf_printf(b, ", %s)", mh.p);
-      buf_printf(b, ", _t%d.cls_id); })", t);
+      buf_printf(b, ", _t%d.cls_id)", t);
+      if (hm) exc_msg_release(b, mk);
+      buf_puts(b, "; })");
       free(mh.p);
       return 1;
     }

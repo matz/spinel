@@ -6000,7 +6000,17 @@ static int ct_struct_member(Compiler *c, int cls, const char *name) {
     const ClassInfo *ci = &c->classes[k];
     if (!ci->is_struct && (wr || !ci->is_data)) continue;
     for (int j = 0; j < ci->nmembers; j++)
-      if (ci->ivars[j] && sp_streq(ci->ivars[j] + 1, wr ? base : name)) return k;
+      if (ci->ivars[j] && sp_streq(ci->ivars[j] + 1, wr ? base : name)) {
+        /* a subclass lists its parent's members too: the member is the topmost class's that has it */
+        for (int p = ci->parent; p >= 0 && p < c->nclasses && (c->classes[p].is_struct || c->classes[p].is_data); p = c->classes[p].parent) {
+          int has = 0;
+          for (int i = 0; i < c->classes[p].nmembers; i++)
+            if (c->classes[p].ivars[i] && sp_streq(c->classes[p].ivars[i] + 1, wr ? base : name)) has = 1;
+          if (!has) break;
+          k = p;
+        }
+        return k;
+      }
   }
   return -1;
 }
@@ -6069,7 +6079,8 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
   if (a->pos < 0) {
     a->node = elab_accessor_node(c, cls, name);
     a->pos = a->node >= 0;
-    a->owner = a->node >= 0 && c->node_cbody[a->node] >= 0 ? c->node_cbody[a->node] : ct_accessor_class(c, cls, name);
+    int sm = a->node < 0 ? ct_struct_member(c, cls, name) : -1;   /* (a member a subclass inherits is the Struct's) */
+    a->owner = a->node >= 0 && c->node_cbody[a->node] >= 0 ? c->node_cbody[a->node] : sm >= 0 ? sm : ct_accessor_class(c, cls, name);
   }
 }
 /* Does node id make the implied call `name` on operand op (a node, or an

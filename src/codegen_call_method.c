@@ -254,6 +254,17 @@ static const char *method_desc_class_name(Compiler *c, int ci) {
   return rn ? rn : c->classes[ci].name;
 }
 
+/* ...and as Class#inspect writes it: a keyword_init Struct class, or a subclass of one,
+   carries `(keyword_init: true)` */
+static const char *method_desc_inspect_name(Compiler *c, int ci) {
+  const char *nm = method_desc_class_name(c, ci);
+  if (!comp_class_kw_init(c, ci)) return nm;
+  size_t n = strlen(nm) + 24;
+  char *r = sp_xmalloc(n);
+  snprintf(r, n, "%s(keyword_init: true)", nm);
+  return r;
+}
+
 /* Has the owner class a newer method of the name the copy of an alias is a
    copy of (CRuby renders a class-side alias of a replaced body with the
    owner after the receiver's class) */
@@ -422,19 +433,19 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   else if (bo && !unbound && rc >= 0) buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), bo);
   else if (bo) buf_puts(&d, bo);
   else if (om >= 0 && !unbound && rc >= 0)
-    buf_printf(&d, m->is_cmethod ? "#<Class:%s>(%s)" : "%s(%s)", method_desc_class_name(c, rc), ow);
+    buf_printf(&d, m->is_cmethod ? "#<Class:%s>(%s)" : "%s(%s)", method_desc_inspect_name(c, rc), ow);
   /* ...and a bound Method of an alias's copy names the receiver's class ahead of the def's */
   else if (ali && !unbound && rc >= 0 && rc != owci && (!m->is_cmethod || alias_orig_replaced(c, m, owci, orig)))
-    buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), ow);
+    buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
   /* ...and so does a bound Method of a def its receiver's class inherits (`K(B)#x`; a class method's `K(B).x`) */
   else if (!unbound && rc >= 0 && owci >= 0 && rc != owci && is_descendant(c, rc, owci))
-    buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), ow);
+    buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
   /* ...as does one bound to a subclass instance of the owner its wrapper
      stands for (`S(String)`; the receiver's own class alone when it is the
      owner's) */
   else if (bam && !unbound && rc >= 0 && (owci < 0 || rc != owci))
-    buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), ow);
-  else buf_puts(&d, ow);
+    buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, rc), ow);
+  else buf_puts(&d, owci >= 0 ? method_desc_inspect_name(c, owci) : ow);
   buf_printf(&d, "%c%s", sep, nm);
   /* a Method named apart from its def (an alias's) writes the def's name
      after its own, `C#bar(foo)(...)`, as CRuby does */
@@ -1084,8 +1095,8 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
       Buf d; memset(&d, 0, sizeof d);
       buf_printf(&d, "#<%s: ", unbound ? "UnboundMethod" : "Method");
       if (own != arms[i].cls && !unbound)
-        buf_printf(&d, "%s(%s)", method_desc_class_name(c, arms[i].cls), method_desc_class_name(c, own));
-      else buf_puts(&d, method_desc_class_name(c, own));
+        buf_printf(&d, "%s(%s)", method_desc_inspect_name(c, arms[i].cls), method_desc_class_name(c, own));
+      else buf_puts(&d, method_desc_inspect_name(c, own));
       buf_printf(&d, "#%s(%s)", sym, arms[i].kind == CP_CARM_WRITER ? "_" : "");
       if (ln > 0) buf_printf(&d, " %s:%d", file, ln);
       buf_puts(&d, ">");
@@ -2411,7 +2422,10 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
                                                                      : c->classes[ocid].name) : "Object";
     buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
     buf_puts(b, "), ");
+    /* (a keyword_init Struct class, by its index: its inspect carries the suffix) */
+    int kwc = osg ? -1 : ocid >= 0 ? ocid : bown ? comp_class_at_ruby_path(c, bown) : -1;
     if (osg) emit_method_owner_class(c, mn, target, unbound, b);
+    else if (kwc >= 0 && comp_class_kw_init(c, kwc)) buf_printf(b, "((sp_Class){%d, NULL})", kwc);
     else emit_builtin_class_value(c, ocn, b);
     buf_puts(b, ")");
     return 1;

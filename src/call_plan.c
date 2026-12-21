@@ -93,10 +93,11 @@ struct CplanMemo {
      Per method scope e and name ni of root_names, root_nm keeps the selves whose answers for the name may differ:
      the base's classes, one plain class for those whose chain has no method of the name, and the class sides
      likewise (bare_root_list), the nr that answer for the rest last, built in root_scr and kept at the size it lists */
-  /* cplan_recv_root_override's answers per call node (recv_ro[id]: the class and root method asked, the answer + 1),
+  /* cplan_recv_root_override's answers per call node (recv_ro[id]: the class and root method asked, the record's
+     generation and the node count read, the answer + 1),
      kept under rtr_key: it reads the tables alone, and a walk of every descendant at every inference pass grew as
      the classes times the call sites */
-  struct RecvRo { int scls, mi; unsigned char ans; } *recv_ro;
+  struct RecvRo { int scls, mi, nodes; unsigned long hg; unsigned char ans; } *recv_ro;
   int crecv_ro;
   struct SelKey root_key;
   int root_ok, root_nmm, root_rep[2];
@@ -359,10 +360,10 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
      the load record cannot place, `Sub.send(:private, :m)` -- is checked by
      no arm: the old path) */
   if (explicit_recv && elab_method_vis_unplaced(c, name)) return 0;
-  /* (...and so is a word any class or module but the root's owner holds:
-     one in a module a descendant includes or prepends changes that arm too) */
-  for (int k = 0; explicit_recv && k < c->nclasses; k++)
-    if (k != oci && k != c->toplevel_class && elab_history_vis_word(c, k, 0, name)) return 0;
+  /* (...and so is a word a class on the receiver's chains holds, or a module
+     that may be mixed into one: one in a module a descendant includes changes
+     that arm too; Object's and main's change the root's alone) */
+  if (explicit_recv && elab_chain_vis_word(c, scls, name)) return 0;
   int nd = 0, found = 0;
   const int *ds = comp_descendants(c, scls, &nd);
   for (int i = 0; i < nd; i++) {
@@ -419,9 +420,12 @@ int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi) {
     memset(m->recv_ro + m->crecv_ro, 0, sizeof *m->recv_ro * (size_t)(nc - m->crecv_ro));
     m->crecv_ro = nc;
   }
+  /* (the record's histories and the program's nodes, which the visibility
+     words are read from, are of the answer too: elab_hist_gen, nt->count) */
   struct RecvRo *e = &m->recv_ro[id];
-  if (!e->ans || e->scls != scls || e->mi != root_mi)
-    *e = (struct RecvRo){ scls, root_mi, (unsigned char)(root_override_arms(c, id, scls, root_mi, name, 1) + 1) };
+  unsigned long hg = elab_hist_gen(c);
+  if (!e->ans || e->scls != scls || e->mi != root_mi || e->hg != hg || e->nodes != nt->count)
+    *e = (struct RecvRo){ scls, root_mi, nt->count, hg, (unsigned char)(root_override_arms(c, id, scls, root_mi, name, 1) + 1) };
   return e->ans - 1;
 }
 

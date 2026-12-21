@@ -16340,6 +16340,34 @@ int elab_word_history_cell(Compiler *c, int cls, int sg, const char *name, int *
   *vis = h->v[0].vis;
   return (int)(h - r->hist);
 }
+/* See analyze.h. */
+int elab_chain_vis_word(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded && name && cls >= 0 && cls < c->nclasses ? lr_vers(r, name) : NULL;
+  int oci = comp_core_class(c, CORE_OBJECT), nd = 0;
+  const int *ds = x ? comp_descendants(c, cls, &nd) : NULL;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    int word = 0;
+    for (int j = 0; j < h->n && !word; j++) word = h->v[j].kind == LR_VIS && !h->v[j].unplaced && !h->v[j].absent;
+    if (!word || h->b) continue;
+    int a = h->a;
+    if (a == LR_MAIN || a == oci || a == c->toplevel_class) continue;
+    if (a < 0 || a >= c->nclasses) return 1;
+    /* (a module counts where it may be mixed into a class of the chains, onto an object too: lr_may_mix_in) */
+    if (comp_class_is_module(c, &c->classes[a])) {
+      if (lr_may_mix_in(c, cls, a)) return 1;
+      for (int k = 0; k < nd; k++)
+        if (lr_may_mix_in(c, ds[k], a)) return 1;
+      continue;
+    }
+    for (int k = cls, d = 0; k >= 0 && d <= lr_chain_bound(c); k = lr_super(c, k), d++)
+      if (k == a) return 1;
+    for (int k = 0; k < nd; k++)
+      if (ds[k] == a) return 1;
+  }
+  return 0;
+}
 int elab_history_vis_word(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg != 0, name, 0) : NULL;

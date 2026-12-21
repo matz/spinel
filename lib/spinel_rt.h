@@ -1112,7 +1112,7 @@ static SP_O0_INLINE const char *sp_str_frozen_name(const char *s) {
   static SP_TLS const char **src = NULL, **frz = NULL;
   static SP_TLS int n = 0, cap = 0;
   if (!s) return NULL;
-  if (((const unsigned char *)s)[-1] != 0xff)
+  if (((const unsigned char *)s)[-1] != SP_STR_MARKER_STATIC)
     return sp_str_dedup_as(s, sp_str_ascii_only(s));
   for (int i = 0; i < n; i++) if (src[i] == s) return frz[i];
   if (n == cap) {
@@ -1132,19 +1132,19 @@ static inline const char *sp_str_freeze_val(const char *s) {
   if (!s) return s;
   if (sp_str_is_locked(s)) sp_raise_locked_str();
   unsigned char m = ((const unsigned char *)s)[-1];
-  if (m == 0xfe) {
+  if (m == SP_STR_MARKER_HEAP) {
     /* a frozen heap string is immortal, as a literal is: the sweep is told */
-    ((unsigned char *)s)[-1] = 0xf1;
+    ((unsigned char *)s)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(s);
     return s;
   }
-  if (m == 0xff || m == 0xf1 || m != 0xfd) {
+  if (m == SP_STR_MARKER_STATIC || m == SP_STR_MARKER_FROZEN || m != SP_STR_MARKER_PAYLOAD) {
     /* rodata literal or already frozen: copy to heap and freeze */
     if (sp_str_is_frozen_val(s)) return s;  /* already heap-frozen */
     size_t n = strlen(s);
     char *r = sp_str_alloc(n);
     memcpy(r, s, n);
-    ((unsigned char *)r)[-1] = 0xf1;
+    ((unsigned char *)r)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(r);
     return r;
   }
@@ -16189,7 +16189,7 @@ SP_NO_POLY_FALLBACK sp_sym sp_sym_intern_n(const char *s, size_t n) { (void)s; (
    other cases; at -Oz that call and the adoption were not inlined, and an
    interpolated String paid both calls (#10651) */
 static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfe) {
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_HEAP) {
     sp_str_hdr *h = ((sp_str_hdr *)(void *)(s - 1)) - 1;
     sp_String *o = (sp_String *)(void *)h->next;
     if (o && (const char *)(o + 1) == (const char *)h) {
@@ -16198,7 +16198,7 @@ static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const 
 #ifdef SP_THREADS
       SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
 #endif
-      ((unsigned char *)s)[-1] = 0xfd;
+      ((unsigned char *)s)[-1] = SP_STR_MARKER_PAYLOAD;
       return o;
     }
   }
@@ -16214,7 +16214,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, cons
    handle can change under the hold (`s.concat(s, s)` reads s after the first
    append grew it) */
 static inline const char *sp_strface_bc_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfd && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }
@@ -16225,7 +16225,7 @@ static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) 
    (the receiver, as CRuby's mutator answers); other bytes were a String no
    one holds, and the new bytes are the answer (emit_str_mut_writeback) */
 static inline const char *sp_strface_write_through(const char *recv, const char *nb) {
-  if (recv && nb && ((const unsigned char *)recv)[-1] == 0xfd) {
+  if (recv && nb && ((const unsigned char *)recv)[-1] == SP_STR_MARKER_PAYLOAD) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(recv))->next;
     if (o) { SP_GC_ROOT_STR(nb); sp_String_set_bin_enc(o, nb); return o->data; }
   }

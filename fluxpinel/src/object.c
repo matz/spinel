@@ -3728,8 +3728,8 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     if (e->mod == sg) at = n;
     mods[n++] = e->mod;
   }
-  if (sg->super && sg->super->singleton && !sg->super->attached) {
-    /* the clone of a clone: the source's singleton class stands in for itself, whose own methods and extends are
+  if (at == 0 && sg->super && sg->super->singleton && !sg->super->attached) {
+    /* the clone of a clone with no prepends of its own: the source's singleton class stands in for itself, whose own methods and extends are
        copied over its superclass, the source singleton class the first clone was made from */
     fx_class_set_super(dg, sg->super);
     for (int i = n - 1; i > at; i--)
@@ -3741,7 +3741,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     }
     fx_methods_gen++;
   } else if (at > 0) {
-    /* CRuby's layout when the source singleton class has prepended modules (or is itself such a clone's): the clone's singleton class is empty
+    /* CRuby's layout when the source singleton class has prepended modules: the clone's singleton class is empty
        and its superclass is the live source singleton class, so a method the source defines later is found, and
        the ancestors read [clone's, prepends, source's, extends, ...] */
     fx_class_set_super(dg, sg);

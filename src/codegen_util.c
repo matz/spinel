@@ -4311,18 +4311,13 @@ static const LocalVar *const_resolved_value_slot(Compiler *c, int id, int owner,
   HolderRef h;
   return cls < 0 && holder_const_slot(c, -1, key, &h) ? h.lv : NULL;
 }
-/* The top level's constant a bare read `id` of a class's own slot lv goes on to while the class has not assigned
-   it yet (a lambda the class body runs before its `V = 2`), held as lv is; NULL for none */
+/* Emission and pruning need the same compatible fallback holder. */
 static const LocalVar *const_read_unset_fallback(Compiler *c, int id, const LocalVar *lv) {
   if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode || !const_has_flag(lv)) return NULL;
-  if (!elab_const_reaches_object(c, id, const_bare_read_class(c, id))) return NULL;
-  const char *leaf = nt_str(c->nt, id, "name");
-  /* (only a top-level class's own, `D__V`: a class nested in a module would go on to the module's) */
-  const char *sep = strstr(lv->name, "__");
-  if (!sep || strstr(sep + 2, "__")) return NULL;
-  HolderRef top;
-  if (!leaf || sp_streq(lv->name, leaf) || !holder_const_slot(c, id, leaf, &top)) return NULL;
-  return const_fallback_matches(c, lv, top.lv) ? top.lv : NULL;
+  const char *key = elab_const_unset_key(c, id, lv->name);
+  HolderRef alt;
+  if (!key || !holder_const_slot(c, id, key, &alt)) return NULL;
+  return const_fallback_matches(c, lv, alt.lv) ? alt.lv : NULL;
 }
 /* A constant read can run on both sides of an include. Keep the two
    compatible slots and the ancestry edge that selects between them. */
@@ -4459,7 +4454,7 @@ static void emit_const_slot_value(Compiler *c, int id, const LocalVar *lv, const
     return;
   }
   /* A bare `V` that names a class's own V the class body may not have assigned yet (a lambda the body runs
-     before `V = 2`): CRuby's lookup goes on to the top level's V while the class's is unset */
+     before `V = 2`): use the next constant in lookup order while the class's is unset */
   const LocalVar *tv = !slot && const_recv_held(c, id) < 0 ? const_read_unset_fallback(c, id, lv) : NULL;
   if (tv) {
     buf_printf(b, "(cst_%s__set ? ", lv->name);
@@ -9850,7 +9845,7 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   }
   const LocalVar *alt = const_mixin_fallback_slot(c, id);
   if (alt) cp_mark_const_live(cp_const_index(c, alt), pruned, wl, wl_tail);
-  /* (and the top level's the read goes on to while the class's is unset) */
+  /* (and the fallback the read can reach while the class's slot is unset) */
   const LocalVar *ufv = ci2 >= 0 ? const_read_unset_fallback(c, id, ch.lv) : NULL;
   if (ufv && cp_const_index(c, ufv) >= 0) cp_mark_const_live(cp_const_index(c, ufv), pruned, wl, wl_tail);
   if (k == NK_ConstantPathNode) {

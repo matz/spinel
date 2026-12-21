@@ -29514,7 +29514,7 @@ static void emit_anc_dyn_replay(Compiler *c, const unsigned char *has_guard, con
     if (has_guard[ci] && !reopened_builtin_chain_id(c, ci)) buf_printf(b, "  case %d: return 1;\n", ci);
   }
   buf_puts(b, "  default: return 0;\n  }\n}\n");
-  buf_printf(b, "static int sp_anc_replay_walk(int site_cls,int raw_cls,sp_Class want,sp_PolyArray *a,int *next_cls){\n"
+  buf_printf(b, "static int sp_anc_replay_walk(int site_cls,int raw_cls,sp_Class want,sp_PolyArray *a,int before,int *next_cls){\n"
                 "  sp_AncVec *st=(sp_AncVec*)malloc(sizeof(sp_AncVec)*%d);\n"
                 "  sp_AncIdx *ib=(sp_AncIdx*)malloc(sizeof(sp_AncIdx)*%d);\n"
                 "  sp_anc_replay_build(st,ib);\n"
@@ -29522,13 +29522,14 @@ static void emit_anc_dyn_replay(Compiler *c, const unsigned char *has_guard, con
                 "  while(d>=0&&!sp_anc_drb[d]){\n"
                 "    for(int k=0;k<st[d].n;k++){\n"
                 "      int m=(first&&k==st[d].orig)?raw_cls:st[d].v[k];\n"
+                "      if(before>=0&&m==before){rc=-1;break;}\n"
                 "      if(sp_anc_step_id(a,want,m)){rc=1;break;}\n    }\n"
                 "    first=0;\n"
                 "    if(rc)break;\n"
                 "    if(sp_anc_dmod[d]){last=-1;break;}\n"
                 "    last=sp_anc_dcls[d];\n"
                 "    d=sp_anc_dsup[d];\n  }\n"
-                "  sp_anc_replay_free(st,ib); free(st); free(ib); *next_cls=last; return rc;\n}\n", n_dyn, n_dyn);
+                "  sp_anc_replay_free(st,ib); free(st); free(ib); if(next_cls)*next_cls=last; return rc>0;\n}\n", n_dyn, n_dyn);
   buf_printf(b, "SP_UNUSED static int sp_anc_replay_builtin(int d,int prep,int bid,sp_Class want,sp_PolyArray *a){\n"
                 "  sp_AncVec *st=(sp_AncVec*)malloc(sizeof(sp_AncVec)*%d);\n"
                 "  sp_AncIdx *ib=(sp_AncIdx*)malloc(sizeof(sp_AncIdx)*%d);\n"
@@ -29847,8 +29848,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
       for (int g = 0, ge; g < nmx; g = ge) {
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
+        /* All arguments of one include or prepend share a statement
+           cell. Any one of them can shadow an inherited constant. */
         int prep = mx[g].kind == LR_PREPEND;
-        int cell = elab_mixin_anc_late(c, ci, &mx[g]) ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
+        int cell = 0;
+        for (int x = g; x < ge; x++) {
+          if (!elab_mixin_anc_late(c, ci, &mx[x])) continue;
+          cell = (int)nt_int(c->nt, mx[x].node, "mixin_anc_cell", 0);
+          break;
+        }
         if ((mx[g].kind == LR_EXTEND || mx[g].kind == LR_SG_PREPEND) && cell) { any_ext_guard = 1; continue; }
         if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         char guard[64] = "";
@@ -30037,7 +30045,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       emit_class_value_key(c, -1, "cur", b);
       buf_puts(b, ");\n      if(sp_anc_is_dyn(_dk)){\n"
                   "        int _nx=-1;\n"
-                  "        if(sp_anc_replay_walk(_dk,(int)cur.cls_id,want,a,&_nx))return 1;\n"
+                  "        if(sp_anc_replay_walk(_dk,(int)cur.cls_id,want,a,-1,&_nx))return 1;\n"
                   "        if(_nx<0)break;\n"
                   "        sp_Class _nc=sp_class_superclass(((sp_Class){_nx}));\n"
                   "        if(sp_class_eq(_nc,((sp_Class){_nx})))break;\n"

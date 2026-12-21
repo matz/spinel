@@ -7157,11 +7157,18 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       /* Nor is it a guess on a call that may answer an Array, typed or
          boxed (`x.to_s.scan(re) << 99`, where a StringIO's `<<` is another
          class's) */
-      if (sp_streq(name, "<<") && recv >= 0 &&
+      /* (the receiver `(a; x)` is x, its last statement) */
+      int rlast = recv;
+      for (int d = 0; rlast >= 0 && d < 16 && nt_kind(nt, rlast) == NK_ParenthesesNode; d++) {
+        int pb = nt_ref(nt, rlast, "body"), pn = 0;
+        const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+        rlast = pn > 0 ? ps[pn - 1] : -1;
+      }
+      if (sp_streq(name, "<<") && rlast >= 0 &&
           (an_user_defines_method(c, "<<") || an_native_defines_method(c, "<<")) &&
-          unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 && !local_param_alias(c, recv) &&
-          !recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0 &&
-          !shl_recv_answers_array(c, recv)) return 0;
+          unassigned_param_read(c, comp_scope_of(c, rlast), rlast) < 0 && !local_param_alias(c, rlast) &&
+          !recv_has_array_write(c, rlast) && comp_ty_ary_root(c, infer_type(c, rlast)) < 0 &&
+          !shl_recv_answers_array(c, rlast)) return 0;
       is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
       for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
       if (an == 1) vnode = argv[0];

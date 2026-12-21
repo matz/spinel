@@ -7196,11 +7196,17 @@ static sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b);
 /* Proc#>> / #<< compose rather than shift. sp_Proc is not declared yet here,
    so go through a void* shim defined beside sp_proc_compose (#2880). */
 static void *sp_proc_compose_v(void *outer, void *inner);
+/* ...and the operand that is no Proc converts as `&x` would: a Method or a
+   curry to its Proc, anything else CRuby's TypeError (callable object is
+   expected). A program object stays out: it may define call. */
+static void *sp_poly_to_proc_v(sp_RbVal v);
 sp_Bigint *sp_bigint_shr(sp_Bigint *a, int64_t n);   /* fwd */
 static SP_O0_INLINE sp_RbVal sp_poly_shr_slow(sp_RbVal a, sp_RbVal b) {
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
-      b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_PROC)
-    return sp_box_proc(sp_proc_compose_v(b.v.p, a.v.p));
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC) {
+    if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_PROC)
+      return sp_box_proc(sp_proc_compose_v(b.v.p, a.v.p));
+    if (!sp_poly_is_user_obj(b)) return sp_box_proc(sp_proc_compose_v(sp_poly_to_proc_v(b), a.v.p));
+  }
   /* a positive Bignum count is past any width: only the sign is left, of an
      Integer or a Bignum alike. Narrowed through sp_poly_to_i it kept its low
      word, so `5 >> 2**64` shifted by 0 and answered 5. */
@@ -7538,9 +7544,11 @@ static SP_INLINE sp_RbVal sp_yielder_push(sp_RbVal yielder, sp_RbVal value) {
 }
 static SP_O0_INLINE sp_RbVal sp_poly_shl(sp_RbVal a, sp_RbVal b) { b = sp_arr_res(b);
   /* Proc#<< composes the other way round: `f << g` calls g then f (#2880) */
-  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC &&
-      b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_PROC)
-    return sp_box_proc(sp_proc_compose_v(a.v.p, b.v.p));
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_PROC) {
+    if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_PROC)
+      return sp_box_proc(sp_proc_compose_v(a.v.p, b.v.p));
+    if (!sp_poly_is_user_obj(b)) return sp_box_proc(sp_proc_compose_v(a.v.p, sp_poly_to_proc_v(b)));
+  }
   /* a user class's own #<< comes before every builtin reading of the
      operator -- the object is not an array and not an integer (#3502) */
   if (sp_poly_is_user_obj(a)) return sp_poly_binop_bad("<<", a, b);
@@ -15701,6 +15709,7 @@ typedef struct { sp_Proc *outer; sp_Proc *inner; } sp_ProcCompose;
 void sp_proc_compose_scan(void *p);
 sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args);
 sp_Proc *sp_proc_compose(sp_Proc *outer, sp_Proc *inner);
+static SP_O0_INLINE void *sp_poly_to_proc_v(sp_RbVal v) { return sp_poly_to_proc(v); }
 static SP_O0_INLINE void *sp_proc_compose_v(void *outer, void *inner) {
   return (void *)sp_proc_compose((sp_Proc *)outer, (sp_Proc *)inner);
 }

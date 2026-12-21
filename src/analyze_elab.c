@@ -11744,9 +11744,30 @@ int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt) {
    that may define without it is no such case: a later macro call of the
    class body is declined for that already (the macro's own run is not:
    a known gap, as before this ask) */
+/* Does the tree hold a send of a name the source does not spell (`send(n)`, `public_send(m, x)`)? Only such
+   a send is read differently where a send of a computed name counts as defining (LoadRecord.watch_state):
+   without one, elab_stmt_sends_computed's two asks answer alike. Each walks what the statement may reach
+   with the record's memos off (a watch is set), and a class-body macro asks it of each statement it leaves
+   as written, which made the statements times the bodies and blocks held. Kept for the table as it is. */
+static int elab_tree_sends_computed(const Compiler *c) {
+  static const NodeTable *k_nt;
+  static unsigned long k_ver;
+  static int k_count = -1, k_ans;
+  const NodeTable *nt = c->nt;
+  unsigned long ver = nt->edits + nt->version;
+  if (k_nt == nt && k_ver == ver && k_count == nt->count) return k_ans;
+  int ans = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    int used = 0;
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && is_send_family(nm) && !call_sent_name(nt, n, &used)) { ans = 1; break; }
+  }
+  k_nt = nt; k_ver = ver; k_count = nt->count; k_ans = ans;
+  return ans;
+}
 int elab_stmt_sends_computed(Compiler *c, int stmt) {
   LoadRecord *r = c->lrec;
-  return r && (r->recorded || r->walk) && lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 1, 0) &&
+  return r && (r->recorded || r->walk) && elab_tree_sends_computed(c) && lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 1, 0) &&
          !lr_between_redefines_as(c, "", &stmt, 0, 1, 1, 0, 0);
 }
 /* The single def a copy in a body can see. A body called once takes its call's

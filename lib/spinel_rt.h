@@ -3298,6 +3298,11 @@ static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_str_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_String_cstr_nil(sp_poly_arg_str_obj(v));
   return sp_poly_to_s(v);
 }
+sp_RbVal sp_rbs_str_arg_obj(sp_RbVal v);
+static SP_INLINE sp_RbVal sp_rbs_str_arg(sp_RbVal v) {
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) return sp_rbs_str_arg_obj(v);
+  return v;
+}
 static SP_INLINE const char *sp_poly_arg_str(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_str_slow(v);

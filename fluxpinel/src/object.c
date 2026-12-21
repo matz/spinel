@@ -1272,8 +1272,8 @@ static void fx_entry_names(sp_PolyArray *a, const FxEntry *e, int mask) {
   const FxClass *c = e->mod;
   fx_table_names(a, fx_entry_table(e), mask);
   if (!c->attached) {
-    if (c->cls_id < FX_CLS_BASE) fx_builtin_names(a, c, mask);
-  } else if (c->attached->cls_id < FX_CLS_BASE) {
+    if (c->cls_id < FX_CLS_BASE || (c->native && fx_rs_has_row(c->name))) fx_builtin_names(a, c, mask);
+  } else if (c->attached->cls_id < FX_CLS_BASE || (c->attached->native && fx_rs_has_row(c->attached->name))) {
     sp_int from = a->len;
     fx_rs_singleton_names(a, c->attached->name);
     if (!((mask >> FX_VIS_PUBLIC) & 1)) fx_names_hide_from(a, from);
@@ -1284,7 +1284,7 @@ static void fx_entry_names(sp_PolyArray *a, const FxEntry *e, int mask) {
    those of the program, and for a builtin class those of CRuby. */
 static void fx_class_names(sp_PolyArray *a, const FxClass *c, int mask) {
   fx_table_names(a, &c->methods, mask);
-  if (c->cls_id < FX_CLS_BASE) fx_builtin_names(a, c, mask);
+  if (c->cls_id < FX_CLS_BASE || (c->native && fx_rs_has_row(c->name))) fx_builtin_names(a, c, mask);
 }
 
 /* Kernel#methods and its kin on r. With all, the methods of the ancestors.
@@ -3301,8 +3301,8 @@ static void fx_attr(FxClass *k, int reader, int writer, int singleton, int vis, 
    Object, Kernel and BasicObject (Comparable, Exception, ...). */
 static int fx_builtin_ancestor(const FxClass *k) {
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
-    if (e->mod->cls_id < 0 && e->mod != L.object && strcmp(e->mod->name, "Kernel") &&
-        strcmp(e->mod->name, "BasicObject"))
+    if ((e->mod->cls_id < 0 || (e->mod->native && fx_rs_has_row(e->mod->name))) && e->mod != L.object &&
+        strcmp(e->mod->name, "Kernel") && strcmp(e->mod->name, "BasicObject"))
       return 1;
   return 0;
 }
@@ -3464,7 +3464,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
        the methods of the features of the runtime too (tools/responds_gen.rb);
        a miss is no method for a query without private, as CRuby has few
        protected builtin methods */
-    int d = k->native ? -1 : fx_rs_defined(k, n, inherit);
+    int d = (k->native && !fx_rs_has_row(k->name)) ? -1 : fx_rs_defined(k, n, inherit);
     if (d == 1) return (mask >> FX_VIS_PUBLIC) & 1;
     if (d < 0) fx_gap(sp_sprintf("%s.method_defined? of a builtin method", k->name));
     /* the private builtin methods of the class and its ancestors, which
@@ -3489,7 +3489,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
    Kernel#methods lists them. A native class of a package keeps its
    methods in C, which the tables do not know. */
 static sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
-  if (k->native) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
+  if (k->native && !fx_rs_has_row(k->name)) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (inherit) for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);

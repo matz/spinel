@@ -1733,6 +1733,147 @@ int exc_subclass_defines(Compiler *c, const char *name) {
   return 0;
 }
 
+/* The names the runtime answers for an exception itself. */
+static int exc_surface_name(const char *name) {
+  static const char *const surface[] = {
+    "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
+    "backtrace", "backtrace_locations", "set_backtrace", "cause", "class",
+    "==", "!=", "===", "=~", "!", "eql?", "equal?", "hash", "object_id", "nil?", "frozen?",
+    "freeze", "dup", "clone", "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?",
+    "send", "__send__", "public_send", "method", "tap", "then", "instance_variable_get",
+    "instance_variable_set", "instance_variables", "<=>", "display", NULL };
+  for (int i = 0; surface[i]; i++) if (sp_streq(name, surface[i])) return 1;
+  return 0;
+}
+/* The exception classes whose own writer `x.base = v` on a rescued value reaches, kept by base: those that have it for as
+   long as an instance may exist and where no visibility word, undef or remove_method may change it (elab_name_restricted):
+   any other write keeps its NoMethodError. None for a name an exception class of the program's has a method of too, whose
+   dispatch is the method's, nor a class with a reader of a name the runtime answers for an exception itself
+   (`attr_accessor :message`): that reader is the runtime's, which does not read what the writer stores. Nor one with a
+   private or protected reader, which an operator write would read unasked. The entries stand while the tree, the record,
+   the scopes and the class tables do; cond lists the words that rule the name out by their receiver's type, which moves
+   with none of these and is asked each time. */
+typedef struct { int *cls, n, *cond, ncond, dep[IMEMO_DEPS_MAX], ndep; } ExcWriters;
+enum { EXC_WRITERS_STAMP = ELAB_REF_MEMO_N + 19 };
+struct ExcWritersMemo { ANameHash names; char **key; ExcWriters *e; int cap; unsigned long of[EXC_WRITERS_STAMP]; };
+void exc_writers_free(Compiler *c) {
+  struct ExcWritersMemo *m = c->exc_writers;
+  if (!m) return;
+  for (int i = 0; i < m->names.n; i++) { free(m->key[i]); free(m->e[i].cls); free(m->e[i].cond); }
+  anh_free(&m->names);
+  free(m->key); free(m->e); free(m);
+  c->exc_writers = NULL;
+}
+static void exc_writers_stamp(Compiler *c, unsigned long s[EXC_WRITERS_STAMP]) {
+  const NodeTable *nt = c->nt;
+  memset(s, 0, sizeof *s * EXC_WRITERS_STAMP);
+  int n = ELAB_REF_MEMO_N, frame = elab_ref_memo_state(c, s);
+  ElabStamp st = elab_stamp(c);
+  s[n++] = (unsigned long)frame; s[n++] = elab_hgen(c);
+  s[n++] = st.nt; s[n++] = st.rec; s[n++] = (unsigned long)st.nhist; s[n++] = (unsigned long)st.ncls;
+  s[n++] = (unsigned long)st.recorded; s[n++] = (unsigned long)st.building;
+  s[n++] = nt->edits - nt->int_edits; s[n++] = (unsigned long)nt->count;
+  s[n++] = comp_class_shape_gen(); s[n++] = comp_table_gen; s[n++] = comp_vis_gen;
+  s[n++] = comp_scope_index_gen(); s[n++] = c->scope_edit_gen;
+  s[n++] = (unsigned long)c->nclasses; s[n++] = (unsigned long)c->nscopes;
+  s[n++] = c->cls_pool_gen;   /* (a class's unreferenced, which is_descendant reads, moves with it: cr_live_end) */
+  assert(n <= EXC_WRITERS_STAMP);
+}
+static void exc_writers_make(Compiler *c, const char *base, ExcWriters *w) {
+  char setter[300];
+  int nxs = 0, some = -1;
+  const int *xs = comp_exc_subclasses(c, &nxs);
+  snprintf(setter, sizeof setter, "%s=", base);
+  for (int i = 0; i < nxs; i++) {
+    int k = xs[i];
+    if (!call_answers(c, -1, k, base, CT_WRITER, NULL)) continue;
+    if (some < 0 && (poly_exc_cand(c, setter) || (some = elab_name_restricted(c, setter, &w->cond, &w->ncond)) == ELAB_RESTRICTED)) break;
+    if (!elab_instance_has(c, k, setter) || (some && elab_method_restricted(c, k, setter))) continue;
+    if (call_answers(c, -1, k, base, 0, NULL)) {
+      if (exc_surface_name(base)) continue;
+      mtab_enter(c);   /* (the plan's own read: the reader's visibility in the table) */
+      int vis = comp_method_vis_in_chain(c, k, base);
+      mtab_leave(c);
+      if (vis != SP_VIS_PUBLIC) continue;
+    }
+    if (!w->cls) w->cls = sp_xmalloc(sizeof(int) * (size_t)nxs);
+    w->cls[w->n++] = k;
+  }
+}
+/* The entries as they stand now, dropped where something they were made from has moved; NULL for none */
+static struct ExcWritersMemo *exc_writers_sync(Compiler *c, unsigned long st[EXC_WRITERS_STAMP]) {
+  exc_writers_stamp(c, st);
+  if (c->exc_writers && memcmp(c->exc_writers->of, st, sizeof c->exc_writers->of)) exc_writers_free(c);
+  return c->exc_writers;
+}
+static const ExcWriters *exc_writers_of(Compiler *c, const char *base) {
+  unsigned long st[EXC_WRITERS_STAMP];
+  struct ExcWritersMemo *m = exc_writers_sync(c, st);
+  int ix = m ? anh_find(&m->names, base) : -1;
+  if (ix >= 0) { imemo_deps_join(m->e[ix].dep, m->e[ix].ndep); return &m->e[ix]; }
+  ExcWriters w;
+  memset(&w, 0, sizeof w);
+  int rec = imemo_sub_open();
+  exc_writers_make(c, base, &w);
+  w.ndep = imemo_sub_close(rec, w.dep);
+  m = exc_writers_sync(c, st);   /* (again: the asks may bring the record up to the tree) */
+  if (!m) { c->exc_writers = m = sp_xcalloc(1, sizeof *m); memcpy(m->of, st, sizeof m->of); }
+  if (m->names.n == m->cap) {
+    m->cap = m->cap ? 2 * m->cap : 16;
+    m->key = sp_xrealloc(m->key, sizeof *m->key * (size_t)m->cap);
+    m->e = sp_xrealloc(m->e, sizeof *m->e * (size_t)m->cap);
+  }
+  ix = m->names.n;
+  m->key[ix] = name_dup(base);
+  m->e[ix] = w;
+  anh_add(&m->names, m->key[ix]);
+  return &m->e[ix];
+}
+/* See call_plan.h. */
+const int *exc_writer_classes(Compiler *c, const char *base, int *n) {
+  *n = 0;
+  if (!base || !comp_name_writer_any(c, base)) return NULL;
+  const ExcWriters *w = exc_writers_of(c, base);
+  if (w->n && w->ncond) {
+    /* (a copy: inferring a receiver may drop the entries) */
+    int nc = w->ncond, may = 0, *cond = sp_xmalloc(sizeof(int) * (size_t)nc);
+    memcpy(cond, w->cond, sizeof(int) * (size_t)nc);
+    for (int i = 0; i < nc && !may; i++) may = elab_recv_may_be_class(c, cond[i]);
+    free(cond);
+    if (may) return NULL;
+    w = exc_writers_of(c, base);
+  }
+  *n = w->n;
+  return w->cls;
+}
+int exc_class_writes(Compiler *c, int k, const char *base) {
+  int n, lo = 0;
+  const int *ks = exc_writer_classes(c, base, &n);
+  for (int hi = n; lo < hi;) { int mid = lo + (hi - lo) / 2; if (ks[mid] < k) lo = mid + 1; else hi = mid; }
+  return lo < n && ks[lo] == k;
+}
+/* Has an exception class of the program's an attribute writer `name` (`code=`) that a write on a rescued value reaches? */
+int exc_subclass_writes(Compiler *c, const char *name) {
+  int n;
+  exc_writer_classes(c, setter_base(name), &n);
+  return n > 0;
+}
+
+/* Has the value write call id assigns a type: one that has none (`e.code += 1` where no class has the reader) raises
+   before the write */
+static int exc_value_typed(Compiler *c, int id) {
+  int n = 0;
+  const int *av = nt_call_args(c->nt, id, &n);
+  return n != 1 || an_bare_empty_container(c, av[0]) || !ty_is_unknown_or_void(infer_type(c, av[0]));
+}
+
+/* Is name such a writer, or the reader beside one? */
+int exc_attr_written(Compiler *c, const char *name, int argc) {
+  char setter[300];
+  if (argc == 0) snprintf(setter, sizeof setter, "%s=", name);
+  return exc_subclass_writes(c, argc ? name : setter);
+}
+
 /* The boxed dispatch checks a rescued value's own class before falling
    back to the nearest builtin reopening. Builtin readers with class or
    visibility guards retain their own paths. */
@@ -1747,16 +1888,12 @@ static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
   return 0;
 }
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
-  static const char *const surface[] = {
-    "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
-    "backtrace", "backtrace_locations", "set_backtrace", "cause", "class",
-    "==", "!=", "===", "=~", "!", "eql?", "equal?", "hash", "object_id", "nil?", "frozen?",
-    "freeze", "dup", "clone", "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?",
-    "send", "__send__", "public_send", "method", "tap", "then", "instance_variable_get",
-    "instance_variable_set", "instance_variables", "<=>", "display", NULL };
   if (!name) return 0;
-  for (int i = 0; surface[i]; i++) if (sp_streq(name, surface[i])) return 0;
-  if (!exc_subclass_defines(c, name)) return 0;
+  if (exc_surface_name(name)) return 0;
+  /* (an attribute writer's is the write itself: not the probe of a respond_to?, nor a Method's bridge, which has a block) */
+  if (!exc_subclass_defines(c, name))
+    return id >= 0 && nt_ref(c->nt, id, "block") < 0 && !nt_int(c->nt, id, "rt_probe", 0) && exc_subclass_writes(c, name) &&
+           exc_value_typed(c, id);
   /* A class-gated reader (exc_gated_acc_fn) goes through the boxed
      dispatch too: it takes the program's classes to their own method, and
      its builtin arm takes every other exception to the runtime's reader

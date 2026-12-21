@@ -2039,8 +2039,34 @@ static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guar
 void emit_poly_dispatch_key(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand, Buf *b) {
   emit_poly_dispatch_key_top(c, -1, tv, key_guard, prim_cand, exc_cand, NULL, b);
 }
+/* `({ the user class of rescued value _t<tv> where a write of attr reaches that class's writer (exc_class_writes),
+   else : `, the key of the rest following: 0 when no class has one. The write of a frozen one raises here (frz): the
+   class's own stores ask nothing where the program freezes a rescued value alone (vt_freeze_marks). */
+static int emit_exc_write_key_open(Compiler *c, int tv, const char *attr, int frz, Buf *b) {
+  int nxs = 0, t = -1;
+  const int *xs = exc_writer_classes(c, attr, &nxs);
+  for (int i = 0; i < nxs; i++) {
+    if (t < 0) {
+      t = ++g_tmp;
+      buf_printf(b, "({ int _t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : -1; ", t, tv, tv, tv);
+    }
+    else buf_puts(b, " || ");
+    buf_printf(b, "_t%d == %d", t, xs[i]);
+  }
+  if (t >= 0 && !frz) buf_printf(b, " ? _t%d : (int)", t);
+  else if (t >= 0)
+    buf_printf(b, " ? (sp_gc_is_frozen(_t%d.v.p) ? sp_raise_frozen_obj(_t%d, sp_str_concat3((&(\"\\xff\" \"can't modify frozen \")[1]), "
+                  "((sp_Exception *)_t%d.v.p)->cls_name, (&(\"\\xff\" \"\")[1]))) : (void)0, _t%d) : (int)", tv, tv, tv, t);
+  return t >= 0;
+}
+void emit_attr_switch_key(Compiler *c, int tv, const char *attr, int frz, Buf *b) {
+  int exc = emit_exc_write_key_open(c, tv, attr, frz, b);
+  emit_obj_switch_key(c, tv, b);
+  if (exc) buf_puts(b, "; })");
+}
 /* See codegen_call_arms.h. */
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b) {
+  int exc = name && exc_subclass_writes(c, name) && emit_exc_write_key_open(c, tv, setter_base(name), 1, b);
   /* (a call that is the builtin's alone, a reopening's super lowered to the call on self, has no arm of the
      reopening's: a boxed Array or Hash keys by its own kind, to the builtin's arms) */
   int sv = g_poly_key_builtin;
@@ -2048,6 +2074,7 @@ void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *
   emit_poly_dispatch_key_top(c, id, tv, (form & (PPF_KEY_CLS0 | PPF_KEY_CLSV)) != 0, (form & PPF_KEY_PRIM) != 0,
                              (form & PPF_KEY_EXC) != 0, name, b);
   g_poly_key_builtin = sv;
+  if (exc) buf_puts(b, "; })");
 }
 
 /* The reopening of builtin `cls` an OBJ box of it keys to in a dispatch of

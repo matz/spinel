@@ -732,6 +732,15 @@ int elab_cvar_cref_at(Compiler *c, int node);
 int elab_method_versions(Compiler *c, const char *name);
 /* ...does one of them on cls's instance side lookup, not a visibility change, stand after p or unordered against it? */
 int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p);
+int elab_instance_has(Compiler *c, int cls, const char *name);   /* has cls the instance method, for certain, from the first statement an instance of it may exist? */
+/* May a visibility word, an undef or a remove_method change instance method `name`: on every class (ELAB_RESTRICTED), on
+   some, which elab_method_restricted answers by class (ELAB_RESTRICTED_SOME), or on none (0)? *cond (*ncond of them, the
+   caller's to free) lists the calls that do on every class where their receiver may be a class or a module
+   (elab_recv_may_be_class). */
+enum { ELAB_RESTRICTED = 1, ELAB_RESTRICTED_SOME };
+int elab_name_restricted(Compiler *c, const char *name, int **cond, int *ncond);
+int elab_method_restricted(Compiler *c, int cls, const char *name);
+int elab_recv_may_be_class(Compiler *c, int id);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
 /* may a call of `name` reach a replaced version: does some class's (or

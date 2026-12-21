@@ -1904,6 +1904,7 @@ void refuse_reopened_to_s_writers(Compiler *c);   /* analyze_desugar.c: a puts, 
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */
 int class_is_exc_subclass(Compiler *c, int ci);
+const int *comp_exc_subclasses(Compiler *c, int *n);
 /* the native-binding registries' growth and `;`-merge (analyze_scope.c),
    shared with a bundled extension's __cext_link (analyze_cext.c) */
 void ffi_semi_append(char **slot, const char *add);

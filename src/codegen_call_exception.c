@@ -600,6 +600,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
     emit_expr(c, recv, b);
     buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    int opt = exc_attr_written(c, name, argc) && repr_opt_producer(c, id);   /* (as the call is read, before its receiver is boxed) */
     ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
     int sv_skip = exc_um_skip; exc_um_skip = id;
     /* `e.cause&.m`: the nil test is taken here, and the re-entry is past
@@ -608,8 +609,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     int sn = nt_safe_nav(c->nt, id);
     int sv_sn = g_cg.arm.sn_skip;
     TyKind at = repr_as_ty(c, id);
-    /* an Integer / Float answer is the `&.`'s oint, nil where it stops */
-    int so = sn && oint_kind(at) && repr_opt_producer(c, id);
+    /* an Integer / Float attribute that can be nil, and the `&.`'s answer, is an oint */
+    int so = oint_kind(at) && (sn ? repr_opt_producer(c, id) : opt);
     if (sn) {
       const char *nv = nil_value(at);
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tv, so ? oint_nil(at) : nv ? nv : default_value_from_compiler(c, at));

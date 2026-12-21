@@ -140,6 +140,8 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   if (g_sub_bang.id == x->id) {
     if (sp_streq(tmpl, "sp_str_sub($r, $s0, $s1)")) tmpl = "sp_str_sub_own($r, $s0, $s1)";
     else if (sp_streq(tmpl, "sp_str_gsub($r, $s0, $s1)")) tmpl = "sp_str_gsub_own($r, $s0, $s1)";
+    else if (sp_streq(tmpl, "sp_str_sub_v($r, $s0, $e1, 0)")) tmpl = "sp_str_sub_v_own($r, $s0, $e1, 0)";
+    else if (sp_streq(tmpl, "sp_str_sub_v($r, $s0, $e1, 1)")) tmpl = "sp_str_sub_v_own($r, $s0, $e1, 1)";
   }
   int tn[7] = { 0, 0, 0, 0, 0, 0, 0 };
   Buf hb; memset(&hb, 0, sizeof hb);

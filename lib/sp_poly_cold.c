@@ -20548,6 +20548,35 @@ const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
     return sp_re_sub_poly_hash(pat, str, sp_poly_hash_recv(r, "sub", 0));
   return sp_re_sub(pat, str, sp_poly_arg_str_chk(r));
 }
+/* String#sub/gsub with a String pattern and a boxed replacement: a Hash
+   answers each match by looking the matched text up, as the Regexp form does
+   (the pattern is taken literally); anything else is the String slot's. */
+const char *sp_str_sub_v(const char *str, const char *pat, sp_RbVal r, int global) {
+  if (pat && r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id)) {
+    SP_GC_ROOT_STR(str);
+    SP_GC_ROOT_RBVAL(r);
+    if (!str) sp_nil_recv(global ? "gsub" : "sub");
+    const char *q = sp_re_escape(pat);
+    mrb_regexp_pattern *re = re_compile(q, (int64_t)sp_str_byte_len(q), 0);
+    sp_PolyPolyHash *h = sp_poly_hash_recv(r, global ? "gsub" : "sub", 0);
+    return global ? sp_re_gsub_poly_hash(re, str, h) : sp_re_sub_poly_hash(re, str, h);
+  }
+  const char *rep = sp_poly_arg_str_chk(r);
+  return global ? sp_str_gsub(str, pat, rep) : sp_str_sub(str, pat, rep);
+}
+/* the sub! / gsub! form: the flag a substitution sets is the call's own, so
+   it is cleared after a to_str conversion of the replacement has run */
+const char *sp_str_sub_v_own(const char *str, const char *pat, sp_RbVal r, int global) {
+  if (pat && r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id)) {
+    sp_re_sub_matched = 0;
+    return sp_str_sub_v(str, pat, r, global);
+  }
+  SP_GC_ROOT_STR(str);
+  const char *rep = sp_poly_arg_str_chk(r);
+  SP_GC_ROOT_STR(rep);
+  sp_re_sub_matched = 0;
+  return global ? sp_str_gsub(str, pat, rep) : sp_str_sub(str, pat, rep);
+}
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
     return sp_re_gsub_poly_hash(pat, str, sp_poly_hash_recv(r, "gsub", 0));

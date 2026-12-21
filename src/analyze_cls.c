@@ -2368,6 +2368,15 @@ static void cf_exc_ctor_kw(CF *f, const int *argv, int argc) {
 }
 /* the call's arguments to method mi's parameters */
 static void cf_splat_parts(CF *f, int a, int el);
+/* What the splat node s spreads (cf_splat_parts), which the node itself
+   takes afresh at every visit (cf_node), as its value gains classes: a call
+   binds a method once per receiver class, and what it took from the splat
+   at that visit would miss a class the value gains later */
+static int cf_splat_el(CF *f, int s) { return cf_entry(f, -(s + 2), "#sa"); }
+static int cf_splat_spreads(const NodeTable *nt, int s) {
+  int x = nt_ref(nt, s, "expression");
+  return x >= 0 && !(nt_kind_traits(nt_kind(nt, x)) & NTK_TARGET);
+}
 static void cf_bind_args(CF *f, int mi, const int *argv, int argc) {
   const NodeTable *nt = f->nt;
   Compiler *c = f->c;
@@ -2403,8 +2412,7 @@ static void cf_bind_args(CF *f, int mi, const int *argv, int argc) {
         if (ppos[i] == m->rest_idx) cf_store(f, pe, an);
         /* a splat hands on its Array's elements */
         if (an != pos[a]) {
-          int t = cf_entry(f, -(pos[a] + 2), "#sa");
-          cf_splat_parts(f, an, t);
+          int t = cf_splat_el(f, pos[a]);
           cf_flow(f, t, pe);
           if (ppos[i] == m->rest_idx) { cf_share(f, pe, an); cf_store(f, pe, t); }
         }
@@ -3306,7 +3314,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
        (`a.push(*[B.new])` stores a B, `a.concat(*[[B.new]])` a B's
        container), one slot for every splat of the call */
     if (spl < 0) { spl = cf_entry(f, -(v + 2), "#sp"); pos[npos++] = spl; }
-    cf_splat_parts(f, nt_ref(nt, argv[i], "expression"), spl);
+    cf_flow(f, cf_splat_el(f, argv[i]), spl);
   }
   int has_blk = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
   int splices = nm && is_index_assign(nm) && cf_index_assign_splices(f, recv_el, argv, argc);
@@ -3571,8 +3579,7 @@ static void cf_member_args(CF *f, int x, const int *argv, int argc) {
     if (ak == NK_SplatNode) {
       /* (the splatted value itself too: cf_splat_parts flows it only where it
          may hold one of the program's classes) */
-      int sx = nt_ref(nt, argv[i], "expression"), t = cf_entry(f, -(argv[i] + 2), "#sa");
-      cf_splat_parts(f, sx, t);
+      int sx = nt_ref(nt, argv[i], "expression"), t = cf_splat_el(f, argv[i]);
       for (int r = 0; r < k->nreaders; r++) { int me = cf_member_el(f, x, k->readers[r]); cf_flow(f, sx, me); cf_flow(f, t, me); }
       after_splat = 1;
       continue;
@@ -6044,7 +6051,10 @@ static void cf_node(CF *f, int v) {
     return;
   }
   case NK_AssocNode: case NK_AssocSplatNode: return;
-  case NK_SplatNode: cf_flow(f, nt_ref(nt, v, "expression"), v); return;
+  case NK_SplatNode:
+    cf_flow(f, nt_ref(nt, v, "expression"), v);
+    if (cf_splat_spreads(nt, v)) cf_splat_parts(f, nt_ref(nt, v, "expression"), cf_splat_el(f, v));
+    return;
   case NK_BlockArgumentNode: return;
   case NK_RangeNode:
     cf_add_set(f, v, cf_bset(f, 1, 1, 0, CORE_RANGE)); if (f->directed) cf_el_obj(f, v); cf_store(f, v, nt_ref(nt, v, "left")); cf_store(f, v, nt_ref(nt, v, "right"));
@@ -6298,8 +6308,7 @@ static void cf_node(CF *f, int v) {
         cf_flow(f, nt_kind(nt, av[i]) == NK_SplatNode ? nt_ref(nt, av[i], "expression") : av[i], f->yarg_el[mi][y]);
       for (int i = 0; i < an; i++) {
         if (nt_kind(nt, av[i]) != NK_SplatNode) continue;
-        int t = cf_entry(f, -(av[i] + 2), "#sa");
-        cf_splat_parts(f, nt_ref(nt, av[i], "expression"), t);
+        int t = cf_splat_el(f, av[i]);
         for (int y = 0; y < CF_YARGS; y++) cf_flow(f, t, f->yarg_el[mi][y]);
       }
       /* (the arguments past the slots are not followed: any builtin) */
@@ -7679,6 +7688,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
             vk == NK_LocalVariableOperatorWriteNode || vk == NK_InstanceVariableOperatorWriteNode ||
             vk == NK_MultiWriteNode || vk == NK_SuperNode || vk == NK_ForwardingSuperNode ||
             ((vk == NK_ArrayNode || vk == NK_YieldNode) && cf_has_splat(nt, v)) ||
+            (vk == NK_SplatNode && cf_splat_spreads(nt, v)) ||
             (vk == NK_SelfNode && (cf_in_exec_block(&f, v) || nt_int(nt, v, "ie_rself", 0))))
           cf_push_int(&dyn_nodes, &ndyn, &cdyn, v);
         cf_node(&f, v);

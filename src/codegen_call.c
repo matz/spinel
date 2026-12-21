@@ -20417,6 +20417,16 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
                     "(&(\"\\xff\" \"undefined method '%s' for main\")[1])))",
                  vnm, vnm);
     }
+    /* an object with a singleton class is named as itself, `#<K:0x...>`,
+       read from the receiver staged above */
+    else if (!at_main && !for_nil && vrecv >= 0 && ty_is_object(repr_as_ty(c, vrecv)) &&
+             c->classes[ty_object_class(repr_as_ty(c, vrecv))].is_singleton_of) {
+      int td = ++g_tmp;   /* (the description rooted while the message is made) */
+      buf_printf(b, "({ const char *_t%d = sp_obj_to_s_fallback(sp_pending_exc_recv); SP_GC_ROOT_STR(_t%d); ", td, td);
+      buf_printf(b, "sp_sprintf(\"%s method '%%s' called for %%s\", ", vis == SP_VIS_PRIVATE ? "private" : "protected");
+      emit_str_literal(b, vnm);
+      buf_printf(b, ", _t%d); }))", td);
+    }
     else if (!at_main && !for_nil && (comp_class_anonymous(c, vcid) || vrecv < 0 || !vis_recv_class_varies(c, vcid)) &&
              anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
     /* an object whose class has an instantiated subclass is named by its
@@ -22855,16 +22865,28 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
   else {
     Buf text = {0};
     int nullable = grt == TY_STRING || (ty_is_int_or_float(grt) && nullable_int_value(c, recv));
-    int temp = nullable || !missing_receiver_simple(nt, recv) ? ++g_tmp : 0;
-    if (nullable) {
+    /* (an object with a singleton class is named as itself, `#<K:0x...>`, as
+       CRuby's message names it, read from the object: the runtime's
+       description cannot tell a plain Object's stand-in from its singleton) */
+    int sg = ty_is_object(grt) && c->classes[ty_object_class(grt)].is_singleton_of;
+    int temp = nullable || sg || !missing_receiver_simple(nt, recv) ? ++g_tmp : 0;
+    if (sg) {
+      Buf head = {0};
+      buf_printf(&head, nomethod_head(name), name ? c_lit_text(name) : "?");
+      int td = ++g_tmp;   /* (the description rooted while the message is made) */
+      buf_printf(&text, "({ const char *_t%d = sp_obj_to_s_fallback(_t%d); SP_GC_ROOT_STR(_t%d); "
+                        "sp_sprintf(\"%%s %%s\", \"%s\", _t%d); })", td, temp, td, head.p, td);
+      free(head.p);
+    }
+    else if (nullable) {
       /* Private aliases of Kernel methods need the compiler's spelling
          even when the value turns out to be nil. */
       buf_printf(&text, "(_t%d.tag == SP_TAG_NIL ? \"", temp);
       buf_printf(&text, nomethod_head(name), name ? c_lit_text(name) : "?");
       buf_puts(&text, " nil\" : ");
     }
-    static_missing_text(c, recv, grt, name, anon, &text);
-    if (nullable) buf_puts(&text, ")");
+    if (!sg) static_missing_text(c, recv, grt, name, anon, &text);
+    if (nullable && !sg) buf_puts(&text, ")");
     emit_gate_msg(c, id, name, text.p, recv, temp, plain, argc, argv, b);
     free(text.p);
   }

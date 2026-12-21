@@ -49266,15 +49266,19 @@ static int mms_itself(Compiler *c, int cls) {
 }
 /* Object's hook can run on main, a class, an immediate or an ordinary
    instance. Only the runtime knows how to describe that receiver. */
+/* An object with a singleton class (def obj.method_missing) is named as
+   itself, `#<K:0x...>` (MMS_ITSELF). */
 typedef struct {
   const char *mid;
-  enum { MMS_INSTANCE, MMS_CLASS, MMS_DYNAMIC, MMS_IMMEDIATE } kind;
+  enum { MMS_INSTANCE, MMS_CLASS, MMS_DYNAMIC, MMS_IMMEDIATE, MMS_ITSELF } kind;
 } MmsReceiver;
 static MmsReceiver mms_receiver(Compiler *c, int cls, int sg, int called) {
   if (sg) {
     int mod = cls >= 0 && cls < c->nclasses && comp_class_is_module(c, &c->classes[cls]);
     return (MmsReceiver){ mod ? "' for module " : "' for class ", MMS_CLASS };
   }
+  if (cls >= 0 && cls < c->nclasses && c->classes[cls].is_singleton_of)
+    return (MmsReceiver){ called ? "' called for " : "' for ", MMS_ITSELF };
   if (cls >= 0 && cls == comp_core_class(c, CORE_OBJECT))
     return (MmsReceiver){ called ? "' called for " : "' for ", MMS_DYNAMIC };
   const char *const mid[2][4] = {
@@ -49323,8 +49327,9 @@ static int mms_message(NodeTable *nt, int like, int head, int name, MmsReceiver 
   }
   int e1 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode"), e2 = fwd_new_node_like(nt, like, "EmbeddedStatementsNode");
   int self_txt;
-  if (recv.kind == MMS_DYNAMIC) {
-    self_txt = fwd_new_call(nt, -1, "__mm_recv_desc", fwd_new_node_like(nt, like, "SelfNode"));
+  if (recv.kind == MMS_DYNAMIC || recv.kind == MMS_ITSELF) {
+    self_txt = fwd_new_call(nt, -1, recv.kind == MMS_ITSELF ? "__mm_obj_desc" : "__mm_recv_desc",
+                            fwd_new_node_like(nt, like, "SelfNode"));
     nt_mark_builtin_call(nt, self_txt);
   } else if (recv.kind == MMS_CLASS) {
     self_txt = fwd_new_call(nt, fwd_new_node_like(nt, like, "SelfNode"), "to_s", -1);
@@ -49759,7 +49764,10 @@ int desugar_method_missing_super(Compiler *c) {
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     int def = s->def_node;
-    if (def < 0 || def >= n0 || s->body < 0 || nt_int(nt, s->body, "mm_super_raise", 0) || (!s->is_cmethod && nt_ref(nt, def, "receiver") >= 0)) continue;
+    /* (a def with a receiver is an object's own, in its singleton class) */
+    int obj_sg = s->class_id >= 0 && s->class_id < c->nclasses && c->classes[s->class_id].is_singleton_of;
+    if (def < 0 || def >= n0 || s->body < 0 || nt_int(nt, s->body, "mm_super_raise", 0) ||
+        (!s->is_cmethod && nt_ref(nt, def, "receiver") >= 0 && !obj_sg)) continue;
     if (!is_method_missing_method(nt_str(nt, def, "name"))) continue;
     mms_refuse_basic_object_super(c, s);
     changed |= mms_rewrite(c, s, 0);

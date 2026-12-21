@@ -303,6 +303,43 @@ static void emit_param_desc(Buf *d, const char *kind, size_t kl, const char *nm,
    alias node mn's Method made in a `class << self` is the singleton's,
    whatever it aliases: `C.vv(v)`, or `E(D).vv(v)` taken on a class below. */
 static int method_source_pos(Compiler *c, int mi, const char **file, int *line);
+/* The parts of a rendering only the run knows (sp_bm_expand_desc): a Class.new class named by no constant
+   (SpinelAnon... in the text) writes its address, and so does the receiver of an object's singleton method
+   (sgci, the synthesized singleton class that owns it): `#<Object:0x...>.sg(a)`. A leading \x01 marks
+   the text. */
+static char *method_desc_run_marks(Compiler *c, const char *text, int sgci) {
+  Buf o; memset(&o, 0, sizeof o);
+  const char *p = text;
+  size_t pl = strlen("#<Method: ");
+  if (sgci >= 0 && strncmp(text, "#<Method: ", pl) == 0) {
+    const char *vn = class_ruby_name(c, sgci);
+    size_t vl = vn ? strlen(vn) : 0;
+    if (vn && strncmp(text + pl, vn, vl) == 0 && text[pl + vl] == '#') {
+      buf_printf(&o, "#<Method: \x03%s\x04.", vn);
+      p = text + pl + vl + 1;
+    }
+  }
+  while (*p) {
+    int ci = -1;
+    if (!strncmp(p, "SpinelAnonClass", 15) && p[15] >= '0' && p[15] <= '9') {
+      size_t k = 15;
+      while (p[k] >= '0' && p[k] <= '9') k++;
+      for (int i = 0; i < c->nclasses; i++)
+        if (c->classes[i].name && strlen(c->classes[i].name) == k && !strncmp(c->classes[i].name, p, k)) { ci = i; break; }
+      if (ci >= 0) { buf_printf(&o, "\x02%d;", ci); p += k; continue; }
+    }
+    buf_printf(&o, "%c", *p++);
+  }
+  char *r;
+  if (o.p && (strchr(o.p, 2) || strchr(o.p, 3))) {
+    size_t n = strlen(o.p);
+    r = sp_xmalloc(n + 2);
+    r[0] = 1; memcpy(r + 1, o.p, n + 1);
+  }
+  else r = sp_xstrdup(text);
+  free(o.p);
+  return r;
+}
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
   Scope *m = &c->scopes[mi];
   /* a builtin's Method (a wrapper, desugar_builtin_method_obj) is the
@@ -481,7 +518,9 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   char mapped[SP_OUT_PATH_MAX];
   if (ln > 0) buf_printf(&d, " %s:%d", codegen_out_path(lf, mapped, sizeof mapped), ln);
   buf_puts(&d, ">");
-  emit_str_literal(b, d.p);
+  char *marked = method_desc_run_marks(c, d.p, !unbound && om < 0 && owci >= 0 && c->classes[owci].is_singleton_of ? owci : -1);
+  emit_str_literal(b, marked);
+  free(marked);
   free(d.p);
 }
 

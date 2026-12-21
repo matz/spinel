@@ -10655,7 +10655,7 @@ static const char *module_alias_root(const ClassInfo *mod, const char *m) {
    (`__inc <n> m`), which an alias the module makes of m names when the
    class overrides m, or NULL */
 static const char *include_shadow_copy(Compiler *c, int ci, int mod, const char *m) {
-  int src = comp_method_in_class(c, mod, m);
+  int src = comp_name_responder(c, mod, m, CT_OWN);
   if (src < 0) return NULL;
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
@@ -12385,6 +12385,26 @@ static int prepend_late_stmt(Compiler *c, int ci, int body, int only_stmt, int n
 static int prepend_cell(Compiler *c, int *cell);
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
 
+/* Does super reach alias a of module mi? The last include answers
+   first, and within it the last instance alias of the name wins
+   unless a method or accessor already supplies the name. */
+static int super_reaches_include_alias(Compiler *c, const ClassInfo *cls, int mi, int a) {
+  const char *name = c->classes[mi].alias_new[a];
+  size_t len = strlen(name);
+  for (int k = cls->nincluded_mods - 1; k >= 0; k--) {
+    int md = cls->included_mods[k];
+    if (md < 0 || md >= c->nclasses) continue;
+    ClassInfo *mod = &c->classes[md];
+    if (comp_name_responder(c, md, name, CT_OWN) >= 0 || comp_is_reader(mod, name)) return 0;
+    if (len > 1 && name[len - 1] == '=')
+      for (int w = 0; w < mod->nwriters; w++)
+        if (strlen(mod->writers[w]) == len - 1 && !strncmp(mod->writers[w], name, len - 1)) return 0;
+    for (int i = mod->naliases - 1; i >= 0; i--)
+      if (!(mod->alias_sg && mod->alias_sg[i]) && sp_streq(mod->alias_new[i], name)) return md == mi && i == a;
+  }
+  return 0;
+}
+
 /* attr_reader/attr_accessor/attr_writer and alias_method in a MODULE body
    belong to every class that includes it, just like a plain def. The transplant
    copies method scopes only, so carry the declarative surface across too: the
@@ -12392,34 +12412,6 @@ static void prepend_cell_write(Compiler *c, int late, int list, int after, int c
    A module takes its own includes' surface in the same walk, and one can come
    after a class that includes it (a module nested in its includer), so the
    walk repeats until no class gains a name. */
-/* The module class cls includes that answers name m first (the one included
-   last, as CRuby puts it first among the ancestors), by a method, reader or
-   writer it has, or else by an alias it makes (*by_alias); -1 for none */
-static int include_answers_last(Compiler *c, const ClassInfo *cls, const char *m, int *by_alias) {
-  size_t ml = strlen(m);
-  for (int k = cls->nincluded_mods - 1; k >= 0; k--) {
-    int md = cls->included_mods[k];
-    if (md < 0 || md >= c->nclasses) continue;
-    const ClassInfo *mod = &c->classes[md];
-    int own = comp_method_in_class(c, md, m) >= 0;
-    for (int r = 0; !own && r < mod->nreaders; r++) own = sp_streq(mod->readers[r], m);
-    for (int w = 0; !own && w < mod->nwriters; w++)
-      own = ml > 1 && m[ml - 1] == '=' && strlen(mod->writers[w]) == ml - 1 && !strncmp(mod->writers[w], m, ml - 1);
-    if (own) { *by_alias = 0; return md; }
-    for (int a = 0; a < mod->naliases; a++)
-      if (!(mod->alias_sg && mod->alias_sg[a]) && sp_streq(mod->alias_new[a], m)) { *by_alias = 1; return md; }
-  }
-  return -1;
-}
-
-/* Is alias a of module mod the last one it makes of its name (a later alias of
-   the name replaces it)? */
-static int module_alias_is_last(const ClassInfo *mod, int a) {
-  for (int b = a + 1; b < mod->naliases; b++)
-    if (!(mod->alias_sg && mod->alias_sg[b]) && sp_streq(mod->alias_new[b], mod->alias_new[a])) return 0;
-  return 1;
-}
-
 void register_include_attrs(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   /* a class's own def of a name answers before an alias of it a module
@@ -12452,25 +12444,21 @@ void register_include_attrs(Compiler *c) {
            include does not bring (#9177) */
         if (mod->alias_sg && mod->alias_sg[a]) continue;
         if (elab_defines(c, ci, mod->alias_new[a])) {
-          /* ...but the def's super reaches it: the module's body of the name the
-             alias names, its copy under a shadow name where the class overrides
-             that name too, else the include's copy of it. Of the modules the
-             class includes, the one included last answers first: the alias counts
-             only where no later module answers the name, and it stands in front
-             of an earlier module's copy the chain already names; of two aliases a
-             module makes of the name, the later one */
+          /* A class override can still reach this alias through super.
+             Use the module's hidden copy if the class also overrides
+             the method the alias names. */
           const char *nw = mod->alias_new[a];
-          int own = comp_method_in_class(c, ci, nw), by_alias = 0;
+          int own = comp_name_responder(c, ci, nw, CT_OWN);
           if (own < 0 || c->scopes[own].is_include_copy || !scope_calls_super(c, own) ||
-              include_answers_last(c, cls, nw, &by_alias) != mi || !by_alias || !module_alias_is_last(mod, a))
+              !super_reaches_include_alias(c, cls, mi, a))
             continue;
           const char *have = comp_prep_chain_target(c, ci, nw);
-          int hv = have ? comp_method_in_class(c, ci, have) : -1;
+          int hv = have ? comp_name_responder(c, ci, have, CT_OWN) : -1;
           if (have && (hv < 0 || !c->scopes[hv].is_include_copy || c->scopes[hv].shadow != SHADOW_INC ||
                        c->scopes[hv].origin_module_ci == mi + 1))
             continue;
           const char *old_nm = module_alias_root(mod, mod->alias_old[a]);
-          int at = comp_method_in_class(c, ci, old_nm);
+          int at = comp_name_responder(c, ci, old_nm, CT_OWN);
           const char *body = at < 0 ? NULL
                              : c->scopes[at].is_include_copy && c->scopes[at].origin_module_ci == mi + 1 ? old_nm
                              : include_shadow_copy(c, ci, mi, old_nm);
@@ -12483,7 +12471,7 @@ void register_include_attrs(Compiler *c) {
         /* the module's body of the name, where the class has one of its own;
            an alias of an alias names the module's method below both */
         const char *old_nm = module_alias_root(mod, mod->alias_old[a]);
-        const char *shadow = comp_method_in_class(c, ci, old_nm) >= 0
+        const char *shadow = comp_name_responder(c, ci, old_nm, CT_OWN) >= 0
                              ? include_shadow_copy(c, ci, mi, old_nm) : NULL;
         comp_add_alias(cls, mod->alias_new[a], shadow ? shadow : old_nm);
       }
@@ -12928,7 +12916,7 @@ static void ensure_module_alias_defs(Compiler *c, int mod_id) {
     if ((mod->alias_sg && mod->alias_sg[a]) || !mod->alias_node) continue;
     int an = mod->alias_node[a];
     const char *nw = mod->alias_new[a], *root = module_alias_root(mod, mod->alias_old[a]);
-    if (an < 0 || !nw || !root || sp_streq(nw, root) || comp_method_in_class(c, mod_id, nw) >= 0) continue;
+    if (an < 0 || !nw || !root || sp_streq(nw, root) || comp_name_responder(c, mod_id, nw, CT_OWN) >= 0) continue;
     int src = -1, ndefs = 0;
     for (int i = 0; i < c->nscopes; i++)
       if (c->scopes[i].class_id == mod_id && !c->scopes[i].is_cmethod && c->scopes[i].name &&

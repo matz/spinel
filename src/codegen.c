@@ -17693,7 +17693,13 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
   snprintf(self_paren, sizeof self_paren, "(%s)", self_arg);
   CgSelfBind sv_self = bind ? cg_self_bind(self_paren, "->", m->class_id) : (CgSelfBind){ 0 };
   /* (a default that reads an earlier parameter reads its temporary: the
-     parameter is renamed to it once it is bound, as a direct call's are) */
+     parameter is renamed to it once it is bound, as a direct call's are; a
+     frame with more parameters than the table has entries left would leave
+     one unregistered and its read the undeclared `lv_<name>`, so it is
+     refused, as callee_param_rename_overflow declines a direct call's) */
+  if (g_ren.n + m->nparams > MAX_RENAME && default_refs_earlier_param(c, m))
+    unsupported_feature(c, m->def_node, "a conversion method whose default reads an earlier parameter, with more "
+                                        "parameters than a call can rename");
   int ren_base = g_ren.n;
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *pv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;

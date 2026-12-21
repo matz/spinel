@@ -41649,22 +41649,35 @@ static int body_includes_comparable(const NodeTable *nt, int body, int upto, int
   }
   return 0;
 }
-/* Does statement st undefine meth: `undef meth`, undef_method, remove_method? */
-static int stmt_undefines(const NodeTable *nt, int st, const char *meth) {
+/* Does statement st of class cls's body undefine meth: `undef meth`,
+   undef_method, remove_method? A call on another constant is not cls's. */
+static int stmt_undefines(const NodeTable *nt, int st, const char *cls, const char *meth) {
   int n = 0; const int *av = NULL;
   if (nt_kind(nt, st) == NK_UndefNode) av = nt_arr(nt, st, "names", &n);
   else if (nt_kind(nt, st) == NK_CallNode && nt_str(nt, st, "name") &&
-           (sp_streq(nt_str(nt, st, "name"), "undef_method") || sp_streq(nt_str(nt, st, "name"), "remove_method")))
+           (sp_streq(nt_str(nt, st, "name"), "undef_method") || sp_streq(nt_str(nt, st, "name"), "remove_method"))) {
+    int rv = nt_ref(nt, st, "receiver");
+    const char *rn = rv >= 0 ? rod_leaf(nt, rv) : NULL;
+    if (rn && !sp_streq(rn, cls)) return 0;
     av = nt_call_args(nt, st, &n);
+  }
   for (int a = 0; a < n; a++) {
     const char *v = sym_or_str_literal(nt, av[a]);
     if (v && sp_streq(v, meth)) return 1;
   }
   return 0;
 }
-/* Does a body of the module named `leaf`, or of a module it includes, define == ? */
-static int module_eq(const NodeTable *nt, const char *leaf, int n0, int depth) {
-  if (depth > 16) return 1;
+/* May the module that `arg` of an include names define ==, in a body of its
+   own or by a module it includes? One that is no constant, or a constant the
+   program assigns (`N = M`), may. */
+static int module_eq(const NodeTable *nt, int arg, int n0, int depth) {
+  const char *leaf = rod_leaf(nt, arg);
+  if (!leaf || depth > 16) return 1;
+  for (int w = 0; w < n0; w++) {
+    NodeKind k = nt_kind(nt, w);
+    if ((k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantTargetNode) &&
+        !class_def_is_module(nt, w) && nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), leaf)) return 1;
+  }
   for (int m = 0; m < n0; m++) {
     const char *mn = class_def_opens_frame(nt, m) && class_def_is_module(nt, m) ? class_def_name(nt, m) : NULL;
     if (!mn || !sp_streq(mn, leaf)) continue;
@@ -41677,7 +41690,7 @@ static int module_eq(const NodeTable *nt, const char *leaf, int n0, int depth) {
       int an = 0; const int *av = nt_call_args(nt, st[k], &an);
       for (int a = 0; a < an; a++) {
         const char *in = rod_leaf(nt, av[a]);
-        if (in && !sp_streq(in, leaf) && module_eq(nt, in, n0, depth + 1)) return 1;
+        if ((!in || !sp_streq(in, leaf)) && module_eq(nt, av[a], n0, depth + 1)) return 1;
       }
     }
   }
@@ -41691,10 +41704,7 @@ static int class_takes_module_eq(const NodeTable *nt, const char *cls, int n0) {
     const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend"))) continue;
     int an = 0, eq = 0; const int *av = nt_call_args(nt, id, &an);
-    for (int a = 0; a < an && !eq; a++) {
-      const char *in = rod_leaf(nt, av[a]);
-      eq = in && module_eq(nt, in, n0, 0);
-    }
+    for (int a = 0; a < an && !eq; a++) eq = module_eq(nt, av[a], n0, 0);
     if (!eq) continue;
     int other = 0;
     for (int m = 0; m < n0 && !other && nt_ref(nt, id, "receiver") < 0; m++) {
@@ -41719,7 +41729,7 @@ static int class_eq_ahead(const NodeTable *nt, const char *cls, int body, int k,
     const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
     if (b == body && k < n) n = k;
     for (int q = 0; q < n; q++) {
-      if (!send_alias_stmt_defines(nt, st[q], "==") && !stmt_undefines(nt, st[q], "==")) continue;
+      if (!send_alias_stmt_defines(nt, st[q], "==") && !stmt_undefines(nt, st[q], cls, "==")) continue;
       if (b == body || st[q] < alias || nt_int(nt, st[q], "node_file", 0) != nt_int(nt, alias, "node_file", 0)) return 1;
     }
   }
@@ -41806,6 +41816,7 @@ int desugar_comparable_eql_aliases(Compiler *c) {
       }
       else same = fwd_new_call(nt, -1, "equal?", local_read_like(nt, s, pn));
       int cmp = fwd_new_call(nt, fwd_new_node_like(nt, s, "SelfNode"), "<=>", local_read_like(nt, s, pn));
+      nt_set_ignore_visibility(nt, cmp, 1);   /* (Comparable#== calls a private <=> too) */
       int zero = fwd_new_node_like(nt, s, "IntegerNode");
       nt_node_set_int(nt, zero, "value", 0);
       int eq = fwd_new_call(nt, cmp, "==", zero);

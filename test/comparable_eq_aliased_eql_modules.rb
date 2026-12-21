@@ -42,14 +42,20 @@ class Free
 end
 p({ B.new => 1 }[B.new], { Kid.new => 1 }[Kid.new], { Free.new => 1 }[Free.new])
 
-# the alias keeps the visibility of ==, whatever section it is in
-class Priv
+# a module included under another constant, or made where it is included
+AliasNever = Never
+class ByConst
   include Comparable
+  include AliasNever
   def <=>(o) = 0
   def hash = 0
-
-  private
-
   alias eql? ==
 end
-p({ Priv.new => 1 }[Priv.new], Priv.new.eql?(Priv.new), Priv.new.respond_to?(:eql?))
+class ByNew
+  include Comparable
+  include Module.new { def ==(o) = false }
+  def <=>(o) = 0
+  def hash = 0
+  alias eql? ==
+end
+p({ ByConst.new => 1 }[ByConst.new], { ByNew.new => 1 }[ByNew.new])

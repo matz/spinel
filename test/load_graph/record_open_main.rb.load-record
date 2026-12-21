@@ -36,9 +36,9 @@ r0 #31 f0 ClassNode Branch line 46
     r0 #34 may f0 GlobalVariableWriteNode $__cond_def4 line 48
     r0 #35 may f0 CallNode p line 49
     r0 #36 may f0 CallNode define_method line 50
-    r0 #37 may f0 AliasMethodNode line 51
+    r0 #37 may f0 CallNode define_method line 51
     r0 #38 may f0 CallNode each line 52
-      r0 #39 may f0 AliasMethodNode line 52
+      r0 #39 may f0 CallNode define_method line 52
     r0 #40 may f0 AliasMethodNode line 54
   r0 #41 f0 DefNode tag line 48
   r0 #42 f0 AliasMethodNode line 56
@@ -51,6 +51,8 @@ r0 #48 f0 CallNode p line 64
 block each line 19: now
 block define_method line 50: later
 block each line 52: now
+block define_method line 51: later
+block define_method line 52: later
 class Gate: body#1
 class Framed: body#24
 class Branch: body#31
@@ -78,8 +80,8 @@ const Branch: write#31
 Branch.tag#__cond5: def#33 may end=unknown open
 $__cond_def4: write#34 may
 Branch#hi: define_method#36 may end=unknown open
-Branch#hello: alias#37 may (hi: define_method#36) end=unknown open
-Branch#hey: alias#39 may (hi: define_method#36) end=unknown open
+Branch#hello: define_method#37 may end=unknown open
+Branch#hey: define_method#39 may end=unknown open
 Branch#other: alias#40 may (hi: unknown) end=unknown open
 Branch.tag: def#41 end=yes
 Branch#late: alias#42 (hi: unknown) end=yes
@@ -97,6 +99,8 @@ extent def inner#__cond4 line 38: from=#46 sure=never count=many kept=no
 extent def tag#__cond5 line 48: from=#35 sure=never count=many kept=no
 extent block define_method line 50: from=#48 sure=never count=many kept=yes
 extent block each line 52: from=#38 sure=never count=once kept=no
+extent block define_method line 51: from=never sure=never count=zero kept=yes
+extent block define_method line 52: from=never sure=never count=zero kept=yes
 extent def run_time line 17: from=#44 sure=never count=many kept=no
 extent def twice line 29: from=#44 sure=never count=many kept=no
 extent def inner line 38: from=#46 sure=never count=many kept=no

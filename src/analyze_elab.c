@@ -19252,6 +19252,13 @@ int elab_in_unplaced_block(Compiler *c, int id) {
   const int *par = elab_node_parents(c, &n);
   return lr_in_body(c, par, n, id, LRW_UNPLACED, 0);
 }
+/* See analyze.h. */
+int elab_runs_at_once(Compiler *c, int id) {
+  int n;
+  lr_run_points(c);
+  const int *par = elab_node_parents(c, &n);
+  return !lr_in_body(c, par, n, id, LRW_NOT_AT_ONCE, 0) && !lr_in_body(c, par, n, id, LRW_KEPT, 0);
+}
 void elab_window_open(Compiler *c, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   lr_run_points(c);

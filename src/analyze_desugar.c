@@ -28811,6 +28811,12 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     cdef_q(q, CDEF_WALK, nt_ref(nt, id, "else_clause"), x);
     break;
   }
+  /* (the right operand of `c && ...`, `c || ...`: run or not as c falls, for the alias copies only) */
+  case NK_AndNode: case NK_OrNode:
+    if (mark_reopen) break;
+    x.cond = x.here = 1;
+    cdef_q(q, CDEF_WALK, nt_ref(nt, id, "right"), x);
+    break;
   case NK_WhenNode: case NK_InNode: case NK_WhileNode: case NK_UntilNode: case NK_ForNode:
     if (mark_reopen) break;
     x.cond = x.here = 1;
@@ -28868,6 +28874,8 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
           break;
         }
     }
+    /* (an operand's `(alias b a; 1)` under a condition: its statements, for the alias copies only) */
+    else if (!mark_reopen && x.here && pn > 0 && cdef_paren_branch(nt, id) < 0) cdef_q(q, CDEF_WALK, pb, x);
     /* (an if or unless whose value is used, `x = (if c ... end)`: its reopenings are conditional as the
        statement's are) */
     else if (cdef_paren_branch(nt, id) >= 0) cdef_value_classes(nt, cdef_paren_branch(nt, id), x, q);
@@ -28887,7 +28895,20 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     else if (!nt_safe_nav(nt, id)) cdef_value_bodies(nt, r, x, q, 0);
     /* (and its arguments' class bodies, which run before the call: `p((class Z; ...; end))`) */
     if (!nt_safe_nav(nt, id)) cdef_value_bodies(nt, nt_ref(nt, id, "arguments"), x, q, 0);
-    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !is_class_builder(rn, nt_str(nt, id, "name"))) break;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) break;
+    /* (a statement's iterator block, whose self is the statement's: entered for the alias copies only, as a loop's
+       body; cdef_cond_alias_copies keeps to one the record runs at once) */
+    if (!is_class_builder(rn, nt_str(nt, id, "name"))) {
+      int sn = 0; const int *sv = !mark_reopen && x.st >= 0 ? nt_arr(nt, x.st, "body", &sn) : NULL;
+      int at = 0;
+      while (at < sn && sv[at] != id) at++;
+      if (at < sn && !is_block_self_call(rn, nt_str(nt, id, "name"))) {
+        x.cond = x.here = 1;
+        x.br = nt_ref(nt, blk, "body");
+        cdef_q(q, CDEF_WALK, x.br, x);
+      }
+      break;
+    }
     char *p = own = sp_xmalloc(1024);
     snprintf(p, 1024, "%s/#%d", x.path, id);
     x.path = p; x.cls = -2; x.cm = 0; x.top = -1; x.here = 0;
@@ -30600,8 +30621,20 @@ static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, con
   }
   return d >= 0 && !cdef_reads_assigned_const(nt, d) ? d : (d >= 0 ? -2 : -1);
 }
+/* The statement lf when it is `define_method(:nm) { ... }` on self whose block has no parameter or local of its own,
+   which a copy under another name stands for as it stands (a clone shares the block's locals' declarations); else -1 */
+static int cdef_define_method_of(const NodeTable *nt, int lf, const char *nm) {
+  if (lf < 0 || nt_kind(nt, lf) != NK_CallNode || nt_ref(nt, lf, "receiver") >= 0 || !nt_name_is(nt, lf, SYM_DEFINE_METHOD))
+    return -1;
+  int an, nl = 0, blk = nt_ref(nt, lf, "block");
+  const int *av = nt_call_args(nt, lf, &an);
+  if (an != 1 || !nt_is_str_or_sym_kind(nt_kind(nt, av[0])) || !sp_streq(cdef_lit(nt, av[0]), nm) || blk < 0 ||
+      nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0)
+    return -1;
+  nt_scope_locals(nt, blk, &nl);
+  return nl ? -1 : lf;
+}
 static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDef *v, int n) {
-  (void)c;
   int made = 0;
   for (int i = 0; i < n; i++) {
     int a = v[i].al;
@@ -30609,39 +30642,57 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     int nw, od = cdef_alias(nt, a, &nw);
     const char *on = od >= 0 ? cdef_lit(nt, od) : NULL, *nn = nw >= 0 ? cdef_lit(nt, nw) : NULL;
     if (!on || !nn || sp_streq(on, nn)) continue;
-    int d = -1, dj = -1;
+    int d = -1;
     /* (an alias in a top-level `class << R` copies a class method of R's from any body of R before it) */
     int sgc = v[i].cls >= 0 && nt_kind(nt, v[i].cls) == NK_SingletonClassNode;
-    for (int j = 0; j < i; j++) {
+    /* (the alias's name made anywhere else on its class side: its versions answer for it, as for a def) */
+    int other = 0;
+    for (int j = 0; j < n && !other; j++) {
+      int jnw = -1;
+      if (j == i || v[j].cm != v[i].cm || strcmp(v[j].path, v[i].path)) continue;
+      other = (v[j].def >= 0 && sp_streq(nt_str(nt, v[j].def, "name"), nn)) || cdef_define_method_of(nt, v[j].lf, nn) >= 0 ||
+              (v[j].al >= 0 && cdef_alias(nt, v[j].al, &jnw) >= 0 && jnw >= 0 && sp_streq(cdef_lit(nt, jnw), nn));
+    }
+    /* (the newest definition of the name before the alias: a def, or a define_method on self, sure to have run where
+       the alias runs, outside any condition of its own, or, for a name made nowhere else, ahead of the alias in a
+       statement list holding it; another under a condition of its own, or an alias that makes the name, is no plain
+       def) */
+    for (int j = i - 1; j >= 0 && d == -1; j--) {
       if (v[j].cm != v[i].cm || (v[j].cls != v[i].cls && !sgc) || strcmp(v[j].path, v[i].path)) continue;
-      int jd = v[j].def >= 0 ? v[j].def : -1;
+      int jd = v[j].def >= 0 && sp_streq(nt_str(nt, v[j].def, "name"), on) ? v[j].def : cdef_define_method_of(nt, v[j].lf, on);
       int ja = v[j].al;
       int jnw = -1, jod = ja >= 0 ? cdef_alias(nt, ja, &jnw) : -1;
-      /* (a def of the name, or an alias that makes it, under a condition of its own: no plain def is the one) */
-      if (jd >= 0 && sp_streq(nt_str(nt, jd, "name"), on)) d = v[j].cond && v[j].here ? -2 : (d == -2 ? -2 : jd), dj = j;
+      if (jd >= 0) d = !(v[j].cond && v[j].here) || (!other && nt_subtree_contains(nt, v[j].st, a)) ? jd : -2;
       else if (jod >= 0 && jnw >= 0 && cdef_lit(nt, jnw) && sp_streq(cdef_lit(nt, jnw), on)) d = -2;
       /* (a begin the walk does not enter, one with a rescue or an ensure that can change a method, `begin;
          ensure; def m = 2; end`: an earlier def may not be the one the alias names) */
       else if (cdef_unwalked_begin_changes(nt, v[j].lf)) d = -2;
-      if (d == -2) break;
     }
     /* (none of the class's own: the superclass's, for a top-level class whose superclass is a top-level class of the
        program the bodies before it define m in under no condition) */
     if (d == -1 && !v[i].cm && !sgc) d = cdef_cond_alias_super_def(c, nt, v, i, on);
-    if (d < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_calls_method_name(nt, d) ||
-        cdef_body_sets_visibility(nt, v[i].tst))
-      continue;
     int bn = 0; const int *b = nt_arr(nt, v[i].st, "body", &bn);
     int at = -1;
     for (int k = 0; k < bn && at < 0; k++) if (b[k] == a) at = k;
-    if (at < 0) continue;
+    if (d == -2) continue;
+    /* (one the copy cannot be: register_aliases refuses it where nothing else makes the name) */
+    if (d < 0 || at < 0 || (v[i].vis && *v[i].vis) || subtree_has_super(nt, d) || cdef_calls_method_name(nt, d) ||
+        cdef_body_sets_visibility(nt, v[i].tst) || cdef_body_sets_visibility(nt, v[i].st) ||
+        !elab_runs_at_once((Compiler *)c, a)) {
+      nt_node_set_int(nt, a, "cond_alias_uncopied", 1);
+      continue;
+    }
     /* (a source with a visibility word of its own, `private def m`, is copied with that word: the alias keeps
        its source's visibility) */
     int vc = -1;
     NT_FOREACH_KIND(nt, NK_CallNode, q) if (cdef_vis_def(nt, q) == d) { vc = q; break; }
     int top = nt_clone_subtree(nt, vc >= 0 ? vc : d), cp = vc >= 0 ? cdef_vis_def(nt, top) : top;
     if (cp < 0) continue;
-    nt_node_set_str(nt, cp, "name", nn);
+    if (nt_kind(nt, cp) == NK_CallNode) {
+      int an; const int *av = nt_call_args(nt, cp, &an);
+      nt_node_set_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content", nn);
+    }
+    else nt_node_set_str(nt, cp, "name", nn);
     /* (`def self.m` copied into a `class << R` body is a def of the body's own) */
     if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
     static const char *const pos[] = { "node_line", "node_file", "node_col" };
@@ -41308,6 +41359,7 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     nt_node_set_arr(nt, list, "body", out, n);
     free(out);
     st = nt_arr(nt, list, "body", &n);
+    nt_node_set_int(nt, s, "cond_alias_uncopied", 0);   /* (the forwarder makes its name: alias_refuse_uncopied) */
     *changed = 1;
   }
 }

@@ -6263,6 +6263,8 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
      through ensure must use its own return slot and unwind stack, even
      for a forwarded block or a call through a constant alias. */
   CgFnState saved = g_cg.fn;
+  class_arg_enter();
+  g_cg.fn.class_arg.mi = -1;
   CgLoopState loop = g_cg.loop;
   CgEnsureStacks outer;
   if (g_cg.fn.ensure_depth) outer = g_eh;
@@ -6277,6 +6279,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   ahead_body_enter(c);
   emit_hash_default_body(c, hblk, pb);
   ahead_body_leave(c);
+  class_arg_leave(saved.class_arg);
   g_cg.fn = saved;
   g_cg.loop = loop;
   if (g_cg.fn.ensure_depth) g_eh = outer;

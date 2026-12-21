@@ -292,13 +292,21 @@ const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
    holds below a later one. How many, 0 for none */
 int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
+/* A definition or dispatch entry retained for a saved Method. */
+int cplan_versioned_capture(Compiler *c, int mi);
+/* Parent functions an escaped capture can hold, including versions
+   of a redefined method or a method-body alias. Caller frees *out. */
+int cplan_capture_parents(Compiler *c, int mi, int **out);
 /* A boxed Method's parent by captured function and current binding.
    A missing parent (CPLAN_ARM_NONE) returns nil. An unmodeled one
    refuses only if the corresponding function is reached at runtime.
    The caller frees the returned arms. */
 enum { CPLAN_SUPER_UNMODELED = -2 };
 typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
+int cplan_boxed_super_step(Compiler *c, int mi, int *st);
 int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out);
+/* First arm above the owner of the saved method at index i. */
+int cplan_super_method_next(Compiler *c, const int *tests, int n, int i);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
    through a guard entry (a conditional mixin's copy, or an include's guarded
@@ -314,6 +322,8 @@ CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name)
    A Method it makes then has no one target where it is used. */
 int cplan_method_family(Compiler *c, int mn);
 CallPlan cplan_method_call(Compiler *c, int id);
+/* The same plan for a known lookup and a subclass's target. */
+CallPlan cplan_method_target_plan(Compiler *c, int id, int mn, int mi);
 /* The Method a capture (`k.method(:a)`) makes where it finds no method of
    the name and k's class answers respond_to_missing?: the method
    desugar_missing_method_obj made for it (its scope on the capture), whose
@@ -399,7 +409,11 @@ int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char
    frees the list. */
 typedef enum { CP_CARM_METHOD, CP_CARM_READER, CP_CARM_WRITER, CP_CARM_ENTRY } CplanClassArmKind;
 typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
+CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n);
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
+int cplan_alias_original(Compiler *c, int mi);
+/* The emitted user functions a held Method can identify, caller frees. */
+CplanClassArm *cplan_held_targets(Compiler *c, int mi, int *n);
 /* Which boxed receivers are known to lack the requested method at
    capture. For public_method, root_vis is the inherited method visibility,
    or -1 without a program root. overrides lists the program classes

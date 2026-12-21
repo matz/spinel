@@ -2468,6 +2468,13 @@ typedef struct {
   RfEnv *rf_envs;
   int nrf_envs, crf_envs;
 } Compiler;
+/* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
+   begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
+   no longer holds and it runs an iteration afresh. */
+int cmr_opt_begin(void);
+void cmr_opt_iter(int opt);
+int cmr_opt_exit(Compiler *c, int *opt);
+void cmr_opt_end(Compiler *c, int *opt);
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,
    is_prepend_copy, origin_module_ci). Kept apart from the type edits (comp_touch_scope alone), as the position memos

@@ -705,6 +705,9 @@ int elab_class_mixins_before(Compiler *c, int cls, int id);
    keeps the scope it is written in. -1 for main's top level; -2 in a
    singleton class body or with no point */
 int elab_cref_at(Compiler *c, int node);
+/* Can a bare constant read in cls fall back to Object through its
+   ancestors or an explicit lexical Object scope? */
+int elab_const_reaches_object(Compiler *c, int node, int cls);
 /* ...the class a class variable node reads or writes looks its name up
    from (CRuby's cvar base): the cref past singleton class bodies, for a
    node anywhere, a method body's being its def's. -1 for main's top

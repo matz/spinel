@@ -1,0 +1,16 @@
+[:get, "/a", nil, nil]
+[:head, "/b", nil, {"h" => "v"}, {q: 1}]
+[:delete, "/c", nil, nil, :seen]
+[:trace, nil, nil, nil]
+[:post, "/d", "body", nil]
+[:put, "/e", "x", {}, :blk]
+[:patch, nil, nil, nil]
+[:get, "/f", nil, nil, {z: 2}]
+[:delete, "/g", nil, nil, :top]
+true
+false
+[:delete, :get, :head, :patch, :post, :put, :run_request, :trace]
+[:default_connection, :delete, :get, :head, :trace]
+true
+[:get, :head, :delete, :trace]
+18

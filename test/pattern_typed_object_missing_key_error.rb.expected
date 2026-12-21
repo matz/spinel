@@ -1,0 +1,6 @@
+[NoMatchingPatternKeyError, "#<Shape:X @v=1>: key not found: :y"]
+:y
+[NoMatchingPatternError, "#<Shape:X @v=1>: String === 1 does not return true"]
+[NoMatchingPatternKeyError, "#<Shape:X @v=1>: key not found: :z"]
+:z
+3

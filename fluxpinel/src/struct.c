@@ -587,6 +587,11 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   return 0;
 }
 
+static int fx_data_enum_to_h(sp_RbVal r, const char *name) {
+  const FxClass *rk = fx_record_of(fx_class_of(r));
+  return rk && rk->record == FX_REC_DATA && !strcmp(name, "to_h") && fx_is_a(r, fx_builtin("Enumerable"));
+}
+
 /* fx_record_core for a call on self, bare or by super, in a method of a
    class below a Struct or a Data: the names of Struct and Data themselves.
    The names of Enumerable go through the program's own each when the
@@ -596,6 +601,7 @@ static int fx_record_own(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (fx_record_enum(name) && strcmp(name, "select") && strcmp(name, "filter") &&
       fx_find_method(fx_lookup_class(r), sp_sym_intern("each")))
     return 0;
+  if (fx_data_enum_to_h(r, name)) return 0;
   return fx_record_core(r, name, argc, argv, blk, out);
 }
 
@@ -607,8 +613,7 @@ static int fx_record_first(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (fx_record_enum(name) && strcmp(name, "select") && strcmp(name, "filter")) return 0;
   /* a Data that includes Enumerable: Enumerable#to_h comes before Data#to_h
      (a Struct includes Enumerable itself, below its own methods) */
-  const FxClass *rk = fx_record_of(fx_class_of(r));
-  if (rk && rk->record == FX_REC_DATA && !strcmp(name, "to_h") && fx_is_a(r, fx_builtin("Enumerable"))) return 0;
+  if (fx_data_enum_to_h(r, name)) return 0;
   return fx_record_core(r, name, argc, argv, blk, out);
 }
 

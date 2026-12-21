@@ -2101,7 +2101,7 @@ void compute_reachable(Compiler *c, int typed) {
        that makes the call keeps it (ic_node_calls, cr_collect_calls), the end
        of the program the message of an exception class. (A replaced version,
        or a version entry, is reached only by the calls bound to it.) */
-    int bound = sc->replaced || sc->entry != ENTRY_NONE;
+    int bound = sc->replaced || sc->attr_version || sc->entry != ENTRY_NONE;
     int is_root = (s == 0 || !sc->name || (!bound && is_initialize_name(sc->name)) || sc->is_ext_entry ||
                    sc->is_ext_method);
     if (is_root) cr_live_reach(&lv, s);
@@ -2119,9 +2119,10 @@ void compute_reachable(Compiler *c, int typed) {
   for (int t = 0; t < c->nscopes; t++) {
     sn_link[t] = -1;
     const char *tn = c->scopes[t].name;
-    /* entries are reached by their bound calls or table routes; a named
-       entry is the method by name */
-    if (!tn || (c->scopes[t].entry != ENTRY_NONE && c->scopes[t].entry != ENTRY_NAMED)) continue;
+    /* entries and accessor versions are reached by their bound calls or
+       table routes; a named entry is the method by name */
+    if (!tn || c->scopes[t].attr_version ||
+        (c->scopes[t].entry != ENTRY_NONE && c->scopes[t].entry != ENTRY_NAMED)) continue;
     int k = anh_find(&sn_set, tn);
     if (k < 0) {
       anh_add(&sn_set, tn); k = sn_set.n - 1;

@@ -18950,11 +18950,25 @@ sp_Proc *sp_poly_to_proc(sp_RbVal v) {
 
 /* Hash#default_proc= with a value of any class: nil clears (NULL), a Proc or
    Method installs, anything else is CRuby's TypeError */
+/* CRuby's default_proc= takes a lambda only of two parameters (an optional
+   or rest parameter admitting two counts too): "default_proc takes two
+   arguments (2 for n)" otherwise. A proc of any arity installs. */
+sp_Proc *sp_default_proc_chk(sp_Proc *p) {
+  if (p && sp_proc_lambda_p(p)) {
+    sp_int n = sp_proc_arity(p);
+    if (n != 2 && (n >= 0 || n < -3)) {
+      if (n < 0) n = -n - 1;
+      sp_raise_cls("TypeError", sp_sprintf("default_proc takes two arguments (2 for %lld)", (long long)n));
+    }
+  }
+  return p;
+}
+
 sp_Proc *sp_poly_default_proc_arg(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return NULL;
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY ||
                               v.cls_id == SP_BUILTIN_METHOD))
-    return sp_poly_to_proc(v);
+    return sp_default_proc_chk(sp_poly_to_proc(v));
   sp_raise_cls("TypeError", sp_sprintf("wrong default_proc type %s (expected Proc)", sp_poly_class_name(v)));
   return NULL;
 }

@@ -35278,6 +35278,13 @@ static int alloc_defaults_pure(const NodeTable *nt, int dn) {
   return 1;
 }
 
+/* Can retaining a definition add a call to another body, including
+   through an omitted argument? Use the same proof as for fresh objects. */
+int an_def_value_only(const NodeTable *nt, int def) {
+  int body = nt_ref(nt, def, "body");
+  return alloc_defaults_pure(nt, def) && (body < 0 || alloc_pure_expr(nt, body, NULL, 0));
+}
+
 /* Does the call `nx` on an object of class k just allocated set ivn before
    anything can read it: a send of :initialize whose initialize does, or a
    method of k's whose body starts with a straight line of plain ivar
@@ -52928,6 +52935,7 @@ static void an_phase_pre_fixpoint(Compiler *c) {
      grows. This is where comp_method_in_class / comp_cmethod_in_class are
      hottest (called per node, every fixpoint iteration). */
   elab_mark_versions(c);
+  elab_mark_super_captures(c);
   ver_entries_build(c);
   comp_scope_index_set_frozen(1);
 

@@ -2008,7 +2008,7 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
    low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
    come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
    an answer taken back leaves */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove; unsigned low_ask; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst;
@@ -5305,16 +5305,18 @@ static int lr_mixin_has(Compiler *c, LrMixin *m, int j, const char *nm, int dept
   lr_memo_free(&seen);
   return r;
 }
+static int lr_side_mixin_has_method(Compiler *c, int cls, int sg, const char *name) {
+  LrClass *k = lr_class(c->lrec, cls);
+  for (int i = 0; k && i < k->nmix; i++)
+    if (elab_mix_on_singleton(k->mix[i].kind) == sg && lr_mixin_has(c, &k->mix[i], cls, name, 1)) return 1;
+  return 0;
+}
+
 /* An included or prepended module can supply the next method.
    A builtin such as Enumerable need not contribute a version to
    elab_chain_versions. */
 int elab_mixin_has_method(Compiler *c, int cls, const char *name) {
-  if (!c->lrec || !c->lrec->recorded || !name) return 0;
-  LrClass *k = lr_class(c->lrec, cls);
-  for (int i = 0; k && i < k->nmix; i++)
-    if ((k->mix[i].kind == LR_INCLUDE || k->mix[i].kind == LR_PREPEND) &&
-        lr_mixin_has(c, &k->mix[i], cls, name, 1)) return 1;
-  return 0;
+  return c->lrec && c->lrec->recorded && name && lr_side_mixin_has_method(c, cls, 0, name);
 }
 
 /* See analyze.h. */
@@ -15043,21 +15045,25 @@ static int lr_sg_tail_of(Compiler *c, int cls, int tail[LR_TAIL_N]) {   /* where
   tail[3] = LR_MAIN, tail[4] = lr_core(r, CORE_KERNEL), tail[5] = lr_core(r, CORE_BASIC_OBJECT);
   return cls == LR_MAIN ? 2 : cls >= 0 && comp_class_is_module(c, &c->classes[cls]) ? 1 : 0;
 }
-/* A full parent proof must reach the same tail as the instance
-   lookup walk. Object and main share a table, and Kernel can also
-   contribute mixins. BasicObject descendants skip this segment. */
-int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name) {
+/* Follow the lookup side through the explicit ancestors. Both
+   chains end in instance tables, starting at Class for a class's
+   singleton and Object for ordinary instances. */
+static int lr_chain_mixin_has_method(Compiler *c, int cls, int sg, const char *name) {
   if (!c->lrec || !c->lrec->recorded || !name || cls < 0) return 1;
   int depth = 0;
   for (int k = cls; k >= 0; k = lr_super(c, k)) {
-    if (++depth > lr_chain_bound(c) || elab_mixin_has_method(c, k, name)) return 1;
+    if (++depth > lr_chain_bound(c) || lr_side_mixin_has_method(c, k, sg, name)) return 1;
   }
-  if (comp_class_is_module(c, &c->classes[cls])) return 0;
-  int tail[LR_TAIL_N], first = lr_sg_tail_of(c, LR_MAIN, tail);
-  if (class_is_blank_slate(c, cls)) first = LR_TAIL_N - 1;   /* BasicObject alone */
+  if (!sg && comp_class_is_module(c, &c->classes[cls])) return 0;
+  int tail[LR_TAIL_N], first = lr_sg_tail_of(c, sg ? cls : LR_MAIN, tail);
+  if (!sg && class_is_blank_slate(c, cls)) first = LR_TAIL_N - 1;   /* BasicObject alone */
   for (int i = first; i < LR_TAIL_N; i++)
     if (tail[i] >= LR_MAIN && elab_mixin_has_method(c, tail[i], name)) return 1;
   return 0;
+}
+
+int elab_chain_mixin_has_method(Compiler *c, int cls, const char *name) {
+  return lr_chain_mixin_has_method(c, cls, 0, name);
 }
 
 /* ...for a hook the core defines on Class or Module (is_module_hook_name)
@@ -15872,7 +15878,7 @@ static int lr_baf_bvis(int vis) {
 }
 /* A conditional dispatcher can change its answer after the copy. Only a
    plain def has a body that can be saved by scope alone. */
-static int lr_baf_plain_def(Compiler *c, const LrDef *d) {
+static int lr_plain_capture_def(Compiler *c, const LrDef *d) {
   return d->kind == LR_DEF && d->scope > 0 && !d->arm1 &&
          !nt_int(c->nt, d->node, "cond_dispatch", 0) && !nt_int(c->nt, d->node, "cond_arm", 0);
 }
@@ -15922,7 +15928,7 @@ static int lr_baf_own(void *ud, int cls, int sg) {
       /* The first def guarantees presence. Replacements on the same side
          must preserve visibility, which the alias records here. */
       if (cls != b->alias->cls || sg != b->alias->sg || v->vis != vis ||
-          !lr_baf_plain_def(b->c, def) || !lr_baf_plain_def(b->c, v)) {
+          !lr_plain_capture_def(b->c, def) || !lr_plain_capture_def(b->c, v)) {
         b->ambig = 1;
         return LR_W_STOP;
       }
@@ -28604,6 +28610,160 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   return out;
 }
 
+static void lr_capture_definition(Compiler *c, int mi, int definition) {
+  nt_node_set_int((NodeTable *)c->nt, c->scopes[mi].def_node, "capture_def_scope", definition);
+  c->has_capture_definitions = 1;
+}
+
+void elab_mark_capture_def(Compiler *c, int mi) {
+  lr_capture_definition(c, mi, mi);
+}
+
+/* Parent lookup can reuse a linked block or accessor body. An alias
+   snapshot has separate constraints on copying the defining scope. */
+static int lr_super_capture_def(Compiler *c, const LrDef *d) {
+  if (d->kind == LR_DEFINE_METHOD || d->kind == LR_READER || d->kind == LR_WRITER) return d->scope > 0;
+  return lr_plain_capture_def(c, d);
+}
+
+/* A parent entry is shared by all overrides. Implicit subclasses
+   of a reopened builtin have no explicit link for comp_descendants. */
+static int lr_super_descendants_supported(Compiler *c, int cls, int sg, const char *name) {
+  const char *owner = class_ruby_name(c, cls);
+  if (is_builtin_reopen(owner) || builtin_method_table_has(owner)) return 0;
+  int n;
+  const int *ds = comp_descendants(c, cls, &n);
+  for (int i = 0; i < n; i++)
+    if (lr_side_mixin_has_method(c, ds[i], sg, name)) return 0;
+  return 1;
+}
+
+static int lr_super_edit_supported(Compiler *c, int cls, int sg, const char *name) {
+  /* A builtin can answer before the first definition or after removal. */
+  if (cplan_other_answers(c, cls, sg, name, 0)) return 0;
+  if (lr_chain_mixin_has_method(c, cls, sg, name)) return 0;
+  return lr_super_descendants_supported(c, cls, sg, name);
+}
+
+/* An unconditional include behind a class's own definitions cannot
+   choose between them. Keep the class history when the module has
+   one fixed method and no other mixin can supply the same name. */
+static int lr_fixed_super_include(Compiler *c, const LrHist *h, int mod) {
+  if (h->b || h->n < 2 || !lr_super_descendants_supported(c, h->a, 0, h->name)) return 0;
+  for (int i = 0; i < h->n; i++)
+    if (!lr_plain_capture_def(c, &h->v[i]) || h->v[i].may || h->v[i].body) return 0;
+  /* A superseded body can be retained even by an unrelated
+     capture. Do not introduce calls or a need for a hidden copy
+     of the module behind the class (a written super). */
+  for (int i = 0; i + 1 < h->n; i++)
+    if (!an_def_value_only(c->nt, h->v[i].node)) return 0;
+  const LrHist *mh = lr_hist(c->lrec, mod, 0, h->name, 0);
+  if (!mh || mh->n != 1 || !mh->v->early || mh->v->may || mh->v->body ||
+      !lr_plain_capture_def(c, mh->v) || elab_mixin_has_method(c, mod, h->name)) return 0;
+  LrClass *k = lr_class(c->lrec, h->a);
+  int found = 0;
+  for (int i = 0; k && i < k->nmix; i++) {
+    LrMixin *m = &k->mix[i];
+    if (elab_mix_on_singleton(m->kind) || !lr_mixin_has(c, m, h->a, h->name, 1)) continue;
+    if (found || m->kind != LR_INCLUDE || elab_mixin_module(c, m) != mod ||
+        elab_mixin_anc_late(c, h->a, m) || !m->early || elab_mixin_may(c, m)) return 0;
+    found = 1;
+  }
+  return found;
+}
+
+/* A Method can escape before the first parent lookup. Bound both
+   operations once for all histories, including indirect sends. */
+static int lr_first_super_lookup(Compiler *c, ElabWindow *first) {
+  static const char *const names[] = {
+    "super_method", "method", "public_method", "singleton_method", "instance_method",
+    "public_instance_method", "send", "__send__", "public_send", NULL
+  };
+  int found = 0;
+  for (int i = 0; names[i]; i++) {
+    for (int id = an_calls_named_first(c, names[i]); id >= 0; id = an_calls_named_next(id)) {
+      const char *name = call_sent_name(c->nt, id, NULL);
+      if (name && !is_super_method_name(name) && !lr_name_makes_code(name)) continue;
+      ElabWindow w;
+      if (elab_call_window(c, id, &w) != ELAB_YES || (found && first->from.region != w.from.region)) return 0;
+      if (!found || elab_cmp(w.from, first->from) == PROG_BEFORE) *first = w;
+      found = 1;
+    }
+  }
+  return found;
+}
+
+/* A Method of an override can reach earlier definitions even if the
+   program never calls the parent class by name. */
+void elab_mark_super_captures(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || an_calls_named_first(c, "super_method") < 0) return;
+  ElabWindow first_lookup;
+  int bounded = lr_first_super_lookup(c, &first_lookup);
+  for (int i = 0; i < r->nhist; i++) {
+    LrHist *h = &r->hist[i];
+    h->capture_undef = 0;
+    if (h->a < 0) continue;
+    /* An intermediate class can hide an inherited definition without
+       ever defining the method itself. Keep that stopping point. */
+    const LrDef *first = lr_first_version(h);
+    int stop = first && first->kind == LR_UNDEF;
+    for (int j = 0; stop && j < h->n; j++)
+      if (&h->v[j] != first && h->v[j].kind != LR_VIS) stop = 0;
+    int presence = stop || (!h->b && h->n == 1 && !h->v[0].early);
+    if (!presence && !elab_method_replaced(c, h->name)) continue;
+    if (!r->refl_capture_any && !elab_method_captured(c, h->name) &&
+        !lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) && !an_aliases_name(c, h->name, NULL)) continue;
+    ElabVersion vs[VER_MAX_ARMS];
+    int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
+    int changing = presence && n > 1;
+    for (int j = 0; j < n; j++) {
+      int owner = elab_version_owner(c, &vs[j]);
+      const LrDef *v = vs[j].v;
+      int edit = v->kind == LR_REMOVE || v->kind == LR_UNDEF;
+      if (owner < 0 || (comp_class_is_module(c, &c->classes[owner]) && !lr_fixed_super_include(c, h, owner)) ||
+          !(edit ? lr_super_edit_supported(c, owner, h->b, h->name) : lr_super_capture_def(c, v))) {
+        changing = 0;
+        break;
+      }
+      if (j && vs[j].hist == vs[j - 1].hist) changing = 1;
+    }
+    if (!changing) continue;
+    h->capture_undef = stop;
+    if (bounded && n > 1) {
+      int fixed = 1;
+      for (int j = 0; j < n; j++)
+        if (vs[j].v->kind != LR_DEF || !elab_def_before_window(c, &first_lookup, vs[j].v->node)) fixed = 0;
+      if (fixed) continue;
+    }
+    /* A single definition already installed before the override is
+       a fixed step. A later one needs its own presence test. */
+    int accessor = 0;
+    for (int j = 0; j < n; j++) {
+      const LrDef *v = vs[j].v;
+      /* Reinstalling the same reader or writer on one owner leaves
+         Method equality unchanged. Each site keeps its own location. */
+      if (!j || vs[j].hist != vs[j - 1].hist) accessor = 0;
+      /* Removal continues lookup and undef stops it. The entry
+         already models both edits, neither has a body to capture. */
+      if (v->kind == LR_REMOVE || v->kind == LR_UNDEF ||
+          comp_class_is_module(c, &c->classes[elab_version_owner(c, &vs[j])])) continue;
+      int attr = v->kind == LR_READER || v->kind == LR_WRITER ||
+                 (v->kind == LR_DEF && nt_int(c->nt, v->node, "inherited_reader", 0));
+      if (attr && !accessor) accessor = v->scope;
+      if ((!j && presence) || (j && vs[j].hist == vs[j - 1].hist) || (j + 1 < n && vs[j].hist == vs[j + 1].hist) ||
+          (j && ((stop && vs[j - 1].v->kind == LR_UNDEF) || !elab_def_before_call(c, vs[j - 1].v->node, vs[j].v->node))))
+        lr_capture_definition(c, v->scope, attr ? accessor : v->scope);
+    }
+  }
+}
+
+/* A captured body may be shared by several paths. Only the history
+   whose own lookup passed the checks above can supply a stopping arm. */
+int elab_capture_undef(Compiler *c, const ElabVersion *ev) {
+  return ev->v->kind == LR_UNDEF && c->lrec->hist[ev->hist].capture_undef;
+}
+
 /* A snapshot needs a new name and a single owner.
    A competing destination may have its own visibility or accessor, and
    a mixin behind the source can supply a different super to each version. */
@@ -28619,11 +28779,8 @@ static int lr_body_alias_sources(Compiler *c, const LrHist *h, const LrDef *d, i
   scopes[0] = lr_body_copy_target(c, cls, sg, d);
   if (scopes[0] > 0) return 1;
 
-  /* A second copy or a Method must keep the identity of the selected
-     definition as well as dispatch to it. */
-  LoadRecord *r = c->lrec;
-  if (r->refl_capture_any || elab_method_captured(c, name) || lr_refl_has(r->refl_capt, r->nrefl_capt, name) ||
-      an_aliases_name(c, name, NULL)) return 0;
+  /* A second copy or indirect capture may bypass the version entry. */
+  if (c->lrec->refl_capture_any || an_aliases_name(c, name, NULL)) return 0;
 
   /* The same installer can see different defs. Give the copies the
      original's version numbers so a single cell copy selects the body. */
@@ -28631,7 +28788,7 @@ static int lr_body_alias_sources(Compiler *c, const LrHist *h, const LrDef *d, i
   int n = elab_history_versions(c, cls, sg, d->target, src, VER_MAX_ARMS);
   if (n < 2) return 0;
   for (int j = 0; j < n; j++) {
-    if (src[j].n != j + 1 || !lr_baf_plain_def(c, src[j].v)) return 0;
+    if (src[j].n != j + 1 || !lr_plain_capture_def(c, src[j].v)) return 0;
     scopes[j] = src[j].v->scope;
   }
   return n;

@@ -2968,7 +2968,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
      Set g_block_id to the fallback (the block active before the enclosing
      inline started) so that a nested `yield` inside the block chains to
      the outermost caller's block rather than going dead. */
-  CgEmitState sv_cg = g_cg;
+  CgEmitState sv_cg = cg_frame_enter();
   int sv_ytgt_cur = g_ytgt_cur;
   int svb = sv_cg.yield.block_id;
   g_cg.yield.block_id = g_cg.yield.fallback;
@@ -3509,7 +3509,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
     if (as_expr) { nx_carried = g_cg.loop.next_var != NULL; buf_printf(b, "} while(0); %s; ", nx_carried ? nxbuf : "(void)0"); }
     else { emit_indent(b, indent); buf_puts(b, "} while(0);\n"); }
   }
-  g_cg = sv_cg;
+  cg_frame_leave(&sv_cg);
   g_ytgt_cur = sv_ytgt_cur;
   BI_METHOD_SIDE();
   hcv_alias_drop(hcv_amark);

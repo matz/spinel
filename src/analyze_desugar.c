@@ -18099,6 +18099,24 @@ static void cow_fact_like(NodeTable *nt, int node, int recv) {
   if (node >= 0 && recv >= 0) nt_node_set_int(nt, node, "fact_like", recv + 1);
 }
 
+/* Does `recv.attr op= v` read a slot whose type's operator the store at the
+   ivar does not have (ty_attr_store_has_op)? For a boxed receiver, a slot of any class it can be. The
+   op-assign is then the two calls, and the slot takes the type the operator
+   answers. */
+static int cow_slot_operator_calls(Compiler *c, int id, TyKind rt, const char *attr, const char *op) {
+  if (!ty_is_object(rt) && rt != TY_POLY) return 0;
+  int cid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  for (int k = cid >= 0 ? cid : 0; k < (cid >= 0 ? cid + 1 : c->nclasses); k++) {
+    MethodLookup ml = { .def_class = -1 };
+    if (!call_attr_target(c, id, k, attr, CT_ATTR, &ml)) continue;
+    char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, ml.def_class, attr));
+    HolderRef h;
+    if (!holder_ivar_named(c, ml.def_class, ivn, IVS_INST | IVS_CLASS, &h)) continue;
+    if (!ty_attr_store_has_op(h.r.as_ty, op, cid < 0)) return 1;
+  }
+  return 0;
+}
+
 /* `recv.attr op= value` where the writer is a hand-written `def attr=`.
    Ruby desugars this into a reader call and a writer call; the emitter's own
    lowering goes straight to the backing ivar, which is right for an
@@ -18176,7 +18194,7 @@ int desugar_call_op_write(Compiler *c, int settled) {
         if (c->classes[k].is_native_class && comp_native_method_find(c, k, attr, 0, 0) >= 0 &&
             comp_native_method_find(c, k, wname, 1, 0) >= 0) boxed_native = 1;
     if (!has_def_writer) {
-      if (!boxed_native && !no_store && !is_pow_op(op)) {
+      if (!boxed_native && !no_store && !is_pow_op(op) && !cow_slot_operator_calls(c, id, crt, attr, op)) {
         if (!parent) parent = an_parent_map(nt);
         if (!parent) continue;
         if (cow_statement_dropped(c, parent, id)) continue;

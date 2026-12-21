@@ -1148,6 +1148,13 @@ int ty_object_protocol_family(TyKind t) {
    their own to_s (Thread, Exception, Method) or are not audited here. */
 static int ty_object_protocol_io(TyKind t) { return t == TY_IO || t == TY_DIR; }
 
+/* See types.h. */
+int ty_attr_store_has_op(TyKind t, const char *op, int boxed_recv) {
+  if (t == TY_STRING) return op && sp_streq(op, "+");
+  if (ty_is_array(t)) return !boxed_recv;
+  return ty_is_nil_void_or_unknown(t) || t == TY_POLY || t == TY_BOOL || t == TY_BIGINT || ty_is_int_or_float(t);
+}
+
 int ty_object_protocol_answers(TyKind rt, TyKind at, const char *name, int argc) {
   if (!name) return 0;
   int kind = ty_object_protocol_kind(rt);

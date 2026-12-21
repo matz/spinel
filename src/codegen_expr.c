@@ -4180,7 +4180,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       }
       /* (a parent of the program's that owns NM under its whole path, which the read's key missed: `Tools::FLAG`
          in Own, whose `module Tools` stands under an if beside another class's Tools) */
-      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !comp_const(c, const_key_at(c, id))) {
+      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !holder_const_slot(c, id, const_key_at(c, id), NULL)) {
         int pk = const_node_class_index(c, par_idc);
         /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
         int oc = pk >= 0 && pk < c->nclasses && nm && const_leaf_on_class_table(c, pk, nm) ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;

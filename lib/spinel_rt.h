@@ -11455,6 +11455,19 @@ static SP_O0_INLINE double sp_io_wait_interval(sp_RbVal value) {
   if (isinf(seconds)) sp_raise_cls("RangeError", "Inf out of Time range");
   return seconds;
 }
+static SP_O0_INLINE double sp_io_select_timeout(double seconds) {
+  if (seconds < 0.0)
+    sp_raise_cls("ArgumentError", "time interval must not be negative");
+  if (isnan(seconds)) sp_raise_cls("RangeError", "NaN out of Time range");
+  if (isinf(seconds)) return -1.0;
+  return seconds;
+}
+static SP_O0_INLINE double sp_io_select_interval(sp_RbVal value) {
+  /* an Integer past the C long is a RangeError, as CRuby's conversion to a long; it must not reach the infinity
+     that stands for no timeout */
+  if (value.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_io_select_timeout(sp_poly_time_interval(value));
+}
 static SP_O0_INLINE sp_File *sp_io_wait_timeout(sp_File *f, sp_RbVal value, sp_int kind) {
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(value);
   SP_IO_OPEN(f);

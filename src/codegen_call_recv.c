@@ -14281,7 +14281,7 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
 
 static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, int argc, const int *argv, TyKind rt, Buf *b) {
-  enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P };
+  enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P, FR_TO_A };
   static const RecvArm frange_arms[] = {
     { "step",         FR_STEP,    0, 1, NULL, 0 },
     { "overlap?",     FR_OVERLAP, 1, 1, NULL, 0 },
@@ -14294,6 +14294,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
     { "kind_of?",     FR_KIND,    1, 1, NULL, 0 },
     { "instance_of?", FR_KIND,    1, 1, NULL, 1 },
     { "equal?",       FR_EQUAL_P, 1, 1, NULL, 0 },
+    { "to_a",         FR_TO_A,    0, 0, NULL, 0 },
   };
   int a0 = argc >= 1 ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
   int tr = ++g_tmp;
@@ -14367,6 +14368,14 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       else { oint_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_frange_max_v(_t%d)", tr); oint_close(c, id, b); buf_puts(b, "; })"); }
       return 1;
     }
+    case FR_TO_A:
+      if (nt_int(nt, id, "to_set", 0)) {
+        buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
+        buf_printf(b, "; if (_t%d.omitted & SP_FRANGE_NO_END) sp_raise_cls(\"RangeError\", \"cannot convert endless range to a set\");"
+                      " sp_frange_iter_raise(_t%d, 1); sp_box_nil(); })", tr, tr);
+        return 1;
+      }
+      break;
     case FR_SIZE:
       /* Range#size counts the integers a range enumerates, so it answers only
          for an Integer begin -- and Infinity when the end is unbounded, which is

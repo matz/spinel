@@ -728,6 +728,10 @@ class Set
       d = x.nil? ? "nil" : x == true ? "true" : x == false ? "false" : "an instance of #{x.class}"
       raise NoMethodError.new("undefined method 'to_set' for #{d}", :to_set, receiver: x)
     end
+    if Range === x
+      raise RangeError, "cannot convert endless range to a set" if x.end.equal?(nil)
+      raise TypeError, "can't iterate from NilClass" if x.begin.equal?(nil)
+    end
     new(x, &blk)
   end
 

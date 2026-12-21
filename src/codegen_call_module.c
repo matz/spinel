@@ -1599,7 +1599,8 @@ static int io_select_arg_direct(Compiler *c, int node) {
    through its box, where nil waits */
 static int io_select_timeout_numeric(Compiler *c, int node) {
   Repr r = repr_of(c, node);
-  if (r.big) return 1;
+  /* a bignum does not convert to a double the way a timeout does: its box raises RangeError */
+  if (r.big) return 0;
   if (r.may_nil) return 0;
   return ty_is_numeric(r.as_ty) || r.as_ty == TY_RATIONAL || r.as_ty == TY_UNKNOWN;
 }
@@ -1609,6 +1610,11 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   for (int k = 0; k < 3 && k < argc; k++)
     if (!io_select_arg_direct(c, argv[k])) direct = 0;
   if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode && !io_select_timeout_numeric(c, argv[3])) direct = 0;
+  /* the timeout is checked in the same C call as the arrays, whose order C leaves open: an earlier argument with
+     a side effect is evaluated first only in the boxed branch */
+  if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode)
+    for (int k = 0; k < 3 && k < argc; k++)
+      if (subtree_has_side_effect(c, argv[k])) direct = 0;
   if (direct) {
     buf_puts(b, "sp_io_select(");
     for (int k = 0; k < 3; k++) {
@@ -1617,8 +1623,11 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
       else emit_expr(c, argv[k], b);
     }
     buf_puts(b, ", ");
-    if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode) emit_float_expr(c, argv[3], b);
-    else buf_puts(b, "-SP_FLT(1.0)");
+    if (argc >= 4 && nt_kind(nt, argv[3]) != NK_NilNode) {
+      buf_puts(b, "sp_io_select_timeout(");
+      emit_float_expr(c, argv[3], b);
+      buf_puts(b, ")");
+    } else buf_puts(b, "-SP_FLT(1.0)");
     buf_puts(b, ")");
     return 1;
   }
@@ -1633,7 +1642,11 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
   int timeout = ++g_tmp;
   buf_printf(b, "sp_float _t%d = ", timeout);
   if (argc < 4) buf_puts(b, "-SP_FLT(1.0)");
-  else if (io_select_timeout_numeric(c, argv[3])) emit_float_expr(c, argv[3], b);
+  else if (io_select_timeout_numeric(c, argv[3])) {
+    buf_puts(b, "sp_io_select_timeout(");
+    emit_float_expr(c, argv[3], b);
+    buf_puts(b, ")");
+  }
   else if (repr_as_ty(c, argv[3]) == TY_NIL) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[3], b); buf_puts(b, "), -SP_FLT(1.0))");
   }
@@ -1641,7 +1654,7 @@ int emit_io_select(Compiler *c, int argc, const int *argv, Buf *b) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, argv[3], b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_poly_time_interval(_t%d); })", tv, tv);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_select_interval(_t%d); })", tv, tv);
   }
   buf_puts(b, "; ");
   for (int k = 0; k < 3; k++) {

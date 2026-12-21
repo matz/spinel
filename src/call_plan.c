@@ -30549,7 +30549,8 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemo
   }
   if (framed) elab_plan_leave(c);
   if (own != ELAB_NO) return 0;
-  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_method_string_name(c, id, arg, name, NULL) };
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
+  out->string_name = cplan_method_string_name(c, id, arg, name, out->eval_cell);
   return 1;
 }
 /* A definition and an undef write the same version cell. Test only
@@ -30631,23 +30632,46 @@ static void ver_publish_method_id(Compiler *c, const char *cell, int at) {
    needs a cell. It becomes true when a definition or eval interns
    the name, even if the first statement of the text raises. */
 typedef struct { SpStrSet indexed, cells; } MethodIdSets;
-static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int removal) {
-  const char *op = removal ? "remove_method" : "instance_method";
+static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, const char *op) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int folded = sp_streq(op, "__remove_missing");
   for (int id = an_calls_named_first(c, op); id >= 0; id = an_calls_named_next(id)) {
-    int cls, sg, argc;
-    if (removal && !ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
-    const int *args = nt_call_args(c->nt, id, &argc);
-    if (!removal && (argc != 1 || nt_ref(c->nt, id, "receiver") < 0)) continue;
-    for (int k = 0; k < argc; k++) {
+    int argc;
+    const int *args = nt_call_args(nt, id, &argc);
+    if (is_instance_method_name(op) && (argc != 1 || nt_ref(nt, id, "receiver") < 0)) continue;
+    int first = 0, end = argc, interned = -1;
+    if (folded) {
+      /* A failed class edit was split after its successful prefix.
+         Its third operand is the spelling, its fifth the ID test. */
+      if (argc != 5 || !cplan_builtin_call(c, id)) continue;
+      interned = args[4];
+      if (keep) {
+        if (nt_kind(nt, interned) == NK_GlobalVariableReadNode) ver_cell_keep(c, nt_str(nt, interned, "name"));
+        continue;
+      }
+      if (nt_int(nt, interned, "value", 0)) continue;  /* Symbol */
+      first = 2;
+      end = 3;
+    }
+    for (int k = first; k < end; k++) {
       int arg = args[k], evals;
-      if (nt_kind(c->nt, arg) != NK_StringNode) continue;
-      const char *name = vis_arg_name(c->nt, arg);
-      if (!name || sp_strset_has(&seen->cells, name)) continue;
+      if (nt_kind(nt, arg) != NK_StringNode) continue;
+      const char *name = vis_arg_name(nt, arg);
+      if (!name || (!folded && sp_strset_has(&seen->cells, name))) continue;
       if (!keep && sp_strset_add_ref(&seen->indexed, name, 16)) elab_index_method_id(c, name);
-      if (!elab_method_string_name(c, id, arg, name, &evals) || !evals) continue;
-      sp_strset_add_ref(&seen->cells, name, 16);
+      int string = elab_method_string_name(c, id, arg, name, &evals);
+      if (!evals) {
+        if (folded) nt_node_set_int(nt, interned, "value", !string);
+        continue;
+      }
       char cell[32];
       ver_eval_cell_name(evals, cell);
+      /* Each failure reads the shared cell at its own lookup point. */
+      if (folded) {
+        nt_node_reset_keep_loc(nt, interned, "GlobalVariableReadNode");
+        nt_node_set_str(nt, interned, "name", cell);
+      }
+      if (!sp_strset_add_ref(&seen->cells, name, 16)) continue;
       if (keep) { ver_cell_keep(c, cell); continue; }
       int index = evals, in_call;
       int top = prog_root_stmts(c, 0), ntop = 0, at;
@@ -30682,8 +30706,9 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int re
 }
 static void ver_eval_cells(Compiler *c, int keep) {
   MethodIdSets seen = {0};
-  ver_eval_cells_for(c, keep, &seen, 1);
-  ver_eval_cells_for(c, keep, &seen, 0);
+  ver_eval_cells_for(c, keep, &seen, "remove_method");
+  ver_eval_cells_for(c, keep, &seen, "__remove_missing");
+  ver_eval_cells_for(c, keep, &seen, "instance_method");
   sp_strset_free_refs(&seen.indexed);
   sp_strset_free_refs(&seen.cells);
 }

@@ -26031,7 +26031,7 @@ int elab_next_id_site(Compiler *c, int *evals, int *in_call) {
 }
 
 int elab_method_string_name(Compiler *c, int site, int arg, const char *name, int *evals) {
-  if (evals) *evals = 0;
+  *evals = 0;
   LoadRecord *r = c->lrec;
   if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) ||
       sp_strset_has(&r->literal_ids, name)) return 0;
@@ -26040,13 +26040,13 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   if (i < 0 && !defined) return 1;
   LoadPoint at = elab_point_of(c, site);
   if (at.region < 0) {
-    if (evals) *evals = i + 1;
+    *evals = i + 1;
     return 1;
   }
   int uncertain = 0;
   for (int j = i; j >= 0; j = r->eval_sites[j].next) {
     int first = r->eval_sites[j].first;
-    if (r->eval_sites[j].in_call) { if (evals) uncertain = 1; continue; }
+    if (r->eval_sites[j].in_call) { uncertain = 1; continue; }
     int order = elab_cmp(elab_point_of(c, first), at);
     if (order == PROG_SAME && first != site && elab_method_id_definer(c, first)) {
       order = lr_run_order(c, first, site);
@@ -26056,7 +26056,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
        an earlier iteration. The ID cell records whether it did. */
     else if (order == PROG_AFTER && lr_runs_again(c, first, at)) order = PROG_UNKNOWN;
     if (order == PROG_AFTER) continue;
-    if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;
+    if (order == PROG_UNKNOWN || elab_point_may(c, first) || elab_point_partial(c, first)) uncertain = 1;
     else if (order == PROG_BEFORE || order == PROG_SAME) return 0;
   }
   if (uncertain) { *evals = i + 1; return 1; }
@@ -26146,7 +26146,7 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   if (recv == -2) { *checked = 0; return -1; }
   int base = nt->count;
   const char *name = vis_arg_name(nt, av[count]);
-  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_method_string_name(c, node, av[count], name, NULL))
+  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, nt_kind(nt, av[count]) != NK_StringNode)
                                : disp_raise_undef_absent(c, cls, recv, name);
   for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, node);
   if (!count) nt_node_reset_keep_loc(nt, node, "NilNode");

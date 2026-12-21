@@ -28179,11 +28179,34 @@ int elab_reads_super_method(Compiler *c) {
   return (c->lrec && c->lrec->refl_super_method) || an_calls_named_first(c, "super_method") >= 0;
 }
 
+/* A Method can escape before the first parent lookup. Bound both
+   operations once for all histories, including indirect sends. */
+static int lr_first_super_lookup(Compiler *c, ElabWindow *first) {
+  static const char *const names[] = {
+    "super_method", "method", "public_method", "singleton_method", "instance_method",
+    "public_instance_method", "send", "__send__", "public_send", NULL
+  };
+  int found = 0;
+  for (int i = 0; names[i]; i++) {
+    for (int id = an_calls_named_first(c, names[i]); id >= 0; id = an_calls_named_next(id)) {
+      const char *name = call_sent_name(c->nt, id, NULL);
+      if (name && !is_super_method_name(name) && !lr_name_makes_code(name)) continue;
+      ElabWindow w;
+      if (elab_call_window(c, id, &w) != ELAB_YES || (found && first->from.region != w.from.region)) return 0;
+      if (!found || elab_cmp(w.from, first->from) == PROG_BEFORE) *first = w;
+      found = 1;
+    }
+  }
+  return found;
+}
+
 /* A Method of an override can reach earlier definitions even if the
    program never calls the parent class by name. */
 void elab_mark_super_captures(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || !elab_reads_super_method(c)) return;
+  ElabWindow first_lookup;
+  int bounded = lr_first_super_lookup(c, &first_lookup);
   for (int i = 0; i < r->nhist; i++) {
     LrHist *h = &r->hist[i];
     h->capture_undef = 0;
@@ -28214,6 +28237,12 @@ void elab_mark_super_captures(Compiler *c) {
     }
     if (!changing) continue;
     h->capture_undef = stop;
+    if (bounded && n > 1) {
+      int fixed = 1;
+      for (int j = 0; j < n; j++)
+        if (vs[j].v->kind != LR_DEF || !elab_def_before_window(c, &first_lookup, vs[j].v->node)) fixed = 0;
+      if (fixed) continue;
+    }
     /* A single definition already installed before the override is
        a fixed step. A later one needs its own presence test. */
     int accessor = 0;

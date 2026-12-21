@@ -1676,19 +1676,14 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
     emit_obj_conv_call(c, node, t, def, mi, conv, nil_w, b);
     return 1;
   }
-  /* The class is static and settled here, so a missing #to_str / #to_int is
-     not a run-time question: the call can only ever raise. Say so at compile
-     time, where the author can act on it, rather than emitting a raise -- and
-     where the raw object pointer used to land in the scalar slot and stop the
-     C build with a message about a generated symbol. */
+  /* The class is static and settled here, so a missing #to_str / #to_int
+     can only ever raise: CRuby's TypeError, where the conversion runs (the
+     raw object pointer must not land in the scalar slot). */
   const char *cn = class_ruby_name(c, cid);
   char msg[256];
   /* The class DOES define the method, but its answer is statically of
-     another kind -- `def to_int = "no"`. That call can only ever raise, the
-     same way a missing method can, so it is refused here too rather than
-     left to the old path, where the raw object pointer landed in the scalar
-     slot and the C build stopped with a message about a generated symbol.
-     CRuby names the offending kind, so this does as well. */
+     another kind -- `def to_int = "no"`. The method runs and CRuby's
+     TypeError naming the answer's kind follows, as with a missing method. */
   MethodLookup wml;
   { int wmi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, conv, 0, &wml), wdef = wml.def_class;
     if (wmi >= 0 && c->scopes[wmi].nparams == 0) {
@@ -1703,47 +1698,29 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
                      : ty_name(wr);
       snprintf(msg, sizeof msg, "can't convert %s to %s (%s#%s gives %s)",
                cn ? cn : "Object", into, cn ? cn : "the class", conv, wn);
-      /* in a builtin class's arm of a split call (conv_arg_of_cvb_arm, below)
-         the method runs and CRuby's TypeError follows, where the arm runs */
-      if (conv_arg_of_cvb_arm(c, node)) {
-        /* a conversion for the operand-order gate: the arguments after this
-           one run first, as CRuby evaluates them before converting */
-        g_conv.emitted++;
-        buf_puts(b, "((void)(");
-        emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, nil_w, b);
-        buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
-        emit_str_literal(b, msg);
-        buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
-        return 1;
-      }
-      unsupported_feature(c, node, msg);
-    }
-    if (wmi >= 0) return 0;  /* another shape entirely (parameters): old path */
-  }
-  /* In a method a call on a poly receiver bound its arguments to, as one of
-     the methods it may reach, the class may be only what that call would
-     hand: the receiver may never be of this method's class (an Array's `<<`
-     beside a Digest's). Likewise a builtin class's arm of a call split on a
-     boxed class value: the value may never be that class. CRuby raises if
-     it ever is, so the raise is left to run time rather than refusing the
-     program. Likewise a class whose conversion the record proves undefined
-     before this site (the plan's none with MLW_RECORD): the call raises
-     where it runs, and the lines before it stay. */
-  { Scope *es = comp_scope_of(c, node);
-    if ((es && es->cand_bound) || conv_arg_of_cvb_arm(c, node) || wml.why == MLW_RECORD) {
-      /* (a conversion for the operand-order gate, as above) */
+      /* a conversion for the operand-order gate: the arguments after this
+         one run first, as CRuby evaluates them before converting */
       g_conv.emitted++;
-      snprintf(msg, sizeof msg, "no implicit conversion of %s into %s", cn ? cn : "Object", into);
       buf_puts(b, "((void)(");
-      emit_expr_for_effect(c, node, b);
+      emit_obj_conv_call_inline(c, node, t, wdef, wmi, conv, nil_w, b);
       buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
       emit_str_literal(b, msg);
       buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
       return 1;
-    } }
-  snprintf(msg, sizeof msg, "no implicit conversion of %s into %s (%s defines no #%s)",
-           cn ? cn : "Object", into, cn ? cn : "the class", conv);
-  unsupported_feature(c, node, msg);
+    }
+    if (wmi >= 0) return 0;  /* another shape entirely (parameters): old path */
+  }
+  /* No conversion method: the value is taken for its effects, and CRuby's
+     TypeError follows where the conversion runs, the lines before it run.
+     (a conversion for the operand-order gate, as above) */
+  g_conv.emitted++;
+  snprintf(msg, sizeof msg, "no implicit conversion of %s into %s", cn ? cn : "Object", into);
+  buf_puts(b, "((void)(");
+  emit_expr_for_effect(c, node, b);
+  buf_puts(b, "), sp_raise_cls(\"TypeError\", ");
+  emit_str_literal(b, msg);
+  buf_printf(b, "), (%s)0)", c_bytes_type_name(want));
+  return 1;
 }
 
 /* A value KNOWN at compile time to be nil / true / false entering a String-

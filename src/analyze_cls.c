@@ -2988,8 +2988,10 @@ static void cf_share_kind_rule(CF *f, int sh, int v, int recv_el, const int *pos
     cf_load(f, t, t);
     if (f->directed) { int o = cf_el_obj(f, v); cf_load(f, t, f->obj_cont[o]); }
     else cf_load(f, t, v);
+    /* what a to_ary of the program's answers, and the containers nested in it */
     CFByName *b = cf_byname(f, "to_ary");
-    for (int i = 0; i < b->n; i++) if (!cf_prelude_scope(f, b->mi[i])) cf_share(f, v, f->ret_el[b->mi[i]]);
+    for (int i = 0; i < b->n; i++)
+      if (!cf_prelude_scope(f, b->mi[i])) { cf_share(f, v, f->ret_el[b->mi[i]]); cf_load(f, f->ret_el[b->mi[i]], t); }
     break;
   }
   case BSH_ITER_MAP: {

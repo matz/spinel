@@ -136,3 +136,11 @@ class RunToAry; def go(r) = r.is_a?(Integer) ? r : r.via_to_ary; end
 nested = [2, [Convertible.new([1, ByToAry])]]
 nested.flatten!
 p RunToAry.new.go(nested[2]), RunToAry.new.go(3)
+
+# a to_ary whose answer nests another Array, which flatten opens too
+class NestedConvertible
+  def to_ary = [1, [ByNestedToAry]]
+end
+class ByNestedToAry; def self.via_nested = :nested; end
+class RunNested; def go(r) = r.is_a?(Integer) ? r : r.via_nested; end
+p RunNested.new.go([NestedConvertible.new].flatten[1]), RunNested.new.go(3)

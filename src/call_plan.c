@@ -33355,6 +33355,68 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls) {
   return ivx;
 }
 
+/* String#=== and Object#=== on Array and Hash delegate to ==. Scalar
+   eql? has its own rows. A Struct's own eql? wins over member comparison. */
+CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name) {
+  if (is_eq_or_ne(name)) return is_eqeq_name(name) ? CVE_EQ : CVE_NE;
+  int container = ty_is_array(rt) || ty_is_hash(rt);
+  if (is_case_eq(name)) return rt == TY_STRING || container ? CVE_EQ : CVE_NONE;
+  if (!is_eq_or_eql(name)) return CVE_NONE;
+  if (container) return CVE_STRICT;
+  int k = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  return k >= 0 && k < c->nclasses && c->classes[k].is_struct &&
+         call_target(c, id, k, "eql?", 0, NULL) < 0 ? CVE_STRICT : CVE_NONE;
+}
+
+int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op) {
+  if (!ty_is_object(rt) || !ty_is_object(at)) return -1;
+  int k = ty_object_class(rt);
+  if (rt != at) {
+    /* Singleton subclasses share the Struct's members. A method on the
+       receiver's singleton class still takes precedence. */
+    int base = singleton_visible_ci(c, k);
+    if (base < 0 || base != singleton_visible_ci(c, ty_object_class(at)) ||
+        call_target(c, id, k, "==", 0, NULL) >= 0 || call_target(c, id, k, "eql?", 0, NULL) >= 0 ||
+        (op == CVE_NE && call_target(c, id, k, "!=", 0, NULL) >= 0)) return -1;
+    k = base;
+  }
+  if (k < 0 || k >= c->nclasses || !c->classes[k].is_struct ||
+      call_target(c, id, k, "==", 0, NULL) >= 0) return -1;
+  /* Comparable#== precedes Struct#==, but leaves eql? alone. */
+  if (op != CVE_STRICT && (c->classes[k].cmp_inc_at || c->classes[k].cmp_prepended)) return -1;
+  return k;
+}
+
+static int core_eq_hook(Compiler *c, int id, int core) {
+  int k = comp_core_class(c, core);
+  return k >= 0 && (call_target(c, id, k, "==", 0, NULL) >= 0 ||
+                    call_target(c, id, k, "!=", 0, NULL) >= 0);
+}
+
+/* A nil or boolean receiver can inherit a top-level definition. Use
+   implied lookup there to avoid consulting main's singleton methods. */
+int cplan_core_eq_overridden(Compiler *c, int id, int core) {
+  return cplan_implied_target(c, id, -1, -1, "==", CT_TOP, NULL) >= 0 ||
+         cplan_implied_target(c, id, -1, -1, "!=", CT_TOP, NULL) >= 0 ||
+         core_eq_hook(c, id, core) || (core == CORE_TRUECLASS && core_eq_hook(c, id, CORE_FALSECLASS)) ||
+         core_eq_hook(c, id, CORE_OBJECT) || core_eq_hook(c, id, CORE_KERNEL) || core_eq_hook(c, id, CORE_BASIC_OBJECT);
+}
+
+/* The numeric hook handles objects too. Otherwise a boxed receiver needs
+   only the program object hook, or just a nil test if neither can run. */
+CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {
+  if (core_eq_hook(c, id, CORE_INTEGER) || core_eq_hook(c, id, CORE_FLOAT) ||
+      core_eq_hook(c, id, CORE_NUMERIC) || core_eq_hook(c, id, CORE_COMPARABLE)) return CNE_NUMERIC;
+  int md = comp_core_class(c, CORE_MATCHDATA);
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || (!ci->instantiated && k != md) || comp_class_is_module(c, ci)) continue;
+    if (cplan_implied_target(c, id, -1, k, "==", 0, NULL) >= 0 ||
+        (!eq && cplan_implied_target(c, id, -1, k, "!=", 0, NULL) >= 0)) return CNE_OBJECT;
+  }
+  return CNE_BUILTIN;
+}
+
 /* A superclass's self != x may depend on a subclass's ==. Derive
    inequality dynamically only when no explicit != takes precedence. */
 static int descendant_eq_only(Compiler *c, int id, int cls) {

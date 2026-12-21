@@ -333,6 +333,13 @@ Reads of the second kind are many today and go as the plan and the rows
 take over each emitter. A read stays only where the type is itself the
 data, such as a class name in a diagnostic.
 
+For value comparisons, the call plan selects ordinary equality,
+inequality or strict member equality. It checks singleton overrides and
+Comparable before choosing the Struct whose members to compare. For a
+boxed receiver compared with nil, it selects a nil test, a program
+object hook or the numeric hook that also handles objects. The renderer
+uses that choice once, including when the argument has side effects.
+
 Native integer Range predicates hold the receiver as a value and use the
 runtime comparisons that also serve boxed Ranges. Constructing the boxed
 argument cannot collect the receiver.

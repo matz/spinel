@@ -291,7 +291,6 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   if (mi < 0 || !c->scopes[mi].yields) return 0;
   if (ctor_new_on_cycle(c, id, ci, mi)) return 0;
   Scope *m = &c->scopes[mi];
-  if (g_ren.n + m->nlocals >= MAX_RENAME) return 0;
   for (int i = 0; i < m->nlocals; i++) {
     LocalVar *lv = &m->locals[i];
     if (m->blk_param && lv->name && sp_streq(lv->name, m->blk_param)) continue;
@@ -27382,10 +27381,49 @@ int declare_default_locals(Compiler *c, Scope *m, int dnode) {
 /* Would the call bind more parameters in order than the binder holds? A call binding the arguments at the call site
    (emit_args_filled, emit_bound_method_call's direct form) aliases each parameter to a call-local so a default that
    reads an earlier parameter resolves there; past ORDERED_BIND_MAX parameters the binder makes no aliases and the
-   default would name the undeclared `lv_<name>` (a C build failure), so it is declined. Only a frame whose defaults
-   read an earlier parameter is at risk. (A Method#to_proc trampoline binds every parameter itself, at any width.) */
-static int callee_params_past_binder(Compiler *c, Scope *tm) {
-  return tm && tm->pnames && tm->nparams > ORDERED_BIND_MAX && default_refs_earlier_param(c, tm);
+   default would name the undeclared `lv_<name>` (a C build failure), so it is declined. Only a default that reads an
+   earlier parameter and that this call leaves to run is at risk, by the call's own ArgLayout; a call with a splat, a
+   block argument or `...` is declined whatever it leaves. (A Method#to_proc trampoline binds every parameter itself,
+   at any width.) */
+static int callee_params_past_binder(Compiler *c, int id, Scope *tm) {
+  if (!tm || !tm->pnames || tm->nparams <= ORDERED_BIND_MAX || !default_refs_earlier_param(c, tm)) return 0;
+  const NodeTable *nt = c->nt;
+  int an = 0, argsn = nt_ref(nt, id, "arguments");
+  const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
+  const char *cn = nt_str(nt, id, "name");
+  int sh = cn && sp_streq(cn, "bind_call") && an > 0 ? 1 : 0;
+  const int *argv = av ? av + sh : NULL;
+  int argc = an - sh;
+  for (int i = 0; i < argc; i++) {
+    NodeKind k = nt_kind(nt, argv[i]);
+    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_ForwardingArgumentsNode) return 1;
+  }
+  int kwh = -1, pos_argc = argc;
+  if (argc > 0 && nt_argv_kwh(nt, argv, argc) >= 0) { kwh = argv[argc - 1]; pos_argc = argc - 1; }
+  /* (merged keywords -- a literal key before a `**`, a key given twice -- are bound out of the merged hash, the
+     default spelled beside the lookup whatever the keys: emit_ds_param_extract) */
+  if (kwh >= 0 && kwh_merged(c, tm, kwh)) return 1;
+  /* (a count the binder knows is wrong raises ArgumentError and spells no default: emit_args_filled_argv's `surely`) */
+  {
+    KwPlan P;
+    kw_plan(c, tm, kwh, &P);
+    char amsg[512];
+    if ((P.role == KWH_REFUSED && P.literal) ||
+        (P.count != KWC_NONEMPTY && arity_count_error(c, tm, pos_argc + P.count, amsg, sizeof amsg)))
+      return 0;
+  }
+  ArgLayout L;
+  arg_layout(c, tm, argv, pos_argc, kwh, 0, &L);
+  int runs = 0;
+  for (int i = 0; i < tm->nparams && !runs; i++) {
+    if (!default_refs_earlier_param_at(c, tm, i)) continue;
+    if (L.from[i] == ARG_DEFAULT || L.from[i] == ARG_ELEM || L.from[i] == ARG_GATHERED) runs = 1;
+    else if (L.from[i] == ARG_BY_NAME && i != tm->kwrest_idx &&
+             !(kwh >= 0 && tm->pnames[i] && kwh_lookup(nt, kwh, tm->pnames[i]) >= 0))
+      runs = 1;
+  }
+  arg_layout_free(&L);
+  return runs;
 }
 
 /* Root a codegen temp by name after it has been assigned. Both bound-Method
@@ -29085,7 +29123,7 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
      more parameters than the binder holds (callee_params_past_binder): the
      direct call refuses both at C compile time; a Method call raises when it
      runs. */
-  if (default_writes_body_local(c, tm) || callee_params_past_binder(c, tm)) {
+  if (default_writes_body_local(c, tm) || callee_params_past_binder(c, id, tm)) {
     buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"undefined method 'call' for an instance of Method\"), %s)",
                (!is_void && tret_h) ? "NULL" : default_value_from_compiler(c, is_void ? repr_as_ty(c, id) : tret));
     return;

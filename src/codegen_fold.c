@@ -12473,16 +12473,19 @@ void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]) {
    (reads or assigns it: `b = (a = 4)`). Ruby evaluates defaults left-to-right in the callee where earlier params are
    already bound; spinel fills defaults at the call site, where those bindings
    are absent, so such a default needs the sibling-binding path below. */
+int default_refs_earlier_param_at(Compiler *c, Scope *m, int i) {
+  if (!m->pnames || !m->pdefault || m->pdefault[i] < 0) return 0;
+  for (int j = 0; j < i; j++)
+    if (m->pnames[j] && (subtree_reads_local(c->nt, m->pdefault[i], m->pnames[j]) ||
+                         subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
+      return 1;
+  return 0;
+}
+
 int default_refs_earlier_param(Compiler *c, Scope *m) {
-  const NodeTable *nt = c->nt;
   if (!m->pnames) return 0;
-  for (int i = 1; i < m->nparams; i++) {
-    if (!m->pdefault || m->pdefault[i] < 0) continue;
-    for (int j = 0; j < i; j++)
-      if (m->pnames[j] && (subtree_reads_local(nt, m->pdefault[i], m->pnames[j]) ||
-                           subtree_writes_var(c, m->pdefault[i], m->pnames[j], VW_LOCAL)))
-        return 1;
-  }
+  for (int i = 1; i < m->nparams; i++)
+    if (default_refs_earlier_param_at(c, m, i)) return 1;
   return 0;
 }
 

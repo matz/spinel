@@ -144,9 +144,11 @@ const char *raise_fn(const char *fn);
    block's body. g_block_id is the current BlockNode for yield (-1 if
    none). The table grows as entries are pushed (ren_push), so no entry is
    ever refused. MAX_RENAME is no bound of the table's: it is the budget of
-   a splice, past which the yielding-method splices (emit_inline_call_x, the
-   super and constructor splices) call the method's function instead, and
-   one whose proc form no call runs (pf_unrun) splices anyway. */
+   a splice, past which a yielding method's splice (emit_inline_call_x) runs
+   the method's written proc form instead; one with no written clone to run
+   splices anyway. A construction into a yielding initialize has no other
+   code to run and always splices. (The super splice still declines past it,
+   to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
 /* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
    to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
@@ -2615,6 +2617,8 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
 /* 1 when a parameter default reads an earlier parameter: it must be evaluated
    with that parameter bound (see emit_args_filled). */
 int default_refs_earlier_param(Compiler *c, Scope *m);
+/* Does parameter i's default read (or write) a parameter before it? */
+int default_refs_earlier_param_at(Compiler *c, Scope *m, int i);
 int opt_before_required(Compiler *c, Scope *m);
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread);
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap);

@@ -13688,6 +13688,19 @@ static int emit_tail_void_call(Compiler *c, int node, Buf *b) {
   buf_puts(b, ")");
   return 1;
 }
+/* Are a result var of type slot and a plain value v of kinds no C assignment
+   joins: a number (a boolean, a Symbol) and a pointer, or a String and
+   anything else that is no String? */
+static int result_kinds_apart(TyKind slot, Repr v) {
+  TyKind t = v.as_ty;
+  if (v.kind == RK_BOXED || t == slot || ty_is_untyped(t) || ty_is_untyped(slot) || ty_is_nil_void_or_unknown(t) ||
+      ty_is_nil_void_or_unknown(slot))
+    return 0;
+  int sn = ty_is_int_or_float(slot) || slot == TY_BOOL || slot == TY_SYMBOL,
+      vn = ty_is_int_or_float(t) || t == TY_BOOL || t == TY_SYMBOL;
+  if (sn || vn) return sn != vn;
+  return ty_is_string(slot) != ty_is_string(t);
+}
 void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (emit_const_class_call_wrap(c, node, b, emit_tail_value)) return;
   if (emit_tail_void_call(c, node, b)) return;
@@ -22761,16 +22774,69 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
   if (!emit_call_stmt_fast_path(c, id, b, indent, nt)) emit_discarded_stmt(c, id, b, indent, NK_CallNode);
 }
 
+/* `k = Struct.new(:a) do break v if c; ... end`: the block's statements run
+   in a break scope, and a break out of them gives the local its value in
+   place of the class (CRuby's break out of the builder call). The slot
+   holds both, boxed; 0 when it does not (the plain write is emitted). */
+static int emit_breaking_builder_write(Compiler *c, int id, int sci, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+  if (!lv || lv->is_cell || repr_of_slot(c, lv).kind != RK_BOXED) return 0;
+  int t = ++g_tmp;
+  const char *ln = rename_local(nm);
+  emit_indent(b, indent);
+  buf_printf(b, "{ int _brkexc%d = sp_exc_top, _brkcat%d = sp_catch_top, _brkgc%d = sp_gc_nroots; "
+                "sp_proc_home *_brkph%d = sp_proc_ret_head; (void)_brkexc%d; (void)_brkcat%d; (void)_brkgc%d; (void)_brkph%d;\n",
+             t, t, t, t, t, t, t, t);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "int SP_CLEANUP(sp_brk_scope_end) _brkg%d = sp_brk_top; (void)_brkg%d;\n", t, t);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "sp_int _brkser%d = sp_brk_push(); (void)_brkser%d;\n", t, t);
+  emit_indent(b, indent + 1);
+  buf_printf(b, "int _brkslot%d = sp_brk_top;\n", t);
+  emit_indent(b, indent + 1);
+  buf_puts(b, "if (setjmp(sp_brk_stack[sp_brk_top - 1]) == 0) {\n");
+  emit_indent(b, indent + 2);
+  buf_printf(b, "lv_%s = sp_box_class(((sp_Class){%d}));\n", ln, sci);
+  char ser[32]; snprintf(ser, sizeof ser, "_brkser%d", t);
+  CgLoopState sv = g_cg.loop;
+  g_cg.loop.brk_ser_var = ser;
+  g_cg.loop.brk_ensure_base = g_cg.fn.ensure_depth;
+  g_cg.loop.brk_exc_base = g_cg.fn.exc_frame_depth;
+  g_cg.loop.brk_rescue_base = g_cg.fn.rescue_save_depth;
+  g_cg.loop.brk_outer = NULL;
+  g_cg.loop.brk_call = -1;
+  g_cg.loop.ljump_block = -1;
+  emit_class_body_stmts(c, sci, class_def_body(nt, id), b, indent + 2);
+  g_cg.loop = sv;
+  emit_indent(b, indent + 2); buf_puts(b, "sp_brk_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "}\n");
+  emit_indent(b, indent + 1); buf_puts(b, "else {\n");
+  emit_indent(b, indent + 2); buf_printf(b, "_brklbl%d: SP_UNUSED;\n", t);
+  emit_indent(b, indent + 2);
+  buf_printf(b, "sp_gc_nroots = _brkgc%d; sp_exc_top = _brkexc%d; sp_catch_top = _brkcat%d; sp_brk_top = _brkslot%d; sp_proc_ret_head = _brkph%d;\n",
+             t, t, t, t, t);
+  emit_indent(b, indent + 2); buf_printf(b, "lv_%s = sp_brk_val[sp_brk_top - 1];\n", ln);
+  emit_indent(b, indent + 2); buf_puts(b, "sp_brk_top--;\n");
+  emit_indent(b, indent + 1); buf_puts(b, "}\n");
+  emit_indent(b, indent); buf_puts(b, "}\n");
+  return 1;
+}
+
 static void emit_local_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   const NodeTable *nt = c->nt;
   if (ty_k == NK_LocalVariableWriteNode) {
-    emit_assign(c, id, b, indent);
     /* `k = Struct.new(...) do ... end`: the block's statements run too */
     int v = nt_ref(nt, id, "value");
     if (v >= 0 && class_def_is_record_call(nt, v)) {
       int sci = elab_builder_class(c, id);
+      if (sci >= 0 && call_breaks(c, v) && emit_breaking_builder_write(c, id, sci, b, indent)) return;
+      emit_assign(c, id, b, indent);
       if (sci >= 0) emit_class_body_stmts(c, sci, class_def_body(nt, id), b, indent);
+      return;
     }
+    emit_assign(c, id, b, indent);
     return;
   }
   if (ty_k == NK_LocalVariableOperatorWriteNode) { emit_op_assign(c, id, b, indent); return; }
@@ -23702,6 +23768,15 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       /* an Integer begin value into a Bignum slot (the other arm of the method's value a Bignum) */
       else if (slot_t == TY_BIGINT && rt == TY_INT && !bo)
         buf_printf(b, "sp_bigint_new_int(_t%d);\n", t);
+      /* a begin value whose class or kind no assignment joins to an inlined call's result var: the tail of a
+         yielding method past its early return where the call gives no block (`return c if !block_given?;
+         r = yield; begin; r; ensure; end`), as a local read there is (emit_stmt_tail_inner's value path):
+         the slot's zero, never read */
+      else if (g_cg.fn.res.var && !slot_o && rt != TY_UNKNOWN && slot_t != TY_UNKNOWN && rt != slot_t &&
+               !comp_ty_value_obj(c, slot_t) &&
+               (result_kinds_apart(slot_t, repr_rendered(c, rt, rt_h)) ||
+                (ty_is_object(slot_t) && !ty_is_object(rt) && !ty_is_untyped(rt))))
+        buf_printf(b, "((void)_t%d, (__typeof__(%s))0);\n", t, g_cg.fn.res.var);
       else buf_printf(b, "_t%d;\n", t);
       return;
     }
@@ -24256,7 +24331,10 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
            (k == NK_CallNode || k == NK_ConstantReadNode ||
             k == NK_ConstantPathNode ||
             (k == NK_LocalVariableReadNode && g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&
-             (ty_is_object(g_cg.fn.res.ty) || ty_is_object(vty)) && vty != TY_POLY && vty != TY_UNKNOWN && vty != TY_NIL &&
+             /* (or of kinds no assignment joins, the call without a block answering an Integer and the
+                block's value a String: result_kinds_apart) */
+             (ty_is_object(g_cg.fn.res.ty) || ty_is_object(vty) || result_kinds_apart(g_cg.fn.res.ty, vtyr)) &&
+             vty != TY_POLY && vty != TY_UNKNOWN && vty != TY_NIL &&
              !(ty_is_object(g_cg.fn.res.ty) && ty_is_object(vty) && is_descendant(c, ty_object_class(vty), ty_object_class(g_cg.fn.res.ty))))) &&
            (ty_is_nil_or_void(vty) ||
             (g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&

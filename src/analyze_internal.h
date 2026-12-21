@@ -1498,6 +1498,7 @@ int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
+int desugar_called_class_lambda(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
@@ -1559,7 +1560,7 @@ void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc)
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
-int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int string_name);
+int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 /* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
@@ -1698,6 +1699,7 @@ int desugar_builtin_ivars_subclasses(Compiler *c);
 int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m = @x } -> instance_variable_get(:@x) */
 int desugar_send_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
+int desugar_sclass_cond_builtin_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
 const char *const *elab_prov_qualified_leaves(int *n);
 void elab_prov_free_leaves(void);

@@ -1,0 +1,4 @@
+"forced"
+"xw"
+TypeError: label=: @label is declared String by --rbs but got Hash
+"xw"

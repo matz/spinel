@@ -757,10 +757,13 @@ SP_NORETURN void sp_raise_remove_absent(sp_int cls, int sg, const char *name, co
   const char *msg = sp_sprintf(sg ? "method '%s' not defined in #<Class:%s>" : "method '%s' not defined in %s", name, owner);
   sp_raise_method_name_error(sp_box_class((sp_Class){sg ? sp_sclass_id(cls) : cls}), name, string_name, msg);
 }
+SP_NORETURN void sp_raise_lookup_absent(sp_RbVal recv, const char *name, int string_name, const char *kind, const char *owner) {
+  const char *msg = sp_sprintf("undefined method '%s' for %s '%s'", name, kind, owner);
+  sp_raise_method_name_error(recv, name, string_name, msg);
+}
 /* Unlike a failed call, undef reports a frozen String as its name. */
 SP_NORETURN void sp_raise_undef_absent(sp_RbVal recv, const char *name, const char *kind, const char *owner) {
-  const char *msg = sp_sprintf("undefined method '%s' for %s '%s'", name, kind, owner);
-  sp_raise_method_name_error(recv, name, 1, msg);
+  sp_raise_lookup_absent(recv, name, 1, kind, owner);
 }
 /* Write the staged introspection values (receiver/key/value) into the carried
    exception, creating one when the raise had none (see sp_raise_cls). */
@@ -2016,6 +2019,32 @@ static void sp_exc_bt_from_frames(sp_Exception *e) {
   e->backtrace = bt;
   e->bt_frames = NULL;
 }
+/* A rescue's exception takes the backtrace of the raise it lands from, unless
+   it has one: the frames a --debug build captured, or in a release build the
+   raise point's frame alone, kept as the site and made into its backtrace
+   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it */
+void sp_exc_take_backtrace(sp_Exception *e) {
+  /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
+     it by set_backtrace is raised as a copy, sp_raise_exc) */
+  if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
+#if SP_BT_AVAILABLE
+  /* (a debug build's: the frames, kept as they are and named when the
+     backtrace is read, sp_exc_backtrace: naming them starts atos or
+     addr2line, which a rescue that never reads it waited for) */
+  if (sp_bt_enabled) {
+    SP_GC_ROOT(e);
+    sp_IntArray *f = sp_IntArray_new_cap(sp_bt_n > 0 ? sp_bt_n : 1);
+    for (int i = 0; i < sp_bt_n; i++) f->data[i] = (sp_int)(uintptr_t)sp_bt_buf[i];
+    f->len = sp_bt_n;
+    /* the barrier after the allocation */
+    sp_gc_wb((void *)e);
+    e->bt_frames = f;
+    e->raise_site = &sp_raise_site_none;   /* (a raise's frames) */
+    return;
+  }
+#endif
+  e->raise_site = sp_raise_last_site ? sp_raise_last_site : &sp_raise_site_none;
+}
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 int (*sp_at_exit_run_fn)(int) = NULL;
@@ -2039,6 +2068,66 @@ int sp_at_exit_armed = 0;
 /* What the hooks read as `$!`: the exception ending the program, and after a
    hook that raises or exits, that hook's. */
 void *sp_at_exit_errinfo = NULL;
+/* GC: the roots a raise keeps between its throw and the handler that takes
+   it. Here rather than in the header, every program compiled its own copy of
+   these markers. The window of the exception stack is [0, sp_exc_top]; the
+   slots above it are cleared, since a slot that leaves the window keeps its
+   pointer, and pushing back over it would cover a dangling one (#3404). The
+   collecting worker clears its own here, and a worker that parks for another's
+   collection clears its own when it publishes (sp_publish_worker_roots), since
+   only the owner may write its thread-local window. */
+void sp_exc_clear_above_window(void) {
+  for (int i = sp_exc_top + 1; i < SP_EXC_STACK_MAX; i++) {
+    sp_exc_obj[i] = NULL;
+    sp_exc_msg[i] = NULL;
+  }
+}
+/* Most raises pass string literals (rodata, marker byte not 0xfe: a no-op for
+   sp_mark_string), but a message built by sp_sprintf is a heap string; unmarked,
+   a collection between the raise and the handler reading it would sweep it and
+   leave sp_exc_msg[i] dangling. */
+void sp_mark_in_flight_exceptions(void) {
+  /* <=: a rescue arm pops its frame (sp_exc_top--) BEFORE materializing the
+     exception from the popped slot, and that materialization allocates -- the
+     just-consumed message/object at [sp_exc_top] must survive it. */
+  for (int i = 0; i <= sp_exc_top && i < SP_EXC_STACK_MAX; i++) {
+    sp_mark_string(sp_exc_msg[i]);
+    if (sp_exc_obj[i]) sp_gc_mark(sp_exc_obj[i]);  /* carried subclass object + its ivars */
+  }
+  sp_exc_clear_above_window();
+  if (sp_pending_exc_obj) sp_gc_mark(sp_pending_exc_obj);
+  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
+  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
+  for (int i = 0; i < sp_rescue_sp; i++)
+    if (sp_exc_handling[i]) sp_gc_mark(sp_exc_handling[i]);  /* handled exceptions */
+  if (sp_at_exit_errinfo) sp_gc_mark(sp_at_exit_errinfo);
+}
+/* The in-flight break values -- ensures between the throw and the landing can
+   allocate and collect. */
+extern struct sp_Proc *sp_trap_proc[SP_SIG_MAX];   /* the program's Signal.trap table */
+void sp_mark_brk_vals(void) {
+  for (int i = 0; i < sp_brk_top; i++) sp_mark_rbval(sp_brk_val[i]);
+  /* in-flight catch/throw values: same throw-to-landing lifetime story
+     (slots are nil-initialized at catch entry, so every entry is valid) */
+  for (int i = 0; i < sp_catch_top; i++) sp_mark_rbval(sp_catch_val[i]);
+  /* cause chain in flight between a raise and its handler */
+  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
+  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
+  if (sp_explicit_cause) sp_gc_mark(sp_explicit_cause);
+  /* introspection values staged between a raise and its handler */
+  if (sp_pending_exc_flags & 1) sp_mark_rbval(sp_pending_exc_recv);
+  if (sp_pending_exc_flags & 2) sp_mark_rbval(sp_pending_exc_key);
+  if (sp_pending_exc_flags & 4) sp_mark_rbval(sp_pending_exc_val);
+  /* installed Signal.trap proc handlers stay live */
+  for (int si = 0; si < SP_SIG_MAX; si++)
+    if (sp_trap_proc[si]) sp_gc_mark(sp_trap_proc[si]);
+}
+/* The current fiber's chain of in-flight return values (suspended fibers are
+   handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
+   is delivered, so this is cheap and safe when no return is in flight. */
+void sp_mark_proc_homes(void) {
+  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
+}
 /* A raise nothing takes as a rescue arm would have it: the object it carries,
    or one made for it, with the cause it was raised with. */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause) {

@@ -813,6 +813,12 @@ int cplan_class_value_may_be_rt(Compiler *c, int node);
    k holds, which may be made at run time, so the lookup is no use that runs
    the site class's method in that class's place (cplan_rt_class_method_object). */
 int cplan_bind_call_rt_owner(Compiler *c, int id);
+/* A miss keeps a String until the spelling has an ID. A nonempty
+   cell tracks whether an eval or definition has supplied one. */
+void cplan_symbol_proc_id(Compiler *c, int id, int body, int bind);
+const LocalVar *cplan_next_computed_ivar_id(Compiler *c, int *cursor, const char **name);
+const LocalVar *cplan_ivar_id_write(Compiler *c, int id);
+int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, char cell[32]);
 int cplan_class_new(const Compiler *c, int id, int *site);
 /* Is node a statement of a site class's body, of a site whose classes are
    made at run time, that each evaluation runs on the class it makes
@@ -2251,6 +2257,7 @@ int cplan_protected_owner_open(Compiler *c, int caller, int singleton, int owner
 enum { CPLAN_SELF_UNKNOWN = -2 };
 int cplan_protected_caller(Compiler *c, int id, int caller);
 extern int g_prot_declared;
+extern int g_prot_rself_open;
 /* Both halves of ||= and &&= bind at the write's load point. Inference
    needs the targets before the caller's visibility can be decided. */
 typedef struct {
@@ -3842,6 +3849,17 @@ CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
 int cplan_aset_plain_nomm(Compiler *c, int k);
 int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
+/* Comparisons that use value equality, including delegated === and
+   structural eql?. The Struct plan returns the class whose fields are
+   compared, or -1 when the comparison needs another dispatch. */
+typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
+CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
+CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
+int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
+int cplan_core_eq_overridden(Compiler *c, int id, int core);
+typedef enum { CNE_BUILTIN, CNE_OBJECT, CNE_NUMERIC } CplanNilEq;
+CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq);
+
 /* Equality after protocol delegation. A boxed comparison consults the
    receiver's == hook, a direct comparison uses the requested operator. */
 typedef struct {

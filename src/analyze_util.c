@@ -5553,6 +5553,15 @@ TyKind block_value_join_ty(Compiler *c, int body, TyKind tail) {
     return TY_POLY;
   return r;
 }
+/* Does a fold whose Array or Hash accumulator `acc` is reassigned to its
+   block's value meet a `next` value of another kind (`next 1..2 if c;
+   m.push(v)`)? The accumulator then holds either, boxed. A `next` of an
+   Array beside an Array (a Hash beside a Hash) is the kinds' own join. */
+int fold_container_next_other_kind(Compiler *c, int body, TyKind acc) {
+  if (body < 0 || (!ty_is_array(acc) && !ty_is_hash(acc))) return 0;
+  TyKind nx = block_next_value_ty(c, body);
+  return nx != TY_UNKNOWN && nx != acc && !(ty_is_array(nx) && ty_is_array(acc)) && !(ty_is_hash(nx) && ty_is_hash(acc));
+}
 
 TyKind block_next_value_ntype(const Compiler *c, int node) {
   return block_next_value_type(c, node, NULL, NULL);
@@ -8186,6 +8195,7 @@ int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *s
    do not pass: *armless is set for them. */
 int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, int *armless) {
   if (ci < 0 || ci >= c->nclasses || is_builtin_reopen(c->classes[ci].name)) return -1;
+  if (cap >= 0 && cls_fact_excludes_class_value(c, nt_ref(c->nt, cap, "receiver"), ci)) return -1;
   /* (the method `ci.instance_method(sym)` captures where cap, the call that makes the Method, runs) */
   MethodLookup mml = { .def_class = -1 };
   int mi = cplan_instance_target(c, cap, ci, sym, &mml);

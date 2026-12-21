@@ -1283,6 +1283,8 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
   int nn = cls && !ty_is_string(slot) &&
            (nil_ok == 0 || (nil_ok < 0 && (slot == TY_TIME || slot == TY_QUEUE || slot == TY_MUTEX || slot == TY_CONDVAR)));
   if (nn) buf_printf(b, "SP_RBS_CHECK_CLS_NN(%s, %s, \"", expr, cls);
+  /* (an object of the program's whose class defines #to_str is that String, as an unboxed argument is converted) */
+  else if (cls && ty_is_string(slot)) buf_printf(b, "SP_RBS_CHECK_CLS(sp_rbs_str_arg(%s), %s, \"", expr, cls);
   else if (cls) buf_printf(b, "SP_RBS_CHECK_CLS(%s, %s, \"", expr, cls);
   else buf_printf(b, "SP_RBS_CHECK_TAG(%s, %s, \"", expr, tag);
   for (const char *p2 = slotname ? slotname : "?"; *p2; p2++) {
@@ -11554,8 +11556,11 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         /* A parameter of an iteration block around this one (cell_shadow:
            the loop publishes its cell each iteration) is bound outside the
            body even when nothing else there names it. */
-        if (!encl->body || encl->body < 0) continue;
-        if (!name_used_outside(c, encl->body, blk, nm) &&
+        /* (a parameter of the enclosing method is bound outside the body
+           too, the body naming it nowhere else: `def run(label)` with the
+           block writing `label`) */
+        if (!lv->is_param && (!encl->body || encl->body < 0)) continue;
+        if (!lv->is_param && !name_used_outside(c, encl->body, blk, nm) &&
             !(lv->cell_shadow && name_param_of_block_around(c, encl->body, blk, nm))) continue;
       }
       nameset_add(&caps, nm);
@@ -17683,14 +17688,20 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
      bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
   int bind = !repr_self_boxed(c, tmi) && m->class_id >= 0 && !comp_class_is_module(c, &c->classes[m->class_id]) &&
              !comp_ty_value_obj(c, ty_object(m->class_id));
-  CgSelfBind sv_self = bind ? cg_self_bind(self_arg, "->", m->class_id) : (CgSelfBind){ 0 };
+  /* (parenthesized: an instance variable's `->` binds tighter than self_arg's cast) */
+  char self_paren[256];
+  snprintf(self_paren, sizeof self_paren, "(%s)", self_arg);
+  CgSelfBind sv_self = bind ? cg_self_bind(self_paren, "->", m->class_id) : (CgSelfBind){ 0 };
+  /* (a default that reads an earlier parameter reads its temporary: the
+     parameter is renamed to it once it is bound, as a direct call's are) */
+  int ren_base = g_ren.n;
   for (int i = 0; i < m->nparams; i++) {
     LocalVar *pv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
     Repr pr = pv ? repr_of_slot(c, pv) : (Repr){ .as_ty = TY_POLY };
     int root = pv && !slot_is_oint(pv) && ty_gc_rootable(c, pr.as_ty);
     if (root) emit_repr_ctype(c, repr_rendered(c, pr.as_ty, pr.handle), &d);
     else buf_puts(&d, "__auto_type");
-    buf_printf(&d, " _bd%d_%d = ", t, i);
+    buf_printf(&d, " lv__bd%d_%d = ", t, i);
     /* what the default hoists (an Array literal's temporaries) runs with
        it, in its place: a bridge function has no statement to hoist to */
     Buf pre, val;
@@ -17705,17 +17716,22 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
     else buf_puts(&d, val.p ? val.p : "");
     free(pre.p); free(val.p);
     buf_puts(&d, "; ");
+    char vn[48];
+    snprintf(vn, sizeof vn, "lv__bd%d_%d", t, i);
     if (root) {
-      char vn[48];
-      snprintf(vn, sizeof vn, "_bd%d_%d", t, i);
       emit_gc_root_var_h(c, pr.as_ty, pr.handle, vn, &d);
       buf_puts(&d, " ");
     }
+    if (pv && g_ren.n < MAX_RENAME) {
+      emit_pd_cell_alias_into(c, pv, vn + 3, &d, 0);
+      ren_push(m->pnames[i], "_bd%d_%d", t, i);
+    }
   }
+  g_ren.n = ren_base;
   if (bind) cg_self_unbind(sv_self);
   const char *fn = mc_method(c, m);
   buf_printf(out, "({ %s%s(%s", d.p ? d.p : "", fn, self_arg);
-  for (int i = 0; i < m->nparams; i++) buf_printf(out, ", _bd%d_%d", t, i);
+  for (int i = 0; i < m->nparams; i++) buf_printf(out, ", lv__bd%d_%d", t, i);
   buf_printf(out, "%s); })", bridge_blk_arg(c, tmi));
   free(d.p);
 }
@@ -19934,8 +19950,23 @@ static void emit_super_block_value(Compiler *c, int id, Scope *s, Buf *b) {
 static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int lead_comma, Buf *b) {
   if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
   if (lead_comma) buf_puts(b, ", ");
-  if (block_arg_typed_nil(c, id)) buf_puts(b, "NULL");
-  else emit_super_block_value(c, id, s, b);
+  if (block_arg_typed_nil(c, id)) { buf_puts(b, "NULL"); return; }
+  /* (a fresh proc, `super(&:succ)` or a literal block, is held in a temp the enclosing frame roots, as the rest
+     Array beside it is (emit_super_gathered_args): C evaluates the arguments in no set order, and another
+     argument's allocation could otherwise sweep the proc before the call holds it) */
+  int blk = nt_ref(c->nt, id, "block");
+  if (g_pre && blk >= 0) {
+    int t = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_Proc *_t%d = NULL;\n", t);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+    buf_printf(b, "(_t%d = ", t);
+    emit_super_block_value(c, id, s, b);
+    buf_puts(b, ")");
+    return;
+  }
+  emit_super_block_value(c, id, s, b);
 }
 
 /* Both the constructor and a separately allocated initialize take the

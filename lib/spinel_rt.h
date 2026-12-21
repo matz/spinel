@@ -1538,21 +1538,13 @@ static inline sp_RbVal sp_env_box_read(sp_RbVal v) {
   return v;
 }
 
-/* Mark active in-flight exception messages. Most raises pass string
-   literals (rodata, marker byte ≠ 0xfe → no-op for sp_mark_string),
-   but raises that build messages dynamically via sp_sprintf (e.g.
-   sp_str_to_i_strict's `"invalid value for Integer(): \"%s\""`)
-   hand a heap-allocated string to sp_raise_cls. Without marking, a
-   GC cycle between the raise and the rescue handler reading the
-   message would sweep the message and leave sp_exc_msg[i] dangling.
-   The helper itself is defined further down (after sp_exc_msg /
-   sp_exc_top are declared); only the prototype lives here. */
-static void sp_mark_in_flight_exceptions(void);
-/* Mark the current fiber's in-flight proc-return values; defined with the
-   proc-return machinery (sp_proc_home) further down. */
-static void sp_mark_proc_homes(void);
-/* Mark in-flight valued-break values; defined with the sp_brk machinery. */
-static void sp_mark_brk_vals(void);
+/* The in-flight exception state, the proc-return homes and the break and
+   throw values are marked by lib/sp_exc.c: it owns what they walk, and a
+   marker here was compiled into every program. The at_exit hooks are the
+   TU's own (the table is static below). */
+void sp_mark_in_flight_exceptions(void);   /* lib/sp_exc.c */
+void sp_mark_proc_homes(void);   /* lib/sp_exc.c */
+void sp_mark_brk_vals(void);   /* lib/sp_exc.c */
 /* Mark the registered at_exit hooks; defined with the hook table further down. */
 static void sp_mark_at_exit_hooks(void);
 
@@ -3305,6 +3297,11 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v);
 static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_str_slow(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_String_cstr_nil(sp_poly_arg_str_obj(v));
   return sp_poly_to_s(v);
+}
+sp_RbVal sp_rbs_str_arg_obj(sp_RbVal v);
+static SP_INLINE sp_RbVal sp_rbs_str_arg(sp_RbVal v) {
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) return sp_rbs_str_arg_obj(v);
+  return v;
 }
 static SP_INLINE const char *sp_poly_arg_str(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
@@ -9144,6 +9141,9 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key);
    the [member, value] pairs Struct#to_h yields, where the value's own map
    yields its values; anything else is walked as it is. */
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
+/* `x.to_h { ... }` on a boxed value: the block runs on each element (a Hash's and a Struct's key and value as two
+   values), and each answer is checked as it comes, with Array#to_h's message for an Array and Enumerable's else */
+sp_RbVal sp_poly_to_h_blk(sp_RbVal v, struct sp_Proc *blk);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
 /* Hash#slice probes with the supplied key. Only an ordinary Hash can
    snapshot a mutable String before the probe. An identity Hash must
@@ -9998,6 +9998,9 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
     /* (a Queue refuses to freeze, as the typed call raises: CRuby's
        TypeError, and the queue stays as it was) */
     if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
+    /* (a Regexp is the regexp engine's own allocation, with no GC header to
+       mark, and frozen already, as the typed Regexp#frozen? answers) */
+    if (v.cls_id == SP_BUILTIN_REGEX) return v;
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -10025,6 +10028,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   /* a Rational and a Complex are frozen values, as in CRuby */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL ||
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
+  /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   /* a Proc frozen through its typed receiver sets its own field, not the
@@ -10135,17 +10140,20 @@ int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 void sp_bivar_inspect_at(sp_String *s, const void *obj, sp_int pos, int sep);
 void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos);
-/* A name on a builtin value (a boxed receiver the map holds) cannot be set on
-   or removed from a frozen one: FrozenError. A class value keeps its ivars
-   elsewhere and is not checked. */
-SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
-  if (sp_poly_frozen(o) && o.tag != SP_TAG_CLASS) {
+/* Reflective writes to class slots and builtin map entries report
+   the same frozen receiver, before changing either store. */
+SP_UNUSED static SP_O0_INLINE void sp_ivar_frozen_check(sp_RbVal o) {
+  if (sp_poly_frozen(o)) {
     /* rooted: the receiver's inspect allocates before the message is built */
     SP_GC_ROOT_RBVAL(o);
     const char *what = sp_str_concat((&("\xff" "can't modify frozen ")[1]), sp_poly_class_name(o));
     SP_GC_ROOT_STR(what);
     sp_raise_frozen_obj(o, what);
   }
+}
+/* A class checks before dispatching to its declared slot or the map. */
+SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
+  if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   sp_bivar_frozen_check(o);
@@ -10731,13 +10739,14 @@ static inline int sp_ivar_sort(int *ix, sp_ivrank *rk, int n) {
 }
 /* Builtin values have no ivar slots, but reflection still validates a
    dynamic name before answering nil/false or raising for a frozen set. */
-static SP_O0_INLINE void sp_ivar_name_check(sp_RbVal value) {
+static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
   SP_GC_ROOT_RBVAL(value);
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) ||
       sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
     sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
+  return name;
 }
 /* The member of the `n` a Struct constructor's keyword key that is not a
    Symbol or String indexes, as CRuby's rb_struct_pos takes one: converted
@@ -11952,29 +11961,10 @@ static SP_O0_INLINE sp_StrArray *sp_backtrace_captured(void) {
 /* A rescue's exception takes the backtrace of the raise it lands from, unless
    it has one: the frames a --debug build captured, or in a release build the
    raise point's frame alone, kept as the site and made into its backtrace
-   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it */
-static SP_O0_INLINE void sp_exc_take_backtrace(sp_Exception *e) {
-  /* (a frozen one takes none, as CRuby leaves its backtrace nil: one given
-     it by set_backtrace is raised as a copy, sp_raise_exc) */
-  if (e->backtrace || e->raise_site || sp_gc_is_frozen((void *)e)) return;
-#if SP_BT_AVAILABLE
-  /* (a debug build's: the frames, kept as they are and named when the
-     backtrace is read, sp_exc_backtrace: naming them starts atos or
-     addr2line, which a rescue that never reads it waited for) */
-  if (sp_bt_enabled) {
-    SP_GC_ROOT(e);
-    sp_IntArray *f = sp_IntArray_new_cap(sp_bt_n > 0 ? sp_bt_n : 1);
-    for (int i = 0; i < sp_bt_n; i++) f->data[i] = (sp_int)(uintptr_t)sp_bt_buf[i];
-    f->len = sp_bt_n;
-    /* the barrier after the allocation */
-    sp_gc_wb((void *)e);
-    e->bt_frames = f;
-    e->raise_site = &sp_raise_site_none;   /* (a raise's frames) */
-    return;
-  }
-#endif
-  e->raise_site = sp_raise_last_site ? sp_raise_last_site : &sp_raise_site_none;
-}
+   when that is read (sp_exc_backtrace), so a rescue allocates nothing for it.
+   Out of line (lib/sp_exc.c): inlined, it was compiled into every rescue site
+   and into sp_at_exit_begin, ~670 RTL lines of every program. */
+void sp_exc_take_backtrace(sp_Exception *e);   /* lib/sp_exc.c */
 
 /* The current stack, captured now (for Kernel#caller). */
 static SP_O0_INLINE sp_StrArray *sp_caller_now(void) {
@@ -12275,29 +12265,7 @@ extern void sp_re_set_error_handler(void (*fn)(const char *msg));
    clears its own here, and a worker that parks for another's collection
    clears its own when it publishes (sp_publish_worker_roots), since only the
    owner may write its thread-local window. */
-static SP_O0_INLINE void sp_exc_clear_above_window(void) {
-  for (int i = sp_exc_top + 1; i < SP_EXC_STACK_MAX; i++) {
-    sp_exc_obj[i] = NULL;
-    sp_exc_msg[i] = NULL;
-  }
-}
-static SP_O0_INLINE void sp_mark_in_flight_exceptions(void) {
-  /* <=: a rescue arm pops its frame (sp_exc_top--) BEFORE materializing the
-     exception from the popped slot, and that materialization allocates -- the
-     just-consumed message/object at [sp_exc_top] must survive it. */
-  for (int i = 0; i <= sp_exc_top && i < SP_EXC_STACK_MAX; i++) {
-    sp_mark_string(sp_exc_msg[i]);
-    if (sp_exc_obj[i]) sp_gc_mark(sp_exc_obj[i]);  /* carried subclass object + its ivars */
-  }
-  sp_exc_clear_above_window();
-  if (sp_pending_exc_obj) sp_gc_mark(sp_pending_exc_obj);
-  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
-  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
-  for (int i = 0; i < sp_rescue_sp; i++)
-    if (sp_exc_handling[i]) sp_gc_mark(sp_exc_handling[i]);  /* handled exceptions */
-  if (sp_at_exit_errinfo) sp_gc_mark(sp_at_exit_errinfo);
-}
-
+void sp_exc_clear_above_window(void);   /* lib/sp_exc.c */
 /* sp_Exception: first-class exception object. cls_name is a pointer
    to the per-class const string literal emitted by codegen
    (sp_class_names[] entry; not GC-managed). msg is GC-managed
@@ -12896,26 +12864,6 @@ static SP_O0_INLINE SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
   sp_exc_stage_val(v);   /* LocalJumpError#exit_value = the valued break (#3024) */
   sp_raise_cls("LocalJumpError", "break from proc-closure");
 }
-/* GC: the in-flight break values -- ensures between the throw and the landing
-   can allocate and collect. Called from sp_re_mark_globals. */
-static SP_O0_INLINE void sp_mark_brk_vals(void) {
-  for (int i = 0; i < sp_brk_top; i++) sp_mark_rbval(sp_brk_val[i]);
-  /* in-flight catch/throw values: same throw-to-landing lifetime story
-     (slots are nil-initialized at catch entry, so every entry is valid) */
-  for (int i = 0; i < sp_catch_top; i++) sp_mark_rbval(sp_catch_val[i]);
-  /* cause chain in flight between a raise and its handler */
-  if (sp_pending_cause) sp_gc_mark(sp_pending_cause);
-  if (sp_inflight_cause) sp_gc_mark(sp_inflight_cause);
-  if (sp_explicit_cause) sp_gc_mark(sp_explicit_cause);
-  /* introspection values staged between a raise and its handler */
-  if (sp_pending_exc_flags & 1) sp_mark_rbval(sp_pending_exc_recv);
-  if (sp_pending_exc_flags & 2) sp_mark_rbval(sp_pending_exc_key);
-  if (sp_pending_exc_flags & 4) sp_mark_rbval(sp_pending_exc_val);
-  /* installed Signal.trap proc handlers stay live */
-  for (int si = 0; si < SP_SIG_MAX; si++)
-    if (sp_trap_proc[si]) sp_gc_mark(sp_trap_proc[si]);
-}
-
 /* ---- non-lambda proc `return` (non-local return to the home method) -------
    A non-lambda proc's `return` returns from the method that created the proc.
    The home method declares a `sp_proc_home` node on its own C stack and links it
@@ -12972,13 +12920,6 @@ static SP_O0_INLINE void sp_proc_return(sp_int id, sp_RbVal v) {
    `next` or `break` (SP_CLEANUP on a pointer to the node); the landing pops
    it itself. */
 static inline void sp_proc_home_leave(sp_proc_home **h) { sp_proc_ret_head = (*h)->prev; }
-/* GC: mark the current fiber's chain of in-flight return values (suspended fibers
-   are handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
-   is delivered, so this is cheap and safe when no return is in flight. */
-static SP_O0_INLINE void sp_mark_proc_homes(void) {
-  for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) sp_mark_rbval(h->val);
-}
-
 #ifdef SP_THREADS
 /* Stop-the-world support: push this worker's per-worker in-flight GC roots --
    pending exception objects and proc-return home values, both thread-local --
@@ -15517,6 +15458,22 @@ static SP_O0_INLINE sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w
 }
 
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth);
+/* What chunk does with an element, given the key its block answers (CRuby's
+   chunk_ii): nil and :_separator drop the element and end the run, :_alone
+   makes a run of the one element, and any other Symbol beginning with an
+   underscore is reserved. */
+typedef enum { SP_CHUNK_KEY, SP_CHUNK_DROP, SP_CHUNK_ALONE } sp_ChunkKeyRole;
+static inline sp_ChunkKeyRole sp_chunk_key_role(sp_RbVal key) {
+  if (key.tag == SP_TAG_NIL) return SP_CHUNK_DROP;
+  if (key.tag != SP_TAG_SYM) return SP_CHUNK_KEY;
+  sp_sym id = (sp_sym)key.v.i;
+  const char *name = sp_sym_to_s(id);
+  if (!name || name[0] != '_') return SP_CHUNK_KEY;
+  /* By id, not by spelling: :"_alone\0x" is reserved too. */
+  if (id == sp_sym_intern("_separator")) return SP_CHUNK_DROP;
+  if (id == sp_sym_intern("_alone")) return SP_CHUNK_ALONE;
+  sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
+}
 static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);
 /* any?, all? and none? test what the block answers, or, given no block
    (a send handing on a method's `&b` that holds nil), the item itself */

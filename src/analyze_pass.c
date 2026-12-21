@@ -4088,6 +4088,23 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
   return changed;
 }
 
+/* The same for a global or class variable whose slot is `slot`: each write of a method's own parameter to it
+   (`$g = a`, `@@h = a`) widens the Arrays the parameter's callers pass. */
+static int widen_named_array_params(Compiler *c, TyRef slot) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_ClassVariableWriteNode };
+  for (int q = 0; q < 2; q++) {
+    NT_FOREACH_KIND(nt, kinds[q], wi) {
+      Scope *ws = comp_scope_of(c, wi);
+      int wv = nt_ref(nt, wi, "value");
+      if (!ws || named_array_slot(c, wi) != slot) continue;
+      if (unassigned_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
+    }
+  }
+  return changed;
+}
+
 /* 1 when class `cls` assigns `inm` one of its methods' own parameters
    (`@c = h`): the ivar holds the caller's hash. */
 static int ivar_has_param_write(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
@@ -8181,9 +8198,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         continue;
       }
-      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, &bx);
-      /* a boxed slot's arrays take the value where they are built */
       TyRef bs = named_array_slot(c, recv);
+      TyKind nbefore = bs ? *bs : TY_UNKNOWN;
+      changed |= fold_named_slot_evidence(c, recv, is_push, is_splice, is_idx_write, (TyKind)kt, (TyKind)vt, &bx);
+      /* (a slot a method's parameter is written to holds its caller's Array, which widens with it, as an
+         ivar's does: widen_ivar_array_params) */
+      if (bs && nbefore != TY_POLY_ARRAY && *bs == TY_POLY_ARRAY) changed |= widen_named_array_params(c, bs);
+      /* a boxed slot's arrays take the value where they are built */
       if (bs && *bs == TY_POLY && (is_push || is_splice || kt == TY_INT || kt == TY_POLY) && !concat_scalar &&
           push_widens_arrays(nt, id, splice_store_elem(is_splice, (TyKind)vt)))
         changed |= widen_boxed_array_sources(c, recv, splice_store_elem(is_splice, (TyKind)vt), 0);
@@ -9719,6 +9740,28 @@ int infer_write_types(Compiler *c) {
     if (id < c->node_cap) c->lw_joined[id] = newt;
     if (!nm) continue;
     changed |= iwt_local_take(c, &pins, scope_local(comp_scope_of(c, id), nm), newt, nt_ref(nt, id, "value"));
+  }
+  /* A `Hash.new(default)` written beside a typed Hash (`e = Hash.new("d")`
+     with `e = { "k" => 1 }` on another path): the default is a value the
+     hash answers, so it is part of the value type, as a global's or a
+     constant's slot takes it (slot_hash_variant_from_writes). Without it the
+     default was cast into the Integer slot's constructor. (After the writes:
+     the slot is derived again each round, the typed write maybe last.) */
+  for (int wi = 0; wi < iwt_cache.n; wi++) {
+    int id = iwt_cache.ids[wi];
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode || id >= c->node_cap || c->lw_joined[id] != TY_UNKNOWN) continue;
+    const char *nm = nt_str(nt, id, "name");
+    LocalVar *wlv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+    if (wlv && !wlv->is_param && ty_is_hash(wlv->type) && wlv->type != TY_POLY_POLY_HASH) {
+      int dn = hash_new_default_arg(c, nt_ref(nt, id, "value"));
+      TyKind dt = dn >= 0 ? hash_default_value_ty(c, dn) : TY_UNKNOWN;
+      if (dt != TY_UNKNOWN) {
+        TyKind kt = ty_hash_key(wlv->type), vt = ty_unify(ty_hash_val(wlv->type), dt);
+        TyKind want = ty_hash_of(kt, vt);
+        if (!ty_is_hash(want)) want = (kt == TY_STRING) ? TY_STR_POLY_HASH : (kt == TY_SYMBOL) ? TY_SYM_POLY_HASH : TY_POLY_POLY_HASH;
+        if (want != wlv->type) changed |= iwt_local_take(c, &pins, wlv, want, nt_ref(nt, id, "value"));
+      }
+    }
   }
 
   /* Second targeted pass for `x = recv.instance_eval/exec { ... }` (and
@@ -22704,6 +22747,25 @@ int infer_catch_block_params(Compiler *c) {
     TyKind want = an == 1 ? infer_type(c, av[0]) : TY_STRING;
     if (want == TY_UNKNOWN) continue;
     if (an == 1 && lv->type != TY_UNKNOWN && lv->type != want) want = TY_POLY;
+    /* ...and so is a value the block's body writes to it (`o = ->(v) { v }
+       if c`): the slot holds either, as a `for` local's does
+       (for_local_other_writes). Reset to the tag each round, the write
+       converted a Proc into the String slot. */
+    if (want != TY_POLY) {
+      int sn = 0, *sids = nt_subtree_ids((NodeTable *)nt, &blk, 1, &sn);
+      for (int i = 0; i < sn && want != TY_POLY; i++) {
+        int w = sids[i];
+        NodeKind wk = nt_kind(nt, w);
+        if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOperatorWriteNode &&
+            wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode && wk != NK_LocalVariableTargetNode) continue;
+        const char *wn = nt_str(nt, w, "name");
+        if (!wn || !sp_streq(wn, bp0) || scope_local(comp_scope_of(c, w), wn) != lv) continue;
+        TyKind wt = wk == NK_LocalVariableTargetNode ? TY_POLY : infer_type(c, nt_ref(nt, w, "value"));
+        if (wk == NK_LocalVariableOperatorWriteNode && wt != TY_UNKNOWN && wt != want) wt = TY_POLY;
+        if (!ty_is_unknown_or_void(wt)) want = ty_unify(want, wt);
+      }
+      free(sids);
+    }
     /* a String tag the rule made the shared handle is
        that String already; resetting it each round kept the fixpoint from
        settling */
@@ -29066,6 +29128,7 @@ static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
   /* (with every value a `next` hands back) */
   int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
   if (body >= 0 && value != TY_UNKNOWN && !ty_is_array(seed) && !ty_is_hash(seed)) value = block_value_join_ty(c, body, value);
+  if (fold_container_next_other_kind(c, body, seed)) return TY_POLY;
   return fold_accumulator_type(seed, value);
 }
 
@@ -29179,6 +29242,21 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
         return changed | 2;
       }
     }
+  }
+
+  /* enum.each_with_index.map { |x, i| } over an Enumerator (`(1..2).each.each_with_index`): the pairs reach the
+     block boxed, so its params are the boxed values they bind. Left untyped, a write to one the block's inner block
+     makes (`ARGV.each { i = 1.5 }`) typed it alone, and the pair's Integer was read as a Float. */
+  if (ty_iter_shape(name) == TY_ITER_MAP && rt == TY_ENUMERATOR && nt_kind(nt, recv) == NK_CallNode &&
+      nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "each_with_index") &&
+      nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR &&
+      !block_param_is_multi(c, block, 0)) {
+    Scope *ew = comp_scope_of(c, block);
+    for (int pj = 0; ew && pj < 2; pj++) {
+      const char *pn = block_param_name(c, block, pj);
+      if (pn && bp_widen(ew, pn, TY_POLY)) changed = 1;
+    }
+    return changed | 2;
   }
 
   /* arr.each.with_index(off).inject(init) { |acc, (v,i)| } / { |acc, pair| }
@@ -32491,6 +32569,12 @@ static void cr_add_missing(Compiler *c, int m, char ***out, int *n, int *cap, in
   if (mw >= 0 && (mq >= 0 || c->scopes[mw].is_cmethod) && called) cr_add_name(out, n, cap, c->scopes[mw].name);
 }
 
+static void cr_add_scope(int mi, char ***out, int *n, int *cap) {
+  char mark[24];
+  snprintf(mark, sizeof mark, "\x01%d", mi);
+  cr_add_name(out, n, cap, mark);
+}
+
 /* The methods capture m's Method may hold where its target is a version
    entry (cplan_method_held): those the entry's arms call, which it
    reaches itself, and the one an else arm that calls method_missing
@@ -32502,21 +32586,23 @@ static void cr_add_capture_arms(Compiler *c, int m, char ***out, int *n, int *ca
   if (mi < 0 && m >= 0 && is_instance_method_name(nt_str(c->nt, m, "name"))) {
     int recv = nt_ref(c->nt, m, "receiver"), *targets;
     if (recv < 0) return;
-    int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
-    for (int i = 0; i < count; i++) {
-      char mark[24];
-      snprintf(mark, sizeof mark, "\x01%d", targets[i]);
-      cr_add_name(out, n, cap, mark);
+    /* Direct bind_call emits its own switch. Mark exactly its
+       versioned bodies, which cannot be kept by name alone. */
+    const char *direct = cplan_instance_bind_call(c, m) ? class_value_instance_method_sym(c, m) : NULL;
+    if (direct) {
+      for (int k = 0; k < c->nclasses; k++) {
+        int s = class_value_bind_call_target(c, m, k, direct, NULL);
+        if (s >= 0 && c->scopes[s].attr_version) cr_add_scope(s, out, n, cap);
+      }
+      return;
     }
+    int count = cplan_instance_targets(c, m, comp_ntype(c, recv), &targets);
+    for (int i = 0; i < count; i++) cr_add_scope(targets[i], out, n, cap);
     free(targets);
     return;
   }
   if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && cplan_bam_string_guard(c, m, mi) < 0)) return;
-  for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) {
-    char mark[24];
-    snprintf(mark, sizeof mark, "\x01%d", to[k]);
-    cr_add_name(out, n, cap, mark);
-  }
+  for (int k = 0, nh = cplan_method_held(c, mi, m, to); k < nh; k++) cr_add_scope(to[k], out, n, cap);
 }
 
 /* The operands of a `method` call whose Method is only queried: the

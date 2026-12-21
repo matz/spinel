@@ -3468,12 +3468,13 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
         }
         else if ((alias_read_kind(nt_kind(nt, v)) || alias_write_value_kind(nt_kind(nt, v))) && alias_side(c, v, &r))
           alias_slots_add(&rs, &r);
-        /* A parameter has no independent alias slot. If a global keeps
-           its Array, widen at the binding so reverse argument propagation
+        /* A parameter has no independent alias slot. If a global or a
+           class variable keeps its Array, widen at the binding so reverse argument propagation
            builds the caller's Array with the same representation. */
         else if (*d.slot == TY_POLY_ARRAY && nt_kind(nt, v) == NK_LocalVariableReadNode &&
                  (alias_writes[wk] == NK_GlobalVariableWriteNode || alias_writes[wk] == NK_GlobalVariableOrWriteNode ||
-                  alias_writes[wk] == NK_GlobalVariableAndWriteNode) &&
+                  alias_writes[wk] == NK_GlobalVariableAndWriteNode || alias_writes[wk] == NK_ClassVariableWriteNode ||
+                  alias_writes[wk] == NK_ClassVariableOrWriteNode || alias_writes[wk] == NK_ClassVariableAndWriteNode) &&
                  unassigned_param_or_kwarg_read(c, comp_scope_of(c, v), v) >= 0)
           changed |= widen_arg_array(c, v);
         for (int q = 0; q < rs.n; q++) {

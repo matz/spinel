@@ -1656,7 +1656,8 @@ int emit_proc_cell_lvalue(Compiler *c, int scope_node, const char *nm, Buf *b) {
      is the one cell store shape its `(*X) =` scan does not see, so a Proc went
      into an already-old cell with no barrier at all (see emit_assign). */
   if (captured) buf_printf(b, "(*((%s *)_cap)->c_%s)", g_cg.fn.cap_struct, nm);
-  else buf_printf(b, "(*_cell_%s)", nm);
+  /* (through the rename map, as the read (emit_local_ref): an inlined method's cell is its renamed local's) */
+  else buf_printf(b, "(*_cell_%s)", rename_local(nm));
   buf_puts(b, " = (sp_int)(uintptr_t)(");
   return 1;
 }
@@ -2194,7 +2195,7 @@ void emit_assign(Compiler *c, int id, Buf *b, int indent) {
     if (cg_is_captured(nm))
       buf_printf(b, "(*((%s *)_cap)->c_%s)", g_cg.fn.cap_struct, nm);
     else
-      buf_printf(b, "(*_cell_%s)", nm);
+      buf_printf(b, "(*_cell_%s)", rename_local(nm));
     buf_puts(b, " = (sp_int)(uintptr_t)(");
     NodeKind pvk = nt_kind(c->nt, v);
     if (pvk == NK_NilNode) buf_puts(b, "NULL");

@@ -758,6 +758,13 @@ static int class_value_answers_builtin(const char *m) {
   }
   return m && sp_strset_has(&names, m);
 }
+/* A Kernel function that reads self only where self is an IO, which answers it
+   itself (`puts`, `gets`: all kernel_function_ignores_self leaves out but
+   `binding`): on a Class value it is Kernel's */
+static int kernel_function_of_io(const char *m) {
+  return is_kernel_module_function(m) && !kernel_function_ignores_self(m) && !sp_streq(m, "binding") &&
+         !class_value_answers_builtin(m);
+}
 static void cplan_top_self_marks(Compiler *c) {
   const NodeTable *nt = c->nt;
   unsigned long stamp = (unsigned long)nt->count * 1000003ul ^ (unsigned long)c->nscopes * 31ul ^ (unsigned long)nt->edits ^ (unsigned long)nt->version * 7ul;
@@ -792,10 +799,10 @@ static void cplan_top_self_marks(Compiler *c) {
       if (nt_ref(nt, id, "receiver") >= 0) break;
       if (comp_name_answered_any_side(c, nm)) { mk[sc] = 3; break; }
       /* (a builtin below Object answering it, Thread#raise, reads self (bit 1); on a Class value (bit 2) the name is
-         Class's or Module's, or reaches the class's method_missing, unless it is a Kernel function that ignores self,
+         Class's or Module's, or reaches the class's method_missing, unless it is a Kernel function that ignores self or an IO's,
          whose top-level def, if the program has one, is followed below as any other) */
       if (builtin_name_below_object(nm)) {
-        if (class_value_answers_builtin(nm) || !kernel_function_ignores_self(nm)) { mk[sc] = 3; break; }
+        if (class_value_answers_builtin(nm) || (!kernel_function_ignores_self(nm) && !kernel_function_of_io(nm))) { mk[sc] = 3; break; }
         mk[sc] |= 1;
       }
       int found = 0;
@@ -805,7 +812,7 @@ static void cplan_top_self_marks(Compiler *c) {
         int tm = call_target(c, -1, -1, nm, CT_TOP, NULL);   /* (an alias of a def) */
         if (tm >= 0 && cplan_is_top_def_scope(c, tm)) { found = 1; if (canon[tm] != sc) cplan_top_edge_add(&edges, &ne, &cap, sc, canon[tm]); }
       }
-      if (!found && !kernel_function_ignores_self(nm)) mk[sc] = 3;
+      if (!found && !kernel_function_ignores_self(nm)) mk[sc] |= kernel_function_of_io(nm) ? 1 : 3;
       break;
     }
     default: break;

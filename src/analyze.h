@@ -830,6 +830,7 @@ void elab_mark_versions(Compiler *c);
 /* Record the defining scope shared by copies of a captured definition. */
 void elab_mark_capture_def(Compiler *c, int mi);
 void elab_mark_super_captures(Compiler *c);
+int elab_super_include(Compiler *c, int cls, int mod, const char *name);
 /* does node run whenever the body of def node `def` runs: is it inside that
    body with no lambda, nested def or deferred block between? */
 int elab_runs_with(Compiler *c, int node, int def);

@@ -11098,6 +11098,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     }
     const char *dst_name = src->name;
     char inc_shadow[256];
+    int captured = 0;
     /* a hidden copy the module holds (what its own include or prepend put
        behind one of its methods, which its chain names) comes over under a
        hidden name of this class's own, as the class's spelling of the same
@@ -11251,6 +11252,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
          shadow name only, which the alias names (register_include_attrs).
          Otherwise the module method is simply shadowed -- nothing to emit. */
       int behind_own = elab_history_absent(c, ci, 0, un) || mixin_reached_behind_own(c, ci, 0, own, ms);
+      /* A reflective lookup can reach the same hidden copy as a
+         written super. Only this copy shares the module's identity. */
+      if (!behind_own && !src->shadow && elab_super_include(c, ci, mod_id, un))
+        captured = behind_own = 1;
       if (!behind_own && !module_aliases_name(&c->classes[mod_id], un) &&
           !class_aliases_name(c, &c->classes[ci], un, NULL)) {
         if (!src->is_module_function) src->is_transplanted_source = 1;
@@ -11305,6 +11310,7 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     if (vguard >= 0) comp_scope_copy_shadow(c, dst_idx, vguard, NULL);
     else if (dst_name == inc_shadow) comp_scope_set_shadow(c, dst_idx, src->shadow && !viasuper ? src->shadow : SHADOW_INC, comp_scope_user_name(src));
     else comp_scope_copy_shadow(c, dst_idx, ms, NULL);
+    if (captured && !comp_capture_def_scope(c, dst_idx)) elab_mark_capture_def(c, dst_idx);
     { dst->origin_module_ci = src->class_id + 1; comp_touch_scope(dst->idx); }  /* #owner names it (#3662) */
     dst->is_include_copy = 1;
     /* ...but a module_function original keeps its module-side spelling:

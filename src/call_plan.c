@@ -26695,9 +26695,9 @@ int cplan_super_method_target(Compiler *c, int mi) {
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == mi) from = c->ver_entries[i].from - 1;
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
-  /* Read the parent's cells when super_method runs. The Method
-     returned by this lookup holds the selected function. */
-  if (c->ver_built && comp_capture_def_scope(c, t)) {
+  /* Read the parent's cells at lookup. A hidden include is
+     already past the class whose own method the cells name. */
+  if (c->ver_built && comp_capture_def_scope(c, t) && c->scopes[t].shadow != SHADOW_INC) {
     const Scope *m = &c->scopes[t];
     const char *name = comp_scope_user_name(m);
     int body, cls = capture_undef_parent(c, &c->scopes[from], &body);

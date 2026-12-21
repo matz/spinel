@@ -246,6 +246,7 @@ struct LoadRecord {
   char **refl_capt; int nrefl_capt, crefl_capt;      /* ...a Method's maker that takes the entry, as a call */
   char **refl_maker; int nrefl_maker, crefl_maker;   /* ...a Method's maker that does not (LR_REFL_MAKER, elab_method_captured) */
   char **refl_fixed[2]; int nrefl_fixed[2], crefl_fixed[2];   /* ...the table's readers but a respond_to? or method_defined? of an instance's (elab_method_reflected's class side under an extend) */
+  unsigned char refl_indirect_bind;  /* a bind with no visible receiver argument */
   unsigned char refl_capture_any;       /* a Method or UnboundMethod of a computed name */
   unsigned char refl_any;               /* ...and one names a name the record cannot read */
   unsigned char refl_inst_value;        /* ...or lists the instance methods of a class the run gives (lr_list_class_value_shape), by the table */
@@ -4720,17 +4721,22 @@ static void lr_reopens_take(Compiler *c) {
    value's arm answers by its cells (pres 3: cplan_class_value_presence). */
 enum { LR_REFL_TABLE, LR_REFL_MAKER, LR_REFL_CELL, LR_REFL_CAPT };
 static int lr_name_makes_code(const char *name);
+static int lr_may_bind(const char *name) {
+  return is_method_bind_name(name) || is_send_family(name);
+}
+
 /* Calling a captured maker, e.g. obj.method(:method), or a Symbol
    converted to a Proc can make a Method of any name. */
-static int lr_may_capture_indirectly(const char *name) {
-  return !name || lr_name_makes_code(name);
+static void lr_refl_indirect(LoadRecord *r, const char *name) {
+  if (!name || lr_name_makes_code(name)) r->refl_capture_any = 1;
+  if (!name || lr_may_bind(name)) r->refl_indirect_bind = 1;
 }
 static void lr_refl_list(LoadRecord *r, char ***l, int *n, int *cap, const char *name) {
   *l = lr_grow(*l, cap, *n, sizeof **l);
   (*l)[(*n)++] = sp_xstrdup(name);
 }
 static void lr_refl_add(LoadRecord *r, const char *name, int kind, int sides, int pres) {
-  if ((kind == LR_REFL_MAKER || kind == LR_REFL_CAPT) && lr_may_capture_indirectly(name)) r->refl_capture_any = 1;
+  if (kind == LR_REFL_MAKER || kind == LR_REFL_CAPT) lr_refl_indirect(r, name);
   if (!name) { r->refl_any = 1; return; }
   if (kind == LR_REFL_CELL) { lr_refl_list(r, &r->refl_cell, &r->nrefl_cell, &r->crefl_cell, name); return; }
   if (kind == LR_REFL_CAPT) { lr_refl_list(r, &r->refl_capt, &r->nrefl_capt, &r->crefl_capt, name); return; }
@@ -4838,11 +4844,9 @@ static void lr_refl_take(Compiler *c) {
   LoadRecord *r = c->lrec;
   NT_FOREACH_KIND(nt, NK_BlockArgumentNode, n) {
     int e = nt_ref(nt, n, "expression");
-    if (e >= 0 && nt_kind(nt, e) != NK_NilNode && nt_kind(nt, e) != NK_LambdaNode &&
-        lr_may_capture_indirectly(vis_arg_name(nt, e))) {
-      r->refl_capture_any = 1;
-      break;
-    }
+    if (e >= 0 && nt_kind(nt, e) != NK_NilNode && nt_kind(nt, e) != NK_LambdaNode)
+      lr_refl_indirect(r, vis_arg_name(nt, e));
+    if (r->refl_capture_any && r->refl_indirect_bind) break;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int ac = 0, a = 0, pq;
@@ -4858,7 +4862,7 @@ static void lr_refl_take(Compiler *c) {
        [receiver, :name].reduce(:method) can call a maker. */
     if (is_to_proc_name(rn) || (is_reduce_alias(rn) && ac > a && (ac > a + 1 || nt_ref(nt, n, "block") < 0))) {
       int e = is_to_proc_name(rn) ? nt_ref(nt, n, "receiver") : av[ac - 1];
-      if (lr_may_capture_indirectly(e >= 0 ? vis_arg_name(nt, e) : NULL)) r->refl_capture_any = 1;
+      lr_refl_indirect(r, e >= 0 ? vis_arg_name(nt, e) : NULL);
     }
     int ls = list_cells_shape(c, n);
     if (ls && sp_streq(rn, nt_str(nt, n, "name"))) {   /* (reads the cells of every method of its side; one of the other side it does not name) */
@@ -28123,7 +28127,11 @@ static void lr_capture_definition(Compiler *c, int mi, int definition) {
 }
 
 void elab_mark_capture_def(Compiler *c, int mi) {
-  lr_capture_definition(c, mi, mi);
+  if (c->scopes[mi].shadow != SHADOW_INC) { lr_capture_definition(c, mi, mi); return; }
+  /* A hidden include shares its def node with ordinary copies
+     and aliases, which have their own lookup identities. */
+  nt_node_set_int((NodeTable *)c->nt, c->scopes[mi].def_node, "capture_inc_scope", mi);
+  c->has_capture_definitions = 1;
 }
 
 /* Parent lookup can reuse a linked block or accessor body. An alias
@@ -28133,15 +28141,25 @@ static int lr_super_capture_def(Compiler *c, const LrDef *d) {
   return lr_plain_capture_def(c, d);
 }
 
+static int lr_unconditional_defs(const LrHist *h) {
+  for (int i = 0; h && i < h->n; i++)
+    if (h->v[i].kind != LR_DEF || h->v[i].may || h->v[i].body) return 0;
+  return 1;
+}
+
 /* A parent entry is shared by all overrides. Implicit subclasses
    of a reopened builtin have no explicit link for comp_descendants. */
-static int lr_super_descendants_supported(Compiler *c, int cls, int sg, const char *name) {
+static int lr_super_descendants_supported(Compiler *c, int cls, int sg, const char *name, int fixed) {
   const char *owner = class_ruby_name(c, cls);
   if (is_builtin_reopen(owner) || builtin_method_table_has(owner)) return 0;
   int n;
   const int *ds = comp_descendants(c, cls, &n);
-  for (int i = 0; i < n; i++)
+  for (int i = 0; i < n; i++) {
     if (lr_side_mixin_has_method(c, ds[i], sg, name)) return 0;
+    /* A late override or removal changes the number of steps to a hidden include. */
+    const LrHist *ch = fixed ? lr_hist(c->lrec, ds[i], sg, name, 0) : NULL;
+    if (ch && (ch->n != 1 || !ch->v->early || !lr_unconditional_defs(ch))) return 0;
+  }
   return 1;
 }
 
@@ -28149,34 +28167,87 @@ static int lr_super_edit_supported(Compiler *c, int cls, int sg, const char *nam
   /* A builtin can answer before the first definition or after removal. */
   if (cplan_other_answers(c, cls, sg, name, 0)) return 0;
   if (lr_chain_mixin_has_method(c, cls, sg, name)) return 0;
-  return lr_super_descendants_supported(c, cls, sg, name);
+  return lr_super_descendants_supported(c, cls, sg, name, 0);
 }
 
-/* An unconditional include behind a class's own definitions cannot
-   choose between them. Keep the class history when the module has
-   one fixed method and no other mixin can supply the same name. */
-static int lr_fixed_super_include(Compiler *c, const LrHist *h, int mod) {
-  if (h->b || h->n < 2 || !lr_super_descendants_supported(c, h->a, 0, h->name)) return 0;
-  for (int i = 0; i < h->n; i++)
-    if (!lr_plain_capture_def(c, &h->v[i]) || h->v[i].may || h->v[i].body) return 0;
-  /* A superseded body can be retained even by an unrelated
-     capture. Do not introduce calls or a need for a hidden copy
-     of the module behind the class (a written super). */
-  for (int i = 0; i + 1 < h->n; i++)
-    if (!an_def_value_only(c->nt, h->v[i].node)) return 0;
+static int lr_super_captured(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  return r && r->recorded && an_calls_named_first(c, "super_method") >= 0 &&
+         (r->refl_capture_any || elab_method_captured(c, name) ||
+          lr_refl_has(r->refl_capt, r->nrefl_capt, name) || an_aliases_name(c, name, NULL));
+}
+
+/* A single direct, unconditional include. The scope pass can ask
+   before definitions have their final scope links. */
+static const LrDef *lr_single_include(Compiler *c, const LrHist *h, int mod) {
   const LrHist *mh = lr_hist(c->lrec, mod, 0, h->name, 0);
-  if (!mh || mh->n != 1 || !mh->v->early || mh->v->may || mh->v->body ||
-      !lr_plain_capture_def(c, mh->v) || elab_mixin_has_method(c, mod, h->name)) return 0;
+  if (!mh || mh->n != 1 || !mh->v->early || !lr_unconditional_defs(mh) ||
+       elab_mixin_has_method(c, mod, h->name)) return NULL;
   LrClass *k = lr_class(c->lrec, h->a);
   int found = 0;
   for (int i = 0; k && i < k->nmix; i++) {
     LrMixin *m = &k->mix[i];
     if (elab_mix_on_singleton(m->kind) || !lr_mixin_has(c, m, h->a, h->name, 1)) continue;
     if (found || m->kind != LR_INCLUDE || elab_mixin_module(c, m) != mod ||
-        elab_mixin_anc_late(c, h->a, m) || !m->early || elab_mixin_may(c, m)) return 0;
+        elab_mixin_anc_late(c, h->a, m) || !m->early || elab_mixin_may(c, m)) return NULL;
     found = 1;
   }
-  return found;
+  return found ? mh->v : NULL;
+}
+
+/* An unconditional include behind a class's own definitions cannot
+   choose between them. Keep the class history when the module has
+   one fixed method and no other mixin can supply the same name. */
+static int lr_fixed_super_include(Compiler *c, const LrHist *h, int mod) {
+  if (h->b || h->n < 2 || !lr_unconditional_defs(h) || !lr_super_descendants_supported(c, h->a, 0, h->name, 0)) return 0;
+  for (int i = 0; i < h->n; i++)
+    if (!lr_plain_capture_def(c, &h->v[i])) return 0;
+  /* A superseded body can be retained even by an unrelated
+     capture. Do not introduce calls or a need for a hidden copy
+     of the module behind the class (a written super). */
+  for (int i = 0; i + 1 < h->n; i++)
+    if (!an_def_value_only(c->nt, h->v[i].node)) return 0;
+  const LrDef *d = lr_single_include(c, h, mod);
+  return d && lr_plain_capture_def(c, d);
+}
+
+/* A copied module method uses the including class's super chain.
+   A rebind outside it may give the same method a different parent.
+   Before inference, only a known constructor proves the receiver. */
+static int lr_super_bindings(Compiler *c, int cls) {
+  const NodeTable *nt = c->nt;
+  int *ids, n = an_calls_named_if(c, lr_may_bind, nt->count, &ids), ok = 1;
+  for (int i = 0; i < n && ok; i++) {
+    int id = ids[i], skip = 0, argc;
+    const char *name = call_sent_name(nt, id, &skip);
+    if (name && !is_method_bind_name(name)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && elab_value_not_module(c, recv)) continue;
+    const int *args = call_args(nt, id, &argc);
+    if (!name || skip >= argc) { ok = 0; break; }
+    int r = args[skip];
+    if (nt_kind(nt, r) == NK_LocalVariableReadNode) r = local_sole_write(c, r);
+    ok = r >= 0 && nt_kind(nt, r) == NK_CallNode && elab_value_not_module(c, r) &&
+         lr_under(c, lr_class_ref_at(c, nt_ref(nt, r, "receiver"), NULL), cls);
+  }
+  free(ids);
+  return ok;
+}
+
+/* An override can hide a module from ordinary calls while its
+   Method still steps through the module before a changing parent. */
+int elab_super_include(Compiler *c, int cls, int mod, const char *name) {
+  if (cls < 0 || !lr_super_captured(c, name) || comp_class_is_module(c, &c->classes[cls])) return 0;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  if (!h || !h->n || !lr_unconditional_defs(h) || c->lrec->refl_indirect_bind) return 0;
+  int p = lr_super(c, cls);
+  const LrHist *ph = p >= 0 ? lr_hist(c->lrec, p, 0, name, 0) : NULL;
+  if (h->n == 1 && (!ph || ph->n < 2)) return 0;
+  if (!lr_unconditional_defs(ph)) return 0;
+  const LrDef *d = lr_single_include(c, h, mod);
+  return d && an_def_value_only(c->nt, d->node) && lr_super_bindings(c, cls) &&
+         lr_super_descendants_supported(c, cls, 0, name, 1) &&
+         (p < 0 || !lr_chain_mixin_has_method(c, p, 0, name));
 }
 
 /* A Method of an override can reach earlier definitions even if the
@@ -28196,8 +28267,7 @@ void elab_mark_super_captures(Compiler *c) {
       if (&h->v[j] != first && h->v[j].kind != LR_VIS) stop = 0;
     int presence = stop || (!h->b && h->n == 1 && !h->v[0].early);
     if (!presence && !elab_method_replaced(c, h->name)) continue;
-    if (!r->refl_capture_any && !elab_method_captured(c, h->name) &&
-        !lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) && !an_aliases_name(c, h->name, NULL)) continue;
+    if (!lr_super_captured(c, h->name)) continue;
     ElabVersion vs[VER_MAX_ARMS];
     int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
     int changing = presence && n > 1;

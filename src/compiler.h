@@ -3604,7 +3604,12 @@ const char *comp_scope_def_name(Compiler *c, const Scope *s);
    its copies. Zero for an ordinary capture. */
 static inline int comp_capture_def_scope(const Compiler *c, int mi) {
   int dn = c->has_capture_definitions && mi >= 0 ? c->scopes[mi].def_node : -1;
-  return dn >= 0 ? nt_int(c->nt, dn, "capture_def_scope", 0) : 0;
+  if (dn < 0) return 0;
+  if (c->scopes[mi].shadow == SHADOW_INC) {
+    int inc = nt_int(c->nt, dn, "capture_inc_scope", 0);
+    if (inc) return inc;
+  }
+  return nt_int(c->nt, dn, "capture_def_scope", 0);
 }
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */

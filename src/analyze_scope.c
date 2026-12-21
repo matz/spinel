@@ -7510,7 +7510,7 @@ void register_alias_methods(Compiler *c, int modules) {
     int nb = 0;
     ElabEntry *b = elab_body_aliases(c, &nb);
     for (int i = 0; i < nb; i++) {
-      int src_mi = !b[i].body ? b[i].scope
+      int src_mi = b[i].scope > 0 ? b[i].scope
                  : call_target(c, -1, b[i].cls, b[i].target, b[i].sg ? CT_CMETHOD : 0, NULL);
       if (src_mi < 0 || c->scopes[src_mi].mixin_guarded || c->scopes[src_mi].entry != ENTRY_NONE ||
           c->scopes[src_mi].is_proc_form || c->scopes[src_mi].def_node < 0 ||

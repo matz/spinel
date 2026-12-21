@@ -9998,6 +9998,9 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
     /* (a Queue refuses to freeze, as the typed call raises: CRuby's
        TypeError, and the queue stays as it was) */
     if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
+    /* (a Regexp is the regexp engine's own allocation, with no GC header to
+       mark, and frozen already, as the typed Regexp#frozen? answers) */
+    if (v.cls_id == SP_BUILTIN_REGEX) return v;
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -10025,6 +10028,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   /* a Rational and a Complex are frozen values, as in CRuby */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL ||
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
+  /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   /* a Proc frozen through its typed receiver sets its own field, not the

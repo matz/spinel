@@ -399,6 +399,11 @@ void sp_BoundMethod_scan(void *p) {
      description survives unbind, even when there is no self to mark. */
   sp_mark_string(m->desc);
   if (!m->self) return;
+  /* (a self of a builtin the collector does not allocate, a Regexp, is no object to mark, as sp_mark_rbval
+     leaves it) */
+  if (m->self_kind == SP_BM_SELF_OBJ && (m->self_cls == SP_BUILTIN_REGEX || m->self_cls == SP_BUILTIN_FOREIGN_PTR ||
+                                         m->self_cls == SP_BUILTIN_ARGF || m->self_cls == SP_BUILTIN_ENV))
+    return;
   if (m->self_kind == SP_BM_SELF_OBJ || m->self_kind == SP_BM_SELF_RBVAL) sp_gc_mark(m->self);
   else if (m->self_kind == SP_BM_SELF_STR || m->self_kind == SP_BM_SELF_CLASS) sp_mark_string((const char *)m->self);
 }

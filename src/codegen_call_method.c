@@ -1727,7 +1727,8 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
              ty_is_struct_valued(ot_self) ||
              (ty_is_object(ot_self) && comp_ty_value_obj(c, ot_self))) return 0;
     else if (ot_self == TY_POLY) { self_kind = "SP_BM_SELF_OBJ"; poly_self = 1; }
-    else { self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1; self_box_ty = strbuf_self ? TY_STRING : TY_UNKNOWN; }
+    /* (a Regexp is the regexp engine's allocation, no GC object to root) */
+    else { self_kind = "SP_BM_SELF_OBJ"; self_rooted = ot_self != TY_REGEX; self_box_ty = strbuf_self ? TY_STRING : TY_UNKNOWN; }
   }
   else if (bam_poly) { self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1; }
   else if (strbuf_self) { self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1; self_box_ty = TY_STRING; }

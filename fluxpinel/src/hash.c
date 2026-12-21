@@ -199,8 +199,12 @@ static sp_bool fx_value_eql(sp_RbVal x, sp_RbVal y) {
   if (x.tag == SP_TAG_OBJ && y.tag == SP_TAG_OBJ && x.v.p && x.v.p == y.v.p) return TRUE;
   SP_GC_ROOT_RBVAL(x);
   SP_GC_ROOT_RBVAL(y);
-  if (x.tag == SP_TAG_OBJ && x.v.p && fx_find_method(fx_lookup_class(x), sp_sym_intern("eql?")))
-    return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
+  if (x.tag == SP_TAG_OBJ && x.v.p) {
+    sp_sym eq = sp_sym_intern("eql?");
+    const FxClass *xk = fx_lookup_class(x);
+    /* (a class that undefines eql? sends it too: NoMethodError, or its method_missing) */
+    if (fx_find_method(xk, eq) || fx_undef_in(xk, eq, 0)) return sp_poly_truthy(fx_send(x, "eql?", 1, &y)) ? TRUE : FALSE;
+  }
   int ax = x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id);
   int ay = y.tag == SP_TAG_OBJ && y.v.p && sp_poly_is_array_kind(y.cls_id);
   if (ax && ay) {

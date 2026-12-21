@@ -30039,11 +30039,13 @@ static const LrHist *lr_const_cand_mixins(Compiler *c, int cls, const char *name
   return NULL;
 }
 
-static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const char *name, int *cmod, int *ccls) {
+static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const char *name, int *cmod, int *ccls,
+                                   const LrHist **alt) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
   const LrHist *h;
   *cmod = *ccls = -1;
+  *alt = NULL;
   if (!name) return NULL;
   if (nt_kind(nt, node) == NK_ConstantPathNode && !lr_root_read(nt, node)) {
     int par = nt_ref(nt, node, "parent"), pc = par >= 0 ? lr_class_ref_at(c, par, NULL) : LR_MAIN;
@@ -30076,22 +30078,39 @@ static const LrHist *lr_const_cand(Compiler *c, ElabNames *nx, int node, const c
      is the read's only where nothing after it in the lookup has the name:
      the read then asks at run time whether the class holds the module,
      *cmod; with a later one, that one is read, as before) */
+  /* (a later one, where the conditional mixin's is the read's: *alt, read
+     where the class does not hold the module) */
   const LrHist *ch = NULL;
   int cm = -1, m;
   if (first != LR_MAIN && (h = lr_const_cand_mixins(c, first, name, &m))) {
     if (m < 0) return h;
     ch = h; cm = m;
   }
-  for (int cls = first == LR_MAIN ? LR_UNKNOWN_CLASS : lr_super(c, first), d = 0; cls >= 0 && d < 64; cls = lr_super(c, cls), d++) {
-    if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0)) && h->n) return h;
-    if ((h = lr_const_cand_mixins(c, cls, name, &m))) {
-      if (m < 0 || ch) return h;
-      ch = h; cm = m;
+  const LrHist *later = NULL;
+  for (int cls = first == LR_MAIN ? LR_UNKNOWN_CLASS : lr_super(c, first), d = 0; cls >= 0 && d < 64 && !later; cls = lr_super(c, cls), d++) {
+    if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0)) && h->n) later = h;
+    else if ((h = lr_const_cand_mixins(c, cls, name, &m))) {
+      if (m < 0 || ch) later = h;
+      else { ch = h; cm = m; }
     }
   }
-  if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n) return h;
-  if ((h = lr_const_cand_mixins(c, LR_MAIN, name, &m)) && (m < 0 || ch)) return h;
-  if (!ch && h) { ch = h; cm = m; }
+  const LrHist *mh = NULL;
+  if (!later) {
+    if ((h = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), name, 0)) && h->n) later = h;
+    else {
+      /* (Object's mixins: a top-level include is recorded on Object's class) */
+      int oc = comp_core_class(c, CORE_OBJECT);
+      mh = lr_const_cand_mixins(c, LR_MAIN, name, &m);
+      if (!mh && oc >= 0 && oc != first) mh = lr_const_cand_mixins(c, oc, name, &m);
+      if (mh && (m < 0 || ch)) later = mh;
+    }
+  }
+  if (later) {
+    if (!ch || first == LR_MAIN) return later;
+    if (first != LR_MAIN) { *cmod = cm; *ccls = first; *alt = later; }
+    return ch;
+  }
+  if (!ch && mh) { ch = mh; cm = m; }
   if (ch && first != LR_MAIN) { *cmod = cm; *ccls = first; }
   return ch;
 }
@@ -30248,15 +30267,19 @@ void elab_const_keys(Compiler *c) {
         /* a read the record cannot bind yet names the entity the lookup
            meets first (lr_const_cand) */
         int cmod = -1, ccls = -1;
-        const LrHist *ch = lr_const_cand(c, &nx, id, nm, &cmod, &ccls);
+        const LrHist *alt = NULL;
+        const LrHist *ch = lr_const_cand(c, &nx, id, nm, &cmod, &ccls, &alt);
         int hi = ch ? hist_to_ent[(int)(ch - r->hist)] - 1 : -1;
+        int ai = alt ? hist_to_ent[(int)(alt - r->hist)] - 1 : -1;
         if (hi >= 0 && !es[hi].cls_ent && es[hi].key) {
           rent[id] = hi + 1;
           /* (a module a conditional include or prepend brings: the read
-             asks at run time whether the class holds it, emit_constant_expr) */
+             asks at run time whether the class holds it, emit_constant_expr;
+             where it does not, the constant later in the lookup, cmx_alt) */
           if (cmod >= 0 && k == NK_ConstantReadNode) {
             nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
             nt_node_set_int((NodeTable *)nt, id, "cmx_cls", ccls >= 0 ? ccls + 1 : 0);
+            if (ai >= 0 && !es[ai].cls_ent && es[ai].key) nt_node_set_int((NodeTable *)nt, id, "cmx_alt", ai + 1);
           }
         }
         continue;

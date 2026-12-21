@@ -13226,6 +13226,19 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     /* (a literal's lambda is its own lowering's, made before this pass:
        desugar_sym_to_proc_lambda_at) */
     if (nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
+    /* (a boxed local a Symbol may be among the values of, `&t.to_proc`, is `&t` too: the block argument converts
+       its value once, a Symbol, a Proc, a Method or an object with to_proc alike, as the call would) */
+    if (is_toproc && infer_type(c, ex) == TY_POLY && psb_may_be_symbol(c, ex)) {
+      int ba_of = -1;
+      NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
+        if (nt_ref(nt, ba, "expression") == id) { ba_of = ba; break; }
+      if (ba_of >= 0) {
+        nt_node_set_ref(nt, ba_of, "expression", ex);
+        nt_node_set_int(nt, id, "stp_detached", 1);
+        changed = 1;
+      }
+      continue;
+    }
     if (infer_type(c, ex) != TY_SYMBOL) continue;
     /* `m(&sym_var.to_proc)` is `m(&sym_var)`: the block argument takes the
        Symbol itself and the call becomes the block below, whose parameter

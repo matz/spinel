@@ -14826,12 +14826,11 @@ static inline int demr_class_may_have_e2a(const DemrPass *ctx, int cid) {
 }
 
 static int enum_stream_split(Compiler *c, int id, DemrPass *ctx);
-/* Does subtree n of a block leave it other than by its value, `next` or `break`: a return, redo or retry outside a
-   nested def, class or lambda? */
+/* Does subtree n of a block jump by redo or retry outside a nested def, class or lambda? */
 static int to_h_block_jumps(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode || k == NK_RedoNode || k == NK_RetryNode) return 1;
+  if (k == NK_RedoNode || k == NK_RetryNode) return 1;
   if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode) return 0;
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (to_h_block_jumps(nt, ch)) return 1;
@@ -14853,7 +14852,8 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
      answer checked as it comes, so the block runs no further than CRuby's, and a failure's message is Array#to_h's
      only for an Array. Once the fixpoint has settled (late), the block is past the captures a proc needs: it maps
      over the value instead, a Struct's or Data's through its [member, value] pairs, a Hash's keys for `|key|`; so
-     does a block that leaves by a return, which the walk's proc would take for its value. */
+     does a block that leaves by redo or retry. A return in the walk's proc leaves the method around the call
+     (proc_does_nonlocal_return). */
   if (!late && !to_h_block_jumps(nt, nt_ref(nt, id, "block"))) {
     nt_node_set_str(nt, id, "name", "__to_h_blk");
     return 1;

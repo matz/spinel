@@ -191,8 +191,7 @@ void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi
 int str_cmp_bound_foreign(Compiler *c, int n) {
   TyKind t = repr_as_ty(c, n);
   NodeKind k = nt_kind(c->nt, n);
-  return ty_is_object(t) || t == TY_POLY || t == TY_INT|| t == TY_FLOAT || t == TY_NIL || t == TY_BOOL || t == TY_SYMBOL ||
-         t == TY_BIGINT || t == TY_RANGE || ty_is_hash(t) || ty_is_array(t) || k == NK_ArrayNode || k == NK_HashNode;
+  return t == TY_POLY || k == NK_ArrayNode || k == NK_HashNode || (t != TY_STRING && !ty_is_unknown_or_void(t));
 }
 
 /* String#between?'s compare of the receiver _t<tv> with a String bound

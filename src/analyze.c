@@ -45308,15 +45308,18 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
     if (!psb_call_may_reach(c, call, sc)) continue;
-    int plain = 1;
-    for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
-    if (!plain) { if (!s->spec) s->dyn = 1; continue; }
-    /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`; a dyn found through one would send every Symbol by name. */
+    /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`, and a lowered dynamic-send arm
+       (`target.configure(*args)` from `target.__send__(m, *args)`) on an untyped receiver counts for every method of the
+       program; a dyn found through one would send every Symbol by name. */
     int rv = nt_ref(nt, call, "receiver");
     int is_new = is_init && sp_streq(cnm, "new"), nk[4];
+    int dyn_arm = (int)nt_int(nt, call, "dyn_arm", 0);
     /* Not every `new`: counting one on a receiver of unknown class as no guess filled the table for net/http beside json (psb_full_table_net_http_json) */
-    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
+    int on_guess = (shared || dyn_arm) && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
                    !(is_new && new_recv_classes(c, rv, nk, 4) > 0);
+    int plain = 1;
+    for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
+    if (!plain) { if (!s->spec && !(dyn_arm && on_guess)) s->dyn = 1; continue; }
     /* Not a guess inside a guess: `opts[:as_json]` reached Flash#[], whose `@notice = value` took every `x[k] = v` of the program; a `new` stays, as `k.new(:abs)` of a local class is how the Symbol gets there */
     /* Not the call that opened the guess: `r[:upcase]` on a boxed `r` reaches its own Symbol through Outer#[]'s `v` */
     if (on_guess && s->spec && !is_new && call != s->spec_call) continue;

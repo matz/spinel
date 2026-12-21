@@ -4098,7 +4098,8 @@ static TyRef ivar_evidence_slot(Compiler *c, const IvarWriteIndex *ivw, int ivar
     TyKind want0 = ty_array_of(*vt);
     for (int _r = ivw_index_first(ivw, inm); _r >= 0; _r = ivw->next[_r]) {
       int _wi = ivw->node[_r];
-      if (nt_kind(nt, _wi) != NK_InstanceVariableWriteNode) continue;
+      /* (an or-write too: `@x ||= [1]` can be the slot's one Array write) */
+      if (nt_kind(nt, _wi) != NK_InstanceVariableWriteNode && nt_kind(nt, _wi) != NK_InstanceVariableOrWriteNode) continue;
       const char *_wnm = nt_str(nt, _wi, "name");
       if (!_wnm || !sp_streq(_wnm, inm)) continue;
       Scope *_ws = comp_scope_of(c, _wi);

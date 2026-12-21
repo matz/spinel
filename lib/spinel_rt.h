@@ -15495,10 +15495,12 @@ typedef enum { SP_CHUNK_KEY, SP_CHUNK_DROP, SP_CHUNK_ALONE } sp_ChunkKeyRole;
 static inline sp_ChunkKeyRole sp_chunk_key_role(sp_RbVal key) {
   if (key.tag == SP_TAG_NIL) return SP_CHUNK_DROP;
   if (key.tag != SP_TAG_SYM) return SP_CHUNK_KEY;
-  const char *name = sp_sym_to_s((sp_sym)key.v.i);
+  sp_sym id = (sp_sym)key.v.i;
+  const char *name = sp_sym_to_s(id);
   if (!name || name[0] != '_') return SP_CHUNK_KEY;
-  if (!strcmp(name, "_separator")) return SP_CHUNK_DROP;
-  if (!strcmp(name, "_alone")) return SP_CHUNK_ALONE;
+  /* By id, not by spelling: :"_alone\0x" is reserved too. */
+  if (id == sp_sym_intern("_separator")) return SP_CHUNK_DROP;
+  if (id == sp_sym_intern("_alone")) return SP_CHUNK_ALONE;
   sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
 }
 static sp_RbVal sp_penum_call1(sp_Proc *blk, sp_RbVal v);

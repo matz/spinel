@@ -302,6 +302,17 @@ static sp_re_home_box *sp_re_box_of(sp_re_frame *x) {
   return x->box;
 }
 sp_re_home_box *sp_re_home(void) { return sp_re_box_of((sp_re_frame *)sp_re_frame_top); }
+/* A home of no frame's: a proc entering it starts with no match, and no frame reads what it leaves */
+sp_re_home_box *sp_re_home_detached(void) {
+  sp_re_home_box *h = (sp_re_home_box *)sp_gc_alloc(sizeof(sp_re_home_box), NULL, sp_re_home_box_scan);
+#ifdef SP_THREADS
+  h->serial = __atomic_add_fetch(&sp_re_frame_seq, 1, __ATOMIC_RELAXED);
+#else
+  h->serial = ++sp_re_frame_seq;
+#endif
+  h->returned = 1;
+  return h;
+}
 void sp_re_yield_enter(sp_re_frame *f, sp_re_frame *m) {
   sp_re_frame_push(f);
   f->kind = 1;

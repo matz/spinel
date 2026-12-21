@@ -1640,6 +1640,7 @@ int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
+int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);
 int an_step_answers_aseq(Compiler *c, int id);

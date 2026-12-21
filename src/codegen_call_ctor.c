@@ -2691,6 +2691,11 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
   DnSet decl = { 0 }; decl.s = s;
   /* (and the labels it defines, `name:` past a `goto name` it jumps by) */
   DnSet lab = { 0 }; lab.s = s;
+  /* (and the locals a mention reaches outside the block that declares them: one arm's own `sp_RbVal lv_x`
+     declares nothing for another arm's `lv_x`, which is the site's) */
+  DnSet outer = { 0 }; outer.s = s;
+  struct { DnSpan name; int depth; } *open_decl = NULL;
+  int nopen = 0, copen = 0;
   { DnSpan p2 = {0}, p1 = {0}; int k2 = 0, k1 = 0, k;
     /* (in a declaration: `int _a = x, _b = y;` declares _b after the comma, at the declaration's own depth) */
     int in_decl = 0, depth = 0, decl_depth = 0;
@@ -2699,7 +2704,11 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       if (k == 2) {
         char ch = s[t.at];
         if (ch == '(' || ch == '[' || ch == '{') depth++;
-        else if (ch == ')' || ch == ']' || ch == '}') { depth--; if (depth < decl_depth) in_decl = 0; }
+        else if (ch == ')' || ch == ']' || ch == '}') {
+          depth--; if (depth < decl_depth) in_decl = 0;
+          /* (a brace closes the block: `for (T lv_x = ..; ..)` declares for the body that follows its `)`) */
+          while (ch == '}' && nopen > 0 && open_decl[nopen - 1].depth > depth) nopen--;
+        }
         else if (ch == ';' && depth == decl_depth) in_decl = 0;
       }
       if (k == 1) {
@@ -2710,6 +2719,19 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
                          (k1 == 2 && s[p1.at] == ')' && dn_cleanup_close(s, p1.at));
         int listed = in_decl && depth == decl_depth && k1 == 2 && (s[p1.at] == ',' || (s[p1.at] == '*' && k2 == 2 && s[p2.at] == ','));
         int wb = t.n > 3 && (memcmp(s + t.at, "_wb", 3) == 0 || memcmp(s + t.at, "_wv", 3) == 0);
+        if (t.n > 3 && memcmp(s + t.at, "lv_", 3) == 0 &&
+            !(k1 == 2 && (s[p1.at] == '.' || (s[p1.at] == '>' && p1.at > 0 && s[p1.at - 1] == '-')))) {
+          if (follows && (after_type || listed)) {
+            SP_VEC_ENSURE(open_decl, copen, nopen + 1, 16);
+            open_decl[nopen].name = t; open_decl[nopen++].depth = depth;
+          }
+          else {
+            int in = 0;
+            for (int q = 0; q < nopen && !in; q++)
+              in = open_decl[q].name.n == t.n && memcmp(s + open_decl[q].name.at, s + t.at, t.n) == 0;
+            if (!in) dn_set_add(&outer, t.at, t.n);
+          }
+        }
         if ((follows && (after_type || listed)) || wb) {
           dn_set_add(&decl, t.at, t.n);
           if (!in_decl) { in_decl = 1; decl_depth = depth; }
@@ -2742,6 +2764,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       }
       if (dn_is(w, t.n, "return") || dn_is(w, t.n, "continue") ||
           dn_is(w, t.n, "__label__") || dn_is(w, t.n, "_gcf")) { ok = 0; break; }
+      if (dn_set_has(&decl, w, t.n) && dn_set_has(&outer, w, t.n)) { ok = 0; break; }
       if (dn_set_has(&decl, w, t.n) || dn_set_has(&par, w, t.n) || dn_set_has(&lab, w, t.n)) continue;
       /* (a local of the site, or self, is passed in where the switch only reads it: the site's own stays rooted) */
       int site_var = dn_is(w, t.n, "self") || (t.n > 3 && memcmp(w, "lv_", 3) == 0);
@@ -2775,7 +2798,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
       buf_printf(&ks, " %s", ty);
       np++;
     } }
-  free(decl.v); free(par.v); free(lab.v);
+  free(decl.v); free(par.v); free(lab.v); free(outer.v); free(open_decl);
   if (!ok) { free(sig.p); free(args.p); free(ks.p); return; }
   const char *sg = sig.p ? sig.p : "void";
   char *key = dn_key(s, n, ks.p);

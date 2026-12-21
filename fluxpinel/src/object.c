@@ -3795,6 +3795,18 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (!k) return 0;
   if (argc == 0 && !blk && !strcmp(name, "singleton_class")) { *out = fx_class_box(fx_meta_of(k)); return 1; }
   if (argc == 0 && !strcmp(name, "singleton_class?")) { *out = sp_box_bool(k->singleton); return 1; }
+  if (!k->is_module && !strcmp(name, "attached_object")) {
+    if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+    if (!k->singleton) sp_raise_cls("TypeError", sp_sprintf("'%s' is not a singleton class", k->name));
+    if (k->attached) { *out = fx_class_box(k->attached); return 1; }
+    if (fx_singletons)
+      for (sp_int i = 0; i + 1 < fx_singletons->len; i += 2)
+        if (fx_class_value(fx_singletons->data[i + 1]) == k) {
+          *out = fx_singletons->data[i];
+          return 1;
+        }
+    sp_raise_cls("TypeError", sp_sprintf("'%s' is not a singleton class", k->name));
+  }
   /* the singleton class of a class (fx_meta_of) answers for itself by
      name, and lists the smethods of its class; any other call through it
      is a singleton definition in that class */

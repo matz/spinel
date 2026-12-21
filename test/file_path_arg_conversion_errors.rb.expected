@@ -1,0 +1,7 @@
+before
+TypeError: no implicit conversion of NoConv into String
+TypeError: no implicit conversion of Integer into String
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+true
+after

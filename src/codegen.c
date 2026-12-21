@@ -2534,8 +2534,25 @@ void emit_str_expr(Compiler *c, int node, Buf *b) {
    Pathname, or any user class that names a file, is accepted wherever a
    String path is. A statically-typed object converts through a direct call;
    a boxed one goes through sp_poly_arg_path, whose generated bridge reaches
-   the same methods. A class defining neither is refused at compile time the
-   way the String slot refuses it, naming both methods. */
+   the same methods. A class defining neither raises CRuby's TypeError where
+   the conversion runs, as the String slot's does. */
+/* The count of arguments a #to_path of only positional parameters expects,
+   as CRuby's ArgumentError words it ("1", "1..2", "1+"), into out; 0 for
+   another shape (keywords), whose error is worded otherwise. */
+static int to_path_arity_text(Compiler *c, int mi, char *out, size_t cap) {
+  const NodeTable *nt = c->nt;
+  int d = c->scopes[mi].def_node, pn = d >= 0 ? nt_ref(nt, d, "parameters") : -1;
+  if (pn < 0) return 0;
+  int nr = 0, no = 0, np = 0, nk = 0;
+  nt_arr(nt, pn, "requireds", &nr); nt_arr(nt, pn, "optionals", &no);
+  nt_arr(nt, pn, "posts", &np); nt_arr(nt, pn, "keywords", &nk);
+  if (nk || nt_ref(nt, pn, "keyword_rest") >= 0 || nr + np == 0) return 0;
+  if (nt_ref(nt, pn, "rest") >= 0) snprintf(out, cap, "%d+", nr + np);
+  else if (no) snprintf(out, cap, "%d..%d", nr + np, nr + np + no);
+  else snprintf(out, cap, "%d", nr + np);
+  return 1;
+}
+
 void emit_path_expr(Compiler *c, int node, Buf *b) {
   if (yield_site_type(c, node) == TY_POLY) {
     int tmp; Buf *hb = conv_hold_begin(b, &tmp);
@@ -2571,6 +2588,29 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
         if (hb) conv_hold_end(tmp);
         return;
       }
+      /* (any other answer: CRuby's TypeError for it, the String slot's check of the boxed answer) */
+      TyKind pr = (TyKind)c->scopes[mi].ret;
+      if (conv_takes_no_args(c, mi) && pr != TY_UNKNOWN && !ty_is_nil_or_void(pr)) {
+        Buf cb = {0}, bx = {0};
+        emit_obj_conv_call_inline(c, node, t, def, mi, "to_path", 0, &cb);
+        emit_boxed_repr(c, repr_rendered(c, pr, 0), cb.p ? cb.p : "0", &bx);
+        int tmp; Buf *hb = conv_hold_begin(b, &tmp);
+        Buf *ob = hb ? hb : b;
+        buf_printf(ob, "sp_poly_arg_str_chk(%s)", bx.p ? bx.p : "sp_box_nil()");
+        if (hb) conv_hold_end(tmp);
+        free(cb.p); free(bx.p);
+        return;
+      }
+      /* (one that takes positional arguments: CRuby's ArgumentError at the call it makes with none) */
+      char want[48];
+      if (!conv_takes_no_args(c, mi) && to_path_arity_text(c, mi, want, sizeof want)) {
+        g_conv.emitted++;
+        buf_puts(b, "({ (void)(");
+        emit_expr_for_effect(c, node, b);
+        buf_printf(b, "); sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected %s)\"); "
+                      "(const char *)0; })", want);
+        return;
+      }
       const char *cn = class_ruby_name(c, cid);
       char msg[256];
       snprintf(msg, sizeof msg,
@@ -2582,23 +2622,14 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
     if (cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_str", 0, &sml) < 0 &&
         sml.why != MLW_RECORD) {
       const char *cn = class_ruby_name(c, cid);
-      /* not refused in an arm the boxed dispatch made for a builtin class the
-         receiver may be (cvb_split: `proxy.new(store)` as `File.new(store)`
-         where proxy may be File): run, it raises CRuby's TypeError, and the
-         arm may never run */
-      if (conv_arg_of_cvb_arm(c, node)) {
-        /* (a conversion for the operand-order gate, as emit_obj_conv's raise) */
-        g_conv.emitted++;
-        buf_puts(b, "({ (void)(");
-        emit_expr_for_effect(c, node, b);
-        buf_printf(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (const char *)0; })", cn ? cn : "Object");
-        return;
-      }
-      char msg[256];
-      snprintf(msg, sizeof msg,
-               "no implicit conversion of %s into String (%s defines neither #to_path nor #to_str)",
-               cn ? cn : "Object", cn ? cn : "the class");
-      unsupported_feature(c, node, msg);
+      /* CRuby's TypeError where the conversion runs, the value taken for its
+         effects first (a conversion for the operand-order gate, as
+         emit_obj_conv's raise) */
+      g_conv.emitted++;
+      buf_puts(b, "({ (void)(");
+      emit_expr_for_effect(c, node, b);
+      buf_printf(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (const char *)0; })", cn ? cn : "Object");
+      return;
     }
   }
   emit_str_expr(c, node, b);

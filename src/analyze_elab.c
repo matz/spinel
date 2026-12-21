@@ -30239,8 +30239,36 @@ int elab_mixin_may_not_run(const LrMixin *m) {
 /* See analyze.h. */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
   int made = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1;
-  return m->cond || m->may || !m->applied ||
-         ((m->kind == LR_INCLUDE || m->kind == LR_PREPEND) && made >= 0 && m->open >= 0 && m->open != made);
+  if (m->cond || m->may || !m->applied) return 1;
+  if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || made < 0 || m->open < 0) return 0;
+  if (m->open != made) return 1;
+  /* The first opening can also read a superclass constant, then
+     include a module that shadows it, then call the same reader again.
+     Give that edge an ancestry cell at the include statement. */
+  int parent = c->classes[cls].parent;
+  int list = nt_ref(c->nt, made, "body"), count = 0;
+  if (list >= 0 && nt_kind(c->nt, list) == NK_StatementsNode) {
+    const int *body = nt_arr(c->nt, list, "body", &count);
+    if (count && body[0] == m->node) return 0;
+  }
+  int mod = elab_mixin_module(c, m);
+  if (mod < 0) return 0;
+  LoadRecord *r = c->lrec;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != LR_KEY_CONST || h->b != lr_const_owner(mod) || !h->n) continue;
+    /* The implicit Object step also supplies a constant before an
+       include in the first opening, even without an explicit parent. */
+    if (!class_below_object(c, cls)) {
+      const LrHist *top = lr_hist(r, LR_KEY_CONST, lr_const_owner(LR_MAIN), h->name, 0);
+      if (top && top->n) return 1;
+    }
+    for (int k = parent, n = 0; k >= 0 && k < c->nclasses && n < 64; k = c->classes[k].parent, n++) {
+      const LrHist *other = lr_hist(r, LR_KEY_CONST, lr_const_owner(k), h->name, 0);
+      if (other && other->n) return 1;
+    }
+  }
+  return 0;
 }
 /* elab_runs_below's walk of d's chain: the first owner with an entry of the name decides */
 typedef struct { Compiler *c; const char *name; int upto; const int *nodes; int n, entry, o; } LrBelow;
@@ -30740,7 +30768,7 @@ void elab_const_keys(Compiler *c) {
         if (hi >= 0 && !es[hi].cls_ent && es[hi].key) {
           rent[id] = hi + 1;
           /* (a module a conditional include or prepend brings: the read
-             asks at run time whether the class holds it, emit_constant_expr;
+             asks at run time whether the class holds it, emit_const_slot_read;
              where it does not, the constant later in the lookup, cmx_alt) */
           if (cmod >= 0 && k == NK_ConstantReadNode) {
             nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
@@ -30827,6 +30855,14 @@ int elab_const_descendant_writes(Compiler *c, int cls, const char *name) {
   }
   return 0;
 }
+static const char *lr_const_value_key(const LoadRecord *r, const LrHist *h) {
+  for (int j = 0; h && j < h->n; j++) {
+    int n = h->v[j].node;
+    int ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
+    if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return r->ckey[ei];
+  }
+  return NULL;
+}
 /* The key of the value constant class cls (LR_MAIN for Object's own) holds
    under leaf `name`: the entity of the record's constant history of (cls,
    name), through the key elab_const_keys gave its writes; NULL for none
@@ -30837,12 +30873,79 @@ const char *elab_const_owned_key(Compiler *c, int cls, const char *name) {
   /* (the program's Object, reopened, writes main's constants) */
   if (cls >= 0 && cls == comp_core_class(c, CORE_OBJECT)) cls = LR_MAIN;
   const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0);
-  for (int j = 0; h && j < h->n; j++) {
-    int n = h->v[j].node;
-    int ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
-    if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return r->ckey[ei];
+  return lr_const_value_key(r, h);
+}
+
+typedef struct {
+  Compiler *c;
+  const char *name, *current;
+  ElabConstFallback *entries;
+  LrMixinPath *path;
+  int n, cap, below_object;
+} LrConstFallbacks;
+
+/* A class entity has no value slot. Stop there, and never pass it
+   to reach an unrelated value farther down the chain. */
+static int lr_const_fallback_owner(void *ud, int owner, int sg) {
+  LrConstFallbacks *f = ud;
+  Compiler *c = f->c;
+  (void)sg;
+  if (f->below_object && lr_object_table(c, owner)) return LR_W_STOP;
+  LoadRecord *r = c->lrec;
+  const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(lr_object_as_main(c, owner)), f->name, 0);
+  if (!h || !h->n) return 0;
+  const char *key = lr_const_value_key(r, h);
+  if (!key) return LR_W_STOP;
+  if (!f->n && !sp_streq(key, f->current)) return 0;
+  /* Only the load record knows the edges into a nested module. Keep
+     the outer site so the runtime tests the whole path, including any
+     other live route to the same module. */
+  int site = -1, guarded = 0;
+  for (const LrMixinPath *p = f->path; p; p = p->outer) {
+    site = p->owner;
+    if (elab_mixin_anc_late(c, site, p->edge)) guarded = 1;
   }
-  return NULL;
+  /* The same owner can be both lexical and inherited. */
+  for (int i = 0; i < f->n; i++) if (f->entries[i].key == key) return 0;
+  f->entries = lr_grow(f->entries, &f->cap, f->n, sizeof *f->entries);
+  f->entries[f->n++] = (ElabConstFallback){ key, guarded ? site : -1, owner };
+  return 0;
+}
+static int lr_const_fallback_mixin(void *ud, int cls, int ref) {
+  (void)ud; (void)cls; (void)ref;
+  return 0;   /* no program owner, hence no value slot */
+}
+
+ElabConstFallback *elab_const_fallbacks(Compiler *c, int node, const char *current, int *n) {
+  *n = 0;
+  const char *name = nt_str(c->nt, node, "name");
+  if (!name || !current || nt_int(c->nt, node, "root_anchored", 0)) return NULL;
+  LoadPoint p = elab_point_from(c, node);
+  if (p.region < 0) return NULL;
+  LoadRecord *r = c->lrec;
+  LrConstFallbacks f = { .c = c, .name = name, .current = current };
+  /* Lexical owners precede the innermost class's ancestors. An
+     explicit Object is lexical even below BasicObject. */
+  int first = LR_UNKNOWN_CLASS;
+  int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
+  for (int g = lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0;
+       g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
+    int header = r->st[g].node;
+    if (!nt_is_class_or_mod_kind(nt_kind(c->nt, header))) continue;
+    int cls = elab_header_class(c, header, NULL, NULL);
+    if (cls < 0 || lr_const_fallback_owner(&f, cls, 0)) goto done;
+    if (first < 0) first = cls;
+  }
+  /* Start with the first lexical owner's mixins. The ordinary ancestor
+     walk also visits each inherited owner's mixins before its parent. */
+  LrWalker w = { .own = lr_const_fallback_owner, .mixin = lr_const_fallback_mixin, .path = &f.path };
+  if (first >= 0) {
+    f.below_object = class_below_object(c, first);
+    if (!lr_walk(c, &w, &f, first, 0, 0) && !f.below_object) lr_const_fallback_owner(&f, LR_MAIN, 0);
+  }
+done:
+  *n = f.n;
+  return f.entries;
 }
 /* The class a constant write (its node or its target) puts the constant on,
    as the record found it: Object's own is the program's reopened Object.
@@ -30865,11 +30968,16 @@ int elab_const_write_on_singleton(Compiler *c, int node) {
    names, as elab_const_keys found it; NULL for none (a class's, one the
    record does not bind, a node made since) */
 int elab_const_keys_gen(Compiler *c) { return c->lrec ? c->lrec->ckey_gen : 0; }
+static const char *const_entity_key(const LoadRecord *r, int cid) {
+  return r && r->ckey && cid >= 0 && cid < r->nckey ? r->ckey[cid] : NULL;
+}
 int elab_const_node_id(Compiler *c, int node) {
-  LoadRecord *r = c ? c->lrec : NULL;
-  if (!r || !r->ckey) return -1;
+  if (!c || !c->lrec) return -1;
   int cid = nt_const_id(c->nt, node);
-  return cid >= 0 && cid < r->nckey && r->ckey[cid] ? cid : -1;
+  return const_entity_key(c->lrec, cid) ? cid : -1;
+}
+const char *elab_const_mixin_fallback(Compiler *c, int node) {
+  return const_entity_key(c->lrec, (int)nt_int(c->nt, node, "cmx_alt", 0) - 1);
 }
 int elab_const_id_differs(Compiler *c, int cid) {
   LoadRecord *r = c ? c->lrec : NULL;

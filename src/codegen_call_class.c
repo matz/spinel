@@ -2065,39 +2065,17 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           buf_puts(b, "))");
           return 1;
         }
-        /* (one an included module assigns under a condition, ahead of a holder up the ancestry that has it for sure:
-           the holder's where the module's is not assigned) */
-        const LocalVar *cg_sure = NULL, *cg_fl = cg_inherit && cgv && const_has_flag(cgv) && cg_mm < 0
-                                                ? const_flagged_mixin_pair(c, cg_rk, cg_qm, &cg_sure) : NULL;
-        if (cg_fl == cgv && cg_sure && !cgh.r.handle) {
-          buf_printf(b, "(cst_%s__set ? cst_%s : cst_%s)", cgv->name, cgv->name, cg_sure->name);
-          if (cg_guard) buf_puts(b, ")");
-          return 1;
+        if (!(cg_inherit && cgv && cg_mm < 0 && emit_const_get_mixin(c, id, cg_rk, cg_qm, cgv, b))) {
+          int flagged = const_has_flag(cgv);
+          if (flagged) {
+            const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
+            buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
+                       cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
+          }
+          if (cgv && cgh.r.handle && !native_handle_wanted(c, id)) str_read_named_handle(b, "cst_", cg_key);
+          else buf_printf(b, "cst_%s", cg_key);
+          if (flagged) buf_puts(b, ")");
         }
-        if (const_has_flag(cgv)) {
-          /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
-          const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
-          buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
-                     cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
-        }
-        /* a constant holding the shared handle reads as a ConstantReadNode
-           of it does (emit_constant_expr): the String, or the handle where
-           the read is marked for it */
-        /* (an NM a superclass holds, behind an include that may not run whose module holds one too: the
-           module's where the run says the include ran) */
-        int amm = -1;
-        const char *amk = NULL;
-        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk)) {
-          Buf cref = {0};
-          buf_printf(&cref, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : cst_%s)", cg_rk, amm, amk, cg_key);
-          if (cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
-          else buf_puts(b, cref.p);
-          free(cref.p);
-        }
-        else if (cgv && cgh.r.handle && !native_handle_wanted(c, id))
-          str_read_named_handle(b, "cst_", cg_key);
-        else buf_printf(b, "cst_%s", cg_key);
-        if (const_has_flag(cgv)) buf_puts(b, ")");
         if (cg_guard) buf_puts(b, ")");
         if (cg_mg) buf_puts(b, ")");
         return 1;

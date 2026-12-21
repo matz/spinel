@@ -514,7 +514,7 @@ static int module_sure_has_const(Compiler *c, int m, const char *nm) {
   return r;
 }
 /* See compiler.h. */
-int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey) {
+int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const char **mkey, int *fallback) {
   *mkey = NULL;
   if (k < 0 || k >= c->nclasses || !nm || strstr(nm, "::") || c->classes[k].is_builtin_const || c->classes[k].is_native_class)
     return -1;
@@ -541,6 +541,7 @@ int class_const_by_may_mixin_ahead(Compiler *c, int k, const char *nm, const cha
     }
     if (sure) {
       if (here || mod < 0) return -1;
+      *fallback = j;
       *mkey = key;
       return mod;
     }
@@ -1117,6 +1118,9 @@ int class_is_builtin_or_standin(Compiler *c, int ci) {
 int const_alias_reads_as_class(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
+  /* A conditional mixin can supply a different class on each run.
+     Keep the Class value in its slot until the ancestry is known. */
+  if (nt_int(nt, id, "cmx_mod", 0)) return 0;
   const char *key = const_key_at(c, id);
   if (!key || comp_class_c_name_exists(c, key)) return 0;
   const char *real = resolve_class_alias(c, key);

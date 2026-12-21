@@ -423,6 +423,7 @@ int elab_builtin_lambda(Compiler *c, int call, const int *parent);
 void elab_program(Compiler *c, struct HostStep *h);
 void elab_const_keys(Compiler *c);   /* assign opaque ConstIds to value-constant writes and resolved reads */
 int elab_const_node_id(Compiler *c, int node);   /* ConstId (0..nckey-1) of a value constant write/read, or -1 */
+const char *elab_const_mixin_fallback(Compiler *c, int node); /* key later in lookup if a conditional mixin is absent */
 int elab_const_id_differs(Compiler *c, int cid); /* 1 if ConstId's canonical key differs from its written leaf */
 int elab_const_leaf_collides(Compiler *c, const char *leaf); /* 1 if some value constant of this leaf collided */
 const char *elab_const_node_key(Compiler *c, int node);   /* the key of the value constant entity a write is of or a read names; NULL for none */
@@ -705,6 +706,11 @@ int elab_class_mixins_before(Compiler *c, int cls, int id);
    keeps the scope it is written in. -1 for main's top level; -2 in a
    singleton class body or with no point */
 int elab_cref_at(Compiler *c, int node);
+/* Bare constant lookup from the selected slot. A module reached through
+   a late edge is visible only while it belongs to site's ancestry.
+   The caller frees the array. The record owns the keys. */
+typedef struct { const char *key; int site, mod; } ElabConstFallback;
+ElabConstFallback *elab_const_fallbacks(Compiler *c, int node, const char *current, int *n);
 /* ...the class a class variable node reads or writes looks its name up
    from (CRuby's cvar base): the cref past singleton class bodies, for a
    node anywhere, a method body's being its def's. -1 for main's top

@@ -26015,12 +26015,8 @@ int attr_as_def(NodeTable *nt, int call, const char *base, int writer) {
   nt_node_set_str(nt, def, "name", writer ? setter : base);
   free(setter);
   nt_node_set_ref(nt, def, "body", body);
-  static const char *const pos[] = { "node_line", "node_file", "node_col" };
-  for (int k = 0; k < 3; k++) {
-    long long v = nt_int(nt, call, pos[k], 0);
-    nt_node_set_int(nt, def, pos[k], v);
-    nt_node_set_int(nt, iv, pos[k], v);
-  }
+  nt_copy_loc(nt, def, call);
+  nt_copy_loc(nt, iv, call);
   return def;
 }
 
@@ -42095,21 +42091,6 @@ static int rod_inherits(RodIndex *x, const NodeTable *nt, int cls, const char *m
     if (rod_above_defines(x, nt, m, meth)) return 1;
   return 0;
 }
-/* `def meth = @meth` like node `like` */
-static int rod_reader_def(NodeTable *nt, int like, const char *meth) {
-  char ivc[260]; snprintf(ivc, sizeof ivc, "@%s", meth);
-  int d = fwd_new_node_like(nt, like, "DefNode");
-  int rd = fwd_new_node_like(nt, like, "InstanceVariableReadNode");
-  int bd = fwd_new_node_like(nt, like, "StatementsNode");
-  if (d < 0 || rd < 0 || bd < 0) return -1;
-  nt_node_set_str(nt, rd, "name", ivc);
-  nt_node_set_arr(nt, bd, "body", &rd, 1);
-  nt_node_set_str(nt, d, "name", meth);
-  nt_node_set_ref(nt, d, "parameters", -1);
-  nt_node_set_ref(nt, d, "body", bd);
-  nt_node_set_ref(nt, d, "receiver", -1);
-  return d;
-}
 typedef struct { ANameHash *defs; RodIndex *rx; int *built, n0; } RodWalk;
 /* The readers of statement list `list` of class cls's body `body` over an inherited def, each followed by its def; and
    those of the lists nested in a statement that runs them in the body's own frame (a begin's, a conditional's arms, a
@@ -42147,8 +42128,11 @@ static int rod_list(RodWalk *w, NodeTable *nt, int cls, int body, int list, int 
       if (!*w->built) *w->built = rod_index_build(w->rx, nt, w->n0);
       if (!rod_inherits(w->rx, nt, cls, meth)) continue;
       char mb[256]; snprintf(mb, sizeof mb, "%s", meth);
-      int d = rod_reader_def(nt, s, mb);
+      int d = attr_as_def(nt, s, mb, 0);
       if (d < 0) continue;
+      /* The synthetic def and declaration represent the same reader. */
+      nt_node_set_int(nt, d, "inherited_reader", 1);
+      nt_copy_loc(nt, nt_ref(nt, d, "body"), s);
       nb = sp_xrealloc(nb, sizeof(int) * (size_t)(n + nbn + 2));
       nb[nbn++] = d;
       any = 1;

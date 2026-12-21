@@ -813,13 +813,20 @@ int bop_runtime_callback(const char *name);
    handed its answer can be (the receiver, an element, an argument, its
    block's value), and where its arguments can end up (among the receiver's
    elements, in a new container, in a buffer written in place, with a proc
-   or initialize). BSH_PURE is neither: a new value, and nothing kept. The
-   enum below is the whole list. Generated pure rows cover exact observed
-   names; "*" denotes an operator. For a name without a row, bop_share
-   answers BSH_PURE in a family whose builtins keep and answer nothing
-   they are handed (bop_share_pure_family), unless the name runs any method
-   (bop_share_reflective); everywhere else, and from bop_share_named and
-   bop_share_kinds always, such a name answers 0, the unknown treatment.
+   or initialize). BSH_PURE is neither, and it is judged by a String's
+   identity: no String handed in is answered or kept. Hash#key and
+   Hash#keys answer the frozen copy the Hash made, so their rows are
+   BSH_PURE; bop_share_kinds, which the class flow asks about the key
+   object itself, answers BSH_ELEM and BSH_SUB for them. The enum below is
+   the whole list. Generated pure rows cover exact observed names; "*"
+   denotes an operator. For a name without a row, bop_share answers
+   BSH_PURE in a family whose builtins keep and answer nothing they are
+   handed (bop_share_pure_family), unless the name runs any method
+   (bop_share_reflective); everywhere else, and from bop_share_named
+   always, such a name answers 0, the unknown treatment. bop_share_kinds
+   answers 0 for it too, except for the names it lists itself because no
+   family's rows have them: an Enumerator's next, peek, next_values and
+   peek_values, and Integer#digits.
 
    The rows were written for the String share plan, which #11391 removed,
    and the BSH_ and bop_share names are from it. What reads them today:

@@ -83,8 +83,8 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
     if (argc == 1 && fx_is_hash(argv[0])) {
-      sp_PolyPolyHash *o = (sp_PolyPolyHash *)argv[0].v.p;
-      if (argv[0].cls_id != SP_BUILTIN_POLY_POLY_HASH) fx_gap("Hash[] of a typed Hash");
+      sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(argv[0]);
+      SP_GC_ROOT(o);
       for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
     } else if (argc == 1 && fx_is_array(argv[0])) {
       sp_int n = sp_poly_length(argv[0]);

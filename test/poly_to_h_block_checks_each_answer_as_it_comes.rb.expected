@@ -1,0 +1,47 @@
+{a: 1, b: 1}
+{1 => :a, 2 => :b}
+{2 => [:b, 2]}
+{1 => 2}
+#<TypeError: wrong element type Integer (expected array)>
+#<ArgumentError: element has wrong array length (expected 2, was 1)>
+{x: 1, y: 1}
+{3 => :x, 4 => :y}
+{2 => [:y, 4]}
+{1 => 2}
+#<TypeError: wrong element type Integer (expected array)>
+#<ArgumentError: element has wrong array length (expected 2, was 1)>
+{5 => 1, 6 => 1}
+{nil => 6}
+{1 => [6]}
+{1 => 2}
+#<TypeError: wrong element type Integer at 0 (expected array)>
+#<ArgumentError: wrong array length at 0 (expected 2, was 1)>
+{1 => 1, 2 => 1}
+{nil => 2}
+{1 => [2]}
+{1 => 2}
+#<TypeError: wrong element type Integer (expected array)>
+#<ArgumentError: element has wrong array length (expected 2, was 1)>
+{}
+{}
+{}
+{}
+{}
+{}
+{7 => 1}
+{nil => 7}
+{1 => [7]}
+{1 => 2}
+#<TypeError: wrong element type Integer (expected array)>
+#<ArgumentError: element has wrong array length (expected 2, was 1)>
+#<NoMethodError: undefined method 'to_h' for an instance of Integer>
+a
+"wrong element type Integer (expected array)"
+{a: 1, b: 0}
+3
+:early
+{a: 1, b: 3}
+3
+:out
+{a: 3, b: 6}
+{p: 1}

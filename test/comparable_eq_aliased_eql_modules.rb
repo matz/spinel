@@ -11,14 +11,45 @@ class A
 end
 p({ A.new => 1 }[A.new], A.new == A.new)
 
-# a Comparable of the program's own
-module M
-  module Comparable; end
-  class C
-    include Comparable
-    def <=>(o) = 0
-    def hash = 0
-    alias eql? ==
-  end
+# a module with an == that the class does not include changes nothing, one it
+# takes through another module or in a later body of its superclass does
+module Mid
+  include Never
 end
-p({ M::C.new => 1 }[M::C.new])
+class B
+  include Comparable
+  include Mid
+  def <=>(o) = 0
+  def hash = 0
+  alias eql? ==
+end
+class Par
+  include Comparable
+  def <=>(o) = 0
+  def hash = 0
+end
+class Par
+  include Never
+end
+class Kid < Par
+  alias eql? ==
+end
+class Free
+  include Comparable
+  def <=>(o) = 0
+  def hash = 0
+  alias eql? ==
+end
+p({ B.new => 1 }[B.new], { Kid.new => 1 }[Kid.new], { Free.new => 1 }[Free.new])
+
+# the alias keeps the visibility of ==, whatever section it is in
+class Priv
+  include Comparable
+  def <=>(o) = 0
+  def hash = 0
+
+  private
+
+  alias eql? ==
+end
+p({ Priv.new => 1 }[Priv.new], Priv.new.eql?(Priv.new), Priv.new.respond_to?(:eql?))

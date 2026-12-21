@@ -2117,7 +2117,7 @@ static int fx_responds_to_conv(sp_RbVal v, const char *name) {
 /* Hash#eql? as the runtime compares two Hashes: the same key mode and size, and each key of a in b with a value
    eql? to it (sp_poly_hash_eq_cross, which keeps the keys and values live across a hash or eql? of the program). */
 static int fx_hash_eql_core(sp_RbVal a, sp_RbVal b) {
-  return sp_poly_hash_eq_cross(sp_box_obj(a.v.p, SP_BUILTIN_POLY_POLY_HASH), sp_box_obj(b.v.p, SP_BUILTIN_POLY_POLY_HASH), TRUE);
+  return fx_hash_eql(a, b);
 }
 
 /* Array#eql?: the same length, and each element eql? to the one at its index, the same object first (sp_poly_rb_eql).

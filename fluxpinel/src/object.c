@@ -1136,7 +1136,8 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
                                int why, sp_RbVal *out) {
   if (fx_ffi_attached_call(r, name, argc, argv, blk, out)) return 1;
   int refused = why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED;
-  FxMethod *m = !refused && fx_object_method_name(name) ? NULL : fx_find_hook(r, "method_missing");
+  /* (a method of Object that the class undefined is missing too) */
+  FxMethod *m = !refused && fx_object_method_name(name) && !fx_undef_hides(r, sp_sym_intern(name)) ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
   SP_GC_SAVE();
   sp_PolyArray *a = sp_PolyArray_new();

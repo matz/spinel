@@ -256,6 +256,7 @@ static FxClass *fx_meta_of(FxClass *k);
 static FxEntry *fx_entry_up(const FxEntry *e);
 static const FxMethodTable *fx_entry_table(const FxEntry *e);
 static int fx_entry_meta(const FxEntry *e);
+static int fx_builtin_entry_has(const FxClass *mod, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   if (!L.nundefs) return 0;
   if (singleton) {
@@ -265,26 +266,23 @@ static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
       if (e->bare) continue;
       const FxMethod *m = fx_table_get(fx_entry_table(e), name);
       if (m) return m->kind == FX_M_UNDEF;
-      if (fx_builtin_module_has(e->mod, name)) return 0;
+      if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 0;
     }
     return 0;
   }
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
     const FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF;
+    /* a builtin definition ahead of an undef entry answers for the name */
+    if (fx_builtin_entry_has(e->mod, name)) return 0;
   }
   return 0;
 }
 
 /* Whether a builtin module among the ancestors of k has name. */
 static int fx_builtin_anc_has(const FxClass *k, sp_sym name) {
-  const char *n = sp_sym_to_s(name);
-  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
-    if (e->mod->cls_id >= 0) continue;
-    if (!strcmp(e->mod->name, "Kernel") ? (fx_kernel_private(n) && !fx_basic_private(n)) || fx_rs_instance("Kernel", n)
-                                        : fx_builtin_module_has(e->mod, name) || fx_builtin_module_private(e->mod, name))
-      return 1;
-  }
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod->is_module && fx_builtin_entry_has(e->mod, name)) return 1;
   return 0;
 }
 
@@ -1446,6 +1444,16 @@ static int fx_builtin_own_has(const FxClass *k, sp_sym name) {
   if (k->is_module || k->cls_id >= 0) return 0;
   const char *mn = sp_sym_to_s(name);
   return fx_rs_own_bound_of(k->name, mn) || fx_rs_own_private_of(k->name, mn);
+}
+
+/* Whether the entry of mod in a lookup is a builtin definition of name: a
+   method of a builtin module or class, which has no entry in its table. */
+static int fx_builtin_entry_has(const FxClass *mod, sp_sym name) {
+  if (mod->cls_id >= 0) return 0;
+  const char *n = sp_sym_to_s(name);
+  if (!strcmp(mod->name, "Kernel")) return (fx_kernel_private(n) && !fx_basic_private(n)) || fx_rs_instance("Kernel", n);
+  if (mod->is_module) return fx_builtin_module_has(mod, name) || fx_builtin_module_private(mod, name);
+  return fx_builtin_own_has(mod, name);
 }
 
 /* Whether the builtin class k, Class or Module, has the public method name

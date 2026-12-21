@@ -106,13 +106,15 @@ def __enumw_inject1(recv, init)
   acc
 end
 
+# (the answer is the walk's own, as the Enumerator's each with a block gives
+# it: collect's Array of the block's values, select's chosen elements)
 def __enumw_with_index(recv, off = 0)
   i = off
   recv.each do |x|
-    yield x, i
+    r = yield x, i
     i += 1
+    r
   end
-  recv
 end
 
 # str.each_char.with_index { } (and each_line / each_byte / each_codepoint)

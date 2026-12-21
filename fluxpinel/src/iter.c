@@ -48,7 +48,7 @@ static sp_RbVal fx_each_answer(sp_RbVal r) {
   if (e->gen || !(e->has_src || e->source.tag != SP_TAG_NIL)) return r;
   static const char *const by_block[] = { "select", "filter", "find_all", "reject", "map", "collect",
                                           "flat_map", "collect_concat", "filter_map", "sort_by", "min_by",
-                                          "max_by", "group_by", "partition", "find", "detect", "find_index",
+                                          "max_by", "group_by", "partition", "find", "rfind", "detect", "find_index",
                                           "sum", "count", NULL };
   for (int k = 0; e->meth && by_block[k]; k++)
     if (!strcmp(e->meth, by_block[k])) return r;
@@ -479,6 +479,14 @@ static int fx_seq_collector(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
     *out = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
     return 1;
   }
+  if (argc <= 1 && ((seq && (FX_IS("find") || FX_IS("detect"))) || (fx_is_array(r) && FX_IS("rfind")))) {
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal a0 = argc ? argv[0] : sp_box_nil();
+    SP_GC_ROOT_RBVAL(a0);
+    sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), a0 };
+    *out = fx_to_enum(r, argc + 1, args);
+    return 1;
+  }
   if (argc != 0 || !fx_collector_kind(name) || (!fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_PolyArray *a = fx_seq_array(r);
@@ -574,13 +582,13 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     return 1;
   }
   int find = FX_IS("find") || FX_IS("detect");
-  if (argc == 0 && (find || FX_IS("find_index") || FX_IS("index"))) {
+  if ((find && argc <= 1) || (argc == 0 && (FX_IS("find_index") || FX_IS("index")))) {
     for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
       y = fx_y1(blk, v);
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
-    *out = sp_box_nil();
+    *out = (find && argc == 1 && argv[0].tag != SP_TAG_NIL) ? fx_send(argv[0], "call", 0, NULL) : sp_box_nil();
     return 1;
   }
   if (argc == 0 && (FX_IS("count") || FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?"))) {
@@ -1754,8 +1762,12 @@ static int fx_range_to_set(sp_RbVal r, const char *name, int argc, const FxBlock
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   if (fx_range_to_set(r, name, argc, blk, out)) return 1;
   if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-  /* each { } of an Enumerator of to_enum calls the method it names */
+  /* each { } and with_index { } of an Enumerator of to_enum call the method it names */
   if (blk && argc == 0 && FX_IS("each") && fx_toenum_each(r, blk, out)) return 1;
+  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+    return 1;
   if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {

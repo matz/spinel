@@ -216,15 +216,21 @@ static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv) {
    (#<Enumerator: io:each_line(chomp: true)>); an empty set is no
    argument, as `**{}` passes none. Also the Enumerator of a builtin
    iterator with no block (IO#each_line, global.c). */
+/* The method and receiver of r where it is an Enumerator of to_enum, else NULL */
+static FxFiberData *fx_toenum_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return NULL;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  return d->kind == FX_FIB_TOENUM ? d : NULL;
+}
+
 /* each with a block on an Enumerator of to_enum: the method of the
    receiver with that block, as Enumerator#each calls it. The answer of
    the method is the answer of the call (`a.to_enum.each { }` is a). */
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
-  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return 0;
-  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
-  if (e->gen != fx_fiber_body || !e->gen_cap) return 0;
-  FxFiberData *d = (FxFiberData *)e->gen_cap;
-  if (d->kind != FX_FIB_TOENUM) return 0;
+  FxFiberData *d = fx_toenum_data(r);
+  if (!d) return 0;
   SP_GC_ROOT(d);
   sp_PolyArray *args = sp_PolyArray_new();
   SP_GC_ROOT(args);
@@ -233,6 +239,36 @@ static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
   *out = fx_send_b(d->recv, d->meth, (int)args->len, args->data, blk);
   L.kwhash = NULL;
   return 1;
+}
+
+/* (on the heap: a method that binds &b keeps a Proc of this block, which may be called after the call has
+   returned) */
+typedef struct {
+  FxProc *blk;   /* the block of with_index */
+  sp_int idx;
+} FxWithIndexCtx;
+
+static void fx_with_index_scan(void *p) { sp_gc_mark(((FxWithIndexCtx *)p)->blk); }
+
+static sp_RbVal fx_with_index_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxWithIndexCtx *wi = (FxWithIndexCtx *)ctx;
+  SP_GC_ROOT(wi);
+  sp_RbVal v = fx_fiber_pack(argc, argv);
+  SP_GC_ROOT_RBVAL(v);
+  return fx_y2(&wi->blk->b, v, sp_box_int(wi->idx++));
+}
+
+static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
+  if (!fx_toenum_data(r)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal pv = fx_block_proc(blk);
+  SP_GC_ROOT_RBVAL(pv);
+  FxWithIndexCtx *wi = (FxWithIndexCtx *)sp_gc_alloc(sizeof *wi, NULL, fx_with_index_scan);
+  SP_GC_ROOT(wi);
+  wi->blk = (FxProc *)pv.v.p;
+  wi->idx = from;
+  FxBlock wblk = { .cfn = fx_with_index_step, .ctx = wi };
+  return fx_toenum_each(r, &wblk, out);
 }
 
 typedef struct {

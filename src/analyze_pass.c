@@ -638,38 +638,352 @@ static TyKind aset_value_type(Compiler *c, int recv) {
    an empty `{}`), or one not typed yet, to positional parameter p, as the
    call's layout funds it (a splat's element is boxed). Matched by name, so
    a same-named method elsewhere only makes this more careful. */
-static int param_gets_boxed_arg(Compiler *c, Scope *sc, int p) {
+/* Per-Compiler class-bucketed index of `new` calls and `initialize`/`self.new`
+   `super` calls, built once per AST/class/scope/ie shape. Lets
+   param_gets_boxed_arg / param_gets_other_hash_arg inspect constructor call
+   sites for an `initialize` scope in O(calls to that class) instead of
+   scanning every `new` call in the program, while excluding non-reopened core
+   builtins (`Hash.new`, `Array.new`, `String.new`, ...) and keeping dynamic,
+   module-extended, `class_eval`/`instance_eval`/`ie_rself`, prepended, and
+   `super` / bare-`super` constructor calls sound. */
+typedef struct {
+  int *ids;
+  int n, cap;
+} NewCallBucket;
+
+typedef struct {
+  const NodeTable *nt;
+  NtStamp st;
+  int nclasses, nscopes, nconsts;
+  unsigned scope_edit_gen, class_shape_gen, mixin_gen, node_class_gen, node_class_sets;
+  unsigned ie_rb_ver, ie_cls_ver;
+  NewCallBucket *by_cls;      /* [nclasses]: `Klass.new(...)` for user class Klass */
+  NewCallBucket *self_cls;    /* [nclasses]: `self.new(...)`/bare `new(...)` in non-rebound cmethod & `super(...)` in `self.new` */
+  NewCallBucket *init_super;  /* [nclasses]: explicit `super(...)` inside `initialize` of class/module */
+  NewCallBucket *init_zsuper; /* [nclasses]: bare `super` (`NK_ForwardingSuperNode`) inside `initialize` of class/module */
+  NewCallBucket dyn;          /* dynamic `k.new(...)`, module/eval/rebound `self.new`/`new`, unresolved const `new` */
+  NewCallBucket dyn_zsuper;   /* bare `super` in `def self.new` or non-class scope */
+  int *mod_supers;            /* module class IDs with non-empty init_super or init_zsuper */
+  int nmod_supers, cmod_supers;
+} NewCallIndex;
+
+static void ncb_push(NewCallBucket *b, int id) {
+  SP_VEC_ENSURE(b->ids, b->cap, b->n + 1, 4);
+  b->ids[b->n++] = id;
+}
+
+static void nci_clear(NewCallIndex *ix) {
+  if (!ix) return;
+  for (int i = 0; i < ix->nclasses; i++) {
+    free(ix->by_cls[i].ids);
+    free(ix->self_cls[i].ids);
+    free(ix->init_super[i].ids);
+    free(ix->init_zsuper[i].ids);
+  }
+  free(ix->by_cls);
+  free(ix->self_cls);
+  free(ix->init_super);
+  free(ix->init_zsuper);
+  free(ix->dyn.ids);
+  free(ix->dyn_zsuper.ids);
+  free(ix->mod_supers);
+  memset(ix, 0, sizeof *ix);
+}
+
+void an_new_call_idx_free(Compiler *c) {
+  if (!c || !c->new_call_idx) return;
+  nci_clear((NewCallIndex *)c->new_call_idx);
+  free(c->new_call_idx);
+  c->new_call_idx = NULL;
+}
+
+static int call_in_eval_or_rself_block(const NodeTable *nt, const int *par, int id) {
+  if (!par) return 0;
+  for (int cur = par[id], d = 0; cur >= 0 && cur < nt->count && d < 256; cur = par[cur], d++) {
+    NodeKind k = nt_kind(nt, cur);
+    if (nt_is_scope_owner_kind(k)) return 0;
+    if (nt_int(nt, cur, "ie_rself_lit", 0)) return 1;
+    if (k == NK_BlockNode) {
+      int p = par[cur];
+      if (p >= 0 && p < nt->count && nt_kind(nt, p) == NK_CallNode) {
+        const char *cn = nt_str(nt, p, "name");
+        if (cn && is_self_rebinding_call(cn)) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+static NewCallIndex *an_new_call_idx(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NewCallIndex *ix = (NewCallIndex *)c->new_call_idx;
+  unsigned csg = comp_class_shape_gen();
+  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st, 0) &&
+      ix->nclasses == c->nclasses && ix->nscopes == c->nscopes && ix->nconsts == c->nconsts &&
+      ix->scope_edit_gen == c->scope_edit_gen && ix->class_shape_gen == csg &&
+      ix->mixin_gen == c->mixin_gen && ix->node_class_gen == c->node_class_gen &&
+      ix->node_class_sets == c->node_class_sets &&
+      ix->ie_rb_ver == c->ie_map.rb_ver && ix->ie_cls_ver == c->ie_map.cls_ver)
+    return ix;
+  if (!ix) {
+    ix = sp_xcalloc(1, sizeof *ix);
+    c->new_call_idx = ix;
+  }
+  else {
+    nci_clear(ix);
+  }
+  (void)ie_rebound_marks(c);
+  const int *par = nt_parents((NodeTable *)nt);
+  ix->nt = nt;
+  ix->st = nt_stamp(nt);
+  ix->nclasses = c->nclasses;
+  ix->nscopes = c->nscopes;
+  ix->nconsts = c->nconsts;
+  ix->scope_edit_gen = c->scope_edit_gen;
+  ix->class_shape_gen = csg;
+  ix->mixin_gen = c->mixin_gen;
+  if (c->nclasses > 0) {
+    ix->by_cls = sp_xcalloc((size_t)c->nclasses, sizeof *ix->by_cls);
+    ix->self_cls = sp_xcalloc((size_t)c->nclasses, sizeof *ix->self_cls);
+    ix->init_super = sp_xcalloc((size_t)c->nclasses, sizeof *ix->init_super);
+    ix->init_zsuper = sp_xcalloc((size_t)c->nclasses, sizeof *ix->init_zsuper);
+  }
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "new")) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      int ref = const_node_class_ref(c, recv);
+      if (ref >= 0 && ref < c->nclasses) ncb_push(&ix->by_cls[ref], id);
+      else if (CLASS_REF_IS_CORE(ref) || const_node_builtin_name(c, recv) != NULL) continue;
+      else ncb_push(&ix->dyn, id);
+    }
+    else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      Scope *cs = comp_scope_of(c, id);
+      int eval_rebound = (recv >= 0 && (nt_int(nt, recv, "ie_self", 0) || nt_int(nt, recv, "ie_rself", 0))) ||
+                         call_in_eval_or_rself_block(nt, par, id);
+      if (!eval_rebound && cs && cs->class_id >= 0 && cs->class_id < c->nclasses && cs->is_cmethod &&
+          !comp_class_is_module(c, &c->classes[cs->class_id]) &&
+          !ie_rebound_node(c, id) && ie_class_of(c, id) == -1 && ie_class_eval_target(c, id) == -2)
+        ncb_push(&ix->self_cls[cs->class_id], id);
+      else ncb_push(&ix->dyn, id);
+    }
+    else {
+      ncb_push(&ix->dyn, id);
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    Scope *cs = comp_scope_of(c, id);
+    if (!cs) continue;
+    if (scope_is_initialize(cs)) {
+      if (cs->class_id >= 0 && cs->class_id < c->nclasses) ncb_push(&ix->init_super[cs->class_id], id);
+    }
+    else if (cs->is_cmethod && cs->name && sp_streq(comp_scope_user_name(cs), "new")) {
+      if (cs->class_id >= 0 && cs->class_id < c->nclasses && !comp_class_is_module(c, &c->classes[cs->class_id]))
+        ncb_push(&ix->self_cls[cs->class_id], id);
+      else
+        ncb_push(&ix->dyn, id);
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
+    Scope *cs = comp_scope_of(c, id);
+    if (!cs) continue;
+    if (scope_is_initialize(cs)) {
+      if (cs->class_id >= 0 && cs->class_id < c->nclasses) ncb_push(&ix->init_zsuper[cs->class_id], id);
+    }
+    else if (cs->is_cmethod && cs->name && sp_streq(comp_scope_user_name(cs), "new")) {
+      ncb_push(&ix->dyn_zsuper, id);
+    }
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    if ((ix->init_super[k].n > 0 || ix->init_zsuper[k].n > 0) && comp_class_is_module(c, &c->classes[k])) {
+      SP_VEC_ENSURE(ix->mod_supers, ix->cmod_supers, ix->nmod_supers + 1, 4);
+      ix->mod_supers[ix->nmod_supers++] = k;
+    }
+  }
+  /* snapshot lazy-invalidated versions after const_node_class_ref / ie_rebound_node calls */
+  ix->node_class_gen = c->node_class_gen;
+  ix->node_class_sets = c->node_class_sets;
+  ix->ie_rb_ver = c->ie_map.rb_ver;
+  ix->ie_cls_ver = c->ie_map.cls_ver;
+  return ix;
+}
+
+static int call_arg_matches_param(Compiler *c, Scope *sc, int p, int id, int other_mode, TyKind hv) {
+  const NodeTable *nt = c->nt;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  ArgLayout L;
+  call_layout(c, sc, av, an, &L);
+  ArgFrom from = p < L.n ? L.from[p] : ARG_DEFAULT;
+  int a = layout_plain_arg(c, sc, av, &L, p);
+  arg_layout_free(&L);
+  if (!other_mode && (from == ARG_ELEM || from == ARG_GATHERED)) return 1;
+  if (a < 0) return 0;
+  NodeKind ak = nt_kind(nt, a);
+  if (ak == NK_HashNode) return 0;
+  TyKind at = infer_type(c, a);
+  if (other_mode)
+    return (ty_is_hash(at) && at != hv) || ty_is_object(at);
+  if (at == TY_POLY) return 1;
+  /* not typed yet: wait for it rather than decide the parameter now,
+     unless it is a local only ever given an empty `{}` (the container
+     the narrowing exists for) */
+  if (at == TY_UNKNOWN) {
+    if (ak != NK_LocalVariableReadNode) return 1;
+    const char *anm = nt_str(nt, a, "name");
+    Scope *as = anm ? comp_scope_of(c, a) : NULL;
+    if (!as || !local_all_writes_empty_hash(c, as, anm)) return 1;
+  }
+  return 0;
+}
+
+static int bucket_matches_param(Compiler *c, Scope *sc, int p, const NewCallBucket *b, int other_mode, TyKind hv) {
+  for (int i = 0; i < b->n; i++)
+    if (call_arg_matches_param(c, sc, p, b->ids[i], other_mode, hv)) return 1;
+  return 0;
+}
+
+static int zsuper_ty_matches(TyKind at, int other_mode, TyKind hv) {
+  if (other_mode) return (ty_is_hash(at) && at != hv) || ty_is_object(at);
+  return at == TY_POLY || at == TY_UNKNOWN;
+}
+
+static int zsuper_matches_param(Compiler *c, Scope *sc, int p, int znode, int other_mode, TyKind hv) {
+  Scope *cs = comp_scope_of(c, znode);
+  if (!cs) return !other_mode;
+  if (p < 0 || p >= sc->nparams || !sc->pnames || !sc->pnames[p]) return 0;
+  /* Keywords forwarded as a positional Hash into a parent without keywords
+     widen every non-rest parent parameter to TY_POLY (bind_zsuper_params). */
+  if (!other_mode && zsuper_kw_positional(c, cs, sc)) return 1;
+  int a = zsuper_param_source(c, cs, sc, p);
+  if (a >= 0) {
+    if (a >= cs->nparams || !cs->pnames || !cs->pnames[a]) return 0;
+    LocalVar *lv = scope_local(cs, cs->pnames[a]);
+    return lv ? zsuper_ty_matches(lv->type, other_mode, hv) : !other_mode;
+  }
+  if (callee_param_is_declared_kwarg(c, sc, sc->pnames[p]))
+    return !other_mode && cs->kwrest_idx >= 0;
+  if (cs->rest_idx >= 0 && cs->pnames && cs->pnames[cs->rest_idx]) {
+    if (!other_mode) return 1;
+    LocalVar *rv = scope_local(cs, cs->pnames[cs->rest_idx]);
+    TyKind rt = rv ? rv->type : TY_UNKNOWN;
+    TyKind at = ty_is_array(rt) ? ty_array_elem(rt) : TY_POLY;
+    if (zsuper_ty_matches(at, other_mode, hv)) return 1;
+    for (int j = 0; j < cs->rest_idx; j++) {
+      if (!cs->pnames[j]) continue;
+      LocalVar *lv = scope_local(cs, cs->pnames[j]);
+      if (lv && zsuper_ty_matches(lv->type, other_mode, hv)) return 1;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+static int zbucket_matches_param(Compiler *c, Scope *sc, int p, const NewCallBucket *b, int other_mode, TyKind hv) {
+  for (int i = 0; i < b->n; i++)
+    if (zsuper_matches_param(c, sc, p, b->ids[i], other_mode, hv)) return 1;
+  return 0;
+}
+
+static int class_ancestry_mixes_in(Compiler *c, int cid, int mod) {
+  for (int cur = cid, d = 0; cur >= 0 && cur < c->nclasses && d <= c->nclasses; cur = c->classes[cur].parent, d++)
+    if (comp_mixes_in(c, cur, mod, 1)) return 1;
+  return 0;
+}
+
+static int init_cls_buckets_match(Compiler *c, Scope *sc, int p, const NewCallIndex *ix, int k, int other_mode, TyKind hv) {
+  return bucket_matches_param(c, sc, p, &ix->by_cls[k], other_mode, hv) ||
+         bucket_matches_param(c, sc, p, &ix->self_cls[k], other_mode, hv) ||
+         bucket_matches_param(c, sc, p, &ix->init_super[k], other_mode, hv) ||
+         zbucket_matches_param(c, sc, p, &ix->init_zsuper[k], other_mode, hv);
+}
+
+static int init_calls_match_param(Compiler *c, Scope *sc, int p, int other_mode, TyKind hv) {
+  NewCallIndex *ix = an_new_call_idx(c);
+  if (bucket_matches_param(c, sc, p, &ix->dyn, other_mode, hv) ||
+      zbucket_matches_param(c, sc, p, &ix->dyn_zsuper, other_mode, hv))
+    return 1;
+  int cid = sc->class_id;
+  if (cid < 0 || cid >= ix->nclasses) return 0;
+  /* Reopened builtin classes (Object, BasicObject, Exception, Data, ...) have
+     user subclasses whose ClassInfo.parent stays -1, so comp_descendants misses them. */
+  const char *cnm = c->classes[cid].name;
+  if (cnm && !comp_class_in_namespace(c, cid) &&
+      (is_builtin_reopen(cnm) || is_object_root(cnm) || is_builtin_class_name(cnm))) {
+    for (int k = 0; k < ix->nclasses; k++)
+      if (init_cls_buckets_match(c, sc, p, ix, k, other_mode, hv)) return 1;
+    return 0;
+  }
+  if (comp_class_is_module(c, &c->classes[cid])) {
+    for (int i = 0; i < ix->nmod_supers; i++) {
+      int m = ix->mod_supers[i];
+      if (!comp_mixes_in(c, m, cid, 1)) continue;
+      if (bucket_matches_param(c, sc, p, &ix->init_super[m], other_mode, hv) ||
+          zbucket_matches_param(c, sc, p, &ix->init_zsuper[m], other_mode, hv))
+        return 1;
+    }
+    unsigned char abuf[256];
+    unsigned char *anc_seen = ix->nclasses <= 256
+        ? (memset(abuf, 0, (size_t)ix->nclasses), abuf)
+        : sp_xcalloc((size_t)ix->nclasses, 1);
+    int hit = 0;
+    for (int k = 0; k < ix->nclasses && !hit; k++) {
+      if (comp_class_is_module(c, &c->classes[k]) || !class_ancestry_mixes_in(c, k, cid)) continue;
+      if (init_cls_buckets_match(c, sc, p, ix, k, other_mode, hv)) { hit = 1; break; }
+      for (int anc = c->classes[k].parent, d = 0; anc >= 0 && anc < ix->nclasses && d <= ix->nclasses; anc = c->classes[anc].parent, d++) {
+        if (anc_seen[anc]) break;
+        anc_seen[anc] = 1;
+        if (bucket_matches_param(c, sc, p, &ix->self_cls[anc], other_mode, hv)) { hit = 1; break; }
+      }
+    }
+    if (anc_seen != abuf) free(anc_seen);
+    return hit;
+  }
+  if (init_cls_buckets_match(c, sc, p, ix, cid, other_mode, hv)) return 1;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd; i++) {
+    int d = ds[i];
+    if (d >= 0 && d < ix->nclasses && init_cls_buckets_match(c, sc, p, ix, d, other_mode, hv)) return 1;
+  }
+  for (int anc = c->classes[cid].parent, d = 0; anc >= 0 && anc < ix->nclasses && d <= ix->nclasses; anc = c->classes[anc].parent, d++) {
+    if (bucket_matches_param(c, sc, p, &ix->self_cls[anc], other_mode, hv)) return 1;
+  }
+  for (int i = 0; i < ix->nmod_supers; i++) {
+    int m = ix->mod_supers[i];
+    int mixed = class_ancestry_mixes_in(c, cid, m);
+    for (int j = 0; !mixed && j < nd; j++) {
+      int d = ds[j];
+      if (d >= 0 && d < ix->nclasses && comp_mixes_in(c, d, m, 1)) mixed = 1;
+    }
+    if (!mixed) continue;
+    if (bucket_matches_param(c, sc, p, &ix->init_super[m], other_mode, hv) ||
+        zbucket_matches_param(c, sc, p, &ix->init_zsuper[m], other_mode, hv))
+      return 1;
+  }
+  return 0;
+}
+
+static int param_calls_match(Compiler *c, Scope *sc, int p, int other_mode, TyKind hv) {
   const NodeTable *nt = c->nt;
   if (!sc->name) return 0;
   /* the calls of this name only: asked per parameter of every scope, a walk
-     of every call per ask was quadratic (rubys/roundhouse#72) */
+     of every call per ask was quadratic (rubys/roundhouse#72). For initialize,
+     also check class-bucketed `new` and `super` calls. */
   for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, sc->name)) continue;
-    int an; const int *av = nt_call_args(nt, id, &an);
-    ArgLayout L;
-    call_layout(c, sc, av, an, &L);
-    ArgFrom from = p < L.n ? L.from[p] : ARG_DEFAULT;
-    int a = layout_plain_arg(c, sc, av, &L, p);
-    arg_layout_free(&L);
-    if (from == ARG_ELEM || from == ARG_GATHERED) return 1;
-    if (a < 0) continue;
-    NodeKind ak = nt_kind(nt, a);
-    if (ak == NK_HashNode) continue;
-    TyKind at = infer_type(c, a);
-    if (at == TY_POLY) return 1;
-    /* not typed yet: wait for it rather than decide the parameter now,
-       unless it is a local only ever given an empty `{}` (the container
-       the narrowing exists for) */
-    if (at == TY_UNKNOWN) {
-      if (ak != NK_LocalVariableReadNode) return 1;
-      const char *an = nt_str(nt, a, "name");
-      Scope *as = an ? comp_scope_of(c, a) : NULL;
-      if (!as || !local_all_writes_empty_hash(c, as, an)) return 1;
-    }
+    if (call_arg_matches_param(c, sc, p, id, other_mode, hv)) return 1;
   }
+  if (scope_is_initialize(sc))
+    return init_calls_match_param(c, sc, p, other_mode, hv);
   return 0;
+}
+
+static int param_gets_boxed_arg(Compiler *c, Scope *sc, int p) {
+  return param_calls_match(c, sc, p, 0, TY_UNKNOWN);
 }
 
 /* Whether some call of the method `sc` by name passes positional parameter
@@ -679,20 +993,7 @@ static int param_gets_boxed_arg(Compiler *c, Scope *sc, int p) {
    binding, which joined the two back to the boxed value, and the narrowing
    was made again after it, to the round cap. */
 static int param_gets_other_hash_arg(Compiler *c, Scope *sc, int p, TyKind hv) {
-  const NodeTable *nt = c->nt;
-  if (!sc->name) return 0;
-  for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    int an; const int *av = nt_call_args(nt, id, &an);
-    ArgLayout L;
-    call_layout(c, sc, av, an, &L);
-    int a = layout_plain_arg(c, sc, av, &L, p);
-    arg_layout_free(&L);
-    if (a < 0 || nt_kind(nt, a) == NK_HashNode) continue;
-    TyKind at = infer_type(c, a);
-    if ((ty_is_hash(at) && at != hv) || ty_is_object(at)) return 1;
-  }
-  return 0;
+  return param_calls_match(c, sc, p, 1, hv);
 }
 
 static int named_param_gets_boxed_arg(Compiler *c, Scope *sc, const char *name) {
@@ -10589,7 +10890,7 @@ int class_value_escapes(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses) return 1;
   /* recomputed once per fixpoint round: the receiver types the `.class`
      narrowing below reads settle as the rounds go */
-  if (cve_cache.esc && cve_cache.n == c->nclasses && cve_cache.count == nt->count && cve_cache.round == g_fixpoint_rounds)
+  if (cve_cache.esc && cve_cache.n == c->nclasses && cve_cache.count == nt->count && cve_cache.round == g_fixpoint_total_rounds)
     return cve_cache.esc[cid];
   free(cve_cache.esc);
   char *esc = cve_cache.esc = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
@@ -10599,7 +10900,7 @@ int class_value_escapes(Compiler *c, int cid) {
   if (!esc || !parent || !body_self) {
     free(parent); free(body_self); free(esc); cve_cache.esc = NULL; return 1;
   }
-  cve_cache.n = c->nclasses; cve_cache.count = nt->count; cve_cache.round = g_fixpoint_rounds;
+  cve_cache.n = c->nclasses; cve_cache.count = nt->count; cve_cache.round = g_fixpoint_total_rounds;
   for (int u = 0; u < nt->count; u++) parent[u] = body_self[u] = -1;
   {
     const NodeKind bkinds[3] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
@@ -17534,7 +17835,7 @@ static int param_seed_holds_arg(Compiler *c, LocalVar *p, int anode, TyKind at) 
   if (p->rbs_seeded && at == TY_POLY && anode >= 0 && ty_is_array(p->rbs_type) && p->rbs_type != TY_POLY_ARRAY &&
       !arr_box_other_form(c, anode, p->rbs_type))
     return 1;
-  return param_seed_holds(p, at);
+  return param_seed_holds(c, p, at);
 }
 
 /* A method copied into its users never runs as itself
@@ -19588,7 +19889,7 @@ int infer_default_param_types(Compiler *c) {
       if (ty_is_nil_void_or_unknown(dt)) continue;
       LocalVar *p = hp;
       if (p) changed |= param_seed_takes_bigint(p, dt);
-      if (!p || param_seed_holds(p, dt)) continue;
+      if (!p || param_seed_holds(c, p, dt)) continue;
       /* narrow_object_arrays took the default as one of the parameter's
          sources and narrowed it anyway: a default that reads as the poly
          array is that table built at the narrowed kind, as a narrowed
@@ -20920,7 +21221,7 @@ static int struct_new_types_members_at(Compiler *c, int id, int ci, int given_on
     }
     else if (a < an) vnode = argv[a];
     if (given_only && vnode < 0 && !(splat_at >= 0 && a >= splat_at) && !kw_splat) continue;
-    if (class_ivar_pin_holds(cls, cls->ivars[a], vnode >= 0 ? infer_type(c, vnode) : TY_NIL)) continue;
+    if (class_ivar_pin_holds(c, cls, cls->ivars[a], vnode >= 0 ? infer_type(c, vnode) : TY_NIL)) continue;
     if ((splat_at >= 0 && a >= splat_at) || (kw_splat && (vnode < 0 || splat_after) && (!kwf || a == 0))) {
       TyKind sm = ty_unify(cls->ivar_types[a], TY_POLY);
       if (sm != cls->ivar_types[a]) { ivar_set_type(cls, a, sm); changed = 1; }
@@ -32062,7 +32363,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     if (br == TY_POLY) hbr = TY_POLY;
   }
   if (replaced_ret_seed_gives_way(c, s)) ch = 1;
-  if (ret_seed_holds(sc, hbr)) {
+  if (ret_seed_holds(c, sc, hbr)) {
     if (sc->ret == TY_STR_STR_HASH || sc->ret == TY_STR_INT_HASH) {
       if (hbr == TY_STR_POLY_HASH) { scope_set_ret(sc, TY_STR_POLY_HASH); ch = 1; }
     }
@@ -32528,7 +32829,7 @@ static unsigned long irt_skip_key(Compiler *c) {
   h = irt_mix(h, (unsigned long)c->an.ret_no_new_poly); h = irt_mix(h, (unsigned long)c->an.infer_ignore_brk);
   h = irt_mix(h, (unsigned long)c->an.final_bind_pass);
   /* (the modes ret_seed_holds and the inferences read) */
-  h = irt_mix(h, (unsigned long)g_seed_box_settled); h = irt_mix(h, (unsigned long)g_infer_write_round);
+  h = irt_mix(h, (unsigned long)c->an.seed_box_settled); h = irt_mix(h, (unsigned long)g_infer_write_round);
   h = irt_mix(h, (unsigned long)g_enum_late); h = irt_mix(h, (unsigned long)(an_ie_class_id + 1));
   h = irt_mix(h, (unsigned long)g_scopes_settled); h = irt_mix(h, (unsigned long)c->range_unheld);
   return h;

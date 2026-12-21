@@ -11692,10 +11692,13 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
   int nmi = comp_native_method_find_typed(c, nk >= 0 ? nk : k, name, n, 0, atmp_ty);
   if (nmi < 0 || !native_takes(&c->native_methods[nmi], n)) return -1;
   NativeMethod *nmet = &c->native_methods[nmi];
+  const NativeMethod *mre, *mstr;
   for (int ai = 0; ai < nmet->nargs; ai++) {
     const char *spec = nmet->args[ai];
     if (!spec || sp_streq(spec, "any")) continue;
     if (sp_streq(spec, "regexp")) {
+      /* a boxed pattern picks the Regexp or the String binding at run time */
+      if (atmp_ty[ai] == TY_POLY && native_pattern_pair(c, nmi, &mre, &mstr)) continue;
       if (re_lit_index(c, argv[ai]) < 0 && atmp_ty[ai] != TY_REGEX) return -1;
       continue;
     }
@@ -11736,9 +11739,21 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
     else buf_printf(cb, "sp_poly_arg_str_handle(_t%d))", a);
     return 1;
   }
-  buf_printf(cb, "%s((%s *)_t%d.v.p", nmet->csym, cs, tv);
+  /* a boxed pattern: the binding its value takes, as the call on a typed
+     receiver picks it (emit_native_pattern_poly) */
+  const NativeMethod *mre, *mstr;
+  int pair = n == 1 && atmp_ty[0] == TY_POLY && re_lit_index(c, argv[0]) < 0 &&
+             native_pattern_pair(c, nmi, &mre, &mstr);
+  if (pair) {
+    int a = atmp[0];
+    buf_printf(cb, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX)"
+                   " ? %s((%s *)_t%d.v.p, (mrb_regexp_pattern *)_t%d.v.p)"
+                   " : %s((%s *)_t%d.v.p, sp_poly_arg_str_chk(_t%d))",
+               a, a, mre->csym, cs, tv, a, mstr->csym, cs, tv, a);
+  }
+  else buf_printf(cb, "%s((%s *)_t%d.v.p", nmet->csym, cs, tv);
   int ok = 1;
-  for (int ai = 0; ai < nmet->nargs && ok; ai++) {
+  for (int ai = 0; ai < nmet->nargs && ok && !pair; ai++) {
     const char *spec = nmet->args[ai];
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[ai]);
     buf_puts(cb, ", ");

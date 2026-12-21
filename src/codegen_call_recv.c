@@ -12081,26 +12081,34 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* A one-argument native method bound twice, for a Regexp pattern and for a
-   String (StringScanner#scan), called with a boxed argument that can be
-   either: the Regexp binding when the value is a Regexp at run time, else
-   the String one, whose String the argument must be (CRuby's TypeError).
-   `nm` is the binding the lookup chose for the boxed argument. */
-static int emit_native_pattern_poly(Compiler *c, const char *name, int nm,
-                                    int recv, int argc, const int *argv, Buf *b) {
-  if (argc != 1) return 0;
-  TyKind at = repr_as_ty(c, argv[0]);
-  if (!ty_is_untyped(at)) return 0;
-  NativeMethod *mre = NULL, *mstr = NULL;
+/* Is binding `nm` one of a one-argument native method bound twice, for a
+   Regexp pattern and for a String (StringScanner#scan), that answer alike?
+   The two in *re and *str: a boxed argument picks one at run time. */
+int native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const NativeMethod **str) {
+  const NativeMethod *mre = NULL, *mstr = NULL, *mn = &c->native_methods[nm];
   for (int i = 0; i < c->n_native_methods; i++) {
-    NativeMethod *m = &c->native_methods[i];
-    if (m->class_id != c->native_methods[nm].class_id || m->kind != 0 || m->nargs != 1 ||
-        m->rest || !sp_streq(m->name, name)) continue;
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id != mn->class_id || m->kind != 0 || m->nargs != 1 ||
+        m->rest || !sp_streq(m->name, mn->name)) continue;
     if (sp_streq(m->args[0], "regexp")) mre = m;
     else if (sp_streq(m->args[0], "string")) mstr = m;
   }
-  if (!mre || !mstr || !sp_streq(mre->ret, mstr->ret) ||
+  if (!mre || !mstr || (mn != mre && mn != mstr) || !sp_streq(mre->ret, mstr->ret) ||
       sp_streq(mre->ret, "cstring") || sp_streq(mre->ret, "cbinstr")) return 0;
+  *re = mre; *str = mstr;
+  return 1;
+}
+
+/* Such a method (native_pattern_pair) called with a boxed argument: the
+   Regexp binding when the value is a Regexp at run time, else the String
+   one, whose String the argument must be (CRuby's TypeError). `nm` is the
+   binding the lookup chose for the boxed argument. */
+static int emit_native_pattern_poly(Compiler *c, int nm, int recv, int argc, const int *argv, Buf *b) {
+  if (argc != 1) return 0;
+  TyKind at = repr_as_ty(c, argv[0]);
+  if (!ty_is_untyped(at)) return 0;
+  const NativeMethod *mre, *mstr;
+  if (!native_pattern_pair(c, nm, &mre, &mstr)) return 0;
   int tr = ++g_tmp, tp = ++g_tmp;
   int wrap = sp_streq(mre->ret, "string?");
   if (wrap) buf_puts(b, "sp_box_nullable_str_new(");
@@ -12330,7 +12338,7 @@ static int emit_native_binding_call(Compiler *c, int id, int cid, const char *na
   int nta = argc < 8 ? argc : 8;
   for (int a = 0; a < nta; a++) natys[a] = repr_as_ty(c, argv[a]);
   int nm = comp_native_method_find_typed(c, cid, name, argc, 0, nta == argc ? natys : NULL);
-  if (nm >= 0 && emit_native_pattern_poly(c, name, nm, recv, argc, argv, b)) return 1;
+  if (nm >= 0 && emit_native_pattern_poly(c, nm, recv, argc, argv, b)) return 1;
   if (nm >= 0) {
     /* a :regexp arg binds to a regex literal at the call site (it
        compiles to the generated sp_re_pat_<hash> pattern) or to any value

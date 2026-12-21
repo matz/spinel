@@ -21903,6 +21903,14 @@ sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx) {
   }
   return sp_poly_index_poly(recv, idx);
 }
+/* Call `blk` with one step's values, each an argument of its own */
+static sp_RbVal sp_penum_call_step(sp_Proc *blk, sp_RbVal step) {
+  sp_PolyArray *a = (sp_PolyArray *)step.v.p;
+  if (a->len == 1) return sp_penum_call1(blk, a->data[0]);
+  _sp_proc_poly_ret = sp_box_nil();
+  sp_proc_call_spread(blk, step, 1);   /* (each value positional: a Hash among them is no keywords) */
+  return _sp_proc_poly_ret;
+}
 sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
   v = sp_arr_res(v);
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
@@ -21918,10 +21926,15 @@ sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
     if (h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(h.cls_id)) { src = h; two = 1; }
   }
   SP_GC_ROOT_RBVAL(src);
-  sp_PolyArray *a = sp_poly_to_a_arr_as(src, "to_h", 0); SP_GC_ROOT(a);
+  /* an Enumerator's step hands the block each value it yielded, not the
+     one Array its to_a packs them into */
+  int steps = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p;
+  sp_PolyArray *a = steps ? sp_Enumerator_to_a_yielded((sp_Enumerator *)v.v.p, TRUE) : sp_poly_to_a_arr_as(src, "to_h", 0);
+  SP_GC_ROOT(a);
   for (sp_int i = 0; a && i < a->len; i++) {
     sp_RbVal e = a->data[i]; SP_GC_ROOT_RBVAL(e);
-    sp_RbVal r = two ? sp_penum_call2(blk, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1)) : sp_penum_call1(blk, e);
+    sp_RbVal r = steps ? sp_penum_call_step(blk, e) :
+                 two ? sp_penum_call2(blk, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1)) : sp_penum_call1(blk, e);
     SP_GC_ROOT_RBVAL(r);
     sp_RbVal p = sp_poly_pair_to_ary(r); SP_GC_ROOT_RBVAL(p);
     if (p.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(p.cls_id)) {

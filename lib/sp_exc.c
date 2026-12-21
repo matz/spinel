@@ -2699,8 +2699,61 @@ void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();
   sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
 #endif
   memcpy(sp_exc_stack[sp_exc_top], b, sizeof(jmp_buf)); sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++; }
+/* The object a message-only or class-only raise delivers, built here so it can take a cause: the program's
+   #initialize runs, as it does for a raise that makes its object later (sp_raise_cls). */
+static sp_Exception *sp_exc_new_for_raise(const char *cls, const char *msg) {
+  if (sp_user_exc_reinit_fn && msg && !sp_exc_cls_matches(cls, "NameError") && !sp_exc_cls_matches(cls, "KeyError")) {
+    void *made = sp_user_exc_reinit_fn(cls, msg, NULL);
+    if (made) return (sp_Exception *)made;
+  }
+  return sp_exc_new_for_catch(cls, msg);
+}
+
+sp_Exception *sp_exc_prepare_cause(const char *cls, const char *msg, void *obj, int has_cause, void *cause) {
+  SP_GC_ROOT_STR(msg);
+  SP_GC_ROOT(obj);
+  SP_GC_ROOT(cause);
+  if (!has_cause) {
+    void *h = sp_cur_handled();
+    if (!h) return (sp_Exception *)obj;
+    sp_Exception *e = obj ? (sp_Exception *)obj : sp_exc_new_for_raise(cls, msg);
+    SP_GC_ROOT(e);
+    if (!e->cause && h != (void *)e && !sp_exc_cause_chain_reaches((sp_Exception *)h, e)) {
+      if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+      sp_gc_wb(e);
+      e->cause = (sp_Exception *)h;
+    }
+    return e;
+  }
+  sp_Exception *e = obj ? (sp_Exception *)obj : sp_exc_new_for_raise(cls, msg);
+  SP_GC_ROOT(e);
+  /* (an exception named as its own cause is injected with none, as `cause: nil` is) */
+  if (cause && cause != (void *)e) {
+    if (sp_exc_cause_chain_reaches((sp_Exception *)cause, e))
+      sp_raise_cls("ArgumentError", "circular causes");
+    if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+    sp_gc_wb(e);
+    e->cause = (sp_Exception *)cause;
+  } else {
+    if (e->cause) {
+      if (sp_gc_is_frozen(e)) e = sp_exc_dup(e);
+      sp_gc_wb(e);
+      e->cause = NULL;
+    }
+    e->cause_nil = 1;
+  }
+  return e;
+}
+
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj) {
-  if (obj) sp_pending_exc_obj = obj;
+  if (obj) {
+    sp_pending_exc_obj = obj;
+    /* (an exception that has no cause takes the one of the rescue it passes into, unless it was given none) */
+    if (((sp_Exception *)obj)->cause || ((sp_Exception *)obj)->cause_nil) {
+      sp_explicit_cause = ((sp_Exception *)obj)->cause;
+      sp_explicit_cause_set = 1;
+    }
+  }
   /* the message a raise left in the handler stack, or one the program
      handed Fiber#raise / Thread#raise: a String with a marker byte. A
      frozen one (a literal's, sp_exc_msg_plain) is handed on counted, so
@@ -2709,6 +2762,11 @@ void sp_fiber_reraise(const char *cls, const char *msg, void *obj) {
       (((const unsigned char *)msg)[-1] == 0xfa))
     msg = sp_exc_msg_counted_frozen(msg, sp_str_byte_len(msg));
   sp_raise_cls(cls, msg);
+}
+void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj) {
+  sp_explicit_cause = obj ? ((sp_Exception *)obj)->cause : NULL;
+  sp_explicit_cause_set = 1;
+  sp_fiber_reraise(cls, msg, obj);
 }
 int sp_exc_protect(void (*fn)(void *), void *ctx) {
   int catch_top = sp_catch_top, brk_top = sp_brk_top;

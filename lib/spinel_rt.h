@@ -13071,6 +13071,16 @@ void *sp_exc_cur_obj(void)       { return sp_exc_top > 0 ? sp_exc_obj[sp_exc_top
 /* Re-raise a fiber's unhandled exception in the resumer's context (the fiber
    trampoline caught it on the fiber's stack, then returned cooperatively). */
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);   /* lib/sp_exc.c */
+void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj);
+sp_Exception *sp_exc_prepare_cause(const char *cls, const char *msg, void *obj, int has_cause, void *cause);
+static SP_O0_INLINE void *sp_exc_check_cause_val(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_OBJ && v.v.p &&
+      (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)))
+    return v.v.p;
+  sp_raise_cls("TypeError", "exception object expected");
+  return NULL;
+}
 
 
 /* File metadata predicates (sp_file_directory/file/exist/delete) moved to

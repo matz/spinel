@@ -6006,76 +6006,93 @@ void emit_exc_msg_arg(Compiler *c, int arg, Buf *b) {
 void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int *argv,
                             const char *ctype, char pfx, const char *fn, Buf *b) {
   const NodeTable *nt = c->nt;
+  int cause_node = -1;
+  if (argc >= 1 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
+    int kn = 0;
+    const int *kel = nt_arr(nt, argv[argc - 1], "elements", &kn);
+    if (kn == 1 && nt_kind(nt, kel[0]) == NK_AssocNode) {
+      int kk = nt_ref(nt, kel[0], "key");
+      if (kk >= 0 && nt_kind(nt, kk) == NK_SymbolNode &&
+          nt_str(nt, kk, "value") && sp_streq(nt_str(nt, kk, "value"), "cause")) {
+        cause_node = nt_ref(nt, kel[0], "value");
+        argc--;
+      }
+    }
+  }
+  if (cause_node >= 0 && argc == 0) {
+    buf_printf(b, "({ (void)(%s); (void)(", rtext);
+    emit_boxed(c, cause_node, b);
+    buf_printf(b, "); sp_raise_cls(\"ArgumentError\", \"only cause is given with no arguments\"); %s; })",
+               pfx == 'f' ? "sp_box_nil()" : "((sp_thread *)NULL)");
+    return;
+  }
+  int t = ++g_tmp;
   Repr a0tr = repr_of(c, argc >= 1 ? argv[0] : -1);
   TyKind a0t = argc >= 1 ? a0tr.as_ty : TY_UNKNOWN;
   int arg0_const = argc >= 1 && nt_type(nt, argv[0]) &&
     (nt_is_const_ref_kind(nt_kind(nt, argv[0])));
   int arg0_exc = argc >= 1 && repr_of(c, argv[0]).exc;
+  buf_printf(b, "({ %s *_%cr%d = %s; SP_GC_ROOT(_%cr%d); const char *_%cc%d = \"RuntimeError\"; "
+                "const char *_%cm%d = (&(\"\\xff\")[1]); void *_%co%d = NULL; "
+                "SP_GC_ROOT_STR(_%cm%d); SP_GC_ROOT(_%co%d); ",
+             ctype, pfx, t, rtext, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
   if (argc >= 1 && arg0_exc) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ %s *_%cr%d = %s", ctype, pfx, t, rtext);
-    buf_printf(b, "; sp_Exception *_%ce%d = (sp_Exception *)(", pfx, t); emit_expr(c, argv[0], b);
-    /* an Exception slot that holds nil (a NULL pointer) is no exception, and
-       the caller gets CRuby's TypeError; a constructor call holds none */
+    buf_printf(b, "sp_Exception *_%ce%d = (sp_Exception *)(", pfx, t); emit_expr(c, argv[0], b);
     int ctor = nt_kind(nt, nt_paren_single(c->nt, argv[0])) == NK_CallNode &&
                nt_name_is(nt, nt_paren_single(c->nt, argv[0]), SYM_NEW) &&
                nt_ref(nt, nt_paren_single(c->nt, argv[0]), "receiver") >= 0;
     if (ctor) buf_puts(b, "); ");
     else buf_printf(b, "); if (!_%ce%d) sp_raise_cls(\"TypeError\", \"exception class/object expected\"); ", pfx, t);
-    buf_printf(b, "%s(_%cr%d, sp_exc_class_name(_%ce%d), sp_exc_message(_%ce%d), _%ce%d); })",
-               fn, pfx, t, pfx, t, pfx, t, pfx, t);
-    return;
+    buf_printf(b, "_%co%d = _%ce%d; _%cc%d = sp_exc_class_name(_%ce%d); _%cm%d = sp_exc_message(_%ce%d); ",
+               pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
   }
-  /* a boxed first argument names the class when it holds one (`klass ||
-     Default`), else it is the message, as CRuby reads it at run time */
-  if (argc >= 1 && !arg0_const && a0tr.kind == RK_BOXED) {
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _ca%d = ", t); emit_boxed(c, argv[0], b);
+  else if (argc >= 1 && !arg0_const && a0tr.kind == RK_BOXED) {
+    buf_printf(b, "sp_RbVal _ca%d = ", t); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_ca%d); int _cc%d = _ca%d.tag == SP_TAG_CLASS; ", t, t, t);
-    buf_printf(b, "%s(%s, _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\", _cc%d ? ",
-               fn, rtext, t, t, t);
+    buf_printf(b, "if (_ca%d.tag == SP_TAG_OBJ && _ca%d.v.p && (_ca%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_ca%d.cls_id))) { "
+                  "sp_Exception *_%ce%d = (sp_Exception *)_ca%d.v.p; _%co%d = _%ce%d; _%cc%d = sp_exc_class_name(_%ce%d); _%cm%d = sp_exc_message(_%ce%d); } "
+                  "else { _%cc%d = _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\"; _%cm%d = _cc%d ? ",
+               t, t, t, t, pfx, t, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, t, t, pfx, t, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
-    buf_printf(b, " : sp_poly_to_s(_ca%d), NULL); })", t);
-    return;
+    buf_printf(b, " : sp_poly_to_s(_ca%d); } ", t);
   }
-  buf_printf(b, "%s(%s, ", fn, rtext);
-  if (arg0_const) {
-    /* a builtin exception by its whole path (Errno::ENOENT), a class of the
-       program by its Ruby name */
+  else if (arg0_const) {
     int xc = const_node_class_index(c, argv[0]);
     const char *cn = xc >= 0 ? class_ruby_name(c, xc) : superclass_builtin_exc_name(c, nt, argv[0]);
     if (!cn) cn = nt_str(nt, argv[0], "name");
     if (!cn) cn = "(null)";   /* what printf wrote for a null name: the C stays the same */
-    buf_printf(b, "\"%s\", ", cn);
+    buf_printf(b, "_%cc%d = \"%s\"; _%cm%d = ", pfx, t, cn, pfx, t);
     if (xc >= 0 ? class_is_syserr(c, xc) : is_syserr_family_name(cn)) {
-      /* SystemCallError#initialize: the errno text (SystemCallError itself
-         wants a message) */
       if (argc < 2 && sp_streq(cn, "SystemCallError")) buf_puts(b, "sp_syserr_new_v(0, NULL)->msg");
       else {
         char lead[192]; snprintf(lead, sizeof lead, "\"%s\", ", cn);
         emit_syserr_call(c, argv[0], "sp_syserr_msg_a", lead, argc >= 2 ? 1 : 0, argv + 1, b);
       }
     }
-    /* (a message of another type, or a boxed one, is the String its to_s gives, as the class value's below) */
     else if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
-    buf_puts(b, ", NULL");
+    buf_puts(b, "; ");
   }
   else if (argc >= 1 && a0t == TY_CLASS) {
-    /* the class as a value (a parameter, a local): its name, read when
-       the call runs, as the constant's is written above */
-    buf_puts(b, "sp_class_to_s("); emit_expr(c, argv[0], b); buf_puts(b, "), ");
+    buf_printf(b, "_%cc%d = sp_class_to_s(", pfx, t); emit_expr(c, argv[0], b);
+    buf_printf(b, "); _%cm%d = ", pfx, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
-    buf_puts(b, ", NULL");
+    buf_puts(b, "; ");
   }
   else if (argc >= 1) {
-    /* the message is a String, or a boxed value (a runtime-name send's
-       argument) stringified: the C parameter is a const char * */
-    buf_puts(b, "\"RuntimeError\", ");
+    buf_printf(b, "_%cm%d = ", pfx, t);
     emit_exc_msg_arg(c, argv[0], b);
-    buf_puts(b, ", NULL");
+    buf_puts(b, "; ");
   }
-  else buf_puts(b, "\"RuntimeError\", (&(\"\\xff\")[1]), NULL");
-  buf_puts(b, ")");
+  if (cause_node >= 0) {
+    buf_printf(b, "sp_RbVal _czv%d = ", t); emit_boxed(c, cause_node, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_czv%d); void *_cz%d = sp_exc_check_cause_val(_czv%d); SP_GC_ROOT(_cz%d); "
+                  "_%co%d = sp_exc_prepare_cause(_%cc%d, _%cm%d, _%co%d, 1, _cz%d); ",
+               t, t, t, t, pfx, t, pfx, t, pfx, t, pfx, t, t);
+  } else {
+    buf_printf(b, "_%co%d = sp_exc_prepare_cause(_%cc%d, _%cm%d, _%co%d, 0, NULL); ",
+               pfx, t, pfx, t, pfx, t, pfx, t);
+  }
+  buf_printf(b, "%s(_%cr%d, _%cc%d, _%cm%d, _%co%d); })", fn, pfx, t, pfx, t, pfx, t, pfx, t);
 }
 
 /* The epsilon a nullable Float's rationalize reads, as the Float it takes:

@@ -1,0 +1,6 @@
+:get
+:head
+:get
+:head
+[:get, :head]
+4

@@ -2360,6 +2360,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if grep -q ': warning: ' "$$tmp/iwn.err" || ! grep -q 'sp_int sp_Writer_send_some(' "$$tmp/iwn.c"; then echo "infer-test: FAIL (--warn-widen: IO#write_nonblock guarded against :wait_writable narrows to Integer)"; cat "$$tmp/iwn.err"; ok=0; fi; \
 	$(SPINEL) test/io_write_nonblock_wrapper_narrow.rb --warn-widen -c --no-line-map -o "$$tmp/iww.c" 2> "$$tmp/iww.err" >/dev/null || { echo "infer-test: FAIL (compile io_write_nonblock_wrapper_narrow)"; cat "$$tmp/iww.err"; ok=0; }; \
 	if [ "$$(grep -c ': warning: ' "$$tmp/iww.err")" != 1 ] || ! grep -q 'warning: the return of `write_piece` widened' "$$tmp/iww.err"; then echo "infer-test: FAIL (--warn-widen: a guarded read of a write_nonblock wrapper's result narrows to Integer, so the parameter it is passed to stays Integer)"; cat "$$tmp/iww.err"; ok=0; fi; \
+	$(SPINEL) packages/openssl/test/openssl_write_nonblock_narrow.rb --warn-widen -c --no-line-map -o "$$tmp/iws.c" 2> "$$tmp/iws.err" >/dev/null || { echo "infer-test: FAIL (compile openssl_write_nonblock_narrow)"; cat "$$tmp/iws.err"; ok=0; }; \
+	if grep -q 'openssl_write_nonblock_narrow.rb.*: warning: ' "$$tmp/iws.err"; then echo "infer-test: FAIL (--warn-widen: a guarded read of an SSLSocket#write_nonblock result narrows to Integer, so the parameter it is passed to stays Integer)"; cat "$$tmp/iws.err"; ok=0; fi; \
 	$(SPINEL) test/io_write_nonblock_guard_one_marker.rb --warn-widen -c --no-line-map -o "$$tmp/iwm.c" 2> "$$tmp/iwm.err" >/dev/null || { echo "infer-test: FAIL (compile io_write_nonblock_guard_one_marker)"; cat "$$tmp/iwm.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/iwm.err" || ! grep -q 'sp_int sp_Sub_send_some(' "$$tmp/iwm.c"; then echo "infer-test: FAIL (--warn-widen: a guard on :wait_writable alone narrows an IO#write_nonblock result)"; cat "$$tmp/iwm.err"; ok=0; fi; \
 	for t in io_write_nonblock_guard_no_exit:send_some io_write_nonblock_guard_reassigned:send_some io_write_nonblock_guard_reopened_eq:send_some io_write_nonblock_guard_safe_nav:send_some io_write_nonblock_guard_safe_nav_nilable:go io_write_nonblock_guard_reopen_case_eq:t io_write_nonblock_guard_reopen_def_self_eq:t io_write_nonblock_guard_reopen_is_a:t io_write_nonblock_guard_reopen_integer_eq:t; do \
@@ -2766,6 +2768,12 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -c 'sp_PtrArray \* lv_bt = ' "$$tmp/oec.c")" = 4 ] && grep -q 'sp_Store_sum(sp_Store \*self, sp_IOBuffer \* lv_buf' "$$tmp/oec.c" || { echo "infer-test: FAIL (oa_elem_call_on_narrowed_slot: an Array of what a method answers on an element of a one-class Array stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/oa_elem_call_beside_open_box.rb -c --no-line-map -o "$$tmp/oeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile oa_elem_call_beside_open_box)"; ok=0; }; \
 	grep -q 'sp_PolyArray \* lv_bt = ' "$$tmp/oeb.c" || { echo "infer-test: FAIL (oa_elem_call_beside_open_box: a call's class narrowed an Array beside a box its facts leave open)"; ok=0; }; \
+	for f in packages/openssl/test/ffi_offload_with_openssl_*.rb; do \
+	  $(SPINEL) "$$f" -c --no-line-map -o "$$tmp/oso.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: -c)"; ok=0; continue; }; \
+	  want=0; case "$$f" in *_set_params.rb) want=1;; esac; \
+	  got=0; grep -qE 'sp_ssl_set_(alpn|sni|verify)_dispatcher\(&' "$$tmp/oso.c" && got=1; \
+	  [ $$got = $$want ] || { echo "infer-test: FAIL ($$f: a call registering an OpenSSL callback is written: $$got, want $$want. The callback is package_only, so a setter reached by mistake no longer refuses the test's offload: true)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (3 of 3)"; else exit 1; fi
 

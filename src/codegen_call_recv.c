@@ -16622,7 +16622,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     P0_LEN_EMPTY, P0_TEXT, P0_TO_NUM, P0_COMPLEX_PART, P0_POLAR_RECT,
     P0_IMAG_UNIT, P0_TO_SYM, P0_NUM_QUERY, P0_SUCC, P0_PEEK, P0_STR_PRED,
     P0_ENC_PRED, P0_STR_OWNED_FN, P0_CHR, P0_STR_ARR, P0_EACH_STR,
-    P0_FREEZE, P0_TO_H_SUBJ
+    P0_FREEZE, P0_TO_H_SUBJ, P0_TO_H_BLK
   };
   static const RecvArm poly0_arms[] = {
     { "nil?",               P0_NIL_P,        0, 0, NULL,                         0 },
@@ -16701,6 +16701,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "freeze",             P0_FREEZE,       0, 0, NULL,                         0 },
     { "__to_h_subject",     P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_subject",       0 },
     { "__to_h_key_subject", P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_key_subject",   0 },
+    { "__to_h_blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
   };
   const RecvArm *arm = RECV_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {
@@ -17203,6 +17204,18 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   case P0_TO_H_SUBJ:
     buf_printf(b, "%s(", arm->fn); emit_boxed(c, recv, b); buf_puts(b, ")");
     *out = 1; return 1;
+  case P0_TO_H_BLK: {
+    /* (the receiver ahead of the block's proc, which reads nothing as it is made) */
+    int tr = ++g_tmp;
+    Buf rb = {0};
+    emit_boxed(c, recv, &rb);
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p, tr);
+    free(rb.p);
+    int tp = poly_call_blk_proc(c, id, -1);
+    buf_printf(b, "%s(_t%d, ", arm->fn, tr);
+    if (tp >= 0) buf_printf(b, "_t%d)", tp); else buf_puts(b, "(sp_Proc *)NULL)");
+    *out = 1; return 1;
+  }
   }
   return 0;
 }
@@ -18317,6 +18330,20 @@ int emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, B
   char obj[24], objp[32], syv[24], out[24];
   snprintf(obj, sizeof obj, "_t%d", tv); snprintf(objp, sizeof objp, "_t%d->", tv);
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivd%d", tv);
+  /* (a value object, held by value: its fields by name; nothing else holds one's ivars) */
+  if (repr_of(c, recv).kind == RK_VOBJ) {
+    if (c->classes[cid].computed_ivar_set) return 0;
+    /* (self where the method takes it by pointer, as its initialize does) */
+    int ptr = nt_kind(c->nt, recv) == NK_SelfNode && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
+    snprintf(objp, sizeof objp, ptr ? "_t%d->" : "_t%d.", tv);
+    buf_printf(b, "({ sp_%s %s%s = ", c->classes[cid].c_name, ptr ? "*" : "", obj); emit_expr(c, recv, b);
+    buf_printf(b, "; (void)%s; sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
+    emit_ivar_name_check(syv, b);
+    buf_printf(b, "sp_bool %s = FALSE; ", out);
+    emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
+    buf_printf(b, " %s; })", out);
+    return 1;
+  }
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
@@ -18609,6 +18636,7 @@ int emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int ar
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b);
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, value, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
+  emit_computed_ivar_ids(c, syv, b);
   Buf bx; memset(&bx, 0, sizeof bx);
   emit_boxed_text(c, ty_object(cid), obj, &bx);
   if (c->classes[cid].is_data)
@@ -18645,6 +18673,8 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, argv[0], b);
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, argv[1], b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
+  emit_computed_ivar_ids(c, syv, b);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
@@ -18778,6 +18808,8 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         char bst[320];
         snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
         buf_puts(b, "; ");
+        emit_ivar_set_id(c, id, b);
+        buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
         emit_class_ivar_arm(c, tv, sym, 's', bst, 0, b);
         char ivn[24]; snprintf(ivn, sizeof ivn, "_ivs%d", tv);
         Repr rp = repr_of(c, id);
@@ -18875,7 +18907,10 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
       buf_printf(b, "sp_RbVal _ivs%d = ", tv);
       emit_boxed(c, argv[1], b);
-      buf_printf(b, "; if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
+      buf_puts(b, "; ");
+      emit_ivar_set_id(c, id, b);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
       emit_ivar_switch_key(c, tv, b);
       buf_puts(b, ") {");
       for (int k = 0; k < c->nclasses; k++) {

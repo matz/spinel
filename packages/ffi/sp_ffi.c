@@ -20,6 +20,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef SP_THREADS
+#include <sched.h>
+#endif
 /* Prefer <ffi.h> when present (e.g. Linux or a Homebrew/custom prefix) so
    the header matches a non-system -lffi, and fall back to the macOS SDK's
    <ffi/ffi.h> when none is on the include path. */
@@ -338,6 +341,29 @@ void sp_ffi_put_ret_int(sp_int rvalue, sp_int kind, sp_int val) {
   }
   memcpy(p, &a, sizeof a);
 }
+
+/* ---- the lock of ffi.rb's tables ---- */
+
+/* The holder does one table operation, which may collect but takes no
+   safepoint poll, so no other green thread of its worker runs meanwhile. A
+   worker that waits leaves the world, and a collection does not wait on it. */
+#ifdef SP_THREADS
+static int sp_ffi_locked;
+static int sp_ffi_trylock(void) {
+  int z = 0;
+  return SP_ATOMIC_CAS(&sp_ffi_locked, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+void sp_ffi_lock(void) {
+  if (sp_ffi_trylock()) return;
+  sp_native_enter();
+  while (SP_ATOMIC_LOAD(&sp_ffi_locked, __ATOMIC_RELAXED) || !sp_ffi_trylock()) sched_yield();
+  sp_native_leave();
+}
+void sp_ffi_unlock(void) { SP_ATOMIC_STORE(&sp_ffi_locked, 0, __ATOMIC_RELEASE); }
+#else
+void sp_ffi_lock(void) { }
+void sp_ffi_unlock(void) { }
+#endif
 
 /* ---- closures: C calling into Ruby ---- */
 

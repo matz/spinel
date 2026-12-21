@@ -18369,7 +18369,7 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   if (rt != TY_STRING && rt != TY_SYMBOL) return 0;
   int argc; const int *av = nt_call_args(nt, id, &argc);
   /* a block is ignored, as CRuby ignores it, and checks the options all the same */
-  if (argc == 0 || user_defines_or_reads(c, name)) return 0;
+  if (argc == 0 || (user_defines_or_reads(c, name) && !(sp_streq(name, "upcase") && cplan_builtin_call(c, id)))) return 0;
   if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
   int down = sp_streq(base, "downcase");
   if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT)) {
@@ -18402,6 +18402,9 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
       emit_boxed(c, av[i], b);
       buf_puts(b, "; ");
     }
+    /* A version entry forwards even a literal option through a local. */
+    if (argc == 1 && sp_streq(base, "upcase") && cplan_builtin_call(c, id))
+      buf_printf(b, "(sp_case_opt_name(_t%d) && !strcmp(sp_case_opt_name(_t%d), \"ascii\")) ? sp_str_upcase_ascii(_t%d) : ", ta[0], ta[0], tv);
     buf_printf(b, "sp_case_opts_is_turkic(%d, (sp_RbVal[]){", argc);
     for (int i = 0; i < argc; i++) { if (i) buf_puts(b, ", "); buf_printf(b, "_t%d", ta[i]); }
     buf_printf(b, "}) ? sp_str_%s_turkic(_t%d) : ", base, tv);

@@ -1442,6 +1442,16 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else if (scalar_res) buf_printf(b, "_t%d", tres);
       else if (ie_call_repr.kind == RK_BOXED && (ty_is_nil_or_void(body_ty))) buf_puts(b, "sp_box_nil()");
+      /* a block whose last statement returns never answers here: the call
+         ends the method, and the value the C still wants after it is the
+         call's own type's (the receiver did not build where the method
+         answers another kind: `def m(b) = b.instance_exec { return 7 }`) */
+      else if (ie_bn > 0 && nt_kind(nt, ie_bb[ie_bn - 1]) == NK_ReturnNode) {
+        TyKind ct = repr_as_ty(c, id);
+        if (ct == rtype) buf_printf(b, "_t%d", tr);
+        else if (ty_is_nil_or_void(ct) || ct == TY_UNKNOWN) buf_puts(b, "0");
+        else emit_ie_param_default(c, ct, b);
+      }
       else buf_printf(b, "_t%d", tr);  /* statement use: value is the receiver */
       return 1;
     }

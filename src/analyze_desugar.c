@@ -42757,9 +42757,10 @@ static int lerr_enclosing_body(NodeTable *nt, int id, int *sg) {
 /* May a method the node at id defines (a def, an alias, an attr word) run a method_added or singleton_method_added
    of the program's (hooks[0..nh)): one a module or a class's instances define (a module may be extended into any),
    one at the top level or in a method body, or a singleton one (`def self.method_added`, `class << self`) of the
-   class id stands in or one it is under; a module's body answers only its own singleton's */
+   class id stands in or one it is under; a module's body answers only its own singleton's. Any may where the
+   program gives a class such a hook other than by a def of its name (nh -1) */
 static int lerr_def_hooked(NodeTable *nt, int id, const int *hooks, int nh) {
-  if (nh == 0) return 0;
+  if (nh <= 0) return nh < 0;
   int sg;
   int e = lerr_enclosing_body(nt, id, &sg);
   if (e < 0 || sg) return 1;
@@ -42853,7 +42854,8 @@ static int lerr_children_run(LerrCx *cx, int id) {
    interpolation, a block argument, a multiple assignment, a case, a pattern, a defined?, a range of other than
    literals); a def or alias a method_added hook sees; a class whose superclass the program's `inherited` may
    answer; a read of a constant the program does not define where it defines const_missing; a require of no file
-   the build found, or of one whose top level does any of these (each file followed once) */
+   the build found, or of one whose top level does any of these (each file followed once) or requires itself in the
+   end */
 static int lerr_runs_code(LerrCx *cx, int id) {
   if (id < 0) return 0;
   NodeTable *nt = cx->nt;
@@ -42907,7 +42909,8 @@ static int lerr_runs_code(LerrCx *cx, int id) {
       if (sp_streq(how, "file")) {
         int t = (int)nt_int(nt, id, "target_file", -1);
         if (t < 0 || t >= cx->nfile) return 1;
-        /* (a file being followed: a require cycle, whose statements the outer walk reads) */
+        /* (a file being followed: a require cycle, whose statements are not all read yet) */
+        if (cx->file[t] == 1) return 1;
         if (cx->file[t] == 0) {
           cx->file[t] = 1;
           cx->file[t] = lerr_runs_code(cx, nt_root(nt, t)) ? 3 : 2;
@@ -42962,7 +42965,7 @@ int desugar_dead_load_error_rescue(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   LerrCx cx = { 0 };
   cx.nt = nt;
-  int changed = 0, hc = 0, ncap = 0, ccap = 0, shadowed = 0;
+  int changed = 0, hc = 0, ncap = 0, ccap = 0, shadowed = 0, hook_named = c->names_by_value;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode) {
@@ -42973,6 +42976,9 @@ int desugar_dead_load_error_rescue(Compiler *c) {
         cx.hooks[cx.nh++] = id;
       }
       if (dn && sp_streq(dn, "const_missing")) cx.const_missing = 1;
+    } else if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+      if (v && (sp_streq(v, "method_added") || sp_streq(v, "singleton_method_added"))) hook_named = 1;
     } else if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
       lerr_push(&cx.names, &cx.nnames, &ncap, nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL);
@@ -42990,6 +42996,7 @@ int desugar_dead_load_error_rescue(Compiler *c) {
       if (wn && sp_streq(wn, "LoadError")) shadowed = 1;
     }
   }
+  if (hook_named) cx.nh = -1;
   if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, lerr_str_cmp);
   if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, lerr_str_cmp);
   cx.nfile = nt_nroots(nt);

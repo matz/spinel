@@ -28619,11 +28619,8 @@ static int lr_body_alias_sources(Compiler *c, const LrHist *h, const LrDef *d, i
   scopes[0] = lr_body_copy_target(c, cls, sg, d);
   if (scopes[0] > 0) return 1;
 
-  /* A second copy or a Method must keep the identity of the selected
-     definition as well as dispatch to it. */
-  LoadRecord *r = c->lrec;
-  if (r->refl_capture_any || elab_method_captured(c, name) || lr_refl_has(r->refl_capt, r->nrefl_capt, name) ||
-      an_aliases_name(c, name, NULL)) return 0;
+  /* A second copy or indirect capture may bypass the version entry. */
+  if (c->lrec->refl_capture_any || an_aliases_name(c, name, NULL)) return 0;
 
   /* The same installer can see different defs. Give the copies the
      original's version numbers so a single cell copy selects the body. */

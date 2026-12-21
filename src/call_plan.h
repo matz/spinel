@@ -292,6 +292,9 @@ const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
    holds below a later one. How many, 0 for none */
 int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
+/* Parent functions an escaped capture can hold through a method-body
+   alias, including the versions of a parent entry. Caller frees *out. */
+int cplan_alias_parents(Compiler *c, int mi, int **out);
 /* A boxed Method's parent by captured function and current binding.
    A missing parent (CPLAN_ARM_NONE) returns nil. An unmodeled one
    refuses only if the corresponding function is reached at runtime.

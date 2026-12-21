@@ -44527,6 +44527,33 @@ static void bo_hold_ref(BoHoist *h, int node, const char *key, int effect, int l
   if (to != from) nt_node_set_ref(nt, node, key, to);
 }
 
+static int lookup_reader(Compiler *c, int site) {
+  const int *par = comp_parent_map(c);
+  while (par[site] >= 0 && nt_kind(c->nt, par[site]) == NK_CallNode &&
+         nt_ref(c->nt, par[site], "receiver") == site)
+    site = par[site];
+  return site;
+}
+
+/* The statements desugar_block_arg_order put ahead of the capture and
+   its readers. The reader's own arguments run after the lookup. */
+const int *an_instance_lookup_prelude(Compiler *c, int site, int *count) {
+  const NodeTable *nt = c->nt;
+  *count = 0;
+  int blk = nt_ref(nt, site, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return NULL;
+  int call = lookup_reader(c, site);
+  const int *par = comp_parent_map(c);
+  int seq = par[call];
+  if (seq < 0 || nt_kind(nt, seq) != NK_StatementsNode || par[seq] < 0 ||
+      nt_kind(nt, par[seq]) != NK_ParenthesesNode) return NULL;
+  int n = 0;
+  const int *body = nt_arr(nt, seq, "body", &n);
+  if (n < 2 || body[n - 1] != call) return NULL;
+  *count = n - 1;
+  return body;
+}
+
 /* `recv.m(args, &expr)`: Ruby evaluates the receiver, then the arguments, then
    the block expression. The emitted C passes the block as one more function
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
@@ -44680,13 +44707,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     /* Keep a lookup attached to its reader. The reader needs the
        capture node to resolve its target. The receiver chain is first
        in evaluation order, so its prelude precedes the whole chain. */
-    int site = id;
-    if (lookup && !safe) {
-      const int *par = comp_parent_map(c);
-      while (par[site] >= 0 && nt_kind(nt, par[site]) == NK_CallNode &&
-             nt_ref(nt, par[site], "receiver") == site)
-        site = par[site];
-    }
+    int site = lookup && !safe ? lookup_reader(c, id) : id;
     int nc = bo_shallow_copy(nt, site);
     if (nc < 0) { free(h.stm); continue; }
     if (recv >= 0) nt_node_set_ref(nt, site == id ? nc : id, "receiver", nrecv);

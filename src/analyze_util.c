@@ -7887,14 +7887,7 @@ const char *method_sym_arg(Compiler *c, int node) {
     return imn >= 0 ? method_sym_arg(c, imn) : NULL;
   }
   int an; const int *av = nt_call_args(nt, node, &an);
-  if (an < 1) return NULL;
-  NodeKind ak = nt_kind(nt, av[0]);
-  if (ak == NK_SymbolNode) return nt_str(nt, av[0], "value");
-  if (ak == NK_StringNode) {
-    const char *s = nt_str(nt, av[0], "content");
-    return s ? s : nt_str(nt, av[0], "unescaped");
-  }
-  return NULL;
+  return an ? vis_arg_name(nt, av[0]) : NULL;
 }
 
 /* Does call node's receiver hold an object whose class's chain has a
@@ -7977,6 +7970,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
       const int *iav = call_args(nt, node, &ian);
       if (ian >= 1 && bam_wrapper_symbol(nt, iav[0]))
         return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
+      if (cplan_missing_instance_class(c, node) >= 0) return -1;
       const char *rn = (recv >= 0 && (nt_is_const_ref_kind(nt_kind(nt, recv))))
                        ? nt_str(nt, recv, "name") : NULL;
       /* (the class the receiver names: an alias's, a class body's self) */

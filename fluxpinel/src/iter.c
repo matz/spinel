@@ -2074,6 +2074,14 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
      class with the method of its own or a builtin module (Comparable for
      clamp, Kernel for frozen?). A class value has the entries of its singleton class. */
   const FxClass *rk = mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
+  /* a singleton method of a builtin class (Array.try_convert, File.join): the singleton class of the nearest
+     builtin class of the receiver whose table has the method */
+  if (rk) {
+    const FxClass *b = rk;
+    while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
+    const char *so = b ? fx_rs_sing_owner_name(b->name, mn) : NULL;
+    if (so) { const FxClass *sc = fx_builtin(so); if (sc) return fx_meta_of((FxClass *)sc); }
+  }
   const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk) : NULL) : fx_lookup_class(mv->recv);
   if (start) {
     const FxClass *own = fx_builtin_method_owner(start, mv->name, rk != NULL);
@@ -2081,6 +2089,12 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
   }
   if (fx_kernel_private(mn) && !fx_basic_private(mn) && (fx_is_fx_object(mv->recv) || fx_rs_lacks(mv->recv, mn)))
     return fx_builtin("Kernel");
+  /* a class or module receiver takes an instance method of Class or Module through its ancestors: Kernel.send is
+     Kernel's */
+  if (rk) {
+    const FxClass *io = fx_builtin(fx_rs_owner(rk->is_module ? "Module" : "Class", mn));
+    if (io) return io;
+  }
   return fx_class_of(mv->recv);
 }
 
@@ -2504,16 +2518,27 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   SP_GC_ROOT(o);
   int meta = !mv->bm.unbound && m && mv->recv.tag == SP_TAG_CLASS && fx_find_smethod(fx_class_value(mv->recv), mv->name) == m;
   int single = !mv->bm.unbound && m && m->owner && (m->owner->singleton || meta);
+  /* a builtin singleton method of a class (Array.try_convert): its owner is the singleton class of the class */
+  const FxClass *bo = !mv->bm.unbound && !m && mv->recv.tag == SP_TAG_CLASS ? fx_method_value_owner(mv) : NULL;
+  if (bo && bo->singleton && bo->attached) single = 1;
   const FxClass *k = mv->bm.unbound ? (m ? m->owner : mv->klass) : fx_class_of(mv->recv);
   if (single) {
     sp_String_append(o, sp_poly_inspect(mv->recv));
-    const FxClass *home = m->owner->attached ? m->owner->attached : m->owner;
+    const FxClass *home = m ? (m->owner->attached ? m->owner->attached : m->owner) : bo->attached;
     if (mv->recv.tag == SP_TAG_CLASS && home != fx_class_value(mv->recv)) {
       sp_String_append(o, "(");
       sp_String_append(o, home->name);
       sp_String_append(o, ")");
     }
     sp_String_append(o, ".");
+  } else if (bo) {
+    /* an instance method of a builtin class, run on a class value (Object.method(:new)): the singleton of the
+       receiver, then its owner */
+    sp_String_append(o, "#<Class:");
+    sp_String_append(o, fx_class_value(mv->recv)->name);
+    sp_String_append(o, ">(");
+    sp_String_append(o, bo->name);
+    sp_String_append(o, ")#");
   } else {
     sp_String_append(o, k->name);
     if (!mv->bm.unbound && m && m->owner != k) {

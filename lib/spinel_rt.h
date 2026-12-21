@@ -10731,13 +10731,14 @@ static inline int sp_ivar_sort(int *ix, sp_ivrank *rk, int n) {
 }
 /* Builtin values have no ivar slots, but reflection still validates a
    dynamic name before answering nil/false or raising for a frozen set. */
-static SP_O0_INLINE void sp_ivar_name_check(sp_RbVal value) {
+static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
   SP_GC_ROOT_RBVAL(value);
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) ||
       sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
     sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
+  return name;
 }
 /* The member of the `n` a Struct constructor's keyword key that is not a
    Symbol or String indexes, as CRuby's rb_struct_pos takes one: converted

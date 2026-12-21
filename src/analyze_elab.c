@@ -30406,25 +30406,41 @@ const char *elab_const_owned_key(Compiler *c, int cls, const char *name) {
 }
 
 typedef struct {
+  Compiler *c;
   const char *name, *current, **keys;
-  int seen, n, cap;
+  int seen, n, cap, below_object;
 } LrConstFallbacks;
 
 /* A class entity has no value slot. Stop there, and never pass it
    to reach an unrelated value farther down the chain. */
-static int lr_const_fallback_owner(Compiler *c, LrConstFallbacks *f, int owner) {
+static int lr_const_fallback_owner(void *ud, int owner, int sg) {
+  LrConstFallbacks *f = ud;
+  Compiler *c = f->c;
+  (void)sg;
+  if (f->below_object && lr_object_table(c, owner)) return LR_W_STOP;
   LoadRecord *r = c->lrec;
   const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(lr_object_as_main(c, owner)), f->name, 0);
-  if (!h || !h->n) return 1;
+  if (!h || !h->n) return 0;
   const char *key = lr_const_value_key(r, h);
-  if (!key) return 0;
-  if (sp_streq(key, f->current)) { f->seen = 1; return 1; }
-  if (!f->seen) return 1;
+  if (!key) return LR_W_STOP;
+  if (sp_streq(key, f->current)) { f->seen = 1; return 0; }
+  if (!f->seen) return 0;
   /* The same owner can be both lexical and inherited. */
-  for (int i = 0; i < f->n; i++) if (f->keys[i] == key) return 1;
+  for (int i = 0; i < f->n; i++) if (f->keys[i] == key) return 0;
   f->keys = lr_grow(f->keys, &f->cap, f->n, sizeof *f->keys);
   f->keys[f->n++] = key;
-  return 1;
+  return 0;
+}
+
+/* Only fixed edges can supply an unconditional fallback. A conditional
+   or delayed include needs the run's ancestry order. */
+static int lr_const_fallback_skip(void *ud, int cls, const LrMixin *m) {
+  LrConstFallbacks *f = ud;
+  return elab_mixin_anc_late(f->c, cls, m);
+}
+static int lr_const_fallback_mixin(void *ud, int cls, int ref) {
+  (void)ud; (void)cls; (void)ref;
+  return 0;   /* no program owner, hence no value slot */
 }
 
 const char **elab_const_fallback_keys(Compiler *c, int node, const char *current, int *n) {
@@ -30434,7 +30450,7 @@ const char **elab_const_fallback_keys(Compiler *c, int node, const char *current
   LoadPoint p = elab_point_from(c, node);
   if (p.region < 0) return NULL;
   LoadRecord *r = c->lrec;
-  LrConstFallbacks f = { .name = name, .current = current };
+  LrConstFallbacks f = { .c = c, .name = name, .current = current };
   /* Lexical owners precede the innermost class's ancestors. An
      explicit Object is lexical even below BasicObject. */
   int first = LR_UNKNOWN_CLASS;
@@ -30444,12 +30460,16 @@ const char **elab_const_fallback_keys(Compiler *c, int node, const char *current
     int header = r->st[g].node;
     if (!nt_is_class_or_mod_kind(nt_kind(c->nt, header))) continue;
     int cls = elab_header_class(c, header, NULL, NULL);
-    if (cls < 0 || !lr_const_fallback_owner(c, &f, cls)) goto done;
+    if (cls < 0 || lr_const_fallback_owner(&f, cls, 0)) goto done;
     if (first < 0) first = cls;
   }
-  for (int k = lr_super(c, first), d = 0; k >= 0 && d < lr_chain_bound(c); k = lr_super(c, k), d++)
-    if (!lr_const_fallback_owner(c, &f, k)) goto done;
-  if (first >= 0 && !class_below_object(c, first)) lr_const_fallback_owner(c, &f, LR_MAIN);
+  /* Start with the first lexical owner's mixins. The ordinary ancestor
+     walk also visits each inherited owner's mixins before its parent. */
+  LrWalker w = { .own = lr_const_fallback_owner, .mixin = lr_const_fallback_mixin, .skip = lr_const_fallback_skip };
+  if (first >= 0) {
+    f.below_object = class_below_object(c, first);
+    if (!lr_walk(c, &w, &f, first, 0, 0) && !f.below_object) lr_const_fallback_owner(&f, LR_MAIN, 0);
+  }
 done:
   *n = f.n;
   return f.keys;

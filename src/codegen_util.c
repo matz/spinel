@@ -4316,11 +4316,14 @@ typedef struct { const char **keys; int next, n; } ConstFallbacks;
 static const LocalVar *const_next_fallback(Compiler *c, int id, const LocalVar *lv, ConstFallbacks *f) {
   if (!lv || id < 0 || nt_kind(c->nt, id) != NK_ConstantReadNode || !const_has_flag(lv)) return NULL;
   if (!f->keys) f->keys = elab_const_fallback_keys(c, id, lv->name, &f->n);
-  if (f->next >= f->n) return NULL;
-  HolderRef alt;
-  if (!holder_const_slot(c, id, f->keys[f->next], &alt) || !const_fallback_matches(c, lv, alt.lv)) return NULL;
-  f->next++;
-  return alt.lv;
+  while (f->next < f->n) {
+    HolderRef alt;
+    if (!holder_const_slot(c, id, f->keys[f->next++], &alt)) break;
+    if (const_fallback_matches(c, lv, alt.lv)) return alt.lv;
+    /* A differently represented slot can only be passed when unset. */
+    if (!const_has_flag(alt.lv)) break;
+  }
+  return NULL;
 }
 /* A constant read can run on both sides of an include. Keep the two
    compatible slots and the ancestry edge that selects between them. */
@@ -4457,10 +4460,18 @@ static void emit_const_slot_value(Compiler *c, int id, const LocalVar *lv, const
     return;
   }
   ConstFallbacks f = {0};
+  int guards = 0;
   if (!slot && const_recv_held(c, id) < 0) {
     const LocalVar *next;
+    int start = 0;
     while ((next = const_next_fallback(c, id, lv, &f))) {
-      buf_printf(b, "(cst_%s__set ? ", lv->name);
+      guards++;
+      buf_printf(b, "(cst_%s__set", lv->name);
+      /* Retain the checked read if an incompatible owner has a value.
+         Never silently substitute a more distant constant in that case. */
+      for (int i = start; i < f.next - 1; i++) buf_printf(b, " || cst_%s__set", f.keys[i]);
+      start = f.next;
+      buf_puts(b, " ? ");
       emit_const_slot_read_at(c, id, lv, key, 0, own, b);
       buf_puts(b, " : ");
       lv = next;
@@ -4468,7 +4479,7 @@ static void emit_const_slot_value(Compiler *c, int id, const LocalVar *lv, const
     }
   }
   emit_const_slot_read_at(c, id, lv, key, slot, own, b);
-  for (int i = 0; i < f.next; i++) buf_puts(b, ")");
+  for (int i = 0; i < guards; i++) buf_puts(b, ")");
   free(f.keys);
 }
 /* A conditional include or prepend supplies a bare constant only where
@@ -9853,8 +9864,12 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
   if (ci2 >= 0) {
     ConstFallbacks f = {0};
     const LocalVar *lv = ch.lv;
-    while ((lv = const_next_fallback(c, id, lv, &f)))
-      cp_mark_const_live(cp_const_index(c, lv), pruned, wl, wl_tail);
+    while ((lv = const_next_fallback(c, id, lv, &f))) {}
+    for (int i = 0; i < f.next; i++) {
+      HolderRef alt_slot;
+      if (holder_const_slot(c, id, f.keys[i], &alt_slot))
+        cp_mark_const_live(cp_const_index(c, alt_slot.lv), pruned, wl, wl_tail);
+    }
     free(f.keys);
   }
   if (k == NK_ConstantPathNode) {

@@ -1459,9 +1459,15 @@ static int emit_held_super_method(Compiler *c, int recv, int boxed, Buf *b) {
   /* One function arm can cover captures on several subclasses. Only
      the value at this use can establish the receiver for the parent. */
   for (int i = 0; i < n; i++) {
-    buf_printf(b, "_t%d && %s_t%d->unbound && _t%d->fn == (sp_int)(uintptr_t)&%s ? ",
-               tvp, arm[i].unbound ? "" : "!", tvp, tvp, mc_method(c, &c->scopes[arm[i].fn]));
-    SuperCapture sc = { recv, tvp, arm[i].unbound, NULL };
+    buf_printf(b, "_t%d && %s_t%d->unbound && ", tvp, arm[i].unbound ? "" : "!", tvp);
+    char self[80];
+    if (arm[i].held) {
+      buf_printf(b, "sp_bm_super_fn(_t%d)", tvp);
+      snprintf(self, sizeof self, "sp_bm_target_self(_t%d), _t%d->self_kind", tvp, tvp);
+    }
+    else buf_printf(b, "_t%d->fn", tvp);
+    buf_printf(b, " == (sp_int)(uintptr_t)&%s ? ", mc_method(c, &c->scopes[arm[i].fn]));
+    SuperCapture sc = { recv, tvp, arm[i].unbound, arm[i].held ? self : NULL };
     emit_super_target(c, arm[i].parent, sc, b);
     buf_puts(b, " : ");
   }

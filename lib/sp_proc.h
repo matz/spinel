@@ -407,6 +407,11 @@ static inline sp_BoundMethod *sp_bm_copy_definition(const sp_BoundMethod *src, i
 static inline sp_int sp_bm_target_fn(const sp_BoundMethod *m) {
   return m->held_target ? m->hkey : m->fn;
 }
+/* Dispatch through the captured function only when its class was
+   installed at capture. A box can already name a future singleton. */
+static inline sp_int sp_bm_super_fn(const sp_BoundMethod *m) {
+  return m->held && m->held_target && m->lookup_class == sp_bm_held_recv(m->self).cls_id ? m->hkey : m->fn;
+}
 static inline void *sp_bm_target_self(const sp_BoundMethod *m) {
   return m->held_target && m->held ? sp_bm_held_recv(m->self).v.p : m->self;
 }

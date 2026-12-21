@@ -14646,11 +14646,45 @@ static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int
     parent = CPLAN_SUPER_UNMODELED;
   p->seen[fn] |= bit;
   SP_VEC_ENSURE(p->arms, p->cap, p->n + 1, 8);
-  p->arms[p->n++] = (CplanBoxedSuper){ capture, fn, parent, unbound };
+  p->arms[p->n++] = (CplanBoxedSuper){ capture, fn, parent, unbound, 0 };
   return 1;
 }
 
-typedef struct { int capture, mi, unbound; } BoxedCapture;
+static int held_function(Compiler *c, CplanClassArm a);
+
+/* A wrapper saves the concrete function at capture. Fold sites
+   selecting that function into one arm. A hidden mixin can change
+   the next step even when the captured method is fixed. */
+enum { SUPER_HELD = 4 }; /* seen bits 1 and 2 mark bound and unbound */
+static void boxed_super_wrapper(Compiler *c, BoxedSupers *p, int capture, int mi, int erased) {
+  int n;
+  CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &n);
+  for (int i = 0; i < n; i++) {
+    if (arms[i].kind != CP_CARM_METHOD || arms[i].mi < 0) continue;
+    int up;
+    if (cplan_boxed_super_step(c, arms[i].mi, &up) <= 0) continue;
+    /* A typed wrapper with no parent already answers nil. It cannot
+       justify a partial switch in an unrelated helper. */
+    if (up < 0 && p->typed) continue;
+    int fn = held_function(c, arms[i]);
+    if (fn >= 0) {
+      const char *name = comp_scope_user_name(&c->scopes[fn]);
+      if (cplan_versioned_capture(c, up) ? !elab_chain_mixin_has_method(c, arms[i].cls, name)
+                                        : instance_capture_chain(c, fn, name, NULL)) {
+        p->seen[fn] |= SUPER_HELD;
+        boxed_super_add(c, p, capture, fn, 0);
+      }
+    }
+    /* A later lookup on an escaped parent sees the parent function
+       even if the original wrapper has no concrete key. */
+    if (!erased || up < 0) continue;
+    boxed_super_add(c, p, capture, up, 0);
+    if (an_calls_named_first(c, "unbind") >= 0) boxed_super_add(c, p, capture, up, 1);
+  }
+  free(arms);
+}
+
+typedef struct { int capture, mi, unbound, wrapper_parent; } BoxedCapture;
 
 /* The methods a boxed value node may hold as a Method, each with the
    capture, scope and binding at the use, at most cap: a send by a
@@ -14695,9 +14729,9 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
       free(cls);
       if (n + nf >= cap) { free(overrides); return -1; }
       for (int j = 0; j < nf; j++)
-        out[n++] = (BoxedCapture){ a, overrides[j], kind == MK_UNBOUND };
+        out[n++] = (BoxedCapture){ a, overrides[j], kind == MK_UNBOUND, 0 };
       free(overrides);
-      out[n++] = (BoxedCapture){ a, mi, kind == MK_UNBOUND };
+      out[n++] = (BoxedCapture){ a, mi, kind == MK_UNBOUND, 0 };
     }
     return n;
   }
@@ -14707,6 +14741,13 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
        method's parent is a builtin's, desugar_builtin_super_method; the program's parents are those below) */
     int n = boxed_method_held(c, bsm_of >= 0 ? bsm_of : nt_ref(nt, node, "receiver"), out, cap, depth + 1), m = 0;
     for (int k = 0; k < n; k++) {
+      /* A wrapper has several possible parents. Expand it with
+         boxed_super_wrapper without discarding the other captures. */
+      if (bam_poly_wrapper(c, out[k].mi)) {
+        out[m] = out[k];
+        out[m++].wrapper_parent = 1;
+        continue;
+      }
       /* (a builtin's parent: that super_method raised, and holds nothing on) */
       int st, ok = cplan_boxed_super_step(c, out[k].mi, &st);
       if (!ok) return -1;
@@ -14775,13 +14816,18 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
     for (int i = 0; i < n; i++) held[i].unbound = method_expr_kind(c, recv) == MK_UNBOUND;
   BoxedSupers p = { .seen = sp_xcalloc((size_t)c->nscopes, 1), .typed = repr_of(c, recv).kind != RK_BOXED };
   if (n > 0) {
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
+      if (held[i].wrapper_parent || (!held[i].unbound && bam_poly_wrapper(c, held[i].mi))) {
+        boxed_super_wrapper(c, &p, held[i].capture, held[i].mi, held[i].wrapper_parent);
+        if (held[i].wrapper_parent) continue;
+      }
       if (!boxed_super_add(c, &p, held[i].capture, held[i].mi, held[i].unbound)) {
         free(p.arms);
         p.arms = NULL;
         p.n = 0;
         break;
       }
+    }
   }
   else {
     /* With no capture node, use the same targets as bind and bind_call.
@@ -14801,18 +14847,7 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
         int mi = is_method_obj_call(c, a) && method_expr_kind(c, a) != MK_UNBOUND ? method_obj_target_mi(c, a) : -1;
         if (mi < 0) continue;
         if (bam_poly_wrapper(c, mi)) {
-          /* After the first lookup the Method holds a concrete parent,
-             not the wrapper. Later lookups must use its saved function. */
-          int na;
-          CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
-          for (int j = 0; j < na; j++) {
-            int up;
-            if (arms[j].kind != CP_CARM_METHOD || arms[j].mi < 0 ||
-                cplan_boxed_super_step(c, arms[j].mi, &up) <= 0 || up < 0) continue;
-            boxed_super_add(c, &p, a, up, 0);
-            if (unbinds) boxed_super_add(c, &p, a, up, 1);
-          }
-          free(arms);
+          boxed_super_wrapper(c, &p, a, mi, 1);
           continue;
         }
         if (c->scopes[mi].class_id < 0 && !p.typed) continue;
@@ -14831,6 +14866,7 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
   }
   for (int i = 0; i < p.n; i++) {
     CplanBoxedSuper a = p.arms[i];
+    p.arms[i].held = !a.unbound && (p.seen[a.fn] & SUPER_HELD);
     if (a.parent >= 0) boxed_super_add(c, &p, a.capture, a.parent, a.unbound);
   }
   free(p.seen);
@@ -26640,20 +26676,25 @@ int cplan_alias_original(Compiler *c, int mi) {
 /* A held Method invokes a site-specific wrapper. Only an ordinary
    object with a fixed, emitted target can share a direct capture's
    function key. Versioned and conditional methods have other keys. */
+static int held_function(Compiler *c, CplanClassArm a) {
+  int t = a.mi;
+  if (a.kind != CP_CARM_METHOD || t < 0 || !comp_plain_class(c, a.cls)) return -1;
+  const Scope *s = &c->scopes[t];
+  if (s->is_cmethod || s->class_id < 0 || cplan_versioned_capture(c, t) ||
+      (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0))) return -1;
+  int original = cplan_alias_original(c, t);
+  if (original >= 0) return original;
+  int pf = scope_proc_form_of(c, t), fn = pf >= 0 ? pf : t;
+  return scope_is_emitted(c, fn) ? fn : -1;
+}
+
 CplanClassArm *cplan_held_targets(Compiler *c, int mi, int *n) {
   int count;
   CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &count);
   *n = 0;
   for (int i = 0; i < count; i++) {
-    int t = arms[i].mi, k = arms[i].cls;
-    if (arms[i].kind != CP_CARM_METHOD || t < 0 || !comp_plain_class(c, k)) continue;
-    const Scope *s = &c->scopes[t];
-    if (s->is_cmethod || s->class_id < 0 || cplan_versioned_capture(c, t) ||
-        (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0))) continue;
-    int pf = scope_proc_form_of(c, t), fn = pf >= 0 ? pf : t;
-    int original = cplan_alias_original(c, t);
-    if (original >= 0) fn = original;
-    if (scope_is_emitted(c, fn)) arms[(*n)++] = (CplanClassArm){ k, fn, CP_CARM_METHOD };
+    int fn = held_function(c, arms[i]);
+    if (fn >= 0) arms[(*n)++] = (CplanClassArm){ arms[i].cls, fn, CP_CARM_METHOD };
   }
   return arms;
 }

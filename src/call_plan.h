@@ -302,7 +302,7 @@ int cplan_capture_parents(Compiler *c, int mi, int **out);
    refuses only if the corresponding function is reached at runtime.
    The caller frees the returned arms. */
 enum { CPLAN_SUPER_UNMODELED = -2 };
-typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
+typedef struct { int capture, fn, parent, unbound, held; } CplanBoxedSuper;
 int cplan_boxed_super_step(Compiler *c, int mi, int *st);
 int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out);
 /* First arm above the owner of the saved method at index i. */

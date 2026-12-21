@@ -3776,19 +3776,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
     LocalVar *cv = raw_cv;
     if (cv && const_alias_reads_as_class(c, id)) cv = NULL;
     if (cv && cv->type != TY_UNKNOWN) {
-      if (cv->init_guarded) {
-        /* a read during the const's own Class.new init raises NameError */
-        emit_const_read_open(c, id, cv, b);
-        Buf ref = {0};
-        buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\","
-                      " \"uninitialized constant %s\"), %scst_%s) : %scst_%s)",
-                   nm, nm, slot ? "&" : "", nm, slot ? "&" : "", nm);
-        if (!slot && ch.r.handle) str_read_handle(b, ref.p);
-        else buf_puts(b, ref.p);
-        free(ref.p);
-        emit_const_read_close(c, id, cv, b);
-      }
-      else emit_const_slot_read(c, id, cv, nm, slot, 1, b);
+      emit_const_slot_read(c, id, cv, nm, slot, 1, b);
       return 1;
     }
     /* `include Math` exposes the module's bare constants (#2600) */
@@ -4289,52 +4277,8 @@ void emit_const_lookup_failure(Compiler *c, int id, Buf *b) {
   free(pre.p);
 }
 
-static int emit_constant_expr_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int slot);
 static int emit_constant_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int slot) {
   if (!nt_kind_is_constant(nt_kind(nt, id))) return 0;
-  /* A constant a conditional include or prepend brings (`include M if
-     flag`, elab_const_keys's cmx_mod): read where the run made the class
-     hold the module, CRuby's NameError where it did not */
-  int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
-  if (!slot && cmod >= 0 && ccls >= 0 && cmod < c->nclasses && ccls < c->nclasses) {
-    /* (a constant of the name later in the lookup, cmx_alt: where the class
-       does not hold the module, the read is that one's, of the same type) */
-    int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
-    if (alt >= 0) {
-      int own = nt_const_id(nt, id);
-      const LocalVar *la = comp_const_at(c, id);
-      nt_const_id_set((NodeTable *)nt, id, alt);
-      const LocalVar *lb = comp_const_at(c, id);
-      Buf vb = {0};
-      int ok = la && lb && la != lb && la->type == lb->type;
-      if (ok) emit_constant_expr_plain(c, id, &vb, nt, ty_k, slot);
-      nt_const_id_set((NodeTable *)nt, id, own);
-      if (ok) {
-        Buf va = {0};
-        int r = emit_constant_expr_plain(c, id, &va, nt, ty_k, slot);
-        buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (%s) : (%s))", ccls, cmod,
-                   va.p ? va.p : "0", vb.p ? vb.p : "0");
-        free(va.p); free(vb.p);
-        return r;
-      }
-      free(vb.p);
-    }
-    const char *cn = class_ruby_name(c, ccls), *nm = nt_str(nt, id, "name");
-    buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) || (sp_raise_cls(\"NameError\", \"uninitialized constant ", ccls, cmod);
-    emit_c_escaped(b, cn ? cn : "");
-    buf_puts(b, "::");
-    emit_c_escaped(b, nm ? nm : "");
-    buf_puts(b, "\"), 0)), ");
-    Buf v = {0};
-    int r = emit_constant_expr_plain(c, id, &v, nt, ty_k, slot);
-    buf_puts(b, v.p ? v.p : "0");
-    buf_puts(b, ")");
-    free(v.p);
-    return r;
-  }
-  return emit_constant_expr_plain(c, id, b, nt, ty_k, slot);
-}
-static int emit_constant_expr_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k, int slot) {
   int par = nt_kind(nt, id) == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
   int dynamic = nt_kind(nt, par) == NK_ConstantReadNode && an_const_read_is_value(c, par);
   Buf pre = {0};

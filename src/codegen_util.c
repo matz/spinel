@@ -4432,7 +4432,25 @@ int emit_const_get_mixin(Compiler *c, int id, int k, const char *nm, const Local
   emit_const_mixin_choice(choice, repr_storage_is_handle(lv->type) && !native_handle_wanted(c, id), b);
   return 1;
 }
-void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
+static const LocalVar *const_mixin_fallback_slot(Compiler *c, int id) {
+  const char *key = elab_const_mixin_fallback(c, id);
+  HolderRef alt;
+  return key && holder_const_slot(c, id, key, &alt) ? alt.lv : NULL;
+}
+static void emit_const_slot_value(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
+  if (own && lv->init_guarded && nt_kind(c->nt, id) == NK_ConstantReadNode) {
+    /* a read during the const's own Class.new init raises NameError */
+    emit_const_read_open(c, id, lv, b);
+    Buf ref = {0};
+    buf_printf(&ref, "(sp_init_in_progress_%s ? (sp_raise_cls(\"NameError\","
+                  " \"uninitialized constant %s\"), %scst_%s) : %scst_%s)",
+               key, key, slot ? "&" : "", key, slot ? "&" : "", key);
+    if (!slot && repr_storage_is_handle(lv->type)) str_read_handle(b, ref.p);
+    else buf_puts(b, ref.p);
+    free(ref.p);
+    emit_const_read_close(c, id, lv, b);
+    return;
+  }
   ConstMixinChoice choice;
   if (!slot && const_read_mixin_choice(c, id, lv, &choice)) {
     emit_const_read_open(c, id, NULL, b);
@@ -4452,6 +4470,35 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
     return;
   }
   emit_const_slot_read_at(c, id, lv, key, slot, own, b);
+}
+/* A conditional include or prepend supplies a bare constant only where
+   the class took the module. Select the holder here so a String handle
+   and a read of its bytes follow the same lookup as a scalar. */
+void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
+  int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
+  if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
+    const LocalVar *alt = const_mixin_fallback_slot(c, id);
+    if (alt && const_fallback_matches(c, lv, alt)) {
+      buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
+      emit_const_slot_value(c, id, lv, key, slot, own, b);
+      buf_puts(b, ") : (");
+      emit_const_slot_value(c, id, alt, alt->name, slot, own, b);
+      buf_puts(b, "))");
+      return;
+    }
+    const char *cn = class_ruby_name(c, cls), *nm = nt_str(nt, id, "name");
+    buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) || (sp_raise_cls(\"NameError\", \"uninitialized constant ", cls, mod);
+    emit_c_escaped(b, cn ? cn : "");
+    buf_puts(b, "::");
+    emit_c_escaped(b, nm ? nm : "");
+    buf_puts(b, "\"), 0)), ");
+    emit_const_slot_value(c, id, lv, key, slot, own, b);
+    buf_puts(b, ")");
+    return;
+  }
+  emit_const_slot_value(c, id, lv, key, slot, own, b);
 }
 static void emit_const_slot_read_at(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   /* Expression reads borrow bytes only after choosing the constant.
@@ -9801,16 +9848,8 @@ static void cp_process_read_node(Compiler *c, const int *par, int id, CpLeafInde
     const LocalVar *other = choice.candidate == ch.lv ? choice.fallback : choice.candidate;
     cp_mark_const_live(cp_const_index(c, other), pruned, wl, wl_tail);
   }
-  /* (and the one later in the lookup, where a conditional include did not run: cmx_alt, emit_constant_expr) */
-  int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
-  if (alt >= 0) {
-    int own = nt_const_id(nt, id);
-    nt_const_id_set((NodeTable *)nt, id, alt);
-    const LocalVar *lb = comp_const_at(c, id);
-    nt_const_id_set((NodeTable *)nt, id, own);
-    int cb = lb ? cp_const_index(c, lb) : -1;
-    if (cb >= 0) { hit = 1; cp_mark_const_live(cb, pruned, wl, wl_tail); }
-  }
+  const LocalVar *alt = const_mixin_fallback_slot(c, id);
+  if (alt) cp_mark_const_live(cp_const_index(c, alt), pruned, wl, wl_tail);
   /* (and the top level's the read goes on to while the class's is unset) */
   const LocalVar *ufv = ci2 >= 0 ? const_read_unset_fallback(c, id, ch.lv) : NULL;
   if (ufv && cp_const_index(c, ufv) >= 0) cp_mark_const_live(cp_const_index(c, ufv), pruned, wl, wl_tail);

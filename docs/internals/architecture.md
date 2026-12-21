@@ -315,7 +315,10 @@ For a constant read with a fallback, resolve each key to a slot with
 `holder_const_slot`. Emission can select between two distinct slots
 directly when their declared types and stored representations match.
 This applies to a top-level fallback, a conditional include and a
-conditional assignment in an included module.
+conditional assignment in an included module. For a bare read after a
+conditional mixin, the load record supplies the later key. Pruning keeps
+both slots live. The slot reader checks the actual ancestry for both
+value and handle reads, leaving the node's constant identity intact.
 
 For a write through a constant alias, look up the alias slot and the
 resolved target slot with `holder_const_slot`. If the alias slot has a

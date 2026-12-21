@@ -30297,7 +30297,7 @@ void elab_const_keys(Compiler *c) {
         if (hi >= 0 && !es[hi].cls_ent && es[hi].key) {
           rent[id] = hi + 1;
           /* (a module a conditional include or prepend brings: the read
-             asks at run time whether the class holds it, emit_constant_expr;
+             asks at run time whether the class holds it, emit_const_slot_read;
              where it does not, the constant later in the lookup, cmx_alt) */
           if (cmod >= 0 && k == NK_ConstantReadNode) {
             nt_node_set_int((NodeTable *)nt, id, "cmx_mod", cmod + 1);
@@ -30422,11 +30422,16 @@ int elab_const_write_on_singleton(Compiler *c, int node) {
    names, as elab_const_keys found it; NULL for none (a class's, one the
    record does not bind, a node made since) */
 int elab_const_keys_gen(Compiler *c) { return c->lrec ? c->lrec->ckey_gen : 0; }
+static const char *const_entity_key(const LoadRecord *r, int cid) {
+  return r && r->ckey && cid >= 0 && cid < r->nckey ? r->ckey[cid] : NULL;
+}
 int elab_const_node_id(Compiler *c, int node) {
-  LoadRecord *r = c ? c->lrec : NULL;
-  if (!r || !r->ckey) return -1;
+  if (!c || !c->lrec) return -1;
   int cid = nt_const_id(c->nt, node);
-  return cid >= 0 && cid < r->nckey && r->ckey[cid] ? cid : -1;
+  return const_entity_key(c->lrec, cid) ? cid : -1;
+}
+const char *elab_const_mixin_fallback(Compiler *c, int node) {
+  return const_entity_key(c->lrec, (int)nt_int(c->nt, node, "cmx_alt", 0) - 1);
 }
 int elab_const_id_differs(Compiler *c, int cid) {
   LoadRecord *r = c ? c->lrec : NULL;

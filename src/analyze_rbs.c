@@ -1575,7 +1575,11 @@ static void seed_sig_union_poly(char *sig) {
 }
 static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, const char *kind,
                            const char *cls, const char *name, const char *ret, const char *params) {
-  char key[600]; snprintf(key, sizeof key, "%s %s %s", kind, cls ? cls : "Object", name);
+  /* (whole names too: a key cut short could make two methods one) */
+  const char *kc = cls ? cls : "Object";
+  size_t kl = strlen(kind) + 1 + strlen(kc) + 1 + strlen(name) + 1;
+  char *key = (char *)sp_xmalloc(kl);
+  snprintf(key, kl, "%s %s %s", kind, kc, name);
   /* (the whole text, each union of classes rewritten as master wrote it: a
      seed line has no length limit, so two signatures may differ anywhere) */
   char *rr = sp_xstrdup(ret ? ret : ""), *rp = sp_xstrdup(params ? params : "");
@@ -1596,10 +1600,11 @@ static void seed_decl_note(SeedDecl **tab, int *n, int *cap, ANameHash *index, c
       exit(1);
     }
     free(sig);
+    free(key);
     return;
   }
   if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *tab = (SeedDecl *)sp_xrealloc(*tab, sizeof(SeedDecl) * (size_t)*cap); }
-  (*tab)[*n].key = sp_xstrdup(key); (*tab)[*n].sig = sig;
+  (*tab)[*n].key = key; (*tab)[*n].sig = sig;
   anh_add(index, (*tab)[*n].key); (*n)++;
 }
 
@@ -2319,7 +2324,7 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
   SeedMixinDeferred *mixd = NULL; int nmixd = 0, capmixd = 0;
   ANameHash decl_index = {0};
   SeedDecl *decls = NULL; int ndecls = 0, capdecls = 0;
-  const char *cur_cname = NULL; char cur_cname_buf[300]; cur_cname_buf[0] = 0;
+  char *cur_cname = NULL;   /* the whole name (seed_decl_note keys methods by it) */
   int cur_ci = -1;       /* current class index; -2 = top level (Object) */
   char src[512] = "";    /* `src FILE:LINE` (--positions): where the next seed is from */
   /* (getline: a signature of many class unions passes any fixed line size) */
@@ -2341,7 +2346,7 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
       }
     }
     if (sp_streq(kw, "class")) {
-      snprintf(cur_cname_buf, sizeof cur_cname_buf, "%s", a1 ? a1 : ""); cur_cname = cur_cname_buf;
+      free(cur_cname); cur_cname = sp_xstrdup(a1 ? a1 : "");
       if (a1 && sp_streq(a1, "Object")) cur_ci = -2;
       else cur_ci = a1 ? seed_class_index(c, a1) : -1;
       src[0] = '\0';
@@ -2377,6 +2382,7 @@ void apply_rbs_seeds(Compiler *c, const char *path) {
     }
   }
   free(line);
+  free(cur_cname);
   fclose(f);
   g_mixd = mixd; g_nmixd = nmixd;
   for (int i = 0; i < nmixd; i++)

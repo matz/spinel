@@ -1214,17 +1214,76 @@ int emit_op_proc_source_location(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to);
-/* Copies carry the selected definition across bind and unbind. A new
-   capture takes it from its concrete arm, never from the dispatch entry. */
-static int emit_method_definition(Compiler *c, int mi, int source, int from_super, Buf *b) {
-  if (!c->has_capture_definitions) return 0;
-  if (source > 0) {
-    buf_printf(b, "sp_bm_set_definition(_t%d->definition, 0, ", source);
-    return 1;
+/* Keep the wrapper for invocation. For a known user object the
+   underlying function is the same equality key as a direct capture. */
+static int emit_held_target(Compiler *c, int mi, int box, Buf *b) {
+  if (box <= 0) return 0;
+  int n;
+  CplanClassArm *arms = cplan_held_targets(c, mi, &n);
+  if (n) {
+    buf_puts(b, "sp_bm_set_held_target(");
+    for (int i = 0; i < n; i++) {
+      emit_bam_cls_test(c, box, arms[i].cls, b);
+      buf_printf(b, " ? (sp_int)(uintptr_t)&%s : ", mc_method(c, &c->scopes[arms[i].mi]));
+    }
+    buf_puts(b, "0, ");
   }
+  free(arms);
+  return n > 0;
+}
+
+/* A bind or direct capture starts at its receiver's class. Read it
+   from the same evaluated value, including a subclass in an inherited
+   helper. A super_method starts at the selected parent instead. */
+typedef struct { int cls, object, self, boxed; const char *self_cls; } MethodOrigin;
+static void emit_method_origin(Compiler *c, int mi, MethodOrigin o, Buf *b) {
+  int k = o.cls;
+  if (o.self_cls) buf_printf(b, "(%s).cls_id", o.self_cls);
+  else if (o.boxed > 0) {
+    int owner = mi >= 0 ? c->scopes[mi].class_id : -1;
+    if (owner >= 0 && class_is_exc_subclass(c, owner)) buf_printf(b, "sp_exc_user_cls_id(_t%d)", o.boxed);
+    else if (owner >= 0 && comp_plain_class(c, owner))
+      buf_printf(b, "sp_bm_object_class(_t%d)", o.boxed);
+    else emit_obj_switch_key(c, o.boxed, b);
+  }
+  else if ((!o.object && !o.self) || k < 0 || (!class_has_subclass(c, k) && !c->classes[k].is_singleton_of) ||
+           comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_native_class ||
+           is_builtin_reopen(c->classes[k].name)) buf_printf(b, "%d", k);
+  else if (o.object && comp_plain_class(c, k))
+    buf_printf(b, "sp_box_nullable_obj_dyn(_t%d, 0).cls_id", o.object);
+  else if (o.object) {
+    Buf ptr = {0};
+    buf_printf(&ptr, "((sp_%s *)_t%d)", c->classes[k].c_name, o.object);
+    buf_printf(b, "_t%d ? ", o.object);
+    emit_obj_dispatch_key(c, k, ptr.p, b);
+    buf_puts(b, " : -1");
+    free(ptr.p);
+  }
+  else emit_obj_dispatch_key(c, k, g_cg.self.self, b);
+}
+
+/* Bind and unbind copy the selected definition. Only a bound Method
+   keeps a lookup class, used for equality with a super_method. */
+static int emit_method_definition(Compiler *c, int mi, int source, MethodOrigin o, Buf *b) {
+  int copy = source > 0 && (c->has_capture_definitions || mi < 0 || bam_poly_wrapper(c, mi));
   int def = comp_capture_def_scope(c, mi);
-  if (def) buf_printf(b, "sp_bm_set_definition(&_sp_def_%d, %d, ", def, from_super);
-  return def;
+  int original = !copy && !def ? cplan_alias_original(c, mi) : -1;
+  /* Without a parent lookup or a changing receiver class there is
+     no other origin to distinguish for the same object. */
+  if (o.cls >= 0 && !class_has_subclass(c, o.cls) && !c->classes[o.cls].is_singleton_of &&
+      an_calls_named_first(c, "super_method") < 0) o = (MethodOrigin){ .cls = -1 };
+  if (!copy && !def && original < 0 && o.cls < 0 && !o.self_cls && o.boxed <= 0) return 0;
+  if (original >= 0) buf_printf(b, "sp_bm_set_alias_target((sp_int)(uintptr_t)&%s, ", mc_method(c, &c->scopes[original]));
+  else if (copy) buf_printf(b, "sp_bm_copy_definition(_t%d, ", source);
+  else {
+    buf_puts(b, "sp_bm_set_definition(");
+    if (def) buf_printf(b, "&_sp_def_%d", def);
+    else buf_puts(b, "NULL");
+    buf_puts(b, ", ");
+  }
+  emit_method_origin(c, mi, o, b);
+  buf_puts(b, ", ");
+  return 1;
 }
 
 /* The UnboundMethod copy of the Method in _t<tvu> (its ident read ahead into
@@ -1240,7 +1299,7 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   if (tbu)
     buf_printf(b, "({ sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil(); ",
                tbu, tvu, tvu);
-  int definition = emit_method_definition(c, tmu, tvu, 0, b);
+  int definition = emit_method_definition(c, tmu, tvu, (MethodOrigin){ .cls = -1 }, b);
   buf_puts(b, "sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
@@ -1323,7 +1382,10 @@ static void emit_super_method_value_on(Compiler *c, int recv, int tvp, int pmip,
 static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_unb, const char *self, int self_cls, int taken, Buf *b) {
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
   const char *pp = proc_params_arg(method_proc_params(c, pmip));
-  int definition = emit_method_definition(c, pmip, 0, !sup_unb, b);
+  const Scope *parent = &c->scopes[pmip];
+  int owner = parent->origin_module_ci ? parent->origin_module_ci - 1 : parent->class_id;
+  MethodOrigin origin = { .cls = sup_unb ? -1 : owner };
+  int definition = emit_method_definition(c, pmip, 0, origin, b);
   int keep_class = c->has_capture_definitions && !sup_unb && c->scopes[pmip].is_cmethod && (taken >= 0 || !self);
   if (keep_class) buf_puts(b, "sp_bm_set_self_class(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
@@ -1832,7 +1894,8 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     free(arms.p); free(base.p);
   }
   if (set_cls) buf_puts(b, "sp_bm_set_self_cls(");
-  int definition = emit_method_definition(c, t2, source, 0, b);
+  MethodOrigin origin = { .cls = bind_from, .object = !bam_poly && bind_from >= 0 ? bt : 0, .boxed = tchk };
+  int definition = emit_method_definition(c, t2, source, origin, b);
   if (ident) buf_puts(b, "sp_bm_set_group(");
   if (held) buf_puts(b, "sp_bm_set_held(");
   if (ident) buf_puts(b, "sp_bm_set_ident(");
@@ -3806,7 +3869,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
      address cannot say that two UnboundMethods are one method */
   char uidb[256];
   const char *uident = method_builtin_ident(c, id, umi, 1, uidb, sizeof uidb);
-  int definition = emit_method_definition(c, umi, 0, 0, b);
+  int definition = emit_method_definition(c, umi, 0, (MethodOrigin){ .cls = -1 }, b);
   if (uident) buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   /* a synthesized __bam_N forwarder is an implementation detail: the name
@@ -4503,7 +4566,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     }
     if (ctor_cls >= 0 || self_cls) buf_puts(b, "sp_bm_set_self_class(");
     emit_bm_self_keep_open(c, recv, set_cls, b);
-    int definition = emit_method_definition(c, mi, 0, 0, b);
+    int from = mi >= 0 ? method_obj_from_class(c, id) : -1;
+    MethodOrigin origin = { .cls = ctor_cls >= 0 ? ctor_cls : from, .self_cls = self_cls,
+                            .self = self_bound && !self_is_main_raw(c, id) };
+    if (self_rooted && !held && recv >= 0 && ty_is_object(repr_as_ty(c, recv))) origin.object = self_tmp;
+    int target = held && !ident && emit_held_target(c, mi, tbr, b);
+    int definition = emit_method_definition(c, mi, 0, origin, b);
     if (grp) buf_puts(b, "sp_bm_set_group(");
     if (held) buf_puts(b, "sp_bm_set_held(");
     if (ident) buf_puts(b, "sp_bm_set_ident(");
@@ -4773,7 +4841,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       else buf_puts(b, ", (sp_int)-1"); }
     if (mi >= 0) {
       buf_puts(b, ", ");
-      emit_method_desc_args(c, id, mi, method_obj_from_class(c, id), disp, (MethodDescArgs){ .recv = tbr, .desc = desc }, b);
+      emit_method_desc_args(c, id, mi, from, disp, (MethodDescArgs){ .recv = tbr, .desc = desc }, b);
     }
     else if (bop) {
       /* (the facts name Array for each of the ops; none answered is nil) */
@@ -4839,6 +4907,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       buf_printf(b, ", (sp_int)%uu)", builtin_name_group_hash(ident && hash ? hash + 1 : disp));
     }
     if (definition) buf_puts(b, ")");
+    if (target) buf_puts(b, ")");
     emit_bm_self_keep_close(c, recv, set_cls, self_box_ty, self_tmp, b);
     if (self_cls) buf_printf(b, ", %s)", self_cls);
     else if (ctor_cls >= 0) buf_printf(b, ", ((sp_Class){%d, NULL}))", ctor_cls);

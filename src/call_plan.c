@@ -26624,6 +26624,40 @@ CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n) {
   return sym && site >= 0 ? cplan_capture_class_arms(c, site, sym, n) : NULL;
 }
 
+/* An alias can keep a second copy of the same def so a subclass
+   override cannot take it over (alias_body_copy). Prefer the emitted
+   original as identity, while keeping the copy for invocation. */
+int cplan_alias_original(Compiler *c, int mi) {
+  if (mi < 0 || c->scopes[mi].shadow != SHADOW_INC) return -1;
+  const Scope *s = &c->scopes[mi];
+  if (s->is_include_copy || s->origin_module_ci || s->is_cmethod || cplan_versioned_capture(c, mi)) return -1;
+  int t = comp_method_version(c, s->class_id, comp_scope_user_name(s), 0, s->def_node, NULL);
+  if (t < 0 || t == mi || c->scopes[t].class_id != s->class_id) return -1;
+  int pf = scope_proc_form_of(c, t), fn = pf >= 0 ? pf : t;
+  return scope_is_emitted(c, fn) ? fn : -1;
+}
+
+/* A held Method invokes a site-specific wrapper. Only an ordinary
+   object with a fixed, emitted target can share a direct capture's
+   function key. Versioned and conditional methods have other keys. */
+CplanClassArm *cplan_held_targets(Compiler *c, int mi, int *n) {
+  int count;
+  CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &count);
+  *n = 0;
+  for (int i = 0; i < count; i++) {
+    int t = arms[i].mi, k = arms[i].cls;
+    if (arms[i].kind != CP_CARM_METHOD || t < 0 || !comp_plain_class(c, k)) continue;
+    const Scope *s = &c->scopes[t];
+    if (s->is_cmethod || s->class_id < 0 || cplan_versioned_capture(c, t) ||
+        (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0))) continue;
+    int pf = scope_proc_form_of(c, t), fn = pf >= 0 ? pf : t;
+    int original = cplan_alias_original(c, t);
+    if (original >= 0) fn = original;
+    if (scope_is_emitted(c, fn)) arms[(*n)++] = (CplanClassArm){ k, fn, CP_CARM_METHOD };
+  }
+  return arms;
+}
+
 /* A parent that only undefines an inherited method has no function
    for super to find. Start the reflective lookup at that table. */
 static int capture_undef_parent(Compiler *c, const Scope *source, int *body) {

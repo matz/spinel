@@ -58,6 +58,7 @@ typedef struct {
   const FxNest *nest;       /* FX_M_DEF: the lexical scopes where the def is
                                  written; NULL for those of lexical (fx_frame_nest) */
   int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
+  unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
   int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
   int argc;                   /* FX_M_EXTM: the arity of the row of the table */
@@ -687,6 +688,7 @@ static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_re_graphemes(const char *s);
 static sp_RbVal fx_re_last(void);
 static const char *fx_gvar_canon(const char *name);
+static unsigned fx_gvar_alias_gen;
 static FxConst *fx_gvar_slot(sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);

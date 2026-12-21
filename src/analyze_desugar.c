@@ -27563,7 +27563,8 @@ static int visit_parameter(const NodeTable *nt, int p, const char *kind, const c
   case DPN_NONE: return 0;
   case DPN_NAMELESS: name = NULL; break;
   case DPN_WRITTEN: break;
-  default: name = nt_str(nt, p, "name") ? nt_wname(nt, p) : anon; break;
+  /* (a long name as written, not as held: nt_name_bounded) */
+  default: name = nt_str(nt, p, "name") ? nt_name_written(nt_wname(nt, p)) : anon; break;
   }
   visit(data, kind, name);
   return 1;

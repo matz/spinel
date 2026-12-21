@@ -11139,7 +11139,8 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
       if (!src->is_module_function) src->is_transplanted_source = 1;
       continue;
     }
-    int guarded = guard && !src->is_cmethod && !src->shadow;
+    /* (a module function's instance side too: the include's cell guards its copy as an instance method's) */
+    int guarded = guard && (!src->is_cmethod || src->is_module_function) && !src->shadow;
     if (viasuper) guarded = 0;
     /* (a module's guarded copy under a guarded include that runs after the module's own: the include's cell is the
        later of the two, and the class's copy is guarded by it) */

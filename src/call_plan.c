@@ -27291,22 +27291,27 @@ static int nil_scalar_may_nil(Compiler *c, int v) {
 int cplan_nil_scalar_value(Compiler *c, int v, TyKind t) {
   return ty_is_string(t) ? repr_of(c, v).may_nil : nil_scalar_may_nil(c, v);
 }
-int cplan_nil_scalar_reach(Compiler *c, int id) {
+/* Receiver forms that can never evaluate to nil at runtime. */
+static int nil_scalar_never_nil(const NodeTable *nt, int recv) {
+  int r = nt_paren_single(nt, recv);
+  if (r >= 0 && nt_kind(nt, r) == NK_StatementsNode) {
+    int n = 0; const int *v = nt_arr(nt, r, "body", &n);
+    r = v && n == 1 ? nt_paren_single(nt, v[0]) : -1;
+  }
+  if (r < 0) return 0;
+  NodeKind rk = nt_kind(nt, r);
+  return rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SelfNode;
+}
+/* Shared eligibility for cplan_nil_scalar_target and cplan_nil_scalar_reach:
+   NilClass defines a public `name` directly, no top-level / Kernel /
+   BasicObject / private Object / yielding Object method intercepts it, and
+   `core` (String/Integer/Float) does not reopen `name`. Sets *nil_mi_out to
+   NilClass's scope index when non-NULL. */
+static int cplan_nil_scalar_eligible(Compiler *c, int id, const char *name, int core, int *nil_mi_out) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
-  const char *name = cplan_call_name(nt, id);
-  int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || !cplan_nil_scalar_form_ok(c, id, name)) return 0;
-  TyKind rt = comp_ntype(c, recv);
-  int core = ty_is_string(rt) ? CORE_STRING
-           : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
-  if (core < 0) return 0;
-  /* (nil's own method of the name, as cplan_nil_lookup binds it, is first in NilClass's chain: the shape's
-     answer is cached, where the nil test and the binding below walk the value and the record) */
-  int nk0 = comp_core_class(c, CORE_NILCLASS);
+  int nk = comp_core_class(c, CORE_NILCLASS);
   MethodLookup nml = { .def_class = -1 };
-  if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
-  if (!cplan_nil_scalar_value(c, recv, rt)) return 0;
+  if (nk < 0 || call_target(c, -1, nk, name, CT_METHODS, &nml) < 0 || nml.def_class != nk) return 0;
   CplanNilLookup nl = cplan_nil_lookup(c, id, name);
   if (nl.mi < 0 || nl.owner != CNL_NILCLASS) return 0;
   /* a method of the name on Kernel, BasicObject or at the top level, or
@@ -27326,10 +27331,36 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   }
   /* (a private or protected one keeps the old path: the boxed dispatch
      does not check visibility) */
-  int nk = comp_core_class(c, CORE_NILCLASS);
   if (cplan_method_vis(c, id, nk, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
   int k = comp_core_class(c, core);
-  return k < 0 || call_target(c, id, k, name, 0, NULL) < 0;
+  if (k >= 0 && call_target(c, id, k, name, 0, NULL) >= 0) return 0;
+  if (nil_mi_out) *nil_mi_out = nl.mi;
+  return 1;
+}
+
+int cplan_nil_scalar_target(Compiler *c, int id, const char *name, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return -1;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nil_scalar_never_nil(nt, recv)) return -1;
+  if (!name || !cplan_nil_scalar_form_ok(c, id, name)) return -1;
+  int core = ty_is_string(rt) ? CORE_STRING
+           : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT : -1;
+  if (core < 0) return -1;
+  int nmi = -1;
+  return cplan_nil_scalar_eligible(c, id, name, core, &nmi) ? nmi : -1;
+}
+
+int cplan_nil_scalar_reach(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
+  const char *name = cplan_call_name(nt, id);
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || recv < 0) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (cplan_nil_scalar_target(c, id, name, rt) < 0) return 0;
+  if (repr_as_ty(c, id) != TY_POLY && !cplan_nil_scalar_value(c, recv, rt)) return 0;
+  return 1;
 }
 
 /* MatchData inherits != and === from == unless it supplies the
@@ -27374,7 +27405,7 @@ int cplan_matchdata_reopen_boxed(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || !cplan_nil_scalar_form_ok(c, id, name)) return 0;
+  if (recv < 0 || nil_scalar_never_nil(nt, recv) || !cplan_nil_scalar_form_ok(c, id, name)) return 0;
   /* (a block into Object's method of the name that yields keeps the old
      path, as cplan_nil_scalar_reach) */
   int oc = comp_core_class(c, CORE_OBJECT), nk = comp_core_class(c, CORE_NILCLASS);

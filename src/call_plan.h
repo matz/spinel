@@ -2519,6 +2519,10 @@ int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name);
    method, and a String, an Integer or Float beside Object's public one or
    that may be nil) */
 int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKind rt);
+/* Public NilClass method scope index that may intercept a String/Integer/Float
+   call `id` when the receiver is nil at runtime (same eligibility as
+   cplan_nil_scalar_reach, without checking receiver nullability), or -1. */
+int cplan_nil_scalar_target(Compiler *c, int id, const char *name, TyKind rt);
 /* the most splats the boxed default arm spreads into Object's method */
 #define POLY_OBJ_SPREAD_MAX 8
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name);

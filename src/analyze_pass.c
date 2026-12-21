@@ -27687,6 +27687,11 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         changed |= bind_call_params(c, id, bmi);
         continue;
       }
+      /* A String, Integer or Float call that may dispatch to NilClass's
+         public method at runtime (cplan_nil_scalar_reach) also binds its
+         arguments into NilClass's method. */
+      int nil_mi = cplan_nil_scalar_target(c, id, cplan_call_name(nt, id), rt);
+      if (nil_mi >= 0) changed |= bind_call_params(c, id, nil_mi);
       /* A number's reaches Numeric's ahead of Object's. */
       if (cplan_numeric_reach(c, id, rt, name)) {
         int nci = comp_core_class(c, CORE_NUMERIC);

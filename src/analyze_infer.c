@@ -5230,6 +5230,15 @@ TyKind infer_call(Compiler *c, int id) {
       answers = c->scopes[m].class_id >= 0 && !ty_is_unknown_or_void((TyKind)c->scopes[m].ret);
     if (answers) t = TY_POLY;
   }
+  /* a String, Integer or Float call whose name NilClass defines publicly
+     dispatches boxed at codegen (cplan_nil_scalar_reach -> emit_call_reboxed),
+     so its return type must be TY_POLY to hold NilClass's answer and keep
+     emit_poly_builtin_default_at aligned with the TY_POLY-receiver default. */
+  if (!an_builtin_only && !ty_is_untyped(t) && t != TY_VOID) {
+    int nrv = nt_ref(c->nt, id, "receiver");
+    if (nrv >= 0 && cplan_nil_scalar_target(c, id, cplan_call_name(c->nt, id), infer_type(c, nrv)) >= 0)
+      t = TY_POLY;
+  }
   /* a Class value the boxed receiver holds answers by its class method of
      the name, which the dispatch arms ahead of the builtin's shortcut
      (cplan_cls_value_arm): the slot holds that answer too */

@@ -14488,7 +14488,7 @@ static int instance_targets(Compiler *c, int id, TyKind rt, int **out) {
   }
   /* A saved dynamic capture can observe the live parent even without
      a bind. Retain the same version cells and bodies as a fixed capture. */
-  if (n && c->has_capture_definitions && an_calls_named_first(c, "super_method") >= 0) {
+  if (n && c->has_capture_definitions && elab_reads_super_method(c)) {
     for (int i = 0, roots = n; i < roots; i++) {
       int *parents;
       int count = cplan_capture_parents(c, (*out)[i], &parents);
@@ -14503,7 +14503,7 @@ static int instance_targets(Compiler *c, int id, TyKind rt, int **out) {
     }
   }
   /* Binding also needs the fixed parents reachable from these functions. */
-  if (n && an_calls_named_first(c, "super_method") >= 0 && held_bind_used(c)) {
+  if (n && elab_reads_super_method(c) && held_bind_used(c)) {
     unsigned char *behind = capture_parents_behind_mixin(c, sym);
     for (int i = 0; i < n; i++) {
       int parent;
@@ -14563,7 +14563,7 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
    including the proc form of a method that takes a block. */
 void cplan_record_held_methods(Compiler *c) {
   int bind = held_bind_used(c);
-  if (!bind && an_calls_named_first(c, "super_method") < 0) return;
+  if (!bind && !elab_reads_super_method(c)) return;
   int *ids = NULL;
   int n = an_unbound_method_captures(c, &ids);
   if (!n) { free(ids); return; }
@@ -16190,7 +16190,7 @@ static const SelfOnlyFacts *self_only_gather(Compiler *c) {
      aasm's `record.method(subject)`, whose arms name each method, had
      Date#marshal_load's `initialize(jd, sg, nil, ...)` checked against
      DateTime's. */
-  int reach_up = an_calls_named_first(c, "super_method") >= 0 || an_calls_named_first(c, "unbind") >= 0;
+  int reach_up = elab_reads_super_method(c) || an_calls_named_first(c, "unbind") >= 0;
   if (!reach_up &&
       (nt->has_nul_str || nt_sym_lookup(nt, "super_method", 12) || nt_sym_lookup(nt, "unbind", 6))) {
     static const NodeKind lit_kinds[] = { NK_SymbolNode, NK_StringNode };
@@ -25985,7 +25985,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
   /* A subclass can ask for its parent before any definition has run. */
-  int capture = nd && comp_capture_def_scope(c, dto[0]) && an_calls_named_first(c, "super_method") >= 0;
+  int capture = nd && comp_capture_def_scope(c, dto[0]) && elab_reads_super_method(c);
   if (!late && capture) kind = VK_NOMETHOD;
   /* (an implied conversion's call that finds no method makes none: CRuby asks for the method before it calls it,
      rb_check_funcall, and calls only a method_missing of the program's) */
@@ -26742,7 +26742,7 @@ static int capture_undef_parent(Compiler *c, const Scope *source, int *body) {
    reachability and binding, even if only an override is ever named. */
 int cplan_capture_parents(Compiler *c, int mi, int **out) {
   *out = NULL;
-  if (!c->has_capture_definitions || mi < 0 || an_calls_named_first(c, "super_method") < 0) return 0;
+  if (!c->has_capture_definitions || mi < 0 || !elab_reads_super_method(c)) return 0;
   int p = cplan_super_method_target(c, mi), n = 0, cap = 0;
   /* A guard's last arm continues at its own parent. Keep the cells
      read by that suffix of cplan_super_method_arms as well. */
@@ -30134,7 +30134,7 @@ void ver_entries_build(Compiler *c) {
   comp_ver_asking(c, 1);
   /* A subclass's super_method may be the only reader of the parent.
      Its first use may precede the installation. Keep the whole history. */
-  if (c->has_capture_definitions && an_calls_named_first(c, "super_method") >= 0) {
+  if (c->has_capture_definitions && elab_reads_super_method(c)) {
     for (int i = 1; i < c->nscopes; i++) {
       const Scope *s = &c->scopes[i];
       if (s->is_proc_form || s->replaced || !s->name) continue;

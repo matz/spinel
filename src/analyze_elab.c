@@ -246,6 +246,7 @@ struct LoadRecord {
   char **refl_capt; int nrefl_capt, crefl_capt;      /* ...a Method's maker that takes the entry, as a call */
   char **refl_maker; int nrefl_maker, crefl_maker;   /* ...a Method's maker that does not (LR_REFL_MAKER, elab_method_captured) */
   char **refl_fixed[2]; int nrefl_fixed[2], crefl_fixed[2];   /* ...the table's readers but a respond_to? or method_defined? of an instance's (elab_method_reflected's class side under an extend) */
+  unsigned char refl_super_method;      /* a direct call or a literal send of super_method */
   unsigned char refl_capture_any;       /* a Method or UnboundMethod of a computed name */
   unsigned char refl_any;               /* ...and one names a name the record cannot read */
   unsigned char refl_inst_value;        /* ...or lists the instance methods of a class the run gives (lr_list_class_value_shape), by the table */
@@ -4861,6 +4862,7 @@ static void lr_refl_take(Compiler *c) {
     int ac = 0, a = 0, pq;
     const int *av = call_args(nt, n, &ac);
     const char *rn = call_sent_name(nt, n, &a);
+    if (rn && is_super_method_name(rn)) r->refl_super_method = 1;
     /* A computed send can itself be a Method maker. Its arms are
        materialized after aliases have been registered. */
     if (!rn) {
@@ -28168,11 +28170,17 @@ static int lr_super_edit_supported(Compiler *c, int cls, int sg, const char *nam
   return 1;
 }
 
+/* Literal sends are normalized after version planning. Later passes can
+   also synthesize calls that were absent from the source record. */
+int elab_reads_super_method(Compiler *c) {
+  return (c->lrec && c->lrec->refl_super_method) || an_calls_named_first(c, "super_method") >= 0;
+}
+
 /* A Method of an override can reach earlier definitions even if the
    program never calls the parent class by name. */
 void elab_mark_super_captures(Compiler *c) {
   LoadRecord *r = c->lrec;
-  if (!r || !r->recorded || an_calls_named_first(c, "super_method") < 0) return;
+  if (!r || !r->recorded || !elab_reads_super_method(c)) return;
   for (int i = 0; i < r->nhist; i++) {
     LrHist *h = &r->hist[i];
     h->capture_undef = 0;

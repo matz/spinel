@@ -5211,6 +5211,20 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
         if (!dup) cand[ncand++] = (char *)wn;
       }
+      /* ...and on a builtin with constants of its own (Process::WUNTRACED, Float::INFINITY, File::SEPARATOR), those
+         the compiler knows, each arm answered as the literal form is: one the builtin lacks answers false */
+      const char *brn = nt_kind(nt, recv) == NK_ConstantReadNode && rci < 0 ? nt_str(nt, recv, "name") : NULL;
+      if (brn && (sp_streq(brn, "Float") || sp_streq(brn, "Math") || sp_streq(brn, "Regexp") ||
+                  sp_streq(brn, "Complex") || sp_streq(brn, "File") || sp_streq(brn, "IO") || sp_streq(brn, "Process"))) {
+        int ns = 0; while (builtin_scoped_const_name_at(ns)) ns++;
+        cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + ns + 1));
+        for (int w = 0; w < ns; w++) {
+          const char *wn = builtin_scoped_const_name_at(w);
+          int dup = 0;
+          for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
+          if (!dup) cand[ncand++] = (char *)wn;
+        }
+      }
     }
     /* const_get on Object, or on a class or module (Object's names come last in its lookup), also reads the builtin top-level names (String,
        Comparable, ARGV, StandardError: comp_wellknown_const_at and

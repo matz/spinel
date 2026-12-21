@@ -14287,6 +14287,48 @@ int const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const ch
   if (!nm || strstr(nm, "::")) return 0;
   return (rk >= 0 && !c->classes[rk].is_builtin_const) || io_const_recv_name(c, recv) != NULL;
 }
+enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
+static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPED_CONSTS[] = {
+  { SC_FLOAT, "MAX", TY_FLOAT }, { SC_FLOAT, "MIN", TY_FLOAT }, { SC_FLOAT, "EPSILON", TY_FLOAT },
+  { SC_FLOAT, "INFINITY", TY_FLOAT }, { SC_FLOAT, "NAN", TY_FLOAT },
+  { SC_FLOAT, "DIG", TY_INT }, { SC_FLOAT, "MANT_DIG", TY_INT }, { SC_FLOAT, "RADIX", TY_INT },
+  { SC_FLOAT, "MAX_EXP", TY_INT }, { SC_FLOAT, "MIN_EXP", TY_INT },
+  { SC_FLOAT, "MAX_10_EXP", TY_INT }, { SC_FLOAT, "MIN_10_EXP", TY_INT },
+  { SC_MATH, "PI", TY_FLOAT }, { SC_MATH, "E", TY_FLOAT },
+  { SC_COMPLEX, "I", TY_COMPLEX },
+  { SC_REGEXP, "IGNORECASE", TY_INT }, { SC_REGEXP, "EXTENDED", TY_INT },
+  { SC_REGEXP, "MULTILINE", TY_INT }, { SC_REGEXP, "FIXEDENCODING", TY_INT },
+  { SC_REGEXP, "NOENCODING", TY_INT },
+  { SC_FILE, "SEPARATOR", TY_STRING }, { SC_FILE, "PATH_SEPARATOR", TY_STRING },
+  { SC_FILE, "ALT_SEPARATOR", TY_STRING },
+  /* File::Constants / IO flags, whence, event masks, NULL */
+  { SC_IO, "RDONLY", TY_INT }, { SC_IO, "WRONLY", TY_INT }, { SC_IO, "RDWR", TY_INT },
+  { SC_IO, "CREAT", TY_INT }, { SC_IO, "EXCL", TY_INT }, { SC_IO, "TRUNC", TY_INT },
+  { SC_IO, "APPEND", TY_INT }, { SC_IO, "NONBLOCK", TY_INT }, { SC_IO, "BINARY", TY_INT },
+  { SC_IO, "NOFOLLOW", TY_INT }, { SC_IO, "NOCTTY", TY_INT }, { SC_IO, "SYNC", TY_INT },
+  { SC_IO, "DSYNC", TY_INT }, { SC_IO, "SHARE_DELETE", TY_INT },
+  { SC_IO, "LOCK_SH", TY_INT }, { SC_IO, "LOCK_EX", TY_INT },
+  { SC_IO, "LOCK_UN", TY_INT }, { SC_IO, "LOCK_NB", TY_INT },
+  { SC_IO, "FNM_NOESCAPE", TY_INT }, { SC_IO, "FNM_PATHNAME", TY_INT }, { SC_IO, "FNM_DOTMATCH", TY_INT },
+  { SC_IO, "FNM_CASEFOLD", TY_INT }, { SC_IO, "FNM_EXTGLOB", TY_INT },
+  { SC_IO, "FNM_SYSCASE", TY_INT }, { SC_IO, "FNM_SHORTNAME", TY_INT },
+  { SC_IO, "SEEK_SET", TY_INT }, { SC_IO, "SEEK_CUR", TY_INT }, { SC_IO, "SEEK_END", TY_INT },
+  { SC_IO, "READABLE", TY_INT }, { SC_IO, "PRIORITY", TY_INT }, { SC_IO, "WRITABLE", TY_INT },
+  { SC_IO, "NULL", TY_STRING },
+  { SC_PROCESS, "CLOCK_MONOTONIC", TY_INT }, { SC_PROCESS, "CLOCK_REALTIME", TY_INT },
+  { SC_PROCESS, "CLOCK_PROCESS_CPUTIME_ID", TY_INT }, { SC_PROCESS, "CLOCK_THREAD_CPUTIME_ID", TY_INT },
+  { SC_PROCESS, "PRIO_PROCESS", TY_INT }, { SC_PROCESS, "PRIO_PGRP", TY_INT },
+  { SC_PROCESS, "PRIO_USER", TY_INT }, { SC_PROCESS, "WNOHANG", TY_INT }, { SC_PROCESS, "WUNTRACED", TY_INT },
+  { SC_PROCESS, "RLIM_INFINITY", TY_POLY }, { SC_PROCESS, "RLIM_SAVED_MAX", TY_POLY },
+  { SC_PROCESS, "RLIM_SAVED_CUR", TY_POLY },
+  { 0, NULL, TY_UNKNOWN }
+};
+/* See compiler.h. */
+const char *builtin_scoped_const_name_at(int i) {
+  int n = 0;
+  while (AN_SCOPED_CONSTS[n].name) n++;
+  return i >= 0 && i < n ? AN_SCOPED_CONSTS[i].name : NULL;
+}
 TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, const char *nm) {
   if (!nm) return TY_UNKNOWN;
   if (par_id >= 0) {
@@ -14294,7 +14336,6 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
     if (bn) par_nm = bn;
     else if (const_node_class_index(c, par_id) >= 0) par_nm = NULL;
   }
-  enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
   unsigned char grp = 0;
   if (comp_const_path_on_math(c, par_id) || (par_id < 0 && par_nm && sp_streq(par_nm, "Math"))) grp = SC_MATH;
   else if (par_nm && sp_streq(par_nm, "Float")) grp = SC_FLOAT;
@@ -14312,41 +14353,6 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
     grp = SC_PROCESS;
   }
   if (!grp) return TY_UNKNOWN;
-  static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPED_CONSTS[] = {
-    { SC_FLOAT, "MAX", TY_FLOAT }, { SC_FLOAT, "MIN", TY_FLOAT }, { SC_FLOAT, "EPSILON", TY_FLOAT },
-    { SC_FLOAT, "INFINITY", TY_FLOAT }, { SC_FLOAT, "NAN", TY_FLOAT },
-    { SC_FLOAT, "DIG", TY_INT }, { SC_FLOAT, "MANT_DIG", TY_INT }, { SC_FLOAT, "RADIX", TY_INT },
-    { SC_FLOAT, "MAX_EXP", TY_INT }, { SC_FLOAT, "MIN_EXP", TY_INT },
-    { SC_FLOAT, "MAX_10_EXP", TY_INT }, { SC_FLOAT, "MIN_10_EXP", TY_INT },
-    { SC_MATH, "PI", TY_FLOAT }, { SC_MATH, "E", TY_FLOAT },
-    { SC_COMPLEX, "I", TY_COMPLEX },
-    { SC_REGEXP, "IGNORECASE", TY_INT }, { SC_REGEXP, "EXTENDED", TY_INT },
-    { SC_REGEXP, "MULTILINE", TY_INT }, { SC_REGEXP, "FIXEDENCODING", TY_INT },
-    { SC_REGEXP, "NOENCODING", TY_INT },
-    { SC_FILE, "SEPARATOR", TY_STRING }, { SC_FILE, "PATH_SEPARATOR", TY_STRING },
-    { SC_FILE, "ALT_SEPARATOR", TY_STRING },
-    /* File::Constants / IO flags, whence, event masks, NULL */
-    { SC_IO, "RDONLY", TY_INT }, { SC_IO, "WRONLY", TY_INT }, { SC_IO, "RDWR", TY_INT },
-    { SC_IO, "CREAT", TY_INT }, { SC_IO, "EXCL", TY_INT }, { SC_IO, "TRUNC", TY_INT },
-    { SC_IO, "APPEND", TY_INT }, { SC_IO, "NONBLOCK", TY_INT }, { SC_IO, "BINARY", TY_INT },
-    { SC_IO, "NOFOLLOW", TY_INT }, { SC_IO, "NOCTTY", TY_INT }, { SC_IO, "SYNC", TY_INT },
-    { SC_IO, "DSYNC", TY_INT }, { SC_IO, "SHARE_DELETE", TY_INT },
-    { SC_IO, "LOCK_SH", TY_INT }, { SC_IO, "LOCK_EX", TY_INT },
-    { SC_IO, "LOCK_UN", TY_INT }, { SC_IO, "LOCK_NB", TY_INT },
-    { SC_IO, "FNM_NOESCAPE", TY_INT }, { SC_IO, "FNM_PATHNAME", TY_INT }, { SC_IO, "FNM_DOTMATCH", TY_INT },
-    { SC_IO, "FNM_CASEFOLD", TY_INT }, { SC_IO, "FNM_EXTGLOB", TY_INT },
-    { SC_IO, "FNM_SYSCASE", TY_INT }, { SC_IO, "FNM_SHORTNAME", TY_INT },
-    { SC_IO, "SEEK_SET", TY_INT }, { SC_IO, "SEEK_CUR", TY_INT }, { SC_IO, "SEEK_END", TY_INT },
-    { SC_IO, "READABLE", TY_INT }, { SC_IO, "PRIORITY", TY_INT }, { SC_IO, "WRITABLE", TY_INT },
-    { SC_IO, "NULL", TY_STRING },
-    { SC_PROCESS, "CLOCK_MONOTONIC", TY_INT }, { SC_PROCESS, "CLOCK_REALTIME", TY_INT },
-    { SC_PROCESS, "CLOCK_PROCESS_CPUTIME_ID", TY_INT }, { SC_PROCESS, "CLOCK_THREAD_CPUTIME_ID", TY_INT },
-    { SC_PROCESS, "PRIO_PROCESS", TY_INT }, { SC_PROCESS, "PRIO_PGRP", TY_INT },
-    { SC_PROCESS, "PRIO_USER", TY_INT }, { SC_PROCESS, "WNOHANG", TY_INT }, { SC_PROCESS, "WUNTRACED", TY_INT },
-    { SC_PROCESS, "RLIM_INFINITY", TY_POLY }, { SC_PROCESS, "RLIM_SAVED_MAX", TY_POLY },
-    { SC_PROCESS, "RLIM_SAVED_CUR", TY_POLY },
-    { 0, NULL, TY_UNKNOWN }
-  };
   for (int i = 0; AN_SCOPED_CONSTS[i].name; i++) {
     unsigned char rg = AN_SCOPED_CONSTS[i].grp;
     if ((rg == grp || (grp == SC_FILE && rg == SC_IO)) && sp_streq(nm, AN_SCOPED_CONSTS[i].name))

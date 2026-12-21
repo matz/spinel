@@ -3597,6 +3597,13 @@ int comp_scope_has_other_body(Compiler *c, int mi);
    memo cannot tell (the scope index is not frozen, or a class aliases the name): every class may. A pass that
    asks every class of the program about a name asks these alone. */
 int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n);
+/* The classes that may own or inherit a method, reader, or alias named `name`,
+   ascending (caller frees *out). Returns 1 when NameOwners answered (*n may be
+   0 with *out == NULL), 0 when the index is unavailable (caller scans all
+   classes). Flags: NO_ALWAYS adds native classes and their subclasses, NO_DESC
+   adds descendants of owners, NO_ANC adds ancestors of owners. */
+enum { NO_ALWAYS = 1, NO_DESC = 2, NO_ANC = 4 };
+int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n);
 int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize (codegen.c) */
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);

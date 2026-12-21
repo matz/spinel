@@ -275,11 +275,85 @@ static int ivar_module_reaches(Compiler *c, int cls, int mod) {
   return 0;
 }
 /* (per query: the largest depth each write's value was expanded at, plus one; the walk skips a write already
-   expanded as deep) */
+   expanded as deep. Small stack-hosted open-addressed table avoids per-call calloc(nt->count).) */
 static int value_leaves(Compiler *c, int n, int *out, int nout, int cap);
-static int *rhaw_seen;
-static int rhaw_nseen;
-static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
+typedef struct {
+  unsigned id_p1;   /* (unsigned)node_id + 1; 0 = empty */
+  unsigned char d;
+} RhawEntry;
+typedef struct {
+  RhawEntry sbuf[64];
+  RhawEntry *tab;
+  int cap, used;
+} RhawSeen;
+
+static void rhaw_seen_init(RhawSeen *s) {
+  memset(s->sbuf, 0, sizeof s->sbuf);
+  s->tab = s->sbuf;
+  s->cap = 64;
+  s->used = 0;
+}
+static void rhaw_seen_free(RhawSeen *s) {
+  if (s->tab && s->tab != s->sbuf) free(s->tab);
+  s->tab = NULL;
+}
+static int rhaw_seen_visit(RhawSeen *s, int id, int need_depth) {
+  if (id < 0) return 0;
+  unsigned key = (unsigned)id + 1u;
+  if (s->used * 2 >= s->cap) {
+    int ncap = s->cap * 2;
+    RhawEntry *ntab = sp_xcalloc((size_t)ncap, sizeof *ntab);
+    unsigned nmask = (unsigned)(ncap - 1);
+    for (int i = 0; i < s->cap; i++) {
+      if (!s->tab[i].id_p1) continue;
+      unsigned slot = (s->tab[i].id_p1 * 2654435761u) & nmask;
+      while (ntab[slot].id_p1) slot = (slot + 1) & nmask;
+      ntab[slot] = s->tab[i];
+    }
+    if (s->tab != s->sbuf) free(s->tab);
+    s->tab = ntab;
+    s->cap = ncap;
+  }
+  unsigned mask = (unsigned)(s->cap - 1);
+  unsigned slot = (key * 2654435761u) & mask;
+  while (s->tab[slot].id_p1) {
+    if (s->tab[slot].id_p1 == key) {
+      if (s->tab[slot].d >= need_depth) return 0;
+      s->tab[slot].d = (unsigned char)need_depth;
+      return 1;
+    }
+    slot = (slot + 1) & mask;
+  }
+  s->tab[slot].id_p1 = key;
+  s->tab[slot].d = (unsigned char)need_depth;
+  s->used++;
+  return 1;
+}
+
+static int rhaw_getter_class_has_array(Compiler *c, int recv, int k, const char *gname) {
+  const NodeTable *nt = c->nt;
+  int mi = call_target(c, recv, k, gname, CT_OWN, NULL);
+  if (mi < 0) return 0;
+  const char *ivs[8];
+  int niv = getter_exit_ivars(c, mi, ivs, 8);
+  for (int i = 0; i < niv; i++) {
+    unsigned gb = wrn_key(ivs[i], -1) % (unsigned)wrn_buckets;
+    for (int id = wrn_head[gb]; id >= 0; id = wrn_next[id]) {
+      if (nt_kind(nt, id) != NK_InstanceVariableWriteNode) continue;
+      const char *wnm = nt_str(nt, id, "name");
+      if (!wnm || !sp_streq(wnm, ivs[i])) continue;
+      Scope *ws = comp_scope_of(c, id);
+      int wc = ws ? ws->class_id : -1;
+      if (wc < 0 || (wc != k && !is_descendant(c, wc, k) && !is_descendant(c, k, wc))) continue;
+      int v = nt_ref(nt, id, "value");
+      if (v < 0) continue;
+      if (nt_kind(nt, v) == NK_ArrayNode || ty_is_array(infer_type(c, v))) return 1;
+    }
+  }
+  return 0;
+}
+
+static int recv_has_array_write_depth(Compiler *c, int recv, int depth, RhawSeen *seen) {
   const NodeTable *nt = c->nt;
   const char *rty = recv >= 0 ? nt_type(nt, recv) : NULL;
   NodeKind rk = nt_kind(nt, recv);
@@ -319,6 +393,7 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
        the reader -- and the writes are the small side of it. */
     if (wrn_nt != nt || wrn_ntc != nt->count) wrn_build(c);
     if (!wrn_buckets) return 0;
+    int *attr_ks = NULL, attr_nks = 0, attr_known = -1;
     unsigned rb = wrn_key(ivn, -1) % (unsigned)wrn_buckets;
     for (int id = wrn_head[rb]; id >= 0; id = wrn_next[id]) {
       if (nt_kind(nt, id) != NK_InstanceVariableWriteNode) continue;
@@ -333,41 +408,61 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
       if (v < 0) continue;
       if (nt_kind(nt, v) != NK_ArrayNode && !ty_is_array(infer_type(c, v))) continue;
       /* The write only counts when some class really does reach this defining
-         class through a reader named `gname` (alias resolution is per-class,
-         so this asks every class, exactly as the outer loop did). */
-      for (int k = 0; k < c->nclasses; k++) {
-        if (oci >= 0 && k != oci && !is_descendant(c, k, oci)) continue;
-        MethodLookup rl = { .def_class = k };
-        if (call_attr_target(c, -1, k, gname, CT_ATTR, &rl) && rl.def_class == wc) return 1;
+         class through a reader named `gname`. Restrict to oci's subtree when
+         known, else NameOwners(gname) + descendants instead of all classes. */
+      if (oci >= 0) {
+        int nd = 0;
+        const int *ds = comp_descendants(c, oci, &nd);
+        for (int i = -1; i < nd; i++) {
+          int k = i < 0 ? oci : ds[i];
+          if (i >= 0 && c->classes[k].unreferenced) continue;
+          MethodLookup rl = { .def_class = k };
+          if (call_attr_target(c, -1, k, gname, CT_ATTR, &rl) && rl.def_class == wc) return 1;
+        }
       }
-    }
-    /* A hand-written getter (`def list = @list`) is the same READER: its
-       evidence is the array written into the ivar it returns, by its own
-       class or one up or down its chain. Asking only attr_readers declined
-       the push through it, and the slot kept the empty literal's bottom kind
-       (an int array) even with Strings pushed in. */
-    for (int k = 0; k < c->nclasses; k++) {
-      /* (a handwritten getter of the class, of a subclass, or inherited from an ancestor) */
-      if (oci >= 0 && k != oci && !is_descendant(c, k, oci) && !is_descendant(c, oci, k)) continue;
-      int mi = call_target(c, recv, k, gname, CT_OWN, NULL);
-      if (mi < 0) continue;
-      const char *ivs[8];
-      int niv = getter_exit_ivars(c, mi, ivs, 8);
-      for (int i = 0; i < niv; i++) {
-        unsigned gb = wrn_key(ivs[i], -1) % (unsigned)wrn_buckets;
-        for (int id = wrn_head[gb]; id >= 0; id = wrn_next[id]) {
-          if (nt_kind(nt, id) != NK_InstanceVariableWriteNode) continue;
-          const char *wnm = nt_str(nt, id, "name");
-          if (!wnm || !sp_streq(wnm, ivs[i])) continue;
-          Scope *ws = comp_scope_of(c, id);
-          int wc = ws ? ws->class_id : -1;
-          if (wc < 0 || (wc != k && !is_descendant(c, wc, k) && !is_descendant(c, k, wc))) continue;
-          int v = nt_ref(nt, id, "value");
-          if (v < 0) continue;
-          if (nt_kind(nt, v) == NK_ArrayNode || ty_is_array(infer_type(c, v))) return 1;
+      else {
+        if (attr_known < 0) attr_known = comp_name_owner_classes(c, gname, NO_DESC, &attr_ks, &attr_nks);
+        int lim = attr_known ? attr_nks : c->nclasses;
+        for (int i = 0; i < lim; i++) {
+          int k = attr_known ? attr_ks[i] : i;
+          MethodLookup rl = { .def_class = k };
+          if (call_attr_target(c, -1, k, gname, CT_ATTR, &rl) && rl.def_class == wc) { free(attr_ks); return 1; }
         }
       }
     }
+    free(attr_ks);
+    /* A hand-written getter (`def list = @list`) is the same READER: its
+       evidence is the array written into the ivar it returns, by its own
+       class or one up or down its chain. Ask only classes that can own
+       `gname` (plus ancestors for ct_pin_below) via NameOwners. */
+    int *own_ks = NULL, own_nks = 0;
+    if (comp_name_owner_classes(c, gname, NO_ANC, &own_ks, &own_nks)) {
+      int hit = 0;
+      for (int i = 0; i < own_nks && !hit; i++) {
+        int k = own_ks[i];
+        if (oci >= 0 && k != oci && !is_descendant(c, k, oci) && !is_descendant(c, oci, k)) continue;
+        hit = rhaw_getter_class_has_array(c, recv, k, gname);
+      }
+      free(own_ks);
+      return hit;
+    }
+    if (oci >= 0) {
+      if (rhaw_getter_class_has_array(c, recv, oci, gname)) return 1;
+      int nd = 0;
+      const int *ds = comp_descendants(c, oci, &nd);
+      for (int i = 0; i < nd; i++) {
+        if (c->classes[ds[i]].unreferenced) continue;
+        if (rhaw_getter_class_has_array(c, recv, ds[i], gname)) return 1;
+      }
+      if (!c->classes[oci].unreferenced) {
+        for (int anc = c->classes[oci].parent, d = 0; anc >= 0 && anc < c->nclasses && d <= c->nclasses;
+             anc = c->classes[anc].parent, d++)
+          if (rhaw_getter_class_has_array(c, recv, anc, gname)) return 1;
+      }
+      return 0;
+    }
+    for (int k = 0; k < c->nclasses; k++)
+      if (rhaw_getter_class_has_array(c, recv, k, gname)) return 1;
     return 0;
   }
   int is_ivar = rk == NK_InstanceVariableReadNode;
@@ -415,22 +510,18 @@ static int recv_has_array_write_depth(Compiler *c, int recv, int depth) {
     if (depth > 0) {
       NodeKind vk = nt_kind(nt, v);
       if ((vk == NK_LocalVariableReadNode || vk == NK_InstanceVariableReadNode || vk == NK_CallNode) &&
-          id < rhaw_nseen && rhaw_seen[id] < depth + 1) {
-        rhaw_seen[id] = depth + 1;
-        if (recv_has_array_write_depth(c, v, depth - 1)) return 1;
+          rhaw_seen_visit(seen, id, depth + 1)) {
+        if (recv_has_array_write_depth(c, v, depth - 1, seen)) return 1;
       }
     }
   }
   return 0;
 }
 static int recv_has_array_write(Compiler *c, int recv) {
-  int *seen = calloc((size_t)c->nt->count + 1, sizeof *seen), *prev = rhaw_seen, nprev = rhaw_nseen;
-  rhaw_seen = seen;
-  rhaw_nseen = seen ? c->nt->count : 0;
-  int r = recv_has_array_write_depth(c, recv, 4);
-  rhaw_seen = prev;
-  rhaw_nseen = nprev;
-  free(seen);
+  RhawSeen seen;
+  rhaw_seen_init(&seen);
+  int r = recv_has_array_write_depth(c, recv, 4, &seen);
+  rhaw_seen_free(&seen);
   return r;
 }
 
@@ -7117,7 +7208,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       if (sp_streq(name, "<<") && recv >= 0 &&
           (an_user_defines_method(c, "<<") || an_native_defines_method(c, "<<")) &&
           unassigned_param_read(c, comp_scope_of(c, recv), recv) < 0 && !local_param_alias(c, recv) &&
-          !recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0 &&
+          comp_ty_ary_root(c, infer_type(c, recv)) < 0 && !recv_has_array_write(c, recv) &&
           !shl_recv_answers_array(c, recv)) return 0;
       is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
       for (int ai = 1; ai < an; ai++) vt = ty_unify(vt, push_elem_ty(c, argv[ai]));
@@ -7169,9 +7260,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       is_push = 1; elem_argv = argv; elem_an = an; vt = TY_POLY;
     }
     else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
-             ty_is_array(infer_type(c, argv[0])) &&
-             (recv_has_array_write(c, recv) || comp_ty_ary_root(c, infer_type(c, recv)) >= 0 ||
-              (ty_is_array(infer_type(c, recv)) && unassigned_param_read(c, comp_scope_of(c, recv), recv) >= 0))) {
+             ty_is_array(infer_type(c, argv[0]))) {
       /* replace(other) makes the other's elements the receiver's WHOLE
          contents, which is the same evidence about what it holds -- and a
          local's static type is an upper bound, so the union answers here as
@@ -7188,10 +7277,17 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          to is one too: it is the caller's Array, which the binding widens
          with what the method stores, as it does for a concat, the other
          Array's boxed elements included (cat_argv: `[2, "s"]`) (838). */
-      is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
-      if (!recv_has_array_write(c, recv) && comp_ty_ary_root(c, infer_type(c, recv)) < 0) {
-        cat_argv = argv; cat_an = an;
+      TyKind rrt = infer_type(c, recv);
+      int rroot = comp_ty_ary_root(c, rrt);
+      int has_aw = rroot >= 0 ? 0 : recv_has_array_write(c, recv);
+      if (rroot >= 0 || has_aw ||
+          (ty_is_array(rrt) && unassigned_param_read(c, comp_scope_of(c, recv), recv) >= 0)) {
+        is_push = 1; vt = splice_incoming_elem(c, id, argv[0]);
+        if (!has_aw && rroot < 0) {
+          cat_argv = argv; cat_an = an;
+        }
       }
+      else return 0;
     }
     else if (name && sp_streq(name, "default_proc=") && an == 1) {
       /* installing a default proc needs the poly-valued variant (the proc
@@ -12795,17 +12891,25 @@ static int widen_stored_rows(Compiler *c, int call, int shape, TyKind elem, int 
 static int lift_added_rows(Compiler *c, int lit, TyKind elem, int depth, int apply) {
   const NodeTable *nt = c->nt;
   int ch = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    int shape = row_store_shape(nt_str(nt, call, "name"));
-    int rc = nt_paren_single(nt, nt_ref(nt, call, "receiver"));
-    if (shape < 0 || shape == ROWS_NONE || rc < 0 || nt_ref(nt, call, "arguments") < 0) continue;
-    if (shape == ROWS_FILL && nt_ref(nt, call, "block") >= 0) continue;
-    ContainerLiterals held = {0};
-    container_literals(c, rc, &held, 0);
-    int hit = 0;
-    for (int q = 0; q < held.count && !hit; q++) hit = held.items[q] == lit;
-    free_container_literals(&held);
-    if (hit) ch |= widen_stored_rows(c, call, shape, elem, depth, apply);
+  for (size_t ri = 0; ri < sizeof row_stores / sizeof row_stores[0]; ri++) {
+    int shape = row_stores[ri].shape;
+    if (shape == ROWS_NONE) continue;
+    const char *rname = row_stores[ri].name;
+    for (int call = an_calls_named_first(c, rname); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      const char *cn = nt_str(nt, call, "name");
+      if (!cn || !sp_streq(cn, rname)) continue;
+      int rc = nt_paren_single(nt, nt_ref(nt, call, "receiver"));
+      if (rc < 0 || nt_ref(nt, call, "arguments") < 0) continue;
+      if (shape == ROWS_FILL && nt_ref(nt, call, "block") >= 0) continue;
+      if (nt_kind(nt, rc) == NK_ArrayNode && rc != lit) continue;
+      ContainerLiterals held = {0};
+      container_literals(c, rc, &held, 0);
+      int hit = 0;
+      for (int q = 0; q < held.count && !hit; q++) hit = held.items[q] == lit;
+      free_container_literals(&held);
+      if (hit) ch |= widen_stored_rows(c, call, shape, elem, depth, apply);
+    }
   }
   return ch;
 }
@@ -12852,6 +12956,15 @@ static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt)
    a typed row raised for it where CRuby stores it. Returns 1 on a change. */
 /* The literals at index `at` of the rows block parameter `rn` takes whole from an iterated Array's literals
    (`t.each { |pair| b = pair[0]; b["k"] = v }`), read as call `rd` (`pair[0]`) asks. Answers 1 when rd is such a read. */
+/* Run container_literals on a fresh ContainerLiterals so container_kept memo
+   hits are not bypassed when accumulating into a non-empty destination list. */
+static void cl_collect_fresh(Compiler *c, int n, ContainerLiterals *dst, int depth) {
+  ContainerLiterals sub = cl_sub_open(dst, dst->builders, dst->calls);
+  container_literals(c, n, &sub, depth);
+  cl_join(dst, sub.items, sub.count, sub.typed, c->nt->count);
+  free_container_literals(&sub);
+}
+
 static int container_row_index_literals(Compiler *c, int rd, ContainerLiterals *out) {
   const NodeTable *nt = c->nt;
   if (rd < 0 || nt_kind(nt, rd) != NK_CallNode || nt_ref(nt, rd, "block") >= 0 || !nt_name_is(nt, rd, SYM_AREF)) return 0;
@@ -12869,7 +12982,7 @@ static int container_row_index_literals(Compiler *c, int rd, ContainerLiterals *
     if (nt_kind(nt, rows.items[q]) != NK_ArrayNode) continue;
     int en = 0, splat = 0; const int *ev = nt_arr(nt, rows.items[q], "elements", &en);
     for (int m = 0; m <= at && m < en; m++) if (nt_kind(nt, ev[m]) == NK_SplatNode) splat = 1;
-    if (!splat && at < en) container_literals(c, ev[at], out, 1);
+    if (!splat && at < en) cl_collect_fresh(c, ev[at], out, 1);
   }
   free_container_literals(&rows);
   return 1;
@@ -12953,6 +13066,13 @@ static void nested_write_hash_literals(Compiler *c, int wv, ContainerLiterals *l
   free(seen.v);
 }
 static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, BoxedSt *bx) {
+  /* Early exit when no literal kind or row lift can widen on this evidence. */
+  if (vt == TY_UNKNOWN) return 0;
+  if (!is_push && !is_splice && kt == TY_UNKNOWN) return 0;
+  if (is_splice && !is_push && kt != TY_INT && kt != TY_POLY) return 0;
+  if ((is_push || is_splice) && vt == TY_POLY &&
+      (!bx || bx->how == BOXED_STORE_NONE || (bx->how == BOXED_STORE_LAZY && g_infer_optimistic)))
+    return 0;
   const NodeTable *nt = c->nt;
   int r = nt_paren_single(c->nt, recv), seq = 0;
   /* `(log << :d; [9]).push([2])`: the sequence's value, its last statement,
@@ -12980,13 +13100,18 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
         const char *wn = nt_str(nt, wv, "name");
         Scope *ws = wn ? comp_scope_of(c, wv) : NULL;
         LocalVar *wlv = ws ? scope_local(ws, wn) : NULL;
-        if (wlv && wlv->is_block_param) container_block_param_rows(c, wv, wn, &lits, 0);
+        if (wlv && wlv->is_block_param) {
+          ContainerLiterals sub = cl_sub_open(&lits, lits.builders, lits.calls);
+          container_block_param_rows(c, wv, wn, &sub, 0);
+          cl_join(&lits, sub.items, sub.count, sub.typed, nt->count);
+          free_container_literals(&sub);
+        }
         continue;
       }
       if (!is_push && !is_splice) nested_write_hash_literals(c, wv, &lits);
       if (nt_kind(nt, wv) != NK_CallNode) continue;
       if (container_row_index_literals(c, wv, &lits)) via_idx = 1;
-      else container_literals(c, wv, &lits, 0);
+      else cl_collect_fresh(c, wv, &lits, 0);
       rows |= lift_read_rows(c, wv, is_push, kt, vt);
     }
     if (si >= 0) {
@@ -12994,12 +13119,20 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
         if (c->nscope[w] != si || nt_kind(nt, w) != NK_LocalVariableTargetNode) continue;
         const char *wn = nt_str(nt, w, "name");
         if (!wn || !sp_streq(wn, rn)) continue;
-        container_masgn_target_literals(c, w, &lits, 0);
+        ContainerLiterals sub = cl_sub_open(&lits, lits.builders, lits.calls);
+        container_masgn_target_literals(c, w, &sub, 0);
+        cl_join(&lits, sub.items, sub.count, sub.typed, nt->count);
+        free_container_literals(&sub);
       }
     }
     /* a block's parameter an Array's each or map hands each row
        (`g.each { |row| row[1] += 0.5 }`): the rows of that Array */
-    if (rn && nt_kind(nt, r) == NK_LocalVariableReadNode) container_block_param_rows(c, r, rn, &lits, 0);
+    if (rn && nt_kind(nt, r) == NK_LocalVariableReadNode) {
+      ContainerLiterals sub = cl_sub_open(&lits, lits.builders, lits.calls);
+      container_block_param_rows(c, r, rn, &sub, 0);
+      cl_join(&lits, sub.items, sub.count, sub.typed, nt->count);
+      free_container_literals(&sub);
+    }
   }
   else {
     if (r < 0 || !(nt_kind(nt, r) == NK_CallNode || (seq && nt_kind(nt, r) == NK_ArrayNode))) return 0;

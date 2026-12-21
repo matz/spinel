@@ -1814,6 +1814,10 @@ extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
+/* ...and a class method name of the program's, which a NoMethodError's text
+   asks for the class it names (sp_nomethod_class_text), as CRuby does; a
+   String answers, nil or any other value passes on to the display form */
+extern sp_RbVal (*sp_class_user_name_fn)(sp_Class, int *);
 /* the generated inspect table of class values (`K(keyword_init: true)` for a
    keyword_init Struct class), installed where the program has such a class */
 extern const char *(*sp_class_inspect_name_fn)(sp_Class);
@@ -5286,15 +5290,19 @@ static SP_O0_INLINE int sp_nomethod_kernel_private(const char *m) {
   return 0;
 }
 const char *sp_nomethod_instance_desc(sp_RbVal v);
+const char *sp_nomethod_class_text(sp_RbVal v);
+const char *sp_nomethod_own_name_msg(const char *head, sp_RbVal v);
+const char *sp_stage_recv_args_own_name(const char *head, sp_RbVal cls, sp_RbVal recv, sp_int n, sp_RbVal *args);
 /* How a NoMethodError's text names its receiver v: nil, true, false, main,
-   "class X" / "module X", or "an instance of X". */
+   "class X" / "module X", or "an instance of X". A class is named by what its
+   own class method name answers, as CRuby asks it (sp_nomethod_class_text). */
 SP_COLD static const char *sp_nomethod_recv_desc(sp_RbVal v) {
   return (v.tag == SP_TAG_NIL) ? "nil"
        : (v.tag == SP_TAG_BOOL) ? (v.v.i ? "true" : "false")
        : (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT && v.v.p && v.v.p == sp_main_obj) ? "main"
        : (v.tag == SP_TAG_CLASS)
-         ? sp_sprintf("%s %s", strcmp(sp_poly_class_name(v), "Module") ? "class" : "module",
-                      sp_class_val_display(v))
+         ? sp_str_concat(strcmp(sp_poly_class_name(v), "Module") ? SPL("class ") : SPL("module "),
+                         sp_nomethod_class_text(v))
        : sp_nomethod_instance_desc(v);
 }
 SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {

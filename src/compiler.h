@@ -2973,6 +2973,7 @@ int comp_class_kw_init(Compiler *c, int ci);   /* inspects with the keyword_init
 const char *comp_class_inspect_suffix(Compiler *c, int ci, const char *name);   /* a keyword-init Struct class's inspect suffix, else "" */
 const char *comp_class_base_display_fn(Compiler *c);
 int cls_user_display_mi(Compiler *c, int site, int k, const char *nm);
+int cls_names_itself(Compiler *c, int k);   /* a class method `name` of its own, which a NoMethodError text asks */
 int cls_reopen_display_mi(Compiler *c, int cls, const char *nm);   /* a builtin class value's: the reopened Class's (cls) or Module's */
 int prog_has_cls_user_display(Compiler *c, const char *nm);
 /* Does the program make a handle of class Socket (Socket.new, .pair,

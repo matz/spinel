@@ -8595,6 +8595,11 @@ int cls_reopen_display_mi(Compiler *c, int cls, const char *nm) {
   int mi = cls_display_mi_ok(c, reopen_copy_cmethod(c, -1, k, nm, 1), nm);
   return mi >= 0 && cmethod_takes_self_cls(c, &c->scopes[mi]) ? mi : -1;
 }
+/* Whether class k answers a class method `name` of its own that a NoMethodError's text asks (the runtime's
+   sp_class_user_name_fn, from wherever the error is raised): no call names it, so the ask has no site. */
+int cls_names_itself(Compiler *c, int k) {
+  return cls_user_display_mi(c, -1, k, "name") >= 0;
+}
 int prog_has_cls_user_display(Compiler *c, const char *nm) {
   for (int k = 0; k < c->nclasses; k++) if (cls_user_display_mi(c, -1, k, nm) >= 0) return 1;
   return cls_reopen_display_mi(c, 1, nm) >= 0 || cls_reopen_display_mi(c, 0, nm) >= 0;

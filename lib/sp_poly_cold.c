@@ -654,6 +654,7 @@ sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_to_hash_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
+sp_RbVal (*sp_class_user_name_fn)(sp_Class, int *);
 const char *(*sp_class_inspect_name_fn)(sp_Class);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
 const char *(*sp_str_user_inspect_fn)(sp_RbVal);
@@ -1101,6 +1102,67 @@ const char *sp_obj_to_s_fallback(sp_RbVal v)
                     (unsigned long long)(uintptr_t)v.v.p);
 }
 
+/* The name a class method `name` of the program's answers for class c, as
+   CRuby's NoMethodError text asks the class (a Class.new class whose name
+   says "MyClass" is "an instance of MyClass" there, where its to_s stays
+   #<Class:0x...>): a String; NULL when the program has no such method, the
+   class none of its own, or it answers nil or any other value, raises or
+   throws, which print the display form. The method may raise and rescue an
+   error of its own, which takes what is staged for this one: that is put
+   back. A NoMethodError raised in it names its class by the display form,
+   rather than ask the method again. */
+struct sp_nomethod_name { sp_Class c; int found; sp_RbVal v; };
+static void sp_nomethod_name_run(void *p) {
+  struct sp_nomethod_name *n = p;
+  n->v = sp_class_user_name_fn(n->c, &n->found);
+}
+static const char *sp_nomethod_user_class_name(sp_Class c) {
+  /* (whether this fiber is asking, a mark on the fiber: another fiber the
+     method yields to asks for its own errors, and a fiber dropped while
+     suspended in it takes its mark with it) */
+  static SP_TLS unsigned char main_asking;
+  unsigned char *asking = sp_fiber_current ? &sp_fiber_current->asking_name : &main_asking;
+  /* (no room left for the protected call: the display form, before any state is touched) */
+  if (!sp_class_user_name_fn || *asking || sp_exc_top + 1 >= SP_EXC_STACK_MAX) return NULL;
+  struct sp_nomethod_name n = { c, 0, sp_box_nil() };
+  unsigned char flags = sp_pending_exc_flags;
+  sp_RbVal recv = flags & 1 ? sp_pending_exc_recv : sp_box_nil();
+  sp_RbVal key = flags & 2 ? sp_pending_exc_key : sp_box_nil();
+  sp_RbVal val = flags & 4 ? sp_pending_exc_val : sp_box_nil();
+  const char *name = sp_pending_exc_name;
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(val);
+  sp_pending_exc_flags = 0;
+  *asking = 1;
+  int raised = sp_exc_protect(sp_nomethod_name_run, &n);
+  *asking = 0;
+  sp_pending_exc_recv = recv; sp_pending_exc_key = key; sp_pending_exc_val = val;
+  sp_pending_exc_name = name; sp_pending_exc_flags = flags;
+  if (raised || !n.found || n.v.tag == SP_TAG_NIL) return NULL;
+  SP_GC_ROOT_RBVAL(n.v);
+  return sp_strface_b_box(n.v);
+}
+/* The class a NoMethodError's text names for the class value v: its own
+   name's answer, else its display form */
+const char *sp_nomethod_class_text(sp_RbVal v) {
+  sp_Class c = v.cls_id == SP_CLASS_BY_NAME ? (sp_Class){-1, v.v.s ? v.v.s : ""} : (sp_Class){(int)v.v.i, NULL};
+  const char *n = sp_nomethod_user_class_name(c);
+  return n ? n : sp_class_val_display(v);
+}
+/* "<head><class>" for a raise site that knows the class, whose own name is
+   asked each time. Nothing roots the text before the raise stages it, so it
+   is a Symbol's, kept for good, one for each text. */
+/* ...staging the failed call's receiver and arguments first, which the
+   call evaluated before its class is asked, as CRuby evaluates them */
+const char *sp_stage_recv_args_own_name(const char *head, sp_RbVal cls, sp_RbVal recv, sp_int n, sp_RbVal *args) {
+  sp_exc_stage_recv(recv);
+  sp_stage_args_msg(NULL, n, args);
+  return sp_nomethod_own_name_msg(head, cls);
+}
+const char *sp_nomethod_own_name_msg(const char *head, sp_RbVal v) {
+  const char *t = sp_str_concat(head, sp_nomethod_class_text(v));
+  SP_GC_ROOT_STR(t);
+  return sp_sym_to_s_frozen(sp_sym_intern_n(t, sp_str_byte_len(t)));
+}
 /* A receiver with a singleton class is described as the object
    itself, without invoking user inspect or to_s. A negative visible
    id is the Object stand-in, not a user class with singleton methods. */
@@ -1108,6 +1170,15 @@ const char *sp_nomethod_instance_desc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cls_visible_fn) {
     int visible = sp_cls_visible_fn(v.cls_id);
     if (visible >= 0 && visible != v.cls_id) return sp_obj_to_s_fallback(v);
+  }
+  /* (a builtin's subclass of the program, `class Bag < Array`, by its own id) */
+  int own = v.tag != SP_TAG_OBJ || !v.v.p ? -1 : v.cls_id >= 0 ? v.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : -1;
+  if (own >= 0 && sp_class_user_name_fn) {
+    sp_Class c = {own, NULL};
+    sp_int k = v.cls_id >= 0 && sp_obj_rtclass_fn ? sp_obj_rtclass_fn(v) : -1;
+    if (k >= 0) c.cls_id = (int)k;
+    const char *n = sp_nomethod_user_class_name(c);
+    if (n) return sp_str_concat(SPL("an instance of "), n);
   }
   return sp_sprintf("an instance of %s", sp_poly_obj_class_display(v));
 }

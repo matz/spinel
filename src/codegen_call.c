@@ -12956,42 +12956,13 @@ int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, cons
   return 0;
 }
 
-/* `x == y` of a reopened Integer#== or Float#== where x may be nil: a nil x answers nil's ==, as CRuby's
-   NilClass#== does, where the method's receiver unwrapped the nil and raised. Opens
-   `({ <nil test> ? <nil's answer> : ` ahead of the method's call, which the caller closes with `; })`;
-   the receiver, a read with no effect, is read again. Answers 0, emitting nothing, for any other call. */
-static int emit_reopen_nil_eq_open(Compiler *c, int id, int mi, int recv, TyKind rt, const char *name, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  /* (nil's answer in the method's own C type: a bool, or a box) */
-  TyKind mr = c->scopes[mi].ret;
-  if ((rt != TY_INT && rt != TY_FLOAT) || !sp_streq(name, "==") || argc != 1 || recv < 0 ||
-      !repr_has_opt(c, recv) || subtree_has_side_effect(c, recv) || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_BlockArgumentNode ||
-      (mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[mi]) ||
-      cplan_core_eq_overridden(c, id, CORE_NILCLASS))
-    return 0;
-  Repr ir = { .kind = mr == TY_POLY ? RK_BOXED : RK_SCALAR };
-  char ref[24];
-  buf_puts(b, "({ ");
-  emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
-  buf_puts(b, "!(");
-  emit_slot_truthy(rt, ref, b);
-  buf_printf(b, ") ? %s(sp_poly_nil_p(", ir.kind == RK_BOXED ? "sp_box_bool" : "");
-  emit_boxed(c, argv[0], b);
-  buf_puts(b, ")) : ");
-  return 1;
-}
-
-static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int recv, const char *name, Buf *b) {
+static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int recv, Buf *b) {
   /* a yielding one has no function of its own: its proc form, with no
      block (a Float's, Symbol's, Range's or Time's named sp_Float_m, which
      was never emitted) */
   if ((ci == comp_core_class(c, CORE_STRING) || c->scopes[mi].yields) &&
       emit_reopen_block_call(c, id, recv, mi, NULL, b)) return;
   if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
-  int nil_eq = emit_reopen_nil_eq_open(c, id, mi, recv, repr_as_ty(c, recv), name, b);
   int wrap_b = repr_method_ret_is_handle(&c->scopes[mi]) &&
                call_handle_read_as_bytes(c, id);
   if (wrap_b) buf_puts(b, "sp_strbuf_read(");
@@ -13003,7 +12974,6 @@ static void emit_reopen_primitive_call(Compiler *c, int id, int ci, int mi, int 
   emit_callee_block_arg(c, id, &c->scopes[mi], b);
   buf_puts(b, open ? "); })" : ")");
   if (wrap_b) buf_puts(b, ")");
-  if (nil_eq) buf_puts(b, "; })");
 }
 
 /* An implicit call can cross the selected receiver ABI in either direction. */
@@ -24511,13 +24481,51 @@ static void emit_utime_arg_bad(Compiler *c, int node, TyKind t, Buf *b) {
   buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time\");", cn ? cn : "Object");
 }
 
-/* emit_reopen_primitive_call, with a plain answer lifted into an oint
-   where the node is one (a `&.` left to the plain call) */
-static void emit_reopen_primitive_call_o(Compiler *c, int id, int ci, int mi, int recv, const char *nm, Buf *b) {
-  TyKind rk = repr_as_ty(c, id);
-  int wo = oint_kind(rk) && repr_opt_producer(c, id) && !method_ret_is_oint(&c->scopes[mi]) && c->scopes[mi].ret == rk;
+/* A nil receiver runs NilClass's comparison. Keep the receiver's optional
+   value while the argument runs, including when it mutates the Array we
+   read. Hold the argument once too, so nested comparisons emit each
+   operand once regardless of the runtime branch. */
+static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm, int recv, const char *nm, Buf *b) {
+  Repr result = repr_of(c, id);
+  TyKind rk = result.as_ty;
+  Scope *m = &c->scopes[arm.mi];
+  int wo = oint_kind(rk) && repr_opt_producer(c, id) && !method_ret_is_oint(m) && m->ret == rk;
   if (wo) buf_printf(b, "%s(", oint_of(rk));
-  emit_reopen_primitive_call(c, id, ci, mi, recv, nm, b);
+  CplanValueEq op = cplan_reopen_nil_equality(c, id, arm, recv, nm);
+  if (op == CVE_NONE) emit_reopen_primitive_call(c, id, arm.ci, arm.mi, recv, b);
+  else {
+    ViewMark mark = view_mark();
+    int argc;
+    const int *args = nt_call_args(c->nt, id, &argc);
+    Buf pre = {0}, arg = {0}, call = {0}, *outer = g_pre;
+    g_pre = &pre;
+    int t = hold_and_bind_pre(c, recv, 0);
+    /* Keyword parameters read their individual values. Holding the
+       entire Hash would let the binder run those values again. */
+    if (nt_argv_has_keywords(c->nt, args, argc)) emit_keyword_operands(c, args[0], 0);
+    else if (repr_as_ty(c, args[0]) == TY_UNKNOWN) {
+      /* An untyped expression can produce a value when boxed. Both
+         arms must read that box, including through parentheses. */
+      int held = hold_operand_pre(c, args[0], TY_POLY, 1, ++g_tmp, 1);
+      view_bind_typed_temp(c, args[0], held, TY_POLY);
+    }
+    else hold_and_bind_pre(c, args[0], 1);
+    buf_puts(b, "({ "); buf_drain_to(&pre, b);
+    buf_printf(b, "_t%d.nil ? ({ ", t);
+    emit_boxed(c, args[0], &arg);
+    buf_drain_to(&pre, b);
+    /* A proc form projects its result to the call site. A direct
+       call keeps the method's own return type. */
+    int boxed = m->yields ? result.kind == RK_BOXED : m->ret == TY_POLY;
+    buf_printf(b, "%s(%ssp_poly_nil_p(%s)); }) : ({ ", boxed ? "sp_box_bool" : "",
+               op == CVE_NE ? "!" : "", arg.p);
+    emit_reopen_primitive_call(c, id, arm.ci, arm.mi, recv, &call);
+    buf_drain_to(&pre, b);
+    buf_printf(b, "%s; }); })", call.p);
+    free(arg.p); free(call.p);
+    view_unwind(mark);
+    g_pre = outer;
+  }
   if (wo) buf_puts(b, ")");
 }
 
@@ -30578,8 +30586,10 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
   Repr rr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   TyKind ret = nh ? TY_STRING : rr.as_ty, nat = !nh && rr.kind == RK_BOXED ? cg_natural_type(c, id) : ret;
-  if (nat != repr_method_ret_ty(&c->scopes[mi]) ||
-      repr_of(c, recv).kind == RK_BOXED || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
+  /* A yielding method's proc form already projects to the call view. */
+  if (c->scopes[mi].yields && scope_proc_form_of(c, mi) >= 0) nat = ret;
+  else if (nat != repr_method_ret_ty(&c->scopes[mi])) return 0;
+  if (repr_of(c, recv).kind == RK_BOXED) return 0;
   int an = nt_ref(c->nt, id, "arguments"), argc = 0;
   const int *argv = an >= 0 ? nt_arr(c->nt, an, "arguments", &argc) : NULL;
   Scope *m = &c->scopes[mi];
@@ -30830,7 +30840,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     if (arm.kind == REOPEN_PRIMITIVE) {
       if (emit_reopen_call_first(c, id, recv, arm.recv_ty, name, arm.mi, b)) return;
       if (!repr_self_handle(c, arm.mi) && emit_or_take_back(c, id, b, emit_operands_in_order)) return;
-      emit_reopen_primitive_call_o(c, id, arm.ci, arm.mi, recv, name, b);
+      emit_reopen_primitive_call_o(c, id, arm, recv, name, b);
       return;
     }
     if (arm.kind == REOPEN_COLLECTION) {

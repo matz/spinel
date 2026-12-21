@@ -3853,6 +3853,7 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
    compared, or -1 when the comparison needs another dispatch. */
 typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
 CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
+CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
 int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
 int cplan_core_eq_overridden(Compiler *c, int id, int core);
 typedef enum { CNE_BUILTIN, CNE_OBJECT, CNE_NUMERIC } CplanNilEq;

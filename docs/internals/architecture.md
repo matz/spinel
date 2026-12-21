@@ -340,6 +340,14 @@ boxed receiver compared with nil, it selects a nil test, a program
 object hook or the numeric hook that also handles objects. The renderer
 uses that choice once, including when the argument has side effects.
 
+For a direct call to a reopened numeric comparison, a receiver that
+can be nil retains its nil flag until dispatch. When the method returns
+a boolean or a boxed value, the plan can select the builtin NilClass
+comparison for the nil branch. The emitter holds the receiver and then
+the argument once, so nested comparisons grow linearly. Keyword
+arguments run in source order before binding. When the call uses
+a proc form, both branches take the call site's representation.
+
 Native integer Range predicates hold the receiver as a value and use the
 runtime comparisons that also serve boxed Ranges. Constructing the boxed
 argument cannot collect the receiver.

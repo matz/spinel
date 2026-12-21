@@ -33402,6 +33402,20 @@ int cplan_core_eq_overridden(Compiler *c, int id, int core) {
          core_eq_hook(c, id, CORE_OBJECT) || core_eq_hook(c, id, CORE_KERNEL) || core_eq_hook(c, id, CORE_BASIC_OBJECT);
 }
 
+/* Only the builtin nil comparison has a fixed boolean answer. The
+   reopened method may carry that boolean in a boxed result. */
+CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name) {
+  if (!ty_is_int_or_float(arm.recv_ty) || !is_eq_or_ne(name) || !repr_has_opt(c, recv) ||
+      nt_safe_nav(c->nt, id) || nt_ref(c->nt, id, "block") >= 0) return CVE_NONE;
+  int argc;
+  const int *args = nt_call_args(c->nt, id, &argc);
+  if (argc != 1 || nt_argv_has(c->nt, args, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return CVE_NONE;
+  const Scope *m = &c->scopes[arm.mi];
+  if ((m->ret != TY_BOOL && m->ret != TY_POLY) || repr_method_ret_is_handle(m) ||
+      cplan_core_eq_overridden(c, id, CORE_NILCLASS)) return CVE_NONE;
+  return cplan_value_equality(c, id, arm.recv_ty, name);
+}
+
 /* The numeric hook handles objects too. Otherwise a boxed receiver needs
    only the program object hook, or just a nil test if neither can run. */
 CplanNilEq cplan_boxed_nil_equality(Compiler *c, int id, int eq) {

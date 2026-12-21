@@ -2096,6 +2096,33 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
   return blk_tmp;
 }
 
+/* Is instance of class k walked over its members where a boxed receiver's `name` takes a block: a Struct with no
+   method of the program's for the name, and, but for Struct's own select and filter, no #each of its own? */
+int poly_struct_walks(Compiler *c, int id, int k, const char *name) {
+  static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject", "sort_by", NULL };
+  const ClassInfo *ci = &c->classes[k];
+  if (!name || !str_in(name, walks) || !ci->is_struct || ci->is_data || !ci->instantiated) return 0;
+  /* (a method or a member of the name is the class's own) */
+  if (call_answers(c, id, k, name, 0, NULL)) return 0;
+  /* (an undefined or non-public name raises, as the default arm does) */
+  CplanPresence own;
+  cplan_table_presence(c, k, 0, name, &own);
+  if (own.undef || own.vis != SP_VIS_PUBLIC) return 0;
+  static const char *const reopened[] = { "Struct", "Enumerable" };
+  for (int i = 0; i < 2; i++) {
+    int m = comp_builtin_class_named(c, reopened[i]);
+    if (m >= 0 && call_answers(c, id, m, name, 0, NULL)) return 0;
+  }
+  if (sp_streq(name, "select") || sp_streq(name, "filter")) return 1;
+  /* (the `each` a Struct class is given has no source line; an undefined one
+     or a member of the name leaves the walk nothing to run) */
+  if (cplan_undefined(c, k, 0, "each")) return 0;
+  MethodLookup each = { .def_class = -1 };
+  int e = call_target(c, id, k, "each", 0, &each);
+  if (each.kind == ML_ATTR) return 0;
+  return e < 0 || nt_int(c->nt, c->scopes[e].def_node, "node_line", 0) <= 0;
+}
+
 /* The rest of a zero-argument poly dispatch's pre-arms, after the tag
    chain (emit_poly_prearms0): the block a candidate takes, hoisted once as
    a proc (its temp is the result), a builtin container or Mutex driving
@@ -2133,6 +2160,21 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
       buf_printf(b, ") { _t%d = ", tr);
       plan_put_result(c, id, ret, pcall, b);
       buf_puts(b, "; }\nelse ");
+      /* a Struct walks the Array of its members */
+      int nwalk = 0;
+      for (int k = 0; g_cgp.gen_obj_struct_values && k < c->nclasses; k++) {
+        if (!poly_struct_walks(c, id, k, name)) continue;
+        if (!nwalk++) buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
+        else buf_puts(b, " || ");
+        buf_printf(b, "_t%d.cls_id == %d", tv, k);
+      }
+      if (nwalk) {
+        char scall[160];
+        snprintf(scall, sizeof scall, "sp_poly_struct_enum_proc(_t%d, %s, _t%d)", tv, pen_op, blk_tmp0);
+        buf_printf(b, ")) { _t%d = ", tr);
+        plan_put_result(c, id, ret, scall, b);
+        buf_puts(b, "; }\nelse ");
+      }
     } }
   /* Builtin block-taking pre-arms (Mutex#synchronize, Array#each_index,
      Integer#times, String/IO#each_line/each_char/each_byte/each_codepoint)

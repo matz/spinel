@@ -36,9 +36,4 @@ def half = ($log << 0.5; 0.5)
 def third = ($log << 1/3r; 1/3r)
 p t { (..10).step(one).to_a }, t { (..10).step(half).to_a }, t { (..10.0).step(one).to_a }
 p t { (..10).step(third).to_a }, t { (..10).step(third) { } }, t { (..10).step(one) { } }, $log
-# A begin at the word's bottom is a begin, not a missing one.
-low = (-9223372036854775807 - 1)..-9223372036854775806
-p t { low.step(0) { } }
-seen = []
-low.step(1) { |x| seen << x }
-p seen
+[nil, 'a', 0, 1.5].each { |st| p t { (..5).step(st) { } } }

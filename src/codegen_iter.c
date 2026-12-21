@@ -9049,17 +9049,17 @@ static int emit_integer_range_step(Compiler *c, const IterWalk *w, int sargc, co
       buf_printf(b, "sp_range_int_only(_t%d, \"Range#step\");\n", tr);
     } }
   emit_indent(b, indent);
+  /* (the block form: CRuby's range_step raises the iteration's message for
+     a beginless Range once the step is evaluated, before it looks at it) */
+  buf_printf(b, "if (_t%d.nobeg) { ", tr);
+  if (sargc >= 1) { buf_puts(b, "(void)("); emit_expr_for_effect(c, sargv[0], b); buf_puts(b, "); "); }
+  buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"#step iteration for beginless ranges is meaningless\"); }\n");
+  emit_indent(b, indent);
   buf_printf(b, "sp_int _t%d = ", ts2); emit_range_step_stride(c, sargc, sargv, 0, b); buf_puts(b, ";\n");
   emit_indent(b, indent);
   /* a zero step never advances; a negative one walks DOWN from the
      begin to the end, as CRuby 4.0 does ((5..1).step(-1) is 5,4,3,2,1;
      (1..5).step(-1) nothing), and forever from an endless range */
-  /* (the block form: CRuby's range_step raises the iteration's message for
-     a beginless Range whatever its begin's class, before it looks at the
-     step) */
-  buf_printf(b, "if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
-                " \"#step iteration for beginless ranges is meaningless\");\n", tr);
-  emit_indent(b, indent);
   buf_printf(b, "if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"step can't be 0\");\n", ts2);
   char elem[200];
   snprintf(elem, sizeof elem, "_t%d", tv2);
@@ -9078,16 +9078,21 @@ static int emit_integer_range_step(Compiler *c, const IterWalk *w, int sargc, co
   }
   else {
     emit_indent(b, indent);
-    buf_printf(b, "sp_int _t%d = _t%d.last - (_t%d.excl ? 1 : 0);\n", tl2, tr, tr);
+    /* (a bound at either end of the word has nothing past it to stop at:
+       the Range that leaves empty is the guard's) */
+    buf_printf(b, "sp_int _t%d = _t%d.last - (_t%d.excl && !_t%d.noend && _t%d.last != INTPTR_MIN ? 1 : 0);\n", tl2, tr, tr, tr, tr);
     int td2 = ++g_tmp;
     emit_indent(b, indent);
-    buf_printf(b, "sp_int _t%d = _t%d.last == INTPTR_MAX ? INTPTR_MIN : _t%d.last + (_t%d.excl ? 1 : 0);\n",
-               td2, tr, tr, tr);
+    buf_printf(b, "sp_int _t%d = _t%d.noend ? INTPTR_MIN : _t%d.last + (_t%d.excl && _t%d.last != INTPTR_MAX ? 1 : 0);\n",
+               td2, tr, tr, tr, tr);
+    char ne[240];
+    snprintf(ne, sizeof ne, "(_t%d.noend || (_t%d > 0 ? _t%d.first < _t%d.last : _t%d.first > _t%d.last) || (!_t%d.excl && _t%d.first == _t%d.last))",
+             tr, ts2, tr, tr, tr, tr, tr, tr, tr);
     char v[32], f[40], s[32], l[80];
     snprintf(v, sizeof v, "_t%d", tv2); snprintf(f, sizeof f, "_t%d.first", tr);
     snprintf(s, sizeof s, "_t%d", ts2); snprintf(l, sizeof l, "(_t%d > 0 ? _t%d : _t%d)", ts2, tl2, td2);
     emit_indent(b, indent);
-    emit_range_walk_head(b, indent, v, 1, f, s, l, NULL);
+    emit_range_walk_head(b, indent, v, 1, f, s, l, ne);
   }
   emit_walk_member(c, w, TY_INT, elem, b, indent);
   return 1;

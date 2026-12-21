@@ -4033,6 +4033,9 @@ static int cplan_arms_have_fns(Compiler *c, int e, int cap);
    Metadata readers also need the captured target and dispatch kind. */
 /* See call_plan.h. */
 int cplan_method_family(Compiler *c, int mn) {
+  /* A parent captures the same receiver and can likewise hold the
+     parent of any override. Its readers must inspect the saved Method. */
+  if (mn >= 0 && nt_name_is(c->nt, mn, SYM_SUPER_METHOD)) mn = method_receiver_lookup(c, mn);
   int *fc = NULL, *fm = NULL, n = mn >= 0 ? method_obj_self_family(c, mn, &fc, &fm) : 0;
   free(fc); free(fm);
   return n > 0;
@@ -14705,6 +14708,8 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
   m->held[m->nheld++] = (CplanHeldMethod){ mi, capture, 0 };
 }
 
+static int cplan_alias_capture(Compiler *c, int mi);
+
 /* Collect once after representation settles, before any emitter opens
    a view. A versioned capture holds one of its entry's functions. A
    boxed class holds exactly the function its capture arm selected,
@@ -14720,7 +14725,7 @@ void cplan_record_held_methods(Compiler *c) {
   unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
   for (int i = 0; i < n; i++) {
     int id = ids[i], mi = method_obj_target_mi(c, id);
-    if (bind) {
+    if (bind || cplan_alias_capture(c, mi)) {
       int *overrides;
       int nf = an_unbound_alternatives(c, id, &overrides);
       for (int j = 0; j < nf; j++) held_method_add(c, m, seen, overrides[j], id);
@@ -14752,40 +14757,79 @@ const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n) {
   return *n ? c->cplan_memo->held : NULL;
 }
 
+/* A conditional parent names a dispatch entry. The lookup selects a
+   body by its live cells, then the returned Method holds that function.
+   Use the same arms as emit_super_target, including its nil fallback. */
+static int boxed_named_parents(Compiler *c, int e, int *out) {
+  int n = cplan_method_arms(c, e, -1, out, NULL), count = 0;
+  for (int i = 0; i < n; i++) {
+    int t = out[i];
+    if (t == e || t == CPLAN_ARM_NONE) continue;
+    int fn = cplan_arm_fn(c, t);
+    if (fn < 0 || c->scopes[t].entry || !scope_is_emitted(c, fn)) return 0;
+    out[count++] = fn;
+  }
+  return count;
+}
+
 /* The one method a super_method of the Method of scope mi holds
    (cplan_super_method_arms), *st, CPLAN_ARM_NONE for none: 1 where it is a
    plain step up mi's class's chain to a method the program has a function
    of, or to none with no builtin's behind it; -1 for a builtin's method,
    whose Method no capture made; 0 otherwise (a version layer) */
-static int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
+int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
   const Scope *m = &c->scopes[mi];
   int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], ao = 0;
   int sn = cplan_super_method_arms(c, mi, to, tests, &ao);
-  if (sn > 1 || ao || (sn == 1 && (tests[0] >= 0 || tests[1] >= 0))) return 0;
+  if (sn > 1 || ao || (sn == 1 && (tests[0] >= 0 || tests[1] >= 0))) {
+    /* A subclass may see a different installation on each lookup. */
+    *st = !ao && c->has_alias_definitions ? cplan_super_method_target(c, mi) : -1;
+    return cplan_alias_capture(c, *st);
+  }
   *st = sn == 1 ? to[0] : CPLAN_ARM_NONE;
   if (*st != CPLAN_ARM_NONE) {
+    if (c->scopes[*st].entry == ENTRY_NAMED) return boxed_named_parents(c, *st, to) > 0;
     const int spf = scope_proc_form_of(c, *st);
     return scope_is_emitted(c, spf >= 0 ? spf : *st) && c->scopes[*st].entry == ENTRY_NONE;
   }
-  const char *sym = comp_scope_user_name(m);
-  return !m->is_cmethod && m->class_id >= 0 && sym && !comp_super_bowner(c, m, sym) ? 1 : -1;
+  const char *sym = comp_alias_def_scope(c, mi) ? comp_scope_def_name(c, m) : comp_scope_user_name(m);
+  return (c->has_alias_definitions || !m->is_cmethod) && m->class_id >= 0 && sym && !comp_super_bowner(c, m, sym) ? 1 : -1;
 }
 
 typedef struct {
   CplanBoxedSuper *arms;
   int n, cap;
   unsigned char *seen;
+  int typed;
 } BoxedSupers;
 
 /* An escaped Method and UnboundMethod can hold the same function.
    Keep one arm per (function, kind), including the parent of an
    earlier super_method. A builtin with no capture has no arm. */
 static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int unbound) {
+  int named = c->scopes[mi].entry == ENTRY_NAMED;
+  if (named || (c->scopes[mi].entry && cplan_alias_capture(c, mi))) {
+    int to[2 * (VER_MAX_ARMS + 1)];
+    int n = named ? boxed_named_parents(c, mi, to) : cplan_method_held(c, mi, capture, to);
+    for (int i = 0; i < n; i++) {
+      if (c->scopes[to[i]].entry || !scope_is_emitted(c, to[i])) continue;
+      int ok = boxed_super_add(c, p, capture, to[i], unbound);
+      if (ok <= 0) return ok;
+    }
+    return 1;
+  }
   int pf = scope_proc_form_of(c, mi), fn = pf >= 0 ? pf : mi;
   int bit = 1 << unbound, parent;
   if (p->seen[fn] & bit) return 1;
   int ok = cplan_boxed_super_step(c, mi, &parent);
-  if (ok <= 0) return ok;
+  /* An erased capture can still select this particular alias body.
+     Keep an explicit refusal arm instead of falling through to a
+     NoMethodError when only a sibling has a modeled parent. */
+  if (ok <= 0 && comp_alias_def_scope(c, mi)) parent = CPLAN_SUPER_UNMODELED;
+  else if (!ok || (ok < 0 && !p->typed)) return ok;
+  /* Typed captures end at the last compiled method, including on
+     singleton classes and main. Boxed builtins keep their own path. */
+  else if (ok < 0) parent = CPLAN_ARM_NONE;
   /* A runtime class capture can outlive the class expression. The
      absence of another compiled function does not prove a nil parent:
      a builtin mixin can supply the next method. Binding retains its
@@ -14835,10 +14879,18 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
       int mi = method_obj_target_mi(c, a);
       if (mi < 0) continue;
       const int pf = scope_proc_form_of(c, mi);
-      if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
-      if (c->scopes[mi].entry != ENTRY_NONE || cplan_method_family(c, a) || n >= cap) return -1;
+      if (c->scopes[mi].entry) {
+        if (!cplan_alias_capture(c, mi)) return -1;
+      }
+      else if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
       MethodKind kind = method_expr_kind(c, one >= 0 ? node : a);
       if (kind == MK_UNTOLD) kind = method_expr_kind(c, a);
+      int *cls, *overrides, nf = method_obj_self_family(c, a, &cls, &overrides);
+      free(cls);
+      if (n + nf >= cap) { free(overrides); return -1; }
+      for (int j = 0; j < nf; j++)
+        out[n++] = (BoxedCapture){ a, overrides[j], kind == MK_UNBOUND };
+      free(overrides);
       out[n++] = (BoxedCapture){ a, mi, kind == MK_UNBOUND };
     }
     return n;
@@ -14907,8 +14959,15 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
 
 int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
   BoxedCapture held[VER_MAX_ARMS];
-  int n = boxed_method_held(c, recv, held, VER_MAX_ARMS, 0);
-  BoxedSupers p = { .seen = sp_xcalloc((size_t)c->nscopes, 1) };
+  /* A later step on an override needs the whole family. Preserve
+     the use's binding across intervening bind and unbind calls. */
+  int mn = method_recv_node(c, recv);
+  int origin = mn >= 0 && nt_name_is(c->nt, mn, SYM_SUPER_METHOD) ? method_receiver_lookup(c, recv) : -1;
+  int family = cplan_method_family(c, origin);
+  int n = boxed_method_held(c, family ? origin : recv, held, VER_MAX_ARMS, 0);
+  if (family)
+    for (int i = 0; i < n; i++) held[i].unbound = method_expr_kind(c, recv) == MK_UNBOUND;
+  BoxedSupers p = { .seen = sp_xcalloc((size_t)c->nscopes, 1), .typed = repr_of(c, recv).kind != RK_BOXED };
   if (n > 0) {
     for (int i = 0; i < n; i++)
       if (!boxed_super_add(c, &p, held[i].capture, held[i].mi, held[i].unbound)) {
@@ -14934,9 +14993,32 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
     for (int q = 0; q < 2; q++)
       for (int a = an_calls_named_first(c, makers[q]); a >= 0; a = an_calls_named_next(a)) {
         int mi = is_method_obj_call(c, a) && method_expr_kind(c, a) != MK_UNBOUND ? method_obj_target_mi(c, a) : -1;
-        if (mi < 0 || c->scopes[mi].class_id < 0 || c->scopes[mi].entry != ENTRY_NONE || cplan_method_family(c, a)) continue;
+        if (mi < 0) continue;
+        if (bam_poly_wrapper(c, mi)) {
+          /* After the first lookup the Method holds a concrete parent,
+             not the wrapper. Later lookups must use its saved function. */
+          int na;
+          CplanClassArm *arms = cplan_poly_capture_classes(c, mi, &na);
+          for (int j = 0; j < na; j++) {
+            int up;
+            if (arms[j].kind != CP_CARM_METHOD || arms[j].mi < 0 ||
+                cplan_boxed_super_step(c, arms[j].mi, &up) <= 0 || up < 0) continue;
+            boxed_super_add(c, &p, a, up, 0);
+            if (unbinds) boxed_super_add(c, &p, a, up, 1);
+          }
+          free(arms);
+          continue;
+        }
+        if (c->scopes[mi].class_id < 0 && !p.typed) continue;
+        int *cls, *overrides, nf = method_obj_self_family(c, a, &cls, &overrides);
+        for (int j = 0; j < nf; j++) {
+          boxed_super_add(c, &p, a, overrides[j], 0);
+          if (unbinds) boxed_super_add(c, &p, a, overrides[j], 1);
+        }
+        free(cls);
+        free(overrides);
         const int pf = scope_proc_form_of(c, mi);
-        if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
+        if (c->scopes[mi].entry ? !cplan_alias_capture(c, mi) : !scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
         boxed_super_add(c, &p, a, mi, 0);
         if (unbinds) boxed_super_add(c, &p, a, mi, 1);
       }
@@ -26126,6 +26208,10 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      Model the absence even if the call sites only name the converting builtin. */
   else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
+  /* The destination is fresh. Until its first installation, a subclass's
+     super_method must find no method, even at an otherwise early entry. */
+  int snapshot = nd && vs[0].v->alias_snapshot == LR_ALIAS_CELL && vs[0].hist == vs[nd - 1].hist;
+  if (!late && snapshot && an_calls_named_first(c, "super_method") >= 0) kind = VK_NOMETHOD;
   /* (an implied conversion's call that finds no method makes none: CRuby asks for the method before it calls it,
      rb_check_funcall, and calls only a method_missing of the program's) */
   if (face == VF_IMPLIED && (kind == VK_NOMETHOD || kind == VK_BASIC_MM || kind == VK_MM)) kind = kind == VK_MM ? VK_MM_UNMADE : VK_UNMADE;
@@ -26179,6 +26265,10 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
     }
   int e = ver_entry_emit(c, mc, sg, name, ar, blk, spliced, arm, to, face ? avis : NULL, na, fallback, els, 0);
   if (e >= 0) ver_else_core_ctor(c, into, sg, name, els);
+  /* Alternative copies of one body alias all start super_method above
+     the original name on the same owner. No sibling is its parent. */
+  if (e >= 0 && snapshot)
+    nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "alias_super_from", dto[0]);
   if (e >= 0 && els >= 0 && (kind == VK_BASIC_MM || priv_else)) {
     nt_node_set_int((NodeTable *)c->nt, c->scopes[e].def_node, "vk_basic_mm", 1);
     if (kind == VK_BASIC_MM) {
@@ -26780,12 +26870,50 @@ static int super_method_of_entry(Compiler *c, int mi) {
   int out[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)];
   return super_entry_arms(c, mi, out, tests) > 0;
 }
+static int super_method_source(Compiler *c, int mi) {
+  const Scope *s = &c->scopes[mi];
+  return c->has_alias_definitions && s->entry && s->def_node >= 0 ? nt_int(c->nt, s->def_node, "alias_super_from", mi) : mi;
+}
+static int cplan_alias_capture(Compiler *c, int mi) {
+  return mi >= 0 && c->has_alias_definitions && (comp_alias_def_scope(c, mi) || super_method_source(c, mi) != mi);
+}
+
+CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n) {
+  *n = 0;
+  if (mi < 0 || !bam_poly_wrapper(c, mi)) return NULL;
+  int dn = c->scopes[mi].def_node;
+  const char *sym = nt_str(c->nt, dn, "bam_sym");
+  int site = nt_int(c->nt, dn, "bam_site", 0) - 1;
+  return sym && site >= 0 ? cplan_capture_class_arms(c, site, sym, n) : NULL;
+}
+
+/* A container can erase the capture site. Keep the same chain for
+   reachability and binding, even if only the alias is ever named. */
+int cplan_alias_parents(Compiler *c, int mi, int **out) {
+  *out = NULL;
+  if (!c->has_alias_definitions || mi < 0 || an_calls_named_first(c, "super_method") < 0) return 0;
+  int p = cplan_super_method_target(c, mi), n = 0, cap = 0;
+  if (!cplan_alias_capture(c, mi) && !cplan_alias_capture(c, p)) return 0;
+  while (p >= 0 && n < c->nscopes) {
+    SP_VEC_ENSURE(*out, cap, n + 1, 4);
+    (*out)[n++] = p;
+    if (c->scopes[p].entry) {
+      if (!cplan_alias_capture(c, p)) break;
+      int to[2 * (VER_MAX_ARMS + 1)], count = cplan_method_held(c, p, -1, to);
+      SP_VEC_ENSURE(*out, cap, n + count, 4);
+      for (int i = 0; i < count; i++) (*out)[n++] = to[i];
+    }
+    p = cplan_super_method_target(c, p);
+  }
+  return n;
+}
 /* What a Method's super_method names for the method of scope mi: its super's target, the entry over it where that is a
    layer (the one a super of its program made, any arity: a Method's arms tell the versions apart, not the call's
    arguments) or a copy the super runs through its guard (super_through_guard), else the target itself; -1 for none,
    or where an arm of the guard's reaches a builtin's method (super_entry_reaches_builtin), as a super_method that
    reaches a builtin answers */
 int cplan_super_method_target(Compiler *c, int mi) {
+  mi = super_method_source(c, mi);
   ElabVersion vs[VER_MAX_ARMS];
   int to[VER_MAX_ARMS], late, from = mi, t;
   /* (a Method of an entry holds one of its arms, which the run picks: its super_method is one of the methods after
@@ -26797,6 +26925,15 @@ int cplan_super_method_target(Compiler *c, int mi) {
   for (int i = 0; i < c->nver_entries; i++)
     if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == mi) from = c->ver_entries[i].from - 1;
   t = from != mi ? pos_next(c, from) : cplan_super_target(c, -1, &c->scopes[mi], NULL);
+  /* A subclass can reach the installer as its parent. Select the live
+     version when super_method runs, just as a capture on the owner does. */
+  if (c->ver_built && comp_alias_def_scope(c, t)) {
+    const Scope *m = &c->scopes[t];
+    const char *name = comp_scope_user_name(m);
+    int ar = ver_call_arity(c, -1, m->class_id, m->is_cmethod, name, t);
+    int entry = ct_entry_of(c, VER_ENTRY_CHAIN, m->class_id, m->is_cmethod, name, ar);
+    if (entry >= 0) return entry;
+  }
   /* (a copy the super runs through its guard: the guard's entry, whose arms test the mixin's cells, as the super's
      call takes it: super_guard_entry, with super's raise where the lookup finds none, VF_SUPER) */
   if (t >= 0 && c->ver_built && super_through_guard(c, t))
@@ -26817,6 +26954,7 @@ int cplan_super_method_target(Compiler *c, int mi) {
    method, CPLAN_ARM_NONE, its super_method nil. A target that is no layer is one arm, tested by nothing; no
    target, none. How many, into out (and tests, two for each). */
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own) {
+  mi = super_method_source(c, mi);
   int n = 0, t;
   *after_own = 0;
   if (c->scopes[mi].entry == ENTRY_DISPATCH || c->scopes[mi].entry == ENTRY_TABLE) {
@@ -29024,6 +29162,11 @@ int cplan_method_arms(Compiler *c, int e, int cap, int *out, int *tests) {
   /* (an open history's else arm whose super reaches a late layer that raises: that layer's arms, ver_layer_arms) */
   int layer = n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED ? ver_named_raising_layer(c, e, &lt, &la) : -1;
   if (layer >= 0) to[n - 1] = layer;
+  /* ver_entry_targets repeats the last body for an ordinary capture.
+     For parent lookup preserve the missing else arm so the lookup
+     ends at nil when no definition ran. */
+  else if (cap < 0 && n > 0 && t[n - 1] < 0 && c->scopes[e].entry == ENTRY_NAMED &&
+           cplan_entry_finds(c, e) == VER_FINDS_NONE) to[n - 1] = -1;
   for (int k = 0; k < n; k++) {
     int sub[VER_MAX_ARMS + 1], st[VER_MAX_ARMS + 1], ns = 0;
     const struct VerEntry *history = to[k] >= 0 ? guard_history_of(c, to[k]) : NULL;
@@ -30116,6 +30259,18 @@ void ver_entries_build(Compiler *c) {
   if (c->nver_defer) qsort(c->ver_defer, (size_t)c->nver_defer, sizeof *c->ver_defer, ver_name_cmp);
   /* (the asks below make and rename no scope: Compiler.ver_asking) */
   comp_ver_asking(c, 1);
+  /* A subclass's super_method may be the only reader of the alias.
+     Its first use may precede the installation. Keep the whole history. */
+  if (c->has_alias_definitions && an_calls_named_first(c, "super_method") >= 0) {
+    for (int i = 1; i < c->nscopes; i++) {
+      const Scope *s = &c->scopes[i];
+      if (!s->alias_of || s->is_proc_form || s->replaced || !comp_alias_def_scope(c, i)) continue;
+      const char *name = comp_scope_user_name(s);
+      int ar = ver_call_arity(c, -1, s->class_id, s->is_cmethod, name, i);
+      VerNeed w = { VER_ENTRY_CHAIN, s->class_id, s->is_cmethod, i, ar, name };
+      if (!ver_need_has(c, &o, w)) ver_need_add(&o, w);
+    }
+  }
   for (int id = 0, n0 = nt->count; id < n0; id++) {
     /* a respond_to? of a class's own class method, or a public_method, reads the cells of the entry it asks
        (cplan_cmethod_presence): of no face, its mask counting the visibilities, at no count (ver_call_n) */

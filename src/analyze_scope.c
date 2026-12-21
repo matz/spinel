@@ -7558,6 +7558,13 @@ void register_alias_methods(Compiler *c, int modules) {
         if (hold < 0) hold = comp_method_version(c, b[i].cls, c->scopes[src_mi].name, b[i].sg, dn, NULL);
         if (hold < 0 && b[i].sg) hold = alias_extend_copy(c, b[i].cls, dn);
       }
+      /* A resolved snapshot shares its definition with the original
+         even when only one source reaches the installer. Only the
+         callable differs, so __callee__ can name the alias. */
+      if (b[i].body && b[i].scope > 0) {
+        nt_node_set_int((NodeTable *)c->nt, c->scopes[src_mi].def_node, "alias_def_scope", src_mi);
+        c->has_alias_definitions = 1;
+      }
       int di = scope_copy_to_class(c, src_mi, b[i].cls, b[i].name, b[i].sg);
       const char *orig = c->scopes[src_mi].alias_of ? c->scopes[src_mi].alias_of : comp_scope_user_name(&c->scopes[src_mi]);
       c->scopes[di].alias_of = sp_xstrdup(orig);

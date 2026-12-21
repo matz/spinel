@@ -292,12 +292,16 @@ const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
    holds below a later one. How many, 0 for none */
 int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
+/* Parent functions an escaped capture can hold through a method-body
+   alias, including the versions of a parent entry. Caller frees *out. */
+int cplan_alias_parents(Compiler *c, int mi, int **out);
 /* A boxed Method's parent by captured function and current binding.
    A missing parent (CPLAN_ARM_NONE) returns nil. An unmodeled one
    refuses only if the corresponding function is reached at runtime.
    The caller frees the returned arms. */
 enum { CPLAN_SUPER_UNMODELED = -2 };
 typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
+int cplan_boxed_super_step(Compiler *c, int mi, int *st);
 int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
@@ -399,6 +403,7 @@ int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char
    frees the list. */
 typedef enum { CP_CARM_METHOD, CP_CARM_READER, CP_CARM_WRITER, CP_CARM_ENTRY } CplanClassArmKind;
 typedef struct { int cls, mi; CplanClassArmKind kind; } CplanClassArm;
+CplanClassArm *cplan_poly_capture_classes(Compiler *c, int mi, int *n);
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n);
 /* Which boxed receivers are known to lack the requested method at
    capture. For public_method, root_vis is the inherited method visibility,

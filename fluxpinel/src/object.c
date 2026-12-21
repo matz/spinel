@@ -3790,6 +3790,14 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   return 0;
 }
 
+/* The builtin classes whose singleton methods (try_convert, sqrt, exist?) answer the same for a subclass */
+static int fx_inherit_singleton_ok(const char *cls) {
+  static const char *const ok[] = { "Array", "Hash", "IO", "File", "Dir", "Integer", "Random", "Regexp", NULL };
+  for (int i = 0; ok[i]; i++)
+    if (!strcmp(cls, ok[i])) return 1;
+  return 0;
+}
+
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
@@ -3848,6 +3856,18 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (strcmp(name, "include?") && strcmp(name, "<") && strcmp(name, "<=") && strcmp(name, ">") &&
         strcmp(name, ">=") && strcmp(name, "<=>"))
       k = k->attached;
+  }
+  /* a builtin singleton method that a subclass of a builtin class inherits (A.try_convert for class A < Array,
+     B.exist? for class B < File): the builtin class answers the call when its handler takes it, and a call it
+     does not take goes on with the subclass. Only the classes whose results do not depend on the receiver. */
+  if (!meta && k->cls_id >= FX_CLS_BASE && strcmp(name, "new") && strcmp(name, "allocate") && strcmp(name, "[]")) {
+    const FxClass *b = k;
+    while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
+    const char *so = b ? fx_rs_sing_owner_name(b->name, name) : NULL;
+    if (so && fx_inherit_singleton_ok(so)) {
+      sp_RbVal bc = fx_class_box(fx_builtin(so));
+      if (fx_class_core(f, bc, name, argc, argv, blk, out) || fx_builtin_call(bc, name, argc, argv, blk, out)) return 1;
+    }
   }
   /* Class.new, Module.new, Struct.new, Data.define and a record class */
   if (fx_struct_class(f, k, name, argc, argv, blk, out)) return 1;

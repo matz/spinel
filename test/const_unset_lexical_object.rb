@@ -15,3 +15,14 @@ begin
 rescue NameError => e
   p e.class
 end
+
+# A nearer lexical owner wins even when the class was defined elsewhere.
+class Object
+  module Middle
+    V = 30
+    class ::Bare
+      def self.middle = V
+    end
+  end
+end
+p Bare.middle, Bare.inside

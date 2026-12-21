@@ -21479,24 +21479,6 @@ static int lr_cref_step(const Compiler *c, int g, int hc, int *switched) {
   return g;
 }
 
-int elab_const_reaches_object(Compiler *c, int node, int cls) {
-  if (!class_below_object(c, cls)) return 1;
-  /* BasicObject excludes Object from the ancestors, but a reopening
-     inside class Object still sees its enclosing constant table. */
-  int obj = comp_core_class(c, CORE_OBJECT);
-  if (obj < 0) return 0;
-  LoadPoint p = elab_point_from(c, node);
-  if (p.region < 0) return 0;
-  const LoadRecord *r = c->lrec;
-  int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
-  for (int g = lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0;
-       g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
-    int header = r->st[g].node;
-    if (nt_is_class_or_mod_kind(nt_kind(c->nt, header)) && elab_header_class(c, header, NULL, NULL) == obj) return 1;
-  }
-  return 0;
-}
-
 /* What constant `name` read in node's lexical scopes resolves to at p, as
    CRuby resolves it there: each lexical scope's own constants, innermost
    first, then the ancestors of the innermost (Object's last) */
@@ -30402,6 +30384,14 @@ int elab_const_descendant_writes(Compiler *c, int cls, const char *name) {
   }
   return 0;
 }
+static const char *lr_const_value_key(const LoadRecord *r, const LrHist *h) {
+  for (int j = 0; h && j < h->n; j++) {
+    int n = h->v[j].node;
+    int ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
+    if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return r->ckey[ei];
+  }
+  return NULL;
+}
 /* The key of the value constant class cls (LR_MAIN for Object's own) holds
    under leaf `name`: the entity of the record's constant history of (cls,
    name), through the key elab_const_keys gave its writes; NULL for none
@@ -30412,12 +30402,37 @@ const char *elab_const_owned_key(Compiler *c, int cls, const char *name) {
   /* (the program's Object, reopened, writes main's constants) */
   if (cls >= 0 && cls == comp_core_class(c, CORE_OBJECT)) cls = LR_MAIN;
   const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(cls), name, 0);
-  for (int j = 0; h && j < h->n; j++) {
-    int n = h->v[j].node;
-    int ei = n >= 0 && n < r->ncent ? r->cent[n] - 1 : -1;
-    if (ei >= 0 && ei < r->nckey && r->ckey[ei]) return r->ckey[ei];
+  return lr_const_value_key(r, h);
+}
+
+const char *elab_const_unset_key(Compiler *c, int node, const char *current) {
+  const char *name = nt_str(c->nt, node, "name");
+  if (!name || !current || nt_int(c->nt, node, "root_anchored", 0)) return NULL;
+  LoadPoint p = elab_point_from(c, node);
+  if (p.region < 0) return NULL;
+  LoadRecord *r = c->lrec;
+  /* A reopening can have a different nesting from the class's name.
+     Resume at the next lexical owner, including an explicit Object
+     around a BasicObject subclass, before considering inherited Object. */
+  int first = LR_UNKNOWN_CLASS, seen = 0;
+  int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
+  for (int g = lr_cref_step(c, r->st[p.seq].frame, hc, &switched); g >= 0;
+       g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
+    int header = r->st[g].node;
+    if (!nt_is_class_or_mod_kind(nt_kind(c->nt, header))) continue;
+    int cls = elab_header_class(c, header, NULL, NULL);
+    if (cls < 0) return NULL;
+    if (first < 0) first = cls;
+    int owner = lr_object_as_main(c, cls);
+    const LrHist *h = lr_hist(r, LR_KEY_CONST, lr_const_owner(owner), name, 0);
+    if (!h || !h->n) continue;
+    const char *key = lr_const_value_key(r, h);
+    if (!key) return NULL;
+    if (sp_streq(key, current)) seen = 1;
+    else if (seen) return key;
   }
-  return NULL;
+  if (!seen || class_below_object(c, first)) return NULL;
+  return elab_const_owned_key(c, LR_MAIN, name);
 }
 /* The class a constant write (its node or its target) puts the constant on,
    as the record found it: Object's own is the program's reopened Object.

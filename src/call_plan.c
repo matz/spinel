@@ -93,6 +93,12 @@ struct CplanMemo {
      Per method scope e and name ni of root_names, root_nm keeps the selves whose answers for the name may differ:
      the base's classes, one plain class for those whose chain has no method of the name, and the class sides
      likewise (bare_root_list), the nr that answer for the rest last, built in root_scr and kept at the size it lists */
+  /* cplan_recv_root_override's answers per call node (recv_ro[id]: the class and root method asked, the record's
+     generation and the node count read, the answer + 1),
+     kept under rtr_key: it reads the tables alone, and a walk of every descendant at every inference pass grew as
+     the classes times the call sites */
+  struct RecvRo { int scls, mi, nodes; unsigned long hg; unsigned char ans; } *recv_ro;
+  int crecv_ro;
   struct SelKey root_key;
   int root_ok, root_nmm, root_rep[2];
   int *root_base, nroot_base, croot_base, *root_bi, nroot_bi, croot_bi, *root_cside, nroot_cside, croot_cside;
@@ -202,6 +208,7 @@ static int cplan_rtr_sync(Compiler *c, struct CplanMemo *m) {
     for (int i = 0; i < m->rtr_n; i++) cplan_rtr_free(&m->rtr[i]);
     free(m->rtr);
     cplan_omit_free(m);
+    if (m->recv_ro) memset(m->recv_ro, 0, sizeof *m->recv_ro * (size_t)m->crecv_ro);
     m->rtr_n = c->nclasses + 1;
     m->rtr = sp_xcalloc((size_t)m->rtr_n, sizeof *m->rtr);
     m->rtr_key.c = c; m->rtr_key.ncls = c->nclasses; m->rtr_key.nscp = c->nscopes; m->rtr_key.nnat = c->n_native_methods;
@@ -250,6 +257,7 @@ void cplan_memo_free(Compiler *c) {
   free(m->kept);
   root_memo_clear(m);
   free(m->root_sc); free(m->root_at); free(m->root_base); free(m->root_bi); free(m->root_cside); free(m->root_cscope);
+  free(m->recv_ro);
   free(m->root_plain); free(m->root_cstat); free(m->root_mark); free(m->root_nm); free(m->root_scr);
   free(m);
   c->cplan_memo = NULL;
@@ -331,15 +339,12 @@ static int call_in_block(Compiler *c, int id) {
   }
   return 0;
 }
-int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || scls < 0 || scls >= c->nclasses || root_mi < 0 || root_mi >= c->nscopes) return 0;
-  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-  if (nt_kind(nt, id) != NK_CallNode || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, id, "block") >= 0) return 0;
-  const char *name = nt_str(nt, id, "name");
-  if (!name || cplan_builtin_call(c, id) || nt_int(nt, id, "kernel_recv", 0)) return 0;
-  Scope *self = comp_scope_of(c, id);
-  if (!self || self->is_cmethod || self->class_id != scls || ie_class_of(c, id) >= 0) return 0;
+/* The part of cplan_self_root_override and cplan_recv_root_override that
+   does not depend on how the call names its receiver: an instance of class
+   scls (no module, no native class) whose chain reaches root_mi, a
+   non-yielding top-level def or Object's method, and a descendant of scls
+   with a method of its own of the name. */
+static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const char *name, int explicit_recv) {
   ClassInfo *ci = &c->classes[scls];
   if (comp_class_is_module(c, ci) || ci->is_native_class) return 0;
   /* (a call in a block or a lambda takes the switch too: the block then
@@ -351,6 +356,14 @@ int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi) {
   MethodLookup oml = { .def_class = -1 };
   int own = call_target(c, id, scls, name, 0, &oml);
   if ((own >= 0 && own != root_mi) || oml.kind == ML_ATTR) return 0;
+  /* (on another receiver an arm's visibility the run may change -- a word
+     the load record cannot place, `Sub.send(:private, :m)` -- is checked by
+     no arm: the old path) */
+  if (explicit_recv && elab_method_vis_unplaced(c, name)) return 0;
+  /* (...and so is a word a class on the receiver's chains holds, or a module
+     that may be mixed into one: one in a module a descendant includes changes
+     that arm too; Object's and main's change the root's alone) */
+  if (explicit_recv && elab_chain_vis_word(c, scls, name)) return 0;
   int nd = 0, found = 0;
   const int *ds = comp_descendants(c, scls, &nd);
   for (int i = 0; i < nd; i++) {
@@ -360,20 +373,70 @@ int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi) {
     int kmi = call_target(c, id, k, name, 0, NULL);
     if (kmi < 0 || kmi == root_mi) continue;
     if (c->scopes[kmi].yields) return 0;
+    /* (on another receiver a private or protected override raises
+       NoMethodError, which the switch's arms do not check: the old path.
+       With no word for the name outside Object and main, refused above, an
+       arm's visibility is the table's, wherever the call is: a per-call
+       cplan_method_vis here grew as the arms times the call sites) */
+    if (explicit_recv) {
+      mtab_enter(c);   /* (the plan's own read: the arm's visibility in the table) */
+      int v = comp_method_vis_declared(c, k, name, NULL);
+      mtab_leave(c);
+      if (v != SP_VIS_PUBLIC) return 0;
+    }
     /* (an arm whose super reaches a top-level def keeps the old path in a
        block: that super is not resolved yet, and the plain call raises
        NoMethodError for it already) */
-    if (rm->class_id < 0 && scope_calls_super(c, kmi) && call_in_block(c, id)) return 0;
+    if (!explicit_recv && rm->class_id < 0 && scope_calls_super(c, kmi) && call_in_block(c, id)) return 0;
     found = 1;
   }
   return found;
 }
+int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || scls < 0 || scls >= c->nclasses || root_mi < 0 || root_mi >= c->nscopes) return 0;
+  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+  if (nt_kind(nt, id) != NK_CallNode || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || cplan_builtin_call(c, id) || nt_int(nt, id, "kernel_recv", 0)) return 0;
+  Scope *self = comp_scope_of(c, id);
+  if (!self || self->is_cmethod || self->class_id != scls || ie_class_of(c, id) >= 0) return 0;
+  return root_override_arms(c, id, scls, root_mi, name, 0);
+}
+int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || scls < 0 || scls >= c->nclasses || root_mi < 0 || root_mi >= c->nscopes) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || cplan_builtin_call(c, id) || nt_int(nt, id, "kernel_recv", 0)) return 0;
+  struct CplanMemo *m = cplan_memo(c);
+  if (!cplan_rtr_sync(c, m)) return root_override_arms(c, id, scls, root_mi, name, 1);
+  if (id >= m->crecv_ro) {
+    int nc = m->crecv_ro ? m->crecv_ro : 256;
+    while (nc <= id) nc *= 2;
+    m->recv_ro = sp_xrealloc(m->recv_ro, sizeof *m->recv_ro * (size_t)nc);
+    memset(m->recv_ro + m->crecv_ro, 0, sizeof *m->recv_ro * (size_t)(nc - m->crecv_ro));
+    m->crecv_ro = nc;
+  }
+  /* (the record's histories and the program's nodes, which the visibility
+     words are read from, are of the answer too: elab_hist_gen, nt->count) */
+  struct RecvRo *e = &m->recv_ro[id];
+  unsigned long hg = elab_hist_gen(c);
+  if (!e->ans || e->scls != scls || e->mi != root_mi || e->hg != hg || e->nodes != nt->count)
+    *e = (struct RecvRo){ scls, root_mi, nt->count, hg, (unsigned char)(root_override_arms(c, id, scls, root_mi, name, 1) + 1) };
+  return e->ans - 1;
+}
 
+int cplan_plan_root_switch(Compiler *c, const CallPlan *p, int scls) {
+  if (p->mi < 0 || p->via != UC_INST || !p->chain || p->owner_ci != scls || scls < 0) return 0;
+  int rc = c->scopes[p->mi].class_id, oci = comp_core_class(c, CORE_OBJECT);
+  return rc < 0 || (rc == oci && scls != oci);
+}
 int cplan_root_switch(Compiler *c, int id, int scls) {
   const CallPlan p = cplan_user(c, id);
-  if (p.mi < 0 || p.via != UC_INST || !p.chain || p.owner_ci != scls || scls < 0) return 0;
-  int rc = c->scopes[p.mi].class_id, oci = comp_core_class(c, CORE_OBJECT);
-  return rc < 0 || (rc == oci && scls != oci);
+  return cplan_plan_root_switch(c, &p, scls);
 }
 
 /* See call_plan.h. */
@@ -3573,7 +3636,10 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
       /* `self.m` (or a bare m the analysis gave self) reaching Object's
          method that a descendant of self's class overrides: a switch on
          self's class, Object's method its default */
-      if (p->mi >= 0 && rk == NK_SelfNode && cplan_self_root_override(c, id, cid, p->mi)) {
+      /* (on another receiver a def whose visibility the run changes keeps
+         its live-cell check, which only the direct call reads: the old path) */
+      if (p->mi >= 0 && (rk == NK_SelfNode ? cplan_self_root_override(c, id, cid, p->mi)
+                                            : !p->vis_cell && cplan_recv_root_override(c, id, cid, p->mi))) {
         int omi = p->mi;
         cplan_set(p, omi, cid, UC_INST, CP_PER_ARM);
         p->chain = 1;

@@ -1649,6 +1649,16 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        The emitter routes the same shape through the poly dispatch. A builtin's own call (builtin_only) answers
        for every class below. */
     if (cplan_subclass_dispatch(c, id, cid, name)) {
+      /* a top-level def the chain of cid reaches only at Object, which a
+         descendant overrides: the switch on the receiver's class, the def its
+         default, answers any of their returns (cplan_recv_root_override).
+         Not a writer's: its call answers the argument, as
+         an_subclass_dispatch_ret leaves it */
+      const CallPlan rp = is_writer_name(name) ? (CallPlan){ .mi = -1 } : cplan_user_fresh(c, id);
+      if (cplan_plan_root_switch(c, &rp, cid)) {
+        *out = dispatch_ret_over(c, cid, name, 0, rp.mi, an_user_call(c, id, rp.mi, UC_INST, cid), id);
+        return 1;
+      }
       /* Runtime-name send arms on boxed self may include classes the descendant plan excludes. */
       if (g_plan_check && !nt_int(nt, id, "dyn_arm", 0)) {
         const CallPlan p = cplan_user_fresh(c, id);

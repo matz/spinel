@@ -108,18 +108,31 @@ static int fx_feature_required(const char *name) {
   return 0;
 }
 
+static int fx_singleton_owner(const FxClass *c, sp_RbVal *out);
+
 static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   if (!singleton && fx_always_private(m->name)) m->vis = FX_VIS_PRIVATE;
   m->single = singleton != 0;
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
   if (!singleton && c->cls_id < 0 && c != L.object) fx_reopened_builtins++;
   if (!singleton && fx_fast_name(m->name)) fx_fast_dirty = 1;
-  /* the hook of the class: method_added(name) */
+  /* the hook of the class: singleton_method_added on an object singleton class,
+     else method_added(name) on the class or module */
   if (!singleton) {
-    FxMethod *hook = fx_find_smethod(c, sp_sym_intern("method_added"));
-    if (hook) {
-      sp_RbVal arg = sp_box_sym(m->name);
-      fx_invoke(hook, fx_class_box(c), 1, &arg);
+    sp_RbVal owner;
+    if (fx_singleton_owner(c, &owner)) {
+      SP_GC_ROOT_RBVAL(owner);
+      FxMethod *hook = fx_find_method(fx_lookup_class(owner), sp_sym_intern("singleton_method_added"));
+      if (hook) {
+        sp_RbVal arg = sp_box_sym(m->name);
+        fx_invoke(hook, owner, 1, &arg);
+      }
+    } else {
+      FxMethod *hook = fx_find_smethod(c, sp_sym_intern("method_added"));
+      if (hook) {
+        sp_RbVal arg = sp_box_sym(m->name);
+        fx_invoke(hook, fx_class_box(c), 1, &arg);
+      }
     }
   }
 }
@@ -194,6 +207,17 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
   L.nundefs++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
+  if (!singleton) {
+    sp_RbVal owner;
+    if (fx_singleton_owner(k, &owner)) {
+      SP_GC_ROOT_RBVAL(owner);
+      FxMethod *hook = fx_find_method(fx_lookup_class(owner), sp_sym_intern("singleton_method_undefined"));
+      if (hook) {
+        sp_RbVal arg = sp_box_sym(name);
+        fx_invoke(hook, owner, 1, &arg);
+      }
+    }
+  }
 }
 
 /* remove_method: the entry of name leaves the table of k itself, and the
@@ -944,6 +968,17 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   sp_PolyArray_push(fx_singletons, v);
   sp_PolyArray_push(fx_singletons, fx_class_box(k));
   return k;
+}
+
+static int fx_singleton_owner(const FxClass *c, sp_RbVal *out) {
+  if (!c->singleton || c->attached || !fx_singletons) return 0;
+  for (sp_int i = 0; i + 1 < fx_singletons->len; i += 2) {
+    if (fx_class_value(fx_singletons->data[i + 1]) == c) {
+      *out = fx_singletons->data[i];
+      return 1;
+    }
+  }
+  return 0;
 }
 
 /* The singleton class of a class or module (M.singleton_class): a class

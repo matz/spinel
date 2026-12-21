@@ -4422,7 +4422,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       emit_capture_source(c, id, bsym, tbr, b);
       emit_guarded_public_capture(c, id, bsym, -1, tbr, b);
       emit_boxed_public_capture_closed(c, id, bsym, tbr, b);
-      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION)) emit_capture_guard(c, id, mi, bsym, tbr, b);
+      /* (the test of the name a boxed receiver takes: the wrapper took the receiver boxed when it was made, so a
+         receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
+         too, as the wrapper's plan says it may lack the name; left untested, `o.method(:foo)` of a foo nothing
+         defines answered a Method) */
+      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || ty_is_object(repr_as_ty(c, recv))))
+        emit_capture_guard(c, id, mi, bsym, tbr, b);
       desc = hold_method_desc(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
@@ -4743,6 +4748,10 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           /* (an object's singleton class is named by the object, as CRuby names it: ClassInfo.is_singleton_of) */
           buf_puts(b, sing ? "' for class '#<Class:#<%s:0x%016llx>>'\", " : "' for class '%s'\", ");
           if (nrt == TY_BOOL) { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, ") ? \"TrueClass\" : \"FalseClass\""); }
+          /* (an anonymous class is named by its display, `#<Class:0x...>`, as CRuby names it, not the compiler's own
+             name for it: the constant it is assigned to later, if any, is known only at run time) */
+          else if (!sing && ty_is_object(nrt) && comp_class_anonymous(c, singleton_visible_ci(c, ty_object_class(nrt))))
+            buf_printf(b, "sp_class_display((sp_Class){%d})", singleton_visible_ci(c, ty_object_class(nrt)));
           else buf_printf(b, "\"%s\"", shown);
           if (sing) { buf_puts(b, ", (unsigned long long)(uintptr_t)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
           buf_puts(b, ")), 0)");

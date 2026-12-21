@@ -7471,11 +7471,19 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
        `send`, ...): such a call binds nothing, so its parameters are left
        to hold anything rather than nothing (#8720) */
     int sd_proto = cf_protocol_name(s->name);
+    /* A stream read is an ordinary call in the tree. Only write has a
+       runtime hook (sp_user_write_hook), installed for a reassigned
+       stdout or stderr. Check stores before their types have settled.
+       Keep opaque calls, dynamic sends and extension callbacks wide. */
+    if (sd_proto && !c->n_cext_extensions && !cf_is_dyn(&f, s->name) &&
+        (sp_streq(s->name, "read") ||
+         (sp_streq(s->name, "write") && !gvar_has_write(c, "stdout") && !gvar_has_write(c, "stderr"))))
+      sd_proto = 0;
     int sd_prelude = cf_prelude_scope(&f, mi) && !f.scal_mi[mi];
     /* (directed) a prelude method is called by the calls of its name the
        walk sees (cf_modfn_bind), and by code it does not see with what the
        runtime holds */
-    if (sd_prelude && CF_CLOSED(&f) && f.rtc >= 0 && !cf_protocol_name(s->name) && !cf_opaque_name(s->name) &&
+    if (sd_prelude && CF_CLOSED(&f) && f.rtc >= 0 && !sd_proto && !cf_opaque_name(s->name) &&
         !cf_is_dyn(&f, s->name)) {
       /* (a method of a builtin class or module is bound where its
          receivers' calls are; only a top-level helper by its name) */

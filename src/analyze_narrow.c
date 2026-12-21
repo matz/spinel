@@ -1122,8 +1122,10 @@ static int nb_call_int_nonnil(Compiler *c, int val) {
    written N times from reads of y, itself written N times from z (`x = y`, `y = z`), asked y's writes
    once per read and z's once per read of each, and scanned every write of the program each time: N^3.
    The answer also reads types (infer_type), which a guard marked in the pass may change, so the pass
-   drops what it holds whenever it marks one. */
-static struct { ANameHash keys; char **own; int *val, n, cap; } g_nb_lm;
+   drops what it holds whenever it marks one; and so may any other change of a type or of the tree in
+   the pass (a call inferred for the first time), which moves what infer_type's own memo is keyed by
+   (infer_memo_edits), so a lookup drops what it holds when that has moved since. */
+static struct { ANameHash keys; char **own; int *val, n, cap; unsigned long edits; } g_nb_lm;
 static void nb_lm_clear(void) {
   for (int i = 0; i < g_nb_lm.n; i++) free(g_nb_lm.own[i]);
   anh_free(&g_nb_lm.keys);
@@ -1149,9 +1151,13 @@ static int nb_local_markers(Compiler *c, int val, int depth) {
   size_t kl = strlen(key), nl = strlen(nm);
   char *k = sp_xmalloc(kl + nl + 1);
   memcpy(k, key, kl); memcpy(k + kl, nm, nl + 1);
+  unsigned long ed = infer_memo_edits(c);
+  if (ed != g_nb_lm.edits) { nb_lm_clear(); g_nb_lm.edits = ed; }
   int ix = anh_find(&g_nb_lm.keys, k);
   if (ix >= 0) { free(k); return g_nb_lm.val[ix]; }
   int r = nb_local_writes_markers(c, sc, nm, depth);
+  /* (an answer worked out across such a change is not kept: a fresh walk would read the new types) */
+  if (infer_memo_edits(c) != ed) { free(k); return r; }
   if (g_nb_lm.n == g_nb_lm.cap) {
     g_nb_lm.cap = g_nb_lm.cap ? g_nb_lm.cap * 2 : 64;
     g_nb_lm.own = sp_xrealloc(g_nb_lm.own, sizeof(char *) * (size_t)g_nb_lm.cap);

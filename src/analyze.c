@@ -15591,7 +15591,15 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             wo_enum = won == 1;
           }
         }
-        if (wo_poly || wo_enum || demr_recv_ty(c, rty) == TY_ENUMERATOR) {
+        /* a typed object of a class with Enumerable, whose blockless each_with_index is not typed until the call is
+           renamed to the builtin's copy, which the chain waits for (the block form has the copy) */
+        int ewi_obj = 0;
+        if (wrn && sp_streq(wrn, "each_with_index") && nt_ref(nt, er, "arguments") < 0) {
+          TyKind ot = infer_type(c, nt_ref(nt, er, "receiver"));
+          ewi_obj = ty_is_object(ot) && comp_enum_reaches(c, ty_object_class(ot)) &&
+                    !call_answers(c, er, ty_object_class(ot), "each_with_index", 0, NULL);
+        }
+        if (wo_poly || wo_enum || ewi_obj || demr_recv_ty(c, rty) == TY_ENUMERATOR) {
           const char *ern = wrn;
           if (ern && !sp_streq(ern, "lazy")) {
             /* (slice_before(pat) and slice_after(pat) take a pattern or a
@@ -15636,6 +15644,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                NoMethodError, sp_poly_bang_recv_check) */
             if ((sp_streq(ern, "map!") || sp_streq(ern, "collect!")) && infer_type(c, source) == TY_POLY)
               nt_node_set_int(nt, id, "bang_each_recv", 1);
+            if (ewi_obj) nt_node_set_int(nt, id, "enum_stream_walk", 1);
             nt_node_set_str(nt, id, "name", ern);
             nt_node_set_ref(nt, id, "receiver", source);
             int ira = nt_ref(nt, er, "arguments");

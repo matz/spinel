@@ -30589,7 +30589,8 @@ int cplan_class_remove_step(Compiler *c, int id, int cls, int arg, CplanBodyRemo
   }
   if (framed) elab_plan_leave(c);
   if (own != ELAB_NO) return 0;
-  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1, .string_name = elab_method_string_name(c, id, arg, name, NULL) };
+  *out = (CplanBodyRemove){ .cls = cls, .name = name, .is_remove = 1 };
+  out->string_name = cplan_method_string_name(c, id, arg, name, out->eval_cell);
   return 1;
 }
 /* A definition and an undef write the same version cell. Test only
@@ -30674,8 +30675,9 @@ typedef struct { SpStrSet indexed, cells; } MethodIdSets;
 static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, int removal) {
   const char *op = removal ? "remove_method" : "instance_method";
   for (int id = an_calls_named_first(c, op); id >= 0; id = an_calls_named_next(id)) {
-    int cls, sg, argc;
-    if (removal && !ver_is_body_remove_node(c, id, &cls, &sg, NULL)) continue;
+    /* Class-body removals also read the ID, even if they need no
+       version cell for the removed method itself. */
+    int argc;
     const int *args = nt_call_args(c->nt, id, &argc);
     if (!removal && (argc != 1 || nt_ref(c->nt, id, "receiver") < 0)) continue;
     for (int k = 0; k < argc; k++) {

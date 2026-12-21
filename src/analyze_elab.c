@@ -26164,7 +26164,7 @@ int elab_next_id_site(Compiler *c, int *evals) {
 }
 
 int elab_method_string_name(Compiler *c, int site, int arg, const char *name, int *evals) {
-  if (evals) *evals = 0;
+  *evals = 0;
   LoadRecord *r = c->lrec;
   if (nt_kind(c->nt, arg) != NK_StringNode || !*name || builtin_interned_name(name) ||
       sp_strset_has(&r->literal_ids, name)) return 0;
@@ -26173,7 +26173,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   if (i < 0 && !defined) return 1;
   LoadPoint at = elab_point_of(c, site);
   if (at.region < 0) {
-    if (evals) *evals = i + 1;
+    *evals = i + 1;
     return 1;
   }
   int uncertain = 0;
@@ -26188,7 +26188,7 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
        an earlier iteration. The ID cell records whether it did. */
     else if (order == PROG_AFTER && lr_runs_again(c, first, at)) order = PROG_UNKNOWN;
     if (order == PROG_AFTER) continue;
-    if (evals && (order == PROG_UNKNOWN || elab_point_may(c, first))) uncertain = 1;
+    if (order == PROG_UNKNOWN || elab_point_may(c, first)) uncertain = 1;
     else if (order == PROG_BEFORE || order == PROG_SAME) return 0;
   }
   if (uncertain) { *evals = i + 1; return 1; }
@@ -26258,6 +26258,17 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
               !nt_subtree_has_kind(nt, nt_ref(nt, hook->node, "parameters"), NK_OptionalParameterNode) &&
               !nt_subtree_has_kind(nt, nt_ref(nt, hook->node, "parameters"), NK_OptionalKeywordParameterNode);
   int count = lr_edit_count(c, kind, cls, sg, before, av, n, nt_int(nt, node, "edit_tail", 0), live && !empty, body);
+  /* Even when the removal must fail, an earlier conditional definer
+     can decide whether NameError#name is a String or a Symbol. Keep
+     that edit in the ordered plan so it can read the method ID cell. */
+  int string_name = 0;
+  if (kind == LR_REMOVE && count >= 0 && count < n && nt_kind(nt, av[count]) == NK_StringNode) {
+    const char *name = vis_arg_name(nt, av[count]);
+    int evals;
+    elab_index_method_id(c, name);
+    string_name = elab_method_string_name(c, node, av[count], name, &evals);
+    if (evals) count = LR_EDIT_RUNTIME;
+  }
   if (kind == LR_REMOVE && (live || count == LR_EDIT_RUNTIME))
     nt_node_set_int(nt, node, "ordered_remove", 1);
   if (count == LR_EDIT_RUNTIME) {
@@ -26277,7 +26288,7 @@ static int lr_edit_prefix(Compiler *c, LrKind kind, int node, int e, int frame, 
   if (recv == -2) { *checked = 0; return -1; }
   int base = nt->count;
   const char *name = vis_arg_name(nt, av[count]);
-  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, elab_method_string_name(c, node, av[count], name, NULL))
+  int fail = kind == LR_REMOVE ? disp_raise_remove_absent(c, cls, sg, name, string_name)
                                : disp_raise_undef_absent(c, cls, recv, name);
   for (int k = base; k < nt->count; k++) nt_copy_loc(nt, k, node);
   if (!count) nt_node_reset_keep_loc(nt, node, "NilNode");

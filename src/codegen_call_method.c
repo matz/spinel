@@ -417,6 +417,8 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
     if (ali && rc >= 0 && rc != owci && alias_orig_replaced(c, m, owci, orig)) buf_printf(&d, "(%s)", ow);
     else if (rc >= 0 && rc != ah) buf_printf(&d, "(%s)", method_desc_class_name(c, ah));
   }
+  /* (an UnboundMethod of a singleton method is the singleton class's: `#<Class:M>#ms`) */
+  else if (unbound && sep == '.' && !bo) { buf_printf(&d, "#<Class:%s>", ow); sep = '#'; }
   /* (Kernel's text a version entry's else arm runs, cplan_arm_text_else: the builtin's Method, its owner after the
      receiver's class) */
   else if (bo && !unbound && rc >= 0) buf_printf(&d, "%s(%s)", method_desc_class_name(c, rc), bo);

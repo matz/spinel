@@ -96,7 +96,9 @@ typedef struct CFShared {
   int *poison_cls, npoison_cls, *data_cls, ndata_cls, *struct_cls, nstruct_cls, *each_cls, neach_cls;
   int *kid_first, *kid_next, *sg_first, *sg_next, *inc_first, *inc_cls, *inc_next;
   SpStrSet ver_names;     /* method names with versions, guards, pins, undefs, removes, or explicit vis */
-  CFByName *bn; int bn_cap, bn_n;
+  /* (each record allocated by itself: a record stays where it is when the
+     table grows, so a caller may hold one across a call that asks another name) */
+  CFByName **bn; int bn_cap, bn_n;
   int *new_cm;            /* per class k: cached comp_cmethod_in_chain(c, k, "new", NULL), -2 uncomputed */
   int *init_n;            /* per class k: cached cf_inits count, -1 uncomputed */
   int (*init_mi)[VER_MAX_ARMS];
@@ -1274,21 +1276,21 @@ static CFByName *cf_byname_slot(CF *f, const char *name) {
   CFShared *sh = f->sh;
   if (sh->bn_n * 2 >= sh->bn_cap) {
     int ncap = sh->bn_cap ? sh->bn_cap * 2 : 512;
-    CFByName *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
+    CFByName **nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int k = 0; k < sh->bn_cap; k++) {
-      if (!sh->bn[k].name) continue;
-      unsigned j = sp_strhash(sh->bn[k].name) & (unsigned)(ncap - 1);
-      while (nv[j].name) j = (j + 1) & (unsigned)(ncap - 1);
+      if (!sh->bn[k]) continue;
+      unsigned j = sp_strhash(sh->bn[k]->name) & (unsigned)(ncap - 1);
+      while (nv[j]) j = (j + 1) & (unsigned)(ncap - 1);
       nv[j] = sh->bn[k];
     }
     free(sh->bn); sh->bn = nv; sh->bn_cap = ncap;
   }
   unsigned j = sp_strhash(name) & (unsigned)(sh->bn_cap - 1);
-  while (sh->bn[j].name) {
-    if (sp_streq(sh->bn[j].name, name)) return &sh->bn[j];
+  while (sh->bn[j]) {
+    if (sp_streq(sh->bn[j]->name, name)) return sh->bn[j];
     j = (j + 1) & (unsigned)(sh->bn_cap - 1);
   }
-  CFByName *e = &sh->bn[j];
+  CFByName *e = sh->bn[j] = sp_xcalloc(1, sizeof *e);
   e->name = sp_xstrdup(name);
   sh->bn_n++;
   return e;
@@ -3567,9 +3569,11 @@ static void cf_member_args(CF *f, int x, const int *argv, int argc) {
     NodeKind ak = nt_kind(nt, argv[i]);
     if (ak == NK_BlockArgumentNode) continue;
     if (ak == NK_SplatNode) {
-      int t = cf_entry(f, -(argv[i] + 2), "#sa");
-      cf_splat_parts(f, nt_ref(nt, argv[i], "expression"), t);
-      for (int r = 0; r < k->nreaders; r++) cf_flow(f, t, cf_member_el(f, x, k->readers[r]));
+      /* (the splatted value itself too: cf_splat_parts flows it only where it
+         may hold one of the program's classes) */
+      int sx = nt_ref(nt, argv[i], "expression"), t = cf_entry(f, -(argv[i] + 2), "#sa");
+      cf_splat_parts(f, sx, t);
+      for (int r = 0; r < k->nreaders; r++) { int me = cf_member_el(f, x, k->readers[r]); cf_flow(f, sx, me); cf_flow(f, t, me); }
       after_splat = 1;
       continue;
     }
@@ -4255,8 +4259,7 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
                     !(nt_any_builtin_call(f->nt) && v >= 0 && cplan_builtin_call(c, v)) &&
                     !(bnp->has_tl && v >= 0 && nt_int(f->nt, v, "main_split", 0) == MSPLIT_MAIN);
   int ob_ci = bnp && bnp->has_tl ? comp_core_class(c, CORE_OBJECT) : -1;
-  /* Hoist array pointers before the loop: cf_bind_block (via &:sym) can rehash sh->bn,
-     invalidating bnp itself while the per-entry k_flags/k_mi/k_cm buffers remain live. */
+  /* Hoist array pointers before the loop. */
   const int *k_mi = fast_nonver ? bnp->k_mi : NULL;
   const int *k_cm = fast_nonver ? bnp->k_cm : NULL;
   bnp = NULL;
@@ -4973,7 +4976,6 @@ static void cf_class_reflection_answer(CF *f, int v, int every) {
    prelude method's value is the builtin's, which the callers add as builtin kinds (cf_prelude_scope) */
 static void cf_byname_values(CF *f, const char *nm, int v, int readers, int blk) {
   CFByName *b = cf_byname(f, nm);
-  /* (read before cf_bind_block, which can grow the by-name table and move b) */
   int *mis[2] = { b->mi, b->cmi }, ns[2] = { b->n, b->ncm }, *rd = b->rd, nrd = readers ? b->nrd : 0;
   for (int side = 0; side < 2; side++)
     for (int i = 0; i < ns[side]; i++) {
@@ -7306,10 +7308,12 @@ static void cf_shared_free(CFShared *sh) {
   free(sh->kid_first); free(sh->kid_next); free(sh->sg_first); free(sh->sg_next);
   free(sh->inc_first); free(sh->inc_cls); free(sh->inc_next);
   free(sh->new_cm); free(sh->init_n); free(sh->init_mi);
-  for (int k = 0; k < sh->bn_cap; k++) if (sh->bn[k].name) {
-    free((char *)sh->bn[k].name); free(sh->bn[k].mi); free(sh->bn[k].cmi); free(sh->bn[k].rd); free(sh->bn[k].wr); free(sh->bn[k].sg);
-    free(sh->bn[k].inst_mi); free(sh->bn[k].inst_rep); free(sh->bn[k].cm_rep); free(sh->bn[k].mod_mi); free(sh->bn[k].mod_rep);
-    free(sh->bn[k].k_flags); free(sh->bn[k].k_mi); free(sh->bn[k].k_cm);
+  for (int k = 0; k < sh->bn_cap; k++) if (sh->bn[k]) {
+    CFByName *e = sh->bn[k];
+    free((char *)e->name); free(e->mi); free(e->cmi); free(e->rd); free(e->wr); free(e->sg);
+    free(e->inst_mi); free(e->inst_rep); free(e->cm_rep); free(e->mod_mi); free(e->mod_rep);
+    free(e->k_flags); free(e->k_mi); free(e->k_cm);
+    free(e);
   }
   free(sh->bn);
   sp_strset_free_refs(&sh->ver_names);

@@ -1,0 +1,14 @@
+"NoMethodError: undefined method 'foo' for an instance o"
+:sym
+"NoMethodError: undefined method 'foo' for an instance o"
+2.5
+"NoMethodError: undefined method 'foo' for an instance o"
+[1]
+"NoMethodError: undefined method 'foo' for an instance o"
+"x"
+"NoMethodError: undefined method 'foo' for an instance o"
+1
+String
+Method
+:sym
+"NoMethodError: undefined method 'foo' for an instance o"

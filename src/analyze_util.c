@@ -5851,6 +5851,12 @@ TyKind yield_value_type(Compiler *c, int mi) {
        non-inlined method (an escaping &block called via the proc ABI) has one
        body, so its block value type must unify ALL call sites (string + int
        block -> poly). */
+    /* (a first block whose value is a call nothing answers, `{ k.foo }` of
+       a foo no class defines: it raises, and types nothing once the rounds
+       are no longer optimistic. It decided nothing, and the next site's
+       block does; fixed as the first, a yield under the method's own rescue
+       read the later sites' values into the rescue's slot) */
+    if (first && bt == TY_UNKNOWN && !g_infer_optimistic) continue;
     if (first) { result = bt; fixed = 1; continue; }
     result = ty_unify(result, bt);
   }

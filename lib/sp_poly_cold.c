@@ -13269,12 +13269,24 @@ const char *sp_File_gets(sp_File *f) {
   return sp_File_gets_sep(f, sp_rs_set ? sp_rs : SPL("\n"), 0, 0);
 }
 
+/* pread(2) under a use of the handle, with its errno kept past the release */
+static ssize_t sp_io_pread_held(sp_File *f, char *buf, sp_int len, sp_int off) {
+  FILE *fp = sp_io_hold(f);
+  if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
+  ssize_t got;
+  do { got = pread(fileno(fp), buf, (size_t)len, (off_t)off); } while (got < 0 && errno == EINTR);
+  int e = errno;
+  sp_io_release(f);
+  errno = e;
+  return got;
+}
+
 const char *sp_File_pread(sp_File *f, sp_int len, sp_int off) {
   SP_GC_ROOT(f);   /* `File.new(path).pread(n, off)` holds the handle nowhere else */
   sp_pread_check(f, len, 0);
   if (len < 0) len = 0;
   char *buf = (char *)sp_str_alloc((size_t)len);
-  ssize_t got = len ? pread(fileno(f->fp), buf, (size_t)len, (off_t)off) : 0;
+  ssize_t got = len ? sp_io_pread_held(f, buf, len, off) : 0;
   if (got < 0) sp_io_raise_path_errno(f, "rb_io_pread");
   if (got == 0 && len > 0) sp_raise_cls("EOFError", "end of file reached");
   buf[got] = '\0';
@@ -13288,7 +13300,7 @@ const char *sp_File_pread_or_nil(sp_File *f, sp_int len, sp_int off) {
   sp_pread_check(f, len, 1);
   if (len < 0) len = 0;
   char *buf = (char *)sp_str_alloc((size_t)len);
-  ssize_t got = pread(fileno(f->fp), buf, (size_t)len, (off_t)off);
+  ssize_t got = sp_io_pread_held(f, buf, len, off);
   if (got < 0) sp_io_raise_path_errno(f, "rb_io_pread");
   if (got == 0 && len > 0) return NULL;
   buf[got] = '\0';
@@ -13352,6 +13364,96 @@ const char *sp_File_read_n(sp_File *f, sp_int n) {
   sp_str_set_len(s, got);
   sp_str_mark_binary(s);
   return s;
+}
+
+typedef struct {
+  sp_RbVal src, dst;
+  sp_int length, offset, total;
+  sp_File *in, *out;
+  int sio;
+  int seeked;    /* the source's stream was set at the start */
+  size_t held;   /* bytes its stdio held then */
+  sp_copy_read_fn read_sio;
+  sp_copy_write_fn write_sio;
+} sp_CopyRange;
+
+static sp_File *sp_copy_endpoint(sp_RbVal v, int sio, int input) {
+  if (sp_rbval_is_string(v)) return sp_File_open(sp_poly_unbox_s(v), input ? "rb" : "wb");
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return (sp_File *)v.v.p;
+  if (sio >= 0 && v.tag == SP_TAG_OBJ && v.cls_id == sio) return NULL;
+  sp_raise_nomethod(sp_nomethod_msg(input ? "read" : "write", v));
+  return NULL;
+}
+
+/* after the copy the descriptor is left where the source's stream is */
+static void sp_copy_range_end(void *ctx) {
+  sp_CopyRange *c = ctx;
+  sp_io_copy_seek(c->in, SP_SEEK_AFTER_READ, (size_t)c->total >= c->held);
+}
+
+static void sp_copy_range_run(void *ctx) {
+  sp_CopyRange *c = ctx;
+  /* the source is checked first: opening a path destination empties it */
+  c->in = sp_copy_endpoint(c->src, c->sio, 1);
+  if (c->in) sp_io_check_readable(c->in);
+  c->out = sp_copy_endpoint(c->dst, c->sio, 0);
+  if (c->out) sp_io_check_writable(c->out);
+  if (c->in && c->offset < 0) {
+    c->held = sp_io_copy_seek(c->in, SP_SEEK_BEFORE_READ, 0);
+    c->seeked = 1;
+  }
+  if (c->out) sp_io_copy_seek(c->out, SP_SEEK_WRITE, 0);
+  if (!c->in && c->offset >= 0 && c->length != 0)
+    sp_raise_cls("ArgumentError", "cannot specify src_offset for non-IO");
+
+  while (c->length < 0 || c->total < c->length) {
+    sp_int n = 65536;
+    if (c->length >= 0 && c->length - c->total < n) n = c->length - c->total;
+    const char *chunk;
+    /* the source may be the destination's file */
+    if (c->out) sp_io_flush_pending(c->out);
+    if (!c->in) chunk = c->read_sio(c->src.v.p, sp_box_int(n));
+    else if (c->offset < 0) {
+      chunk = sp_io_copy_read(c->in, (size_t)n);
+      /* a copy onto the same handle writes where the stream is */
+      if (c->in == c->out) sp_io_copy_seek(c->out, SP_SEEK_WRITE, 0);
+    }
+    else chunk = sp_File_pread_or_nil(c->in, n, c->offset + c->total);
+    if (!chunk || !sp_str_byte_len(chunk)) break;
+    /* a write cut short goes on from where it stopped */
+    c->total += c->out ? sp_io_copy_write(c->out, chunk, sp_str_byte_len(chunk))
+                       : c->write_sio(c->dst.v.p, chunk);
+  }
+  if (c->out) sp_io_flush_pending(c->out);
+}
+
+sp_int sp_io_copy_stream_range(sp_RbVal src, sp_RbVal dst, sp_RbVal length, sp_RbVal offset,
+                               int sio, sp_copy_read_fn read_sio, sp_copy_write_fn write_sio) {
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(dst);
+  SP_GC_ROOT_RBVAL(length); SP_GC_ROOT_RBVAL(offset);
+  sp_CopyRange c = { .src = src, .dst = dst, .sio = sio, .read_sio = read_sio, .write_sio = write_sio };
+  c.length = length.tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(length);
+  c.offset = offset.tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(offset);
+  SP_GC_ROOT(c.in); SP_GC_ROOT(c.out);
+  sp_exc_guard_state st;
+  int raised = sp_exc_call_guarded(sp_copy_range_run, &c, &st);
+  SP_GC_ROOT(st.obj); SP_GC_ROOT(st.cause); SP_GC_ROOT_STR(st.msg);
+  SP_GC_ROOT_RBVAL(st.uw_value);
+  sp_exc_guard_state end_st = {0};
+  SP_GC_ROOT(end_st.obj); SP_GC_ROOT(end_st.cause); SP_GC_ROOT_STR(end_st.msg);
+  SP_GC_ROOT_RBVAL(end_st.uw_value);
+  int end_raised = c.seeked && !sp_rbval_is_string(src) &&
+                   sp_exc_call_guarded(sp_copy_range_end, &c, &end_st);
+  int close_errno = 0;
+  if (c.out && sp_rbval_is_string(dst) && sp_File_close(c.out) != 0) close_errno = errno;
+  if (c.in && sp_rbval_is_string(src)) sp_File_close(c.in);
+  if (raised) sp_exc_replay(&st);   /* the earlier failure is the one reported */
+  if (end_raised) sp_exc_replay(&end_st);
+  if (close_errno) {
+    errno = close_errno;
+    sp_file_raise_errno("close", sp_poly_unbox_s(dst));
+  }
+  return c.total;
 }
 
 uint32_t sp_re_opts_from_str(const char *s) {

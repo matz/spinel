@@ -1294,6 +1294,11 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v);
 /* IO.copy_stream(src, dst): both path strings (#2815); returns bytes copied */
 /* IO.copy_stream(src_path, dst_path): defined out-of-line in sp_cold.c. */
 sp_int sp_io_copy_stream(const char *src, const char *dst);
+struct sp_StringIO_s;
+typedef const char *(*sp_copy_read_fn)(struct sp_StringIO_s *, sp_RbVal);
+typedef sp_int (*sp_copy_write_fn)(struct sp_StringIO_s *, const char *);
+sp_int sp_io_copy_stream_range(sp_RbVal src, sp_RbVal dst, sp_RbVal length, sp_RbVal offset,
+                               int sio, sp_copy_read_fn read_sio, sp_copy_write_fn write_sio);
 const char *sp_io_copy_stream_read(sp_File *f);
 const char *sp_slurp_stream(FILE *fp);
 const char *sp_slurp_stream_err(FILE *fp, int *err);

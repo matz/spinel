@@ -348,6 +348,74 @@ static inline size_t sp_io_pending(sp_File *f) {
   return __freadahead(fp);   /* musl */
 #endif
 }
+/* The bytes stdio holds behind a backup buffer, which sp_io_pending does not
+   count: glibc puts a pushed-back byte that differs from the one read in a
+   buffer of its own and keeps the read-ahead aside. 0x100 is its
+   _IO_IN_BACKUP. A read(2) under the stream would step over them. */
+static inline size_t sp_io_behind_backup(FILE *fp) {
+#if defined(__GLIBC__)
+  if ((fp->_flags & 0x100) && fp->_IO_save_end > fp->_IO_save_base)
+    return (size_t)(fp->_IO_save_end - fp->_IO_save_base);
+#else
+  (void)fp;
+#endif
+  return 0;
+}
+/* Whether glibc reads from a backup buffer, emptied or not. */
+static inline int sp_io_in_backup(FILE *fp) {
+#if defined(__GLIBC__)
+  return (fp->_flags & 0x100) != 0;
+#else
+  (void)fp;
+  return 0;
+#endif
+}
+/* Whether a seek would drop a pushed-back byte that is still to be read: one
+   held in a buffer of its own, as a byte pushed back in place is the file's.
+   Where the FILE is opaque, took says the reads have gone past what was held. */
+static inline int sp_io_pushed_left(FILE *fp, int took) {
+#if defined(__GLIBC__)
+  (void)took;
+  return (fp->_flags & 0x100) && fp->_IO_read_ptr < fp->_IO_read_end;
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+  (void)took;
+  return fp->_ub._base && fp->_r > 0;
+#else
+  (void)fp;
+  return !took;
+#endif
+}
+/* The output stdio holds, not yet written to the descriptor: its length, and
+   in *base its bytes, NULL where the FILE is opaque (musl). */
+static inline size_t sp_io_output(FILE *fp, const char **base) {
+  *base = NULL;
+#if defined(__GLIBC__)
+  if (fp->_IO_write_ptr <= fp->_IO_write_base) return 0;
+  *base = fp->_IO_write_base;
+  return (size_t)(fp->_IO_write_ptr - fp->_IO_write_base);
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__)
+  if (!(fp->_flags & __SWR) || !fp->_bf._base || fp->_p <= fp->_bf._base) return 0;
+  *base = (const char *)fp->_bf._base;
+  return (size_t)(fp->_p - fp->_bf._base);
+#elif defined(__ANDROID__)
+  /* BSD stdio's leading fields, as in sp_io_pending; 8 is __SWR */
+  const struct {
+    unsigned char *_p;
+    int _r, _w;
+#if defined(__LP64__)
+    int _flags, _file;
+#else
+    short _flags, _file;
+#endif
+    struct { unsigned char *_base; size_t _size; } _bf;
+  } *bsd = (const void *)fp;
+  if (!(bsd->_flags & 8) || !bsd->_bf._base || bsd->_p <= bsd->_bf._base) return 0;
+  *base = (const char *)bsd->_bf._base;
+  return (size_t)(bsd->_p - bsd->_bf._base);
+#else
+  return __fpending(fp);
+#endif
+}
 /* IO#read with no count on a handle whose read can block: fill to EOF,
    parking between refills instead of sitting in the kernel (#4307). */
 const char *sp_slurp_stream_parked(sp_File *f);
@@ -473,6 +541,13 @@ void sp_File_puts(sp_File *f, const char *s);
 void sp_File_puts_bin(sp_File *f, const char *s);
 void sp_File_print(sp_File *f, const char *s);
 sp_int sp_File_flush(sp_File *f);
+void sp_io_flush_pending(sp_File *f); /* before a read that bypasses stdio */
+/* IO.copy_stream on a File: seek once before the first byte (returns the
+   count stdio holds), then all n bytes of each chunk, or a raise */
+enum { SP_SEEK_WRITE, SP_SEEK_BEFORE_READ, SP_SEEK_AFTER_READ };
+size_t sp_io_copy_seek(sp_File *f, int when, int took);
+const char *sp_io_copy_read(sp_File *f, size_t max);
+sp_int sp_io_copy_write(sp_File *f, const char *s, size_t n);
 sp_bool sp_File_eof_p(sp_File *f);
 /* IO instance methods riding the underlying fd (#3038). */
 sp_int sp_File_readbyte(sp_File *f);

@@ -23,10 +23,10 @@
 # unsafe_load. Not here, raised as NotImplementedError where a program reaches
 # them: loading a Date without `require "date"`, building another tagged
 # class once permitted or under unsafe_load, an Encoding (!ruby/encoding), an
-# ordered map (!!omap), `freeze: true`, dumping a value Psych would tag (a
-# Date, Time, Range, a program's own object), and a collection as a mapping
-# key in a dump. Psych.parse and the event and node APIs (Psych::Nodes,
-# Psych::Handler) are not provided.
+# ordered map (!!omap), dumping a value Psych would tag (a Date, Time, Range,
+# a program's own object), and a collection as a mapping key in a dump.
+# Psych.parse and the event and node APIs (Psych::Nodes, Psych::Handler) are
+# not provided.
 
 module Psych
   VERSION = "5.3.1"
@@ -1255,12 +1255,35 @@ module Psych
     sp_load(yaml, resolver, aliases, filename, fallback, symbolize_names, freeze)
   end
 
+  def self.sp_freeze(v, seen)
+    return v if v.nil? || v == true || v == false || v.is_a?(Integer) || v.is_a?(Float) || v.is_a?(Symbol)
+    id = v.object_id
+    return v if seen[id]
+    seen[id] = true
+    if v.is_a?(Array)
+      i = 0
+      while i < v.length
+        v[i] = sp_freeze(v[i], seen)
+        i += 1
+      end
+      v.freeze
+    elsif v.is_a?(Hash)
+      v.keys.each do |k|
+        sp_freeze(k, seen)
+        v[k] = sp_freeze(v[k], seen)
+      end
+      v.freeze
+    else
+      v.freeze
+    end
+  end
+
   def self.sp_load(yaml, resolver, aliases, filename, fallback, symbolize_names, freeze)
-    raise NotImplementedError, "Psych.safe_load(freeze: true) is not supported in Spinel's psych" if freeze
     src = yaml.is_a?(String) ? yaml : yaml.read
     src = src.byteslice(3, src.bytesize - 3) if src.start_with?("﻿")
     found, value = SpParser.new(src, filename, resolver, aliases, symbolize_names).parse_stream
-    found ? value : fallback
+    return fallback unless found
+    freeze ? sp_freeze(value, {}) : value
   end
 
   # The tag tables a program registers its classes in (activesupport's

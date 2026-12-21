@@ -1,0 +1,7 @@
+"bind argument must be a subclass of String"
+TypeError
+"bind argument must be a subclass of Integer"
+false
+false
+false
+1

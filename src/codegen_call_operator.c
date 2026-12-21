@@ -1372,13 +1372,35 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
     /* A Hash has no <=> of its own: Object#<=> answers 0 for the same object or
-       an equal one, and nil otherwise. The target view selects == for the comparison. */
+       an equal one, and nil otherwise. Re-enter as == under TARGET_REPLACE so a
+       reopened Hash#== takes effect, and convert its result to Ruby truthiness. */
     if (ty_is_hash(lrt)) {
+      int target = view_push_target(c, id, "==", TARGET_REPLACE);
+      CplanReopenArm arm = cplan_reopen_arm(c, id);
+      TyKind eq_ret = TY_BOOL;
+      if (arm.kind != REOPEN_NONE) {
+        int eq_mi = arm.mi;
+        int pf = c->scopes[eq_mi].yields ? scope_proc_form_of(c, eq_mi) : -1;
+        if (pf >= 0) eq_mi = pf;
+        if (method_is_void(&c->scopes[eq_mi])) eq_ret = TY_VOID;
+        else if (pf >= 0 && oint_kind(c->scopes[eq_mi].ret) && method_ret_is_oint(&c->scopes[eq_mi])) eq_ret = TY_POLY;
+        else eq_ret = c->scopes[eq_mi].ret;
+      }
+      int ret = view_push(c, id, eq_ret);
       Buf eqb; memset(&eqb, 0, sizeof eqb);
-      emit_as_equality(c, id, 0, &eqb);
-      oint_unwrap_open(c, id, TY_INT, b);
+      if (ty_is_unknown_or_void(eq_ret)) {
+        buf_puts(&eqb, "(("); emit_expr_for_effect(c, id, &eqb); buf_puts(&eqb, "), 0)");
+      } else {
+        emit_cond(c, id, &eqb);
+      }
+      view_pop(c, ret);
+      view_pop(c, target);
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      if (boxed) buf_puts(b, "sp_box_oint(");
+      else oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "((%s) ? sp_oint_of(0) : sp_oint_nil())", eqb.p ? eqb.p : "0");
-      oint_unwrap_close(c, id, b);
+      if (boxed) buf_puts(b, ")");
+      else oint_unwrap_close(c, id, b);
       free(eqb.p);
       return 1;
     }

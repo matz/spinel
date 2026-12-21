@@ -32173,6 +32173,12 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   if (asker && asker->class_id >= 0 && asker->class_id == comp_core_class(c, CORE_MATCHDATA) &&
       (sp_streq(name, "==") || sp_streq(name, "===") || (sp_streq(name, "inspect") && asker->nrequired == 0)))
     return 1;
+  /* Hash#<=> re-enters as Hash#== without a block, calling a yielding
+     reopening through its proc form even when no explicit == exists. */
+  if (asker && !asker->is_cmethod && asker->class_id >= 0 &&
+      asker->class_id == comp_core_class(c, CORE_HASH) &&
+      sp_streq(name, "==") && an_calls_named_first(c, "<=>") >= 0)
+    return 1;
   /* the calls of this name, not every node: asked per yielding method
      (rubys in #5035) */
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {

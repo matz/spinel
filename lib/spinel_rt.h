@@ -10135,17 +10135,20 @@ int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 void sp_bivar_inspect_at(sp_String *s, const void *obj, sp_int pos, int sep);
 void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos);
-/* A name on a builtin value (a boxed receiver the map holds) cannot be set on
-   or removed from a frozen one: FrozenError. A class value keeps its ivars
-   elsewhere and is not checked. */
-SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
-  if (sp_poly_frozen(o) && o.tag != SP_TAG_CLASS) {
+/* Reflective writes to class slots and builtin map entries report
+   the same frozen receiver, before changing either store. */
+SP_UNUSED static SP_O0_INLINE void sp_ivar_frozen_check(sp_RbVal o) {
+  if (sp_poly_frozen(o)) {
     /* rooted: the receiver's inspect allocates before the message is built */
     SP_GC_ROOT_RBVAL(o);
     const char *what = sp_str_concat((&("\xff" "can't modify frozen ")[1]), sp_poly_class_name(o));
     SP_GC_ROOT_STR(what);
     sp_raise_frozen_obj(o, what);
   }
+}
+/* A class checks before dispatching to its declared slot or the map. */
+SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
+  if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
   sp_bivar_frozen_check(o);

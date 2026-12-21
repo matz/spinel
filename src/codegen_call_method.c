@@ -3995,6 +3995,15 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
   return MOBJ_OP_NONE;
 }
 
+/* A non-class receiver misses the lookup itself. Its NoMethodError
+   carries the literal name argument, even on an immediate bind_call. */
+void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", name, tv);
+  emit_boxed(c, nt_call_args(c->nt, id, &(int){0})[0], b);
+  buf_puts(b, "})); ");
+}
+
 /* `k.instance_method(:m)` on a dynamic Class or a boxed receiver: a switch on
    the class id over every class of the program the value may be (poly_cls_value_reaches), each binding its own `m`
    as a constant's capture does; CRuby's NameError for a class of the program without it, NotImplementedError for
@@ -4028,7 +4037,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
                tv, tr, tv, tc, tv, tc);
     emit_class_value_key(c, recv, clv, b);
     buf_puts(b, ") {");
-    int reported = 0;
+    int reported = 0, may_miss = 0;
     for (int k = 0; k < c->nclasses; k++) {
       CplanInstanceArm arms[VER_MAX_ARMS];
       int n = cplan_boxed_instance_arms(c, id, k, sym, arms);
@@ -4083,25 +4092,21 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
         if (arm.cell[0]) buf_puts(b, " else ");
         emit_unmodeled_builtin_capture(c, id, &reported, b);
       }
-      if (arm.cell[0] || (!builtin && arm.kind != CP_IM_METHOD)) {
-        if (arm.cell[0]) buf_printf(b, " if (!_t%d) { ", tr);
-        buf_printf(b, "sp_exc_stage_recv(_t%d); sp_exc_stage_name(", tv);
-        emit_str_literal(b, sym);
-        buf_puts(b, "); ");
-        buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
-                   comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
-        emit_c_escaped(b, sym);
-        buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d))));", tc);
-        if (arm.cell[0]) buf_puts(b, " }");
-      }
+      if (arm.cell[0] || (!builtin && arm.kind != CP_IM_METHOD)) may_miss = 1;
       buf_puts(b, " break;");
     }
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "
-                  "sp_class_val_name(sp_box_class(_cl%d)))); } }", name, tc);
+                  "sp_class_val_name(sp_box_class(_cl%d)))); }", name, tc);
+    /* All returning arms set the captured method. Share one miss
+       across classes, using the class value the lookup evaluated. */
+    if (may_miss) {
+      buf_printf(b, " if (!_t%d) ", tr);
+      emit_instance_lookup_absent(c, id, sym, clv, b);
+    }
+    buf_puts(b, " }");
   }
-  buf_printf(b, " else sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 1, (sp_RbVal[]){", name, tv);
-  emit_boxed(c, nt_call_args(c->nt, id, &(int){0})[0], b);
-  buf_puts(b, "})); ");
+  buf_puts(b, " else ");
+  emit_instance_lookup_nomethod(c, id, tv, b);
   if (repr_of(c, id).kind == RK_BOXED) {
     char tt[24]; snprintf(tt, sizeof tt, "_t%d", tr);
     emit_boxed_text(c, TY_METHOD, tt, b);

@@ -15753,7 +15753,8 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
           (c->scopes[s].is_cmethod ? cs < 0 || (j != cs && !is_descendant(c, cs, j))
                                    : !comp_class_is_module(c, &c->classes[j]) && c->classes[j].core_slot < 0))
         continue;
-      if (late && elab_scope_late(c, names[k], s)) r = 0;
+      /* (a def some call may run ahead of is still made before this one where it stands ahead of the call's window) */
+      if (late && elab_scope_late(c, names[k], s) && !(d >= 0 && nt_kind(c->nt, d) == NK_DefNode)) r = 0;
       else if (d >= 0 && nt_kind(c->nt, d) == NK_DefNode) {
         if (win < 0) {
           framed = elab_plan_enter(c, id);
@@ -30123,6 +30124,18 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v) {
 int ver_cell_put(Compiler *c, const char *cell, int list, int at, int after, int v) {
   int g = ver_cell_node(c, cell, at, v);
   ver_list_put((NodeTable *)c->nt, list, at, after, g);
+  return g;
+}
+/* `cell = v` where cell `unless_cell` is unset (0), put after statement `at` of list `list`: a repeat mixin whose
+   earlier copy ran stays where that one put it */
+int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int first = nt->count, g = ver_cell_node(c, cell, at, v);
+  DispArm unset = { unless_cell, 0, NULL, 0 };
+  int conditional = disp_cell_guard(nt, &unset, 1, g);
+  comp_grow_node_arrays(c);
+  for (int n = first; n < nt->count; n++) c->nscope[n] = c->nscope[at];
+  ver_list_put(nt, list, at, 1, conditional);
   return g;
 }
 /* A duplicate prepend selects this position only if none ran earlier. */

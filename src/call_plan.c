@@ -15529,6 +15529,76 @@ int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, c
   return v;
 }
 
+/* Does the program name qm, or a name it computes, to a call that changes a method's visibility or removes it? */
+static int method_entry_may_change(Compiler *c, const char *qm) {
+  const NodeTable *nt = c->nt;
+  static const char *const words[] = { "private", "public", "protected", "module_function", "remove_method",
+                                       "undef_method", NULL };
+  for (int n = comp_kind_first(c, NK_CallNode); n >= 0; n = comp_kind_next(c, n)) {
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm || !str_in(nm, words)) continue;
+    int ac = 0, args = nt_ref(nt, n, "arguments");
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+    for (int i = 0; i < ac; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (k == NK_DefNode) continue;   /* `private def m`: the def's own visibility, in the table */
+      const char *v = k == NK_SymbolNode ? nt_str(nt, av[i], "value") ? nt_str(nt, av[i], "value") : nt_str(nt, av[i], "unescaped")
+                    : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (!v || sp_streq(v, qm)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* The method_defined? bits of qm that the program adds to a module or superclass of builtin class cls
+   (`module Comparable; def m; end` asked of Time). Only where the entry cannot change while the program runs:
+   one version of qm, no call that may hide or remove it, and a def in a module or class body that is above the
+   query (in another file, one the load record places first). 0 otherwise. */
+static int builtin_ancestor_added_bits(Compiler *c, int id, const char *cls, const char *qm) {
+  const char *anc = core_class_ancestors(cls);
+  if (!anc || elab_method_versions(c, qm) != 1 || elab_method_edit_unrecorded(c, qm) || method_entry_may_change(c, qm))
+    return 0;
+  size_t len;
+  for (const char *a = core_ancestor_step(anc, &len); a;) {
+    char name[96];
+    const char *next = core_ancestor_step(a, &len);
+    snprintf(name, sizeof name, "%.*s", (int)len, a);
+    if (is_object_class_name(name)) break;
+    a = next;
+    int k = comp_builtin_class_named(c, name);
+    if (k < 0) continue;
+    if (cplan_undefined(c, k, 0, qm)) break;
+    int mi = call_target(c, -1, k, qm, CT_METHODS, NULL);
+    if (mi < 0) continue;
+    int d = c->scopes[mi].def_node;
+    if (d < 0 || nt_kind(c->nt, d) != NK_DefNode || !cplan_builtin_ancestor_def_ran(c, id, k, qm)) break;
+    if (nt_int(c->nt, d, "node_file", 0) == nt_int(c->nt, id, "node_file", 0)) {
+      long long dl = nt_int(c->nt, d, "node_line", 0), ql = nt_int(c->nt, id, "node_line", 0);
+      if (dl > ql || (dl == ql && nt_int(c->nt, d, "node_col", -1) >= nt_int(c->nt, id, "node_col", -1))) break;
+    }
+    const int *par = comp_parent_map(c);
+    static const char *const wrappers[] = { "private", "public", "protected", "module_function", NULL };
+    for (int p = par[d]; p >= 0; p = par[p]) {
+      NodeKind pk = nt_kind(c->nt, p);
+      /* (`private def m`) */
+      if (p == par[d] && pk == NK_ArgumentsNode && par[p] >= 0 && nt_ref(c->nt, par[p], "receiver") < 0 &&
+          str_in(nt_str(c->nt, par[p], "name"), wrappers)) { p = par[p]; continue; }
+      if (pk != NK_StatementsNode && pk != NK_ModuleNode && pk != NK_ClassNode && pk != NK_ProgramNode) return 0;
+      /* a class_eval block made into a reopening is not one written here: it has no column, or its constant is where
+         the node is, with no `module` or `class` keyword before it */
+      if (pk == NK_ModuleNode || pk == NK_ClassNode) {
+        int cp = nt_ref(c->nt, p, "constant_path");
+        long long col = nt_int(c->nt, p, "node_col", -1);
+        if (cp < 0 || col < 0 || nt_int(c->nt, cp, "node_col", -1) <= col) return 0;
+      }
+    }
+    CplanPresence pr;
+    cplan_table_presence(c, k, 0, qm, &pr);
+    return core_bit_of_vis(pr.vis);
+  }
+  return 0;
+}
+
 /* See call_plan.h. */
 int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out) {
   int ci = out->cls = const_node_class_index(c, recv);
@@ -15536,6 +15606,7 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
   int bits;
   if (ci < 0) {
     bits = cplan_builtin_method_vis(c, id, -1, nt_str(c->nt, recv, "name"), qm, inherit, 1);
+    if (!bits && inherit) bits = builtin_ancestor_added_bits(c, id, nt_str(c->nt, recv, "name"), qm);
   } else if (cplan_guarded_presence(c, ci, qm, !inherit, &out->cells)) {
     mask_presence_cells(&out->cells, mask);
     out->ans = PRA_CELLS;

@@ -2917,7 +2917,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     buf_puts(&cb, "(");
     /* the receiving-class token, when the body reads it: the class this arm's
        case selected (#4217) */
-    const char *lead = rarm8 ? (buf_puts(&cb, rcls8), ", ") : emit_cmethod_self_cls_arg(c, cmi8[i], ccls8[i], rcls8, &cb);
+    const char *lead = rarm8 ? emit_cmethod_class_value_arg(c, cmi8[i], rcls8, &cb) : emit_cmethod_self_cls_arg(c, cmi8[i], ccls8[i], rcls8, &cb);
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
     emit_poly_arm_args(c, ks, ks, &L, &pargs, NULL, lead, &pre, &cb);
@@ -21727,7 +21727,7 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
   Buf cb; memset(&cb, 0, sizeof cb);
   int ksym = a->proc_form >= 0 ? a->proc_form : a->method;
   buf_printf(&cb, "%s(", mc_method(c, &c->scopes[ksym]));
-  const char *leadk = rarm ? (buf_puts(&cb, rcls), ", ") : emit_cmethod_self_cls_arg(c, ksym, a->cls, rcls, &cb);
+  const char *leadk = rarm ? emit_cmethod_class_value_arg(c, ksym, rcls, &cb) : emit_cmethod_self_cls_arg(c, ksym, a->cls, rcls, &cb);
   /* What the binding puts ahead of the call -- a count or keyword
      check and its ArgumentError, a splat's gather, a `**` merge --
      belongs to this arm alone: in the statement's prelude it ran

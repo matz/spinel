@@ -209,7 +209,7 @@ struct LoadRecord {
   struct HostStep *host;     /* ...and the host a walk-time form splices through (elab_walk_host) */
   LrEvent *ev; int nev, cev;   /* the hook events of the statements recorded and not yet left by the scope walk */
   /* Calls spliced by the walk survive a rebuild of the histories. */
-  struct LrEditHook { int cls, sg, node, call; char *name; } *edit_hooks;
+  struct LrEditHook { int cls, sg, node, call; char *name; LrKind kind; } *edit_hooks;
   int nedit_hooks, cedit_hooks;
   struct LrHist *hist; int nhist, chist, *hhead, nhbuckets;   /* nhbuckets: hhead's heads, grown with the histories (lr_hist) */
   /* [ncls] main's history (Object's) and each class the walk made, a
@@ -11798,7 +11798,7 @@ static void lr_link_edit_hooks(LoadRecord *r) {
     LrHist *h = lr_hist(r, u->cls, u->sg, u->name, 0);
     for (int j = h ? h->n - 1 : -1; j >= 0; j--) {
       LrDef *v = &h->v[j];
-      if (v->node == u->node && (v->kind == LR_UNDEF || v->kind == LR_REMOVE) && !v->edit_hook) {
+      if (v->node == u->node && v->kind == u->kind && !v->edit_hook) {
         v->edit_hook = u->call;
         break;
       }
@@ -26185,8 +26185,11 @@ void elab_index_method_id(Compiler *c, const char *name) {
       for (int j = 0; j < r->hist[h].n; j++) {
         const LrDef *d = &r->hist[h].v[j];
         if (!lr_is_version(d) || (w ? d->kind != LR_WRITER : d->kind >= LR_UNDEF)) continue;
-        const LrStmt *s = lr_stmt_of(r, d->node);
-        if ((s || d->body) && elab_method_id_definer(c, d->node))
+        /* A later accessor gets its ID with its own cell write,
+           after any callbacks for earlier names. Other definitions
+           publish at the call, including calls inside method bodies. */
+        const LrStmt *s = lr_stmt_of(r, d->edit_hook ? d->edit_hook : d->node);
+        if (!d->edit_hook && (s || d->body) && elab_method_id_definer(c, d->node))
           lr_note_id(r, name, d->node);
         else if (s) lr_note_id(r, name, s->node);
       }
@@ -26239,7 +26242,8 @@ int elab_method_string_name(Compiler *c, int site, int arg, const char *name, in
   for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
     for (int j = 0; j < r->hist[h].n; j++) {
       const LrDef *d = &r->hist[h].v[j];
-      if (d->kind < LR_UNDEF && lr_is_version(d) && elab_cmp(elab_point_of(c, d->node), at) == PROG_BEFORE) return 0;
+      if (d->kind < LR_UNDEF && lr_is_version(d) &&
+          elab_cmp(elab_point_of(c, d->edit_hook ? d->edit_hook : d->node), at) == PROG_BEFORE) return 0;
     }
   return 1;
 }
@@ -26452,9 +26456,9 @@ int elab_fire_after(Compiler *c, int list, int j) {
       }
       /* The first name takes effect at the edit itself. Each later
          name waits for its own call, which an earlier hook may prevent. */
-      if (n && (v->kind == LR_UNDEF || v->kind == LR_REMOVE)) {
+      if (n && (v->kind == LR_UNDEF || v->kind == LR_REMOVE || v->kind == LR_READER || v->kind == LR_WRITER)) {
         r->edit_hooks = lr_grow(r->edit_hooks, &r->cedit_hooks, r->nedit_hooks, sizeof *r->edit_hooks);
-        r->edit_hooks[r->nedit_hooks++] = (struct LrEditHook){ v->cls, v->sg, v->node, calls[n], sp_xstrdup(v->name) };
+        r->edit_hooks[r->nedit_hooks++] = (struct LrEditHook){ v->cls, v->sg, v->node, calls[n], sp_xstrdup(v->name), v->kind };
       }
       nt_pass_flag_set(nt, calls[n++], NT_PF_EVENT_HOOK);
     }

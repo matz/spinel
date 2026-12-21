@@ -6087,11 +6087,37 @@ static SP_O0_INLINE SP_UNUSED sp_Range sp_range_ix_poly(sp_RbVal a) {
    its end is negative or every bit up to its end is 0, and raises CRuby's
    ArgumentError otherwise (`336[..3]` is 0, `333[..3]` raises). */
 SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r);
+/* A stepped Range materialized into an Array ((..10).step(2).to_a): its
+   walk starts from the begin, nil for a beginless one, CRuby's TypeError
+   (a Float walk converts it first). The step has been read by then. */
+static SP_O0_INLINE SP_UNUSED void sp_range_step_beg_chk(int nobeg, int flt) {
+  if (nobeg) sp_raise_cls("TypeError", flt ? "no implicit conversion to float from nil" : "nil can't be coerced into Integer");
+}
+/* Integer#[]'s typed Range argument: CRuby reads each bound by to_int, so
+   an infinite Float bound is its FloatDomainError (`1[3..Float::INFINITY]`),
+   where an Array's reader raises RangeError; sp_range_ix otherwise. */
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_range(sp_Range r) {
+  if (r.fe && !isfinite(r.fend)) sp_float_to_i_checked_slow(r.fend);
+  return sp_range_ix(r);
+}
+static SP_O0_INLINE SP_UNUSED sp_Range sp_int_aref_frange(sp_FloatRange f) {
+  if (!(f.omitted & SP_FRANGE_NO_BEGIN) && !isfinite(f.first)) sp_float_to_i_checked_slow(f.first);
+  if (!(f.omitted & SP_FRANGE_NO_END) && !isfinite(f.last)) sp_float_to_i_checked_slow(f.last);
+  return sp_frange_ix(f);
+}
 /* Integer#[] with its one argument boxed: a Range is the bit field above,
    anything else the single bit index (sp_poly_bit_index_arg). The bit index
    took every boxed argument before, and a Range raised its TypeError. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_int_aref_poly(sp_int n, sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_range_kind(v.cls_id)) {
+    /* CRuby reads the Range's bounds by to_int: an infinite or NaN Float
+       bound is its FloatDomainError (`1[3..Float::INFINITY]`), where the
+       Array readers' NUM2LONG is a RangeError */
+    sp_RbVal lo = sp_poly_range_begin_v(v), hi = sp_poly_range_end_v(v);
+    if (lo.tag == SP_TAG_FLT && !isfinite(lo.v.f)) sp_float_to_i_checked_slow(lo.v.f);
+    if (hi.tag == SP_TAG_FLT && !isfinite(hi.v.f)) sp_float_to_i_checked_slow(hi.v.f);
+    return sp_int_bit_range_of(n, sp_range_ix_poly(v));
+  }
   return sp_int_bit(n, sp_poly_bit_index_arg(v));
 }
 const char *sp_str_byteslice_poly(sp_RbVal recv, sp_RbVal a);
@@ -11827,9 +11853,6 @@ extern SP_TLS void *sp_pending_cause;
    body takes it as its cause, the way a raise inside a rescue takes $! (#3745). */
 extern SP_TLS void *sp_inflight_cause;
 static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
-/* A bare `raise` re-raises the handled exception itself, keeping the cause it
-   already carries rather than becoming its own cause (#3745). */
-extern SP_TLS int sp_reraise_current;
 /* An exception passing on (a rescue that does not match it, a modifier
    rescue that catches StandardError only): sp_raise_cls raises it again from
    the landing, and snapshotting the stack there replaced the frames below
@@ -11905,9 +11928,9 @@ int sp_cext_handled_push(void *e) {
 }
 void sp_cext_handled_restore(int mark) { sp_rescue_sp = mark; }
 #endif
-/* SP_CLEANUP target: an ensure body that pushed the exception in flight
-   as $! gives the handler stack back however it is left */
-static inline void sp_rescue_sp_restore(int *p) { sp_rescue_sp = *p; }
+/* An exit can already have popped surrounding rescue handlers.
+   Drop only the exception this scope pushed for $!. */
+static inline void sp_rescue_pop_if_pushed(int *pushed) { if (*pushed) sp_rescue_sp--; }
 /* The exception an ensure catches to raise again once its body has run. A
    String raise carries no object until a rescue makes one, and the cause it
    was raised with (an explicit `cause:`, or the one in flight) waits in
@@ -12028,6 +12051,22 @@ extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the schedu
 extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
+/* A dynamic rescue operand can run another rescue using this same
+   exception slot. Keep the original on the handled stack as $! while
+   the operand runs, including its cause and raise site. */
+static inline sp_Exception *sp_exc_match_begin(const char *cls, const char *msg) {
+  sp_Exception *e = sp_exc_ending_obj(cls, msg, sp_exc_obj[sp_exc_top], sp_pending_cause);
+  sp_rescue_push(e);
+  sp_pending_cause = NULL;
+  sp_exc_take_backtrace(e);
+  return e;
+}
+static inline void sp_exc_match_end(sp_Exception *e, const char *cls, const char *msg) {
+  sp_exc_obj[sp_exc_top] = e;
+  sp_exc_cls[sp_exc_top] = cls;
+  sp_exc_msg[sp_exc_top] = msg;
+  sp_last_exc_cls = cls;
+}
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
 /* Print an uncaught exception in CRuby's tail format. Factored out because two
    places print it now: the end of sp_raise_cls, and a hook whose own exception
@@ -12044,6 +12083,7 @@ static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery be
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
 sp_Proc *sp_poly_hash_to_proc(sp_RbVal h);
 sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
+sp_Proc *sp_default_proc_chk(sp_Proc *p);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose
    block is decided at run time (`m(&(cond ? nil : pr))`) writes exactly that.
@@ -12344,6 +12384,16 @@ static SP_O0_INLINE void sp_raise_exc(volatile sp_Exception *ve) {
   /* a message never given is the class name, as #message answers it */
   sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
 }
+/* An ensure may be unwinding a different exception from the one
+   caught by the surrounding rescue. Raise the active object, including
+   the ordinary copy rules for a frozen exception with a backtrace. */
+static SP_NORETURN SP_COLD SP_UNUSED void sp_raise_bare(void) {
+  sp_Exception *e = sp_cur_handled();
+  if (!e) sp_raise_cls("RuntimeError", sp_exc_no_msg);
+  sp_raise_exc(e);
+  SP_UNREACHABLE();
+}
+
 /* A dispatcher's raise of NoMethodError for a call that finds no method,
    out of line so the call that does not raise carries nothing for it: the
    error names the method and holds the receiver and the call's arguments,

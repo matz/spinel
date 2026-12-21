@@ -2822,9 +2822,10 @@ These facts apply to spinel commit `ffac8340d`.
   is the answer of CRuby with frozen literals. Fluxpinel freezes each
   literal too. One text has one String: the String of a literal is the one
   that `String#-@` answers for its text (`fx_frozen_literal`). A file with
-  `# frozen_string_literal: false` has frozen literals too, as spinel
-  ignores the comment. With `--disable=frozen-string-literal`, the comment
-  of each file decides, as in `ruby`.
+  `# frozen_string_literal: false` keeps mutable literals, as in `ruby`.
+  spinel ignores the comment and freezes the literals of the file too.
+  With `--disable=frozen-string-literal`, the comment of each file
+  decides, as in `ruby`.
 - A literal with a `#{}` is a new mutable String at each run, as in spinel.
   Thus `"a" "#{'b'}"` is mutable, where CRuby freezes it. The String of a
   literal, and of `-s`, takes no singleton class (`class << "s"` raises

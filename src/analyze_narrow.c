@@ -1117,6 +1117,23 @@ static int nb_call_int_nonnil(Compiler *c, int val) {
   return f >= 0 && c->ffi_funcs[f].ret && sp_streq(c->ffi_funcs[f].ret, "int");
 }
 
+/* What nb_local_writes_markers answered for a local (its scope, name and depth) in this pass of
+   narrow_nonblock_guards. Every read of a local asks the same of its writes, so without it a local
+   written N times from reads of y, itself written N times from z (`x = y`, `y = z`), asked y's writes
+   once per read and z's once per read of each, and scanned every write of the program each time: N^3.
+   The answer also reads types (infer_type), which a guard marked in the pass may change, so the pass
+   drops what it holds whenever it marks one; and so may any other change of a type or of the tree in
+   the pass (a call inferred for the first time), which moves what infer_type's own memo is keyed by
+   (infer_memo_edits), so a lookup drops what it holds when that has moved since. */
+static struct { ANameHash keys; char **own; int *val, n, cap; unsigned long edits; } g_nb_lm;
+static void nb_lm_clear(void) {
+  for (int i = 0; i < g_nb_lm.n; i++) free(g_nb_lm.own[i]);
+  anh_free(&g_nb_lm.keys);
+  memset(&g_nb_lm.keys, 0, sizeof g_nb_lm.keys);
+  g_nb_lm.n = 0;
+}
+
+static int nb_local_writes_markers(Compiler *c, Scope *sc, const char *nm, int depth);
 /* A read of a local the method writes: its writes' values (all of them plain `n = v`) decide, when a
    write has run before the read on each path; a parameter, a block parameter or a local nothing writes is
    not proven. */
@@ -1129,6 +1146,32 @@ static int nb_local_markers(Compiler *c, int val, int depth) {
   if (!lv || lv->is_param || lv->is_block_param) return -1;
   /* (a write that may not have run before the read leaves nil: `v = 2 if set`, a write in a loop or block) */
   if (du_read_maybe_unset(c, val, nm)) return -1;
+  char key[64];
+  snprintf(key, sizeof key, "%p:%d:", (void *)sc, depth);
+  size_t kl = strlen(key), nl = strlen(nm);
+  char *k = sp_xmalloc(kl + nl + 1);
+  memcpy(k, key, kl); memcpy(k + kl, nm, nl + 1);
+  unsigned long ed = infer_memo_edits(c);
+  if (ed != g_nb_lm.edits) { nb_lm_clear(); g_nb_lm.edits = ed; }
+  int ix = anh_find(&g_nb_lm.keys, k);
+  if (ix >= 0) { free(k); return g_nb_lm.val[ix]; }
+  int r = nb_local_writes_markers(c, sc, nm, depth);
+  /* (an answer worked out across such a change is not kept: a fresh walk would read the new types) */
+  if (infer_memo_edits(c) != ed) { free(k); return r; }
+  if (g_nb_lm.n == g_nb_lm.cap) {
+    g_nb_lm.cap = g_nb_lm.cap ? g_nb_lm.cap * 2 : 64;
+    g_nb_lm.own = sp_xrealloc(g_nb_lm.own, sizeof(char *) * (size_t)g_nb_lm.cap);
+    g_nb_lm.val = sp_xrealloc(g_nb_lm.val, sizeof(int) * (size_t)g_nb_lm.cap);
+  }
+  anh_add(&g_nb_lm.keys, k);
+  g_nb_lm.own[g_nb_lm.n] = k;
+  g_nb_lm.val[g_nb_lm.n++] = r;
+  return r;
+}
+
+/* The markers of the values the writes of local nm of scope sc store, -1 where one is not proven. */
+static int nb_local_writes_markers(Compiler *c, Scope *sc, const char *nm, int depth) {
+  const NodeTable *nt = c->nt;
   int bits = 0, found = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
@@ -1264,6 +1307,8 @@ int narrow_nonblock_guards(Compiler *c) {
   for (int i = 0; i < nprev; i++)
     if (prev[i] < nt->count && comp_nilnarrow_stored(c, prev[i]) == TY_INT) comp_set_nilnarrow(c, prev[i], TY_UNKNOWN);
   g_nb_nmarks = 0;
+  nb_lm_clear();
+  int lm_marks = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
     Scope *s = comp_scope_of(c, id);
     if (!s || s->cs_synth) continue;
@@ -1273,6 +1318,8 @@ int narrow_nonblock_guards(Compiler *c) {
     LocalVar *lv = scope_local(s, nm);
     if (!lv || lv->type != TY_POLY || lv->is_param || lv->is_block_param ||
         lv->is_cell || lv->rbs_seeded) continue;
+    /* (a guard marked since may change what infer_type answers, which the held answers read) */
+    if (g_nb_nmarks != lm_marks) { nb_lm_clear(); lm_marks = g_nb_nmarks; }
     int need = nb_value_markers(c, val, 0);
     if (need <= 0) continue;
     int body = s->body >= 0 ? s->body : (s->def_node >= 0 ? nt_ref(nt, s->def_node, "body") : -1);

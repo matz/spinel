@@ -1818,7 +1818,6 @@ SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
 SP_TLS void *sp_pending_exc_obj = NULL;
 SP_TLS void *sp_pending_cause = NULL;
 SP_TLS void *sp_inflight_cause = NULL;
-SP_TLS int sp_reraise_current = 0;
 SP_TLS int sp_bt_keep = 0;
 SP_TLS void *sp_explicit_cause = NULL;
 SP_TLS int sp_explicit_cause_set = 0;
@@ -2422,27 +2421,21 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   }
   SP_GC_ROOT_STR(msg);
 #if SP_BT_AVAILABLE
-  /* A pass-through, a bare raise, or an ensure resuming its saved exception
+  /* A pass-through or an ensure resuming its saved exception
      keeps the frames of the raise that made it, as CRuby does. */
-  if (sp_bt_enabled && !sp_bt_keep && !sp_reraise_current && !cont) sp_bt_n = sp_bt_capture(sp_bt_buf, 256);
+  if (sp_bt_enabled && !sp_bt_keep && !cont) sp_bt_n = sp_bt_capture(sp_bt_buf, 256);
 #endif
   /* ...and so its raise point's frame: this raise's own (none for a point
      that stores none), recorded just before it is delivered, as a raise
      inside the steps below records its own */
   const sp_raise_site_t *site = sp_raise_site;
-  int site_fresh = !sp_bt_keep && !sp_reraise_current && !cont;
+  int site_fresh = !sp_bt_keep && !cont;
   sp_raise_site = NULL;
   sp_bt_keep = 0;
   /* A real exception supersedes any non-local unwind in flight (e.g. raised from
      inside an `ensure` running during a proc-return / throw): clear the unwind so
      an outer handler treats this as an exception, not a continued unwind. */
   sp_unwind_kind = SP_UNWIND_NONE;
-  /* a bare `raise` inside a rescue re-raises the handled exception itself, so
-     it keeps the cause it already has (#3745) */
-  if (sp_reraise_current) {
-    sp_reraise_current = 0;
-    if (!sp_pending_exc_obj && sp_cur_handled()) sp_pending_exc_obj = sp_cur_handled();
-  }
   /* an object pending here belongs to a raise already made (a re-raise); one
      the steps below make for this raise is this raise's */
   int reinit_fresh = !sp_pending_exc_obj;

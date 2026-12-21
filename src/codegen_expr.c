@@ -2144,10 +2144,9 @@ static void emit_jump_expr(Compiler *c, int id, NodeKind kind, Buf *b) {
 
 /* Keep the jump inline so preceding expressions in (work; retry) run. */
 static void emit_retry_expr(Compiler *c, int id, Buf *b) {
-  if (!g_cg.fn.retry_label) { unsupported(c, id, "retry (outside rescue)"); return; }
   buf_puts(b, "({ ");
-  emit_retry_unwind(b);
-  buf_printf(b, "goto %s; 0; })", g_cg.fn.retry_label);
+  emit_retry_jump(c, id, b);
+  buf_puts(b, " 0; })");
 }
 
 /* The method definition is emitted separately. A singleton definition
@@ -2320,7 +2319,11 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   if (cast) buf_printf(ob, "((%s)(", c_type_name(ot));
   else if (wrap_arg) g_ck = (CgCheckOp){ id, NULL, 0 };
   MtabMark mt_was = mtab_push(c, id);
+  /* a class variable two holders may overtake: CRuby's RuntimeError first, where both are set */
+  int cvo = nt_is_cvar_kind(ok) && ok != NK_ClassVariableReadNode && nt_int(c->nt, id, "cvo_front", 0);
+  if (cvo) { buf_puts(ob, "("); emit_cvar_overtaken_check(c, id, ob); buf_puts(ob, ", "); }
   emit_bound_or_node(c, id, ok, slot, ob);
+  if (cvo) buf_puts(ob, ")");
   mtab_pop(c, mt_was);
   if (cast) buf_puts(ob, "))");
   else {
@@ -3144,7 +3147,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
        read as its sp_oint pairs the value with its bit; an oint static read
        as a plain scalar is its `.v`. */
     int want_o = g_oint_read; g_oint_read = 0;
-    char pfx[128]; pfx[0] = 0;
+    char pfx[SP_NAMES_BUF]; pfx[0] = 0;
     int is_static = 0, is_nil = 0;
     Buf ref; memset(&ref, 0, sizeof ref);
     /* which object the read names is holder_ivar_side's answer: the class's
@@ -3201,6 +3204,22 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     free(ref.p);
     return 1;
   }
+  /* a class variable two holders may overtake: CRuby's RuntimeError first, where both are set */
+  { static int cvo_in = -1;
+    if (ty_k == NK_ClassVariableReadNode && id != cvo_in && nt_int(nt, id, "cvo_front", 0)) {
+      Buf rd = {0};
+      int sv = cvo_in;
+      cvo_in = id;
+      int r = emit_ivar_cvar_gvar_expr(c, id, &rd, nt, ty_k);
+      cvo_in = sv;
+      if (r) {
+        buf_puts(b, "(");
+        emit_cvar_overtaken_check(c, id, b);
+        buf_printf(b, ", %s)", rd.p ? rd.p : "");
+      }
+      free(rd.p);
+      return r;
+    } }
   if (ty_k == NK_ClassVariableReadNode) {
     HolderRef h;
     int held = holder_of_node_in(c, id, g_cg.self.class_body_id, &h);
@@ -3904,8 +3923,8 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       const char *pbn = par_idc >= 0 ? const_node_builtin_name(c, par_idc) : NULL;
       const char *qpar = pbn ? pbn : par_nmc;
       if (qpar && nm) {
-        char qbuf[160];
-        snprintf(qbuf, sizeof qbuf, "%s::%s", qpar, nm);
+        SP_NAME(qbufn);
+        const char *qbuf = sp_namef(&qbufn, "%s::%s", qpar, nm);
         int qid = builtin_class_id(qbuf);
         /* App::IO::WaitReadable and App::Errno::ENOENT resolve to the program's
            class (const_path_program_member) */
@@ -6604,7 +6623,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       Buf rv; memset(&rv, 0, sizeof rv);
       /* a return or retry out of the fallback pops the exception pushed
          above, as one out of a rescue clause does (#8273) */
-      g_eh.rescue_save[g_cg.fn.rescue_save_depth++] = (RescueSave){ g_cg.fn.exc_frame_depth };
+      g_cg.fn.rescue_save_depth++;
       /* a jump out of the fallback (`stat = File.stat(f) rescue next`)
          leaves before the temp is written, and the placeholder its
          expression form ends in is no value of the temp's type */

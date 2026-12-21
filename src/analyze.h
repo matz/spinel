@@ -495,9 +495,11 @@ enum { EMC_NONE, EMC_STOP, EMC_MAIN, EMC_CORE, EMC_EXTEND, EMC_PREPEND, EMC_OWN,
 int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_object, const LrDef **out, int *step);
 /* Did a removal clear this exact instance table entry by p? */
 int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* The undef that stops instance lookup at p, including in a mixin.
-   NULL if no stop is proven. The copied method table omits mixin undefs. */
-const LrDef *elab_instance_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* The undef or removal leaving no method of the program at p, including
+   mixins. Only an undef stops lookup before a builtin ancestor. */
+const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Is instance lookup absent at the capture even through builtin ancestors and unplaced edits? */
+int elab_instance_missing_at(Compiler *c, int cls, const char *name, int site);
 /* the version of cls's method `name` (singleton when sg) live at p, through
    its ancestors as they stood at p; *out (when asked) the version found. A
    hook (`inherited`, `included`, `method_added`, ...) is asked as the
@@ -1712,8 +1714,6 @@ int nil_fact_tracked(TyKind t);
 
 /* One post-convergence bind pass fills UNKNOWN params from empty
    array-literal args (fst([]) with def fst(a) = a.first). */
-/* The pass that decides container seeds a box reached mid-fixpoint (param_seed_holds, ret_seed_holds, class_ivar_pin_holds). */
-extern int g_seed_box_settled;
 
 /* Unified value type of a slot's `recv[k] = v` writes; nwrites (optional)
    reports how many contributed, so a caller can tell "no evidence" from

@@ -1641,7 +1641,15 @@ int sn_guard_pending(Compiler *c, int id) {
       rt == TY_REGEX || rt == TY_EXCEPTION || rt == TY_RANDOM)
     return 1;
   /* a link after a pending one (`v&.each_with_index&.to_a`): a chain
-     emitter fusing from this terminal would read past the inner guard */
+     emitter fusing from this terminal would read past the inner guard;
+     the link may be the last statement of a parenthesized sequence
+     (`(f; v&.each_char)&.with_index { }`) */
+  while (nt_kind(nt, recv) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, recv, "body"), bn = 0;
+    const int *bv = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (!bv || bn < 1) break;
+    recv = bv[bn - 1];
+  }
   return nt_kind(nt, recv) == NK_CallNode && sn_guard_pending(c, recv);
 }
 
@@ -5120,6 +5128,11 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       buf_printf(hd, "%s _t%d = ", oint_ctype(rt), tr); emit_oint_expr(c, recv, rt, hd); buf_puts(hd, "; ");
       view_bind_temp_o(recv, tr);
     }
+    /* (a receiver that is nil, `y { nil }`, has no C value to hold: it runs here, and the arms read nil) */
+    else if (rt == TY_NIL) {
+      buf_puts(hd, "(void)("); emit_expr(c, recv, hd); buf_puts(hd, "); ");
+      view_bind(recv, "((void)0)");
+    }
     else {
       emit_ctype(c, rt, hd); buf_printf(hd, " _t%d = ", tr);
       emit_expr(c, recv, hd);
@@ -6032,6 +6045,7 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
     int xc = const_node_class_index(c, argv[0]);
     const char *cn = xc >= 0 ? class_ruby_name(c, xc) : superclass_builtin_exc_name(c, nt, argv[0]);
     if (!cn) cn = nt_str(nt, argv[0], "name");
+    if (!cn) cn = "(null)";   /* what printf wrote for a null name: the C stays the same */
     buf_printf(b, "\"%s\", ", cn);
     if (xc >= 0 ? class_is_syserr(c, xc) : is_syserr_family_name(cn)) {
       /* SystemCallError#initialize: the errno text (SystemCallError itself
@@ -9684,6 +9698,12 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
                                              int argc, const int *argv, const int *atmp,
                                              const TyKind *atmp_ty, TyKind ret, int tv, int tr,
                                              int label, Buf *b);
+/* Only Array supplies the builtin instance method. Collection checks
+   would also admit MatchData and some Ranges that happen to have []. */
+static void emit_at_owner_check(Buf *b, int tv) {
+  buf_printf(b, "if (SP_UNLIKELY(!sp_poly_face_array_ok(_t%d))) sp_raise_poly_nomethod(\"at\", _t%d); ", tv, tv);
+}
+
 int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
                                      int argc, const int *argv, const int *atmp,
                                      const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
@@ -9696,6 +9716,16 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   free(rb.p);
+  /* A wrong-count #at has no builtin result type for the value trial
+     below. Only the Array arm owes ArgumentError, after the arguments
+     have run. This also covers **{} after the empty keywords drop out. */
+  if (recv >= 0 && is_at_name(name) && argc != 1 &&
+      !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) {
+    if (label) buf_puts(b, " default: ");
+    emit_at_owner_check(b, tv);
+    buf_printf(b, "sp_raise_arity(%d, 1, 1, NULL); break;", argc);
+    return 1;
+  }
   int spl = recv >= 0 && name && argc > 0 && atmp && nt_kind(c->nt, argv[0]) == NK_SplatNode;
   if (spl && (universal_object_method(name) || spread_pattern_pred(name)) &&
       emit_poly_builtin_default_spread(c, id, recv, name, argc, argv, atmp, ret, tv, tr, label, b))
@@ -9801,26 +9831,16 @@ static int arm_raises_nomethod_for(const char *text, const char *name) {
    what it hoists into *arm_pre. 0 when the probe declined. */
 static int poly_default_obj_spreads(Compiler *c, int id, const char *name);
 
-/* Array#at, kept by name where a program class owns it (desugar_array_at:
-   an instance method `at`, or a class method `at` a boxed receiver may be a
-   Class of): for a receiver that is no Class, the index read that checks
-   its receiver is an Array (an index, never a Range, as the rewrite takes
-   it). Renames call id so for the emission between this and
-   at_kept_by_name_restore; answers 0 and changes nothing where the call is
-   not such an `at`. */
-static int at_kept_by_name_swap(Compiler *c, int id, const char *name, int argc, const int *argv, char **sv_nm) {
+/* A program method can keep Array#at from being lowered to [] in
+   desugaring. Only the builtin arm reads it as an index. The node keeps
+   the name for user dispatch and for NoMethodError. */
+static int at_index_view(Compiler *c, int id, const char *name, int argc, const int *argv) {
   const NodeTable *nt = c->nt;
-  TyKind at_ty = argc == 1 ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
-  if (!name || !sp_streq(name, "at") || argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode ||
-      nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "was_at", 0) ||
-      at_ty == TY_RANGE || at_ty == TY_FLOAT_RANGE || at_ty == TY_STR_RANGE) return 0;
-  *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "[]");
-  nt_node_set_int((NodeTable *)nt, id, "was_at", 1);
-  return 1;
-}
-static void at_kept_by_name_restore(Compiler *c, int id, char *sv_nm) {
-  nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
-  nt_node_set_int((NodeTable *)c->nt, id, "was_at", 0);
+  if (!is_at_name(name) || argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode ||
+      nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "was_at", 0) || view_target(c, id, 0)) return -1;
+  TyKind t = repr_as_ty(c, argv[0]);
+  if (ty_is_range(t) && repr_of(c, nt_ref(nt, id, "receiver")).kind != RK_BOXED) return -1;
+  return view_push_target(c, id, "[]", TARGET_DELEGATE);
 }
 
 /* The index of call id's last splat argument, or -1 */
@@ -9905,12 +9925,11 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
   /* Array#at, kept by name where a program class owns it */
-  char *sv_nm = NULL;
-  int as_at = at_kept_by_name_swap(c, id, name, argc, argv, &sv_nm);
+  int as_at = at_index_view(c, id, name, argc, argv);
   int ok = poly_arm_probe(c, id, builtin_default_probe_fn, &pr, nb, arm_pre);
   if (result) *result = pr.result;
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", dblk);
-  if (as_at) at_kept_by_name_restore(c, id, sv_nm);
+  if (as_at >= 0) view_pop(c, as_at);
   *box_o = pr.box_o;
   view_pop(c, vw);
   view_pop(c, va);
@@ -13299,7 +13318,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   buf_printf(b, "((%s) ? %s", selfb.p, eq || !sp_streq(name, "==") ? "" : "!");
   int ret = view_push(c, id, dispatch_ret_over(c, ecid, name, 0, mi, mi >= 0 ? c->scopes[mi].ret : TY_BOOL, -1));
   int self = st >= 0 ? view_bind_temp(recv, st) : view_bind(recv, "%s", selfb.p);
-  int target = view_push_target(c, id, name), tested = view_push_nil_tested(c, recv, 1);
+  int target = view_push_target(c, id, name, TARGET_DELEGATE), tested = view_push_nil_tested(c, recv, 1);
   emit_cond(c, id, b);
   view_pop(c, tested); view_pop(c, target); view_pop(c, ret); view_unbind(self);
   buf_puts(b, eq ? " : " : " : !");
@@ -13311,6 +13330,15 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   free(argb.p);
   free(selfb.p);
   return 1;
+}
+/* Re-enter as == under the same return view the caller selected.
+   Object#=== needs the truth of the result. A comparison that unboxes or
+   negates the result itself needs its value. */
+void emit_as_equality(Compiler *c, int id, int condition, Buf *b) {
+  int target = view_push_target(c, id, "==", condition ? TARGET_DELEGATE : TARGET_REPLACE);
+  if (condition) emit_cond(c, id, b);
+  else emit_expr(c, id, b);
+  view_pop(c, target);
 }
 /* A synthesized inequality negates Ruby truthiness. Re-enter the ordinary
    condition emitter under the protocol's name and return view, so its
@@ -13328,7 +13356,7 @@ int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b) {
   if (argc == 1 && emit_eq_on_nil_slot(c, id, recv, argv[0], p.owner_ci, p.delegate, p.mi, !negate, b)) return 1;
   if (negate && er == TY_BOOL) return 0;
   int mark = view_push(c, id, er);
-  int target = view_push_target(c, id, p.delegate);
+  int target = view_push_target(c, id, p.delegate, TARGET_DELEGATE);
   Buf cond = {0}; char *pre = NULL;
   int ok = poly_arm_probe(c, id, delegated_cond_probe, NULL, &cond, &pre);
   view_pop(c, target);
@@ -15543,13 +15571,12 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
         return 1;
       }
     }
-    /* The byte-count shape needs no effectful receiver/argument staging.
-       Other String `-` forms keep their arithmetic refusal: the general
-       missing-method gate cannot yet preserve all their call semantics. */
-    if (rt == TY_STRING && sp_streq(name, "-") && a0 == TY_INT && argc == 1 &&
-        nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-        nt_kind(nt, argv[0]) == NK_LocalVariableReadNode &&
-        nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id)) return 0;
+    /* String has no `-`: the general call's missing-method gate raises
+       CRuby's NoMethodError where it runs, after the receiver and the
+       arguments. (A block argument, `s.-(2, &blk)`, which the gate does not
+       evaluate ahead of its raise, keeps the refusal.) */
+    if (rt == TY_STRING && sp_streq(name, "-") && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK) &&
+        (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode)) return 0;
     /* a nil receiver (`nil + 1`, an ivar nothing sets: held as nil) whose
        call the plan proves raises is the general call's, whose
        missing-method gate raises CRuby's NoMethodError after the operands,
@@ -15916,9 +15943,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
        lambda or method holding a proc-return home skips its unlink */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_proc_home *_brkph%d = sp_proc_ret_head;\n", tS);
-    /* as a catch does (emit of `catch`): the exception in flight here */
-    int brkic = g_cgp.uses_ensure;
-    if (brkic) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "void *_brkic%d = sp_inflight_cause; int _brkicr%d = sp_rescue_sp;\n", tS, tS); }
+    emit_jump_handler_save(g_pre, g_indent, tS);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "if (setjmp(sp_brk_stack[sp_brk_top - 1]) == 0) {\n");
     buf_puts(g_pre, body.p ? body.p : "");
@@ -15933,7 +15958,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_exc_top = _brkexc%d; sp_catch_top = _brkcat%d; sp_brk_top = _brkslot%d; sp_proc_ret_head = _brkph%d;\n",
                tS, tS, tS, tS);
-    if (brkic) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_inflight_cause = _brkic%d; sp_rescue_sp = _brkicr%d;\n", tS, tS); }
+    emit_jump_handler_restore(g_pre, g_indent + 1, tS);
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = sp_brk_val[sp_brk_top - 1];\n", tR);
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_brk_top--;\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
@@ -18372,7 +18397,7 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0) return 0;
   size_t ln = strlen(name);
@@ -18387,7 +18412,7 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   if (rt != TY_STRING && rt != TY_SYMBOL) return 0;
   int argc; const int *av = nt_call_args(nt, id, &argc);
   /* a block is ignored, as CRuby ignores it, and checks the options all the same */
-  if (argc == 0 || (user_defines_or_reads(c, name) && !(sp_streq(name, "upcase") && cplan_builtin_call(c, id)))) return 0;
+  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name))) return 0;
   if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
   int down = sp_streq(base, "downcase");
   if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT)) {
@@ -21592,6 +21617,7 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   if (literal && proc < 0) return 0;
   buf_puts(&expr, "({ ");
   if (!literal) proc = emit_enum_proc_temp(c, blk, &expr);
+  if (!literal && rt != TY_POLY && !an_fwd_block_never_nil(c, id)) emit_fwd_proc_nil_check(proc, name, &expr);
   emit_boxed(c, recv, &rb);
   emit_poly_iter_recv_reject(c, id, name, &rb, &expr, 0);
   /* (nil has none of these but to_a and to_h: its NoMethodError after the block argument's to_proc) */
@@ -21820,12 +21846,11 @@ static void emit_cls_other_value(Compiler *c, int id, int recv, int tv, int try_
   view_bind_temp(recv, tv);
   int saved = g_cg.fn.cls_tag_skip;
   g_cg.fn.cls_tag_skip = id;
-  char *saved_name = NULL;
   int argc;
   const int *argv = call_args(c->nt, id, &argc);
-  int as_at = try_at && at_kept_by_name_swap(c, id, nt_str(c->nt, id, "name"), argc, argv, &saved_name);
+  int as_at = try_at ? at_index_view(c, id, view_call_name(c, id), argc, argv) : -1;
   emit_cls_tag_else_boxed(c, id, tv, out);
-  if (as_at) at_kept_by_name_restore(c, id, saved_name);
+  if (as_at >= 0) view_pop(c, as_at);
   g_cg.fn.cls_tag_skip = saved;
   view_unbind(g_argov.n - 1);
 }
@@ -21836,13 +21861,13 @@ static int emit_cls_accessor_only(Compiler *c, int id, int recv, const char *nm,
   /* Array#at kept by name for a class method `at` no arm can reach (a
      class the program never names as a value, an alias): the index
      read, as the arms' default above */
-  char *saved_name = NULL;
-  if (!has_accessor && at_kept_by_name_swap(c, id, nm, argc, argv, &saved_name)) {
+  int as_at = has_accessor ? -1 : at_index_view(c, id, nm, argc, argv);
+  if (as_at >= 0) {
     int saved = g_cg.fn.cls_tag_skip;
     g_cg.fn.cls_tag_skip = id;
     emit_boxed(c, id, b);
     g_cg.fn.cls_tag_skip = saved;
-    at_kept_by_name_restore(c, id, saved_name);
+    view_pop(c, as_at);
     return 1;
   }
   if (!cls_sg_args_ok(nt, nm, argc, argv) || !cls_value_sg_accessor_any(c, nm)) return 0;
@@ -22704,17 +22729,20 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 && grt == TY_POLY &&
                   (is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) &&
                   sp_streq(dflt, "sp_box_nil()") && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-                  !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm) &&
-                  !subtree_has_side_effect(c, recv);
+                  !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm);
+      /* (the receiver runs once, into a rooted temp the miss reads too: `[Plain.new, nil][0].send(...)`) */
+      int icv = -1;
       if (icopy) {
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
-        buf_printf(b, "; (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr, tr);
         emit_expr_for_effect(c, argv[0], b);
         buf_printf(b, "), _t%d) : ", tr);
+        icv = view_bind(recv, "_t%d", tr);
       }
       if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
       else buf_puts(b, dflt);
+      if (icv >= 0) view_unbind(icv);
       if (icopy) buf_puts(b, "; })");
       return 1;
     }
@@ -23149,10 +23177,9 @@ static int plain_block_pass_is_plain(const NodeTable *nt, int e) {
    or `&`, and a read or a call of a name is what a `&` parameter's name
    may be on. The one string it writes on a node that stands is a call's
    name, between two spellings of a builtin and back after the re-entry:
-   `===` and `==`, `<=>` and `==`, `slice` and `[]`, `[]` and `new`,
-   `find_all` and `select`, `each_grapheme_cluster` and `each_char`, and a
-   String's bang method (ty_str_typed_bang_flags) and its plain name. The
-   arguments and the block it swaps are a setter's and those of a splatted
+   `slice` and `[]`, `[]` and `new`, `find_all` and `select`, and
+   `each_grapheme_cluster` and `each_char`. The arguments and the block it
+   swaps are a setter's and those of a splatted
    universal_object_method; the receiver, a `slice!`'s. None of these is a
    node or a name the walks read, so the table's `version`, which each such
    edit bumps, is not asked. A new place in the emitter that adds a node or
@@ -24984,6 +25011,22 @@ static int bool_side_closed_vis(Compiler *c, int id, int recv, int mi) {
   if (an_call_vis_exempt(nt, id, recv) || cplan_has_method_missing(c, id, ci, 0)) return SP_VIS_PUBLIC;
   return method_vis_for_caller(c, id, ci, nm);
 }
+/* A side with no def of its own (cplan_bool_sides) whose builtin answers
+   nothing of the name either: neither class has it in CRuby (Kernel's <=>
+   answers both), no Kernel method of the program's and no method_missing to take it. */
+static int bool_side_unanswered(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || nt_ref(c->nt, id, "block") >= 0) return 0;
+  int an; const int *av = call_args(c->nt, id, &an);
+  if (nt_argv_has(c->nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  /* (CRuby's own table for the two classes, through their ancestors) */
+  return core_method_vis("TrueClass", nm, 1, NULL) == 0 && core_method_vis("FalseClass", nm, 1, NULL) == 0 &&
+         !builtin_method_known("TrueClass", nm) && !builtin_method_known("FalseClass", nm) &&
+         !builtin_object_method_known(nm) && !comp_name_answered(c, "method_missing", 0) &&
+         !comp_name_answered(c, "respond_to_missing?", 0) &&
+         !reopened_owns(c, id, "Object", nm) && !reopened_owns(c, id, "Kernel", nm) &&
+         !reopened_owns(c, id, "BasicObject", nm) && !toplevel_def(c, id, nm);
+}
 static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int boxed, int ow, Buf *b) {
   Buf nb; memset(&nb, 0, sizeof nb);
   TyKind t;
@@ -25051,6 +25094,20 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
       free(nb.p);
       return;
     }
+  }
+  else if (bool_side_unanswered(c, id)) {
+    /* the side's class answers nothing of the name (the other side's
+       class defines it, or a module it includes does): CRuby's
+       NoMethodError for the value, once the arguments are evaluated */
+    const char *nm = nt_str(c->nt, id, "name");
+    int vac; const int *vav = call_args(c->nt, id, &vac);
+    buf_puts(b, "(");
+    for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr(c, vav[k], b); buf_puts(b, "), "); }
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", sp_box_bool(_t%d), 0, NULL)), ", nm, tb);
+    if (boxed) buf_puts(b, "sp_box_nil())");
+    else if (ow) buf_printf(b, "%s)", oint_nil(repr_as_ty(c, id)));
+    else buf_printf(b, "%s)", default_value_from_compiler(c, repr_as_ty(c, id)));
+    return;
   }
   else {
     t = an_read_builtin_arm(c, id, 0);
@@ -26422,10 +26479,19 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
     }
     else {
       char nr[512]; nil_recv_raise_text(c, id, nr, sizeof nr);
-      buf_puts(b, "(("); emit_expr(c, grecv, b);
-      buf_printf(b, ") == NULL ? %s : (void)0, ", nr);
-      buf_puts(b, cb.p ? cb.p : "");
-      buf_puts(b, ")");
+      /* a call that only raises must still read as one to text_diverges,
+         which a comma operand in front of it hides: the test goes ahead of
+         it as a statement */
+      if (cb.p && text_diverges(cb.p)) {
+        buf_puts(b, "({ if (("); emit_expr(c, grecv, b);
+        buf_printf(b, ") == NULL) %s; %s; })", nr, cb.p);
+      }
+      else {
+        buf_puts(b, "(("); emit_expr(c, grecv, b);
+        buf_printf(b, ") == NULL ? %s : (void)0, ", nr);
+        buf_puts(b, cb.p ? cb.p : "");
+        buf_puts(b, ")");
+      }
     }
     free(cb.p);
   }
@@ -26489,11 +26555,14 @@ static int at_index_convert(Compiler *c, int id, Buf *b) {
   return view_bind_temp(argv[0], t);
 }
 
-/* `recv.at(i)` that desugar_array_at rewrote to `[]` before the receiver's
-   type was known. A Hash, a String, a Symbol, a Range and a scalar have no
-   #at, though some answer #[]: a receiver typed as one raises, and a boxed
-   receiver is checked before the index read picks an arm for the key. */
-static int g_at_chk_id = -1;
+/* Re-entering a checked #at, #first or #last reads the index directly.
+   A declined arm unwinds the guard with its other operand views. */
+static void emit_checked_index_read(Compiler *c, int id, Buf *b) {
+  int tok = view_push_at_checked(id);
+  emit_call_held(c, id, b);
+  view_pop(c, tok);
+}
+
 /* The index read behind the check, with what its emission hoists kept
    inside the statement expression, after the temps the check declared
    there. The receiver and the converted index are bound to those temps,
@@ -26506,7 +26575,7 @@ static int g_at_chk_id = -1;
 static void emit_at_call_held(Compiler *c, int id, Buf *b) {
   Buf pre = {0}, cb = {0};
   Buf *sv_pre = g_pre; g_pre = &pre;
-  emit_call_held(c, id, &cb);
+  emit_checked_index_read(c, id, &cb);
   g_pre = sv_pre;
   if (pre.p && pre.p[0]) buf_puts(b, pre.p);
   buf_drain_to(&cb, b);
@@ -26520,28 +26589,28 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
      written for is not such a read) */
   const char *fl = nt_str(nt, id, "written_name");
   if (fl && (!is_endpoint_query(fl) || !nt_name_is(nt, id, SYM_AREF))) fl = NULL;
-  if (!nt_int(nt, id, "was_at", 0) && !fl) return 0;
+  int delegated = is_at_name(nt_str(nt, id, "name")) && is_aref_name(view_target(c, id, 0));
+  int was_at = nt_int(nt, id, "was_at", 0) || delegated;
+  if (!was_at && !fl) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
   if (fl && rr.kind != RK_BOXED) return 0;
-  if (fl && !nt_int(nt, id, "was_at", 0)) {
-    if (g_at_chk_id == id || sn_guard_pending(c, id) || g_argov.n + 1 > MAX_ARG_OVERRIDE) return 0;
+  if (fl && !was_at) {
+    if (g_arm.at_checked == id || sn_guard_pending(c, id) || g_argov.n + 1 > MAX_ARG_OVERRIDE) return 0;
     int sv_n = g_argov.n;
     int t = ++g_tmp;
     buf_puts(b, "({ "); t = hold_operand(c, recv, TY_POLY, 0, t, 1, " ", b);
     buf_printf(b, "if (SP_UNLIKELY(_t%d.tag == SP_TAG_NIL)) sp_nil_recv(\"%s\"); ", t, fl);
     view_bind_temp(recv, t);
-    int sv_chk = g_at_chk_id; g_at_chk_id = id;
     emit_at_call_held(c, id, b);
-    g_at_chk_id = sv_chk;
     view_unbind(sv_n);
     buf_puts(b, "; })");
     return 1;
   }
   if (rr.kind == RK_BOXED) {
-    if (g_at_chk_id == id || sn_guard_pending(c, id)) return 0;
+    if (g_arm.at_checked == id || sn_guard_pending(c, id)) return 0;
     int args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
     /* CRuby evaluates the arguments before it finds no #at: an argument that
@@ -26555,12 +26624,12 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
       /* no override slots left: a receiver that reads the same twice is
          checked in place, ahead of the read */
       if (subtree_has_side_effect(c, recv)) return 0;
-      buf_puts(b, "({ sp_poly_ary_chk(");
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t);
       emit_expr(c, recv, b);
-      buf_puts(b, ", \"at\", 0); ");
-      int sv_chk = g_at_chk_id; g_at_chk_id = id;
-      emit_call_held(c, id, b);
-      g_at_chk_id = sv_chk;
+      buf_puts(b, "; ");
+      emit_at_owner_check(b, t);
+      emit_checked_index_read(c, id, b);
       buf_puts(b, "; })");
       return 1;
     }
@@ -26580,17 +26649,20 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
       buf_puts(b, "; ");
       if (ko) view_bind_temp_o(argv[i], ta); else view_bind_temp(argv[i], ta);
     }
-    buf_printf(b, "sp_poly_ary_chk(_t%d, \"at\", 0); ", t);
+    emit_at_owner_check(b, t);
     view_bind_temp(recv, t);
     at_index_convert(c, id, b);
-    /* (past the check the receiver is an Array, whose element the boxed index read answers: the call held as `[]`
-       would go to the program's own `[]` dispatch, which a class nothing constructs leaves with no arm, and raised) */
-    if (argc == 1 && an_user_defines_or_reads(c, "[]") &&
-        !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) {
+    /* A Range must pass the same Integer conversion as a boxed index.
+       A keyword Hash is an ordinary argument. Neither it nor a program
+       method named [] should trigger a second dispatch. */
+    if (argc == 1 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK) &&
+        (delegated || an_user_defines_or_reads(c, "[]"))) {
       Buf ib = {0};
-      buf_printf(&ib, "sp_poly_index_poly(_t%d, ", t);
+      int range = ty_is_range(repr_as_ty(c, argv[0]));
+      if (range) buf_printf(&ib, "sp_poly_arr_get(_t%d, sp_poly_arg_int_chk(", t);
+      else buf_printf(&ib, "sp_poly_index_poly(_t%d, ", t);
       emit_boxed(c, argv[0], &ib);
-      buf_puts(&ib, ")");
+      buf_puts(&ib, range ? "))" : ")");
       Repr ir = repr_of(c, id);
       if (ir.kind == RK_BOXED) buf_puts(b, ib.p);
       else emit_unbox_text(c, ir.as_ty, ib.p, b);
@@ -26599,9 +26671,7 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
       buf_puts(b, "; })");
       return 1;
     }
-    int sv_chk = g_at_chk_id; g_at_chk_id = id;
     emit_at_call_held(c, id, b);
-    g_at_chk_id = sv_chk;
     view_unbind(sv_n);
     buf_puts(b, "; })");
     return 1;
@@ -26613,7 +26683,7 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
      hoists there runs before the call, and the call's own operand order
      binds the receiver there too */
   if (ty_is_array(rt)) {
-    if (g_at_chk_id == id || g_argov.n + 2 > MAX_ARG_OVERRIDE) return 0;
+    if (g_arm.at_checked == id || g_argov.n + 2 > MAX_ARG_OVERRIDE) return 0;
     int args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
     if (argc != 1 || repr_of(c, argv[0]).kind != RK_BOXED) return 0;
@@ -26621,9 +26691,7 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
     buf_puts(b, "({ ");
     view_bind_temp(recv, hold_operand_pre(c, recv, rt, 0, ++g_tmp, 1));
     at_index_convert(c, id, b);
-    int sv_chk = g_at_chk_id; g_at_chk_id = id;
     emit_at_call_held(c, id, b);
-    g_at_chk_id = sv_chk;
     view_unbind(sv_n);
     buf_puts(b, "; })");
     return 1;
@@ -30897,8 +30965,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   CplanReopenArm arm = cplan_reopen_arm(c, id);
   if (arm.kind != REOPEN_NONE) {
     int recv = nt_ref(c->nt, id, "receiver");
-    const char *name = nt_str(c->nt, id, "name");
     if (arm.kind == REOPEN_PRIMITIVE) {
+      const char *name = view_call_name(c, id);
       if (emit_reopen_call_first(c, id, recv, arm.recv_ty, name, arm.mi, b)) return;
       if (!repr_self_handle(c, arm.mi) && emit_or_take_back(c, id, b, emit_operands_in_order)) return;
       emit_reopen_primitive_call_o(c, id, arm, recv, name, b);

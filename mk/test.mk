@@ -671,6 +671,14 @@ main-split-required-return-test: $(SPINEL)
 
 test-run: main-split-required-return-test
 
+# A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
+# filling. One of test-run's legs.
+.PHONY: rbs-untyped-hash-alias-test
+rbs-untyped-hash-alias-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/rbs_untyped_hash_alias_test.sh
+
+test-run: rbs-untyped-hash-alias-test
+
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \
@@ -1359,6 +1367,15 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) -g test/debug/ivar_hash_merge_poly_key.rb -o "$$tmp/dbgm" >"$$tmp/dbgm.out" 2>&1 && \
 	  "$$tmp/dbgm" 2>&1 | cmp -s - test/debug/ivar_hash_merge_poly_key.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test went ahead of the merge receiver's hold)"; sed -n 1,3p "$$tmp/dbgm.out"; ok=0; }; \
+	$(SPINEL) -g test/debug/ivar_nil_test_raising_arm.rb -o "$$tmp/dbgr" >"$$tmp/dbgr.out" 2>&1 && \
+	  "$$tmp/dbgr" 2>&1 | cmp -s - test/debug/ivar_nil_test_raising_arm.rb.expected || \
+	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test hid that the call behind it only raises: test/debug/ivar_nil_test_raising_arm.rb)"; sed -n 1,3p "$$tmp/dbgr.out"; ok=0; }; \
+	$(SPINEL) -g test/each_block_value_forwarded_untyped_ivar.rb -o "$$tmp/dbge" >"$$tmp/dbge.out" 2>&1 && \
+	  "$$tmp/dbge" 2>&1 | cmp -s - test/each_block_value_forwarded_untyped_ivar.rb.expected || \
+	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test hid that the call behind it only raises: test/each_block_value_forwarded_untyped_ivar.rb)"; sed -n 1,3p "$$tmp/dbge.out"; ok=0; }; \
+	$(SPINEL) -g test/send_forward_builtin_receiver_helper.rb -o "$$tmp/dbgs" >"$$tmp/dbgs.out" 2>&1 && \
+	  "$$tmp/dbgs" 2>&1 | cmp -s - test/send_forward_builtin_receiver_helper.rb.expected || \
+	  { echo "cli-opts-test: FAIL (a -g build's ivar nil test hid that the call behind it only raises: test/send_forward_builtin_receiver_helper.rb)"; sed -n 1,3p "$$tmp/dbgs.out"; ok=0; }; \
 	$(SPINEL) -I test/require_load_path test/require_load_path/main.rb -o "$$tmp/lp" >"$$tmp/lp.out" 2>&1 && \
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \
@@ -3071,10 +3088,12 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	done; \
 	;; \
 	implicit_conv_no_method) \
-	if $(SPINEL) test/rbs-seed/implicit_conv_no_method.rb \
-	     -c --no-line-map -o "$$tmp/icnm.c" >"$$tmp/icnm.out" 2>&1; then \
-	  echo "rbs-seed-test: FAIL (an object with no #to_str compiled into a String slot)"; ok=0; \
-	else grep -q "no implicit conversion of Inert into String" "$$tmp/icnm.out" || { echo "rbs-seed-test: FAIL (missing #to_str rejected without saying why)"; sed -n 1,5p "$$tmp/icnm.out"; ok=0; }; fi; \
+	$(SPINEL) test/rbs-seed/implicit_conv_no_method.rb \
+	  -c --no-line-map -o "$$tmp/icnm.c" >"$$tmp/icnm.err" 2>&1; \
+	if $(CC) -O0 -Ilib "$$tmp/icnm.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/icnm" 2>>"$$tmp/icnm.err"; then \
+	  "$$tmp/icnm" > "$$tmp/icnm.out" 2>&1; \
+	  grep -qx '"no implicit conversion of Inert into String"' "$$tmp/icnm.out" || { echo "rbs-seed-test: FAIL (an object with no #to_str in a String slot did not raise CRuby's TypeError)"; sed -n 1,5p "$$tmp/icnm.out"; ok=0; }; \
+	else echo "rbs-seed-test: FAIL (implicit_conv_no_method: C did not compile)"; sed -n 1,5p "$$tmp/icnm.err"; ok=0; fi; \
 	;; \
 	typed_slot_block_key) \
 	if $(SPINEL) test/rbs-seed/typed_slot_block_key.rb \

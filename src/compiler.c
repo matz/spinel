@@ -757,6 +757,7 @@ void comp_free(Compiler *c) {
   codegen_poly_plan_caches_free(c);
   analyze_cls_caches_free(c);
   analyze_util_caches_free(c);
+  an_new_call_idx_free(c);
   codegen_stmt_caches_free();
   ysa_free();
   free(c->ts_site);
@@ -4101,9 +4102,8 @@ int comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind) {
    (bop_answers_self) or, with args_builtin, whether it reads an Array
    argument as an Array (bop_args_as_builtin). Every Array kind reads the
    same family rows. */
-static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin) {
+static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin, const char *n) {
   /* hash: 0 an Array, 1 a Hash, 2 a String, 3 a Time, 4 a Range (comp_arysub_emb) */
-  const char *n = nt_str(c->nt, id, "name");
   int args = nt_ref(c->nt, id, "arguments"), argc = 0;
   if (!n) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &argc);
@@ -4113,7 +4113,7 @@ static int arysub_call_flags(Compiler *c, int id, int hash, int args_builtin) {
   return args_builtin ? bop_args_as_builtin(fam, n, argc, blk)
                       : bop_answers_self(fam, n, argc, blk);
 }
-int comp_arysub_answer(Compiler *c, int id, int hash) { return arysub_call_flags(c, id, hash, 0); }
+int comp_arysub_answer(Compiler *c, int id, int hash) { return arysub_call_flags(c, id, hash, 0, nt_str(c->nt, id, "name")); }
 /* Array's answer to call `id` is its receiver -- always (BOPF_SELF) or when
    it changed it (BOPF_SELF_OR_NIL) -- so on an Array subclass instance it
    is the instance (#7449). */
@@ -4158,14 +4158,13 @@ int comp_timesub_copy_name(Compiler *c, const char *n) {
    another Array (BOPF_ARGS_BUILTIN) -- not the stores, which keep the
    instance itself as an element -- and Kernel#puts, which prints an Array's
    elements. */
-int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt) {
+int comp_arysub_args_viewed(Compiler *c, int id, TyKind rt, const char *n) {
   const NodeTable *nt = c->nt;
-  const char *n = nt_str(nt, id, "name");
   if (!n || nt_kind(nt, id) != NK_CallNode) return 0;
   if (nt_ref(nt, id, "receiver") < 0)
     return sp_streq(n, "puts") && call_target(c, id, -1, n, CT_TOP, NULL) < 0;
   int emb = ty_is_hash(rt) ? 1 : (ty_is_string(rt)) ? 2 : 0;
-  return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1);
+  return (array_new_copies(rt) || emb) && arysub_call_flags(c, id, emb, 1, n);
 }
 
 /* Whether a Range subclass instance among the arguments of call `id`, on a

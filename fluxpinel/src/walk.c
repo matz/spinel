@@ -503,6 +503,30 @@ static FxFrame *fx_frame_heap(FxFrame *f) {
 
 /* ---- methods ---- */
 
+/* The class or singleton class that alias and undef modify in frame f: in
+   instance_eval / instance_exec of an object (singleton_defs == 3), its
+   singleton class (or class for nil/true/false), matching fx_define;
+   otherwise f->definee or f->cref. */
+static FxClass *fx_eval_method_target(const FxFrame *f, int *singleton) {
+  if (f->singleton_defs == 3) {
+    int own_class = f->self.tag == SP_TAG_NIL || f->self.tag == SP_TAG_BOOL;
+    if (!own_class) {
+      if (f->self.tag != SP_TAG_OBJ || !f->self.v.p || fx_str_interned(f->self))
+        sp_raise_cls("TypeError", "can't define singleton");
+      if (sp_poly_frozen(f->self)) fx_raise_frozen(f->self);
+    }
+    FxClass *sk = own_class ? fx_class_of(f->self) : fx_singleton_of(f->self, 1);
+    if (!sk) sp_raise_cls("TypeError", "can't define singleton");
+    if (sk->frozen) fx_raise_frozen(fx_class_box(sk));
+    *singleton = 0;
+    return sk;
+  }
+  *singleton = f->singleton_defs == 1 || f->singleton_defs == 4;
+  FxClass *k = f->definee ? f->definee : f->cref;
+  if (k->frozen) fx_raise_frozen(fx_class_box(k));
+  return k;
+}
+
 static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   sp_sym name = fx_sym(def->name);
   if (def->receiver) {
@@ -849,7 +873,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     fx_ivar_set_c(self, m->ivar, argv[0], (FxIvarCache *)&m->ic);
     return argv[0];
   }
-  if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv);
+  if (m->kind == FX_M_FFI) return fx_ffi_invoke(m->ffi, self, argc, argv, blk);
   if (m->kind == FX_M_ENTRY) return fx_entry_invoke(m->entry, argc, argv);
   if (m->kind == FX_M_EXTM) return fx_extm_invoke(m, self, argc, argv, blk);
   if (m->kind == FX_M_BUILTIN) {
@@ -2341,14 +2365,15 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   }
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
-  if (fx_is_fx_object(f->self) &&
+  if ((fx_is_fx_object(f->self) || fx_is_array(f->self) || fx_is_hash(f->self) || fx_is_string(f->self)) &&
       (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
     /* one argument, and for initialize_clone the keywords of clone after it */
     int ckw = argc == 2 && !strcmp(name, "initialize_clone") && fx_is_hash(argv[1]) && argv[1].v.p == L.kwhash;
     if (argc != 1 && !ckw) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
     if (ckw) fx_clone_kwargs(argv[1]);
     /* initialize_dup and initialize_clone of Object call initialize_copy */
-    if (name[12] != 'o' && fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")))
+    /* (the copy of an Array, a Hash or a String ends in its builtin initialize_copy, which replaces the contents) */
+    if (name[12] != 'o' && (!fx_is_fx_object(f->self) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"))))
       fx_send(f->self, "initialize_copy", 1, argv);
     return f->self;
   }
@@ -3430,6 +3455,18 @@ static void fx_const_target(FxFrame *f, const pm_node_t *path, FxClass **scope, 
   if (!*scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
 }
 
+/* `class N` over a constant that is no class, or `module N` over a class (and the reverse): TypeError, with the
+   line of the earlier definition as CRuby gives it. */
+static void fx_raise_not_kind(const FxConst *prev, const char *cname, int is_module) {
+  const char *want = is_module ? "module" : "class";
+  if (prev->internal)   /* a constant of the runtime (ObjectSpace): CRuby gives it no file */
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n:: previous definition of %s was here", cname, want, cname));
+  if (prev->at)
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n%s:%d: previous definition of %s was here", cname, want,
+                                         fx_source_of(prev->at)->path, fx_line(prev->at), cname));
+  sp_raise_cls("TypeError", sp_sprintf("%s is not a %s", cname, want));
+}
+
 static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t *super_node,
                                const pm_node_t *body, const pm_constant_id_list_t *locals, int is_module) {
   SP_GC_SAVE();
@@ -3443,7 +3480,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   FxConst *own = fx_const_find(scope, name, 1);
   if (own) {
     k = fx_class_value(own->value);
-    if (!k) sp_raise_cls("TypeError", sp_sprintf("%s is not a %s", cname, is_module ? "module" : "class"));
+    if (!k || k->is_module != is_module) fx_raise_not_kind(own, cname, is_module);
   } else if (scope == L.object) {
     k = fx_builtin(cname);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
@@ -3453,6 +3490,10 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
        constant finds it (fx_const_read). The body reopens that class. */
     k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
   }
+  /* (a builtin reopened with the other keyword: `class Math`, `module String`) */
+  if (k && k->cls_id < FX_CLS_BASE && !fx_fill && !k->is_module != !is_module)
+    sp_raise_cls("TypeError", sp_sprintf("%s is not a %s\n:: previous definition of %s was here", cname,
+                                         is_module ? "module" : "class", cname));
   /* fill mode enters a class of the kernel, and makes no class. The
      kernel names a nested class by its full name. */
   if (fx_fill && !k && scope != L.object) k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
@@ -4361,7 +4402,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     if (!m) return NULL;
     const FxEntry *at = NULL;
     FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
-    if (fx_find_super(sk ? fx_meta_of(sk) : fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
+    if (fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, mf->entry, mf->gen, &at)) return "super";
     if (at) return NULL;   /* an undef */
     /* the builtin method of the first name of an alias, as the super does;
        a private one counts too */
@@ -4597,8 +4638,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     if (!PM_NODE_TYPE_P(a->new_name, PM_SYMBOL_NODE) || !PM_NODE_TYPE_P(a->old_name, PM_SYMBOL_NODE))
       fx_unsupported(n, "alias of an interpolated name");
     sp_RbVal to = fx_eval(f, a->new_name), from = fx_eval(f, a->old_name);
-    fx_alias(f->definee ? f->definee : f->cref, f->singleton_defs == 1 || f->singleton_defs == 4, (sp_sym)to.v.i,
-             (sp_sym)from.v.i);
+    int sing = 0;
+    FxClass *k = fx_eval_method_target(f, &sing);
+    fx_alias(k, sing, (sp_sym)to.v.i, (sp_sym)from.v.i);
     return sp_box_nil();
   }
   /* alias $new $old: the names are one variable (fx_gvar_alias); a name
@@ -4618,10 +4660,12 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   }
   case PM_UNDEF_NODE: {
     const pm_undef_node_t *u = (const pm_undef_node_t *)n;
+    int sing = 0;
+    FxClass *k = fx_eval_method_target(f, &sing);
     for (size_t i = 0; i < u->names.size; i++) {
       if (!PM_NODE_TYPE_P(u->names.nodes[i], PM_SYMBOL_NODE)) fx_unsupported(n, "undef of an interpolated name");
       sp_RbVal s = fx_eval(f, u->names.nodes[i]);
-      fx_undef(f->definee ? f->definee : f->cref, f->singleton_defs == 1 || f->singleton_defs == 4, (sp_sym)s.v.i);
+      fx_undef(k, sing, (sp_sym)s.v.i);
     }
     return sp_box_nil();
   }

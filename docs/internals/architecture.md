@@ -174,6 +174,11 @@ A String result stays in a rooted handle slot through `ensure`, then the
 Array takes the same handle whether the block ends normally or uses `next`.
 Array element stores hold the receiver, index, and value before a checked
 index conversion. The frozen check precedes that conversion.
+A String bang looks up the method as written. Once the builtin wins,
+a scoped view supplies its plain transform and any substitution match
+state for typed, boxed and discarded results. Reopening `String#upcase`
+does not change `upcase!`. A definition of `upcase!` known to be live
+at the call takes precedence even when the caller ignores the result.
 The capitalization routines return an empty operand's byte view. Boxing
 that result preserves the original empty String and its encoding.
 The ENV read paths that return a String default or a missing-key block's
@@ -358,6 +363,21 @@ Native integer Range predicates hold the receiver as a value and use the
 runtime comparisons that also serve boxed Ranges. Constructing the boxed
 argument cannot collect the receiver.
 
+A bare `raise` uses the runtime's innermost handled exception. An
+`ensure` that runs while unwinding may have a different exception
+from the surrounding rescue. The emitter does not save a separate
+class or message for the lexical rescue clause.
+
+A `redo` or `retry` target records its label and the depths of the
+exception, rescue and ensure stacks. Only the rescue clauses install
+their begin's retry target. A nested begin's body can still retry the
+enclosing rescue. The jump runs intervening ensure clauses in order
+and leaves the target begin's own ensure for its eventual exit.
+A dynamic rescue class expression counts as a handled exception scope
+while it runs. A restart unwinds that scope before polling for signals.
+A throw or block break evaluates its value with the current exception
+still live. Its landing restores the saved handler depth.
+
 ## Views
 
 The analysis decides one answer per node: its type, its representation flags,
@@ -372,6 +392,20 @@ a node) and `view_push_arm` (a dispatch arm's context) record the previous
 answer and install the new one; `view_pop` restores it. Everything that
 reads the node in between (`comp_ntype`, `repr_of`, `emit_expr`) sees the
 view, and nothing outside it does.
+
+When a comparison delegates to `==`, `view_push_target` selects that
+method for the nested call. A delegate keeps the original dispatch,
+including any subclass overrides. A replacement such as Hash's `<=>`
+asks for the version of `==` live at that call. Dispatch reads
+`view_call_name`. The original operator stays on the node, including
+when a refusal unwinds the view.
+
+A program method named `at` can keep analysis from lowering Array's
+`at` to `[]`. The builtin arm then delegates to `[]` under the same
+call view. The written name still identifies the user method and the
+error for a receiver without `at`. After the boxed receiver check,
+Array takes exactly one integer index. A Range cannot select a slice
+and an unrelated user `[]` cannot intercept the read.
 
 They are one stack rather than ad hoc overrides because each of these went
 wrong by hand:

@@ -303,8 +303,12 @@ static inline int is_equal_name(const char *n) { return n && sp_streq(n, "equal?
 static inline int is_eqeq_name(const char *n) { return n && sp_streq(n, "=="); }    /* == */
 static inline int is_substitution(const char *n) { return n && (sp_streq(n, "gsub") || sp_streq(n, "sub")); } /* gsub sub */
 static inline int is_substitution_bang(const char *n) { return n && (sp_streq(n, "gsub!") || sp_streq(n, "sub!")); } /* gsub! sub! */
+/* The argument-taking transforms with a direct statement writeback. */
+int is_str_statement_transform(const char *n);
 static inline int is_str_reassign_mutator(const char *n) { return bn_has(n, BN_STR_REASSIGN_MUTATOR); } /* prepend << concat replace delete_prefix! delete_suffix! */
-static inline int is_element_at_alias(const char *n) { return n && (sp_streq(n, "[]") || sp_streq(n, "at")); } /* [] at */
+static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
+static inline int is_at_name(const char *n) { return n && sp_streq(n, "at"); } /* at: one index, never a slice */
+static inline int is_element_at_alias(const char *n) { return is_aref_name(n) || is_at_name(n); } /* [] at */
 static inline int is_uniq_family(const char *n) { return n && (sp_streq(n, "uniq") || sp_streq(n, "uniq!")); } /* uniq uniq! */
 static inline int is_map_bang_alias(const char *n) { return n && (sp_streq(n, "map!") || sp_streq(n, "collect!")); } /* collect! map! */
 static inline int is_each_or_pair(const char *n) { return n && (sp_streq(n, "each") || sp_streq(n, "each_pair")); } /* each each_pair */
@@ -724,7 +728,6 @@ static inline int is_argv_const(const char *n) { return n && sp_streq(n, "ARGV")
 int is_engine_string_const(const char *n); /* RUBY_DESCRIPTION RUBY_VERSION ...: a frozen String */
 static inline int is_to_proc_name(const char *n) { return n && sp_streq(n, "to_proc"); } /* to_proc */
 static inline int is_proc_conversion_name(const char *n) { return is_to_proc_name(n) || (n && sp_streq(n, "curry")); } /* to_proc curry: makes a proc */
-static inline int is_aref_name(const char *n) { return n && sp_streq(n, "[]"); }         /* []: an element read */
 static inline int is_fetch_name(const char *n) { return n && sp_streq(n, "fetch"); }        /* fetch: an element read with a fallback */
 static inline int is_shovel_name(const char *n) { return n && sp_streq(n, "<<"); }       /* <<: an append, a chain's link */
 

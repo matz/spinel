@@ -93,7 +93,8 @@ typedef struct {
   sp_RbVal value;         /* marked by the globals hook */
   const char *autoload;   /* the file that defines it, until a read loads it */
   int loading;            /* the file runs now: the constant is not defined yet */
-  int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require */
+  int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
+                             and stays marked once its file defines it */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
 } FxConst;
@@ -169,9 +170,12 @@ typedef struct FxClass {
   int frozen;                       /* the class value is frozen (C.freeze) */
   sp_sym *members;                  /* the members of a record class */
   int nmembers;
-  int native;                       /* a native class of a package (native_struct): an
-                                       instance is a C struct of the package, not a
-                                       FxObject, and has no ivars */
+  int native;                       /* a native class of a package (native_struct) or its
+                                       subclass: an instance is a C struct of the package,
+                                       not a FxObject, and keeps its ivars in sp_bivar */
+  int native_sub;                   /* native_subclass: the class may be subclassed in Ruby */
+  void *native_ctor;                /* the native_new binding (an FxFfi) the class registered, which allocate uses
+                                       whatever the program does with the public new */
   struct FxClass *refined;        /* a refinement (refine C in a module): the class
                                        C that it refines; super is C */
   struct FxClass **refines;       /* a module: its refinements, in refine order */
@@ -555,6 +559,7 @@ static int fx_prelude_call(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static int fx_prelude_has(sp_RbVal r, const char *name);
 static void fx_prelude_gap(const char *name, int argc, sp_RbVal *argv);
 static int fx_is_string(sp_RbVal v);
+static int fx_is_array(sp_RbVal v);
 static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal *out);   /* builtin.c */
 static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVal *out);
@@ -723,7 +728,8 @@ static sp_RbVal fx_fork(const FxBlock *blk);   /* process.c: Kernel#fork and Pro
 /* ffi.c */
 static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static void fx_ffi_mark(void);
-static sp_RbVal fx_ffi_invoke(const struct FxFfi *x, sp_RbVal self, int argc, sp_RbVal *argv);
+static sp_RbVal fx_ffi_invoke(const struct FxFfi *x, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+static sp_RbVal fx_native_allocate(FxClass *k);
 
 /* process.c */
 static void fx_process_consts(FxClass *c);
@@ -814,6 +820,7 @@ static int fx_rs_errno_name(const char *name);
 static void fx_rs_errno_names_push(sp_PolyArray *a);
 static int fx_rs_own(sp_RbVal r, const char *mn);
 static int fx_rs_own_of(const char *cls, const char *mn);
+static int fx_rs_own_bound_of(const char *cls, const char *mn);
 static sp_bool fx_hash_eql(sp_RbVal a, sp_RbVal b);
 static int fx_rs_own_private_of(const char *cls, const char *mn);
 static const char *fx_rs_owner(const char *cls, const char *mn);
@@ -947,6 +954,8 @@ static void fx_hashsub_fill(sp_RbVal to, sp_RbVal from);
 static sp_RbVal fx_bsub_new(FxClass *k);
 static sp_RbVal fx_bsub_like(sp_RbVal v);
 static FxClass *fx_singleton_of(sp_RbVal v, int create);
+static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst);
+static int fx_undef_hit(const FxClass *k, sp_sym name);
 static FxClass *fx_meta_scope(FxClass *k, FxClass *around);
 static int fx_kw_exception(sp_RbVal kw);
 static FxClass *fx_lookup_class(sp_RbVal v);

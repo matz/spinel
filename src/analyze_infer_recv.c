@@ -1532,7 +1532,7 @@ static int arysub_arg_pins_push(Compiler *c, int id, TyKind rt) {
   int np = 0;
   /* a Range subclass instance a builtin's call takes is its Range, boxed
      (comp_rangesub_args_viewed) */
-  if (!comp_arysub_args_viewed(c, id, rt)) {
+  if (!comp_arysub_args_viewed(c, id, rt, nt_str(c->nt, id, "name"))) {
     if (!comp_rangesub_args_viewed(c, id, rt)) return 0;
     for (int i = 0; i < an && np < 8; i++) {
       if (an_face_pinned(av[i]) || !comp_ty_is_rangesub(c, infer_type(c, av[i]))) continue;

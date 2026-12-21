@@ -40,3 +40,17 @@ module Pre
   def self.prepended(b) = puts("p2 #{b}") if ARGV.size < 100
 end
 class PreB; prepend Pre; end
+
+# The mixin sees the second singleton arm before the dispatcher is installed.
+module Staged
+  class << self
+    def included(b) = puts("first #{b}") if ARGV.size > 100
+    def included(b) = puts("second #{b}") if ARGV.size < 100
+  end
+end
+class Middle; include Staged; end
+module Staged
+  class << self
+    def included(b) = puts("last #{b}") if ARGV.size < 100
+  end
+end

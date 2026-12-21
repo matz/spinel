@@ -27694,7 +27694,17 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
   /* the class the call passes first, named before any default is spelled: a default of the method that reads
      its receiving class (`v = new`) spells the class this names (cmethod_cls_token) */
   Buf clsarg = {0};
-  const char *clslead = emit_cmethod_self_cls_arg(c, (int)(tm - c->scopes), self_cls, NULL, &clsarg);
+  int mi = (int)(tm - c->scopes);
+  const char *clslead;
+  if (src->bm && self_cls >= 0 && cmethod_takes_self_cls(c, tm)) {
+    /* An escaped Method carries its receiver even when the capture site
+       is unknown. A classless wrapper still uses its static binding. */
+    char value[160];
+    snprintf(value, sizeof value, "(%s->self_kind == SP_BM_SELF_CLASS ? sp_bm_self_class(%s) : ((sp_Class){%d, NULL}))",
+             src->bm, src->bm, self_cls);
+    clslead = emit_cmethod_class_value_arg(c, mi, value, &clsarg);
+  }
+  else clslead = emit_cmethod_self_cls_arg(c, mi, self_cls, NULL, &clsarg);
   if (bind && tm->rest_idx >= 0) buf_puts(pb, "  SP_GC_SAVE();\n");
   buf_puts(pb, src->preamble);
   /* the block a `.call { }` or `.call(&b)` gave this call (_sp_proc_blk),

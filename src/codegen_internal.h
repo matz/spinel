@@ -956,6 +956,8 @@ extern CgFaceLive g_face_live;
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
+/* A receiver value already known at the call site, independent of the static owner. */
+const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
 /* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg;
    oint_subj: non-NULL when subj is the payload of an optional numeric sp_oint/sp_ofloat) */
@@ -968,6 +970,7 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
    type with no boxed form, a nil where `may_nil` says the subject may be
    nil). (codegen.c) */
 int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
+const char *cmethod_default_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_self_cls(Compiler *c, Scope *encl);
 Scope *open_default_method(void);
@@ -3214,6 +3217,8 @@ void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
+/* Newest binding of this exact node, or -1. Valid until the view changes. */
+int view_slot_for(int node);
 /* Visible binding of an expression or its parenthesized value. */
 int view_value_slot(Compiler *c, int v);
 /* The bindings of method m's own nodes, out of sight while the copy of m's

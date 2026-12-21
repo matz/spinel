@@ -14779,6 +14779,8 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   SP_POLY_IO_AS_LINES(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_first_box((*(sp_FloatRange *)v.v.p));
+  /* a Range of Times answers its begin, as an Integer Range does */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_first_v((sp_TimeRange *)v.v.p);
   sp_poly_enum_name_chk(v, "first");
   if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM)
     sp_raise_poly_nomethod("first", v);
@@ -14831,6 +14833,8 @@ sp_RbVal sp_poly_first(sp_RbVal v) {
 sp_RbVal sp_poly_last(sp_RbVal v) {
   if (sp_aseq_boxed_p(v)) return sp_aseq_last((sp_Enumerator *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_last((*(sp_FloatRange *)v.v.p));
+  /* a Range of Times answers its end, as sp_poly_first its begin */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_last_v((sp_TimeRange *)v.v.p);
   sp_poly_ary_chk(v, "last", 1);
   /* Range#last is the end, exclusivity untouched: (1...5).last is 5. A
      stepped range's last is the last element it enumerates. Before the

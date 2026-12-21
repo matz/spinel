@@ -16514,6 +16514,21 @@ static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b) {
   return n > 0;
 }
 int emit_vis_cell_write(Compiler *c, int id, Buf *b) { return emit_vis_cell_writes(c, id, -1, b); }
+static void emit_method_string_name(Compiler *c, int string_name, const char *cell, Buf *b) {
+  if (*cell) emit_cell_match(c, cell, 0, b);
+  else buf_printf(b, "%d", string_name);
+}
+void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const char *cls, Buf *b) {
+  char cell[32];
+  int arg = nt_call_args(c->nt, lookup, &(int){0})[0];
+  int string = cplan_method_string_name(c, lookup, arg, sym, cell);
+  buf_printf(b, "sp_raise_lookup_absent(sp_box_class(%s), ", cls);
+  emit_str_literal(b, sym);
+  buf_puts(b, ", ");
+  emit_method_string_name(c, string, cell, b);
+  buf_printf(b, ", sp_class_is_module_fn && sp_class_is_module_fn(%s) ? \"module\" : \"class\", "
+                "sp_class_val_display(sp_box_class(%s)));", cls, cls);
+}
 void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int indent, int expr) {
   const char *cn = step->cls >= 0 && class_ruby_name(c, step->cls)
     ? class_ruby_name(c, step->cls)
@@ -16527,8 +16542,7 @@ void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int inde
     buf_puts(b, ", ");
     emit_str_literal(b, cn);
     buf_puts(b, ", ");
-    if (step->eval_cell[0]) emit_cell_match(c, step->eval_cell, 0, b);
-    else buf_printf(b, "%d", step->string_name);
+    emit_method_string_name(c, step->string_name, step->eval_cell, b);
     buf_puts(b, ");");
   } else {
     /* The error names the singleton class but exposes its attached
@@ -29449,30 +29463,29 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   int tk = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
   char tkn[24]; snprintf(tkn, sizeof tkn, "_t%d", tk);
   buf_puts(b, "({ ");
+  int lookup = nt_ref(c->nt, id, "receiver");
   if (kn >= 0) {
-    Buf kb; memset(&kb, 0, sizeof kb);
     if (repr_as_ty(c, kn) == TY_CLASS) {
-      emit_expr(c, kn, &kb);
-      buf_printf(b, "sp_Class _t%d = %s; ", tk, kb.p ? kb.p : "");
+      buf_printf(b, "sp_Class _t%d = ", tk);
+      emit_expr(c, kn, b);
+      buf_puts(b, "; ");
+    } else {
+      int tv = ++g_tmp;
+      emit_root_boxed_node(c, kn, tv, " ", b);
+      buf_printf(b, "if (_t%d.tag != SP_TAG_CLASS) ", tv);
+      emit_instance_lookup_nomethod(c, lookup, tv, b);
+      buf_printf(b, "sp_Class _t%d = sp_unbox_class(_t%d); ", tk, tv);
     }
-    else {
-      /* a boxed value that is no Class has no instance_method at all */
-      emit_boxed(c, kn, &kb);
-      buf_printf(b, "sp_RbVal _t%dv = %s; if (_t%dv.tag != SP_TAG_CLASS) "
-                    "sp_raise_nomethod(sp_nomethod_msg(\"instance_method\", _t%dv)); "
-                    "sp_Class _t%d = sp_unbox_class(_t%dv); ", tk, kb.p ? kb.p : "sp_box_nil()", tk, tk, tk, tk);
-    }
-    free(kb.p);
   }
   if (kn >= 0 && target < 0) {
     buf_puts(b, "switch ("); emit_class_value_key(c, kn, tkn, b); buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++)
-      if (class_value_bind_call_arm_class(c, nt_ref(c->nt, id, "receiver"), k) &&
-          class_value_bind_call_target(c, nt_ref(c->nt, id, "receiver"), k, sym, NULL) >= 0)
+      if (class_value_bind_call_arm_class(c, lookup, k) &&
+          class_value_bind_call_target(c, lookup, k, sym, NULL) >= 0)
         buf_printf(b, " case %d:", k);
-    buf_printf(b, " break; default: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%s' for %%s '%%s'\", "
-                  "sp_class_is_module_fn && sp_class_is_module_fn(_t%d) ? \"module\" : \"class\", "
-                  "sp_class_to_s(_t%d))); } ", sym, tk, tk);
+    buf_puts(b, " break; default: ");
+    emit_instance_lookup_absent(c, lookup, sym, tkn, b);
+    buf_puts(b, " } ");
   }
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;
@@ -29490,8 +29503,8 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   else {
     buf_puts(b, "switch ("); emit_class_value_key(c, kn, tkn, b); buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++) {
-      if (!class_value_bind_call_arm_class(c, nt_ref(c->nt, id, "receiver"), k)) continue;
-      int tmi = class_value_bind_call_target(c, nt_ref(c->nt, id, "receiver"), k, sym, NULL);
+      if (!class_value_bind_call_arm_class(c, lookup, k)) continue;
+      int tmi = class_value_bind_call_target(c, lookup, k, sym, NULL);
       if (tmi < 0) continue;
       buf_printf(b, " case %d: { ", k);
       emit_bind_call_arm(c, id, tmi, argv, argc, to, tr, slot, tkn, blk, b);

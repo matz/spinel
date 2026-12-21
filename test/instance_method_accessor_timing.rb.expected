@@ -1,0 +1,21 @@
+:instance_method
+["late_xyz"]
+nil
+:late_xyz
+Provider
+:late_xyz
+"late_xyz="
+Child
+:late_xyz=
+Provider
+[[:req]]
+:late_xyz
+Provider
+:late_xyz
+Provider
+[[:req]]
+["test/instance_method_accessor_timing.rb", 30]
+["test/instance_method_accessor_timing.rb", 37]
+nil
+42
+42

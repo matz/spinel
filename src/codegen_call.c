@@ -26436,10 +26436,19 @@ static void emit_call_unwrapped(Compiler *c, int id, Buf *b) {
     }
     else {
       char nr[512]; nil_recv_raise_text(c, id, nr, sizeof nr);
-      buf_puts(b, "(("); emit_expr(c, grecv, b);
-      buf_printf(b, ") == NULL ? %s : (void)0, ", nr);
-      buf_puts(b, cb.p ? cb.p : "");
-      buf_puts(b, ")");
+      /* a call that only raises must still read as one to text_diverges,
+         which a comma operand in front of it hides: the test goes ahead of
+         it as a statement */
+      if (cb.p && text_diverges(cb.p)) {
+        buf_puts(b, "({ if (("); emit_expr(c, grecv, b);
+        buf_printf(b, ") == NULL) %s; %s; })", nr, cb.p);
+      }
+      else {
+        buf_puts(b, "(("); emit_expr(c, grecv, b);
+        buf_printf(b, ") == NULL ? %s : (void)0, ", nr);
+        buf_puts(b, cb.p ? cb.p : "");
+        buf_puts(b, ")");
+      }
     }
     free(cb.p);
   }

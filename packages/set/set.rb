@@ -145,11 +145,16 @@ class Set
     while _i < n
       if hs[_i] == h
         e = @data[_i]
-        return _i if e.equal?(x) || x.eql?(e)
+        if e.equal?(x) || x.eql?(e)
+          return _i if _i < @data.size && @data[_i].equal?(e)
+          return @data.rindex { |m| m.equal?(e) }
+        end
         # (the walk goes on over the Set as an eql? left it)
         n = @data.size
+        _i += 1 if _i < @data.size && @data[_i].equal?(e)
+      else
+        _i += 1
       end
-      _i += 1
     end
     nil
   end
@@ -165,24 +170,111 @@ class Set
 
   # The member that leaves @data is the one the lookup found: @index maps
   # each member to itself, and the walk stops on it. Float::NAN, which is not
-  # eql? to itself, leaves too.
+  # eql? to itself, leaves too. The lookup hashes x once; when that hash
+  # or an eql? on the way replaces @index (clear, replace, reset,
+  # compare_by_identity), the deletion landed in the old index, so x is
+  # removed from the Set as it now stands instead.
   def remove_member(x)
+    check_frozen
     if @ident
       @data.delete_if { |e| e.equal?(x) }
       return
     end
     idx = @index
     if idx
-      return unless idx.key?(x)
-      m = idx.delete(x)
+      found = true
+      m = idx.delete(x) { found = false }
+      unless @index.equal?(idx)
+        remove_current(x)
+        return
+      end
+      return unless found
       i = @data.rindex { |e| e.equal?(m) }
     else
-      i = walk_find(x, x.hash)
+      h = x.hash
+      if @index || @ident
+        remove_current(x, 0, h)
+        return
+      end
+      hs = @hashes
+      i = walk_find(x, h)
+      if @index || @ident || !@hashes.equal?(hs)
+        remove_current(x, 0, h)
+        return
+      end
       @hashes.delete_at(i) if i
     end
     @data.delete_at(i) if i
   end
   private :remove_member
+
+  # x leaves the Set as it now stands: its hash already ran inside the
+  # lookup that replaced @index, and CRuby probes the table that
+  # lookup left behind. The member x names is found by eql? asked of
+  # x, as a lookup asks it; in walk mode members whose stored hash
+  # differs from x's are skipped, as a probe skips them. eql? may
+  # itself change the Set, so the scan re-reads @data as it goes and
+  # starts over on the Set as it then stands.
+  def remove_current(x, attempts = 0, h = nil)
+    if @ident
+      @data.delete_if { |e| e.equal?(x) }
+      return
+    end
+    idx = @index
+    if idx
+      k = nil
+      idx.keys.each do |kk|
+        if kk.equal?(x) || x.eql?(kk)
+          k = kk
+          break
+        end
+      end
+      if @index.equal?(idx)
+        if k
+          idx.reject! { |kk, _v| kk.equal?(k) }
+          i = @data.rindex { |e| e.equal?(k) }
+          @data.delete_at(i) if i
+        end
+      elsif k && @index && @index.keys.any? { |kk| kk.equal?(k) }
+        @index.reject! { |kk, _v| kk.equal?(k) }
+        i = @data.rindex { |e| e.equal?(k) }
+        @data.delete_at(i) if i
+      elsif attempts < 2
+        remove_current(x, attempts + 1, h)
+      end
+    else
+      if h.nil?
+        h = x.hash
+        if @index || @ident
+          remove_current(x, attempts + 1, h) if attempts < 2
+          return
+        end
+      end
+      hs = @hashes
+      _i = 0
+      while _i < @data.size
+        e = @data[_i]
+        if (h.nil? || @hashes[_i] == h) && (e.equal?(x) || x.eql?(e))
+          if @index || @ident || !@hashes.equal?(hs)
+            remove_current(x, attempts + 1, h) if attempts < 2
+            return
+          end
+          j = (_i < @data.size && @data[_i].equal?(e)) ? _i : @data.rindex { |m| m.equal?(e) }
+          if j
+            @data.delete_at(j)
+            @hashes.delete_at(j)
+          end
+          return
+        end
+        if @index || @ident || !@hashes.equal?(hs)
+          remove_current(x, attempts + 1, h) if attempts < 2
+          return
+        end
+        _i += 1 if _i < @data.size && @data[_i].equal?(e)
+      end
+    end
+  end
+  private :remove_current
 
   # Up to this many members a Set compares hashes along @data and keeps no
   # @index.
@@ -561,9 +653,71 @@ class Set
   def subtract(enum)
     check_frozen
     Set.check_enum(enum)
-    Set.elements(enum).each { |x| remove_member(x) }
+    elems = Set.elements(enum)
+    if @iter == 0 && elems.size >= 16 && (@index || (@ident && !walk_size?(@data.size)))
+      remove_members(elems)
+    else
+      elems.each { |x| remove_member(x) }
+    end
     self
   end
+
+  # Many members leave at once. A member named by a builtin operand
+  # element (an exact Integer, Float, Symbol, String, nil, true or
+  # false, whose hash and eql? run no user code) is taken out of
+  # @index as it is met, and @data is rebuilt from @index in one pass
+  # instead of shifting once per member. Any other element is removed
+  # by remove_member, with @data synced from @index first so its hash
+  # and eql? see the live membership: a Set in its own operand hashes
+  # what it still holds, and a clear, replace or reset inside hash
+  # works on live data. Members are matched through @index, so a
+  # member changed after it joined is matched under the hash it joined
+  # with, as remove_member matches it. The rebuild runs even when
+  # remove_member raises partway, so the Set stays consistent, partly
+  # subtracted as CRuby's is. A walk in progress keeps the one-by-one
+  # removal, whose shifts the walk already accounts for.
+  def remove_members(elems)
+    if @ident
+      gone = {}.compare_by_identity
+      elems.each { |x| gone[x] = true }
+      kept = []
+      _i = 0
+      n = @data.size
+      while _i < n
+        e = @data[_i]
+        kept.push(e) unless gone.key?(e)
+        _i += 1
+      end
+      @data.replace(kept) if kept.size != n
+      return
+    end
+    removed = false
+    idx = @index
+    begin
+      _i = 0
+      n = elems.size
+      while _i < n
+        x = elems[_i]
+        if idx && (x.instance_of?(Integer) || x.instance_of?(Float) || x.instance_of?(Symbol) || x.instance_of?(String) || x.nil? || x.equal?(true) || x.equal?(false))
+          check_frozen
+          found = true
+          idx.delete(x) { found = false }
+          removed = true if found
+        else
+          if removed
+            @data.replace(idx.keys)
+            removed = false
+          end
+          remove_member(x)
+          idx = @index
+        end
+        _i += 1
+      end
+    ensure
+      @data.replace(idx.keys) if removed && idx && @index.equal?(idx)
+    end
+  end
+  private :remove_members
 
   # Enumerable#to_set of a value of several types (the compiler's rewrite of
   # `x.to_set`): one with no Enumerable behind it has no to_set at all, the
@@ -636,7 +790,7 @@ class Set
   def -(other)
     Set.check_enum(other)
     r = same_kind_copy
-    Set.elements(other).each { |x| r.delete(x) }
+    r.subtract(other)
     r
   end
   alias difference -

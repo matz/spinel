@@ -671,6 +671,14 @@ main-split-required-return-test: $(SPINEL)
 
 test-run: main-split-required-return-test
 
+# A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
+# filling. One of test-run's legs.
+.PHONY: rbs-untyped-hash-alias-test
+rbs-untyped-hash-alias-test: $(SPINEL)
+	@SPINEL="$(SPINEL)" sh tools/rbs_untyped_hash_alias_test.sh
+
+test-run: rbs-untyped-hash-alias-test
+
 test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) cext-header-test cext-gc-test cext-exceptions-test cext-recorder-test cext-compiler-test cext-threads-test concat-repr-test
 	@if [ -z "$(TIMEOUT_BIN)" ]; then \
 	  echo "WARNING: no 'timeout'/'gtimeout' on PATH -- tests run with NO time limit."; \

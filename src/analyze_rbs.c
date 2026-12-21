@@ -3415,6 +3415,48 @@ static void check_param_reassign_contradictions(Compiler *c) {
   }
 }
 
+/* An arm of a runtime-name send (`send(name, h)`) that selects an attr
+   writer stores its argument straight into the attribute's instance
+   variable: where the --rbs pin of that variable contradicts the argument,
+   the arm raises TypeError when chosen, as an arm of a def whose seeded
+   parameter it contradicts does (check_seed_contradictions). The arm has
+   no def scope, so the parameter check never sees it. */
+static void seed_dyn_writer_arm(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  size_t ln = strlen(name);
+  if (ln < 2 || ln > 200 || name[ln - 1] != '=' || !nt_int(nt, id, "dyn_arm", 0) || !nt_str(nt, id, "dyn_name")) return;
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (!argv || argc != 1) return;
+  int r = nt_ref(nt, id, "receiver"), cid = -1;
+  if (r >= 0) {
+    TyKind rt = infer_type(c, r);
+    if (ty_is_object(rt)) cid = ty_object_class(rt);
+  }
+  else {
+    const Scope *sc = comp_scope_of(c, id);
+    cid = sc && !sc->is_cmethod ? sc->class_id : -1;
+  }
+  if (cid < 0 || cid >= c->nclasses) return;
+  char base[208], iv[212];
+  snprintf(base, sizeof base, "%.*s", (int)(ln - 1), name);
+  snprintf(iv, sizeof iv, "@%s", base);
+  ClassInfo *ci = &c->classes[cid];
+  int ix = class_ivar_pinned(ci, iv) ? comp_ivar_index(ci, iv) : -1;
+  if (ix < 0) return;
+  /* (the writer as the call plan answers the arm, not the tables) */
+  MethodLookup wml = { .def_class = -1 };
+  if (!call_attr_target(c, id, cid, base, CT_WRITER, &wml)) return;
+  TyKind slot = ci->ivar_types[ix], val = infer_type(c, argv[0]);
+  if (slot == TY_POLY || ty_is_unknown_or_void(val) || !seed_contradicts(c, slot, val, 0)) return;
+  char sn1[192], sn2[192], msg[512];
+  const char *vc = builtin_class_of_type(val);
+  if (!vc) vc = seed_ty_name_into(c, val, sn2, sizeof sn2);
+  snprintf(msg, sizeof msg, "%s: %s is declared %s by --rbs but got %s",
+           name, iv, seed_ty_name_into(c, slot, sn1, sizeof sn1), vc);
+  nt_node_set_str((NodeTable *)nt, id, "seed_type_error", msg);
+}
+
 void check_seed_contradictions(Compiler *c) {
   check_param_reassign_contradictions(c);
   if (g_opt_strict_rbs) { check_strict_rbs_contradictions(c); return; }
@@ -3649,6 +3691,7 @@ void check_seed_contradictions(Compiler *c) {
     /* (a `Cls.new` reaches its initialize, judged for an IO slot only) */
     int io_only = 0;
     if (mi < 0) { mi = seed_new_initialize(c, id, name); io_only = 1; }
+    if (mi < 0) seed_dyn_writer_arm(c, id, name);
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
     if (m->rest_idx >= 0 || m->kwrest_idx >= 0) continue;

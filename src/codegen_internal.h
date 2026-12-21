@@ -543,6 +543,30 @@ typedef struct {
 
 extern CgEmitState g_cg;
 
+/* A nested argument or Method trampoline can call the very same method
+   on another class before the outer call fills its remaining defaults. */
+static inline CgClassArg class_arg_enter(void) {
+  CgClassArg saved = g_cg.fn.class_arg;
+  g_cg.fn.class_arg.borrowed = 1;
+  return saved;
+}
+static inline void class_arg_leave(CgClassArg saved) {
+  if (!g_cg.fn.class_arg.borrowed) free(g_cg.fn.class_arg.text);
+  g_cg.fn.class_arg = saved;
+}
+
+/* Saving an emitter frame also lends its class argument to the
+   nested body. Release only the spelling that body supplied. */
+static inline CgEmitState cg_frame_enter(void) {
+  CgEmitState saved = g_cg;
+  class_arg_enter();
+  return saved;
+}
+static inline void cg_frame_leave(const CgEmitState *saved) {
+  class_arg_leave(saved->fn.class_arg);
+  g_cg = *saved;
+}
+
 static inline CgLoopState cg_loop_enter(void) {
   CgLoopState sv = g_cg.loop;
   g_cg.loop.c_depth++;

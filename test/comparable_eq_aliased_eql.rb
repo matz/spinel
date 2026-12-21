@@ -86,3 +86,38 @@ class Own
   def hash = 1
 end
 p({ Own.new(1) => 1 }[Own.new(11)])
+
+# a superclass that includes Comparable only after the alias: it names Object's ==
+class LateParent; end
+class LateKid < LateParent
+  def <=>(o) = 0
+  def hash = 0
+  alias eql? ==
+end
+class LateParent
+  include Comparable
+end
+p({ LateKid.new => 1 }[LateKid.new])
+
+# included by an earlier body of the superclass, or of the class itself
+class EarlyParent; end
+class EarlyParent
+  include Comparable
+end
+class EarlyKid < EarlyParent
+  def <=>(o) = 0
+  def hash = 0
+end
+class EarlyKid
+  alias eql? ==
+end
+p({ EarlyKid.new => 1 }[EarlyKid.new])
+class Reopened
+  include Comparable
+  def <=>(o) = 0
+  def hash = 0
+end
+class Reopened
+  alias eql? ==
+end
+p({ Reopened.new => 1 }[Reopened.new])

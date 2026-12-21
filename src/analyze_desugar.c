@@ -40267,13 +40267,15 @@ static int oma_named_elsewhere(const NodeTable *nt, const char *nm, int skip, in
   }
   return 0;
 }
-/* `include Comparable` among the first `upto` statements of a class body */
-static int body_includes_comparable(const NodeTable *nt, int body, int upto) {
+static int send_alias_runs_before(const NodeTable *nt, int st, int alias);
+/* `include Comparable` among the first `upto` statements of a class body,
+   and with `alias` >= 0 only one that runs before that statement */
+static int body_includes_comparable(const NodeTable *nt, int body, int upto, int alias) {
   int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
   for (int k = 0; k < n && k < upto; k++) {
     if (nt_kind(nt, st[k]) != NK_CallNode || nt_ref(nt, st[k], "receiver") >= 0) continue;
     const char *cn = nt_str(nt, st[k], "name");
-    if (!cn || !sp_streq(cn, "include")) continue;
+    if (!cn || !sp_streq(cn, "include") || (alias >= 0 && !send_alias_runs_before(nt, st[k], alias))) continue;
     int an = 0; const int *av = nt_call_args(nt, st[k], &an);
     for (int a = 0; a < an; a++) {
       const char *mn = nt_kind(nt, av[a]) == NK_ConstantReadNode ? nt_str(nt, av[a], "name") : NULL;
@@ -40298,21 +40300,34 @@ static int module_defines(const NodeTable *nt, const char *meth, int n0) {
   return 0;
 }
 /* Is the `==` that statement k of class m's body names Comparable's: the
-   class or a superclass includes it, with no == of the program's ahead? */
+   class or a superclass includes it before the alias runs, with no == of the
+   program's ahead? The one body of a superclass ran before its subclass's,
+   in whatever file; of several, an include counts when it runs before the
+   alias in the alias's file (send_alias_runs_before). */
 static int comparable_eq_at(const NodeTable *nt, int m, const char *cls, int body, int k, int n0) {
   if (alias_class_defines_upto(nt, cls, "==", n0, body, k)) return 0;
-  if (body_includes_comparable(nt, body, k)) return 1;
+  if (body_includes_comparable(nt, body, k, -1)) return 1;
+  int bn = 0, alias = nt_arr(nt, body, "body", &bn)[k];
+  char cur[256];
+  snprintf(cur, sizeof cur, "%s", cls);
   int sc = class_def_super(nt, m);
-  for (int hop = 0; hop < 16 && sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode; hop++) {
-    const char *sup = nt_str(nt, sc, "name");
-    if (!sup || alias_class_defines(nt, sup, "==", n0)) return 0;
-    sc = -1;
+  for (int hop = 0; hop < 16; hop++) {
+    int nd = 0;
     for (int d = 0; d < n0; d++) {
       const char *dn = class_def_is_class(nt, d) ? class_def_name(nt, d) : NULL;
-      if (!dn || !sp_streq(dn, sup)) continue;
-      if (body_includes_comparable(nt, class_def_body(nt, d), nt->count)) return 1;
-      if (class_def_super(nt, d) >= 0) sc = class_def_super(nt, d);
+      if (dn && sp_streq(dn, cur)) nd++;
     }
+    for (int d = 0; d < n0; d++) {
+      const char *dn = class_def_is_class(nt, d) ? class_def_name(nt, d) : NULL;
+      if (!dn || !sp_streq(dn, cur)) continue;
+      if (d != m && body_includes_comparable(nt, class_def_body(nt, d), nt->count, hop > 0 && nd == 1 ? -1 : alias)) return 1;
+      if (sc < 0) sc = class_def_super(nt, d);
+    }
+    if (sc < 0 || nt_kind(nt, sc) != NK_ConstantReadNode) return 0;
+    const char *sup = nt_str(nt, sc, "name");
+    if (!sup || alias_class_defines(nt, sup, "==", n0)) return 0;
+    snprintf(cur, sizeof cur, "%s", sup);
+    sc = -1;
   }
   return 0;
 }
@@ -40320,10 +40335,12 @@ static int comparable_eq_at(const NodeTable *nt, int m, const char *cls, int bod
    below makes a forwarder only where the program writes a call of eql?, and a
    Hash key's comparison is none: it took Object's, identity. The alias becomes
    `def eql?(o) = equal?(o) || (self <=> o) == 0`, as Comparable#== answers,
-   whatever == the class or a subclass defines later. */
+   whatever == the class or a subclass defines later. Where the program names
+   an equal? of its own, which Comparable#== does not call, the identity is
+   `__id__ == o.__id__`. */
 int desugar_comparable_eql_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, own_equal = -1;
   for (int m = 0; m < n0; m++) {
     if (!class_def_opens_cref(nt, m) || !class_def_is_class(nt, m)) continue;
     const char *cls = class_def_key(c, m);
@@ -40337,7 +40354,16 @@ int desugar_comparable_eql_aliases(Compiler *c) {
       if (!nw || !od || !sp_streq(nw, "eql?") || !sp_streq(od, "==") ||
           !comparable_eq_at(nt, m, cls, body, k, n0) || module_defines(nt, "==", n0)) continue;
       static const char pn[] = "spinel_alias_p0__";
-      int same = fwd_new_call(nt, -1, "equal?", local_read_like(nt, s, pn));
+      if (own_equal < 0) own_equal = oma_named_elsewhere(nt, "equal?", s, n0, 1, NULL);
+      int same;
+      if (own_equal) {
+        int oid = fwd_new_call(nt, local_read_like(nt, s, pn), "__id__", -1);
+        nt_copy_loc(nt, oid, s);
+        int sid = fwd_new_call(nt, fwd_new_node_like(nt, s, "SelfNode"), "__id__", -1);
+        nt_copy_loc(nt, sid, s);
+        same = fwd_new_call(nt, sid, "==", oid);
+      }
+      else same = fwd_new_call(nt, -1, "equal?", local_read_like(nt, s, pn));
       int cmp = fwd_new_call(nt, fwd_new_node_like(nt, s, "SelfNode"), "<=>", local_read_like(nt, s, pn));
       int zero = fwd_new_node_like(nt, s, "IntegerNode");
       nt_node_set_int(nt, zero, "value", 0);

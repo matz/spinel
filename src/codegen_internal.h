@@ -1906,6 +1906,8 @@ void emit_array_entry(Buf *b, const char *k, const char *op);
 void emit_hash_entry(Buf *b, TyKind hrt, const char *op);
 void emit_kind_push(Compiler *c, Buf *b, const char *k, int t, const char *text);
 void emit_array_push_call(Buf *b, ArrayPushPlan p, const char *recv, const char *value);
+void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
+                            const char *recv_handle, int want_handle, Buf *b);
 void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int arg);
 TyKind typed_elem_held(TyKind rt);
 static inline int typed_elem_is_handle(TyKind rt) {

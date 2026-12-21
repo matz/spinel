@@ -4,6 +4,7 @@
    row's emitter. It sits where the receiver families it covers sat in
    emit_call_body, so the chain above it still claims what it claimed. */
 
+#include <assert.h>
 #include "codegen_internal.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
@@ -125,6 +126,33 @@ static int op_operand_is_plain_read(Compiler *c, int id) {
   }
 }
 
+/* Expand a zero-arg BuiltinOp row satisfying bop_is_zero_template() for a
+   pre-rendered receiver expression. want_handle=0 emits the row's native
+   return face (unwrapped; still sp_String * when bop_returns_handle(row) is
+   true); want_handle=1 promotes a bytes-face TY_STRING result to sp_String *
+   via sp_strface_h_bytes(). */
+void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
+                            const char *recv_handle, int want_handle, Buf *b) {
+#ifndef NDEBUG
+  int uh = 0;
+  assert(bop_is_zero_template(row, &uh));
+  assert(uh ? recv_handle != NULL : recv_bytes != NULL);
+#endif
+  int wrap_handle = (want_handle && row->result == TY_STRING && !bop_returns_handle(row));
+  if (wrap_handle) buf_puts(b, "sp_strface_h_bytes(");
+  const char *p = row->arg, *seg = p;
+  for (; *p; p++) {
+    if (*p == '$' && (p[1] == 'r' || p[1] == 'S')) {
+      if (p > seg) buf_putn(b, seg, (size_t)(p - seg));
+      buf_puts(b, p[1] == 'r' ? recv_bytes : recv_handle);
+      p++;
+      seg = p + 1;
+    }
+  }
+  if (p > seg) buf_putn(b, seg, (size_t)(p - seg));
+  if (wrap_handle) buf_puts(b, ")");
+}
+
 static int op_row_boxed(Compiler *c, const BopCtx *x);
 static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   static const char tnames[] = "tuvwxyz";
@@ -162,6 +190,29 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
               !strstr(tmpl, "$[") && !strstr(tmpl, "$<") && !strstr(tmpl, "$O") && !strstr(tmpl, "$N") &&
               !strstr(tmpl, "oint") && !strstr(tmpl, "_o(") && !strstr(tmpl, "_opt");
   if (tlift) buf_printf(b, "%s(", oint_of(x->op->result));
+  int uses_handle = 0;
+  if (tmpl == x->op->arg && argc == 0 && !held &&
+      bop_is_zero_template(x->op, &uses_handle)) {
+    Buf rb = {0};
+    if (uses_handle) {
+      if (x->rtext) buf_printf(&rb, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
+      else emit_str_form_handle(c, x->recv, &rb);
+    }
+    else if (x->rtext) {
+      buf_puts(&rb, x->rtext);
+    }
+    else if (x->rt == TY_STRING) {
+      emit_expr_face(c, x->recv, TY_STRING, &rb);
+    }
+    else {
+      emit_expr(c, x->recv, &rb);
+    }
+    const char *rs = rb.p ? rb.p : "";
+    bop_emit_zero_template(x->op, uses_handle ? "" : rs, uses_handle ? rs : "", 0, b);
+    free(rb.p);
+    if (tlift) buf_puts(b, ")");
+    return 1;
+  }
   for (const char *p = tmpl; *p; p++) {
     const char *tk = p[0] == '$' && p[1] ? strchr(tnames, p[1]) : NULL;
     if (p[0] == '$' && p[1] == 'r') {

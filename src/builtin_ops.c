@@ -3539,6 +3539,21 @@ static int bop_sort_cmp(const void *a, const void *b) {
   return i - j;
 }
 
+int bop_is_zero_template(const BuiltinOp *row, int *uses_handle_out) {
+  if (!row || row->emit != BOPE_TEMPLATE || !row->arg || row->argc_min != 0) return 0;
+  int uses_r = 0, uses_S = 0;
+  for (const char *p = row->arg; *p; p++) {
+    if (*p != '$') continue;
+    if (p[1] == 'r') { uses_r++; p++; }
+    else if (p[1] == 'S') { uses_S++; p++; }
+    else return 0;
+  }
+  if ((uses_r == 0) == (uses_S == 0)) return 0;
+  if (uses_S && (row->recv != TY_STRING || uses_S > 1)) return 0;
+  if (uses_handle_out) *uses_handle_out = (uses_S > 0);
+  return 1;
+}
+
 #ifndef NDEBUG
 /* Two emitting rows of one name in different stages must never both fit a
    call: each would emit it at its own place in the chain, and which one ran
@@ -3561,6 +3576,31 @@ static void bop_check_stages(void) {
     }
   }
 }
+
+/* Verify every BOPE_TEMPLATE row has non-NULL text, uses only placeholders
+   implemented by emit_op_template(), never mixes $r and $S, and restricts $S
+   to TY_STRING rows. */
+static void bop_check_templates(void) {
+  for (int i = 0; i < BOP_NROWS; i++) {
+    const BuiltinOp *r = &bop_rows[i];
+    if (r->emit != BOPE_TEMPLATE) continue;
+    assert(r->arg != NULL);
+    int uses_r = 0, uses_S = 0;
+    for (const char *p = r->arg; *p; p++) {
+      if (*p != '$') continue;
+      char c1 = p[1];
+      assert(c1 != '\0');
+      if (c1 == 'r') { uses_r++; p++; }
+      else if (c1 == 'S') { uses_S++; p++; }
+      else if (strchr("NhgCHAYO<>[]KTRtuvwxyz", c1)) { p++; }
+      else if (strchr("ebfFikcoqsj", c1) && p[2] >= '0' && p[2] <= '9') { p += 2; }
+      else { assert(!"unknown BOPE_TEMPLATE placeholder"); }
+    }
+    assert(!(uses_r && uses_S));
+    assert(!uses_S || r->recv == TY_STRING);
+    (void)uses_r; (void)uses_S;
+  }
+}
 #endif
 
 static void bop_build_index(void) {
@@ -3568,6 +3608,7 @@ static void bop_build_index(void) {
   qsort(bop_index, BOP_NROWS, sizeof bop_index[0], bop_sort_cmp);
 #ifndef NDEBUG
   bop_check_stages();
+  bop_check_templates();
 #endif
   size_t cap = 16;
   while (cap < (size_t)BOP_NROWS * 4) cap <<= 1;

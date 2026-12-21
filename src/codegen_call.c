@@ -6032,6 +6032,7 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
     int xc = const_node_class_index(c, argv[0]);
     const char *cn = xc >= 0 ? class_ruby_name(c, xc) : superclass_builtin_exc_name(c, nt, argv[0]);
     if (!cn) cn = nt_str(nt, argv[0], "name");
+    if (!cn) cn = "(null)";   /* what printf wrote for a null name: the C stays the same */
     buf_printf(b, "\"%s\", ", cn);
     if (xc >= 0 ? class_is_syserr(c, xc) : is_syserr_family_name(cn)) {
       /* SystemCallError#initialize: the errno text (SystemCallError itself

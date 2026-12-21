@@ -604,6 +604,9 @@ typedef struct {
      (register_attr_versions), whose calls the slot stands in for
      (cplan_sg_accessor) */
   unsigned char versioned, replaced, attr_version;
+  /* A visible accessor declaration keeps the attr call's own location
+     and parameters. Only aliases need the original declaration below. */
+  unsigned char accessor_decl;
   /* the method made of an accessor an alias names
      (alias_accessor_method): 1 + the node of the attr_* call that declares
      it, 0 for none */
@@ -931,7 +934,7 @@ static inline int scope_by_name_hidden(const Scope *s) {
    replaces: CRuby's Method of it has the accessor's parameter list (`_`
    for a writer's one), not the synthesized def's */
 static inline int scope_of_accessor(const Scope *s) {
-  return s->attr_version || s->accessor_of;
+  return s->attr_version || s->accessor_decl || s->accessor_of;
 }
 
 static inline TyKind scope_set_ret(Scope *s, TyKind t) {

@@ -830,6 +830,12 @@ int cplan_class_value_may_be_rt(Compiler *c, int node);
    k holds, which may be made at run time, so the lookup is no use that runs
    the site class's method in that class's place (cplan_rt_class_method_object). */
 int cplan_bind_call_rt_owner(Compiler *c, int id);
+/* A miss keeps a String until the spelling has an ID. A nonempty
+   cell tracks whether an eval or definition has supplied one. */
+void cplan_symbol_proc_id(Compiler *c, int id, int body, int bind);
+const LocalVar *cplan_next_computed_ivar_id(Compiler *c, int *cursor, const char **name);
+const LocalVar *cplan_ivar_id_write(Compiler *c, int id);
+int cplan_method_string_name(Compiler *c, int id, int arg, const char *name, char cell[32]);
 int cplan_class_new(const Compiler *c, int id, int *site);
 /* Is node a statement of a site class's body, of a site whose classes are
    made at run time, that each evaluation runs on the class it makes
@@ -984,6 +990,7 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 /* statements g[0..ng) put ahead of statement list `list`'s first, in that order, one rebuild of the list */
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
+int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */

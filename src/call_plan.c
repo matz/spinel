@@ -7311,6 +7311,9 @@ static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);
+    /* (a Struct's member of the name, which no statement of the record makes: the member's reader, there with the
+       class) */
+    if (vi < 0 && ml.kind == ML_NONE && scope_is_struct_synth(c, mi)) { vi = mi; ml.kind = ML_METHOD; }
     /* (a conditional def the record cannot place: the table's dispatch, run where its cell tells a version is defined) */
     int live = vi >= 0 && vi == mi && !comp_ary_is_str(c, k) && cplan_conditional_live(c, vi);
     if (vi < 0 || (ml.kind == ML_TABLE && !live) || !cplan_conv_zero_enters(c, vi)) continue;
@@ -17562,6 +17565,15 @@ static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fre
   }
   int recv = nt_ref(nt, id, "receiver");
   int kernel = recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind");
+  /* (Kernel's String takes a keyword hash as its one positional argument, `String(force: true)`, and emits its
+     handle as for any other: the row is the call's) */
+  if (call_plain_argc(c, id) < 0) {
+    int ac;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (!kernel || nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_BLOCK)) return NULL;
+    const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_KERNEL, name, 0, NULL);
+    return op && op->emit == BOPE_KERNEL_STRING && cplan_handle_emitter(op) && cplan_kernel_row(c, id, name) ? op : NULL;
+  }
   if (kernel) {
     const BuiltinOp *op = cplan_builtin_op_row(c, id, BOP_KERNEL, name, 0, NULL);
     if (cplan_handle_emitter(op) && cplan_kernel_row(c, id, name)) return op;
@@ -31834,6 +31846,21 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
   }
 }
 /* ...how many it wrote */
+/* Is entry e a variable-like call's twin whose arms read cells its original's entry writes (twin_arms)? Not one
+   whose original has no entry of its own, `if c then def g = 1 end; g; def g = 2` at top level: the twin is then
+   the only reader, and writes the cells itself. */
+static int ver_twin_reads_only(Compiler *c, const struct VerEntry *e) {
+  const NodeTable *nt = c->nt;
+  int dn = c->scopes[e->scope].def_node;
+  if (!nt_int(nt, dn, "twin_arms", 0)) return 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    const struct VerEntry *o = &c->ver_entries[i];
+    if (o != e && o->scope >= 0 && !nt_int(nt, c->scopes[o->scope].def_node, "twin_arms", 0) && o->cls == e->cls &&
+        o->sg == e->sg && o->name && e->name && sp_streq(o->name, e->name))
+      return 1;
+  }
+  return 0;
+}
 static int ver_cells_put(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   ElabVersion vs[VER_MAX_ARMS];
@@ -31851,7 +31878,7 @@ static int ver_cells_put(Compiler *c) {
   for (int i = 0; i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
     if (e->scope < 0 || e->cells == 1) continue;
-    if (nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) { has_twin = 1; continue; }
+    if (ver_twin_reads_only(c, e)) { has_twin = 1; continue; }
     need_put = 1;
     break;
   }
@@ -31865,7 +31892,7 @@ static int ver_cells_put(Compiler *c) {
     if (has_twin)
       for (int i = 0; i < c->nver_entries; i++) {
         struct VerEntry *e = &c->ver_entries[i];
-        if (e->scope >= 0 && e->cells != 1 && nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) e->cells = 1;
+        if (e->scope >= 0 && e->cells != 1 && ver_twin_reads_only(c, e)) e->cells = 1;
       }
     free(rms);
     c->ver_vis_read_new = 0;
@@ -31881,7 +31908,7 @@ static int ver_cells_put(Compiler *c) {
     if (e->scope < 0 || (pass == 0 ? e->cells == 0 : e->cells == 1)) continue;
     int claim_only_ver = pass == 0 && e->cells == 2;
     if (pass == 1) e->cells = 1;
-    if (nt_int(nt, c->scopes[e->scope].def_node, "twin_arms", 0)) continue;
+    if (ver_twin_reads_only(c, e)) continue;
     int arms[VER_MAX_ARMS + 1], tests[2 * (VER_MAX_ARMS + 1)];
     int na = e->guard == VER_ENTRY_GUARD || e->guard == VER_ENTRY_LAYER ? ver_entry_targets(c, e->scope, arms, tests) : 0;
     /* (and an arm's own, of the entry over a mixin's versions:

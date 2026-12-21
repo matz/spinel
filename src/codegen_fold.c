@@ -1620,11 +1620,13 @@ static void splat_table_elem(Compiler *c, const LocalVar *lvp, int j, const void
   const TableRow *row = src;
   const char *k = row->et == TY_INT ? "Int" : "Float";
   int oint = slot_is_oint(lvp);
-  char rd[96];
-  snprintf(rd, sizeof rd, "sp_%sArray_%s(_t%d, %d)", k, lvp->type == row->et && !oint ? "get" : "oget", row->tr, j);
-  if (lvp->type == row->et) { buf_puts(out, rd); return; }
-  char boxed[128]; snprintf(boxed, sizeof boxed, "%s(%s)", oint_box(row->et), rd);
   Repr r = repr_of_slot(c, lvp);
+  /* (a parameter of the row's kind whose slot is boxed, `|x, i| i << 2.5`, takes the element boxed) */
+  int same = lvp->type == row->et && r.kind != RK_BOXED;
+  char rd[96];
+  snprintf(rd, sizeof rd, "sp_%sArray_%s(_t%d, %d)", k, same && !oint ? "get" : "oget", row->tr, j);
+  if (same) { buf_puts(out, rd); return; }
+  char boxed[128]; snprintf(boxed, sizeof boxed, "%s(%s)", oint_box(row->et), rd);
   Buf cv; memset(&cv, 0, sizeof cv); flatmap_coerce_from_poly(r.as_ty, r.handle, oint, boxed, &cv);
   buf_puts(out, cv.p ? cv.p : boxed); free(cv.p);
 }
@@ -13838,6 +13840,8 @@ void emit_gathered_param(Compiler *c, Scope *m, int i, int ct, Buf *out) {
   /* an Integer or Float parameter that holds its nil takes the element
      with it; a plain one the checked conversion */
   if (oint_kind(pt) && !(sp && slot_is_oint(sp))) buf_printf(&eb, "%s(%s)", pt == TY_INT ? "sp_poly_to_i" : "sp_poly_to_f", raw);
+  /* (a parameter a signature types asserts it, as a splat's element passed to it does: emit_boxed_param_arg) */
+  else if (sp && sp->rbs_seeded && !ty_is_untyped(pt)) emit_boxed_param_arg(c, sp, repr_rendered(c, pt, pt_h), m->pnames[i], raw, &eb);
   else if (!ty_is_untyped(pt)) emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), raw, &eb);
   else buf_puts(&eb, raw);
   /* a handle made around a plain String element (a parameter whose slot

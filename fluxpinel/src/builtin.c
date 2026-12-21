@@ -362,6 +362,15 @@ static int fx_brat_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
    The argument converts as to_int does. Answers 1 and sets *out when it
    handles the call. */
 static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  /* Integer.try_convert(v): an Integer as it is, the to_int of a Float, a Rational or a Complex, else the to_int of the program */
+  if (k->cls_id < 0 && !strcmp(k->name, "Integer") && FX_IS("try_convert")) {
+    if (argc == 1 && (argv[0].tag == SP_TAG_FLT || sp_poly_is_rational(argv[0]) ||
+                      (argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_COMPLEX))) {
+      *out = fx_send(argv[0], "to_int", 0, NULL);
+      return 1;
+    }
+    return fx_try_convert_call(argc, argv, "to_int", "Integer", fx_is_integer, out);
+  }
   if (k->cls_id >= 0 || strcmp(k->name, "Integer") || argc != 1 || !FX_IS("sqrt")) return 0;
   sp_RbVal v = argv[0];
   if (v.tag != SP_TAG_BIGINT) {

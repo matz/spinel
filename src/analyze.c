@@ -45044,9 +45044,10 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
 typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
 /* mv: the containers psb_mutations followed in this query, each with the
    shallowest depth it was followed at, apart on a guess (spec) or not */
-typedef struct { int kind; const char *vn; int key, by_class, spec, depth; } PsbSymMut;
+typedef struct { int kind; const char *vn; int key, by_class, spec, depth, call, sens; } PsbSymMut;
 typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int spec_call; int nodone; int odone[PSB_PARAMS]; int odepth[PSB_PARAMS]; int obusy; int nvguess; int hash;
-                 PsbSymMut mv[PSB_PARAMS]; int nmv; PsbSymMut iv[PSB_PARAMS]; int niv; } PsbSyms;
+                 PsbSymMut mv[PSB_PARAMS]; int nmv; PsbSymMut iv[PSB_PARAMS]; int niv; int ivopen[PSB_PARAMS]; int nivopen;
+                 struct { int iv, scope, pos, elems, rel; } ip[2 * PSB_PARAMS]; int nip; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -45269,6 +45270,17 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
      at run time, as with the record full */
   if (depth >= 8) { if (!s->spec) s->dyn = 1; return; }
   int guess = s->spec > 0, seen = -1;
+  /* (an ivar open on the same guess reads this parameter: another opener of it takes that call's argument here,
+     psb_collect_ivar) */
+  if (guess)
+    for (int k = 0; k < s->nivopen; k++) {
+      PsbSymMut *e = &s->iv[s->ivopen[k]];
+      if (e->call != s->spec_call || e->sens == 2) continue;
+      if (s->nip == 2 * PSB_PARAMS) { e->sens = 2; continue; }
+      e->sens = 1;
+      s->ip[s->nip].iv = s->ivopen[k]; s->ip[s->nip].scope = si; s->ip[s->nip].pos = pos;
+      s->ip[s->nip].elems = elems; s->ip[s->nip].rel = depth - e->depth; s->nip++;
+    }
   for (int k = 0; k < s->npv && seen < 0; k++)
     if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess) seen = k;
   /* Not keyed by the opener: another opener's walk took the parameter, and the loop below lets only the
@@ -45476,15 +45488,28 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
   /* (an ivar is followed once at each depth no shallower than one it was followed at, as psb_mutations follows a
      container: one whose writes read another ivar that writes it back, or many readers of one, walked every write
      of the program again for each path to it) */
-  int spec = s->spec > 0, m = 0;
+  /* (on a guess, what another call opened it at finds is what this one's finds but for the parameters of the
+     opener's method its writes read, which take this call's argument: psb_param_args takes it for a parameter it
+     followed so, and so does the visit here. One whose parameters outran the room is followed again.) */
+  int spec = s->spec > 0, call = spec ? s->spec_call : -1, m = 0;
   for (; m < s->niv; m++) {
     PsbSymMut *e = &s->iv[m];
-    if (e->key == cls && e->by_class == elems && e->spec == spec && sp_streq(e->vn, vn)) break;
+    if (e->key == cls && e->by_class == elems && e->spec == spec && (e->sens != 2 || e->call == call) && sp_streq(e->vn, vn)) break;
   }
+  int open = 0;
   if (m < s->niv) {
-    if (s->iv[m].depth <= depth) return;
+    if (s->iv[m].depth <= depth) {
+      if (s->iv[m].call != call)
+        for (int k = 0; k < s->nip; k++)
+          if (s->ip[k].iv == m && depth + s->ip[k].rel < 8)
+            psb_opener_arg(c, &c->scopes[s->ip[k].scope], s->ip[k].pos, s->ip[k].elems, s, depth + s->ip[k].rel);
+      return;
+    }
     s->iv[m].depth = depth;
-  } else if (s->niv < PSB_PARAMS) s->iv[s->niv++] = (PsbSymMut){ NK_InstanceVariableReadNode, vn, cls, elems, spec, depth };
+    open = 1;
+  } else if (s->niv < PSB_PARAMS) { s->iv[s->niv++] = (PsbSymMut){ NK_InstanceVariableReadNode, vn, cls, elems, spec, depth, call, 0 }; open = 1; }
+  if (open && s->nivopen < PSB_PARAMS) s->ivopen[s->nivopen++] = m;
+  else open = 0;
   if (!s->spec && psb_ivar_untraced(c, vn, cls)) s->dyn = 1;
   psb_mutations(c, NK_InstanceVariableReadNode, vn, cls, 1, s, depth);
   NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
@@ -45493,6 +45518,7 @@ static void psb_collect_ivar(Compiler *c, const char *vn, int cls, int elems, Ps
     if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
       psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
   }
+  if (open) s->nivopen--;
 }
 
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
@@ -45612,13 +45638,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
    where only literals were found (no Symbol made at run time), 1 where one
    may be made at run time, 0 where none can be one. */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0; syms.nivopen = 0; syms.nip = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0; syms.nivopen = 0; syms.nip = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.hash;
 }
@@ -45744,7 +45770,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0; syms.nivopen = 0; syms.nip = 0;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */

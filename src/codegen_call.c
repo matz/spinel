@@ -20283,14 +20283,52 @@ void emit_protected_self_split(const char *cond, Buf *closed, Buf *cpre, Buf *op
 int g_prot_guard_id = -1;   /* the call whose open form is being written: its test of self is written already */
 /* The test of self call id needs (protected_self_cond) into cond, and its closed form (the raise) into closed, with
    the statements that form hoists into cpre; 0 where the call needs none. */
+/* A protected method refused on an explicit receiver in a block that runs with a self only the run tells (a Proc
+   an instance_exec or instance_eval may run, whose self is _sp_rself): CRuby's test is of that self, so it is
+   made at run time. Writes the raise's condition, self is no kind_of the method's owner; 0 where self is not
+   that block's, or the call is not such a refusal. */
+/* A protected method refused on an explicit receiver in a block that runs with a self only the run tells (a Proc
+   an instance_exec or instance_eval may run, whose self is _sp_rself): CRuby's test is of that self, so it is
+   made at run time. Writes the raise's condition, self is no kind_of the method's owner (for a class method, self
+   is no class at or below it); 0 where the block's self is not the run's, or the call is not such a refusal. */
+static int protected_rself_cond(Compiler *c, int id, const CplanVisRefusal *vr, Buf *b) {
+  int cm = vr->kind == CVR_CMETHOD;
+  if ((vr->kind != CVR_INSTANCE && !cm) || vr->vis != SP_VIS_PROTECTED || !vr->plain || !g_cg.self.ie_rself_on ||
+      vr->vcid < 0 || vr->vcid >= c->nclasses) return 0;
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) return 0;
+  const Scope *cs = comp_scope_of(c, id);
+  int scope = cs && !cs->is_cmethod ? cs->class_id : -1;
+  if (!cm && cplan_protected_caller(c, id, scope) != CPLAN_SELF_UNKNOWN) return 0;
+  int owner = -1;
+  if (cplan_method_vis(c, id, vr->vcid, vr->vnm, cm ? CPV_CMETHOD : 0, &owner) != SP_VIS_PROTECTED) return 0;
+  /* (the open arm is the program method's call: not where none stands, a record's `[]` alias) */
+  if (cm && call_target(c, id, vr->vcid, vr->vnm, CT_CMETHOD, NULL) < 0) return 0;
+  if (cm && (owner < 0 || owner >= c->nclasses)) owner = vr->vcid;
+  if (owner < 0 || owner >= c->nclasses || comp_class_is_module(c, &c->classes[owner])) return 0;
+  int t = ++g_tmp;
+  if (cm) {
+    buf_printf(b, "!({ sp_RbVal _t%d = _sp_rself; _t%d.tag == SP_TAG_CLASS && sp_class_le(sp_unbox_class(_t%d), (sp_Class){%d}); })",
+               t, t, t, owner);
+    return 1;
+  }
+  buf_printf(b, "!({ sp_RbVal _t%d = _sp_rself; int _sk%d = ", t, t);
+  if (program_has_arysub(c)) buf_printf(b, "sp_bsub_cls_of(_t%d); if (_sk%d < 0) _sk%d = ", t, t, t);
+  buf_printf(b, "_t%d.tag == SP_TAG_OBJ ? (int)_t%d.cls_id : -1; "
+                "_sk%d >= 0 && sp_class_le((sp_Class){_sk%d}, (sp_Class){%d}); })", t, t, t, t, owner);
+  return 1;
+}
 static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Buf *cpre) {
   if (g_prot_guard_id == id || !g_cg.self.self) return 0;
   /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
   if (sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
   cplan_call_vis(c, id, CVIS_GUARD | CVIS_SKIP_ROOT, &vr);
-  if (vr.protected_guard < 0 || !vr.plain || vr.at_main) return 0;
-  if (!protected_self_cond(c, id, vr.protected_guard, vr.vcid, cond)) return 0;
+  if (vr.protected_guard < 0 && protected_rself_cond(c, id, &vr, cond)) {
+    /* (the open arm is the call as written, not refused: g_prot_rself_open, read by emit_protected_self_guard) */
+  }
+  else if (vr.protected_guard < 0 || !vr.plain || vr.at_main) return 0;
+  else if (!protected_self_cond(c, id, vr.protected_guard, vr.vcid, cond)) return 0;
   Buf *sv_pre = g_pre;
   int sv_pd2 = g_prot_declared; g_prot_declared = id;
   g_pre = cpre;
@@ -20318,11 +20356,13 @@ static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
   if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
   Buf *sv_pre = g_pre;
-  int sv_gid = g_prot_guard_id;
+  int sv_gid = g_prot_guard_id, sv_ro = g_prot_rself_open;
   g_prot_guard_id = id;
+  g_prot_rself_open = id;
   g_pre = &opre;
   emit_call(c, id, &open);
   g_prot_guard_id = sv_gid;
+  g_prot_rself_open = sv_ro;
   g_pre = sv_pre;
   emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
   free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);

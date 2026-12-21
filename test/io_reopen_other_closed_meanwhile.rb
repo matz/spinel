@@ -35,13 +35,13 @@ Dir.mktmpdir do |dir|
   puts "bad: #{bad.size}"
   bad.first(3).each { |b| puts b }
 
-  # what other buffered reaches its file before the reopen takes its
-  # descriptor, as CRuby's reopen flushes it
+  # what other buffered reaches its file in the reopen, as CRuby's reopen
+  # flushes it: read while other is still open, whose close would flush it
   f = File.open(src, "r")
   other = File.open(dst, "w")
   other.write("buffered")
   f.reopen(other)
+  puts "flushed: #{File.read(dst)}"
   f.close
   other.close
-  puts "flushed: #{File.read(dst)}"
 end

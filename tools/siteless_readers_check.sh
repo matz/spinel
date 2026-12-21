@@ -60,6 +60,7 @@ src/analyze.c:synth_enum_to_a
 src/analyze.c:synth_enum_stream
 src/analyze.c:synth_state_dumps
 src/analyze.c:synth_struct_each
+src/analyze.c:struct_iter_written
 src/analyze.c:synth_to_enum_generators
 src/analyze.c:bsu_own_method
 src/analyze.c:desugar_builtin_method_obj
@@ -113,6 +114,7 @@ src/analyze.c:oa_copy_name
 src/codegen.c:builtin_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
+src/call_plan.c:cplan_bind_attr_helper
 src/call_plan.c:cplan_to_ary_entries
 src/call_plan.c:cplan_value_to_ary
 src/codegen.c:emit_kconv_bridge

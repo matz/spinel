@@ -292,6 +292,13 @@ const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
    holds below a later one. How many, 0 for none */
 int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
+/* A boxed Method's parent by captured function and current binding.
+   A missing parent (CPLAN_ARM_NONE) returns nil. An unmodeled one
+   refuses only if the corresponding function is reached at runtime.
+   The caller frees the returned arms. */
+enum { CPLAN_SUPER_UNMODELED = -2 };
+typedef struct { int capture, fn, parent, unbound; } CplanBoxedSuper;
+int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out);
 int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *after_own);
 /* The arms a defined?(super) at node sup answers by where its super runs
    through a guard entry (a conditional mixin's copy, or an include's guarded
@@ -960,6 +967,7 @@ int ver_cell_node(Compiler *c, const char *cell, int at, int v);
 /* statements g[0..ng) put ahead of statement list `list`'s first, in that order, one rebuild of the list */
 void ver_list_put_ahead(NodeTable *nt, int list, const int *g, int ng);
 int ver_cell_put_first(Compiler *c, const char *cell, int list, int at, int v);
+int ver_cell_put_unless(Compiler *c, const char *cell, const char *unless_cell, int list, int at, int v);
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
@@ -3113,19 +3121,43 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
    value outside the bounded class-value walk. Pass the receiver type in the current
    view. A statically resolved capture takes precedence. */
 const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc);
+/* An immediate bind_call can use an addressable accessor body on
+   either path. Replace the lookup only when the accessor wins. */
+int cplan_instance_bind_call(Compiler *c, int id);
+int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml);
-typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
-typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
-CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
+typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_GUARD, CP_IM_BUILTIN, CP_IM_METHOD } CplanInstanceKind;
+/* In lookup order. A nonempty cell selects this arm at capture time.
+   CP_IM_GUARD adds a required cell to the following builtin arm.
+   An undef stops lookup, a remove falls through to the next owner.
+   The first arm records whether falling off the chain reaches a builtin. */
+typedef struct {
+  CplanInstanceKind kind;
+  int mi, own, version, builtin_fallback, nforwards;
+  char cell[32];
+  const char *selector;  /* a conditional definition within this version */
+  int choice;
+} CplanInstanceArm;
+/* Each body takes a prefix of the same forwarding chain. Callers
+   with a fixed body take the first nfixed entries. Those interested
+   only in the targets may omit owners. Otherwise reuse
+   the buffer across classes and free its items after the last one. */
+typedef struct { int owner, from; char cell[32]; } CplanInstanceForward;
+typedef struct { CplanInstanceForward *items; int cap, nfixed; } CplanInstanceOwners;
+int cplan_boxed_instance_arms(Compiler *c, int id, int cls, const char *sym, CplanInstanceArm *out, CplanInstanceOwners *owners);
 /* Functions a dynamic class capture can hold. The caller frees *out. */
 int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
+/* The lookup must raise before a reader can evaluate its arguments. */
+int cplan_instance_lookup_closed(Compiler *c, int id);
 /* Does this scope have a function once reachability has settled? */
 int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
-typedef struct { int mi, capture; } CplanHeldMethod;
+typedef struct { int mi, capture, forwarded; } CplanHeldMethod;
+/* The prefix through mi, if it can be the receiver's current entry. */
+int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms);
 void cplan_record_held_methods(Compiler *c);
 const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n);
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an

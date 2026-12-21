@@ -1474,7 +1474,11 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   Buf cb; memset(&cb, 0, sizeof cb);
   /* an Integer answer that can be nil: nil searches right, as false does */
   int fa_o = find_any && fa_t == TY_INT && emit_iter_step_tail_o(c, &st, TY_INT, &cb);
-  if (!fa_o) emit_iter_step_tail(c, &st, &cb);
+  TyKind step_t = fa_o ? TY_INT : emit_iter_step_tail(c, &st, &cb);
+  /* a `next` of another kind (`next "s" if c`) leaves the step's value
+     boxed whatever the tail: it takes the boxed answer's check below */
+  int step_boxed = !fa_o && step_t == TY_POLY;
+  if (step_boxed) find_any = 0;
   g_indent = save;
   if (fa_o) {
     int tcmp = ++g_tmp;
@@ -1507,10 +1511,12 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else %s\n", left);
   }
-  else if (repr_of(c, bb[bn - 1]).kind == RK_BOXED || fa_t == TY_RATIONAL || fa_t == TY_BIGINT) {
+  else if (step_boxed || repr_of(c, bb[bn - 1]).kind == RK_BOXED || (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN)) {
     /* (a Rational or a Bignum answer is a number: boxed, it takes the same
-       check) */
-    if (repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
+       check; so does an answer of a kind the search does not take, which
+       may still be nil, `"a" if c`: the check raises CRuby's TypeError for
+       what is not nil) */
+    if (!step_boxed && repr_of(c, bb[bn - 1]).kind != RK_BOXED) {
       Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
       free(cb.p); cb = bx;
     }
@@ -1527,14 +1533,6 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "if (_t%d) _t%d = sp_oint_of(_t%d);\n", tsa, tres, tmid);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (_t%d) %s else %s\n", tsm, left, right);
-  }
-  else if (fa_t != TY_BOOL && fa_t != TY_NIL && fa_t != TY_UNKNOWN) {
-    /* an answer of no kind the search takes: CRuby's TypeError */
-    Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text(c, fa_t, cb.p ? cb.p : "sp_box_nil()", &bx);
-    emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_raise_cls(\"TypeError\", sp_sprintf(SPL(\"wrong argument type %%s (must be numeric, true, false or nil)\"), "
-                      "sp_poly_class_name(%s)));\n", bx.p ? bx.p : "sp_box_nil()");
-    free(bx.p);
   }
   else {
     emit_indent(g_pre, g_indent + 1);
@@ -9318,7 +9316,7 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
     return;
   }
   const char *sv_arm = g_arm_dflt.self;
-  DefaultSelf sv_sb = default_self_bind(g_arm_dflt.self, "->", m->class_id);
+  DefaultSelf sv_sb = default_self_bind(g_arm_dflt.self, g_arm_dflt.deref, m->class_id);
   g_arm_dflt.self = NULL;
   /* Only omitted expressions belong to the callee. A yield here uses
      the same proc as the body, even if the caller has its own block. */
@@ -11285,6 +11283,7 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
   /* boxed from the head's temp, which roots what the box wraps */
   int wrap = !root || (boxed && head_held_box(c, node));
   TyKind storage = boxed ? TY_POLY : ty;
+  one_face_clear(t);
   emit_ctype(c, storage, b);
   buf_printf(b, " _t%d = %s;", t, vb.p ? vb.p : boxed ? "sp_box_nil()" : default_value_from_compiler(c, ty));
   if (!wrap) emit_operand_root(c, storage, 0, t, b);
@@ -15135,6 +15134,10 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   }
   buf_puts(b, " default: ");
   int dmi = mi >= 0 && dispatch_arm_scope(c, mi) >= 0 ? dispatch_arm_scope(c, mi) : mi;
+  /* (a base method the C does not write takes the miss: the copy of a bare
+     `class X < Struct` base's __enum_to_a, which never runs, calling X's
+     each) */
+  if (dmi >= 0 && !scope_is_emitted(c, dmi)) dmi = -1;
   int oci = comp_core_class(c, CORE_OBJECT);
   int root = dmi >= 0 && cid != oci && (c->scopes[dmi].class_id < 0 || c->scopes[dmi].class_id == oci);
   if (root) {

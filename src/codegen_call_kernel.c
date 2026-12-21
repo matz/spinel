@@ -1176,9 +1176,10 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     }
     /* (a method an alias of an inherited def made runs under the alias's
        own name, which no call site writes: the scope's) */
-    if (mn && mn[0] && op == KINT_CALLEE)
-      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, comp_scope_user_name(s)));
-    else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
+    if (mn && mn[0] && op == KINT_CALLEE) {
+      const char *base = s->def_node >= 0 && !s->alias_of ? nt_str(c->nt, s->def_node, "cond_base") : NULL;
+      buf_printf(b, "(_sp_cal ? sp_sym_intern(_sp_cal) : (sp_sym)%d)", comp_sym_intern(c, base ? base : comp_scope_user_name(s)));
+    } else if (mn && mn[0]) buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, mn));
     else buf_puts(b, "sp_box_nil()");
     return 1;
   }
@@ -1196,13 +1197,30 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0) return 0;
     Scope *s = comp_scope_of(c, id);
     int scid = s ? s->class_id : -1;
+    int body = emit_self_class_body(c, id);
+    if (body >= 0 || (scid >= 0 && s->is_cmethod)) {
+      int levels;
+      if (body >= 0 && elab_word_singleton(c, id, &levels) >= 0) {
+        unsupported(c, id, "the receiver of freeze or frozen? is a singleton class");
+        return 1;
+      }
+      if (cplan_has_method(c, id, body >= 0 ? body : scid, name, CT_CMETHOD)) return 0;
+      emit_class_frozen_call(c, id, -1, body, op == KINT_FREEZE, b);
+      return 1;
+    }
     if (scid >= 0 && !cplan_has_method(c, id, scid, name, 0)) {
-      if (!s->is_cmethod && !c->classes[scid].is_value_type) {
+      if (!c->classes[scid].is_value_type) {
+        int arg = nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode;
+        if (arg) {
+          buf_puts(b, "({ ");
+          emit_ignored_block_arg(c, id, b);
+        }
         if (op == KINT_FREEZE)
           buf_printf(b, "((sp_%s *)sp_gc_freeze((void *)%s))",
                      c->classes[scid].c_name, g_cg.self.self ? g_cg.self.self : "self");
         else
           buf_printf(b, "sp_gc_is_frozen((void *)%s)", g_cg.self.self ? g_cg.self.self : "self");
+        if (arg) buf_puts(b, "; })");
         return 1;
       }
       if (op == KINT_FREEZE) {
@@ -2419,8 +2437,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (argc >= 2) buf_printf(b, "_t%d", td);
         else
           /* no default: CRuby raises KeyError naming the key. Route it through
-             sp_raise_key_not_found so the key is staged for #key (#3027). */
-          buf_printf(b, "(sp_raise_key_not_found(sp_box_str_new(_t%d)), %s)", tky,
+             sp_raise_key_not_found_whole so the key is staged for #key (#3027);
+             ENV's names the whole key, where Hash#fetch's cuts it short. */
+          buf_printf(b, "(sp_raise_key_not_found_whole(sp_box_str_new(_t%d)), %s)", tky,
                      fhandle ? "(sp_String *)0" : fpoly ? "sp_box_nil()" : "(const char *)0");
         buf_printf(b, "; _t%d; })", tv);
         return 1;

@@ -1,0 +1,67 @@
+entries: [["k0", 0], ["k1", 1]]
+to_h: {"k0" => 0, "k1" => 1}
+&.: [[["k0", 0], ["k1", 1]], {"k0" => 0, "k1" => 1}]
+entries: []
+to_h: {}
+&.: [[], {}]
+entries: [["k0", 0]]
+to_h: {"k0" => 0}
+&.: [[["k0", 0]], {"k0" => 0}]
+entries: [[1, 2], [3, 4]]
+to_h: {1 => 2, 3 => 4}
+&.: [[[1, 2], [3, 4]], {1 => 2, 3 => 4}]
+entries: [[:a, 1], [:b, 2]]
+to_h: {a: 1, b: 2}
+&.: [[[:a, 1], [:b, 2]], {a: 1, b: 2}]
+entries: [:own]
+to_h: {own: 1}
+&.: [[:own], {own: 1}]
+entries: NoMethodError: undefined method 'entries' for an instance of Bare
+to_h: NoMethodError: undefined method 'to_h' for an instance of Bare
+&.: NoMethodError: undefined method 'entries' for an instance of Bare
+entries: [[9, 8]]
+to_h: {9 => 8}
+&.: [[[9, 8]], {9 => 8}]
+entries: [1, 2]
+to_h: {x: 1, y: 2}
+&.: [[1, 2], {x: 1, y: 2}]
+entries: [[5, 6]]
+to_h: {5 => 6}
+&.: [[[5, 6]], {5 => 6}]
+entries: [[:c, 3]]
+to_h: {c: 3}
+&.: [[[:c, 3]], {c: 3}]
+entries: NoMethodError: undefined method 'entries' for nil
+to_h: {}
+&.: [nil, nil]
+entries: NoMethodError: undefined method 'entries' for an instance of String
+to_h: NoMethodError: undefined method 'to_h' for an instance of String
+&.: NoMethodError: undefined method 'entries' for an instance of String
+pairs: TypeError: wrong element type Symbol (expected array)
+pairs: TypeError: wrong element type Integer (expected array)
+pairs: TypeError: wrong element type nil (expected array)
+pairs: ArgumentError: element has wrong array length (expected 2, was 3)
+pairs: ArgumentError: element has wrong array length (expected 2, was 1)
+pairs: {5 => 6}
+pairs: {"k" => 2}
+{a: 1, c: 3}
+Key
+true
+false
+false
+String
+false
+false
+true
+2
+1
+true
+[[:a, 1], [:b, 2], [:c, 3]]
+{a: 1, b: 2, c: 3, d: 4}
+true
+{a: 2, b: 4, c: 6}
+3000
+["k2999", 2999]
+3000
+2999
+false

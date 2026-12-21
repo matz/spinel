@@ -66,6 +66,20 @@ static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, 
 
 static void emit_cv_positional_new_arm(Compiler *c, int id, int ci, int argc, const int *argv, const int *atmp, int rt2,
                                        CtorArityArms *aerr, const char *rtid, Buf *b);
+/* Both implicit and explicit class receivers use the runtime class id.
+   Evaluate an explicit receiver once, including when freeze returns it. */
+void emit_class_frozen_call(Compiler *c, int id, int recv, int body, int freeze, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_Class _cl%d = ", t);
+  if (recv >= 0) emit_expr(c, recv, b);
+  else if (body >= 0) buf_printf(b, "((sp_Class){%d})", body);
+  else buf_puts(b, g_cg.self.self ? g_cg.self.self : "self");
+  buf_puts(b, "; ");
+  emit_ignored_block_arg(c, id, b);
+  if (freeze) buf_printf(b, "sp_class_freeze_id(_cl%d.cls_id); _cl%d; })", t, t);
+  else buf_printf(b, "sp_class_frozen_id(_cl%d.cls_id); })", t);
+}
+
 /* `k[args]` on a Class value (cplan_cv_ctor): an arm per Array or Hash
    subclass the fact says it builds, the arm of `new` for each Struct or
    Data class (cplan_cv_ctor's `[]` is their `new`, cplan_as_new), and for
@@ -2051,6 +2065,15 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           buf_puts(b, "))");
           return 1;
         }
+        /* (one an included module assigns under a condition, ahead of a holder up the ancestry that has it for sure:
+           the holder's where the module's is not assigned) */
+        const LocalVar *cg_sure = NULL, *cg_fl = cg_inherit && cgv && const_has_flag(cgv) && cg_mm < 0
+                                                ? const_flagged_mixin_pair(c, cg_rk, cg_qm, &cg_sure) : NULL;
+        if (cg_fl == cgv && cg_sure && !cgh.r.handle) {
+          buf_printf(b, "(cst_%s__set ? cst_%s : cst_%s)", cgv->name, cgv->name, cg_sure->name);
+          if (cg_guard) buf_puts(b, ")");
+          return 1;
+        }
         if (const_has_flag(cgv)) {
           /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
           const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
@@ -2064,11 +2087,10 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
            module's where the run says the include ran) */
         int amm = -1;
         const char *amk = NULL;
-        Buf cref = {0};
-        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk))
+        if (cg_mm < 0 && cg_inherit && cgv && !const_has_flag(cgv) && const_may_mixin_ahead_slot(c, cg_rk, cg_qm, cgv, &amm, &amk)) {
+          Buf cref = {0};
           buf_printf(&cref, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? cst_%s : cst_%s)", cg_rk, amm, amk, cg_key);
-        if (cref.p) {
-          if (cgv && cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
+          if (cgh.r.handle) emit_strbuf_node_read(c, id, cref.p, b);
           else buf_puts(b, cref.p);
           free(cref.p);
         }
@@ -6430,19 +6452,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
     }
-    /* Class/Module#freeze flips the per-class runtime flag (a class value is
-       an unboxed {cls_id, name}, so the flag lives in a global map); frozen?
-       reads it back (#3101). */
-    if (sp_streq(name, "freeze") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) {
-      int _cft = ++g_tmp;
-      buf_printf(b, "({ sp_Class _cl%d = ", _cft); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_class_freeze_id(_cl%d.cls_id); _cl%d; })", _cft, _cft);
-      return 1;
-    }
-    if (sp_streq(name, "frozen?") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) {
-      int _cft = ++g_tmp;
-      buf_printf(b, "({ sp_Class _cl%d = ", _cft); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_class_frozen_id(_cl%d.cls_id); })", _cft);
+    if (argc == 0 && (sp_streq(name, "freeze") || sp_streq(name, "frozen?")) &&
+        class_recv_user_cmethod(c, id, recv, name) < 0) {
+      emit_class_frozen_call(c, id, recv, -1, sp_streq(name, "freeze"), b);
       return 1;
     }
     /* const_defined?(:NAME) with a literal name answers at compile time from
@@ -9293,8 +9305,7 @@ static int g_dedit_inner = -1;
 int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *)) {
   if (id == g_dedit_inner || nt_kind(c->nt, id) != NK_CallNode || !dedit_on(c) || id >= g_de.nread) return 0;
   /* a bound argument already ran: its temp holds the observer's answer */
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == id) return 0;
+  if (view_slot_for(id) >= 0) return 0;
   int kind = dedit_observer_kind(c, id);
   if (!kind) return 0;
   const NodeTable *nt = c->nt;
@@ -10333,8 +10344,7 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int kind = dedit_edit_call(c, id);
   if (!kind) return 0;
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == id) return 0;
+  if (view_slot_for(id) >= 0) return 0;
   const Scope *s = comp_scope_of(c, id);
   char sb[48];
   const char *self_cls = s ? scope_self_cls_text(c, s, sb, sizeof sb) : NULL;

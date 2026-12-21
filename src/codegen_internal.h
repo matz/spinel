@@ -349,6 +349,8 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b);
 #define ONE_SA_GE ("_e")
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
+/* temp t is declared again in another form: a rewound g_tmp (a trial emission) hands out a number whose mark is stale */
+void one_face_clear(int t);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
 static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
 static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
@@ -900,6 +902,7 @@ int proc_lost_yield_enter(Compiler *c, int outer_block, Scope *bs);
 void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int node);
 /* When emitting class/module body statements, the class index (-1 outside). */
 int emit_self_class_body(Compiler *c, int id);
+void emit_class_frozen_call(Compiler *c, int id, int recv, int body, int freeze, Buf *b);
 /* Class id of the scope currently being emitted (-1 if none). Used to resolve
    implicit self calls in included-module methods to the including class. */
 extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codegen_util.c) */
@@ -984,16 +987,19 @@ void emit_super_class_new(Compiler *c, int id, Buf *b); /* super in `self.new` *
    in module `mod` is gated by method-body `extend` link cells. */
 void emit_extend_guard_cond(Compiler *c, int cls, int mod, Buf *b);
 typedef struct {
-  const char *self;
+  const char *self, *deref;
   const Scope *scope;
   int depth;
   const char *proc_ref;  /* materialized block, including a known absent block */
 } ArmDflt;
 extern ArmDflt g_arm_dflt;
-static inline ArmDflt arm_dflt_enter(const char *self, const Scope *scope) {
+static inline ArmDflt arm_dflt_enter_with_deref(const char *self, const char *deref, const Scope *scope) {
   ArmDflt sv = g_arm_dflt;
-  g_arm_dflt = (ArmDflt){ self, scope, g_cg.fn.expr_depth, NULL };
+  g_arm_dflt = (ArmDflt){ self, deref, scope, g_cg.fn.expr_depth, NULL };
   return sv;
+}
+static inline ArmDflt arm_dflt_enter(const char *self, const Scope *scope) {
+  return arm_dflt_enter_with_deref(self, "->", scope);
 }
 static inline ArmDflt arm_dflt_proc_enter(const char *self, const Scope *scope, const char *ref) {
   ArmDflt sv = arm_dflt_enter(self, scope);
@@ -1296,6 +1302,7 @@ int reopened_builtin_chain_id(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
+void const_read_name(Compiler *c, int id, char *out, size_t cap);   /* the name CRuby shows for the constant node id reads */
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);
@@ -1469,15 +1476,8 @@ int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
 /* `s[k] op= v`, `s[k] ||= v` or `s[k] &&= v` on a String receiver as an
    expression (its value the stored or kept slot), 0 for any other */
 int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
-/* Hoisted receiver/key temps and value-capture destination for an
-   IndexOperatorWriteNode in value position. */
-typedef struct {
-  char recv_buf[32], key_buf[32];
-  const char *recv_ref, *key_ref;
-  const char *val_dst;
-  int val_taken;
-} IowState;
-void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow);
+/* Capture the operator's answer in val_dst in value position, NULL for a statement. */
+void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, const char *val_dst);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
@@ -1700,6 +1700,7 @@ void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, i
 void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b);
 void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind slot, int root, Buf *b);
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
+void emit_frozen_class_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
 /* For a reference-backed builtin type (a genuinely nilable C pointer that can
    be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.
@@ -1738,7 +1739,7 @@ void emit_ivar_orw(Compiler *c, int id, int value_form, Buf *b);
 void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b);
 int emit_empty_literal_as(Compiler *c, int v, TyKind slot, Buf *b);
-int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b);
+void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf *b);
 /* Wrap a boxed expression in the --rbs seed assertion (a no-op macro without
    -DSP_RBS_CHECK) before it narrows into a seeded slot. */
 int seeded_array_kind_mismatch(TyKind slot, TyKind vt);
@@ -2032,14 +2033,10 @@ int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
 int scope_dmp_gread(Compiler *c, int mi);
 void emit_dmp_proc(Compiler *c, int g, Buf *b);
-/* A call of a method whose frames a warn(uplevel:) counts (upl_site,
-   mark_warn_uplevel): 1 when it records its site, written by emit_upl_call
-   as a declaration whose scope's end drops it, around the call; a call it refuses
-   raises here. g_upl_wrapped is the call being emitted after its record
-   (codegen_stmt.c). */
+/* A warn(uplevel:) site records its caller around the call, including
+   the prelude when a block's valued break moves the call there. */
 int upl_call_site(Compiler *c, int id);
-void emit_upl_call(Compiler *c, int id, Buf *b);
-extern int g_upl_wrapped;
+void emit_upl_value(Compiler *c, int id, void (*emit)(Compiler *, int, Buf *), Buf *b);
 int fwd_yield_proc_form_block(Compiler *c);
 int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg, size_t cap);
 void refuse_from_plan(Compiler *c, int id, int from, const char *site);
@@ -2085,7 +2082,7 @@ int const_path_in_closed_builtin(Compiler *c, int id);
 int const_path_misses_toplevel(Compiler *c, int id);
 int const_path_private(Compiler *c, int id, char *msg, size_t msg_n);
 int const_path_is_private(Compiler *c, int id);
-int const_class_private(Compiler *c, int ci, const char *nm, char *msg, size_t msg_n);
+int const_class_private_at(Compiler *c, int ci, const char *nm, int site, char *msg, size_t msg_n);
 int builtin_module_at(int i, const char **name, int *id);
 int is_builtin_exception_name(const char *n);
 const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, int sc);   /* analyze_util.c */
@@ -3217,6 +3214,8 @@ void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
+/* Newest binding of this exact node, or -1. Valid until the view changes. */
+int view_slot_for(int node);
 /* Visible binding of an expression or its parenthesized value. */
 int view_value_slot(Compiler *c, int v);
 /* The bindings of method m's own nodes, out of sight while the copy of m's
@@ -3368,6 +3367,7 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_method_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_source_location(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b);
@@ -4023,11 +4023,6 @@ int hv_value_class(Compiler *c, int recv);   /* analyze_infer.c (#4846) */
 void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b);
 int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr);
 void emit_super(Compiler *c, int id, Buf *b);
-/* IndexOperatorWriteNode in value position: evaluate the receiver and key
-   once into prelude temps so the write and the read-back that follows share
-   them (#3417). Returns 0 when nothing was hoisted. */
-int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent, IowState *iow);
-
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_util.c) ----
    No bit pattern of an sp_int or an sp_float means nil. A nullable Integer
    or Float is carried as an sp_oint / sp_ofloat (value + nil flag) in a

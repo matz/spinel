@@ -284,6 +284,12 @@ spinel: 1 refusal, nothing written
 == test/reject/attr_accessor_local_in_singleton_class.rb [promote] rc=1
 spinel: test/reject/attr_accessor_local_in_singleton_class.rb:6: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/attr_each_const_freeze_redefined.rb [default] rc=1
+spinel: test/reject/attr_each_const_freeze_redefined.rb:6: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/attr_each_const_freeze_redefined.rb [promote] rc=1
+spinel: test/reject/attr_each_const_freeze_redefined.rb:6: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/attr_loop_array_each_define_method_string.rb [default] rc=1
 spinel: test/reject/attr_loop_array_each_define_method_string.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -356,12 +362,6 @@ spinel: test/reject/bare_const_unreachable_const_missing.rb:9: uninitialized con
 spinel: test/reject/basic_object_method_missing_super.rb:13: a super in the program's own BasicObject#method_missing is not supported: no method stands above it, so CRuby calls method_missing again for the name and, where no hook answers it, recurses until SystemStackError
 == test/reject/basic_object_method_missing_super.rb [promote] rc=1
 spinel: test/reject/basic_object_method_missing_super.rb:13: a super in the program's own BasicObject#method_missing is not supported: no method stands above it, so CRuby calls method_missing again for the name and, where no hook answers it, recurses until SystemStackError
-== test/reject/bind_call_capture_undef.rb [default] rc=1
-spinel: test/reject/bind_call_capture_undef.rb:8: a dynamic instance_method capture spanning an undef
-spinel: 1 refusal, nothing written
-== test/reject/bind_call_capture_undef.rb [promote] rc=1
-spinel: test/reject/bind_call_capture_undef.rb:8: a dynamic instance_method capture spanning an undef
-spinel: 1 refusal, nothing written
 == test/reject/bind_call_class_value_block_target.rb [default] rc=1
 spinel: test/reject/bind_call_class_value_block_target.rb:12: unsupported call: node N (CallNode `bind_call`) recv=CallNode/ty0 argc=1 arg0ty1001
 spinel: 1 refusal, nothing written
@@ -376,6 +376,18 @@ spinel: test/reject/block_extend_builtin_module.rb:6: extend of the builtin modu
 spinel: test/reject/block_include_builtin_module.rb:5: include of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
 == test/reject/block_include_builtin_module.rb [promote] rc=1
 spinel: test/reject/block_include_builtin_module.rb:5: include of the builtin module Enumerable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
+== test/reject/body_alias_captured_redefinition.rb [default] rc=1
+spinel: test/reject/body_alias_captured_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_captured_redefinition.rb [promote] rc=1
+spinel: test/reject/body_alias_captured_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_reducer_capture.rb [default] rc=1
+spinel: test/reject/body_alias_reducer_capture.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_reducer_capture.rb [promote] rc=1
+spinel: test/reject/body_alias_reducer_capture.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_reinstall_value.rb [default] rc=1
+spinel: test/reject/body_alias_reinstall_value.rb:6: Module#alias_method in a method body is not supported where the call's value is read: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/body_alias_reinstall_value.rb [promote] rc=1
+spinel: test/reject/body_alias_reinstall_value.rb:6: Module#alias_method in a method body is not supported where the call's value is read: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/body_bar_names_current_parent_map.rb [default] rc=1
 spinel: test/reject/body_bar_names_current_parent_map.rb:17: Module#attr_accessor in a method body is not supported where a method_added or singleton_method_added hook of the program may observe it: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/body_bar_names_current_parent_map.rb [promote] rc=1
@@ -604,91 +616,177 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_site_local_ivar.rb [promote] rc=1
 spinel: test/reject/class_eval_site_local_ivar.rb:8: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_each_if_value.rb [default] rc=1
+spinel: test/reject/class_eval_static_const_each_if_value.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_each_if_value.rb [promote] rc=1
+spinel: test/reject/class_eval_static_const_each_if_value.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_each_value.rb [default] rc=1
+spinel: test/reject/class_eval_static_const_each_value.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_each_value.rb [promote] rc=1
+spinel: test/reject/class_eval_static_const_each_value.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_freeze_redefined.rb [default] rc=1
+spinel: test/reject/class_eval_static_const_freeze_redefined.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_freeze_redefined.rb [promote] rc=1
+spinel: test/reject/class_eval_static_const_freeze_redefined.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_const_inherited.rb [default] rc=1
-spinel: test/reject/class_eval_static_const_inherited.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_const_inherited.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_const_inherited.rb [promote] rc=1
-spinel: test/reject/class_eval_static_const_inherited.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_const_inherited.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_const_mutated.rb [default] rc=1
-spinel: test/reject/class_eval_static_const_mutated.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_const_mutated.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_const_mutated.rb [promote] rc=1
-spinel: test/reject/class_eval_static_const_mutated.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_const_mutated.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_to_a_clear.rb [default] rc=1
+spinel: test/reject/class_eval_static_const_to_a_clear.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_const_to_a_clear.rb [promote] rc=1
+spinel: test/reject/class_eval_static_const_to_a_clear.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_dynamic_file_arg.rb [default] rc=1
-spinel: test/reject/class_eval_static_dynamic_file_arg.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/class_eval_static_dynamic_file_arg.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_dynamic_file_arg.rb [promote] rc=1
-spinel: test/reject/class_eval_static_dynamic_file_arg.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/class_eval_static_dynamic_file_arg.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_line_block_arg.rb [default] rc=1
-spinel: test/reject/class_eval_static_line_block_arg.rb:4: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_eval_static_line_block_arg.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_line_block_arg.rb [promote] rc=1
-spinel: test/reject/class_eval_static_line_block_arg.rb:4: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_eval_static_line_block_arg.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_method_added_hook.rb [default] rc=1
-spinel: test/reject/class_eval_static_method_added_hook.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_method_added_hook.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_method_added_hook.rb [promote] rc=1
-spinel: test/reject/class_eval_static_method_added_hook.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_method_added_hook.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_non_ascii_upcase.rb [default] rc=1
-spinel: test/reject/class_eval_static_non_ascii_upcase.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_non_ascii_upcase.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_non_ascii_upcase.rb [promote] rc=1
-spinel: test/reject/class_eval_static_non_ascii_upcase.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_non_ascii_upcase.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_block_default.rb [default] rc=1
+spinel: test/reject/class_eval_static_outer_const_block_default.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_block_default.rb [promote] rc=1
+spinel: test/reject/class_eval_static_outer_const_block_default.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_each_alias.rb [default] rc=1
+spinel: test/reject/class_eval_static_outer_const_each_alias.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_each_alias.rb [promote] rc=1
+spinel: test/reject/class_eval_static_outer_const_each_alias.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_mutated.rb [default] rc=1
+spinel: test/reject/class_eval_static_outer_const_mutated.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_mutated.rb [promote] rc=1
+spinel: test/reject/class_eval_static_outer_const_mutated.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_own_freeze.rb [default] rc=1
+spinel: test/reject/class_eval_static_outer_const_own_freeze.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_own_freeze.rb [promote] rc=1
+spinel: test/reject/class_eval_static_outer_const_own_freeze.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_prepend_freeze.rb [default] rc=1
+spinel: test/reject/class_eval_static_outer_const_prepend_freeze.rb:10: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_prepend_freeze.rb [promote] rc=1
+spinel: test/reject/class_eval_static_outer_const_prepend_freeze.rb:10: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_to_a_alias.rb [default] rc=1
+spinel: test/reject/class_eval_static_outer_const_to_a_alias.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_outer_const_to_a_alias.rb [promote] rc=1
+spinel: test/reject/class_eval_static_outer_const_to_a_alias.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_private_before.rb [default] rc=1
-spinel: test/reject/class_eval_static_private_before.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_private_before.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_private_before.rb [promote] rc=1
-spinel: test/reject/class_eval_static_private_before.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_private_before.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_private_inside.rb [default] rc=1
-spinel: test/reject/class_eval_static_private_inside.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_private_inside.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_private_inside.rb [promote] rc=1
-spinel: test/reject/class_eval_static_private_inside.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_private_inside.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_reads_local.rb [default] rc=1
-spinel: test/reject/class_eval_static_reads_local.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_reads_local.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_reads_local.rb [promote] rc=1
-spinel: test/reject/class_eval_static_reads_local.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_reads_local.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_sclass_in_method.rb [default] rc=1
+spinel: test/reject/class_eval_static_sclass_in_method.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_eval_static_sclass_in_method.rb:14: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_eval_static_sclass_in_method.rb [promote] rc=1
+spinel: test/reject/class_eval_static_sclass_in_method.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_eval_static_sclass_in_method.rb:14: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_eval_static_sclass_method_added_hook.rb [default] rc=1
+spinel: test/reject/class_eval_static_sclass_method_added_hook.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_sclass_method_added_hook.rb [promote] rc=1
+spinel: test/reject/class_eval_static_sclass_method_added_hook.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_singleton_hook.rb [default] rc=1
-spinel: test/reject/class_eval_static_singleton_hook.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_singleton_hook.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_singleton_hook.rb [promote] rc=1
-spinel: test/reject/class_eval_static_singleton_hook.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_static_singleton_hook.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_symbol_to_s_redefined.rb [default] rc=1
+spinel: test/reject/class_eval_static_symbol_to_s_redefined.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_symbol_to_s_redefined.rb [promote] rc=1
+spinel: test/reject/class_eval_static_symbol_to_s_redefined.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_text_clears_const.rb [default] rc=1
+spinel: test/reject/class_eval_static_text_clears_const.rb:3: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_static_text_clears_const.rb [promote] rc=1
+spinel: test/reject/class_eval_static_text_clears_const.rb:3: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_string_sclass_class_method.rb [default] rc=1
-spinel: test/reject/class_eval_string_sclass_class_method.rb:6: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=3 arg0ty6
-spinel: test/reject/class_eval_string_sclass_class_method.rb:12: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_string_sclass_class_method.rb:6: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_eval_string_sclass_class_method.rb:12: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_eval_string_sclass_class_method.rb [promote] rc=1
-spinel: test/reject/class_eval_string_sclass_class_method.rb:6: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=3 arg0ty6
-spinel: test/reject/class_eval_string_sclass_class_method.rb:12: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_string_sclass_class_method.rb:6: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_eval_string_sclass_class_method.rb:12: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_eval_string_sclass_in_method.rb [default] rc=1
-spinel: test/reject/class_eval_string_sclass_in_method.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_string_sclass_in_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_string_sclass_in_method.rb [promote] rc=1
-spinel: test/reject/class_eval_string_sclass_in_method.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_string_sclass_in_method.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_string_sclass_nested.rb [default] rc=1
-spinel: test/reject/class_eval_string_sclass_nested.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_string_sclass_nested.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_string_sclass_nested.rb [promote] rc=1
-spinel: test/reject/class_eval_string_sclass_nested.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_string_sclass_nested.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_text_hook_param.rb [default] rc=1
-spinel: test/reject/class_eval_text_hook_param.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_text_hook_param.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_text_hook_param.rb [promote] rc=1
-spinel: test/reject/class_eval_text_hook_param.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_eval_text_hook_param.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_branch_that_defs_a_name_it_reads.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_branch_that_defs_a_name_it_reads.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -707,6 +805,42 @@ spinel: test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb:9: Mod
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_define_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_define_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_define_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_define_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_state.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_state.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1379,58 +1513,58 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_string_parameter_a_keyword_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_block_in_loop.rb [default] rc=1
-spinel: test/reject/class_macro_text_block_in_loop.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_block_in_loop.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_block_in_loop.rb [promote] rc=1
-spinel: test/reject/class_macro_text_block_in_loop.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_block_in_loop.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_block_read_twice.rb [default] rc=1
-spinel: test/reject/class_macro_text_block_read_twice.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_block_read_twice.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_block_read_twice.rb [promote] rc=1
-spinel: test/reject/class_macro_text_block_read_twice.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_block_read_twice.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_block_reads_body_local.rb [default] rc=1
-spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_block_reads_body_local.rb [promote] rc=1
-spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_block_reads_body_local.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_explicit_call.rb [default] rc=1
-spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_explicit_call.rb [promote] rc=1
-spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_explicit_call.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_hook.rb [default] rc=1
-spinel: test/reject/class_macro_text_remove_hook.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_hook.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_hook.rb [promote] rc=1
-spinel: test/reject/class_macro_text_remove_hook.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_hook.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_mutated_string.rb [default] rc=1
-spinel: test/reject/class_macro_text_remove_mutated_string.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_mutated_string.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_mutated_string.rb [promote] rc=1
-spinel: test/reject/class_macro_text_remove_mutated_string.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_mutated_string.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_own_local.rb [default] rc=1
-spinel: test/reject/class_macro_text_remove_own_local.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_own_local.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_own_local.rb [promote] rc=1
-spinel: test/reject/class_macro_text_remove_own_local.rb:7: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_own_local.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_same_text_def.rb [default] rc=1
-spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_same_text_def.rb [promote] rc=1
-spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=3 arg0ty6
+spinel: test/reject/class_macro_text_remove_same_text_def.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_sibling_def.rb [default] rc=1
-spinel: test/reject/class_macro_text_remove_sibling_def.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_remove_sibling_def.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_text_remove_sibling_def.rb [promote] rc=1
-spinel: test/reject/class_macro_text_remove_sibling_def.rb:6: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/class_macro_text_remove_sibling_def.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
@@ -1680,6 +1814,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_value_include.rb [promote] rc=1
 spinel: test/reject/class_value_include.rb:9: include / prepend on a Class held in a variable is not supported by AOT compilation: the ancestor chain is baked at compile time, so the class must be named by a constant. Write `K.include(M)` (or `include M` inside `class K ... end`) for each class (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_var_overtaken.rb [default] rc=1
+spinel: test/reject/class_var_overtaken.rb:12: class variable @@rule of Olympians is overtaken by Gods (CRuby raises RuntimeError)
+== test/reject/class_var_overtaken.rb [promote] rc=1
+spinel: test/reject/class_var_overtaken.rb:12: class variable @@rule of Olympians is overtaken by Gods (CRuby raises RuntimeError)
 == test/reject/cmp_builtin_recv_toplevel_comparable.rb [default] rc=1
 spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:10: unsupported comparison: node N (CallNode `>=`) recv=LocalVariableReadNode/ty17 argc=1 arg0ty3
 spinel: test/reject/cmp_builtin_recv_toplevel_comparable.rb:16: unsupported comparison: node N (CallNode `>`) recv=CallNode/ty8 argc=1 arg0ty3
@@ -1820,6 +1958,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/cond_include_module_brings_math.rb [promote] rc=1
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_nested_capture_include.rb [default] rc=1
+spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_nested_capture_include.rb [promote] rc=1
+spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/const_get_runtime_name.rb [default] rc=1
 spinel: test/reject/const_get_runtime_name.rb:7: unsupported const_get with a name known only at run time and no class or module receiver (an instance has no const_get; constants are resolved at compile time): node N (CallNode `const_get`) recv=-/ty-1 argc=1 arg0ty6
 == test/reject/const_get_runtime_name.rb [promote] rc=1
@@ -2394,6 +2536,10 @@ spinel: test/reject/ffi_lib_runtime_name.rb:6: `ffi_lib` expects a compile-time 
 spinel: test/reject/ffi_offload_with_callback.rb:11: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
 == test/reject/ffi_offload_with_callback.rb [promote] rc=1
 spinel: test/reject/ffi_offload_with_callback.rb:11: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
+== test/reject/ffi_offload_with_package_only_callback.rb [default] rc=1
+spinel: test/reject/ffi_offload_with_package_only_callback.rb:12: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
+== test/reject/ffi_offload_with_package_only_callback.rb [promote] rc=1
+spinel: test/reject/ffi_offload_with_package_only_callback.rb:12: `offload: true` in a program with an ffi_callback is not supported: the C function runs on another OS thread, where a callback cannot run Ruby
 == test/reject/ffi_ptr_ruby_object.rb [default] rc=1
 spinel: test/reject/ffi_ptr_ruby_object.rb:11: unsupported ffi pointer argument (a Ruby object has no C address; pass an IO::Buffer, a String or a :ptr value): node N (CallNode `new`) recv=ConstantReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
@@ -2743,10 +2889,10 @@ spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime me
 == test/reject/macro_prim_override.rb [promote] rc=1
 spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_private_before.rb [default] rc=1
-spinel: test/reject/macro_private_before.rb:5: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/macro_private_before.rb:5: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/macro_private_before.rb [promote] rc=1
-spinel: test/reject/macro_private_before.rb:5: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/macro_private_before.rb:5: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/macro_runtime_name_send.rb [default] rc=1
 spinel: test/reject/macro_runtime_name_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
@@ -2771,18 +2917,18 @@ spinel: test/reject/macro_template_top_write.rb:9: unsupported send with a runti
 == test/reject/macro_template_top_write.rb [promote] rc=1
 spinel: test/reject/macro_template_top_write.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_text_local.rb [default] rc=1
-spinel: test/reject/macro_text_local.rb:4: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/macro_text_local.rb:4: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/macro_text_local.rb:11: warning: uninitialized constant Box::Y: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
 == test/reject/macro_text_local.rb [promote] rc=1
-spinel: test/reject/macro_text_local.rb:4: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/macro_text_local.rb:4: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/macro_text_local.rb:11: warning: uninitialized constant Box::Y: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
 == test/reject/macro_text_private.rb [default] rc=1
-spinel: test/reject/macro_text_private.rb:4: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/macro_text_private.rb:4: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/macro_text_private.rb [promote] rc=1
-spinel: test/reject/macro_text_private.rb:4: unsupported call: node N (CallNode `module_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: test/reject/macro_text_private.rb:4: module_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/main_chain_conditional_include.rb [default] rc=1
 spinel: test/reject/main_chain_conditional_include.rb:8: a call of a name that a mixin of main or Object defines, where that mixin runs under a condition or from a method that may not have run: CRuby finds its method only once the mixin has run
@@ -2952,6 +3098,10 @@ spinel: test/reject/module_named_like_monitor.rb:3: Monitor is not a module (Typ
 spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
 == test/reject/module_named_like_open_struct.rb [promote] rc=1
 spinel: test/reject/module_named_like_open_struct.rb:6: OpenStruct is not a module (TypeError)
+== test/reject/module_nesting_singleton_class.rb [default] rc=1
+spinel: test/reject/module_nesting_singleton_class.rb:5: Module.nesting inside `class << x`
+== test/reject/module_nesting_singleton_class.rb [promote] rc=1
+spinel: test/reject/module_nesting_singleton_class.rb:5: Module.nesting inside `class << x`
 == test/reject/module_new_captured_constant.rb [default] rc=1
 spinel: test/reject/module_new_captured_constant.rb:4: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
 spinel: 1 refusal, nothing written
@@ -3130,6 +3280,10 @@ spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [promote] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written
+== test/reject/readonly_global_masgn.rb [default] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
+== test/reject/readonly_global_masgn.rb [promote] rc=1
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
 == test/reject/record_alias_visibility_super.rb [default] rc=1
 spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
 spinel: 1 refusal, nothing written
@@ -3192,6 +3346,94 @@ spinel: 1 refusal, nothing written
 == test/reject/redo_unlabeled_iterator.rb [promote] rc=1
 spinel: test/reject/redo_unlabeled_iterator.rb:9: redo in this block (its iterator cannot re-run the body)
 spinel: 1 refusal, nothing written
+== test/reject/refine_activated_by_computed_send.rb [default] rc=1
+spinel: test/reject/refine_activated_by_computed_send.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_activated_by_computed_send.rb [promote] rc=1
+spinel: test/reject/refine_activated_by_computed_send.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_activated_by_send.rb [default] rc=1
+spinel: test/reject/refine_activated_by_send.rb:3: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_activated_by_send.rb [promote] rc=1
+spinel: test/reject/refine_activated_by_send.rb:3: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_after_a_path_that_freezes.rb [default] rc=1
+spinel: test/reject/refine_after_a_path_that_freezes.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_after_a_path_that_freezes.rb [promote] rc=1
+spinel: test/reject/refine_after_a_path_that_freezes.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_computed_definer_in_module_class.rb [default] rc=1
+spinel: test/reject/refine_beside_computed_definer_in_module_class.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_computed_definer_in_module_class.rb [promote] rc=1
+spinel: test/reject/refine_beside_computed_definer_in_module_class.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_const_missing.rb [default] rc=1
+spinel: test/reject/refine_beside_const_missing.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_const_missing.rb [promote] rc=1
+spinel: test/reject/refine_beside_const_missing.rb:8: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_definer_on_hook_parameter.rb [default] rc=1
+spinel: test/reject/refine_beside_definer_on_hook_parameter.rb:11: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_definer_on_hook_parameter.rb [promote] rc=1
+spinel: test/reject/refine_beside_definer_on_hook_parameter.rb:11: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_called_on_module.rb [default] rc=1
+spinel: test/reject/refine_beside_hook_called_on_module.rb:13: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_called_on_module.rb [promote] rc=1
+spinel: test/reject/refine_beside_hook_called_on_module.rb:13: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_defined_by_literal_name.rb [default] rc=1
+spinel: test/reject/refine_beside_hook_defined_by_literal_name.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_hook_defined_by_literal_name.rb [promote] rc=1
+spinel: test/reject/refine_beside_hook_defined_by_literal_name.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_qualified_object_space.rb [default] rc=1
+spinel: test/reject/refine_beside_qualified_object_space.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_qualified_object_space.rb [promote] rc=1
+spinel: test/reject/refine_beside_qualified_object_space.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_refinements_reflection.rb [default] rc=1
+spinel: test/reject/refine_beside_refinements_reflection.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_refinements_reflection.rb [promote] rc=1
+spinel: test/reject/refine_beside_refinements_reflection.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_send_in_def_receiver.rb [default] rc=1
+spinel: test/reject/refine_beside_send_in_def_receiver.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_beside_send_in_def_receiver.rb [promote] rc=1
+spinel: test/reject/refine_beside_send_in_def_receiver.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_def_on_a_receiver.rb [default] rc=1
+spinel: test/reject/refine_block_def_on_a_receiver.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_def_on_a_receiver.rb [promote] rc=1
+spinel: test/reject/refine_block_def_on_a_receiver.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_with_effect.rb [default] rc=1
+spinel: test/reject/refine_block_with_effect.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_block_with_effect.rb [promote] rc=1
+spinel: test/reject/refine_block_with_effect.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_by_computed_definer.rb [default] rc=1
+spinel: test/reject/refine_by_computed_definer.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_by_computed_definer.rb [promote] rc=1
+spinel: test/reject/refine_by_computed_definer.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_frozen_core_module.rb [default] rc=1
+spinel: test/reject/refine_in_a_frozen_core_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_frozen_core_module.rb [promote] rc=1
+spinel: test/reject/refine_in_a_frozen_core_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_module_opened_in_a_loop.rb [default] rc=1
+spinel: test/reject/refine_in_a_module_opened_in_a_loop.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_in_a_module_opened_in_a_loop.rb [promote] rc=1
+spinel: test/reject/refine_in_a_module_opened_in_a_loop.rb:6: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_class_reset_by_const_set.rb [default] rc=1
+spinel: test/reject/refine_of_a_class_reset_by_const_set.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_class_reset_by_const_set.rb [promote] rc=1
+spinel: test/reject/refine_of_a_class_reset_by_const_set.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_path_that_freezes.rb [default] rc=1
+spinel: test/reject/refine_of_a_path_that_freezes.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_path_that_freezes.rb [promote] rc=1
+spinel: test/reject/refine_of_a_path_that_freezes.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_qualified_target.rb [default] rc=1
+spinel: test/reject/refine_of_a_qualified_target.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_qualified_target.rb [promote] rc=1
+spinel: test/reject/refine_of_a_qualified_target.rb:7: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_value_not_a_module.rb [default] rc=1
+spinel: test/reject/refine_of_a_value_not_a_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_of_a_value_not_a_module.rb [promote] rc=1
+spinel: test/reject/refine_of_a_value_not_a_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_on_a_frozen_module.rb [default] rc=1
+spinel: test/reject/refine_on_a_frozen_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_on_a_frozen_module.rb [promote] rc=1
+spinel: test/reject/refine_on_a_frozen_module.rb:5: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_value_read.rb [default] rc=1
+spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/refine_value_read.rb [promote] rc=1
+spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
 == test/reject/reinit_base_typed_argument.rb [default] rc=1
 spinel: test/reject/reinit_base_typed_argument.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_base_typed_argument.rb [promote] rc=1
@@ -3726,6 +3968,30 @@ spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initiali
 == test/reject/struct_aset_reader_method_and_attr.rb [promote] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [default] rc=0
 == test/reject/struct_aset_sg_reader_unbounded.rb [promote] rc=0
+== test/reject/struct_base_each_enumerable.rb [default] rc=1
+spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_enumerable.rb [promote] rc=1
+spinel: test/reject/struct_base_each_enumerable.rb:10: Enumerable#each_with_index on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_map_splat.rb [default] rc=1
+spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_map_splat.rb [promote] rc=1
+spinel: test/reject/struct_base_each_map_splat.rb:11: Enumerable#map on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_member_def.rb [default] rc=1
+spinel: test/reject/struct_base_each_member_def.rb:11: Enumerable#each_with_index on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_member_def.rb [promote] rc=1
+spinel: test/reject/struct_base_each_member_def.rb:11: Enumerable#each_with_index on a Struct whose each the program writes is not supported
+== test/reject/struct_base_each_super.rb [default] rc=1
+spinel: test/reject/struct_base_each_super.rb:11: super in a Struct's each below an each the program writes is not supported
+== test/reject/struct_base_each_super.rb [promote] rc=1
+spinel: test/reject/struct_base_each_super.rb:11: super in a Struct's each below an each the program writes is not supported
+== test/reject/struct_base_ivar.rb [default] rc=1
+spinel: test/reject/struct_base_ivar.rb:3: an instance variable in a method of a `class X < Struct` base, under the Struct that X.new makes
+== test/reject/struct_base_ivar.rb [promote] rc=1
+spinel: test/reject/struct_base_ivar.rb:3: an instance variable in a method of a `class X < Struct` base, under the Struct that X.new makes
+== test/reject/struct_base_super.rb [default] rc=1
+spinel: test/reject/struct_base_super.rb:4: super in a method of a `class X < Struct` base is not supported
+== test/reject/struct_base_super.rb [promote] rc=1
+spinel: test/reject/struct_base_super.rb:4: super in a method of a `class X < Struct` base is not supported
 == test/reject/struct_new_hash_const_alias_after_read.rb [default] rc=1
 spinel: test/reject/struct_new_hash_const_alias_after_read.rb:5: Data.define with member names known only at run time (a splat of a list the compiler cannot read): write the names, or a constant of literal symbols
 == test/reject/struct_new_hash_const_alias_after_read.rb [promote] rc=1

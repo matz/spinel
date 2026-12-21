@@ -1540,6 +1540,11 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'sp_IntArray \* sp_Restore_s_apply(sp_Table \* lv_table, sp_IntArray \* lv_names)' "$$tmp/pcn.c" || { echo "infer-test: FAIL (a call naming a keyword a method lacks bound its positional parameters)"; ok=0; }; \
 	$(SPINEL) test/poly_dispatch_type_receiver_classes.rb -c --no-line-map -o "$$tmp/pdt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (poly_dispatch_type_receiver_classes: -c)"; ok=0; }; \
 	grep -q 'sp_int sp_as_int(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_oint sp_count(sp_int lv_i) {' "$$tmp/pdt.c" && grep -q 'sp_int sp_area_of(sp_int lv_i) {' "$$tmp/pdt.c" || { echo "infer-test: FAIL (a boxed call was typed from a class its receiver never holds)"; ok=0; }; \
+	for sup in LoadError NoMemoryError SystemCallError SystemStackError; do \
+	  sed "s/^class NotFound < LoadError; end/class NotFound < $$sup; end/" test/exception_superclass_name_answer.rb > "$$tmp/esn.rb"; \
+	  $(SPINEL) "$$tmp/esn.rb" -c --no-line-map -o "$$tmp/esn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (exception_superclass_name_answer under $$sup: -c)"; ok=0; }; \
+	  grep -q 'sp_int sp_width(sp_Exception \* lv_e)' "$$tmp/esn.c" || { echo "infer-test: FAIL (a class under $$sup counted as a NameError, and a rescued NameError's name answered any value)"; ok=0; }; \
+	done; \
 	$(SPINEL) -e 'def run = 0' -e 'p run' -c --no-line-map -o "$$tmp/dfn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (a statement def: -c)"; ok=0; }; \
 	grep -q 'SP_TU_NO_POLY_RENDER' "$$tmp/dfn.c" || { echo "infer-test: FAIL (a statement def made its name a Symbol of the program)"; ok=0; }; \
 	$(SPINEL) test/no_poly_values_unrun_code.rb -c --no-line-map -o "$$tmp/npu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (no_poly_values_unrun_code: -c)"; ok=0; }; \
@@ -2355,6 +2360,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if grep -q ': warning: ' "$$tmp/iwn.err" || ! grep -q 'sp_int sp_Writer_send_some(' "$$tmp/iwn.c"; then echo "infer-test: FAIL (--warn-widen: IO#write_nonblock guarded against :wait_writable narrows to Integer)"; cat "$$tmp/iwn.err"; ok=0; fi; \
 	$(SPINEL) test/io_write_nonblock_wrapper_narrow.rb --warn-widen -c --no-line-map -o "$$tmp/iww.c" 2> "$$tmp/iww.err" >/dev/null || { echo "infer-test: FAIL (compile io_write_nonblock_wrapper_narrow)"; cat "$$tmp/iww.err"; ok=0; }; \
 	if [ "$$(grep -c ': warning: ' "$$tmp/iww.err")" != 1 ] || ! grep -q 'warning: the return of `write_piece` widened' "$$tmp/iww.err"; then echo "infer-test: FAIL (--warn-widen: a guarded read of a write_nonblock wrapper's result narrows to Integer, so the parameter it is passed to stays Integer)"; cat "$$tmp/iww.err"; ok=0; fi; \
+	$(SPINEL) packages/openssl/test/openssl_write_nonblock_narrow.rb --warn-widen -c --no-line-map -o "$$tmp/iws.c" 2> "$$tmp/iws.err" >/dev/null || { echo "infer-test: FAIL (compile openssl_write_nonblock_narrow)"; cat "$$tmp/iws.err"; ok=0; }; \
+	if grep -q 'openssl_write_nonblock_narrow.rb.*: warning: ' "$$tmp/iws.err"; then echo "infer-test: FAIL (--warn-widen: a guarded read of an SSLSocket#write_nonblock result narrows to Integer, so the parameter it is passed to stays Integer)"; cat "$$tmp/iws.err"; ok=0; fi; \
 	$(SPINEL) test/io_write_nonblock_guard_one_marker.rb --warn-widen -c --no-line-map -o "$$tmp/iwm.c" 2> "$$tmp/iwm.err" >/dev/null || { echo "infer-test: FAIL (compile io_write_nonblock_guard_one_marker)"; cat "$$tmp/iwm.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/iwm.err" || ! grep -q 'sp_int sp_Sub_send_some(' "$$tmp/iwm.c"; then echo "infer-test: FAIL (--warn-widen: a guard on :wait_writable alone narrows an IO#write_nonblock result)"; cat "$$tmp/iwm.err"; ok=0; fi; \
 	for t in io_write_nonblock_guard_no_exit:send_some io_write_nonblock_guard_reassigned:send_some io_write_nonblock_guard_reopened_eq:send_some io_write_nonblock_guard_safe_nav:send_some io_write_nonblock_guard_safe_nav_nilable:go io_write_nonblock_guard_reopen_case_eq:t io_write_nonblock_guard_reopen_def_self_eq:t io_write_nonblock_guard_reopen_is_a:t io_write_nonblock_guard_reopen_integer_eq:t; do \
@@ -2367,6 +2374,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if grep -q ': warning: ' "$$tmp/mctl.err"; then echo "infer-test: FAIL (--warn-widen: a method's [a, b] of Integer Arrays that only a multiple assignment takes apart is widened)"; cat "$$tmp/mctl.err"; ok=0; fi; \
 	$(SPINEL) test/array_or_write_paren_push.rb --warn-widen -c --no-line-map -o "$$tmp/aowp.c" 2> "$$tmp/aowp.err" >/dev/null || { echo "infer-test: FAIL (compile array_or_write_paren_push)"; cat "$$tmp/aowp.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/aowp.err" || ! grep -q 'sp_StrArray \* iv_chunks;' "$$tmp/aowp.c"; then echo "infer-test: FAIL (--warn-widen: a push through (@x ||= []) fills @x as Array[String] beside a user <<)"; cat "$$tmp/aowp.err"; ok=0; fi; \
+	$(SPINEL) test/return_tail_array_values.rb --warn-widen -c --no-line-map -o "$$tmp/rtav.c" 2> "$$tmp/rtav.err" >/dev/null || { echo "infer-test: FAIL (compile return_tail_array_values)"; cat "$$tmp/rtav.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/rtav.err"; then echo "infer-test: FAIL (--warn-widen: a method whose last statement is an explicit return of Array values widens)"; cat "$$tmp/rtav.err"; ok=0; fi; \
+	$(SPINEL) test/return_tail_nested_array.rb --warn-widen -c --no-line-map -o "$$tmp/rtn.c" 2> "$$tmp/rtn.err" >/dev/null || { echo "infer-test: FAIL (compile return_tail_nested_array)"; cat "$$tmp/rtn.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/rtn.err"; then echo "infer-test: FAIL (--warn-widen: an explicit return that ends a method and answers nested Integer arrays widened)"; cat "$$tmp/rtn.err"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_slice.rb -c --no-line-map -o "$$tmp/asl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_slice)"; ok=0; }; \
 	if grep -q 'sp_IntArray \* iv_a;' "$$tmp/asl.c" || ! grep -q 'sp_PolyArray \* iv_a;' "$$tmp/asl.c"; then echo "infer-test: FAIL (an Array ivar that a splat or a non-Integer index copies from itself stays Array of untyped)"; ok=0; fi; \
 	$(SPINEL) test/array_self_copy_writers.rb -c --no-line-map -o "$$tmp/asw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile array_self_copy_writers)"; ok=0; }; \
@@ -2757,6 +2768,12 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -c 'sp_PtrArray \* lv_bt = ' "$$tmp/oec.c")" = 4 ] && grep -q 'sp_Store_sum(sp_Store \*self, sp_IOBuffer \* lv_buf' "$$tmp/oec.c" || { echo "infer-test: FAIL (oa_elem_call_on_narrowed_slot: an Array of what a method answers on an element of a one-class Array stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/oa_elem_call_beside_open_box.rb -c --no-line-map -o "$$tmp/oeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile oa_elem_call_beside_open_box)"; ok=0; }; \
 	grep -q 'sp_PolyArray \* lv_bt = ' "$$tmp/oeb.c" || { echo "infer-test: FAIL (oa_elem_call_beside_open_box: a call's class narrowed an Array beside a box its facts leave open)"; ok=0; }; \
+	for f in packages/openssl/test/ffi_offload_with_openssl_*.rb; do \
+	  $(SPINEL) "$$f" -c --no-line-map -o "$$tmp/oso.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: -c)"; ok=0; continue; }; \
+	  want=0; case "$$f" in *_set_params.rb) want=1;; esac; \
+	  got=0; grep -qE 'sp_ssl_set_(alpn|sni|verify)_dispatcher\(&' "$$tmp/oso.c" && got=1; \
+	  [ $$got = $$want ] || { echo "infer-test: FAIL ($$f: a call registering an OpenSSL callback is written: $$got, want $$want. The callback is package_only, so a setter reached by mistake no longer refuses the test's offload: true)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (3 of 3)"; else exit 1; fi
 

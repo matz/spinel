@@ -3000,6 +3000,12 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg);
 static inline int sp_poly_is_user_obj(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id >= 0;
 }
+/* The elements a program object's #each yields, where its class reaches
+   Enumerable (sp_obj_each_a): an Array, or nil for any other value. */
+static SP_O0_INLINE sp_RbVal sp_obj_each_elems(sp_RbVal v) {
+  sp_RbVal a = sp_poly_is_user_obj(v) && v.v.p && sp_obj_each_a_fn ? sp_obj_each_a_fn(v) : sp_box_nil();
+  return a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? a : sp_box_nil();
+}
 /* The array a program object's Enumerable methods walk: the elements its
    #each yields, or what its #to_a answers when it has none of those (a
    Struct). nil when neither hook answers an array. */
@@ -8663,6 +8669,9 @@ int sp_exc_protect(void (*fn)(void *), void *ctx);   /* lib/sp_exc.c */
    is inspected: an inspect that raises and rescues takes none of it. */
 SP_NORETURN void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key);
 SP_NORETURN void sp_raise_key_not_found(sp_RbVal key);
+/* ...with the key's whole inspect (ENV.fetch, Thread#fetch): Hash#fetch's
+   cuts it short */
+SP_NORETURN void sp_raise_key_not_found_whole(sp_RbVal key);
 /* Array#join for a mixed-element (poly) array: to_s each element via
    sp_poly_to_s and concatenate with sep. Mirrors sp_StrArray_join for
    the boxed-element case. */
@@ -9899,7 +9908,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVa
   if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
   if (has_dflt) return dflt;
   sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
-  sp_raise_key_not_found(key);
+  sp_raise_key_not_found_whole(key);
   return sp_box_nil();
 }
 /* Integer-returning counterpart of sp_poly_index_poly for `poly[int]` where
@@ -13862,6 +13871,7 @@ sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut);
    replacement */
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r);
+const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once);
 /* A key or value the typed original has no representation for: the
    sibling of sp_raise_writeback_kind for a hash. */
 SP_NORETURN SP_COLD void sp_raise_hash_writeback_kind(sp_RbVal v, const char *what, const char *into);

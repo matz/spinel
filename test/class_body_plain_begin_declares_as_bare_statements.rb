@@ -66,3 +66,33 @@ class LastReader < Item
   begin attr_reader :label end
 end
 p LastReader.new("last").show
+
+# The reader last in a class that is itself last in a begin, a module body or an if arm
+class NItem
+  def label = "Item"
+end
+begin
+  class NestLast < NItem
+    def initialize(l) = @label = l
+    begin
+      attr_reader :label
+    end
+  end
+end
+module NestOuter
+  class NestMod < NItem
+    def initialize(l) = @label = l
+    begin
+      attr_reader :label
+    end
+  end
+end
+if ARGV.empty?
+  class NestIf < NItem
+    def initialize(l) = @label = l
+    begin
+      attr_reader :label
+    end
+  end
+end
+p NestLast.new("last").label, NestOuter::NestMod.new("mod").label, NestIf.new("if").label

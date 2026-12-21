@@ -342,6 +342,31 @@ static int bcv_write_is_conditional(const NodeTable *nt, const int *par, int w) 
   return 0;
 }
 
+/* Does the parameter list under node n name nm? */
+static int bcv_params_name(const NodeTable *nt, int n, const char *nm, int depth) {
+  if (n < 0 || depth > 32) return 0;
+  const char *pn = nt_str(nt, n, "name");
+  if (pn && sp_streq(pn, nm)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (bcv_params_name(nt, ch, nm, depth + 1)) return 1;
+  return 0;
+}
+/* Is local write `w` to a parameter of the method, block or lambda around
+   it? The parameter holds what the call or the yield binds before any
+   write, a value no write names. */
+static int bcv_write_to_param(const NodeTable *nt, const int *par, int w) {
+  const char *nm = nt_str(nt, w, "name");
+  if (!nm) return 0;
+  for (int p = par[w], d = 0; p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode)
+      if (bcv_params_name(nt, nt_ref(nt, p, "parameters"), nm, 0)) return 1;
+    if (nt_is_scope_owner_kind(k)) return 0;
+  }
+  return 0;
+}
+
 int desugar_builtin_class_var_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -392,6 +417,8 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       if (!comp_is_local_write(nt_kind(nt, w)) || !nt_str(nt, w, "name")) continue;
       int wci = -1;
       const char *wc = bcv_write_class(c, &t, w, dyn, nilw, &wci);
+      /* (a parameter's: dynamic, bcv_write_to_param) */
+      if (bcv_write_to_param(nt, par, w)) wc = dyn, wci = -1;
       if (wc == nilw) { hasnil[wloc[w]] = 1; continue; }
       if (!wc) {
         int val = nt_ref(nt, w, "value");

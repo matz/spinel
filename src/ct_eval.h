@@ -128,6 +128,12 @@ typedef struct {
      method's answer on such a constant (`RESERVED_PARAMETERS_COMPAT.keys`,
      `%w[a b].freeze`). 0 leaves the read a name (CT_CONST). */
   int (*self_const)(void *host, int node, Mv *out);
+  /* macro mode: may statement or code `stmt`, run as written, reach a send
+     of a computed name, which may run any method of the program's: one that
+     changes any object the run holds (ct_residual_opaque) */
+  int (*self_sends_computed)(void *host, int stmt);
+  /* ...and how many such statements the run left as written */
+  int opaque;
   void *host;
   CtFrame *frames; int nframes, cframes;
   int frame, depth;   /* the frame running, and how many run */
@@ -136,6 +142,9 @@ typedef struct {
      of MV_UNDEF is one not known. One not listed is unset (nil), or not
      known when ivar_open. */
   CtLocal *ivar; int nivar, civar, ivar_open;
+  /* ...and how many effects had run before the last value the run took of
+     one (as CtRelied.after) */
+  int ivar_used;
   /* ...and the values written over that may have held a String (itself,
      or in an Array or Hash) no instance variable holds now (ivar_lost
      set when more than CT_IVAR_LOST_MAX were) */

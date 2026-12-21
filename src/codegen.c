@@ -5364,7 +5364,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans = 1; break; }
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
-        if (nm && sp_streq(nm, "name")) ans = 1;
+        /* A bare method(:m) binds the receiving class just as self.method(:m) does. */
+        if (nm && (sp_streq(nm, "name") || is_bound_method_maker(nm))) ans = 1;
         /* a bare call to a class method that reads its receiving class
            hands it this one's */
         else if (nm) {
@@ -32284,6 +32285,11 @@ static int class_gen_valeq(Compiler *c, int k) {
    that a later poly dispatch may name (#3399). */
 static void emit_method_prototypes(Compiler *c, Buf *b) {
   for (int s = 1; s < c->nscopes; s++) {
+    if (comp_capture_def_scope(c, s) == s) {
+      buf_printf(b, "static const sp_MethodDef _sp_def_%d = {%d, ", s, s);
+      emit_str_literal(b, comp_scope_def_name(c, &c->scopes[s]));
+      buf_puts(b, "};\n");
+    }
     if (!scope_is_emitted(c, s)) continue;
     emit_method_signature(c, &c->scopes[s], b);
     buf_puts(b, ";\n");

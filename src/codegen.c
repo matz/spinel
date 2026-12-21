@@ -1283,6 +1283,8 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
   int nn = cls && !ty_is_string(slot) &&
            (nil_ok == 0 || (nil_ok < 0 && (slot == TY_TIME || slot == TY_QUEUE || slot == TY_MUTEX || slot == TY_CONDVAR)));
   if (nn) buf_printf(b, "SP_RBS_CHECK_CLS_NN(%s, %s, \"", expr, cls);
+  /* (an object of the program's whose class defines #to_str is that String, as an unboxed argument is converted) */
+  else if (cls && ty_is_string(slot)) buf_printf(b, "SP_RBS_CHECK_CLS(sp_rbs_str_arg(%s), %s, \"", expr, cls);
   else if (cls) buf_printf(b, "SP_RBS_CHECK_CLS(%s, %s, \"", expr, cls);
   else buf_printf(b, "SP_RBS_CHECK_TAG(%s, %s, \"", expr, tag);
   for (const char *p2 = slotname ? slotname : "?"; *p2; p2++) {
@@ -11559,8 +11561,11 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
         /* A parameter of an iteration block around this one (cell_shadow:
            the loop publishes its cell each iteration) is bound outside the
            body even when nothing else there names it. */
-        if (!encl->body || encl->body < 0) continue;
-        if (!name_used_outside(c, encl->body, blk, nm) &&
+        /* (a parameter of the enclosing method is bound outside the body
+           too, the body naming it nowhere else: `def run(label)` with the
+           block writing `label`) */
+        if (!lv->is_param && (!encl->body || encl->body < 0)) continue;
+        if (!lv->is_param && !name_used_outside(c, encl->body, blk, nm) &&
             !(lv->cell_shadow && name_param_of_block_around(c, encl->body, blk, nm))) continue;
       }
       nameset_add(&caps, nm);

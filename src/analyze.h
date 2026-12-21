@@ -1925,6 +1925,8 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 /* A block's value: its tail type joined with every `next` value, an empty
    container handed to `next` included. */
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
+/* A fold's Array or Hash accumulator beside a `next` value of another kind */
+int fold_container_next_other_kind(Compiler *c, int body, TyKind acc);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
 /* The slots a block reads under an iteration arm, resolved through the

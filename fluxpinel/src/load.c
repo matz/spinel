@@ -1153,6 +1153,7 @@ static sp_RbVal fx_require_lib(const char *name) {
   if (fx_lib_in(name, builtin)) {
     fx_feature_loaded = 1;
     fx_feature_add(name);
+    fx_methods_gen++;
     /* rbconfig and rubygems: CRuby has RbConfig and Gem before the program,
        so a require answers false, and the autoloads of fx_global_init
        define them at the first read. With --disable-gems it has neither,

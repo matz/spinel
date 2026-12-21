@@ -1351,7 +1351,14 @@ static int fx_method_before(const FxClass *c, const FxMethod *m) {
    builtin class come before its included modules, as in CRuby. */
 static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name) {
   if (fx_is_fx_object(recv) || !m || !m->owner->is_module) return 0;
-  if (fx_method_before(fx_class_of(recv), m)) return 0;
+  const FxClass *cls = fx_class_of(recv);
+  if (fx_method_before(cls, m)) return 0;
+  /* a module extended onto or prepended to recv's singleton class comes before cls */
+  const FxClass *sg = fx_singleton_of(recv, 0);
+  if (sg) {
+    for (const FxEntry *e = fx_anc_first(sg); e && e->mod != cls; e = fx_anc_next(e))
+      if (e->mod == m->owner) return 0;
+  }
   return fx_rs_own(recv, name);
 }
 
@@ -1360,6 +1367,15 @@ static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name
    the builtin methods answer. Kernel is left out. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name) {
   return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_instance(k->name, sp_sym_to_s(name));
+}
+
+/* Whether the builtin class k has the instance method name of its own in
+   CRuby (public or private). Its own methods come before modules that k
+   includes, so a lookup stops at k unless k's table overrides name. */
+static int fx_builtin_own_has(const FxClass *k, sp_sym name) {
+  if (k->is_module || k->cls_id >= 0) return 0;
+  const char *mn = sp_sym_to_s(name);
+  return fx_rs_own_bound_of(k->name, mn) || fx_rs_own_private_of(k->name, mn);
 }
 
 /* Whether the builtin class k, Class or Module, has the public method name
@@ -1377,6 +1393,7 @@ static SP_NOINLINE FxMethod *fx_find_method_slow(const FxClass *c, sp_sym name) 
     FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
     if (fx_builtin_module_has(e->mod, name)) return NULL;
+    if (!c->attached && fx_builtin_own_has(e->mod, name)) return NULL;
   }
   return NULL;
 }
@@ -1476,6 +1493,9 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
       return s->kind == FX_M_UNDEF ? NULL : s;
     }
     if (fx_builtin_module_has(e->mod, name)) return NULL;
+    /* a builtin class's own native method comes before modules included in
+       that class (or later ancestors), unless overridden in the class's table */
+    if (!c->attached && fx_builtin_own_has(e->mod, name)) return NULL;
     /* a class method: after the singleton classes, a builtin method of
        Class or Module comes before a method that the program gives to
        a later class (Object#inspect is after Module#inspect) */

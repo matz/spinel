@@ -1005,6 +1005,7 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 /* A receiver value already known at the call site, independent of the static owner. */
 const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
+const char *emit_bound_cmethod_cls_arg(Compiler *c, int mi, int recv_cls, const char *bm, Buf *b);
 /* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg;
    oint_subj: non-NULL when subj is the payload of an optional numeric sp_oint/sp_ofloat) */
 int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oint_subj, TyKind pt, TyKind ety, int node, int boxed, const char *cls, Buf *b);

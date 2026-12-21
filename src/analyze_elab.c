@@ -14399,6 +14399,11 @@ static int lr_super(Compiler *c, int cls) {
   LrClass *k = lr_class(c->lrec, cls);
   if (k && k->has_sup && lr_later(c, &k->sup, k->sup_ref) >= 0) return k->sup;   /* the record's, which it has while it is made */
   if (c->classes[cls].parent >= 0) return c->classes[cls].parent;
+  /* (a Struct.new or Data.define class: Struct or Data, where the program reopens it) */
+  if (c->classes[cls].is_struct || c->classes[cls].is_data) {
+    int b = comp_core_class(c, c->classes[cls].is_data ? CORE_DATA : CORE_STRUCT);
+    if (b >= 0 && b != cls && !c->classes[b].is_struct && !c->classes[b].is_data) return b;
+  }
   return comp_class_is_module(c, &c->classes[cls]) ? LR_UNKNOWN_CLASS : LR_MAIN;
 }
 /* The depth bound of the walks along a chain: a chain, with the modules

@@ -14,6 +14,9 @@ extern __attribute__((noreturn)) void sp_raise_cls(const char *cls, const char *
 extern char *sp_str_alloc_ext(size_t len);   /* string heap; sp_alloc.h cannot be included here */
 extern __attribute__((noreturn)) void sp_oom_die(void);   /* sp_gc.h, same include constraint */
 const char *sp_sprintf(const char *fmt, ...);  /* defined in the generated TU */
+/* mruby_shim.h's mrb_raise: a zero divisor raises ZeroDivisionError into the
+   rescue net rather than leaving through fprintf+exit */
+void sp_bigint_raise_zerodiv(const char *msg) { sp_raise_cls("ZeroDivisionError", msg); }
 
 #include "mruby_bigint.inc"
 

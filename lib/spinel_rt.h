@@ -12652,15 +12652,9 @@ static SP_O0_INLINE sp_RbVal sp_exc_tag_acc(sp_Exception *e) {
 }
 
 
-/* Cross-TU bridge for sp_bigint.c (compiled as a separate translation
-   unit; can't see static helpers in this header). Defined non-static
-   so sp_bigint.c's mrb_raise macro can dispatch into spinel's
-   longjmp-based rescue net rather than fprintf+exit. */
-#ifdef SPINEL_EXT_HOST
+/* sp_bigint.c's mrb_raise into spinel's longjmp-based rescue net, rather than
+   fprintf+exit: defined there (lib/sp_bigint.c) */
 void sp_bigint_raise_zerodiv(const char *msg);
-#else
-void sp_bigint_raise_zerodiv(const char *msg) { sp_raise_cls("ZeroDivisionError", msg); }
-#endif
 /* sp_exc_is_a: lib/sp_exc.c (takes volatile sp_Exception *) */
 
 /* A non-local control-flow unwind -- a proc `return` or a `throw` -- runs the

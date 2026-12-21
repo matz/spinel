@@ -6228,6 +6228,42 @@ static const NodeTable *g_yso_nt;
 static unsigned long g_yso_edits;
 static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
 static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit set, ascending */
+/* whether node is a read of the `&blk` parameter of the def of scope s */
+static int reads_own_blk_param(const NodeTable *nt, const Scope *s, int node) {
+  if (!s->blk_param || !s->blk_param[0] || node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
+  const char *n = nt_str(nt, node, "name");
+  return n && sp_streq(n, s->blk_param);
+}
+/* The other ways a def hands its self to its caller's block: `blk.call(self)`, and `tap2(&blk)` (or
+   `self.tap2(&blk)`) where tap2 does */
+static void yields_self_through_blk(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int changed = 1, round = 0; changed && round < 8; round++) {
+    changed = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      Scope *s = comp_scope_of(c, k);
+      if (!s || !s->blk_param) continue;
+      int recv = nt_ref(nt, k, "receiver"), blk = nt_ref(nt, k, "block");
+      const char *nm = nt_str(nt, k, "name");
+      if (!nm) continue;
+      unsigned mask = 0;
+      if (sp_streq(nm, "call") && reads_own_blk_param(nt, s, recv)) {
+        int an = 0;
+        const int *av = nt_call_args(nt, k, &an);
+        for (int i = 0; i < an && i < 32; i++)
+          if (nt_kind(nt, av[i]) == NK_SelfNode) mask |= 1u << i;
+      }
+      else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+               reads_own_blk_param(nt, s, nt_ref(nt, blk, "expression")) &&
+               (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
+        for (int q = 0; q < c->nscopes; q++)
+          if (g_yso[q] && c->scopes[q].name && sp_streq(c->scopes[q].name, nm)) mask |= g_yso[q];
+      }
+      int si = (int)(s - c->scopes);
+      if (mask & ~g_yso[si]) { g_yso[si] |= mask; changed = 1; }
+    }
+  }
+}
 static void yields_self_index(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_yso_nt == nt && g_yso_ver == nt->version && g_yso_edits == nt->edits && g_yso_count == nt->count &&
@@ -6248,6 +6284,7 @@ static void yields_self_index(Compiler *c) {
     for (int i = 0; i < an && i < 32; i++)
       if (nt_kind(nt, av[i]) == NK_SelfNode) g_yso[yi] |= 1u << i;
   }
+  yields_self_through_blk(c);
   g_yso_nlist = 0;
   for (int q = 0; q < c->nscopes; q++)
     if (g_yso[q]) {
@@ -6256,7 +6293,6 @@ static void yields_self_index(Compiler *c) {
     }
 }
 static unsigned yields_self_mask(Compiler *c, int q) {
-  if (!c->scopes[q].yields) return 0;
   yields_self_index(c);
   return g_yso[q];
 }

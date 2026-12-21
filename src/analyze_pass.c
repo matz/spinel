@@ -11323,7 +11323,8 @@ int is_fresh_array(Compiler *c, int v) {
     return fresh_array_builtin_name(nm) && !is_to_a_name(nm) && !c->has_arysub &&
            !an_user_defines_method(c, nm) && !program_defines_cmethod(c, nm) && an_alias_first(c, nm) < 0 &&
            !an_native_defines_method(c, nm) &&
-           !an_user_defines_method(c, "method_missing") && !program_names_methods_at_run_time(c) &&
+           !an_user_defines_method(c, "method_missing") && !program_defines_cmethod(c, "method_missing") &&
+           !program_names_methods_at_run_time(c) &&
            !program_spells_method_name(c, nm);
   }
   if (ty_is_untyped(rt)) return 0;

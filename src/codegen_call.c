@@ -2917,7 +2917,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     buf_puts(&cb, "(");
     /* the receiving-class token, when the body reads it: the class this arm's
        case selected (#4217) */
-    const char *lead = rarm8 ? (buf_puts(&cb, rcls8), ", ") : emit_cmethod_self_cls_arg(c, cmi8[i], ccls8[i], rcls8, &cb);
+    const char *lead = rarm8 ? emit_cmethod_class_value_arg(c, cmi8[i], rcls8, &cb) : emit_cmethod_self_cls_arg(c, cmi8[i], ccls8[i], rcls8, &cb);
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
     emit_poly_arm_args(c, ks, ks, &L, &pargs, NULL, lead, &pre, &cb);
@@ -21727,7 +21727,7 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
   Buf cb; memset(&cb, 0, sizeof cb);
   int ksym = a->proc_form >= 0 ? a->proc_form : a->method;
   buf_printf(&cb, "%s(", mc_method(c, &c->scopes[ksym]));
-  const char *leadk = rarm ? (buf_puts(&cb, rcls), ", ") : emit_cmethod_self_cls_arg(c, ksym, a->cls, rcls, &cb);
+  const char *leadk = rarm ? emit_cmethod_class_value_arg(c, ksym, rcls, &cb) : emit_cmethod_self_cls_arg(c, ksym, a->cls, rcls, &cb);
   /* What the binding puts ahead of the call -- a count or keyword
      check and its ArgumentError, a splat's gather, a `**` merge --
      belongs to this arm alone: in the statement's prelude it ran
@@ -27764,16 +27764,9 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
   CgClassArg saved_arg = class_arg_enter();
   Buf clsarg = {0};
   int mi = (int)(tm - c->scopes);
-  const char *clslead;
-  if (src->bm && self_cls >= 0 && cmethod_takes_self_cls(c, tm)) {
-    /* An escaped Method carries its receiver even when the capture site
-       is unknown. A classless wrapper still uses its static binding. */
-    char value[160];
-    snprintf(value, sizeof value, "(%s->self_kind == SP_BM_SELF_CLASS ? sp_bm_self_class(%s) : ((sp_Class){%d, NULL}))",
-             src->bm, src->bm, self_cls);
-    clslead = emit_cmethod_class_value_arg(c, mi, value, &clsarg);
-  }
-  else clslead = emit_cmethod_self_cls_arg(c, mi, self_cls, NULL, &clsarg);
+  const char *clslead = src->bm && self_cls >= 0
+    ? emit_bound_cmethod_cls_arg(c, mi, self_cls, src->bm, &clsarg)
+    : emit_cmethod_self_cls_arg(c, mi, self_cls, NULL, &clsarg);
   if (bind && tm->rest_idx >= 0) buf_puts(pb, "  SP_GC_SAVE();\n");
   buf_puts(pb, src->preamble);
   /* the block a `.call { }` or `.call(&b)` gave this call (_sp_proc_blk),
@@ -29082,7 +29075,11 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   const char *lead = "";
   if (boxed_self) { buf_printf(&args, "%s", selfp); lead = ", "; }
   else if (self_ful) { buf_printf(&args, "_t%d->self", tr); lead = ", "; }
-  else lead = emit_cmethod_self_cls_arg(c, target, method_node_recv_class(c, recv, tm->class_id), NULL, &args);
+  else if (tm_abi.takes_self_cls) {
+    char bm[24];
+    snprintf(bm, sizeof bm, "_t%d", tr);
+    lead = emit_bound_cmethod_cls_arg(c, target, method_node_recv_class(c, recv, tm->class_id), bm, &args);
+  }
   {
     /* (a bind_call's first argument is the receiver the Method was bound
        to: the arguments after it are the call's) */

@@ -1,0 +1,27 @@
+[4, 0]
+[2, 1]
+[4, 0]
+[2, 1]
+[4, 0]
+[2, 1]
+true
+[5, 0]
+SubSub
+[7, 0]
+[8, 1]
+true
+[[4, 0], [2, 1]]
+[0, 8]
+[0, 4]
+[1, 2]
+Sub
+:own
+1
+[4, 0]
+asked
+3
+nil
+nil
+1
+[[6, 0]]
+undefined method 'nosuch' for an instance of Array

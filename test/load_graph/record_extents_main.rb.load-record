@@ -129,8 +129,9 @@ block define_singleton_method line 110: later
 block define_singleton_method line 111: later
 block define_method line 112: later
 block each line 506: assumed
-block new line 524: later
-block each line 526: assumed
+block lambda line 528: later
+block new line 534: later
+block each line 536: assumed
 class K: body#5
 class G: body#27
 class H: body#58
@@ -227,5 +228,6 @@ extent region line 1: from=#11 sure=#11 count=once kept=no
 extent def lib_m line 1: from=never sure=never count=zero kept=no
 extent def __enum_each_with_index__0 line 503: from=never sure=never count=zero kept=no
 extent block each line 506: from=never sure=never count=zero kept=no
-extent block new line 524: from=never sure=never count=zero kept=yes
-extent block each line 526: from=never sure=never count=zero kept=no
+extent block lambda line 528: from=never sure=never count=zero kept=yes
+extent block new line 534: from=never sure=never count=zero kept=yes
+extent block each line 536: from=never sure=never count=zero kept=no

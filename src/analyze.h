@@ -512,6 +512,7 @@ int elab_name_body_held(Compiler *c, const char *name, int cls);
    tell, or for p with no point */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may stmt, run, make a def of name (a statement a macro's run leaves as written) */
+int elab_stmt_sends_computed(Compiler *c, int stmt);   /* ...reach a send of a computed name, which may write any variable */
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_class_remove_builtin(Compiler *c, int node, int cls);
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -1018,8 +1019,13 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
    which version the call meets. post: the call may also run in the
    post-load phase, once the load is over (an exit handler's body, or one
    a handler runs: LoadRecord.post), so the window reaches past `to` into the
-   versions bodies make there (an exit handler's, a method only one calls). */
-typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post; } ElabWindow;
+   versions bodies make there (an exit handler's, a method only one calls).
+   after: the call runs in the post-load phase only (in an exit handler's
+   body, or in a method whose body first runs there: LrExt.from LR_POST), so
+   every statement of the load, `from`'s own included, has run before it;
+   never where the program may keep a handler's Proc (at_exit's answer) and
+   call it during the load. */
+typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post, after; } ElabWindow;
 int elab_call_window(Compiler *c, int id, ElabWindow *w);
 /* is the def (a DefNode) made before call id can first run, in the order the load phase runs, so that every run of the call
    finds it? 0 where the record cannot say (a call in a closure that may run ahead of it, a def under a condition's window) */
@@ -1164,6 +1170,9 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
    a user history always stops the search before the builtin fallback. */
 /* Adjacent cells joined by and_next are one path through nested includes. */
 typedef struct { int before, cell, and_next, absent; } ElabCaptureInclude;
+/* A visibility entry owns inherited versions starting at from, until
+   removal exposes the next entry. Recorded in lookup order. */
+typedef struct { int from, owner; } ElabCaptureForward;
 typedef struct {
   ElabCaptureInclude *items;
   int n, covered;
@@ -1171,7 +1180,8 @@ typedef struct {
   int placed;  /* the capture runs at this point, not at a later call */
   int later;   /* a builtin include is still ahead of the capture */
   int fixed;   /* a builtin answers without a guarded include */
-  int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
+  ElabCaptureForward *forwards;
+  int nforwards, cforwards, track_forwards;  /* caller frees forwards when requested */
 } ElabCaptureIncludes;
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes);

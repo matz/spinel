@@ -21,3 +21,10 @@ class K
 end
 def mk = Class.new(K) { mk(1) if ARGV.size > 99; def v = 1 }
 p K.subclasses.size
+
+def probe(k = self.class) = k
+def mk3 = Class.new do
+  probe
+  def who = 1
+end
+p mk3 == mk3

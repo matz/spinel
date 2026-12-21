@@ -1049,21 +1049,12 @@ typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int retv
 void emit_restart_region_open(Buf *b, int label, int indent);
 void emit_restart_region_close(Buf *b, const EnsureCtx *region, int indent);
 
-/* One entry per rescue body currently being emitted. exc_base records
-   g_exc_frame_depth at that body's entry so a non-local exit can tell which
-   rescue bodies it crosses (those with exc_base >= the exit's frame base) and
-   pop their sp_exc_handling entries (sp_rescue_sp). */
-typedef struct { int exc_base; } RescueSave;
 typedef struct {
-  EnsureCtx  ensure[MAX_ENSURE_DEPTH];
-  RescueSave rescue_save[MAX_ENSURE_DEPTH];
+  EnsureCtx ensure[MAX_ENSURE_DEPTH];
 } CgEnsureStacks;
 extern CgEnsureStacks g_eh;
-/* Emit the pop that leaves the exception frames above pop_base AND pops the
-   sp_rescue_sp handler for each rescue body crossed. Replaces the bare
-   `sp_exc_top -= N;` emission at every non-local-exit site. When guard != NULL
-   (deferred return), both are wrapped in `if (guard) { ... }`. Returns 1 if it
-   emitted anything. */
+void emit_jump_handler_save(Buf *b, int indent, int t);
+void emit_jump_handler_restore(Buf *b, int indent, int t);
 void emit_rescue_pops_to(Buf *b, int rescue_base);
 /* Unwind the rescue frames and jump back to the begin that retry restarts. */
 void emit_retry_jump(Compiler *c, int id, Buf *b);
@@ -1072,8 +1063,9 @@ void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer);
 void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
 void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
-int emit_frame_unwind(Buf *b, int pop_base, const char *guard);
-int rescues_crossed(int pop_base);
+/* Unwind to the target's independent exception and handled depths.
+   A deferred return supplies its guard. Returns 1 if any pops were emitted. */
+int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard);
 
 /* First-class Proc support and out-of-line poly dispatch functions:
    definitions accumulate in g_pbuf.procs / g_pbuf.pd_defs and prototypes in

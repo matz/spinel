@@ -1716,11 +1716,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_exc_top[sp_catch_top] = sp_exc_top;\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_rootmark[sp_catch_top] = sp_gc_nroots;\n");
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_catch_top++;\n");
-    /* a throw out of an ensure body drops the exception that body had in
-       flight: the landing gives back the one in flight here */
-    int cic = g_cgp.uses_ensure ? ++g_tmp : 0;
-    /* ...and the handler stack, which such a body pushed it on as $! */
-    if (cic) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "void *_cic%d = sp_inflight_cause; int _cicr%d = sp_rescue_sp;\n", cic, cic); }
+    emit_jump_handler_save(g_pre, g_indent, t);
     /* A throw can leave a method with a Proc return home at this same
        exception depth. Restore the chain that was live at catch entry. */
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_proc_home *_cph%d = sp_proc_ret_head;\n", t);
@@ -1773,7 +1769,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_catch_top--;\n");
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_catch_rootmark[sp_catch_top];\n");
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_proc_ret_head = _cph%d;\n", t);
-    if (cic) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_inflight_cause = _cic%d; sp_rescue_sp = _cicr%d;\n", cic, cic); }
+    emit_jump_handler_restore(g_pre, g_indent + 1, t);
     emit_indent(g_pre, g_indent + 1);
     /* a kind with an unbox of its own reads through it (emit_unbox_text): a
        String thrown as a mutable String's box carries the handle, not the

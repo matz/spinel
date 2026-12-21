@@ -342,6 +342,10 @@ exception, rescue and ensure stacks. Only the rescue clauses install
 their begin's retry target. A nested begin's body can still retry the
 enclosing rescue. The jump runs intervening ensure clauses in order
 and leaves the target begin's own ensure for its eventual exit.
+A dynamic rescue class expression counts as a handled exception scope
+while it runs. A restart unwinds that scope before polling for signals.
+A throw or block break evaluates its value with the current exception
+still live. Its landing restores the saved handler depth.
 
 ## Views
 

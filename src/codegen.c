@@ -10076,25 +10076,14 @@ static void emit_lambda_home_enter(Buf *b) {
 static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *capst, size_t cap);
 static void emit_env_decl(Compiler *c, const Scope *dm);
 /* An emitted function owns its exception frames and C labels. The
-   surrounding function can still be inside a rescue or ensure. Only
-   save the live prefix of each stack, usually empty. CgEmitState
-   restores the depths and local names when we leave. */
-typedef struct {
-  EnsureCtx *ensures;
-  RescueSave *rescues;
-} SavedHandlers;
-
-static SavedHandlers enter_function_handlers(void) {
-  SavedHandlers saved = {0};
+   surrounding function can still be inside an ensure. CgEmitState
+   restores the depths, so only save the live ensure entries. */
+static EnsureCtx *enter_function_handlers(void) {
+  EnsureCtx *saved = NULL;
   if (g_cg.fn.ensure_depth) {
     size_t n = sizeof(EnsureCtx) * (size_t)g_cg.fn.ensure_depth;
-    saved.ensures = sp_xmalloc(n);
-    memcpy(saved.ensures, g_eh.ensure, n);
-  }
-  if (g_cg.fn.rescue_save_depth) {
-    size_t n = sizeof(RescueSave) * (size_t)g_cg.fn.rescue_save_depth;
-    saved.rescues = sp_xmalloc(n);
-    memcpy(saved.rescues, g_eh.rescue_save, n);
+    saved = sp_xmalloc(n);
+    memcpy(saved, g_eh.ensure, n);
   }
   g_cg.fn.ensure_depth = 0;
   g_cg.fn.method_pr_rescue_depth = g_cg.fn.method_pr_ensure_depth = 0;
@@ -10103,11 +10092,10 @@ static SavedHandlers enter_function_handlers(void) {
   return saved;
 }
 
-static void restore_function_handlers(SavedHandlers saved) {
-  if (saved.ensures) memcpy(g_eh.ensure, saved.ensures, sizeof(EnsureCtx) * (size_t)g_cg.fn.ensure_depth);
-  if (saved.rescues) memcpy(g_eh.rescue_save, saved.rescues, sizeof(RescueSave) * (size_t)g_cg.fn.rescue_save_depth);
-  free(saved.ensures);
-  free(saved.rescues);
+static void restore_function_handlers(EnsureCtx *saved) {
+  if (!saved) return;
+  memcpy(g_eh.ensure, saved, sizeof(EnsureCtx) * (size_t)g_cg.fn.ensure_depth);
+  free(saved);
 }
 
 static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
@@ -10306,7 +10294,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   /* and for a delivered Signal.trap */
   if (sig_polls() && poll_scope_on_cycle(c, (int)(s - c->scopes)) && !poll_pure_method(c, (int)(s - c->scopes)))
     buf_printf(b, "    %s;\n", sig_poll_stmt());
-  SavedHandlers handlers = enter_function_handlers();
+  EnsureCtx *handlers = enter_function_handlers();
   g_cg.self.emitting_class_id = s->class_id;
   /* A proc form holds its block as a real parameter and lowers `yield` to a
      call on it, exactly as a lowered yield method does -- so a nested lifted
@@ -11692,7 +11680,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
   /* Save global emission state */
   CgPre sv_pre = cg_pre_enter(NULL, 1);
   CgEmitState sv_cg = g_cg;
-  SavedHandlers handlers = enter_function_handlers();
+  EnsureCtx *handlers = enter_function_handlers();
   const char *sv_self = sv_cg.self.self;
   g_cg.fn.c_ret_void = 1;   /* the C function is `static void` */
   /* A `return` written in a fiber/thread body cannot reach its home method:
@@ -13335,7 +13323,7 @@ static int proc_takes_ie_boxed_self(Compiler *c, int create, int body, int class
    the C function that constructs this Proc. */
 typedef struct {
   CgEmitState outer;
-  SavedHandlers handlers;
+  EnsureCtx *handlers;
   CgPre pre;
   RenPark ren;
   int bridge_dflt;

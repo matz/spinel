@@ -26367,11 +26367,12 @@ static int dmo_name_defined(const NodeTable *cnt, const char *x, const char *cls
   return 0;
 }
 
-/* Is x a method the builtin class keeps private (initialize, a private Kernel or Object method): an alias of it is
-   private, where define_method makes the section's */
-static int dmo_builtin_private(const char *cls, const char *x) {
-  return !x || is_implicitly_private_name(x) || kernel_private_method(x) || builtin_private_object_method(x) ||
-         builtin_private_method(cls, x) != NULL;
+/* Is x a method the builtin class (through its ancestors) has, and public: an alias of a private one (initialize,
+   method_missing, a private Kernel method) is private, where define_method makes the section's; the core table
+   is what the alias reads (lr_original_vis), and an unknown name raises NameError at instance_method */
+static int dmo_builtin_public(const char *cls, const char *x) {
+  int v = x ? core_method_vis(cls, x, 1, NULL) : -1;
+  return v > 0 && core_vis_of_bit(v) == SP_VIS_PUBLIC;
 }
 
 /* `define_method(:m, A.instance_method(:x))` in the body of class owner, A a class of the program: CRuby binds A's x
@@ -26400,7 +26401,7 @@ static int dmo_class_bind(const NodeTable *nt, int owner, const char *cn, int sr
      CRuby binds it -- 2. A bind_call would dispatch on the receiver, whose class may define x again.) */
   if ((sp_streq(anc, "String") || sp_streq(anc, "Array") || sp_streq(anc, "Hash")) &&
       nt_kind(nt, sv[0]) == NK_SymbolNode && dmo_class_descends(nt, own, anc, 0) == 1 && !dmo_chain_written(nt, own, anc, 0) &&
-      !dmo_name_defined(nt, nt_str(nt, sv[0], "value"), own) && !dmo_builtin_private(anc, nt_str(nt, sv[0], "value")))
+      !dmo_name_defined(nt, nt_str(nt, sv[0], "value"), own) && dmo_builtin_public(anc, nt_str(nt, sv[0], "value")))
     return 2;
   /* (a builtin class, not a module and not Object or BasicObject, is no class owner is under where owner's chain
      is the program's classes alone up to Object: CRuby raises the same TypeError) */

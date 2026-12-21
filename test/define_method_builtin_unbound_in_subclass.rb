@@ -52,3 +52,19 @@ class Init < String
   define_method(:re_init, String.instance_method(:initialize))
 end
 p Init.private_method_defined?(:re_init)
+# a public method of the builtin whose name Kernel keeps private (select) is still aliased; method_missing is not
+class A < Array
+  define_method(:pick, Array.instance_method(:select))
+end
+p A.new([1, 2, 3]).pick(&:odd?)
+class H < Hash
+  define_method(:pick, Hash.instance_method(:select))
+end
+h = H.new
+h[:a] = 1
+h[:b] = 2
+p h.pick { |k, v| v > 1 }
+class Mm < String
+  define_method(:mm, String.instance_method(:method_missing))
+end
+p Mm.private_method_defined?(:mm)

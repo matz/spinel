@@ -4320,6 +4320,28 @@ static int emit_constant_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      hold the module, CRuby's NameError where it did not */
   int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   if (!slot && cmod >= 0 && ccls >= 0 && cmod < c->nclasses && ccls < c->nclasses) {
+    /* (a constant of the name later in the lookup, cmx_alt: where the class
+       does not hold the module, the read is that one's, of the same type) */
+    int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
+    if (alt >= 0) {
+      int own = nt_const_id(nt, id);
+      const LocalVar *la = comp_const_at(c, id);
+      nt_const_id_set((NodeTable *)nt, id, alt);
+      const LocalVar *lb = comp_const_at(c, id);
+      Buf vb = {0};
+      int ok = la && lb && la != lb && la->type == lb->type;
+      if (ok) emit_constant_expr_plain(c, id, &vb, nt, ty_k, slot);
+      nt_const_id_set((NodeTable *)nt, id, own);
+      if (ok) {
+        Buf va = {0};
+        int r = emit_constant_expr_plain(c, id, &va, nt, ty_k, slot);
+        buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (%s) : (%s))", ccls, cmod,
+                   va.p ? va.p : "0", vb.p ? vb.p : "0");
+        free(va.p); free(vb.p);
+        return r;
+      }
+      free(vb.p);
+    }
     const char *cn = class_ruby_name(c, ccls), *nm = nt_str(nt, id, "name");
     buf_printf(b, "((sp_class_le((sp_Class){%d}, (sp_Class){%d}) || (sp_raise_cls(\"NameError\", \"uninitialized constant ", ccls, cmod);
     emit_c_escaped(b, cn ? cn : "");

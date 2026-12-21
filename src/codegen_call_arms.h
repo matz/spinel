@@ -168,6 +168,7 @@ int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, con
 int method_hidden_from_reflection(Compiler *c, int cid, const char *m);
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
+void emit_instance_arm_match(Compiler *c, const CplanInstanceArm *a, Buf *b);
 struct CplanCells;
 void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
 /* The test ahead of public_method capture id (CallPlan.closed CP_CLOSED_RUN) of ci's method mn (on side sg): CRuby's
@@ -538,6 +539,8 @@ int builtin_comparable_arity(const char *m);
 int builtin_numeric_owns(const char *cls, const char *m);
 int builtin_numeric_arity(const char *m, int *out);
 void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, Buf *b);
+void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const char *cls, Buf *b);
+void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b);
 void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *sym, const int *argv, int argc, Buf *b);
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b);
 int emit_bind_call_target(Compiler *c, int id, int recv, int target, const int *argv, int argc, Buf *b);

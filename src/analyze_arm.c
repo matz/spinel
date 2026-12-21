@@ -246,6 +246,11 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
              (br.kind == RK_BOXED || bt == TY_UNKNOWN))
       acc_ty = TY_POLY;
   }
+  /* (an Array or Hash seed beside a `next` of another kind, `next 1..2 if c; m.push(v)`: either, boxed, as the
+     inference has it, fold_container_next_other_kind) */
+  if (init >= 0 && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
+      fold_container_next_other_kind(c, nt_ref(nt, block, "body"), acc_ty))
+    acc_ty = TY_POLY;
   /* A block that may answer nil leaves nil in the accumulator, which the
      slot of a number, a Symbol or a boolean seed cannot hold: accumulate
      boxed, as the inference types the fold (fold_block_may_answer_nil) */

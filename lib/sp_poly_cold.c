@@ -4120,6 +4120,19 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v) {
                           sp_obj_cls_name_fn ? sp_obj_cls_name_fn((int)v.cls_id) : "Object"));
   return NULL;
 }
+/* A boxed object of the program's on its way into a slot a signature types
+   as String: one whose class defines #to_str is that String, as an argument
+   the call passes unboxed is converted. One without it is handed back for
+   the signature's check to refuse. */
+sp_RbVal sp_rbs_str_arg_obj(sp_RbVal v) {
+  if (!v.v.p || !sp_obj_to_str_fn) return v;
+  SP_GC_ROOT_RBVAL(v);
+  int found;
+  sp_RbVal r = sp_obj_to_str_fn((int)v.cls_id, v.v.p, &found);
+  if (!found) return v;
+  if (r.tag == SP_TAG_NIL || !sp_rbval_is_string(r)) (void)sp_obj_to_str_answer(r, sp_poly_class_name(v));
+  return r;
+}
 
 const char *sp_str_cmp_conv(sp_RbVal r, sp_RbVal obj) {
   /* a shared String's handle is a String too (sp_obj_conv_str_of) */
@@ -6656,7 +6669,6 @@ typedef struct {
   sp_PolyArray *group;
   sp_int index;
   sp_RunKind kind;
-  sp_sym separator, alone;     /* chunk's :_separator and :_alone */
   sp_bool has_pending, done;
 } sp_AdjacentRun;
 
@@ -6687,8 +6699,6 @@ static sp_EnumDirect *sp_adjacent_run_fresh(sp_EnumDirect *direct) {
   }
   run->predicate = source->predicate;
   run->kind = source->kind;
-  run->separator = source->separator;
-  run->alone = source->alone;
   return &run->direct;
 }
 
@@ -6715,15 +6725,16 @@ static void sp_adjacent_run_open(sp_AdjacentRun *run, sp_RbVal item) {
   sp_gc_wb(run); run->group = group;
 }
 
-/* One chunk element: whether it closes the open run into *out. A nil or
-   :_separator key drops the element, :_alone puts it in a run of its own
+/* One chunk element: whether it closes the open run into *out. The key's
+   role (sp_chunk_key_role) drops the element or puts it in a run of its own
    (pending when a run closes before it), as the materialized chunk does. */
 static sp_bool sp_chunk_run_step(sp_AdjacentRun *run, sp_RbVal item, sp_RbVal *out) {
   SP_GC_ROOT_RBVAL(item);
   sp_RbVal key = sp_penum_call1(run->predicate, item);
   SP_GC_ROOT_RBVAL(key);
-  sp_bool dropped = key.tag == SP_TAG_NIL || (key.tag == SP_TAG_SYM && key.v.i == run->separator);
-  sp_bool alone = key.tag == SP_TAG_SYM && key.v.i == run->alone;
+  sp_ChunkKeyRole role = sp_chunk_key_role(key);
+  sp_bool dropped = role == SP_CHUNK_DROP;
+  sp_bool alone = role == SP_CHUNK_ALONE;
   sp_bool closes = run->group && (dropped || alone || !sp_poly_rb_equal(run->previous, key));
   if (closes) *out = sp_adjacent_run_close(run);
   if (dropped) return closes;
@@ -6909,8 +6920,7 @@ SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicat
   sp_poly_iter_check(source, meth);
   sp_AdjacentRun *saved = (sp_AdjacentRun *)sp_gc_alloc(sizeof *saved, NULL, sp_adjacent_run_scan);
   *saved = (sp_AdjacentRun){.direct = {.fresh = sp_adjacent_run_fresh, .pull = sp_adjacent_run_pull},
-                           .source = source, .predicate = predicate, .kind = kind,
-                           .separator = sp_sym_intern("_separator"), .alone = sp_sym_intern("_alone")};
+                           .source = source, .predicate = predicate, .kind = kind};
   sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
   e->has_src = TRUE;
   return sp_enum_as_gen(e);
@@ -11313,7 +11323,7 @@ sp_RbVal sp_poly_fetch(sp_RbVal recv, sp_RbVal key, int has_dflt, sp_RbVal dflt)
   if (recv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(recv.cls_id) || recv.cls_id == SP_BUILTIN_THREAD)) {
     if (sp_poly_has_key(recv, key)) return sp_poly_index_poly(recv, key);
     if (has_dflt) return dflt;
-    if (recv.cls_id == SP_BUILTIN_THREAD) sp_exc_stage_recv(recv);
+    if (recv.cls_id == SP_BUILTIN_THREAD) { sp_exc_stage_recv(recv); sp_raise_key_not_found_whole(key); }
     sp_raise_key_not_found(key);
   }
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) {
@@ -20332,7 +20342,15 @@ static void sp_key_insp_run(void *p) {
   struct sp_key_insp *k = (struct sp_key_insp *)p;
   k->text = sp_poly_inspect(k->key);
 }
+static SP_NORETURN void sp_raise_key_missing(const sp_raise_site_t *site, sp_RbVal key, int ellipsize);
+/* Hash#fetch's: CRuby cuts the key's inspect to 65 characters, the last
+   three of them "..." (rb_str_ellipsize in rb_hash_fetch_m) */
 SP_NORETURN void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal key) {
+  sp_raise_key_missing(site, key, 1);
+}
+/* ENV.fetch's and Thread#fetch's, which name the whole key */
+SP_NORETURN void sp_raise_key_not_found_whole(sp_RbVal key) { sp_raise_key_missing(NULL, key, 0); }
+static SP_NORETURN void sp_raise_key_missing(const sp_raise_site_t *site, sp_RbVal key, int ellipsize) {
   /* The caller staged the receiver; a raise inside the key's inspect clears it. */
   sp_RbVal recv = sp_pending_exc_recv;
   int has_recv = sp_pending_exc_flags & 1;
@@ -20344,6 +20362,13 @@ SP_NORETURN void sp_raise_key_not_found_at(const sp_raise_site_t *site, sp_RbVal
   else if (!sp_exc_protect(sp_key_insp_run, &k)) ins = k.text;
   else ins = sp_sprintf("#<%s:0x%016llx>", sp_poly_class_name(key), (unsigned long long)(uintptr_t)key.v.p);
   SP_GC_ROOT_STR(ins);
+  if (ellipsize && ins) {
+    /* (counted in characters: a UTF-8 continuation byte starts none) */
+    size_t nch = 0, cut = 0;
+    for (size_t i = 0; ins[i]; i++)
+      if (((unsigned char)ins[i] & 0xC0) != 0x80 && ++nch == 63) cut = i;
+    if (nch > 65) ins = sp_sprintf("%.*s...", (int)cut, ins);
+  }
   if (has_recv) sp_exc_stage_recv(recv);
   sp_exc_stage_key(key);
   const char *text = sp_sprintf("key not found: %s", ins);
@@ -20552,6 +20577,20 @@ const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
     return sp_re_gsub_poly_hash(pat, str, sp_poly_hash_recv(r, "gsub", 0));
   return sp_re_gsub(pat, str, sp_poly_arg_str_chk(r));
+}
+/* String#sub / gsub with a String pattern and a replacement only the run types: a Hash's value for each match (by
+   the pattern escaped, as sp_poly_pat_gsub_v reads one), else the replacement String */
+const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once) {
+  if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id)) {
+    SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern); SP_GC_ROOT_RBVAL(r);
+    const char *es = sp_re_escape(pattern);
+    mrb_regexp_pattern *re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
+    sp_re_sub_matched = 0;
+    return once ? sp_re_sub_v(re, str, r) : sp_re_gsub_v(re, str, r);
+  }
+  const char *rs = sp_poly_arg_str_chk(r);
+  /* (the flag a sub! reads answers this call's match alone, as sp_str_sub_own's: the replacement ran before) */
+  return once ? sp_str_sub_own(str, pattern, rs) : sp_str_gsub_own(str, pattern, rs);
 }
 SP_NORETURN SP_COLD void sp_raise_hash_writeback_kind(sp_RbVal v, const char *what, const char *into) {
   sp_raise_cls("TypeError", sp_sprintf("can't store %s as a %s in a Hash of %s through a boxed receiver",
@@ -21861,6 +21900,40 @@ sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx) {
   }
   return sp_poly_index_poly(recv, idx);
 }
+sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
+  v = sp_arr_res(v);
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
+  sp_PolyPolyHash *out = sp_PolyPolyHash_new(); SP_GC_ROOT(out);
+  sp_RbVal res = sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
+  /* (nil.to_h runs no block) */
+  if (v.tag == SP_TAG_NIL) return res;
+  int ary = v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id);
+  int two = v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id);
+  sp_RbVal src = v;
+  if (!ary && !two && v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_h_fn) {
+    sp_RbVal h = sp_obj_to_h_fn(v);   /* a Struct's or Data's members and values */
+    if (h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(h.cls_id)) { src = h; two = 1; }
+  }
+  SP_GC_ROOT_RBVAL(src);
+  sp_PolyArray *a = sp_poly_to_a_arr_as(src, "to_h", 0); SP_GC_ROOT(a);
+  for (sp_int i = 0; a && i < a->len; i++) {
+    sp_RbVal e = a->data[i]; SP_GC_ROOT_RBVAL(e);
+    sp_RbVal r = two ? sp_penum_call2(blk, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1)) : sp_penum_call1(blk, e);
+    SP_GC_ROOT_RBVAL(r);
+    sp_RbVal p = sp_poly_pair_to_ary(r); SP_GC_ROOT_RBVAL(p);
+    if (p.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(p.cls_id)) {
+      if (ary) sp_raise_cls("TypeError", sp_sprintf("wrong element type %s at %lld (expected array)", sp_poly_class_name(p), (long long)i));
+      sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_poly_class_name(p)));
+    }
+    sp_int n = sp_poly_length(p);
+    if (n != 2) {
+      if (ary) sp_raise_cls("ArgumentError", sp_sprintf("wrong array length at %lld (expected 2, was %lld)", (long long)i, (long long)n));
+      sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)n));
+    }
+    sp_PolyPolyHash_set(out, sp_poly_arr_get(p, 0), sp_poly_arr_get(p, 1));
+  }
+  return res;
+}
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_h_fn) {
     sp_RbVal h = sp_obj_to_h_fn(v);
@@ -22513,25 +22586,17 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
     }
     case SP_PENUM_CHUNK: {
       /* the runs of consecutive elements the block gives one key, as
-         [key, run] pairs: a nil or :_separator key drops the element and
-         ends the run, :_alone makes a run of the one element, and any other
-         Symbol beginning with an underscore is reserved */
+         [key, run] pairs; the key's role (sp_chunk_key_role) drops an
+         element or makes a run of it alone */
       sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
       sp_PolyArray *run = NULL; SP_GC_ROOT(run);
       sp_RbVal run_key = sp_box_nil(); SP_GC_ROOT_RBVAL(run_key);
       for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
         sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
         sp_RbVal k = sp_penum_call1(blk, e); SP_GC_ROOT_RBVAL(k);
-        int alone = 0;
-        if (k.tag == SP_TAG_SYM) {
-          const char *kn = sp_sym_to_s(k.v.i);
-          if (kn && kn[0] == '_') {
-            if (!strcmp(kn, "_separator")) { run = NULL; continue; }
-            if (strcmp(kn, "_alone")) sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
-            alone = 1;
-          }
-        }
-        if (k.tag == SP_TAG_NIL) { run = NULL; continue; }
+        sp_ChunkKeyRole role = sp_chunk_key_role(k);
+        if (role == SP_CHUNK_DROP) { run = NULL; continue; }
+        int alone = role == SP_CHUNK_ALONE;
         if (!run || alone || !sp_poly_rb_equal(run_key, k)) {
           run = sp_PolyArray_new();
           sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);

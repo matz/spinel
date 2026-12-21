@@ -279,7 +279,7 @@ long long elab_sort_key(Compiler *c, int node);
 int elab_check_on(Compiler *c);
 void elab_dump(Compiler *c, FILE *out);
 void elab_free(Compiler *c);
-void elab_note_removal_ids(Compiler *c);
+void elab_note_method_ids(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
 void elab_note_spliced_const_write(Compiler *c, int node);   /* ...and one a form of the walk splices in (#10791) */
 int elab_source_writes_const(Compiler *c, const char *name, int top);   /* ...one of them writes `name` (top: where the top level finds it) */
@@ -383,7 +383,8 @@ typedef struct {
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
   unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
-  int edit_hook;       /* The hook call for a later name of the same removal or undef, or 0.
+  int capture_scope;   /* Addressable accessor body for instance_method alone. */
+  int edit_hook;       /* The hook call for a later name of an attr, removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
 } LrDef;
@@ -512,6 +513,7 @@ int elab_name_body_held(Compiler *c, const char *name, int cls);
    tell, or for p with no point */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p);
 int elab_stmt_may_redefine(Compiler *c, const char *name, int stmt);   /* may stmt, run, make a def of name (a statement a macro's run leaves as written) */
+int elab_stmt_sends_computed(Compiler *c, int stmt);   /* ...reach a send of a computed name, which may write any variable */
 /* ...and whether the program gives cls's instance side a method `name` of its own at p, or through a prepend: what shadows the class's own core method (an ancestor's, a Numeric's or Object's, does not, nor an include's); ELAB_YES also for one removed, ELAB_UNKNOWN for one that may not have run (under a condition) */
 int elab_class_remove_builtin(Compiler *c, int node, int cls);
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p);
@@ -899,11 +901,14 @@ int elab_runs_with_body(Compiler *c, int node, int body);
    *writer (where set) says whether it is a writer */
 enum { ELAB_FORM_NAME_CAP = 256 };
 const char *elab_call_form_name(const NodeTable *nt, int node, int k, char *buf, size_t nb, int *writer);
-/* A failed removal reports a String until the spelling has an ID. For a
-   deferred call, *evals receives the list of texts that can supply one.
-   elab_next_id_eval returns the next text's first statement, -1 at end. */
-int elab_remove_string_name(Compiler *c, int site, int arg, const char *name, int *evals);
-int elab_next_id_eval(Compiler *c, int *evals);
+/* A failed lookup or removal reports a String until the spelling has
+   an ID. For a runtime choice, *evals lists the statements that can
+   introduce it. elab_next_id_site returns each node or -1 at end. */
+int elab_method_string_name(Compiler *c, int site, int arg, const char *name, int *evals);
+enum { ID_AT_STATEMENT, ID_AT_CALL, ID_AT_COMPUTED_IVAR, ID_AT_CIV_SETTER };
+int elab_next_id_site(Compiler *c, int *evals, int *in_call);
+int elab_method_id_definer(Compiler *c, int node);
+void elab_index_method_id(Compiler *c, const char *name);
 /* Does a Method's maker that reads the method tables (method,
    instance_method and their kin, by a literal name, LR_REFL_MAKER) name
    `name`? */
@@ -1018,8 +1023,13 @@ int elab_version_on_singleton(Compiler *c, int cls, const char *name, int node);
    which version the call meets. post: the call may also run in the
    post-load phase, once the load is over (an exit handler's body, or one
    a handler runs: LoadRecord.post), so the window reaches past `to` into the
-   versions bodies make there (an exit handler's, a method only one calls). */
-typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post; } ElabWindow;
+   versions bodies make there (an exit handler's, a method only one calls).
+   after: the call runs in the post-load phase only (in an exit handler's
+   body, or in a method whose body first runs there: LrExt.from LR_POST), so
+   every statement of the load, `from`'s own included, has run before it;
+   never where the program may keep a handler's Proc (at_exit's answer) and
+   call it during the load. */
+typedef struct { LoadPoint from, to; unsigned char closed, wraps, never, post, after; } ElabWindow;
 int elab_call_window(Compiler *c, int id, ElabWindow *w);
 /* is the def (a DefNode) made before call id can first run, in the order the load phase runs, so that every run of the call
    finds it? 0 where the record cannot say (a call in a closure that may run ahead of it, a def under a condition's window) */
@@ -1164,6 +1174,9 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
    a user history always stops the search before the builtin fallback. */
 /* Adjacent cells joined by and_next are one path through nested includes. */
 typedef struct { int before, cell, and_next, absent; } ElabCaptureInclude;
+/* A visibility entry owns inherited versions starting at from, until
+   removal exposes the next entry. Recorded in lookup order. */
+typedef struct { int from, owner; } ElabCaptureForward;
 typedef struct {
   ElabCaptureInclude *items;
   int n, covered;
@@ -1171,7 +1184,8 @@ typedef struct {
   int placed;  /* the capture runs at this point, not at a later call */
   int later;   /* a builtin include is still ahead of the capture */
   int fixed;   /* a builtin answers without a guarded include */
-  int forward_owner1, forward_from;  /* visibility owner of inherited bodies */
+  ElabCaptureForward *forwards;
+  int nforwards, cforwards, track_forwards;  /* caller frees forwards when requested */
 } ElabCaptureIncludes;
 int elab_capture_versions(Compiler *c, int cls, const char *name, LoadPoint from, ElabVersion *out, int cap,
                           ElabCaptureIncludes *includes);
@@ -1588,8 +1602,9 @@ const ElabSurface *elab_class_surface(Compiler *c, int cls, int sg, int *n);
    on class side (cls, LR_MAIN for main's; sg), of kind LrKind, by node, of
    name (an alias's original in target), with its version's scope
    (LrDef.scope), and whether a method body makes it (LrDef.body); names
-   point into the record */
-typedef struct { int cls, sg, kind, node; const char *name, *target; int scope; unsigned char body, version; } ElabEntry;
+   point into the record. A capture_only accessor leaves ordinary
+   calls on their direct slot path. */
+typedef struct { int cls, sg, kind, node; const char *name, *target; int scope; unsigned char body, version, capture_only; } ElabEntry;
 /* every class side's entries of the kinds in mask (1 << LrKind), in the
    order the load phase makes them: by class and side, then statement, then
    the argument that names them (a reader before its writer); *n of them,
@@ -1615,8 +1630,8 @@ void elab_absent_aliases(Compiler *c);
    accessor a body declares (LrDef.body), which is no slot of its class's
    from the start, and of one a placed body in a value declares where it
    may not run (LR_MAY_IN), taken as run with the body; *n of them, the
-   caller frees the array. Any other accessor of a history no def is in
-   stays its class's slot or field alone. */
+   caller frees the array. A dynamic instance_method capture also
+   needs the body of each declaration it can meet. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
 /* Unlinked method-body aliases and aliases in kept blocks. Each positive
    scope identifies a def to copy. For a run-time copy version is its
@@ -1624,9 +1639,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n);
    fixed target may look it up by name (scope zero).
    *n entries, caller frees the array. */
 ElabEntry *elab_body_aliases(Compiler *c, int *n);
-/* ...is entry e of them one of a history that mixes accessors and defs (a
-   def replaces it: Scope.attr_version), not a body's accessor alone, whose
-   method is the name's own? */
+/* Does the history also contain a def that can replace the accessor? */
 int elab_attr_mixed(Compiler *c, const ElabEntry *e);
 void elab_attr_scope(Compiler *c, const ElabEntry *e, int scope);
 int elab_copy_attr_origin(Compiler *c, const ElabEntry *ce, ElabEntry *out);
@@ -1912,6 +1925,8 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 /* A block's value: its tail type joined with every `next` value, an empty
    container handed to `next` included. */
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
+/* A fold's Array or Hash accumulator beside a `next` value of another kind */
+int fold_container_next_other_kind(Compiler *c, int body, TyKind acc);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
 /* The slots a block reads under an iteration arm, resolved through the

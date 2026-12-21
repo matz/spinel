@@ -380,12 +380,6 @@ spinel: test/reject/block_include_builtin_module.rb:5: include of the builtin mo
 spinel: test/reject/body_alias_captured_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
 == test/reject/body_alias_captured_redefinition.rb [promote] rc=1
 spinel: test/reject/body_alias_captured_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
-== test/reject/body_alias_nested_eval.rb [default] rc=1
-spinel: test/reject/body_alias_nested_eval.rb:7: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
-== test/reject/body_alias_nested_eval.rb [promote] rc=1
-spinel: test/reject/body_alias_nested_eval.rb:7: unsupported call: node N (CallNode `alias_method`) recv=-/ty-1 argc=2 arg0ty7
-spinel: 1 refusal, nothing written
 == test/reject/body_alias_reducer_capture.rb [default] rc=1
 spinel: test/reject/body_alias_reducer_capture.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
 == test/reject/body_alias_reducer_capture.rb [promote] rc=1
@@ -811,6 +805,42 @@ spinel: test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb:9: Mod
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_define_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_define_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_define_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_define_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_state.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_state.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1928,6 +1958,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/cond_include_module_brings_math.rb [promote] rc=1
 spinel: test/reject/cond_include_module_brings_math.rb:9: include of the module Mid, which brings the builtin module Math, under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Math's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_nested_capture_include.rb [default] rc=1
+spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
+== test/reject/conditional_nested_capture_include.rb [promote] rc=1
+spinel: test/reject/conditional_nested_capture_include.rb:5: include of the builtin module Enumerable under a condition only the run time decides is not supported where the ancestry does not hold it already: the ancestry and Enumerable's methods would answer as if it had not run; include it unconditionally (see docs/limitations.md)
 == test/reject/const_get_runtime_name.rb [default] rc=1
 spinel: test/reject/const_get_runtime_name.rb:7: unsupported const_get with a name known only at run time and no class or module receiver (an instance has no const_get; constants are resolved at compile time): node N (CallNode `const_get`) recv=-/ty-1 argc=1 arg0ty6
 == test/reject/const_get_runtime_name.rb [promote] rc=1

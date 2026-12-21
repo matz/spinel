@@ -852,7 +852,9 @@ void emit_interp(Compiler *c, int id, Buf *b) {
        same object as the literal of its bytes, with the full static header
        -- the bare "\xf1" prefix promises an sp_str_hdr that would not exist
        (#1749 family). */
-    if (nt_int(c->nt, id, "fzl", 0)) {
+    /* A folded symbol also needs the header's byte length for interning.
+       Its bytes are immutable regardless of the String literal pragma. */
+    if (nt_kind(nt, id) == NK_InterpolatedSymbolNode || nt_int(nt, id, "fzl", 0)) {
       emit_frozen_literal_bytes(b, interp_frozen_id(&pl));
     }
     else {
@@ -2100,7 +2102,27 @@ void emit_attr_logical_write(Compiler *c, int id, int is_or, int want_value, Buf
   free(field.p);
 }
 
-static void emit_expr_node(Compiler *c, int id, Buf *b);
+static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b);
+
+/* A value already in the current view needs neither another read nor
+   the prelude of the original write. */
+static void emit_bound_or_node(Compiler *c, int id, NodeKind ty_k, int slot, Buf *b) {
+  if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
+  if (slot >= 0) { buf_puts(b, g_argov.text[slot]); return; }
+  if (ty_k == NK_CallNode) emit_plain_obj_miss_args(c, id, NULL, 0);
+
+  Buf pre = {0};
+  ViewMark mark = view_mark();
+  if (!emit_write_pre(c, id, ty_k, &pre)) {
+    emit_expr_body(c, id, ty_k, b);
+    return;
+  }
+  buf_puts(b, "({ ");
+  buf_drain_to(&pre, b);
+  emit_expr_body(c, id, ty_k, b);
+  buf_puts(b, "; })");
+  view_unwind(mark);
+}
 
 /* At the tail of a block, next supplies the value directly. The other
    jumps leave through the statement emitter. The unreachable placeholder
@@ -2175,7 +2197,7 @@ static int ivar_class_body_slot(Compiler *c, int id, Scope *s, char *out, size_t
 /* Emit a variable's slot for assignment. A String Range's slot has the
    same layout as its reads, which take endpoint bytes where needed. */
 void emit_slot_expr(Compiler *c, int id, Buf *b) {
-  emit_expr_node(c, id, b);
+  emit_bound_or_node(c, id, nt_kind(c->nt, id), view_slot_for(id), b);
 }
 /* The receiver of a native class's binding called on an instance of a
    subclass of the class (#9269), and that class's C struct: the pointer is
@@ -2250,20 +2272,20 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
      that renders one as an sp_Rational is boxed here, a boxed one passed on.
      A node an emitter has bound to a temp of its own (view_bind) is that
      temp, whatever its C type. */
-  int rat_bound = 0;
-  for (int i = g_argov.n - 1; i >= 0 && !rat_bound; i--) if (g_argov.node[i] == id) rat_bound = 1;
-  if (g_promote_mode && id != g_rat_box_node && an_rat_boxed(id) && !rat_bound && emit_promote_rat_exact(c, id, b))
-    return;
-  /* (a node first taken for a Rational and settled as a Float, `3.quo(f)`
-     with a Float the fixpoint learns late, is a Float: nothing to box) */
-  if (g_promote_mode && id != g_rat_box_node && an_rat_boxed(id) && !rat_bound && repr_as_ty(c, id) != TY_FLOAT) {
-    int save = g_rat_box_node;
-    g_rat_box_node = id;
-    buf_puts(b, "sp_promote_rat_box(");
-    emit_expr_mode(c, id, want_o, b);
-    buf_puts(b, ")");
-    g_rat_box_node = save;
-    return;
+  int slot = g_argov.n ? view_slot_for(id) : -1;
+  int bound = slot >= 0;
+  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(id)) {
+    if (emit_promote_rat_exact(c, id, b)) return;
+    /* A Rational settled as Float in a later round needs no boxing. */
+    if (repr_as_ty(c, id) != TY_FLOAT) {
+      int save = g_rat_box_node;
+      g_rat_box_node = id;
+      buf_puts(b, "sp_promote_rat_box(");
+      emit_expr_mode(c, id, want_o, b);
+      buf_puts(b, ")");
+      g_rat_box_node = save;
+      return;
+    }
   }
   if (g_repr_check) repr_check_ask(c, id);
   g_cg.fn.expr_depth++;
@@ -2274,9 +2296,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   Repr opr = repr_of(c, id);
   TyKind ot = opr.as_ty;
   /* a node bound to a hoisted temp (view_bind) is that plain temp */
-  int bound = 0, bound_o = 0;
-  for (int i = g_argov.n - 1; i >= 0 && !bound; i--) if (g_argov.node[i] == id) { bound = 1; bound_o = g_argov.flag[i] & ARGOV_OINT; }
-  int is_o = bound ? oint_kind(ot) && bound_o : opr.opt_producer;
+  int is_o = bound ? oint_kind(ot) && (g_argov.flag[slot] & ARGOV_OINT) : opr.opt_producer;
   NodeKind ok = nt_kind(c->nt, id);
   int leaf_o = !bound && want_o && !is_o && (ok == NK_NilNode || opr.kind == RK_OPT);
   g_oint_read = (is_o || leaf_o) &&
@@ -2294,20 +2314,16 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
      destructuring, a `for` collection, an element write that is no call --
      is typed as its Array (an_ary_viewed): the same pointer, cast to the
      Array it starts with (#7449) */
-  if (an_ary_viewed(c, id) && (array_new_copies(ot) || ty_is_hash(ot))) {
-    buf_printf(ob, "((%s)(", c_type_name(ot));
-    MtabMark mt_was = mtab_push(c, id);
-    emit_expr_node(c, id, ob);
-    mtab_pop(c, mt_was);
-    buf_puts(ob, "))");
-  }
+  int cast = an_ary_viewed(c, id) && (array_new_copies(ot) || ty_is_hash(ot));
+  /* a plain consumer of an element read: the read may unwrap itself */
+  CgCheckOp sv_ck = g_ck;
+  if (cast) buf_printf(ob, "((%s)(", c_type_name(ot));
+  else if (wrap_arg) g_ck = (CgCheckOp){ id, NULL, 0 };
+  MtabMark mt_was = mtab_push(c, id);
+  emit_bound_or_node(c, id, ok, slot, ob);
+  mtab_pop(c, mt_was);
+  if (cast) buf_puts(ob, "))");
   else {
-    /* a plain consumer of an element read: the read may unwrap itself */
-    CgCheckOp sv_ck = g_ck;
-    if (wrap_arg) g_ck = (CgCheckOp){ id, NULL, 0 };
-    MtabMark mt_was = mtab_push(c, id);
-    emit_expr_node(c, id, ob);
-    mtab_pop(c, mt_was);
     if (wrap_arg && g_ck.done && ob == &side) {
       buf_puts(b, side.p ? side.p : "0"); free(side.p);
       g_ck = sv_ck;
@@ -4164,7 +4180,7 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       }
       /* (a parent of the program's that owns NM under its whole path, which the read's key missed: `Tools::FLAG`
          in Own, whose `module Tools` stands under an if beside another class's Tools) */
-      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !comp_const(c, const_key_at(c, id))) {
+      if (par_idc >= 0 && nm && nt_kind_is_constant(par_tyc_k) && !holder_const_slot(c, id, const_key_at(c, id), NULL)) {
         int pk = const_node_class_index(c, par_idc);
         /* (the parent must write the leaf into its own body: a constant of its singleton class shares the key) */
         int oc = pk >= 0 && pk < c->nclasses && nm && const_leaf_on_class_table(c, pk, nm) ? comp_class_owned_const(c, pk, nm, NULL, 0) : -1;
@@ -5572,8 +5588,7 @@ else {
              CRuby's TypeError unless it is nil -- or it already has, ahead of
              the call's keywords (emit_ds_hash_materialize), and reads as
              nothing here */
-          int ran = nt_kind(nt, src) == NK_NilNode;
-          for (int i = 0; i < g_argov.n && !ran; i++) ran = g_argov.node[i] == src;
+          int ran = nt_kind(nt, src) == NK_NilNode || view_slot_for(src) >= 0;
           if (!ran) {
             Buf sb; memset(&sb, 0, sizeof sb); emit_kw_splat_operand_inline(c, src, &sb);
             emit_indent(g_pre, g_indent);
@@ -7548,6 +7563,22 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   view_unwind(mark);
 }
 
+static void emit_integer_lit(const NodeTable *nt, int id, Buf *b) {
+  /* Share one immutable Bignum per distinct literal (#4637). */
+  const char *big = nt_str(nt, id, "bigval");
+  if (big) buf_printf(b, "sp_bigl_get(%d)", bigl_intern(big));
+  else emit_int_lit(b, nt_int(nt, id, "value", 0));
+}
+
+static void emit_float_lit(const NodeTable *nt, int id, Buf *b) {
+  /* SP_FLT chooses the runtime type. Leave INFINITY and NAN as parsed. */
+  const char *v = nt_content(nt, id);
+  if (!v) buf_puts(b, "SP_FLT(0.0)");
+  else if (isdigit((unsigned char)v[0]) || (v[0] == '-' && isdigit((unsigned char)v[1])))
+    buf_printf(b, "SP_FLT(%s)", v);
+  else buf_puts(b, v);
+}
+
 static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int num = nt_ref(nt, id, "numeric");
@@ -7566,282 +7597,236 @@ static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   buf_printf(b, "), %d)", numk == NK_FloatNode || rat ? 2 : 0);
 }
 
-static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b);
-
-static void emit_expr_node(Compiler *c, int id, Buf *b) {
+static void emit_rational_lit(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
-
-  /* Hoisted call argument: substitute the rooted temp (see emit_args_filled). */
-  for (int i = g_argov.n - 1; i >= 0; i--)
-    if (g_argov.node[i] == id) {
-      buf_puts(b, g_argov.text[i]);
-      return;
+  const char *rn = nt_str(nt, id, "rat_num");
+  const char *rd = nt_str(nt, id, "rat_den");
+  int big = (int)nt_int(nt, id, "rat_big", 0);
+  if (big) {
+    /* A part past sp_int: the big Rational, as Rational(10**30, 3) builds
+       it, each big part from its shared literal slot */
+    buf_puts(b, "sp_box_brat(");
+    for (int k = 0; k < 2; k++) {
+      const char *part = k ? rd : rn;
+      if (k) buf_puts(b, ", ");
+      if (big & (1 << k)) buf_printf(b, "sp_bigl_get(%d)", bigl_intern(part));
+      else buf_printf(b, "sp_bigint_new_int(%sLL)", part);
     }
-  if (ty_k == NK_CallNode) emit_plain_obj_miss_args(c, id, NULL, 0);
-
-  Buf pre = {0};
-  ViewMark mark = view_mark();
-  if (!emit_write_pre(c, id, ty_k, &pre)) {
-    emit_expr_body(c, id, ty_k, b);
+    buf_puts(b, ")");
     return;
   }
-  buf_puts(b, "({ ");
-  buf_drain_to(&pre, b);
-  emit_expr_body(c, id, ty_k, b);
-  buf_puts(b, "; })");
-  view_unwind(mark);
+  buf_printf(b, "((sp_Rational){%sLL, %sLL})", rn ? rn : "0", rd ? rd : "1");
 }
 
-static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
-  const NodeTable *nt = c->nt;
+static void emit_string_lit(const NodeTable *nt, int id, int command, Buf *b) {
+  const char *s = nt_str(nt, id, "content");
+  size_t len = s ? nt_str_len(nt, id, "content") : 0;
+  /* A command argument needs no Ruby string identity or freeze pragma. */
+  if (command) emit_str_literal_n(b, s ? s : "", len, 0);
+  else emit_str_literal_src(b, s ? s : "", len, (int)nt_int(nt, id, "fzl", 0));
+}
 
-  if (ty_k == NK_IntegerNode) {
-    const char *bigval = nt_str(nt, id, "bigval");
-    if (bigval) {
-      /* An Integer is immutable, so one slot per distinct literal serves
-         every use: the string was re-parsed and a Bignum re-allocated at
-         each one, every time the line ran (#4637). */
-      buf_printf(b, "sp_bigl_get(%d)", bigl_intern(bigval));
-      return;
-    }
-    emit_int_lit(b, nt_int(nt, id, "value", 0)); return;
-  }
-  if (ty_k == NK_FloatNode) {
-    /* SP_FLT(x): the runtime decides the type of a Float literal, as it does sp_float's
-       (INFINITY and NAN, which the parser gives for those, are left as they are) */
-    const char *v = nt_content(nt, id);
-    if (!v) v = "SP_FLT(0.0)";
-    if (isdigit((unsigned char)v[0]) || (v[0] == '-' && isdigit((unsigned char)v[1]))) buf_printf(b, "SP_FLT(%s)", v);
-    else buf_puts(b, v);
-    return;
-  }
-  if (ty_k == NK_ImaginaryNode) { emit_imaginary_lit(c, id, b); return; }
-  if (ty_k == NK_RationalNode) {
-    const char *rn = nt_str(nt, id, "rat_num");
-    const char *rd = nt_str(nt, id, "rat_den");
-    int big = (int)nt_int(nt, id, "rat_big", 0);
-    if (big) {
-      /* A part past sp_int: the big Rational, as Rational(10**30, 3) builds
-         it, each big part from its shared literal slot */
-      buf_puts(b, "sp_box_brat(");
-      for (int k = 0; k < 2; k++) {
-        const char *part = k ? rd : rn;
-        if (k) buf_puts(b, ", ");
-        if (big & (1 << k)) buf_printf(b, "sp_bigl_get(%d)", bigl_intern(part));
-        else buf_printf(b, "sp_bigint_new_int(%sLL)", part);
-      }
-      buf_puts(b, ")");
-      return;
-    }
-    buf_printf(b, "((sp_Rational){%sLL, %sLL})", rn ? rn : "0", rd ? rd : "1");
-    return;
-  }
-  if (ty_k == NK_StringNode) {
-    const char *sc = nt_str(nt, id, "content");
-    emit_str_literal_src(b, sc ? sc : "", sc ? nt_str_len(nt, id, "content") : 0,
-                         (int)nt_int(nt, id, "fzl", 0));
-    return;
-  }
-  if (ty_k == NK_SourceFileNode) {
-    /* __FILE__ is a literal of its file: frozen under that file's pragma. */
-    char mapped[SP_OUT_PATH_MAX];
-    const char *sc = codegen_out_path(nt_str(nt, id, "content"), mapped, sizeof mapped);
-    emit_str_literal_n(b, sc ? sc : "", sc ? strlen(sc) : 0,
-                       (int)nt_int(nt, id, "fzl", 0));
-    return;
-  }
-  if (ty_k == NK_SourceLineNode) {
-    buf_printf(b, "%lld", (long long)nt_int(nt, id, "start_line", 0));
-    return;
-  }
-  if (ty_k == NK_SourceEncodingNode) {
-    buf_puts(b, "sp_box_encoding(sp_encoding_utf8())"); return;
-  }
-  if (ty_k == NK_RegularExpressionNode) {
-    int ri = re_lit_index(c, id);
-    if (ri >= 0) buf_printf(b, "%s", re_pat_name(ri));
-    else buf_puts(b, "NULL");
-    return;
-  }
-  if (ty_k == NK_InterpolatedStringNode) { emit_interp(c, id, b); return; }
-  if (ty_k == NK_XStringNode) {
-    /* backtick content is a command argument, never a user-visible string */
-    const char *sc = nt_str(nt, id, "content");
-    buf_puts(b, "sp_backtick(");
-    emit_str_literal_n(b, sc ? sc : "", sc ? nt_str_len(nt, id, "content") : 0, 0);
-    buf_puts(b, ")");
-    return;
-  }
-  if (ty_k == NK_InterpolatedXStringNode) {
-    buf_puts(b, "sp_backtick(");
-    emit_interp(c, id, b);
-    buf_puts(b, ")");
-    return;
-  }
-  if (ty_k == NK_InterpolatedSymbolNode) {
-    buf_puts(b, "sp_sym_intern("); emit_interp(c, id, b); buf_puts(b, ")");
-    return;
-  }
-  if (ty_k == NK_TrueNode)  { buf_puts(b, "1"); return; }
-  if (ty_k == NK_LoadNode)  { emit_load_call(c, id, b); return; }
-  if (ty_k == NK_FalseNode) { buf_puts(b, "0"); return; }
-  if (ty_k == NK_NilNode)   { buf_puts(b, "0"); return; }  /* default in numeric/bool context */
-  if (ty_k == NK_SymbolNode) {
-    /* the node's own byte length: a symbol literal may hold a NUL (#nul) */
-    const char *svl = nt_str(nt, id, "value");
-    int sid = comp_sym_intern_n(c, svl ? svl : "", svl ? nt_str_len(nt, id, "value") : 0);
+static void emit_backtick_lit(Compiler *c, int id, NodeKind kind, Buf *b) {
+  buf_puts(b, "sp_backtick(");
+  if (kind == NK_XStringNode) emit_string_lit(c->nt, id, 1, b);
+  else emit_interp(c, id, b);
+  buf_puts(b, ")");
+}
+
+/* Both literal and interpolated symbols can contain embedded NULs. */
+static void emit_symbol_lit(Compiler *c, int id, NodeKind kind, Buf *b) {
+  if (kind == NK_SymbolNode) {
+    const char *s = nt_str(c->nt, id, "value");
+    int sid = comp_sym_intern_n(c, s ? s : "", s ? nt_str_len(c->nt, id, "value") : 0);
     buf_printf(b, "((sp_sym)%d)", sid);
-    return;
   }
-  if (ty_k == NK_LambdaNode) { emit_proc_literal(c, id, b); return; }
-  if (ty_k == NK_CaseNode) { emit_case_expr(c, id, b); return; }
-  if (ty_k == NK_CaseMatchNode) {
-    /* case/in as a value: declare a result temp, emit the match into g_pre
-       with each arm assigning its body value to it, then yield the temp. */
-    TyKind rt = repr_as_ty(c, id);
-    if (ty_is_nil_void_or_unknown(rt)) rt = TY_POLY;
-    int cr = ++g_tmp;
-    int ro = cond_res_oint(c, id, rt);
-    emit_indent(g_pre, g_indent);
-    emit_res_ctype(c, rt, ro, g_pre);
-    buf_printf(g_pre, " _t%d = %s;\n", cr, rt == TY_RANGE ? "(sp_Range){0}" : res_zero(c, rt, ro));
-    if (ty_gc_holds_refs(c, rt)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, rt, cr, g_pre); buf_puts(g_pre, "\n"); }
-    emit_case_match(c, id, g_pre, g_indent, 0, cr);
-    buf_printf(b, "_t%d", cr);
-    return;
-  }
-
-  if (ty_k == NK_MatchWriteNode) {
-    /* `/(?<n>..)/ =~ str`: run the match (setting the match registers), bind
-       each named group to its local (NULL = nil when it did not participate),
-       and yield the `=~` result (match index, or nil). */
-    int call = nt_ref(nt, id, "call");
-    int recv = call >= 0 ? nt_ref(nt, call, "receiver") : -1;
-    int reidx = re_lit_index(c, recv);
-    int args = call >= 0 ? nt_ref(nt, call, "arguments") : -1;
-    int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    if (reidx < 0 || ac < 1) { unsupported(c, id, "named-capture =~ (non-literal regexp)"); return; }
-    int tcount = 0; const int *tv = nt_arr(nt, id, "targets", &tcount);
+  else {
     int t = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = sp_re_match_poly(%s, ", t, re_pat_name(reidx));
-    emit_str_expr_nilable(c, av[0], b);   /* nil subject: no match, as =~ */
-    buf_puts(b, "); ");
-    for (int ti = 0; ti < tcount; ti++) {
-      const char *tnm = nt_str(nt, tv[ti], "name");
-      if (!tnm) continue;
-      /* (one representation: the capture, new bytes, into the variable's face;
-         the scope holds the local by the name the program wrote, rename_local
-         gives its C name in a yield-inlined copy) */
-      Scope *nsc = comp_scope_of(c, tv[ti]);
-      LocalVar *nlv = nsc ? scope_local(nsc, tnm) : NULL;
-      int one_to = nlv && (ty_is_string(nlv->type));
-      /* (a local that also holds another kind is boxed: the capture, or nil) */
-      int boxed = nlv && nlv->type == TY_POLY;
-      if (nlv && !one_to && !boxed && nlv->type != TY_UNKNOWN) {
-        Buf tb; memset(&tb, 0, sizeof tb);
-        emit_ctype(c, nlv->type, &tb);
-        char msg[256];
-        snprintf(msg, sizeof msg,
-                 "a named capture write given a String, which no conversion keeps in its %s slot",
-                 tb.p ? tb.p : "C");
-        free(tb.p);
-        unsupported_feature(c, tv[ti], msg);
-        continue;
-      }
-      int one_h = one_to && repr_of_slot(c, nlv).handle;
-      /* (through the local's own lvalue: a cell where a lambda or a block
-         captures it) */
-      emit_scope_local_ref(c, nsc, tnm, b);
-      if (one_h) buf_printf(b, " = sp_strface_h_bytes(sp_re_named_capture(%s, ", re_pat_name(reidx));
-      else if (boxed) buf_printf(b, " = sp_box_nullable_str_new(sp_re_named_capture(%s, ", re_pat_name(reidx));
-      else buf_printf(b, " = sp_re_named_capture(%s, ", re_pat_name(reidx));
-      emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
-      buf_puts(b, one_h || boxed ? ")); " : "); ");
-    }
-    buf_printf(b, "_t%d; })", t);
-    return;
+    buf_printf(b, "({ const char *_t%d = ", t);
+    emit_interp(c, id, b);
+    buf_printf(b, "; sp_sym_intern_n(_t%d, sp_str_byte_len(_t%d)); })", t, t);
   }
-  if (emit_range_expr(c, id, b, nt, ty_k)) return;
-  if (emit_local_ivar_write_expr(c, id, b, nt, ty_k)) return;
-  if (nt_is_while_or_until_kind(ty_k)) {
-    /* A loop in value position evaluates to nil, unless a valued `break`
-       supplies a value. When it can, declare a poly result temp defaulting to
-       nil, point the break-value target at it while emitting the loop, and yield
-       the temp. */
-    if (loop_has_valued_break(c, nt_ref(nt, id, "statements"))) {
-      int tr = ++g_tmp;
-      char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
-      if (g_pre) {
-        emit_indent(g_pre, g_indent);
-        emit_root_rbval(g_pre, tr, NULL, "\n");
-        emit_control_loop(c, id, g_pre, g_indent, bvbuf);
-        buf_printf(b, "_t%d", tr);
-      }
-      else {
-        /* No prelude available (e.g. inside another expression's prelude): fall
-           back to a GCC statement expression, mirroring BeginNode. */
-        buf_puts(b, "({ ");
-        emit_root_rbval(b, tr, NULL, "\n");
-        emit_control_loop(c, id, b, 0, bvbuf);
-        buf_printf(b, "_t%d; })", tr);
-      }
-      return;
+}
+
+/* Keep the path buffer off each recursive emit_expr_node frame. */
+__attribute__((noinline)) static void emit_source_file_lit(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* __FILE__ is a literal of its file: frozen under that file's pragma. */
+  char mapped[SP_OUT_PATH_MAX];
+  const char *sc = codegen_out_path(nt_str(nt, id, "content"), mapped, sizeof mapped);
+  emit_str_literal_n(b, sc ? sc : "", sc ? strlen(sc) : 0,
+                     (int)nt_int(nt, id, "fzl", 0));
+}
+
+static void emit_case_match_value(Compiler *c, int id, Buf *b) {
+  /* case/in as a value: declare a result temp, emit the match into g_pre
+     with each arm assigning its body value to it, then yield the temp. */
+  TyKind rt = repr_as_ty(c, id);
+  if (ty_is_nil_void_or_unknown(rt)) rt = TY_POLY;
+  int cr = ++g_tmp;
+  int ro = cond_res_oint(c, id, rt);
+  emit_indent(g_pre, g_indent);
+  emit_res_ctype(c, rt, ro, g_pre);
+  buf_printf(g_pre, " _t%d = %s;\n", cr, rt == TY_RANGE ? "(sp_Range){0}" : res_zero(c, rt, ro));
+  if (ty_gc_holds_refs(c, rt)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, rt, cr, g_pre); buf_puts(g_pre, "\n"); }
+  emit_case_match(c, id, g_pre, g_indent, 0, cr);
+  buf_printf(b, "_t%d", cr);
+}
+
+static void emit_match_write_value(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* `/(?<n>..)/ =~ str`: run the match (setting the match registers), bind
+     each named group to its local (NULL = nil when it did not participate),
+     and yield the `=~` result (match index, or nil). */
+  int call = nt_ref(nt, id, "call");
+  int recv = call >= 0 ? nt_ref(nt, call, "receiver") : -1;
+  int reidx = re_lit_index(c, recv);
+  int ac = 0;
+  const int *av = call >= 0 ? nt_call_args(nt, call, &ac) : NULL;
+  if (reidx < 0 || ac < 1) { unsupported(c, id, "named-capture =~ (non-literal regexp)"); return; }
+  int tcount = 0; const int *tv = nt_arr(nt, id, "targets", &tcount);
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = sp_re_match_poly(%s, ", t, re_pat_name(reidx));
+  emit_str_expr_nilable(c, av[0], b);   /* nil subject: no match, as =~ */
+  buf_puts(b, "); ");
+  for (int ti = 0; ti < tcount; ti++) {
+    const char *tnm = nt_str(nt, tv[ti], "name");
+    if (!tnm) continue;
+    /* (one representation: the capture, new bytes, into the variable's face;
+       the scope holds the local by the name the program wrote, rename_local
+       gives its C name in a yield-inlined copy) */
+    Scope *nsc = comp_scope_of(c, tv[ti]);
+    LocalVar *nlv = nsc ? scope_local(nsc, tnm) : NULL;
+    int one_to = nlv && ty_is_string(nlv->type);
+    /* (a local that also holds another kind is boxed: the capture, or nil) */
+    int boxed = nlv && nlv->type == TY_POLY;
+    if (nlv && !one_to && !boxed && nlv->type != TY_UNKNOWN) {
+      Buf tb; memset(&tb, 0, sizeof tb);
+      emit_ctype(c, nlv->type, &tb);
+      char msg[256];
+      snprintf(msg, sizeof msg,
+               "a named capture write given a String, which no conversion keeps in its %s slot",
+               tb.p ? tb.p : "C");
+      free(tb.p);
+      unsupported_feature(c, tv[ti], msg);
+      continue;
     }
-    /* No valued break: run for side effects inside a statement-expression and
-       yield the boxed nil. */
+    int one_h = one_to && repr_of_slot(c, nlv).handle;
+    /* (through the local's own lvalue: a cell where a lambda or a block
+       captures it) */
+    emit_scope_local_ref(c, nsc, tnm, b);
+    if (one_h) buf_printf(b, " = sp_strface_h_bytes(sp_re_named_capture(%s, ", re_pat_name(reidx));
+    else if (boxed) buf_printf(b, " = sp_box_nullable_str_new(sp_re_named_capture(%s, ", re_pat_name(reidx));
+    else buf_printf(b, " = sp_re_named_capture(%s, ", re_pat_name(reidx));
+    emit_str_literal(b, nt_wname(nt, tv[ti]));   /* the group is named as the program wrote it */
+    buf_puts(b, one_h || boxed ? ")); " : "); ");
+  }
+  buf_printf(b, "_t%d; })", t);
+}
+
+/* The loop yields nil unless a valued break assigns to its result. */
+static void emit_while_value(Compiler *c, int id, Buf *b) {
+  if (!loop_has_valued_break(c, nt_ref(c->nt, id, "statements"))) {
     buf_puts(b, "({ ");
     emit_control_loop(c, id, b, 0, NULL);
     buf_puts(b, "sp_box_nil(); })");
     return;
   }
-  if (ty_k == NK_ForNode) {
-    /* A for loop in value position evaluates to its collection, or to a
-       `break`'s value (nil for a bare one). The collection -- for a range
-       literal, its endpoints -- is evaluated once into temps that the loop
-       then reads through the argument overrides. */
-    int coll = nt_paren_single(c->nt, nt_ref(nt, id, "collection"));
-    int subs[2] = { -1, -1 }, ns = 0;
-    if (coll >= 0 && nt_kind(nt, coll) == NK_RangeNode && repr_of(c, coll).range == TY_INT) {
-      subs[ns++] = nt_ref(nt, coll, "left");
-      subs[ns++] = nt_ref(nt, coll, "right");
-    }
-    else subs[ns++] = coll;
-    if (g_argov.n + ns > MAX_ARG_OVERRIDE) unsupported(c, id, "for loop value nested too deep");
-    Buf lb; memset(&lb, 0, sizeof lb);
-    int ind = g_pre ? g_indent : 0;
-    int sv_argov = g_argov.n;
-    for (int i = 0; i < ns; i++) {
-      if (subs[i] < 0) continue;
-      TyKind st = repr_as_ty(c, subs[i]);
-      int ts = ++g_tmp;
-      Buf eb; memset(&eb, 0, sizeof eb);
-      emit_expr(c, subs[i], &eb);
-      emit_indent(&lb, ind);
-      buf_printf(&lb, "%s _t%d = %s; ", c_bytes_type_name(st), ts, eb.p ? eb.p : "0");
-      emit_gc_root_tmp(c, st, ts, &lb);
-      buf_puts(&lb, "\n");
-      free(eb.p);
-      view_bind_temp(subs[i], ts);
-    }
-    int tr = ++g_tmp;
-    Buf rb; memset(&rb, 0, sizeof rb);
-    if (coll >= 0) emit_boxed(c, coll, &rb);
+  int tr = ++g_tmp;
+  char dest[24]; snprintf(dest, sizeof dest, "_t%d", tr);
+  Buf *out = g_pre ? g_pre : b;
+  if (g_pre) emit_indent(out, g_indent);
+  else buf_puts(out, "({ ");
+  emit_root_rbval(out, tr, NULL, "\n");
+  emit_control_loop(c, id, out, g_pre ? g_indent : 0, dest);
+  buf_puts(b, dest);
+  if (!g_pre) buf_puts(b, "; })");
+}
+
+static void emit_for_value(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  /* A for loop in value position evaluates to its collection, or to a
+     `break`'s value (nil for a bare one). The collection -- for a range
+     literal, its endpoints -- is evaluated once into temps that the loop
+     then reads through the argument overrides. */
+  int coll = nt_paren_single(c->nt, nt_ref(nt, id, "collection"));
+  int subs[2] = { -1, -1 }, ns = 0;
+  if (coll >= 0 && nt_kind(nt, coll) == NK_RangeNode && repr_of(c, coll).range == TY_INT) {
+    subs[ns++] = nt_ref(nt, coll, "left");
+    subs[ns++] = nt_ref(nt, coll, "right");
+  }
+  else subs[ns++] = coll;
+  if (g_argov.n + ns > MAX_ARG_OVERRIDE) unsupported(c, id, "for loop value nested too deep");
+  Buf lb = {0};
+  int ind = g_pre ? g_indent : 0;
+  int sv_argov = g_argov.n;
+  for (int i = 0; i < ns; i++) {
+    if (subs[i] < 0) continue;
+    TyKind st = repr_as_ty(c, subs[i]);
+    int ts = ++g_tmp;
+    Buf eb = {0};
+    emit_expr(c, subs[i], &eb);
     emit_indent(&lb, ind);
-    emit_root_rbval(&lb, tr, rb.p, "\n");
-    free(rb.p);
-    char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
-    emit_control_loop(c, id, &lb, ind, bvbuf);
-    view_unbind(sv_argov);
-    if (g_pre) {
-      if (lb.p) buf_puts(g_pre, lb.p);
-      buf_printf(b, "_t%d", tr);
-    }
-    else buf_printf(b, "({ %s_t%d; })", lb.p ? lb.p : "", tr);
-    free(lb.p);
+    buf_printf(&lb, "%s _t%d = %s; ", c_bytes_type_name(st), ts, eb.p ? eb.p : "0");
+    emit_gc_root_tmp(c, st, ts, &lb);
+    buf_puts(&lb, "\n");
+    free(eb.p);
+    view_bind_temp(subs[i], ts);
+  }
+  int tr = ++g_tmp;
+  Buf rb = {0};
+  if (coll >= 0) emit_boxed(c, coll, &rb);
+  emit_indent(&lb, ind);
+  emit_root_rbval(&lb, tr, rb.p, "\n");
+  free(rb.p);
+  char bvbuf[24]; snprintf(bvbuf, sizeof bvbuf, "_t%d", tr);
+  emit_control_loop(c, id, &lb, ind, bvbuf);
+  view_unbind(sv_argov);
+  if (g_pre) {
+    if (lb.p) buf_puts(g_pre, lb.p);
+    buf_printf(b, "_t%d", tr);
+  }
+  else buf_printf(b, "({ %s_t%d; })", lb.p ? lb.p : "", tr);
+  free(lb.p);
+}
+
+static void emit_expr_body(Compiler *c, int id, NodeKind ty_k, Buf *b) {
+  const NodeTable *nt = c->nt;
+
+  switch (ty_k) {
+  case NK_IntegerNode: emit_integer_lit(nt, id, b); return;
+  case NK_FloatNode: emit_float_lit(nt, id, b); return;
+  case NK_ImaginaryNode: emit_imaginary_lit(c, id, b); return;
+  case NK_RationalNode: emit_rational_lit(c, id, b); return;
+  case NK_StringNode: emit_string_lit(nt, id, 0, b); return;
+  case NK_InterpolatedStringNode: emit_interp(c, id, b); return;
+  case NK_XStringNode:
+  case NK_InterpolatedXStringNode: emit_backtick_lit(c, id, ty_k, b); return;
+  case NK_InterpolatedSymbolNode:
+  case NK_SymbolNode: emit_symbol_lit(c, id, ty_k, b); return;
+  case NK_SourceFileNode: emit_source_file_lit(c, id, b); return;
+  case NK_SourceLineNode: buf_printf(b, "%lld", (long long)nt_int(nt, id, "start_line", 0)); return;
+  case NK_SourceEncodingNode: buf_puts(b, "sp_box_encoding(sp_encoding_utf8())"); return;
+  case NK_RegularExpressionNode: {
+    int ri = re_lit_index(c, id);
+    buf_puts(b, ri >= 0 ? re_pat_name(ri) : "NULL");
     return;
   }
+  case NK_TrueNode: buf_puts(b, "1"); return;
+  case NK_FalseNode:
+  case NK_NilNode: buf_puts(b, "0"); return;  /* default in numeric/bool context */
+  case NK_LoadNode: emit_load_call(c, id, b); return;
+  case NK_LambdaNode: emit_proc_literal(c, id, b); return;
+  case NK_CaseNode: emit_case_expr(c, id, b); return;
+  case NK_CaseMatchNode: emit_case_match_value(c, id, b); return;
+  case NK_MatchWriteNode: emit_match_write_value(c, id, b); return;
+  case NK_WhileNode:
+  case NK_UntilNode: emit_while_value(c, id, b); return;
+  case NK_ForNode: emit_for_value(c, id, b); return;
+  default: break;
+  }
+  if (emit_range_expr(c, id, b, nt, ty_k)) return;
+  if (emit_local_ivar_write_expr(c, id, b, nt, ty_k)) return;
   if ((ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode ||
        ty_k == NK_IndexOperatorWriteNode) && emit_index_string_write_expr(c, id, b))
     return;

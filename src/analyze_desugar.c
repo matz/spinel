@@ -59232,15 +59232,21 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
 /* So is one in the body of a reopened builtin module (`module Comparable; begin def m = 1 end; end`), whose
    defs the classes mixing it in take from the body's statements. */
 static int plain_begin_unwrap(NodeTable *nt, int body);
+static int plain_begin_unwrap_decls(NodeTable *nt, int body, int dropped);
 static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped);
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
-  NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
-    const char *mn = class_def_bare_name(nt, d);
-    if (mn && is_builtin_module_name(mn)) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
-  }
+  /* (a class's or a module's too, `begin attr_reader :label end`, whose statements declare as bare ones do; a begin
+     last in the body only where nothing reads the definition's value (an_node_dropped): the body's value is the
+     begin's) */
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_ModuleNode : NK_ClassNode, d) {
+      const char *mn = pass ? class_def_bare_name(nt, d) : NULL;
+      if (mn && is_builtin_module_name(mn)) { changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body")); continue; }
+      changed |= plain_begin_unwrap_decls(nt, nt_ref(nt, d, "body"), an_node_dropped(c, d));
+    }
   /* `class << self; include M if c; end` in a class or module body: the include's effect on the singleton class is
      the body's `extend M if c`, which the passes take under a condition (sclass_cond_includes_out) */
   /* (a singleton class body last in the body only where the definition's value is dropped, a statement before
@@ -59417,7 +59423,19 @@ static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped) {
   }
   return changed;
 }
-static int plain_begin_unwrap(NodeTable *nt, int body) {
+/* Does n call include, prepend or extend where the body runs it (not in a def's body)? */
+static int pbu_has_mixin(const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) == NK_DefNode) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"))) return 1;
+  }
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (pbu_has_mixin(nt, ch)) return 1; }
+  return 0;
+}
+/* mode 0: every plain begin; 1: not one with a mixin (which the record stages where the begin runs), nor the last
+   statement where keep_last */
+static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_last) {
   int changed = 0;
   {
     int bn = 0;
@@ -59427,6 +59445,7 @@ static int plain_begin_unwrap(NodeTable *nt, int body) {
       if (nt_kind(nt, st) != NK_BeginNode || nt_ref(nt, st, "rescue_clause") >= 0 ||
           nt_ref(nt, st, "else_clause") >= 0 || nt_ref(nt, st, "ensure_clause") >= 0)
         continue;
+      if (mode == 1 && (pbu_has_mixin(nt, st) || (keep_last && i == bn - 1))) continue;
       int s = nt_ref(nt, st, "statements"), sn = 0;
       const int *ss = s >= 0 && nt_kind(nt, s) == NK_StatementsNode ? nt_arr(nt, s, "body", &sn) : NULL;
       if (!ss && s >= 0) continue;
@@ -59439,11 +59458,17 @@ static int plain_begin_unwrap(NodeTable *nt, int body) {
       nt_node_set_arr(nt, body, "body", nb, bn - 1 + sn);
       free(nb);
       bb = nt_arr(nt, body, "body", &bn);
-      i += sn - 1;
+      /* (the spliced statements are looked at again: a begin among them, `begin begin ... end end`, is unwrapped
+         too; each splice takes one begin out, so this ends) */
+      i -= 1;
       changed = 1;
     }
   }
   return changed;
+}
+static int plain_begin_unwrap(NodeTable *nt, int body) { return plain_begin_unwrap_ex(nt, body, 0, 0); }
+static int plain_begin_unwrap_decls(NodeTable *nt, int body, int dropped) {
+  return plain_begin_unwrap_ex(nt, body, 1, !dropped);
 }
 /* `module M; def un(s) = ..; alias un2 un; end` where M is included under a run-time condition
    (`include M if c`): the alias is a copy of the def it names, made where the alias stands,

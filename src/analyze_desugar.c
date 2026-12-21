@@ -43356,7 +43356,7 @@ static int *cn_super_cores(Compiler *c, const int *parent, int n) {
    the program's def names, the block's one parameter (its class, NULL for
    none), whether the statement stands ahead of a declaration, and whether
    the block defines a method of the class itself (`def self.x`) */
-typedef struct { const ANameHash *defnames; const char *param; int early, sdefs; } CnRerun;
+typedef struct { const ANameHash *defnames; const char *param; int early, sdefs; const int *st; int at, depth, stmt; } CnRerun;
 /* Is node s the class the block runs on, read as a plain value: self, or
    its one parameter? */
 static int cn_reads_class(const NodeTable *nt, const CnRerun *r, int s) {
@@ -43379,6 +43379,38 @@ static int cn_reads_class(const NodeTable *nt, const CnRerun *r, int s) {
    a call of a name the program defines no method of, in a block that
    defines no method of the class itself (`$all << self`): nothing then
    asks the class what it has. */
+static int cn_stmt_reruns(const NodeTable *nt, int s, const CnRerun *r);
+/* The block's own `def self.nm` ahead of the statement asked (r->at), whose
+   body may run early itself: each of its statements reruns as an early one
+   does, and its last may be self, the value a call statement drops. Such a
+   method, called by the statement, asks the class nothing the later
+   declarations add. */
+static int cn_early_own_smethod(const NodeTable *nt, int call, const CnRerun *r) {
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || !r->st || r->depth >= 3) return 0;
+  int d = -1;
+  for (int j = 0; j < r->at; j++) {
+    int x = r->st[j];
+    if (nt_kind(nt, x) != NK_DefNode || !sp_streq(nt_str(nt, x, "name"), nm)) continue;
+    int dr = nt_ref(nt, x, "receiver");
+    d = dr >= 0 && nt_kind(nt, dr) == NK_SelfNode ? x : -2;
+  }
+  if (d < 0) return 0;
+  /* (a value the call answers is the statement's, dropped: the call is the statement itself) */
+  CnRerun r2 = *r;
+  r2.depth = r->depth + 1;
+  r2.stmt = -1;
+  int b = nt_ref(nt, d, "body"), n = 0;
+  const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : (b >= 0 ? &b : NULL);
+  if (b >= 0 && nt_kind(nt, b) != NK_StatementsNode) n = 1;
+  /* (what the classes share, a class-level instance variable, or a jump out of the method: as for the statement) */
+  if (b >= 0 && (an_subtree_has_ivar(nt, b, 0) || an_subtree_has_local_jump(nt, b))) return 0;
+  for (int j = 0; j < n; j++) {
+    if (j == n - 1 && nt_kind(nt, bs[j]) == NK_SelfNode) continue;
+    if (!cn_stmt_reruns(nt, bs[j], &r2)) return 0;
+  }
+  return 1;
+}
 static int cn_stmt_reruns(const NodeTable *nt, int s, const CnRerun *r) {
   if (s < 0) return 1;
   NodeKind k = nt_kind(nt, s);
@@ -43394,7 +43426,9 @@ static int cn_stmt_reruns(const NodeTable *nt, int s, const CnRerun *r) {
     const char *nm = nt_str(nt, s, "name");
     if (!nm || is_class_declaration_call(nm) || is_method_name_reflection(nm) || is_frame_reading_function(nm)) return 0;
     if (!r->early) break;
-    if (nt_ref(nt, s, "receiver") < 0 && (!is_kernel_module_function(nm) || anh_has(r->defnames, nm))) return 0;
+    if (nt_ref(nt, s, "receiver") < 0 && (!is_kernel_module_function(nm) || anh_has(r->defnames, nm)) &&
+        !(r->stmt == s && cn_early_own_smethod(nt, s, r)))
+      return 0;
     if (!cn_stmt_reruns(nt, nt_ref(nt, s, "receiver"), r) || !cn_stmt_reruns(nt, nt_ref(nt, s, "block"), r)) return 0;
     int na; const int *av = nt_call_args(nt, s, &na);
     int plain = !anh_has(r->defnames, nm) && !r->sdefs;
@@ -43514,7 +43548,7 @@ static void cn_rt_body(NodeTable *nt, int blk, int body, const char *cname, cons
   int n = 0, last = -1, hooked = -1, moved = 0, param = cn_block_param(nt, blk);
   const int *st = nt_arr(nt, body, "body", &n);
   if (param == -2) return;
-  CnRerun r = { defnames, param >= 0 ? nt_str(nt, param, "name") : NULL, 0, 0 };
+  CnRerun r = { defnames, param >= 0 ? nt_str(nt, param, "name") : NULL, 0, 0, st, 0, 0, -1 };
   for (int i = 0; i < n; i++) {
     if (stmt_only_declares(nt, st[i], defnames)) last = i;
     if (last == i && decl_fires_defined_hook(nt, st[i], defnames)) hooked = i;
@@ -43523,6 +43557,15 @@ static void cn_rt_body(NodeTable *nt, int blk, int body, const char *cname, cons
   for (int i = 0; i < n; i++) {
     if (stmt_only_declares(nt, st[i], defnames)) continue;
     r.early = i < last;
+    /* (the call a statement is, alone or under a modifier's condition: its value is dropped) */
+    r.at = i;
+    r.stmt = st[i];
+    if (nt_kind(nt, st[i]) == NK_IfNode || nt_kind(nt, st[i]) == NK_UnlessNode) {
+      int sb = nt_ref(nt, st[i], "statements"), sn = 0;
+      const int *ss = sb >= 0 ? nt_arr(nt, sb, "body", &sn) : NULL;
+      int el = nt_ref(nt, st[i], nt_kind(nt, st[i]) == NK_IfNode ? "subsequent" : "else_clause");
+      r.stmt = sn == 1 && el < 0 ? ss[0] : -1;
+    }
     if (i < hooked || an_subtree_has_local_jump(nt, st[i]) || an_subtree_has_ivar(nt, st[i], 0) ||
         !cn_stmt_reruns(nt, st[i], &r))
       return;

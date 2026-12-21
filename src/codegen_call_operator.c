@@ -299,9 +299,7 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
     TyKind mr = c->scopes[emi].ret;
     if ((mr != TY_BOOL && mr != TY_POLY) || repr_method_ret_is_handle(&c->scopes[emi])) return 0;
     Buf eqb; memset(&eqb, 0, sizeof eqb);
-    char *sv_nm = nt_node_swap_str((NodeTable *)c->nt, id, "name", "==");
-    emit_expr(c, id, &eqb);
-    nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
+    emit_as_equality(c, id, 0, &eqb);
     int boxed = repr_of(c, id).kind == RK_BOXED;
     buf_printf(b, "%s(!%s(%s))%s", boxed ? "sp_box_bool" : "", mr == TY_POLY ? "sp_poly_truthy" : "", eqb.p ? eqb.p : "0", "");
     free(eqb.p);
@@ -1374,16 +1372,35 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
     /* A Hash has no <=> of its own: Object#<=> answers 0 for the same object or
-       an equal one, and nil otherwise. Equality is the == emitter's, reached
-       through a temporary rename of the call. */
+       an equal one, and nil otherwise. Re-enter as == under TARGET_REPLACE so a
+       reopened Hash#== takes effect, and convert its result to Ruby truthiness. */
     if (ty_is_hash(lrt)) {
+      int target = view_push_target(c, id, "==", TARGET_REPLACE);
+      CplanReopenArm arm = cplan_reopen_arm(c, id);
+      TyKind eq_ret = TY_BOOL;
+      if (arm.kind != REOPEN_NONE) {
+        int eq_mi = arm.mi;
+        int pf = c->scopes[eq_mi].yields ? scope_proc_form_of(c, eq_mi) : -1;
+        if (pf >= 0) eq_mi = pf;
+        if (method_is_void(&c->scopes[eq_mi])) eq_ret = TY_VOID;
+        else if (pf >= 0 && oint_kind(c->scopes[eq_mi].ret) && method_ret_is_oint(&c->scopes[eq_mi])) eq_ret = TY_POLY;
+        else eq_ret = c->scopes[eq_mi].ret;
+      }
+      int ret = view_push(c, id, eq_ret);
       Buf eqb; memset(&eqb, 0, sizeof eqb);
-      char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "==");
-      emit_expr(c, id, &eqb);
-      nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-      oint_unwrap_open(c, id, TY_INT, b);
+      if (ty_is_unknown_or_void(eq_ret)) {
+        buf_puts(&eqb, "(("); emit_expr_for_effect(c, id, &eqb); buf_puts(&eqb, "), 0)");
+      } else {
+        emit_cond(c, id, &eqb);
+      }
+      view_pop(c, ret);
+      view_pop(c, target);
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      if (boxed) buf_puts(b, "sp_box_oint(");
+      else oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "((%s) ? sp_oint_of(0) : sp_oint_nil())", eqb.p ? eqb.p : "0");
-      oint_unwrap_close(c, id, b);
+      if (boxed) buf_puts(b, ")");
+      else oint_unwrap_close(c, id, b);
       free(eqb.p);
       return 1;
     }
@@ -2247,12 +2264,11 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   Repr hrr = repr_of(c, recv);
   if (recv >= 0 && ok == OPK_DEFAULT_PROC_SET && argc == 1 &&
       (repr_hash_is(hrr, TY_STRING, TY_POLY) || repr_hash_is(hrr, TY_SYMBOL, TY_POLY) ||
-       repr_hash_is(hrr, TY_POLY, TY_POLY)) &&
-      (repr_as_ty(c, argv[0]) == TY_PROC || repr_as_ty(c, argv[0]) == TY_POLY ||
-       repr_as_ty(c, argv[0]) == TY_NIL || repr_of(c, argv[0]).kind == RK_BOXED)) {
-    /* a value that is not statically a Proc (nil, or a Proc among other
-       classes): nil clears the default proc, a Proc (or Method) installs,
-       anything else is CRuby's TypeError */
+       repr_hash_is(hrr, TY_POLY, TY_POLY))) {
+    /* a value that is not statically a Proc (nil, a Proc among other
+       classes, or an Integer): nil clears the default proc, a Proc (or
+       Method) installs, anything else is CRuby's TypeError (a lambda of an
+       arity other than 2 too, sp_default_proc_chk) */
     int dp_boxed = repr_as_ty(c, argv[0]) != TY_PROC;
     TyKind hrt = hrr.as_ty;
     const char *hn2 = ty_hash_cname(hrt);
@@ -2264,7 +2280,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(b, "; sp_RbVal _t%d = ", tv2); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Proc *_t%d = sp_poly_default_proc_arg(_t%d", tv2, tp2, tv2);
     }
-    else { buf_printf(b, "; sp_Proc *_t%d = (", tp2); emit_expr(c, argv[0], b); }
+    else { buf_printf(b, "; sp_Proc *_t%d = sp_default_proc_chk(", tp2); emit_expr(c, argv[0], b); }
     buf_printf(b, "); if (_t%d && sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);",
                th2, th2, th2, hash_box_cls(hrt));
     /* An assignment's value in Ruby is the RIGHT-HAND SIDE: `h.default_proc

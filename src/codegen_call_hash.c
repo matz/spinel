@@ -1203,15 +1203,14 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " sp_String *_t%d = ", tk); emit_strbuf_handle_of(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = sp_env_chk(sp_strbuf_read(_t%d), 0);", tk, ta, tk);
   }
-  else if (!is_rassoc) {
-    buf_printf(b, " %s _t%d = ", hash_key_ctype(c, argv[0], kt), ta); emit_hash_key_o(c, argv[0], kt, b); buf_puts(b, ";");
-  }
   else {
-    /* rassoc: arg has value type */
+    /* assoc compares each key with the argument by ==, as CRuby's does
+       (`{1.0 => :v}.assoc(1)` is [1.0, :v], where the lookup by eql? would
+       miss): the argument boxed, whatever its class; rassoc: the value's */
     buf_printf(b, " sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b); buf_puts(b, ";");
   }
-  if (is_rassoc) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", ta);
-  else if (env) buf_printf(b, " SP_GC_ROOT_STR(_t%d);", ta);
+  if (!one_k) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", ta);
+  else buf_printf(b, " SP_GC_ROOT_STR(_t%d);", ta);
   buf_printf(b, " sp_PolyArray *_t%d = NULL;", tr);
   int mark = 0, trk = 0;
   if (is_rassoc) {
@@ -1220,19 +1219,23 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
     mark = emit_hash_walk_begin(rt, th, ti, b, 0);
   }
   else buf_printf(b, " for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {", ti, ti, th, ti);
-  if (!is_rassoc) {
-    /* assoc: compare key */
+  if (!is_rassoc && one_k) {
+    /* ENV.assoc: the name's bytes */
+    buf_printf(b, " if (sp_str_eq(_t%d->order[_t%d], _t%d)) {", th, ti, ta);
+  }
+  else if (!is_rassoc) {
+    /* assoc: the key boxed, == the argument (a key's == can run user code) */
     if (rt == TY_POLY_POLY_HASH)
-      buf_printf(b, " if (sp_rbval_eql_key(_t%d->keys[_t%d->order[_t%d]], _t%d)) {", th, th, ti, ta);
-    else if (kt == TY_STRING)
-      /* sp_str_eq, not strcmp: a key of a class the table cannot hold
-         reaches here as the NULL miss sentinel emit_hash_key answers */
-      buf_printf(b, " if (sp_str_eq(_t%d->order[_t%d], _t%d)) {", th, ti, ta);
-    /* a key no entry matches (hash_okey_miss) is a nil sp_oint */
-    else if (!is_rassoc && hash_okey_form(c, argv[0], kt))
-      buf_printf(b, " if (!_t%d.nil && _t%d->order[_t%d] == _t%d.v) {", ta, th, ti, ta);
-    else
-      buf_printf(b, " if (_t%d->order[_t%d] == _t%d) {", th, ti, ta);
+      buf_printf(b, " if (sp_poly_rb_equal(_t%d->keys[_t%d->order[_t%d]], _t%d)) {", th, th, ti, ta);
+    else {
+      trk = ++g_tmp;
+      buf_printf(b, " __auto_type _t%d = %s;", trk, hash_order_key(rt, th, ti));
+      emit_operand_root(c, kt, 0, trk, b);
+      char key[24]; snprintf(key, sizeof key, "_t%d", trk);
+      buf_puts(b, " if (sp_poly_rb_equal(");
+      emit_hash_key_boxed(c, kt, key, b);
+      buf_printf(b, ", _t%d)) {", ta);
+    }
   }
   else {
     /* The value comparison can delete this entry. Keep the yielded pair. */
@@ -1251,7 +1254,7 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   else if (env) {
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_str_new(", tr);
     if (is_rassoc) buf_printf(b, "sp_str_dup_external(_t%d)", trk);
-    else buf_printf(b, "_t%d", ta);
+    else buf_printf(b, "sp_str_dup_external(_t%d->order[_t%d])", th, ti);
     buf_puts(b, "));");
   }
   else if (is_rassoc) {

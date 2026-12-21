@@ -1256,6 +1256,18 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_yield_to_a_defining_block.rb [promote] rc=1
 spinel: test/reject/class_macro_after_yield_to_a_defining_block.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_enumerator_size.rb [default] rc=1
+spinel: test/reject/class_macro_by_enumerator_size.rb:6: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_enumerator_size.rb [promote] rc=1
+spinel: test/reject/class_macro_by_enumerator_size.rb:6: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_operator_answer.rb [default] rc=1
+spinel: test/reject/class_macro_by_operator_answer.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_by_operator_answer.rb [promote] rc=1
+spinel: test/reject/class_macro_by_operator_answer.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [default] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

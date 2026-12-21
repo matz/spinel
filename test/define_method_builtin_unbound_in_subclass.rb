@@ -36,3 +36,14 @@ d = Deep.new
 d << 7
 p d.send(:long_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)
 p d.pub_len
+# a non-public section keeps define_method's own visibility: a block's word, self.private, a branch under private
+class SecA < String
+  [1].each { private }
+  define_method(:n, String.instance_method(:size))
+end
+class SecB < String
+  self.private
+  define_method(:n, String.instance_method(:size))
+end
+p SecA.private_method_defined?(:n) || !SecA.method_defined?(:n)
+p SecB.private_method_defined?(:n) || !SecB.method_defined?(:n)

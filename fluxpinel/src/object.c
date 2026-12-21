@@ -808,6 +808,17 @@ static int fx_try_convert_missing(sp_RbVal v, const char *meth, sp_RbVal *out) {
   }
 }
 
+/* Whether ENV answers meth: it forwards a name it does not handle to the
+   Hash snapshot of the environment, so ENV's to_hash is the snapshot's. Other
+   values have no runtime-backed converter here. */
+static int fx_env_responds(sp_RbVal v, const char *meth) {
+  if (!fx_is_env(v)) return 0;
+  SP_GC_SAVE();
+  sp_RbVal snap = fx_env_hash();
+  SP_GC_ROOT_RBVAL(snap);
+  return fx_builtin_responds(snap, meth);
+}
+
 static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
   if (is(v)) return v;
   SP_GC_ROOT_RBVAL(v);
@@ -818,7 +829,7 @@ static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls,
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
     if (!sp_poly_truthy(fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, args))) return sp_box_nil();
   }
-  if (fx_find_hook(v, meth)) {
+  if (fx_find_hook(v, meth) || fx_env_responds(v, meth)) {
     r = fx_send(v, meth, 0, NULL);
   } else if (!fx_try_convert_missing(v, meth, &r)) {
     return sp_box_nil();
@@ -1136,7 +1147,8 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
                                int why, sp_RbVal *out) {
   if (fx_ffi_attached_call(r, name, argc, argv, blk, out)) return 1;
   int refused = why == FX_MISS_PRIVATE || why == FX_MISS_PROTECTED;
-  FxMethod *m = !refused && fx_object_method_name(name) ? NULL : fx_find_hook(r, "method_missing");
+  /* (a method of Object that the class undefined is missing too) */
+  FxMethod *m = !refused && fx_object_method_name(name) && !fx_undef_hides(r, sp_sym_intern(name)) ? NULL : fx_find_hook(r, "method_missing");
   if (!m) return 0;
   SP_GC_SAVE();
   sp_PolyArray *a = sp_PolyArray_new();
@@ -2050,7 +2062,16 @@ static sp_RbVal fx_bsub_unview(sp_RbVal v) {
 }
 
 /* The class of an instance, for the runtime; -1 for a plain value. */
+/* The count of the super operators that run now, in any fiber: the frame stack is read only while one runs. */
+static int fx_plain_live;
+
 static int fx_hook_bsub_cls(sp_RbVal v) {
+  /* the receiver and the argument of a builtin operator that super calls are plain to the runtime while it runs
+     in the fiber of the call */
+  if (fx_plain_live && v.v.p) {
+    const void *const *pl = fx_fs()->plain;
+    if (v.v.p == pl[0] || v.v.p == pl[1]) return -1;
+  }
   const FxSubTail *t = fx_bsub_tail(v);
   return t ? (int)t->inst_id : -1;
 }
@@ -3514,13 +3535,17 @@ static sp_RbVal fx_define_from_method(FxClass *k, int singleton, int vis, sp_sym
     if (!c->lexical) c->lexical = m->owner;
     c->owner = k;
   } else {
-    /* a Method of a builtin binds to its class or a subclass alone */
-    const FxClass *bo = mv->bm.unbound ? mv->klass : fx_class_of(mv->recv);
-    if (bo && !fx_class_inherits(k, bo))
+    /* a method of a builtin module binds to any class or module, as in CRuby;
+       a method of a builtin class binds to that class and its subclasses */
+    const FxClass *bo = mv->bowner ? mv->bowner : (mv->bm.unbound ? mv->klass : fx_class_of(mv->recv));
+    int ok = !bo || bo->is_module ||
+             (singleton ? fx_class_inherits(fx_meta_of(k), bo) : fx_class_inherits(k, bo));
+    if (!ok)
       sp_raise_cls("TypeError", sp_sprintf("bind argument must be a subclass of %s", bo->name));
     c = fx_method_new(FX_M_BUILTIN, name, NULL, 0, k);
     c->builtin = mv->name;
     c->data_to_h = fx_data_to_h_choice(k, singleton, sp_sym_to_s(mv->name));
+    c->bound_mod = !bo ? 0 : !strcmp(bo->name, "Enumerable") ? FX_BOUND_ENUM : !strcmp(bo->name, "Comparable") ? FX_BOUND_CMP : 0;
     c->vis = FX_VIS_PUBLIC;
   }
   c->name = name;

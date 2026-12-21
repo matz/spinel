@@ -1,0 +1,185 @@
+-- Pairs
+min_by: [1, 2]
+min_by two: [1, 2]
+max_by(2): [[5, 6], [3, 4]]
+minmax_by: [[1, 2], [5, 6]]
+minmax: [[1, 2], [5, 6]]
+group_by: {Array => [[3, 4], [1, 2], [5, 6]]}
+partition: [[[3, 4], [1, 2], [5, 6]], []]
+each_with_object: [[3, 4], [1, 2], [5, 6]]
+each_with_index: [[0, [3, 4]], [1, [1, 2]], [2, [5, 6]]]
+inject: [[[3, 4], [1, 2]], [5, 6]]
+cycle: [[3, 4], [1, 2], [5, 6], [3, 4], [1, 2], [5, 6]]
+drop_while: []
+find: [1, 2]
+tally: {[3, 4] => 1, [1, 2] => 1, [5, 6] => 1}
+grep: [2, 2, 2]
+grep_v: []
+filter_map one: [3, 1, 5]
+filter_map two: [4, 2, 6]
+flat_map: [4, 3, 2, 1, 6, 5]
+count: 3
+any?: true
+all?: true
+none?: false
+one?: true
+take_while: [[3, 4]]
+find_index: 1
+splat: [[3, 4], [1, 2], [5, 6]]
+break: [3, 4]
+-- Mixed
+min_by: nil
+min_by two: nil
+max_by(2): [[3, 4], 5]
+minmax_by: [nil, [3, 4]]
+minmax: [nil, [3, 4]]
+group_by: {Array => [[3, 4]], NilClass => [nil], Integer => [5]}
+partition: [[[3, 4]], [nil, 5]]
+each_with_object: [[3, 4], nil, 5]
+each_with_index: [[0, [3, 4]], [1, nil], [2, 5]]
+inject: [[[3, 4], nil], 5]
+cycle: [[3, 4], nil, 5, [3, 4], nil, 5]
+drop_while: [nil, 5]
+find: nil
+tally: {[3, 4] => 1, nil => 1, 5 => 1}
+grep: [2]
+grep_v: [nil, 5]
+filter_map one: [3, 5]
+filter_map two: [4]
+flat_map: [4, 3, nil, nil, nil, 5]
+count: 1
+any?: false
+all?: false
+none?: true
+one?: false
+take_while: [[3, 4], nil, 5]
+find_index: nil
+splat: [[3, 4], [], [5]]
+break: [3, 4]
+-- Single
+min_by: [1, 2]
+min_by two: [1, 2]
+max_by(2): [[3, 4], [1, 2]]
+minmax_by: [[1, 2], [3, 4]]
+minmax: [[1, 2], [3, 4]]
+group_by: {Array => [[3, 4], [1, 2]]}
+partition: [[[3, 4], [1, 2]], []]
+each_with_object: [[3, 4], [1, 2]]
+each_with_index: [[0, [3, 4]], [1, [1, 2]]]
+inject: [[3, 4], [1, 2]]
+cycle: [[3, 4], [1, 2], [3, 4], [1, 2]]
+drop_while: []
+find: [1, 2]
+tally: {[3, 4] => 1, [1, 2] => 1}
+grep: [2, 2]
+grep_v: []
+filter_map one: [[3, 4], [1, 2]]
+filter_map two: [4, 2]
+flat_map: [4, 3, 2, 1]
+count: 2
+any?: true
+all?: true
+none?: true
+one?: true
+take_while: [[3, 4]]
+find_index: 1
+splat: [[[3, 4]], [[1, 2]]]
+break: [3, 4]
+-- SubPairs
+min_by: [1, 2]
+min_by two: [1, 2]
+max_by(2): [[5, 6], [3, 4]]
+minmax_by: [[1, 2], [5, 6]]
+minmax: [[1, 2], [5, 6]]
+group_by: {Array => [[3, 4], [1, 2], [5, 6]]}
+partition: [[[3, 4], [1, 2], [5, 6]], []]
+each_with_object: [[3, 4], [1, 2], [5, 6]]
+each_with_index: [[0, [3, 4]], [1, [1, 2]], [2, [5, 6]]]
+inject: [[[3, 4], [1, 2]], [5, 6]]
+cycle: [[3, 4], [1, 2], [5, 6], [3, 4], [1, 2], [5, 6]]
+drop_while: []
+find: [1, 2]
+tally: {[3, 4] => 1, [1, 2] => 1, [5, 6] => 1}
+grep: [2, 2, 2]
+grep_v: []
+filter_map one: [3, 1, 5]
+filter_map two: [4, 2, 6]
+flat_map: [4, 3, 2, 1, 6, 5]
+count: 3
+any?: true
+all?: true
+none?: false
+one?: true
+take_while: [[3, 4]]
+find_index: 1
+splat: [[3, 4], [1, 2], [5, 6]]
+break: [3, 4]
+-- Array
+min_by: [7, 8]
+min_by two: [9, 2]
+max_by(2): [[9, 2], [7, 8]]
+minmax_by: [[7, 8], [9, 2]]
+minmax: [[7, 8], [9, 2]]
+group_by: {Array => [[7, 8], [9, 2]]}
+partition: [[[7, 8], [9, 2]], []]
+each_with_object: [[7, 8], [9, 2]]
+each_with_index: [[0, [7, 8]], [1, [9, 2]]]
+inject: [[7, 8], [9, 2]]
+cycle: [[7, 8], [9, 2], [7, 8], [9, 2]]
+drop_while: []
+find: [9, 2]
+tally: {[7, 8] => 1, [9, 2] => 1}
+grep: [2, 2]
+grep_v: []
+filter_map one: [[7, 8], [9, 2]]
+filter_map two: [8, 2]
+flat_map: [8, 7, 2, 9]
+count: 2
+any?: true
+all?: true
+none?: true
+one?: true
+take_while: [[7, 8]]
+find_index: 1
+splat: [[[7, 8]], [[9, 2]]]
+break: [7, 8]
+-- Hash
+min_by: [:a, 1]
+min_by two: [:a, 1]
+max_by(2): [[:b, 2], [:a, 1]]
+minmax_by: [[:a, 1], [:b, 2]]
+minmax: [[:a, 1], [:b, 2]]
+group_by: {Array => [[:a, 1], [:b, 2]]}
+partition: [[[:a, 1], [:b, 2]], []]
+each_with_object: [[:a, 1], [:b, 2]]
+each_with_index: [[0, [:a, 1]], [1, [:b, 2]]]
+inject: [[:a, 1], [:b, 2]]
+cycle: [[:a, 1], [:b, 2], [:a, 1], [:b, 2]]
+drop_while: []
+find: [:b, 2]
+tally: {[:a, 1] => 1, [:b, 2] => 1}
+grep: [2, 2]
+grep_v: []
+filter_map one: [[:a, 1], [:b, 2]]
+filter_map two: [1, 2]
+flat_map: [1, :a, 2, :b]
+count: 2
+any?: true
+all?: true
+none?: true
+one?: true
+take_while: [[:a, 1]]
+find_index: 1
+splat: [[[:a, 1]], [[:b, 2]]]
+break: [:a, 1]
+[4, 2, 6]
+[1, 2]
+3
+[10, 5]
+[1, 10]
+2
+[1]
+[1, 2]
+2
+[4, 2, 6]
+[2]

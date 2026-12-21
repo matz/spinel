@@ -1025,13 +1025,26 @@ static int fx_singleton_owner(const FxClass *c, sp_RbVal *out) {
    CRuby, else Class or Module. Its entries are the ancestors of the class
    methods of M: a module that M extends is a module that the singleton
    class includes. */
+/* Make the module c an instance of the Module subclass k. */
+static void fx_module_instance(FxClass *c, FxClass *k) {
+  c->mod_class = k;
+  fx_class_set_name(c, fx_name_dup(sp_sprintf("#<%s:0x%016llx>", k->name, (unsigned long long)(uintptr_t)c)));
+}
+
+static int fx_is_module_subclass(const FxClass *k) {
+  for (const FxClass *s = k ? k->super : NULL; s; s = s->super)
+    if (s->cls_id < 0 && !strcmp(s->name, "Module")) return 1;
+  return 0;
+}
+
 static FxClass *fx_meta_of(FxClass *k) {
   if (k->meta) return k->meta;
   FxClass *m = fx_class_new(fx_name_dup(sp_sprintf("#<Class:%s>", k->name)), 0, NULL, L.object);
   m->singleton = 1;
   m->attached = k;
   k->meta = m;
-  fx_class_set_super(m, k->super ? fx_meta_of(k->super) : fx_builtin(k->is_module ? "Module" : "Class"));
+  fx_class_set_super(m, k->super ? fx_meta_of(k->super)
+                                 : k->mod_class ? k->mod_class : fx_builtin(k->is_module ? "Module" : "Class"));
   return m;
 }
 
@@ -1042,10 +1055,10 @@ static const FxMethodTable *fx_entry_table(const FxEntry *e) {
   return e->mod->attached ? &e->mod->attached->smethods : &e->mod->methods;
 }
 
-/* Whether the entry e is in the list of a singleton class of a class: the
-   part of the ancestors of a class value before Class or Module. */
+/* Whether the entry e is in the list of a singleton class of a class, or in a
+   Module subclass above an instance of it (before the builtin Module/Class). */
 static int fx_entry_meta(const FxEntry *e) {
-  return e->holder->attached != NULL;
+  return e->holder->attached != NULL || (e->holder->cls_id >= 0 && fx_is_module_subclass(e->holder));
 }
 
 /* The class where the methods of a value are found: its singleton class
@@ -1062,6 +1075,10 @@ static FxClass *fx_lookup_class(sp_RbVal v) {
    class of the program. */
 static FxClass *fx_class_of(sp_RbVal v) {
   if (fx_is_fx_object(v)) return fx_class_by_id(v.cls_id);
+  if (v.tag == SP_TAG_CLASS) {
+    FxClass *k = fx_class_value(v);
+    if (k && k->mod_class) return k->mod_class;
+  }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
   const char *name = sp_poly_class_name(v);
@@ -1535,6 +1552,15 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
 
 /* Whether the entry e is one of the owner from of a method: an entry of
    from, or of the singleton class of from for a class method (single). */
+static int fx_entry_of(const FxEntry *e, const FxClass *from, int single);
+
+/* The hook (included, extended, prepended) of the module m: its own singleton
+   method, or for an instance of a Module subclass one of its class. */
+static FxMethod *fx_module_hook(FxClass *m, const char *name) {
+  sp_sym s = sp_sym_intern(name);
+  return m->mod_class ? fx_find_smethod(m, s) : fx_table_get(&m->smethods, s);
+}
+
 static int fx_entry_of(const FxEntry *e, const FxClass *from, int single) {
   return single ? e->mod->attached == from : e->mod == from;
 }
@@ -3518,8 +3544,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   /* clone(freeze: v) goes with the calls of no argument */
   if (argc == 0 || (argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
     if (!strcmp(name, "class")) {
-      FxClass *k = r.tag == SP_TAG_CLASS ? fx_builtin(sp_poly_class_name(r)) : fx_class_of(r);
-      *out = fx_class_box(k);
+      *out = fx_class_box(fx_class_of(r));
       return 1;
     }
     /* an immediate value is frozen, and so is a number on the heap (a
@@ -4192,6 +4217,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   SP_GC_ROOT_RBVAL(fz);
   SP_GC_ROOT_RBVAL(kw);
   FxClass *d = fx_class_anon(k->is_module, k->super, k->lexical);
+  if (k->mod_class) fx_module_instance(d, k->mod_class);
   sp_RbVal dv = fx_class_box(d);
   SP_GC_ROOT_RBVAL(dv);
   FX_ANCESTRY_LOCK();
@@ -4338,7 +4364,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     for (int i = argc - 1; i >= 0; i--) {
       FxClass *m = fx_class_value(argv[i]);
       fx_extend_object(r, argv[i]);
-      FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
+      FxMethod *hook = fx_module_hook(m, "extended");
       if (hook) fx_invoke(hook, argv[i], 1, &r);
     }
     *out = r;
@@ -4587,6 +4613,22 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       *out = fx_native_allocate(k);
       return 1;
     }
+    /* an instance of a subclass of Module is a real FxClass module whose
+       mod_class points to k, so include/prepend/define_method/super all work */
+    if (fx_is_module_subclass(k)) {
+      if (name[0] == 'a') return 0;
+      FxClass *c = fx_class_anon(1, NULL, f ? f->cref : L.object);
+      fx_module_instance(c, k);
+      sp_RbVal cv = fx_class_box(c);
+      SP_GC_ROOT_RBVAL(cv);
+      FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
+      if (init) fx_invoke_b(init, cv, argc, argv, blk);
+      else if (argc > 0)
+        sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
+      else if (blk) fx_yield_under(blk, cv, c, 1, &cv);
+      *out = cv;
+      return 1;
+    }
     /* an instance of a subclass of Array, Hash or String is its Array,
        Hash or String */
     if (fx_is_bsub_class(k)) {
@@ -4766,7 +4808,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       /* the hook of the module: included(base), prepended(base) or
          extended(base) */
       const char *hk = name[0] == 'i' || meta_include ? "included" : name[0] == 'p' ? "prepended" : "extended";
-      FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern(hk));
+      FxMethod *hook = fx_module_hook(m, hk);
       if (hook) fx_invoke(hook, argv[i], 1, &r);
     }
     *out = r;

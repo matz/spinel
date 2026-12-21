@@ -275,7 +275,8 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
     if (argc != 1) fx_arity_error(argc, 1, 0, 0);
     if (!k->anon) sp_raise_cls("RuntimeError", "can't change permanent name");
     if (argv[0].tag == SP_TAG_NIL) {
-      fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>", k->is_module ? "Module" : "Class",
+      fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>",
+                                                k->mod_class ? k->mod_class->name : k->is_module ? "Module" : "Class",
                                                 (unsigned long long)(uintptr_t)k)));
       k->tmpname = 0;
     } else {
@@ -309,7 +310,7 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
            sp_Exception (fx_exc_new); other builtin classes are a gap */
         if (super->cls_id < 0 && super != L.object && strcmp(super->name, "BasicObject") && !fx_is_exc_class(super) &&
             strcmp(super->name, "Array") && strcmp(super->name, "Hash") && strcmp(super->name, "String") &&
-            strcmp(super->name, "Time"))
+            strcmp(super->name, "Time") && strcmp(super->name, "Module"))
           fx_gap(sp_sprintf("Class.new with the builtin superclass %s", super->name));
       }
       FxClass *c = fx_class_anon(mod, super, f ? f->cref : L.object);

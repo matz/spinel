@@ -191,6 +191,7 @@ typedef struct FxClass {
   struct FxClass *attached;       /* the singleton class of a class M (fx_meta_of): M,
                                        whose smethods are the methods of this class */
   struct FxClass *meta;           /* the singleton class of this class, once asked */
+  struct FxClass *mod_class;      /* for an instance of a Module subclass: its class; NULL otherwise */
 } FxClass;
 
 #define FX_REC_STRUCT 1
@@ -777,6 +778,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
                            FxFrame **kept);
 
 /* iter.c: the blocks of C of a curried Proc and of a composed one */
+static sp_RbVal fx_yield_under(const FxBlock *b, sp_RbVal self, FxClass *k, int argc, sp_RbVal *argv);
 static sp_RbVal fx_curry_step(void *ctx, int argc, sp_RbVal *argv);
 static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv);
 static sp_RbVal fx_hash_proc_step(void *ctx, int argc, sp_RbVal *argv);

@@ -1643,6 +1643,42 @@ static int fx_orange_walk(sp_RbVal r, const FxBlock *blk, sp_PolyArray *acc, sp_
   return 1;
 }
 
+/* The walk of step(n), as CRuby's: toward the end only. Nothing when begin + n
+   is on the other side of begin from the end, or is begin; a Range of one
+   value yields it. Answers 0 when the block left the walk. */
+static int fx_orange_step(sp_RbVal r, const FxBlock *blk, sp_RbVal step) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(step);
+  sp_RbVal v = ((const sp_ObjRange *)r.v.p)->first, last = ((const sp_ObjRange *)r.v.p)->last;
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(last);
+  const int excl = ((const sp_ObjRange *)r.v.p)->excl != 0, endless = last.tag == SP_TAG_NIL;
+  int dir = 0;
+  if (!endless) {
+    dir = fx_orange_cmp(v, last);
+    if (dir == 2) return 1;
+    if (dir == 0) {
+      if (!excl) fx_y1(blk, v);
+      return L.ctl == FX_CTL_NONE;
+    }
+    sp_RbVal next = fx_send(v, "+", 1, &step);
+    SP_GC_ROOT_RBVAL(next);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    if (fx_orange_cmp(v, next) != dir) return 1;
+  }
+  for (;;) {
+    int c = endless ? dir : fx_orange_cmp(v, last);
+    if (c != dir && (c != 0 || excl)) break;
+    fx_y1(blk, v);
+    if (L.ctl != FX_CTL_NONE) return 0;
+    if (c != dir) break;
+    v = fx_send(v, "+", 1, &step);
+    if (L.ctl != FX_CTL_NONE) return 0;
+  }
+  return 1;
+}
+
 /* The elements of the Range, as CRuby's to_a: RangeError for a Range with
    no end. */
 static sp_PolyArray *fx_orange_array(sp_RbVal r) {
@@ -1708,19 +1744,18 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   /* step(n) and %: the walk by +, as CRuby adds the step to an end that
-     is no number and no String; with no block, the values it reaches */
+     is no number and no String; with no block, an Enumerator over step so
+     an endless Range does not loop forever */
   if (argc == 1 && (FX_IS("step") || FX_IS("%"))) {
-    if (g->first.tag == SP_TAG_NIL) sp_raise_cls("ArgumentError", "#step iteration for beginless ranges is meaningless");
+    if (g->first.tag == SP_TAG_NIL)
+      sp_raise_cls("ArgumentError", blk ? "#step iteration for beginless ranges is meaningless"
+                                        : "#step for non-numeric beginless ranges is meaningless");
     if (blk) {
-      *out = fx_orange_walk(r, blk, NULL, -1, argv[0]) ? r : sp_box_nil();
+      *out = fx_orange_step(r, blk, argv[0]) ? r : sp_box_nil();
       return 1;
     }
-    sp_PolyArray *a = sp_PolyArray_new();
-    SP_GC_ROOT(a);
-    fx_orange_walk(r, NULL, a, -1, argv[0]);
-    sp_RbVal av = sp_box_poly_array(a);
-    SP_GC_ROOT_RBVAL(av);
-    *out = fx_send(av, "each", 0, NULL);
+    sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern("step")), argv[0] };
+    *out = fx_to_enum(r, 2, ea);
     return 1;
   }
   /* size: nil for a Range that walks, as CRuby counts only numbers */

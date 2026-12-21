@@ -6549,7 +6549,7 @@ static void synth_enum_to_a(Compiler *c) {
     }
     if (yarity > 8) yarity = 8;
     c->classes[cls[k]].enum_yield_arity = yarity;
-    int packed = ysplat || (ymany && (yone || ymixed)) || mm_each;
+    int packed = ysplat || (ymany && (yone || ymixed)) || (ymixed && yone) || mm_each;
     c->classes[cls[k]].enum_yield_packed = packed;
     if (packed) yarity = 1;
     /* a packed class also gets the values as yielded, for the methods that

@@ -13542,6 +13542,70 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
   return v;
 }
 
+static void cell_write_note(Compiler *c, int stmt);
+/* The one cell guarding every copy an earlier extend of mod made in ci, an
+   extend that may not have run: 0 when any copy is unguarded, or two cells
+   or a placement value guard them */
+static int extend_earlier_cell(Compiler *c, int ci, int mod) {
+  int cell = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *k = &c->scopes[s];
+    if (k->class_id != ci || k->is_extend_copy != 1 || k->origin_module_ci != mod + 1) continue;
+    if (!k->mixin_guarded || k->mixin_guard_value || (cell && k->mixin_guarded != cell)) return 0;
+    cell = k->mixin_guarded;
+  }
+  return cell;
+}
+/* `class K; extend M if c; end; K.extend(N); K.extend(M)`: where the
+   first extend of M did not run, the last brings M in front of N; where it
+   ran, the last changes nothing. Copies of M in front of the ones between,
+   guarded by the first's cell (extend_earlier_cell) holding this
+   statement's placement, which the statement writes only while the cell is
+   unset, as a repeated prepend's (conditional_prepend_cell). Only for a
+   module that brings no other, whose every method the class answers by an
+   extend's copy now, and that no superclass extends. */
+static int extend_repeat_ahead(Compiler *c, int ci, int mod, const int *seen, int nseen, int list, int stmt) {
+  int at = -1;
+  for (int i = 0; i < nseen; i++) if (seen[i] == mod) at = i;
+  if (at < 0 || at == nseen - 1) return 0;
+  int cell = extend_earlier_cell(c, ci, mod);
+  if (!cell) return 0;
+  for (int p = c->classes[ci].parent; p >= 0; p = c->classes[p].parent)
+    if (class_extends_module(c, p, mod)) return 0;
+  char *bseen = sp_xcalloc((size_t)c->nclasses, 1);
+  int other = 0;
+  for (int k = 0; k < c->nclasses && !other; k++) {
+    if (k == mod) continue;
+    memset(bseen, 0, (size_t)c->nclasses);
+    other = mixin_brings(c, mod, k, bseen);
+  }
+  free(bseen);
+  if (other) return 0;
+  int nm = 0;
+  for (int ms = 0; ms < c->nscopes; ms++) {
+    const Scope *src = &c->scopes[ms];
+    if (src->class_id != mod || src->is_cmethod || !src->name) continue;
+    if (src->shadow) return 0;
+    int own = comp_cmethod_in_class(c, ci, src->name);
+    if (own < 0 || c->scopes[own].is_extend_copy != 1) return 0;
+    nm++;
+  }
+  if (!nm) return 0;
+  int *cells = sp_xcalloc((size_t)c->nclasses, sizeof(int));
+  cells[mod] = cell;
+  int s0 = c->nscopes;
+  extend_class_with(c, ci, mod, 0, 0, 0, cells, 1);
+  free(cells);
+  for (int k = s0; k < c->nscopes; k++)
+    if (c->scopes[k].class_id == ci && c->scopes[k].mixin_guarded == cell) {
+      c->scopes[k].mixin_guard_value = stmt + 2;
+      comp_touch_scope_shape(c, k);
+    }
+  char name[32];
+  ver_prepend_cell_name(cell, name);
+  cell_write_note(c, ver_cell_put_first(c, name, list, stmt, stmt + 2));
+  return 1;
+}
 void register_extends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -13685,6 +13749,11 @@ void register_extends(Compiler *c) {
         if (is_body && guard) body_stmt_guarded = 1;
         for (int k = s0; plain && k < c->nscopes; k++)
           if (c->scopes[k].class_id == ci && c->scopes[k].is_cmethod) { c->scopes[k].mixin_unversioned = 1; comp_touch_scope_shape(c, k); }
+      } else if (mod_id >= 0 && has_stmt && !is_body && !cond_stmt && !sprep && !uncond_again &&
+                 extend_repeat_ahead(c, ci, mod_id, seen, nseen, set_list, s)) {
+        /* (a later extend of a module only an extend that may not have run
+           brought, with another module extended between: it comes in front
+           of that one where the earlier did not run, extend_repeat_ahead) */
       } else if (mod_id >= 0 && has_stmt) {
         /* A repeat extend (either another method-body extend or a later
            class-body extend after an earlier method-body extend) sets the

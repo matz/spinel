@@ -12746,9 +12746,13 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
       ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
     return 0;
   *maker = !extent && !beside && !cside && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
-  /* (an accessor's, whose Method reports the accessor the record finds at the bind, ct_accessor_met, and a module's,
-     whose copies' entry no capture states the NameError of: kept off) */
-  if (*maker && (fv->kind == LR_READER || fv->kind == LR_WRITER || h->a < 0 || comp_class_is_module(c, &c->classes[h->a]))) return 0;
+  /* A direct accessor capture uses the definition at the bind (ct_accessor_met).
+     A Method of an override can ask for its parent before that accessor
+     runs. Let the maker's window reach the usual late-accessor check. */
+  if (*maker) {
+    if (h->a < 0 || comp_class_is_module(c, &c->classes[h->a])) return 0;
+    if ((fv->kind == LR_READER || fv->kind == LR_WRITER) && an_calls_named_first(c, "super_method") < 0) return 0;
+  }
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
   if (str_reader || beside || lr_body_word_of(h)) return 1;
@@ -28627,12 +28631,15 @@ void elab_mark_super_captures(Compiler *c) {
     int stop = first && first->kind == LR_UNDEF;
     for (int j = 0; stop && j < h->n; j++)
       if (&h->v[j] != first && h->v[j].kind != LR_VIS) stop = 0;
-    int presence = stop || (!h->b && h->n == 1 && !h->v[0].early);
+    int accessor_entry = !h->b && first && (first->kind == LR_READER || first->kind == LR_WRITER) && elab_hist_cond_accessor(c, i);
+    int presence = stop || accessor_entry || (!h->b && h->n == 1 && !h->v[0].early);
     if (!presence && !elab_method_replaced(c, h->name)) continue;
     if (!lr_super_capture_name(c, h)) continue;
     ElabVersion vs[VER_MAX_ARMS];
     int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
-    int changing = presence && n > 1;
+    /* Even a lone late or conditional accessor can change from absent
+       to present. Its entry already has the installation test. */
+    int changing = (presence && n > 1) || (n == 1 && accessor_entry);
     for (int j = 0; j < n; j++) {
       int owner = elab_version_owner(c, &vs[j]);
       const LrDef *v = vs[j].v;

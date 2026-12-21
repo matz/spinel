@@ -12319,7 +12319,7 @@ static void lr_settle_regions(Compiler *c) {
    define_method, an attr, an alias, a module_function copy, an undef or
    remove), not a visibility change. lr_vers_index indexes the histories as
    they stand, again once more entries have been recorded. */
-typedef struct LrVers { const char *name; int first, nver, next, pend, alias; unsigned char captured, replaced, late, visvar, supply, vgate; } LrVers;   /* vgate: elab_method_vis_gated's, 1 no, 2 yes; captured: elab_version_captured's memo, 1 no, 2 yes; visvar: elab_method_vis_varies's, the same; supply: lr_vers_unordered's, the same; replaced: one history holds two versions, or an alias; late: lr_late_make's, 1 no history late, 2 one is, 3 none asked; pend: the histories asked that are not late yet; alias: the first alias of the name, in LoadRecord.valias, -1 for none */
+typedef struct LrVers { const char *name; int first, nver, next, pend, alias; unsigned char captured, replaced, late, visvar, supply, vgate, bodyw[2]; } LrVers;   /* bodyw: elab_method_body_word's per side (0 instance, 1 any), 1 no, 2 yes; vgate: elab_method_vis_gated's, 1 no, 2 yes; captured: elab_version_captured's memo, 1 no, 2 yes; visvar: elab_method_vis_varies's, the same; supply: lr_vers_unordered's, the same; replaced: one history holds two versions, or an alias; late: lr_late_make's, 1 no history late, 2 one is, 3 none asked; pend: the histories asked that are not late yet; alias: the first alias of the name, in LoadRecord.valias, -1 for none */
 
 static int lr_is_version(const LrDef *v) { return v->kind <= LR_REMOVE && !v->unplaced && !v->absent; }
 
@@ -13075,10 +13075,18 @@ int elab_method_replaced(Compiler *c, const char *name) {
 /* See analyze.h. */
 int elab_method_body_word(Compiler *c, const char *name, int sg) {
   LoadRecord *r = c->lrec;
-  const LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
-  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink)
-    if ((sg || !r->hist[i].b) && lr_body_word_of(&r->hist[i])) return 1;
-  return 0;
+  LrVers *x = r && r->recorded && name ? lr_vers(r, name) : NULL;
+  if (!x) return 0;
+  /* (asked per call and per class by the visibility reads: a walk of every history of the name each time grew as
+     the classes defining it times the calls) */
+  unsigned char *m = &x->bodyw[sg != 0];
+  if (!*m) {
+    int w = 0;
+    for (int i = x->first; i >= 0 && !w; i = r->hist[i].nlink)
+      if ((sg || !r->hist[i].b) && lr_body_word_of(&r->hist[i])) w = 1;
+    *m = w ? 2 : 1;
+  }
+  return *m == 2;
 }
 int elab_class_body_word(Compiler *c, int cls, int sg, const char *name, int desc) {
   LoadRecord *r = c->lrec;

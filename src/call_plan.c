@@ -93,6 +93,11 @@ struct CplanMemo {
      Per method scope e and name ni of root_names, root_nm keeps the selves whose answers for the name may differ:
      the base's classes, one plain class for those whose chain has no method of the name, and the class sides
      likewise (bare_root_list), the nr that answer for the rest last, built in root_scr and kept at the size it lists */
+  /* cplan_recv_root_override's answers per call node (recv_ro[id]: the class and root method asked, the answer + 1),
+     kept under rtr_key: it reads the tables alone, and a walk of every descendant at every inference pass grew as
+     the classes times the call sites */
+  struct RecvRo { int scls, mi; unsigned char ans; } *recv_ro;
+  int crecv_ro;
   struct SelKey root_key;
   int root_ok, root_nmm, root_rep[2];
   int *root_base, nroot_base, croot_base, *root_bi, nroot_bi, croot_bi, *root_cside, nroot_cside, croot_cside;
@@ -202,6 +207,7 @@ static int cplan_rtr_sync(Compiler *c, struct CplanMemo *m) {
     for (int i = 0; i < m->rtr_n; i++) cplan_rtr_free(&m->rtr[i]);
     free(m->rtr);
     cplan_omit_free(m);
+    if (m->recv_ro) memset(m->recv_ro, 0, sizeof *m->recv_ro * (size_t)m->crecv_ro);
     m->rtr_n = c->nclasses + 1;
     m->rtr = sp_xcalloc((size_t)m->rtr_n, sizeof *m->rtr);
     m->rtr_key.c = c; m->rtr_key.ncls = c->nclasses; m->rtr_key.nscp = c->nscopes; m->rtr_key.nnat = c->n_native_methods;
@@ -250,6 +256,7 @@ void cplan_memo_free(Compiler *c) {
   free(m->kept);
   root_memo_clear(m);
   free(m->root_sc); free(m->root_at); free(m->root_base); free(m->root_bi); free(m->root_cside); free(m->root_cscope);
+  free(m->recv_ro);
   free(m->root_plain); free(m->root_cstat); free(m->root_mark); free(m->root_nm); free(m->root_scr);
   free(m);
   c->cplan_memo = NULL;
@@ -366,8 +373,16 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
     if (kmi < 0 || kmi == root_mi) continue;
     if (c->scopes[kmi].yields) return 0;
     /* (on another receiver a private or protected override raises
-       NoMethodError, which the switch's arms do not check: the old path) */
-    if (explicit_recv && cplan_method_vis(c, id, k, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+       NoMethodError, which the switch's arms do not check: the old path.
+       With no word for the name outside Object and main, refused above, an
+       arm's visibility is the table's, wherever the call is: a per-call
+       cplan_method_vis here grew as the arms times the call sites) */
+    if (explicit_recv) {
+      mtab_enter(c);   /* (the plan's own read: the arm's visibility in the table) */
+      int v = comp_method_vis_declared(c, k, name, NULL);
+      mtab_leave(c);
+      if (v != SP_VIS_PUBLIC) return 0;
+    }
     /* (an arm whose super reaches a top-level def keeps the old path in a
        block: that super is not resolved yet, and the plain call raises
        NoMethodError for it already) */
@@ -395,7 +410,19 @@ int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi) {
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
   const char *name = nt_str(nt, id, "name");
   if (!name || cplan_builtin_call(c, id) || nt_int(nt, id, "kernel_recv", 0)) return 0;
-  return root_override_arms(c, id, scls, root_mi, name, 1);
+  struct CplanMemo *m = cplan_memo(c);
+  if (!cplan_rtr_sync(c, m)) return root_override_arms(c, id, scls, root_mi, name, 1);
+  if (id >= m->crecv_ro) {
+    int nc = m->crecv_ro ? m->crecv_ro : 256;
+    while (nc <= id) nc *= 2;
+    m->recv_ro = sp_xrealloc(m->recv_ro, sizeof *m->recv_ro * (size_t)nc);
+    memset(m->recv_ro + m->crecv_ro, 0, sizeof *m->recv_ro * (size_t)(nc - m->crecv_ro));
+    m->crecv_ro = nc;
+  }
+  struct RecvRo *e = &m->recv_ro[id];
+  if (!e->ans || e->scls != scls || e->mi != root_mi)
+    *e = (struct RecvRo){ scls, root_mi, (unsigned char)(root_override_arms(c, id, scls, root_mi, name, 1) + 1) };
+  return e->ans - 1;
 }
 
 int cplan_plan_root_switch(Compiler *c, const CallPlan *p, int scls) {

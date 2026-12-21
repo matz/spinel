@@ -3085,8 +3085,11 @@ int view_push_conversion(Compiler *c, int node, const void *plan);
 const void *view_conversion(Compiler *c, int *node);
 /* A mark for view_unwind, including the fallback's later argument bindings. */
 ViewMark io_builtin_view_open(Compiler *c, int node);
-/* The effective method for this call emission; the node keeps its own name. */
-int view_push_target(Compiler *c, int node, const char *name);
+/* A delegate keeps the dispatch selected for the original call. A
+   replacement also asks for the method version live at this site. */
+typedef enum { TARGET_DELEGATE, TARGET_REPLACE } ViewTarget;
+int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind);
+const char *view_target(Compiler *c, int node, int replacement_only);
 const char *view_call_name(Compiler *c, int node);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
@@ -3104,6 +3107,7 @@ enum { RANGE_TESTED_INDEX = 1, RANGE_TESTED_OPND = 2 };
 int view_push_range_tested(Compiler *c, int id, int tested);
 int view_range_tested(Compiler *c, int id);
 void view_nil_test_written(Compiler *c, int recv);   /* the guard of emit_nil_target_own's arm wrote its test */
+void emit_as_equality(Compiler *c, int id, int condition, Buf *b);
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);

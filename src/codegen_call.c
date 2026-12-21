@@ -13299,7 +13299,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   buf_printf(b, "((%s) ? %s", selfb.p, eq || !sp_streq(name, "==") ? "" : "!");
   int ret = view_push(c, id, dispatch_ret_over(c, ecid, name, 0, mi, mi >= 0 ? c->scopes[mi].ret : TY_BOOL, -1));
   int self = st >= 0 ? view_bind_temp(recv, st) : view_bind(recv, "%s", selfb.p);
-  int target = view_push_target(c, id, name), tested = view_push_nil_tested(c, recv, 1);
+  int target = view_push_target(c, id, name, TARGET_DELEGATE), tested = view_push_nil_tested(c, recv, 1);
   emit_cond(c, id, b);
   view_pop(c, tested); view_pop(c, target); view_pop(c, ret); view_unbind(self);
   buf_puts(b, eq ? " : " : " : !");
@@ -13311,6 +13311,15 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   free(argb.p);
   free(selfb.p);
   return 1;
+}
+/* Re-enter as == under the same return view the caller selected.
+   Object#=== needs the truth of the result. A comparison that unboxes or
+   negates the result itself needs its value. */
+void emit_as_equality(Compiler *c, int id, int condition, Buf *b) {
+  int target = view_push_target(c, id, "==", condition ? TARGET_DELEGATE : TARGET_REPLACE);
+  if (condition) emit_cond(c, id, b);
+  else emit_expr(c, id, b);
+  view_pop(c, target);
 }
 /* A synthesized inequality negates Ruby truthiness. Re-enter the ordinary
    condition emitter under the protocol's name and return view, so its
@@ -13328,7 +13337,7 @@ int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b) {
   if (argc == 1 && emit_eq_on_nil_slot(c, id, recv, argv[0], p.owner_ci, p.delegate, p.mi, !negate, b)) return 1;
   if (negate && er == TY_BOOL) return 0;
   int mark = view_push(c, id, er);
-  int target = view_push_target(c, id, p.delegate);
+  int target = view_push_target(c, id, p.delegate, TARGET_DELEGATE);
   Buf cond = {0}; char *pre = NULL;
   int ok = poly_arm_probe(c, id, delegated_cond_probe, NULL, &cond, &pre);
   view_pop(c, target);
@@ -30897,8 +30906,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   CplanReopenArm arm = cplan_reopen_arm(c, id);
   if (arm.kind != REOPEN_NONE) {
     int recv = nt_ref(c->nt, id, "receiver");
-    const char *name = nt_str(c->nt, id, "name");
     if (arm.kind == REOPEN_PRIMITIVE) {
+      const char *name = view_call_name(c, id);
       if (emit_reopen_call_first(c, id, recv, arm.recv_ty, name, arm.mi, b)) return;
       if (!repr_self_handle(c, arm.mi) && emit_or_take_back(c, id, b, emit_operands_in_order)) return;
       emit_reopen_primitive_call_o(c, id, arm, recv, name, b);

@@ -5347,7 +5347,8 @@ static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
       if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans = 1; break; }
       if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
         const char *nm = nt_str(c->nt, nid, "name");
-        if (nm && sp_streq(nm, "name")) ans = 1;
+        /* A bare method(:m) binds the receiving class just as self.method(:m) does. */
+        if (nm && (sp_streq(nm, "name") || is_bound_method_maker(nm))) ans = 1;
         /* a bare call to a class method that reads its receiving class
            hands it this one's */
         else if (nm) {

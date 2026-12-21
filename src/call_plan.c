@@ -15483,6 +15483,17 @@ int cplan_boxed_super_methods(Compiler *c, int recv, CplanBoxedSuper **out) {
         boxed_super_add(c, &p, targets[i].capture, targets[i].mi, 1);
         if (binds) boxed_super_add(c, &p, targets[i].capture, targets[i].mi, 0);
       }
+    /* A box can hold a fixed UnboundMethod even when no bind
+       collected it. Prove the actual function's entire chain.
+       Typed helpers can still have other, unmodeled arguments. */
+    if (!p.typed && !held_bind_used(c))
+      for (int a = an_calls_named_first(c, "instance_method"); a >= 0; a = an_calls_named_next(a)) {
+        int mi = is_method_obj_call(c, a) ? method_obj_target_mi(c, a) : -1;
+        if (mi < 0 || c->scopes[mi].entry || !scope_is_emitted(c, mi)) continue;
+        const char *name = comp_scope_user_name(&c->scopes[mi]);
+        if (instance_capture_chain(c, mi, name, NULL) && !cplan_other_answers(c, c->scopes[mi].class_id, 0, name, 0))
+          boxed_super_add(c, &p, a, mi, 1);
+      }
     static const char *const makers[] = { "method", "public_method" };
     for (int q = 0; q < 2; q++)
       for (int a = an_calls_named_first(c, makers[q]); a >= 0; a = an_calls_named_next(a)) {

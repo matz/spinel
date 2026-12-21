@@ -26370,6 +26370,7 @@ static int dmo_name_defined(const NodeTable *cnt, const char *x, const char *cls
 /* Is x a method the builtin class (through its ancestors) has, and public: an alias of a private one (initialize,
    method_missing, a private Kernel method) is private, where define_method makes the section's; the core table
    is what the alias reads (lr_original_vis), and an unknown name raises NameError at instance_method */
+static int alias_builtin_rooted(const NodeTable *nt, const char *cls, const char *meth, int n0);
 static int dmo_builtin_public(const char *cls, const char *x) {
   int v = x ? core_method_vis(cls, x, 1, NULL) : -1;
   return v > 0 && core_vis_of_bit(v) == SP_VIS_PUBLIC;
@@ -26398,10 +26399,12 @@ static int dmo_class_bind(const NodeTable *nt, int owner, const char *cn, int sr
   /* (String, Array or Hash -- the builtins whose subclasses' aliases desugar_body_inherited_alias_at forwards -- under
      which owner is through the program's classes, none of whose names a constant write makes, of a method the
      program defines nowhere on owner's chain: owner's own x is that builtin's, and `alias_method(:m, :x)` takes it as
-     CRuby binds it -- 2. A bind_call would dispatch on the receiver, whose class may define x again.) */
+     CRuby binds it -- 2, where the forwarder an alias there is made into reaches the builtin (alias_builtin_rooted, the
+     bound the forwarder keeps). A bind_call would dispatch on the receiver, whose class may define x again.) */
   if ((sp_streq(anc, "String") || sp_streq(anc, "Array") || sp_streq(anc, "Hash")) &&
       nt_kind(nt, sv[0]) == NK_SymbolNode && dmo_class_descends(nt, own, anc, 0) == 1 && !dmo_chain_written(nt, own, anc, 0) &&
-      !dmo_name_defined(nt, nt_str(nt, sv[0], "value"), own) && dmo_builtin_public(anc, nt_str(nt, sv[0], "value")))
+      !dmo_name_defined(nt, nt_str(nt, sv[0], "value"), own) && dmo_builtin_public(anc, nt_str(nt, sv[0], "value")) &&
+      alias_builtin_rooted(nt, own, nt_str(nt, sv[0], "value"), nt->count))
     return 2;
   /* (a builtin class, not a module and not Object or BasicObject, is no class owner is under where owner's chain
      is the program's classes alone up to Object: CRuby raises the same TypeError) */

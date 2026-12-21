@@ -12978,10 +12978,14 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   NodeKind ek = nt_kind(nt, ex);
   if (ek == NK_LocalVariableReadNode || ek == NK_SymbolNode || nt_safe_nav(nt, id) ||
       infer_type(c, ex) != TY_SYMBOL) return 0;
+  int block_arg = 0;
   NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
     if (nt_ref(nt, ba, "expression") == id) {
+      /* A watched conversion must still publish its ID after evaluating
+         the receiver. Keep that binding inside the block argument. */
+      if (nt_int(nt, id, "method_id_cell", 0)) { block_arg = 1; break; }
       nt_node_set_ref(nt, ba, "expression", ex);
-      nt_node_set_int(nt, id, "stp_detached", 1);   /* (out of the tree, as below) */
+      nt_node_set_int(nt, id, "stp_detached", 1);
       return 1;
     }
   Scope *sc = comp_scope_of(c, id);
@@ -12991,18 +12995,21 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
   int base = nt->count;
   int w = nt_new_node(nt, "LocalVariableWriteNode");
   int rd = nt_new_node(nt, "LocalVariableReadNode");
-  int tp = nt_new_node(nt, "CallNode");
+  int tp = block_arg ? rd : nt_new_node(nt, "CallNode");
   int body = nt_new_node(nt, "StatementsNode");
   if (w < 0 || rd < 0 || tp < 0 || body < 0) return 0;
   nt_node_set_str(nt, w, "name", vn);
   nt_node_set_ref(nt, w, "value", ex);
   nt_node_set_str(nt, rd, "name", vn);
-  nt_node_set_str(nt, tp, "name", "to_proc");
-  nt_node_set_ref(nt, tp, "receiver", rd);
-  long long line = nt_int(nt, id, "node_line", 0);
-  if (line) nt_node_set_int(nt, tp, "node_line", line);
+  if (!block_arg) {
+    nt_node_set_str(nt, tp, "name", "to_proc");
+    nt_node_set_ref(nt, tp, "receiver", rd);
+    long long line = nt_int(nt, id, "node_line", 0);
+    if (line) nt_node_set_int(nt, tp, "node_line", line);
+  }
   int stm[2] = { w, tp };
   nt_node_set_arr(nt, body, "body", stm, 2);
+  cplan_symbol_proc_id(c, id, body, w);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);
@@ -14774,8 +14781,19 @@ static inline int demr_class_may_have_e2a(const DemrPass *ctx, int cid) {
 }
 
 static int enum_stream_split(Compiler *c, int id, DemrPass *ctx);
+/* Does subtree n of a block leave it other than by its value, `next` or `break`: a return, redo or retry outside a
+   nested def, class or lambda? */
+static int to_h_block_jumps(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ReturnNode || k == NK_RedoNode || k == NK_RetryNode) return 1;
+  if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (to_h_block_jumps(nt, ch)) return 1;
+  return 0;
+}
 static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const char *nm,
-                                   DemrRecvTy *rty, DemrPass *ctx) {
+                                   DemrRecvTy *rty, DemrPass *ctx, int late) {
   if (!nm || !sp_streq(nm, "to_h") || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode ||
       nt_ref(nt, id, "arguments") >= 0) return 0;
   int trecv = nt_ref(nt, id, "receiver");
@@ -14785,9 +14803,16 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   for (int ci = 0; ci < c->nclasses; ci++)
     if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
   if (enum_stream_split(c, id, ctx)) return 1;
-  /* A Hash's to_h yields the key and the value as two values, where its
-     map yields the pair as one: a block of one parameter, `|key|`, binds
-     the key (#8505), so such a block maps over the keys of a Hash */
+  /* The block runs on each element as the runtime walks the value (sp_poly_to_h_blk): a Hash's and a Struct's or
+     Data's key and value as two values, which a block of one parameter, `|key|`, binds the key of (#8505), and each
+     answer checked as it comes, so the block runs no further than CRuby's, and a failure's message is Array#to_h's
+     only for an Array. Once the fixpoint has settled (late), the block is past the captures a proc needs: it maps
+     over the value instead, a Struct's or Data's through its [member, value] pairs, a Hash's keys for `|key|`; so
+     does a block that leaves by a return, which the walk's proc would take for its value. */
+  if (!late && !to_h_block_jumps(nt, nt_ref(nt, id, "block"))) {
+    nt_node_set_str(nt, id, "name", "__to_h_blk");
+    return 1;
+  }
   int blk = nt_ref(nt, id, "block");
   int bp = nt_ref(nt, blk, "parameters");
   int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
@@ -14796,8 +14821,6 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   if (pn >= 0) { nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn); }
   int one_key = rn == 1 && on == 0 && qn == 0 && kn == 0 && nt_ref(nt, pn, "rest") < 0 &&
                 nt_ref(nt, pn, "keyword_rest") < 0 && nt_kind(nt, rq[0]) == NK_RequiredParameterNode;
-  /* a Struct or Data value maps over its [member, value] pairs, not its
-     values: the receiver is read through __to_h_subject first */
   if (an_interpose_recv_call(c, id, one_key ? "__to_h_key_subject" : "__to_h_subject", -1) < 0) return 0;
   int mapc = an_interpose_recv_call(c, id, "map", -1);
   if (mapc < 0) return 0;
@@ -14818,7 +14841,7 @@ static int desugar_poly_to_h_block_late(Compiler *c) {
     DemrPass ctx = { .any_undef_or_remove = 1 };
     for (int i = 0; i < ncalls; i++) {
       int id = calls[i];
-      if (nt_kind(nt, id) == NK_CallNode && rewrite_poly_to_h_block(c, id, nt, nt_str(nt, id, "name"), NULL, &ctx))
+      if (nt_kind(nt, id) == NK_CallNode && rewrite_poly_to_h_block(c, id, nt, nt_str(nt, id, "name"), NULL, &ctx, 1))
         changed = 1;
     }
     demr_pass_free(&ctx);
@@ -15215,7 +15238,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     }
     break;
   case 't':
-    if (rewrite_poly_to_h_block(c, id, nt, nm, rty, ctx)) { *changed = 1; return 1; }
+    if (rewrite_poly_to_h_block(c, id, nt, nm, rty, ctx, 0)) { *changed = 1; return 1; }
     /* enum.to_set == Set.new(enum.to_a) whenever the set package's Set class
        is in the program (an in-place rewrite; Set's initialize adds each
        element, deduplicating).
@@ -49431,6 +49454,8 @@ static int bind_helper_def(NodeTable *nt, const char *hn, int at) {
   int params = -1;
   if (st < 0 || def < 0 || val < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   nt_node_set_str(nt, val, "name", iv);
+  /* The declaration itself is the only method_added event. */
+  nt_node_set_int(nt, def, "bind_helper", 1);
   if (wr) {
     int req = nt_new_node(nt, "RequiredParameterNode"), rd = nt_new_node(nt, "LocalVariableReadNode");
     params = nt_new_node(nt, "ParametersNode");
@@ -59558,7 +59583,7 @@ static void an_private_ivar_names(Compiler *c) {
 void analyze_program(Compiler *c) {
   g_join_c = c;
   /* Capture source IDs before a Symbol block becomes a named call. */
-  elab_note_removal_ids(c);
+  elab_note_method_ids(c);
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;

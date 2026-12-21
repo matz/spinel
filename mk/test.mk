@@ -3071,10 +3071,12 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	done; \
 	;; \
 	implicit_conv_no_method) \
-	if $(SPINEL) test/rbs-seed/implicit_conv_no_method.rb \
-	     -c --no-line-map -o "$$tmp/icnm.c" >"$$tmp/icnm.out" 2>&1; then \
-	  echo "rbs-seed-test: FAIL (an object with no #to_str compiled into a String slot)"; ok=0; \
-	else grep -q "no implicit conversion of Inert into String" "$$tmp/icnm.out" || { echo "rbs-seed-test: FAIL (missing #to_str rejected without saying why)"; sed -n 1,5p "$$tmp/icnm.out"; ok=0; }; fi; \
+	$(SPINEL) test/rbs-seed/implicit_conv_no_method.rb \
+	  -c --no-line-map -o "$$tmp/icnm.c" >"$$tmp/icnm.err" 2>&1; \
+	if $(CC) -O0 -Ilib "$$tmp/icnm.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/icnm" 2>>"$$tmp/icnm.err"; then \
+	  "$$tmp/icnm" > "$$tmp/icnm.out" 2>&1; \
+	  grep -qx '"no implicit conversion of Inert into String"' "$$tmp/icnm.out" || { echo "rbs-seed-test: FAIL (an object with no #to_str in a String slot did not raise CRuby's TypeError)"; sed -n 1,5p "$$tmp/icnm.out"; ok=0; }; \
+	else echo "rbs-seed-test: FAIL (implicit_conv_no_method: C did not compile)"; sed -n 1,5p "$$tmp/icnm.err"; ok=0; fi; \
 	;; \
 	typed_slot_block_key) \
 	if $(SPINEL) test/rbs-seed/typed_slot_block_key.rb \

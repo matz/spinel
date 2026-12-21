@@ -92,6 +92,7 @@ typedef struct {
   int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
+  int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
 } FxConst;
 
 /* One place in the ancestors of a class or a module. The entries of a

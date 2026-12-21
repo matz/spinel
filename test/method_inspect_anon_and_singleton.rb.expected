@@ -1,0 +1,16 @@
+#<Method: #<Class:0xX>#am(a)>
+#<Method: #<Class:0xX>#am(a)>
+#<UnboundMethod: #<Class:0xX>#am(a)>
+#<UnboundMethod: #<Class:0xX>#am(a)>
+#<Method: #<Class:0xX>.cm(b)>
+#<Method: #<Object:0xX>.sg(a)>
+true
+true
+true
+true
+#<UnboundMethod: #<Class:0xX>#am(a)>
+true
+UnboundMethod
+#<Method: Later#am(a)>
+#<UnboundMethod: Later#am(a)>
+#<Method: Later.cm(b)>

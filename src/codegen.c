@@ -19950,8 +19950,23 @@ static void emit_super_block_value(Compiler *c, int id, Scope *s, Buf *b) {
 static void emit_super_block_arg(Compiler *c, int id, Scope *s, Scope *pm, int lead_comma, Buf *b) {
   if (!pm->blk_param || !pm->blk_param[0] || pm->yields) return;
   if (lead_comma) buf_puts(b, ", ");
-  if (block_arg_typed_nil(c, id)) buf_puts(b, "NULL");
-  else emit_super_block_value(c, id, s, b);
+  if (block_arg_typed_nil(c, id)) { buf_puts(b, "NULL"); return; }
+  /* (a fresh proc, `super(&:succ)` or a literal block, is held in a temp the enclosing frame roots, as the rest
+     Array beside it is (emit_super_gathered_args): C evaluates the arguments in no set order, and another
+     argument's allocation could otherwise sweep the proc before the call holds it) */
+  int blk = nt_ref(c->nt, id, "block");
+  if (g_pre && blk >= 0) {
+    int t = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_Proc *_t%d = NULL;\n", t);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+    buf_printf(b, "(_t%d = ", t);
+    emit_super_block_value(c, id, s, b);
+    buf_puts(b, ")");
+    return;
+  }
+  emit_super_block_value(c, id, s, b);
 }
 
 /* Both the constructor and a separately allocated initialize take the

@@ -29527,6 +29527,96 @@ static void emit_anc_dyn_replay(Compiler *c, const unsigned char *has_guard, con
                 "  sp_anc_replay_free(st,ib); free(st); free(ib); return rc;\n}\n", n_dyn, n_dyn);
 }
 
+/* The ancestors walk's arm for a builtin class (sp_class_anc_walk): a user
+   class's eventual Object parent, or a builtin start. With no arm of the
+   program's own among its steps (a reopened builtin's prepends and
+   includes), it is the runtime's sp_builtin_anc_walk, compiled once there
+   and stepping through this program's sp_class_anc_step; otherwise it is
+   emitted here with those arms. */
+static void emit_anc_builtin_arm(Compiler *c, Buf *b, const unsigned char *has_guard, const AncVec *st_anc,
+                                 const int *dyn_cls, int n_dyn) {
+  int own = 0;
+  for (int ci = 0; ci < c->nclasses && !own; ci++)
+    if (!(has_guard && has_guard[ci]) && c->classes[ci].name && st_anc && st_anc[ci].n > 1 &&
+        builtin_class_id(c->classes[ci].name) < 0) own = 1;
+  for (int d = 0; d < n_dyn && !own; d++)
+    if (has_guard[dyn_cls[d]] && c->classes[dyn_cls[d]].name && builtin_class_id(c->classes[dyn_cls[d]].name) < 0) own = 1;
+  if (!own) {
+    buf_puts(b, "    if(cur.cls_id<0)return sp_builtin_anc_walk(cur,want,want.name?SP_CLASS_NIL_ID:sp_class_eq_id(want.cls_id),a,sp_class_anc_step);\n");
+    return;
+  }
+  /* When the walk reaches a builtin class (a user class's eventual Object
+     parent, or a builtin start), follow the full builtin chain with module
+     includes so e.g. Dog.ancestors == [Dog, Animal, Object, Kernel,
+     BasicObject], matching CRuby. */
+  buf_puts(b, "    if(cur.cls_id<0){\n");
+  /* a builtin class carried by NAME (`Time.at(0).class`) walks as the
+     builtin's id, so its modules (Time's Comparable) and its superclass
+     chain come from the arms below. An exception class keeps its name:
+     the name arms below give its modules and its parent. */
+  buf_puts(b, "      if(cur.name&&!sp_exc_parent_of_name(cur.name)){sp_int _bid=sp_builtin_id_of_name(cur.name);"
+               "if(_bid!=SP_CLASS_NIL_ID)cur=((sp_Class){_bid,NULL});}\n");
+  /* a builtin Module (Comparable/Enumerable/Kernel/Math) has no superclass
+     chain: its ancestors are just itself (#2285). */
+  buf_puts(b, "      if(cur.cls_id==-114||cur.cls_id==-115||cur.cls_id==-119||cur.cls_id==-130||(cur.name&&!strcmp(cur.name,\"File::Constants\"))){\n");
+  buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1; break;\n      }\n");
+  buf_puts(b, "      while(1){\n");
+  /* ... and the modules a reopening prepends (`class String; prepend M;
+     end`) come right before it, for the same reason */
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].orig <= 0) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid >= 0) continue;
+    buf_printf(b, "        if(cur.cls_id==%d){", bid);
+    for (int k = 0; k < st_anc[ci].orig; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
+    buf_puts(b, "}\n");
+  }
+  for (int d = 0; d < n_dyn; d++) {
+    int ci = dyn_cls[d];
+    if (!has_guard[ci] || !c->classes[ci].name) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,1,%d,want,a))return 1;\n", bid, d, bid);
+  }
+  buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1;\n");
+  /* the modules a program's reopening of this builtin includes (`class
+     Hash; include DeepMergeable; end`) come right after it: a Hash value
+     carries the builtin's id, never the reopening's, so the includes
+     recorded on the reopening were not reached by is_a? / === */
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].n <= st_anc[ci].orig + 1) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid >= 0) continue;
+    buf_printf(b, "        if(cur.cls_id==%d){", bid);
+    for (int k = st_anc[ci].orig + 1; k < st_anc[ci].n; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
+    buf_puts(b, "}\n");
+  }
+  for (int d = 0; d < n_dyn; d++) {
+    int ci = dyn_cls[d];
+    if (!has_guard[ci] || !c->classes[ci].name) continue;
+    int bid = builtin_class_id(c->classes[ci].name);
+    if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,0,%d,want,a))return 1;\n", bid, d, bid);
+  }
+  /* Numeric includes Comparable; Array/Hash include Enumerable; String includes Comparable */
+  buf_puts(b, "        if(cur.cls_id==-113) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* Numeric->Comparable */
+  buf_puts(b, "        if(cur.cls_id==-120) if(sp_class_anc_step(a,want,sp_box_class_name(\"File::Constants\")))return 1;\n");  /* IO->File::Constants, ahead of Enumerable */
+  buf_puts(b, "        if(cur.cls_id==-104||cur.cls_id==-105||cur.cls_id==-106||cur.cls_id==-144||cur.cls_id==-145||cur.cls_id==-120||cur.cls_id==-165) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-115}))))return 1;\n");  /* Array/Hash/Range/Enumerator/Struct/IO/Dir->Enumerable (File and the sockets through IO) */
+  buf_puts(b, "        if(cur.cls_id==-102||cur.cls_id==-103||cur.cls_id==-107) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* String/Symbol/Time->Comparable */
+  /* File::Stat, a class its name carries, includes Comparable */
+  buf_puts(b, "        if(cur.name&&!strcmp(cur.name,\"File::Stat\")) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");
+  buf_puts(b, "        if(cur.cls_id==-116) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-119}))))return 1;\n");  /* Object->Kernel */
+  /* a name-backed exception class's modules (IO::EAGAINWaitReadable
+     includes IO::WaitReadable), as the rescue match reads them */
+  buf_puts(b, "        if(cur.name){const char*const*_m=sp_exc_modules_of_name(cur.name);"
+               "for(int _k=0;_m&&_m[_k];_k++)if(sp_class_anc_step(a,want,sp_box_class_name(_m[_k])))return 1;}\n");
+  buf_puts(b, "        sp_Class bn=sp_builtin_superclass(cur);\n");
+  /* the root (BasicObject) yields the nil class: that terminates the walk.
+     Chain end used to be marked by a self-reference, so keep that check too. */
+  buf_puts(b, "        if(sp_class_nil_p(bn)||sp_class_eq(bn,cur))break;\n");
+  buf_puts(b, "        cur=bn;\n");
+  buf_puts(b, "      }\n");
+  buf_puts(b, "      break;\n    }\n");
+}
+
 static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char **isa_ext, size_t *isa_ext_at) {
   anc_dyn_reset();
   if (g_cgp.needs_class_machinery) {
@@ -29544,19 +29634,12 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
   emit_rtclass_arm(c, "c.cls_id=sp_rtclass_site(c.cls_id);\n", b);
   if (c->nclasses > 0)
     buf_printf(b, "  if(c.cls_id>=0&&c.cls_id<%d)return sp_cls_is_module[c.cls_id];\n", c->nclasses);
-  /* the builtin modules, from the builtin table (builtin_module_at): by
-     runtime class id, or by name for one that has none (GC, Process,
-     ObjectSpace). Math had no place in a hand-kept list, so Math.class was
-     Class and Math.is_a?(Class) true. */
-  {
-    const char *mn; int mid;
-    buf_puts(b, "  return(0");
-    for (int i = 0; builtin_module_at(i, &mn, &mid); i++)
-      if (mid) buf_printf(b, "||c.cls_id==%d", mid);
-    for (int i = 0; builtin_module_at(i, &mn, &mid); i++)
-      if (!mid) buf_printf(b, "||(c.cls_id<0&&c.name&&strcmp(c.name,\"%s\")==0)", mn);
-    buf_puts(b, ");\n}\n");
-  }
+  /* the builtin modules, from the builtin table (sp_builtin_class_is_module
+     in lib/sp_exc.c, which reads its BC_MODULE rows): by runtime class id,
+     or by name for one that has none (GC, Process, ObjectSpace). Math had
+     no place in a hand-kept list, so Math.class was Class and
+     Math.is_a?(Class) true. */
+  buf_puts(b, "  return sp_builtin_class_is_module(c);\n}\n");
 
   /* sp_class_superclass: parent class for user classes (negative ids map to
      Object builtin). Returns ((sp_Class){-116}) for unknown/root. */
@@ -29581,9 +29664,6 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
                  "  if(s.cls_id<0){int k=sp_cls_reopen((int)s.cls_id);if(k>=0)return ((sp_Class){k});}\n"
                  "  return s;\n}\n");
   }
-  /* Forward decl: sp_builtin_superclass is defined below but used by
-     sp_class_superclass (a reopened builtin) and sp_class_is_ancestor. */
-  buf_puts(b, "static sp_Class sp_builtin_superclass(sp_Class c);\n");
   {
     buf_puts(b, "static sp_Class sp_class_superclass(sp_Class c){\n  sp_sclass_unmodeled(c);\n");
     emit_rtclass_arm(c, "c.cls_id=sp_rtclass_site(c.cls_id);\n", b);
@@ -29621,7 +29701,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
   }
   /* sp_class_is_ancestor(anc, desc): 1 if anc is an ancestor of desc (or same). */
   {
-    /* sp_class_is_ancestor is declared before sp_builtin_superclass; used only by
+    /* sp_class_is_ancestor is used only by
        the simple sp_class_le before modules. sp_class_le_mod (defined after
        sp_class_ancestors) supersedes it. Keep simple for non-module programs. */
     buf_puts(b, "static int sp_class_is_ancestor(sp_Class anc, sp_Class desc);\n");
@@ -29691,91 +29771,6 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     buf_puts(b, "  }\n");
     buf_puts(b, "  return 0;\n}\n");
   }
-  /* Builtin superclass chain (simplified Ruby class hierarchy) */
-  buf_puts(b, "static sp_Class sp_builtin_superclass(sp_Class c){\n  sp_sclass_unmodeled(c);\n");
-  /* nil has no superclass: stay nil rather than falling to the Object default,
-     which would resurrect a terminated chain into a cycle (#2654) */
-  buf_puts(b, "  if(sp_class_nil_p(c))return SP_CLASS_NIL;\n");
-  /* A class carried by NAME (a rescued exception's #class) has no builtin
-     cls_id to switch on; resolve its superclass through the exception
-     hierarchy rather than defaulting to Object (#3031). */
-  buf_puts(b, "  if(c.name){const char*_p=sp_exc_parent_of_name(c.name);"
-               "if(_p){sp_int _id=sp_builtin_id_of_name(_p);"
-               "return _id!=SP_CLASS_NIL_ID?((sp_Class){_id,NULL}):((sp_Class){-1,_p});}}\n");
-  /* A builtin class carried by NAME (`Rational(3, 4).class` is
-     {-1, "Rational"}) has its builtin's superclass, not the Object
-     default: switch on the builtin's id. */
-  buf_puts(b, "  if(c.name&&c.cls_id<0){sp_int _id=sp_builtin_id_of_name(c.name);"
-               "if(_id!=SP_CLASS_NIL_ID)c=((sp_Class){_id,NULL});}\n");
-  buf_puts(b, "  switch(c.cls_id){\n");
-  /* Integer, Float, Complex, Rational -> Numeric -> Object */
-  buf_puts(b, "  case -100:case -101:case -131:case -142: return ((sp_Class){-113});\n"); /* -> Numeric */
-  /* Numeric, String, Array, Hash, Range, Symbol, Time -> Object */
-  buf_puts(b, "  case -102:case -103:case -104:case -105:case -106:case -107:case -113: return ((sp_Class){-116});\n");
-  /* Exception -> Object */
-  buf_puts(b, "  case -122: return ((sp_Class){-116});\n");
-  /* StandardError, ScriptError -> Exception */
-  buf_puts(b, "  case -123:case -141: return ((sp_Class){-122});\n");
-  /* TypeError, ArgumentError, NameError, StopIteration, RuntimeError,
-     IndexError, RangeError, ZeroDivisionError, IOError, LocalJumpError
-     -> StandardError (RuntimeError previously said Exception; CRuby says
-     StandardError) */
-  buf_puts(b, "  case -124:case -125:case -126:case -127:"
-               "case -132:case -134:case -136:case -138:case -139: return ((sp_Class){-123});\n");
-  /* StopIteration -> IndexError (#2760) */
-  buf_puts(b, "  case -129: return ((sp_Class){-132});\n");
-  /* KeyError -> IndexError; FloatDomainError -> RangeError; FrozenError ->
-     RuntimeError; NotImplementedError -> ScriptError */
-  buf_puts(b, "  case -133: return ((sp_Class){-132});\n");
-  buf_puts(b, "  case -135: return ((sp_Class){-134});\n");
-  buf_puts(b, "  case -137: return ((sp_Class){-124});\n");
-  buf_puts(b, "  case -140: return ((sp_Class){-141});\n");
-  /* NoMethodError -> NameError */
-  buf_puts(b, "  case -128: return ((sp_Class){-127});\n");
-  /* the rarer exception subclasses (#2768):
-     RegexpError, EncodingError, ThreadError, FiberError,
-     NoMatchingPatternError, Math::DomainError -> StandardError */
-  buf_puts(b, "  case -149:case -150:case -153:case -154:case -157:case -160: return ((sp_Class){-123});\n");
-  /* SyntaxError -> ScriptError; SecurityError, SignalException -> Exception */
-  buf_puts(b, "  case -147: return ((sp_Class){-141});\n");
-  buf_puts(b, "  case -148:case -151:case -161: return ((sp_Class){-122});\n");
-  /* Interrupt -> SignalException; ClosedQueueError -> StopIteration;
-     UncaughtThrowError -> ArgumentError; NoMatchingPatternKeyError ->
-     NoMatchingPatternError; EOFError -> IOError */
-  buf_puts(b, "  case -152: return ((sp_Class){-151});\n");
-  buf_puts(b, "  case -155: return ((sp_Class){-129});\n");
-  buf_puts(b, "  case -156: return ((sp_Class){-126});\n");
-  buf_puts(b, "  case -158: return ((sp_Class){-157});\n");
-  buf_puts(b, "  case -159: return ((sp_Class){-138});\n");
-  /* NilClass, TrueClass, FalseClass, Proc, Struct, Data -> Object */
-  buf_puts(b, "  case -110:case -111:case -112:case -118:case -145:case -146: return ((sp_Class){-116});\n");
-  /* Module -> Object, Class -> Module */
-  buf_puts(b, "  case -108: return ((sp_Class){-116});\n");
-  buf_puts(b, "  case -109: return ((sp_Class){-108});\n");
-  /* File, IO -> Object (a socket's chain terminates through IO) */
-  buf_puts(b, "  case -120: return ((sp_Class){-116});\n");
-  buf_puts(b, "  case -121: return ((sp_Class){-120});\n");
-  /* Dir -> Object */
-  buf_puts(b, "  case -165: return ((sp_Class){-116});\n");
-  /* the socket chain, as CRuby's:
-     TCPServer -> TCPSocket -> IPSocket -> BasicSocket -> IO,
-     UDPSocket -> IPSocket, UNIXServer -> UNIXSocket -> BasicSocket,
-     Socket -> BasicSocket */
-  buf_puts(b, "  case -166: return ((sp_Class){-120});\n");
-  buf_puts(b, "  case -167:case -171:case -173: return ((sp_Class){-166});\n");
-  buf_puts(b, "  case -168:case -170: return ((sp_Class){-167});\n");
-  buf_puts(b, "  case -169: return ((sp_Class){-168});\n");
-  buf_puts(b, "  case -172: return ((sp_Class){-171});\n");
-  /* Thread / Mutex / Queue / ConditionVariable / Fiber -> Object, and
-     SizedQueue -> Queue as CRuby has it */
-  buf_puts(b, "  case -174:case -175:case -176:case -178:case -179: return ((sp_Class){-116});\n");
-  buf_puts(b, "  case -177: return ((sp_Class){-176});\n");
-  /* Object -> BasicObject */
-  buf_puts(b, "  case -116: return ((sp_Class){-117});\n");
-  /* BasicObject: the hierarchy root -- its superclass is nil (#2654) */
-  buf_puts(b, "  case -117: return SP_CLASS_NIL;\n");
-  buf_puts(b, "  default: return ((sp_Class){-116});\n  }\n}\n");
-
   buf_puts(b, "static int sp_class_lt(sp_Class a,sp_Class b){return !sp_class_eq(a,b)&&sp_class_is_ancestor(b,a);}\n");
   buf_puts(b, "static int sp_class_le(sp_Class a,sp_Class b){return sp_class_is_ancestor(b,a);}\n");
   /* the runtime archive's view of the same question, by id (sp_class_le_id_fn) */
@@ -29947,76 +29942,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         any_rb = 1;
       }
       if (any_rb) buf_puts(b, "default:break;}\n"); }
-    /* When the walk reaches a builtin class (a user class's eventual Object
-       parent, or a builtin start), follow the full builtin chain with module
-       includes so e.g. Dog.ancestors == [Dog, Animal, Object, Kernel,
-       BasicObject], matching CRuby. */
-    buf_puts(b, "    if(cur.cls_id<0){\n");
-    /* a builtin class carried by NAME (`Time.at(0).class`) walks as the
-       builtin's id, so its modules (Time's Comparable) and its superclass
-       chain come from the arms below. An exception class keeps its name:
-       the name arms below give its modules and its parent. */
-    buf_puts(b, "      if(cur.name&&!sp_exc_parent_of_name(cur.name)){sp_int _bid=sp_builtin_id_of_name(cur.name);"
-                 "if(_bid!=SP_CLASS_NIL_ID)cur=((sp_Class){_bid,NULL});}\n");
-    /* a builtin Module (Comparable/Enumerable/Kernel/Math) has no superclass
-       chain: its ancestors are just itself (#2285). */
-    buf_puts(b, "      if(cur.cls_id==-114||cur.cls_id==-115||cur.cls_id==-119||cur.cls_id==-130||(cur.name&&!strcmp(cur.name,\"File::Constants\"))){\n");
-    buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1; break;\n      }\n");
-    buf_puts(b, "      while(1){\n");
-    /* ... and the modules a reopening prepends (`class String; prepend M;
-       end`) come right before it, for the same reason */
-    for (int ci = 0; ci < c->nclasses; ci++) {
-      if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].orig <= 0) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid >= 0) continue;
-      buf_printf(b, "        if(cur.cls_id==%d){", bid);
-      for (int k = 0; k < st_anc[ci].orig; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
-      buf_puts(b, "}\n");
-    }
-    for (int d = 0; d < n_dyn; d++) {
-      int ci = dyn_cls[d];
-      if (!has_guard[ci] || !c->classes[ci].name) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,1,%d,want,a))return 1;\n", bid, d, bid);
-    }
-    buf_puts(b, "        if(sp_class_anc_step(a,want,sp_box_class(cur)))return 1;\n");
-    /* the modules a program's reopening of this builtin includes (`class
-       Hash; include DeepMergeable; end`) come right after it: a Hash value
-       carries the builtin's id, never the reopening's, so the includes
-       recorded on the reopening were not reached by is_a? / === */
-    for (int ci = 0; ci < c->nclasses; ci++) {
-      if ((has_guard && has_guard[ci]) || !c->classes[ci].name || !st_anc || st_anc[ci].n <= st_anc[ci].orig + 1) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid >= 0) continue;
-      buf_printf(b, "        if(cur.cls_id==%d){", bid);
-      for (int k = st_anc[ci].orig + 1; k < st_anc[ci].n; k++) emit_anc_mod_step(b, st_anc[ci].v[k]);
-      buf_puts(b, "}\n");
-    }
-    for (int d = 0; d < n_dyn; d++) {
-      int ci = dyn_cls[d];
-      if (!has_guard[ci] || !c->classes[ci].name) continue;
-      int bid = builtin_class_id(c->classes[ci].name);
-      if (bid < 0) buf_printf(b, "        if(cur.cls_id==%d&&sp_anc_replay_builtin(%d,0,%d,want,a))return 1;\n", bid, d, bid);
-    }
-    /* Numeric includes Comparable; Array/Hash include Enumerable; String includes Comparable */
-    buf_puts(b, "        if(cur.cls_id==-113) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* Numeric->Comparable */
-    buf_puts(b, "        if(cur.cls_id==-120) if(sp_class_anc_step(a,want,sp_box_class_name(\"File::Constants\")))return 1;\n");  /* IO->File::Constants, ahead of Enumerable */
-    buf_puts(b, "        if(cur.cls_id==-104||cur.cls_id==-105||cur.cls_id==-106||cur.cls_id==-144||cur.cls_id==-145||cur.cls_id==-120||cur.cls_id==-165) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-115}))))return 1;\n");  /* Array/Hash/Range/Enumerator/Struct/IO/Dir->Enumerable (File and the sockets through IO) */
-    buf_puts(b, "        if(cur.cls_id==-102||cur.cls_id==-103||cur.cls_id==-107) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");  /* String/Symbol/Time->Comparable */
-    /* File::Stat, a class its name carries, includes Comparable */
-    buf_puts(b, "        if(cur.name&&!strcmp(cur.name,\"File::Stat\")) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-114}))))return 1;\n");
-    buf_puts(b, "        if(cur.cls_id==-116) if(sp_class_anc_step(a,want,sp_box_class(((sp_Class){-119}))))return 1;\n");  /* Object->Kernel */
-    /* a name-backed exception class's modules (IO::EAGAINWaitReadable
-       includes IO::WaitReadable), as the rescue match reads them */
-    buf_puts(b, "        if(cur.name){const char*const*_m=sp_exc_modules_of_name(cur.name);"
-                 "for(int _k=0;_m&&_m[_k];_k++)if(sp_class_anc_step(a,want,sp_box_class_name(_m[_k])))return 1;}\n");
-    buf_puts(b, "        sp_Class bn=sp_builtin_superclass(cur);\n");
-    /* the root (BasicObject) yields the nil class: that terminates the walk.
-       Chain end used to be marked by a self-reference, so keep that check too. */
-    buf_puts(b, "        if(sp_class_nil_p(bn)||sp_class_eq(bn,cur))break;\n");
-    buf_puts(b, "        cur=bn;\n");
-    buf_puts(b, "      }\n");
-    buf_puts(b, "      break;\n    }\n");
+    emit_anc_builtin_arm(c, b, has_guard, st_anc, dyn_cls, n_dyn);
     if (n_dyn > 0) {
       buf_puts(b, "    if(!cur.name){\n      int _dk=(int)(");
       emit_class_value_key(c, -1, "cur", b);
@@ -30114,45 +30040,13 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     /* an Array subclass instance boxed as its Array (#7449) */
     if (program_has_arysub(c))
       buf_puts(b, "    { int k = sp_bsub_cls_of(v); if (k >= 0) return ((sp_Class){k}); }\n");
-    buf_puts(b,
-      /* a String builder (a shared-mutable String handle) is a String; a
-         box with no handle is not one */
-      "    if(v.cls_id==SP_BUILTIN_STRBUF&&v.v.p)return ((sp_Class){-102});\n"
-      "    if(sp_poly_is_array_kind(v.cls_id))return ((sp_Class){-104});\n"
-      /* a Range of any ends: each kind of end boxes under its own class id */
-      "    if(sp_poly_is_range_kind(v.cls_id))return ((sp_Class){-106});\n"
-      "    if(v.cls_id==SP_BUILTIN_TIME)return ((sp_Class){-107});\n"
-      "    if(v.cls_id==SP_BUILTIN_PROC)return ((sp_Class){-118});\n"
-      /* a Rational (small or big) and a Complex are Numerics, not Objects */
-      "    if(v.cls_id==SP_BUILTIN_RATIONAL||v.cls_id==SP_BUILTIN_BIG_RATIONAL)return ((sp_Class){-142});\n"
-      "    if(v.cls_id==SP_BUILTIN_COMPLEX)return ((sp_Class){-131});\n"
-      "    if(v.cls_id==SP_BUILTIN_ENUMERATOR)return ((sp_Class){-144});\n"
-      "    if(v.cls_id>=-12)return ((sp_Class){-116});\n"
-      "    if(v.cls_id>=-20||v.cls_id==-34)return ((sp_Class){-105});\n"  /* hashes */
-      /* a BasicObject.new is a BasicObject, not an Object or a Kernel */
-      "    if(v.cls_id==SP_BUILTIN_BASIC_OBJECT)return ((sp_Class){-117});\n"
-      /* a builtin handle (a Dir, IO, File, socket, Mutex, Queue, Thread,
-         Fiber, Regexp...) is its own builtin class, as #class answers, so
-         is_a?(k) and k === v with k a class value walk that class's chain
-         (Dir and IO are Enumerable), not Object's. One cls_id holds
-         several classes for an IO and a Queue: the handle's class name
-         tells them apart. A name with no builtin id (Monitor, File::Stat)
-         stays an Object, as before. */
-      "    switch(v.cls_id){\n"
-      "    case SP_BUILTIN_DIR: return ((sp_Class){-165});\n"
-      "    case SP_BUILTIN_PROCESS_STATUS: return ((sp_Class){-163});\n"
-      "    case SP_BUILTIN_THREAD: return ((sp_Class){-174});\n"
-      "    case SP_BUILTIN_CONDVAR: return ((sp_Class){-178});\n"
-      "    case SP_BUILTIN_FIBER: return ((sp_Class){-179});\n"
-      "    case SP_BUILTIN_REGEX: return ((sp_Class){-143});\n"
-      /* a MatchData read out of a poly slot (an ivar that also held other
-         kinds) answered Object here, so is_a?(MatchData) and MatchData ===
-         m were false on it while #class named MatchData */
-      "    case SP_BUILTIN_MATCHDATA: return ((sp_Class){-180});\n");
     {
+      /* (a Method's class, which the program may reopen, ahead of the
+         runtime's answer for the other builtin values; no arm there takes
+         SP_BUILTIN_METHOD) */
       int umk = comp_builtin_class_named(c, "UnboundMethod");
       int mk = comp_builtin_class_named(c, "Method");
-      buf_puts(b, "    case SP_BUILTIN_METHOD: return (v.v.p && ((sp_BoundMethod *)v.v.p)->unbound) ? ");
+      buf_puts(b, "    if(v.cls_id==SP_BUILTIN_METHOD)return (v.v.p && ((sp_BoundMethod *)v.v.p)->unbound) ? ");
       if (umk >= 0 && class_is_builtin_class_reopen(c, umk)) buf_printf(b, "((sp_Class){%d})", umk);
       else emit_builtin_class_value(c, "UnboundMethod", b);
       buf_puts(b, " : ");
@@ -30161,22 +30055,8 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       buf_puts(b, ";\n");
     }
     buf_puts(b,
-      "    case SP_BUILTIN_IO: case SP_BUILTIN_MUTEX: case SP_BUILTIN_QUEUE: {\n"
-      "      const char *_n=sp_poly_class_name(v);\n"
-      "      if(!strcmp(_n,\"IO\"))return ((sp_Class){-120});\n"
-      "      if(!strcmp(_n,\"File\"))return ((sp_Class){-121});\n"
-      /* (a stat's handle: the class its name carries) */
-      "      if(!strcmp(_n,\"File::Stat\"))return ((sp_Class){-1,SPL(\"File::Stat\")});\n"
-      "      if(!strcmp(_n,\"Thread::Mutex\"))return ((sp_Class){-175});\n"
-      "      if(!strcmp(_n,\"Thread::Queue\"))return ((sp_Class){-176});\n"
-      "      if(!strcmp(_n,\"Thread::SizedQueue\"))return ((sp_Class){-177});\n"
-      "      sp_int _bid=sp_builtin_id_of_name(_n);\n"   /* a socket */
-      "      if(_bid!=SP_CLASS_NIL_ID)return ((sp_Class){_bid});\n"
-      "      break;\n"
-      "    }\n"
-      "    default: break;\n"
-      "    }\n"
-      "    return ((sp_Class){-116});\n"
+      /* the class of a builtin's boxed value: lib/sp_poly_cold.c */
+      "    return sp_poly_builtin_class(v);\n"
       "  default: return ((sp_Class){-116});\n"
       "  }\n}\n"
       /* a boxed exception walks its program class's cell-aware ancestry first
@@ -30946,52 +30826,9 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
         buf_printf(b, "case %d:return SPL(\"%s\");", i, qname);
       }
     }
-    /* builtin class name cases (negative cls_ids) */
-    buf_puts(b, "case -100:return SPL(\"Integer\");case -101:return SPL(\"Float\");");
-    buf_puts(b, "case -102:return SPL(\"String\");case -103:return SPL(\"Symbol\");");
-    buf_puts(b, "case -104:return SPL(\"Array\");case -105:return SPL(\"Hash\");");
-    buf_puts(b, "case -106:return SPL(\"Range\");case -107:return SPL(\"Time\");");
-    buf_puts(b, "case -108:return SPL(\"Module\");case -109:return SPL(\"Class\");");
-    buf_puts(b, "case -110:return SPL(\"NilClass\");case -111:return SPL(\"TrueClass\");");
-    buf_puts(b, "case -112:return SPL(\"FalseClass\");case -113:return SPL(\"Numeric\");");
-    buf_puts(b, "case -114:return SPL(\"Comparable\");case -115:return SPL(\"Enumerable\");");
-    buf_puts(b, "case -116:return SPL(\"Object\");case -117:return SPL(\"BasicObject\");");
-    buf_puts(b, "case -118:return SPL(\"Proc\");case -119:return SPL(\"Kernel\");");
-    buf_puts(b, "case -120:return SPL(\"IO\");case -121:return SPL(\"File\");");
-    buf_puts(b, "case -122:return SPL(\"Exception\");case -123:return SPL(\"StandardError\");");
-    buf_puts(b, "case -124:return SPL(\"RuntimeError\");case -125:return SPL(\"TypeError\");");
-    buf_puts(b, "case -126:return SPL(\"ArgumentError\");case -127:return SPL(\"NameError\");");
-    buf_puts(b, "case -128:return SPL(\"NoMethodError\");case -129:return SPL(\"StopIteration\");");
-    buf_puts(b, "case -130:return SPL(\"Math\");case -131:return SPL(\"Complex\");");
-    buf_puts(b, "case -132:return SPL(\"IndexError\");case -133:return SPL(\"KeyError\");");
-    buf_puts(b, "case -134:return SPL(\"RangeError\");case -135:return SPL(\"FloatDomainError\");");
-    buf_puts(b, "case -136:return SPL(\"ZeroDivisionError\");case -137:return SPL(\"FrozenError\");");
-    buf_puts(b, "case -138:return SPL(\"IOError\");case -139:return SPL(\"LocalJumpError\");");
-    buf_puts(b, "case -140:return SPL(\"NotImplementedError\");case -141:return SPL(\"ScriptError\");");
-    buf_puts(b, "case -142:return SPL(\"Rational\");case -143:return SPL(\"Regexp\");");
-    buf_puts(b, "case -144:return SPL(\"Enumerator\");case -145:return SPL(\"Struct\");");
-    buf_puts(b, "case -146:return SPL(\"Data\");");
-    buf_puts(b, "case -147:return SPL(\"SyntaxError\");case -148:return SPL(\"SecurityError\");");
-    buf_puts(b, "case -149:return SPL(\"RegexpError\");case -150:return SPL(\"EncodingError\");");
-    buf_puts(b, "case -151:return SPL(\"SignalException\");case -152:return SPL(\"Interrupt\");");
-    buf_puts(b, "case -153:return SPL(\"ThreadError\");case -154:return SPL(\"FiberError\");");
-    buf_puts(b, "case -155:return SPL(\"ClosedQueueError\");case -156:return SPL(\"UncaughtThrowError\");");
-    buf_puts(b, "case -157:return SPL(\"NoMatchingPatternError\");case -158:return SPL(\"NoMatchingPatternKeyError\");");
-    buf_puts(b, "case -159:return SPL(\"EOFError\");case -160:return SPL(\"Math::DomainError\");");
-    buf_puts(b, "case -161:return SPL(\"SystemExit\");case -162:return SPL(\"Signal\");");
-    buf_puts(b, "case -163:return SPL(\"Process::Status\");case -164:return SPL(\"Process::Tms\");");
-    buf_puts(b, "case -165:return SPL(\"Dir\");");
-    buf_puts(b, "case -166:return SPL(\"BasicSocket\");case -167:return SPL(\"IPSocket\");");
-    buf_puts(b, "case -168:return SPL(\"TCPSocket\");case -169:return SPL(\"TCPServer\");");
-    buf_puts(b, "case -170:return SPL(\"UDPSocket\");case -171:return SPL(\"UNIXSocket\");");
-    buf_puts(b, "case -172:return SPL(\"UNIXServer\");case -173:return SPL(\"Socket\");");
-    /* The concurrency classes name themselves the way CRuby does: the
-       top-level constant is an alias, #name answers the qualified form. */
-    buf_puts(b, "case -174:return SPL(\"Thread\");case -175:return SPL(\"Thread::Mutex\");");
-    buf_puts(b, "case -176:return SPL(\"Thread::Queue\");case -177:return SPL(\"Thread::SizedQueue\");");
-    buf_puts(b, "case -178:return SPL(\"Thread::ConditionVariable\");case -179:return SPL(\"Fiber\");");
-    buf_puts(b, "case -180:return SPL(\"MatchData\");");
-    buf_puts(b, "default:return sp_str_empty;} }\n\n");
+    /* a builtin's name, compiled once in the runtime (lib/sp_exc.c) from
+       the builtin class list rather than as a switch in every program */
+    buf_puts(b, "default:return sp_builtin_class_to_s(c.cls_id);} }\n\n");
     /* sp_class_to_s is the class's identity key (a Class.new class keeps the
        compiler's name for it, which raise, rescue and sp_class_eq resolve by).
        A Class.new class prints as its constant once one is assigned and as
@@ -31098,16 +30935,6 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
         }
       buf_puts(b, "default:break;}}\n");
     }
-    /* Inverse of the table above, for resolving a class carried by NAME back to
-       its builtin id so the id-keyed hierarchy walks work on it (#3022).
-       superclass, ancestors and the module walk of a dynamic is_a?, === or
-       <= call it, only for a class value that carries a name: a linear scan
-       is fine there. */
-    buf_puts(b, "static sp_int sp_builtin_id_of_name(const char *n){\n");
-    buf_puts(b, "  if(!n||!n[0])return SP_CLASS_NIL_ID;\n");
-    buf_puts(b, "  for(sp_int i=-100;i>=-180;i--){const char*s=sp_class_to_s((sp_Class){i,NULL});"
-                 "if(s&&s[0]&&!strcmp(s,n))return i;}\n");
-    buf_puts(b, "  return SP_CLASS_NIL_ID;\n}\n\n");
   }
 }
 

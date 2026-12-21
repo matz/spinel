@@ -201,6 +201,69 @@ SP_BUILTIN_CLASSES(X)
 #undef X
 #define SP_EXC_IX(id) (-(id) - SP_EXC_ID_LO)
 #define SP_EXC_IX_OK(id) ((id) <= -SP_EXC_ID_LO && SP_EXC_IX(id) < SP_EXC_ID_SPAN)
+/* The name each builtin class id prints as, by the same ids: its row's, and
+   for an id two rows share the later row's, the qualified form CRuby's #name
+   answers (Thread::Mutex, not Mutex). C gives a later designated initializer
+   of an element precedence over an earlier one, which picks that row; a row
+   with no id writes the spare last element. A literal with its marker byte
+   (SPL), as the collector expects of a name a root holds. */
+#define SP_BUILTIN_CLASS_FLAGS
+#include "sp_builtin_classes.h"
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winitializer-overrides"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverride-init"
+#endif
+static const char *const sp_bcls_id_name[SP_EXC_ID_SPAN + 1] = {
+#define X(k, nm, id, flags) [(id) ? SP_EXC_IX(id) : SP_EXC_ID_SPAN] = (id) ? SPL(nm) : NULL,
+  SP_BUILTIN_CLASSES(X)
+#undef X
+};
+/* 1 for the id of a builtin module (BC_MODULE, the compiler's flag: see
+   sp_builtin_classes.h), by the same ids; any other row writes the spare
+   last element */
+static const unsigned char sp_bcls_id_module[SP_EXC_ID_SPAN + 1] = {
+#define X(k, nm, id, flags) [(id) && ((flags) & BC_MODULE) ? SP_EXC_IX(id) : SP_EXC_ID_SPAN] = 1,
+  SP_BUILTIN_CLASSES(X)
+#undef X
+};
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+/* by row: 1 for a builtin module with no id, which a class value carries by name */
+static const unsigned char sp_bcls_row_module[] = {
+#define X(k, nm, id, flags) !(id) && ((flags) & BC_MODULE),
+  SP_BUILTIN_CLASSES(X)
+#undef X
+};
+const char *sp_builtin_class_to_s(sp_int id) {
+  const char *n = SP_EXC_IX_OK(id) ? sp_bcls_id_name[SP_EXC_IX(id)] : NULL;
+  return n ? n : sp_str_empty;
+}
+/* The id whose printed name is n (sp_builtin_class_to_s), SP_CLASS_NIL_ID for
+   none: Thread::Mutex has one, Mutex none. The rows' names differ, so the
+   row named n is the only candidate. */
+sp_int sp_builtin_id_of_name(const char *n) {
+  if (!n || !n[0]) return SP_CLASS_NIL_ID;
+  int id = sp_builtin_class_id_of(n);
+  return SP_EXC_IX_OK(id) && sp_bcls_id_name[SP_EXC_IX(id)] && !strcmp(sp_bcls_id_name[SP_EXC_IX(id)], n)
+         ? id : SP_CLASS_NIL_ID;
+}
+/* Is c a builtin module (Comparable, Kernel, Math, ...), by its id or, for
+   a module with none (GC, Process, ObjectSpace), by the name it carries?
+   The generated sp_class_is_module_val answers the program's own classes and
+   asks this for the rest. */
+int sp_builtin_class_is_module(sp_Class c) {
+  if (SP_EXC_IX_OK(c.cls_id) && sp_bcls_id_module[SP_EXC_IX(c.cls_id)]) return 1;
+  if (c.cls_id < 0 && c.name)
+    for (int i = 0; i < SP_BCLS_NROWS; i++)
+      if (sp_bcls_row_module[i] && !strcmp(c.name, SP_BCLS_NAME(i))) return 1;
+  return 0;
+}
 static short sp_exc_parent_id[SP_EXC_ID_SPAN];
 /* The kept name (sp_exc_class_name) of each builtin exception class, by the
    same ids, filled on first use: a class name question about a builtin

@@ -746,6 +746,210 @@ const char *sp_poly_cold_class_to_s(sp_Class c) {
   if (c.name) return c.name;
   return sp_class_name_fn ? sp_class_name_fn(c) : sp_str_empty;
 }
+/* The generated sp_class_anc_walk's arm for a builtin class, in a program
+   that adds no module of its own to one: cur's ancestors from cur up, each
+   handed to the program's step (which pushes it onto a, or with no a says
+   whether it is want); 1 once step answers 1. The question with no a is the
+   one is_a?, === and <= ask, and for a class with no name it is answered
+   here: want_id is the id the program's sp_class_eq compares a builtin's
+   with (sp_class_eq_id), SP_CLASS_NIL_ID to ask step every time. */
+#define SP_ANC_STEP(v, x) (!a && want_id != SP_CLASS_NIL_ID && !(x).name && !sp_class_nil_p(x) \
+                           ? (x).cls_id == want_id : step(a, want, (v)))
+int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
+                        int (*step)(sp_PolyArray *, sp_Class, sp_RbVal)) {
+  /* a builtin class carried by NAME (`Time.at(0).class`) walks as the
+     builtin's id, so its modules (Time's Comparable) and its superclass
+     chain come from the arms below. An exception class keeps its name:
+     the name arms below give its modules and its parent. */
+  if (cur.name && !sp_exc_parent_of_name(cur.name)) {
+    sp_int bid = sp_builtin_id_of_name(cur.name);
+    if (bid != SP_CLASS_NIL_ID) cur = ((sp_Class){bid, NULL});
+  }
+  /* a builtin Module (Comparable/Enumerable/Kernel/Math) has no superclass
+     chain: its ancestors are just itself (#2285). */
+  if (cur.cls_id == -114 || cur.cls_id == -115 || cur.cls_id == -119 || cur.cls_id == -130 ||
+      (cur.name && !strcmp(cur.name, "File::Constants")))
+    return SP_ANC_STEP(sp_box_class(cur), cur);
+  while (1) {
+    if (SP_ANC_STEP(sp_box_class(cur), cur)) return 1;
+    /* Numeric includes Comparable; IO File::Constants, ahead of Enumerable;
+       Array/Hash/Range/Enumerator/Struct/IO/Dir Enumerable (File and the
+       sockets through IO); String/Symbol/Time Comparable */
+    if (cur.cls_id == -113) if (SP_ANC_STEP(sp_box_class(((sp_Class){-114})), ((sp_Class){-114}))) return 1;
+    if (cur.cls_id == -120) if (step(a, want, sp_box_class_name("File::Constants"))) return 1;
+    if (cur.cls_id == -104 || cur.cls_id == -105 || cur.cls_id == -106 || cur.cls_id == -144 ||
+        cur.cls_id == -145 || cur.cls_id == -120 || cur.cls_id == -165)
+      if (SP_ANC_STEP(sp_box_class(((sp_Class){-115})), ((sp_Class){-115}))) return 1;
+    if (cur.cls_id == -102 || cur.cls_id == -103 || cur.cls_id == -107)
+      if (SP_ANC_STEP(sp_box_class(((sp_Class){-114})), ((sp_Class){-114}))) return 1;
+    /* File::Stat, a class its name carries, includes Comparable */
+    if (cur.name && !strcmp(cur.name, "File::Stat")) if (SP_ANC_STEP(sp_box_class(((sp_Class){-114})), ((sp_Class){-114}))) return 1;
+    if (cur.cls_id == -116) if (SP_ANC_STEP(sp_box_class(((sp_Class){-119})), ((sp_Class){-119}))) return 1;   /* Object->Kernel */
+    /* a name-backed exception class's modules (IO::EAGAINWaitReadable
+       includes IO::WaitReadable), as the rescue match reads them */
+    if (cur.name) {
+      const char *const *m = sp_exc_modules_of_name(cur.name);
+      for (int k = 0; m && m[k]; k++) if (step(a, want, sp_box_class_name(m[k]))) return 1;
+    }
+    sp_Class bn = sp_builtin_superclass(cur);
+    /* the root (BasicObject) yields the nil class: that terminates the walk.
+       Chain end used to be marked by a self-reference, so keep that check
+       too. (bn and cur are builtin classes, which a program's sp_class_eq,
+       mapping only its own reopenings' ids, compares as this one does.) */
+    if (sp_class_nil_p(bn) || sp_class_eq(bn, cur)) break;
+    cur = bn;
+  }
+  return 0;
+}
+#undef SP_ANC_STEP
+/* The builtin class of a boxed value of the runtime's (SP_TAG_OBJ with a
+   negative cls_id other than SP_BUILTIN_METHOD), for the generated
+   sp_poly_get_class: Object for one it does not know. */
+sp_Class sp_poly_builtin_class(sp_RbVal v) {
+  /* a String builder (a shared-mutable String handle) is a String; a box
+     with no handle is not one */
+  if (v.cls_id == SP_BUILTIN_STRBUF && v.v.p) return ((sp_Class){-102});
+  if (sp_poly_is_array_kind(v.cls_id)) return ((sp_Class){-104});
+  /* a Range of any ends: each kind of end boxes under its own class id */
+  if (sp_poly_is_range_kind(v.cls_id)) return ((sp_Class){-106});
+  if (v.cls_id == SP_BUILTIN_TIME) return ((sp_Class){-107});
+  if (v.cls_id == SP_BUILTIN_PROC) return ((sp_Class){-118});
+  /* a Rational (small or big) and a Complex are Numerics, not Objects */
+  if (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL) return ((sp_Class){-142});
+  if (v.cls_id == SP_BUILTIN_COMPLEX) return ((sp_Class){-131});
+  if (v.cls_id == SP_BUILTIN_ENUMERATOR) return ((sp_Class){-144});
+  if (v.cls_id >= -12) return ((sp_Class){-116});
+  if (v.cls_id >= -20 || v.cls_id == -34) return ((sp_Class){-105});   /* hashes */
+  /* a BasicObject.new is a BasicObject, not an Object or a Kernel */
+  if (v.cls_id == SP_BUILTIN_BASIC_OBJECT) return ((sp_Class){-117});
+  /* a builtin handle (a Dir, IO, File, socket, Mutex, Queue, Thread,
+     Fiber, Regexp...) is its own builtin class, as #class answers, so
+     is_a?(k) and k === v with k a class value walk that class's chain
+     (Dir and IO are Enumerable), not Object's. One cls_id holds
+     several classes for an IO and a Queue: the handle's class name
+     tells them apart. A name with no builtin id (Monitor, File::Stat)
+     stays an Object, as before. */
+  switch (v.cls_id) {
+  case SP_BUILTIN_DIR: return ((sp_Class){-165});
+  case SP_BUILTIN_PROCESS_STATUS: return ((sp_Class){-163});
+  case SP_BUILTIN_THREAD: return ((sp_Class){-174});
+  case SP_BUILTIN_CONDVAR: return ((sp_Class){-178});
+  case SP_BUILTIN_FIBER: return ((sp_Class){-179});
+  case SP_BUILTIN_REGEX: return ((sp_Class){-143});
+  /* a MatchData read out of a poly slot (an ivar that also held other
+     kinds) answered Object here, so is_a?(MatchData) and MatchData ===
+     m were false on it while #class named MatchData */
+  case SP_BUILTIN_MATCHDATA: return ((sp_Class){-180});
+  case SP_BUILTIN_IO: case SP_BUILTIN_MUTEX: case SP_BUILTIN_QUEUE: {
+    const char *n = sp_poly_class_name(v);
+    if (!strcmp(n, "IO")) return ((sp_Class){-120});
+    if (!strcmp(n, "File")) return ((sp_Class){-121});
+    /* (a stat's handle: the class its name carries) */
+    if (!strcmp(n, "File::Stat")) return ((sp_Class){-1, SPL("File::Stat")});
+    if (!strcmp(n, "Thread::Mutex")) return ((sp_Class){-175});
+    if (!strcmp(n, "Thread::Queue")) return ((sp_Class){-176});
+    if (!strcmp(n, "Thread::SizedQueue")) return ((sp_Class){-177});
+    sp_int bid = sp_builtin_id_of_name(n);   /* a socket */
+    if (bid != SP_CLASS_NIL_ID) return ((sp_Class){bid});
+    break;
+  }
+  default: break;
+  }
+  return ((sp_Class){-116});
+}
+/* The superclass of a builtin class (spinel_rt.h), the simplified Ruby class
+   hierarchy every program shares. */
+sp_Class sp_builtin_superclass(sp_Class c) {
+  sp_sclass_unmodeled(c);
+  /* nil has no superclass: stay nil rather than falling to the Object default,
+     which would resurrect a terminated chain into a cycle (#2654) */
+  if (sp_class_nil_p(c)) return SP_CLASS_NIL;
+  /* A class carried by NAME (a rescued exception's #class) has no builtin
+     cls_id to switch on; resolve its superclass through the exception
+     hierarchy rather than defaulting to Object (#3031). */
+  if (c.name) {
+    const char *p = sp_exc_parent_of_name(c.name);
+    if (p) {
+      sp_int id = sp_builtin_id_of_name(p);
+      return id != SP_CLASS_NIL_ID ? ((sp_Class){id, NULL}) : ((sp_Class){-1, p});
+    }
+  }
+  /* A builtin class carried by NAME (`Rational(3, 4).class` is
+     {-1, "Rational"}) has its builtin's superclass, not the Object
+     default: switch on the builtin's id. */
+  if (c.name && c.cls_id < 0) {
+    sp_int id = sp_builtin_id_of_name(c.name);
+    if (id != SP_CLASS_NIL_ID) c = ((sp_Class){id, NULL});
+  }
+  switch (c.cls_id) {
+  /* Integer, Float, Complex, Rational -> Numeric -> Object */
+  case -100: case -101: case -131: case -142: return ((sp_Class){-113});
+  /* Numeric, String, Array, Hash, Range, Symbol, Time -> Object */
+  case -102: case -103: case -104: case -105: case -106: case -107: case -113: return ((sp_Class){-116});
+  /* Exception -> Object */
+  case -122: return ((sp_Class){-116});
+  /* StandardError, ScriptError -> Exception */
+  case -123: case -141: return ((sp_Class){-122});
+  /* TypeError, ArgumentError, NameError, StopIteration, RuntimeError,
+     IndexError, RangeError, ZeroDivisionError, IOError, LocalJumpError
+     -> StandardError */
+  case -124: case -125: case -126: case -127:
+  case -132: case -134: case -136: case -138: case -139: return ((sp_Class){-123});
+  /* StopIteration -> IndexError (#2760) */
+  case -129: return ((sp_Class){-132});
+  /* KeyError -> IndexError; FloatDomainError -> RangeError; FrozenError ->
+     RuntimeError; NotImplementedError -> ScriptError */
+  case -133: return ((sp_Class){-132});
+  case -135: return ((sp_Class){-134});
+  case -137: return ((sp_Class){-124});
+  case -140: return ((sp_Class){-141});
+  /* NoMethodError -> NameError */
+  case -128: return ((sp_Class){-127});
+  /* the rarer exception subclasses (#2768):
+     RegexpError, EncodingError, ThreadError, FiberError,
+     NoMatchingPatternError, Math::DomainError -> StandardError */
+  case -149: case -150: case -153: case -154: case -157: case -160: return ((sp_Class){-123});
+  /* SyntaxError -> ScriptError; SecurityError, SignalException -> Exception */
+  case -147: return ((sp_Class){-141});
+  case -148: case -151: case -161: return ((sp_Class){-122});
+  /* Interrupt -> SignalException; ClosedQueueError -> StopIteration;
+     UncaughtThrowError -> ArgumentError; NoMatchingPatternKeyError ->
+     NoMatchingPatternError; EOFError -> IOError */
+  case -152: return ((sp_Class){-151});
+  case -155: return ((sp_Class){-129});
+  case -156: return ((sp_Class){-126});
+  case -158: return ((sp_Class){-157});
+  case -159: return ((sp_Class){-138});
+  /* NilClass, TrueClass, FalseClass, Proc, Struct, Data -> Object */
+  case -110: case -111: case -112: case -118: case -145: case -146: return ((sp_Class){-116});
+  /* Module -> Object, Class -> Module */
+  case -108: return ((sp_Class){-116});
+  case -109: return ((sp_Class){-108});
+  /* File, IO -> Object (a socket's chain terminates through IO) */
+  case -120: return ((sp_Class){-116});
+  case -121: return ((sp_Class){-120});
+  /* Dir -> Object */
+  case -165: return ((sp_Class){-116});
+  /* the socket chain, as CRuby's:
+     TCPServer -> TCPSocket -> IPSocket -> BasicSocket -> IO,
+     UDPSocket -> IPSocket, UNIXServer -> UNIXSocket -> BasicSocket,
+     Socket -> BasicSocket */
+  case -166: return ((sp_Class){-120});
+  case -167: case -171: case -173: return ((sp_Class){-166});
+  case -168: case -170: return ((sp_Class){-167});
+  case -169: return ((sp_Class){-168});
+  case -172: return ((sp_Class){-171});
+  /* Thread / Mutex / Queue / ConditionVariable / Fiber -> Object, and
+     SizedQueue -> Queue as CRuby has it */
+  case -174: case -175: case -176: case -178: case -179: return ((sp_Class){-116});
+  case -177: return ((sp_Class){-176});
+  /* Object -> BasicObject */
+  case -116: return ((sp_Class){-117});
+  /* BasicObject: the hierarchy root -- its superclass is nil (#2654) */
+  case -117: return SP_CLASS_NIL;
+  default: return ((sp_Class){-116});
+  }
+}
 /* The class name a default #to_s / #inspect prints for a user object: the
    display form of a Class.new class when the program installed one, else its name. */
 static const char *sp_poly_obj_class_display(sp_RbVal v) {

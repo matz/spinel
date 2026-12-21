@@ -5403,12 +5403,17 @@ int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
    need. */
 const char *emit_cmethod_class_value_arg(Compiler *c, int mi, const char *value, Buf *b) {
   if (mi < 0 || !cmethod_takes_self_cls(c, &c->scopes[mi])) return "";
-  Buf tok = {0};
-  buf_puts(&tok, value);
-  buf_puts(b, tok.p);
   CgClassArg *arg = &g_cg.fn.class_arg;
-  if (!arg->borrowed) free(arg->text);
-  *arg = (CgClassArg){ .text = tok.p, .mi = mi };
+  size_t len = strlen(value) + 1;
+  CgClassToken *tok = sp_xmalloc(sizeof *tok + len);
+  memcpy(tok->text, value, len);
+  tok->outer = arg->token;
+  if (!arg->borrowed && arg->token) {
+    tok->outer = arg->token->outer;
+    free(arg->token);
+  }
+  *arg = (CgClassArg){ .token = tok, .mi = mi };
+  buf_puts(b, tok->text);
   return ", ";
 }
 
@@ -5430,7 +5435,7 @@ const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const c
    the class that call passed. */
 const char *cmethod_default_cls_token(Compiler *c, Scope *encl) {
   CgClassArg *arg = &g_cg.fn.class_arg;
-  return encl && open_default_method() == encl && arg->mi == (int)(encl - c->scopes) ? arg->text : NULL;
+  return arg->token && encl && open_default_method() == encl && arg->mi == (int)(encl - c->scopes) ? arg->token->text : NULL;
 }
 const char *cmethod_cls_token(Compiler *c, Scope *encl) {
   const char *token = cmethod_default_cls_token(c, encl);
@@ -10127,7 +10132,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     unsupported(c, s->def_node, "instance variable in an IO reopening");
   /* A proc form holds its block in a real parameter, so its `yield`s are calls
      on that proc rather than an inline splice (#3399). */
-  CgEmitState sv_cg = cg_frame_enter();
+  CgEmitState sv_cg = cg_function_enter();
   /* (the parameter's C name is as long as its Ruby name: a fixed buffer cut
      it, into a name nothing declares) */
   Buf ypr9; memset(&ypr9, 0, sizeof ypr9);
@@ -11701,7 +11706,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
 
   /* Save global emission state */
   CgPre sv_pre = cg_pre_enter(NULL, 1);
-  CgEmitState sv_cg = cg_frame_enter();
+  CgEmitState sv_cg = cg_function_enter();
   SavedHandlers handlers = enter_function_handlers();
   const char *sv_self = sv_cg.self.self;
   g_cg.fn.c_ret_void = 1;   /* the C function is `static void` */
@@ -13360,7 +13365,7 @@ typedef struct {
 } ProcFrame;
 
 static void enter_proc_frame(ProcFrame *frame) {
-  frame->outer = cg_frame_enter();
+  frame->outer = cg_function_enter();
   /* a proc nested in a bridge default has a prelude of its own body */
   frame->bridge_dflt = g_bridge_dflt;
   g_bridge_dflt = 0;

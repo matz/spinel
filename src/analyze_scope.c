@@ -9577,6 +9577,8 @@ int infer_global_const_types(Compiler *c) {
       if (rk != NK_ConstantReadNode) continue;
       lv = comp_const_at(c, crecv);
       if (!lv || lv->type != TY_UNKNOWN) continue;
+      /* (a constant holding a class, `Row = Struct.new(:v)` not yet typed: its `<<` is the class's) */
+      if (is_push && an_holds_class_value(c, crecv)) continue;
       int cac; const int *cav = nt_call_args(nt, id, &cac);
       if (cac < (is_iset ? 2 : 1) || !cav) continue;
       /* the stored value is the last argument: `push(v)` / `[]=(i, v)` */

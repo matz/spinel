@@ -230,6 +230,47 @@ static int recv_has_scalar_numeric_write(Compiler *c, int recv) {
   return 0;
 }
 
+/* Does recv hold a class value: a class, or a record or class builder's
+   answer (`Row = Struct.new(:v)`), read through a constant or a local every
+   write of which holds one? Its `<<` is the class's own method, not a push. */
+static int recv_holds_class_value_d(Compiler *c, int recv, int depth) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || depth > 4) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_CallNode) return class_def_is_record_call(nt, recv) ||
+                                (nt_ref(nt, recv, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_ConstantReadNode &&
+                                 is_class_builder(nt_str(nt, nt_ref(nt, recv, "receiver"), "name"), nt_str(nt, recv, "name")));
+  if (rk == NK_ConstantReadNode) {
+    if (infer_type(c, recv) == TY_CLASS) return 1;
+    const char *cn = nt_str(nt, recv, "name");
+    if (!cn) return 0;
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (wn && sp_streq(wn, cn) && recv_holds_class_value_d(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    }
+    return 0;
+  }
+  if (rk != NK_LocalVariableReadNode) return 0;
+  const char *rnm = nt_str(nt, recv, "name");
+  Scope *rscope = comp_scope_of(c, recv);
+  if (!rnm || !rscope) return 0;
+  if (wrn_nt != nt || wrn_ntc != nt->count) wrn_build(c);
+  if (!wrn_buckets) return 0;
+  int qscope = (int)(rscope - c->scopes), n = 0;
+  unsigned b = wrn_key(rnm, qscope) % (unsigned)wrn_buckets;
+  for (int id = wrn_head[b]; id >= 0; id = wrn_next[id]) {
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
+    const char *wnm = nt_str(nt, id, "name");
+    if (!wnm || !sp_streq(wnm, rnm) || comp_scope_of(c, id) != rscope) continue;
+    if (!recv_holds_class_value_d(c, nt_ref(nt, id, "value"), depth + 1)) return 0;
+    n++;
+  }
+  return n > 0;
+}
+int an_holds_class_value(Compiler *c, int recv) {
+  return recv_holds_class_value_d(c, recv, 0);
+}
+
 /* A local every write of which is still untyped this round, none of them
    an Array literal: `buf = src.byteslice(0, 3)` while `src` is settling.
    Its `<<` may be String#<< as well as a push, and reading it as a push
@@ -7100,6 +7141,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       /* nor, while the fixpoint runs, a local whose writes are all still
          untyped: a String's `<<` too (the second stage still takes it) */
       if (sp_streq(name, "<<") && g_infer_optimistic && recv_local_writes_unsettled(c, recv)) return 0;
+      /* nor a class value's (`Row = Struct.new(:v); Row << x`): no Array is there to push into */
+      if (sp_streq(name, "<<") && recv >= 0 && an_holds_class_value(c, recv)) return 0;
       /* `<<` is ambiguous a third way: a user class can own it. A slot whose
          value comes from a container -- a fused loop variable over an array
          of such objects -- has no array evidence of its own, and reading its

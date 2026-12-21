@@ -3680,6 +3680,10 @@ CplanRtrLists *cplan_rtr_lists(Compiler *c, int cls);
    still are not). */
 typedef void (*CplanCandFn)(void *ud, const char *name, int vis);
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud);
+/* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
+   the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
+   analysis leaves such a name out, which no version cell of it says is live */
+int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm);
 /* Is module m's instance-method list (`Mod.instance_methods`, `Mod.instance_methods(false)`, their public, private and
    protected forms) listable ahead of time: the module and the modules it includes are defined by `module` bodies
    and mix in nothing but each other through statements of the body itself, no two of them that are not one

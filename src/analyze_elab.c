@@ -9295,14 +9295,22 @@ static int lr_record_capture_cond(Compiler *c, const LrDef *v) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   if (!par || v->node < 0 || v->node >= nt->count) return 0;
-  int conds = 0;
+  int conds = 0, sclass = 0;
   for (int a = par[v->node]; a >= 0; a = par[a]) {
     NodeKind k = nt_kind(nt, a);
-    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return conds > 0;
+    if (nt_is_class_or_mod_kind(k)) return conds > 0;
+    /* (a singleton class body itself under a branch, `if c then class << R; alias saved []; end end`, as the
+       alias in a branch of the body: past it, the branches up to the class body or the top level) */
+    if (k == NK_SingletonClassNode) {
+      if (conds > 0) return 1;
+      if (sclass++) return 0;
+      continue;
+    }
     if (k == NK_IfNode || k == NK_UnlessNode) { conds++; continue; }
+    if (k == NK_ProgramNode) return sclass && conds > 0;
     if (k != NK_StatementsNode) return 0;
   }
-  return 0;
+  return sclass && conds > 0;
 }
 static int lr_sg_chain_find(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **out, int *found);
 static int lr_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p);

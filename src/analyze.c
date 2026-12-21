@@ -13236,6 +13236,19 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     /* (a literal's lambda is its own lowering's, made before this pass:
        desugar_sym_to_proc_lambda_at) */
     if (nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
+    /* (a boxed local a Symbol may be among the values of, `&t.to_proc`, is `&t` too: the block argument converts
+       its value once, a Symbol, a Proc, a Method or an object with to_proc alike, as the call would) */
+    if (is_toproc && infer_type(c, ex) == TY_POLY && psb_may_be_symbol(c, ex)) {
+      int ba_of = -1;
+      NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
+        if (nt_ref(nt, ba, "expression") == id) { ba_of = ba; break; }
+      if (ba_of >= 0) {
+        nt_node_set_ref(nt, ba_of, "expression", ex);
+        nt_node_set_int(nt, id, "stp_detached", 1);
+        changed = 1;
+      }
+      continue;
+    }
     if (infer_type(c, ex) != TY_SYMBOL) continue;
     /* `m(&sym_var.to_proc)` is `m(&sym_var)`: the block argument takes the
        Symbol itself and the call becomes the block below, whose parameter
@@ -50507,8 +50520,10 @@ static int cvr_builder_of(const NodeTable *nt, int id) {
   if (b < 0 || !cvr_reads[b] || nt_int(nt, id, "cvr_split", 0) || nt_safe_nav(nt, id)) return -1;
   int r = nt_ref(nt, id, "receiver");
   NodeKind rk = nt_kind(nt, r);
+  /* (a parenthesized sequence, `(w = Struct; w = nil if c; w).new(:a)`, too: the split reads the receiver once, into
+     its local) */
   if (r < 0 || !(rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode ||
-                 rk == NK_ClassVariableReadNode || rk == NK_CallNode)) return -1;
+                 rk == NK_ClassVariableReadNode || rk == NK_CallNode || rk == NK_ParenthesesNode)) return -1;
   int blk = nt_ref(nt, id, "block");
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return -1;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);

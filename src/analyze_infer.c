@@ -12692,6 +12692,12 @@ static int infer_kernel_stack(Compiler *c, int id, const char *name, int recv, i
 static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int send, int argc,
                                const int *argv, TyKind *out) {
   if (send) recv = -1;
+  /* a bare call the plan gives a top-level def (`def printf(t, &b)`) is the def's, as its emission has it
+     (emit_kernel_fn): infer_user_method_call types it */
+  if (recv < 0 && !send) {
+    CallPlan up = cplan_user_fresh(c, id);
+    if (up.mi >= 0 && up.mi < c->nscopes && c->scopes[up.mi].class_id < 0 && !c->scopes[up.mi].is_cmethod) return 0;
+  }
   if (recv < 0) {
     int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
     TyKind at;

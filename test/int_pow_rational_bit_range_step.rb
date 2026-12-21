@@ -1,3 +1,4 @@
+# spinel: int64
 # Integer ** Rational answers what the Rational makes it: a Rational for
 # a whole exponent, a Float otherwise. The typed power read the Rational
 # as an Integer, so 9 ** (1/2r) was 9 ** 0, 1.

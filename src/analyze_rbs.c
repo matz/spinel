@@ -127,29 +127,31 @@ static int seed_obj_array_class(Compiler *c, const char *tok);
 static int seed_nested_array_req(const char *tok);
 int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
 
-/* objunion_A|B (`A | B`, with a trailing '?' when nil is a member too): the
-   slot holds an object of one of those classes. Where they are all the
-   program's own plain classes under one class of it (cls_family_base), the
-   type pins nothing and the slot keeps its inferred type, as the same slot
-   with no declaration does: inference joins it at that base where its uses
-   allow, and boxes it where they do not. Any other union is the boxed value
-   it always was (#1255). */
+/* objunion_A|B (`A | B`, with a trailing '?' for `(A | B)?`): the slot
+   holds an object of one of those classes. Where they are all the program's
+   own plain classes under one class of it (cls_family_base), the type pins
+   nothing and the slot keeps its inferred type, as the same slot with no
+   declaration does: inference joins it at that base where its uses allow,
+   and boxes it where they do not. Any other union is the boxed value it
+   always was (#1255), nilable as poly? was. */
 static int g_union_as_poly;   /* read every objunion_ token as master's poly (seed_family_return_agrees) */
 static TyKind seed_union_type(Compiler *c, const char *list, int *nilable_out, int *unpinned_out) {
-  int cls[16], n = 0;
-  const char *p = list;
+  /* (the '?' first, so every way out below keeps it; a token is under 120
+     bytes, so it has fewer members than cls holds) */
+  size_t end = strlen(list);
+  if (end > 0 && list[end - 1] == '?') { end--; if (nilable_out) *nilable_out = 1; }
+  int cls[64], n = 0;
+  const char *p = list, *stop = list + end;
   for (;;) {
-    const char *e = strchr(p, '|');
-    size_t l = e ? (size_t)(e - p) : strlen(p);
-    int last = e == NULL;
-    if (last && l > 0 && p[l - 1] == '?') { l--; if (nilable_out) *nilable_out = 1; }
+    const char *e = memchr(p, '|', (size_t)(stop - p));
+    size_t l = e ? (size_t)(e - p) : (size_t)(stop - p);
     char nm[128];
     if (l == 0 || l >= sizeof nm || n == (int)(sizeof cls / sizeof cls[0])) return TY_POLY;
     memcpy(nm, p, l); nm[l] = '\0';
     int ci = seed_class_index(c, nm);
     if (ci < 0) return TY_POLY;
     cls[n++] = ci;
-    if (last) break;
+    if (!e) break;
     p = e + 1;
   }
   if (g_union_as_poly || cls_family_base(c, cls, n) < 0) return TY_POLY;

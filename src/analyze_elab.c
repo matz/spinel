@@ -21450,7 +21450,14 @@ static int elab_stmt_calls_literal_proc(Compiler *c, int st, int node) {
            (sp_streq(nt_str(nt, rv, "name"), "lambda") || sp_streq(nt_str(nt, rv, "name"), "proc")) &&
            !(c->lrec && lr_defines(c->lrec, nt_str(nt, rv, "name"))))
     body = nt_ref(nt, rv, "block");
-  return body >= 0 && nt_subtree_contains(nt, body, node);
+  if (body < 0 || !nt_subtree_contains(nt, body, node)) return 0;
+  /* (a header in a lambda, block or def the body only makes does not run with it) */
+  const int *par = comp_parent_map(c);
+  for (int q = par[node]; q >= 0 && q != body; q = par[q]) {
+    NodeKind qk = nt_kind(nt, q);
+    if (qk == NK_LambdaNode || qk == NK_BlockNode || qk == NK_DefNode) return 0;
+  }
+  return 1;
 }
 /* ...for a read at `at` in a class body (its cref a class of the program's other than Object): that class, where a
    header at no point of its own opened it as the cref's constant nm, in a statement of the same body done before the

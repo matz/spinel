@@ -24,3 +24,12 @@ module Idle
 end
 p Idle::Z
 p Idle.const_defined?(:Options, false)
+
+# A header in a lambda the called literal only makes does not run.
+class Settings; def self.n = :top; end
+module Again
+  -> { -> { class Settings; def self.n = :inner; end } }.call
+  X = Settings
+end
+p Again::X.n
+p defined?(Again::Settings)

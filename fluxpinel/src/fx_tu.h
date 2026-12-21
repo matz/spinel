@@ -3,7 +3,9 @@
 
 #define SP_SHARE_STRING_LITERALS 1
 #define SP_SHARE_BOX_HANDLES 1
+#ifndef SP_TU_BIVAR_USER
 #define SP_TU_BIVAR_USER 1
+#endif
 #include "spinel_rt.h"
 
 /* Fluxpinel class ids start here, far above the ids that spinel codegen gives

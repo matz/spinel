@@ -14,6 +14,9 @@
    SP_TU_REOPENS_BUILTIN_CLASS for a program that reopens File. */
 
 #include "kernel_defines.h"
+#ifndef SP_TU_BIVAR_USER
+#define SP_TU_BIVAR_USER 1
+#endif
 #define sp_class_to_s fx_class_to_s_any
 #include "spinel_rt.h"
 #undef sp_class_to_s

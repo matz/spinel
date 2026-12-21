@@ -17965,7 +17965,16 @@ int desugar_call_op_write(Compiler *c, int settled) {
       if (!boxed_native && !no_store && !is_pow_op(op)) {
         if (!parent) parent = an_parent_map(nt);
         if (!parent) continue;
-        if (cow_statement_dropped(c, parent, id)) continue;
+        /* (a slot holding an object of the program has no scalar store: its operator is a call of the
+           class's own, which the writer call carries) */
+        int obj_slot = 0;
+        if (ty_is_object(crt)) {
+          ClassInfo *oci = &c->classes[ty_object_class(crt)];
+          char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
+          int oiv = comp_ivar_index(oci, ivn);
+          obj_slot = oiv >= 0 && ty_is_object(ivar_value_ty(oci, oiv));
+        }
+        if (!obj_slot && cow_statement_dropped(c, parent, id)) continue;
       }
     }
     char opname[64]; snprintf(opname, sizeof opname, "%s", op);

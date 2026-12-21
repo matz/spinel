@@ -8953,8 +8953,9 @@ static int str_arms_case_search(Compiler *c, Buf *b, const NodeTable *nt, const 
   else if (sp_streq(name, "chomp") && argc == 1) {
     NodeKind a0k = nt_kind(nt, argv[0]);
     if (a0k == NK_NilNode) {
-      /* chomp(nil) returns the string unchanged */
-      buf_puts(b, r);
+      /* chomp(nil) removes nothing, but answers a copy, as CRuby's does
+         (`s.chomp(nil).equal?(s)` is false) */
+      buf_printf(b, "sp_str_dup(%s)", r);
     }
     else {
       /* (a nil the separator holds at run time strips nothing) */

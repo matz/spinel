@@ -1,0 +1,22 @@
+"abc\n"
+false
+false
+"abc"
+false
+false
+"abc\r\n"
+""
+true
+[97, 233]
+"abcd"
+[97, 98, 99, 100]
+[97, 98]
+[97, 98]
+[19, 30481, 4112]
+true
+"ArgumentError: invalid byte sequence in UTF-8"
+"ArgumentError: invalid byte sequence in UTF-8"
+[97, 233, 97, 233]
+"ArgumentError: invalid byte sequence in UTF-8"
+1
+"ArgumentError: invalid byte sequence in UTF-8"

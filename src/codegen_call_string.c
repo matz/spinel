@@ -1310,6 +1310,9 @@ static int lookup_str_block_iter(const char *name) {
     { "each_line", SBI_LINE }, { "lines", SBI_LINE }, { "each_char", SBI_CHAR },
     { "chars", SBI_CHAR }, { "each_byte", SBI_BYTE }, { "bytes", SBI_BYTE },
     { "codepoints", SBI_CODEPOINT },
+    /* (a written each_codepoint is codepoints by the time it is emitted; one
+       a send retargets after that desugar keeps its name) */
+    { "each_codepoint", SBI_CODEPOINT },
   };
   return lookup_name_op(rows, sizeof(rows) / sizeof(rows[0]), name);
 }
@@ -1450,7 +1453,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
         tc = ++g_tmp;
         emit_root_ptrf(b, "sp_IntArray", tc, " ", "sp_str_codepoints_walk(_t%d)", th_ech);
         snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", tc, tc, th_ech);
-        snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", tc, tc, ti, th_ech, ti);
+        snprintf(elem, sizeof elem, "(_t%d ? sp_codepoints_walk_at(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", tc, tc, ti, th_ech, ti);
       }
       else {
         snprintf(bound, sizeof bound, "(sp_int)sp_str_byte_len(sp_String_cstr(_t%d))", th_ech);
@@ -1463,6 +1466,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
         else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of(%s); ", p0, elem);
         else buf_printf(b, "lv_%s = %s; ", p0, elem);
       }
+      /* (a block that takes no codepoint still stops at a broken one) */
+      else if (is_cp) buf_printf(b, "(void)%s; ", elem);
     }
     else {
       /* walked by byte offset, each turn stepping over one character: taking

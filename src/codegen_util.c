@@ -1691,14 +1691,13 @@ int redo_label_push(int owner) {
    of its own begin, but crosses any ensure opened in the rescue body. */
 static void emit_restart(Buf *b, CgRestart target, int retry) {
   EnsureCtx *region = g_cg.fn.ensure_depth > target.ensure_base ? &g_eh.ensure[g_cg.fn.ensure_depth - 1] : NULL;
-  int pops = g_cg.fn.exc_frame_depth - (region ? region->exc_base : target.exc_base);
   if (region) {
     if (retry) region->has_retry = 1;
     else region->has_redo = 1;
     buf_printf(b, "_%sf%d = 1; ", retry ? "retry" : "redo", region->lid);
   }
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-  emit_rescue_pops_to(b, region ? region->rescue_base : target.rescue_base);
+  emit_frame_unwind(b, region ? region->exc_base : target.exc_base,
+                    region ? region->rescue_base : target.rescue_base, NULL);
   if (region) buf_printf(b, "goto _ensure%d;", region->lid);
   else {
     if (!retry) emit_loop_latch_poll(b, " ");
@@ -1898,13 +1897,19 @@ const char *proc_ret_slot(void) {
    codegen_internal.h. */
 CgEnsureStacks g_eh;
 
-/* rescue bodies crossed by an exit to frame-depth pop_base: those entered at or
-   deeper than pop_base (their exc_base >= pop_base). */
-int rescues_crossed(int pop_base) {
-  int k = 0;
-  for (int i = 0; i < g_cg.fn.rescue_save_depth; i++)
-    if (g_eh.rescue_save[i].exc_base >= pop_base) k++;
-  return k;
+/* Both throw and a block break can skip a rescue operand or body.
+   Only an ensure can also have a cause in flight at the landing. */
+void emit_jump_handler_save(Buf *b, int indent, int t) {
+  emit_indent(b, indent);
+  buf_printf(b, "int _handlers%d = sp_rescue_sp;", t);
+  if (g_cgp.uses_ensure) buf_printf(b, " void *_cause%d = sp_inflight_cause;", t);
+  buf_puts(b, "\n");
+}
+void emit_jump_handler_restore(Buf *b, int indent, int t) {
+  emit_indent(b, indent);
+  buf_printf(b, "sp_rescue_sp = _handlers%d;", t);
+  if (g_cgp.uses_ensure) buf_printf(b, " sp_inflight_cause = _cause%d;", t);
+  buf_puts(b, "\n");
 }
 /* Pop the handlers of the rescue bodies entered since `rescue_base` (the
    g_rescue_save_depth an ensure or a loop recorded on entry). The frame
@@ -1917,17 +1922,14 @@ void emit_rescue_pops_to(Buf *b, int rescue_base) {
 /* A break or next leaving the innermost C loop: the frames and the rescue
    handlers opened inside its body. */
 void emit_loop_unwind(Buf *b) {
-  int pops = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-  emit_rescue_pops_to(b, g_cg.loop.rescue_base);
+  emit_frame_unwind(b, g_cg.loop.exc_base, g_cg.loop.rescue_base, NULL);
 }
-int emit_frame_unwind(Buf *b, int pop_base, const char *guard) {
-  int pops = g_cg.fn.exc_frame_depth - pop_base;
-  int k = rescues_crossed(pop_base);
-  if (pops <= 0 && k == 0) return 0;
+int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard) {
+  int pops = g_cg.fn.exc_frame_depth - exc_base;
+  if (pops <= 0 && g_cg.fn.rescue_save_depth <= rescue_base) return 0;
   if (guard) buf_printf(b, "if (%s) { ", guard);
   if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-  if (k > 0) buf_printf(b, "sp_rescue_sp -= %d; ", k);
+  emit_rescue_pops_to(b, rescue_base);
   if (guard) buf_puts(b, "}");
   return 1;
 }

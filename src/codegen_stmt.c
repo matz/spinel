@@ -14226,7 +14226,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
         if (!node_is_pure_literal(c->nt, vn)) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vn, b); buf_puts(b, "); "); }
       }
     }
-    emit_frame_unwind(b, g_cg.fn.method_pr_exc_depth, NULL);
+    emit_frame_unwind(b, g_cg.fn.method_pr_exc_depth, g_cg.fn.method_pr_rescue_depth, NULL);
     buf_printf(b, "goto %s; }\n", g_cg.fn.method_pr_label);
     return;
   }
@@ -14250,7 +14250,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
     }
     buf_puts(b, "; ");
-    emit_frame_unwind(b, 0, NULL);
+    emit_frame_unwind(b, 0, 0, NULL);
     buf_puts(b, "return 0; }\n");
     return;
   }
@@ -14259,7 +14259,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent);
     buf_puts(b, "{ ");
     for (int k = 0; k < n; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, a[k], b); buf_puts(b, "); "); }
-    emit_frame_unwind(b, 0, NULL);
+    emit_frame_unwind(b, 0, 0, NULL);
     emit_main_exit(b);
     return;
   }
@@ -14275,7 +14275,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
      not past a frame already popped (issue #1775). So for a value return that
      crosses frames, compute the value into a temp first, then pop, then return
      it. With no frames to pop the order is immaterial -- keep the flat form. */
-  int ret_has_frames = (g_cg.fn.exc_frame_depth > 0) || (rescues_crossed(0) > 0);
+  int ret_has_frames = (g_cg.fn.exc_frame_depth > 0) || (g_cg.fn.rescue_save_depth > 0);
   /* A valueless return -- a void function's, or a nil-valued proc's, whose
      type has no C value either -- has no temp to compute into. It evaluates
      its value for effect while the frames are still live, then leaves as a
@@ -14286,7 +14286,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     if (n > 1) {
       int ta = emit_return_values(c, a, n, "{ ", b);
       buf_puts(b, " ");
-      emit_frame_unwind(b, 0, NULL);
+      emit_frame_unwind(b, 0, 0, NULL);
       /* a method answering other values too returns the Array boxed */
       buf_printf(b, g_cg.fn.ret_type == TY_POLY ? " return sp_box_poly_array(_t%d); }\n" : " return _t%d; }\n", ta);
       return;
@@ -14310,7 +14310,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
       emit_tail_value(c, a[0], b);
     }
     buf_puts(b, "; ");
-    emit_frame_unwind(b, 0, NULL);
+    emit_frame_unwind(b, 0, 0, NULL);
     buf_printf(b, "return _t%d; }\n", tr);
     return;
   }
@@ -14322,7 +14322,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     }
     n = 0;
   }
-  emit_frame_unwind(b, 0, NULL);
+  emit_frame_unwind(b, 0, 0, NULL);
   /* a bare return from a proc body leaves the poly slot a boxed caller reads
      (Proc#===) nil, as the body's end does: a call inside the body had left
      its own answer there (#8199) */
@@ -14602,7 +14602,11 @@ static CgRestart retry_target(Compiler *c, int rescue, int eid, Buf *b) {
    preceding classes missed. Its prelude belongs inside that test. */
 static void emit_rescue_match(Compiler *c, int operand, int splat, int rc, Buf *b) {
   Buf pre = {0}, value = {0}, *saved = cg_pre_capture(&pre);
+  /* The matcher pushes a handled exception just like the rescue body.
+     A transfer must pop it before polling or entering an ensure. */
+  g_cg.fn.rescue_save_depth++;
   emit_boxed(c, operand, &value);
+  g_cg.fn.rescue_save_depth--;
   cg_pre_restore(saved);
   /* A nested rescue reuses the exception slot. The materialized object
      can own a copy of the message, so keep the original bytes as well. */
@@ -14610,12 +14614,11 @@ static void emit_rescue_match(Compiler *c, int operand, int splat, int rc, Buf *
   snprintf(msg, sizeof msg, "_rmsg_%d", rc);
   buf_puts(b, "({ ");
   emit_gc_root_var(c, TY_STRING, msg, b);
-  buf_printf(b, " sp_Exception *_caught = sp_exc_match_begin(_rcls_%d, _rmsg_%d); "
-                "int _pushed SP_CLEANUP(sp_rescue_pop_if_pushed) = 1; ", rc, rc);
+  buf_printf(b, " sp_Exception *_caught = sp_exc_match_begin(_rcls_%d, _rmsg_%d); ", rc, rc);
   buf_drain_to(&pre, b);
   buf_printf(b, "sp_bool _matched = sp_exc_matches_%s(_rcls_%d, ", splat ? "splat" : "operand", rc);
   buf_drain_to(&value, b);
-  buf_printf(b, "); sp_exc_match_end(_caught, _rcls_%d, _rmsg_%d); _matched; })", rc, rc);
+  buf_printf(b, "); sp_exc_match_end(_caught, _rcls_%d, _rmsg_%d); sp_rescue_sp--; _matched; })", rc, rc);
 }
 
 /* Emit one rescue clause (and its `subsequent` chain) inside the handler
@@ -14929,7 +14932,7 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
   emit_indent(b, indent);
   /* an exception never loses a cause it already carries (#3745) */
   buf_printf(b, "if (!_ce_%d->cause) { sp_gc_wb((void *)_ce_%d); _ce_%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n", rc, rc, rc);
-  g_eh.rescue_save[g_cg.fn.rescue_save_depth++] = (RescueSave){ g_cg.fn.exc_frame_depth };
+  g_cg.fn.rescue_save_depth++;
   if (has_bind) {
     emit_indent(b, indent);
     /* rename_local: inside a yield-inlined method body the binding local was
@@ -15066,22 +15069,14 @@ static void emit_ensure_return_1(Compiler *c, int eid, int has_retval, TyKind sr
     buf_printf(b, "goto _ensure%d; }\n", outer->lid);
     return;
   }
-  /* An inline return leaves only the method's frames and the rescue
-     bodies opened since the splice. The caller's handlers stay live until
-     control leaves their own protected body: a rescue body the call sits
-     in has the inline's frame depth, so the depth cannot tell it apart. */
-  if (g_cg.fn.method_pr_label) {
-    int pops = g_cg.fn.exc_frame_depth - g_cg.fn.method_pr_exc_depth;
-    int k = g_cg.fn.rescue_save_depth - g_cg.fn.method_pr_rescue_depth;
-    if (pops > 0 || k > 0) {
-      buf_printf(b, "if (_retf%d) { ", eid);
-      if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-      emit_rescue_pops_to(b, g_cg.fn.method_pr_rescue_depth);
-      buf_puts(b, "}\n"); emit_indent(b, indent);
-    }
-  } else {
-    char g[24]; snprintf(g, sizeof g, "_retf%d", eid);
-    if (emit_frame_unwind(b, 0, g)) { buf_puts(b, "\n"); emit_indent(b, indent); }
+  /* An inline return leaves only the frames and handlers opened
+     since the splice. The call can sit inside a rescue at the same
+     frame depth as the inline method. */
+  int inline_home = g_cg.fn.method_pr_label != 0;
+  char guard[24]; snprintf(guard, sizeof guard, "_retf%d", eid);
+  if (emit_frame_unwind(b, inline_home ? g_cg.fn.method_pr_exc_depth : 0,
+                        inline_home ? g_cg.fn.method_pr_rescue_depth : 0, guard)) {
+    buf_puts(b, "\n"); emit_indent(b, indent);
   }
   /* Inside an INLINED method the enclosing C function belongs to the
      CALLER, so a raw `return` here returns from that one -- `return
@@ -18056,7 +18051,7 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, "_retf%d = 1; sp_exc_top -= %d; goto _ensure%d; }\n", ctx->lid, pops, ctx->lid);
       return 1;
     }
-    emit_frame_unwind(b, 0, NULL);
+    emit_frame_unwind(b, 0, 0, NULL);
     buf_puts(b, "return; }\n");
     return 1;
   }
@@ -18067,7 +18062,7 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
     emit_indent(b, indent); buf_printf(b, "%s = ", proc_ret_slot());
     emit_jump_value(c, id, b);
     buf_puts(b, ";\n");
-    emit_indent(b, indent); emit_frame_unwind(b, 0, NULL); buf_puts(b, "return 0;\n");
+    emit_indent(b, indent); emit_frame_unwind(b, 0, 0, NULL); buf_puts(b, "return 0;\n");
   }
   else if (nvc > 0 && (g_cg.fn.ret_type == TY_INT || g_cg.fn.ret_type == TY_BOOL || g_cg.fn.ret_type == TY_SYMBOL)) {
     emit_indent(b, indent); buf_puts(b, "return ");
@@ -18081,12 +18076,12 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
     /* untypable slot: evaluate for effects, return nil */
     emit_indent(b, indent); buf_puts(b, "(void)(");
     emit_expr_for_effect(c, nv[0], b); buf_puts(b, ");\n");
-    emit_indent(b, indent); emit_frame_unwind(b, 0, NULL); buf_puts(b, "_sp_proc_poly_ret = sp_box_nil(); return 0;\n");
+    emit_indent(b, indent); emit_frame_unwind(b, 0, 0, NULL); buf_puts(b, "_sp_proc_poly_ret = sp_box_nil(); return 0;\n");
   }
   /* the boxed answer a caller reading the poly slot sees (Proc#===, a
      boxed call) is nil, as the body's end leaves it: a call inside the
      body had left its own there (#8199) */
-  else { emit_indent(b, indent); emit_frame_unwind(b, 0, NULL); buf_puts(b, "_sp_proc_poly_ret = sp_box_nil(); return 0;\n"); }
+  else { emit_indent(b, indent); emit_frame_unwind(b, 0, 0, NULL); buf_puts(b, "_sp_proc_poly_ret = sp_box_nil(); return 0;\n"); }
   return 1;
 }
 
@@ -22489,7 +22484,7 @@ static void emit_lambda_body_break(Compiler *c, int id, Buf *b, int indent) {
     buf_printf(b, "{ %s = ", slot);
     emit_jump_value(c, id, b);
     buf_puts(b, "; ");
-    emit_frame_unwind(b, 0, NULL);
+    emit_frame_unwind(b, 0, 0, NULL);
     buf_puts(b, "return 0; }\n");
   }
   else emit_return(c, id, b, indent);
@@ -23037,9 +23032,8 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
                      (strncmp(g_cg.loop.brk_ser_var, "_brkser", 7) == 0 || light);
       const char *sfx = brk_goto ? g_cg.loop.brk_ser_var + (light ? 6 : 7) : NULL;   /* wrapper temp id */
       emit_indent(b, indent);
-      /* leaving the block pops the handler for every rescue body opened inside
-         it; the throw longjmps, so pop before it (the value persists). */
-      if (!brk_goto) emit_rescue_pops_to(b, g_cg.loop.brk_rescue_base);
+      /* Evaluate the value with $! still live. The longjmp landing
+         restores the handler depth after intervening ensures. */
       /* a light wrapper (no serial-addressed scope) takes the value in its
          own temp; a throw has no scope to address there, which is what the
          wrapper's gate guarantees cannot be needed */
@@ -23047,7 +23041,11 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
       else if (brk_goto) buf_printf(b, "sp_brk_val[_brkslot%s - 1] = ", sfx);
       else buf_printf(b, "sp_brk_throw(%s, ", g_cg.loop.brk_ser_var);
       emit_jump_value(c, id, b);
-      if (brk_goto) { buf_puts(b, "; "); emit_rescue_pops_to(b, g_cg.loop.brk_rescue_base); buf_printf(b, "goto _brklbl%s;\n", sfx); }
+      if (brk_goto) {
+        buf_puts(b, "; ");
+        if (light) emit_rescue_pops_to(b, g_cg.loop.brk_rescue_base);
+        buf_printf(b, "goto _brklbl%s;\n", sfx);
+      }
       else buf_puts(b, ");\n");
       return;
     }
@@ -23255,7 +23253,7 @@ static void emit_protected_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
     }
     /* the fallback runs with the exception pushed: a return, break or
        retry out of it pops it as one out of a rescue clause does (#8273) */
-    g_eh.rescue_save[g_cg.fn.rescue_save_depth++] = (RescueSave){ g_cg.fn.exc_frame_depth };
+    g_cg.fn.rescue_save_depth++;
     if (r >= 0) emit_stmt(c, r, b, indent + 1);
     g_cg.fn.rescue_save_depth--;
     emit_indent(b, indent + 1); buf_puts(b, "sp_rescue_sp--;\n");

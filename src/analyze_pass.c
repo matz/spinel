@@ -35477,6 +35477,21 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
       cr_add_name(out, n, cap, sp_namef(&adm, "\x07%s", nt_str(nt, a0, "value")));
     else if (how == 3 || !an_missing_name_param(c, a0)) cr_add_name(out, n, cap, "\x07");
   }
+  /* ...and the names a send's arms leave to its default's method_missing (dsend_miss_defer), each as the literal
+     call its split would make hands it; a forwarding method_missing's own are the ones it was handed */
+  if (k0 == NK_CallNode && nm && is_send_family(nm)) {
+    int da = 0;
+    const int *arms = nt_arr(nt, id, "dyn_send_arms", &da);
+    if (da > 0 && !nt_int(nt, arms[0], "dyn_fwd", 0))
+      for (int g = 0; g < DSEND_MISS_MAX; g++)
+        for (const char *p = nt_str(nt, id, dsend_miss_names_key[g]); p && *p; ) {
+          const char *e = strchr(p, '\n');
+          size_t len = e ? (size_t)(e - p) : strlen(p);
+          SP_NAME(adm);
+          if (len) cr_add_name(out, n, cap, sp_namef(&adm, "\x07%.*s", (int)len, p));
+          p = e ? e + 1 : NULL;
+        }
+  }
   if (nt_kind(nt, id) == NK_SuperNode && sc && sc->name && is_method_missing_method(sc->name)) {
     int man = 0;
     const int *mav = nt_call_args(nt, id, &man);

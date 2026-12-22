@@ -686,8 +686,17 @@ test-run: dropped-file-ivar-set-test
 # A Hash[untyped, untyped] seed takes a String-keyed Hash the program keeps
 # filling. One of test-run's legs.
 .PHONY: rbs-untyped-hash-alias-test
-rbs-untyped-hash-alias-test: $(SPINEL)
+ifeq ($(wildcard $(RBS_INC)/rbs/parser.h),)
+# With deps in the same invocation, read the source lists again after it
+# has fetched the parser. Without deps the parser stays optional.
+rbs-untyped-hash-alias-test: | $(filter deps,$(MAKECMDGOALS))
+	@if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
+	  $(MAKE) --no-print-directory $@; \
+	else echo "rbs-untyped-hash-alias-test: skipped (vendor/rbs not fetched; run 'make deps')"; fi
+else
+rbs-untyped-hash-alias-test: rbs-seed-extractor $(SP_RT_LIB)
 	@SPINEL="$(SPINEL)" sh tools/rbs_untyped_hash_alias_test.sh
+endif
 
 test-run: rbs-untyped-hash-alias-test
 

@@ -2616,7 +2616,8 @@ static sp_RbVal fx_block_params(const FxBlock *b) {
 static sp_RbVal fx_proc_params(const FxBlock *b, int as_lambda) {
   if (b->cfn == fx_method_value_step) return fx_method_value_params((const FxMethodValue *)b->ctx);
   sp_PolyArray *a;
-  if (!b->node && b->sym) {
+  /* a Symbol proc, as fx_yield_run tells it: sym can be the id 0 */
+  if (!b->node && !b->cfn) {
     a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     fx_param_push(a, "req", 0, NULL);
@@ -2687,7 +2688,7 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
     sp_String_append(o, "#");
   }
   sp_String_append(o, sp_sym_to_s(mv->name));
-  if (m && m->orig) sp_String_append(o, sp_sprintf("(%s)", sp_sym_to_s(m->orig)));
+  if (m && m->orig != FX_NO_SYM) sp_String_append(o, sp_sprintf("(%s)", sp_sym_to_s(m->orig)));
   sp_String_append(o, "(");
   if (!m) sp_String_append(o, "*");
   else if (m->kind == FX_M_DEF) fx_params_text(o, m->def->parameters);
@@ -2778,7 +2779,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   if (FX_IS("name")) { *out = sp_box_sym(mv->name); return 1; }
   /* original_name: the name an alias copies, else the name */
   if (FX_IS("original_name")) {
-    *out = sp_box_sym(mv->m && mv->m->orig ? mv->m->orig : mv->m ? mv->m->name : mv->name);
+    *out = sp_box_sym(mv->m && mv->m->orig != FX_NO_SYM ? mv->m->orig : mv->m ? mv->m->name : mv->name);
     return 1;
   }
   if (FX_IS("receiver")) { *out = mv->recv; return 1; }

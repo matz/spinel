@@ -3870,6 +3870,21 @@ int const_set_slot(Compiler *c, int call, const char *n, const char **key) {
   }
   return *key ? CS_SLOT : CS_NONE;
 }
+/* The class or module whose constant `recv.const_set(:N, v)` sets, N keyed
+   KEY by const_set_slot, where the receiver is known only at run time and so
+   may be another one: its index, -1 for Object's; -2 where the receiver is
+   the owner for certain. */
+int const_set_owner_to_check(Compiler *c, int call, const char *n, const char *key) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call, "receiver");
+  const char *rn = nt_is_const_ref_kind(nt_kind(nt, recv)) ? nt_str(nt, recv, "name") : NULL;
+  if ((rn && is_object_base_name(rn)) || const_set_recv_ci(c, call, recv) >= 0) return -2;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *own = const_value_owned_key(c, k, n);
+    if (own && sp_streq(own, key)) return is_object_base_name(c->classes[k].name) ? -1 : k;
+  }
+  return -1;
+}
 /* May `R.const_get(:N)` read the constant or class keyed N in the flat
    namespace, R's class rk? Always when R is known only at run time
    (CG_NONE). Else only when R sees N: N is a top-level constant (Object's,

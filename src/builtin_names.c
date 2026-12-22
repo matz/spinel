@@ -1124,6 +1124,9 @@ int builtin_enumerable_arity(const char *m, int *out) {
 int builtin_enumerable_owns(const char *cls, const char *m) {
   int a;
   if (!cls || !(sp_streq(cls, "Array") || sp_streq(cls, "Hash") || sp_streq(cls, "Range"))) return 0;
+  /* a Range's wrapper serves these three; the table leaves them out for Hash's sake */
+  if (sp_streq(cls, "Range") && (sp_streq(m, "take_while") || sp_streq(m, "drop_while") || sp_streq(m, "cycle")))
+    return !builtin_method_known(cls, m);
   return !builtin_method_known(cls, m) && builtin_enumerable_arity(m, &a);
 }
 

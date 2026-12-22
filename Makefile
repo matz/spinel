@@ -1341,7 +1341,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/dynamic_new_unreached_initialize_any.rb -c --no-line-map -o "$$tmp/dna.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (dynamic_new_unreached_initialize_any: -c)"; ok=0; }; \
 	awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/dna.c" | grep -Fq 'sp_Base * iv_model;' || { echo "infer-test: FAIL (a new on a receiver the walk knows nothing of bound the initialize of a class it cannot reach)"; ok=0; }; \
 	$(SPINEL) test/never_returning_receiver_typed_store.rb -c --no-line-map -o "$$tmp/nrts.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (never_returning_receiver_typed_store: -c)"; ok=0; }; \
-	awk '/^struct sp_Helper_s \{/,/^\}/' "$$tmp/nrts.c" | grep -Fq 'sp_SymPolyHash * iv_options;' || { echo "infer-test: FAIL (the value of a call no method answers boxed the slot it is stored into)"; ok=0; }; \
+	awk '/^struct sp_Helper_s \{/,/^\}/' "$$tmp/nrts.c" | grep -Fq 'sp_SymPolyHash * iv_options;' || { echo "infer-test: FAIL (a call no method answers boxed the ivar its method reads)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_Helper_s \{/,/^\}/' "$$tmp/nrts.c" | grep -cE '^  (sp_StrArray \* iv_names|sp_String \* iv_label);')" = 2 ] || { echo "infer-test: FAIL (the value of a call no method answers boxed @names or @label, the slots it is stored into)"; ok=0; }; \
 	$(SPINEL) test/builtin_part_unknown_method.rb -c --no-line-map -o "$$tmp/bpu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_part_unknown_method: -c)"; ok=0; }; \
 	awk '/^struct sp_Report_s \{/,/^\}/' "$$tmp/bpu.c" | grep -Fq 'sp_int iv_depth;' || { echo "infer-test: FAIL (a call no builtin value answers loaded the contents of the receiver through its builtin part)"; ok=0; }; \
 	$(SPINEL) test/builtin_part_unknown_method_files.rb -c --no-line-map -o "$$tmp/bpf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_part_unknown_method_files: -c)"; ok=0; }; \

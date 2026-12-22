@@ -33380,12 +33380,15 @@ int make_yield_proc_forms(Compiler *c) {
        stub in front of it (#4502). An initialize version is not called by
        its name: the sites the plan answers it at call its clone, and so do
        the case and pattern sites a version is answered at (case_eqq). */
+    /* (a top-level version a Method object may take while it is the live
+       one, before a later def replaces it: the object calls its clone) */
+    int obj_version = src->class_id < 0 && src->replaced && pf_method_obj(c, src->name);
     /* A version entry whose parameters are the versions' own (no `*r, **k`
        of ver_call_arity) has a clone of its own: a call reaching it
        unspliced (a boxed receiver's dispatch arm) passes its block on to
        the version current at the call, as the spliced entry does */
     int own_entry = src->entry == ENTRY_DISPATCH && pf_entry_plain_params(nt, src->def_node);
-    if (named != s && !own_entry && !init_version && !top_bound && !entry_arm && !case_eqq) {
+    if (named != s && !own_entry && !init_version && !top_bound && !entry_arm && !case_eqq && !obj_version) {
       src->pf_by_name = 1;
       continue;
     }

@@ -7460,6 +7460,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (!shadowed && g_cg.self.ie_class_id < 0 && (g_cg.self.emitting_class_id < 0 || g_cg.self.emitting_class_id == ecls) &&
         cplan_root_switch(c, id, ecls)) shadowed = 1;
     if (!shadowed && cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) shadowed = 1;
+    /* Module#name on the class precedes a top-level def on Object.
+       Keep the same byte representation as the class reader below. */
+    if (!shadowed && ecm && is_class_name_name(name) && call_is_cmethod_class_name(c, id)) shadowed = 1;
     if (!shadowed) { emit_method_call(c, id, b); return 1; }
   }
   /* bare call to a sibling class method (inside def self.foo, calling bar()) */

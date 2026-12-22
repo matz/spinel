@@ -4832,6 +4832,26 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a call on a boxed receiver that holds a class whose method never answers
+     (it only raises, or ends in a throw or an exit), where another class's
+     method or reader of the name does: that one is no arm, as the receiver
+     never holds its class, but the dispatch is one of a boxed value all the
+     same (`1 + o.m`). Where nothing of the name answers, or the receiver's
+     classes are not known, the call stays as it is and widens no slot. */
+  if ((t == TY_VOID || (t == TY_UNKNOWN && !g_infer_optimistic)) && !an_builtin_only) {
+    int vr = nt_ref(c->nt, id, "receiver");
+    const char *vn = nt_str(c->nt, id, "name");
+    const ClsSet *vs = vn && vr >= 0 && comp_ntype(c, vr) == TY_POLY ? cls_fact_node(c, vr) : NULL;
+    int never = 0;
+    for (int k = vs && !vs->all ? cls_set_next(vs, -1) : -1; k >= 0 && k < c->nclasses && !never; k = cls_set_next(vs, k)) {
+      int m = call_target(c, id, k, vn, 0, NULL);
+      never = m >= 0 && ty_is_unknown_or_void((TyKind)c->scopes[m].ret);
+    }
+    int answers = never && comp_name_reader_any(c, vn);
+    for (int m = never && !answers ? an_scopes_named_first(c, vn) : -1; m >= 0 && !answers; m = an_scopes_named_next(c, vn, m))
+      answers = c->scopes[m].class_id >= 0 && !ty_is_unknown_or_void((TyKind)c->scopes[m].ret);
+    if (answers) t = TY_POLY;
+  }
   /* a Class value the boxed receiver holds answers by its class method of
      the name, which the dispatch arms ahead of the builtin's shortcut
      (cplan_cls_value_arm): the slot holds that answer too */
@@ -11413,6 +11433,13 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
       if (body >= 0) {
         int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
         if (bn > 0) result = infer_type(c, bb[bn - 1]);
+        /* a yield there whose blocks answer different kinds: the one slot
+           serves them all, boxed (as a forwarded block's value, below) */
+        int yn = bn > 0 ? nt_paren_single(nt, bb[bn - 1]) : -1;
+        if (yn >= 0 && nt_kind(nt, yn) == NK_YieldNode) {
+          Scope *ys = comp_scope_of(c, yn);
+          if (ys && yield_value_diverges(c, (int)(ys - c->scopes))) result = TY_POLY;
+        }
       }
       const char *tag = NULL;
       int tac; const int *tav = nt_call_args(nt, id, &tac);

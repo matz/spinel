@@ -8,6 +8,7 @@
 #include "value_pos.h"
 #include "value_origin.h"
 #include "repr.h"
+#include "sp_strtab.h"
 #include "holder.h"
 #include "method_table_check.h"
 int is_fresh_array(Compiler *c, int v);
@@ -12744,30 +12745,12 @@ static void scv_unseal_from(Scv *s, int cid) {
     if (d == cid || is_descendant(s->c, d, cid)) s->unseal[d] = 1;
 }
 
-static struct { const NodeTable *nt; int count, n; unsigned ver; char *unseal; } scv_cache = { NULL, -1, -1, 0, NULL };
-
-static int class_value_sealed(Compiler *c, int cid) {
-  const NodeTable *nt = c->nt;
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  if (scv_cache.unseal && scv_cache.nt == nt && scv_cache.count == nt->count && scv_cache.ver == nt->version &&
-      scv_cache.n == c->nclasses)
-    return !scv_cache.unseal[cid];
-  free(scv_cache.unseal);
-  scv_cache.unseal = NULL;
-  size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
-  Scv s = { c, nt, NULL, NULL, 0, NULL, 0, 0, NULL, 0 };
-  int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
-  int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
-  char *seen = (char *)sp_xcalloc(nn, 1);
-  s.unseal = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-  s.core_names = (const char **)sp_xmalloc(sizeof(char *) * nn);
-  s.given = (const char **)sp_xmalloc(sizeof(char *) * nn);
-  if (!parent || !stack || !seen || !s.unseal || !s.core_names || !s.given) {
-    free(parent); free(stack); free(seen); free(s.unseal); free(s.core_names); free(s.given); return 0;
-  }
-  /* the parent each node has in the tree hanging from the files' roots (a
-     node a rewrite unwrapped keeps a parent that leads nowhere) */
-  for (size_t u = 0; u < nn; u++) parent[u] = -1;
+/* The parent each node has in the tree hanging from the files' roots, and
+   which nodes that tree reaches (a node a rewrite unwrapped keeps a parent
+   that leads nowhere). parent, stack and seen hold nt->count entries; seen
+   starts zeroed. */
+static void an_tree_parents(const NodeTable *nt, int *parent, int *stack, char *seen) {
+  for (int u = 0; u < nt->count; u++) parent[u] = -1;
   int sp = 0;
   for (int r = 0; r < nt_nroots(nt); r++) {
     int rt = nt_root(nt, r);
@@ -12791,6 +12774,30 @@ static int class_value_sealed(Compiler *c, int cid) {
       }
     }
   }
+}
+
+static struct { const NodeTable *nt; int count, n; unsigned ver; char *unseal; } scv_cache = { NULL, -1, -1, 0, NULL };
+
+static int class_value_sealed(Compiler *c, int cid) {
+  const NodeTable *nt = c->nt;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  if (scv_cache.unseal && scv_cache.nt == nt && scv_cache.count == nt->count && scv_cache.ver == nt->version &&
+      scv_cache.n == c->nclasses)
+    return !scv_cache.unseal[cid];
+  free(scv_cache.unseal);
+  scv_cache.unseal = NULL;
+  size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
+  Scv s = { c, nt, NULL, NULL, 0, NULL, 0, 0, NULL, 0 };
+  int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
+  int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
+  char *seen = (char *)sp_xcalloc(nn, 1);
+  s.unseal = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  s.core_names = (const char **)sp_xmalloc(sizeof(char *) * nn);
+  s.given = (const char **)sp_xmalloc(sizeof(char *) * nn);
+  if (!parent || !stack || !seen || !s.unseal || !s.core_names || !s.given) {
+    free(parent); free(stack); free(seen); free(s.unseal); free(s.core_names); free(s.given); return 0;
+  }
+  an_tree_parents(nt, parent, stack, seen);
   free(stack);
   s.parent = parent;
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
@@ -12971,6 +12978,194 @@ static int class_value_sealed(Compiler *c, int cid) {
   scv_cache.nt = nt; scv_cache.count = nt->count; scv_cache.ver = nt->version; scv_cache.n = c->nclasses;
   scv_cache.unseal = s.unseal;
   return !s.unseal[cid];
+}
+
+/* Can no runtime value (a String, an Integer, a Hash, a runtime class's
+   Class object...) answer `nm`, so that calling it on one raises
+   NoMethodError? Decided deny-first: no builtin class or module has the
+   name, and the program gives it to no runtime value. A def, an accessor,
+   an alias or a define_method of the name counts only in the body of a
+   class of the program's own that no runtime class is above (its
+   instances' alone, or its own class methods'); anywhere else -- the top
+   level, Object, Kernel, a module (which a runtime class may include or a
+   value extend), a reopened runtime class or a subclass of one, a
+   singleton, a block (Class.new, instance_eval), another def -- it may be
+   a runtime value's. And nothing is decided (0 for every name) where the
+   program may make a method the scan does not see: a method_missing or a
+   respond_to_missing? a runtime value may have, a binder or a send of a
+   computed name, a string eval, a refinement, a C extension, or a feature
+   whose source is not read. */
+static const char *const rvl_binders[] = {
+  "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method", "alias_method",
+  "define_singleton_method", NULL };
+/* (names a Symbol may hand to a send) */
+static const char *const rvl_all_names[] = {
+  "method_missing", "respond_to_missing?", "eval", "instance_eval", "class_eval", "module_eval",
+  "refine", "using", NULL };
+static const char *const rvl_name_takers[] = {
+  "send", "__send__", "public_send", "method", "public_method", "singleton_method", "instance_method",
+  "public_instance_method", NULL };
+int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
+const char *const *object_private_method_names(void);   /* codegen_call.c */
+static struct { const NodeTable *nt; int count, ncls; unsigned ver; int all; SpStrSet made; } rvl_cache;
+/* The scope that holds node u for a def or a binder: a class, module or
+   singleton class body, a def, the program -- or a block, whose self the
+   scan does not know. */
+static int rvl_holder(const NodeTable *nt, const int *parent, int u) {
+  for (int p = parent[u], guard = nt->count; p >= 0 && guard > 0; p = parent[p], guard--) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+        k == NK_ProgramNode || k == NK_BlockNode || k == NK_LambdaNode)
+      return p;
+  }
+  return -1;
+}
+/* Is holder h the body of a class of the program's own whose instances
+   and Class object no runtime value is (or `class << self` in one)? With
+   self_side (a `def self.x`, and all in a `class << self`) a module of the
+   program's own is one too: its singleton methods are its Module object's
+   alone, while its instance methods go where it is included or extended. */
+static int rvl_plain_body(Compiler *c, const NodeTable *nt, const int *parent, int h, int self_side) {
+  if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) {
+    int e = nt_ref(nt, h, "expression");
+    if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return 0;
+    h = rvl_holder(nt, parent, h);
+    self_side = 1;
+  }
+  int mod = self_side && h >= 0 && nt_kind(nt, h) == NK_ModuleNode;
+  if (h < 0 || (!mod && nt_kind(nt, h) != NK_ClassNode)) return 0;
+  int k = elab_header_class(c, h, NULL, NULL);
+  if (k < 0 || k >= c->nclasses) return 0;
+  const ClassInfo *ci = &c->classes[k];
+  return ci->name && !is_object_root(ci->name) && !sp_streq(ci->name, "Kernel") && !comp_class_is_module(c, ci) == !mod &&
+         ci->core_slot < 0 && !is_builtin_reopen(ci->name) && !core_class_ancestors(ci->name) &&
+         class_builtin_parent(c, k) == -116 && !ci->is_native_class && !ci->rt_family && !ci->is_singleton_of;
+}
+static const char *rvl_lit(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* May what a send or a method(...) of this name reaches make a method the
+   scan does not see? A name it cannot read (NULL) may. */
+static int rvl_makes_methods(const char *v) {
+  return !v || str_in(v, rvl_all_names) || str_in(v, rvl_binders) || str_in(v, rvl_name_takers) || is_file_load_name(v);
+}
+static void rvl_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  sp_strset_clear_owned(&rvl_cache.made);
+  rvl_cache.nt = nt; rvl_cache.count = nt->count; rvl_cache.ncls = c->nclasses; rvl_cache.ver = nt->version; rvl_cache.all = 0;
+  /* (a native feature defines methods no tree shows; g_require_unread is
+     not asked, as it counts any call named load, `Marshal.load` too: the
+     loads that may run a file no tree shows are found below) */
+  if (c->n_cext_extensions || sp_requires_fileless_feature() || nt->count <= 0) { rvl_cache.all = 1; return; }
+  size_t nn = (size_t)nt->count;
+  int *parent = (int *)sp_xmalloc(sizeof(int) * nn), *stack = (int *)sp_xmalloc(sizeof(int) * nn);
+  char *seen = (char *)sp_xcalloc(nn, 1);
+  an_tree_parents(nt, parent, stack, seen);
+  free(stack);
+  int all = 0;
+  /* (a native binding's method has no def: `native_method :get_value`,
+     `native_func`, `ffi_func`) */
+  for (int i = 0; i < c->n_native_methods; i++)
+    if (c->native_methods[i].name) sp_strset_add_copy(&rvl_cache.made, c->native_methods[i].name, 64);
+  for (int i = 0; i < c->n_native_funcs; i++)
+    if (c->native_funcs[i].name) sp_strset_add_copy(&rvl_cache.made, c->native_funcs[i].name, 64);
+  for (int i = 0; i < c->n_ffi_funcs; i++)
+    if (c->ffi_funcs[i].name) sp_strset_add_copy(&rvl_cache.made, c->ffi_funcs[i].name, 64);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!seen[d]) continue;
+    if (!dn) { all = 1; break; }
+    int r = nt_ref(nt, d, "receiver");
+    if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || !rvl_plain_body(c, nt, parent, rvl_holder(nt, parent, d), r >= 0))
+      sp_strset_add_copy(&rvl_cache.made, dn, 64);
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    if (all || !seen[a]) continue;
+    const char *an = rvl_lit(nt, nt_ref(nt, a, "new_name"));
+    if (!an) { all = 1; break; }
+    if (!rvl_plain_body(c, nt, parent, rvl_holder(nt, parent, a), 0)) sp_strset_add_copy(&rvl_cache.made, an, 64);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    const char *un = nt_str(nt, u, "name");
+    if (all || !seen[u] || !un || nt_int(nt, u, "node_bi", 0)) continue;
+    int an = 0; const int *av = call_args(nt, u, &an);
+    /* a file no tree shows: a require that did not resolve, or a load or
+       an autoload whose receiver may be Kernel's (none, self, Kernel, a
+       value; another constant's `load` is its own, `Marshal.load`, as
+       Kernel#load is private, unless Kernel itself is handed on, below) */
+    if (sp_streq(un, "require") || sp_streq(un, "require_relative")) { all = 1; break; }
+    if (sp_streq(un, "load") || sp_streq(un, "autoload")) {
+      int lr = nt_ref(nt, u, "receiver");
+      NodeKind lk = lr >= 0 ? nt_kind(nt, lr) : NK_NONE;
+      const char *ln = lk == NK_ConstantReadNode ? nt_str(nt, lr, "name") : lk == NK_ConstantPathNode ? nt_str(nt, lr, "name") : NULL;
+      if (!ln || sp_streq(ln, "Kernel")) { all = 1; break; }
+    }
+    /* a string eval, a refinement (a block's eval, `instance_eval { }`,
+       holds defs the scan sees, in a block) */
+    if (sp_streq(un, "eval") || sp_streq(un, "refine") || sp_streq(un, "using") ||
+        (an > 0 && (sp_streq(un, "instance_eval") || sp_streq(un, "class_eval") || sp_streq(un, "module_eval")))) { all = 1; break; }
+    /* (a String names one as a Symbol does, `send("define_method", :x)`, and
+       the Symbol scan below does not see it) */
+    /* (with no argument at all it is an accessor, `request.method`, or
+       raises for want of a name) */
+    if (str_in(un, rvl_name_takers) && (an > 0 ? rvl_makes_methods(rvl_lit(nt, av[0])) : nt_ref(nt, u, "arguments") >= 0)) { all = 1; break; }
+    if (!str_in(un, rvl_binders)) continue;
+    int rc = nt_ref(nt, u, "receiver");
+    int plain = (rc < 0 || nt_kind(nt, rc) == NK_SelfNode) && !sp_streq(un, "define_singleton_method") &&
+                rvl_plain_body(c, nt, parent, rvl_holder(nt, parent, u), 0);
+    int named = sp_streq(un, "define_method") || sp_streq(un, "alias_method") || sp_streq(un, "define_singleton_method");
+    int last = named ? (an > 0 ? 1 : 0) : an;
+    int writer = sp_streq(un, "attr_writer") || sp_streq(un, "attr_accessor") || sp_streq(un, "attr");
+    for (int i = 0; i < last; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_TrueNode || ak == NK_FalseNode) continue;
+      const char *v = rvl_lit(nt, av[i]);
+      if (!v) { all = 1; break; }
+      if (plain) continue;
+      sp_strset_add_copy(&rvl_cache.made, v, 64);
+      if (writer) {
+        char w[256];
+        if (snprintf(w, sizeof w, "%s=", v) >= (int)sizeof w) { all = 1; break; }
+        sp_strset_add_copy(&rvl_cache.made, w, 64);
+      }
+    }
+  }
+  /* (a symbol naming one of them hands it to a send, a method(:x), ...) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+    const char *v = nt_str(nt, y, "value");
+    if (all || !seen[y] || !v) continue;
+    if (str_in(v, rvl_all_names) || str_in(v, rvl_binders) || is_file_load_name(v)) all = 1;
+  }
+  /* a feature that names no file (its LoadError), and Kernel handed on as
+     a value (`K = Kernel; K.load(path)`) */
+  NT_FOREACH_KIND(nt, NK_LoadNode, l)
+    if (!all && seen[l] && !nt_int(nt, l, "node_bi", 0) && nt_str(nt, l, "feature")) all = 1;
+  for (int pass = 0; pass < 2 && !all; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_ConstantPathNode : NK_ConstantReadNode, k) {
+      const char *kn = nt_str(nt, k, "name");
+      if (all || !seen[k] || !kn || !sp_streq(kn, "Kernel")) continue;
+      int p = parent[k];
+      if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != k) all = 1;
+    }
+  if (sp_strset_has(&rvl_cache.made, METHOD_MISSING_NAME) || sp_strset_has(&rvl_cache.made, RESPOND_TO_MISSING_NAME)) all = 1;
+  rvl_cache.all = all;
+  free(parent); free(seen);
+}
+int runtime_value_lacks_method(Compiler *c, const char *nm) {
+  if (!nm || !nm[0]) return 0;
+  if (core_method_name_any(nm) || bop_any_answers(nm) || is_gated_exception_accessor(nm) || builtin_instance_name_known(nm) ||
+      builtin_method_known_any(nm) || builtin_module_method_known(nm) || builtin_cmethod_known_any(nm))
+    return 0;
+  /* (methods of a core class the tables above do not hold: a Lazy's, an
+     IO::Buffer's, ARGF's) */
+  static const char *const untabled[] = { "force", "eager", "get_value", "set_value", "filename", NULL };
+  if (str_in(nm, untabled)) return 0;
+  const char *const *priv = object_private_method_names();
+  for (int u = 0; priv[u]; u++) if (sp_streq(priv[u], nm)) return 0;
+  const NodeTable *nt = c->nt;
+  if (rvl_cache.nt != nt || rvl_cache.count != nt->count || rvl_cache.ncls != c->nclasses || rvl_cache.ver != nt->version) rvl_scan(c);
+  return !rvl_cache.all && !sp_strset_has(&rvl_cache.made, nm);
 }
 
 /* dynamic_new_may_reach for the class-fact walk, which runs before the

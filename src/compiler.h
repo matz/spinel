@@ -27,6 +27,8 @@ extern int g_strict_require;
 extern int g_require_unread;
 /* a feature the program requires that is not a boot library loaded at start */
 int sp_requires_non_boot_feature(void);
+/* ...one the runtime provides with no Ruby file: no node shows its methods */
+int sp_requires_fileless_feature(void);
 int sp_feature_enabled(const char *name);
 int        sp_feature_required(const char *name); /* require was actually written (gate-independent) */
 int        sp_features_required_count(void);
@@ -3024,6 +3026,7 @@ int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *
 int        class_name_reader_argc_raises(Compiler *c, int id, const char *nm, int argc, const int *argv);
 /* a Module/Class reopen or an Object class method answers name/to_s/inspect */
 int        dynamic_new_may_reach(Compiler *c, int call_id, int cid);  /* k.new can build cid */
+int        runtime_value_lacks_method(Compiler *c, const char *nm);  /* no runtime value answers nm: a call of it on one raises (analyze_pass.c) */
 int        dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid);  /* may k.new build cid, asked before the types settle: unless cid's Class value is sealed */
 /* Is receiver recv of a `new` one of a known set of values (constants naming a class, a builtin class's, nil, or a
    local every write of which is one) that leaves class cid out? (analyze_pass.c) */

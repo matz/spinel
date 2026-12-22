@@ -2846,7 +2846,9 @@ static int block_tail_raises_untyped(Compiler *c, int tail, TyKind want_ty) {
      after it), one that never returns, or one no class answers (`nil.at(0)`,
      its placeholder 0) */
   return want_ty != TY_POLY || g_promote_mode ||
-         call_answers_no_value(c, tail) || call_never_returns(c, tail) || call_unanswered_boxed(c, tail);
+         call_answers_no_value(c, tail) || call_never_returns(c, tail) || call_unanswered_boxed(c, tail) ||
+         /* (a number's operator over such a raise, `2 * b.missing`: the C number, not a box) */
+         (recv >= 0 && ty_is_int_or_float(repr_as_ty(c, recv)) && is_arith_op(nt_str(c->nt, tail, "name")));
 }
 
 /* Is id an ivar write whose statement form ends in its assigned mark

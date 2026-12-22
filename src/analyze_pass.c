@@ -30364,6 +30364,14 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
                (rk == NK_CallNode && an_user_defines_method(c, nt_str(nt, recv, "name")));
     if (held && bp_widen(comp_scope_of(c, block), p0, TY_POLY)) changed = 1;
   }
+  /* e.each_with_index { |x, i| } and e.with_index { |x, i| } on an Enumerator: the index is an Integer the walk
+     counts. Left to the body, a `i << :sym` on a branch that never runs typed it an Array, and the count was
+     assigned into the Array's slot. */
+  if ((sp_streq(name, "with_index") || sp_streq(name, "each_with_index")) && p0 && rt == TY_ENUMERATOR &&
+      !block_param_is_multi(c, block, 0)) {
+    const char *p1 = block_param_name(c, block, 1);
+    if (p1 && bp_widen(comp_scope_of(c, block), p1, TY_INT)) changed = 1;
+  }
 
   /* array.combination(k)/permutation(k) { |c| } binds the k-element sub-array;
      `{ |x, y| }` spreads it, each parameter an element (the block an

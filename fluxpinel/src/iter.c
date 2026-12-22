@@ -2389,7 +2389,12 @@ static int fx_class_method_arity(const char *cls, const char *name, int *out) {
     { "Kernel", "`", 1 }, { "Kernel", "at_exit", 0 }, { "Kernel", "autoload", 2 },
     { "Kernel", "fork", 0 }, { "Kernel", "iterator?", 0 }, { "Kernel", "loop", 0 },
     { "Kernel", "putc", 1 }, { "Kernel", "require", 1 }, { "Kernel", "require_relative", 1 },
-    { "Kernel", "set_trace_func", 1 }, { "Kernel", "syscall", 0 },
+    { "Kernel", "set_trace_func", 1 },
+#ifdef __APPLE__
+    /* CRuby has no syscall on Darwin (lib/sp_core_methods.c); elsewhere
+       the arity is -1 */
+    { "Kernel", "syscall", 0 },
+#endif
     { "GC", "auto_compact", 0 }, { "GC", "auto_compact=", 1 }, { "GC", "latest_compact_info", 0 },
     { "GC", "measure_total_time", 0 }, { "GC", "measure_total_time=", 1 }, { "GC", "stress=", 1 },
     { "GC", "total_time", 0 }, { "GC", "verify_internal_consistency", 0 },

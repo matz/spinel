@@ -5211,6 +5211,20 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
         if (!dup) cand[ncand++] = (char *)wn;
       }
+      /* ...and on a builtin with constants of its own (Process::WUNTRACED, Float::INFINITY, File::SEPARATOR), those
+         the compiler knows, each arm answered as the literal form is: one the builtin lacks answers false */
+      const char *brn = nt_kind(nt, recv) == NK_ConstantReadNode && rci < 0 ? nt_str(nt, recv, "name") : NULL;
+      if (brn && (sp_streq(brn, "Float") || sp_streq(brn, "Math") || sp_streq(brn, "Regexp") ||
+                  sp_streq(brn, "Complex") || sp_streq(brn, "File") || sp_streq(brn, "IO") || sp_streq(brn, "Process"))) {
+        int ns = 0; while (builtin_scoped_const_name_at(ns)) ns++;
+        cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + ns + 1));
+        for (int w = 0; w < ns; w++) {
+          const char *wn = builtin_scoped_const_name_at(w);
+          int dup = 0;
+          for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
+          if (!dup) cand[ncand++] = (char *)wn;
+        }
+      }
     }
     /* const_get on Object, or on a class or module (Object's names come last in its lookup), also reads the builtin top-level names (String,
        Comparable, ARGV, StandardError: comp_wellknown_const_at and
@@ -7858,7 +7872,8 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   *lam = -1;
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) return -1;
   const char *cn = nt_str(nt, st, "name");
-  int r = nt_ref(nt, st, "receiver");
+  /* (`(proc { private }).call`: the literal in parentheses is the literal) */
+  int r = nt_paren_single(nt, nt_ref(nt, st, "receiver"));
   if (!cn || !sp_streq(cn, "call") || r < 0) return -1;
   int blk = -1;
   if (nt_kind(nt, r) == NK_LambdaNode) *lam = blk = r;
@@ -8383,6 +8398,24 @@ int send_family_defined_anywhere(Compiler *c, const char *name) {
   return 0;
 }
 
+/* Does public_send of `name` at call id (self its receiver, written or not)
+   run with self Kernel, the body of `module Kernel` or a singleton method of
+   Kernel's, and name Kernel's module function, which is the module's public
+   singleton method there: Kernel's own function, as `Kernel.puts` is
+   (desugar_kernel_recv)? */
+static int public_send_kernel_self(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  if (!is_kernel_module_function(name) || an_user_defines_method(c, name)) return 0;
+  int cb = self_class_body(c, id);
+  if (cb < 0) {
+    const Scope *ks = comp_scope_of(c, id);
+    if (ks && ks->is_cmethod && ks->class_id >= 0 && ie_class_of(c, id) == -1) cb = ks->class_id;
+  }
+  return cb >= 0 && cb < c->nclasses && c->classes[cb].name && sp_streq(c->classes[cb].name, "Kernel");
+}
+
 int desugar_implicit_send(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -8423,6 +8456,7 @@ int desugar_implicit_send(Compiler *c) {
     if (vis_enf) {
       nt_node_set_str(nt, id, "vis_enforce", "1");
       nt_set_ignore_visibility(nt, id, 0);
+      if (public_send_kernel_self(c, id, namebuf)) nt_set_kernel_fn_call(nt, id);
     }
     else nt_node_set_str(nt, id, "send_blind", "1");   /* see desugar_public_send_recv */
     /* a writer's name with its one value (`send :id=, v`) is `self.id = v`: a
@@ -9530,6 +9564,7 @@ int desugar_public_send_recv(Compiler *c) {
       if (nt_str(nt, id, "send_blind")) nt_node_restore_str(nt, id, "send_blind", NULL);
       nt_node_set_str(nt, id, "vis_enforce", "1");
       nt_set_ignore_visibility(nt, id, 0);
+      if (public_send_kernel_self(c, id, namebuf)) nt_set_kernel_fn_call(nt, id);
     }
     /* `x.send(:m)` ignores visibility, which is the whole point of it: a
        top-level `def` is Object's PRIVATE instance method, so a plain
@@ -27775,7 +27810,8 @@ static int visit_parameter(const NodeTable *nt, int p, const char *kind, const c
   case DPN_NONE: return 0;
   case DPN_NAMELESS: name = NULL; break;
   case DPN_WRITTEN: break;
-  default: name = nt_str(nt, p, "name") ? nt_wname(nt, p) : anon; break;
+  /* (a long name as written, not as held: nt_name_bounded) */
+  default: name = nt_str(nt, p, "name") ? nt_name_written(nt_wname(nt, p)) : anon; break;
   }
   visit(data, kind, name);
   return 1;
@@ -47139,6 +47175,17 @@ int desugar_self_const_get(Compiler *c) {
        leaves: the lookup finds it there. One whose nearest definition is
        private raises for `self::NAME`, while const_get reads it. */
     int found = scg_ancestor_lookup(nt, owner, cname, n0, honor);
+    /* (a reopened builtin class's own constant, `self::EPSILON` in Float's: the builtin's, read by its path,
+       where no class body of the program defines the name) */
+    const char *own = cpath == 1 && dnode < 0 && !others && found <= 0 ? scg_const_name(nt, nt_ref(nt, owner, "constant_path")) : NULL;
+    if (own && class_def_is_class(nt, owner) && is_builtin_class_name(own) &&
+        builtin_scoped_const_type(c, -1, own, cname) != TY_UNKNOWN) {
+      int root = fwd_new_node_like(nt, id, "ConstantPathNode");
+      nt_node_set_str(nt, root, "name", own);
+      nt_node_set_ref(nt, id, "parent", root);
+      changed = 1;
+      continue;
+    }
     const char *holder = found < 0 ? scg_private_holder(nt, parent, &q, q.grp[owner], cname, seen) : NULL;
     if (found > 0 || (!others && found == 0)) scg_add_def(nt, owner, cname, id, mname);
     else scg_add_def_body(nt, owner, cname, id, holder ? 4 : 1, holder, mname);

@@ -8076,9 +8076,8 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
                   " : _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)"
                   " ? sp_box_obj(sp_poly_hash_to_proc(_t%d), SP_BUILTIN_PROC)",
                tv, tv, tv, tv, tv, tv, tv, tv, tv, tv);
-    /* (a yielder of a Class value's Enumerator.new: a Proc of its yield) */
-    if (c->has_value_enum_new)
-      buf_printf(b, " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER ? sp_yielder_to_proc(_t%d)", tv, tv, tv);
+    /* (a yielder: a Proc of its yield, a Fiber.yield on the enumerator's fiber) */
+    buf_printf(b, " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER ? sp_yielder_to_proc(_t%d)", tv, tv, tv);
     buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg(\"to_proc\", _t%d)), sp_box_nil()); })", tv);
     return 1;
   }
@@ -22627,6 +22626,36 @@ void refuse_top_def_on_other_self(Compiler *c, int id, const char *name) {
   unsupported_feature(c, id, msg);
 }
 
+/* A call with no arguments on a value that may be main (`o = self` at the
+   top level, then `o.foo`) of a name main's singleton holds there, `def
+   self.foo` at the top level: main answers it, every other value raises
+   NoMethodError as before. Only where the record is sure the def ran by
+   the call's point and one def of the name exists. */
+static int emit_main_singleton_on_value(Compiler *c, int id, int recv, const char *name, int argc, TyKind rt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  TyKind ret = repr_of(c, id).as_ty;
+  if (argc != 0 || nt_ref(nt, id, "block") >= 0 || !ty_is_untyped(ret)) return 0;
+  if (rt != TY_POLY) return 0;
+  int mi = an_main_singleton_only(c, name);
+  if (mi < 0 || !c->scopes[mi].reachable) return 0;
+  const LrDef *md = NULL;
+  if (elab_main_singleton_at(c, name, elab_point_of(c, id), &md) != ELAB_YES || !md) return 0;
+  /* (a call with a receiver reaches a public method only) */
+  if (elab_method_vis_at(c, -1, name, 1, elab_point_of(c, id)) != SP_VIS_PUBLIC) return 0;
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  emit_boxed(c, recv, b);
+  int tr = ++g_tmp;
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);"
+                " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJECT && _t%d.v.p && _t%d.v.p == sp_main_obj) _t%d = ",
+             tv, tr, tr, tv, tv, tv, tv, tr);
+  emit_zero_arg_boxed_call(c, mi, NULL, b);
+  buf_puts(b, "; else { ");
+  emit_held_receiver_nomethod(c, id, name, 0, tv, b);
+  buf_printf(b, " } _t%d; })", tr);
+  return 1;
+}
+
 int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -22666,6 +22695,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   if (!name) return 0;
   if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
       emit_unresolved_self(c, id, recv, name, argc, argv, rt, b)) return 1;
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && emit_main_singleton_on_value(c, id, recv, name, argc, rt, b)) return 1;
   /* a public top-level def is Object's method, which CRuby runs on this receiver */
   if (recv >= 0 && call_target(c, id, -1, name, CT_TOP, NULL) >= 0) {
     int vis = cplan_top_def_vis(c, id, name);

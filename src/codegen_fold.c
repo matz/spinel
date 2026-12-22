@@ -14922,6 +14922,15 @@ static void emit_disp_arm_assign(Compiler *c, const Scope *s, const char *call,
 /* The class of the dispatch whose default arm is being written when that
    arm runs a top-level def or Object's method (cplan_self_root_override),
    else -1 (ArmCtx.root_arm): such a method takes no self, or self boxed. */
+/* The class an arm's self is cast to for the method kmi that the lookup
+   from kd answers: the method's own class where it is an ancestor class of
+   kd, whose function takes that class's self (a version entry the lookup
+   answers as kd's, `Class.new(Base)` reaching Base's), kd otherwise. */
+static int arm_self_class(Compiler *c, int kd, int kmi) {
+  int own = c->scopes[kmi].class_id;
+  if (own >= 0 && own != kd && is_descendant(c, kd, own) && !comp_class_is_module(c, &c->classes[own])) return own;
+  return kd;
+}
 static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *selfptr,
                                    int argsNode, int blk_tmp, Buf *apre, Buf *call) {
   Scope *s = &c->scopes[kmi];
@@ -14941,7 +14950,7 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     buf_puts(call, ")");
     return;
   }
-  const char *cn = c->classes[kd].c_name;
+  const char *cn = c->classes[arm_self_class(c, kd, kmi)].c_name;
   char arm_self[SP_NAMES_BUF];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
   CgPre sv_pre = cg_pre_enter(apre, 0);
@@ -15551,7 +15560,7 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
     if (!scope_has_callable_symbol(c, kmi)) continue;
     nd_callee(c, g_nd.call_id, kmi, ml.def_class, 1);
     Buf _ac; memset(&_ac, 0, sizeof _ac);
-    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), c->classes[ml.def_class].c_name, selfptr);
+    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), c->classes[arm_self_class(c, ml.def_class, kmi)].c_name, selfptr);
     for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
     buf_puts(&_ac, ")");
     *at = arm_text_next(*at, nat, cat, k);

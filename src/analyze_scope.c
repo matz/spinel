@@ -9121,6 +9121,36 @@ static int node_is_direct_empty_hash(Compiler *c, int node) {
   return nk == NK_CallNode && nt_ref(nt, node, "block") < 0 && an_empty_container_kind(c, node) == 2;
 }
 
+/* The receiver of call `node` when the call answers it unchanged: `itself`,
+   `tap` with a block, `then` / `yield_self` with a block whose body is the
+   read of its one parameter; -1 otherwise. A program method of the name
+   may answer anything: -1 then too. */
+static int empty_hash_identity_call(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "arguments") >= 0) return -1;
+  const char *nm = nt_str(nt, node, "name");
+  int recv = nt_ref(nt, node, "receiver"), blk = nt_ref(nt, node, "block");
+  if (!nm || recv < 0 || an_user_defines_method(c, nm)) return -1;
+  if (sp_streq(nm, "itself")) return blk < 0 ? recv : -1;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  if (sp_streq(nm, "tap")) return recv;
+  if (!sp_streq(nm, "then") && !sp_streq(nm, "yield_self")) return -1;
+  int params = nt_ref(nt, blk, "parameters"), inner = params >= 0 ? nt_ref(nt, params, "parameters") : -1;
+  int nreq = 0;
+  const int *req = inner >= 0 ? nt_arr(nt, inner, "requireds", &nreq) : NULL;
+  if (nreq != 1 || nt_kind(nt, req[0]) != NK_RequiredParameterNode) return -1;
+  if (nt_ref(nt, inner, "rest") >= 0 || nt_ref(nt, inner, "block") >= 0 || nt_ref(nt, inner, "keyword_rest") >= 0) return -1;
+  int on = 0; nt_arr(nt, inner, "optionals", &on);
+  int pn = 0; nt_arr(nt, inner, "posts", &pn);
+  int kn = 0; nt_arr(nt, inner, "keywords", &kn);
+  if (on || pn || kn) return -1;
+  int body = nt_ref(nt, blk, "body"), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (bn != 1 || nt_kind(nt, bb[0]) != NK_LocalVariableReadNode || nt_int(nt, bb[0], "depth", 0) != 0) return -1;
+  const char *pnm = nt_str(nt, req[0], "name"), *rnm = nt_str(nt, bb[0], "name");
+  return pnm && rnm && sp_streq(pnm, rnm) ? recv : -1;
+}
+
 /* (ud: an EmptyHashWalk; with nil_ok a nil may be written too, and saw_hash tells an empty Hash was) */
 typedef struct { Compiler *c; int nil_ok, saw_hash; } EmptyHashWalk;
 static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *ud) {
@@ -9149,6 +9179,9 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, ok && saw) ? VO_STOP_1 : VO_STOP_0;
   }
+  /* (a call that answers its receiver: `itself`, `tap { }`, `then { |v| v }`) */
+  int self_recv = empty_hash_identity_call(c, node);
+  if (self_recv >= 0) return vo_walk_node(w, self_recv, depth + 1) ? VO_STOP_1 : VO_STOP_0;
   if (!node_is_direct_empty_hash(c, node)) return VO_STOP_0;
   en->saw_hash = 1;
   return VO_STOP_1;
@@ -9157,7 +9190,7 @@ static VoAction empty_hash_producer_node(VoWalk *w, int node, int depth, void *u
 static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en);
 static int node_is_empty_hash_producer(Compiler *c, int node) {
   EmptyHashWalk en = { c, 0, 0 };
-  return empty_hash_walk(c, node, &en);
+  return empty_hash_walk(c, node, &en) && (en.saw_hash || nt_kind(c->nt, node) != NK_LocalVariableReadNode);
 }
 /* ...or, nil_ok, a local every write of which is such a value or nil, one of them an empty Hash (`h = Hash.new(0)`
    with `h = nil if c` later) */
@@ -9176,7 +9209,9 @@ static int empty_hash_walk(Compiler *c, int node, EmptyHashWalk *en) {
     .is_pred = 1,
     .absorb = 0,
     .capped_val = 0,
-    .cycle_val = 0,
+    /* (a write that reads the local back, `h = h.then { |v| v }`, adds no
+       kind: the other writes decide, one of them an empty Hash, saw_hash) */
+    .cycle_val = 1,
     .on_node = empty_hash_producer_node,
     .on_vp_special = NULL
   };

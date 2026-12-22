@@ -691,6 +691,12 @@ enum {
 _Static_assert(SYM__COUNT <= 256, "well-known symbols fit in NtSymTable.seen_wk[4]");
 
 NodeTable *nt_new_table(void);
+/* A local's name as the compiler holds it: the name as written up to NT_NAME_BOUND bytes, a longer one its first
+   bytes and a hash of the whole (the same text always the same name, two texts never one), so every C name made
+   of it fits the emitters' buffers. nt_name_written answers the text written for a held name. */
+#define NT_NAME_BOUND 64
+const char *nt_name_bounded(const char *s, size_t len, size_t *olen);
+const char *nt_name_written(const char *held);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {

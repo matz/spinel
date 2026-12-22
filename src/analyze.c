@@ -14839,12 +14839,11 @@ static inline int demr_class_may_have_e2a(const DemrPass *ctx, int cid) {
 }
 
 static int enum_stream_split(Compiler *c, int id, DemrPass *ctx);
-/* Does subtree n of a block leave it other than by its value, `next` or `break`: a return, redo or retry outside a
-   nested def, class or lambda? */
+/* Does subtree n of a block jump by redo or retry outside a nested def, class or lambda? */
 static int to_h_block_jumps(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode || k == NK_RedoNode || k == NK_RetryNode) return 1;
+  if (k == NK_RedoNode || k == NK_RetryNode) return 1;
   if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode || k == NK_LambdaNode) return 0;
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (to_h_block_jumps(nt, ch)) return 1;
@@ -14866,7 +14865,8 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
      answer checked as it comes, so the block runs no further than CRuby's, and a failure's message is Array#to_h's
      only for an Array. Once the fixpoint has settled (late), the block is past the captures a proc needs: it maps
      over the value instead, a Struct's or Data's through its [member, value] pairs, a Hash's keys for `|key|`; so
-     does a block that leaves by a return, which the walk's proc would take for its value. */
+     does a block that leaves by redo or retry. A return in the walk's proc leaves the method around the call
+     (proc_does_nonlocal_return). */
   if (!late && !to_h_block_jumps(nt, nt_ref(nt, id, "block"))) {
     nt_node_set_str(nt, id, "name", "__to_h_blk");
     return 1;
@@ -15233,6 +15233,26 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           nt_node_set_ref(nt, id, "receiver", n);
           *changed = 1;
           return 1;
+        }
+      }
+      /* ...and `(x; r.each_entry).each { }`, the Enumerator the last statement: that statement becomes r */
+      if (trecv >= 0 && nt_kind(nt, trecv) == NK_ParenthesesNode) {
+        int pb = nt_ref(nt, trecv, "body"), pn = 0;
+        const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+        int lt = pn > 0 && pn <= 16 ? ps[pn - 1] : -1;
+        if (lt >= 0 && nt_kind(nt, lt) == NK_CallNode && nt_ref(nt, lt, "block") < 0 &&
+            nt_ref(nt, lt, "arguments") < 0 && !nt_safe_nav(nt, lt) &&
+            (nt_name_is(nt, lt, SYM_EACH) || sp_streq(nt_str(nt, lt, "name"), "each_entry"))) {
+          int n = nt_ref(nt, lt, "receiver");
+          TyKind nty = n >= 0 ? infer_type(c, n) : TY_UNKNOWN;
+          if (nty == TY_RANGE || ty_is_array(nty) || ty_is_hash(nty)) {
+            int items[16];
+            memcpy(items, ps, sizeof(int) * (size_t)pn);
+            items[pn - 1] = n;
+            nt_node_set_arr(nt, pb, "body", items, pn);
+            *changed = 1;
+            return 1;
+          }
         }
       }
     }
@@ -46071,6 +46091,14 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       int ix = k >= 0 && k < c->nclasses ? comp_attr_ivar_index(&c->classes[k], nm) : -1;
       if (ix >= 0) psb_collect_ivar(c, c->classes[k].ivars[ix], k, elems, s, depth);
     }
+    /* ...on a boxed receiver: each class's reader of the name it may be (an attribute writer's Symbol,
+       written where psb_collect does not look, is one made at run time: psb_ivar_untraced) */
+    else if (ntg == 0 && nm && rv >= 0 && nt_ref(nt, node, "arguments") < 0 && infer_type(c, rv) == TY_POLY) {
+      for (int k = 0; k < c->nclasses; k++) {
+        int ix = comp_attr_ivar_index(&c->classes[k], nm);
+        if (ix >= 0) psb_collect_ivar(c, c->classes[k].ivars[ix], k, elems, s, depth);
+      }
+    }
     return;
   }
   case NK_LocalVariableReadNode: {
@@ -51956,6 +51984,7 @@ static void an_work_step(Compiler *c, const char *name, void (*step)(Compiler *)
 }
 static void an_phase_desugar_register(Compiler *c) {
   ct_table_each_memo_reset();
+  elab_lambda_hdrs_reset();
   comp_poly_candidates_reset();
   comp_descendants_reset();
   comp_scope_index_set_frozen(0);  /* scope shape changes during the passes below */

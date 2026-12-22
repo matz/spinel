@@ -21907,11 +21907,43 @@ void elab_unplaced_headers_check(Compiler *c) {
 }
 /* The class a class or module header at no point of its own (in a lambda's body, which
    the walk does not place) opened as owner's constant leaf, -1 for none */
+/* The headers that stand in a lambda's body where the lambda is called as it is
+   made (`-> { class Options; end }.call`), the only ones elab_unplaced_header_class
+   can answer: kept as the record adds headers, so a read asks them, not every
+   header (a scan of every header per bare read grew as the square of the classes) */
+static struct { const LoadRecord *r; int scanned, n, cap, *idx; } g_lambda_hdrs;
+static int header_in_called_lambda(const NodeTable *nt, const int *par, int node) {
+  for (int a = par[node], d = 0; a >= 0 && d < 256; a = par[a], d++) {
+    if (nt_kind(nt, a) != NK_LambdaNode) continue;
+    int p = par[a];
+    if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == a && nt_str(nt, p, "name") &&
+        sp_streq(nt_str(nt, p, "name"), "call")) return 1;
+  }
+  return 0;
+}
+void elab_lambda_hdrs_reset(void) { g_lambda_hdrs.r = NULL; g_lambda_hdrs.scanned = g_lambda_hdrs.n = 0; }
+static void lambda_hdrs_update(const LoadRecord *r, const NodeTable *nt) {
+  if (g_lambda_hdrs.r != r || g_lambda_hdrs.scanned > r->nhdr) { g_lambda_hdrs.r = r; g_lambda_hdrs.scanned = g_lambda_hdrs.n = 0; }
+  if (g_lambda_hdrs.scanned == r->nhdr) return;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int i = g_lambda_hdrs.scanned; i < r->nhdr; i++) {
+    int node = r->hdr[i].node;
+    if (node < 0 || node >= nt->count || !header_in_called_lambda(nt, par, node)) continue;
+    if (g_lambda_hdrs.n == g_lambda_hdrs.cap) {
+      g_lambda_hdrs.cap = g_lambda_hdrs.cap ? g_lambda_hdrs.cap * 2 : 16;
+      g_lambda_hdrs.idx = sp_xrealloc(g_lambda_hdrs.idx, sizeof(int) * (size_t)g_lambda_hdrs.cap);
+    }
+    g_lambda_hdrs.idx[g_lambda_hdrs.n++] = i;
+  }
+  g_lambda_hdrs.scanned = r->nhdr;
+}
 int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
   const LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
   if (!r || !leaf) return -1;
-  for (int i = 0; i < r->nhdr; i++) {
+  lambda_hdrs_update(r, nt);
+  for (int q = 0; q < g_lambda_hdrs.n; q++) {
+    int i = g_lambda_hdrs.idx[q];
     const LrHeader *o = &r->hdr[i];
     if (o->cls < 0 || o->cls >= c->nclasses || o->owner != owner || !o->leaf || !sp_streq(o->leaf, leaf) ||
         !nt_is_class_or_mod_kind(nt_kind(nt, o->node)) || o->node >= r->n || r->at[o->node] < 0 ||

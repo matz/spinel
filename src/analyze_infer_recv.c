@@ -2010,6 +2010,23 @@ static int poly_boxed_own_or_cmethod(Compiler *c, int id, const char *name, int 
   return comp_poly_arm_reader_any(c, name, argc) || an_any_class_cmethod_at(c, id, name);
 }
 
+/* The one top-level `def self.name` (main's singleton method), none of a
+   program class's instance methods of the name beside it: -1 when not so. */
+int an_main_singleton_only(Compiler *c, const char *name) {
+  if (!name) return -1;
+  int mi = -1;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *ts = &c->scopes[s];
+    if (!ts->name || ts->def_node < 0 || ts->is_proc_form || ts->replaced || !sp_streq(ts->name, name)) continue;
+    if (ts->class_id >= 0 && !ts->is_cmethod) return -1;
+    if (ts->class_id < 0 && !ts->is_cmethod) return -1;
+    if (ts->class_id >= 0) continue;
+    if (mi >= 0) return -1;
+    mi = s;
+  }
+  return mi;
+}
+
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   { const char *nm0 = nt_str(c->nt, id, "name");
     if (nm0 && (sp_streq(nm0, "__to_h_subject") || sp_streq(nm0, "__to_h_key_subject") || sp_streq(nm0, "__to_h_blk"))) { *out = TY_POLY; return 1; } }
@@ -2023,6 +2040,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   int has_blk = nt_ref(nt, id, "block") >= 0;
   (void)argv; (void)recv; (void)nt;
   if (!name) return 0;
+  /* main's singleton method on a value that may be main (`o = self` at the
+     top level): main answers it, boxed (emit_main_singleton_on_value) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk && nt_kind(nt, recv) != NK_SelfNode &&
+      an_main_singleton_only(c, name) >= 0) {
+    *out = TY_POLY;
+    return 1;
+  }
   /* The builtin display answers a String. When dispatch can reach an
      override, its native box carries whatever that method answers. */
   if (recv >= 0 && rt == TY_POLY && argc == 0 && is_text_conversion(name) &&

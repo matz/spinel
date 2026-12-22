@@ -9831,6 +9831,52 @@ static int bam_local_partly_typed(Compiler *c, int r) {
   }
   return 0;
 }
+static int bam_empty_array_lit(const NodeTable *nt, int v) {
+  int n = -1;
+  if (v >= 0 && nt_kind(nt, v) == NK_ArrayNode) nt_arr(nt, v, "elements", &n);
+  return n == 0;
+}
+/* Is r an empty `[]`, or a read of a variable that only ever holds one:
+   a local of r's scope (no parameter) every write of which is `[]`, or an
+   instance variable every write of which, anywhere in the program, is?
+   An or-write, an operator write or a multiple assignment's target is a
+   write of another value. */
+static int bam_empty_array_only(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (bam_empty_array_lit(nt, r)) return 1;
+  NodeKind rk = nt_kind(nt, r);
+  const char *nm = nt_str(nt, r, "name");
+  if (!nm) return 0;
+  int writes = 0;
+  if (rk == NK_LocalVariableReadNode) {
+    if (nt_int(nt, r, "depth", 0)) return 0;
+    int sc = c->nscope[r];
+    if (sc < 0 || sc >= c->nscopes) return 0;
+    for (int i = 0; i < c->scopes[sc].nparams; i++)
+      if (c->scopes[sc].pnames[i] && sp_streq(c->scopes[sc].pnames[i], nm)) return 0;
+    for (int w = 0; w < nt->count; w++) {
+      NodeKind wk = nt_kind(nt, w);
+      if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode &&
+          wk != NK_LocalVariableOperatorWriteNode && wk != NK_LocalVariableTargetNode) continue;
+      if (c->nscope[w] != sc || !sp_streq(nt_str(nt, w, "name"), nm)) continue;
+      if (wk != NK_LocalVariableWriteNode || nt_int(nt, w, "depth", 0) || !bam_empty_array_lit(nt, nt_ref(nt, w, "value"))) return 0;
+      writes++;
+    }
+    return writes > 0;
+  }
+  if (rk == NK_InstanceVariableReadNode) {
+    for (int w = 0; w < nt->count; w++) {
+      NodeKind wk = nt_kind(nt, w);
+      if (wk != NK_InstanceVariableWriteNode && wk != NK_InstanceVariableOrWriteNode && wk != NK_InstanceVariableAndWriteNode &&
+          wk != NK_InstanceVariableOperatorWriteNode && wk != NK_InstanceVariableTargetNode) continue;
+      if (!sp_streq(nt_str(nt, w, "name"), nm)) continue;
+      if (wk != NK_InstanceVariableWriteNode || !bam_empty_array_lit(nt, nt_ref(nt, w, "value"))) return 0;
+      writes++;
+    }
+    return writes > 0;
+  }
+  return 0;
+}
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -10699,6 +10745,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
+    /* (an empty `[]` that nothing has typed yet is the boxed Array codegen
+       makes of it, `[].method(:push)`: its Method takes a wrapper as any
+       Array's does, where it would bind no function at all) */
+    if (r >= 0 && rt_of[q] == TY_UNKNOWN && bam_empty_array_only(c, r)) rt_of[q] = TY_POLY_ARRAY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];

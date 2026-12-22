@@ -18176,7 +18176,7 @@ int cplan_cls_value_arms(Compiler *c, int id, const char *name, int argc, int **
     if (!comp_cv_arm_class(c, k)) continue;
     /* (a candidate that yields, takes a block, or has a rest the arm cannot pack has no arm the
        switch can build: it vetoes the switch, as one the call gets wrong in arity does not) */
-    if (ks->yields || (ks->blk_param && ks->blk_param[0]) || (ks->rest_idx >= 0 && !rest_packable_arm(c, (Scope *)ks))) veto = 1;
+    if (ks->yields || (ks->blk_param && ks->blk_param[0]) || (ks->rest_idx >= 0 && !cls_switch_rest_arm(c, (Scope *)ks))) veto = 1;
     /* (a class no reached code names, and no named class descends from, is no class value: its
        singleton copy is not compiled, so an arm calling it would dangle; a method copied into
        each class a value can hold is not emitted itself) */

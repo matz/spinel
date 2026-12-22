@@ -10800,12 +10800,18 @@ int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name) {
    boxed array a splat parameter starts as, and no keyword rides beside it
    (FFI::Struct.layout, a getter and a DSL in one, read as `klass.layout`). */
 int rest_packable_arm(Compiler *c, Scope *s) {
-  if (!s || s->rest_idx < 0 || s->kwrest_idx >= 0) return 0;
-  LocalVar *rl = scope_local(s, s->pnames[s->rest_idx]);
-  if (rl && rl->type != TY_POLY_ARRAY && rl->type != TY_UNKNOWN) return 0;
+  if (!cls_switch_rest_arm(c, s) || s->kwrest_idx >= 0) return 0;
   for (int a = 0; a < s->nparams; a++)
     if (callee_param_is_declared_kwarg(c, s, s->pnames[a])) return 0;
   return 1;
+}
+/* ...and one the switch of a class-valued call can call (cplan_cls_value_arms): each arm binds the
+   call's held operands by the binder a direct call uses (emit_args_filled), which takes keywords
+   beside a rest, so only the rest's own boxed array is asked of it */
+int cls_switch_rest_arm(Compiler *c, Scope *s) {
+  if (!s || s->rest_idx < 0) return 0;
+  LocalVar *rl = scope_local(s, s->pnames[s->rest_idx]);
+  return !rl || rl->type == TY_POLY_ARRAY || rl->type == TY_UNKNOWN;
 }
 
 /* True when the callee declares a keyword parameter (`k:` / `k: 1`). Ruby

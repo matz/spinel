@@ -9094,8 +9094,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
         int k = ccs[ki].cls;
         if (!comp_cv_arm_class(c, k) || cplan_before_record_alias(c, id, k, name)) continue;
         int kmi = cplan_cand_target(c, id, name, &ccs[ki], CT_CMETHOD);   /* (the method its arm calls) */
-        /* A candidate that yields, takes a block, or has a rest param has no
-           arm the emitter can build, so it kills the whole dispatch. A
+        /* A candidate that yields, takes a block, or has a rest whose array
+           the arm cannot hold (cls_switch_rest_arm) has no arm the emitter
+           can build, so it kills the whole dispatch. A
            candidate with the WRONG ARITY does not: this call cannot reach it,
            so it neither contributes a return type nor vetoes the others
            (#4129), unless no candidate can take the call: every arm then
@@ -9104,13 +9105,14 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
            A candidate taking a block (a yielding one through its
            proc form) is reached by the poly receiver's class-tag dispatch
            instead, which answers poly. */
-        if ((c->scopes[kmi].rest_idx < 0 || rest_packable_arm(c, &c->scopes[kmi])) &&
+        if ((c->scopes[kmi].rest_idx < 0 || cls_switch_rest_arm(c, &c->scopes[kmi])) &&
             (c->scopes[kmi].yields || (c->scopes[kmi].blk_param && c->scopes[kmi].blk_param[0]))) {
           if (cplan_cls_arm_takes(c, id, kmi, argc, splat)) nblk++;
           continue;
         }
-        /* a *rest the emitter packs is an arm like any other */
-        int rest_ok = rest_packable_arm(c, &c->scopes[kmi]);
+        /* a *rest the emitter packs is an arm like any other, keywords
+           beside it too: the arm binds them as a direct call does */
+        int rest_ok = cls_switch_rest_arm(c, &c->scopes[kmi]);
         if ((c->scopes[kmi].rest_idx >= 0 && !rest_ok) || c->scopes[kmi].yields ||
             (c->scopes[kmi].blk_param && c->scopes[kmi].blk_param[0])) { nc = 0; nblk = 0; nwrong = 0; break; }
         TyKind kr = (TyKind)c->scopes[kmi].ret;

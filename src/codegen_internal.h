@@ -2631,6 +2631,7 @@ int enc_const_path(const NodeTable *nt, int n);   /* Encoding::X (codegen_call_r
 int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
 int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
 int rest_packable_arm(Compiler *c, Scope *s);
+int cls_switch_rest_arm(Compiler *c, Scope *s);
 int callee_declares_kwargs(Compiler *c, Scope *m);
 int is_fresh_array(Compiler *c, int v);
 /* True when the keyword hash `kwh` passes keywords from more than one source

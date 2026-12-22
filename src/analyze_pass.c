@@ -26107,56 +26107,82 @@ static int bsi_ns;
    whether it keeps the block (bsi_kept_mark) */
 static int *bsi_fstart, *bsi_flen, *bsi_fnode;
 static char *bsi_kept, *bsi_super;
-static int block_site_scope(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int si = c->nscope[id];
-  if (si < 0 || si >= c->nscopes) return -1;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_YieldNode) return si;
-  if (k != NK_CallNode) return -1;
-  const char *bp = c->scopes[si].blk_param;
-  const char *nm = nt_str(nt, id, "name");
-  if (!bp || !bp[0] || !nm) return -1;
-  int recv = nt_ref(nt, id, "receiver"), named = -1;
-  if (sp_streq(nm, "call")) named = recv;
-  else if (sp_streq(nm, "instance_exec") && recv < 0) {
-    int blk = nt_ref(nt, id, "block");
-    named = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+typedef struct { int scope, id; } BsiPair;
+static void bsi_pair_push(BsiPair **v, int *n, int *cap, int scope, int id) {
+  if (*n >= *cap) {
+    *cap = *cap ? *cap * 2 : 64;
+    *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap);
   }
-  if (named < 0 || nt_kind(nt, named) != NK_LocalVariableReadNode) return -1;
-  const char *rn = nt_str(nt, named, "name");
-  return rn && sp_streq(rn, bp) ? si : -1;
+  (*v)[(*n)++] = (BsiPair){ scope, id };
 }
-static int block_fwd_scope(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || block_site_scope(c, id) >= 0) return -1;
-  int si = c->nscope[id];
-  if (si < 0 || si >= c->nscopes) return -1;
-  const char *bp = c->scopes[si].blk_param;
-  int blk = nt_ref(nt, id, "block");
-  if (!bp || !bp[0] || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return -1;
-  int e = nt_ref(nt, blk, "expression");
-  if (e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode) return -1;
-  const char *en = nt_str(nt, e, "name");
-  return en && sp_streq(en, bp) ? si : -1;
-}
-static void bsi_build(Compiler *c, int (*of)(Compiler *, int), int **start, int **len, int **node) {
-  const NodeTable *nt = c->nt;
+static void bsi_scatter(const BsiPair *v, int nv, int ns, int **start, int **len, int **node) {
   free(*start); free(*len); free(*node);
-  int ns = c->nscopes, total = 0;
   *start = sp_xcalloc((size_t)ns + 1, sizeof(int));
   *len = sp_xcalloc((size_t)ns + 1, sizeof(int));
-  for (int id = 0; id < nt->count; id++) {
-    int s = of(c, id);
-    if (s >= 0) { (*len)[s]++; total++; }
-  }
+  for (int i = 0; i < nv; i++) (*len)[v[i].scope]++;
   for (int s = 1; s < ns; s++) (*start)[s] = (*start)[s - 1] + (*len)[s - 1];
-  *node = sp_xmalloc(sizeof(int) * (size_t)(total + 1));
+  *node = sp_xmalloc(sizeof(int) * (size_t)(nv + 1));
   memset(*len, 0, sizeof(int) * ((size_t)ns + 1));
-  for (int id = 0; id < nt->count; id++) {
-    int s = of(c, id);
-    if (s >= 0) (*node)[(*start)[s] + (*len)[s]++] = id;
+  for (int i = 0; i < nv; i++) {
+    int s = v[i].scope;
+    (*node)[(*start)[s] + (*len)[s]++] = v[i].id;
   }
+}
+/* Build both the block-site (`yield`, `b.call`, `instance_exec(&b)`) and
+   block-forward (`foo(&b)`) indices in one merged ascending-id pass over
+   NK_YieldNode and NK_CallNode (nt_nodes_of_kind is strictly ascending). */
+static void bsi_build_sites(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  int ny = 0, nc = 0;
+  const int *yids = nt_nodes_of_kind(nt, NK_YieldNode, &ny);
+  const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &nc);
+  BsiPair *sites = NULL, *fwds = NULL;
+  int nsite = 0, csite = 0, nfwd = 0, cfwd = 0;
+  int iy = 0, ic = 0;
+  while (iy < ny || ic < nc) {
+    if (iy < ny && (ic >= nc || yids[iy] < cids[ic])) {
+      int id = yids[iy++];
+      int si = c->nscope[id];
+      if (si >= 0 && si < ns) bsi_pair_push(&sites, &nsite, &csite, si, id);
+      continue;
+    }
+    int id = cids[ic++];
+    int si = c->nscope[id];
+    if (si < 0 || si >= ns) continue;
+    const char *bp = c->scopes[si].blk_param;
+    if (!bp || !bp[0]) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int blk = -2, is_site = 0;
+    if (nm) {
+      int named = -1;
+      if (sp_streq(nm, "call")) named = nt_ref(nt, id, "receiver");
+      else if (sp_streq(nm, "instance_exec") && nt_ref(nt, id, "receiver") < 0) {
+        blk = nt_ref(nt, id, "block");
+        named = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+      }
+      if (named >= 0 && nt_kind(nt, named) == NK_LocalVariableReadNode) {
+        const char *rn = nt_str(nt, named, "name");
+        if (rn && sp_streq(rn, bp)) is_site = 1;
+      }
+    }
+    if (is_site) {
+      bsi_pair_push(&sites, &nsite, &csite, si, id);
+      continue;
+    }
+    if (blk == -2) blk = nt_ref(nt, id, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      int e = nt_ref(nt, blk, "expression");
+      if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode) {
+        const char *en = nt_str(nt, e, "name");
+        if (en && sp_streq(en, bp)) bsi_pair_push(&fwds, &nfwd, &cfwd, si, id);
+      }
+    }
+  }
+  bsi_scatter(sites, nsite, ns, &bsi_start, &bsi_len, &bsi_node);
+  bsi_scatter(fwds, nfwd, ns, &bsi_fstart, &bsi_flen, &bsi_fnode);
+  free(sites);
+  free(fwds);
 }
 /* A read of a method's named &block that lets the block go where no site
    of it shows what it is called with: kept in a variable, a container or a
@@ -26187,7 +26213,7 @@ static int bsi_read_keeps(Compiler *c, const int *parent, int r) {
   if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == n) {
     const char *nm = nt_str(nt, p, "name");
     /* a call through what an operator answers (`(b || fb).call(v)`) is no
-       site of the block (block_site_scope reads `b.call` alone), so there
+       site of the block (bsi_build_sites reads `b.call` alone), so there
        only the asking names, past the four calling ones, keep it in place */
     int via = nt_kind(nt, n) != NK_LocalVariableReadNode;
     for (int k = via ? 4 : 0; nm && ask[k]; k++) if (sp_streq(nm, ask[k])) return 0;
@@ -26202,12 +26228,47 @@ static void bsi_kept_mark(Compiler *c) {
   int n = nt->count, ns = c->nscopes;
   free(bsi_kept);
   bsi_kept = sp_xcalloc((size_t)ns + 1, 1);
+  free(bsi_super);
+  bsi_super = sp_xcalloc((size_t)ns + 1, 1);
+  ANameHash bp_names = {0};
+  for (int si = 1; si < ns; si++) {
+    const char *bp = c->scopes[si].blk_param;
+    if (bp && bp[0] && !anh_has(&bp_names, bp)) anh_add(&bp_names, bp);
+  }
+  if (!bp_names.n) return;
+  /* a `super` passes the method's block on: a bare one, one with
+     arguments but no block, or `super(&blk)` */
+  static const NodeKind super_kinds[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int sk = 0; sk < 2; sk++) {
+    NT_FOREACH_KIND(nt, super_kinds[sk], q) {
+      int sq = c->nscope[q];
+      if (sq < 1 || sq >= ns) continue;
+      const char *bp = c->scopes[sq].blk_param;
+      int b = nt_ref(nt, q, "block"), e = b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode ? nt_ref(nt, b, "expression") : -1;
+      const char *en = e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+      if (bp && bp[0] && (b < 0 || (en && sp_streq(en, bp)))) bsi_super[sq] = 1;
+    }
+  }
+  /* Filter to local reads matching some scope's &block parameter name before
+     building the parent map or climbing to enclosing DefNodes. */
+  int *reads = NULL, nreads = 0, creads = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
+    const char *rn = nt_str(nt, r, "name");
+    int s0 = c->nscope[r];
+    if (!rn || s0 < 1 || s0 >= ns || !anh_has(&bp_names, rn)) continue;
+    if (nreads >= creads) {
+      creads = creads ? creads * 2 : 64;
+      reads = sp_xrealloc(reads, sizeof(int) * (size_t)creads);
+    }
+    reads[nreads++] = r;
+  }
+  anh_free(&bp_names);
+  if (!nreads) { free(reads); return; }
   int *parent = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   /* the scopes of each definition that names a &block: an included
      module's method is copied into each includer, one scope per copy */
   int *def_first = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int *def_next = sp_xmalloc(sizeof(int) * (size_t)(ns + 1));
-  if (!bsi_kept || !parent || !def_first || !def_next) { free(parent); free(def_first); free(def_next); return; }
   for (int id = 0; id < n; id++) { parent[id] = -1; def_first[id] = -1; }
   /* the walk down from the root settles every node the program reaches, so
      an orphan a desugar left behind -- the ParenthesesNode a repointed
@@ -26216,8 +26277,7 @@ static void bsi_kept_mark(Compiler *c) {
      what hangs off no root: a module's method is copied into each includer,
      and the copy's own `&block` reads are read here too, so leaving them
      without a parent would call every one of them kept. */
-  int *stack = malloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  if (!stack) { free(parent); free(def_first); free(def_next); return; }
+  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int sp = 0;
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
     if (nt_root(nt, r) >= 0 && nt_root(nt, r) < n) stack[sp++] = nt_root(nt, r);
@@ -26253,24 +26313,10 @@ static void bsi_kept_mark(Compiler *c) {
     if (d < 0 || d >= n || !c->scopes[si].blk_param || !c->scopes[si].blk_param[0]) continue;
     def_next[si] = def_first[d]; def_first[d] = si;
   }
-  /* a `super` passes the method's block on: a bare one, one with
-     arguments but no block, or `super(&blk)` */
-  free(bsi_super);
-  bsi_super = sp_xcalloc((size_t)ns + 1, 1);
-  for (int q = 0; bsi_super && q < n; q++) {
-    NodeKind k = nt_kind(nt, q);
-    int sq = c->nscope[q];
-    if ((!nt_is_super_kind(k)) || sq < 1 || sq >= ns) continue;
-    const char *bp = c->scopes[sq].blk_param;
-    int b = nt_ref(nt, q, "block"), e = b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode ? nt_ref(nt, b, "expression") : -1;
-    if (bp && bp[0] && (b < 0 || (e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode &&
-                                  sp_streq(nt_str(nt, e, "name"), bp)))) bsi_super[sq] = 1;
-  }
-  for (int r = 0; r < n; r++) {
-    if (nt_kind(nt, r) != NK_LocalVariableReadNode) continue;
+  for (int ri = 0; ri < nreads; ri++) {
+    int r = reads[ri];
     const char *rn = nt_str(nt, r, "name");
     int s0 = c->nscope[r];
-    if (!rn || s0 < 1 || s0 >= ns) continue;
     const char *bp = c->scopes[s0].blk_param;
     if (bp && bp[0] && sp_streq(rn, bp)) {
       if (!bsi_kept[s0] && bsi_read_keeps(c, parent, r)) bsi_kept[s0] = 1;
@@ -26284,22 +26330,25 @@ static void bsi_kept_mark(Compiler *c) {
     for (int si = d >= 0 ? def_first[d] : -1; si >= 0; si = def_next[si])
       if (sp_streq(rn, c->scopes[si].blk_param)) bsi_kept[si] = 1;
   }
-  free(parent); free(def_first); free(def_next);
+  free(reads); free(parent); free(def_first); free(def_next);
 }
-/* What the last build read: the table (its version and edits count every
-   rename, retype, re-point and new node), its file roots, the scope of each
-   node, and each scope's definition and block name, which a desugar can
-   change without touching the table. */
+/* What the last build read: the table (its version and net edits count every
+   real rename, retype, re-point and new node, ignoring transient
+   infer_call_without_block probes outside a probe), its file roots, the scope
+   of each node, and each scope's definition and block name, which a desugar
+   can change without touching the table. */
 typedef struct {
   const NodeTable *nt; unsigned version; unsigned long edits;
-  int built, count, nscopes, root_id, nroots;
+  int built, in_probe, count, nscopes, root_id, nroots;
   int *roots, *nscope, *def; char **blk;
 } BsiKey;
 static BsiKey bsi_key;
 static int bsi_key_holds(Compiler *c) {
   const NodeTable *nt = c->nt;
   const BsiKey *k = &bsi_key;
-  if (!k->built || k->nt != nt || k->version != nt->version || k->edits != nt->edits ||
+  int in_probe = an_nt_in_probe();
+  unsigned long edits = in_probe ? nt->edits : an_nt_net_edits(nt);
+  if (!k->built || k->in_probe != in_probe || k->nt != nt || k->version != nt->version || k->edits != edits ||
       k->count != nt->count || k->nscopes != c->nscopes || k->root_id != nt->root_id ||
       k->nroots != nt_nroots(nt)) return 0;
   for (int r = 0; r < k->nroots; r++) if (k->roots[r] != nt_root(nt, r)) return 0;
@@ -26327,14 +26376,16 @@ static void bsi_key_save(Compiler *c) {
     k->def[s] = c->scopes[s].def_node;
     k->blk[s] = c->scopes[s].blk_param ? sp_xstrdup(c->scopes[s].blk_param) : NULL;
   }
-  k->nt = nt; k->version = nt->version; k->edits = nt->edits;
+  int in_probe = an_nt_in_probe();
+  k->nt = nt; k->version = nt->version;
+  k->edits = in_probe ? nt->edits : an_nt_net_edits(nt);
+  k->in_probe = in_probe;
   k->count = n; k->nscopes = ns; k->root_id = nt->root_id; k->nroots = nr;
   k->built = 1;
 }
 void block_sites_index(Compiler *c) {
   if (bsi_start && bsi_key_holds(c)) return;
-  bsi_build(c, block_site_scope, &bsi_start, &bsi_len, &bsi_node);
-  bsi_build(c, block_fwd_scope, &bsi_fstart, &bsi_flen, &bsi_fnode);
+  bsi_build_sites(c);
   bsi_kept_mark(c);
   bsi_ns = c->nscopes;
   bsi_key_save(c);

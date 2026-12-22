@@ -24184,7 +24184,13 @@ static const char *ur_super_name(Compiler *c, const int *par, const int *body_sc
    builtin value calls it with no call node: a nullable Integer's
    `x.word` runs NilClass#word), nor one named as a core method, which a
    builtin may call on any object (`format("%f", v)` calls v.to_f, `puts`
-   to a $stdout of the program's calls its write). */
+   to a $stdout of the program's calls its write) -- but a class method of
+   such a name (`Runner.run`, named as Thread#run) whose class or module the
+   reachability walk sees no code hold as a value (no_class_value): no
+   builtin is handed it, so only code that names the method runs it, whose
+   reads an_unread_returns sees. (That walk misses the class an exception's
+   `receiver` answers, so a name a builtin does call back,
+   ic_core_callback, keeps its value all the same.) */
 static int ur_voidable(Compiler *c, const Scope *s) {
   const NodeTable *nt = c->nt;
   if (!s->name || s->def_node < 0 || nt_kind(nt, s->def_node) != NK_DefNode) return 0;
@@ -24192,8 +24198,10 @@ static int ur_voidable(Compiler *c, const Scope *s) {
   if (nt_int(nt, s->def_node, "node_bi", 0) || !an_written_call(c, s->def_node) ||
       nt_origin(nt, s->def_node, &how, &a, &pass, &k) >= 0)
     return 0;
-  if (core_method_name_any(s->name)) return 0;
   const ClassInfo *ci = s->class_id >= 0 && s->class_id < c->nclasses ? &c->classes[s->class_id] : NULL;
+  if (core_method_name_any(s->name) &&
+      !(s->is_cmethod && ci && ci->no_class_value && !ic_core_callback(s->name, 0) && !ic_core_callback(s->name, 1)))
+    return 0;
   if (ci && ((ci->name && builtin_class_id(ci->name) != 0) || class_builtin_parent(c, s->class_id) != -116 ||
              (!s->is_cmethod && comp_class_is_module(c, ci))))
     return 0;

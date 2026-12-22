@@ -12587,7 +12587,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         unsigned char *skip = NULL;
         if (attr_wr) {
           skip = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-          for (int k = 0; k < c->nclasses; k++) skip[k] = (unsigned char)boxed_writer_attr_wins(c, id, k, wbase);
+          for (int k = 0; k < c->nclasses; k++) skip[k] = (unsigned char)cplan_boxed_writer_attr_wins(c, id, k, wbase);
         }
         U.skip_cls = skip;
         emit_poly_user_arms_n(c, id, name, &U, b);

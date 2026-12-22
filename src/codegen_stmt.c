@@ -16294,10 +16294,8 @@ int boxed_writer_holds_handle(Compiler *c, const char *base, int v) {
   char ivn[258];
   snprintf(ivn, sizeof ivn, "@%s", base);
   for (int k = 0; k < c->nclasses; k++) {
-    MethodLookup wml = { .def_class = -1 };
-    int kmi = call_target(c, -1, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
-    int attr = wml.kind == ML_ATTR;
-    if (kmi >= 0 && !scope_has_callable_symbol(c, kmi)) attr = comp_writer_in_chain(c, k, base, &wmdc);
+    int kmi, wmdc;
+    int attr = cplan_boxed_writer_of(c, -1, k, base, &kmi, &wmdc) == 1;
     HolderRef h;
     if (attr && holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) && h.r.handle) return 1;
   }
@@ -16337,52 +16335,19 @@ static void emit_writer_arm_lifted(Compiler *c, TyKind at, TyKind t, const char 
   buf_puts(b, "; })");
 }
 
-/* The writer `base=` a boxed receiver of class k reaches, as the dispatch's
-   arm for k stores through it: *mi its explicit `def base=` (-1 for none),
-   *def_class the class that defines it. 1 when an attr writer answers at k
-   (the arm is the field write, whatever def an ancestor has), 0 when the
-   def does, -1 when k has no writer of the name. */
-/* (asked for the call the dispatch stands for, where its arms know it:
-   the writer of its time, `attr_accessor :x` ahead of a later `def x=`) */
-static int g_bw_site = -1;
-static int boxed_writer_of(Compiler *c, int k, const char *base, int *mi, int *def_class) {
-  MethodLookup wml = { .def_class = -1 };
-  int kmi = call_target(c, g_bw_site, k, base, CT_WRITER, &wml), wmdc = wml.def_class;
-  int attr = wml.kind == ML_ATTR;
-  if (kmi >= 0 && !scope_has_callable_symbol(c, kmi)) {
-    /* (the def never runs: the chain's attribute writer, asked of the plan) */
-    MethodLookup al = { .def_class = -1 };
-    call_target(c, g_bw_site, k, base, CT_WRITER | CT_ATTR, &al);
-    attr = al.kind == ML_ATTR;
-    if (attr) wmdc = al.def_class;
-    if (!attr) kmi = -1;
-  }
-  *mi = kmi; *def_class = wmdc;
-  return kmi < 0 && !attr ? -1 : attr;
-}
-/* (site: the call the dispatch stands for, whose writer of its time is asked) */
-int boxed_writer_attr_wins(Compiler *c, int site, int k, const char *base) {
-  int mi, dc, sv = g_bw_site;
-  g_bw_site = site;
-  MtabMark was = mtab_frame_keep(c, site);   /* (the method table's reads are the call's) */
-  int r = boxed_writer_of(c, k, base, &mi, &dc) == 1;
-  mtab_unwind(c, was);
-  g_bw_site = sv;
-  return r;
-}
 /* The arm the boxed writer dispatch (emit_boxed_writer_arms) has for class
    k and a value of kind at: -1 when k has no writer `base=`, 0 when its
    writer cannot take the value, so the arm is left out and a runtime
    object of k lands in the dispatch's NoMethodError, 1 when it has one. *w
-   gets the writer (boxed_writer_of) and what it takes: an explicit def's
+   gets the writer (cplan_boxed_writer_of) and what it takes: an explicit def's
    parameter (arm_arg_param, w->pt; TY_POLY where inference left it open),
    else the field the attr writer stores (w->ivt, w->iv). A fresh value (a
    new typed Array nothing else holds, emit_boxed_writer_arms) is taken
    lifted where the parameter or field is the general Array. */
 typedef struct { int attr, mi, def_class, api, iv, pt_h, ivt_h; TyKind pt, ivt; } WriterArm;
-static int writer_arm_of(Compiler *c, int k, const char *base, TyKind at, int fresh, WriterArm *w) {
+static int writer_arm_of(Compiler *c, int bw_site, int k, const char *base, TyKind at, int fresh, WriterArm *w) {
   *w = (WriterArm){ .api = -1, .iv = -1, .pt = TY_POLY, .ivt = at };
-  w->attr = boxed_writer_of(c, k, base, &w->mi, &w->def_class);
+  w->attr = cplan_boxed_writer_of(c, bw_site, k, base, &w->mi, &w->def_class);
   if (w->attr < 0) return -1;
   if (!w->attr) {
     Scope *arm = &c->scopes[w->mi];
@@ -16477,8 +16442,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
     buf_puts(b, "); break;");
   }
-  int sv_site = g_bw_site;
-  g_bw_site = -1;
+  int bw_site = -1;
   {
     const int *par = vnode >= 0 ? comp_parent_map(c) : NULL;
     int p = par ? par[vnode] : -1;
@@ -16486,7 +16450,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     /* (or the send that names the writer: `o.send(:x=, *args)`, its splat the value) */
     if (p >= 0 && nt_kind(c->nt, p) == NK_CallNode && nt_str(c->nt, p, "name") &&
         (sp_streq(nt_str(c->nt, p, "name"), nm) || is_send_family(nt_str(c->nt, p, "name"))))
-      g_bw_site = p;
+      bw_site = p;
   }
   for (int k = 0; k < c->nclasses; k++) {
     /* a native class's own binding of the writer (a StringScanner's `pos=`
@@ -16516,7 +16480,7 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
       }
     }
     WriterArm wa;
-    int takes = writer_arm_of(c, k, base, at, fresh, &wa);
+    int takes = writer_arm_of(c, bw_site, k, base, at, fresh, &wa);
     if (takes < 0) continue;
     int kmi = wa.mi, wmdc = wa.def_class, writer_wins = wa.attr;
     /* (beside a method dispatch's own arms: only the classes it has none for) */
@@ -16662,7 +16626,6 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
     buf_puts(b, "); break;");
   }
-  g_bw_site = sv_site;
 }
 
 /* The statement that brings a synthesized singleton subclass into being --
@@ -17253,7 +17216,7 @@ static int masgn_writer_arms_take_poly(Compiler *c, int tgt) {
   if (!setter_base_name(tnm, base, sizeof base)) return 0;
   const int *ds = comp_descendants(c, cls, &nd);
   WriterArm wa;
-  for (int d = -1; d < nd; d++) if (!writer_arm_of(c, d < 0 ? cls : ds[d], base, TY_POLY_ARRAY, 0, &wa)) return 0;
+  for (int d = -1; d < nd; d++) if (!writer_arm_of(c, -1, d < 0 ? cls : ds[d], base, TY_POLY_ARRAY, 0, &wa)) return 0;
   return 1;
 }
 /* The kind of element el, a new typed Array that target tgt of mw holds as
@@ -17798,7 +17761,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
           int held = !ks || nk <= 0;
           for (int j = 0; j < nk && !held; j++) held = ks[j] == k;
           WriterArm wa;
-          if (!held || comp_class_is_module(c, &c->classes[k]) || writer_arm_of(c, k, base, at, fresh, &wa) >= 0 ||
+          if (!held || comp_class_is_module(c, &c->classes[k]) || writer_arm_of(c, -1, k, base, at, fresh, &wa) >= 0 ||
               call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) continue;
           buf_printf(b, " case %d: {\n", k);
           /* (a receiver typed as a class whose descendant has the writer: the store's call takes it typed) */

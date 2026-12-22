@@ -1,3 +1,7 @@
+/* memmem: glibc before 2.38 declares it only for _GNU_SOURCE */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "codegen_internal.h"
 #include "sp_strtab.h"
 #include "order_plan.h"

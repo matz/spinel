@@ -3401,6 +3401,8 @@ static const LowerRow lower_rows[] = {
     "__strw_chars_first", "builtins/enumerator" },
   { LR_STR_STOP, "first", LR_RECV_CALL, "each_char", NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_first_n", "builtins/enumerator" },
+  { LR_STR_STOP, "take", LR_RECV_CALL, "each_char", NULL, NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
+    "__strw_chars_first_n", "builtins/enumerator" },
   { LR_STR_STOP, "take_while", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT, 0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS,
     "__strw_chars_take_while", "builtins/enumerator" },
   { LR_STR_STOP, "all?", LR_RECV_CALL, "with_index", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT, 0, 1, LR_NO_BLOCK | LR_HAS_RECV | LR_PLAIN_ARGS,

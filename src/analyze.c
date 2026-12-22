@@ -8037,7 +8037,7 @@ static int block_takes_pair(const NodeTable *nt, int blk) {
   return rn + on >= 2;
 }
 /* `s.each_char.m(args) { }`, m a method that can answer before the walk's
-   end (LR_STR_STOP's rows: all?, any?, find, first, include?, ..) ->
+   end (LR_STR_STOP's rows: all?, any?, find, first, take, include?, ..) ->
    `__strw_chars_m(s, args) { }` (builtins/enumerator.rb), which walks the
    characters with each_char's block form and leaves at the answer: the
    Enumerator's to_a made every character before the first block call.

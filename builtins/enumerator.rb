@@ -278,6 +278,7 @@ def __strw_chars_first(str)
 end
 
 def __strw_chars_first_n(str, n)
+  n = __enum_count_int(n)
   raise ArgumentError, "attempt to take negative size" if n < 0
   acc = []
   return acc if n == 0

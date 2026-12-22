@@ -1,0 +1,11 @@
+["uninitialized constant ScmPipe::T", :T]
+["uninitialized constant ScmNamed::T", :T]
+["uninitialized constant ScmNamed::T", :T]
+["uninitialized constant ScmMod::T", :T]
+["uninitialized constant #<Class:XX>::T", :T]
+["uninitialized constant #<Class:XX>::T", :T]
+["uninitialized constant ScmLate::T", :T]
+42
+String
+3.14
+[NameError, :SCM_NONE]

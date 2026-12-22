@@ -11112,25 +11112,27 @@ static void vho_mark_desc(Compiler *c, char *esc, int cls) {
    an ancestor. `.class`, `superclass` or `singleton_class` handed on, and
    the reflective readers (`const_get`, `subclasses`, an `inherited` hook),
    are taken to hand out any class. */
-static struct { char *esc; int n, count, round, used_infer; } cve_cache = { NULL, -1, -1, -1, 0 };
+static struct { char *esc; int n, count, round, used_infer, computing; } cve_cache = { NULL, -1, -1, -1, 0, 0 };
 
 int class_value_escapes_used_infer(void) { return cve_cache.used_infer; }
 
 int class_value_escapes(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   if (cid < 0 || cid >= c->nclasses) return 1;
+  /* Re-entrant call from infer_type while the table is mid-build:
+     answer conservatively so no partially populated cache entry is observed. */
+  if (cve_cache.computing) { infer_memo_recursion_cut(); return 1; }
   /* recomputed once per fixpoint round: the receiver types the `.class`
      narrowing below reads settle as the rounds go */
   if (cve_cache.esc && cve_cache.n == c->nclasses && cve_cache.count == nt->count && cve_cache.round == g_fixpoint_total_rounds)
     return cve_cache.esc[cid];
-  free(cve_cache.esc);
-  char *esc = cve_cache.esc = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  char *esc = (char *)sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
   int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
   int *home = (int *)sp_xmalloc(sizeof(int) * nn);
   int *body_self = (int *)sp_xmalloc(sizeof(int) * nn);
-  cve_cache.n = c->nclasses; cve_cache.count = nt->count;
-  cve_cache.round = g_fixpoint_total_rounds; cve_cache.used_infer = 0;
+  int used_infer = 0;
+  cve_cache.computing = 1;
   for (int u = 0; u < nt->count; u++) parent[u] = home[u] = body_self[u] = -1;
   {
     const NodeKind bkinds[3] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
@@ -11283,7 +11285,7 @@ int class_value_escapes(Compiler *c, int cid) {
             from = const_node_class_index(c, rr);
         }
         if (from < 0) {
-          cve_cache.used_infer = 1;
+          used_infer = 1;
           TyKind rt = infer_type(c, rc);
           if (ty_is_object(rt)) from = ty_object_class(rt);
           else { all = 1; all_from_infer = 1; break; }
@@ -11330,7 +11332,14 @@ int class_value_escapes(Compiler *c, int cid) {
     if (s->class_id < 0) { all = 1; break; }
     vho_mark_desc(c, esc, s->class_id);
   }
-  if (all) { memset(esc, 1, (size_t)c->nclasses); if (!all_from_infer) cve_cache.used_infer = 0; }
+  if (all) { memset(esc, 1, (size_t)c->nclasses); if (!all_from_infer) used_infer = 0; }
+  free(cve_cache.esc);
+  cve_cache.esc = esc;
+  cve_cache.n = c->nclasses;
+  cve_cache.count = nt->count;
+  cve_cache.round = g_fixpoint_total_rounds;
+  cve_cache.used_infer = used_infer;
+  cve_cache.computing = 0;
   free(vctx.lref_tab); free(vctx.read_next);
   free(parent); free(home); free(body_self);
   return esc[cid];
@@ -36002,7 +36011,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   ppl_tab = NULL; ppl_sight = NULL; ppl_cap = ppl_n = 0; ppl_nt = NULL; ppl_ntc = -1;
 
   free(cve_cache.esc);
-  cve_cache.esc = NULL; cve_cache.n = cve_cache.count = cve_cache.round = -1; cve_cache.used_infer = 0;
+  cve_cache.esc = NULL; cve_cache.n = cve_cache.count = cve_cache.round = -1; cve_cache.used_infer = 0; cve_cache.computing = 0;
 
   free(rcs_cache.set);
   rcs_cache.set = NULL; rcs_cache.call = rcs_cache.n = rcs_cache.count = -1; rcs_cache.ok = 0;

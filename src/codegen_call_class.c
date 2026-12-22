@@ -3644,6 +3644,21 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   return emit_call_const_cmethod_arms(c, id, b, nt, name, recv);
 }
 
+/* See codegen_internal.h. */
+void emit_pf_call_value(Compiler *c, int id, const Scope *pf, const char *call, Buf *b) {
+  /* (the clone answers what its yields make it, boxed where they may differ; the call is typed by this site's
+     block) */
+  Repr slot_tr = repr_of(c, id);
+  TyKind kr = (TyKind)pf->ret;
+  if (slot_tr.kind == RK_BOXED && kr != TY_POLY && kr != TY_UNKNOWN && kr != TY_VOID && !method_is_void(pf))
+    emit_boxed_ret_call(c, pf, call, b);
+  else if (kr == TY_POLY && slot_tr.kind != RK_BOXED && slot_tr.as_ty != TY_UNKNOWN && slot_tr.as_ty != TY_VOID &&
+           is_scalar_ret(slot_tr.as_ty))
+    emit_unbox_text(c, slot_tr.as_ty, call, b);
+  else
+    buf_puts(b, call);
+}
+
 /* The user target on a constant, also reached before builtin dispatch. */
 int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   if (recv >= 0) {
@@ -3665,6 +3680,28 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         defcls = c->scopes[mi].class_id;
         if (g_plan_check) cplan_served("cmethod-on-constant");
         if (pl.owner_ci != ci) { ci = builtin_class_id(rname); named = ci == 0; }
+      }
+      /* a yielding method the call did not splice (its `&b` is a cell, a block of the body capturing it): the
+         proc-form clone, which takes the block as its last parameter, is the function there is */
+      int kmi = mi >= 0 && c->scopes[mi].yields ? scope_unspliced_fn(c, mi) : -1;
+      if (kmi >= 0 && kmi != mi) {
+        Scope *ks = &c->scopes[kmi];
+        nd_callee(c, id, kmi, defcls, 0);
+        Buf cb = {0}, rv = {0};
+        buf_printf(&cb, "%s(", mc_method(c, ks));
+        if (named && rname && (builtin || builtin_class_known(rname))) {
+          emit_builtin_class_value(c, rname, &rv);
+          ci = -2;
+        }
+        else if (bci < 0 && cplan_rt_family(c, ci)) emit_expr(c, recv, &rv);
+        const char *lead1 = emit_cmethod_self_cls_arg(c, kmi, ci, rv.p, &cb);
+        free(rv.p);
+        emit_args_filled(c, kmi, nt_ref(nt, id, "arguments"), lead1, &cb);
+        emit_cmethod_block_arg(c, id, ks, -1, &cb);
+        buf_puts(&cb, ")");
+        emit_pf_call_value(c, id, ks, cb.p, b);
+        free(cb.p);
+        return 1;
       }
       if (mi >= 0) {
         nd_callee(c, id, mi, defcls, 0);

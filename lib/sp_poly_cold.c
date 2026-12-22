@@ -20907,6 +20907,9 @@ sp_Enumerator *sp_poly_enum_for_each(sp_RbVal v) { v = sp_arr_res(v);
     if (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
         v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE)
       return sp_Enumerator_new_from(v);
+    /* a plain Object has no #each: its Enumerator is made, and raises where it is walked (a chained blockless map is
+       another Enumerator) */
+    if (v.cls_id == SP_BUILTIN_OBJECT) return sp_enum_raise_lazy("NoMethodError", strdup(sp_nomethod_msg("each", v)));
   }
   sp_raise_cls("NoMethodError", sp_nomethod_msg("each", v));
   return NULL;

@@ -35652,6 +35652,44 @@ void refuse_bigint_values(Compiler *c) {
   }
 }
 
+
+/* `x.tap` with no block, or with the `&nil` a block argument that is always nil makes: Object#tap has no block to
+   run, and raises CRuby's LocalJumpError once the receiver is evaluated. A program that defines its own tap keeps its
+   call. */
+int desugar_blockless_tap(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (g_infer_optimistic) return 0;
+  int n0 = nt->count, changed = 0;
+  if (an_user_defines_method(c, "tap")) return 0;
+  for (int id = an_calls_named_first(c, "tap"); id >= 0; id = an_calls_named_next(id)) {
+    if (id >= n0 || nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), argc = 0;
+    if (recv < 0 || nt_safe_nav(nt, id)) continue;
+    (void)nt_call_args(nt, id, &argc);
+    if (argc != 0) continue;
+    /* (an OpenStruct, or a value only the run types, may have a member named tap: its blockless call answers it) */
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_OPENSTRUCT || rt == TY_POLY || rt == TY_UNKNOWN) continue;
+    if (blk >= 0) {
+      int bx = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+      if (bx < 0 || (nt_kind(nt, bx) != NK_NilNode && infer_type(c, bx) != TY_NIL)) continue;
+    }
+    int base0 = nt->count;
+    int items[2];
+    items[0] = recv;
+    int ra[2] = { ast_const_read(nt, "LocalJumpError"), ast_str(nt, "no block given (yield)") };
+    int rz = ast_call_args(nt, -1, "raise", ra, 2);
+    nt_node_set_ref(nt, rz, "block", -1);
+    items[1] = rz;
+    int st0 = ast_stmts(nt, items, 2);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", st0);
+    comp_stamp_scope_from(c, base0, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* io/nonblock's `io.nonblock(nb) { |x| body }` on an IO: O_NONBLOCK is set
    as nb says, the block runs with the IO, and the descriptor's flags come
    back however the block ends, spelled with the package's own enter and

@@ -5479,7 +5479,14 @@ sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
     case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_SYM_ARRAY:
     case SP_BUILTIN_STR_ARRAY: case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY:
       return sp_poly_arr_get(a, i);
-    case SP_BUILTIN_RANGE: { sp_Range *r = (sp_Range *)a.v.p; return SP_POLY_INT_OP(add, r->first, i); }
+    case SP_BUILTIN_RANGE: {
+      /* (only an endless Range's walk leaves the word; this file has no overflow mode, so the item is
+         CRuby's Bignum in each) */
+      sp_int first = ((sp_Range *)a.v.p)->first, item;
+      if (SP_UNLIKELY(sp_int_add_overflow_p(first, i, &item)))
+        return sp_box_bigint(sp_bigint_add(sp_bigint_new_int(first), sp_bigint_new_int(i)));
+      return sp_box_int(item);
+    }
     case SP_BUILTIN_STR_INT_HASH: case SP_BUILTIN_STR_STR_HASH:
     case SP_BUILTIN_STR_POLY_HASH: case SP_BUILTIN_SYM_POLY_HASH:
     case SP_BUILTIN_INT_STR_HASH: case SP_BUILTIN_INT_INT_HASH:

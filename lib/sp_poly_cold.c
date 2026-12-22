@@ -11702,9 +11702,10 @@ sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per) {
 /* Time.utc / Time.local's seventh argument, a count of microseconds of any
    real kind: an Integer as it is, a Float or a Rational exactly */
 sp_Time *sp_time_with_usec_v(const sp_Time *t, sp_RbVal usec) {
+  SP_GC_ROOT(t); SP_GC_ROOT_RBVAL(usec);
   if (usec.tag == SP_TAG_NIL) return sp_time_with_usec(t, 0);
   /* (a String reads as Integer(str, 10) does) */
-  if (sp_rbval_is_string(usec)) { SP_GC_ROOT(t); usec = sp_kernel_Integer_val(usec, 10, 1); }
+  if (sp_rbval_is_string(usec)) usec = sp_kernel_Integer_val(usec, 10, 1);
   if (usec.tag == SP_TAG_INT) return sp_time_with_usec(t, usec.v.i);
 #if SP_USE_FLOAT32
   /* (a float reads 999999.99 as 1000000: a Rational is bounded exactly) */

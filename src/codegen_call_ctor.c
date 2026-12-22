@@ -506,6 +506,8 @@ static int emit_time_civil_fields(Compiler *c, const int *argv, int argc, int is
     emit_time_civil_zoned(c, (int *)argv, 6, argv[6], ts, b);
     return 1;
   }
+  int ttm = 0;
+  const char *usec_fn = NULL;
   if (argc == 7 && is_new) buf_puts(b, "sp_time_new_off(");
 else if (argc == 7) {
     /* a Rational subsecond (usec) has no int64 slot; route it through the
@@ -513,9 +515,11 @@ else if (argc == 7) {
     Repr utr = repr_of(c, argv[6]);
     TyKind ut = utr.as_ty;
     /* a boxed one is any real number, read through the same float helper */
-    buf_printf(b, "%s(sp_time_new%s(",
-               (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec",
-               is_utc ? "_utc" : "");
+    usec_fn = (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec";
+    /* (the Time is held rooted while the subsecond, which may allocate --
+       a Rational, a box -- is made) */
+    ttm = ++g_tmp;
+    buf_printf(b, "({ sp_Time *_t%d = sp_time_new%s(", ttm, is_utc ? "_utc" : "");
   }
 else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   for (int i = 0; i < 6; i++) {
@@ -536,12 +540,14 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
     else buf_puts(b, (i == 1 || i == 2) ? "1" : "0");
   }
   if (argc == 7) {
-    buf_puts(b, is_new ? ", " : "), ");
+    if (is_new) buf_puts(b, ", ");
+    else buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d, ", ttm, usec_fn, ttm);
     /* a Float, Rational or boxed count of microseconds is taken exactly
        (sp_time_with_usec_v) */
     TyKind u6 = repr_as_ty(c, argv[6]);
     if (repr_of(c, argv[6]).kind == RK_BOXED || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_boxed(c, argv[6], b);
     else emit_expr(c, argv[6], b);
+    if (!is_new) { buf_puts(b, "); })"); return 1; }
   }
   buf_puts(b, ")");
   return 1;

@@ -12164,6 +12164,11 @@ static const char *rvl_lit(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
 }
+/* May what a send or a method(...) of this name reaches make a method the
+   scan does not see? A name it cannot read (NULL) may. */
+static int rvl_makes_methods(const char *v) {
+  return !v || str_in(v, rvl_all_names) || str_in(v, rvl_binders) || str_in(v, rvl_name_takers) || is_file_load_name(v);
+}
 static void rvl_scan(Compiler *c) {
   const NodeTable *nt = c->nt;
   sp_strset_clear_owned(&rvl_cache.made);
@@ -12219,7 +12224,9 @@ static void rvl_scan(Compiler *c) {
        holds defs the scan sees, in a block) */
     if (sp_streq(un, "eval") || sp_streq(un, "refine") || sp_streq(un, "using") ||
         (an > 0 && (sp_streq(un, "instance_eval") || sp_streq(un, "class_eval") || sp_streq(un, "module_eval")))) { all = 1; break; }
-    if (str_in(un, rvl_name_takers) && (an < 1 || !rvl_lit(nt, av[0]))) { all = 1; break; }
+    /* (a String names one as a Symbol does, `send("define_method", :x)`, and
+       the Symbol scan below does not see it) */
+    if (str_in(un, rvl_name_takers) && (an < 1 || rvl_makes_methods(rvl_lit(nt, av[0])))) { all = 1; break; }
     if (!str_in(un, rvl_binders)) continue;
     int rc = nt_ref(nt, u, "receiver");
     int plain = (rc < 0 || nt_kind(nt, rc) == NK_SelfNode) && !sp_streq(un, "define_singleton_method") &&

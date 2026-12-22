@@ -33158,6 +33158,14 @@ int make_type_clones(Compiler *c) {
 
 /* Does a block under `id` (in_blk: id is inside one already) read the
    local `name`? A def, class or module below starts another scope. */
+/* whether def `d`'s parameters are positional ones alone, past a block */
+static int pf_entry_plain_params(const NodeTable *nt, int d) {
+  int pn = d >= 0 ? nt_ref(nt, d, "parameters") : -1;
+  if (pn < 0) return 1;
+  int on = 0, pon = 0, kn = 0;
+  nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &pon); nt_arr(nt, pn, "keywords", &kn);
+  return !on && !pon && !kn && nt_ref(nt, pn, "rest") < 0 && nt_ref(nt, pn, "keyword_rest") < 0;
+}
 static int pf_block_reads_name(const NodeTable *nt, int id, const char *name, int in_blk) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -33322,7 +33330,12 @@ int make_yield_proc_forms(Compiler *c) {
        stub in front of it (#4502). An initialize version is not called by
        its name: the sites the plan answers it at call its clone, and so do
        the case and pattern sites a version is answered at (case_eqq). */
-    if (named != s && !init_version && !top_bound && !entry_arm && !case_eqq) {
+    /* A version entry whose parameters are the versions' own (no `*r, **k`
+       of ver_call_arity) has a clone of its own: a call reaching it
+       unspliced (a boxed receiver's dispatch arm) passes its block on to
+       the version current at the call, as the spliced entry does */
+    int own_entry = src->entry == ENTRY_DISPATCH && pf_entry_plain_params(nt, src->def_node);
+    if (named != s && !own_entry && !init_version && !top_bound && !entry_arm && !case_eqq) {
       src->pf_by_name = 1;
       continue;
     }

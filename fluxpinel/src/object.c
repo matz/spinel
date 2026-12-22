@@ -3641,10 +3641,11 @@ static int fx_has_kernel(const FxClass *k) {
   return 0;
 }
 
-/* Whether a native class k (or its native base) has a responds.inc row. */
+/* Whether the table tells the methods of the native class k: k has a row,
+   or a native superclass of k has one (a subclass of
+   Thread::Backtrace::Location or of Binding). */
 static int fx_native_has_row(const FxClass *k) {
-  for (const FxClass *c = k; c && c->native; c = c->super)
-    if (fx_rs_has_row(c->name)) return 1;
+  for (; k && k->native; k = k->super) if (fx_rs_has_row(k->name)) return 1;
   return 0;
 }
 
@@ -3695,8 +3696,7 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
    Kernel#methods lists them. A native class of a package keeps its
    methods in C, which the tables do not know. */
 static sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
-  if (k->native && !k->native_sub && !fx_native_has_row(k))
-    fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
+  if (k->native && !k->native_sub && !fx_native_has_row(k)) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   if (inherit) for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);

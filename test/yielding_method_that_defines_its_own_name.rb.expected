@@ -8,3 +8,6 @@
 1
 false
 "undefined method 'helper' for an instance of Helper"
+false
+2
+true

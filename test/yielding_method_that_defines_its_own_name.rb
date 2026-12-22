@@ -57,3 +57,14 @@ begin
 rescue NoMethodError => e
   p e.message
 end
+
+class Plain
+  def run
+    def plain_helper = :h
+    yield 2
+  end
+end
+pl = Plain.new
+p pl.respond_to?(:plain_helper)
+pl.method(:run).call { |x| p x }
+p pl.respond_to?(:plain_helper)

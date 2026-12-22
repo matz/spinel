@@ -839,7 +839,10 @@ int desugar_copy_hook_supers(Compiler *c) {
     if (!sp_streq(s->name, "initialize_dup") && !sp_streq(s->name, "initialize_clone")) continue;
     int k = s->class_id, p = c->classes[k].parent;
     if (p >= 0 && call_target(c, -1, p, s->name, 0, NULL) >= 0) continue;
+    /* (self's own class picks it: a subclass's initialize_copy is reached from here too) */
     int copy = call_target(c, -1, k, "initialize_copy", 0, NULL) >= 0;
+    for (int d = 0; d < c->nclasses && !copy; d++)
+      copy = d != k && is_descendant(c, d, k) && call_target(c, -1, d, "initialize_copy", 0, NULL) >= 0;
     if (!par) par = comp_parent_map(c);
     int lo = s->def_node, hi = nt->count;
     for (int id = lo + 1; id < hi; id++) {

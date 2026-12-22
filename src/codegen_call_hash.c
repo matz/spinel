@@ -84,8 +84,8 @@ int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b) {
   int tp = ++g_tmp, tpat = ++g_tmp, tc = ++g_tmp, ti = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = ", tp);
   emit_hash_pairs_expr(c, recv, rt, hn, b);
-  buf_printf(b, "; sp_RbVal _t%d = ", tpat); emit_boxed(c, argv[0], b);
-  buf_printf(b, "; sp_int _t%d = 0;", tc);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tp, tpat); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = 0;", tpat, tc);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)", ti, ti, tp, ti);
   if (repr_as_ty(c, argv[0]) == TY_CLASS)
     buf_printf(b, " if (sp_poly_is_a(_t%d->data[_t%d], (sp_Class){(sp_int)_t%d.v.i, NULL})) _t%d++;", tp, ti, tpat, tc);
@@ -354,10 +354,12 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   int tp = ++g_tmp, tv = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
+  /* (the pairs and the value stay rooted: a program's == the scan calls may
+     allocate) */
   buf_printf(b, "({ sp_PolyArray *_t%d = ", tp);
   emit_hash_pairs_expr(c, recv, rt, hn, b);
-  buf_printf(b, "; sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
-  buf_printf(b, "; sp_RbVal _t%d = sp_box_nil();", tr);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tp, tv); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_box_nil();", tv, tr);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {", ti, ti, tp, ti);
   buf_printf(b, " sp_PolyArray *_pr = (sp_PolyArray *)_t%d->data[_t%d].v.p;", tp, ti);
   buf_printf(b, " if (sp_poly_rb_equal(_pr->data[1], _t%d)) { _t%d = _pr->data[0]; break; } }", tv, tr);

@@ -52518,6 +52518,7 @@ static void an_phase_class_structure(Compiler *c) {
      inherited method an ancestor got from one */
   register_alias_methods(c, 0);   /* alias nw od, od an ancestor class's def -> the class's own method nw */
   resolve_inherited_aliases(c);
+  mark_captured_init_values(c);   /* a Method of initialize answers its value */
   settle_object_builtin_aliases(c);   /* alias original_dup dup: the builtin's, or an ancestor's */
   AN_STEP_V("settle_mixin_aliases", settle_mixin_aliases(c));            /* include A; alias_method :b, :a; include B: A's a */
   AN_STEP_V("rewrite_builtin_alias_self_calls", rewrite_builtin_alias_self_calls(c, 1));

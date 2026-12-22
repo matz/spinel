@@ -27874,7 +27874,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
   ScopeAbi tm_abi = repr_scope_abi(c, (int)(tm - c->scopes));
   /* (a target whose C function answers nothing, `initialize`, is called as
      one: the direct-send entry may name it where a Method does not) */
-  int scalar_ret = src->channel ? is_scalar_ret((TyKind)tm->ret) : !tm_abi.ret_void;
+  int scalar_ret = src->channel ? is_scalar_ret(repr_method_ret_ty(tm)) : !tm_abi.ret_void;
   if (out_min) *out_min = 0;
   if (out_max) *out_max = 0;
   /* A proc call hands over whatever count its site has, so the binding is

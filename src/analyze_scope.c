@@ -7637,6 +7637,24 @@ static void alias_init_super_values(Compiler *c, int di) {
   }
 }
 
+/* A Method of an initialize (`obj.method(:initialize)`, `instance_method`,
+   `public_method`) answers the body's last value when called, as CRuby's
+   does: where the program names :initialize so, each initialize of the
+   program's answers its value (init_value), not the void of a constructor
+   body. */
+void mark_captured_init_values(Compiler *c) {
+  static const char *const getters[] = { "method", "public_method", "instance_method" };
+  int any = 0;
+  for (int g = 0; g < 3 && !any; g++)
+    for (int id = an_calls_named_first(c, getters[g]); id >= 0 && !any; id = an_calls_named_next(id)) {
+      const char *sym = method_sym_arg(c, id);
+      any = sym && sp_streq(sym, "initialize");
+    }
+  if (!any) return;
+  for (int s = 0; s < c->nscopes; s++)
+    if (!c->scopes[s].is_cmethod && scope_is_initialize(&c->scopes[s])) c->scopes[s].init_value = 1;
+}
+
 /* A String reader alias can capture the builtin before any Ruby body is
    installed. Give that version a scope the call plan can arm. */
 static int alias_string_reader_scope(Compiler *c, const ElabEntry *e) {

@@ -1635,10 +1635,12 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	  grep -qE 'lv_s \+= ' "$$tmp/ewdr_f.c" && \
 	  ! grep -qE '_cell[vh]?__y[0-9]+_recv' "$$tmp/ewdr_f.c" || { echo "infer-test: FAIL (each_with_index in $$f, beside a setjmp, makes the cell of the Enumerator arm it leaves out: cdefer_finish)"; ok=0; }; \
 	done; \
-	awk '/^static [^(]* sp_(rb_)?kept\(.*\{$$/,/^}/' "$$tmp/ewdr.c" > "$$tmp/ewdr_k.c"; \
-	for v in s a; do \
-	  awk -v v="$$v" 'index($$0, "_cell_" v " = _cellh_" v " = (") && /sp_gc_alloc\(/ && !sj { m = 1 } /setjmp\(/ { sj = 1 } END { exit !(m && sj) }' "$$tmp/ewdr_k.c" || \
-	    { echo "infer-test: FAIL (each_with_index_dead_cell_rescue: $$v, which a lambda takes under a rescue, is no longer made on entry ahead of the setjmp)"; ok=0; }; \
+	for f in kept kept_inside; do \
+	  awk "/^static [^(]* sp_(rb_)?$$f\\(.*\\{\$$/,/^}/" "$$tmp/ewdr.c" > "$$tmp/ewdr_k.c"; \
+	  for v in s a; do \
+	    awk -v v="$$v" 'index($$0, "_cell_" v " = _cellh_" v " = (") && /sp_gc_alloc\(/ && !index($$0, "if (!_cellh_") && !sj { m = 1 } /setjmp\(/ { sj = 1 } END { exit !(m && sj) }' "$$tmp/ewdr_k.c" || \
+	      { echo "infer-test: FAIL (each_with_index_dead_cell_rescue: $$v, which a lambda in $$f takes under a rescue, is no longer made on entry ahead of the setjmp)"; ok=0; }; \
+	  done; \
 	done; \
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \

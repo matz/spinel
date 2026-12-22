@@ -3,8 +3,9 @@
 # the cell that arm's closure would take for the receiver. A method with a
 # setjmp (a rescue, ensure, catch, loop, Mutex#synchronize, or a walk ahead of
 # a begin) makes nothing for it either: no closure takes the cell, so a raise
-# has nothing to land on. A local a closure does take under a rescue keeps its
-# cell, and reads the value the closure left after the raise.
+# has nothing to land on. A local a closure does take under a rescue (the
+# closure made ahead of the begin, or inside it) keeps its cell, made on
+# entry, and reads the value the closure left after the raise.
 
 #: (Array[Float] a) -> Float
 def w_rescue(a)
@@ -84,6 +85,19 @@ def kept(a)
   s
 end
 
+#: (Array[Float] a) -> Float
+def kept_inside(a)
+  s = 0.0
+  begin
+    add = -> { s += a.sum }
+    add.call
+    raise ArgumentError, "again"
+  rescue ArgumentError
+    s += 1.0
+  end
+  s
+end
+
 a = [1.5, 2.5, 4.0]
 puts w_rescue(a)
 puts w_rescue(a * 10)
@@ -94,3 +108,4 @@ puts w_sync(a)
 puts w_before(a, "3")
 puts w_before(a, "x")
 puts kept(a)
+puts kept_inside(a)

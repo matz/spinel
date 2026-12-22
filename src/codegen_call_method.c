@@ -1299,7 +1299,7 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
     buf_printf(b, "({ sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil(); ",
                tbu, tvu, tvu);
   int definition = emit_method_definition(c, tmu, tvu, 0, b);
-  buf_puts(b, "sp_bm_set_ident(");
+  buf_puts(b, "sp_bm_set_group(sp_bm_set_ident(");
   if (pp) buf_puts(b, "sp_bm_set_proc_params(");
   buf_printf(b, "sp_bm_set_unbound(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, _t%d->fn, _t%d->name, _t%d->arity, ", tvu, tvu, tvu);
   /* (and a wrapper's name is the builtin's or the accessor's, not the __bam_N the maker's argument was renamed to) */
@@ -1310,7 +1310,7 @@ static void emit_unbind_copy(Compiler *c, int mnu, int tmu, int tvu, Buf *b) {
   else buf_printf(b, "NULL, _t%d->params, _t%d->owner, _t%d->src_file, _t%d->src_line", tvu, tvu, tvu, tvu);
   buf_printf(b, "), 0, _t%d->legacy_int_abi, _t%d->legacy_sig, _t%d->legacy_fixed, _t%d->legacy_rest, _t%d->legacy_ret, _t%d->poly_abi, _t%d->poly_fixed))", tvu, tvu, tvu, tvu, tvu, tvu, tvu);
   if (pp) buf_printf(b, ", %s)", pp);
-  buf_printf(b, ", _i%d)", tvu);
+  buf_printf(b, ", _i%d), _t%d->aliases, _t%d->hkey)", tvu, tvu, tvu);
   if (definition) buf_puts(b, ")");
   if (tbu) buf_puts(b, "; })");
 }

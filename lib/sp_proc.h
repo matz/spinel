@@ -528,6 +528,26 @@ static inline sp_bool sp_bm_same(const sp_BoundMethod *x, const sp_BoundMethod *
   if (x->fn != y->fn) return 0;
   return x->fn != 0 || x->name == y->name || (x->name && y->name && strcmp(x->name, y->name) == 0);
 }
+/* Existing sp_String handle for an SP_BM_SELF_STR receiver, without allocating
+   (falls back to the raw pointer when no handle exists yet). Matches the handle
+   sp_bm_self_boxed -> sp_String_new_shared returns in sp_bm_cross_same. */
+static inline uintptr_t sp_bm_str_hash_word(const void *p) {
+  const char *s = (const char *)p;
+  if (!s) return 0;
+  unsigned char mk = sp_str_marker_load(s);
+  sp_String *o = NULL;
+  if (mk == 0xfd || mk == 0xf9) {
+    o = (sp_String *)(void *)((const sp_str_hdr *)(s - 1))[-1].next;
+  } else if (mk == 0xf1 || mk == 0xfe || mk == 0xfa) {
+    if (mk == 0xf1) o = sp_String_of_literal(s);
+    if (!o) {
+      const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
+      sp_String *b = (sp_String *)SP_STR_BORN_LINK(h);
+      if (b && (const char *)(b + 1) == (const char *)h) o = b;
+    }
+  }
+  return o ? (uintptr_t)o : (uintptr_t)p;
+}
 /* The hash sp_bm_same agrees with. */
 static inline sp_int sp_bm_hash(const sp_BoundMethod *m) {
   if (!m) return 0;
@@ -537,12 +557,18 @@ static inline sp_int sp_bm_hash(const sp_BoundMethod *m) {
   uintptr_t h = m->held ? (uintptr_t)sp_bm_held_recv(m->self).v.i * 31
     : (m->self_kind == SP_BM_SELF_RBVAL || m->self_kind == SP_BM_SELF_CLASS)
       ? (uintptr_t)sp_bm_self_boxed(m).v.i * 31
+    : m->self_kind == SP_BM_SELF_STR ? sp_bm_str_hash_word(m->self) * 31
     : (uintptr_t)m->self * 31;
-  /* a held or builtin Method hashes by its receiver alone: equal Methods may be
-     held or typed and spell an alias differently, and neither side knows the
-     other's name, so a name in the hash would split them */
+  /* A bound Method with a definition, ident, or held receiver hashes by its
+     receiver alone: equal bound Methods may be held or typed, spell an alias
+     differently, or mix a versioned definition with an inherited reader, and
+     neither side has one shared target key. */
+  if (!m->unbound && (m->held || m->ident || m->definition)) return (sp_int)h;
   if (m->definition) return (sp_int)(h + (uintptr_t)m->definition->id);
-  if (m->ident || m->held) return (sp_int)(h + (uintptr_t)m->hkey);
+  if (m->ident) {
+    for (const char *k = m->ident; *k; k++) h = h * 33 + (unsigned char)*k;
+    return (sp_int)h;
+  }
   const char *k = m->fn == 0 ? m->name : NULL;
   if (k) { for (; *k; k++) h = h * 33 + (unsigned char)*k; }
   else h += (uintptr_t)m->fn;

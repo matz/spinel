@@ -40821,6 +40821,26 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   return changed;
 }
 
+/* A singleton's override (an extend's copy, `def o.m`) runs the parent's
+   method through its own C function until its statement has run
+   (emit_method's early-call arm), so a parent of its type that answers nil
+   makes it answer nil too. The parent is the one sg_delegate_scope asks
+   for, with no site. Whether a return was marked. */
+static int sg_override_nullable_rets(Compiler *c) {
+  int changed = 0;
+  for (int mi = 1; mi < c->nscopes; mi++) {
+    Scope *s = &c->scopes[mi];
+    if (s->ret_nullable_int || !ty_is_int_or_float(s->ret) || s->class_id < 0 || s->is_cmethod || !s->name) continue;
+    const ClassInfo *k = &c->classes[s->class_id];
+    if (!k->is_singleton_of || k->is_value_type || k->parent < 0) continue;
+    int pm = call_target(c, -1, k->parent, s->name, CT_METHODS | CT_SHARED, NULL);
+    if (pm < 0 || pm >= c->nscopes || pm == mi) continue;
+    const Scope *ps = &c->scopes[pm];
+    if (ps->ret == s->ret && ps->ret_nullable_int) { s->ret_nullable_int = 1; changed = 1; }
+  }
+  return changed;
+}
+
 static void mark_nullable_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cm_cls = NULL, cm_cap = 0;
@@ -40944,6 +40964,7 @@ static void mark_nullable_int_locals(Compiler *c) {
           !((ty_is_untyped(s->ret)) && s->yields))) continue;
       if (nullable_int_value(c, id)) { s->ret_nullable_int = 1; changed = 1; }
     }
+    if (sg_override_nullable_rets(c)) changed = 1;
     for (int id = 0; id < nt->count; id++) {
       NodeKind wk = nt_kind(nt, id);
       if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableAndWriteNode &&

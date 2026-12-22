@@ -2970,29 +2970,47 @@ spinel: test/reject/extend_alias_of_own_class_method.rb:7: K.copied: alias in th
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
 == test/reject/extend_alias_over_earlier_copy.rb [promote] rc=1
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
+== test/reject/extend_array_super_takes_the_block.rb [default] rc=1
+spinel: test/reject/extend_array_super_takes_the_block.rb:10: Object#extend is not supported on an Array that cannot be followed to every call on it: extended with M at line 9, here it is the receiver of `each` with a block, which the super of the module's method would pass on (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/extend_array_super_takes_the_block.rb [promote] rc=1
+spinel: test/reject/extend_array_super_takes_the_block.rb:10: Object#extend is not supported on an Array that cannot be followed to every call on it: extended with M at line 9, here it is the receiver of `each` with a block, which the super of the module's method would pass on (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/extend_hash_answered_to_a_method_object.rb [default] rc=1
-spinel: test/reject/extend_hash_answered_to_a_method_object.rb:9: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which is taken as a Method here (see docs/limitations.md)
+spinel: test/reject/extend_hash_answered_to_a_method_object.rb:13: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which is taken as a Method here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_answered_to_a_method_object.rb [promote] rc=1
-spinel: test/reject/extend_hash_answered_to_a_method_object.rb:9: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which is taken as a Method here (see docs/limitations.md)
+spinel: test/reject/extend_hash_answered_to_a_method_object.rb:13: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which is taken as a Method here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_answered_to_computed_send.rb [default] rc=1
-spinel: test/reject/extend_hash_answered_to_computed_send.rb:9: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which this may call by a name known only when it runs (see docs/limitations.md)
+spinel: test/reject/extend_hash_answered_to_computed_send.rb:13: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which this may call by a name known only when it runs (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_answered_to_computed_send.rb [promote] rc=1
-spinel: test/reject/extend_hash_answered_to_computed_send.rb:9: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which this may call by a name known only when it runs (see docs/limitations.md)
+spinel: test/reject/extend_hash_answered_to_computed_send.rb:13: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is answered by `get`, which this may call by a name known only when it runs (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/extend_hash_block_of_an_own_tap.rb [default] rc=1
+spinel: test/reject/extend_hash_block_of_an_own_tap.rb:11: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 10, here it is the value of a block (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/extend_hash_block_of_an_own_tap.rb [promote] rc=1
+spinel: test/reject/extend_hash_block_of_an_own_tap.rb:11: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 10, here it is the value of a block (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_in_a_container.rb [default] rc=1
-spinel: test/reject/extend_hash_in_a_container.rb:7: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it goes into an Array or a Hash (see docs/limitations.md)
+spinel: test/reject/extend_hash_in_a_container.rb:8: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it goes into an Array or a Hash (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_in_a_container.rb [promote] rc=1
-spinel: test/reject/extend_hash_in_a_container.rb:7: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it goes into an Array or a Hash (see docs/limitations.md)
+spinel: test/reject/extend_hash_in_a_container.rb:8: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it goes into an Array or a Hash (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/extend_hash_in_a_keyword_argument.rb [default] rc=1
+spinel: test/reject/extend_hash_in_a_keyword_argument.rb:12: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is the receiver of `kw`, whose arguments may extend it as they are evaluated (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/extend_hash_in_a_keyword_argument.rb [promote] rc=1
+spinel: test/reject/extend_hash_in_a_keyword_argument.rb:12: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is the receiver of `kw`, whose arguments may extend it as they are evaluated (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_inspect_override_printed.rb [default] rc=1
-spinel: test/reject/extend_hash_inspect_override_printed.rb:7: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it is an argument of `p`, which may call the module's inspect (see docs/limitations.md)
+spinel: test/reject/extend_hash_inspect_override_printed.rb:8: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it is an argument of `p`, which may call the module's inspect (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_inspect_override_printed.rb [promote] rc=1
-spinel: test/reject/extend_hash_inspect_override_printed.rb:7: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it is an argument of `p`, which may call the module's inspect (see docs/limitations.md)
+spinel: test/reject/extend_hash_inspect_override_printed.rb:8: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 7, here it is an argument of `p`, which may call the module's inspect (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_parameter.rb [default] rc=1
 spinel: test/reject/extend_hash_parameter.rb:6: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
@@ -3001,10 +3019,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/extend_hash_parameter.rb:6: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_read_by_a_computed_ivar_name.rb [default] rc=1
-spinel: test/reject/extend_hash_read_by_a_computed_ivar_name.rb:9: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is in an instance variable, and this may read any instance variable (see docs/limitations.md)
+spinel: test/reject/extend_hash_read_by_a_computed_ivar_name.rb:13: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is in an instance variable, and this may read any instance variable (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_read_by_a_computed_ivar_name.rb [promote] rc=1
-spinel: test/reject/extend_hash_read_by_a_computed_ivar_name.rb:9: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is in an instance variable, and this may read any instance variable (see docs/limitations.md)
+spinel: test/reject/extend_hash_read_by_a_computed_ivar_name.rb:13: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 9, here it is in an instance variable, and this may read any instance variable (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_with_a_hook.rb [default] rc=1
 spinel: test/reject/extend_hash_with_a_hook.rb:8: Object#extend is not supported on a Hash with M: the module defines a hook of extend (see docs/limitations.md)
@@ -3013,16 +3031,16 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/extend_hash_with_a_hook.rb:8: Object#extend is not supported on a Hash with M: the module defines a hook of extend (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_with_two_modules.rb [default] rc=1
-spinel: test/reject/extend_hash_with_two_modules.rb:10: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 10, here it is extended with another module as well (see docs/limitations.md)
+spinel: test/reject/extend_hash_with_two_modules.rb:11: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 10, here it is extended with another module as well (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_with_two_modules.rb [promote] rc=1
-spinel: test/reject/extend_hash_with_two_modules.rb:10: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 10, here it is extended with another module as well (see docs/limitations.md)
+spinel: test/reject/extend_hash_with_two_modules.rb:11: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 10, here it is extended with another module as well (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_yielded.rb [default] rc=1
-spinel: test/reject/extend_hash_yielded.rb:8: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 8, here it is yielded to a block (see docs/limitations.md)
+spinel: test/reject/extend_hash_yielded.rb:6: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 8, here it is yielded to a block (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/extend_hash_yielded.rb [promote] rc=1
-spinel: test/reject/extend_hash_yielded.rb:8: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 8, here it is yielded to a block (see docs/limitations.md)
+spinel: test/reject/extend_hash_yielded.rb:6: Object#extend is not supported on a Hash that cannot be followed to every call on it: extended with M at line 8, here it is yielded to a block (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/feature_hook_class_eval_self_include.rb [default] rc=1
 spinel: test/reject/feature_hook_class_eval_self_include.rb:6: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)

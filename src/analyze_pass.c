@@ -31676,6 +31676,19 @@ int infer_block_params(Compiler *c) {
         changed |= bp_widen(bs, kw, dt);
       }
     }
+    /* (and fetch_values's, whose binder takes the missing key the same way: a keyword the yield names
+       nothing for holds its default, which a write in the body joins) */
+    else if (sp_streq(name, "fetch_values") && (ty_is_hash(rt) || ty_is_array(rt))) {
+      Scope *bs = comp_scope_of(c, block);
+      const char *kw;
+      for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
+        int dv = block_keyword_default(c, block, k);
+        if (dv < 0) continue;
+        TyKind dt = infer_type(c, dv);
+        if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
+        changed |= bp_widen(bs, kw, dt);
+      }
+    }
     /* the walk of a String Array of handles binds each String
        as a typed String Array's does. Left untyped until the receiver was
        known (a call's value, a parameter), the block's own uses typed the

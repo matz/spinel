@@ -876,28 +876,6 @@ static int empty_array_poly_view(Compiler *c, int arg) {
    rewrite at[j] to the array type the slot ended up holding. */
 /* `rlen`: the receiver's length, as C; a Range argument materializes only
    that many elements */
-/* Whether the program defines no method a Hash argument of zip could reach
-   in place of the builtin's: an each on Hash's chain (its reopen, a module
-   it prepends or includes), or a to_ary or a method_missing (which answers
-   to_ary) a Hash reaches -- on that chain, on the classes and modules every
-   Hash answers through (Object's, Kernel's), or a top-level def. A class a
-   Hash is not keeps the Hash arm. The Hash arm of emit_zip_args calls none
-   of them. */
-static int zip_hash_arm_builtin(Compiler *c) {
-  static const char *const conv[] = { "to_ary", "method_missing" };
-  static const int owners[] = { CORE_HASH, CORE_ENUMERABLE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
-  int hc = comp_core_class(c, CORE_HASH);
-  if (hc >= 0 && comp_method_in_chain(c, hc, "each", NULL) >= 0) return 0;
-  for (size_t q = 0; q < sizeof(conv) / sizeof(conv[0]); q++) {
-    if (call_target(c, -1, -1, conv[q], CT_TOP, NULL) >= 0) return 0;
-    for (size_t o = 0; o < sizeof(owners) / sizeof(owners[0]); o++) {
-      int oc = comp_core_class(c, owners[o]);
-      if (oc >= 0 && comp_method_in_chain(c, oc, conv[q], NULL) >= 0) return 0;
-    }
-  }
-  return 1;
-}
-
 static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const int *tb, TyKind *at,
                           const char *rlen, Buf *b) {
   for (int j = 0; j < nargs; j++) {
@@ -907,7 +885,7 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
        defines an each or to_ary the Hash could reach, which that arm does
        not call) */
     if (at[j] == TY_UNKNOWN && nt_kind(c->nt, nt_paren_single(c->nt, argv[j])) == NK_HashNode &&
-        zip_hash_arm_builtin(c))
+        cplan_zip_hash_arm_builtin(c))
       at[j] = TY_POLY_POLY_HASH;
     /* a Range argument materializes to its int array, as far as the
        receiver reaches: `[1, 2].zip(10.upto(Float::INFINITY))` */
@@ -1469,25 +1447,12 @@ void emit_gather_call_args(Compiler *c, const int *argv, int argc, int ta, Buf *
    (cplan_block_arg_builtin_binds) and it is an anonymous `&` or a local's
    read, which leaving unread changes nothing; any other keeps the
    per-argument path. */
-/* Whether a program method of the name can take call id: any, for a boxed
-   receiver; for a typed Array, one Array's chain has (a reopened Array or a
-   module it includes), where `V#push` of a delegator class is out of reach
-   of `@o.push(*a, &b)` on an Integer Array. */
-static int splat_mutator_user_reachable(Compiler *c, int id, const char *name) {
-  int recv = nt_ref(c->nt, id, "receiver");
-  Repr rr = repr_of(c, recv);
-  if (rr.kind == RK_BOXED || !ty_is_array(rr.as_ty)) return 1;
-  int ci = comp_core_class(c, CORE_ARRAY);
-  int mi = ci >= 0 ? call_target(c, id, ci, name, CT_METHODS, NULL) : -1;
-  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
-         !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
-}
 int splat_mutator_block_ok(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0) return 1;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (an_user_defines_method(c, name) && splat_mutator_user_reachable(c, id, name))) return 0;
+  if (!name || (an_user_defines_method(c, name) && cplan_splat_mutator_user_reachable(c, id, name))) return 0;
   if (nt_kind(nt, blk) == NK_BlockNode) return 1;
   int fe = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
   if (fe == -1 || (fe >= 0 && nt_kind(nt, fe) == NK_LocalVariableReadNode && cplan_block_arg_builtin_binds(c, id)))
@@ -6845,7 +6810,7 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
   /* the receiver is a builtin Hash: only a reopening of Hash owns the name
      over it, not a program class of its own with a merge! */
   int hc_ci = comp_core_class(c, CORE_HASH);
-  if (hc_ci >= 0 && call_target(c, id, hc_ci, name, 0, NULL) >= 0) return 0;
+  if (hc_ci >= 0 && cplan_has_method(c, id, hc_ci, name, 0)) return 0;
   int bad = -1, boxed = 0;
   for (int i = 0; i < argc && bad < 0; i++) {
     if (nt_kind(nt, argv[i]) == NK_HashNode) continue;
@@ -11998,7 +11963,7 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (recv >= 0 && !view_nil_tested(c, recv) && ty_is_object(rt) && argc == 1 &&
       !comp_ty_value_obj(c, rt) && nt_kind(nt, recv) != NK_SelfNode &&
       is_kind_query(name) &&
-      call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&
+      !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
       g_argov.n < MAX_ARG_OVERRIDE) {
     const char *ncn = isa_const_name(nt, argv[0]);
     int dyn = !ncn && (repr_as_ty(c, argv[0]) == TY_CLASS ||
@@ -12504,8 +12469,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
      does not see; the boxed receiver's class answers at run time through the program's eql? table, and Object's identity where it has none) */
   if (recv >= 0 && ty_is_object(rt) && argc == 1 && sp_streq(name, "eql?") &&
       repr_of(c, id).kind == RK_BOXED && !comp_ty_value_obj(c, rt) &&
-      call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&
-      call_target(c, id, ty_object_class(rt), "eql?", CT_METHODS, NULL) < 0) {
+      !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
+      !cplan_has_method(c, id, ty_object_class(rt), "eql?", CT_METHODS)) {
     buf_puts(b, "sp_box_bool(");
     emit_poly_cmp_ordered(c, "sp_poly_eql_strict_obj", recv, argv[0], b);
     buf_puts(b, ")");
@@ -12513,8 +12478,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
   }
   if (recv >= 0 && ty_is_object(rt) && argc == 1 &&
       (is_eql_or_equal(name)) &&
-      call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0 &&
-      call_target(c, id, ty_object_class(rt), "eql?", CT_METHODS, NULL) < 0) {
+      !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
+      !cplan_has_method(c, id, ty_object_class(rt), "eql?", CT_METHODS)) {
     TyKind a0 = repr_as_ty(c, argv[0]);
     if (!c->classes[ty_object_class(rt)].is_value_type) {
       emit_identity_equal(c, recv, argv[0], rt, a0, b);
@@ -12532,7 +12497,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
   MethodLookup fml = { .def_class = -1 };
   if (recv >= 0 && ty_is_object(rt) && argc == 0 && nt_ref(nt, id, "block") < 0 &&
       (is_freeze_family(name)) &&
-      call_target(c, id, ty_object_class(rt), name, 0, &fml) < 0 &&
+      cplan_method_target(c, id, ty_object_class(rt), name, 0, &fml) < 0 &&
       /* a generated reader of the name owns it, as in CRuby (#4190) */
       fml.kind != ML_ATTR) {
     if (comp_ty_value_obj(c, rt)) {
@@ -12561,7 +12526,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
      correctness with module includes; falls back to constant for builtins. */
   if (recv >= 0 && ty_is_object(rt) && argc == 1 &&
       is_kind_query(name) &&
-      call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0) {
+      !cplan_has_method(c, id, ty_object_class(rt), name, 0)) {
     const char *cn = isa_const_name(nt, argv[0]);
     if (cn) {
       int cid = ty_object_class(rt);
@@ -13949,7 +13914,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     else if ((sp_streq(name, "===") || sp_streq(name, "equal?")) && argc == 1) {
       if (!g_arm.builtin_arm && !cplan_builtin_call(c, id) && sp_streq(name, "===") &&
           comp_core_class(c, CORE_MATCHDATA) >= 0 &&
-          call_target(c, id, comp_core_class(c, CORE_MATCHDATA), "==", 0, NULL) >= 0) {
+          cplan_has_method(c, id, comp_core_class(c, CORE_MATCHDATA), "==", 0)) {
         int tm = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(%s), SP_BUILTIN_MATCHDATA); "
                       "SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, ", tm, r, tm, tm);
@@ -16973,7 +16938,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     if (!has_user) {
       int ici = (arm->flag == 2) ? comp_core_class(c, CORE_INTEGER) : -1;
-      if (ici >= 0 && call_target(c, id, ici, "ord", CT_OWN, NULL) >= 0) {
+      if (ici >= 0 && cplan_has_method(c, id, ici, "ord", CT_OWN)) {
         int tg = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tg); emit_expr(c, recv, b);
         buf_printf(b, "; if (_t%d.tag == SP_TAG_BIGINT) sp_raise_poly_nomethod0(\"ord\", _t%d);"
@@ -18498,7 +18463,7 @@ static int civ_class_call_overridden(Compiler *c, int id, int recv, const char *
   if (root_reopen_defines(c, id, name) || cplan_kernel_def(c, name) ||
       class_reopen_cmethod(c, id, -1, name) >= 0) return 1;
   int ci = class_recv_static_ci(c, recv);
-  if (ci >= 0) return call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0 || cplan_cmethod_undef_at(c, id, ci, name);
+  if (ci >= 0) return cplan_has_method(c, id, ci, name, CT_CMETHOD) || cplan_cmethod_undef_at(c, id, ci, name);
   return civ_cmethod_defined(c, name);
 }
 /* does an instantiated class of the program define its own
@@ -19257,7 +19222,7 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
         if (comp_poly_arm_defines_n(c, kk, "count", 1)) has_user_cnt = 1;
         continue;
       }
-      if (poly_recv_may_be(c, id, kk) && call_target(c, id, kk, "count", CT_METHODS, NULL) >= 0) has_user_cnt = 1;
+      if (poly_recv_may_be(c, id, kk) && cplan_has_method(c, id, kk, "count", CT_METHODS)) has_user_cnt = 1;
     }
     if (!has_user_cnt) {
       /* boxed where the analyzer counted a count this arm cannot reach (a

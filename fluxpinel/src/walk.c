@@ -970,9 +970,9 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
                                const FxEntry *at, unsigned gen) {
   if (b->cfn) return b->cfn(b->ctx, argc, argv);
   if (!b->node) {
-    if (self) fx_gap("a Symbol block as a class body");
     if (argc < 1) sp_raise_cls("ArgumentError", "no receiver given");
-    return fx_send(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1);
+    if (argc == 1) L.kwhash = NULL;
+    return fx_send_v(argv[0], sp_sym_to_s(b->sym), argc - 1, argv + 1, mblk, 2, NULL);
   }
   /* a home on the heap outlives its scope; one on the C stack does not */
   FxFrame *h = b->home;
@@ -2127,7 +2127,9 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     if (!strcmp(name, "define_method")) return fx_define_proc_method(L.object, 0, FX_VIS_PUBLIC, argc, argv, blk);
     /* extend M at the top level: M among the ancestors of main's singleton
        class, ahead of the includes of Object */
-    if (!strcmp(name, "extend") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
+    if ((!strcmp(name, "extend") || !strcmp(name, "singleton_methods")) &&
+        fx_singleton_core(self, name, argc, argv, blk, &out))
+      return out;
     if ((!strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "autoload") ||
          !strcmp(name, "autoload?") || !strcmp(name, "include") || !strcmp(name, "ruby2_keywords")) &&
         fx_class_core(f, fx_class_box(L.object), name, argc, argv, blk, &out))
@@ -2375,6 +2377,13 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     /* initialize_dup and initialize_clone of Object call initialize_copy */
     /* (the copy of an Array, a Hash or a String ends in its builtin initialize_copy, which replaces the contents) */
     if (name[12] != 'o' && (!fx_is_fx_object(f->self) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy"))))
+      fx_send(f->self, "initialize_copy", 1, argv);
+    return f->self;
+  }
+  /* the same of a class or a module, for the copy that clone and dup make */
+  if (f->self.tag == SP_TAG_CLASS && argc >= 1 &&
+      (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
+    if (name[12] != 'o' && fx_find_hook(f->self, "initialize_copy"))
       fx_send(f->self, "initialize_copy", 1, argv);
     return f->self;
   }
@@ -3592,6 +3601,7 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     scope = fx_class_value(pv);
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
   }
+  fx_const_check_private(scope, name);
   if (!fx_const_path(scope, name, &v)) fx_const_missing(scope, name);
   return v;
 }
@@ -3645,7 +3655,9 @@ static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n) {
   if (path) {
     fx_const_target(f, path, &scope, &name);
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-    hit = fx_const_path(scope, name, &cur);
+    /* ||= takes a private constant as undefined, as its defined? does */
+    if (kind != 1) fx_const_check_private(scope, name);
+    hit = !fx_const_private(scope, name) && fx_const_path(scope, name, &cur);
   } else {
     scope = f->cref, name = fx_sym(id);
     hit = fx_const_lookup_frame(f, name, &cur);
@@ -4368,6 +4380,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     }
     sp_RbVal v;
     sp_sym name = fx_sym(p->name);
+    if (fx_const_private(scope, name)) return NULL;
     if (scope == L.object) return fx_const_scoped_peek(L.object, name, &v) ? "constant" : NULL;
     /* A::X looks in A and its ancestors, but not in Object, as CRuby's
        rb_const_defined_from; a builtin class also has its nested ones */

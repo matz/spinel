@@ -75,6 +75,8 @@ typedef struct sp_Exception_s {
                                  keeps it (packages/backtrace_locations);
                                  valid when has_bt_locs */
   sp_bool has_bt_locs;
+  sp_bool cause_nil;           /* an injected raise said `cause: nil`: a rescue it passes into
+                                 gives it none */
   void *bt_frames;            /* a debug build's rescued exception: the return
                                  addresses of its raise (an sp_IntArray), which
                                  its backtrace is made of when it is first

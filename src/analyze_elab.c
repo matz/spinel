@@ -8082,16 +8082,37 @@ static int lr_made_method_may_take(Compiler *c, const char *name) {
   }
   return 0;
 }
+/* Does the program make a method `name` that may take a call's keywords by
+   anything but a def: an alias or alias_method of the name, a
+   define_method, a class_eval text, or a definition whose name the record
+   cannot read (names_any)? The record's names (lr_names_take) hold a name
+   once for each of these, for each def and for each attr form, whose
+   methods take no keywords, so a name they hold more often than its defs
+   and attrs is made another way too. (Not in them: a Struct's or Data's
+   members, which take none either, and a Forwardable delegator made
+   through a receiver or a send, which Spinel does not make.) A Symbol or
+   String that spells the name and makes nothing (an Array element, a
+   respond_to? argument) does not count. */
+static const void *lr_name_range(const void *v, int n, size_t sz, const char *name, int *k);
+static int lr_made_but_by_def(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  if (r->names_any) return 1;
+  int nn = 0, nd = 0, na = 0;
+  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  lr_name_range(r->accs, r->naccs, sizeof *r->accs, name, &na);
+  return nd + na < nn;
+}
 /* Is Symbol `sym`, whose text is a, the keyword of a call that only binds it
    to a parameter (`expires_in 60, public: true` of `def expires_in(seconds,
    public: false)`)? Then no Symbol is made of it that the program could read
    back and run. So for a call by a name that no core class has for its
-   instances or itself, that the source spells in no Symbol or String but an
-   attribute's, a visibility call's or a presence query's (an alias, a
-   forwarder) and whose every def declares the keyword (those a bare `super`
-   passes it on to among them), in a program where no method_missing and no
-   method a define_method makes (lr_made_method_may_take) may take the call,
-   and that neither calls nor spells `parameters`, whose answer names the
+   instances or itself, of which the program makes methods by defs alone
+   (lr_made_but_by_def: no alias or define_method of it; an attribute takes
+   no keywords) and whose every def declares the keyword (those a bare
+   `super` passes it on to among them), in a program where no method_missing
+   and no method a define_method makes (lr_made_method_may_take) may take the
+   call, and that neither calls nor spells `parameters`, whose answer names the
    keyword too. (Of the names the core lists lack, such as Queue's enq,
    bop_core_name has those the compiler implements.) `bound` keeps the call
    names and keywords that held. */
@@ -8105,7 +8126,7 @@ static int lr_keyword_bound(Compiler *c, const int *par, int sym, const char *a,
   char key[256];
   int kl = snprintf(key, sizeof key, "%s:%s", nm, a), keyed = kl > 0 && kl < (int)sizeof key;
   if (keyed && sp_strset_has(bound, key)) return 1;
-  if (core_method_name_any(nm) || core_class_value_name_any(nm) || bop_core_name(nm) || lr_defines(c->lrec, "method_missing") || elab_name_spelled(c, nm, -1, 2) ||
+  if (core_method_name_any(nm) || core_class_value_name_any(nm) || bop_core_name(nm) || lr_defines(c->lrec, "method_missing") || lr_made_but_by_def(c, nm) ||
       lr_made_method_may_take(c, nm) || lr_made_method_may_take(c, "method_missing")) return 0;
   int n = 0, defs = 0;
   const int *v = nt_nodes_of_kind(nt, NK_DefNode, &n);
@@ -9343,6 +9364,7 @@ static int lr_nested_edit(ElabRec *x, int node, int frame, LrKind kind, const ch
          !site->unsure && site->rep < 0 && !lr_named(x->c, nm) && !lr_named(x->c, lr_event_hook(kind, 0));
 }
 
+static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p);
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -9425,6 +9447,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     return;
   }
   if (!nested && nm && (bvis || is_method_naming_call(nm) || mix)) lr_form_runs(x, node, cls, sg, may);
+  if (bvis && !ac && self && cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node))) return;
   if (bvis && !ac && self) {
     /* the frame's visibility from here on: kept by the frame's node, so
        also in a body whose class the record does not know */
@@ -9535,7 +9558,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
           lr_method(x, lr_core(x->r, CORE_OBJECT), 0, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
         x->cut = 0;
       }
-    else if (attr_r || attr_w) {
+    else if ((attr_r || attr_w) && !(cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node)))) {
       if (attr_r) lr_method(x, cls, sg, an_, node, LR_READER, st, may, NULL);
       if (an_ && attr_w) {
         char *w = setter_name_of(an_);
@@ -25529,6 +25552,8 @@ static int lr_stored_read_form(const NodeTable *nt, const int *par, int x) {
   if (u >= 0 && nt_kind(nt, u) == NK_CallNode && nt_ref(nt, u, "receiver") == x && nt_str(nt, u, "name") &&
       sp_streq(nt_str(nt, u, "name"), "source_location") && nt_ref(nt, u, "arguments") < 0 && nt_ref(nt, u, "block") < 0)
     return 1;
+  /* (a block argument of no call: the one of a hook's call whose copy wrote the block in its place) */
+  if (u >= 0 && nt_kind(nt, u) == NK_BlockArgumentNode && par[u] < 0) return 1;
   int call = u >= 0 && nt_kind(nt, u) == NK_BlockArgumentNode ? par[u] : -1;
   return call >= 0 && nt_kind(nt, call) == NK_CallNode ? 2 : 0;
 }
@@ -29230,6 +29255,16 @@ int elab_defines(Compiler *c, int cls, const char *name) {
   for (int i = 0; h && i < h->n; i++)
     if (h->v[i].kind == LR_DEF) return 1;
   return 0;
+}
+
+int elab_declares_accessor(Compiler *c, int cls, const char *name) {
+  const LrHist *h = c->lrec && c->lrec->recorded ? lr_hist(c->lrec, cls, 0, name, 0) : NULL;
+  int accessor = 0;
+  for (int i = 0; h && i < h->n; i++) {
+    if (h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) return 0;
+    if (h->v[i].kind == LR_READER || h->v[i].kind == LR_WRITER) accessor = 1;
+  }
+  return accessor;
 }
 
 int elab_mixin_module(Compiler *c, const LrMixin *m) {

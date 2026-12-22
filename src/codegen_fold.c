@@ -4962,6 +4962,12 @@ static TyKind ewi_block_value_ty(Compiler *c, int block, const int *bb, int bn, 
   return bt;
 }
 
+/* Enumerable#find_all collects matching elements, including the pairs
+   materialized for a Hash. A direct Hash#select has a Hash result. */
+static TyIterShape enumerable_iter_shape(const char *name) {
+  return is_find_all_name(name) ? TY_ITER_SELECT : ty_iter_shape(name);
+}
+
 /* The non-fold terminals over arr.each.with_index / arr.each_with_index:
    map/collect (collect block value), select/filter & reject & to_a/entries
    (collect the [v,i] pair), count, any?/all?/none? (scalar), each (side effect,
@@ -4971,10 +4977,10 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (!name) return 0;
-  int is_map = is_map_alias(name);
-  int is_sel = sp_streq(name, "select") || sp_streq(name, "filter") ||
-               sp_streq(name, "find_all");
-  int is_rej = sp_streq(name, "reject");
+  TyIterShape shape = enumerable_iter_shape(name);
+  int is_map = shape == TY_ITER_MAP;
+  int is_sel = shape == TY_ITER_SELECT;
+  int is_rej = shape == TY_ITER_REJECT;
   int is_toa = is_to_array_alias(name);
   int is_cnt = sp_streq(name, "count");
   int is_any = sp_streq(name, "any?"), is_all = sp_streq(name, "all?"), is_none = sp_streq(name, "none?");
@@ -6674,7 +6680,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   const char *k = range_recv ? "Int" : array_iter_kind(rt);
   if (!k) return 0;
 
-  TyIterShape shp = ty_iter_shape(name);
+  TyIterShape shp = enumerable_iter_shape(name);
   int is_map = shp == TY_ITER_MAP;
   int is_sel = shp == TY_ITER_SELECT;
   int is_rej = shp == TY_ITER_REJECT;

@@ -3,9 +3,6 @@
 
 #include "codegen_internal.h"
 
-/* The call a boxed receiver's each_grapheme_cluster arm emits under the
-   name each_char (node_is_grapheme) */
-int g_grapheme_call = -1;
 #include "codegen_call_arms.h"
 #include "codegen_poly.h"
 #include "repr.h"
@@ -3628,8 +3625,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
 enum {
   PSI_CALL_RECV = 1 << 0,
   PSI_STR_ITER  = 1 << 1,
-  PSI_IO_ITER   = 1 << 2,
-  PSI_GRAPHEME  = 1 << 3
+  PSI_IO_ITER   = 1 << 2
 };
 
 static uint8_t poly_stream_iter_flags(const char *s) {
@@ -3637,7 +3633,7 @@ static uint8_t poly_stream_iter_flags(const char *s) {
     {"each_char",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
     {"each_byte",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
     {"each_line",             0, PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER},
-    {"each_grapheme_cluster", 0, PSI_CALL_RECV | PSI_STR_ITER | PSI_GRAPHEME},
+    {"each_grapheme_cluster", 0, PSI_CALL_RECV | PSI_STR_ITER},
     {"each_codepoint",        0, PSI_STR_ITER},
   };
   const IterNameRow *r = ITER_ROW_FIND(T, s);
@@ -3935,16 +3931,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     if (str_iter) {
       ViewMark vm = view_bind_typed_temp(c, recv, ts, TY_STRING);
       view_push_gap_watch(id, &str_gap);
-      /* analysis renames a String's each_grapheme_cluster to each_char (the
-         two agree over the text spinel carries); this receiver was not a
-         String then, so the arm takes the same spelling for its emission */
-      int graph = (psi & PSI_GRAPHEME) != 0;
-      char *sv_nm = graph ? nt_node_swap_str((NodeTable *)nt, id, "name", "each_char") : NULL;
-      int sv_graph = g_grapheme_call;
-      if (graph) g_grapheme_call = id;
       emit_stmt(c, id, &ab, indent + 2);
-      g_grapheme_call = sv_graph;
-      if (graph) nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
       view_unwind(vm);
     }
     if (io_iter) {

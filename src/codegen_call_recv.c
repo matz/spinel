@@ -6097,7 +6097,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
      a Hash receiver a Hash back. */
   int pf_rej = sp_streq(name, "reject");
   int pf_sel = is_select_alias(name);
-  int pf_fa  = sp_streq(name, "find_all");
+  int pf_fa  = is_find_all_name(name);
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") >= 0 && argc == 0 &&
       (pf_rej || pf_sel || pf_fa)) {
     int fblock = nt_ref(nt, id, "block");
@@ -9135,10 +9135,11 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_puts(b, ")");
   }
   else if ((is_substitution(name)) && argc == 2 && repr_as_ty(c, argv[0]) == TY_POLY &&
-           repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
-    /* ...and with a Hash replacement: the runtime matches by the pattern's
-       engine (a String's own text) and looks each match up in the Hash,
-       where the String-pattern overload took the boxed pattern as bytes */
+           repl_hash_suffix(repr_of(c, argv[1]))) {
+    /* ...and with a Hash replacement, or one only the run types (a Hash or a
+       String): the runtime matches by the pattern's engine (a String's own
+       text) and looks each match up in the Hash, where the String-pattern
+       overload took the boxed pattern as bytes */
     buf_printf(b, "sp_poly_pat_gsub_v%s(", view_own_match(c, id) ? "_own" : ""); emit_boxed(c, argv[0], b);
     buf_printf(b, ", %s, ", r); emit_boxed(c, argv[1], b);
     buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);
@@ -15064,16 +15065,14 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_enum_items_from(%s)", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
-    /* find_all on the pair array is Enumerable select (a hash receiver only
-       lands here through the redispatch, so the hash-returning Hash#select
-       emitter is out of the picture) */
-    const char *svn = nt_str(c->nt, id, "name");
-    int fa = svn && sp_streq(svn, "find_all");
-    /* the block form of each_with_index returns the RECEIVER hash in CRuby,
-       not the pair array the redispatch iterates (#2417) */
-    int ewi = svn && sp_streq(svn, "each_with_index") && nt_ref(c->nt, id, "block") >= 0;
-    char *sv_nm = fa ? nt_node_swap_str((NodeTable *)c->nt, id, "name", "select") : NULL;
-    if (ewi) {
+    /* The pairs are storage for Enumerable's loop. Looking up the
+       method again could select Array's own find_all or select. */
+    if (is_find_all_name(name)) {
+      int ok = emit_collect_expr(c, id, b);
+      view_unwind(v);
+      return ok;
+    }
+    if (nt_name_is(nt, id, SYM_EACH_WITH_INDEX) && nt_ref(nt, id, "block") >= 0) {
       Buf db; memset(&db, 0, sizeof db);
       emit_call(c, id, &db);
       buf_printf(b, "({ (void)(%s); ", db.p ? db.p : "0");
@@ -15083,7 +15082,6 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       buf_puts(b, "; })");
     } else {
       emit_call(c, id, b);
-      if (fa) nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
       view_unwind(v);
     }
     return 1;

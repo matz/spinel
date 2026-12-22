@@ -515,6 +515,8 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
   const char *lf = scope_def_file(c, m);
   /* (an accessor's wrapper stands at its attr_* call, as its #source_location does) */
   if (!bo && nt_int(c->nt, m->def_node, "bam_accessor", 0) && method_source_pos(c, mi, &lf, &ln) <= 0) ln = 0;
+  /* (a Struct member alias's def keeps the alias statement's position, which #source_location does not give) */
+  if (!bo && nt_int(c->nt, m->def_node, "member_alias", 0)) ln = 0;
   char mapped[SP_OUT_PATH_MAX];
   if (ln > 0) buf_printf(&d, " %s:%d", codegen_out_path(lf, mapped, sizeof mapped), ln);
   buf_puts(&d, ">");
@@ -804,7 +806,7 @@ static void node_source_pos(const NodeTable *nt, int dn, const char **file, int 
 static int method_source_pos(Compiler *c, int mi, const char **file, int *line) {
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1, known = 1;
-  if (nt_int(nt, dn, "bam_native", 0) || nt_int(nt, dn, "bam_ctor", 0)) return 0;
+  if (nt_int(nt, dn, "bam_native", 0) || nt_int(nt, dn, "bam_ctor", 0) || nt_int(nt, dn, "member_alias", 0)) return 0;
   if (bam_builtin_sym(c, mi, NULL)) {
     int src = (int)nt_int(nt, dn, "bam_src", -1);
     /* (a method_missing Method's is nil, as CRuby's) */

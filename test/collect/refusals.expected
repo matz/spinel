@@ -1096,6 +1096,14 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:21: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb [default] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:22: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb [promote] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:22: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_macro_method.rb [default] rc=1
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1151,6 +1159,14 @@ spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb [promote] rc=1
 spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb [default] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb [promote] rc=1
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb [default] rc=1
 spinel: test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1936,6 +1952,24 @@ spinel: test/reject/computed_ivar_set_poly_user_method.rb:13: Object#instance_va
 spinel: 1 refusal, nothing written
 == test/reject/computed_require_send_before_require.rb [default] rc=0
 == test/reject/computed_require_send_before_require.rb [promote] rc=0
+== test/reject/computed_send_mixin_def_data_super.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_data_super.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_data_super.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_data_super.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_exception_super.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_exception_super.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_exception_super.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_exception_super.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_io_super.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_io_super.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_io_super.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_io_super.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/computed_send_mixin_def_literal_send.rb [default] rc=1
 spinel: test/reject/computed_send_mixin_def_literal_send.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -1953,6 +1987,18 @@ spinel: test/reject/computed_send_mixin_def_named_call.rb:8: Object#extend is no
 spinel: 1 refusal, nothing written
 == test/reject/computed_send_mixin_def_named_call.rb [promote] rc=1
 spinel: test/reject/computed_send_mixin_def_named_call.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_object_csuper.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_object_csuper.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_object_csuper.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_object_csuper.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_object_super.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_object_super.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_object_super.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_object_super.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/cond_builtin_reopen_block_def.rb [default] rc=1
 spinel: test/reject/cond_builtin_reopen_block_def.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
@@ -4165,6 +4211,48 @@ spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_path_defined.rb [promote] rc=1
 spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_changes_table.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_changes_table.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_changes_table.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_changes_table.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_string.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_error_receiver_by_string.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_error_receiver_by_string.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_long_local_chain.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_long_local_chain.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_long_local_chain.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_long_local_chain.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_method_missing.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_method_missing.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_method_missing.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_method_missing.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_redefined.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_redefined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_redefined.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_redefined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_singleton_defined.rb [default] rc=1
+spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_const_get_singleton_defined.rb [promote] rc=1
+spinel: test/reject/table_loop_const_get_singleton_defined.rb:3: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hash_each_redefined.rb [default] rc=1
 spinel: test/reject/table_loop_hash_each_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6

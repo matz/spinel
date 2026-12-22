@@ -35,6 +35,16 @@ static void fx_location_init(void) {
   fx_const_set(bt, sp_sym_intern("Location"), fx_class_box(fx_location_cls));
 }
 
+/* A Location is made only by the runtime: new and allocate of it, and of a subclass, refuse */
+static int fx_location_class(const FxClass *k, const char *name, sp_RbVal *out) {
+  (void)out;
+  if (!fx_location_cls || (strcmp(name, "new") && strcmp(name, "allocate")) ||
+      !fx_class_inherits((FxClass *)k, fx_location_cls))
+    return 0;
+  if (name[0] == 'n') sp_raise_nomethod(sp_nomethod_msg(name, fx_class_box(k)));
+  sp_raise_cls("TypeError", sp_sprintf("allocator undefined for %s", k->name));
+}
+
 static int fx_is_location(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && fx_location_cls && v.cls_id == fx_location_cls->inst_id && v.v.p;
 }

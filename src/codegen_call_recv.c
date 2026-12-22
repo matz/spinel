@@ -7748,6 +7748,9 @@ static int emit_hash_fetch_default(Compiler *c, int id, int recv, const int *arg
   /* a key no entry matches (hash_okey_miss) goes through the _okey ops */
   const char *ks = hash_okey_sfx(c, argv[0], ty_hash_key(rt));
   buf_printf(b, "; %s _t%d = ", hash_key_ctype(c, argv[0], ty_hash_key(rt)), tk); emit_hash_key_o(c, argv[0], ty_hash_key(rt), b);
+  /* (nil has no fetch: NoMethodError once the key has run) */
+  if (!recv_never_nil(c, recv) && !nt_safe_nav(c->nt, id) && !view_nil_tested(c, recv))
+    buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"fetch\")", th);
   emit_hash_fetch_default_tail(c, id, argv[1], hn, ks, vt, dt, needs_box, th, tk, b);
   buf_puts(b, "; })");
   return 1;

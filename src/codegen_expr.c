@@ -7366,6 +7366,10 @@ static void emit_logical_hash_value(Compiler *c, int id, int v, int is_or, TyKin
   const char *hn = ty_hash_cname(rt);
   TyKind vt = ty_hash_val(rt);
   int numeric = oint_kind(vt), handle = typed_elem_is_handle(rt);
+  /* (nil has no []: NoMethodError once the key has run, before the read) */
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv >= 0 && !recv_never_nil(c, rv) && !nt_safe_nav(c->nt, id) && !view_nil_tested(c, rv))
+    buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"[]\");", ta);
   if (vt == TY_POLY) {
     buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, %s);", tc, hn, ta, key->read);
     buf_printf(b, " if (%ssp_poly_truthy(_t%d)) { ", is_or ? "!" : "", tc);

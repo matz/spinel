@@ -44,6 +44,8 @@ static const FxRespondRow *fx_rs_row(const char *name) {
   return NULL;
 }
 
+static int fx_rs_has_row(const char *name) { return fx_rs_row(name) != NULL; }
+
 static int fx_rs_in(const char *const *list, const char *mn) {
   int n = 0;
   while (list[n]) n++;

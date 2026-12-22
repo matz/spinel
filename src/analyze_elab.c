@@ -19246,6 +19246,8 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     return ELAB_YES;
   }
   const Scope *v = nt_kind(c->nt, a) == NK_DefNode ? comp_scope_of(c, id) : NULL;
+  /* (a proc form runs where the method it clones would, a replaced version's until the version ends) */
+  if (v && v->is_proc_form && v->pf_source > 0 && v->pf_source <= c->nscopes) v = &c->scopes[v->pf_source - 1];
   if (v && v->def_node == a && v->replaced && elab_body_def(c, id) == a &&
       elab_version_end(c, v->class_id, v->name, v->is_cmethod, a, &end) == ELAB_YES &&
       !elab_version_captured(c, v->name) && elab_runs_with(c, id, a)) {

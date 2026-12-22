@@ -3648,9 +3648,12 @@ int exc_um_only_acc(const char *name) {
 /* The readers among them no builtin but an exception answers
    (UncaughtThrowError#tag, LocalJumpError#reason and #exit_value): a poly
    receiver takes the exception's reader, which fails for any other value
-   as the call would. */
-int exc_own_acc(const char *name) {
-  return name && (sp_streq(name, "tag") || sp_streq(name, "reason") || sp_streq(name, "exit_value"));
+   as the call would. Not where the program has a method of the name of its
+   own (a def, a singleton's attr_reader, an alias) or a method_missing: a
+   boxed value of its class may answer it. */
+int exc_own_acc(Compiler *c, const char *name) {
+  return name && (sp_streq(name, "tag") || sp_streq(name, "reason") || sp_streq(name, "exit_value")) &&
+         !an_user_method_kinds(c, name) && !an_user_method_kinds(c, "method_missing");
 }
 /* analyze.c's an_class_can_be_reached, plus reopened builtin primitives: a
    class nothing can reach cannot own a name, and owning a name takes the

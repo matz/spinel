@@ -41645,6 +41645,26 @@ static int splat_recv_is_builtin_literal(NodeTable *nt, int id) {
 /* So is an instance of a Hash, Array or String subclass whose chain leaves
    the name to the builtin: another class's `def to_h(&block)` is not the
    one a Hash subclass's alias of to_h reaches. */
+/* `to_str` or `to_s` of self (or of nothing): the plain String a String subclass's instance gives */
+static int splat_recv_is_to_str_of_self(const NodeTable *nt, int r) {
+  if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "arguments") >= 0 || nt_ref(nt, r, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  int rr = nt_ref(nt, r, "receiver");
+  return nm && (sp_streq(nm, "to_str") || sp_streq(nm, "to_s")) && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode);
+}
+/* Is class k a program class under String (a subclass, not String's own reopening)? */
+static int splat_class_is_string_sub(Compiler *c, int k) {
+  const NodeTable *nt = c->nt;
+  for (int n = 0; k >= 0 && k < c->nclasses && n < 64; n++) {
+    int dn = c->classes[k].def_node, sup = dn >= 0 ? nt_ref(nt, dn, "superclass") : -1;
+    if (sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode) {
+      const char *sn = nt_str(nt, sup, "name");
+      if (sn && sp_streq(sn, "String")) return 1;
+    }
+    k = c->classes[k].parent;
+  }
+  return 0;
+}
 static int splat_recv_is_builtin_subclass(Compiler *c, int id, const char *name) {
   int r = nt_ref(c->nt, id, "receiver");
   if (r < 0 || r >= c->node_cap) return 0;
@@ -43156,6 +43176,14 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
       if (!s->name || !sp_streq(s->name, cnm)) continue;
+      /* (a String receiver, not a boxed value, is a plain String: the method of a subclass of String is not the one
+         it reaches, `to_str.gsub(*, **)` in a subclass's own gsub) */
+      if (recv >= 0 && !s->is_cmethod && splat_class_is_string_sub(c, s->class_id) &&
+          (infer_type(c, recv) == TY_STRING || splat_recv_is_to_str_of_self(nt, recv) ||
+           (nt_int(nt, recv, "held_recv", 0) > 0 &&
+            (infer_type(c, (int)nt_int(nt, recv, "held_recv", 0) - 1) == TY_STRING ||
+             splat_recv_is_to_str_of_self(nt, (int)nt_int(nt, recv, "held_recv", 0) - 1)))))
+        continue;
       /* A constructor's receiver names its class: another class's own
          `def self.new` is not the one `Hash.new` reaches. */
       if (ctor >= 0 && splat_ctor_other_cnew(c, s, recv)) continue;
@@ -44490,6 +44518,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
                       nt_kind(nt, recv) == NK_InstanceVariableReadNode)) {
       rhold = sd_hold(c, nt, hsc, id, "kwr", -1, recv, safe ? head : pre, safe ? &nhead : &npre);
       nt_node_set_ref(nt, call, "receiver", rhold);
+      nt_node_set_int(nt, rhold, "held_recv", recv + 1);   /* (what the hold reads: its receiver's own type and shape) */
     }
     int hargs[24];
     /* (the last positional operand that runs code: with two splats or

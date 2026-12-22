@@ -1638,7 +1638,7 @@ under `/i` too.
 **A pattern may have at most 31 capture groups.** The match registers `$~`
 and `$1`..`$9` are built from hold that many, and so does the frame that saves
 them across a call to a method that matches, so a wider pattern is refused
-with `too many capture groups (maximum 31)` rather than compiled and then
+with `too many capture groups are specified` rather than compiled and then
 truncated to what fits. CRuby has no ceiling here. 31 is where the registers
 sit rather than where a program is likely to need to stop: of the 8,135 regexp
 literals in CRuby 4.0.4's stdlib and bundled gems, the widest has 8 capture
@@ -1664,8 +1664,8 @@ raises `RegexpError` (`stack limit over (MRB_REGEXP_STACK_LIMIT)`) rather than
 answering `nil`: a search stopped at the limit has not shown that there is no
 match, and a `nil` there would be a wrong answer whenever the match lay past
 it. The step ceiling (`MRB_REGEXP_STEP_LIMIT`) bounds the catastrophic shapes
-the same way, so `("a" * 40 + "!") =~ /(a*)*b\1/` raises in milliseconds
-rather than running for years.
+the same way: such a search raises `RegexpError` rather than running for
+years.
 
 **A counted repeat is its copies.** `X{2}` is `XX` and `X{1,2}` is
 `X(?:X)?`, whatever `X` is. CRuby's Onigmo lays a larger body out as a

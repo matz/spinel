@@ -353,6 +353,7 @@ struct LoadRecord {
   int *late_refl, nlate_refl, clate_refl;   /* (history, node) pairs: a method list or a presence reader that may meet the history before its first version runs (lr_late_make), which a late accessor asks of (lr_hist_late_accessor) */
   struct LrSettle *set; int nset, cset;   /* the answers recorded ahead of a later region, to recompute (lr_settle_regions) */
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
+  unsigned char suspends;    /* lr_may_suspend's memo: 1 no, 2 yes */
   unsigned char consts;      /* lr_const_seen's memo: 1 the program makes constants only as it writes them, 2 not */
   struct { int node, node_next; char *name; unsigned char is_hdr; } *srcw; int nsrcw, csrcw;   /* the constant writes the source has, before any pass (elab_note_const_writes) */
   int *srcw_by_node, nsrcw_by_node;   /* [nsrcw_by_node] head index in srcw (-1: none) by node id (elab_swap_nodes) */
@@ -19348,6 +19349,31 @@ static int lr_exit_in_load(Compiler *c, LoadRecord *r) {
   return r->exit_load = (signed char)ends;
 }
 
+/* May an invocation be suspended in the middle of its body while the load
+   goes on: does the program name Fiber or Thread, or step an Enumerator by
+   hand (`e.next`), whose body runs in a fiber of its own? Such an invocation
+   resumes after statements past its call have run, a redefinition among
+   them. Read from the tree, once. */
+static int lr_may_suspend(Compiler *c, LoadRecord *r) {
+  if (!r->suspends) {
+    const NodeTable *nt = c->nt;
+    int hit = 0, n = 0;
+    const int *v = nt_nodes_of_kind(nt, NK_ConstantReadNode, &n);
+    for (int i = 0; !hit && i < n; i++) {
+      const char *nm = nt_str(nt, v[i], "name");
+      hit = nm && (!strcmp(nm, "Fiber") || !strcmp(nm, "Thread"));
+    }
+    v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+    for (int i = 0; !hit && i < n; i++) {
+      const char *nm = nt_str(nt, v[i], "name");
+      hit = nm && nt_ref(nt, v[i], "receiver") >= 0 &&
+            (!strcmp(nm, "next") || !strcmp(nm, "peek") || !strcmp(nm, "next_values") || !strcmp(nm, "peek_values"));
+    }
+    r->suspends = hit ? 2 : 1;
+  }
+  return r->suspends == 2;
+}
+
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
@@ -19383,7 +19409,10 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   if (v && v->is_proc_form && v->pf_source > 0 && v->pf_source <= c->nscopes) v = &c->scopes[v->pf_source - 1];
   if (v && v->def_node == a && v->replaced && elab_body_def(c, id) == a &&
       elab_version_end(c, v->class_id, v->name, v->is_cmethod, a, &end) == ELAB_YES &&
-      !elab_version_captured(c, v->name) && elab_runs_with(c, id, a)) {
+      !elab_version_captured(c, v->name) && elab_runs_with(c, id, a) &&
+      /* (an invocation suspended in the body resumes past the version's end,
+         and its later calls meet the definitions made meanwhile) */
+      !lr_may_suspend(c, r)) {
     w->to = end;
     w->closed = 1;
   }

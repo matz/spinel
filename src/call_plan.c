@@ -15420,10 +15420,13 @@ static int cplan_capture_absent(Compiler *c, int id, int mi) {
     /* (past a remove_method the lookup goes on to the ancestors, where a builtin module the program reopens,
        Array's Enumerable, may define the name later: no version of the class's own is then no NameError) */
     if (!sg && name)
-      for (int k = 0; k < c->nclasses; k++)
-        if (k != cls && comp_class_is_module(c, &c->classes[k]) && c->classes[k].name &&
-            is_builtin_module_name(c->classes[k].name) && call_target(c, -1, k, name, CT_METHODS | CT_SHARED, NULL) >= 0)
+      for (int s = 0; s < c->nscopes; s++) {
+        const Scope *ts = &c->scopes[s];
+        int k = ts->class_id;
+        if (k < 0 || k == cls || ts->is_cmethod || ts->def_node < 0 || !ts->name || !sp_streq(ts->name, name)) continue;
+        if (comp_class_is_module(c, &c->classes[k]) && c->classes[k].name && is_builtin_module_name(c->classes[k].name))
           return 0;
+      }
     if (nt_name_is2(c->nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD) && ver_entry_is_guard(c, mi)) {
       CplanCells cs;
       if (!cplan_guarded_presence(c, cls, name, 0, &cs) || cs.els) return 0;

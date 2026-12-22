@@ -4325,14 +4325,18 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = sc ? fx_class_box(sc) : sp_box_nil();
     return 1;
   }
-  /* subclasses: the classes of the program whose superclass is k, the
-     latest first, as CRuby lists them */
-  if (argc == 0 && !strcmp(name, "subclasses") && !k->is_module) {
+  /* subclasses: the classes of the program whose superclass is kc, the
+     latest first, as CRuby lists them. Singleton classes have no
+     subclasses (CRuby excludes singleton classes from Class#subclasses),
+     and a module's singleton class is a Class, not a Module. */
+  if (argc == 0 && !strcmp(name, "subclasses") && !kc->is_module) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    for (int i = L.nclasses - 1; i >= 0; i--) {
-      const FxClass *c = L.classes[i];
-      if (c->super == k && !c->is_module && !c->attached) sp_PolyArray_push(a, fx_class_box((FxClass *)c));
+    if (!kc->singleton) {
+      for (int i = L.nclasses - 1; i >= 0; i--) {
+        const FxClass *c = L.classes[i];
+        if (c->super == kc && !c->is_module && !c->singleton) sp_PolyArray_push(a, fx_class_box((FxClass *)c));
+      }
     }
     *out = sp_box_poly_array(a);
     return 1;

@@ -51139,8 +51139,22 @@ static int const_seq_recv_stmts(const NodeTable *nt, int rc) {
   /* (or a call on one, `(f; Data.define(:a)).new(1)`, as the hoist of the
      call before it leaves it) */
   int last = b[n - 1];
-  for (int d = 0; d < 16 && nt_kind(nt, last) == NK_CallNode && nt_ref(nt, last, "receiver") >= 0; d++)
+  for (int d = 0; d < 16 && last >= 0; d++) {
+    /* a lazy chain is read by its shape the same way, from the blockless
+       `lazy` down: `(f; e.lazy).map { }` is `(f; e.lazy.map { })`, and a
+       sequence that ends in one (`(f; (g; e.lazy.map { }))`, as the move of
+       the call before it leaves it) moves the call into the inner one next */
+    int pst = nt_kind(nt, last) == NK_ParenthesesNode ? nt_ref(nt, last, "body") : -1;
+    if (pst >= 0 && nt_kind(nt, pst) == NK_StatementsNode) {
+      int pn = 0; const int *pb = nt_arr(nt, pst, "body", &pn);
+      if (!pb || pn < 1) break;
+      last = pb[pn - 1];
+      continue;
+    }
+    if (nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") < 0) break;
+    if (sp_streq(nt_str(nt, last, "name"), "lazy") && nt_ref(nt, last, "block") < 0 && nt_ref(nt, last, "arguments") < 0) return st;
     last = nt_ref(nt, last, "receiver");
+  }
   NodeKind lk = nt_kind(nt, last);
   return lk == NK_ConstantReadNode || lk == NK_ConstantPathNode ? st : -1;
 }
@@ -51178,6 +51192,13 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_arr(ntm, st, "body", nb, n);
     free(nb);
     nt_replace_child(ntm, par, id, rc);
+    /* the run's parent map follows the move: the call, now in the
+       sequence, moves again into a sequence its new receiver ends in */
+    if (lc->parent && rc < lc->parent_n && id < lc->parent_n && cst < lc->parent_n) {
+      lc->parent[rc] = par;
+      lc->parent[id] = st;
+      lc->parent[cst] = id;
+    }
     return 1;
   }
   nt_node_set_ref(ntm, id, field, nt_paren_peel(ntm, rc));

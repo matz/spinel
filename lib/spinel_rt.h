@@ -2713,8 +2713,49 @@ sp_bool sp_poly_has_binop(sp_RbVal recv, const char *op);
    so a fold whose accumulator widened to poly still reaches Money#+ (#2886). */
 /* Method/UnboundMethod #inspect/#to_s: the compile-time rendering stamped on
    the object at construction; a target-unknown Method falls back to the name. */
+/* The rendering of Method#unbind of a Method whose compile-time rendering is
+   `#<Method: Recv(Owner)#name(...)>`, `#<Method: Owner#name(...)>` or the
+   singleton form `Recv(Owner).name(...)`: `#<UnboundMethod: Owner#name(...)>`,
+   and `#<UnboundMethod: #<Class:Owner>#name(...)>` for a singleton method.
+   The text is read from the name: the separator is the first `#name(` or
+   `.name(`, so an operator name (`<=>`, `<`, `<<`) is not scanned for. The
+   owner is the last parenthesized class of what precedes it; a
+   keyword_init Struct class owner is written as Class#inspect writes it. */
+static const char *sp_method_unbound_desc(const char *d, const char *name, sp_Class owner) {
+  static const char pre[] = "#<Method: ";
+  const size_t pl = sizeof pre - 1, nl = name ? strlen(name) : 0;
+  const char *p = d + pl, *sep = NULL;
+  if (!nl) return d;
+  for (const char *e = p; *e && !sep; e++)
+    if ((*e == '#' || *e == '.') && e > p && strncmp(e + 1, name, nl) == 0 && e[1 + nl] == '(') sep = e;
+  if (!sep) return d;
+  const char *own = p;
+  size_t ol = (size_t)(sep - p);
+  if (ol > 0 && sep[-1] == ')') {
+    int dd = 0;
+    const char *q = sep - 1;
+    for (; q > p; q--) {
+      if (*q == ')') dd++;
+      else if (*q == '(' && --dd == 0) break;
+    }
+    if (q > p && strncmp(q, "(keyword_init: true)", (size_t)(sep - q)) != 0) {
+      own = q + 1;
+      ol = (size_t)(sep - 1 - own);
+    }
+  }
+  if (*sep == '.') return sp_sprintf("#<UnboundMethod: #<Class:%.*s>#%s", (int)ol, own, sep + 1);
+  /* (a keyword_init Struct class owner: its Class#inspect carries the suffix) */
+  const char *oi = !sp_class_nil_p(owner) && sp_class_inspect_name_fn ? sp_class_inspect_name_fn(owner) : NULL;
+  if (oi && strncmp(oi, own, ol) == 0 && strcmp(oi + ol, "(keyword_init: true)") == 0)
+    return sp_sprintf("#<UnboundMethod: %s%s", oi, sep);
+  return sp_sprintf("#<UnboundMethod: %.*s%s", (int)ol, own, sep);
+}
 static SP_O0_INLINE const char *sp_method_desc_cstr(sp_BoundMethod *m) {
   if (!m) return SPL("#<Method>");
+  if (m->desc && m->unbound && strncmp(m->desc, "#<Method: ", 10) == 0) {
+    m->desc = sp_method_unbound_desc(m->desc, m->name, m->owner);
+    sp_gc_wb(m);
+  }
   if (m->desc) return m->desc;
   if (sp_bm_desc_fn) return sp_bm_desc_fn(m);
   return sp_sprintf("#<Method: %s>", m->name ? m->name : "?");

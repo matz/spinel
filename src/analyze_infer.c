@@ -5783,16 +5783,15 @@ static int an_int_nil_sensitive_use(Compiler *c) {
   return 0;
 }
 
-/* Is node v the value of a method whose return --strict-rbs holds to an
-   Integer: its body's value, or a `return`'s that leaves it? (An `Integer?`
-   whose pin gave way to a box counts too: ret_rbs_nilable went with it, and
-   the return is the nullable int it declares.) */
+/* Is node v the value of a method whose return --strict-rbs holds to a plain
+   Integer (not `Integer?`, whose nil a caller may read): its body's value, or
+   a `return`'s that leaves it? */
 static int an_is_strict_int_return(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (!g_opt_strict_rbs) return 0;
   const Scope *m = comp_scope_of(c, v);
   if (!m || m->def_node < 0 || nt_kind(nt, m->def_node) != NK_DefNode ||
-      m->ret_rbs_type != TY_INT || m->ret_rbs_nilable) return 0;
+      m->ret_rbs_type != TY_INT || m->ret_rbs_type_nilable) return 0;
   VpUp up;
   VpUpKind k = vp_climb(nt, comp_parent_map(c), v, VPS_ALL | VP_FOLLOW_RETURN, &up);
   if (k == VPU_JUMP) return vp_jump_leaves(nt, nt_ref(nt, m->def_node, "body"), up.parent);

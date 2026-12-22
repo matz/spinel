@@ -872,6 +872,9 @@ typedef struct {
   TyKind ret_rbs_type; /* original return type declared by an --rbs / inline RBS
                           signature, preserved if ret_seed_holds drops the pin
                           or infer_return_types widens it (for --strict-rbs) */
+  unsigned char ret_rbs_type_nilable; /* ret_rbs_type was written nilable
+                          (`Integer?`), kept likewise when the pin is dropped
+                          (ret_rbs_nilable goes with the pin) */
   int ret_rbs_box_held; /* a box reached that container seed while the
                           fixpoint ran and the seed held: the settled types
                           decide (ret_seed_holds, an_settle_seed_boxes) */

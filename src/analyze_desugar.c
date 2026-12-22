@@ -9192,6 +9192,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     keep = nt_clone_subtree(nt, id);
     nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
   }
+  /* (nil, which a value of a Class or of several kinds may be, has a singleton list, empty, that the dispatch past
+     the arms does not answer: `nil.singleton_methods`) */
+  if (sp_streq(nm, "singleton_methods") && !carg && !const_own)
+    keep = disp_choose(nt, fwd_new_call(nt, nt_clone_subtree(nt, recv), "nil?", -1), nt_new_node(nt, "ArrayNode"), keep);
   int tail = keep;
   for (int i = na - 1; i >= 0; i--) {
     int kc = ast_const_read(nt, arms[i]);

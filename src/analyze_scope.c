@@ -16174,19 +16174,26 @@ int infer_cvar_types(Compiler *c, int nil_only) {
     /* a name written out that is no class variable name raises when the
        call runs (cvar_name_ok): it declares nothing */
     if (cvn && !cvar_name_ok(cvn)) continue;
-    if (cci < 0 || !cvn) {
+    /* (a boxed receiver whose class values the walk bounds, `d = c ? X : 5`,
+       declares the variable in each of those classes, which the call's
+       class-tag arms set) */
+    const char *cvals = cci < 0 && cvn && recv >= 0 && comp_ntype(c, recv) == TY_POLY ? poly_recv_class_values(c, id) : NULL;
+    if ((cci < 0 && !cvals) || !cvn) {
       c->cvar_set_unplaced = 1;
       continue;
     }
     if (store_unchanged(c, id)) continue;
-    ClassInfo *scl = &c->classes[comp_cvar_owner(c, cci, cvn)];
-    int idx = comp_cvar_intern(scl, cvn);
-    if (nil_only && scl->cvar_types[idx] != TY_BOOL &&
-        scl->cvar_types[idx] != TY_SYMBOL) continue;
-    TyKind vt = infer_type(c, av[1]);
-    if (vt == TY_NIL || vt == TY_UNKNOWN) continue;
-    TyKind merged = ty_unify(scl->cvar_types[idx], vt);
-    if (merged != scl->cvar_types[idx]) { cvar_set_type(scl, idx, merged); changed = 1; }
+    for (int k = cci >= 0 ? cci : 0; k < (cci >= 0 ? cci + 1 : c->nclasses); k++) {
+      if (cci < 0 && !cvals[k]) continue;
+      ClassInfo *scl = &c->classes[comp_cvar_owner(c, k, cvn)];
+      int idx = comp_cvar_intern(scl, cvn);
+      if (nil_only && scl->cvar_types[idx] != TY_BOOL &&
+          scl->cvar_types[idx] != TY_SYMBOL) continue;
+      TyKind vt = infer_type(c, av[1]);
+      if (vt == TY_NIL || vt == TY_UNKNOWN) continue;
+      TyKind merged = ty_unify(scl->cvar_types[idx], vt);
+      if (merged != scl->cvar_types[idx]) { cvar_set_type(scl, idx, merged); changed = 1; }
+    }
   }
   /* Pass 3: top-level writes (class_id == -1 in scope 0, and not inside any
      class body), and those of a builder's block at the top level, whose

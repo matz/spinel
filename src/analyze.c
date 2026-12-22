@@ -51684,6 +51684,7 @@ static void an_work_step(Compiler *c, const char *name, void (*step)(Compiler *)
   nt_work_step(name, w);
 }
 static void an_phase_desugar_register(Compiler *c) {
+  ct_table_each_memo_reset();
   comp_poly_candidates_reset();
   comp_descendants_reset();
   comp_scope_index_set_frozen(0);  /* scope shape changes during the passes below */

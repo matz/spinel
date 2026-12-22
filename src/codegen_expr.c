@@ -2983,11 +2983,9 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         free(srefW2.p);
       }
       else if (emit_strbuf_write_handle(c, v, b)) { }
-      else {
-        buf_puts(b, "sp_strface_h_bytes(");
-        emit_str_expr(c, v, b);
-        buf_puts(b, ")");
-      }
+      /* (anything else as the statement form stores it: a method's nil is
+         the slot's nil, where the bytes' conversion raised TypeError) */
+      else emit_str_form_handle(c, v, b);
       char mk3[300];
       const char *m3 = ivar_write_mark(c, id, mk3, sizeof mk3);
       buf_printf(b, "; %s%ssp_strbuf_read(%s); })", m3 ? m3 : "", m3 ? " " : "", ref2e);

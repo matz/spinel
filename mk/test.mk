@@ -365,7 +365,11 @@ RBS_SEED_STRICT := -Werror=incompatible-pointer-types
 # normal textual include if the .gch is unusable. Key the directory on every
 # flag used to build the header. Clang can silently accept a stale PCH built
 # with a different -D, including the overflow mode (#4538). Clang records
-# the header's absolute path in the .gch, so the key also covers $(CURDIR).
+# the header's absolute path in the .gch, so under clang the key also covers
+# $(CURDIR). GCC's .gch does not depend on it, and the key is the PCH
+# directory's name, which is on every test's compile line: with $(CURDIR) in
+# it, no checkout's ccache entries served another checkout (1-4% hits on the
+# corpus, 97% without it).
 CC_VERSION := $(shell $(CC) --version 2>/dev/null)
 CC_KIND := $(if $(findstring clang,$(CC_VERSION)),clang,gcc)
 PCH_FLAGS = $(CFLAGS) $(SP_OV_DEFINE) -Werror $(TEST_WARN_SUPPRESS) $(SEC_FLAGS)
@@ -393,7 +397,7 @@ TEST_INDIRECT_FLAGS := $(if $(TEST_INCLUDE_ENV),1,$(shell \
   for arg in $(PCH_FLAGS); do \
     case "$$arg" in ($(TEST_LOCAL_CFLAGS)) ;; (*) printf 1; exit;; esac; \
   done))
-TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) '$(subst ','\'',$(CURDIR))'))
+TEST_PCH_KEY := $(if $(TEST_INDIRECT_FLAGS),,$(shell tools/result_cache.sh pch-key "$(CC)" "$(CC_VERSION)" "$(TEST_MANAGED_INCLUDE)" $(PCH_FLAGS) $(if $(filter clang,$(CC_KIND)),'$(subst ','\'',$(CURDIR))')))
 PCH_ROOT := build/pch/$(CC_KIND)-$(TEST_PCH_KEY)
 TEST_HOST_OS := $(shell uname -s)
 TEST_PCHS := $(if $(TEST_PCH_KEY),$(addsuffix /spinel_rt.h.gch,$(addprefix $(PCH_ROOT)/,plain nopoly novalues reopen)))

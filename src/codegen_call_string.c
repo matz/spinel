@@ -996,8 +996,7 @@ no_gsub_enum:
               else {
                 int t = ++g_tmp;
                 buf_printf(b, "({ const char *_t%d = ", t); emit_str_expr_nilable(c, argv[0], b);
-                buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d ? sp_re_match(%s, _t%d) >= 0"
-                              " : sp_re_case_eq(%s, sp_box_nil()); })", t, t, rp.p, t, rp.p);
+                buf_printf(b, "; SP_GC_ROOT(_t%d); sp_re_case_eq_cstr(%s, _t%d); })", t, rp.p, t);
               }
               free(rp.p); return 1;
             }

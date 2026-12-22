@@ -2184,7 +2184,10 @@ int an_re_has_captures(const char *src) {
    pattern every write to the local in the read's scope assigns, or -1. A
    local is its scope's, so two methods' `r` are two locals (they were
    resolved by name, and the second method matched with the first's
-   pattern), and a local written twice (`r = /a/ ... r = /b/`, or again in
+   pattern). Each write must be a statement of the scope's own body, and the
+   read come after the first: one under a condition, in a loop, a block or a
+   rescue may not have run, and the local is nil until one has (`re = /a/ if
+   flag` read where flag is false). A local written twice (`r = /a/ ... r = /b/`, or again in
    a block) holds whichever write ran last, which no one literal names. A
    parameter holds its caller's. Only looks: inference (an_regex_lit_src)
    and codegen (re_lit_node) both ask it, so a type rule and the emit arm
@@ -2195,7 +2198,8 @@ int an_regex_local_lit(Compiler *c, int read) {
   Scope *sc = nm ? comp_scope_of(c, read) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param) return -1;
-  int found = -1;
+  const int *par = nt_parents((NodeTable *)nt);
+  int found = -1, first = -1;
   for (int k = 0; k < nt->count; k++) {
     NodeKind kk = nt_kind(nt, k);
     if (!nt_is_lvar_write_kind(kk)) continue;
@@ -2203,13 +2207,21 @@ int an_regex_local_lit(Compiler *c, int read) {
     if (!kn || !sp_streq(kn, nm) || comp_scope_of(c, k) != sc) continue;
     int v = kk == NK_LocalVariableWriteNode ? nt_ref(nt, k, "value") : -1;
     if (v < 0 || nt_kind(nt, v) != NK_RegularExpressionNode) return -1;
+    int up = par[k], owner = up >= 0 ? par[up] : -1;
+    NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
+    if (up < 0 || nt_kind(nt, up) != NK_StatementsNode ||
+        !(ok == NK_DefNode || ok == NK_ProgramNode || ok == NK_BlockNode || ok == NK_LambdaNode ||
+          ok == NK_ClassNode || ok == NK_ModuleNode || ok == NK_SingletonClassNode) ||
+        comp_scope_of(c, up) != sc)
+      return -1;
+    if (first < 0) first = k;
     if (found >= 0 &&
         (nt_regexp_opts(nt, v) != nt_regexp_opts(nt, found) ||
          !sp_streq(nt_str(nt, v, "unescaped"), nt_str(nt, found, "unescaped"))))
       return -1;
     if (found < 0) found = v;
   }
-  return found;
+  return found >= 0 && read > first ? found : -1;
 }
 /* The source text of the regex literal behind `nid`, or NULL when the pattern
    is only known at run time (an interpolated literal, a `Regexp.new(s)` call,

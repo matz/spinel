@@ -915,6 +915,8 @@ const char *sp_re_operand(sp_RbVal v, int strict) {SP_GC_ROOT_RBVAL(v);
    operand answers false and clears the registers (CRuby sets the backref to
    nil there). */
 sp_bool sp_re_case_eq(mrb_regexp_pattern *pat, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
+  /* (a Regexp slot holding nil: NilClass#===, true for nil alone) */
+  if (!pat) return v.tag == SP_TAG_NIL;
   const char *s = NULL;
   if (sp_rbval_is_string(v)) {
     s = sp_rbval_string_bytes(v);
@@ -925,6 +927,12 @@ sp_bool sp_re_case_eq(mrb_regexp_pattern *pat, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
     sp_re_clear_last_match();
     return FALSE;
   }
+  return sp_re_match(pat, s) >= 0;
+}
+/* ...with a String subject's bytes, NULL for nil */
+sp_bool sp_re_case_eq_cstr(mrb_regexp_pattern *pat, const char *s) {
+  if (!pat) return s == NULL;
+  if (!s) return sp_re_case_eq(pat, sp_box_nil());
   return sp_re_match(pat, s) >= 0;
 }
 /* The pattern behind a boxed value: a Regexp box is one already, and a String
@@ -1759,6 +1767,7 @@ static void sp_re_append_escaped_source(sp_String *b, void *vpat) {
 }
 
 const char *sp_re_inspect_str(void *vpat) {
+  if (!vpat) return "nil";   /* (a Regexp slot holding nil) */
   uint32_t f = sp_re_raw_flags(vpat);
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
   sp_String_append(b, "/");

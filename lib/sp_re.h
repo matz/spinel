@@ -122,6 +122,7 @@ sp_StrArray *sp_re_rpartition(mrb_regexp_pattern *pat, const char *str);
 sp_bool sp_re_match_p(mrb_regexp_pattern *pat, const char *str);
 sp_bool sp_re_match_p_at(mrb_regexp_pattern *pat, const char *str, sp_int pos);
 sp_bool sp_re_case_eq(mrb_regexp_pattern *pat, sp_RbVal v);
+sp_bool sp_re_case_eq_cstr(mrb_regexp_pattern *pat, const char *s);   /* a pattern NULL for nil: NilClass#=== */
 /* poly-operand match forms: either side may carry the pattern (#3961) */
 mrb_regexp_pattern *sp_poly_as_pattern(sp_RbVal v);
 sp_bool sp_poly_match_p(sp_RbVal a, sp_RbVal b);

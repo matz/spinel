@@ -7974,6 +7974,46 @@ static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
    a block reads differently is rewritten. As a statement of the body it becomes the tap; where its value is read
    (`x = -> { private }.call`, `[proc { public }.call][0]`) and the body ends in the word, whose value is nil, the tap
    runs as a statement just ahead and the call reads nil, when the statement holds no def to see the order change. */
+/* Is n an attribute word with each name a Symbol written out (`attr_writer :v`), whose value, the names of the
+   methods it defines, a literal can stand for? */
+static int cvb_attr_word_value(const NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "receiver") >= 0 || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *cn = nt_str(nt, n, "name");
+  if (!cn || !(sp_streq(cn, "attr_accessor") || sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_writer") ||
+               sp_streq(cn, "attr")))
+    return 0;
+  int an = 0; const int *av = nt_call_args(nt, n, &an);
+  if (an == 0) return 0;
+  for (int k = 0; k < an; k++) {
+    const char *v = nt_kind(nt, av[k]) == NK_SymbolNode ? nt_str(nt, av[k], "value") : NULL;
+    if (!v || strlen(v) > 200) return 0;
+  }
+  return 1;
+}
+/* The Array of Symbols attribute word n answers (cvb_attr_word_value), a node like `like`, or -1 */
+static int cvb_attr_names_node(NodeTable *nt, int n, int like) {
+  const char *cn = nt_str(nt, n, "name");
+  int an = 0; const int *av0 = nt_call_args(nt, n, &an);
+  int *av = malloc(sizeof(int) * (size_t)an), *els = malloc(sizeof(int) * (size_t)(2 * an));
+  if (!av || !els) { free(av); free(els); return -1; }
+  memcpy(av, av0, sizeof(int) * (size_t)an);
+  int reader = !sp_streq(cn, "attr_writer"), writer = sp_streq(cn, "attr_accessor") || sp_streq(cn, "attr_writer");
+  int ne = 0, arr = fwd_new_node_like(nt, like, "ArrayNode");
+  for (int k = 0; arr >= 0 && k < an; k++) {
+    const char *v = nt_str(nt, av[k], "value");
+    for (int w = 0; w < 2; w++) {
+      if (!(w ? writer : reader)) continue;
+      char nm[256]; snprintf(nm, sizeof nm, "%s%s", v, w ? "=" : "");
+      int sym = fwd_new_node_like(nt, like, "SymbolNode");
+      if (sym < 0) { arr = -1; break; }
+      nt_node_set_str(nt, sym, "value", nm);
+      els[ne++] = sym;
+    }
+  }
+  if (arr >= 0) nt_node_set_arr(nt, arr, "elements", els, ne);
+  free(av); free(els);
+  return arr;
+}
 int desugar_called_visibility_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, grown = 0;
@@ -7994,11 +8034,14 @@ int desugar_called_visibility_block(Compiler *c) {
       int sb = nt_ref(nt, blk, "body"), sn = 0;
       const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
       int last = sn > 0 ? ss[sn - 1] : -1;
-      if (last < 0 || nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0 ||
+      int attr = cvb_attr_word_value(nt, last);
+      if (!attr && (last < 0 || nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0 ||
           nt_ref(nt, last, "arguments") >= 0 || nt_ref(nt, last, "block") >= 0 ||
-          !visibility_of_name(nt_str(nt, last, "name")) || visibility_of_name(nt_str(nt, last, "name")) == BVIS_MODULE_FUNCTION)
+          !visibility_of_name(nt_str(nt, last, "name")) || visibility_of_name(nt_str(nt, last, "name")) == BVIS_MODULE_FUNCTION))
         continue;
-      int nil = fwd_new_node_like(nt, call, "NilNode");
+      /* (the value in its place: a bare visibility word's nil, an attribute
+         word's names of the methods it defines) */
+      int nil = attr ? cvb_attr_names_node(nt, last, call) : fwd_new_node_like(nt, call, "NilNode");
       if (nil < 0) continue;
       grown = 1;
       nt_replace_child(nt, par, call, nil);

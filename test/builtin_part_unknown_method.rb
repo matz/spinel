@@ -36,3 +36,11 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# An accessor named as one of the methods that take a method's name is a plain
+# read: it hands on no name.
+class Request
+  attr_reader :method
+  def initialize(method) = @method = method
+end
+puts Request.new("GET").method

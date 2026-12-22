@@ -12226,7 +12226,9 @@ static void rvl_scan(Compiler *c) {
         (an > 0 && (sp_streq(un, "instance_eval") || sp_streq(un, "class_eval") || sp_streq(un, "module_eval")))) { all = 1; break; }
     /* (a String names one as a Symbol does, `send("define_method", :x)`, and
        the Symbol scan below does not see it) */
-    if (str_in(un, rvl_name_takers) && (an < 1 || rvl_makes_methods(rvl_lit(nt, av[0])))) { all = 1; break; }
+    /* (with no argument at all it is an accessor, `request.method`, or
+       raises for want of a name) */
+    if (str_in(un, rvl_name_takers) && (an > 0 ? rvl_makes_methods(rvl_lit(nt, av[0])) : nt_ref(nt, u, "arguments") >= 0)) { all = 1; break; }
     if (!str_in(un, rvl_binders)) continue;
     int rc = nt_ref(nt, u, "receiver");
     int plain = (rc < 0 || nt_kind(nt, rc) == NK_SelfNode) && !sp_streq(un, "define_singleton_method") &&

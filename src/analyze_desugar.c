@@ -7056,17 +7056,7 @@ int desugar_public_method(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (is_instance_method_name(nm)) {
-      /* Only lower a known program capture. Leave missing names, builtins
-         and the class's own lookup methods to their usual call paths. */
-      int recv = nt_ref(nt, id, "receiver"), argc;
-      nt_call_args(nt, id, &argc);
-      if (argc != 1 || recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
-      const char *sym = method_sym_arg(c, id);
-      if (!sym) continue;
-      int ci = class_recv_static_ci(c, recv);
-      if (ci < 0 || call_target(c, id, ci, nm, CT_CMETHOD, NULL) >= 0 ||
-          cplan_cmethod_undef_at(c, id, ci, nm) || cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC ||
-          call_target(c, id, ci, sym, CT_CAPTURE, NULL) < 0) continue;
+      if (!cplan_fixed_instance(c, id, method_sym_arg(c, id))) continue;
       nt_node_set_str(nt, id, "name", "instance_method");
       /* The original lookup was public. The visibility of the separate
          instance_method entry does not affect it. */
@@ -42025,6 +42015,235 @@ static int send_alias_reaches_program_method(const NodeTable *nt, const char *cl
   }
   rod_index_free(&x, n0);
   return found;
+}
+/* `include Comparable` among the first `upto` statements of a class body,
+   and with `alias` >= 0 only one that runs before that statement */
+static int body_includes_comparable(const NodeTable *nt, int body, int upto, int alias) {
+  int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int k = 0; k < n && k < upto; k++) {
+    if (nt_kind(nt, st[k]) != NK_CallNode || nt_ref(nt, st[k], "receiver") >= 0) continue;
+    const char *cn = nt_str(nt, st[k], "name");
+    if (!cn || !sp_streq(cn, "include") || (alias >= 0 && !send_alias_runs_before(nt, st[k], alias))) continue;
+    int an = 0; const int *av = nt_call_args(nt, st[k], &an);
+    for (int a = 0; a < an; a++) {
+      const char *mn = nt_kind(nt, av[a]) == NK_ConstantReadNode ? nt_str(nt, av[a], "name") : NULL;
+      if (mn && sp_streq(mn, "Comparable")) return 1;
+    }
+  }
+  return 0;
+}
+/* Does statement st of class cls's body undefine meth: `undef meth`,
+   undef_method, remove_method? A call on another constant is not cls's. */
+static int stmt_undefines(const NodeTable *nt, int st, const char *cls, const char *meth) {
+  int n = 0; const int *av = NULL;
+  if (nt_kind(nt, st) == NK_UndefNode) av = nt_arr(nt, st, "names", &n);
+  else if (nt_kind(nt, st) == NK_CallNode && nt_str(nt, st, "name") &&
+           (sp_streq(nt_str(nt, st, "name"), "undef_method") || sp_streq(nt_str(nt, st, "name"), "remove_method"))) {
+    int rv = nt_ref(nt, st, "receiver");
+    const char *rn = rv >= 0 ? rod_leaf(nt, rv) : NULL;
+    if (rn && !sp_streq(rn, cls)) return 0;
+    av = nt_call_args(nt, st, &n);
+  }
+  for (int a = 0; a < n; a++) {
+    const char *v = sym_or_str_literal(nt, av[a]);
+    if (v && sp_streq(v, meth)) return 1;
+  }
+  return 0;
+}
+/* May the module that `arg` of an include names define ==, in a body of its
+   own or by a module it includes? One that is no constant, or a constant the
+   program assigns (`N = M`), may. */
+static int module_eq(const NodeTable *nt, int arg, int n0, int depth) {
+  const char *leaf = rod_leaf(nt, arg);
+  if (!leaf || depth > 16) return 1;
+  for (int w = 0; w < n0; w++) {
+    NodeKind k = nt_kind(nt, w);
+    if ((k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantTargetNode) &&
+        !class_def_is_module(nt, w) && nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), leaf)) return 1;
+  }
+  for (int m = 0; m < n0; m++) {
+    const char *mn = class_def_opens_frame(nt, m) && class_def_is_module(nt, m) ? class_def_name(nt, m) : NULL;
+    if (!mn || !sp_streq(mn, leaf)) continue;
+    int body = class_def_body(nt, m), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      if (send_alias_stmt_defines(nt, st[k], "==")) return 1;
+      const char *cn = nt_kind(nt, st[k]) == NK_CallNode ? nt_str(nt, st[k], "name") : NULL;
+      if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend"))) continue;
+      int an = 0; const int *av = nt_call_args(nt, st[k], &an);
+      for (int a = 0; a < an; a++) {
+        const char *in = rod_leaf(nt, av[a]);
+        if ((!in || !sp_streq(in, leaf)) && module_eq(nt, av[a], n0, depth + 1)) return 1;
+      }
+    }
+  }
+  return 0;
+}
+/* May class `cls` take an == from a module of the program? An include or
+   prepend that is a statement of another class's or module's body is not
+   its own; one anywhere else may be. */
+static int class_takes_module_eq(const NodeTable *nt, const char *cls, int n0) {
+  for (int id = 0; id < n0; id++) {
+    const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!cn || !(sp_streq(cn, "include") || sp_streq(cn, "prepend"))) continue;
+    int an = 0, eq = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int a = 0; a < an && !eq; a++) eq = module_eq(nt, av[a], n0, 0);
+    if (!eq) continue;
+    int other = 0;
+    for (int m = 0; m < n0 && !other && nt_ref(nt, id, "receiver") < 0; m++) {
+      const char *mn = class_def_opens_frame(nt, m) ? class_def_name(nt, m) : NULL;
+      if (!mn || sp_streq(mn, cls)) continue;
+      int body = class_def_body(nt, m), n = 0;
+      const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int k = 0; k < n && !other; k++) other = st[k] == id;
+    }
+    if (!other) return 1;
+  }
+  return 0;
+}
+/* Does statement st of class cls's body define or undefine ==, or hold a
+   statement that does: in a block, under a condition? */
+static int stmt_settles_eq(const NodeTable *nt, int st, const char *cls, int n0) {
+  if (send_alias_stmt_defines(nt, st, "==") || stmt_undefines(nt, st, cls, "==")) return 1;
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int id = 0; id < n0; id++) {
+    NodeKind ik = nt_kind(nt, id);
+    if (ik != NK_DefNode && ik != NK_CallNode && ik != NK_AliasMethodNode && ik != NK_UndefNode) continue;
+    if ((send_alias_stmt_defines(nt, id, "==") || stmt_undefines(nt, id, cls, "==")) && nt_within(par, id, st)) return 1;
+  }
+  return 0;
+}
+/* Does a body of class `cls` define or undefine == where the alias (statement k of
+   `body`) may name it? One that comes later in the alias's file does not
+   count; one of another file, whose order is not known here, does. */
+static int class_eq_ahead(const NodeTable *nt, const char *cls, int body, int k, int alias, int n0) {
+  for (int d = 0; d < n0; d++) {
+    const char *dn = class_def_is_class(nt, d) ? class_def_name(nt, d) : NULL;
+    if (!dn || !sp_streq(dn, cls)) continue;
+    int b = class_def_body(nt, d), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    if (b == body && k < n) n = k;
+    for (int q = 0; q < n; q++) {
+      if (!stmt_settles_eq(nt, st[q], cls, n0)) continue;
+      if (b == body || st[q] < alias || nt_int(nt, st[q], "node_file", 0) != nt_int(nt, alias, "node_file", 0)) return 1;
+    }
+  }
+  return 0;
+}
+/* Is the `==` that statement k of class m's body names Comparable's: the
+   class or a superclass includes it before the alias runs, with no == of the
+   program's ahead? Order within the alias's file is send_alias_runs_before's.
+   A superclass of another file with one body ran before its subclass's; of
+   several, none is taken. Names are followed as send_alias_leaf_followable
+   follows them: one that two namespaces share, or a Comparable of the
+   program's own, is not. */
+static int comparable_eq_followed(RodIndex *x, const NodeTable *nt, int m, const char *cls, int body, int k, int n0) {
+  int bn = 0, alias = nt_arr(nt, body, "body", &bn)[k];
+  if (anh_find(&x->byleaf, "Comparable") >= 0 && !send_alias_leaf_followable(x, nt, "Comparable", 1, n0)) return 0;
+  if (!send_alias_leaf_followable(x, nt, cls, 0, n0) || class_eq_ahead(nt, cls, body, k, alias, n0) ||
+      class_takes_module_eq(nt, cls, n0)) return 0;
+  if (body_includes_comparable(nt, body, k, -1)) return 1;
+  char cur[256];
+  snprintf(cur, sizeof cur, "%s", cls);
+  int sc = class_def_super(nt, m);
+  for (int hop = 0; hop < 1024; hop++) {   /* (the bound ends a chain of names that loops) */
+    int nd = 0;
+    for (int d = 0; d < n0; d++) {
+      const char *dn = class_def_is_class(nt, d) ? class_def_name(nt, d) : NULL;
+      if (dn && sp_streq(dn, cur)) nd++;
+    }
+    for (int d = 0; d < n0; d++) {
+      const char *dn = class_def_is_class(nt, d) ? class_def_name(nt, d) : NULL;
+      if (!dn || !sp_streq(dn, cur)) continue;
+      int whole = hop > 0 && nd == 1 && nt_int(nt, d, "node_file", 0) != nt_int(nt, alias, "node_file", 0);
+      if (d != m && body_includes_comparable(nt, class_def_body(nt, d), nt->count, whole ? -1 : alias)) return 1;
+      if (sc < 0) sc = class_def_super(nt, d);
+    }
+    if (sc < 0 || nt_kind(nt, sc) != NK_ConstantReadNode) return 0;
+    const char *sup = nt_str(nt, sc, "name");
+    if (!sup || !send_alias_leaf_followable(x, nt, sup, 0, n0) || class_eq_ahead(nt, sup, body, k, alias, n0) ||
+        class_takes_module_eq(nt, sup, n0)) return 0;
+    snprintf(cur, sizeof cur, "%s", sup);
+    sc = -1;
+  }
+  return 0;
+}
+static int comparable_eq_at(const NodeTable *nt, int m, const char *cls, int body, int k, int n0) {
+  RodIndex x;
+  rod_index_build(&x, nt, n0);
+  int r = comparable_eq_followed(&x, nt, m, cls, body, k, n0);
+  rod_index_free(&x, n0);
+  return r;
+}
+/* `alias eql? ==` (or alias_method) where that == is Comparable's. desugar_object_method_aliases
+   makes a forwarder only where the program writes a call of eql?, and a
+   Hash key's comparison is none: it took Object's, identity. The alias becomes
+   `def eql?(o) = equal?(o) || (self <=> o) == 0`, as Comparable#== answers,
+   whatever == the class or a subclass defines later. Where the program names
+   an equal? of its own, which Comparable#== does not call, the identity is
+   `__id__ == o.__id__`; where it names an __id__ of its own too, the alias
+   is left as it is. */
+int desugar_comparable_eql_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, own_equal = -1;
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_opens_cref(nt, m) || !class_def_is_class(nt, m)) continue;
+    const char *cls = class_def_key(c, m);
+    if (!cls || builtin_class_id(cls)) continue;
+    int body = class_def_body(nt, m);
+    int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      int s = st[k];
+      const char *nw = NULL, *od = NULL;
+      alias_pair_names(nt, s, &nw, &od);
+      if (!nw || !od || !sp_streq(nw, "eql?") || !sp_streq(od, "==") ||
+          !comparable_eq_at(nt, m, cls, body, k, n0)) continue;
+      static const char pn[] = "spinel_alias_p0__";
+      if (own_equal < 0) own_equal = oma_named_elsewhere(nt, "equal?", s, n0, 1, NULL);
+      if (own_equal && oma_named_elsewhere(nt, "__id__", s, n0, 1, NULL)) continue;
+      int same;
+      if (own_equal) {
+        int oid = fwd_new_call(nt, local_read_like(nt, s, pn), "__id__", -1);
+        nt_copy_loc(nt, oid, s);
+        int sid = fwd_new_call(nt, fwd_new_node_like(nt, s, "SelfNode"), "__id__", -1);
+        nt_copy_loc(nt, sid, s);
+        same = fwd_new_call(nt, sid, "==", oid);
+      }
+      else same = fwd_new_call(nt, -1, "equal?", local_read_like(nt, s, pn));
+      int cmp = fwd_new_call(nt, fwd_new_node_like(nt, s, "SelfNode"), "<=>", local_read_like(nt, s, pn));
+      nt_set_ignore_visibility(nt, cmp, 1);   /* (Comparable#== calls a private <=> too) */
+      int zero = fwd_new_node_like(nt, s, "IntegerNode");
+      nt_node_set_int(nt, zero, "value", 0);
+      int eq = fwd_new_call(nt, cmp, "==", zero);
+      nt_copy_loc(nt, same, s); nt_copy_loc(nt, cmp, s); nt_copy_loc(nt, eq, s);
+      int either = fwd_new_node_like(nt, s, "OrNode");
+      nt_node_set_ref(nt, either, "left", same);
+      nt_node_set_ref(nt, either, "right", eq);
+      int rp = fwd_new_node_like(nt, s, "RequiredParameterNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
+      nt_node_set_str(nt, rp, "name", pn);
+      nt_node_set_arr(nt, ps, "requireds", &rp, 1);
+      int bd = fwd_new_node_like(nt, s, "StatementsNode"), fd = fwd_new_node_like(nt, s, "DefNode");
+      nt_node_set_arr(nt, bd, "body", &either, 1);
+      nt_node_set_str(nt, fd, "name", "eql?");
+      nt_node_set_ref(nt, fd, "parameters", ps);
+      nt_node_set_ref(nt, fd, "body", bd);
+      nt_node_set_ref(nt, fd, "receiver", -1);
+      nt_node_set_int(nt, fd, "alias_forwarder", 1);
+      st = nt_arr(nt, body, "body", &n);
+      int *out = malloc(sizeof(int) * (size_t)n);
+      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
+      memcpy(out, st, sizeof(int) * (size_t)n);
+      out[k] = fd;
+      nt_node_set_arr(nt, body, "body", out, n);
+      free(out);
+      st = nt_arr(nt, body, "body", &n);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 static int rod_above_defines(RodIndex *x, const NodeTable *nt, int m, const char *meth);
 /* Does a header of the class or module named `q` (qualified; NULL when the

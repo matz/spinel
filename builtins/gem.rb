@@ -18,6 +18,10 @@ module Gem
 
   def self.win_platform? = false
   def self.java_platform? = false
+  def self.ruby
+    path = ::RbConfig.ruby
+    /\s/.match?(path) ? "\"#{path}\"" : path
+  end
   def self.ruby_version = Version.new(RUBY_VERSION)
   def self.platforms = []
   # no gem is activated in a compiled program, so no spec is loaded

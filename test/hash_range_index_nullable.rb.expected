@@ -1,0 +1,7 @@
+:x
+5
+{1...4 => :x, 1..2 => 5}
+[1, :y, 4]
+"undefined method '[]=' for nil"
+FrozenError
+set 1..3 9

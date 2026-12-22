@@ -398,7 +398,7 @@ int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b) {
     if (!b) return 1;
     int cptr = view_const_slot(c, h->node);   /* its slot, held by emit_const_recv_wrap */
     if (cptr) buf_printf(b, "(*_p%d)", cptr);
-    else emit_const_slot_read(c, h->node, h->lv, h->lv->name, 0, 0, b);
+    else if (!emit_const_cmx_slot_read(c, h->node, h->lv, b)) emit_const_slot_read(c, h->node, h->lv, h->lv->name, 0, 0, b);
     return 1;
   }
   case HK_CVAR:

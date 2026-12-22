@@ -318,6 +318,7 @@ int an_calls_named_any(Compiler *c, const char *const *names, int n0, int **out)
 int an_calls_named_if(Compiler *c, int (*pred)(const char *), int n0, int **out);
 /* The same for the calls passed a block argument (`&x`). */
 int an_calls_with_block_arg(Compiler *c, int n0, int **out);
+const int *an_instance_lookup_prelude(Compiler *c, int site, int *count);
 /* The local variable writes named `name`, ascending, the same way. */
 int an_local_writes_named_first(Compiler *c, const char *name);
 int an_local_writes_named_next(int id);
@@ -745,10 +746,10 @@ void class_unpin_ivar(ClassInfo *ci, const char *name);
 /* 1 if a seed still pins the slot against a value of type `vt`; a Hash
    keyed by boxed values reaching a Hash the seed keys by one class drops
    the seed (see seed_form_gives_way in analyze.c) */
-int class_ivar_pin_holds(ClassInfo *ci, const char *name, TyKind vt);
-int param_seed_holds(LocalVar *lv, TyKind at);
+int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt);
+int param_seed_holds(Compiler *c, LocalVar *lv, TyKind at);
 int param_seed_takes_bigint(LocalVar *lv, TyKind at);
-int ret_seed_holds(Scope *s, TyKind r);
+int ret_seed_holds(Compiler *c, Scope *s, TyKind r);
 /* A version a later definition replaces, which a version entry may still run, whose
    body answers, at any value it can return, a type its return seed cannot hold: the seed is dropped there.
    The signature describes the method its class ends with. */
@@ -1703,6 +1704,7 @@ int desugar_builtin_ivars(Compiler *c);
 int desugar_builtin_ivars_subclasses(Compiler *c);
 int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m = @x } -> instance_variable_get(:@x) */
 int desugar_send_aliases(Compiler *c);
+int desugar_comparable_eql_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
 int desugar_sclass_cond_builtin_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
@@ -2012,5 +2014,6 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
+extern int g_fixpoint_total_rounds;
 int register_ie_block_ivars(Compiler *c);
 #endif

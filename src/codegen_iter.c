@@ -889,7 +889,11 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     /* a proc value drives the yields; the site's own block is not this one */
     block = !fwd_encl && (fwd_yield_proc || block_arg_typed_nil(c, id)) ? -1 : g_cg.yield.block_id;
   }
-  if (g_ren.n + m->nlocals >= MAX_RENAME) { free(yprocbuf.p); return 0; }
+  /* (past the budget the call runs the method's proc form; where that clone is not written -- none was made, or no
+     call was found to run it (pf_settle_blk_cell_clones) -- the splice is the only code there is, and the table grows
+     to hold it) */
+  int pfm = scope_proc_form_of(c, mi);
+  if (g_ren.n + m->nlocals >= MAX_RENAME && pfm >= 0 && proc_form_live(c, pfm)) { free(yprocbuf.p); return 0; }
   /* Pre-check: every body local must have an emittable type. Bail BEFORE
      writing anything (a mid-emit bail would leave an unbalanced `{`). */
   for (int i = 0; i < m->nlocals; i++) {
@@ -3110,7 +3114,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
          Range one did not build) */
       else if (nx_bt != TY_UNKNOWN && nx_bt != TY_VOID && nx_bt != TY_NIL && nx_bt != TY_POLY && is_scalar_ret(nx_bt) &&
                (nx_bt == TY_FLOAT || nx_bt == TY_RANGE || nx_bt == TY_FLOAT_RANGE || nx_bt == TY_STR_RANGE ||
-                nx_bt == TY_RATIONAL || nx_bt == TY_COMPLEX || nx_bt == TY_TIME)) {
+                nx_bt == TY_RATIONAL || nx_bt == TY_COMPLEX || nx_bt == TY_TIME || nx_bt == TY_CLASS)) {
         emit_ctype(c, nx_bt, b);
         buf_printf(b, " _t%d = %s; ", nx_tmp, res_zero(c, nx_bt, 0));
         if (emit_bv_root(c, bbody, nx_bt, nx_tmp, b)) buf_puts(b, " ");   /* a String Range's ends */
@@ -4191,6 +4195,19 @@ void emit_str_elem_param(Compiler *c, int block, const char *param, const char *
   else
     buf_printf(b, " const char *lv_%s = sp_strbuf_read(%s);", local, element);
 }
+/* The same for an element made fresh each turn (`bytes`, the step's answer),
+   which no list holds: as bytes it is rooted for the turn */
+void emit_fresh_str_elem_param(Compiler *c, int block, const char *param, const char *local,
+                               const char *bytes, Buf *b) {
+  Scope *scope = param ? comp_scope_of(c, block) : NULL;
+  LocalVar *slot = scope ? scope_local(scope, param) : NULL;
+  if ((slot && slot->type == TY_POLY) || elem_param_is_handle(c, slot, TY_STRING)) {
+    char element[128];
+    snprintf(element, sizeof element, "sp_String_new_shared(%s)", bytes);
+    emit_str_elem_param(c, block, param, local, element, b);
+  }
+  else buf_printf(b, " const char *lv_%s = %s; SP_GC_ROOT_STR(lv_%s);", local, bytes, local);
+}
 
 /* Block iteration lowered to an inline C for-loop. Handles n.times,
    array.each, range.each, n.upto/downto. Returns 1 if handled. */
@@ -5210,7 +5227,7 @@ static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
    to the loop. Emit the Array or generator cleanup after popping the frame. */
 static void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "int _retf%d = 0;\n", eid);
-  emit_redo_region_open(b, eid, indent);
+  emit_restart_region_open(b, eid, indent);
   emit_indent(b, indent); buf_printf(b, "int _excf%d = 0;\n", eid);
   emit_indent(b, indent); buf_printf(b, "const char *_excmsg%d = NULL; SP_GC_ROOT_STR(_excmsg%d);\n", eid, eid);
   emit_indent(b, indent); buf_printf(b, "const char *_exccls%d = NULL;\n", eid);
@@ -5243,7 +5260,7 @@ static EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
 
 static void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent) {
   emit_indent(b, indent); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
-  emit_redo_region_close(b, completed, indent);
+  emit_restart_region_close(b, completed, indent);
   emit_ensure_exit(c, completed, b, indent);
 }
 
@@ -8531,13 +8548,28 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    callable is never nil (an_fwd_block_never_nil, a guard such as `return
    to_enum unless block` included): with none the call answers as written
    blockless (an Enumerator, a count, a sum), which the driver does not
-   build, and the call stays unrouted. */
+   build, and the call stays unrouted. Any other local or instance variable typed as a callable, or boxed,
+   (`def go(v, f) = v.is_a?(Array) ? v.map(&f) : v`, v an Array only under
+   its guard, so the desugar saw a boxed receiver and kept the `&f`) is
+   taken too, and the driver's emitters raise for a nil the desugar's own
+   test left (emit_fwd_proc_nil_check). */
+static int fwd_block_typed_callable(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  int ex = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
+  /* (only a read: the driver evaluates its callable before the receiver) */
+  if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
+      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode))
+    return 0;
+  TyKind xt = infer_type(c, ex);
+  return xt == TY_PROC || xt == TY_METHOD || xt == TY_CURRY || xt == TY_POLY;   /* (a boxed one is converted as it is for a boxed receiver) */
+}
 int fwd_typed_ary_to_driver(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
   if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 ||
-      !(an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) || !ty_is_array(repr_as_ty(c, recv)) ||
-      !an_fwd_block_never_nil(c, id))
+      !ty_is_array(repr_as_ty(c, recv)) ||
+      (!((an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) && an_fwd_block_never_nil(c, id)) &&
+       !fwd_block_typed_callable(c, id)))
     return 0;
   return repr_of(c, recv).kind != RK_BOXED;
 }
@@ -8816,6 +8848,11 @@ static int emit_enum_stream_walk(Compiler *c, int id, int recv, int block, int e
   return 1;
 }
 
+/* A typed Array's call the driver runs has no answer for a nil block */
+void emit_fwd_proc_nil_check(int proc, const char *name, Buf *b) {
+  buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_unrouted(\"NotImplementedError\", \"spinel: Array#%s with a nil block is not supported\"); ",
+             proc, name);
+}
 /* Dispatch a real callable through the Enumerable driver. A user
    class that owns the name gets first refusal in the caller. */
 static int emit_forwarded_iteration(Compiler *c, int id, int irecv, const char *inm, int rfb, Buf *b, int indent) {
@@ -8827,6 +8864,7 @@ static int emit_forwarded_iteration(Compiler *c, int id, int irecv, const char *
   emit_indent(b, indent);
   emit_root_ptr(b, "sp_Proc", tp0, pb0.p, "\n");
   free(pb0.p);
+  if (repr_of(c, irecv).kind != RK_BOXED && !an_fwd_block_never_nil(c, id)) { emit_indent(b, indent); emit_fwd_proc_nil_check(tp0, inm, b); buf_puts(b, "\n"); }
   Buf rb0; memset(&rb0, 0, sizeof rb0); emit_boxed(c, irecv, &rb0);
   /* a Class value in the slot (`@k.each(&pr)`, each a method of K's
      singleton class): the class-side arms of the poly dispatch take it

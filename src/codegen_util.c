@@ -1283,8 +1283,21 @@ void unit_file_key(const NodeTable *nt, int node, char *out, size_t sz) {
    fits and no site that cuts g_nren back has anything to free. */
 CgRenames g_ren;
 
+/* Grow the table to hold `need` entries, the new slots empty Bufs. */
+void ren_reserve(int need) {
+  if (need <= g_ren.cap) return;
+  int old = g_ren.cap, cap = old;
+  SP_VEC_ENSURE(g_ren.from, cap, need, 128);
+  cap = old;
+  SP_VEC_ENSURE(g_ren.to, cap, need, 128);
+  memset(g_ren.from + old, 0, sizeof *g_ren.from * (size_t)(cap - old));
+  memset(g_ren.to + old, 0, sizeof *g_ren.to * (size_t)(cap - old));
+  g_ren.cap = cap;
+}
+
 /* Push the entry renaming `from` to the formatted name; returns that name. */
 const char *ren_push(const char *from, const char *to_fmt, ...) {
+  ren_reserve(g_ren.n + 1);
   buf_setf(&g_ren.from[g_ren.n], "%s", from);
   va_list ap; va_start(ap, to_fmt);
   buf_vsetf(&g_ren.to[g_ren.n], to_fmt, ap);
@@ -1311,6 +1324,7 @@ void ren_copy_out(RenCopy *k, int from, int n) {
 }
 /* Write the copied entries back into slots [from, from + k->n). */
 void ren_copy_in(const RenCopy *k, int from) {
+  ren_reserve(from + k->n);
   for (int i = 0; i < k->n; i++) {
     buf_setf(&g_ren.from[from + i], "%s", k->f[i]);
     buf_setf(&g_ren.to[from + i], "%s", k->t[i]);
@@ -1675,51 +1689,68 @@ int ie_nil_ivar_read(Compiler *c, int node) {
   return g_cg.self.ie_nil_ivars && ie_class_of(c, node) < 0;
 }
 CgRedoState g_redo;
-/* What stands open where each label is placed: frames, ensure regions, rescue clauses. */
-static int g_redo_exc_base[64], g_redo_ensure_base[64], g_redo_rescue_base[64];
-/* Opens a redo label for the body `owner` and answers it; 0 when the stack is full. */
+CgRestart restart_target(int label) {
+  return (CgRestart){ label, g_cg.fn.exc_frame_depth, g_cg.fn.rescue_save_depth, g_cg.fn.ensure_depth };
+}
+
 int redo_label_push(int owner) {
   if (g_cg.fn.redo_depth >= (int)(sizeof g_redo.stack / sizeof g_redo.stack[0])) return 0;
-  g_redo.owner[g_cg.fn.redo_depth] = owner;
-  g_redo_exc_base[g_cg.fn.redo_depth] = g_cg.fn.exc_frame_depth;
-  g_redo_ensure_base[g_cg.fn.redo_depth] = g_cg.fn.ensure_depth;
-  g_redo_rescue_base[g_cg.fn.redo_depth] = g_cg.fn.rescue_save_depth;
-  return g_redo.stack[g_cg.fn.redo_depth++] = ++g_tmp;
-}
-static void emit_redo_frame_pops(Buf *b, int exc_base, int rescue_base) {
-  int pops = g_cg.fn.exc_frame_depth - exc_base;
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-  emit_rescue_pops_to(b, rescue_base);
+  int i = g_cg.fn.redo_depth++;
+  g_redo.owner[i] = owner;
+  g_redo.stack[i] = restart_target(++g_tmp);
+  return g_redo.stack[i].label;
 }
 
-/* Leave each protected region on the way back to the block or loop body. */
-void emit_redo_transfer(Buf *b) {
-  int top = g_cg.fn.redo_depth - 1;
-  if (g_cg.fn.ensure_depth > g_redo_ensure_base[top]) {
-    EnsureCtx *region = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-    region->has_redo = 1;
-    buf_printf(b, "_redof%d = 1; ", region->lid);
-    emit_redo_frame_pops(b, region->exc_base, region->rescue_base);
-    buf_printf(b, "goto _ensure%d;", region->lid);
-    return;
+/* Leave one protected region at a time. A retry stays inside the ensure
+   of its own begin, but crosses any ensure opened in the rescue body. */
+static void emit_restart(Buf *b, CgRestart target, int retry) {
+  EnsureCtx *region = g_cg.fn.ensure_depth > target.ensure_base ? &g_eh.ensure[g_cg.fn.ensure_depth - 1] : NULL;
+  if (region) {
+    if (retry) region->has_retry = 1;
+    else region->has_redo = 1;
+    buf_printf(b, "_%sf%d = 1; ", retry ? "retry" : "redo", region->lid);
   }
-  emit_redo_frame_pops(b, g_redo_exc_base[top], g_redo_rescue_base[top]);
-  emit_loop_latch_poll(b, " ");
-  buf_printf(b, "goto _redo_%d;", g_redo.stack[top]);
+  emit_frame_unwind(b, region ? region->exc_base : target.exc_base,
+                    region ? region->rescue_base : target.rescue_base, NULL);
+  if (region) buf_printf(b, "goto _ensure%d;", region->lid);
+  else {
+    if (!retry) emit_loop_latch_poll(b, " ");
+    buf_printf(b, "goto _%s_%d;", retry ? "retry" : "redo", target.label);
+  }
 }
 
-void emit_redo_region_open(Buf *b, int label, int indent) {
-  if (g_cg.fn.redo_depth <= 0) return;
-  emit_indent(b, indent);
-  buf_printf(b, "int _redof%d = 0; (void)_redof%d;\n", label, label);
+void emit_retry_jump(Compiler *c, int id, Buf *b) {
+  if (!g_cg.fn.retry.label) { unsupported(c, id, "retry (outside rescue)"); return; }
+  emit_restart(b, g_cg.fn.retry, 1);
+}
+void emit_redo_transfer(Buf *b) {
+  emit_restart(b, g_redo.stack[g_cg.fn.redo_depth - 1], 0);
 }
 
-void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent) {
-  if (!region->has_redo) return;
-  emit_indent(b, indent);
-  buf_printf(b, "if (_redof%d) { ", region->lid);
-  emit_redo_transfer(b);
-  buf_puts(b, " }\n");
+void emit_restart_region_open(Buf *b, int label, int indent) {
+  if (g_cg.fn.redo_depth > 0) {
+    emit_indent(b, indent);
+    buf_printf(b, "int _redof%d = 0; (void)_redof%d;\n", label, label);
+  }
+  if (g_cg.fn.retry.label) {
+    emit_indent(b, indent);
+    buf_printf(b, "int _retryf%d = 0; (void)_retryf%d;\n", label, label);
+  }
+}
+
+void emit_restart_region_close(Buf *b, const EnsureCtx *region, int indent) {
+  if (region->has_redo) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_redof%d) { ", region->lid);
+    emit_redo_transfer(b);
+    buf_puts(b, " }\n");
+  }
+  if (region->has_retry) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_retryf%d) { ", region->lid);
+    emit_restart(b, g_cg.fn.retry, 1);
+    buf_puts(b, " }\n");
+  }
 }
 /* When a direct instance_exec/eval splice is wrapped in a do{}while(0), this
    holds the C result temp so a top-level `next <v>` captures its value before
@@ -1880,13 +1911,19 @@ const char *proc_ret_slot(void) {
    codegen_internal.h. */
 CgEnsureStacks g_eh;
 
-/* rescue bodies crossed by an exit to frame-depth pop_base: those entered at or
-   deeper than pop_base (their exc_base >= pop_base). */
-int rescues_crossed(int pop_base) {
-  int k = 0;
-  for (int i = 0; i < g_cg.fn.rescue_save_depth; i++)
-    if (g_eh.rescue_save[i].exc_base >= pop_base) k++;
-  return k;
+/* Both throw and a block break can skip a rescue operand or body.
+   Only an ensure can also have a cause in flight at the landing. */
+void emit_jump_handler_save(Buf *b, int indent, int t) {
+  emit_indent(b, indent);
+  buf_printf(b, "int _handlers%d = sp_rescue_sp;", t);
+  if (g_cgp.uses_ensure) buf_printf(b, " void *_cause%d = sp_inflight_cause;", t);
+  buf_puts(b, "\n");
+}
+void emit_jump_handler_restore(Buf *b, int indent, int t) {
+  emit_indent(b, indent);
+  buf_printf(b, "sp_rescue_sp = _handlers%d;", t);
+  if (g_cgp.uses_ensure) buf_printf(b, " sp_inflight_cause = _cause%d;", t);
+  buf_puts(b, "\n");
 }
 /* Pop the handlers of the rescue bodies entered since `rescue_base` (the
    g_rescue_save_depth an ensure or a loop recorded on entry). The frame
@@ -1899,17 +1936,14 @@ void emit_rescue_pops_to(Buf *b, int rescue_base) {
 /* A break or next leaving the innermost C loop: the frames and the rescue
    handlers opened inside its body. */
 void emit_loop_unwind(Buf *b) {
-  int pops = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
-  if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-  emit_rescue_pops_to(b, g_cg.loop.rescue_base);
+  emit_frame_unwind(b, g_cg.loop.exc_base, g_cg.loop.rescue_base, NULL);
 }
-int emit_frame_unwind(Buf *b, int pop_base, const char *guard) {
-  int pops = g_cg.fn.exc_frame_depth - pop_base;
-  int k = rescues_crossed(pop_base);
-  if (pops <= 0 && k == 0) return 0;
+int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard) {
+  int pops = g_cg.fn.exc_frame_depth - exc_base;
+  if (pops <= 0 && g_cg.fn.rescue_save_depth <= rescue_base) return 0;
   if (guard) buf_printf(b, "if (%s) { ", guard);
   if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-  if (k > 0) buf_printf(b, "sp_rescue_sp -= %d; ", k);
+  emit_rescue_pops_to(b, rescue_base);
   if (guard) buf_puts(b, "}");
   return 1;
 }
@@ -2283,7 +2317,6 @@ int bigl_shift_text(Compiler *c, int call, char *out, size_t cap) {
   return 1;
 }
 CgProgFlags g_cgp = { .tu_poly_values = 1 };
-CgSubBang g_sub_bang = { .id = -1, .chk_id = -1 };
 /* A value written into a TYPED array's element slot. A value decided at
    run time (poly) goes through the element check, which stores its own kind
    and refuses a foreign one with TypeError rather than coercing it (#4481);
@@ -4509,6 +4542,41 @@ static void emit_const_mixin_choice(ConstMixinChoice choice, int bytes, Buf *b) 
   }
 }
 
+/* A held constant's read (holder_slot_buf, a String's handle) that names a constant a conditional include or
+   prepend brings (elab_const_keys's cmx_mod, as emit_constant_expr reads it): the module's where the run made
+   the class hold it; where it did not, the one later in the lookup (cmx_alt) where that one is held alike, and
+   CRuby's NameError otherwise. The text stays an lvalue. 0 where the read is no such one. */
+int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (!lv || id < 0 || nt_kind(nt, id) != NK_ConstantReadNode || const_has_flag(lv)) return 0;
+  int cmod = (int)nt_int(nt, id, "cmx_mod", 0) - 1, ccls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
+  if (cmod < 0 || ccls < 0 || cmod >= c->nclasses || ccls >= c->nclasses) return 0;
+  int alt = (int)nt_int(nt, id, "cmx_alt", 0) - 1;
+  const LocalVar *lb = NULL;
+  if (alt >= 0) {
+    int own = nt_const_id(nt, id);
+    nt_const_id_set((NodeTable *)nt, id, alt);
+    lb = comp_const_at(c, id);
+    nt_const_id_set((NodeTable *)nt, id, own);
+    if (lb && (lb == lv || const_has_flag(lb) || lb->type != lv->type)) lb = NULL;
+    if (lb) {
+      Repr ra = repr_of_slot(c, lv), rb = repr_of_slot(c, lb);
+      if (ra.kind != rb.kind || ra.as_ty != rb.as_ty || ra.handle != rb.handle || ra.big != rb.big) lb = NULL;
+    }
+  }
+  if (lb) {
+    buf_printf(b, "(*(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? &cst_%s : &cst_%s))", ccls, cmod, lv->name, lb->name);
+    return 1;
+  }
+  const char *cn = class_ruby_name(c, ccls), *nm = nt_str(nt, id, "name");
+  buf_printf(b, "(*((sp_class_le((sp_Class){%d}, (sp_Class){%d}) || (sp_raise_cls(\"NameError\", \"uninitialized constant ", ccls, cmod);
+  emit_c_escaped(b, cn ? cn : "");
+  buf_puts(b, "::");
+  emit_c_escaped(b, nm ? nm : "");
+  buf_printf(b, "\"), 0)), &cst_%s))", lv->name);
+  return 1;
+}
+
 int emit_const_get_mixin(Compiler *c, int id, int k, const char *nm, const LocalVar *lv, Buf *b) {
   ConstMixinChoice choice;
   if (!const_mixin_choice(c, id, k, nm, lv, &choice)) return 0;
@@ -5716,6 +5784,7 @@ int call_never_returns(Compiler *c, int id) {
   if (recv >= 0 && call_never_returns(c, recv)) return 1;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
+  if (cplan_instance_lookup_closed(c, id)) return 1;
   /* nor an untyped self call to a method whose one statement is a call on a
      raise's value (`def engines = (raise "x").select { ... }`): the raise
      runs first, and the method never answers. Not one a subclass overrides
@@ -7457,6 +7526,7 @@ int bsub_op_call(Compiler *c, int id, const char *name) {
    written (#5117). */
 int proc_form_live(Compiler *c, int s) {
   Scope *pf = &c->scopes[s];
+  if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
   if (si < 0 || c->scopes[si].reachable) return 1;

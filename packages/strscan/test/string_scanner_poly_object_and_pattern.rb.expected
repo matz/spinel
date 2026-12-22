@@ -1,0 +1,17 @@
+2
+"a"
+"abc"
+1
+"def"
+nil
+2
+5
+", g"
+", g"
+2
+true
+[:reader, /-+/]
+2
+1
+no implicit conversion of Integer into String
+no implicit conversion of nil into String

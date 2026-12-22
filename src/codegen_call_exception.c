@@ -1172,15 +1172,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "); SP_GC_ROOT(_t%d); ", tcz);
       g_cg.fn.raise_cz = tcz;
     }
-    if (ac == 0) {
-      /* a bare re-raise keeps the handled exception's own cause (#3745) */
-      if (g_cg.fn.rescue_cls) buf_printf(b, "(sp_reraise_current = 1, sp_raise_cls(%s, %s))", g_cg.fn.rescue_cls, g_cg.fn.rescue_msg);
-      /* outside a rescue the exception in flight is still re-raised: an ensure
-         reached while unwinding carries one (#8374). Without one the message
-         is "" (#3711). */
-      else buf_puts(b, "(sp_cur_handled() ? sp_raise_exc((volatile sp_Exception *)sp_cur_handled())"
-                       " : sp_raise(sp_exc_no_msg))");
-    }
+    if (ac == 0) buf_puts(b, "sp_raise_bare()");
     else if (ac == 1 && nt_type(nt, av[0]) &&
              (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
              !raise_const_read_early(c, av[0]) &&

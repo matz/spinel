@@ -121,8 +121,8 @@ static uint64_t payload(sp_RbVal v) {
     return bits;
 }
 static int name_immortal(const char *s) {
-    unsigned char tag = s ? (unsigned char)s[-1] : 0xff;
-    return tag == 0xff || tag == 0xfb || tag == 0xf1;
+    unsigned char tag = s ? (unsigned char)s[-1] : SP_STR_MARKER_STATIC;
+    return tag == SP_STR_MARKER_STATIC || tag == SP_STR_MARKER_STATIC_HDR || tag == SP_STR_MARKER_FROZEN;
 }
 static int same_key(sp_RbVal a, sp_RbVal b, uint64_t bp) {
     if (a.tag != b.tag || a.cls_id != b.cls_id || payload(a) != bp) return 0;
@@ -302,14 +302,14 @@ static int live(sp_cext_handle *h, int full) {
         const char *s = v.v.s;
         if (!s) return 0;
         unsigned char tag = (unsigned char)s[-1];
-        if (tag == 0xff || tag == 0xfb || tag == 0xf1) return 1; /* immortal */
+        if (tag == SP_STR_MARKER_STATIC || tag == SP_STR_MARKER_STATIC_HDR || tag == SP_STR_MARKER_FROZEN) return 1; /* immortal */
         const sp_str_hdr *view = ((const sp_str_hdr *)(s - 1)) - 1;
-        if (tag == 0xf9) return !full || view->hash == (uint64_t)sp_gc_mark_gen;
+        if (tag == SP_STR_MARKER_RETIRED) return !full || view->hash == (uint64_t)sp_gc_mark_gen;
         const void *owner;
-        if (tag == 0xfd) {
+        if (tag == SP_STR_MARKER_PAYLOAD) {
             owner = view->next;
             if (!owner) return 1;
-        } else if ((tag | 0x04) == 0xfe) {
+        } else if ((tag | 0x04) == SP_STR_MARKER_HEAP) {
             owner = SP_STR_BORN_LINK(view);
             if (!owner || (const char *)owner + sizeof(struct sp_String_s) != (const char *)view)
                 return !full;

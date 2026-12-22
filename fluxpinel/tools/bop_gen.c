@@ -237,6 +237,12 @@ static const char *box(Str *s, TyKind k, int oint, const char *expr) {
   /* box_nil names a function (sp_box_oint); box_text renders $e */
   if (oint && tr->box_nil) { str_printf(s, "%s(%s)", tr->box_nil, expr); return NULL; }
   if (!tr->box_text) return "result kind with no box";
+  if (ty_is_hash(k) && k != TY_POLY_POLY_HASH) {
+    str_puts(s, "fx_bop_poly_hash(recv, ");
+    render(s, tr->box_text, expr);
+    str_puts(s, ")");
+    return NULL;
+  }
   render(s, tr->box_text, expr);
   return NULL;
 }

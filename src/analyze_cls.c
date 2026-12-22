@@ -9031,6 +9031,19 @@ int cls_fact_join_settle(Compiler *c) {
   cfj_us.held = 0;
   return cfj_verify(c, 2);
 }
+/* See compiler.h. */
+int cls_family_base(Compiler *c, const int *cls, int n) {
+  if (!c || !cls || n < 2) return -1;
+  int j = -1;
+  for (int i = 0; i < n; i++) {
+    int k = cls[i];
+    if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) ||
+        class_is_exc_subclass(c, k) || !cfj_plain_chain(c, k)) return -1;
+    j = j < 0 ? k : cfj_lca(c, j, k);
+    if (j < 0) return -1;
+  }
+  return j;
+}
 int cls_fact_join(Compiler *c, int a, int b) {
   if (!c || a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses) return -1;
   /* (before the class facts are made, no use is known: no join) */

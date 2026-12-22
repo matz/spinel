@@ -3082,6 +3082,23 @@ int cplan_bare_kernel(Compiler *c, int id);
    A caller switches on the answer. */
 typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+/* Does a bare output call `id` (puts, print, p, pp, printf, warn, putc) reach
+   Kernel rather than a method on self's chain, an undef, a top-level def, or
+   an Object/main mixin? */
+int cplan_kernel_output_reaches(Compiler *c, int id, const char *name, int iec, int emc);
+/* Is Kernel function call `id` (with receiver `recv`) unshadowed by self's
+   chain, an undef, or a block-carrying top-level def? */
+int cplan_kernel_fn_unshadowed(Compiler *c, int id, int recv, int iec, int emc);
+/* Scope index of the top-level def that bare blockless non-yielding call `id`
+   dispatches to directly (unshadowed by self's chain, an undef, or a root-
+   override subclass switch), or -1. Sets *ecls_out to the effective enclosing
+   class id when non-NULL and a def is returned. */
+int cplan_bare_top_def(Compiler *c, int id, int iec, int emc, int *ecls_out);
+/* Does a bare call of `snm` inside singleton class body `sclass_node` reach a
+   program method (top-level def, Object/Kernel/Module/Class/BasicObject
+   reopening or mixin, or singleton def/extend/define_singleton_method inside
+   the body)? */
+int cplan_sclass_body_reaches_user(Compiler *c, int sclass_node, const char *snm);
 /* Does the self the code names own receiverless call id (cplan_bare_owned of
    cplan_bare_self_at), a method of the program's on its chain? That chain sits
    ABOVE Kernel in the ancestry, so its member wins and Kernel's arm must stand

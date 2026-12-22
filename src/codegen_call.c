@@ -31252,41 +31252,26 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      a block-carrying call, and a callee that yields (its C signature grows a
      block parameter). */
   {
+    int ecls0 = -1;
     const char *bn0 = nt_str(c->nt, id, "name");
-    int bmi0 = bn0 ? call_target(c, id, -1, bn0, CT_TOP, NULL) : -1;
-    if (bmi0 >= 0 && nt_ref(c->nt, id, "receiver") < 0 &&
-        nt_ref(c->nt, id, "block") < 0 &&
-        !(bmi0 < c->nscopes && c->scopes[bmi0].yields)) {
-      Scope *esc0 = comp_scope_of(c, id);
-      int ecls0 = g_cg.self.ie_class_id >= 0 ? g_cg.self.ie_class_id : esc0 ? esc0->class_id : -1;   /* #7213 */
-      /* (self's chain owns the name ahead of Object: a method or reader of an instance_eval arm's class, of the
-         class a copy is made for, or of the scope's; a class or module body's own class method) */
-      int shad0 = cplan_kernel_owned(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
-                  cplan_kernel_undef_at(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
-      /* a descendant of self's class overrides the def: the dispatch on
-         self's class below, the def its default (cplan_self_root_override) */
-      if (!shad0 && g_cg.self.ie_class_id < 0 && (g_cg.self.emitting_class_id < 0 || g_cg.self.emitting_class_id == ecls0) &&
-          cplan_root_switch(c, id, ecls0)) shad0 = 1;
-      /* Module#name on a class precedes a top-level def on Object. */
-      if (!shad0 && g_cg.self.ie_class_id < 0 && is_class_name_name(bn0) && call_is_cmethod_class_name(c, id)) shad0 = 1;
-      if (!shad0) {
-        if (emit_or_take_back(c, id, b, emit_operands_in_order)) return;
-        /* (a private top-level def the run may not have made yet, called where self is no main: the def's entry
-           raises naming main, so the raise where its version cell is still unset names this self) */
-        const LocalVar *lg = ecls0 >= 0 ? cplan_top_def_live_cell_var(c, id, bn0) : NULL;
-        if (lg) {
-          buf_puts(b, "((");
-          buf_printf(b, repr_slot_kind(c, lg) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL", lg->name);
-          buf_puts(b, ") ? (");
-          emit_method_call(c, id, b);
-          buf_puts(b, ") : (");
-          emit_self_undef_raise(c, id, b);
-          buf_puts(b, "))");
-          return;
-        }
+    if (cplan_bare_top_def(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id, &ecls0) >= 0 &&
+        !(g_cg.self.ie_class_id < 0 && bn0 && is_class_name_name(bn0) && call_is_cmethod_class_name(c, id))) {
+      if (emit_or_take_back(c, id, b, emit_operands_in_order)) return;
+      /* (a private top-level def the run may not have made yet, called where self is no main: the def's entry
+         raises naming main, so the raise where its version cell is still unset names this self) */
+      const LocalVar *lg = ecls0 >= 0 ? cplan_top_def_live_cell_var(c, id, bn0) : NULL;
+      if (lg) {
+        buf_puts(b, "((");
+        buf_printf(b, repr_slot_kind(c, lg) == RK_BOXED ? "!sp_poly_eq(gv_%s, sp_box_int(0LL))" : "gv_%s != 0LL", lg->name);
+        buf_puts(b, ") ? (");
         emit_method_call(c, id, b);
+        buf_puts(b, ") : (");
+        emit_self_undef_raise(c, id, b);
+        buf_puts(b, "))");
         return;
       }
+      emit_method_call(c, id, b);
+      return;
     }
   }
   const NodeTable *nt = c->nt;

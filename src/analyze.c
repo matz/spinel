@@ -39921,13 +39921,11 @@ static int mark_nullable_thread_params(Compiler *c) {
     const char *tn = nt_str(nt, id, "name");
     int tr = nt_ref(nt, id, "receiver"), tb = nt_ref(nt, id, "block");
     if (!tn || !sp_streq(tn, "new") || !recv_is_const(c, nt, tr, "Thread") || tb < 0 || nt_kind(nt, tb) != NK_BlockNode) continue;
-    int tp = nt_ref(nt, tb, "parameters"), ti = tp >= 0 ? nt_ref(nt, tp, "parameters") : -1;
-    int ta = nt_ref(nt, id, "arguments"), tac = 0, trn = 0;
+    int ta = nt_ref(nt, id, "arguments"), tac = 0;
     const int *tav = ta >= 0 ? nt_arr(nt, ta, "arguments", &tac) : NULL;
-    const int *treq = ti >= 0 ? nt_arr(nt, ti, "requireds", &trn) : NULL;
     Scope *tbs = comp_scope_of(c, tb);
-    for (int k = 0; k < trn && k < tac && tbs; k++) {
-      const char *pn = nt_str(nt, treq[k], "name");
+    for (int k = 0; k < tac && tbs; k++) {
+      const char *pn = block_param_name(c, tb, k);
       LocalVar *p = pn ? scope_local(tbs, pn) : NULL;
       if (!p || !p->is_block_param || (!ty_is_int_or_float(p->type)) || p->nullable_int) continue;
       if (nullable_int_value(c, tav[k])) { p->nullable_int = 1; changed = 1; }

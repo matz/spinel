@@ -11459,15 +11459,19 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      them as one poly array in resumed_value, and each param binds to an element
      (#2976); a single param binds resumed_value directly. */
   const char *bp0 = NULL;
-  const char *bp_names[8]; int nbp = 0;
+  const char *bp_names[9]; int nbp = 0;   /* (`_9` is the last numbered parameter) */
   const char *bp_rest = NULL;
   FiberParams fbp; memset(&fbp, 0, sizeof fbp); fbp.pn = -1;
   int bp_node = nt_ref(nt, blk, "parameters");
-  if (bp_node >= 0) {
+  if (bp_node >= 0 && nt_kind(nt, bp_node) == NK_NumberedParametersNode) {   /* `{ _1 }`, `{ it }` */
+    for (const char *nm; nbp < 9 && (nm = block_param_name(c, blk, nbp)); ) bp_names[nbp++] = nm;
+    if (nbp > 0) bp0 = bp_names[0];
+  }
+  else if (bp_node >= 0) {
     int inner = nt_ref(nt, bp_node, "parameters");
     int pn = inner >= 0 ? inner : bp_node;
     int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-    for (int i = 0; i < rn && nbp < 8; i++) {
+    for (int i = 0; i < rn && nbp < 9; i++) {
       const char *pnm = nt_str(nt, reqs[i], "name");
       if (pnm) bp_names[nbp++] = pnm;
     }

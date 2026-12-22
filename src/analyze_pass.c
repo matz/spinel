@@ -31429,10 +31429,12 @@ int infer_block_params(Compiler *c) {
     if (pn < 0) continue;
     int inner = nt_ref(nt, pn, "parameters");
     int pnode = inner >= 0 ? inner : pn;
+    int numbered = nt_kind(nt, pn) == NK_NumberedParametersNode;
     int rnp = 0; const int *reqs = nt_arr(nt, pnode, "requireds", &rnp);
+    if (numbered) rnp = (int)nt_int(nt, pn, "maximum", 0);
     Scope *bs = comp_scope_of(c, blk);
     for (int k = 0; k < rnp; k++) {
-      const char *p = nt_str(nt, reqs[k], "name");
+      const char *p = numbered ? numbered_param_name(c, pn, k) : nt_str(nt, reqs[k], "name");
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_POLY); changed = 1; }
@@ -31453,9 +31455,11 @@ int infer_block_params(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (!recv_is_const(c, nt, recv, "Thread") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int pn = nt_ref(nt, blk, "parameters");
-    int inner = pn >= 0 ? nt_ref(nt, pn, "parameters") : -1;
+    int numbered = pn >= 0 && nt_kind(nt, pn) == NK_NumberedParametersNode;
+    int inner = pn >= 0 ? (numbered ? pn : nt_ref(nt, pn, "parameters")) : -1;
     if (inner < 0) continue;
     int rnp = 0, other = 0; const int *reqs = nt_arr(nt, inner, "requireds", &rnp);
+    if (numbered) rnp = (int)nt_int(nt, pn, "maximum", 0);
     static const char *const more[] = { "optionals", "posts", "keywords", NULL };
     for (int m = 0; more[m]; m++) { int mn = 0; nt_arr(nt, inner, more[m], &mn); other |= mn > 0; }
     other |= nt_ref(nt, inner, "rest") >= 0 || nt_ref(nt, inner, "keyword_rest") >= 0 || nt_ref(nt, inner, "block") >= 0;
@@ -31466,8 +31470,8 @@ int infer_block_params(Compiler *c) {
     if (rnp == 0 || argc < rnp || g_promote_mode) other = 1;
     Scope *bs = comp_scope_of(c, blk);
     for (int k = 0; k < rnp; k++) {
-      const char *p = nt_str(nt, reqs[k], "name");
-      if (!p || nt_kind(nt, reqs[k]) != NK_RequiredParameterNode) continue;
+      const char *p = numbered ? numbered_param_name(c, pn, k) : nt_str(nt, reqs[k], "name");
+      if (!p || (!numbered && nt_kind(nt, reqs[k]) != NK_RequiredParameterNode)) continue;
       TyKind at = other ? TY_POLY : infer_type(c, argv[k]);
       if (at == TY_UNKNOWN) continue;
       if (!ty_is_int_or_float(at)) at = TY_POLY;

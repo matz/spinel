@@ -1,0 +1,28 @@
+"Hello World"
+"  hello world \n"
+"  Hello World "
+"  Hello World "
+"  Heo Word \n"
+"  He001 W1r0d \n"
+"  H"
+" H"
+" Helo World \n"
+"  Helo World \n"
+true
+"ab"
+false
+"Hippo"
+"el"
+"hlo"
+"bc"
+"x"
+"abbcc"
+"abc"
+"ab"
+false
+"  ab  "
+"**ab**"
+[[:rest, :*], [:keyrest, :**], [:block, :&]]
+"ab--"
+"ab++++"
+[[:req, :w], [:rest, :*], [:keyrest, :**], [:block, :&]]

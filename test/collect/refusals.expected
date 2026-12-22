@@ -2902,6 +2902,72 @@ spinel: test/reject/forward_args_builtin_destructure.rb:5: `...` forwarded into 
 spinel: test/reject/forward_args_builtin_optional.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forward_args_builtin_optional.rb [promote] rc=1
 spinel: test/reject/forward_args_builtin_optional.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_count.rb [default] rc=1
+spinel: test/reject/forward_args_counts_count.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_count.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_count.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_bang_splat_last.rb [default] rc=1
+spinel: test/reject/forward_args_counts_delete_bang_splat_last.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_bang_splat_last.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_delete_bang_splat_last.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap.rb [default] rc=1
+spinel: test/reject/forward_args_counts_delete_cap.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_delete_cap.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap_lead.rb [default] rc=1
+spinel: test/reject/forward_args_counts_delete_cap_lead.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap_lead.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_delete_cap_lead.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap_own.rb [default] rc=1
+spinel: test/reject/forward_args_counts_delete_cap_own.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap_own.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_delete_cap_own.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap_wrapper.rb [default] rc=1
+spinel: test/reject/forward_args_counts_delete_cap_wrapper.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_cap_wrapper.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_delete_cap_wrapper.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_splat_first.rb [default] rc=1
+spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_delete_splat_first.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_delete_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_inject.rb [default] rc=1
+spinel: test/reject/forward_args_counts_inject.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/forward_args_counts_inject.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_inject.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/forward_args_counts_ivar_get.rb [default] rc=1
+spinel: test/reject/forward_args_counts_ivar_get.rb:5: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/forward_args_counts_ivar_get.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_ivar_get.rb:5: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/forward_args_counts_ivar_set.rb [default] rc=1
+spinel: test/reject/forward_args_counts_ivar_set.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/forward_args_counts_ivar_set.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_ivar_set.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/forward_args_counts_squeeze_bang_splat_first.rb [default] rc=1
+spinel: test/reject/forward_args_counts_squeeze_bang_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_squeeze_bang_splat_first.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_squeeze_bang_splat_first.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_squeeze_cap.rb [default] rc=1
+spinel: test/reject/forward_args_counts_squeeze_cap.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_squeeze_cap.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_squeeze_cap.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_squeeze_splat_last.rb [default] rc=1
+spinel: test/reject/forward_args_counts_squeeze_splat_last.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_squeeze_splat_last.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_squeeze_splat_last.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_tally.rb [default] rc=1
+spinel: test/reject/forward_args_counts_tally.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_tally.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_tally.rb:5: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_target_name.rb [default] rc=1
+spinel: test/reject/forward_args_counts_target_name.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
+== test/reject/forward_args_counts_target_name.rb [promote] rc=1
+spinel: test/reject/forward_args_counts_target_name.rb:4: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forwarding_builtin_uneven_calls.rb [default] rc=1
 spinel: test/reject/forwarding_builtin_uneven_calls.rb:1: `...` forwarded into a builtin method, from calls that do not all pass the same number of positional arguments
 == test/reject/forwarding_builtin_uneven_calls.rb [promote] rc=1

@@ -18583,6 +18583,16 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
   view_unbind(g_argov.n - 1);
   buf_puts(b, pick ? "; }); })" : "; })");
 }
+/* A method of the program named as a case mapping does not answer a String or Symbol receiver unless it is one of
+   that class, or of Object or a module of theirs. */
+static int case_name_left_builtin(Compiler *c, TyKind rt, const char *name) {
+  const char *const own[] = { rt == TY_SYMBOL ? "Symbol" : "String", "Object" };
+  for (int i = 0; i < 2; i++) {
+    int k = comp_builtin_class_named(c, own[i]);
+    if (k >= 0 && comp_method_in_chain(c, k, name, NULL) >= 0) return 0;
+  }
+  return 1;
+}
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
@@ -18601,7 +18611,7 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   if (rt != TY_STRING && rt != TY_SYMBOL) return 0;
   int argc; const int *av = nt_call_args(nt, id, &argc);
   /* a block is ignored, as CRuby ignores it, and checks the options all the same */
-  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name))) return 0;
+  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name) && !case_name_left_builtin(c, rt, name))) return 0;
   if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
   int down = sp_streq(base, "downcase");
   if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT)) {

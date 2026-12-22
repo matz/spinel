@@ -1478,6 +1478,7 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
 void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
+void sp_mark_rt_late_roots(const char *program_name, const char *ors);   /* lib/sp_exc.c */
 /* SP_COLD: every program compiles this hook, and it runs once per collection,
    not once per object. Hot, the sub-markers inline into it at full size: 4,334
    of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
@@ -1500,24 +1501,12 @@ SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
   SP_GLB_PHASE("globals:symbol-names");
   sp_sym_name_cache_mark(&sp_sym_name_tab);
   SP_GLB_PHASE("globals:exceptions");
-  sp_mark_in_flight_exceptions();
-  SP_GLB_PHASE("globals:proc-homes");
-  sp_mark_proc_homes();
-  SP_GLB_PHASE("globals:break-values");
-  sp_mark_brk_vals();
+  /* the exception stack, the proc-return homes, the break values, the main
+     fiber's storage and the global Strings, this unit's $0 and $\ among
+     them: lib/sp_exc.c, where sp_mark_string is compiled once */
+  sp_mark_rt_late_roots(sp_program_name, sp_ors);
   SP_GLB_PHASE("globals:at-exit");
   sp_mark_at_exit_hooks();
-  SP_GLB_PHASE("globals:fiber-storage");
-  sp_mark_fiber_root_storage();
-  /* $0 is a heap string held by this static and by nothing the program can
-     name (a full string sweep freed it once, and later reads came from
-     whatever the slot held next); sp_str_empty and the literal it starts
-     as are not heap strings, and sp_mark_string skips those. */
-  SP_GLB_PHASE("globals:program-name");
-  sp_mark_string(sp_program_name);
-  sp_mark_string(sp_rs);
-  sp_mark_string(sp_argf_inplace);
-  sp_mark_string(sp_ors);
   SP_GLB_PHASE("globals");
 #undef SP_GLB_PHASE
 }
@@ -5193,30 +5182,18 @@ extern struct sp_Proc *sp_trap_proc[SP_SIG_MAX];
 #else
 struct sp_Proc *sp_trap_proc[SP_SIG_MAX];
 #endif
-#ifdef SPINEL_EXT_HOST
+/* The stagers: lib/sp_exc.c, beside the raise that reads what they stage */
 SP_COLD void sp_exc_stage_recv(sp_RbVal v);
-#else
-SP_COLD void sp_exc_stage_recv(sp_RbVal v) { sp_pending_exc_recv = v; sp_pending_exc_flags |= 1; }
-#endif
-#ifdef SPINEL_EXT_HOST
 SP_COLD void sp_exc_stage_key(sp_RbVal v);
-#else
-SP_COLD void sp_exc_stage_key(sp_RbVal v)  { sp_pending_exc_key = v;  sp_pending_exc_flags |= 2; }
-#endif
 /* NameError#name, staged as its text (a C literal, which the collector
    never sees) and interned when the carried exception is built */
 #ifdef SPINEL_EXT_HOST
 extern SP_TLS const char *sp_pending_exc_name;
-SP_COLD void sp_exc_stage_name(const char *nm);
 #else
 SP_TLS const char *sp_pending_exc_name;
-SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 8; }
 #endif
-#ifdef SPINEL_EXT_HOST
+SP_COLD void sp_exc_stage_name(const char *nm);
 SP_COLD void sp_exc_stage_val(sp_RbVal v);
-#else
-SP_COLD void sp_exc_stage_val(sp_RbVal v)  { sp_pending_exc_val = v;  sp_pending_exc_flags |= 4; }
-#endif
 /* frozen-Hash raise carrying the receiver (identity-preserving) (#3119), and
    naming it as CRuby's message does: "can't modify frozen Hash: {k: 1}" */
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what);
@@ -11780,22 +11757,14 @@ static inline sp_RbVal sp_json_walk_options(void *w) {
    build them, answer a poly value; it installs none of them, so the walkers
    and renderers stay out of the link. */
 #if !defined(SP_TU_NO_POLY_RENDER) && !defined(SP_TU_NO_POLY_VALUES)
+void sp_json_install_rt_hooks(void);   /* lib/sp_poly_cold.c */
 SP_CONSTRUCTOR static void sp_json_install_hooks(void) {
-  sp_json_kind_fn = sp_json_kind;
   sp_json_len_fn = sp_poly_length;
-  sp_json_aref_fn = sp_poly_arr_get;
-  sp_json_hpair_fn = sp_poly_hash_pair;
-  /* sp_poly_inspect renders symbols and class names, so taking its address
-     forces the generated TU to define sp_sym_to_s / sp_class_to_s, which a
-     program under SP_TU_NO_POLY_RENDER does not (the archive-side consumers
-     null-check every hook here). */
-  sp_poly_inspect_fn = sp_poly_inspect;
-  sp_poly_to_s_fn = sp_poly_to_s;
-  /* JSON.parse builds objects as string-keyed hashes (CRuby returns String
-     keys, and this matches a `{ "k" => v }` literal for equality). */
-  sp_json_mk_hash_fn = sp_json_new_strhash;
-  sp_json_hash_set_fn = sp_json_strhash_set;
-  sp_json_symbolize_fn = sp_json_symbolize;
+  /* the other readers, the inspect and to_s renderers and the JSON.parse
+     builders: the archive's own, installed there so that this unit does not
+     compile an out-of-line copy of sp_poly_arr_get and the two builders just
+     to take their addresses */
+  sp_json_install_rt_hooks();
 }
 #endif
 
@@ -12699,15 +12668,9 @@ static SP_O0_INLINE sp_RbVal sp_exc_tag_acc(sp_Exception *e) {
 }
 
 
-/* Cross-TU bridge for sp_bigint.c (compiled as a separate translation
-   unit; can't see static helpers in this header). Defined non-static
-   so sp_bigint.c's mrb_raise macro can dispatch into spinel's
-   longjmp-based rescue net rather than fprintf+exit. */
-#ifdef SPINEL_EXT_HOST
+/* sp_bigint.c's mrb_raise into spinel's longjmp-based rescue net, rather than
+   fprintf+exit: defined there (lib/sp_bigint.c) */
 void sp_bigint_raise_zerodiv(const char *msg);
-#else
-void sp_bigint_raise_zerodiv(const char *msg) { sp_raise_cls("ZeroDivisionError", msg); }
-#endif
 /* sp_exc_is_a: lib/sp_exc.c (takes volatile sp_Exception *) */
 
 /* A non-local control-flow unwind -- a proc `return` or a `throw` -- runs the
@@ -13043,11 +13006,7 @@ void sp_exc_ctx_load(void *p);   /* lib/sp_exc.c */
    in the fiber body unwinds back to the trampoline (on the fiber's own stack)
    instead of exiting or long-jumping across to the resumer. */
 void sp_exc_arm(jmp_buf b);   /* lib/sp_exc.c */
-#ifdef SPINEL_EXT_HOST
-void sp_exc_disarm(void);
-#else
-void sp_exc_disarm(void)       { if (sp_exc_top > 0) sp_exc_top--; }
-#endif
+void sp_exc_disarm(void);   /* lib/sp_exc.c */
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 int sp_cext_exception_p(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.v.p &&
@@ -13069,21 +13028,10 @@ void sp_cext_exception_caught(void *object) {
   sp_exc_take_backtrace(e);
 }
 #endif
-#ifdef SPINEL_EXT_HOST
+/* The innermost handler's class, message and object (lib/sp_exc.c) */
 const char *sp_exc_cur_cls(void);
-#else
-const char *sp_exc_cur_cls(void) { return sp_exc_top > 0 ? sp_exc_cls[sp_exc_top-1] : sp_str_empty; }
-#endif
-#ifdef SPINEL_EXT_HOST
 const char *sp_exc_cur_msg(void);
-#else
-const char *sp_exc_cur_msg(void) { return sp_exc_top > 0 ? sp_exc_msg[sp_exc_top-1] : sp_str_empty; }
-#endif
-#ifdef SPINEL_EXT_HOST
 void *sp_exc_cur_obj(void);
-#else
-void *sp_exc_cur_obj(void)       { return sp_exc_top > 0 ? sp_exc_obj[sp_exc_top-1] : NULL; }
-#endif
 /* Re-raise a fiber's unhandled exception in the resumer's context (the fiber
    trampoline caught it on the fiber's stack, then returned cooperatively). */
 void sp_fiber_reraise(const char *cls, const char *msg, void *obj);   /* lib/sp_exc.c */

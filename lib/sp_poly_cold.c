@@ -11908,6 +11908,25 @@ sp_RbVal sp_json_symbolize(sp_RbVal v) {
   }
   return v;
 }
+/* The hooks a generated unit's sp_json_install_hooks (spinel_rt.h) installs
+   besides the length reader. sp_poly_arr_get and the two hash builders are
+   static in the header, so every unit that installed them compiled an
+   out-of-line copy of each to take its address; these are this unit's, and
+   every unit installs the same ones. A program with no poly value
+   (SP_TU_NO_POLY_RENDER / SP_TU_NO_POLY_VALUES) calls none of this, and the
+   archive-side consumers null-check every hook. */
+void sp_json_install_rt_hooks(void) {
+  sp_json_kind_fn = sp_json_kind;
+  sp_json_aref_fn = sp_poly_arr_get;
+  sp_json_hpair_fn = sp_poly_hash_pair;
+  sp_poly_inspect_fn = sp_poly_inspect;
+  sp_poly_to_s_fn = sp_poly_to_s;
+  /* JSON.parse builds objects as string-keyed hashes (CRuby returns String
+     keys, and this matches a `{ "k" => v }` literal for equality). */
+  sp_json_mk_hash_fn = sp_json_new_strhash;
+  sp_json_hash_set_fn = sp_json_strhash_set;
+  sp_json_symbolize_fn = sp_json_symbolize;
+}
 
 sp_PolyArray *sp_proc_parameters_of(sp_Proc *p, int mode, sp_sym req_id, sp_sym opt_id) {
   /* a generator trampoline answers the parameters of the block it took its

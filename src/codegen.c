@@ -2919,7 +2919,8 @@ void emit_reading_no_value(Compiler *c, int id, void (*emit)(Compiler *, int, Bu
                                "(method_missing is not dispatched); see docs/limitations.md");
   if (no_value) buf_puts(b, "((void)(");
   emit(c, id, b);
-  if (no_value) buf_puts(b, "), (const char *)0)");
+  /* The reader of a native String handle supplies its own byte conversion. */
+  if (no_value) buf_puts(b, native_handle_wanted(c, id) ? "), (sp_String *)0)" : "), (const char *)0)");
 }
 
 static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const char *txt, Buf *b);

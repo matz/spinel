@@ -3012,6 +3012,23 @@ static int seed_call_target_strict(Compiler *c, int id, const char *name) {
   return -1;
 }
 
+/* A computed class's new binds its arguments to every compatible
+   initializer. Only a call that actually selects this class can contradict
+   its seed. Direct calls remain subject to the checks below. */
+static int speculative_new_widening(Compiler *c, const LocalVar *lv) {
+  const NodeTable *nt = c->nt;
+  int w = lv->why.node;
+  if (w < 0) return 0;
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) continue;
+    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    for (int a = 0; a < argc; a++)
+      if (argv[a] == w) return seed_call_target_strict(c, id, "new") < 0;
+  }
+  return 0;
+}
+
 typedef struct { int cid; const char *nm; } StrictIvarMark;
 
 static void strict_ivar_mark_add(StrictIvarMark **marks, int *nmarks, int cid, const char *nm) {
@@ -3441,7 +3458,8 @@ static void strict_rbs_check_calls(Compiler *c) {
           rbs_state(c)->seed_bad = 1;
         }
       }
-      if (dropped && !(param_reported && i < 64 && param_reported[mi * 64 + i])) {
+      if (dropped && !(param_reported && i < 64 && param_reported[mi * 64 + i]) &&
+          !(m->name && sp_streq(m->name, "initialize") && !m->is_cmethod && speculative_new_widening(c, lv))) {
         const char *file = NULL; int ln = 0;
         seed_node_loc(nt, m->def_node, &file, &ln);
         fprintf(stderr,

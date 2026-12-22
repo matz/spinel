@@ -3828,7 +3828,22 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           if (!const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
             warn_undefined_constant(c, id, nm);
           char mname[512];
-          emit_const_undefined_raise(b, NULL, const_missing_name(c, id, nm, mname, sizeof mname));
+          /* the body of `self::X`'s reader (desugar_self_const_get) in a class
+             method that takes the class the call runs on: CRuby's message
+             names that class, which the builtin display prints (a program's
+             own inspect is not called) */
+          Scope *rs = comp_scope_of(c, id);
+          const char *mn = const_missing_name(c, id, nm, mname, sizeof mname);
+          const char *leaf = strrchr(mn, ':');
+          if (rs && rs->is_cmethod && rs->name && !strncmp(rs->name, "__spinel_cg", 11) && leaf && leaf > mn &&
+              (rs->yields || cmethod_takes_self_cls(c, rs))) {
+            const_raise_open(b);
+            buf_puts(b, "sp_sprintf(\"uninitialized constant %s::");
+            emit_c_escaped(b, leaf + 1);
+            buf_printf(b, "\", %s(%s))", comp_class_base_display_fn(c), cmethod_self_cls(c, rs));
+            const_raise_close(b);
+          }
+          else emit_const_undefined_raise(b, NULL, mn);
         }
       }
       emit_const_read_close(c, id, NULL, b);

@@ -30046,20 +30046,14 @@ int an_str_changing_name(const char *nm) {
 static int an_sbn_find(Compiler *c, const char *nm);
 static int an_any_scope_by_name(Compiler *c, const char *nm) {
   if (!nm) return -1;
-  /* frozen (scope names fixed): the first scope of each name from the table of an_scopes_named_first; asked per call
-     site, the scan was (sites x scopes) (rubys in #5035) */
-  if (comp_scope_index_is_frozen()) return an_sbn_find(c, nm);
-  for (int i = 1; i < c->nscopes; i++)
-    if (c->scopes[i].name && sp_streq(c->scopes[i].name, nm)) return i;
-  return -1;
+  return an_sbn_find(c, nm);
 }
 
 /* The scopes of a name, ascending: the first, and the next after s (-1 at
-   the end). Frozen, from a table built once per scope-index epoch, as
-   an_any_scope_by_name's; else the scan. The strbuf walks asked every
-   scope for the methods of a call's name at each call they walked, every
-   round: 17k compares per call on a Rails program, most of its fixpoint. */
-struct ScopesByName { ANameHash names; int *first, *last, *next, nfirst, cap, stamp_n; unsigned stamp_gen; };
+   the end). Maintained incrementally on Compiler.scopes_by_name and stamped
+   on c->scope_name_gen (bumped by comp_scope_set_name on any rename), so both
+   pre-freeze and frozen lookups answer in O(1) without scanning all scopes. */
+struct ScopesByName { ANameHash names; int *first, *last, *next, nfirst, cap, stamp_n; unsigned stamp_name_gen; };
 static void scopes_by_name_free(Compiler *c) {
   struct ScopesByName *t = c->scopes_by_name;
   if (!t) return;
@@ -30067,8 +30061,9 @@ static void scopes_by_name_free(Compiler *c) {
   free(t->first); free(t->last); free(t->next); free(t);
   c->scopes_by_name = NULL;
 }
-/* Scopes from..nscopes-1 enter the table. A scope made while the index is frozen (a version entry's) is entered by this
-   alone: the table is rebuilt from scratch only when the epoch moves, not for each scope a pass adds. */
+/* Scopes from..nscopes-1 enter the table. New scopes extend incrementally;
+   the table is rebuilt from scratch only when an existing scope is renamed
+   (scope_name_gen moves) or the scope array shrinks. */
 static void an_sbn_extend(Compiler *c, struct ScopesByName *t, int from) {
   t->next = sp_xrealloc(t->next,
                         sizeof(int) * (size_t)(c->nscopes > 0 ? c->nscopes : 1));
@@ -30086,17 +30081,17 @@ static void an_sbn_extend(Compiler *c, struct ScopesByName *t, int from) {
     t->first[t->nfirst] = i; t->last[t->nfirst] = i; t->nfirst++;
     anh_add(&t->names, sn);
   }
-  t->stamp_n = c->nscopes; t->stamp_gen = comp_scope_index_gen();
+  t->stamp_n = c->nscopes; t->stamp_name_gen = c->scope_name_gen;
 }
-/* The table, current for the scopes and the epoch (rebuilt only when the epoch moves or the scopes shrink). */
+/* The table, current for the scopes and scope_name_gen (rebuilt only on rename or shrink). */
 static struct ScopesByName *an_sbn(Compiler *c) {
   struct ScopesByName *t = c->scopes_by_name;
   if (!t) {
     t = c->scopes_by_name = sp_xcalloc(1, sizeof *t);
     t->stamp_n = -1;
   }
-  if (t->stamp_n == c->nscopes && t->stamp_gen == comp_scope_index_gen()) return t;
-  if (t->stamp_gen == comp_scope_index_gen() && t->stamp_n >= 1 && t->stamp_n < c->nscopes) an_sbn_extend(c, t, t->stamp_n);
+  if (t->stamp_n == c->nscopes && t->stamp_name_gen == c->scope_name_gen) return t;
+  if (t->stamp_name_gen == c->scope_name_gen && t->stamp_n >= 1 && t->stamp_n < c->nscopes) an_sbn_extend(c, t, t->stamp_n);
   else {
     anh_free(&t->names); memset(&t->names, 0, sizeof t->names);
     t->nfirst = 0;
@@ -30114,17 +30109,11 @@ static int an_sbn_find(Compiler *c, const char *nm) {
 static int an_scopes_named_dep(int s) { if (s >= 0) IMEMO_DEP_SCOPE(s); return s; }
 int an_scopes_named_first(Compiler *c, const char *nm) {
   if (!nm) return -1;
-  if (comp_scope_index_is_frozen()) return an_scopes_named_dep(an_sbn_find(c, nm));
-  for (int i = 1; i < c->nscopes; i++)
-    if (c->scopes[i].name && sp_streq(c->scopes[i].name, nm)) return an_scopes_named_dep(i);
-  return -1;
+  return an_scopes_named_dep(an_sbn_find(c, nm));
 }
 int an_scopes_named_next(Compiler *c, const char *nm, int s) {
-  if (!nm || s < 1) return -1;
-  if (comp_scope_index_is_frozen()) return an_scopes_named_dep(s < c->nscopes ? an_sbn(c)->next[s] : -1);
-  for (int i = s + 1; i < c->nscopes; i++)
-    if (c->scopes[i].name && sp_streq(c->scopes[i].name, nm)) return an_scopes_named_dep(i);
-  return -1;
+  if (!nm || s < 1 || s >= c->nscopes) return -1;
+  return an_scopes_named_dep(an_sbn(c)->next[s]);
 }
 
 /* The first top-level def of name nm (an instance method of no class, not a
@@ -30179,41 +30168,9 @@ int an_scopes_named_top_def(Compiler *c, const char *nm) {
    defined more than once). Scope 0 is the top level (name NULL). */
 static int an_unique_scope_by_name(Compiler *c, const char *nm) {
   if (!nm) return -1;
-  /* The cached form an_any_scope_by_name already has, on the same epoch and
-     for the same reason: asked per call site, the scan is (sites x scopes).
-     The `any` variant got a table when that showed up in rubys #5035; this one
-     was left a scan, and it is what the call-target resolution behind the
-     parameter and strbuf passes asks for every CallNode. A name seen twice
-     records -1: not unique is the answer, not a miss. */
-  if (comp_scope_index_is_frozen()) {
-    static ANameHash names; static int *uniq = NULL; static int nuniq, stamp_n = -1;
-    static unsigned stamp_gen;
-    if (stamp_n != c->nscopes || stamp_gen != comp_scope_index_gen()) {
-      anh_free(&names); memset(&names, 0, sizeof names);
-      free(uniq); uniq = NULL; nuniq = 0;
-      int cap = 0;
-      for (int i = 1; i < c->nscopes; i++) {
-        const char *sn = c->scopes[i].name;
-        if (!sn) continue;
-        int k = anh_find(&names, sn);
-        if (k >= 0) { uniq[k] = -1; continue; }
-        SP_VEC_ENSURE(uniq, cap, nuniq + 1, 256);
-        uniq[nuniq++] = i;
-        anh_add(&names, sn);
-      }
-      stamp_n = c->nscopes; stamp_gen = comp_scope_index_gen();
-    }
-    int k = anh_find(&names, nm);
-    return k >= 0 ? uniq[k] : -1;
-  }
-  int found = -1;
-  for (int i = 1; i < c->nscopes; i++) {
-    Scope *s = &c->scopes[i];
-    if (!s->name || !sp_streq(s->name, nm)) continue;
-    if (found >= 0) return -1;
-    found = i;
-  }
-  return found;
+  struct ScopesByName *t = an_sbn(c);
+  int k = anh_find(&t->names, nm);
+  return k >= 0 && t->first[k] == t->last[k] ? t->first[k] : -1;
 }
 
 /* Can a call ever arrive at an instance method of this class or module? Only

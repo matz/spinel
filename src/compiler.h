@@ -2277,7 +2277,7 @@ typedef struct {
   struct ConvSites { int *id; int n, upto; } conv_sites;
   struct MainChainMemo *main_chain;   /* the main-chain fact by (name, point or window start, side): call_plan.c, ct_main_chain */
   struct VerChain *ver_chain;   /* how many versions a class's chain holds of a name, by (class, side, name) (call_plan.c, ver_chain_count) */
-  struct ScopesByName *scopes_by_name;   /* the scopes of each name while the scope index is frozen (analyze.c, an_sbn) */
+  struct ScopesByName *scopes_by_name;   /* the scopes of each name, stamped on scope_name_gen (analyze.c, an_sbn) */
   struct NameOwners *name_owners;   /* where a name can be answered, and each class's scopes (compiler.c, name_owners) */
   struct VerHold *ver_hold;   /* the holders of a name worth asking, by name (call_plan.c, ver_holders) */
   struct VerActive *ver_active;   /* active instance-side classes per versioned name for presence readers (call_plan.c) */
@@ -2356,6 +2356,7 @@ typedef struct {
      one rebuild of each statement list (analyze_scope.c, cell_writes_flush) */
   struct CellWrites { int *w, n, cap, defer; struct CellSeed { int list, g; } *seed; int nseed, cseed; int *at, nat; } cell_writes;
   unsigned scope_edit_gen;   /* (bumped by comp_touch_scope_shape: a scope's shape moved) */
+  unsigned scope_name_gen;   /* (bumped by comp_scope_set_name: an existing scope was renamed) */
   unsigned scope_ie_gen;     /* (...and this one only where the scope is then named instance_eval or instance_exec:
                                 cplan_ie_own_cands' stamp, which a block's or another method's move leaves alone) */
   int scope_min_dirty;       /* lowest scope index touched since last incremental scan */
@@ -2510,6 +2511,15 @@ static inline void comp_touch_scope_shape(Compiler *c, int idx) {
   { const char *sn = idx >= 0 && idx < c->nscopes ? c->scopes[idx].name : NULL;
     if (sn && sn[0] == 'i' && (!strcmp(sn, "instance_eval") || !strcmp(sn, "instance_exec"))) c->scope_ie_gen++; }
   if (idx < c->scope_min_dirty) c->scope_min_dirty = idx; comp_touch_scope(idx); comp_scope_note_name(c, idx); }
+/* Rename an existing scope (transferring ownership of `owned_name`; frees the
+   previous name when `free_old` is non-zero), bumping scope_name_gen so
+   ScopesByName rebuilds without paying a full rebuild on new scopes. */
+static inline void comp_scope_set_name(Compiler *c, int idx, char *owned_name, int free_old) {
+  if (free_old) free(c->scopes[idx].name);
+  c->scopes[idx].name = owned_name;
+  c->scope_name_gen++;
+  comp_touch_scope_shape(c, idx);
+}
 enum { PRES_UNMARKED = 1, PRES_REMOVED = 2 };
 enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 

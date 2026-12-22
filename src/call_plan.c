@@ -1856,7 +1856,8 @@ int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
 }
 /* See call_plan.h. */
 int cplan_kernel_raise(Compiler *c, int id, int iec, int emc) {
-  return cplan_kernel_diverges(c, id, iec, emc) && is_raise_alias(nt_str(c->nt, kernel_value_call(c->nt, id), "name"));
+  int last = kernel_value_call(c->nt, id);
+  return last >= 0 && is_raise_alias(nt_str(c->nt, last, "name")) && cplan_kernel_diverges(c, id, iec, emc);
 }
 /* Can the name node `nm_node` of a definer call, read in scope cs, spell `name`? An interpolated String or Symbol whose
    literal parts do not, or a local whose every write is one such (not a parameter), cannot. */
@@ -28118,7 +28119,7 @@ static void ver_named_make(Compiler *c, const VerNamed *w) {
     }
   if (spell) {
     char *u = c->scopes[e].name;
-    c->scopes[e].name = spell;
+    comp_scope_set_name(c, e, spell, 0);
     comp_scope_set_shadow(c, e, SHADOW_PREP, u);
     free(u);
   }
@@ -30672,6 +30673,7 @@ void ver_entries_build(Compiler *c) {
       if (cls >= 0) ver_need_capture_chain(c, &o, cls, s->is_cmethod, comp_scope_user_name(&c->scopes[body]), body);
     }
   }
+  int has_init_ver = ct_version_named(c, "initialize");
   for (int id = 0, n0 = nt->count; id < n0; id++) {
     /* a respond_to? of a class's own class method, or a public_method, reads the cells of the entry it asks
        (cplan_cmethod_presence): of no face, its mask counting the visibilities, at no count (ver_call_n) */
@@ -30696,7 +30698,6 @@ void ver_entries_build(Compiler *c) {
        versions, the entry over them (cplan_hook_target), of each class the
        call may build (ver_ctor_classes) */
     int own = -1;
-    int has_init_ver = ct_version_named(c, "initialize");
     int data_with = c->has_record && ver_is_data_with(c, id, NULL);
     int ck = has_init_ver ? ver_ctor_classes(c, id, &own) : data_with ? VCB_DATA_WITH : VCB_NONE;
     if (ck != VCB_NONE) {

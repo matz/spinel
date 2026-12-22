@@ -6728,11 +6728,8 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
        original available for parent lookups under its Ruby name. */
     if (nw_redef && elab_reads_super_method(c))
       before = scope_copy_to_class(c, before, cid, hidden, cm);
-    else {
-      free(c->scopes[before].name);
-      c->scopes[before].name = sp_xstrdup(nw_redef ? hidden : nw);
-      comp_touch_scope_shape(c, c->scopes[before].idx);
-    }
+    else
+      comp_scope_set_name(c, before, sp_xstrdup(nw_redef ? hidden : nw), 1);
     if (!nw_redef) return 1;
   }
   char *target = sp_xstrdup(c->scopes[before].name);
@@ -7390,8 +7387,8 @@ static int alias_accessor_method(Compiler *c, const ElabEntry *e, int w, int at,
   if (s >= c->nscopes || c->scopes[s].def_node != def) return 0;
   /* (a Struct or Data member has no position: its Method's source_location is nil) */
   if (!accessor) nt_node_set_int(nt, def, "member_alias", 1);
-  free(c->scopes[s].name);
-  { c->scopes[s].name = sp_xstrdup(e->name); c->scopes[s].accessor_of = accessor; comp_touch_scope_shape(c, c->scopes[s].idx); }
+  c->scopes[s].accessor_of = accessor;
+  comp_scope_set_name(c, s, sp_xstrdup(e->name), 1);
   snprintf(ivname, sizeof ivname, "@%s", base);
   comp_ivar_intern(&c->classes[e->cls], ivname, e->sg ? IVS_CLASS : IVS_INST);
   /* (a class side's: the method's `@x` is the class-level ivar, which the reader then reads too, register_attrs) */
@@ -7679,9 +7676,7 @@ static int alias_string_reader_scope(Compiler *c, const ElabEntry *e) {
   comp_grow_node_arrays(c);
   walk_scope(c, def, c->nscope[e->node], e->cls);
   Scope *alias = &c->scopes[scope];
-  free(alias->name);
-  alias->name = sp_xstrdup(e->name);
-  comp_touch_scope_shape(c, alias->idx);
+  comp_scope_set_name(c, scope, sp_xstrdup(e->name), 1);
   alias->alias_of = sp_xstrdup(target);
   comp_touch_scope(alias->idx);
   elab_attr_scope(c, e, scope);
@@ -11047,9 +11042,7 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
   comp_grow_node_arrays(c);
   walk_scope(c, def, c->nscope[like], ci);
   if (e >= c->nscopes) return -1;
-  free(c->scopes[e].name);
-  c->scopes[e].name = sp_xstrdup(shadow);
-  comp_touch_scope_shape(c, c->scopes[e].idx);
+  comp_scope_set_name(c, e, sp_xstrdup(shadow), 1);
   comp_scope_set_shadow(c, e, SHADOW_PREP, name);
   { c->scopes[e].class_id = ci; comp_touch_scope_shape(c, c->scopes[e].idx); }
   { c->scopes[e].reachable = 1; comp_touch_scope(c->scopes[e].idx); }
@@ -11261,8 +11254,7 @@ static void mixin_copies_rename(Compiler *c, int ci, int own, const char *shadow
     if (v != own && (!(inc || ext) || k->class_id != ci || k->is_cmethod != side || k->entry || k->is_include_copy != inc ||
                      k->is_extend_copy != ext || k->origin_module_ci != om || k->mixin_guarded != og ||
                      k->guard_behind != ob || !k->name || !sp_streq(k->name, oname))) continue;
-    free(k->name);
-    k->name = sp_xstrdup(shadow);
+    comp_scope_set_name(c, v, sp_xstrdup(shadow), 1);
     comp_scope_set_shadow(c, v, kind, user);
     k = &c->scopes[v];
     if (!keep && !(met && elab_version_met(c, ci, k->is_cmethod, user, k->def_node))) { k->reachable = 0; comp_touch_scope(k->idx); }
@@ -12797,8 +12789,7 @@ static void prepend_copy_name(Compiler *c, int mi) {
   for (int k = 0; k < cl->nprep_chain; k++)
     if (sp_streq(cl->prep_from[k], key)) { free(cl->prep_from[k]); cl->prep_from[k] = sp_xstrdup(renamed); break; }
   char *user = m->name;
-  m->name = sp_xstrdup(shadow);
-  comp_touch_scope_shape(c, m->idx);
+  comp_scope_set_name(c, mi, sp_xstrdup(shadow), 0);
   comp_scope_set_shadow(c, mi, SHADOW_PREP, user);
   free(user);
 }
@@ -13201,10 +13192,8 @@ static int cmethod_super_behind(Compiler *c, int ci, const char *name, int like,
   comp_grow_node_arrays(c);
   walk_scope(c, def, like >= 0 ? c->nscope[like] : 0, ci);
   if (e >= c->nscopes) return -1;
-  free(c->scopes[e].name);
-  c->scopes[e].name = sp_xstrdup(shadow);
   c->scopes[e].is_cmethod = 1;
-  comp_touch_scope_shape(c, c->scopes[e].idx);
+  comp_scope_set_name(c, e, sp_xstrdup(shadow), 1);
   comp_scope_set_shadow(c, e, SHADOW_PREP, name);
   c->scopes[e].class_id = ci;
   comp_touch_scope_shape(c, c->scopes[e].idx);
@@ -13524,8 +13513,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       comp_cprep_chain_add(cif, c->scopes[anchor].name, behind);
       /* aside while the copy takes the name, then back */
       own_name = c->scopes[own].name;
-      c->scopes[own].name = sp_xstrdup("\x01own");
-      comp_touch_scope_shape(c, c->scopes[own].idx);
+      comp_scope_set_name(c, own, sp_xstrdup("\x01own"), 0);
     }
     else if (own >= 0) {
       /* An earlier extend put this name here. The later module comes first
@@ -13571,9 +13559,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         specialize_cmethod_for(c, pm, NULL, pml.def_class, ci, 0, -1);
         int cp = comp_cmethod_in_class(c, ci, uname);
         if (cp >= 0 && cp != behind_mi) {
-          free(c->scopes[cp].name);
-          c->scopes[cp].name = sp_xstrdup(inc);
-          comp_touch_scope_shape(c, c->scopes[cp].idx);
+          comp_scope_set_name(c, cp, sp_xstrdup(inc), 1);
           comp_scope_set_shadow(c, cp, SHADOW_INC, uname);
           comp_cprep_chain_add(&c->classes[ci], c->scopes[behind_mi].name, inc);
         }
@@ -13627,10 +13613,8 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         comp_cmethod_extend_vis_set(&c->classes[ci], src->name, src->is_module_function && ci != mod_id
                                     ? SP_VIS_PRIVATE : comp_method_vis_in_chain(c, mod_id, src->name));
       if (own_name) {
-        if (cp >= 0) { free(c->scopes[cp].name); c->scopes[cp].name = sp_xstrdup(behind); comp_touch_scope_shape(c, c->scopes[cp].idx); comp_scope_set_shadow(c, cp, SHADOW_INC, src->name); }
-        free(c->scopes[own].name);
-        c->scopes[own].name = own_name;
-        comp_touch_scope_shape(c, c->scopes[own].idx);
+        if (cp >= 0) { comp_scope_set_name(c, cp, sp_xstrdup(behind), 1); comp_scope_set_shadow(c, cp, SHADOW_INC, src->name); }
+        comp_scope_set_name(c, own, own_name, 1);
       } }
     if (guard && !own_name) prepend_copy_name(c, comp_cmethod_in_class(c, ci, src->name));
     did_clone = 1;
@@ -15044,8 +15028,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
   }
   /* aside while each copy takes the name, then back */
   char *own_name = os->name;
-  c->scopes[own].name = sp_xstrdup("\x01own");
-  comp_touch_scope_shape(c, c->scopes[own].idx);
+  comp_scope_set_name(c, own, sp_xstrdup("\x01own"), 0);
   /* Up the chain: each parent's method is copied behind the one whose super
      reaches it, and a parent's own super reaches the next copy, so every
      method of the chain runs with self ci (Rails' LogSubscriber.attach_to
@@ -15060,9 +15043,7 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
       comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
       comp_cprep_chain_add(&c->classes[ci], own_name, behind);
     }
-    free(c->scopes[own].name);
-    c->scopes[own].name = own_name;
-    comp_touch_scope_shape(c, c->scopes[own].idx);
+    comp_scope_set_name(c, own, own_name, 1);
     return;
   }
   for (int depth = 0; depth < 32; depth++) {
@@ -15076,18 +15057,14 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
     specialize_cmethod_for(c, pm, NULL, pdef, ci, 0, -1);
     int cp = comp_cmethod_in_class(c, ci, own_name);
     if (cp < 0 || cp == own || cp == cur) break;
-    free(c->scopes[cp].name);
-    c->scopes[cp].name = sp_xstrdup(behind);
-    comp_touch_scope_shape(c, c->scopes[cp].idx);
+    comp_scope_set_name(c, cp, sp_xstrdup(behind), 1);
     comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
     comp_cprep_chain_add(&c->classes[ci], cur == own ? own_name : c->scopes[cur].name, behind);
     if (!scope_body_has_super(c, pm)) break;
     cur = cp;
     from = pdef;
   }
-  free(c->scopes[own].name);
-  c->scopes[own].name = own_name;
-  comp_touch_scope_shape(c, c->scopes[own].idx);
+  comp_scope_set_name(c, own, own_name, 1);
 }
 
 /* Is u a write whose value's block is a class body: a class builder's

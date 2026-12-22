@@ -31987,6 +31987,9 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     return;
   }
   int node = v->v->node, st = ver_write_stmt(c, nt, par, node);
+  /* (a module's version a class meets only from the mixin on, a call able to run between: written there) */
+  int mixed = elab_version_mixed_at(c, v);
+  if (mixed >= 0) node = mixed, st = ver_write_stmt(c, nt, par, mixed);
   if (st < 0 || par[st] < 0) return;
   /* An earlier callback can change the version and visibility
      before another occurrence of the same name takes effect. */

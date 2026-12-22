@@ -12512,7 +12512,9 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     if (mx[j].conditional && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
     int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
-    /* (Object's include is late only where code may run ahead of it: prog_code_runs_before) */
+    /* (Object's include is late only where code may run ahead of it: prog_code_runs_before. Not one of a module
+       with a name Object or Kernel has, or a module_function (mod_defines_object_name): a call that runs ahead of
+       it still finds the module's method, a wrong answer left as it was) */
     if (obj && !mx[j].conditional && (mod_defines_object_name(c, mod_id, 0) || !prog_code_runs_before(nt, mx[j].stmt)))
       jlate = -1;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;

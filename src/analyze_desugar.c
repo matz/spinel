@@ -28680,6 +28680,7 @@ static void cdef_add(CondDef x, CondDef **v, int *n, int *cap) {
 }
 /* Does class node id reopen a builtin class or module (`class Array`, no
    superclass)? */
+static const char *mo_guard_class(const char *cn);
 static int cdef_builtin_class(const Compiler *c, int id) {
   NodeKind k = nt_kind(c->nt, id);
   if ((!nt_is_class_or_mod_kind(k)) || (k == NK_ClassNode && nt_ref(c->nt, id, "superclass") >= 0)) return 0;
@@ -31251,7 +31252,8 @@ int desugar_conditional_defs(Compiler *c) {
     /* a reopened builtin class's method of a name the builtin answers (`class Array; def first`): where no arm ran,
        the builtin's method answers, as it does ahead of an unconditional def */
     /* (one that takes a block keeps the raise: the builtin's answer beside the arms' typed their yields by it) */
-    int bclass = !g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && builtin_method_known(cn, base);
+    int bclass = !g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) &&
+                 (builtin_method_known(cn, base) || (mo_guard_class(cn) && builtin_owns_instance_method(cn, base)));
     /* (so too a Kernel function's name, `def format` at the top level or in a reopened Kernel or Object: where no
        arm ran, Kernel's, a call without a receiver) */
     /* (not one that reads the caller's block or frame, which the dispatcher has not: proc, lambda, loop ...) */
@@ -53181,10 +53183,98 @@ static int mo_vis_changed(const NodeTable *nt, int n0, const char *cn, const cha
   return 0;
 }
 
+/* The arms desugar_conditional_defs made of the defs under a run-time condition of a guard class's reopening
+   (`class Regexp; if c then def m ... end end`, whose `m#__condN` stands in the branch and the dispatcher m in
+   the body): each arm leaves its branch for Object's guarded method as the body's own defs do, and the branch
+   keeps the def's value, the name's Symbol, beside the mark the arm's branch writes, which the dispatcher reads.
+   The condition stays in the class body, with its self and constants. Appends the arms to *out. */
+/* (a def under a condition that desugar_conditional_defs left as it was, `case` or a name another method
+   answers: its place in the branch becomes a write of a mark of its own, `$__spinel_bro<N> = true`, which
+   Object's method tests beside is_a?, its "mo_cond_mark") */
+static void mo_take_cond_arms(NodeTable *nt, int n0, int n, int **out, int *nout, int *cap, int *serial) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+      k == NK_BlockNode || k == NK_LambdaNode)
+    return;
+  if (k == NK_StatementsNode) {
+    int bn = 0; const int *b0 = nt_arr(nt, n, "body", &bn);
+    if (bn <= 0) return;
+    int *bs = sp_xmalloc(sizeof(int) * (size_t)bn * 2), m = 0, took = 0;
+    int *src = sp_xmalloc(sizeof(int) * (size_t)bn);
+    memcpy(src, b0, sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; i++) {
+      int d = src[i];
+      const char *dn = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
+      /* (Object's own method of the name stays as it was, as for a def of the body itself) */
+      if (dn && !nt_int(nt, d, "cond_arm", 0) && mo_object_defines(nt, n0, dn)) dn = NULL;
+      if (dn) {
+        int arm = nt_int(nt, d, "cond_arm", 0) && nt_str(nt, d, "cond_base");
+        int sym = fwd_new_node_like(nt, d, "SymbolNode");
+        nt_node_set_str(nt, sym, "value", arm ? nt_str(nt, d, "cond_base") : dn);
+        if (!arm) {
+          char mark[48];
+          snprintf(mark, sizeof mark, "$__spinel_bro%d", ++*serial);
+          int wk = fwd_new_node_like(nt, d, "GlobalVariableWriteNode");
+          nt_node_set_str(nt, wk, "name", mark);
+          nt_node_set_int(nt, wk, "disp_made", 1);
+          nt_node_set_ref(nt, wk, "value", fwd_new_node_like(nt, d, "TrueNode"));
+          nt_node_set_str(nt, d, "mo_cond_mark", mark);
+          bs[m++] = wk;
+        }
+        bs[m++] = sym;
+        took = 1;
+        SP_VEC_ENSURE(*out, *cap, *nout + 1, 8);
+        (*out)[(*nout)++] = d;
+        continue;
+      }
+      bs[m++] = d;
+      mo_take_cond_arms(nt, n0, d, out, nout, cap, serial);
+    }
+    if (took) nt_node_set_arr(nt, n, "body", bs, m);
+    free(bs);
+    free(src);
+    return;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    mo_take_cond_arms(nt, n0, ch, out, nout, cap, serial);
+}
+
+/* Where the branch of a def under a condition of a name the guard class's builtin has did not run, the builtin's
+   method answers (`class Regexp; case x when 1 then def source`): `self.m(a, b)` past Object's method, for a def of
+   required parameters alone; NotImplementedError for any other, -1 when the builtin has no method of the name. */
+static int mo_builtin_else(NodeTable *nt, int d, const char *g, const char *mname) {
+  if (!builtin_owns_instance_method(g, mname)) return -1;
+  int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
+  const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  if (pn >= 0) { nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn); }
+  int plain = pn < 0 || (!on && !qn && !kn && nt_ref(nt, pn, "rest") < 0 && nt_ref(nt, pn, "keyword_rest") < 0 &&
+                         nt_ref(nt, pn, "block") < 0);
+  for (int i = 0; plain && i < rn; i++) plain = nt_kind(nt, rs[i]) == NK_RequiredParameterNode && nt_str(nt, rs[i], "name");
+  if (!plain) {
+    char msg[300];
+    snprintf(msg, sizeof msg, "%s#%s defined under a condition that did not run: the builtin method it would "
+                              "override is not reached from here", g, mname);
+    int ne = ast_const_read(nt, "NotImplementedError");
+    int av[2] = { ne, nt_new_str_like(nt, d, msg) };
+    return ast_call_args(nt, -1, "raise", av, 2);
+  }
+  int *av = sp_xmalloc(sizeof(int) * (size_t)(rn ? rn : 1));
+  for (int i = 0; i < rn; i++) {
+    av[i] = fwd_new_node_like(nt, d, "LocalVariableReadNode");
+    nt_node_set_str(nt, av[i], "name", nt_str(nt, rs[i], "name"));
+  }
+  int call = ast_call_args(nt, fwd_new_node_like(nt, d, "SelfNode"), mname, av, rn);
+  free(av);
+  nt_mark_builtin_call(nt, call);
+  return call;
+}
+
 static int mo_params_sig(const NodeTable *nt, int def, char *out, size_t cap);
 int desugar_builtin_reopen_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0;
+  int n0 = nt->count, changed = 0, bro_serial = 0;
   int root = nt->root_id;
   int rst = root >= 0 ? nt_ref(nt, root, "statements") : -1;
   if (rst < 0) return 0;
@@ -53205,8 +53295,11 @@ int desugar_builtin_reopen_methods(Compiler *c) {
     int b = class_def_body(nt, m);
     int bn = 0; const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
     int *keep = sp_xmalloc(sizeof(int) * (size_t)(bn ? bn : 1)); int nk = 0;
-    for (int k = 0; k < bn; k++) {
-      int d = bs[k];
+    int *arms = NULL, narms = 0, carms = 0;
+    for (int k = 0; k < bn; k++)
+      if (nt_kind(nt, bs[k]) != NK_DefNode) mo_take_cond_arms(nt, n0, bs[k], &arms, &narms, &carms, &bro_serial);
+    for (int k = 0; k < bn + narms; k++) {
+      int d = k < bn ? bs[k] : arms[k - bn];
       if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) { keep[nk++] = d; continue; }
       /* def m(...) = if is_a?(K) then body else raise NoMethodError, "..." end,
          in a fresh `class Object` at the top level */
@@ -53219,7 +53312,8 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       for (int q = 0; q < nmv && prev < 0; q++) if (sp_streq(mv[q].name, mname)) prev = q;
       /* the same class again replaces its own branch, as a redefinition does */
       int same = -1;
-      for (int x = prev >= 0 ? mv[prev].head : -1; x >= 0 && nt_kind(nt, x) == NK_IfNode && same < 0;
+      const char *cmark = nt_str(nt, d, "mo_cond_mark");   /* (a def under a condition: a branch of its own) */
+      for (int x = prev >= 0 && !cmark ? mv[prev].head : -1; x >= 0 && nt_kind(nt, x) == NK_IfNode && same < 0;
            x = nt_ref(nt, x, "subsequent")) {
         int pa = nt_ref(nt, nt_ref(nt, x, "predicate"), "arguments"), pn = 0;
         const int *pv = pa >= 0 ? nt_arr(nt, pa, "arguments", &pn) : NULL;
@@ -53260,11 +53354,29 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         nt_node_set_arr(nt, st, "body", &nl, 1);
       }
       int ifn = fwd_new_node_like(nt, d, "IfNode");
-      nt_node_set_ref(nt, ifn, "predicate", mo_guard_pred(nt, d, g));
+      int pred = mo_guard_pred(nt, d, g);
+      if (cmark) {
+        int both = fwd_new_node_like(nt, d, "AndNode"), rd = fwd_new_node_like(nt, d, "GlobalVariableReadNode");
+        nt_node_set_str(nt, rd, "name", cmark);
+        nt_node_set_ref(nt, both, "left", pred);
+        nt_node_set_ref(nt, both, "right", rd);
+        pred = both;
+      }
+      nt_node_set_ref(nt, ifn, "predicate", pred);
       nt_node_set_ref(nt, ifn, "statements", st);
       int els = fwd_new_node_like(nt, d, "ElseNode");
       int est = fwd_new_node_like(nt, d, "StatementsNode");
-      int rc;
+      int rc, bel = cmark && prev < 0 ? mo_builtin_else(nt, d, g, mname) : -1, last = ifn;
+      /* (a def under a condition of a builtin's name: the builtin's method, for a value of the class alone. A
+         later def's branch goes in front of it, ahead of the earlier ones) */
+      if (bel >= 0) {
+        int bif = fwd_new_node_like(nt, d, "IfNode"), bst = fwd_new_node_like(nt, d, "StatementsNode");
+        nt_node_set_arr(nt, bst, "body", &bel, 1);
+        nt_node_set_ref(nt, bif, "predicate", mo_guard_pred(nt, d, g));
+        nt_node_set_ref(nt, bif, "statements", bst);
+        nt_node_set_ref(nt, ifn, "subsequent", bif);
+        last = bif;
+      }
       /* a name every Object has (to_s, inspect, ==): the other classes keep
          Object's own method, which the else arm reaches by super (not hash:
          a super in Object#hash does not compile) */
@@ -53282,7 +53394,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       }
       nt_node_set_arr(nt, est, "body", &rc, 1);
       nt_node_set_ref(nt, els, "statements", est);
-      nt_node_set_ref(nt, ifn, "subsequent", els);
+      nt_node_set_ref(nt, last, "subsequent", els);
       if (prev >= 0) {
         if (same >= 0) {
           nt_node_set_ref(nt, same, "statements", st);
@@ -53290,6 +53402,16 @@ int desugar_builtin_reopen_methods(Compiler *c) {
             nt_node_set_ref(nt, mv[prev].def, "parameters", nt_ref(nt, d, "parameters"));
             snprintf(mv[prev].sig, sizeof mv[prev].sig, "%s", dsig);
           }
+          changed = 1;
+          continue;
+        }
+        /* (a def under a condition answers ahead of the ones before it once its branch ran: the first branch) */
+        if (cmark) {
+          nt_node_set_ref(nt, ifn, "subsequent", mv[prev].head);
+          int hb = fwd_new_node_like(nt, d, "StatementsNode");
+          nt_node_set_arr(nt, hb, "body", &ifn, 1);
+          nt_node_set_ref(nt, mv[prev].def, "body", hb);
+          mv[prev].head = ifn;
           changed = 1;
           continue;
         }
@@ -53301,7 +53423,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         continue;
       }
       SP_VEC_ENSURE(mv, cmv, nmv + 1, 8);
-      mv[nmv].name = mname; mv[nmv].def = d; mv[nmv].head = mv[nmv].tail = ifn;
+      mv[nmv].name = mname; mv[nmv].def = d; mv[nmv].head = ifn; mv[nmv].tail = last;
       snprintf(mv[nmv].sig, sizeof mv[nmv].sig, "%s", dsig);
       nmv++;
       int nb = fwd_new_node_like(nt, d, "StatementsNode");
@@ -53325,6 +53447,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
     }
     if (nk != bn) nt_node_set_arr(nt, b, "body", keep, nk);
     free(keep);
+    free(arms);
     if (nk == 0 && b >= 0) {
       /* nothing left: the reopening itself goes */
       nt_node_reset(nt, m, "NilNode");

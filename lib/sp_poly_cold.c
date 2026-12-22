@@ -4560,6 +4560,9 @@ SP_COLD const char *sp_reduce_missing_op_msg(sp_sym id, sp_RbVal recv, sp_RbVal 
 
 SP_COLD const char *sp_stage_args_msg(const char *msg, sp_int n, sp_RbVal *args) {
   SP_GC_SAVE();   /* the arguments are rooted before the list is allocated, as above */
+  /* ...and so is the message, a fresh one (sp_nomethod_msg) held by nothing
+     else until the raise takes it */
+  SP_GC_ROOT_STR(msg);
   for (sp_int i = 0; i < n; i++) _sp_gc_root_push((void **)((uintptr_t)&args[i] | (uintptr_t)1));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);

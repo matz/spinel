@@ -28479,6 +28479,19 @@ static int ver_mm_answers(Compiler *c, int cls, int sg, int mm) {
                (ver_chain_has_open_mm(c, cls, sg) && ver_basic_mm_eligible(c, c->scopes[mm_mi].class_id, sg));
   return mm == 1 || mm_ver ? 1 : -1;
 }
+/* Is one of the versions to[0..nv) a def a block's body makes (`ARGV.each { def f = 2 }`)? */
+static int ver_top_def_in_block(Compiler *c, const int *to, int nv) {
+  const int *par = comp_parent_map(c);
+  for (int i = 0; i < nv; i++) {
+    int d = to[i] >= 0 ? c->scopes[to[i]].def_node : -1;
+    for (int p = d >= 0 ? par[d] : -1; p >= 0; p = par[p]) {
+      NodeKind k = nt_kind(c->nt, p);
+      if (k == NK_BlockNode) return 1;
+      if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) break;
+    }
+  }
+  return 0;
+}
 static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm) {
   ElabVersion cv[VER_MAX_ARMS];
   int par = comp_super_parent(c, cls, sg), st, last = -1, nc = elab_chain_versions(c, cls, sg, name, cv, VER_MAX_ARMS);
@@ -28544,7 +28557,10 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (mmk) return mmk > 0 ? VK_MM : VK_KEEP;
   /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
      ver_vcall_twins) */
-  return q && !acc && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
+  /* (not a top-level history with a def in a block: kept, its bare calls took the table's last def, one a block
+     that may run no time makes, `ARGV.each { def f = 2 }`; its entry answers by the cells, and NoMethodError, not a
+     bare call's NameError, where no version has run) */
+  return q && !acc && (cls >= 0 || !ver_top_def_in_block(c, to, nv)) && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;
 }
 /* Does the method the else arm els calls (super's target, method_missing)
    take a block, which the entry then passes on (1), and is it spliced, a

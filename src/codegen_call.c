@@ -2051,8 +2051,34 @@ static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guar
 void emit_poly_dispatch_key(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand, Buf *b) {
   emit_poly_dispatch_key_top(c, -1, tv, key_guard, prim_cand, exc_cand, NULL, b);
 }
+/* `({ the user class of rescued value _t<tv> where a write of attr reaches that class's writer (exc_class_writes),
+   else : `, the key of the rest following: 0 when no class has one. The write of a frozen one raises here (frz): the
+   class's own stores ask nothing where the program freezes a rescued value alone (vt_freeze_marks). */
+static int emit_exc_write_key_open(Compiler *c, int tv, const char *attr, int frz, Buf *b) {
+  int nxs = 0, t = -1;
+  const int *xs = exc_writer_classes(c, attr, &nxs);
+  for (int i = 0; i < nxs; i++) {
+    if (t < 0) {
+      t = ++g_tmp;
+      buf_printf(b, "({ int _t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : -1; ", t, tv, tv, tv);
+    }
+    else buf_puts(b, " || ");
+    buf_printf(b, "_t%d == %d", t, xs[i]);
+  }
+  if (t >= 0 && !frz) buf_printf(b, " ? _t%d : (int)", t);
+  else if (t >= 0)
+    buf_printf(b, " ? (sp_gc_is_frozen(_t%d.v.p) ? sp_raise_frozen_obj(_t%d, sp_str_concat3((&(\"\\xff\" \"can't modify frozen \")[1]), "
+                  "((sp_Exception *)_t%d.v.p)->cls_name, (&(\"\\xff\" \"\")[1]))) : (void)0, _t%d) : (int)", tv, tv, tv, t);
+  return t >= 0;
+}
+void emit_attr_switch_key(Compiler *c, int tv, const char *attr, int frz, Buf *b) {
+  int exc = emit_exc_write_key_open(c, tv, attr, frz, b);
+  emit_obj_switch_key(c, tv, b);
+  if (exc) buf_puts(b, "; })");
+}
 /* See codegen_call_arms.h. */
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b) {
+  int exc = name && exc_subclass_writes(c, name) && emit_exc_write_key_open(c, tv, setter_base(name), 1, b);
   /* (a call that is the builtin's alone, a reopening's super lowered to the call on self, has no arm of the
      reopening's: a boxed Array or Hash keys by its own kind, to the builtin's arms) */
   int sv = g_poly_key_builtin;
@@ -2060,6 +2086,7 @@ void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *
   emit_poly_dispatch_key_top(c, id, tv, (form & (PPF_KEY_CLS0 | PPF_KEY_CLSV)) != 0, (form & PPF_KEY_PRIM) != 0,
                              (form & PPF_KEY_EXC) != 0, name, b);
   g_poly_key_builtin = sv;
+  if (exc) buf_puts(b, "; })");
 }
 
 /* The reopening of builtin `cls` an OBJ box of it keys to in a dispatch of
@@ -4362,13 +4389,47 @@ void emit_complex_coerce(Compiler *c, int node, Buf *b) {
    TypeError "not a real" otherwise, once both are evaluated. The float casts
    of the plain arms met the struct and the C did not build. Declines (0)
    when no argument is statically a Complex. */
+/* A part of statically known class that is read as a Float: a Float, or a
+   Numeric of the program's own, converted by its #to_f. */
+static int complex_part_is_user_numeric(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  return repr_of(c, node).kind != RK_BOXED && ty_is_object(t) && ty_object_class(t) >= 0 &&
+         ty_object_class(t) < c->nclasses && class_is_user_numeric(c, ty_object_class(t));
+}
+static int complex_part_is_f(Compiler *c, int node) {
+  return repr_as_ty(c, node) == TY_FLOAT || complex_part_is_user_numeric(c, node);
+}
 /* (an argument of those: a boxed one checked to be a number) */
 static void emit_complex_real_coerce(Compiler *c, int node, Buf *b) {
+  if (complex_part_is_user_numeric(c, node)) {
+    buf_puts(b, "sp_complex_new("); emit_float_expr(c, node, b); buf_puts(b, ", 0, SP_CPLX_RE_F)");
+    return;
+  }
   if (repr_of(c, node).kind == RK_BOXED && repr_as_ty(c, node) != TY_COMPLEX) {
     buf_puts(b, "sp_poly_complex_real_arg("); emit_boxed(c, node, b); buf_puts(b, ")");
     return;
   }
   emit_complex_coerce(c, node, b);
+}
+/* Complex.polar / .rect given a value that is no number and no boxed one
+   (a Symbol, a String, nil, an Array): CRuby's TypeError "not a real",
+   once the arguments ran. A boxed argument is checked at run time
+   (sp_poly_complex_real_arg); a number is the caller's. */
+static int emit_complex_not_real(Compiler *c, const int *argv, int argc, Buf *b) {
+  int bad = 0;
+  for (int k = 0; k < argc && k < 2; k++) {
+    TyKind t = repr_as_ty(c, argv[k]);
+    if (repr_of(c, argv[k]).kind == RK_BOXED) continue;
+    if (t == TY_INT || t == TY_FLOAT || t == TY_RATIONAL || t == TY_COMPLEX || t == TY_BIGINT || t == TY_UNKNOWN) continue;
+    /* (a Numeric of the program's own converts by its #to_f) */
+    if (complex_part_is_user_numeric(c, argv[k])) continue;
+    bad = 1;
+  }
+  if (!bad) return 0;
+  buf_puts(b, "({ ");
+  for (int k = 0; k < argc; k++) { emit_expr_for_effect(c, argv[k], b); buf_puts(b, "; "); }
+  buf_puts(b, "sp_raise_cls(\"TypeError\", \"not a real\"); sp_complex_new(0, 0, 0); })");
+  return 1;
 }
 static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int polar, Buf *b) {
   int any = 0, boxed = 0;
@@ -4377,7 +4438,7 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
     /* (a boxed one may be a Complex: its kind is the run time's) */
     if (t == TY_COMPLEX) any = 1;
     else if (repr_of(c, argv[k]).kind == RK_BOXED) boxed = 1;
-    else if (t != TY_INT && t != TY_FLOAT && t != TY_RATIONAL) return 0;
+    else if (t != TY_INT && t != TY_FLOAT && t != TY_RATIONAL && !complex_part_is_user_numeric(c, argv[k])) return 0;
   }
   if (argc == 1 && boxed) any = 1;
   /* Complex.polar(m, a) with a boxed part and no Complex written: each part
@@ -4392,7 +4453,7 @@ static int emit_complex_real_args(Compiler *c, const int *argv, int argc, int po
       buf_puts(b, "sp_poly_complex_real_f("); emit_boxed(c, argv[1], b); buf_puts(b, ")");
     }
     else emit_float_expr(c, argv[1], b);
-    if (repr_of(c, argv[0]).kind == RK_BOXED)
+    if (repr_of(c, argv[0]).kind == RK_BOXED || complex_part_is_user_numeric(c, argv[0]))
       buf_printf(b, "; sp_complex_polar(sp_poly_complex_real_f(_t%d), _t%d, sp_poly_real_is_f(_t%d)); })", tm, tg, tm);
     else
       buf_printf(b, "; sp_complex_polar(sp_poly_to_f(_t%d), _t%d, %d); })", tm, tg,
@@ -7099,26 +7160,30 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     /* Complex.polar(magnitude, angle) */
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Complex") && sp_streq(name, "polar") && argc >= 1) {
+      if (emit_complex_not_real(c, argv, argc, b)) return 1;
       if (emit_complex_real_args(c, argv, argc, 1, b)) return 1;
       buf_puts(b, "sp_complex_polar(");
       emit_float_expr(c, argv[0], b);
       buf_puts(b, ", ");
       if (argc >= 2) emit_float_expr(c, argv[1], b);
       else buf_puts(b, "0");
-      buf_printf(b, ", %d)", repr_as_ty(c, argv[0]) == TY_FLOAT ? 1 : 0);
+      buf_printf(b, ", %d)", complex_part_is_f(c, argv[0]));
       return 1;
     }
     /* Complex.rect(re[, im]) / .rectangular: the component-pair constructor. */
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Complex") &&
         (is_rectangular_alias(name)) && argc >= 1 && argc <= 2) {
+      if (emit_complex_not_real(c, argv, argc, b)) return 1;
       if (emit_complex_real_args(c, argv, argc, 0, b)) return 1;
-      int fl = (repr_as_ty(c, argv[0]) == TY_FLOAT ? 1 : 0) |
-               (argc == 2 && repr_as_ty(c, argv[1]) == TY_FLOAT ? 2 : 0);
+      int fl = (complex_part_is_f(c, argv[0]) ? 1 : 0) |
+               (argc == 2 && complex_part_is_f(c, argv[1]) ? 2 : 0);
       buf_puts(b, "sp_complex_new((sp_float)(");
-      emit_complex_component(c, argv[0], b);
+      if (complex_part_is_user_numeric(c, argv[0])) emit_float_expr(c, argv[0], b);
+      else emit_complex_component(c, argv[0], b);
       buf_puts(b, "), (sp_float)(");
-      if (argc == 2) emit_complex_component(c, argv[1], b);
+      if (argc == 2 && complex_part_is_user_numeric(c, argv[1])) emit_float_expr(c, argv[1], b);
+      else if (argc == 2) emit_complex_component(c, argv[1], b);
       else buf_puts(b, "0");
       buf_printf(b, "), %d)", fl);
       return 1;
@@ -18583,6 +18648,16 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
   view_unbind(g_argov.n - 1);
   buf_puts(b, pick ? "; }); })" : "; })");
 }
+/* A method of the program named as a case mapping does not answer a String or Symbol receiver unless it is one of
+   that class, or of Object or a module of theirs. */
+static int case_name_left_builtin(Compiler *c, TyKind rt, const char *name) {
+  const char *const own[] = { rt == TY_SYMBOL ? "Symbol" : "String", "Object" };
+  for (int i = 0; i < 2; i++) {
+    int k = comp_builtin_class_named(c, own[i]);
+    if (k >= 0 && comp_method_in_chain(c, k, name, NULL) >= 0) return 0;
+  }
+  return 1;
+}
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
@@ -18601,7 +18676,7 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   if (rt != TY_STRING && rt != TY_SYMBOL) return 0;
   int argc; const int *av = nt_call_args(nt, id, &argc);
   /* a block is ignored, as CRuby ignores it, and checks the options all the same */
-  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name))) return 0;
+  if (argc == 0 || (!cplan_builtin_call(c, id) && user_defines_or_reads(c, name) && !case_name_left_builtin(c, rt, name))) return 0;
   if (nt_argv_has(nt, av, argc, NT_ARG_BLOCK) || nt_argv_has_kwsplat(nt, av, argc)) return 0;
   int down = sp_streq(base, "downcase");
   if (nt_argv_has(nt, av, argc, NT_ARG_SPLAT)) {
@@ -20243,6 +20318,34 @@ static int vis_recv_class_varies(Compiler *c, int cid) {
   for (int i = 0; i < nd && ds; i++)
     if (ds[i] != cid && c->classes[ds[i]].instantiated && !c->classes[ds[i]].is_native_class) return 1;
   return 0;
+}
+/* Kernel#initialize_copy (initialize_dup, initialize_clone) sent to a receiver typed true or false, an Integer, a
+   Float or a Symbol, where no class of the program defines its own: the value is frozen, so the call answers the
+   value given itself and raises FrozenError naming it given anything else, as CRuby's does. 1 if emitted. */
+static int emit_immediate_init_copy(Compiler *c, int id, TyKind grt, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (recv < 0 || !nm || argc != 1 || !(grt == TY_BOOL || grt == TY_INT || grt == TY_FLOAT || grt == TY_SYMBOL) ||
+      !(is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) ||
+      !(nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) || nt_ref(nt, id, "block") >= 0 ||
+      nt_kind(nt, argv[0]) == NK_SplatNode ||
+      an_user_defines_method(c, "initialize_copy") || an_user_defines_method(c, nm))
+    return 0;
+  Repr rr = repr_of(c, id);
+  TyKind ret = rr.as_ty;
+  const char *self_v = rr.kind == RK_BOXED || ret == TY_POLY ? "_t%d" : ret != grt ? NULL
+                     : grt == TY_FLOAT ? "_t%d.v.f" : grt == TY_SYMBOL ? "(sp_sym)_t%d.v.i" : "_t%d.v.i";
+  if (!self_v) return 0;
+  int tr = ++g_tmp, ta = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tr, ta); emit_boxed(c, argv[0], b);
+  buf_printf(b, "; if (!sp_poly_equal(_t%d, _t%d)) sp_raise_frozen_obj(_t%d, sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]),"
+                " sp_poly_class_name(_t%d))); ", tr, ta, tr, tr);
+  buf_printf(b, self_v, tr);
+  buf_puts(b, "; })");
+  return 1;
 }
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
@@ -22938,6 +23041,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
        what CRuby does. */
     int value_gap = cplan_missing_value_method(c, id, grt, name);
     if (grt == TY_POLY || grt == TY_NIL || grt == TY_INT || grt == TY_UNKNOWN || value_gap ||
+        /* (a call of a method that only raises: this one is never made) */
+        grt == TY_VOID ||
         grt == TY_STRING || grt == TY_FLOAT || grt == TY_BOOL ||
         grt == TY_COMPLEX || grt == TY_RATIONAL || grt_builtin_cls ||
         grt == TY_SYMBOL || grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE ||
@@ -23004,8 +23109,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       /* (Object#initialize_copy and its kin on a boxed value, one read out of an Array, where no class of the
          program defines its own: an object of the program's answers itself, as the direct call's arm has it
          (emit_call_object_override_arms); any other value misses as before. The receiver runs nothing, so the miss
-         reads it again; the argument runs in either arm, once) */
-      int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 && grt == TY_POLY &&
+         reads it again; the argument runs in either arm, once). nil, true, false, a number or a Symbol is frozen:
+         Kernel#initialize_copy answers it given itself, and raises FrozenError naming it for anything else */
+      if (g_gate_raise && emit_immediate_init_copy(c, id, grt, b)) return 1;
+      int icopy = g_gate_raise && recv >= 0 && nm && argc == 1 &&
+                  (grt == TY_POLY || grt == TY_NIL) &&
                   (is_initialize_copy_name(nm) || sp_streq(nm, "initialize_dup") || sp_streq(nm, "initialize_clone")) &&
                   sp_streq(dflt, "sp_box_nil()") && nt_ref(nt, id, "block") < 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
                   !an_user_defines_method(c, "initialize_copy") && !an_user_defines_method(c, nm);
@@ -23017,6 +23125,12 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) ? ((void)(", tr, tr, tr);
         emit_expr_for_effect(c, argv[0], b);
         buf_printf(b, "), _t%d) : ", tr);
+        int ta = ++g_tmp;
+        buf_printf(b, "(_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_FLT ||"
+                      " _t%d.tag == SP_TAG_SYM || _t%d.tag == SP_TAG_BIGINT) ? ({ sp_RbVal _t%d = ", tr, tr, tr, tr, tr, tr, ta);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, "; if (!sp_poly_equal(_t%d, _t%d)) sp_raise_frozen_obj(_t%d, sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]),"
+                      " sp_poly_class_name(_t%d))); _t%d; }) : ", tr, ta, tr, tr, tr);
         icv = view_bind(recv, "_t%d", tr);
       }
       if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
@@ -31740,9 +31854,13 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   }
 
   if (emit_socket_option_cmethod(c, b, name, recv, argc, argv)) return;
-  if (emit_or_take_back(c, id, b, emit_numeric_coerce_call)) return;
+  /* a `&.` whose answer has no C nil (a Rational, a Complex) is poly: the
+     safe navigation arms below box the answer these two arms render plain,
+     and come back here for it */
+  int sn_first = recv >= 0 && nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id && repr_of(c, id).kind == RK_BOXED;
+  if (!sn_first && emit_or_take_back(c, id, b, emit_numeric_coerce_call)) return;
 
-  if (emit_or_take_back(c, id, b, emit_complex_rational_call)) return;
+  if (!sn_first && emit_or_take_back(c, id, b, emit_complex_rational_call)) return;
 
   if (emit_call_kernel_flow_arms(c, id, b, nt, name, recv, argc, argv)) return;
 

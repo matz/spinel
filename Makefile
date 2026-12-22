@@ -50,7 +50,7 @@ PRISM_LIB    = build/libprism.a
 
 # rbs C parser. Fetched via `make deps` from rubygems.org. Consumed by
 # spinel_rbs_extract to produce a seed file for the analyzer.
-RBS_VERSION ?= 4.0.1
+RBS_VERSION ?= 4.3.0
 RBS_DIR      = vendor/rbs
 RBS_INC      = $(RBS_DIR)/include
 RBS_SRC      = $(wildcard $(RBS_DIR)/src/*.c) $(wildcard $(RBS_DIR)/src/util/*.c)
@@ -1340,6 +1340,13 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/dnu.c" | grep -Fq 'sp_Base * iv_model;' || { echo "infer-test: FAIL (a new on an unpinned receiver bound the initialize of a class it cannot reach)"; ok=0; }; \
 	$(SPINEL) test/dynamic_new_unreached_initialize_any.rb -c --no-line-map -o "$$tmp/dna.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (dynamic_new_unreached_initialize_any: -c)"; ok=0; }; \
 	awk '/^struct sp_Holder_s \{/,/^\}/' "$$tmp/dna.c" | grep -Fq 'sp_Base * iv_model;' || { echo "infer-test: FAIL (a new on a receiver the walk knows nothing of bound the initialize of a class it cannot reach)"; ok=0; }; \
+	$(SPINEL) test/never_returning_receiver_typed_store.rb -c --no-line-map -o "$$tmp/nrts.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (never_returning_receiver_typed_store: -c)"; ok=0; }; \
+	awk '/^struct sp_Helper_s \{/,/^\}/' "$$tmp/nrts.c" | grep -Fq 'sp_SymPolyHash * iv_options;' || { echo "infer-test: FAIL (a call no method answers boxed the ivar its method reads)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_Helper_s \{/,/^\}/' "$$tmp/nrts.c" | grep -cE '^  (sp_StrArray \* iv_names|sp_String \* iv_label);')" = 2 ] || { echo "infer-test: FAIL (the value of a call no method answers boxed @names or @label, the slots it is stored into)"; ok=0; }; \
+	$(SPINEL) test/builtin_part_unknown_method.rb -c --no-line-map -o "$$tmp/bpu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_part_unknown_method: -c)"; ok=0; }; \
+	awk '/^struct sp_Report_s \{/,/^\}/' "$$tmp/bpu.c" | grep -Fq 'sp_int iv_depth;' || { echo "infer-test: FAIL (a call no builtin value answers loaded the contents of the receiver through its builtin part)"; ok=0; }; \
+	$(SPINEL) test/builtin_part_unknown_method_files.rb -c --no-line-map -o "$$tmp/bpf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (builtin_part_unknown_method_files: -c)"; ok=0; }; \
+	awk '/^struct sp_Report_s \{/,/^\}/' "$$tmp/bpf.c" | grep -Fq 'sp_int iv_depth;' || { echo "infer-test: FAIL (a library a program requires, or a module method of the name, made a call no builtin value answers one it may)"; ok=0; }; \
 	$(SPINEL) test/obj_array_concat_operands.rb -c --no-line-map -o "$$tmp/oacat.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (obj_array_concat_operands: -c)"; ok=0; }; \
 	[ "$$(grep -E -o -w 'sp_PtrArray \*( ?volatile)? *lv_c[a-z]' "$$tmp/oacat.c" | sed 's/.*[ *]//' | LC_ALL=C sort -u | tr '\n' ' ')" = "lv_ca lv_cl " ] && grep -Fq 'sp_int sp_total(sp_PtrArray * lv_a)' "$$tmp/oacat.c" && awk '/^struct sp_Bag_s \{/,/^\}/' "$$tmp/oacat.c" | grep -Fq 'sp_PolyArray * iv_items;' || { echo "infer-test: FAIL (a concat whose value is thrown away kept the receiver boxed for a returned Array or a literal of one class, or one of another class, an empty [] or a concat whose value is read was narrowed)"; ok=0; }; \
 	$(SPINEL) test/obj_array_tail_dropped.rb -c --no-line-map -o "$$tmp/oatd.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (obj_array_tail_dropped: -c)"; ok=0; }; \
@@ -1629,6 +1636,19 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/ sp_weighted\(sp_FloatArray \* lv_a\) \{ *$$/,/^}/' "$$tmp/ewde.c" > "$$tmp/ewde_w.c"; \
 	grep -qE 'lv_s \+= ' "$$tmp/ewde_w.c" && \
 	! grep -qE '_cell[vh]?__y[0-9]+_recv|qeach_with_index_[0-9]+_y\b|SP_GC_ROOT_RBVAL' "$$tmp/ewde_w.c" || { echo "infer-test: FAIL (the block form of each_with_index declares and roots the locals of the Enumerator arm it leaves out)"; ok=0; }; \
+	$(SPINEL) test/each_with_index_dead_cell_rescue.rb -c --no-line-map -o "$$tmp/ewdr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (each_with_index_dead_cell_rescue: -c)"; ok=0; }; \
+	for f in w_rescue w_ensure w_catch w_loop w_sync w_before; do \
+	  awk "/^static [^(]* sp_(rb_)?$$f\\(.*\\{\$$/,/^}/" "$$tmp/ewdr.c" > "$$tmp/ewdr_f.c"; \
+	  grep -qE 'lv_s \+= ' "$$tmp/ewdr_f.c" && \
+	  ! grep -qE '_cell[vh]?__y[0-9]+_recv' "$$tmp/ewdr_f.c" || { echo "infer-test: FAIL (each_with_index in $$f, beside a setjmp, makes the cell of the Enumerator arm it leaves out: cdefer_finish)"; ok=0; }; \
+	done; \
+	for f in kept kept_inside; do \
+	  awk "/^static [^(]* sp_(rb_)?$$f\\(.*\\{\$$/,/^}/" "$$tmp/ewdr.c" > "$$tmp/ewdr_k.c"; \
+	  for v in s a; do \
+	    awk -v v="$$v" 'index($$0, "_cell_" v " = _cellh_" v " = (") && /sp_gc_alloc\(/ && !index($$0, "if (!_cellh_") && !sj { m = 1 } /setjmp\(/ { sj = 1 } END { exit !(m && sj) }' "$$tmp/ewdr_k.c" || \
+	      { echo "infer-test: FAIL (each_with_index_dead_cell_rescue: $$v, which a lambda in $$f takes under a rescue, is no longer made on entry ahead of the setjmp)"; ok=0; }; \
+	  done; \
+	done; \
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); SP_GC_ROOT\(' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a pointer temporary's root inside a loop is a push and a pop where a frame slot can hold it)"; ok=0; }; \
@@ -1983,6 +2003,9 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/array_index_answer_never_nil_builtin_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_builtin_recv: a bit operation on a builtin's never-nil Integer answer boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
 	$(SPINEL) test/array_index_answer_never_nil_method_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainm.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_method_recv: a bit operation on a method's never-nil answer boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
 	$(SPINEL) test/array_index_answer_never_nil_method_tail_return.rb --strict-rbs -c --no-line-map -o "$$tmp/aint.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_method_tail_return: a bit operation on a method's never-nil tail return boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
+	{ $(SPINEL) test/array_index_answer_or_default.rb --strict-rbs -c --no-line-map -o "$$tmp/aino.c" >/dev/null 2>&1 && ! grep -q 'sp_poly_truthy(_t' "$$tmp/aino.c"; } || { echo "infer-test: FAIL (array_index_answer_or_default: an index answer whose nil an || replaces was boxed for a bit operation elsewhere)"; ok=0; }; \
+	{ $(SPINEL) test/array_index_answer_bitwise_or_nil.rb --strict-rbs -o "$$tmp/aion" >/dev/null 2>&1 && "$$tmp/aion" 2>/dev/null | cmp -s - test/array_index_answer_bitwise_or_nil.rb.expected; } || { echo "infer-test: FAIL (array_index_answer_bitwise_or_nil: under --strict-rbs, a nil beside an index answer's || default was not dispatched as nil by a bit operation)"; ok=0; }; \
+	if $(SPINEL) test/array_index_answer_or_default_nilable.rb --strict-rbs -o "$$tmp/aionn" >/dev/null 2>"$$tmp/aionn.err"; then "$$tmp/aionn" 2>/dev/null | cmp -s - test/array_index_answer_or_default_nilable.rb.expected; else grep -q 'strict-rbs: inline RBS annotation contradicted: pick is declared' "$$tmp/aionn.err"; fi || { echo "infer-test: FAIL (array_index_answer_or_default_nilable: under --strict-rbs, a method declared Integer? was neither refused for its boxed answer nor was its nil dispatched as nil by a bit operation)"; ok=0; }; \
 	else echo "infer-test: renarrow_param_fed_return, renarrow_store_fed_site_floor skipped (no rbs parser)"; fi; \
 	for t in rbs_seed_param_shares_caller_array; do \
 	  rm -rf "$$tmp/rtsig" && mkdir -p "$$tmp/rtsig" && $(SPINEL) test/infer/$$t.rb --emit-rbs -o "$$tmp/rtsig/$$t.rbs" >/dev/null 2>&1 && \
@@ -4065,6 +4088,12 @@ PRINT_LAST_LINE_LIMIT ?= 1.8
 # slice_after via an_calls_named_first keeps it constant (1.00x). The limit
 # sits between them.
 SLICE_CALLABLE_PATTERN_LIMIT ?= 1.8
+# N exception classes with attribute writers and a method per class that writes
+# them on a rescued value (test/scale/exc_attr_writers.sh), compiled to C at
+# N=100 and N=200. Asking each class at each call whether the write reaches its
+# writer, over the program's call names again, grew as 6.40x at 2x the classes;
+# kept per name (exc_writer_classes) it is 2.78x. The limit sits between them.
+EXC_ATTR_WRITERS_LIMIT ?= 3.5
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -4330,12 +4359,17 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	ewca=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc1.c" "$$tmp/ewc1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ewcb=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc2.c" "$$tmp/ewc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	grep -q '__enumw_map' "$$tmp/ewc2.c" || { echo "scale-test: missing __enumw_map rewrite"; rm -rf "$$tmp"; exit 1; }; \
+	gen output_block_calls 200 obc1.rb; gen output_block_calls 400 obc2.rb; \
+	obca=$$(sw -c -o "$$tmp/obc1.c" "$$tmp/obc1.rb") && obcb=$$(sw -c -o "$$tmp/obc2.c" "$$tmp/obc2.rb") || exit 1; \
 	gen print_last_line 200 pll1.rb; gen print_last_line 800 pll2.rb; \
 	plla=$$(sws desugar_print_last_line -c -o "$$tmp/pll1.c" "$$tmp/pll1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	pllb=$$(sws desugar_print_last_line -c -o "$$tmp/pll2.c" "$$tmp/pll2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen slice_callable_pattern 200 scp1.rb; gen slice_callable_pattern 800 scp2.rb; \
 	scpa=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp1.c" "$$tmp/scp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	scpb=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp2.c" "$$tmp/scp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen exc_attr_writers 100 eaw1.rb; gen exc_attr_writers 200 eaw2.rb; \
+	eawa=$$(sw -c -o "$$tmp/eaw1.c" "$$tmp/eaw1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	eawb=$$(sw -c -o "$$tmp/eaw2.c" "$$tmp/eaw2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -4366,10 +4400,13 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
+	awk -v a="$$obca" -v b="$$obcb" 'BEGIN { if (a <= 0 || b <= 0) { print "scale-test: FAIL (no work count for test/scale/output_block_calls.sh)"; exit 1 } \
+	  r = b / a; printf "scale-test: output-call block work at 2x the calls is %.2fx (limit 2.30)\n", r; exit (r > 2.30) }' || \
+	  { echo "scale-test: FAIL (each output call with a block walked the program's calls: see program_names_read)"; exit 1; }; \
 	awk -v a="$$ha" -v b="$$hb" 'BEGIN { r = b / a; \
 	  printf "scale-test: boxed Hash store work at 2x the methods is %.2fx (limit 2.20)\n", r; exit (r > 2.20) }' || \
 	  { echo "scale-test: FAIL (a boxed Hash store rescanned unrelated method bodies)"; exit 1; }; \
@@ -4565,6 +4602,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$scpa" -v b="$$scpb" -v lim="$(SLICE_CALLABLE_PATTERN_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
 	  printf "scale-test: slice-callable-pattern desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_slice_callable_pattern scanned all CallNodes per fixpoint round)"; exit 1; }; \
+	awk -v a="$$eawa" -v b="$$eawb" -v lim="$(EXC_ATTR_WRITERS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: rescued-value attribute write work at 2x the exception classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a write on a rescued value asked each exception class for its writer again, see exc_writer_classes)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \

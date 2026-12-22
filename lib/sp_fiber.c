@@ -379,6 +379,7 @@ SP_TLS sp_Fiber *sp_fiber_current = NULL;              /* set by sp_fiber_worker
 #else
 SP_TLS sp_Fiber *sp_fiber_current = &sp_fiber_root;    /* extern: read by the generated TU */
 #endif
+SP_TLS unsigned char sp_main_asking_name;
 
 /* Adopt the calling OS thread's root fiber as its current coroutine. Called once
    per worker before it runs any green thread (worker 0 from sp_sched_init; helper

@@ -655,6 +655,7 @@ static void sp_recompute_safepoint_flag(void) {   /* PRE: g_sched_lock held */
    the worker retires the request, or this takes it back. A request left on a
    thread that had stopped kept the safepoint flag up, every thread's polls on
    the scheduler lock, until that thread ran again. PRE: g_sched_lock held. */
+static int sp_native_blocking(int wid);   /* below: needs g_native_out */
 static void sched_preempt(int w, sp_thread *r) {
   if (SP_ATOMIC_LOAD(&r->preempt_request, __ATOMIC_ACQUIRE)) return;
   SP_ATOMIC_STORE(&r->preempt_request, 1, __ATOMIC_SEQ_CST);
@@ -670,7 +671,10 @@ static void sched_preempt(int w, sp_thread *r) {
      pthread_rwlock's write lock (OpenSSL takes those) can lose the wakeup,
      and the thread waits forever (#9484). */
 #ifndef __APPLE__
-  pthread_kill(g_wslot[w].tid, g_preempt_sig);
+  /* Not once it is out in a blocking call: preempt_request is set above and
+     this is read after it, the other order of sp_native_enter_fast. */
+  if (!sp_native_blocking(w))
+    pthread_kill(g_wslot[w].tid, g_preempt_sig);
 #endif
 }
 /* The preemption signal lands on the target worker's own stack. Re-assert the
@@ -820,15 +824,21 @@ static SP_TLS int g_native_noop = 0;                   /* entered before the poo
    has nothing running either, and waking thirty of them so each could park
    was most of what the barrier waited for. */
 static void sp_sched_signal_if_quiescent(void);   /* below */
+/* Record the fibers a collector marks for this worker, then raise its
+   out-of-the-world flag, which is what makes the collector read them. */
+static void sp_out_record(int wid, int how) {
+  sp_Fiber *root = sp_fiber_worker_root();
+  g_native_nfiber[wid] = 0;
+  if (sp_fiber_current) g_native_fiber[wid][g_native_nfiber[wid]++] = sp_fiber_current;
+  if (root && root != sp_fiber_current) g_native_fiber[wid][g_native_nfiber[wid]++] = root;
+  SP_ATOMIC_STORE(&g_native_out[wid], (unsigned char)how, __ATOMIC_SEQ_CST);
+}
+static int sp_native_blocking(int wid) {
+  return SP_ATOMIC_LOAD(&g_native_out[wid], __ATOMIC_SEQ_CST) == SP_OUT_NATIVE;
+}
 static void sp_out_enter_locked(int wid, int how) {
   sp_stw_publish_locked();
-  if (wid >= 0 && wid < SP_MAX_WORKERS) {
-    sp_Fiber *root = sp_fiber_worker_root();
-    g_native_nfiber[wid] = 0;
-    if (sp_fiber_current) g_native_fiber[wid][g_native_nfiber[wid]++] = sp_fiber_current;
-    if (root && root != sp_fiber_current) g_native_fiber[wid][g_native_nfiber[wid]++] = root;
-    SP_ATOMIC_STORE(&g_native_out[wid], (unsigned char)how, __ATOMIC_RELEASE);
-  }
+  if (wid >= 0 && wid < SP_MAX_WORKERS) sp_out_record(wid, how);
   int nout = SP_ATOMIC_FETCH_ADD(&g_nnative, 1, __ATOMIC_SEQ_CST) + 1;
   if (g_stw_active && g_nparked + SP_ATOMIC_LOAD(&g_nnative, __ATOMIC_SEQ_CST) >= sp_active_workers - 1)
     pthread_cond_signal(&g_stw_request);
@@ -871,25 +881,69 @@ static void sp_out_leave_locked(int wid) {
 }
 #ifdef SP_THREADS
 static void sched_unplace_locked(int wid);
+static int sched_may_need_unplace(int wid);
 #endif
+/* Leave and come back to the world without g_sched_lock when nothing needs
+   coordinating: a program that makes many short blocking calls from several
+   workers otherwise spends its time queueing on that lock. The protocol is
+   the idle wait's (sp_worker_idle_unlocked). A collector stores g_stw_active
+   and then counts the workers out; a worker counts itself out and then reads
+   g_stw_active, all sequentially consistent, so one of the two sees the
+   other. The lock is taken when a collection is up, when a queued thread may
+   need handing off, or when a preemption is under way. */
+static int sp_native_preempting(int wid);   /* below: needs g_main_thread */
+static void sp_native_enter_fast(int wid) {
+  sp_stw_publish_locked();   /* touches this worker's and this fiber's data only */
+  if (wid >= 0 && wid < SP_MAX_WORKERS) sp_out_record(wid, SP_OUT_NATIVE);
+  SP_ATOMIC_FETCH_ADD(&g_nnative, 1, __ATOMIC_SEQ_CST);
+  int slow = SP_ATOMIC_LOAD(&g_stw_active, __ATOMIC_SEQ_CST);
+#ifdef SP_THREADS
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  if (sched_may_need_unplace(wid)) slow = 1;
+#endif
+  /* The monitor holds the lock across its look at g_native_out and the signal
+     it then sends. Waiting for the lock here lets that signal arrive before
+     the blocking call starts, instead of breaking it off with EINTR. */
+  if (sp_native_preempting(wid)) slow = 1;
+  if (!slow) return;
+  SCHED_LOCK();
+  if (g_stw_active && g_nparked + SP_ATOMIC_LOAD(&g_nnative, __ATOMIC_SEQ_CST) >= sp_active_workers - 1)
+    pthread_cond_signal(&g_stw_request);
+#ifdef SP_THREADS
+  sched_unplace_locked(wid);
+#endif
+  SCHED_UNLOCK();
+}
+static void sp_native_leave_fast(int wid) {
+  SP_ATOMIC_FETCH_SUB(&g_nnative, 1, __ATOMIC_SEQ_CST);
+  if (SP_ATOMIC_LOAD(&g_stw_active, __ATOMIC_SEQ_CST)) {
+    /* a collection is running: count ourselves out again and take the
+       locked way back, which parks until it is over */
+    SP_ATOMIC_FETCH_ADD(&g_nnative, 1, __ATOMIC_SEQ_CST);
+    SCHED_LOCK();
+    sp_out_leave_locked(wid);
+    SCHED_UNLOCK();
+    return;
+  }
+  if (wid >= 0 && wid < SP_MAX_WORKERS) { SP_ATOMIC_STORE(&g_native_out[wid], 0, __ATOMIC_RELEASE); g_native_nfiber[wid] = 0; }
+  if (SP_ATOMIC_LOAD(&g_cs_unclaimed, __ATOMIC_RELAXED) > 0) sp_cs_owner_run(sp_worker_id);
+  if (g_cs_full && sp_slab_on > 0 && sp_cs_chunks_settled(sp_worker_id)) sp_slab_release_worker(sp_worker_id);
+}
 void sp_native_enter(void) {
   if (g_native_depth++ > 0) return;
   if (!g_workers_started) { g_native_noop = 1; return; }   /* one worker, no collector to leave the world for */
-  SCHED_LOCK();
   /* a collection already running: park through it first, as a poll would */
-  if (g_stw_active) sp_stw_park_locked();
-  sp_out_enter_locked(sp_worker_id, SP_OUT_NATIVE);
-#ifdef SP_THREADS
-  sched_unplace_locked(sp_worker_id);
-#endif
-  SCHED_UNLOCK();
+  if (SP_ATOMIC_LOAD(&g_stw_active, __ATOMIC_SEQ_CST)) {
+    SCHED_LOCK();
+    if (g_stw_active) sp_stw_park_locked();
+    SCHED_UNLOCK();
+  }
+  sp_native_enter_fast(sp_worker_id);
 }
 void sp_native_leave(void) {
   if (--g_native_depth > 0) return;
   if (g_native_noop) { g_native_noop = 0; return; }
-  SCHED_LOCK();
-  sp_out_leave_locked(sp_worker_id);
-  SCHED_UNLOCK();
+  sp_native_leave_fast(sp_worker_id);
 }
 /* An ffi_callback from inside a blocking call runs Ruby, so it comes back into
    the world for the method and goes out again when the method has returned:
@@ -1179,6 +1233,19 @@ typedef struct { sp_static_gc_hdr guard; sp_thread t; } sp_main_thread_box;
 _Static_assert(offsetof(sp_main_thread_box, t) == sizeof(sp_gc_hdr), "padding before the main thread");
 static sp_main_thread_box g_main_thread_box = { .guard = SP_STATIC_GC_HDR_INIT };
 #define g_main_thread (g_main_thread_box.t)   /* the main thread: runs on root, fiber == NULL */
+#ifdef SP_THREADS
+static int sp_native_preempting(int wid) {
+#ifdef __APPLE__
+  (void)wid;
+  return 0;   /* no signal is sent here (#9484), so there is none to wait out */
+#else
+  if (wid < 0 || wid >= SP_MAX_WORKERS) return 0;
+  sp_thread *r = SP_ATOMIC_LOAD(&g_wslot[wid].cur, __ATOMIC_ACQUIRE);
+  if (!r && wid == 0) r = &g_main_thread;   /* main's own code: cur is NULL */
+  return r && SP_ATOMIC_LOAD(&r->preempt_request, __ATOMIC_SEQ_CST);
+#endif
+}
+#endif
 static SP_TLS sp_thread *g_current = NULL;   /* per-worker: the green thread this worker runs now */
 /* Run queues (design 3.1). A worker requeues a thread it just ran onto its OWN
    local queue (g_lrq[wid]) so a yielding thread reruns on the same worker (warm
@@ -2014,7 +2081,9 @@ static int sched_place_unstarted(int wid, sp_thread *t) {
   t->home_wid = (short)best; t->placed = 1;
   if (!t->internal) SP_ATOMIC_FETCH_ADD(&g_wslot[best].pinned, 1, __ATOMIC_RELAXED);
   lrq_push(best, t);
-  sched_wake_home(best);
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  if (SP_ATOMIC_LOAD(&g_native_out[best], __ATOMIC_SEQ_CST) == SP_OUT_NATIVE) sched_unplace_locked(best);
+  else sched_wake_home(best);
   return 1;
 }
 #endif
@@ -2025,6 +2094,11 @@ static int sched_place_unstarted(int wid, sp_thread *t) {
    unpinned, for another worker, a new helper or main's stranded sweep,
    which main runs when it wakes: main waiting in its pump while this worker
    went out has to look again. PRE: sched lock held. */
+static int sched_may_need_unplace(int wid) {
+  if (wid <= 0 || wid >= SP_MAX_WORKERS) return 0;
+  return SP_ATOMIC_LOAD(&g_lrq[wid].head, __ATOMIC_SEQ_CST) || SP_ATOMIC_LOAD(&g_grq.head, __ATOMIC_SEQ_CST) ||
+         SP_ATOMIC_LOAD(&g_lrq_unstarted, __ATOMIC_SEQ_CST);
+}
 static void sched_unplace_locked(int wid) {
   if (wid <= 0 || wid >= SP_MAX_WORKERS) return;
   if (!SP_ATOMIC_LOAD(&g_lrq[wid].head, __ATOMIC_RELAXED)) {
@@ -4243,7 +4317,8 @@ static void *sp_sysmon_main(void *arg) {
           g_npreempt++;
           sp_recompute_safepoint_flag();
 #ifndef __APPLE__
-          pthread_kill(g_wslot[0].tid, g_preempt_sig);   /* see sched_preempt */
+          if (!sp_native_blocking(0))
+            pthread_kill(g_wslot[0].tid, g_preempt_sig);   /* see sched_preempt */
 #endif
           main_since = 0.0;
         }
@@ -4896,11 +4971,7 @@ static int sp_worker_idle_unlocked(int wid) {
      collection, and tells a collector that may be waiting for the count
      under the lock it waits with. */
   sp_stw_publish_locked();   /* this worker's own state: no lock needed */
-  { sp_Fiber *root = sp_fiber_worker_root();
-    g_native_nfiber[wid] = 0;
-    if (sp_fiber_current) g_native_fiber[wid][g_native_nfiber[wid]++] = sp_fiber_current;
-    if (root && root != sp_fiber_current) g_native_fiber[wid][g_native_nfiber[wid]++] = root;
-    SP_ATOMIC_STORE(&g_native_out[wid], (unsigned char)SP_OUT_IDLE, __ATOMIC_RELEASE); }
+  sp_out_record(wid, SP_OUT_IDLE);
   int nout = SP_ATOMIC_FETCH_ADD(&g_nnative, 1, __ATOMIC_SEQ_CST) + 1;
   /* the last helper to go idle wakes a main waiting for nothing to be left,
      as sp_out_enter_locked does: under the lock that main waits under. Not

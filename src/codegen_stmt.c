@@ -1027,6 +1027,15 @@ static int tail_output_has_value(const char *nm) {
 }
 
 static void system_refuse_unsupported(Compiler *c, int id, const int *argv, int argc);
+/* p or pp with a block its value form drops: as the last expression of a block or a method it answers its
+   argument, as without one, where the statement form answers nothing */
+int output_tail_drops_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  return nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") < 0 &&
+         (is_inspect_print(nt_str(nt, id, "name")) || sp_streq(nt_str(nt, id, "name"), "putc")) &&
+         an_output_block_ok(c, id);
+}
+
 /* Hold the Ruby operands before converting the command and its arguments. */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -2871,16 +2880,20 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
       (vt == TY_STRING || vt == TY_NIL || vt == TY_SYMBOL || vt == TY_BOOL || vt == TY_CLASS ||
        vt == TY_RANGE || ty_is_array(vt) || ty_is_hash(vt) ||
        (vt == TY_FLOAT && t != TY_FLOAT && is_int_bit_op(op) && !is_shift_op(op)))) {
+    /* (still a write of the slot, as the other arms are: a statement whose
+       value is taken -- a block's last, inlined at its yield -- reads the
+       write's value, which the raise never gives) */
     int ta = ++g_tmp;
-    buf_printf(b, "{ sp_RbVal _t%d = ", ta);
+    buf_printf(b, "%s = ({ sp_RbVal _t%d = ", lval, ta);
     emit_boxed(c, v, b);
     buf_printf(b, "; (void)(%s)", src);
     if (t != TY_FLOAT && is_shift_op(op))
       buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Integer\", "
-                    "sp_convert_src_name(_t%d))); }", ta);
+                    "sp_convert_src_name(_t%d)));", ta);
     else
       buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s can't be coerced into %s\", "
-                    "sp_cmperr_desc(_t%d))); }", t == TY_FLOAT ? "Float" : "Integer", ta);
+                    "sp_cmperr_desc(_t%d)));", t == TY_FLOAT ? "Float" : "Integer", ta);
+    buf_printf(b, " %s; });", lval);
     goto done;
   }
   /* `n = n >> k` as the binary shift emits it: the count converted as it
@@ -5668,9 +5681,9 @@ static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, B
       buf_printf(b, ", _t%d)", t);
     }
     else {
-      buf_puts(b, "(sp_re_match(");
+      buf_puts(b, "sp_re_case_eq_cstr(");
       emit_expr(c, ex, b);
-      buf_printf(b, ", _t%d) >= 0)", t);
+      buf_printf(b, ", _t%d)", t);
     }
     return;
   }
@@ -9026,7 +9039,7 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
   else if (reidx < 0 && repr_of(c, cond).as_ty == TY_REGEX &&
            (pt == TY_STRING || pt == TY_POLY || pt == TY_SYMBOL)) {
     if (pt == TY_STRING) {
-      buf_puts(b, "(sp_re_match("); emit_expr(c, cond, b); buf_printf(b, ", _t%d) >= 0)", t);
+      buf_puts(b, "sp_re_case_eq_cstr("); emit_expr(c, cond, b); buf_printf(b, ", _t%d)", t);
     }
     else {
       buf_puts(b, "sp_re_case_eq("); emit_expr(c, cond, b);
@@ -17737,7 +17750,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       }
       else buf_puts(b, val);
       buf_puts(b, "; "); emit_poly_vis_precheck(c, tgt, tv, b);
-      buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+      buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
       int back = -1, fresh = val && masgn_el_fresh_array(c, id, tgt, at, &back);
@@ -20551,7 +20564,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                arm and write through its NULL pointer (#4048). Ask the tag,
                as every other cls_id dispatch does. */
             buf_puts(b, " "); emit_poly_vis_precheck(c, id, tv, b);
-            buf_puts(b, "switch ("); emit_obj_switch_key(c, tv, b); buf_puts(b, ") {");
+            buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
             emit_boxed_writer_arms_h(c, base, nm, objp, src, at_eff, at_eff_h, argv[0], tv, tval, 0, 0, -1, 0, -1, b);
@@ -21351,6 +21364,18 @@ static void emit_class_const_name(Compiler *c, const char *key, const char *name
   buf_printf(b, "sp_class_assign_name(cst_%s, SPL(\"%s%s%s\"));\n",
              key, prefix ? prefix : "", prefix ? "::" : "", name);
 }
+/* The same for a constant of no fixed kind (`X = [Class.new].first`): it
+   names the class it holds when it holds one, as CRuby names any class a
+   constant's first write holds */
+static void emit_poly_class_const_name(Compiler *c, const char *key, const char *name,
+                                       int owner, Buf *b, int indent) {
+  if (!c->has_anonymous_classes) return;
+  const char *prefix = owner >= 0 ? class_ruby_name(c, owner) : NULL;
+  emit_indent(b, indent);
+  buf_printf(b, "if (cst_%s.tag == SP_TAG_CLASS && cst_%s.cls_id != SP_CLASS_BY_NAME) "
+                "sp_class_assign_name(sp_unbox_class(cst_%s), SPL(\"%s%s%s\"));\n",
+             key, key, key, prefix ? prefix : "", prefix ? "::" : "", name);
+}
 
 /* Is the write `id` inside the body of a `class << self`? Its `self` is the
    singleton class, which no class of the program stands for. */
@@ -21436,6 +21461,12 @@ static void emit_const_target_class_name(Compiler *c, int tgt, const char *nm, B
   int owner;
   if (!const_name_owner(c, tgt, &owner)) return;
   emit_class_const_name(c, nm, nt_str(c->nt, tgt, "name"), owner, b, indent);
+}
+/* (a target of no fixed kind: the class it holds, if it holds one) */
+static void emit_const_target_poly_class_name(Compiler *c, int tgt, const char *nm, Buf *b, int indent) {
+  int owner;
+  if (!const_name_owner(c, tgt, &owner)) return;
+  emit_poly_class_const_name(c, nm, nt_str(c->nt, tgt, "name"), owner, b, indent);
 }
 
 /* After the value is evaluated, before it is stored: a receiver that is not a
@@ -21942,7 +21973,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
          index 0 (cf. issue #1576 and emit_poly_dispatch_key): key a non-object
          value to a sentinel matching no case so it lands in the default raise
          rather than dereferencing v.p through a wrong cast. */
-      buf_puts(b, "switch ("); emit_obj_switch_key(c, trecv, b); buf_puts(b, ") {\n");
+      buf_puts(b, "switch ("); emit_attr_switch_key(c, trecv, attr, 0, b); buf_puts(b, ") {\n");
       /* any: an arm stores. wmiss: a class has the reader and no writer.
          unplaced: a class has the writer but its store cannot be placed */
       int any = 0, wmiss = 0, unplaced = 0;
@@ -21999,7 +22030,19 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         memset(&cb, 0, sizeof cb); memset(&pre, 0, sizeof pre);
         b = &cb; g_pre = &pre;
         /* the writer is the ivar's store: a frozen receiver refuses it */
-        emit_frozen_obj_guard(c, k, "_o", b);
+        ViewMark ovm = view_mark();
+        if (class_is_exc_subclass(c, k) && exc_class_writes(c, k, attr)) {
+          /* (a rescued value's: asked once a plain number or a boxed operand is taken, ahead of one of another kind) */
+          if (((ty_is_int_or_float(rhst) && !repr_opt_producer(c, val)) || rhstr.kind == RK_BOXED) && nt_kind(nt, val) == NK_CallNode) {
+            int to = ++g_tmp;
+            emit_ctype(c, rhst, b); buf_printf(b, " _t%d = ", to); emit_expr(c, val, b); buf_puts(b, "; ");
+            if (rhstr.kind == RK_BOXED) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", to);
+            view_bind_typed_temp(c, val, to, rhst);
+          }
+          buf_printf(b, "if (sp_gc_is_frozen(_o)) sp_raise_frozen_obj(_t%d, sp_str_concat3((&(\"\\xff\" \"can't modify frozen \")[1]), "
+                        "((sp_Exception *)_o)->cls_name, (&(\"\\xff\" \"\")[1]))); ", trecv);
+        }
+        else emit_frozen_obj_guard(c, k, "_o", b);
         if (ivs) {
           /* a new String: the concatenation's bytes, in the slot's face */
           buf_printf(b, "_o->iv_%s = sp_strface_h_bytes(sp_str_concat(sp_strbuf_read(_o->iv_%s), ", iv_c(rn), iv_c(rn));
@@ -22063,6 +22106,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
             buf_puts(b, "; break; }\n");
           }
         }
+        view_unwind(ovm);
         b = real; g_pre = sv_pre;
         buf_drain_to(&pre, b);
         buf_drain_to(&cb, b);
@@ -22286,11 +22330,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (!isg && lv->type == TY_POLY && c->has_anonymous_classes) {
       int owner;
       const_name_owner(c, id, &owner);
-      const char *prefix = owner >= 0 ? class_ruby_name(c, owner) : NULL;
-      emit_indent(b, indent);
-      buf_printf(b, "if (cst_%s.tag == SP_TAG_CLASS && cst_%s.cls_id != SP_CLASS_BY_NAME) "
-                    "sp_class_assign_name(sp_unbox_class(cst_%s), SPL(\"%s%s%s\"));\n",
-                 key, key, key, prefix ? prefix : "", prefix ? "::" : "", nm);
+      emit_poly_class_const_name(c, key, nm, owner, b, indent);
     }
     if (!isg) emit_const_write_last_value(lv, key, b, indent);
     return 1;
@@ -22380,6 +22420,7 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       if (cv->type == TY_CLASS) emit_cpath_recv_name(c, nm, recv_t, b, indent);
     }
     else if (cv->type == TY_CLASS) emit_const_target_class_name(c, tgt, nm, b, indent);
+    else if (cv->type == TY_POLY) emit_const_target_poly_class_name(c, tgt, nm, b, indent);
     emit_const_flag_set(cv, nm, b, indent);
     return 1;
   }
@@ -22625,7 +22666,11 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
        scope at analyze time, so the call emits no runtime code. Mirror exactly the
        receivers analyze registers; an arbitrary-instance receiver is NOT no-op'd
        here -- it falls through to the normal unresolved-call reject at this site. */
-    if (cnm && is_define_singleton_method_name(cnm)) {
+    /* (at the top level, a define_singleton_method of the program's own
+       that main answers runs instead: a call like any other) */
+    int dsm_own_main = cnm && is_define_singleton_method_name(cnm) && g_cg.self.class_body_id < 0 &&
+                       an_dsm_call_runs_own_on_main(c, id);
+    if (cnm && is_define_singleton_method_name(cnm) && !dsm_own_main) {
       int dsm_recv = nt_ref(nt, id, "receiver");
       if (dsm_recv < 0) { emit_env_store(c, id, b, indent); return; }
       NodeKind dsm_rk = nt_kind(nt, dsm_recv);
@@ -24091,7 +24136,9 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      or from the arm of a class with an each of its own. */
   int is_tail_fwd_proc = k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
                          iter_fwd_proc_to_driver(c, id);
-  if (!is_tail_loop && !is_tail_valued && !is_tail_recv_val && !is_tail_fwd_proc &&
+  /* p, pp and putc with a block their value form drops answer their argument, as without one */
+  int is_tail_output = output_tail_drops_block(c, id);
+  if (!is_tail_loop && !is_tail_valued && !is_tail_recv_val && !is_tail_fwd_proc && !is_tail_output &&
       k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
       !call_breaks(c, id) &&
       emit_iteration_stmt(c, id, b, indent)) {

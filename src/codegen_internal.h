@@ -1220,6 +1220,7 @@ typedef struct {
   int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
+  int records_re_home;   /* a proc's $~ frame is asked for (rehome_of): blocks record it */
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
@@ -1852,6 +1853,7 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
    caller's registers) */
 int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
+int subtree_reads_match_regs(Compiler *c, int id);
 int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
@@ -2777,6 +2779,9 @@ void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b);
    binding reading the values -- a block's defaults -- and so can change what
    a read among them reads. */
 void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b);
+/* A yield's values ahead of the block's `$~` frame: where one matches or reads the registers, those that do
+   something or read them run first, and so does each ahead of one that does something */
+void emit_args_before_match_regs(Compiler *c, const int *argv, int argc, Buf *b);
 /* emit_args_before, where a lone Range literal argument runs its ends
    into temps and stays a literal over them, for the arms that read a
    literal's ends: a `&.` call's value arm. Elsewhere, and beside other
@@ -2982,6 +2987,7 @@ int program_has_blank_slate(Compiler *c);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
 int program_has_strsub(Compiler *c);   /* a class of the program that subclasses String */
 void emit_obj_switch_key(Compiler *c, int tv, Buf *b);   /* codegen.c: a class switch's key, Array subclasses included */
+void emit_attr_switch_key(Compiler *c, int tv, const char *attr, int frz, Buf *b);   /* codegen_call.c: ... and a rescued value's, for a write of attr (frz: a frozen one's raises) */
 int user_init_copy_off_at(Compiler *c, int id, int k, int clone);   /* codegen.c: the copy hook the boxed dup runs for k is not the one call id has */
 int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *copy, const char *orig_box, const char *orig_ptr, Buf *b);   /* codegen.c: that one's call */
 void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, const char *vfmt, ...) __attribute__((format(printf, 5, 6)));   /* codegen.c: the test that the boxed value named by the printf-formatted C text is a String, a String subclass with its own `name` left to the class switch */
@@ -2995,6 +3001,7 @@ int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_includes_module(Compiler *c, int cid, int mod);
 int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
 int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
+int class_is_user_numeric(Compiler *c, int cid);  /* codegen.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
@@ -3856,6 +3863,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent);
 /* Kernel's output function call id as a statement: recv is its receiver as emitted, -1 for a bare call or a send
    whose target is Kernel's function (emit_kernel_fn, cplan_send_kernel_fn); 0 for any other receiver */
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent);
+int output_tail_drops_block(Compiler *c, int id);
 void refuse_unredirected_output(Compiler *c, int id);   /* a bare print past a reassigned $stdout */
 int kernel_loop_body(Compiler *c, int id, int blk);   /* Kernel#loop's block body; refuses a `&x` left as written */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b);

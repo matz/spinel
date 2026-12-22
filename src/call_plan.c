@@ -1733,6 +1733,147 @@ int exc_subclass_defines(Compiler *c, const char *name) {
   return 0;
 }
 
+/* The names the runtime answers for an exception itself. */
+static int exc_surface_name(const char *name) {
+  static const char *const surface[] = {
+    "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
+    "backtrace", "backtrace_locations", "set_backtrace", "cause", "class",
+    "==", "!=", "===", "=~", "!", "eql?", "equal?", "hash", "object_id", "nil?", "frozen?",
+    "freeze", "dup", "clone", "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?",
+    "send", "__send__", "public_send", "method", "tap", "then", "instance_variable_get",
+    "instance_variable_set", "instance_variables", "<=>", "display", NULL };
+  for (int i = 0; surface[i]; i++) if (sp_streq(name, surface[i])) return 1;
+  return 0;
+}
+/* The exception classes whose own writer `x.base = v` on a rescued value reaches, kept by base: those that have it for as
+   long as an instance may exist and where no visibility word, undef or remove_method may change it (elab_name_restricted):
+   any other write keeps its NoMethodError. None for a name an exception class of the program's has a method of too, whose
+   dispatch is the method's, nor a class with a reader of a name the runtime answers for an exception itself
+   (`attr_accessor :message`): that reader is the runtime's, which does not read what the writer stores. Nor one with a
+   private or protected reader, which an operator write would read unasked. The entries stand while the tree, the record,
+   the scopes and the class tables do; cond lists the words that rule the name out by their receiver's type, which moves
+   with none of these and is asked each time. */
+typedef struct { int *cls, n, *cond, ncond, dep[IMEMO_DEPS_MAX], ndep; } ExcWriters;
+enum { EXC_WRITERS_STAMP = ELAB_REF_MEMO_N + 19 };
+struct ExcWritersMemo { ANameHash names; char **key; ExcWriters *e; int cap; unsigned long of[EXC_WRITERS_STAMP]; };
+void exc_writers_free(Compiler *c) {
+  struct ExcWritersMemo *m = c->exc_writers;
+  if (!m) return;
+  for (int i = 0; i < m->names.n; i++) { free(m->key[i]); free(m->e[i].cls); free(m->e[i].cond); }
+  anh_free(&m->names);
+  free(m->key); free(m->e); free(m);
+  c->exc_writers = NULL;
+}
+static void exc_writers_stamp(Compiler *c, unsigned long s[EXC_WRITERS_STAMP]) {
+  const NodeTable *nt = c->nt;
+  memset(s, 0, sizeof *s * EXC_WRITERS_STAMP);
+  int n = ELAB_REF_MEMO_N, frame = elab_ref_memo_state(c, s);
+  ElabStamp st = elab_stamp(c);
+  s[n++] = (unsigned long)frame; s[n++] = elab_hgen(c);
+  s[n++] = st.nt; s[n++] = st.rec; s[n++] = (unsigned long)st.nhist; s[n++] = (unsigned long)st.ncls;
+  s[n++] = (unsigned long)st.recorded; s[n++] = (unsigned long)st.building;
+  s[n++] = nt->edits - nt->int_edits; s[n++] = (unsigned long)nt->count;
+  s[n++] = comp_class_shape_gen(); s[n++] = comp_table_gen; s[n++] = comp_vis_gen;
+  s[n++] = comp_scope_index_gen(); s[n++] = c->scope_edit_gen;
+  s[n++] = (unsigned long)c->nclasses; s[n++] = (unsigned long)c->nscopes;
+  s[n++] = c->cls_pool_gen;   /* (a class's unreferenced, which is_descendant reads, moves with it: cr_live_end) */
+  assert(n <= EXC_WRITERS_STAMP);
+}
+static void exc_writers_make(Compiler *c, const char *base, ExcWriters *w) {
+  char setter[300];
+  int nxs = 0, some = -1;
+  const int *xs = comp_exc_subclasses(c, &nxs);
+  snprintf(setter, sizeof setter, "%s=", base);
+  for (int i = 0; i < nxs; i++) {
+    int k = xs[i];
+    if (!call_answers(c, -1, k, base, CT_WRITER, NULL)) continue;
+    if (some < 0 && (poly_exc_cand(c, setter) || (some = elab_name_restricted(c, setter, &w->cond, &w->ncond)) == ELAB_RESTRICTED)) break;
+    if (!elab_instance_has(c, k, setter) || (some && elab_method_restricted(c, k, setter))) continue;
+    if (call_answers(c, -1, k, base, 0, NULL)) {
+      if (exc_surface_name(base)) continue;
+      mtab_enter(c);   /* (the plan's own read: the reader's visibility in the table) */
+      int vis = comp_method_vis_in_chain(c, k, base);
+      mtab_leave(c);
+      if (vis != SP_VIS_PUBLIC) continue;
+    }
+    if (!w->cls) w->cls = sp_xmalloc(sizeof(int) * (size_t)nxs);
+    w->cls[w->n++] = k;
+  }
+}
+/* The entries as they stand now, dropped where something they were made from has moved; NULL for none */
+static struct ExcWritersMemo *exc_writers_sync(Compiler *c, unsigned long st[EXC_WRITERS_STAMP]) {
+  exc_writers_stamp(c, st);
+  if (c->exc_writers && memcmp(c->exc_writers->of, st, sizeof c->exc_writers->of)) exc_writers_free(c);
+  return c->exc_writers;
+}
+static const ExcWriters *exc_writers_of(Compiler *c, const char *base) {
+  unsigned long st[EXC_WRITERS_STAMP];
+  struct ExcWritersMemo *m = exc_writers_sync(c, st);
+  int ix = m ? anh_find(&m->names, base) : -1;
+  if (ix >= 0) { imemo_deps_join(m->e[ix].dep, m->e[ix].ndep); return &m->e[ix]; }
+  ExcWriters w;
+  memset(&w, 0, sizeof w);
+  int rec = imemo_sub_open();
+  exc_writers_make(c, base, &w);
+  w.ndep = imemo_sub_close(rec, w.dep);
+  m = exc_writers_sync(c, st);   /* (again: the asks may bring the record up to the tree) */
+  if (!m) { c->exc_writers = m = sp_xcalloc(1, sizeof *m); memcpy(m->of, st, sizeof m->of); }
+  if (m->names.n == m->cap) {
+    m->cap = m->cap ? 2 * m->cap : 16;
+    m->key = sp_xrealloc(m->key, sizeof *m->key * (size_t)m->cap);
+    m->e = sp_xrealloc(m->e, sizeof *m->e * (size_t)m->cap);
+  }
+  ix = m->names.n;
+  m->key[ix] = name_dup(base);
+  m->e[ix] = w;
+  anh_add(&m->names, m->key[ix]);
+  return &m->e[ix];
+}
+/* See call_plan.h. */
+const int *exc_writer_classes(Compiler *c, const char *base, int *n) {
+  *n = 0;
+  if (!base || !comp_name_writer_any(c, base)) return NULL;
+  const ExcWriters *w = exc_writers_of(c, base);
+  if (w->n && w->ncond) {
+    /* (a copy: inferring a receiver may drop the entries) */
+    int nc = w->ncond, may = 0, *cond = sp_xmalloc(sizeof(int) * (size_t)nc);
+    memcpy(cond, w->cond, sizeof(int) * (size_t)nc);
+    for (int i = 0; i < nc && !may; i++) may = elab_recv_may_be_class(c, cond[i]);
+    free(cond);
+    if (may) return NULL;
+    w = exc_writers_of(c, base);
+  }
+  *n = w->n;
+  return w->cls;
+}
+int exc_class_writes(Compiler *c, int k, const char *base) {
+  int n, lo = 0;
+  const int *ks = exc_writer_classes(c, base, &n);
+  for (int hi = n; lo < hi;) { int mid = lo + (hi - lo) / 2; if (ks[mid] < k) lo = mid + 1; else hi = mid; }
+  return lo < n && ks[lo] == k;
+}
+/* Has an exception class of the program's an attribute writer `name` (`code=`) that a write on a rescued value reaches? */
+int exc_subclass_writes(Compiler *c, const char *name) {
+  int n;
+  exc_writer_classes(c, setter_base(name), &n);
+  return n > 0;
+}
+
+/* Has the value write call id assigns a type: one that has none (`e.code += 1` where no class has the reader) raises
+   before the write */
+static int exc_value_typed(Compiler *c, int id) {
+  int n = 0;
+  const int *av = nt_call_args(c->nt, id, &n);
+  return n != 1 || an_bare_empty_container(c, av[0]) || !ty_is_unknown_or_void(infer_type(c, av[0]));
+}
+
+/* Is name such a writer, or the reader beside one? */
+int exc_attr_written(Compiler *c, const char *name, int argc) {
+  char setter[300];
+  if (argc == 0) snprintf(setter, sizeof setter, "%s=", name);
+  return exc_subclass_writes(c, argc ? name : setter);
+}
+
 /* The boxed dispatch checks a rescued value's own class before falling
    back to the nearest builtin reopening. Builtin readers with class or
    visibility guards retain their own paths. */
@@ -1747,16 +1888,12 @@ static int exc_super_reaches_reopen(Compiler *c, int k, const char *name) {
   return 0;
 }
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
-  static const char *const surface[] = {
-    "message", "to_s", "to_str", "inspect", "full_message", "detailed_message", "exception",
-    "backtrace", "backtrace_locations", "set_backtrace", "cause", "class",
-    "==", "!=", "===", "=~", "!", "eql?", "equal?", "hash", "object_id", "nil?", "frozen?",
-    "freeze", "dup", "clone", "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?",
-    "send", "__send__", "public_send", "method", "tap", "then", "instance_variable_get",
-    "instance_variable_set", "instance_variables", "<=>", "display", NULL };
   if (!name) return 0;
-  for (int i = 0; surface[i]; i++) if (sp_streq(name, surface[i])) return 0;
-  if (!exc_subclass_defines(c, name)) return 0;
+  if (exc_surface_name(name)) return 0;
+  /* (an attribute writer's is the write itself: not the probe of a respond_to?, nor a Method's bridge, which has a block) */
+  if (!exc_subclass_defines(c, name))
+    return id >= 0 && nt_ref(c->nt, id, "block") < 0 && !nt_int(c->nt, id, "rt_probe", 0) && exc_subclass_writes(c, name) &&
+           exc_value_typed(c, id);
   /* A class-gated reader (exc_gated_acc_fn) goes through the boxed
      dispatch too: it takes the program's classes to their own method, and
      its builtin arm takes every other exception to the runtime's reader
@@ -6334,7 +6471,7 @@ static int instance_removal_before(Compiler *c, int site, int cls, const char *n
   return kind;
 }
 int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
-  if (site < 0 || !cplan_chain_undef(c, cls, name)) return 0;
+  if (site < 0 || !elab_name_has_undef(c, name) || !cplan_chain_undef(c, cls, name)) return 0;
   return instance_removal_before(c, site, cls, name, 0) == LR_UNDEF;
 }
 int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name) {
@@ -9626,7 +9763,10 @@ static int presence_cells_at(Compiler *c, int id, int cls, unsigned side, const 
   int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);
   return presence_target_cells(c, id, e, &ml, cls, 0, name, mask, (side & CT_OWN) != 0, out);
 }
-/* See call_plan.h. */
+/* See call_plan.h. (A gap left as it is: `o.method(:m)` that runs before the class's own def of m, after an include
+   of a module whose m the class meets only from the include on (elab_version_mixed_at), captures the own def, not
+   the module's m, and before the include as well, where CRuby raises NameError: the capture's cells are the own
+   def's alone.) */
 int cplan_capture_presence(Compiler *c, int id, int cls, int sg, const char *name, int mask, CplanCells *out) {
   return sg ? cplan_cmethod_presence(c, id, cls, name, mask, 0, out)
             : presence_cells_at(c, id, cls, 0, name, mask, out);
@@ -10606,6 +10746,12 @@ int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *se
   }
   return 0;
 }
+/* See call_plan.h. */
+int cplan_array_index_is_own(Compiler *c) {
+  int ci = comp_core_class(c, CORE_ARRAY);
+  return ci >= 0 && (comp_method_in_chain(c, ci, "[]", NULL) >= 0 ||
+                     comp_reader_in_chain(c, ci, "[]", NULL));
+}
 /* Is call id a `new` (or a record class's `[]`) on a record class whose
    target the record cannot place (user_new_at)? The class is the
    receiver's constant, or self's in a class method (the copy's class for
@@ -10791,6 +10937,7 @@ static int ct_on_main(Compiler *c, int id, const char *name) {
    places before the call (cplan_undef_before). The same stop where a module main extends or Object includes or prepends
    holds the undef (the main-chain fact's EMC_STOP), in a top-level def's call too. */
 static int ct_main_stopped(Compiler *c, int id, const char *name) {
+  if (!elab_name_has_undef(c, name)) return 0;
   const LrDef *d = NULL;
   int stop = 0;
   if (ct_runs_on_main(c, id)) {
@@ -10824,6 +10971,7 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
    the plan puts the call behind the undef's cell (ver_main_undef_guards).
    Not a call an entry's arm pins. */
 static int ct_main_builtin_undef(Compiler *c, int id, const char *name) {
+  if (!elab_name_has_undef(c, name)) return 0;
   const LrDef *d = NULL;
   unsigned f = CT_TOP;
   mtab_enter(c);   /* (the plan's own reads: main's lookup tail and the table's lookup of the name, as ct_main_stopped's) */
@@ -13927,7 +14075,7 @@ static int cm_builtin_answers(Compiler *c, int ci, const char *name) {
 /* See call_plan.h. */
 int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name) {
   /* (a call that runs after its point, in a lazy block or one the record keeps, may meet a later def: ct_meet_how) */
-  if (id < 0 || ci < 0 || ci >= c->nclasses || !name || ct_meet_after(c, id)) return 0;
+  if (id < 0 || ci < 0 || ci >= c->nclasses || !name || !elab_name_has_undef(c, name) || ct_meet_after(c, id)) return 0;
   int framed = elab_plan_enter(c, id);
   LoadPoint p = elab_point_of(c, id);
   int st = !elab_in_unplaced_block(c, id) && elab_cmethod_stops_at(c, ci, name, p);
@@ -22998,7 +23146,10 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
       int crecv = nt_ref(c->nt, id, "receiver");
       NodeKind crk = crecv >= 0 ? nt_kind(c->nt, crecv) : NK_NONE;
       TyKind crt = crecv >= 0 ? comp_ntype(c, crecv) : TY_UNKNOWN;
-      int handled = crecv < 0 || crk == NK_SelfNode ||
+      /* (a top-level one that runs the program's own definer is a call
+         like any other there, and is refused as one: emit_stmt) */
+      int handled = an_dsm_call_runs_own_on_main(c, id) ? 0 :
+                    crecv < 0 || crk == NK_SelfNode ||
                     nt_is_static_const_ref(c->nt, crecv) ||
                     (crt == TY_CLASS && crk != NK_ConstantPathNode) ||
                     cplan_singleton_edit_resolved(c, id);
@@ -28192,7 +28343,11 @@ static int guard_entry_make(Compiler *c, int mi, int ar, int face, int *behind) 
     if (e != to[k] && face && ver_face_closes(af[k])) vis[k] = (VerArmVis){ 0, 0 };
     to[k] = e;
   }
-  /* (the method behind them all a layer too: its entry, pos_entry) */
+  /* (the method behind them all a layer too: its entry, pos_entry. A gap left as it is: where that method is the
+     class's own def, which runs after the prepend and after a call of the name, the else arm runs it whether or
+     not it has run. `class E; def ask = pk; end; E.new.ask; class E; prepend P; end; class E; def pk = :own; end`
+     answers :own for the first call, where CRuby raises NoMethodError, and a super in P's pk between the prepend
+     and the def reaches :own, where CRuby finds no super method: the else arm reads no version cell of it) */
   int behind_e = pos_entry(c, NULL, to[n - 1], ar, af[n - 1]);
   if (behind_e != to[n - 1] && ver_face_closes(af[n - 1])) else_vis = 0;
   /* (where a word a body runs sets the visibility of the method behind them all, `private_class_method` in a
@@ -32061,6 +32216,9 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
     return;
   }
   int node = v->v->node, st = ver_write_stmt(c, nt, par, node);
+  /* (a module's version a class meets only from the mixin on, a call able to run between: written there) */
+  int mixed = elab_version_mixed_at(c, v);
+  if (mixed >= 0) node = mixed, st = ver_write_stmt(c, nt, par, mixed);
   if (st < 0 || par[st] < 0) return;
   /* An earlier callback can change the version and visibility
      before another occurrence of the same name takes effect. */
@@ -35069,4 +35227,13 @@ int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name) {
   int mi = ci >= 0 ? call_target(c, id, ci, name, CT_METHODS, NULL) : -1;
   return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
          !nt_int(c->nt, c->scopes[mi].def_node, "node_bi", 0);
+}
+
+int cplan_builtin_reopened_defines(Compiler *c, const char *nm) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *cn = c->classes[k].name;
+    if (!cn || !(is_builtin_reopen(cn) || is_builtin_method_host_name(cn))) continue;
+    if (comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL)) return 1;
+  }
+  return 0;
 }

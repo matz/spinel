@@ -706,6 +706,18 @@ static int sp_io_parkable(sp_File *f) {
   return k == 2;
 }
 
+/* Does a read(2) of this handle run under the stream's lock? A regular file
+   that holds bytes: one of size 0 can be regular by its mode and still wait,
+   as /proc/kmsg does. */
+static int sp_io_read_locks(sp_File *f) {
+  if (sp_io_parkable(f)) return 0;
+  struct stat st;
+  FILE *fp = sp_io_use(f);
+  int holds = fstat(fileno(fp), &st) == 0 && st.st_size > 0;
+  sp_io_unuse(f);
+  return holds;
+}
+
 static void sp_io_wait_deadline(sp_File *f, short events, double deadline) {
   SP_GC_ROOT(f);
   int fd = fileno(sp_io_use(f));
@@ -5835,6 +5847,7 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   char *r = sp_str_alloc((size_t)n);
   ssize_t got;
   int fe = 0;
+  int locks = sp_io_read_locks(f);
   FILE *fp = sp_io_use(f);
   /* the count and its drain under the stream's lock, which another
      thread's stdio read takes too: a byte it took in between would leave
@@ -5853,6 +5866,15 @@ const char *sp_File_readpartial_or_nil(sp_File *f, sp_int n) {SP_GC_ROOT(f);
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) r[got++] = (char)c;
     if ((size_t)got < want) fe = sp_io_read_errno(f);
     funlockfile(fp);
+  }
+  else if (locks) {
+    /* under the stream's lock, which sp_io_copy_seek takes, so a copy on
+       another thread does not move the descriptor back over these bytes. Such
+       a read does not wait: nothing raises under the lock */
+    do { got = read(fileno(fp), r, (size_t)n); } while (got < 0 && errno == EINTR);
+    int e = errno;
+    funlockfile(fp);
+    errno = e;
   }
   else {
     funlockfile(fp);
@@ -5974,6 +5996,7 @@ const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_G
   char *tmp = (size_t)n <= sizeof sb ? sb : sp_rp_tls_get((size_t)n);
   ssize_t got;
   int fe = 0;
+  int locks = sp_io_read_locks(f);
   FILE *fp = sp_io_use(f);
   flockfile(fp);
   long pend = (long)sp_io_pending(f);
@@ -5988,6 +6011,15 @@ const char *sp_File_readpartial_into(sp_File *f, sp_int n, sp_String *buf) {SP_G
     for (int c; (size_t)got < want && (c = getc_unlocked(fp)) != EOF; ) tmp[got++] = (char)c;
     if ((size_t)got < want) fe = sp_io_read_errno(f);
     funlockfile(fp);
+  }
+  else if (locks) {
+    /* under the stream's lock, which sp_io_copy_seek takes, so a copy on
+       another thread does not move the descriptor back over these bytes. Such
+       a read does not wait: nothing raises under the lock */
+    do { got = read(fileno(fp), tmp, (size_t)n); } while (got < 0 && errno == EINTR);
+    int e = errno;
+    funlockfile(fp);
+    errno = e;
   }
   else {
     funlockfile(fp);
@@ -6519,9 +6551,276 @@ void sp_io_check_ferror(sp_File *f, int fillbuf) {
   if (e) sp_io_raise_read_error(f, e, fillbuf);
 }
 
+static SP_NORETURN void sp_io_raise_write(sp_File *f, int e) {
+  errno = e;
+  sp_file_raise_errno("write", f->path && f->path[0] ? f->path : "pipe");
+}
+
+#ifdef __APPLE__
+/* A named FIFO polls writable with less than PIPE_BUF bytes of room, where a
+   blocking write(2) sleeps holding the worker the reader is pinned to, and
+   kevent does not report a FIFO whose reader has gone. So IO.copy_stream with
+   a length writes one non-blocking and tries again after a pause. A piece of
+   PIPE_BUF bytes or less goes whole or not at all; a longer one is halved
+   until it fits. */
+static ssize_t sp_io_fifo_write(int fd, const char *s, size_t n) {
+  int whole = n <= PIPE_BUF;
+  sp_io_nb_lock();
+  int fl = fcntl(fd, F_GETFL);
+  if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  ssize_t put;
+  do { put = write(fd, s, n); }
+  while (put < 0 && (errno == EINTR || (errno == EAGAIN && !whole && (n /= 2) > 0)));
+  int e = errno;
+  if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl);
+  sp_io_nb_unlock();
+  errno = e;
+  return put;
+}
+
+static void sp_io_fifo_send(sp_File *f, const char *s, size_t n) {
+  SP_GC_ROOT(f); SP_GC_ROOT_STR(s);
+  double deadline = sp_io_deadline(f);
+  int tries = 0;
+  for (size_t off = 0; off < n;) {
+    FILE *fp = sp_io_use(f);
+    ssize_t put = sp_io_fifo_write(fileno(fp), s + off, n - off);
+    int e = errno;
+    sp_io_unuse(f);
+    if (put > 0) {
+      off += (size_t)put;
+      tries = 0;
+      deadline = sp_io_deadline(f);
+      continue;
+    }
+    if (put < 0 && e != EAGAIN) sp_io_raise_write(f, e);
+    if (deadline >= 0.0 && sp_io_monotonic() >= deadline)
+      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+    /* a reader that keeps up is only yielded to; one that does not is
+       waited for in longer steps, up to 10 ms */
+#ifdef SP_THREADS
+    extern void sp_Thread_pass(void);
+    extern void sp_sched_sleep(double seconds);
+    if (tries < 1) sp_Thread_pass();
+    else sp_sched_sleep(tries < 16 ? 0.00005 * tries : 0.01);
+#else
+    extern void sp_Thread_pass(void);
+    sp_Thread_pass();
+    if (tries >= 1) (void)SP_SIG_BLOCKING(poll(NULL, 0, 1));
+#endif
+    if (tries < 16) tries++;
+    if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
+      sp_raise_cls("IOError", "stream closed in another thread");
+  }
+}
+#endif
+
+/* All n bytes of IO.copy_stream with a length to a pipe, a socket or a
+   device, waiting for room off the worker */
+static void sp_io_copy_send(sp_File *f, const char *s, size_t n) {
+#ifdef __APPLE__
+  FILE *fp = sp_io_use(f);
+  int fifo = sp_io_named_fifo(fileno(fp));
+  sp_io_unuse(f);
+  if (fifo) { sp_io_fifo_send(f, s, n); return; }
+#endif
+  sp_sock_write(f, s, n);
+}
+
+/* A read or write of the descriptor misses what stdio has not written out
+   yet. Only pending output is touched: an fflush of a reading stream can drop
+   what was read ahead or pushed back. On a pipe, a socket or a device the
+   bytes are written here, since an fflush that fails with EAGAIN or EINTR
+   drops them; a regular file's write meets neither, and its stream knows
+   where the bytes go. */
+void sp_io_flush_pending(sp_File *f) {
+  if (f->own_buf) return;
+  int regular = !sp_io_parkable(f);
+  const char *base;
+  /* a use around each look at the stream: a close on another thread cannot
+     free it then, and it is dropped before a raise */
+  FILE *fp = sp_io_use(f);
+  size_t len = sp_io_output(fp, &base);
+  int e = 0, here = len && base && !regular;
+  if (len && !here && fflush(fp) != 0) {
+    e = errno;
+    clearerr(fp);
+  }
+  sp_io_unuse(f);
+  if (e && e != EBADF) sp_io_raise_write(f, e);
+  if (!here) return;
+  SP_GC_ROOT(f);
+  char *copy = NULL; SP_GC_ROOT_STR(copy);
+  for (int taken = 0; !taken;) {
+    copy = sp_str_alloc(len);
+    fp = sp_io_use(f);
+    flockfile(fp);
+    size_t now = sp_io_output(fp, &base);
+    if (now <= len) {
+      if (now) memcpy(copy, base, now);
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+      fpurge(fp);
+#elif !defined(_WIN32)
+      __fpurge(fp);
+#endif
+      taken = 1;
+    }
+    funlockfile(fp);
+    sp_io_unuse(f);
+    len = now;
+  }
+  sp_io_copy_send(f, copy, len);
+}
+
+/* A regular file's stream set where its next byte goes or comes from, which
+   is the descriptor's offset less the bytes stdio holds unread or pushed
+   back. Counted from the descriptor, since a read(2) under the stream leaves
+   the offset stdio remembers behind. Only a stream that reads needs it. All
+   of it is under the stream's lock, so another thread's read or write does
+   not come between. A source that has still to read the bytes held keeps them
+   (SP_SEEK_BEFORE_READ), and after its reads it keeps a pushed-back byte
+   (SP_SEEK_AFTER_READ, with took as sp_io_pushed_left has it). Answers how
+   many bytes it holds. */
+size_t sp_io_copy_seek(sp_File *f, int when, int took) {
+  if (f->own_buf || sp_io_parkable(f) || !sp_io_mode_allows(f, 0)) return 0;
+  FILE *fp = sp_io_hold(f);
+  if (!fp) return 0;
+  size_t held = 0;
+  flockfile(fp);
+  const char *base;
+  int e = 0;
+  if (sp_io_output(fp, &base) && fflush(fp) != 0) {
+    e = errno;
+    clearerr(fp);
+  }
+  off_t at = e ? -1 : lseek(fileno(fp), 0, SEEK_CUR);
+  if (at >= 0) held = sp_io_pending(f) + sp_io_behind_backup(fp);
+  if (at >= 0 && !(when == SP_SEEK_BEFORE_READ && held) &&
+      !(when == SP_SEEK_AFTER_READ && sp_io_pushed_left(fp, took))) {
+    off_t unread = (off_t)held;
+    at = at > unread ? at - unread : 0;
+    if (unread || sp_io_in_backup(fp)) {
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+      fpurge(fp);
+#elif !defined(_WIN32)
+      __fpurge(fp);
+#endif
+    }
+    /* the fflush makes glibc forget its remembered offset, so the seek
+       reaches the descriptor */
+    if (fflush(fp) != 0) clearerr(fp);
+    if (fseeko(fp, at, SEEK_SET) != 0) {
+      e = errno;
+      clearerr(fp);
+    }
+    /* BSD stdio's seek may read ahead: the descriptor goes back */
+    else if (fflush(fp) != 0) clearerr(fp);
+  }
+  funlockfile(fp);
+  sp_io_unuse(f);
+  if (e && e != EBADF) sp_io_raise_write(f, e);
+  return held;
+}
+
+/* a chunk through a regular file's stream, under the stream's lock as
+   IO#write is; the rest of a write cut short follows */
+static void sp_io_write_stdio(sp_File *f, const char *s, size_t n) {
+  for (size_t off = 0; off < n;) {
+    FILE *fp = sp_io_use(f);
+    size_t put = fwrite(s + off, 1, n - off, fp);
+    int e = put < n - off ? errno : 0;
+    if (e) clearerr(fp);
+    sp_io_unuse(f);
+    off += put;
+    if (e && e != EINTR && e != EAGAIN && e != EWOULDBLOCK) sp_io_raise_write(f, e);
+  }
+}
+
+sp_int sp_io_copy_write(sp_File *f, const char *s, size_t n) {
+  SP_GC_ROOT(f); SP_GC_ROOT_STR(s);
+  if (sp_io_write_parks(f) || sp_io_parkable(f)) sp_io_copy_send(f, s, n);
+  else sp_io_write_stdio(f, s, n);
+  return (sp_int)n;
+}
+
+/* Up to max of the bytes behind a backup buffer (sp_io_behind_backup), else
+   NULL */
+static const char *sp_io_read_behind(sp_File *f, size_t max) {
+  SP_GC_ROOT(f);
+  char *r = NULL; SP_GC_ROOT_STR(r);
+  size_t cap = 0;
+  for (;;) {
+    FILE *fp = sp_io_use(f);
+    /* one look and read under the stream's lock: another thread's read
+       cannot take the bytes in between, so the fread stays in the buffer.
+       Nothing under the lock allocates or raises. */
+    flockfile(fp);
+    size_t pending = sp_io_pending(f);
+    size_t behind = pending ? 0 : sp_io_behind_backup(fp);
+    size_t got = 0;
+    if (behind && r) got = fread(r, 1, behind < cap ? behind : cap, fp);
+    funlockfile(fp);
+    sp_io_unuse(f);
+    if (!behind) return NULL;
+    if (got) {
+      r[got] = 0;
+      sp_str_set_len(r, got);
+      sp_str_mark_binary(r);
+      return r;
+    }
+    cap = behind < max ? behind : max;
+    r = sp_str_alloc(cap);
+  }
+}
+
+/* A regular file is read through its stream under the stream's lock, as
+   IO#read(n) reads it, so Threads sharing a source get each byte once. A
+   pipe, a socket or a device answers what it has, as readpartial does. */
+const char *sp_io_copy_read(sp_File *f, size_t max) {
+  SP_GC_ROOT(f);
+  sp_io_check_readable(f);
+  if (f->own_buf) return sp_File_readpartial_or_nil(f, (sp_int)max);
+  if (sp_io_parkable(f)) {
+    sp_io_flush_pending(f);
+    const char *held = sp_io_read_behind(f, max);
+    return held ? held : sp_File_readpartial_or_nil(f, (sp_int)max);
+  }
+  char *r = sp_str_alloc(max); SP_GC_ROOT_STR(r);
+  FILE *fp = sp_io_use(f);
+  /* a regular file's read does not wait: no SP_SIG_BLOCKING, so no default
+     signal is raised with the use and the lock held */
+  flockfile(fp);
+  const char *base;
+  int e = 0;
+  if (sp_io_output(fp, &base) && fflush(fp) != 0) {
+    e = errno;
+    clearerr(fp);
+  }
+  size_t got = 0;
+  while (!e && got < max) {
+    sp_io_clear_stale(fp);
+    got += fread(r + got, 1, max - got, fp);
+    if (got == max || !ferror(fp)) break;
+    /* a signal cut the read short: the source has not ended */
+    int err = errno;
+    clearerr(fp);
+    if (err == EAGAIN || err == EWOULDBLOCK) break;
+    if (err != EINTR) e = err;
+  }
+  funlockfile(fp);
+  sp_io_unuse(f);
+  if (e) sp_io_raise_read_error(f, e, 0);
+  if (!got) return NULL;
+  r[got] = 0;
+  sp_str_set_len(r, got);
+  sp_str_mark_binary(r);
+  return r;
+}
+
 void sp_pread_check(sp_File *f, sp_int len, sp_bool outbuf) {
   if (len == 0 && f && !outbuf) return;
   sp_io_check_readable(f);
+  sp_io_flush_pending(f);
 }
 
 sp_bool sp_file_owned(const char *path) { sp_file_path_nil(path);

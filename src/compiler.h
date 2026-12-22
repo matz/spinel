@@ -27,6 +27,8 @@ extern int g_strict_require;
 extern int g_require_unread;
 /* a feature the program requires that is not a boot library loaded at start */
 int sp_requires_non_boot_feature(void);
+/* ...one the runtime provides with no Ruby file: no node shows its methods */
+int sp_requires_fileless_feature(void);
 int sp_feature_enabled(const char *name);
 int        sp_feature_required(const char *name); /* require was actually written (gate-independent) */
 int        sp_features_required_count(void);
@@ -872,6 +874,9 @@ typedef struct {
   TyKind ret_rbs_type; /* original return type declared by an --rbs / inline RBS
                           signature, preserved if ret_seed_holds drops the pin
                           or infer_return_types widens it (for --strict-rbs) */
+  unsigned char ret_rbs_type_nilable; /* ret_rbs_type was written nilable
+                          (`Integer?`), kept likewise when the pin is dropped
+                          (ret_rbs_nilable goes with the pin) */
   int ret_rbs_box_held; /* a box reached that container seed while the
                           fixpoint ran and the seed held: the settled types
                           decide (ret_seed_holds, an_settle_seed_boxes) */
@@ -2283,6 +2288,7 @@ typedef struct {
   struct VerActive *ver_active;   /* active instance-side classes per versioned name for presence readers (call_plan.c) */
   struct NewInits *new_inits;   /* the initialize methods a `new` of a class may run, by class (call_plan.c, cplan_new_initializers) */
   struct AttrFacts *attr_facts;   /* whether a name's only attr_* call on a class chain comes first, by (class, name) (call_plan.c, ct_attr_point) */
+  struct ExcWritersMemo *exc_writers;   /* the exception classes whose writer of an attribute a rescued value's write reaches, by name (call_plan.c) */
   struct NewSites *new_sites;   /* the initialize each `new` site runs, by (site, class, name) (call_plan.c, cplan_hook_target) */
   /* per method scope, made once (call_plan.c, cplan_scope_facts): whether
      it holds a super that reaches no method, and whether a method_missing
@@ -2430,6 +2436,8 @@ typedef struct {
     int built, n, raw;
     unsigned gen;
   } shadow;
+  /* Monotonic flag set once any top-level singleton scope (class_id<0 && is_cmethod && !is_proc_form) exists. */
+  unsigned char has_main_sg;
   /* Lazy per-scope cache of value-position return leaves (comp_method_leaves,
      analyze_pass.c). Invalidated O(1) via gen bump when AST/scope shape
      changes; each entry also verifies m->body matches. Freed in comp_free. */
@@ -2511,8 +2519,11 @@ void comp_scope_note_name(Compiler *c, int s);
    the scope under its name, comp_scope_note_name) */
 static inline void comp_touch_scope_shape(Compiler *c, int idx) {
   c->scope_edit_gen++;
-  { const char *sn = idx >= 0 && idx < c->nscopes ? c->scopes[idx].name : NULL;
-    if (sn && sn[0] == 'i' && (!strcmp(sn, "instance_eval") || !strcmp(sn, "instance_exec"))) c->scope_ie_gen++; }
+  if (idx >= 0 && idx < c->nscopes) {
+    const Scope *sc = &c->scopes[idx];
+    if (sc->name && sc->name[0] == 'i' && (!strcmp(sc->name, "instance_eval") || !strcmp(sc->name, "instance_exec"))) c->scope_ie_gen++;
+    if (sc->class_id < 0 && sc->is_cmethod && !sc->is_proc_form) c->has_main_sg = 1;
+  }
   if (idx < c->scope_min_dirty) c->scope_min_dirty = idx; comp_touch_scope(idx); comp_scope_note_name(c, idx); }
 /* Rename an existing scope (transferring ownership of `owned_name`; frees the
    previous name when `free_old` is non-zero), bumping scope_name_gen so
@@ -3019,6 +3030,7 @@ int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *
 int        class_name_reader_argc_raises(Compiler *c, int id, const char *nm, int argc, const int *argv);
 /* a Module/Class reopen or an Object class method answers name/to_s/inspect */
 int        dynamic_new_may_reach(Compiler *c, int call_id, int cid);  /* k.new can build cid */
+int        runtime_value_lacks_method(Compiler *c, const char *nm);  /* no runtime value answers nm: a call of it on one raises (analyze_pass.c) */
 int        dynamic_new_may_reach_untyped(Compiler *c, int call_id, int cid);  /* may k.new build cid, asked before the types settle: unless cid's Class value is sealed */
 /* Is receiver recv of a `new` one of a known set of values (constants naming a class, a builtin class's, nil, or a
    local every write of which is one) that leaves class cid out? (analyze_pass.c) */

@@ -1,0 +1,76 @@
+"hell[o4] w[o7]rld"
+"heLLo worLd"
+"hello owrld"
+["he<l\"l\">o wor<lnil>d", "l"]
+"hello world"
+"hell0 w0rld"
+#<MatchData "b">
+1
+#<MatchData "a">
+"private method 'binding' called for nil"
+"b"
+"c"
+"c"
+"th"
+"th"
+"z"
+"Can't create Binding from C level Proc"
+"Can't create Binding from C level Proc"
+"Can't create Binding from C level Proc"
+[#<MatchData "b">, "b"]
+[#<MatchData "b">, "b"]
+nil
+:boxed
+"z"
+"y"
+"z"
+[1, ["z"]]
+[2, ["z"]]
+[3, ["z"]]
+[4, ["z"]]
+[5, ["z"]]
+[6, ["z"]]
+[7, ["z"]]
+[8, "Can't create Binding from C level Proc"]
+[9, "Can't create Binding from C level Proc"]
+[10, "Can't create Binding from C level Proc"]
+[11, "Can't create Binding from C level Proc"]
+["z"]
+nil
+[12, "Can't create Binding from C level Proc"]
+[13, "Can't create Binding from C level Proc"]
+[14, "Can't create Binding from C level Proc"]
+[15, "Can't create Binding from C level Proc"]
+[16, "Can't create Binding from C level Proc"]
+[17, "Can't create Binding from C level Proc"]
+[18, ["z"]]
+[1, "Can't create Binding from C level Proc"]
+[2, "Can't create Binding from C level Proc"]
+[3, "Can't create Binding from C level Proc"]
+[4, "Can't create Binding from C level Proc"]
+[5, "Can't create Binding from C level Proc"]
+[6, "Can't create Binding from C level Proc"]
+[7, ["z"]]
+[8, ["z"]]
+[9, "Can't create Binding from C level Proc"]
+[10, ["z"]]
+[11, ["z"]]
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"
+"ee"

@@ -878,7 +878,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     if (nrt == TY_CLASS) {
       int rci = class_recv_static_ci(c, recv);
       if (rci < 0) rci = self_class_static_ci(c, recv);
-      if (rci >= 0 && call_target(c, id, rci, name, CT_CMETHOD, NULL) >= 0) own_cm = 1;
+      if (rci >= 0 && cplan_has_method(c, id, rci, name, CT_CMETHOD)) own_cm = 1;
     }
     if (!own_cm && !ty_is_object(nrt)) nblk = resolve_forwarded_block(c, nblk);
     int nblk_fwd = (nblk != orig_blk);
@@ -2413,16 +2413,6 @@ static int sn_reflective_name(const char *s) {
   for (int i = 0; names[i]; i++) if (sp_streq(names[i], s)) return 1;
   return 0;
 }
-/* Does the program give a builtin class, or Object, Kernel or Comparable, a
-   method named nm? A call of a builtin on plain values runs it then. */
-static int sn_builtin_reopened_defines(Compiler *c, const char *nm) {
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *cn = c->classes[k].name;
-    if (!cn || !(is_builtin_reopen(cn) || is_builtin_method_host_name(cn))) continue;
-    if (comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_reader_in_chain(c, k, nm, NULL)) return 1;
-  }
-  return 0;
-}
 static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int *wrote) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
@@ -2463,7 +2453,7 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
                     nt_kind(nt, recv) == NK_GlobalVariableReadNode || nt_kind(nt, recv) == NK_ConstantReadNode) &&
                    !any_class_defines(c, "[]") && !prog_has_hash_default_block(c));
       if (!plain && (!cn || recv < 0 || sn_reflective_name(cn) || !ty_runs_no_code(repr_as_ty(c, recv)) ||
-                     call_target(c, n, -1, cn, CT_TOP, NULL) >= 0 || sn_builtin_reopened_defines(c, cn)))
+                     cplan_has_method(c, n, -1, cn, CT_TOP) || cplan_builtin_reopened_defines(c, cn)))
         return 0;
       int ac; const int *av = nt_call_args(nt, n, &ac);
       if (!sn_runs_no_code(c, recv, rk, nm, wrote)) return 0;
@@ -3005,7 +2995,7 @@ static int emit_blank_slate_defined_ask(Compiler *c, int id, int recv, int ci, B
   const char *m = ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
   CplanPresence pr = { 0 };
   if (m) cplan_table_presence(c, ci, CT_REACH, m, &pr);
-  int yes = m && ((call_target(c, -1, ci, m, CT_METHODS, NULL) >= 0 && pr.vis == SP_VIS_PUBLIC) ||
+  int yes = m && ((cplan_has_method(c, -1, ci, m, CT_METHODS) && pr.vis == SP_VIS_PUBLIC) ||
                   call_attr_target(c, -1, ci, m, 0, NULL) || call_attr_target(c, -1, ci, m, CT_ATTR | CT_WRITER, NULL) ||
                   (basicobject_own_method(m) && !is_initialize_name(m) && !is_method_missing_method(m)));
   /* (a receiver that may hold nil answers by NilClass there) */
@@ -3115,7 +3105,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         ty_is_object(repr_as_ty(c, nr2))) {
       int nd = ty_object_class(repr_as_ty(c, nr2));
       MethodLookup ml = { .def_class = nd };
-      int nmi2 = call_target(c, id, nd, nn2, 0, &ml);
+      int nmi2 = cplan_method_target(c, id, nd, nn2, 0, &ml);
       /* The arguments go straight into the parameters only when there is
          one plain parameter per argument; any other layout (a rest, an
          optional, a keyword) or count binds them as every call does
@@ -3222,7 +3212,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       int eac = 0; call_args(nt, id, &eac);
       TyKind ert = repr_as_ty(c, erecv);
       if (eac == 1 && ty_is_object(ert) &&
-          call_target(c, id, ty_object_class(ert), enm, CT_METHODS, NULL) < 0 &&
+          !cplan_has_method(c, id, ty_object_class(ert), enm, CT_METHODS) &&
           (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(ert), "==="))) {
         if (emit_case_eq_identity(c, id, erecv, b)) return 1;
         if (emit_delegated_equality(c, id, 0, b)) return 1;
@@ -3302,11 +3292,11 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
       if (bsci >= 0 && class_is_blank_slate(c, bsci) &&
           elab_class_includes_kernel(c, singleton_visible_ci(c, bsci))) bsci = -1;
       if (bsci >= 0 && class_is_blank_slate(c, bsci) && nt_int(nt, id, "defined_ask", 0) &&
-          call_target(c, id, bsci, bsnm, 0, NULL) < 0)
+          !cplan_has_method(c, id, bsci, bsnm, 0))
         return emit_blank_slate_defined_ask(c, id, bsrecv, bsci, b);
       if (bsci >= 0 && class_is_blank_slate(c, bsci) &&
           !basicobject_own_method(bsnm) &&
-          call_target(c, id, bsci, bsnm, 0, NULL) < 0 &&
+          !cplan_has_method(c, id, bsci, bsnm, 0) &&
           /* (nor an accessor of the name that has run where the call runs) */
           !call_attr_target(c, id, bsci, bsnm, CT_ATTR, NULL) &&
           !call_attr_target(c, id, bsci, bsnm, CT_ATTR | CT_WRITER, NULL)) {

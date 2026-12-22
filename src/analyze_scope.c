@@ -2093,6 +2093,146 @@ static int udm_body_kind(Compiler *c, const NodeTable *nt, const int *par, int d
   if (is_module_const_name(k) || is_class_const_name(k)) return UDM_CLASS_SELF;
   return k && is_object_base_name(k) ? UDM_ANY_SELF : UDM_INSTANCE_SELF;
 }
+/* Does the program mix module node m in anywhere (`include`, `extend`,
+   `prepend`, on any receiver)? A computed module counts as any. */
+static int udm_module_mixed_in(Compiler *c, const NodeTable *nt, int m) {
+  const char *kn = const_key_at(c, nt_ref(nt, m, "constant_path"));
+  const char *leaf = kn ? strrchr(kn, ':') : NULL;
+  leaf = leaf ? leaf + 1 : kn;
+  if (!leaf) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, e) {
+    const char *en = nt_str(nt, e, "name");
+    if (!en || !(sp_streq(en, "include") || sp_streq(en, "extend") || sp_streq(en, "prepend"))) continue;
+    int an; const int *av = nt_call_args(nt, e, &an);
+    for (int i = 0; i < an; i++) {
+      if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return 1;
+      const char *a = const_key_at(c, av[i]);
+      const char *al = a ? strrchr(a, ':') : NULL;
+      al = al ? al + 1 : a;
+      if (!al || sp_streq(al, leaf)) return 1;
+    }
+  }
+  return 0;
+}
+/* Is a method a def, an alias or a definer at node d makes one main
+   answers? Its home is the body around it: the top level (main's own and
+   Object's), a reopened Object, BasicObject or Kernel, a module the
+   program mixes in, main's singleton class (`class << self` at the top
+   level). A call naming its receiver goes by it: self as no receiver,
+   `singleton_class` as main's singleton, a constant by its class. A home
+   the walk cannot place (a method's body, a block, a computed receiver)
+   may be main's, and counts. */
+static int dsm_home_is_main(Compiler *c, const NodeTable *nt, const int *par, int d) {
+  int rv = nt_kind(nt, d) == NK_CallNode ? nt_ref(nt, d, "receiver") : -1;
+  int sing = 0;
+  if (rv >= 0) {
+    NodeKind rk = nt_kind(nt, rv);
+    if (nt_is_const_ref_kind(rk)) {
+      const char *k = const_key_at(c, rv);
+      return !k || is_object_base_name(k) || sp_streq(k, "Kernel");
+    }
+    if (rk == NK_CallNode && nt_ref(nt, rv, "receiver") < 0 && nt_str(nt, rv, "name") &&
+        sp_streq(nt_str(nt, rv, "name"), "singleton_class"))
+      sing = 1;
+    else if (rk != NK_SelfNode) return 1;
+  }
+  int h = par[d];
+  while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode &&
+         nt_kind(nt, h) != NK_SingletonClassNode) {
+    if (nt_kind(nt, h) == NK_DefNode || nt_is_block_kind(nt_kind(nt, h))) return 1;
+    h = par[h];
+  }
+  if (h < 0) return 1;
+  if (sing) return 0;   /* (a class's or a module's singleton) */
+  NodeKind hk = nt_kind(nt, h);
+  if (hk == NK_ModuleNode) {
+    const char *mk = const_key_at(c, nt_ref(nt, h, "constant_path"));
+    return (mk && sp_streq(mk, "Kernel")) || udm_module_mixed_in(c, nt, h);
+  }
+  if (hk == NK_SingletonClassNode) {
+    int ex = nt_ref(nt, h, "expression");
+    if (ex >= 0 && nt_kind(nt, ex) == NK_SelfNode) {
+      int g = par[h];
+      while (g >= 0 && nt_kind(nt, g) != NK_ClassNode && nt_kind(nt, g) != NK_ModuleNode &&
+             nt_kind(nt, g) != NK_SingletonClassNode && nt_kind(nt, g) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, g)))
+        g = par[g];
+      return g < 0 || nt_kind(nt, g) == NK_DefNode || nt_is_block_kind(nt_kind(nt, g));
+    }
+    if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) {
+      const char *k = const_key_at(c, ex);
+      return !k || is_object_base_name(k);
+    }
+    return 1;
+  }
+  return udm_body_kind(c, nt, par, d) == UDM_ANY_SELF;
+}
+/* Can a define_singleton_method of the program's own answer a call of it
+   on main, in place of Kernel's? One whose home is main's (dsm_home_is_main):
+   a top-level def or `def self.` there, one in a reopened Object,
+   BasicObject or Kernel, in a module the program mixes in, or in main's
+   singleton class, and an alias or a definer making the name there; not a
+   method of an ordinary class, which main is no instance of, nor another
+   object's singleton method. */
+int an_own_dsm_on_main(Compiler *c) {
+  const char *nm = "define_singleton_method";
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  /* (a define_singleton_method that installs the name on main itself, which the table of the program's methods
+     does not index: its receiver's object is the home, the body's self where it names none) */
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    int used = 0;
+    const char *dn = call_sent_name(nt, k, &used);
+    if (!dn || !is_define_singleton_method_name(dn)) continue;
+    int an; const int *av = nt_call_args(nt, k, &an);
+    const char *v = used < an ? vis_arg_name(nt, av[used]) : NULL;
+    if (v && sp_streq(v, nm) && dsm_home_is_main(c, nt, par, k)) return 1;
+  }
+  if (!an_user_method_kinds(c, nm)) return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, nm)) continue;
+    int rv = nt_ref(nt, d, "receiver");
+    if (rv >= 0) {
+      /* (`def self.` at the top level, main's own; a block's or a method's self may be main) */
+      if (nt_kind(nt, rv) != NK_SelfNode) continue;
+      int h = par[d];
+      while (h >= 0 && nt_kind(nt, h) != NK_ClassNode && nt_kind(nt, h) != NK_ModuleNode &&
+             nt_kind(nt, h) != NK_SingletonClassNode && nt_kind(nt, h) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, h)))
+        h = par[h];
+      if (h < 0 || nt_kind(nt, h) == NK_DefNode || nt_is_block_kind(nt_kind(nt, h))) return 1;
+      continue;
+    }
+    if (dsm_home_is_main(c, nt, par, d)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (v && sp_streq(v, nm) && dsm_home_is_main(c, nt, par, a)) return 1;
+  }
+  /* (only the name such a call defines, directly or through a send of it, as umk_call reads it) */
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    int used = 0;
+    const char *dn = call_sent_name(nt, k, &used);
+    if (!dn || !(is_alias_method_name(dn) || is_define_method_name(dn) || is_attr_name(dn))) continue;
+    int an; const int *av = nt_call_args(nt, k, &an);
+    for (int i = used; i < an && (i == used || is_attr_name(dn)); i++) {
+      const char *v = vis_arg_name(nt, av[i]);
+      if (v && sp_streq(v, nm) && dsm_home_is_main(c, nt, par, k)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Is call node id a define_singleton_method on no receiver or self at a
+   file's top level, where the program's own definer answers on main and
+   runs instead of the builtin? Codegen emits it as a call like any other
+   (emit_stmt), and the call plan reads it the same way. */
+int an_dsm_call_runs_own_on_main(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, id, "receiver");
+  return (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) &&
+         prog_is_top_scope(c, comp_scope_of(c, id)) && an_own_dsm_on_main(c);
+}
 typedef struct { const char *name; unsigned hash; int kinds; } UmkSlot;
 static UmkSlot *g_umk_tab;
 static int g_umk_cap, g_umk_used, g_umk_count;
@@ -3095,6 +3235,24 @@ static int hook_base_eval_block(Compiler *c, int b) {
    itself. A function of its own, done before walk_scope_in goes down, so that
    its large frame is not kept at each level of a deep tree: a chain of 4600
    calls overflowed an 8 MiB stack on Linux. */
+/* Does the block of definer call id take parameters a scope made of it
+   would not bind as a method's: keywords, posts, a rest, a keyword rest or
+   a block? The scope keeps the leading required and optional ones only
+   (walk_scope_enter), so on main such a block is no method unless the
+   desugar (desugar_define_method_keywords, dm_keywords_to_def) made a def
+   of it */
+static int dsm_block_needs_def(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1, kn = 0, pon = 0;
+  if (pn < 0) return 0;
+  (void)nt_arr(nt, pn, "keywords", &kn);
+  (void)nt_arr(nt, pn, "posts", &pon);
+  int rest = nt_ref(nt, pn, "rest");
+  return kn > 0 || pon > 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0 ||
+         (rest >= 0 && nt_kind(nt, rest) == NK_RestParameterNode);
+}
+
 /* `obj.define_singleton_method(:m) { |a, k: 1| ... }` -> `def obj.m(a, k: 1) ... end`, in place, and a class body's
    `define_method(:m) { |k:| ... } if c` -> `def m(k:) ... end`, and main's, in a branch, a `begin`, an iterator's
    block or a value too, -> `public(def m(k:) ... end)`. Call sites bind keywords from a DefNode's parameters,
@@ -3111,7 +3269,12 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
   int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1, kn = 0;
   if (pn >= 0) (void)nt_arr(nt, pn, "keywords", &kn);
   int an; const int *av = nt_call_args(nt, id, &an);
-  if (!kn || an != 1) return;
+  /* (on main, a file's top level outside any class body, where it is a
+     top-level `def self.m`: any parameters a scope made of the block would
+     not bind as a method's, posts, a rest or a block too) */
+  int on_main = dsm && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && w->direct < 0 && w->cls < 0 &&
+                prog_is_top_scope(c, &c->scopes[w->scope]);
+  if (!(kn || (on_main && dsm_block_needs_def(nt, id))) || an != 1) return;
   const char *name = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
                    : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
@@ -3119,13 +3282,13 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
   int top = !dsm && recv < 0 && w->direct < 0 && w->cls < 0 && w->proc < 0 &&
             prog_is_top_scope(c, &c->scopes[w->scope]);
   if (rk == NK_SelfNode) {
-    if (w->direct < 0 && !top) return;
+    if (w->direct < 0 && !top && !on_main) return;
   }
   else if (!dsm || recv_is_method_param(c, recv, w->scope) ||
            !(nt_is_const_ref_kind(rk) || nt_is_lvar_or_ivar_read_kind(rk) ||
              rk == NK_ClassVariableReadNode || rk == NK_GlobalVariableReadNode)) return;
   /* (a definer of the program's own takes the block as a block) */
-  if (an_user_method_kinds(c, cn) || an_block_captures(nt, blk, 0)) return;
+  if ((on_main ? an_own_dsm_on_main(c) : an_user_method_kinds(c, cn)) || an_block_captures(nt, blk, 0)) return;
   char *mname = sp_xstrdup(name);
   int body = nt_ref(nt, blk, "body");
   if (dsm && recv < 0) {   /* (the name's node, which the def has no use for: the walk appends none) */
@@ -3611,6 +3774,13 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
       dm_ok = dm_cls >= 0 || dm_cls == -2;
       int own_answers = dm_ok && own_dsm_answers(c, scope_idx, id, dm_cls, 1);
       if (own_answers) dm_ok = 0;
+      /* On main, at a file's top level outside any class body (no receiver
+         or `self`): main's singleton method, as a top-level `def self.m`
+         makes one, a class method of no class */
+      if (!dm_ok && class_id < 0 && (dm_recv < 0 || dsm_rk == NK_SelfNode) &&
+          prog_is_top_scope(c, &c->scopes[scope_idx]) && !dsm_block_needs_def(c->nt, id) &&
+          !an_own_dsm_on_main(c))   /* (nor where the program's own runs instead) */
+        dm_ok = 1;
       if (dm_cls == -2) {
         singleton_reopen_mark(c, id, dm_recv, class_id);
         dm_cls = -1;
@@ -12474,6 +12644,25 @@ static int mod_in_root_ancestors(Compiler *c, int ci, const char *mod) {
   int rs = root ? builtin_core_class_slot(root) : -1, ms = builtin_core_class_slot(mod);
   return rs >= 0 && ms >= 0 && builtin_core_is_a(rs, ms);
 }
+/* Does module mod_id (or a module it includes) define an instance method Object or Kernel has, or a
+   module_function? An include of it in Object stays as it was (not late): its copies' guard would reach Object's
+   or Kernel's method by super, and a private copy's visibility is read at the call, ahead of the guard. */
+static int mod_defines_object_name(Compiler *c, int mod_id, int depth) {
+  if (mod_id < 0 || depth > 8) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id != mod_id || !sc->name) continue;
+    /* (a module_function's method, whose instance copy is private: its visibility is read where the call is) */
+    if (sc->is_cmethod && sc->def_node >= 0 && nt_kind(c->nt, sc->def_node) == NK_DefNode &&
+        nt_ref(c->nt, sc->def_node, "receiver") < 0) return 1;
+    if (sc->is_cmethod) continue;
+    if (builtin_instance_method_known("Object", sc->name) || builtin_instance_method_known("Kernel", sc->name) ||
+        core_method_vis("Object", sc->name, 1, NULL) != 0) return 1;
+  }
+  for (int k = 0; k < c->classes[mod_id].nincluded_mods; k++)
+    if (mod_defines_object_name(c, c->classes[mod_id].included_mods[k], depth + 1)) return 1;
+  return 0;
+}
 void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
@@ -12485,7 +12674,11 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
      copies under guarded hidden names, which no call on a class reached) */
   const char *cn = c->classes[ci].name;
   int core = is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME) || ci == module_reopen_class(c);
-  int unplaced = 0, late = core ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
+  /* (...but Object's, a top-level include above all, as a program class's: the copies are the program module's
+     methods, and an include that runs after a call may have reached the name leaves its copies guarded from its
+     point, as a reopening's does) */
+  int obj = core && sp_streq(cn, "Object");
+  int unplaced = 0, late = core && !obj ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
   int sc = class_def_super(nt, c->classes[ci].def_node);
   NodeKind sk = sc >= 0 ? nt_kind(nt, sc) : NK_NONE;
   if ((nt_is_const_ref_kind(sk)) &&
@@ -12506,6 +12699,11 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     if (mx[j].conditional && late < 0 && cond_late == -2)
       cond_late = mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : mixin_cond_late_stmt(c, ci, body_node);
     int jlate = mx[j].conditional && late < 0 ? (mx[j].body > 0 || mx[j].ubranch ? mixin_body_late_stmt(c, ci, body_node) : cond_late) : late, list = mx[j].list;
+    /* (Object's include is late only where code may run ahead of it: prog_code_runs_before. Not one of a module
+       with a name Object or Kernel has, or a module_function (mod_defines_object_name): a call that runs ahead of
+       it still finds the module's method, a wrong answer left as it was) */
+    if (obj && !mx[j].conditional && (mod_defines_object_name(c, mod_id, 0) || !prog_code_runs_before(nt, mx[j].stmt)))
+      jlate = -1;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;
@@ -18005,6 +18203,12 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
   /* a callables query keeps the callable literals it reaches (in the
      origins' slots) */
   if (c->pivs->hash_mode == 2 && pivs_callable_lit(c, v)) return pivs_keep_literal(c, v);
+  /* (any other query: a callable literal is a Proc or a Method, a builtin's value that holds no object of the
+     program's, as the literals below are) */
+  if (pivs_callable_lit(c, v)) {
+    pivs_note_builtin(c);
+    return 1;
+  }
   /* (a Hash store's origins: a call or a constant typed a scalar, `Float::NAN`, `0.0 / 0`, holds no Hash and no
      object, as a literal of it does not) */
   if (c->pivs->hash_mode == 1 && (nt_kind(nt, v) == NK_CallNode || nt_is_const_ref_kind(nt_kind(nt, v)))) {

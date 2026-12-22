@@ -931,6 +931,7 @@ void ver_chain_free(Compiler *c);
 void new_inits_free(Compiler *c);
 void new_sites_free(Compiler *c);
 void attr_facts_free(Compiler *c);
+void exc_writers_free(Compiler *c);
 /* the method call id reaches when it can reach only main's own method of
    name, -1 for none (a call on main where main's method is defined) */
 int ct_main_target(Compiler *c, int id, const char *name);
@@ -1783,6 +1784,10 @@ typedef enum { EXC_CALL, EXC_SUPER, EXC_INIT, EXC_TEXT } CplanExcUse;
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
+int exc_subclass_writes(Compiler *c, const char *name);
+int exc_attr_written(Compiler *c, const char *name, int argc);
+const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */
+int exc_class_writes(Compiler *c, int k, const char *base);
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
 int exc_class_defines(Compiler *c, int id, const char *name);
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
@@ -3844,6 +3849,10 @@ int cplan_const_has_custom_eqq(Compiler *c, int const_node);
    For receiverless calls inside an instance method, sets *self_cls_out to
    the enclosing class id when non-NULL and returning non-zero. */
 int cplan_ie_trampoline(Compiler *c, int id, int recv, const char *name, int *self_cls_out);
+/* Does `[]` on an Array reach a method of the program's? Only one in the
+   chain of the program's own reopening of Array can be: a `[]` another class
+   defines (a Grid's) is never what an Array receiver calls. */
+int cplan_array_index_is_own(Compiler *c);
 /* How a NameError or NoMethodError of call id names self, into buf:
    "class U" or "module M" in a class or module body and "main" at the top
    level (the record's self where the call runs, elab_self_at), else "an
@@ -4040,5 +4049,9 @@ int cplan_zip_hash_arm_builtin(Compiler *c);
    program method for a boxed/non-Array receiver; for a typed Array, a
    non-builtin method on Array's chain. */
 int cplan_splat_mutator_user_reachable(Compiler *c, int id, const char *name);
+/* Does any reopened builtin class or builtin method host define `nm` (method
+   or attr_reader in its chain)? Used to prove a side-effect-free call on a
+   builtin receiver cannot run user code. */
+int cplan_builtin_reopened_defines(Compiler *c, const char *nm);
 
 #endif

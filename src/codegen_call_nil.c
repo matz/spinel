@@ -210,8 +210,14 @@ static int ivar_nil_guard_policy_of(Compiler *c, int id, int recv, int *recv_out
     /* a user object slot: only a method of its class, as for a param */
     if (rr.kind == RK_VOBJ) return 0;
     int ocid = ty_object_class(rt);
-    if (!call_answers(c, id, ocid, nm, 0, NULL))
-      return 0;
+    /* (an attribute writer, `@o.v = x`, is found by its base name: the
+       store through a nil slot faulted in a debug build too) */
+    char local[256];
+    char *wb = setter_base_of(nm, local, sizeof local);
+    int ans = call_answers(c, id, ocid, nm, 0, NULL) ||
+              (wb && call_attr_target(c, id, ocid, wb, CT_ATTR | CT_WRITER, NULL));
+    if (wb && wb != local) free(wb);
+    if (!ans) return 0;
   }
   /* (and a Queue, a Mutex, a ConditionVariable, a Thread, a Fiber or a
      Random, whose runtime calls read the handle untested: `@q = nil` ahead

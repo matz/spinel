@@ -12128,6 +12128,7 @@ void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt);  
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 void sp_raise_stack_overflow(void);   /* lib/sp_exc.c */
+void sp_raise_null_fault(void);   /* lib/sp_exc.c */
 SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg);   /* lib/sp_exc.c */
 static SP_O0_INLINE void sp_raise(const char *msg) { sp_raise_cls("RuntimeError", msg); }
 
@@ -13529,8 +13530,8 @@ static sp_int sp_at_exit_count = 0;
    SP_HEAP_LOCK is, so that build compiles the code it did. */
 #ifdef SP_THREADS
 static pthread_mutex_t sp_at_exit_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_AT_EXIT_LOCK()   pthread_mutex_lock(&sp_at_exit_lock)
-#define SP_AT_EXIT_UNLOCK() pthread_mutex_unlock(&sp_at_exit_lock)
+#define SP_AT_EXIT_LOCK()   sp_mutex_rt_lock(&sp_at_exit_lock)
+#define SP_AT_EXIT_UNLOCK() sp_mutex_rt_unlock(&sp_at_exit_lock)
 #else
 #define SP_AT_EXIT_LOCK()   ((void)0)
 #define SP_AT_EXIT_UNLOCK() ((void)0)

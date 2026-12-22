@@ -3541,8 +3541,8 @@ static void sp_bt_lines_ask(void **buf, int n, int *lines, char **files) {
 /* only the threaded runtime runs Ruby on more than one OS thread; the other
    links no libpthread (a -static link with an older glibc would miss it) */
 static pthread_mutex_t sp_bt_line_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_BT_LINE_LOCK()   pthread_mutex_lock(&sp_bt_line_lock)
-#define SP_BT_LINE_UNLOCK() pthread_mutex_unlock(&sp_bt_line_lock)
+#define SP_BT_LINE_LOCK()   sp_mutex_rt_lock(&sp_bt_line_lock)
+#define SP_BT_LINE_UNLOCK() sp_mutex_rt_unlock(&sp_bt_line_lock)
 #else
 #define SP_BT_LINE_LOCK()   ((void)0)
 #define SP_BT_LINE_UNLOCK() ((void)0)
@@ -8006,8 +8006,8 @@ static const sp_LoadCand *sp_require_cand(const char *base, const sp_LoadCand *c
 #ifdef SP_THREADS
 #include <pthread.h>
 static pthread_mutex_t sp_failed_loads_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_FAILED_LOADS_LOCK()   pthread_mutex_lock(&sp_failed_loads_lock)
-#define SP_FAILED_LOADS_UNLOCK() pthread_mutex_unlock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_LOCK()   sp_mutex_rt_lock(&sp_failed_loads_lock)
+#define SP_FAILED_LOADS_UNLOCK() sp_mutex_rt_unlock(&sp_failed_loads_lock)
 #else
 #define SP_FAILED_LOADS_LOCK()   ((void)0)
 #define SP_FAILED_LOADS_UNLOCK() ((void)0)
@@ -9480,7 +9480,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
     sp_int slot = 0;
 #ifdef SP_THREADS
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&lock);
+    sp_mutex_rt_lock(&lock);
 #endif
     int i = 0;
     while (i < n && strcmp(names[i], k.name) != 0) i++;
@@ -9495,7 +9495,7 @@ sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
       }
     }
 #ifdef SP_THREADS
-    pthread_mutex_unlock(&lock);
+    sp_mutex_rt_unlock(&lock);
 #endif
     return slot;
   }
@@ -11153,7 +11153,7 @@ void sp_mark_rt_roots(void) {
 #ifdef SP_THREADS
 #define SP_DSYM_LD(p) SP_ATOMIC_LOAD(p, __ATOMIC_ACQUIRE)
 #define SP_DSYM_ST(p, v) SP_ATOMIC_STORE(p, v, __ATOMIC_RELEASE)
-#define SP_DSYM_OOM(t) do { pthread_mutex_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
+#define SP_DSYM_OOM(t) do { sp_mutex_rt_unlock(&(t)->mu); sp_raise_cls("NoMemoryError", "failed to grow the symbol table"); } while (0)
 #else
 #define SP_DSYM_LD(p) (*(p))
 #define SP_DSYM_ST(p, v) ((void)(*(p) = (v)))
@@ -11230,16 +11230,16 @@ static inline int sp_dsym_find(sp_DsymTab *t, const char *s, size_t n, uint32_t 
 static SP_NOINLINE int sp_dsym_add(sp_DsymTab *t, const char *s, size_t n, uint32_t h) {
   char *e = sp_str_alloc_nogc(n);
   if (n) memcpy(e, s, n);
-  pthread_mutex_lock(&t->mu);
+  sp_mutex_rt_lock(&t->mu);
   int f = sp_dsym_find(t, e, n, h);
-  if (f >= 0) { pthread_mutex_unlock(&t->mu); return f; }
+  if (f >= 0) { sp_mutex_rt_unlock(&t->mu); return f; }
   if (t->n >= t->cap) sp_dsym_syms_grow(t);
   if ((uint32_t)t->n + 1u > ((uint32_t)t->ix[0] + 1u) / 2u) sp_dsym_ix_grow(t);
   int id = t->n;
   t->syms[id] = e;
   SP_ATOMIC_STORE(&t->n, id + 1, __ATOMIC_RELEASE);
   sp_dsym_ix_put(t, id, h);
-  pthread_mutex_unlock(&t->mu);
+  sp_mutex_rt_unlock(&t->mu);
   return id;
 }
 #else

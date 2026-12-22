@@ -248,8 +248,8 @@ static int sp_io_set_cloexec(int fd) {
 #if !defined(__linux__) && !defined(_WIN32) && defined(SP_THREADS)
 #include <pthread.h>
 static pthread_mutex_t sp_cloexec_mu = PTHREAD_MUTEX_INITIALIZER;
-void sp_fork_exec_lock(void) { pthread_mutex_lock(&sp_cloexec_mu); }
-void sp_fork_exec_unlock(void) { pthread_mutex_unlock(&sp_cloexec_mu); }
+void sp_fork_exec_lock(void) { sp_mutex_rt_lock(&sp_cloexec_mu); }
+void sp_fork_exec_unlock(void) { sp_mutex_rt_unlock(&sp_cloexec_mu); }
 #else
 void sp_fork_exec_lock(void) {}
 void sp_fork_exec_unlock(void) {}
@@ -382,7 +382,7 @@ static SP_TLS int sp_io_nb_my_stripe = -1;
 #endif
 static inline int sp_io_nb_rdlock(void) {
 #if SP_IO_NB_STRIPES == 1
-  pthread_mutex_lock(&sp_io_nb_stripes[0].mu);
+  sp_mutex_rt_lock(&sp_io_nb_stripes[0].mu);
   return 0;
 #else
   int s = sp_io_nb_my_stripe;
@@ -390,22 +390,22 @@ static inline int sp_io_nb_rdlock(void) {
     s = (int)(SP_ATOMIC_FETCH_ADD(&sp_io_nb_next_stripe, 1u, __ATOMIC_RELAXED) % SP_IO_NB_STRIPES);
     sp_io_nb_my_stripe = s;
   }
-  pthread_mutex_lock(&sp_io_nb_stripes[s].mu);
+  sp_mutex_rt_lock(&sp_io_nb_stripes[s].mu);
   return s;
 #endif
 }
 static inline void sp_io_nb_rdunlock(int s) {
-  pthread_mutex_unlock(&sp_io_nb_stripes[s].mu);
+  sp_mutex_rt_unlock(&sp_io_nb_stripes[s].mu);
 }
 #endif
 void sp_io_nb_lock(void) {
 #ifdef SP_THREADS
-  for (int i = 0; i < SP_IO_NB_STRIPES; i++) pthread_mutex_lock(&sp_io_nb_stripes[i].mu);
+  for (int i = 0; i < SP_IO_NB_STRIPES; i++) sp_mutex_rt_lock(&sp_io_nb_stripes[i].mu);
 #endif
 }
 void sp_io_nb_unlock(void) {
 #ifdef SP_THREADS
-  for (int i = SP_IO_NB_STRIPES - 1; i >= 0; i--) pthread_mutex_unlock(&sp_io_nb_stripes[i].mu);
+  for (int i = SP_IO_NB_STRIPES - 1; i >= 0; i--) sp_mutex_rt_unlock(&sp_io_nb_stripes[i].mu);
 #endif
 }
 

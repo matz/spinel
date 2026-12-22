@@ -2880,16 +2880,20 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
       (vt == TY_STRING || vt == TY_NIL || vt == TY_SYMBOL || vt == TY_BOOL || vt == TY_CLASS ||
        vt == TY_RANGE || ty_is_array(vt) || ty_is_hash(vt) ||
        (vt == TY_FLOAT && t != TY_FLOAT && is_int_bit_op(op) && !is_shift_op(op)))) {
+    /* (still a write of the slot, as the other arms are: a statement whose
+       value is taken -- a block's last, inlined at its yield -- reads the
+       write's value, which the raise never gives) */
     int ta = ++g_tmp;
-    buf_printf(b, "{ sp_RbVal _t%d = ", ta);
+    buf_printf(b, "%s = ({ sp_RbVal _t%d = ", lval, ta);
     emit_boxed(c, v, b);
     buf_printf(b, "; (void)(%s)", src);
     if (t != TY_FLOAT && is_shift_op(op))
       buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Integer\", "
-                    "sp_convert_src_name(_t%d))); }", ta);
+                    "sp_convert_src_name(_t%d)));", ta);
     else
       buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s can't be coerced into %s\", "
-                    "sp_cmperr_desc(_t%d))); }", t == TY_FLOAT ? "Float" : "Integer", ta);
+                    "sp_cmperr_desc(_t%d)));", t == TY_FLOAT ? "Float" : "Integer", ta);
+    buf_printf(b, " %s; });", lval);
     goto done;
   }
   /* `n = n >> k` as the binary shift emits it: the count converted as it

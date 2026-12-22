@@ -25202,6 +25202,11 @@ static int lr_feat_plain_begin(const NodeTable *nt, int node) {
          nt_ref(nt, node, "else_clause") < 0 &&
          nt_ref(nt, node, "ensure_clause") < 0;
 }
+/* ...one with an ensure and nothing else */
+static int lr_feat_ensure_begin(const NodeTable *nt, int node) {
+  return node >= 0 && nt_kind(nt, node) == NK_BeginNode && nt_ref(nt, node, "rescue_clause") < 0 &&
+         nt_ref(nt, node, "else_clause") < 0 && nt_ref(nt, node, "ensure_clause") >= 0;
+}
 /* Is class/module k equal to mod, Object, or an ancestor of mod at p? */
 static int lr_feat_mod_or_anc(Compiler *c, int mod, int k, LoadPoint p) {
   if (k < 0 || k == mod) return 1;
@@ -25669,7 +25674,8 @@ static int lr_feat_writes_after_supers(const NodeTable *nt, int hb, const char *
   return first_w != LLONG_MAX && last_s < first_w;
 }
 /* Is a statement of the hook's body a write of its parameter, alone or under a modifier's condition (`base = x`,
-   `base = x if c`), with a statement holding a super after it? */
+   `base = x if c`), with a statement holding a super after it: 1; one that holds a write of it elsewhere and no
+   super (`c && (base = x)`): 2 */
 static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *param) {
   int n = 0;
   const int *st = nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &n) : &hb;
@@ -25678,15 +25684,17 @@ static int lr_feat_stmt_write_then_super(NodeTable *nt, int hb, const char *para
   for (int i = 0; i < n; i++) {
     int s = st[i];
     NodeKind k = nt_kind(nt, s);
-    if (wrote && lr_node_has_super(nt, s)) return 1;
+    if (wrote && lr_node_has_super(nt, s)) return wrote;
     int w = s;
     if (k == NK_IfNode || k == NK_UnlessNode) {
       int b = nt_ref(nt, s, "statements"), bn = 0;
       const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
       w = bn == 1 && nt_ref(nt, s, k == NK_IfNode ? "subsequent" : "else_clause") < 0 ? bs[0] : -1;
     }
+    long long first_w = LLONG_MAX, last_s = -1;
     if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), param) &&
         !lr_feat_self_write(nt, w, param)) wrote = 1;
+    else if (!wrote && (lr_feat_param_span(nt, s, param, &first_w, &last_s), first_w != LLONG_MAX && last_s < 0)) wrote = 2;
   }
   return 0;
 }
@@ -25722,6 +25730,13 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
   NodeKind k = nt_kind(nt, s);
   if (k == NK_IfNode || k == NK_UnlessNode) return lr_feat_cond_ok(c, s, param);
   if (lr_feat_plain_begin(nt, s)) return lr_feat_list_ok(c, nt_ref(nt, s, "statements"), param);
+  /* (`begin ... ensure ... end` stays as it is, a super in either part a copy of the mixin there, lr_feat_supers;
+     not with a return, which lr_feat_elim takes out only where it stands in a list or a condition) */
+  if (lr_feat_ensure_begin(nt, s)) {
+    int en = nt_ref(nt, s, "ensure_clause");
+    return !lr_feat_jump(c, s, NULL, 1) && lr_feat_list_ok(c, nt_ref(nt, s, "statements"), param) &&
+           lr_feat_list_ok(c, nt_ref(nt, en, "statements"), param);
+  }
   /* (`x = super`: the super's statement, then a write of its value, lr_feat_supers) */
   if (k == NK_LocalVariableWriteNode && nt_ref(nt, s, "value") >= 0 && nt_is_super_kind(nt_kind(nt, nt_ref(nt, s, "value"))) &&
       !(param && nt_str(nt, s, "name") && sp_streq(nt_str(nt, s, "name"), param)))
@@ -25882,6 +25897,11 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
     return;
   }
   if (lk == NK_ElseNode) { lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put, param); return; }
+  if (lr_feat_ensure_begin(nt, list)) {
+    lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put, param);
+    lr_feat_supers(nt, nt_ref(nt, nt_ref(nt, list, "ensure_clause"), "statements"), node, put, param);
+    return;
+  }
   if (lk != NK_StatementsNode) return;
   int n = 0;
   const int *st0 = nt_arr(nt, list, "body", &n);
@@ -26526,11 +26546,13 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
        parameter only in its supers is spliced with the parameter a local of the includer's body, and each super
        looks at the value when it runs: the includer itself mixes in, another class or module raises
        NotImplementedError, anything else CRuby's TypeError, lr_feat_supers) */
-    if (hb >= 0 && param && !r->feat.param_writable && lr_feat_stmt_write_then_super(nt, hb, param)) {
+    /* (a write elsewhere in a statement, `c && (base = x)`, the same where it is so spliced; else left as before) */
+    int wts = hb >= 0 && param && !r->feat.param_writable ? lr_feat_stmt_write_then_super(nt, hb, param) : 0;
+    if (wts) {
       if ((sp_streq(v->name, "append_features") || sp_streq(v->name, "prepend_features")) &&
           !lr_feat_param_read_outside_super(nt, hb, param))
         r->feat.param_writable = r->feat.base_check = 1;
-      else unsupported_feature(c, node, "a mixin hook that assigns to its parameter ahead of its super");
+      else if (wts == 1) unsupported_feature(c, node, "a mixin hook that assigns to its parameter ahead of its super");
     }
     /* (not a method of the name only an instance of a plain class answers, `class Other; def include(m)`: no
        class's self, where the mixin and the copy run, reaches it) */

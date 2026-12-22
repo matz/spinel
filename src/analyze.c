@@ -45090,6 +45090,41 @@ static int psb_arm(const VpLeaf *leaf, void *ud) {
    it followed, at every depth of its recursion; an application whose
    boxed block arguments reached many reads spent 35 minutes of each
    round in the walks, and the index answers the same calls. */
+/* The calls a query followed (psb_query), each with the shallowest depth it was followed at, apart by element-ness,
+   by a guess and by the call that opened it: a call whose answers reach a parameter of many calls' method (`[]`)
+   was walked again for each of them, at each depth, and one query of real-blog's took half a second */
+typedef struct { unsigned gen; int node, elems, spec, call, depth; } PsbCallSeen;
+static PsbCallSeen *g_pcs;
+static int g_pcs_cap, g_pcs_used, g_pcs_active;
+static unsigned g_pcs_gen;
+static unsigned psb_call_hash(int node, int elems, int spec, int call) {
+  return ((unsigned)node * 2654435761u) ^ ((unsigned)call * 40503u) ^ (unsigned)(elems * 2 + spec);
+}
+/* 0 when the call was followed in this query at depth or shallower, on the same terms */
+static int psb_call_first(int node, int elems, int spec, int call, int depth) {
+  if (2 * (g_pcs_used + 1) > g_pcs_cap) {
+    PsbCallSeen *old = g_pcs; int ocap = g_pcs_cap;
+    g_pcs_cap = ocap ? ocap * 2 : 4096;
+    g_pcs = sp_xcalloc((size_t)g_pcs_cap, sizeof *g_pcs);
+    for (int i = 0; i < ocap; i++) {
+      if (old[i].gen != g_pcs_gen) continue;
+      unsigned h = psb_call_hash(old[i].node, old[i].elems, old[i].spec, old[i].call) & (unsigned)(g_pcs_cap - 1);
+      while (g_pcs[h].gen == g_pcs_gen) h = (h + 1) & (unsigned)(g_pcs_cap - 1);
+      g_pcs[h] = old[i];
+    }
+    free(old);
+  }
+  unsigned mask = (unsigned)(g_pcs_cap - 1), h = psb_call_hash(node, elems, spec, call) & mask;
+  for (;; h = (h + 1) & mask) {
+    PsbCallSeen *e = &g_pcs[h];
+    if (e->gen != g_pcs_gen) { *e = (PsbCallSeen){ g_pcs_gen, node, elems, spec, call, depth }; g_pcs_used++; return 1; }
+    if (e->node == node && e->elems == elems && e->spec == spec && e->call == call) {
+      if (e->depth <= depth) return 0;
+      e->depth = depth;
+      return 1;
+    }
+  }
+}
 typedef struct { int scope; const char *name; int recv, ord; } PsbIterParam;
 static PsbIterParam *g_pip;
 static int g_pip_n, g_pip_cap;
@@ -45551,6 +45586,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (!elems && !s->spec) s->dyn = 1;
     return;
   case NK_CallNode: {
+    if (g_pcs_active == 1 && !psb_call_first(node, elems, s->spec > 0, s->spec > 0 ? s->spec_call : -1, depth)) return;
     const char *nm = nt_str(nt, node, "name");
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
     if (!elems && nm && (is_symbol_conversion(nm))) { if (!s->spec) s->dyn = 1; return; }
@@ -45634,18 +45670,27 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 }
 
 /* A new local read or write of `name`. */
+/* A query of the Symbols `node` can evaluate to (psb_collect), from a fresh record */
+static void psb_query(Compiler *c, int node, PsbSyms *syms) {
+  syms->n = 0; syms->dyn = 0; syms->npv = 0; syms->nguess = 0; syms->spec = 0; syms->spec_call = -1; syms->nodone = 0;
+  syms->obusy = -1; syms->nvguess = 0; syms->hash = 0; syms->nmv = 0; syms->niv = 0; syms->nivopen = 0; syms->nip = 0;
+  if (!g_pcs_active++ && ++g_pcs_gen == 0) { memset(g_pcs, 0, sizeof *g_pcs * (size_t)g_pcs_cap); g_pcs_gen = 1; }
+  if (g_pcs_active == 1) g_pcs_used = 0;
+  psb_collect(c, node, 0, syms, 0);
+  g_pcs_active--;
+}
 /* Can `node` evaluate to a Symbol: a literal, or one made at run time? 2
    where only literals were found (no Symbol made at run time), 1 where one
    may be made at run time, 0 where none can be one. */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0; syms.nivopen = 0; syms.nip = 0;
-  psb_collect(c, node, 0, &syms, 0);
+  PsbSyms syms;
+  psb_query(c, node, &syms);
   return syms.dyn ? 1 : syms.n > 0 ? 2 : 0;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0; syms.nivopen = 0; syms.nip = 0;
-  psb_collect(c, node, 0, &syms, 0);
+  PsbSyms syms;
+  psb_query(c, node, &syms);
   return syms.hash;
 }
 
@@ -45770,8 +45815,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.spec_call = -1; syms.nodone = 0; syms.obusy = -1; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0; syms.niv = 0; syms.nivopen = 0; syms.nip = 0;
-    psb_collect(c, ex, 0, &syms, 0);
+    PsbSyms syms;
+    psb_query(c, ex, &syms);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
     if (et != TY_POLY) syms.dyn = 0;

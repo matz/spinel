@@ -2434,6 +2434,25 @@ static int table_kind_may_be_entry(TyKind t) {
   return t == TY_POLY || t == TY_UNKNOWN || t == TY_NIL || t == TY_INT || t == TY_INT_ARRAY
       || t == TY_METHOD || t == TY_PROC;
 }
+/* Whether a receiverless (or self) call of a method of the program
+   answers something no dispatch entry is: a String, a box, or an answer
+   not typed yet */
+static int table_call_ret_no_entry(Compiler *c, int node, TableWalk *tw) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, node, "receiver");
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm || (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || nt_ref(nt, node, "block") >= 0) return 0;
+  Scope *s = comp_scope_of(c, node);
+  if (!s || s->class_id < 0 || s->is_cmethod) return 0;
+  int mi = comp_name_responder(c, s->class_id, nm, 0);
+  if (mi < 0) return 0;
+  table_walk_dep(tw, mi);
+  TyKind rt = c->scopes[mi].ret;
+  /* (a box counts as none, as a typed call answering one does below; an
+     answer not typed yet is none either: a pass that types the program
+     again may not come back to the read it narrowed) */
+  return rt != TY_NIL && (rt == TY_UNKNOWN || rt == TY_POLY || !table_kind_may_be_entry(rt));
+}
 static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
   const NodeTable *nt = c->nt;
   int is_local = nt_kind(nt, node) == NK_LocalVariableReadNode;
@@ -2482,6 +2501,10 @@ static int table_elem_int_returning_d(Compiler *c, int node, TableWalk *tw) {
     for_each_value_position(nt, node, VP_WRITES | VPS_ALL, table_arm_int_returning, &a);
     return a.k;
   }
+  /* (a call of the program's own method not typed here yet, as a pass
+     that types the body again leaves it, answers what the method answers:
+     a String or a box is no entry, whatever the walk takes it for) */
+  if (vt == TY_UNKNOWN && nt_kind(nt, node) == NK_CallNode && table_call_ret_no_entry(c, node, tw)) return 0;
   if (vt == TY_NIL || vt == TY_UNKNOWN) return 2;
   return 0;
 }

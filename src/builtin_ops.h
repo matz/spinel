@@ -276,7 +276,7 @@ typedef enum {
   /* IO's own methods, class-side rows (codegen_call_io.c) */
   BOPE_IO_FOR_FD,         /* IO.for_fd / IO.new(fd [, mode] [, autoclose:]) */
   BOPE_IO_SELECT,         /* IO.select(read [, write [, error [, timeout]]]) */
-  BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst) */
+  BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst [, length [, offset]]) */
   BOPE_IO_SYSOPEN,        /* IO.sysopen(path [, mode [, perm]]) */
   BOPE_IO_SET_WINSIZE,    /* IO#winsize= (io/console) with an Integer Array */
   /* Class.new / Module.new the call plan answers (cplan_class_new, codegen_call_class.c) */

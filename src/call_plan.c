@@ -34263,12 +34263,14 @@ int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueE
        receiver's singleton class still takes precedence. */
     int base = singleton_visible_ci(c, k);
     if (base < 0 || base != singleton_visible_ci(c, ty_object_class(at)) ||
-        call_target(c, id, k, "==", 0, NULL) >= 0 || call_target(c, id, k, "eql?", 0, NULL) >= 0 ||
+        (op != CVE_STRICT && call_target(c, id, k, "==", 0, NULL) >= 0) || call_target(c, id, k, "eql?", 0, NULL) >= 0 ||
         (op == CVE_NE && call_target(c, id, k, "!=", 0, NULL) >= 0)) return -1;
     k = base;
   }
+  /* Struct#eql? compares the members whatever == the class defines, as
+     CRuby's rb_struct_eql reads the members itself. */
   if (k < 0 || k >= c->nclasses || !c->classes[k].is_struct ||
-      call_target(c, id, k, "==", 0, NULL) >= 0) return -1;
+      (op != CVE_STRICT && call_target(c, id, k, "==", 0, NULL) >= 0)) return -1;
   /* Comparable#== precedes Struct#==, but leaves eql? alone. */
   if (op != CVE_STRICT && (c->classes[k].cmp_inc_at || c->classes[k].cmp_prepended)) return -1;
   return k;

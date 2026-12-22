@@ -38146,13 +38146,17 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       if (sn == 2 && (nt_kind(nt, sv[1]) == NK_NilNode || nullable_int_value(c, sv[1]))) return 1;
     }
     if (file_stat_nil_call(c, v)) return 1;
-    /* a Range's omitted bound is nil: (1.0..).end, (..2).begin. A literal
-       with both ends has both */
+    /* a Range's omitted bound is nil: (1.0..).end, (..2).begin, and so is
+       one written as nil: (nil..5).begin. A literal with both ends has both */
     { const char *bn = nt_str(nt, v, "name"); int br = nt_ref(nt, v, "receiver");
       if (br >= 0 && bn && nt_ref(nt, v, "arguments") < 0 && (sp_streq(bn, "begin") || sp_streq(bn, "end"))) {
         TyKind brt = nn_node_type(c, br);
         int lit = nt_paren_single(nt, br);
-        int both = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode && nt_ref(nt, lit, "left") >= 0 && nt_ref(nt, lit, "right") >= 0;
+        int lo = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "left") : -1;
+        int hi = lit >= 0 && nt_kind(nt, lit) == NK_RangeNode ? nt_ref(nt, lit, "right") : -1;
+        if (lo >= 0) lo = nt_paren_single(nt, lo);   /* ((nil)..5) */
+        if (hi >= 0) hi = nt_paren_single(nt, hi);
+        int both = lo >= 0 && nt_kind(nt, lo) != NK_NilNode && hi >= 0 && nt_kind(nt, hi) != NK_NilNode;
         if ((brt == TY_RANGE || brt == TY_FLOAT_RANGE) && !both) return 1;
       }
       if (br >= 0 && bn && nt_ref(nt, v, "arguments") >= 0) {

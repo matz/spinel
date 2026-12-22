@@ -2150,6 +2150,42 @@ spinel: 1 refusal, nothing written
 == test/reject/computed_send_mixin_def_object_super.rb [promote] rc=1
 spinel: test/reject/computed_send_mixin_def_object_super.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_forwarder.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_forwarder.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_bool.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_bool.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_bool.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_bool.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_builtin.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_builtin.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_builtin.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_builtin.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_nested.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_nested.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_nested.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_nested.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_rescued.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_rescued.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_rescued.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_rescued.rb:7: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_super.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_super.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_forwarder_super.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_forwarder_super.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/concern_unexpanded_hook_block_aliased_catch.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_aliased_catch.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_aliased_catch.rb [promote] rc=1

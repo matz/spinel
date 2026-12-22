@@ -31019,6 +31019,20 @@ static int so_mod_reaches(Compiler *c, int em, int mod, int depth) {
     if (so_mod_reaches(c, ec->prepended_mods[i], mod, depth + 1)) return 1;
   return 0;
 }
+/* Is class ci one of the program's own, whose methods only its instances
+   reach: no module, no builtin reopened (a String or nil may reach that) or
+   nested in one (Errno::ENOENT), and no subclass of one (a rescued value or
+   a String may be its instance)? */
+static int so_own_class(Compiler *c, int ci) {
+  if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci])) return 0;
+  if (class_builtin_parent(c, ci) != -116 || class_is_exc_subclass(c, ci) || class_is_exc_reopen(c, ci)) return 0;
+  /* (a class written as a path is known by its last name alone) */
+  int dn = c->classes[ci].def_node, cp = dn >= 0 ? nt_ref(c->nt, dn, "constant_path") : -1;
+  if (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode) return 0;
+  for (int d = 0; comp_class_in_namespace(c, ci) && d < c->nclasses; d++) ci = c->classes[ci].enclosing_class;
+  const char *cn = c->classes[ci].name;
+  return !(is_loaded_stdlib_class(cn) || is_builtin_reopen(cn) || is_builtin_class_name(cn) || is_builtin_toplevel_const(cn));
+}
 /* May a `super` inside `sup_sc` dispatch to `s` (whose user name is `nm`)? */
 static int so_super_may_reach(Compiler *c, const Scope *sup_sc, const Scope *s, const char *nm) {
   const char *sn = sup_sc->shadow && sup_sc->shadow_user ? sup_sc->shadow_user : sup_sc->name;
@@ -31121,12 +31135,38 @@ int an_scope_send_only(Compiler *c, int mi) {
     int n = 0;
     int *v = an_scope_call_candidates(c, &as, &n);
     const int *par = comp_parent_map(c);
-    for (int i = 0; i < n && only; i++) {
-      int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, arm = 0;
-      const int *da = pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
-      for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
-      if (!arm && (pass || an_call_may_target_scope(c, u, mi))) only = 0;
+    /* Follow same-method forwarders back to an external call. An uncalled
+       wrapper's receiver can be wide enough to reach the mixin itself. */
+    int *work = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+    int count = 1;
+    work[0] = mi;
+    for (int j = 0; j < count && only; j++) {
+      for (int i = 0; i < n && only; i++) {
+        int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, arm = 0;
+        const int *da = pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
+        for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
+        if (arm) continue;
+        if (pass) { only = 0; break; }
+        if (!an_call_may_target_scope(c, u, work[j])) continue;
+        if (s->shadow) { only = 0; break; }
+        int owner = u < c->node_cap ? c->nscope[u] : -1;
+        Scope *caller = owner > 0 && owner < c->nscopes ? &c->scopes[owner] : NULL;
+        if (!caller || caller->shadow || caller->is_proc_form || caller->def_node < 0 ||
+            nt_kind(nt, caller->def_node) != NK_DefNode || !caller->name || !sp_streq(caller->name, nm) ||
+            !so_own_class(c, caller->class_id)) {
+          only = 0;
+          break;
+        }
+        int k = 0;
+        while (k < count && work[k] != owner) k++;
+        if (k == count) {
+          for (int q = 0; q < so_idx.nsup_sc && only; q++)
+            if (so_super_may_reach(c, &c->scopes[so_idx.sup_sc[q]], caller, nm)) only = 0;
+          work[count++] = owner;
+        }
+      }
     }
+    free(work);
     free(v);
   }
   so_idx.memo[mi] = (unsigned char)(only + 1);

@@ -26709,7 +26709,7 @@ static int oa_module_super_reaches(Compiler *c, int mod, int mc) {
 }
 /* May the program take a method named sn away (remove_method,
    undef_method, `undef`), by that name or a computed one? */
-static int oa_name_may_be_removed(Compiler *c, const char *sn) {
+int oa_name_may_be_removed(Compiler *c, const char *sn) {
   const NodeTable *nt = c->nt;
   const char *rm[2] = { "remove_method", "undef_method" };
   for (int ri = 0; ri < 2; ri++)

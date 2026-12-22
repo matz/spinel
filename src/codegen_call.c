@@ -1531,6 +1531,12 @@ static int warn_unresolved_pos(Compiler *c, int id) {
   return 1;
 }
 
+/* Is name an attribute or a member that instances of class k are sure to have as their index or rindex? Not where
+   an Object, Kernel or BasicObject reopening holds the name, nor where the program takes a method of the name away. */
+static int class_reads_index(Compiler *c, int id, int k, const char *name) {
+  return is_string_index(name) && !c->classes[k].is_native_class && !is_builtin_reopen(c->classes[k].name) &&
+         call_attr_target(c, id, k, name, CT_ATTR, NULL) && !root_reopen_holds(c, name) && !oa_name_may_be_removed(c, name);
+}
 /* A block-carrying call on a POLY receiver whose name an instantiated user
    class also owns as a block-taking method (it yields, or keeps a real &blk).
    The element-loop emitters assume the receiver is a builtin container and
@@ -1591,6 +1597,8 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) continue;
     if (is_each_name(name) && cls_fact_excludes(c, recv, k)) continue;
     int mi = call_target(c, id, k, name, 0, NULL);
+    /* (an attribute or a member of the name is the instance's, which the element loop does not have) */
+    if (mi < 0 && class_reads_index(c, id, k, name)) owned = 1;
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
     int takes = m->yields || (m->blk_param && m->blk_param[0]);

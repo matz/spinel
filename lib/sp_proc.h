@@ -153,8 +153,9 @@ sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg);
 #define SP_BM_RET_KIND(r)   ((r) & 0xff)
 #define SP_BM_RET_OBJ_OF(cls) (SP_BM_RET_OBJ | ((sp_int)(cls) << 8))
 /* Copies of one Ruby definition can have different callable addresses.
-   Its name and identity are shared by all those captures. */
-typedef struct { int id; const char *name; } sp_MethodDef;
+   Its name and identity are shared by all those captures. hkey is the
+   number a held Method of that name hashes by (sp_BoundMethod.hkey). */
+typedef struct { int id; const char *name; sp_int hkey; } sp_MethodDef;
 typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int arity;
   const char *desc;   /* #inspect rendering: a literal, a string formatted at capture, or NULL */
   const char *desc_tpl;   /* a rendering with run-time parts (a Class.new class, a singleton receiver), read through sp_bm_desc_fn */
@@ -583,10 +584,10 @@ static inline sp_int sp_bm_hash(const sp_BoundMethod *m) {
     : (m->self_kind == SP_BM_SELF_RBVAL || m->self_kind == SP_BM_SELF_CLASS)
       ? (uintptr_t)sp_bm_self_boxed(m).v.i * 31
     : (uintptr_t)m->self * 31;
-  /* a held or builtin Method hashes by its receiver alone: equal Methods may be
-     held or typed and spell an alias differently, and neither side knows the
-     other's name, so a name in the hash would split them */
-  if (m->definition) return (sp_int)(h + (uintptr_t)m->definition->id);
+  /* Equal Methods may be held or typed, and spell an alias differently: a
+     held one knows its name and neither the definition nor the owner. So all
+     of them add the number every spelling of the name shares. */
+  if (m->definition) return (sp_int)(h + (uintptr_t)m->definition->hkey);
   if (m->ident || m->held || m->held_target) return (sp_int)(h + (uintptr_t)m->hkey);
   const char *k = m->fn == 0 ? m->name : NULL;
   if (k) { for (; *k; k++) h = h * 33 + (unsigned char)*k; }

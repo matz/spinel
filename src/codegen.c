@@ -32076,8 +32076,9 @@ static void emit_method_prototypes(Compiler *c, Buf *b) {
   for (int s = 1; s < c->nscopes; s++) {
     if (comp_capture_def_scope(c, s) == s) {
       buf_printf(b, "static const sp_MethodDef _sp_def_%d = {%d, ", s, s);
-      emit_str_literal(b, comp_scope_def_name(c, &c->scopes[s]));
-      buf_puts(b, "};\n");
+      const char *def_name = comp_scope_def_name(c, &c->scopes[s]);
+      emit_str_literal(b, def_name);
+      buf_printf(b, ", (sp_int)%uu};\n", builtin_name_group_hash(def_name));
     }
     if (!scope_is_emitted(c, s)) continue;
     emit_method_signature(c, &c->scopes[s], b);

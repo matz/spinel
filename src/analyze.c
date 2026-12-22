@@ -51253,10 +51253,29 @@ static int body_send_decl_own_body(Compiler *c, LowerCtx *lc, int owner, int bod
   }
   return 0;
 }
+/* The statement lists of a conditional or a loop that stands as a statement of the body (`if c then send(:define_method,
+   :m) { } end`, an elsif and an else after it, a `while`'s body): self is the body's in them too. Into lists[], their
+   count. */
+static int body_send_decl_arms(const NodeTable *nt, int id, int *lists, int cap) {
+  int n = 0;
+  for (int hop = 0; id >= 0 && n < cap && hop < 64; hop++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_WhileNode && k != NK_UntilNode) break;
+    int st = nt_ref(nt, id, "statements");
+    if (st >= 0 && nt_kind(nt, st) == NK_StatementsNode) lists[n++] = st;
+    id = k == NK_IfNode ? nt_ref(nt, id, "subsequent") : k == NK_UnlessNode ? nt_ref(nt, id, "else_clause") : -1;
+  }
+  return n;
+}
 int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   int bn; const int *bb = body_send_decl_begin(nt, id, &bn);
   for (int i = 0; i < bn; i++) if (desugar_body_send_decl_left(c, lc, bb[i])) return 1;
+  int arms[16], na = body_send_decl_arms(nt, id, arms, 16);
+  for (int a = 0; a < na; a++) {
+    int an = 0; const int *ab = nt_arr(nt, arms[a], "body", &an);
+    for (int i = 0; i < an; i++) if (desugar_body_send_decl_left(c, lc, ab[i])) return 1;
+  }
   if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !(is_send_family(nm))) return 0;
@@ -51277,6 +51296,15 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
 int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!desugar_body_send_decl_left(c, lc, id)) return 0;
+  int arms[16], narm = body_send_decl_arms(nt, id, arms, 16), adone = 0;
+  for (int a = 0; a < narm; a++) {
+    int an = 0; const int *ab = nt_arr(nt, arms[a], "body", &an);
+    int *st = sp_xmalloc(sizeof(int) * (size_t)(an ? an : 1));
+    memcpy(st, ab, sizeof(int) * (size_t)an);
+    for (int i = 0; i < an; i++) adone |= desugar_body_send_decl_at(c, lc, st[i]);
+    free(st);
+  }
+  if (narm) return adone;
   int bn; const int *bb = body_send_decl_begin(nt, id, &bn);
   if (bb) {
     /* (a copy: a statement a visit rewrites stays where it stood) */

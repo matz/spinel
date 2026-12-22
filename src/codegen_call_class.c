@@ -7312,6 +7312,12 @@ static void emit_bare_new_arm(Compiler *c, int id, int k, const CtorPlan *kcp_in
     return;
   }
   if (!is_base) buf_printf(b, "%s == %d ? (sp_%s *)", skey, k, base_cn);
+  /* a native class's subclass with no initialize: the native constructor takes the arguments */
+  if (c->classes[k].nsub_root > 0 && kcp->initm < 0 && dargc > 0 && ctor_args_selectable(c, dargc, dargv) &&
+      emit_native_sub_constructor(c, id, k, dargc, dargv, b)) {
+    if (!is_base) buf_puts(b, " : ");
+    return;
+  }
   if (!emit_ctor_site_alloc(c, id, k, argsn, scls, b)) {
     if (force_alloc || (!is_base && kcp->table_initm >= 0 && ctor_needs_self_defaults_argv(c, kcp->table_initm, dargv, dargc))) {
       emit_ctor_alloc_init(c, k, kcp->table_initm, argsn, id, scls, b);
@@ -7594,6 +7600,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             return 1;
           }
         }
+        if (ncls->nsub_root > 0 && initm < 0 && argc > 0 && ctor_args_selectable(c, argc, argv) &&
+            emit_native_sub_constructor(c, id, new_cls, argc, argv, b)) return 1;
         if (emit_ctor_site_alloc(c, id, new_cls, nt_ref(nt, id, "arguments"), scls, b)) return 1;
         buf_printf(b, "sp_%s_new(", ncls->c_name);
         emit_ctor_new_args(c, id, new_cls, initm, scls, b);

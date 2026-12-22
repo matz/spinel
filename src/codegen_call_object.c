@@ -1475,6 +1475,177 @@ static int emit_cext_copy(Compiler *c, int recv, int cid, int freeze_mode, const
   return 1;
 }
 
+/* the supers a hook's def writes, the rewritten ones included */
+static NtWalkAction count_copy_super(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  /* (defined?(super) calls nothing) */
+  if (nt_kind(nt, id) == NK_DefinedNode) {
+    int v = nt_ref(nt, id, "value");
+    if (v >= 0 && nt_is_super_kind(nt_kind(nt, v))) return NT_WALK_SKIP;
+  }
+  if (nt_is_super_kind(nt_kind(nt, id)) || nt_int(nt, id, "copy_super_any", 0)) ++*(int *)ud;
+  return NT_WALK_CONTINUE;
+}
+
+/* Is copy hook scope s of the one shape run on a StringIO subclass's copy:
+   one required parameter (initialize_clone's `freeze:`, with a literal
+   default, beside it),
+   and a super of that parameter as the body's first statement, so the
+   binding's own copy is made ahead of anything done to the copy */
+static int stringio_copy_hook_shape(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
+  int def = c->scopes[s].def_node;
+  if (def < 0 || nt_kind(nt, def) != NK_DefNode) return 0;
+  int ps = nt_ref(nt, def, "parameters");
+  if (ps < 0) return 0;
+  int nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  const int *req = nt_arr(nt, ps, "requireds", &nreq);
+  nt_arr(nt, ps, "optionals", &nopt);
+  nt_arr(nt, ps, "posts", &npost);
+  const int *kw = nt_arr(nt, ps, "keywords", &nkw);
+  if (nreq != 1 || nopt || npost || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0 ||
+      nt_ref(nt, ps, "block") >= 0 || nt_kind(nt, req[0]) != NK_RequiredParameterNode) return 0;
+  for (int k = 0; k < nkw; k++) {
+    if (!sp_streq(c->scopes[s].name, "initialize_clone") || nt_kind(nt, kw[k]) != NK_OptionalKeywordParameterNode ||
+        !sp_streq(nt_str(nt, kw[k], "name"), "freeze")) return 0;
+    /* (a default that runs code would run it on the copy ahead of super) */
+    NodeKind dk = nt_kind(nt, nt_ref(nt, kw[k], "value"));
+    if (dk != NK_NilNode && dk != NK_TrueNode && dk != NK_FalseNode) return 0;
+  }
+  /* (a second super would copy over what was done to the copy since the first) */
+  int supers = 0;
+  nt_walk_preorder(nt, def, count_copy_super, &supers);
+  if (supers != 1) return 0;
+  int body = nt_ref(nt, def, "body"), n = 0;
+  if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) {
+    const int *st = nt_arr(nt, body, "body", &n);
+    body = n > 0 ? st[0] : -1;
+  }
+  if (body < 0) return 0;
+  /* (desugar_copy_hook_supers marks the super it rewrote) */
+  if (nt_int(nt, body, "copy_super_node", 0)) return 1;
+  return nt_is_super_kind(nt_kind(nt, body)) && super_passes_copy_original(c, body, c->scopes[s].pnames[0]);
+}
+
+static int stringio_copy_hook_fn(Compiler *c, int id, int cid, const char *hook, int *defcls) {
+  int def = -1, m = cplan_copy_hook_fn(c, id, cid, hook, &def);
+  if (defcls) *defcls = def;
+  return m;
+}
+
+/* the module whose def copy hook scope s runs, or -1 (an including class's scope is its own) */
+static int copy_hook_module(Compiler *c, int s) {
+  for (int k = 0; k < c->nscopes; k++)
+    if (c->scopes[k].def_node == c->scopes[s].def_node && c->scopes[k].class_id >= 0 &&
+        comp_class_is_module(c, &c->classes[c->scopes[k].class_id])) return c->scopes[k].class_id;
+  return -1;
+}
+
+/* Why a dup or clone of a StringIO subclass (cid) cannot run its copy hooks as
+   CRuby does, or NULL where it can: the hooks run only where the program's
+   code is all of the shape above and the class they are chosen by is the
+   object's, or the copy would skip a hook or run one on a copy CRuby leaves
+   uninitialized. */
+static const char *stringio_sub_copy_refusal(Compiler *c, int id, int cid, const char *name, int argc) {
+  int root = c->classes[cid].nsub_root - 1;
+  if (root < 0 || root == cid || !sp_streq(c->classes[root].name, "StringIO")) return NULL;
+  const char *hooks[2] = { sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", "initialize_copy" };
+  int own[2], odef[2];
+  for (int h = 0; h < 2; h++) own[h] = stringio_copy_hook_fn(c, id, cid, hooks[h], &odef[h]);
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == cid || !is_descendant(c, d, cid)) continue;
+    for (int h = 0; h < 2; h++)
+      if (stringio_copy_hook_fn(c, id, d, hooks[h], NULL) != own[h])
+        return "dup or clone of a StringIO subclass whose own subclass has another copy hook";
+  }
+  if (own[0] < 0 && own[1] < 0) {
+    /* (a hook that takes no one object, `(*)`, is not found above) */
+    int cls = -1;
+    for (int k = cid; k >= 0 && k != root && cls < 0; k = c->classes[k].parent)
+      for (int s = 1; s < c->nscopes; s++) {
+        const Scope *sc = &c->scopes[s];
+        if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
+            (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
+            (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1]))) { cls = k; break; }
+      }
+    if (cls < 0) return NULL;
+  }
+  if (argc > 0) return "clone with arguments of a StringIO subclass that has a copy hook";
+  int ok = 1;
+  for (int k = cid; k >= 0 && k != root; k = c->classes[k].parent) {
+    for (int h = 0; h < 2; h++) {
+      int m = stringio_copy_hook_fn(c, id, k, hooks[h], NULL);
+      if (m >= 0) ok = ok && stringio_copy_hook_shape(c, m);
+    }
+    /* (a hook of the class or of a module it includes, which a super may reach) */
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
+          (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
+          (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1])))
+        ok = ok && stringio_copy_hook_shape(c, s);
+    }
+  }
+  if (!ok) return "dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement";
+  /* (a module's super was rewritten for the module, not for the class that includes it: with another hook def
+     beside it, one of the two is skipped) */
+  int ndefs = 0, def0 = -1, in_module = 0;
+  for (int k = cid; k >= 0 && k != root && ndefs < 2; k = c->classes[k].parent)
+    for (int s = 1; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
+          (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
+          (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1]))) {
+        if (sc->def_node == def0) continue;
+        if (ndefs++ == 0) def0 = sc->def_node;
+        in_module |= copy_hook_module(c, s) >= 0;
+      }
+    }
+  if (ndefs > 1 && in_module) return "dup or clone of a StringIO subclass with a module's copy hook beside another copy hook";
+  /* (a parent's initialize_dup or initialize_clone, rewritten to the initialize_copy its class has) */
+  /* (and a module's, whose super was rewritten for the module, not for the class that includes it) */
+  if (own[0] >= 0 && own[1] >= 0 && own[0] != own[1] && odef[0] != odef[1] && is_descendant(c, odef[1], odef[0]))
+    return "dup or clone of a StringIO subclass whose initialize_copy is below its initialize_dup or initialize_clone";
+  return NULL;
+}
+
+/* A copy whose receiver's type is the subclass is refused at compile time, one
+   no probe of an arm may drop: the arm left out would copy the object by
+   another route, past its hooks. A boxed copy is made as any boxed object's. */
+void check_stringio_sub_copy(Compiler *c, int id, int cid, const char *name, int argc) {
+  const char *why = stringio_sub_copy_refusal(c, id, cid, name, argc);
+  if (!why) return;
+  g_unsup.probe = 0;
+  unsupported_feature(c, id, why);
+}
+
+/* The copy hook of a subclass of a native class, run on the copy the binding
+   made: `initialize_dup` / `initialize_clone`, else `initialize_copy`. The
+   copy is complete here, so the super that reaches the binding's own copy
+   does nothing. */
+void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, int ts, int td, int tz, Buf *b) {
+  int defcls = -1, pi;
+  int ic = cplan_copy_hook_fn(c, id, cid, sp_streq(name, "clone") ? "initialize_clone" : "initialize_dup", &defcls);
+  if (ic < 0) return;
+  Scope *m = &c->scopes[ic];
+  LocalVar *original = arm_arg_local(c, m, &pi);
+  TyKind ictp = original ? original->type : TY_UNKNOWN;
+  if (!ty_is_object(ictp) && ictp != TY_POLY) {
+    if (sp_streq(c->classes[c->classes[cid].nsub_root - 1].name, "StringIO"))
+      unsupported_feature(c, id, "dup or clone of a StringIO subclass whose copy hook takes no object");
+    return;
+  }
+  char copyself[64], a0[96];
+  snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
+  if (ictp == TY_POLY) snprintf(a0, sizeof a0, "sp_box_obj(_t%d, _t%d->cls_id)", ts, ts);
+  else snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, ts);
+  buf_printf(b, " SP_GC_ROOT(_t%d); ", td);
+  /* (the freeze: keyword of clone, as a boxed clone hands it: 2 true, 3 false) */
+  char mode[96];
+  snprintf(mode, sizeof mode, "(_t%d.tag == SP_TAG_BOOL ? (sp_poly_truthy(_t%d) ? 2 : 3) : 0)", tz, tz);
+  emit_init_copy_call(c, id, m, copyself, pi, a0, -1, tz >= 0 ? mode : NULL, b);
+}
+
 /* `_t<td> = ` a copy of the object _t<to> points at, as a class cid
    receiver: the struct of its run-time class, which a method of cid
    inherited by a subclass (Base#with's `dup` on a Var) reaches, and which
@@ -1636,6 +1807,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     int dargc; const int *dargv = nt_call_args(nt, id, &dargc);
     Repr drr = repr_of(c, recv);
     TyKind drt = drr.as_ty;
+    /* a StringIO that carries singleton methods: the binding's copy has the native part only */
+    if (ty_is_object(drt) && drr.kind != RK_VOBJ && c->classes[ty_object_class(drt)].is_singleton_of &&
+        c->classes[ty_object_class(drt)].nsub_root > 0 &&
+        sp_streq(c->classes[c->classes[ty_object_class(drt)].nsub_root - 1].name, "StringIO"))
+      unsupported_feature(c, id, "dup or clone of an instance of a native class that has singleton methods");
     /* clone(freeze: true/false): -1 = not given (copy the receiver's state),
        0 = false, 1 = true. Only a single `freeze:` keyword arg is accepted. */
     int freeze_mode = -1, dkw_ok = (dargc == 0);

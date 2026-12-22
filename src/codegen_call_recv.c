@@ -12180,6 +12180,51 @@ void emit_native_super_keeps_handle(Compiler *c, int id, Buf *b) {
   emit_strbuf_handle_of(c, argv[0], b);
   buf_puts(b, ")");
 }
+/* `_t<td> = ` a copy of the object _t<to> points at, whose static class is
+   cid: of the size and scan of its run-time class, which a method of cid
+   inherited by a subclass reaches */
+static void emit_native_sub_alloc_copy(Compiler *c, int cid, int to, int td, Buf *b) {
+  const char *cn = c->classes[cid].c_name;
+  int any = 0;
+  buf_printf(b, " sp_%s *_t%d;", cn, td);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == cid || !c->classes[k].instantiated || !is_descendant(c, k, cid) || comp_class_is_module(c, &c->classes[k]))
+      continue;
+    const char *kn = c->classes[k].c_name;
+    if (!any) buf_printf(b, " switch (_t%d->cls_id) {", to);
+    any = 1;
+    buf_printf(b, " case %d: { sp_%s *_n = (sp_%s *)sp_gc_alloc(sizeof(sp_%s), NULL, sp_%s__gc_scan);"
+                  " *_n = *(sp_%s *)_t%d; _t%d = (sp_%s *)_n; break; }", k, kn, kn, kn, kn, kn, to, td, cn);
+  }
+  if (any) buf_puts(b, " default: {");
+  buf_printf(b, " _t%d = (sp_%s *)sp_gc_alloc(sizeof(sp_%s), NULL, sp_%s__gc_scan); *_t%d = *_t%d;",
+             td, cn, cn, cn, td, to);
+  if (any) buf_puts(b, " } }");
+}
+
+/* The dup or clone (name) of a subclass of a native class, inside a statement
+   expression that holds the receiver in _t<ts>: the binding's copy (bnm) of
+   the native part, an object of the receiver's own class around it, its copy
+   hook, and clone's frozen state (tz: the value of a freeze: keyword, or -1) */
+void emit_native_sub_copy(Compiler *c, int id, int cid, const char *name, int bnm, int ts, int tn, int td, int tz, Buf *b) {
+  const char *cs = c->classes[c->classes[cid].nsub_root - 1].c_struct;
+  buf_printf(b, "%s *_t%d = %s((%s *)_t%d); SP_GC_ROOT(_t%d);", cs, tn, c->native_methods[bnm].csym, cs, ts, tn);
+  emit_native_sub_alloc_copy(c, cid, ts, td, b);
+  buf_printf(b, " _t%d->nbase = *_t%d; _t%d->cls_id = _t%d->cls_id;", td, tn, td, ts);
+  /* (the names a computed instance_variable_set put in the original's table come along, ahead of the hook;
+     the original may be of a class under this one, whose write marks no class above it) */
+  int computed = 0;
+  for (int k = 0; k < c->nclasses && !computed; k++)
+    computed = c->classes[k].computed_ivar_set && (k == cid || is_descendant(c, k, cid));
+  if (computed)
+    buf_printf(b, " SP_GC_ROOT(_t%d); sp_bivar_copy_obj((const void *)_t%d, (const void *)_t%d);", td, ts, td);
+  emit_native_sub_copy_hook(c, id, cid, name, ts, td, tz, b);
+  /* (clone keeps the frozen state, as CRuby's) */
+  if (tz >= 0)
+    buf_printf(b, " if (_t%d.tag == SP_TAG_NIL ? sp_gc_is_frozen(_t%d) : sp_poly_truthy(_t%d)) sp_gc_freeze(_t%d);", tz, ts, tz, td);
+  else if (sp_streq(name, "clone")) buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d);", ts, td);
+}
+
 /* `super(args)` in a method of a subclass of a native class that reaches
    the class's binding nm (#9269): the binding on self, cast to the
    native object */
@@ -12893,13 +12938,22 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
        not answer the name itself (#9269): its pointer is the native
        object's, cast where the receiver is emitted */
     int ncid = comp_native_answer_class(c, cid, name);
+    if (ncid >= 0 && is_object_copy(name)) check_stringio_sub_copy(c, id, cid, name, argc);
     if (ncid >= 0) {
       CgNsubCast sv_nc = g_nsub_cast;
       if (ncid != cid) { g_nsub_cast.node = recv; g_nsub_cast.type = c->classes[ncid].c_struct; }
       /* a binding that answers self (`io << x`, `io.flush`) answers the
          native object, which the receiver's type, the subclass, takes back
          by a cast */
-      int bnm = ncid != cid ? comp_native_method_find(c, ncid, name, argc, 0) : -1;
+      /* a subclass's clone(freeze: x), which the binding's copy takes no part of */
+      int fzv = -1;
+      if (ncid != cid && argc == 1 && sp_streq(name, "clone") && nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
+        int kn = 0; const int *kel = nt_arr(nt, argv[0], "elements", &kn);
+        int kk = kn == 1 && nt_kind(nt, kel[0]) == NK_AssocNode ? nt_ref(nt, kel[0], "key") : -1;
+        if (kk >= 0 && nt_kind(nt, kk) == NK_SymbolNode && sp_streq(nt_str(nt, kk, "value"), "freeze"))
+          fzv = nt_ref(nt, kel[0], "value");
+      }
+      int bnm = ncid != cid ? comp_native_method_find(c, ncid, name, fzv >= 0 ? 0 : argc, 0) : -1;
       int back = bnm >= 0 && sp_streq(c->native_methods[bnm].ret, "self"), done;
       /* ...but a copy (dup, clone) answers a new native object, smaller than
          the subclass's: the copy is an instance of the subclass, its
@@ -12907,19 +12961,27 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          binding made. Not where the native object holds what its finalizer
          frees, which two objects would then share. */
       int nroot = c->classes[cid].nsub_root - 1;
-      if (back && is_object_copy(name) && argc == 0 && nroot >= 0 && !c->classes[nroot].native_free) {
+      if (back && is_object_copy(name) && (argc == 0 || fzv >= 0) && nroot >= 0 && !c->classes[nroot].native_free) {
         int ts = ++g_tmp, tn = ++g_tmp, td = ++g_tmp;
-        const char *cs = c->classes[ncid].c_struct, *cn = c->classes[cid].c_name;
+        const char *cn = c->classes[cid].c_name;
         g_nsub_cast = sv_nc;   /* (the receiver as its own type, the subclass) */
         buf_printf(b, "({ sp_%s *_t%d = ", cn, ts);
         emit_expr(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d); %s *_t%d = %s((%s *)_t%d); SP_GC_ROOT(_t%d);"
-                      " sp_%s *_t%d = (sp_%s *)sp_gc_alloc(sizeof(sp_%s), NULL, sp_%s__gc_scan);"
-                      " *_t%d = *_t%d; _t%d->nbase = *_t%d; _t%d->cls_id = _t%d->cls_id;",
-                   ts, cs, tn, c->native_methods[bnm].csym, cs, ts, tn,
-                   cn, td, cn, cn, cn, td, ts, td, tn, td, ts);
-        /* (clone keeps the frozen state, as CRuby's) */
-        if (sp_streq(name, "clone")) buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d);", ts, td);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); ", ts);
+        int tz = -1;
+        if (fzv >= 0) {
+          tz = ++g_tmp;
+          Buf *outer_pre = g_pre, zpre = {0}, zv = {0};
+          g_pre = &zpre;
+          emit_boxed(c, fzv, &zv);
+          g_pre = outer_pre;
+          if (zpre.p) buf_puts(b, zpre.p);
+          buf_printf(b, "sp_RbVal _t%d = %s; if (_t%d.tag != SP_TAG_NIL && _t%d.tag != SP_TAG_BOOL) "
+                        "sp_raise_cls(\"ArgumentError\", sp_sprintf(\"unexpected value for freeze: %%s\", sp_poly_class_name(_t%d))); ",
+                     tz, zv.p, tz, tz, tz);
+          free(zpre.p); free(zv.p);
+        }
+        emit_native_sub_copy(c, id, cid, name, bnm, ts, tn, td, tz, b);
         buf_printf(b, " _t%d; })", td);
         return 1;
       }

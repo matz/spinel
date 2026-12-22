@@ -2071,6 +2071,12 @@ int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want
 int str_cmp_conv_shape(Compiler *c, int node);
 int str_cmp_bound_foreign(Compiler *c, int n);
 /* Invoke the copy hook. freeze is -1 when omitted, mode is the boxed clone mode if known at runtime. */
+int super_passes_copy_original(Compiler *c, int id, const char *param);  /* (analyze_desugar.c) */
+int ctor_args_selectable(Compiler *c, int argc, const int *argv);
+int emit_native_sub_constructor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
+void check_stringio_sub_copy(Compiler *c, int id, int cid, const char *name, int argc);
+void emit_native_sub_copy(Compiler *c, int id, int cid, const char *name, int bnm, int ts, int tn, int td, int tz, Buf *b);
+void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, int ts, int td, int tz, Buf *b);
 void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
                          int freeze, const char *mode, Buf *b);
 /* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */

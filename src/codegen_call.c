@@ -17852,6 +17852,12 @@ static int splat_binding_call(Compiler *c, NativeMethod *m, int cid, int kind, i
   }
   if (m->rest) buf_printf(cb, ", _t%d->len - %d, _t%d->data + %d", ta, m->nargs, ta, m->nargs);
   buf_puts(cb, ")");
+  /* (a subclass's construction from a nil String: the empty stream it was allocated with stays) */
+  if (kind && g_cg.fn.native_into && m->nargs > 0 && m->args[0] && sp_streq(m->args[0], "string")) {
+    Buf wb; memset(&wb, 0, sizeof wb);
+    buf_printf(&wb, "_t%d->data[0].tag == SP_TAG_NIL ? (void)0 : %s", ta, cb->p);
+    free(cb->p); *cb = wb;
+  }
   if (sp_streq(m->ret, "string?")) {
     Buf wb; memset(&wb, 0, sizeof wb);
     buf_printf(&wb, "sp_box_str_new(%s)", cb->p);
@@ -17956,7 +17962,8 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   }
   Repr rr = repr_of(c, id);
   TyKind ret = rr.as_ty;
-  int voidret = ty_is_nil_void_or_unknown(ret);
+  /* (a subclass's construction runs the in-place twins, which answer nothing) */
+  int voidret = ty_is_nil_void_or_unknown(ret) || (kind && g_cg.fn.native_into);
   int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
   Buf sw; memset(&sw, 0, sizeof sw);
   /* (a class with CRuby's count for the name, the argument-count table's

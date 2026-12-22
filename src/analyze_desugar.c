@@ -809,6 +809,20 @@ int desugar_kw_init_hash_new(Compiler *c) {
   return changed;
 }
 
+/* Is super node id a bare `super` or `super(param)`? */
+int super_passes_copy_original(Compiler *c, int id, const char *param) {
+  const NodeTable *nt = c->nt;
+  /* (a block, `&expr` included, is an operand the copy would drop) */
+  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (nt_kind(nt, id) == NK_ForwardingSuperNode) return 1;
+  int args = nt_ref(nt, id, "arguments"), n = 0;
+  if (args < 0) return 0;
+  const int *av = nt_arr(nt, args, "arguments", &n);
+  if (n != 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, av[0], "name");
+  return nm && param && sp_streq(nm, param);
+}
+
 /* `super` in a program's initialize_dup or initialize_clone reaches
    Object's, which calls initialize_copy with the original, as CRuby's does:
    the program's initialize_copy on the class's chain, or nothing. dup and
@@ -839,7 +853,20 @@ int desugar_copy_hook_supers(Compiler *c) {
         if (nt_is_scope_owner_kind(qk) || nt_is_block_kind(qk)) break;
       }
       if (!own) continue;
-      if (!copy) { nt_node_reset(nt, id, "NilNode"); changed = 1; continue; }
+      /* (defined?(super) asks about the super and calls nothing: "super", Object's being there. In a
+         module's def the includer decides, so it keeps the rewrite.) */
+      int up = par[id];
+      while (up >= 0 && (nt_kind(nt, up) == NK_ParenthesesNode || nt_kind(nt, up) == NK_StatementsNode)) up = par[up];
+      if (up >= 0 && nt_kind(nt, up) == NK_DefinedNode && !comp_class_is_module(c, &c->classes[k]))
+        continue;
+      /* (a super of the original itself, which check_stringio_sub_copy takes) */
+      int plain = super_passes_copy_original(c, id, s->pnames[0]);
+      if (!copy) {
+        nt_node_reset(nt, id, "NilNode");
+        nt_node_set_int(nt, id, "copy_super_any", 1);
+        if (plain) nt_node_set_int(nt, id, "copy_super_node", 1);
+        changed = 1; continue;
+      }
       int rd = nt_new_node(nt, "LocalVariableReadNode");
       int args = nt_new_node(nt, "ArgumentsNode");
       if (rd < 0 || args < 0) continue;
@@ -855,6 +882,8 @@ int desugar_copy_hook_supers(Compiler *c) {
       nt_node_set_ref(nt, id, "arguments", args);
       nt_node_set_ref(nt, id, "block", -1);
       nt_set_ignore_visibility(nt, id, 1);
+      nt_node_set_int(nt, id, "copy_super_any", 1);
+      if (plain) nt_node_set_int(nt, id, "copy_super_node", 1);
       changed = 1;
     }
   }

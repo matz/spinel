@@ -31241,6 +31241,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
          self's class below, the def its default (cplan_self_root_override) */
       if (!shad0 && g_cg.self.ie_class_id < 0 && (g_cg.self.emitting_class_id < 0 || g_cg.self.emitting_class_id == ecls0) &&
           cplan_root_switch(c, id, ecls0)) shad0 = 1;
+      /* Module#name on a class precedes a top-level def on Object. */
+      if (!shad0 && g_cg.self.ie_class_id < 0 && is_class_name_name(bn0) && call_is_cmethod_class_name(c, id)) shad0 = 1;
       if (!shad0) {
         if (emit_or_take_back(c, id, b, emit_operands_in_order)) return;
         /* (a private top-level def the run may not have made yet, called where self is no main: the def's entry

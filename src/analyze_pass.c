@@ -33578,52 +33578,48 @@ int infer_return_types(Compiler *c) {
     }
     /* Compute each yielding scope's blockless guard return type once before
        updating Scope.ret_noblock so unchanged scopes are not touched twice
-       (reset to TY_UNKNOWN then restored) on every round. */
-    int nb_si_s[IRT_SMALL], *nb_si = nb_si_s, nb_n = 0;
-    TyKind nb_ty_s[IRT_SMALL], *nb_ty = nb_ty_s;
-    if (x.noblk.n > IRT_SMALL) {
-      nb_si = sp_xmalloc(sizeof(int) * (size_t)x.noblk.n);
-      nb_ty = sp_xmalloc(sizeof(TyKind) * (size_t)x.noblk.n);
-    }
-    for (int i = 0; i < x.noblk.n; i++) {
-      int id = x.noblk.ids[i];
-      Scope *rs = comp_scope_of(c, id);
-      if (!rs || !rs->yields) continue;
-      int si = (int)(rs - c->scopes);
-      if (si < 0 || si >= ns) continue;
-      TyKind nr = irt_narrow_get(&x.narrow, id);
-      TyKind rt = nr ? nr : return_node_type(c, id);
-      int pos = -1;
-      for (int k = 0; k < nb_n; k++) if (nb_si[k] == si) { pos = k; break; }
-      if (pos < 0) { nb_si[nb_n] = si; nb_ty[nb_n] = rt; nb_n++; }
-      else nb_ty[pos] = nb_ty[pos] == TY_UNKNOWN ? rt : ty_unify(nb_ty[pos], rt);
+       (reset to TY_UNKNOWN then restored) on every round. Index by scope id
+       so methods without guards do not linearly scan guarded scopes. */
+    TyKind *nb_ty = NULL;
+    unsigned char *nb_has = NULL;
+    if (x.noblk.n > 0) {
+      nb_ty = sp_xmalloc(sizeof(TyKind) * (size_t)ns);
+      nb_has = sp_xcalloc((size_t)ns, 1);
+      for (int i = 0; i < x.noblk.n; i++) {
+        int id = x.noblk.ids[i];
+        Scope *rs = comp_scope_of(c, id);
+        if (!rs || !rs->yields) continue;
+        int si = (int)(rs - c->scopes);
+        if (si < 0 || si >= ns) continue;
+        TyKind nr = irt_narrow_get(&x.narrow, id);
+        TyKind rt = nr ? nr : return_node_type(c, id);
+        if (!nb_has[si]) { nb_has[si] = 1; nb_ty[si] = rt; }
+        else nb_ty[si] = nb_ty[si] == TY_UNKNOWN ? rt : ty_unify(nb_ty[si], rt);
+      }
     }
     for (int s = 1; s < ns; s++) {
       Scope *sc = &c->scopes[s];
-      int pos = -1;
-      if (nb_n > 0 && sc->yields)
-        for (int k = 0; k < nb_n; k++) if (nb_si[k] == s) { pos = k; break; }
-      if (pos < 0 && sc->ret_noblock == TY_UNKNOWN) continue;
+      int has = nb_has && sc->yields && nb_has[s];
+      if (!has && sc->ret_noblock == TY_UNKNOWN) continue;
       /* A tail conditional re-derives its blockless value in irt_scope.
          Keep that fact available to callers visited before the callee.
          Shared String storage needs it during late inference; leave the
          default build's return convergence unchanged. */
       if (sc->yields && block_given_tail_then_last(c, scope_body_last(c, s)) >= 0) {
-        if (pos >= 0) {
+        if (has) {
           TyKind cur = sc->ret_noblock;
-          scope_set_ret_noblock(sc, cur == TY_UNKNOWN ? nb_ty[pos] : ty_unify(cur, nb_ty[pos]));
+          scope_set_ret_noblock(sc, cur == TY_UNKNOWN ? nb_ty[s] : ty_unify(cur, nb_ty[s]));
         }
         continue;
       }
-      scope_set_ret_noblock(sc, pos >= 0 ? nb_ty[pos] : TY_UNKNOWN);
+      scope_set_ret_noblock(sc, has ? nb_ty[s] : TY_UNKNOWN);
     }
-    for (int k = 0; k < nb_n; k++) {
-      if (nb_si[k] == 0) {
-        TyKind cur = c->scopes[0].ret_noblock;
-        scope_set_ret_noblock(&c->scopes[0], cur == TY_UNKNOWN ? nb_ty[k] : ty_unify(cur, nb_ty[k]));
-      }
+    if (nb_has && nb_has[0]) {
+      TyKind cur = c->scopes[0].ret_noblock;
+      scope_set_ret_noblock(&c->scopes[0], cur == TY_UNKNOWN ? nb_ty[0] : ty_unify(cur, nb_ty[0]));
     }
-    if (nb_si != nb_si_s) { free(nb_si); free(nb_ty); }
+    free(nb_ty);
+    free(nb_has);
   }
 
   /* implicit and explicit returns per scope (explicit returns computed lazily

@@ -15613,6 +15613,28 @@ sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *bl
 static SP_O0_INLINE sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
   return sp_poly_enum_proc_add(recv, op, blk, sp_poly_add);
 }
+/* The walk of a Struct's members, each read at its turn. select and filter
+   keep the member's value once the block has run, as CRuby's do. */
+static SP_UNUSED sp_RbVal sp_poly_struct_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
+  sp_RbVal values = sp_poly_struct_values(recv); SP_GC_ROOT_RBVAL(values);
+  if (!blk) return sp_poly_enum_proc(values, op, blk);
+  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+  sp_PolyArray *keys = sp_PolyArray_new(); SP_GC_ROOT(keys);
+  sp_int n = sp_poly_arr_len(values);
+  for (sp_int i = 0; i < n; i++) {
+    values = sp_poly_struct_values(recv);
+    sp_RbVal e = sp_poly_arr_get(values, i); SP_GC_ROOT_RBVAL(e);
+    sp_RbVal k = sp_penum_call1(blk, e); SP_GC_ROOT_RBVAL(k);
+    if (op == SP_PENUM_MAP) sp_PolyArray_push(out, k);
+    else if (op == SP_PENUM_SORT_BY) { sp_PolyArray_push(out, e); sp_PolyArray_push(keys, k); }
+    else if (sp_poly_truthy(k) == (op != SP_PENUM_REJECT)) {
+      if (op == SP_PENUM_SELECT) { values = sp_poly_struct_values(recv); e = sp_poly_arr_get(values, i); }
+      sp_PolyArray_push(out, e);
+    }
+  }
+  return sp_box_poly_array(op == SP_PENUM_SORT_BY ? sp_PolyArray_by_keys_ck(out, keys) : out);
+}
 /* <proc>.call(*arr): spread a runtime array into the sp_int[16] / boxed
    side-channel ABI. Each element rides the side-channel (a poly parameter reads
    it there) and its unboxed projection fills the sp_int slot (a concrete-typed

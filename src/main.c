@@ -1776,6 +1776,16 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      flag for the runtime and the test harness. */
   s_add(cmd, "-ffp-contract=off ");
   bi_put(bi, "cflag", "-ffp-contract=off");
+  /* A read through an @ivar whose value nothing uses is dropped by the C
+     compiler, so a nil there does not fault and the program goes on; gcc
+     then took the pointer as not NULL from the dropped read on, and a
+     later `@o.nil?` or `@o ? 1 : 2` after an inlined `@o.v` answered as if
+     @o were set. Keep every NULL test: the generated program only (the
+     runtime has no such reads), about 0.6% more instructions on optcarrot.
+     Both gcc and clang take the spelling. common.mk's GEN_FLAGS gives the
+     test harness the same, and --print-build reports it as a cflag. */
+  s_add(cmd, "-fno-delete-null-pointer-checks ");
+  bi_put(bi, "cflag", "-fno-delete-null-pointer-checks");
   /* Functions and loop heads on a cache line. A hot loop's speed otherwise
      depends on where the linker happened to put it, which moves with any
      unrelated change to the program: optcarrot swung ~5% between builds of

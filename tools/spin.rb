@@ -1052,9 +1052,12 @@ def git_fetch(name, url, ref, want_sha)
   if want_sha != ""
     # materialize the exact pinned/selected commit: fetch it directly
     # (works on file:// and GitHub); a server refusing SHA fetches falls
-    # back to the full clone + checkout below.
+    # back to the full clone + checkout below. The fetch needs a repository in
+    # the commit's object format; a git before 2.29 has no --object-format.
+    fmt = want_sha.length == 64 ? "sha256" : "sha1"
     cloned = system("mkdir -p " + tmp) &&
-             system("git -C " + tmp + " init -q 2>/dev/null") &&
+             (system("git -C " + tmp + " init -q --object-format=" + fmt + " 2>/dev/null") ||
+              system("git -C " + tmp + " init -q 2>/dev/null")) &&
              system("git -C " + tmp + " fetch -q --depth 1 " + url + " " + want_sha + " 2>/dev/null") &&
              system("git -C " + tmp + " checkout -q FETCH_HEAD 2>/dev/null")
     system("rm -rf " + tmp) unless cloned

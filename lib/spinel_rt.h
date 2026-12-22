@@ -1112,7 +1112,7 @@ static SP_O0_INLINE const char *sp_str_frozen_name(const char *s) {
   static SP_TLS const char **src = NULL, **frz = NULL;
   static SP_TLS int n = 0, cap = 0;
   if (!s) return NULL;
-  if (((const unsigned char *)s)[-1] != 0xff)
+  if (((const unsigned char *)s)[-1] != SP_STR_MARKER_STATIC)
     return sp_str_dedup_as(s, sp_str_ascii_only(s));
   for (int i = 0; i < n; i++) if (src[i] == s) return frz[i];
   if (n == cap) {
@@ -1132,19 +1132,19 @@ static inline const char *sp_str_freeze_val(const char *s) {
   if (!s) return s;
   if (sp_str_is_locked(s)) sp_raise_locked_str();
   unsigned char m = ((const unsigned char *)s)[-1];
-  if (m == 0xfe) {
+  if (m == SP_STR_MARKER_HEAP) {
     /* a frozen heap string is immortal, as a literal is: the sweep is told */
-    ((unsigned char *)s)[-1] = 0xf1;
+    ((unsigned char *)s)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(s);
     return s;
   }
-  if (m == 0xff || m == 0xf1 || m != 0xfd) {
+  if (m == SP_STR_MARKER_STATIC || m == SP_STR_MARKER_FROZEN || m != SP_STR_MARKER_PAYLOAD) {
     /* rodata literal or already frozen: copy to heap and freeze */
     if (sp_str_is_frozen_val(s)) return s;  /* already heap-frozen */
     size_t n = strlen(s);
     char *r = sp_str_alloc(n);
     memcpy(r, s, n);
-    ((unsigned char *)r)[-1] = 0xf1;
+    ((unsigned char *)r)[-1] = SP_STR_MARKER_FROZEN;
     sp_slab_pin(r);
     return r;
   }
@@ -11853,9 +11853,6 @@ extern SP_TLS void *sp_pending_cause;
    body takes it as its cause, the way a raise inside a rescue takes $! (#3745). */
 extern SP_TLS void *sp_inflight_cause;
 static inline void sp_inflight_restore(void **p) { sp_inflight_cause = *p; }
-/* A bare `raise` re-raises the handled exception itself, keeping the cause it
-   already carries rather than becoming its own cause (#3745). */
-extern SP_TLS int sp_reraise_current;
 /* An exception passing on (a rescue that does not match it, a modifier
    rescue that catches StandardError only): sp_raise_cls raises it again from
    the landing, and snapshotting the stack there replaced the frames below
@@ -11931,9 +11928,9 @@ int sp_cext_handled_push(void *e) {
 }
 void sp_cext_handled_restore(int mark) { sp_rescue_sp = mark; }
 #endif
-/* SP_CLEANUP target: an ensure body that pushed the exception in flight
-   as $! gives the handler stack back however it is left */
-static inline void sp_rescue_sp_restore(int *p) { sp_rescue_sp = *p; }
+/* An exit can already have popped surrounding rescue handlers.
+   Drop only the exception this scope pushed for $!. */
+static inline void sp_rescue_pop_if_pushed(int *pushed) { if (*pushed) sp_rescue_sp--; }
 /* The exception an ensure catches to raise again once its body has run. A
    String raise carries no object until a rescue makes one, and the cause it
    was raised with (an explicit `cause:`, or the one in flight) waits in
@@ -12054,6 +12051,22 @@ extern void (*sp_exit_check_ints_fn)(void);   /* lib/sp_exc.c: set by the schedu
 extern void (*sp_exc_kill_threads_fn)(void);   /* lib/sp_exc.c: set by the scheduler */
 extern int sp_at_exit_armed;            /* lib/sp_exc.c */
 void *sp_exc_ending_obj(const char *cls, const char *msg, void *obj, void *cause);   /* lib/sp_exc.c */
+/* A dynamic rescue operand can run another rescue using this same
+   exception slot. Keep the original on the handled stack as $! while
+   the operand runs, including its cause and raise site. */
+static inline sp_Exception *sp_exc_match_begin(const char *cls, const char *msg) {
+  sp_Exception *e = sp_exc_ending_obj(cls, msg, sp_exc_obj[sp_exc_top], sp_pending_cause);
+  sp_rescue_push(e);
+  sp_pending_cause = NULL;
+  sp_exc_take_backtrace(e);
+  return e;
+}
+static inline void sp_exc_match_end(sp_Exception *e, const char *cls, const char *msg) {
+  sp_exc_obj[sp_exc_top] = e;
+  sp_exc_cls[sp_exc_top] = cls;
+  sp_exc_msg[sp_exc_top] = msg;
+  sp_last_exc_cls = cls;
+}
 void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exit */
 /* Print an uncaught exception in CRuby's tail format. Factored out because two
    places print it now: the end of sp_raise_cls, and a hook whose own exception
@@ -12371,6 +12384,16 @@ static SP_O0_INLINE void sp_raise_exc(volatile sp_Exception *ve) {
   /* a message never given is the class name, as #message answers it */
   sp_raise_cls(e->cls_name, sp_exc_raise_msg(e));
 }
+/* An ensure may be unwinding a different exception from the one
+   caught by the surrounding rescue. Raise the active object, including
+   the ordinary copy rules for a frozen exception with a backtrace. */
+static SP_NORETURN SP_COLD SP_UNUSED void sp_raise_bare(void) {
+  sp_Exception *e = sp_cur_handled();
+  if (!e) sp_raise_cls("RuntimeError", sp_exc_no_msg);
+  sp_raise_exc(e);
+  SP_UNREACHABLE();
+}
+
 /* A dispatcher's raise of NoMethodError for a call that finds no method,
    out of line so the call that does not raise carries nothing for it: the
    error names the method and holds the receiver and the call's arguments,
@@ -16166,7 +16189,7 @@ SP_NO_POLY_FALLBACK sp_sym sp_sym_intern_n(const char *s, size_t n) { (void)s; (
    other cases; at -Oz that call and the adoption were not inlined, and an
    interpolated String paid both calls (#10651) */
 static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfe) {
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_HEAP) {
     sp_str_hdr *h = ((sp_str_hdr *)(void *)(s - 1)) - 1;
     sp_String *o = (sp_String *)(void *)h->next;
     if (o && (const char *)(o + 1) == (const char *)h) {
@@ -16175,7 +16198,7 @@ static SP_O0_INLINE SP_ALWAYS_INLINE inline sp_String *sp_strface_h_bytes(const 
 #ifdef SP_THREADS
       SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
 #endif
-      ((unsigned char *)s)[-1] = 0xfd;
+      ((unsigned char *)s)[-1] = SP_STR_MARKER_PAYLOAD;
       return o;
     }
   }
@@ -16191,7 +16214,7 @@ static SP_ALWAYS_INLINE inline sp_String *sp_String_plus_cstr(sp_String *a, cons
    handle can change under the hold (`s.concat(s, s)` reads s after the first
    append grew it) */
 static inline const char *sp_strface_bc_bytes(const char *s) {
-  if (s && ((const unsigned char *)s)[-1] == 0xfd && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
+  if (s && ((const unsigned char *)s)[-1] == SP_STR_MARKER_PAYLOAD && !sp_str_is_frozen_val(s)) return sp_str_concat(s, (&("\xff")[1]));
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }
@@ -16202,7 +16225,7 @@ static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) 
    (the receiver, as CRuby's mutator answers); other bytes were a String no
    one holds, and the new bytes are the answer (emit_str_mut_writeback) */
 static inline const char *sp_strface_write_through(const char *recv, const char *nb) {
-  if (recv && nb && ((const unsigned char *)recv)[-1] == 0xfd) {
+  if (recv && nb && ((const unsigned char *)recv)[-1] == SP_STR_MARKER_PAYLOAD) {
     sp_String *o = (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(recv))->next;
     if (o) { SP_GC_ROOT_STR(nb); sp_String_set_bin_enc(o, nb); return o->data; }
   }

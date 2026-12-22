@@ -4205,7 +4205,7 @@ int bop_covers(TyKind rt) {
   return lo < BOP_NROWS && bop_rows[bop_index[lo]].recv == rt;
 }
 
-/* ---- What a builtin call does with the Strings it is handed (#6765) ---- */
+/* ---- Which values a builtin call answers and keeps (#6765) ---- */
 
 typedef struct { TyKind fam; const char *name; unsigned char share, generated; } BopShareRow;
 

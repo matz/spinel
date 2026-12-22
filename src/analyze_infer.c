@@ -7884,6 +7884,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
     /* tap runs its block and returns the handle, which codegen emits as the
        typed handle */
     if (sp_streq(name, "tap") && nt_ref(nt, id, "block") >= 0) { *out = TY_IO; return 1; }
+    /* the handle's test for nil, which codegen emits as a bool */
+    if (sp_streq(name, "!") && argc == 0) { *out = TY_BOOL; return 1; }
     { *out = TY_POLY; return 1; }
   }
 
@@ -10225,7 +10227,7 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
   /* Klass.instance_method(:m) -> an (unbound) method object; #bind re-binds
      (#2676); bare in a class method, the class's own (method_obj_lookup) */
   if (sp_streq(name, "instance_method") && method_sym_arg(c, id) != NULL &&
-      (method_obj_target_mi(c, id) >= 0 ||
+      (method_obj_target_mi(c, id) >= 0 || cplan_missing_instance_class(c, id) >= 0 ||
        (recv >= 0 && cplan_instance_bind_call(c, id) && cplan_boxed_instance_name(c, id, name, rt, argc)))) {
     /* The immediate receiver is an UnboundMethod even when the class
        switch picks its body. An unrelated bind_call cannot own it. */
@@ -13342,7 +13344,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind ed; if (recv < 0 && infer_enum_desugar_call(nt, id, name, argc, &ed)) return ed; }
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
-  if (recv < 0 && argc == 1 && sp_streq(name, "__enum_named")) return infer_type(c, argv[0]);
+  if (recv < 0 && argc == 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
   /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
      Enumerator's walk's result, boxed as the receiver is */
   if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {

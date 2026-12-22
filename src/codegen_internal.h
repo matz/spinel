@@ -142,13 +142,23 @@ const char *raise_fn(const char *fn);
 /* Inlining a yielding method: method-local names are renamed (to avoid
    clashing with the call site's locals), and yield emits the active
    block's body. g_block_id is the current BlockNode for yield (-1 if
-   none). The rename map holds only the inlined method's locals. */
+   none). The table grows as entries are pushed (ren_push), so no entry is
+   ever refused. MAX_RENAME is no bound of the table's: it is the budget of
+   a splice, past which a yielding method's splice (emit_inline_call_x) runs
+   the method's written proc form instead; one with no written clone to run
+   splices anyway. A construction into a yielding initialize has no other
+   code to run and always splices. (The super splice still declines past it,
+   to a parent function no yielding method has: a known gap.) */
 #define MAX_RENAME 128
+/* The most parameters a call binds in order at the call site (emit_args_filled_argv's ordered path); a Method call
+   to a method with more whose defaults read earlier parameters is refused (callee_params_past_binder). */
+#define ORDERED_BIND_MAX 64
 typedef struct {
-  Buf from[MAX_RENAME];
-  Buf to[MAX_RENAME];
-  int n;
+  Buf *from;
+  Buf *to;
+  int n, cap;
 } CgRenames;
+void ren_reserve(int need);
 extern CgRenames g_ren;
 const char *ren_push(const char *from, const char *to_fmt, ...) __attribute__((format(printf, 2, 3)));
 /* Entries copied aside while the table is cut back below them. */
@@ -461,6 +471,9 @@ typedef struct {
    and temporary travel together across nested dispatches and rollback. */
 typedef struct { int call, tmp; } CgCtorBlock;
 
+/* A redo or retry returns to the frame depths at its label. */
+typedef struct { int label, exc_base, rescue_base, ensure_base; } CgRestart;
+
 typedef struct {
   TyKind        ret_type;
   int           ret_handle;
@@ -495,9 +508,7 @@ typedef struct {
   int           rescue_save_depth;
   int           ensure_depth;
   int           redo_depth;
-  const char   *rescue_cls;
-  const char   *rescue_msg;
-  const char   *retry_label;
+  CgRestart     retry;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
   int           raise_cz;          /* raise's explicit cause temp (codegen_call_exception.c) */
@@ -919,21 +930,18 @@ extern int g_scopes_settled;   /* analysis done: scope_is_shadowed caches (codeg
    read of a nested block run on a receiver of its own class (ie_class_of),
    which reads that object's slot. */
 int ie_nil_ivar_read(Compiler *c, int node);
-/* While emitting a rescue handler: the C var names holding the caught
-   exception's class/message, so a bare `raise` can re-raise. */
-/* When inside a rescue handler that can `retry`, holds the goto label for the
-   retry target (just before `sp_exc_top++`). NULL otherwise. */
 /* Redo label stack: each enclosing loop that contains a `redo` pushes a fresh
    C label id; a RedoNode emits `goto _redo_<top>` to re-run the current
    iteration without re-testing the guard or advancing the iterator.
    `pending` is a redo label the next emit_stmts of a block body places after
    its setup (0 when none is pending); `owner` is the body each label serves. */
 typedef struct {
-  int stack[64];
+  CgRestart stack[64];
   int owner[64];
   int pending;
 } CgRedoState;
 extern CgRedoState g_redo;
+CgRestart restart_target(int label);
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
 int block_of_body(Compiler *c, int body);
@@ -1047,39 +1055,31 @@ void emit_line_directive(Compiler *c, int id, Buf *b);
    g_ret_type at the store site therefore asked the wrong function whether to
    box, and a String went into an sp_RbVal slot unboxed. */
 typedef struct { int lid; int has_retval; int exc_base; TyKind retv_ty; int retv_h; int rescue_base; int catches;
-                 int has_redo;
+                 int has_redo, has_retry;
                  int retv_o;   /* the frame's slot holds its nil beside the value (sp_oint) */
                  const char *pr_label;
                  size_t ret_pos;   /* where to declare slots for spliced blocks */
                  struct EnsureTarget *targets; } EnsureCtx;
-void emit_redo_region_open(Buf *b, int label, int indent);
-void emit_redo_region_close(Buf *b, const EnsureCtx *region, int indent);
+void emit_restart_region_open(Buf *b, int label, int indent);
+void emit_restart_region_close(Buf *b, const EnsureCtx *region, int indent);
 
-/* One entry per rescue body currently being emitted. exc_base records
-   g_exc_frame_depth at that body's entry so a non-local exit can tell which
-   rescue bodies it crosses (those with exc_base >= the exit's frame base) and
-   pop their sp_exc_handling entries (sp_rescue_sp). */
-typedef struct { int exc_base; } RescueSave;
 typedef struct {
-  EnsureCtx  ensure[MAX_ENSURE_DEPTH];
-  RescueSave rescue_save[MAX_ENSURE_DEPTH];
+  EnsureCtx ensure[MAX_ENSURE_DEPTH];
 } CgEnsureStacks;
 extern CgEnsureStacks g_eh;
-/* Emit the pop that leaves the exception frames above pop_base AND pops the
-   sp_rescue_sp handler for each rescue body crossed. Replaces the bare
-   `sp_exc_top -= N;` emission at every non-local-exit site. When guard != NULL
-   (deferred return), both are wrapped in `if (guard) { ... }`. Returns 1 if it
-   emitted anything. */
+void emit_jump_handler_save(Buf *b, int indent, int t);
+void emit_jump_handler_restore(Buf *b, int indent, int t);
 void emit_rescue_pops_to(Buf *b, int rescue_base);
-/* A retry's pops back to the body of the begin it restarts (codegen_stmt.c) */
-void emit_retry_unwind(Buf *b);
+/* Unwind the rescue frames and jump back to the begin that retry restarts. */
+void emit_retry_jump(Compiler *c, int id, Buf *b);
 /* The pops of a deferred return handed on to an enclosing ensure (codegen_stmt.c) */
 void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer);
 void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
 void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
-int emit_frame_unwind(Buf *b, int pop_base, const char *guard);
-int rescues_crossed(int pop_base);
+/* Unwind to the target's independent exception and handled depths.
+   A deferred return supplies its guard. Returns 1 if any pops were emitted. */
+int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard);
 
 /* First-class Proc support and out-of-line poly dispatch functions:
    definitions accumulate in g_pbuf.procs / g_pbuf.pd_defs and prototypes in
@@ -1188,13 +1188,6 @@ static inline void cg_prog_flags_reset(void) {
   g_cgp.tu_poly_values = 1;
 }
 
-/* A sub! / gsub! beside which, or in whose receiver, argument or block, a
-   sub of another call may run (sub_bang_reenters): the bang arm names its
-   call here. Its plain form enters the runtime through the `_own` wrapper,
-   and a block form (emit_gsub_block_expr) answers with the C local that
-   says whether its loop found a match. */
-typedef struct { int id, tm, chk_id, tsb, tob, tsml; } CgSubBang;
-extern CgSubBang g_sub_bang;
 /* #9222: the program polls for a delivered signal at its safe points (a
    method on a call cycle, a loop that may not end or that no loop of its
    function encloses): one that sets a trap runs the trap's proc there
@@ -2197,6 +2190,7 @@ int const_recv_hold_open(Compiler *c, int id, Buf *b, ConstHold *h, int inline_o
 void const_recv_hold_close(Compiler *c, ConstHold *h, Buf *b);
 int emit_const_recv_stmt_wrap(Compiler *c, int id, Buf *b, int indent, int tail);
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b);
+int emit_const_cmx_slot_read(Compiler *c, int id, const LocalVar *lv, Buf *b);
 const char *ffi_c_type(const char *spec);
 /* Map an FFI type spec string to the C type used in extern prototypes.
    Uses standard C types to avoid conflicting with system headers. */
@@ -2486,6 +2480,7 @@ int enum_walk_result_pending(void);
 int iter_value_answers_recv(Compiler *c, int id);
 int iter_fwd_proc_to_driver(Compiler *c, int id);
 int fwd_typed_ary_to_driver(Compiler *c, int id);
+void emit_fwd_proc_nil_check(int proc, const char *name, Buf *b);
 int sn_guard_pending(Compiler *c, int id);
 int emit_takewhile_with_index(Compiler *c, int id, Buf *b);
 int emit_transform_hash_expr(Compiler *c, int id, Buf *b);
@@ -2614,6 +2609,8 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
 /* 1 when a parameter default reads an earlier parameter: it must be evaluated
    with that parameter bound (see emit_args_filled). */
 int default_refs_earlier_param(Compiler *c, Scope *m);
+/* Does parameter i's default read (or write) a parameter before it? */
+int default_refs_earlier_param_at(Compiler *c, Scope *m, int i);
 int opt_before_required(Compiler *c, Scope *m);
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread);
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap);
@@ -3104,9 +3101,17 @@ const char *view_call_name(Compiler *c, int node);
 int view_push_class_is(Compiler *c, int node, int ci);
 int view_class_is(Compiler *c, int node, unsigned reads);
 unsigned view_class_is_read(int tok);
-/* A call re-entered after its enclosing emitter tested the receiver. */
-int view_push_call_nil_tested(Compiler *c, int id);
-int view_call_nil_tested(Compiler *c, int id);
+/* A String bang's builtin transform borrows its wrapper's receiver.
+   A substitution block publishes its own match temp back to that wrapper. */
+typedef struct {
+  char plain[64];
+  int nil_tested, own_match, matched;
+  int handle, bytes, length;
+} StrTransform;
+int view_push_str_transform(Compiler *c, int id, StrTransform *t);
+StrTransform *view_str_transform(const Compiler *c, int id);
+int view_own_match(const Compiler *c, int id);
+void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, int boxed, Buf *b);
 /* an element write whose index the header cache's joint guard tested
    (view_range_tested answers RANGE_TESTED_INDEX, or 0), and with
    RANGE_TESTED_OPND its right-hand side's nil too */
@@ -3119,9 +3124,7 @@ int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);
 int view_depth(void);
-/* view_depth() less the call-nil-tested marks (view_push_call_nil_tested) on
-   calls other than id: such a mark is read for its own call alone
-   (view_call_nil_tested), so it changes nothing asked of id */
+/* A transform changes the call itself, not its operands. */
 int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);
@@ -3759,6 +3762,8 @@ int emit_boxed_step_binds(Compiler *c, int blk, const char *vals, Buf *b, int in
 void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int indent, int as_expr);
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
 int emit_inline_expr(Compiler *c, int id, Buf *b);
+void emit_fresh_str_elem_param(Compiler *c, int block, const char *param, const char *local,
+                               const char *bytes, Buf *b);
 void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local, const char *element, Buf *b);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
@@ -3813,7 +3818,6 @@ void emit_iter_step_lead(Compiler *c, int body, int n, Buf *b, int indent);   /*
 void emit_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
 void emit_block_lead(Compiler *c, int body, int n, Buf *b, int indent);
 void emit_spliced_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent);
-void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar);
 void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar);
 void emit_with_prelude(Compiler *c, int id, Buf *b, int indent, void (*inner)(Compiler *, int, Buf *, int));
 void emit_stmt(Compiler *c, int id, Buf *b, int indent);

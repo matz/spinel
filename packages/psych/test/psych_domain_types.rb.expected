@@ -1,0 +1,4 @@
+["tag:yaml.org,2002:omap", ["omap", [1, 2]]]
+["tag:example.com,2026:widget", "tag:example.com,2026:widget", "w:7", "w:9"]
+["tag:example.com,2026:widget", false, true]
+["PsychTagSample", "!sample"]

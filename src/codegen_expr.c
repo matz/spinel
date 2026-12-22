@@ -2144,10 +2144,9 @@ static void emit_jump_expr(Compiler *c, int id, NodeKind kind, Buf *b) {
 
 /* Keep the jump inline so preceding expressions in (work; retry) run. */
 static void emit_retry_expr(Compiler *c, int id, Buf *b) {
-  if (!g_cg.fn.retry_label) { unsupported(c, id, "retry (outside rescue)"); return; }
   buf_puts(b, "({ ");
-  emit_retry_unwind(b);
-  buf_printf(b, "goto %s; 0; })", g_cg.fn.retry_label);
+  emit_retry_jump(c, id, b);
+  buf_puts(b, " 0; })");
 }
 
 /* The method definition is emitted separately. A singleton definition
@@ -2984,11 +2983,9 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
         free(srefW2.p);
       }
       else if (emit_strbuf_write_handle(c, v, b)) { }
-      else {
-        buf_puts(b, "sp_strface_h_bytes(");
-        emit_str_expr(c, v, b);
-        buf_puts(b, ")");
-      }
+      /* (anything else as the statement form stores it: a method's nil is
+         the slot's nil, where the bytes' conversion raised TypeError) */
+      else emit_str_form_handle(c, v, b);
       char mk3[300];
       const char *m3 = ivar_write_mark(c, id, mk3, sizeof mk3);
       buf_printf(b, "; %s%ssp_strbuf_read(%s); })", m3 ? m3 : "", m3 ? " " : "", ref2e);
@@ -6624,7 +6621,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       Buf rv; memset(&rv, 0, sizeof rv);
       /* a return or retry out of the fallback pops the exception pushed
          above, as one out of a rescue clause does (#8273) */
-      g_eh.rescue_save[g_cg.fn.rescue_save_depth++] = (RescueSave){ g_cg.fn.exc_frame_depth };
+      g_cg.fn.rescue_save_depth++;
       /* a jump out of the fallback (`stat = File.stat(f) rescue next`)
          leaves before the temp is written, and the placeholder its
          expression form ends in is no value of the temp's type */

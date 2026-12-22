@@ -16184,19 +16184,26 @@ int infer_cvar_types(Compiler *c, int nil_only) {
     /* a name written out that is no class variable name raises when the
        call runs (cvar_name_ok): it declares nothing */
     if (cvn && !cvar_name_ok(cvn)) continue;
-    if (cci < 0 || !cvn) {
+    /* (a boxed receiver whose class values the walk bounds, `d = c ? X : 5`,
+       declares the variable in each of those classes, which the call's
+       class-tag arms set) */
+    const char *cvals = cci < 0 && cvn && recv >= 0 && comp_ntype(c, recv) == TY_POLY ? poly_recv_class_values(c, id) : NULL;
+    if ((cci < 0 && !cvals) || !cvn) {
       c->cvar_set_unplaced = 1;
       continue;
     }
     if (store_unchanged(c, id)) continue;
-    ClassInfo *scl = &c->classes[comp_cvar_owner(c, cci, cvn)];
-    int idx = comp_cvar_intern(scl, cvn);
-    if (nil_only && scl->cvar_types[idx] != TY_BOOL &&
-        scl->cvar_types[idx] != TY_SYMBOL) continue;
-    TyKind vt = infer_type(c, av[1]);
-    if (vt == TY_NIL || vt == TY_UNKNOWN) continue;
-    TyKind merged = ty_unify(scl->cvar_types[idx], vt);
-    if (merged != scl->cvar_types[idx]) { cvar_set_type(scl, idx, merged); changed = 1; }
+    for (int k = cci >= 0 ? cci : 0; k < (cci >= 0 ? cci + 1 : c->nclasses); k++) {
+      if (cci < 0 && !cvals[k]) continue;
+      ClassInfo *scl = &c->classes[comp_cvar_owner(c, k, cvn)];
+      int idx = comp_cvar_intern(scl, cvn);
+      if (nil_only && scl->cvar_types[idx] != TY_BOOL &&
+          scl->cvar_types[idx] != TY_SYMBOL) continue;
+      TyKind vt = infer_type(c, av[1]);
+      if (vt == TY_NIL || vt == TY_UNKNOWN) continue;
+      TyKind merged = ty_unify(scl->cvar_types[idx], vt);
+      if (merged != scl->cvar_types[idx]) { cvar_set_type(scl, idx, merged); changed = 1; }
+    }
   }
   /* Pass 3: top-level writes (class_id == -1 in scope 0, and not inside any
      class body), and those of a builder's block at the top level, whose
@@ -18932,7 +18939,7 @@ int infer_ivar_types(Compiler *c) {
          it here would replace the narrowed type with something strictly
          worse, and a parameter bound from `@t[k][j]` would take poly for
          good (parameters only widen). */
-      if (!class_ivar_pin_holds(ci, nm, vt) && !ci->ivar_int_table[iv]) {
+      if (!class_ivar_pin_holds(c, ci, nm, vt) && !ci->ivar_int_table[iv]) {
         TyKind merged = ivar_merge_with_write(ci->ivar_types[iv], vt);
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
       }
@@ -19019,7 +19026,7 @@ int infer_ivar_types(Compiler *c) {
       if (sgc >= 0 && comp_is_sg_writer(&c->classes[sgc], base)) {
         ClassInfo *ci = &c->classes[sgc];
         int iv = comp_is_sg_civ(ci, base) ? comp_ivar_index(ci, ivname) : -1;
-        if (iv < 0 || class_ivar_pin_holds(ci, ivname, vt)) continue;
+        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
         if (vt == TY_NIL) { nil_write_note(&nilw, sgc, ci->ivars[iv]); continue; }
         TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
@@ -19034,7 +19041,7 @@ int infer_ivar_types(Compiler *c) {
           if (!comp_is_sg_civ(wci, wbase)) continue;
           char wivn[sizeof wbase + 1]; snprintf(wivn, sizeof wivn, "@%s", wbase);
           int wiv = comp_ivar_index(wci, wivn);
-          if (wiv < 0 || class_ivar_pin_holds(wci, wivn, vt)) continue;
+          if (wiv < 0 || class_ivar_pin_holds(c, wci, wivn, vt)) continue;
           if (vt == TY_NIL) { nil_write_note(&nilw, ci2, wci->ivars[wiv]); continue; }
           TyKind merged = ty_unify(wci->ivar_types[wiv], empty_container_write(c, argv[0], vt, wci->ivar_types[wiv]));
           if (merged != wci->ivar_types[wiv]) { ivar_set_type(wci, wiv, merged); changed = 1; }
@@ -19063,14 +19070,14 @@ int infer_ivar_types(Compiler *c) {
             ClassInfo *dc = &c->classes[ds[q]];
             if (!comp_is_writer(dc, base)) continue;
             int div = comp_ivar_index(dc, ivname);
-            if (div < 0 || class_ivar_pin_holds(dc, ivname, vt)) continue;
+            if (div < 0 || class_ivar_pin_holds(c, dc, ivname, vt)) continue;
             TyKind dm = ty_unify(dc->ivar_types[div], empty_container_write(c, argv[0], vt, dc->ivar_types[div]));
             if (dm != dc->ivar_types[div]) { ivar_set_type(dc, div, dm); changed = 1; }
           }
           continue;
         }
         int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(ci, ivname, vt)) continue;
+        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
         TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
       }
@@ -19136,7 +19143,7 @@ int infer_ivar_types(Compiler *c) {
         if (only < 0) continue;
         ClassInfo *ci = &c->classes[only];
         int iv = comp_ivar_index(ci, ivname);
-        if (iv < 0 || class_ivar_pin_holds(ci, ivname, vt)) continue;
+        if (iv < 0 || class_ivar_pin_holds(c, ci, ivname, vt)) continue;
         TyKind merged = ty_unify(ci->ivar_types[iv], empty_container_write(c, argv[0], vt, ci->ivar_types[iv]));
         if (merged != ci->ivar_types[iv]) { ivar_set_type(ci, iv, merged); changed = 1; }
       }

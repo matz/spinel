@@ -154,6 +154,7 @@ sp_Curry *sp_curry_apply(sp_Curry *c, sp_RbVal arg);
 #define SP_BM_RET_OBJ_OF(cls) (SP_BM_RET_OBJ | ((sp_int)(cls) << 8))
 typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int arity;
   const char *desc;   /* #inspect rendering: a literal, a string formatted at capture, or NULL */
+  const char *desc_tpl;   /* a rendering with run-time parts (a Class.new class, a singleton receiver), read through sp_bm_desc_fn */
   const char *params; /* compile-time #parameters list, "kind[:name]" entries
                          separated by spaces ("req:a opt:b rest:* req"), or
                          NULL where the bind site knows no target: what
@@ -281,7 +282,7 @@ static inline sp_int sp_bm_fn_opaque(sp_int fn) {
   return fn;
 #endif
 }
-static inline sp_BoundMethod *sp_bound_method_new(void *self, sp_int self_kind, sp_int fn, const char *name, sp_int arity) { sp_BoundMethod *m = (sp_BoundMethod *)sp_gc_alloc(sizeof(sp_BoundMethod), NULL, sp_BoundMethod_scan); m->self = self; m->self_kind = self_kind; m->fn = sp_bm_fn_opaque(fn); m->name = name; m->arity = arity; m->desc = NULL; m->params = NULL; m->unbound = 0; m->recv_bound = 0; m->legacy_int_abi = 0; m->legacy_sig = NULL; m->legacy_fixed = 0; m->legacy_rest = 0; m->legacy_ret = SP_BM_RET_INT; m->poly_abi = 0; m->poly_fixed = 0; m->thunk = 0; m->thunk_min = 0; m->thunk_max = 0; m->owner = SP_CLASS_NIL; m->src_file = NULL; m->src_line = 0; m->proc_params = SP_BM_PROC_PARAMS_LIST; m->ident = NULL; m->aliases = NULL; m->hkey = 0; m->self_cls = 0; m->held = 0; return m; }
+static inline sp_BoundMethod *sp_bound_method_new(void *self, sp_int self_kind, sp_int fn, const char *name, sp_int arity) { sp_BoundMethod *m = (sp_BoundMethod *)sp_gc_alloc(sizeof(sp_BoundMethod), NULL, sp_BoundMethod_scan); m->self = self; m->self_kind = self_kind; m->fn = sp_bm_fn_opaque(fn); m->name = name; m->arity = arity; m->desc = NULL; m->desc_tpl = NULL; m->params = NULL; m->unbound = 0; m->recv_bound = 0; m->legacy_int_abi = 0; m->legacy_sig = NULL; m->legacy_fixed = 0; m->legacy_rest = 0; m->legacy_ret = SP_BM_RET_INT; m->poly_abi = 0; m->poly_fixed = 0; m->thunk = 0; m->thunk_min = 0; m->thunk_max = 0; m->owner = SP_CLASS_NIL; m->src_file = NULL; m->src_line = 0; m->proc_params = SP_BM_PROC_PARAMS_LIST; m->ident = NULL; m->aliases = NULL; m->hkey = 0; m->self_cls = 0; m->held = 0; return m; }
 /* Tag a freshly-built Method with whether its target has the legacy sp_int C
    ABI, the per-position type signature, the fixed/rest slot counts, and how
    its sp_int C return boxes. The constructors default to 0 (unsafe), so every
@@ -609,14 +610,15 @@ static SP_UNUSED sp_int sp_bm_private_builtin_thunk(void *cap, sp_int argc, sp_i
   (void)cap; (void)argc; (void)args;
   return sp_bm_private_builtin_call();
 }
-static inline sp_BoundMethod *sp_bound_method_new_d(void *self, sp_int self_kind, sp_int fn, const char *name, sp_int arity, const char *desc, const char *params, sp_Class owner, const char *src_file, sp_int src_line) { sp_BoundMethod *m = sp_bound_method_new(self, self_kind, fn, name, arity); m->desc = desc; m->params = params; m->owner = owner; m->src_file = src_file; m->src_line = src_line; return m; }
+const char *sp_bm_desc_tpl(void *bm);
+static inline sp_BoundMethod *sp_bound_method_new_d(void *self, sp_int self_kind, sp_int fn, const char *name, sp_int arity, const char *desc, const char *params, sp_Class owner, const char *src_file, sp_int src_line) { sp_BoundMethod *m = sp_bound_method_new(self, self_kind, fn, name, arity); if (desc && desc[0] == 1) { m->desc_tpl = desc; sp_bm_desc_fn = sp_bm_desc_tpl; } else m->desc = desc;   /* (a marked text is filled in when it is read; the hook is set here, so sp_gc.o does not pull sp_proc.o into a link) */ m->params = params; m->owner = owner; m->src_file = src_file; m->src_line = src_line; return m; }
 /* Method#unbind on a BOXED method: the same target with the receiver dropped.
    A boxed value carries no syntax for the compile-time unbound rendering, so
    the copy records it (the #class arm reads `unbound`) (#3692). */
 static inline sp_BoundMethod *sp_bm_unbind(sp_BoundMethod *m) {
   if (!m) return NULL;
   sp_BoundMethod *u = sp_bound_method_new(NULL, SP_BM_SELF_NONE, m->fn, m->name, m->arity);
-  u->desc = m->desc;
+  u->desc = m->desc; u->desc_tpl = m->desc_tpl;
   u->params = m->params;
   u->owner = m->owner;
   u->src_file = m->src_file;

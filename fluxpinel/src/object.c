@@ -108,18 +108,31 @@ static int fx_feature_required(const char *name) {
   return 0;
 }
 
+static int fx_singleton_owner(const FxClass *c, sp_RbVal *out);
+
 static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   if (!singleton && fx_always_private(m->name)) m->vis = FX_VIS_PRIVATE;
   m->single = singleton != 0;
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
   if (!singleton && c->cls_id < 0 && c != L.object) fx_reopened_builtins++;
   if (!singleton && fx_fast_name(m->name)) fx_fast_dirty = 1;
-  /* the hook of the class: method_added(name) */
+  /* the hook of the class: singleton_method_added on an object singleton class,
+     else method_added(name) on the class or module */
   if (!singleton) {
-    FxMethod *hook = fx_find_smethod(c, sp_sym_intern("method_added"));
-    if (hook) {
-      sp_RbVal arg = sp_box_sym(m->name);
-      fx_invoke(hook, fx_class_box(c), 1, &arg);
+    sp_RbVal owner;
+    if (fx_singleton_owner(c, &owner)) {
+      SP_GC_ROOT_RBVAL(owner);
+      FxMethod *hook = fx_find_method(fx_lookup_class(owner), sp_sym_intern("singleton_method_added"));
+      if (hook) {
+        sp_RbVal arg = sp_box_sym(m->name);
+        fx_invoke(hook, owner, 1, &arg);
+      }
+    } else {
+      FxMethod *hook = fx_find_smethod(c, sp_sym_intern("method_added"));
+      if (hook) {
+        sp_RbVal arg = sp_box_sym(m->name);
+        fx_invoke(hook, fx_class_box(c), 1, &arg);
+      }
     }
   }
 }
@@ -194,6 +207,17 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
   L.nundefs++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
+  if (!singleton) {
+    sp_RbVal owner;
+    if (fx_singleton_owner(k, &owner)) {
+      SP_GC_ROOT_RBVAL(owner);
+      FxMethod *hook = fx_find_method(fx_lookup_class(owner), sp_sym_intern("singleton_method_undefined"));
+      if (hook) {
+        sp_RbVal arg = sp_box_sym(name);
+        fx_invoke(hook, owner, 1, &arg);
+      }
+    }
+  }
 }
 
 /* remove_method: the entry of name leaves the table of k itself, and the
@@ -304,7 +328,7 @@ static void fx_class_set_super(FxClass *c, FxClass *super) {
 static const char *fx_name_dup(const char *s) {
   size_t n = strlen(s);
   char *m = malloc(n + 2);
-  m[0] = (char)0xff;
+  m[0] = (char)SP_STR_MARKER_STATIC;
   memcpy(m + 1, s, n + 1);
   return m + 1;
 }
@@ -946,6 +970,17 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   return k;
 }
 
+static int fx_singleton_owner(const FxClass *c, sp_RbVal *out) {
+  if (!c->singleton || c->attached || !fx_singletons) return 0;
+  for (sp_int i = 0; i + 1 < fx_singletons->len; i += 2) {
+    if (fx_class_value(fx_singletons->data[i + 1]) == c) {
+      *out = fx_singletons->data[i];
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* The singleton class of a class or module (M.singleton_class): a class
    that stands for the class methods of M, which Fluxpinel keeps in the
    smethods of M (fx_entry_table). A definition through it
@@ -1351,7 +1386,14 @@ static int fx_method_before(const FxClass *c, const FxMethod *m) {
    builtin class come before its included modules, as in CRuby. */
 static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name) {
   if (fx_is_fx_object(recv) || !m || !m->owner->is_module) return 0;
-  if (fx_method_before(fx_class_of(recv), m)) return 0;
+  const FxClass *cls = fx_class_of(recv);
+  if (fx_method_before(cls, m)) return 0;
+  /* a module extended onto or prepended to recv's singleton class comes before cls */
+  const FxClass *sg = fx_singleton_of(recv, 0);
+  if (sg) {
+    for (const FxEntry *e = fx_anc_first(sg); e && e->mod != cls; e = fx_anc_next(e))
+      if (e->mod == m->owner) return 0;
+  }
   return fx_rs_own(recv, name);
 }
 
@@ -1360,6 +1402,15 @@ static int fx_builtin_shadows(sp_RbVal recv, const FxMethod *m, const char *name
    the builtin methods answer. Kernel is left out. */
 static int fx_builtin_module_has(const FxClass *k, sp_sym name) {
   return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_instance(k->name, sp_sym_to_s(name));
+}
+
+/* Whether the builtin class k has the instance method name of its own in
+   CRuby (public or private). Its own methods come before modules that k
+   includes, so a lookup stops at k unless k's table overrides name. */
+static int fx_builtin_own_has(const FxClass *k, sp_sym name) {
+  if (k->is_module || k->cls_id >= 0) return 0;
+  const char *mn = sp_sym_to_s(name);
+  return fx_rs_own_bound_of(k->name, mn) || fx_rs_own_private_of(k->name, mn);
 }
 
 /* Whether the builtin class k, Class or Module, has the public method name
@@ -1377,6 +1428,7 @@ static SP_NOINLINE FxMethod *fx_find_method_slow(const FxClass *c, sp_sym name) 
     FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
     if (fx_builtin_module_has(e->mod, name)) return NULL;
+    if (!c->attached && fx_builtin_own_has(e->mod, name)) return NULL;
   }
   return NULL;
 }
@@ -1476,6 +1528,9 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
       return s->kind == FX_M_UNDEF ? NULL : s;
     }
     if (fx_builtin_module_has(e->mod, name)) return NULL;
+    /* a builtin class's own native method comes before modules included in
+       that class (or later ancestors), unless overridden in the class's table */
+    if (!c->attached && fx_builtin_own_has(e->mod, name)) return NULL;
     /* a class method: after the singleton classes, a builtin method of
        Class or Module comes before a method that the program gives to
        a later class (Object#inspect is after Module#inspect) */
@@ -1582,8 +1637,9 @@ static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
     /* the definition that an autoload waited for */
     free((char *)k->autoload);
     k->autoload = NULL;
+    /* a constant stays the runtime's only when its own file defines it (fx_raise_not_kind) */
+    if (!k->loading) k->internal = 0;
     k->loading = 0;
-    k->internal = 0;
     k->value = v;
     k->at = fx_const_here();   /* the definition in the file, not the autoload call */
     return;
@@ -3672,8 +3728,8 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     if (e->mod == sg) at = n;
     mods[n++] = e->mod;
   }
-  if (sg->super && sg->super->singleton && !sg->super->attached) {
-    /* the clone of a clone: the source's singleton class stands in for itself, whose own methods and extends are
+  if (at == 0 && sg->super && sg->super->singleton && !sg->super->attached) {
+    /* the clone of a clone with no prepends of its own: the source's singleton class stands in for itself, whose own methods and extends are
        copied over its superclass, the source singleton class the first clone was made from */
     fx_class_set_super(dg, sg->super);
     for (int i = n - 1; i > at; i--)
@@ -3685,7 +3741,7 @@ static void fx_singleton_copy(sp_RbVal src, sp_RbVal dst) {
     }
     fx_methods_gen++;
   } else if (at > 0) {
-    /* CRuby's layout when the source singleton class has prepended modules (or is itself such a clone's): the clone's singleton class is empty
+    /* CRuby's layout when the source singleton class has prepended modules: the clone's singleton class is empty
        and its superclass is the live source singleton class, so a method the source defines later is found, and
        the ancestors read [clone's, prepends, source's, extends, ...] */
     fx_class_set_super(dg, sg);
@@ -3778,6 +3834,11 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     if (own && !own->bare) fx_class_names(a, own->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     for (const FxEntry *e = k && all ? k->chain : NULL; e; e = e->next)
       if (!e->bare && e != own) fx_class_names(a, e->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+    /* a clone of an object with prepends has the source singleton class as
+       its superclass (fx_singleton_copy): its entries are listed too */
+    for (const FxClass *c = k && all ? k->super : NULL; c && c->singleton && !c->attached; c = c->super)
+      for (const FxEntry *e = c->chain; e; e = e->next)
+        if (!e->bare) fx_class_names(a, e->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     *out = fx_names_done(a);
     return 1;
   }

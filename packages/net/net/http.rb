@@ -1578,7 +1578,7 @@ module Net
     def proxy_uri
       return nil unless @proxy_from_env
       unless @proxy_uri_found
-        @proxy_uri = URI::HTTP.new("http", nil, address, port, "", nil, nil).find_proxy
+        @proxy_uri = URI::HTTP.new("http", nil, address, port, nil, "", nil, nil, nil).find_proxy
         @proxy_uri_found = true
       end
       @proxy_uri

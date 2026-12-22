@@ -4870,7 +4870,7 @@ static int sub_bang_alone(Compiler *c, int s, int id) {
   return s == id;
 }
 /* A call that is not alone, or one of whose operands may run a sub, is
-   named in g_sub_bang_id while its plain form is emitted: the emitters of
+   marked on the transform view: the emitters of
    sub and gsub then enter the runtime through the wrapper that clears the
    flag after the operands have run (sp_str_sub_own and its kin, in
    spinel_rt.h), and a block form answers from a C local of its loop. Every
@@ -5005,40 +5005,40 @@ void emit_bytesplice_in_place(Compiler *c, const int *argv, int argc, const char
   emit_bytesplice_tail(h, t, b);
 }
 
-/* A String mutator: the value-form bangs and in-place mutators served here in emit_array_call order */
+/* A bang uses the builtin transform even if the program reopens the
+   plain method. Only the enclosing mutation owns the receiver and the
+   match result. A nested substitution can have its own view. */
+void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, int boxed, Buf *b) {
+  str_bang_plain(bang, t->plain, sizeof t->plain);
+  int tok = view_push_str_transform(c, id, t);
+  if (boxed) emit_call(c, id, b);
+  else emit_expr(c, id, b);
+  view_pop(c, tok);
+}
+
+/* Equal bytes can still mean a successful substitution or translation.
+   The handle and box arms test for a change, the writeback arm for none. */
+static void str_bang_match(const StrTransform *t, int changed, char *out, size_t cap) {
+  const char *op = changed ? " || " : " && !";
+  if (t->matched) snprintf(out, cap, "%s_t%d", op, t->matched);
+  else if (is_substitution(t->plain)) snprintf(out, cap, "%ssp_re_sub_matched", op);
+  else if (sp_streq(t->plain, "tr") || sp_streq(t->plain, "tr_s")) snprintf(out, cap, "%ssp_str_tr_hit", op);
+  else *out = 0;
+}
+
 static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, int *out) {
-  /* String value-form mutators: the expression yields the post-mutation
-     string -- or nil for the no-change bang contract -- and reassigns an
-     lvalue receiver (value-semantics strings). The transform reuses the
-     non-bang emitter through a temporary node rename. */
-  /* Handle-backed String receivers (e.g. an ivar reader returning sp_String *)
-     are served by every arm below through strbuf_slot_text. */
-  if ((ty_is_string(rt)) && recv >= 0) {
-    /* a String value-form bang (ty_str_typed_bang_flags), which answers nil
-       when nothing changed unless it answers self (PF_STR_SELF). The names
-       are copied: the node's name is rewritten to the plain form and back
-       below. */
+  if (ty_is_string(rt) && recv >= 0) {
     unsigned sb_fl = ty_str_typed_bang_flags(name);
-    int sbi = sb_fl ? 0 : -1;
-    char sb_bang[64], sb_plain[64];
-    if (sbi >= 0) {
-      snprintf(sb_bang, sizeof sb_bang, "%s", name);
-      str_bang_plain(name, sb_plain, sizeof sb_plain);
-    }
     int sb_nil_nc = !(sb_fl & PF_STR_SELF);
     /* a bang that writes only a change (scrub!): a frozen receiver raises
        when the transform would change it, and is otherwise left alone */
     int sb_same_ok = (sb_fl & PF_SAME_OK) != 0;
-    int sb_sub = sbi >= 0 && (sp_streq(sb_bang, "gsub!") || sp_streq(sb_bang, "sub!"));
-    /* tr!/tr_s! answer self when a character of the set was found, though
-       it maps to itself: the runtime's sp_str_tr_hit says */
-    int sb_tr = sbi >= 0 && (sp_streq(sb_bang, "tr!") || sp_streq(sb_bang, "tr_s!"));
-    /* gsub!(pattern) with no replacement and no block answers an
-       Enumerator, which its own arm builds: the value form below answers
-       the String, and with a pattern the plain form refuses it went into
-       the Enumerator slot */
-    if (sbi >= 0 && repr_as_ty(c, id) == TY_ENUMERATOR) sbi = -1;
-    if (sbi >= 0) {
+    /* gsub!(pattern) with no block returns an Enumerator. */
+    if (sb_fl && repr_as_ty(c, id) != TY_ENUMERATOR) {
+      StrTransform transform = {0};
+      int subm = is_substitution_bang(name);
+      transform.own_match = subm && sub_bang_reenters(c, id, recv, argc, argv);
+      char match[40];
       int lvw = str_mut_var_recv(c, recv) || sb_shadowed_reader(c, recv);
       /* A shared-mutable (STRBUF) local mutates its buffer IN PLACE so every
          alias/container observes it: recompute via the non-bang transform of
@@ -5056,7 +5056,6 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           /* gsub!/sub!'s block form runs its loop ahead of the statement
              (g_pre), where it reads the handle and its pre-loop snapshot:
              keep them in g_pre too so they precede the loop. */
-          int subm = sb_sub;
           int sub_blk = subm && nt_ref(nt, id, "block") >= 0;
           Buf *hb = sb_block_hoists(c, id) ? g_pre : b;
           /* an argument that runs code may change the receiver in place
@@ -5103,47 +5102,22 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              Cleared in the prelude, ahead of a block form's loop, which the
              emitter hoists there. */
           if (subm) buf_puts(g_pre ? g_pre : b, "sp_re_sub_matched = 0; ");
-          char *sv_nmB = nt_node_swap_str((NodeTable *)nt, id, "name", sb_plain);
-          Buf nbB; memset(&nbB, 0, sizeof nbB);
-          int vC = -1, nC = 0;
+          Buf nbB = {0};
           int bind_recv = (rd_call || sub_blk) && g_argov.n < MAX_ARG_OVERRIDE;
           if (bind_recv) {
             if (late) ran_first_bind_read(recv, tsb);
             else view_bind_temp(recv, tob);
           }
-          /* a sibling, an operand or the block may run a sub of its own: the
-             call enters the runtime through its wrapper, and a block form answers
-             "a match was found" in a C local of its loop, which the block
-             cannot touch (sub_bang_reenters, emit_gsub_block_expr) */
-          CgSubBang sv_sbB = g_sub_bang;
-          g_sub_bang.id = subm && sub_bang_reenters(c, id, recv, argc, argv) ? id : -1;
-          g_sub_bang.tm = 0;
+          transform.nil_tested = 1;
           if (sub_blk && hb == g_pre) {
-            g_sub_bang.chk_id = id;
-            g_sub_bang.tsb = tsb;
-            g_sub_bang.tob = tob;
-            g_sub_bang.tsml = tsm_l;
+            transform.handle = tsb;
+            transform.bytes = tob;
+            transform.length = tsm_l;
           }
-          else g_sub_bang.chk_id = -1;
-          /* the handle is tested above: the plain form reads its bytes, bound
-             in _tob, and must not test them again as a handle (cplan_nil) */
-          int nil_view = view_push_call_nil_tested(c, id);
-          emit_expr(c, id, &nbB);
-          view_pop(c, nil_view);
-          /* the plain form read the handle's bytes, and the set_bin below
-             writes its answer back into the handle (the bang's own answer,
-             when it is used, is the bytes: only a dropped one is declared) */
-          int tsmB = g_sub_bang.tm; g_sub_bang = sv_sbB;
-          char smB[40] = "";
-          if (tsmB) snprintf(smB, sizeof smB, " || _t%d", tsmB);
-          else if (subm) snprintf(smB, sizeof smB, " || sp_re_sub_matched");
-          else if (sb_tr) snprintf(smB, sizeof smB, " || sp_str_tr_hit");
-          if (bind_recv) {
-            view_unbind(g_argov.n - 1);
-            for (int k = nC - 1; k >= 0; k--) view_pop(c, vC + k);
-          }
+          emit_str_transform(c, id, name, &transform, 0, &nbB);
+          str_bang_match(&transform, 1, match, sizeof match);
+          if (bind_recv) view_unbind(g_argov.n - 1);
           if (arg_mark >= 0) view_unbind(arg_mark);
-          nt_node_restore_str((NodeTable *)nt, id, "name", sv_nmB);
           /* The "did it change?" test has to run BEFORE the write: _tob is
              sp_String_cstr, a pointer INTO the buffer rather than a snapshot
              of it, so comparing after set_bin compared the new content with
@@ -5154,7 +5128,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
             buf_printf(b, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\"); ", tsb, tob, tsb, tsm_l);
           else if (late) buf_printf(b, "const char *_t%d = sp_String_cstr(_t%d); (void)_t%d; ", tob, tsb, tob);
           if (sb_nil_nc || sb_same_ok)
-            buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d)%s; ", tchg, tob, tnb, smB);
+            buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d)%s; ", tchg, tob, tnb, match);
           if (sb_same_ok) buf_printf(b, "if (_t%d) ", tchg);
           buf_printf(b, "sp_String_set_bin(_t%d, _t%d); ", tsb, tnb);
           free(nbB.p);
@@ -5185,7 +5159,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_indent(g_pre, g_indent);
         emit_root_cstr(g_pre, th, hb.p, "\n");
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "if (!_t%d) sp_nil_recv(\"%s\");\n", th, sb_bang);
+        buf_printf(g_pre, "if (!_t%d) sp_nil_recv(\"%s\");\n", th, name);
         free(hb.p);
         hbind = view_bind_temp(recv, th);
       }
@@ -5193,29 +5167,18 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       /* a chained bang that changed nothing answers nil, on which this one
          is NoMethodError for its own name, not the FrozenError the
          mutability check reads a NULL as */
-      if (!lvw) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", to, sb_bang);
+      if (!lvw) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", to, name);
       /* an in-place mutator on a frozen string raises FrozenError (#3003) */
       buf_printf(b, "if (sp_str_is_locked(_t%d)) sp_raise_locked_str(); ", to);
       if (!sb_same_ok) buf_printf(b, "if (sp_str_is_frozen_val(_t%d)) sp_raise_frozen_str(_t%d); ", to, to);
-      int subm2 = sb_sub;   /* gsub!/sub!: nil means no substitution, see above */
-      if (subm2) buf_puts(g_pre ? g_pre : b, "sp_re_sub_matched = 0; ");
-      char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", sb_plain);
-      Buf nb; memset(&nb, 0, sizeof nb);
+      if (subm) buf_puts(g_pre ? g_pre : b, "sp_re_sub_matched = 0; ");
+      Buf nb = {0};
       int nbind = lvw || held || hbind >= 0 ? -1 : view_bind_temp(recv, to);
-      int sv_sb = g_sub_bang.id;   /* the wrapper or a block form's local, as above */
-      g_sub_bang.id = subm2 && sub_bang_reenters(c, id, recv, argc, argv) ? id : -1; g_sub_bang.tm = 0;
-      /* the nil test above stands for the plain form's own (cplan_nil) */
-      int nil_view = !lvw ? view_push_call_nil_tested(c, id) : -1;
-      emit_expr(c, id, &nb);
-      if (nil_view >= 0) view_pop(c, nil_view);
-      int tsm = g_sub_bang.tm; g_sub_bang.id = sv_sb; g_sub_bang.tm = 0;
-      char sm[40] = "";
-      if (tsm) snprintf(sm, sizeof sm, " && !_t%d", tsm);
-      else if (subm2) snprintf(sm, sizeof sm, " && !sp_re_sub_matched");
-      else if (sb_tr) snprintf(sm, sizeof sm, " && !sp_str_tr_hit");
+      transform.nil_tested = !lvw;
+      emit_str_transform(c, id, name, &transform, 0, &nb);
+      str_bang_match(&transform, 0, match, sizeof match);
       if (nbind >= 0) view_unbind(nbind);
       if (hbind >= 0) view_unbind(hbind);
-      nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
       buf_printf(b, "const char *_t%d = %s; ", tn2, nb.p ? nb.p : "");
       free(nb.p);
       /* (an unchanged String stays the receiver's own, which the write-back
@@ -5230,7 +5193,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       int ttc = 0, inpl = emit_str_mut_writeback(c, recv, lvw, tn2, NULL, &wb);
       if (inpl && sb_nil_nc) {
         ttc = ++g_tmp;
-        buf_printf(b, "int _t%d = (sp_str_eq(_t%d, _t%d)%s); ", ttc, to, tn2, sm);
+        buf_printf(b, "int _t%d = (sp_str_eq(_t%d, _t%d)%s); ", ttc, to, tn2, match);
       }
       buf_puts(b, wb.p ? wb.p : "");
       free(wb.p);
@@ -5250,9 +5213,9 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       else if (ttc)
         buf_printf(b, "_t%d ? NULL : _t%d; })", ttc, tn2);
       else if (sb_nil_nc && onev.p)
-        buf_printf(b, "(sp_str_eq(_t%d, _t%d)%s) ? NULL : %s; })", to, tn2, sm, onev.p);
+        buf_printf(b, "(sp_str_eq(_t%d, _t%d)%s) ? NULL : %s; })", to, tn2, match, onev.p);
       else if (sb_nil_nc)
-        buf_printf(b, "(sp_str_eq(_t%d, _t%d)%s) ? NULL : _t%d; })", to, tn2, sm, tn2);
+        buf_printf(b, "(sp_str_eq(_t%d, _t%d)%s) ? NULL : _t%d; })", to, tn2, match, tn2);
       else
         buf_printf(b, "_t%d; })", tn2);
       { *out = 1; return 1; }
@@ -9142,7 +9105,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   /* string methods taking a regex-literal argument route to the engine */
   else if ((is_substitution(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0) {
     const char *hs = repl_hash_suffix(repr_of(c, argv[1]));
-    const char *suf = hs ? hs : g_sub_bang.id == id ? "_own" : "";
+    const char *suf = hs ? hs : view_own_match(c, id) ? "_own" : "";
     buf_printf(b, "sp_re_%s%s(%s, %s, ", name, suf, re_pat_name(re_lit_index(c, argv[0])), r);
     emit_repl_arg(c, argv[1], b);
     buf_puts(b, ")");
@@ -9151,7 +9114,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
            nt_kind(nt, argv[0]) == NK_InterpolatedRegularExpressionNode) {
     /* a Hash replacement takes the Hash overload, as with a literal pattern */
     const char *hs = repl_hash_suffix(repr_of(c, argv[1]));
-    const char *suf = hs ? hs : g_sub_bang.id == id ? "_own" : "";
+    const char *suf = hs ? hs : view_own_match(c, id) ? "_own" : "";
     Buf rp; memset(&rp, 0, sizeof rp);
     emit_regex_pat_to_buf(c, argv[0], &rp);
     buf_printf(b, "sp_re_%s%s(%s, %s, ", name, suf, rp.p ? rp.p : "NULL", r);
@@ -9165,7 +9128,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        interpolated /.../); dispatch to the compiled-pattern overload
        rather than the string-pattern one. */
     const char *hs = repl_hash_suffix(repr_of(c, argv[1]));
-    const char *suf = hs ? hs : g_sub_bang.id == id ? "_own" : "";
+    const char *suf = hs ? hs : view_own_match(c, id) ? "_own" : "";
     buf_printf(b, "sp_re_%s%s(", name, suf);
     emit_expr(c, argv[0], b); buf_printf(b, ", %s, ", r);
     emit_repl_arg(c, argv[1], b);
@@ -9176,7 +9139,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* ...and with a Hash replacement: the runtime matches by the pattern's
        engine (a String's own text) and looks each match up in the Hash,
        where the String-pattern overload took the boxed pattern as bytes */
-    buf_printf(b, "sp_poly_pat_gsub_v%s(", g_sub_bang.id == id ? "_own" : ""); emit_boxed(c, argv[0], b);
+    buf_printf(b, "sp_poly_pat_gsub_v%s(", view_own_match(c, id) ? "_own" : ""); emit_boxed(c, argv[0], b);
     buf_printf(b, ", %s, ", r); emit_boxed(c, argv[1], b);
     buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);
   }
@@ -9185,7 +9148,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* a pattern that is a Regexp or a String only at runtime (an inflection
        rule read out of a [pattern, replacement] pair): the runtime picks
        the engine by its tag. The string-pattern path coerced the Regexp. */
-    buf_printf(b, "sp_poly_pat_gsub%s(", g_sub_bang.id == id ? "_own" : ""); emit_boxed(c, argv[0], b);
+    buf_printf(b, "sp_poly_pat_gsub%s(", view_own_match(c, id) ? "_own" : ""); emit_boxed(c, argv[0], b);
     buf_printf(b, ", %s, ", r); emit_str_expr(c, argv[1], b);
     buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);
   }
@@ -10224,7 +10187,7 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
     }
   }
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
@@ -12081,26 +12044,34 @@ static int emit_object_kind_nil(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* A one-argument native method bound twice, for a Regexp pattern and for a
-   String (StringScanner#scan), called with a boxed argument that can be
-   either: the Regexp binding when the value is a Regexp at run time, else
-   the String one, whose String the argument must be (CRuby's TypeError).
-   `nm` is the binding the lookup chose for the boxed argument. */
-static int emit_native_pattern_poly(Compiler *c, const char *name, int nm,
-                                    int recv, int argc, const int *argv, Buf *b) {
-  if (argc != 1) return 0;
-  TyKind at = repr_as_ty(c, argv[0]);
-  if (!ty_is_untyped(at)) return 0;
-  NativeMethod *mre = NULL, *mstr = NULL;
+/* Is binding `nm` one of a one-argument native method bound twice, for a
+   Regexp pattern and for a String (StringScanner#scan), that answer alike?
+   The two in *re and *str: a boxed argument picks one at run time. */
+int native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const NativeMethod **str) {
+  const NativeMethod *mre = NULL, *mstr = NULL, *mn = &c->native_methods[nm];
   for (int i = 0; i < c->n_native_methods; i++) {
-    NativeMethod *m = &c->native_methods[i];
-    if (m->class_id != c->native_methods[nm].class_id || m->kind != 0 || m->nargs != 1 ||
-        m->rest || !sp_streq(m->name, name)) continue;
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id != mn->class_id || m->kind != 0 || m->nargs != 1 ||
+        m->rest || !sp_streq(m->name, mn->name)) continue;
     if (sp_streq(m->args[0], "regexp")) mre = m;
     else if (sp_streq(m->args[0], "string")) mstr = m;
   }
-  if (!mre || !mstr || !sp_streq(mre->ret, mstr->ret) ||
+  if (!mre || !mstr || (mn != mre && mn != mstr) || !sp_streq(mre->ret, mstr->ret) ||
       sp_streq(mre->ret, "cstring") || sp_streq(mre->ret, "cbinstr")) return 0;
+  *re = mre; *str = mstr;
+  return 1;
+}
+
+/* Such a method (native_pattern_pair) called with a boxed argument: the
+   Regexp binding when the value is a Regexp at run time, else the String
+   one, whose String the argument must be (CRuby's TypeError). `nm` is the
+   binding the lookup chose for the boxed argument. */
+static int emit_native_pattern_poly(Compiler *c, int nm, int recv, int argc, const int *argv, Buf *b) {
+  if (argc != 1) return 0;
+  TyKind at = repr_as_ty(c, argv[0]);
+  if (!ty_is_untyped(at)) return 0;
+  const NativeMethod *mre, *mstr;
+  if (!native_pattern_pair(c, nm, &mre, &mstr)) return 0;
   int tr = ++g_tmp, tp = ++g_tmp;
   int wrap = sp_streq(mre->ret, "string?");
   if (wrap) buf_puts(b, "sp_box_nullable_str_new(");
@@ -12330,7 +12301,7 @@ static int emit_native_binding_call(Compiler *c, int id, int cid, const char *na
   int nta = argc < 8 ? argc : 8;
   for (int a = 0; a < nta; a++) natys[a] = repr_as_ty(c, argv[a]);
   int nm = comp_native_method_find_typed(c, cid, name, argc, 0, nta == argc ? natys : NULL);
-  if (nm >= 0 && emit_native_pattern_poly(c, name, nm, recv, argc, argv, b)) return 1;
+  if (nm >= 0 && emit_native_pattern_poly(c, nm, recv, argc, argv, b)) return 1;
   if (nm >= 0) {
     /* a :regexp arg binds to a regex literal at the call site (it
        compiles to the generated sp_re_pat_<hash> pattern) or to any value
@@ -16358,14 +16329,9 @@ int sb_block_hoists(Compiler *c, int id) {
    Integer crashed there, and an Array answered its own rendering. */
 static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *bang = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   int nil_nc = !(own & PF_STR_SELF);
-  /* The node's name is rewritten to the plain form for the re-entry, so
-     both spellings live here, not in the node table. */
-  char bang[64], plain[64];   /* a table row's bang name: never empty, never near the cap */
-  snprintf(bang, sizeof bang, "%s", name);
-  snprintf(plain, sizeof plain, "%.*s", (int)strlen(name) - 1, name);
   /* asked for as a box (emit_boxed_bang_self, which reads
      the call as one), the answer is the box become() answers below -- the
      receiver's own box when it holds a handle -- so `x.strip! || x` is x
@@ -16390,21 +16356,17 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   ViewMark v = view_mark();
   view_bind_temp_read(recv, "sp_poly_unbox_s", tvb);
   view_push(c, recv, TY_STRING);
-  int vb = boxed ? view_push(c, id, TY_STRING) : -1;
-  /* gsub!/sub! answer nil only where nothing matched, which the text comparison below cannot tell from a match
-     that wrote the same bytes: the runtime's matched flag says, cleared ahead of the transform (a block form's
-     loop is hoisted into the prelude) */
-  int subm = sp_streq(bang, "gsub!") || sp_streq(bang, "sub!");
-  if (subm && nil_nc) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_re_sub_matched = 0;\n"); }
-  char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
-  Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
-  /* the transform read the receiver's bytes and sp_poly_str_become hands the
-     result to its handle below: those reads are no copy. The answer of a bang
-     used as a value (`x.strip! || x`) is the transformed bytes, which boxing
-     makes a new String: only a dropped answer is declared, one answered
-     as the receiver's box. */
-  nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
-  if (vb >= 0) view_pop(c, vb);
+  if (boxed) view_push(c, id, TY_STRING);
+  StrTransform transform = {0};
+  if (is_substitution_bang(bang)) {
+    int argc;
+    const int *argv = call_args(nt, id, &argc);
+    transform.own_match = sub_bang_reenters(c, id, recv, argc, argv);
+    emit_indent(g_pre, g_indent);
+    buf_puts(g_pre, "sp_re_sub_matched = 0;\n");
+  }
+  Buf nbb = {0};
+  emit_str_transform(c, id, bang, &transform, 1, &nbb);
   view_unwind(v);
   /* Read the receiver when the bang method runs. An earlier argument
      can change the same object, as in m(s.upcase!, s.downcase!).
@@ -16420,8 +16382,9 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   int tchg = 0;
   if (nil_nc) {
     tchg = ++g_tmp;
-    buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb,
-               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : subm ? " || sp_re_sub_matched" : "");
+    char match[40];
+    str_bang_match(&transform, 1, match, sizeof match);
+    buf_printf(b, "int _t%d = !sp_str_eq(sp_poly_unbox_s(_t%d), _t%d)%s; ", tchg, tvb, tnb, match);
   }
   /* The box's String takes the new contents in place (sp_poly_str_become
      answers the box it was given), and the box is the answer, below. The
@@ -16432,10 +16395,8 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   buf_printf(b, "sp_RbVal _t%d = sp_poly_str_become(_t%d, _t%d); ", tbox, tvb, tnb);
   if (!boxed && nil_nc) buf_printf(b, "_t%d ? sp_poly_unbox_s(_t%d) : NULL; })", tchg, tbox);
   else if (!boxed) buf_printf(b, "sp_poly_unbox_s(_t%d); })", tbox);
-  else if (tbox && nil_nc) buf_printf(b, "_t%d ? _t%d : sp_box_nil(); })", tchg, tbox);
-  else if (tbox) buf_printf(b, "_t%d; })", tbox);
-  else if (nil_nc) buf_printf(b, "_t%d ? _t%d : NULL; })", tchg, tnb);
-  else buf_printf(b, "_t%d; })", tnb);
+  else if (nil_nc) buf_printf(b, "_t%d ? _t%d : sp_box_nil(); })", tchg, tbox);
+  else buf_printf(b, "_t%d; })", tbox);
   if (g_plan_check) {   /* the face's one arm, held against the plan */
     int pa_frame = pa_begin(id);
     pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_FACE_STR_BANG, -1, TY_UNKNOWN, PC_SAME);
@@ -17078,16 +17039,21 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         /* (each_grapheme_cluster, renamed: a String's alone, by clusters) */
         int graph = node_is_grapheme(nt, id);
         if (graph) name = "each_grapheme_cluster";
+        /* (walked by byte offset over a copy of the String's bytes, the String's own where it is frozen, as the typed
+           receiver's: a list of every character, made first, cost the whole String to a block that leaves early) */
+        int th = ++g_tmp, tn = ++g_tmp;
+        const char *step = graph ? "sp_str_gcluster_step" : "sp_str_char_step";
         if (an_program_makes_io(c) && !graph) {
           int tv = ++g_tmp, tio = ++g_tmp, te = ++g_tmp;
           buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
           buf_printf(b, "sp_File *_t%d = sp_poly_each_io(_t%d, \"%s\");", tio, tv, name);
-          buf_printf(b, " const char *_t%d = _t%d ? NULL : sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);", ts, tio, tv, name, ts);
-          buf_puts(b, " "); emit_root_ptrf(b, "sp_StrArray", ta, "", "_t%d ? NULL : sp_str_chars(_t%d)", tio, ts);
-          buf_printf(b, " for (sp_int _t%d = 0; ; _t%d++) { sp_strelem _t%d;", ti, ti, te);
+          buf_printf(b, " sp_String *_t%d = _t%d ? NULL : sp_poly_recv_strbuf(_t%d, \"%s\"); ", th, tio, tv, name);
+          emit_root_cstrf(b, ts, " ", "sp_strbuf_read_own(_t%d)", th);
+          buf_printf(b, "size_t _t%d = _t%d ? 0 : sp_str_byte_len(_t%d);", tn, tio, ts);
+          buf_printf(b, " for (size_t _t%d = 0; ; ) { sp_strelem _t%d;", ti, te);
           buf_printf(b, " if (_t%d) { const char *_c = sp_File_getc(_t%d); if (!_c) break; _t%d = sp_String_new_shared(_c); }", tio, tio, te);
-          buf_printf(b, " else { if (_t%d >= sp_StrArray_length(_t%d)) break; _t%d = sp_StrArray_get%s(_t%d, _t%d); }",
-                     ti, ta, te, typed_elem_store_sfx(TY_STR_ARRAY), ta, ti);
+          buf_printf(b, " else { if (_t%d >= _t%d) break; _t%d = sp_String_new_shared(%s(_t%d, _t%d, &_t%d)); }",
+                     ti, tn, te, step, ts, tn, ti);
           buf_printf(b, " SP_GC_ROOT(_t%d);", te);
           if (ebpn) {
             char element[32];
@@ -17096,35 +17062,49 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           }
           emit_iter_step_lead(c, ebody, ebn, b, 0);
           if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
-          else buf_printf(b, " } _t%d; })", ts);
+          else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
           *out = 1; return 1;
         }
-        buf_printf(b, "({ const char *_t%d = sp_poly_recv_s(", ts); emit_expr(c, recv, b);
-        buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d);", name, ts);
-        buf_puts(b, " "); emit_root_ptrf(b, "sp_StrArray", ta, "", "%s(_t%d)", graph ? "sp_str_gclusters" : "sp_str_chars", ts);
-        buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {", ti, ti, ta, ti);
+        Buf hb; memset(&hb, 0, sizeof hb);
+        buf_puts(&hb, "sp_poly_recv_strbuf("); emit_expr(c, recv, &hb); buf_printf(&hb, ", \"%s\")", name);
+        buf_puts(b, "({ "); emit_root_ptr(b, "sp_String", th, hb.p, " ");
+        free(hb.p);
+        emit_root_cstrf(b, ts, " ", "sp_strbuf_read_own(_t%d)", th);
+        buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d);", tn, ts);
+        buf_printf(b, " for (size_t _t%d = 0; _t%d < _t%d; ) {", ti, ti, tn);
         if (ebpn) {
           char element[96];
-          snprintf(element, sizeof element, "sp_StrArray_get%s(_t%d, _t%d)",
-                   typed_elem_store_sfx(TY_STR_ARRAY), ta, ti);
-          emit_str_elem_param(c, eblk, ebp, ebpn, element, b);
+          snprintf(element, sizeof element, "%s(_t%d, _t%d, &_t%d)", step, ts, tn, ti);
+          emit_fresh_str_elem_param(c, eblk, ebp, ebpn, element, b);
         }
+        else buf_printf(b, " _t%d += %s(_t%d, _t%d, _t%d);", ti, graph ? "sp_str_gcluster_width" : "sp_str_char_width", ts, tn, ti);
         emit_iter_step_lead(c, ebody, ebn, b, 0);
-        buf_printf(b, " } _t%d; })", ts);
+        buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
         *out = 1; return 1;
       }
-      const char *fn = arm->fn;
+      /* (the String's bytes as they are on each turn, as the typed receiver's: each_byte's, and each_codepoint's where
+         every character is one byte; other codepoints are listed at the call, sp_str_codepoints_walk) */
+      int th = ++g_tmp;
+      int bytes = (arm->flag == 1);
+      char bound[160], elem[160];
+      if (bytes) {
+        snprintf(bound, sizeof bound, "(sp_int)sp_str_byte_len(sp_String_cstr(_t%d))", th);
+        snprintf(elem, sizeof elem, "(sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d]", th, ti);
+      }
+      else {
+        snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", ta, ta, th);
+        snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", ta, ta, ti, th, ti);
+      }
       if (an_program_makes_io(c)) {
         int tv = ++g_tmp, tio = ++g_tmp, te = ++g_tmp;
-        int bytes = (arm->flag == 1);
         buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
         buf_printf(b, "sp_File *_t%d = sp_poly_each_io(_t%d, \"%s\");", tio, tv, name);
-        buf_printf(b, " const char *_t%d = _t%d ? NULL : sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);", ts, tio, tv, name, ts);
-        buf_puts(b, " "); emit_root_ptrf(b, "sp_IntArray", ta, "", "_t%d ? NULL : %s(_t%d)", tio, fn, ts);
+        buf_printf(b, " sp_String *_t%d = _t%d ? NULL : sp_poly_recv_strbuf(_t%d, \"%s\");", th, tio, tv, name);
+        if (!bytes) { buf_puts(b, " "); emit_root_ptrf(b, "sp_IntArray", ta, "", "_t%d ? NULL : sp_str_codepoints_walk(_t%d)", tio, th); }
         buf_printf(b, " for (sp_int _t%d = 0; ; _t%d++) { sp_int _t%d;", ti, ti, te);
         if (bytes) buf_printf(b, " if (_t%d) { sp_oint _o = sp_File_getbyte(_t%d); if (_o.nil) break; _t%d = _o.v; }", tio, tio, te);
         else buf_printf(b, " if (_t%d) { const char *_c = sp_File_getc(_t%d); if (!_c) break; _t%d = sp_str_ord(_c); }", tio, tio, te);
-        buf_printf(b, " else { if (_t%d >= sp_IntArray_length(_t%d)) break; _t%d = sp_IntArray_get(_t%d, _t%d); }", ti, ta, te, ta, ti);
+        buf_printf(b, " else { if (_t%d >= %s) break; _t%d = %s; }", ti, bound, te, elem);
         if (ebpn) {
           Scope *ebs = comp_scope_of(c, eblk);
           LocalVar *eblv = ebs ? scope_local(ebs, ebp) : NULL;
@@ -17133,25 +17113,27 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         emit_iter_step_lead(c, ebody, ebn, b, 0);
         if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
-        else buf_printf(b, " } _t%d; })", ts);
+        else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
         *out = 1; return 1;
       }
-      buf_printf(b, "({ const char *_t%d = sp_poly_recv_s(", ts); emit_expr(c, recv, b);
-      buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d);", name, ts);
-      buf_puts(b, " "); emit_root_ptrf(b, "sp_IntArray", ta, "", "%s(_t%d)", fn, ts);
-      buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++) {", ti, ti, ta, ti);
+      Buf hb; memset(&hb, 0, sizeof hb);
+      buf_puts(&hb, "sp_poly_recv_strbuf("); emit_expr(c, recv, &hb); buf_printf(&hb, ", \"%s\")", name);
+      buf_puts(b, "({ "); emit_root_ptr(b, "sp_String", th, hb.p, " ");
+      free(hb.p);
+      if (!bytes) emit_root_ptrf(b, "sp_IntArray", ta, " ", "sp_str_codepoints_walk(_t%d)", th);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < %s; _t%d++) {", ti, ti, bound, ti);
       if (ebpn) {
         Scope *ebs = comp_scope_of(c, eblk);
         LocalVar *eblv = ebs ? scope_local(ebs, ebp) : NULL;
         if (eblv && eblv->type == TY_POLY)
-          buf_printf(b, " sp_RbVal lv_%s = sp_box_int(sp_IntArray_get(_t%d, _t%d));", ebpn, ta, ti);
+          buf_printf(b, " sp_RbVal lv_%s = sp_box_int(%s);", ebpn, elem);
         else if (eblv && slot_is_oint(eblv))
-          buf_printf(b, " sp_oint lv_%s = sp_oint_of(sp_IntArray_get(_t%d, _t%d));", ebpn, ta, ti);
+          buf_printf(b, " sp_oint lv_%s = sp_oint_of(%s);", ebpn, elem);
         else
-          buf_printf(b, " sp_int lv_%s = sp_IntArray_get(_t%d, _t%d);", ebpn, ta, ti);
+          buf_printf(b, " sp_int lv_%s = %s;", ebpn, elem);
       }
       emit_iter_step_lead(c, ebody, ebn, b, 0);
-      buf_printf(b, " } _t%d; })", ts);
+      buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
       *out = 1; return 1;
     }
     if (!user_defines_or_reads(c, name)) {

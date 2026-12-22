@@ -124,6 +124,23 @@ static int fx_rs_own_of(const char *cls, const char *mn) {
   return row && fx_rs_has(row->inst, row->feat_inst, mn);
 }
 
+/* Whether the specific feature that supplies a feat_inst method of cls is loaded. */
+static int fx_rs_feat_loaded(const char *cls, const char *mn) {
+  if (!strcmp(cls, "IO")) return fx_console_loaded;
+  if (!strcmp(cls, "Time")) {
+    if (!strcmp(mn, "to_date") || !strcmp(mn, "to_datetime") || !strcmp(mn, "to_time"))
+      return fx_feature_required("date");
+    return fx_feature_required("time");
+  }
+  return fx_feature_loaded;
+}
+
+/* Like fx_rs_own_of, but gates feat_inst methods on their specific feature. */
+static int fx_rs_own_bound_of(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && (fx_rs_in(row->inst, mn) || (fx_rs_feat_loaded(cls, mn) && fx_rs_in(row->feat_inst, mn)));
+}
+
 /* The class or module that owns the instance method mn of the builtin
    class cls in CRuby, by name: cls, or the first ancestor whose row has
    the method; Kernel for a private method of Kernel; cls when no row

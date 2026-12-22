@@ -1049,10 +1049,10 @@ CallPlan cplan_user_fresh(Compiler *c, int id);
    for the emission (struct_conv_to_h_taken) */
 extern int g_cplan_inferring;
 /* Does call id bind the builtin's own method of its name, whatever the program
-   defines? A call a desugar wrote for the compiler's own use, or an alias that
-   captured the builtin (nt_mark_builtin_call). It reads the node's record only,
-   no types and no resolution, so every phase may ask it. The plan of such a
-   call is empty. */
+   defines? A call a desugar wrote for the compiler's own use, an alias that
+   captured the builtin (nt_mark_builtin_call), or the builtin transform
+   under a String bang during emission. Reads the node and active view
+   without resolving types or methods. The plan of such a call is empty. */
 int cplan_builtin_call(const Compiler *c, int id);
 /* Does a class of the program give `name` (at `argc`) an arm of a boxed
    receiver's dispatch, a def or a reader? Then a boxed call of it runs the
@@ -3131,6 +3131,10 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
 /* An immediate bind_call can use an addressable accessor body on
    either path. Replace the lookup only when the accessor wins. */
 int cplan_instance_bind_call(Compiler *c, int id);
+/* Does the builtin lookup on a fixed receiver have a known outcome?
+   Where a removal leaves no target, the class named by NameError, else -1. */
+int cplan_fixed_instance(Compiler *c, int id, const char *sym);
+int cplan_missing_instance_class(Compiler *c, int id);
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */

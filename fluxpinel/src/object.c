@@ -3856,12 +3856,24 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     *out = r;
     return 1;
   }
+  if (!strcmp(name, "singleton_methods")) {
+    /* (BasicObject.new and an instance of a class under it lack the method) */
+    if (r.tag == SP_TAG_OBJ && r.v.p && !fx_is_a(r, L.object)) return 0;
+    /* (a definition of the program takes its own arguments) */
+    if (argc > 1 && !fx_find_hook(r, "singleton_methods")) fx_arity_error(argc, 0, 1, 0);
+  }
   if (r.tag != SP_TAG_OBJ || !r.v.p) return 0;
   if (argc <= 1 && !blk && !strcmp(name, "singleton_methods")) {
     int all = argc == 0 || sp_poly_truthy(argv[0]);
     const FxClass *k = fx_singleton_of(r, 0);
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
+    /* main has a to_s and an inspect of its own */
+    for (int j = 0; j < 2 && fx_is_fx_object(r) && r.v.p == L.main.v.p; j++) {
+      sp_sym own_s = sp_sym_intern(j ? "to_s" : "inspect");
+      const FxMethod *def = k ? fx_table_get(&k->methods, own_s) : NULL;
+      if (!def || (def->vis == FX_VIS_PUBLIC && def->kind != FX_M_UNDEF)) fx_names_push(a, own_s);
+    }
     /* the methods of the singleton class, then those of the modules that
        the object extends: the entries of the singleton class. Without
        all, the entry with the methods of the singleton class alone, which
@@ -4410,7 +4422,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   }
   /* singleton_methods(all = true): the public singleton methods of k and
      of the modules it extends, and with all those of its superclasses */
-  if (!strcmp(name, "singleton_methods") && argc <= 1) {
+  if (!strcmp(name, "singleton_methods") && (argc <= 1 || !fx_find_hook(fx_class_box(k), "singleton_methods"))) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
     int all = argc == 0 || sp_poly_truthy(argv[0]);
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
